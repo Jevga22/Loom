@@ -1,30 +1,12 @@
 import AppKit
-import CoreImage
 import LoomCore
 
 enum LoomBlur {
-    static let keyPath = "filters.gaussianBlur.inputRadius"
+    static let keyPath = LoomBlurFilter.keyPath
     static let animationKey = "loom.blur"
     static let keyframeKey = "loom.kf.blur"
 
-    private static let factory: (NSObjectProtocol, Selector)? = {
-        guard let type = NSClassFromString("CAFilter"), let cls = type as AnyObject as? NSObjectProtocol else { return nil }
-        for name in ["filterWithType:", "filterWithName:"] {
-            let selector = NSSelectorFromString(name)
-            if cls.responds(to: selector) { return (cls, selector) }
-        }
-        return nil
-    }()
-
-    static func filter(_ radius: CGFloat) -> NSObject {
-        if let (cls, selector) = factory, let f = cls.perform(selector, with: "gaussianBlur")?.takeUnretainedValue() as? NSObject {
-            f.setValue(NSNumber(value: Double(radius)), forKey: "inputRadius")
-            return f
-        }
-        let f = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])!
-        f.name = "gaussianBlur"
-        return f
-    }
+    static func filter(_ radius: CGFloat) -> NSObject { LoomBlurFilter.make(radius) }
 
     static func radius(_ layer: CALayer) -> CGFloat {
         guard layer.filters?.isEmpty == false, let n = layer.value(forKeyPath: keyPath) as? NSNumber else { return 0 }

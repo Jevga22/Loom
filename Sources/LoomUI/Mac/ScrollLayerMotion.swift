@@ -1,5 +1,6 @@
 import AppKit
 import LoomCore
+import LoomCoreAnimation
 
 extension LoomLayerScrolling {
     static let glideKey = ScrollLayer.residualPrefix + "glide"
@@ -32,10 +33,13 @@ extension LoomView {
 }
 
 extension CAAnimation {
-    func requestFastFrames(screenRate: Int) -> Bool {
-        guard #available(macOS 12.0, *), let range = LoomFrameClock.fastRange(screenRate: Float(screenRate), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled) else { return false }
-        preferredFrameRateRange = range
-        return true
+    static func fastFrames(screenRate: Int) -> LoomFrameRatePreference? {
+        guard #available(macOS 12.0, *) else { return nil }
+        return .fast(screenRate: Float(screenRate), lowPower: LoomFramePacing.lowPower)
+    }
+
+    func request(_ rate: LoomFrameRatePreference?) {
+        if #available(macOS 12.0, *), let rate { preferredFrameRateRange = rate.range }
     }
 }
 
@@ -43,10 +47,11 @@ extension ScrollLayer {
     var holdsRate: Bool { animation(forKey: LoomLayerScrollMotion.rateHoldKey) != nil }
 
     func holdRate(for span: TimeInterval, screenRate: Int) -> Bool {
+        guard let rate = CAAnimation.fastFrames(screenRate: screenRate) else { return false }
         let a = LoomRowMotion.positionAnimation(from: .zero, to: .zero)
         a.isAdditive = true
         a.duration = span
-        guard a.requestFastFrames(screenRate: screenRate) else { return false }
+        a.request(rate)
         add(a, forKey: LoomLayerScrollMotion.rateHoldKey)
         return true
     }
@@ -74,7 +79,7 @@ extension ScrollLayer {
         a.isAdditive = true
         a.beginTime = begin
         a.duration = duration
-        _ = a.requestFastFrames(screenRate: screenRate)
+        a.request(CAAnimation.fastFrames(screenRate: screenRate))
         installNavigation(a, bottom: bottom, target: target)
     }
 
@@ -90,7 +95,7 @@ extension ScrollLayer {
         a.isAdditive = true
         a.fillMode = .both
         a.isRemovedOnCompletion = false
-        _ = a.requestFastFrames(screenRate: screenRate)
+        a.request(CAAnimation.fastFrames(screenRate: screenRate))
         dropTrackingBlend()
         let key = LoomLayerScrolling.glideKey
         content.add(a, forKey: key)

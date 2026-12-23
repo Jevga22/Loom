@@ -127,6 +127,22 @@ final class HostDependentBuiltinTests: XCTestCase {
         XCTAssertThrowsError(try LoomCompiler.compile("Text(percentEncode())"))
     }
 
+    func testSymbolCacheValidatesNamesAndRemembersMisses() {
+        var requests: [String] = []
+        let supported = String(repeating: "a", count: 128)
+        let cache = LoomSymbolCache { name in
+            requests.append(name)
+            return name == supported
+        }
+        for _ in 0..<2 {
+            XCTAssertFalse(cache.isAvailable(""))
+            XCTAssertFalse(cache.isAvailable(supported + "a"))
+            XCTAssertTrue(cache.isAvailable(supported))
+            XCTAssertFalse(cache.isAvailable("unknown"))
+        }
+        XCTAssertEqual(requests, [supported, "unknown"])
+    }
+
     func testSymbolAvailableFollowsTheSystemAndIsNeverFolded() throws {
         var system = false
         #if canImport(AppKit)

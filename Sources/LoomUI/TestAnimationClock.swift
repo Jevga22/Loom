@@ -13,14 +13,33 @@
         guard !clock.manual else { return nil }
         view.frameClock = clock
         clock.useManualTime(period: 1 / Double(framesPerSecond))
-        clock.presentManualFrame(in: view)
+        view.presentManualFrame(clock)
     }
 
     public func advance() {
         guard let view, let clock = view.frameClock else { return }
-        clock.flushManualFrame(in: view)
+        view.flushManualFrame()
         frame += 1
-        clock.presentManualFrame(in: view, at: 1 + time)
+        view.presentManualFrame(clock, at: 1 + time)
+    }
+}
+
+extension LoomView {
+    @MainActor func flushManualFrame() {
+        updateNow()
+        LoomLayerTransaction.flush()
+    }
+
+    @MainActor func presentManualFrame(_ clock: LoomFrameClock, at timestamp: TimeInterval? = nil) {
+        LoomLayerTransaction.begin(animated: false)
+        if let timestamp {
+            layer?.holdAnimations(at: timestamp)
+            clock.advanceManual(to: timestamp)
+        } else {
+            layer?.holdAnimations(at: clock.frameTarget)
+        }
+        LoomLayerTransaction.commit()
+        flushManualFrame()
     }
 }
 #endif

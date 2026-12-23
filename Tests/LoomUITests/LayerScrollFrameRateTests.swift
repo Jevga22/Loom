@@ -1,4 +1,5 @@
 import AppKit
+import LoomCoreAnimation
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
@@ -54,10 +55,10 @@ final class LayerScrollFrameRateTests: XCTestCase {
 
     func testFastRangeOnlyOnHighRefreshScreensOutsideLowPower() {
         guard #available(macOS 12.0, *) else { return }
-        XCTAssertEqual(LoomFrameClock.fastRange(screenRate: 120, lowPower: false), CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120))
-        XCTAssertEqual(LoomFrameClock.fastRange(screenRate: 144, lowPower: false), CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120))
-        XCTAssertNil(LoomFrameClock.fastRange(screenRate: 60, lowPower: false))
-        XCTAssertNil(LoomFrameClock.fastRange(screenRate: 120, lowPower: true))
+        XCTAssertEqual(LoomFrameRatePreference.fast(screenRate: 120, lowPower: false), LoomFrameRatePreference(minimum: 80, maximum: 120, preferred: 120))
+        XCTAssertEqual(LoomFrameRatePreference.fast(screenRate: 144, lowPower: false), LoomFrameRatePreference(minimum: 80, maximum: 120, preferred: 120))
+        XCTAssertNil(LoomFrameRatePreference.fast(screenRate: 60, lowPower: false))
+        XCTAssertNil(LoomFrameRatePreference.fast(screenRate: 120, lowPower: true))
     }
 
     func testAGlideTakesItsRateFromTheRateItIsGiven() throws {
@@ -67,7 +68,7 @@ final class LayerScrollFrameRateTests: XCTestCase {
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         let track = LoomGlideTrack(times: [0, 0.5], offsets: [0, 100], position: layer.content.position.y)
         layer.issueGlide(track, screenRate: 120)
-        XCTAssertEqual(layer.content.animation(forKey: LoomLayerScrolling.glideKey)?.preferredFrameRateRange, LoomFrameClock.fastRange(screenRate: 120, lowPower: lowPower) ?? .default)
+        XCTAssertEqual(layer.content.animation(forKey: LoomLayerScrolling.glideKey)?.preferredFrameRateRange, LoomFrameRatePreference.fast(screenRate: 120, lowPower: lowPower)?.range ?? .default)
         layer.issueGlide(track, screenRate: 60)
         XCTAssertEqual(layer.content.animation(forKey: LoomLayerScrolling.glideKey)?.preferredFrameRateRange, .default)
     }
@@ -80,8 +81,8 @@ final class LayerScrollFrameRateTests: XCTestCase {
         XCTAssertTrue(motion.isMoving)
         XCTAssertEqual(view.frameClock?.subscriberCount, 1)
         let screenRate = Float(view.window?.screen?.maximumFramesPerSecond ?? 60)
-        let expected = LoomFrameClock.fastRange(screenRate: screenRate, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled) ?? .default
-        XCTAssertEqual(view.frameClock?.frameRateRange, expected)
+        let expected = LoomFrameRatePreference.fast(screenRate: screenRate, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        XCTAssertEqual(view.frameClock?.ratePreference, expected)
         XCTAssertTrue(motion.wheel(try wheel(phase: 4), at: .zero, scrolling: e))
         let deadline = Date().addingTimeInterval(1)
         while motion.isMoving, Date() < deadline {
@@ -97,12 +98,12 @@ final class LayerScrollFrameRateTests: XCTestCase {
         let (view, e) = try makeView(visible: true)
         let motion = view.layerScrollMotion
         let layer = try XCTUnwrap(e.renderObject as? ScrollLayer)
-        let fast = LoomFrameClock.fastRange(screenRate: Float(view.window?.screen?.maximumFramesPerSecond ?? 60), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let fast = LoomFrameRatePreference.fast(screenRate: Float(view.window?.screen?.maximumFramesPerSecond ?? 60), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
         XCTAssertTrue(motion.wheel(try wheel(phase: 128), at: .zero, scrolling: e))
         XCTAssertTrue(motion.isMoving, "touch-down starts the scroll frames before the fingers move")
-        XCTAssertEqual(view.frameClock?.frameRateRange, fast ?? .default)
+        XCTAssertEqual(view.frameClock?.ratePreference, fast)
         let hold = layer.animation(forKey: LoomLayerScrollMotion.rateHoldKey)
-        XCTAssertEqual(hold?.preferredFrameRateRange, fast)
+        XCTAssertEqual(hold?.preferredFrameRateRange, fast?.range)
         XCTAssertEqual((hold as? CABasicAnimation)?.isAdditive, fast.map { _ in true })
         motion.tick(1.0 / 120)
         XCTAssertTrue(motion.wheel(try wheel(phase: 1, y: -10), at: .zero, scrolling: e))

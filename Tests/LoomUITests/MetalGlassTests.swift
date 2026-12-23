@@ -734,7 +734,7 @@ extension MetalGlassTests {
             view.renderer.drawMetalGlass(still: true)
             let group = try self.group(view)
             XCTAssertTrue(group.usesField)
-            XCTAssertEqual(maskElements(group), LoomSurfaceValues.elementCount(LoomEffects.path(path)))
+            XCTAssertEqual(maskElements(group), LoomSurfaceValues.elementCount(LoomPathData.path(path)))
         }
     }
 

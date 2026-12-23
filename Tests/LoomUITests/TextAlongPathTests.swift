@@ -213,11 +213,11 @@ final class TextAlongPathTests: XCTestCase {
         let letters = try XCTUnwrap(layer.pathLetters)
         let spec = try XCTUnwrap(letters.placed)
         let root = try XCTUnwrap(view.layer)
-        LoomView.pause(root)
+        root.pauseAnimations()
         let paused = try XCTUnwrap(letters.travelled(spec))
         Thread.sleep(forTimeInterval: 0.3)
         XCTAssertEqual(try XCTUnwrap(letters.travelled(spec)), paused, accuracy: 0.01)
-        LoomView.resume(root)
+        root.resumeAnimations()
         XCTAssertEqual(try XCTUnwrap(letters.travelled(spec)), paused, accuracy: 0.5)
         _ = window
     }

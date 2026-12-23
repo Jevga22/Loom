@@ -1,32 +1,37 @@
-import AppKit
+import Foundation
 import LoomCore
 import LoomCoreAnimation
 
-final class LoomFrameClock: NSObject {
-    weak var view: NSView?
+protocol LoomManualTicks: AnyObject {
+    func tick()
+}
+
+final class LoomFrameClock {
+    weak var view: LoomFrameHost?
+    private weak var playback: LoomFramePlayback?
     private let registry = LoomFrameClockRegistry()
-    private var link: AnyObject?
+    private var link: LoomDisplayLink?
     private var timer: DispatchSourceTimer?
-    private var observers: [NSObjectProtocol] = []
-    private weak var observedWindow: NSWindow?
+    private var stopObserving: (() -> Void)?
+    private weak var observedWindow: LoomHostWindow?
     private var changesWindow = false
-    private weak var animationLayer: CALayer?
+    private weak var animationLayer: LoomAnimatedLayer?
     private var animationsPaused = false
     private var batchesFrames = false
     private(set) var frames = 0
     private(set) var pacer = LoomFramePacer()
     private(set) var paces = false
-    private var extraWork: CFTimeInterval = 0
+    private var extraWork: Double = 0
     private(set) var rateDivisor = 1
     private var pacingGeneration = -1
     private var nativeRate: Float = 60
     private var timerRate: Double = 0
-    private(set) var frameTarget: CFTimeInterval = 0
-    private(set) var framePeriod: CFTimeInterval = 0
+    private(set) var frameTarget: Double = 0
+    private(set) var framePeriod: Double = 0
 
     #if DEBUG || LOOM_TEST_CLOCK
     private(set) var manual = false
-    var manualShaders: LoomShaderSet?
+    var manualTicks: LoomManualTicks?
 
     func useManualTime(period: TimeInterval) {
         stop()
@@ -47,38 +52,20 @@ final class LoomFrameClock: NSObject {
         syncBatching()
     }
 
-    @MainActor func flushManualFrame(in view: LoomView) {
-        view.updateNow()
-        CATransaction.flush()
-    }
-
-    @MainActor func presentManualFrame(in view: LoomView, at timestamp: TimeInterval? = nil) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if let timestamp {
-            view.layer?.timeOffset = timestamp
-            advanceManual(to: timestamp)
-        } else {
-            view.layer?.speed = 0
-            view.layer?.timeOffset = frameTarget
-        }
-        CATransaction.commit()
-        flushManualFrame(in: view)
-    }
-
     func advanceManual(to timestamp: TimeInterval) {
         deliver(timestamp)
-        manualShaders?.all.forEach { if $0.animated { $0.tick() } }
+        manualTicks?.tick()
     }
     #endif
 
-    init(view: NSView) {
+    init(view: LoomFrameHost) {
         self.view = view
+        playback = view as? LoomFramePlayback
     }
 
     deinit {
         stop()
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        stopObserving?()
     }
 
     static var benchRate: Int?
@@ -110,16 +97,13 @@ final class LoomFrameClock: NSObject {
     static var assumeVisible = false
 
     var isVisible: Bool {
-        if (view as? LoomView)?.playbackActive == false { return false }
-        if let v = visibilityOverride { return v }
-        guard let view = view, let window = view.window else { return false }
-        return (LoomFrameClock.assumeVisible || window.occlusionState.contains(.visible))
-            && !window.isMiniaturized && !view.isHiddenOrHasHiddenAncestor && !view.bounds.isEmpty
+        if playback?.playbackActive == false { return false }
+        return visibilityOverride ?? view?.showsFrames(ignoringOcclusion: LoomFrameClock.assumeVisible) ?? false
     }
 
-    func pauseAnimationsWhenHidden(in layer: CALayer?) {
+    func pauseAnimationsWhenHidden(in layer: LoomAnimatedLayer?) {
         guard layer !== animationLayer else { return }
-        if animationsPaused, let old = animationLayer { LoomView.resume(old) }
+        if animationsPaused, let old = animationLayer { old.resumeAnimations() }
         animationsPaused = false
         animationLayer = layer
         refresh()
@@ -132,14 +116,14 @@ final class LoomFrameClock: NSObject {
             return
         }
         #endif
-        observe(changesWindow || (registry.isEmpty && animationLayer == nil) ? nil : view?.window)
+        observe(changesWindow || (registry.isEmpty && animationLayer == nil) ? nil : view?.frameWindow)
         if registry.isEmpty && animationLayer == nil {
             if isRunning { stop() }
             return
         }
         let visible = isVisible
         if let layer = animationLayer, animationsPaused == visible {
-            if visible { LoomView.resume(layer) } else { LoomView.pause(layer) }
+            if visible { layer.resumeAnimations() } else { layer.pauseAnimations() }
             animationsPaused = !visible
         }
         let run = !registry.isEmpty && visible
@@ -166,15 +150,11 @@ final class LoomFrameClock: NSObject {
         refresh()
     }
 
-    private func observe(_ window: NSWindow?) {
+    private func observe(_ window: LoomHostWindow?) {
         guard window !== observedWindow else { return }
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
-        observers = []
+        stopObserving?()
         observedWindow = window
-        guard let window = window else { return }
-        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didChangeScreenNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in self?.refresh() })
-        }
+        stopObserving = window.flatMap { window in view?.observeFrameWindow(window) { [weak self] in self?.refresh() } }
     }
 
     private var maxRate: Float { registry.maxRate }
@@ -182,7 +162,7 @@ final class LoomFrameClock: NSObject {
     private var wantsFast: Bool { registry.wantsFast }
 
     private var screenRate: Float {
-        Float(view?.window?.screen?.loomMaximumFramesPerSecond ?? 60)
+        Float(view?.frameScreenRate.map { LoomFrameClock.benchRate ?? $0 } ?? 60)
     }
 
     private var requestedRate: Float { registry.requestedRate(screenRate: screenRate) }
@@ -203,30 +183,14 @@ final class LoomFrameClock: NSObject {
         LoomFrameClockPolicy.pacedRate(divisor: divisor, topRate: topRate, requestedRate: requestedRate)
     }
 
-    @available(macOS 12.0, *)
-    static func steadyRange(_ rate: Float) -> CAFrameRateRange {
-        let range = LoomFrameRatePreference.steady(rate)
-        return CAFrameRateRange(minimum: range.minimum, maximum: range.maximum, preferred: range.preferred)
-    }
-
-    @available(macOS 12.0, *)
-    static func fastRange(screenRate: Float, lowPower: Bool) -> CAFrameRateRange? {
-        LoomFrameRatePreference.fast(screenRate: screenRate, lowPower: lowPower).map {
-            CAFrameRateRange(minimum: $0.minimum, maximum: $0.maximum, preferred: $0.preferred)
-        }
-    }
-
-    @available(macOS 12.0, *)
-    var frameRateRange: CAFrameRateRange {
+    var ratePreference: LoomFrameRatePreference? {
         LoomFrameRatePreference.resolve(
             wantsFast: wantsFast,
             pacedRate: pacedRate,
             maxRate: maxRate,
             screenRate: screenRate,
-            lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled
-        ).map {
-            CAFrameRateRange(minimum: $0.minimum, maximum: $0.maximum, preferred: $0.preferred)
-        } ?? .default
+            lowPower: LoomFramePacing.lowPower
+        )
     }
 
     private var desiredTimerRate: Double {
@@ -245,9 +209,8 @@ final class LoomFrameClock: NSObject {
             requestedRate: requestedRate,
             topRate: topRate
         )
-        if #available(macOS 14.0, *), let link = link as? CADisplayLink {
-            let range = frameRateRange
-            if link.preferredFrameRateRange != range { link.preferredFrameRateRange = range }
+        if let link {
+            link.setRate(ratePreference)
         } else if let timer {
             let rate = desiredTimerRate
             if rate != timerRate {
@@ -260,13 +223,10 @@ final class LoomFrameClock: NSObject {
     private func start() {
         registry.resetLastTimestamps(to: 0)
         LoomFramePacing.observeSystem()
-        pacer.resume(at: CACurrentMediaTime())
+        pacer.resume(at: LoomHostClock.now)
         extraWork = 0
-        if LoomFrameClock.benchRate == nil, #available(macOS 14.0, *), let view = view {
-            let link = view.displayLink(target: self, selector: #selector(step(_:)))
-            link.add(to: .main, forMode: .common)
-            self.link = link
-        } else {
+        if LoomFrameClock.benchRate == nil { link = view?.makeDisplayLink { [weak self] in self?.step($0) } }
+        if link == nil {
             let rate = desiredTimerRate
             timerRate = rate
             let t = DispatchSource.makeTimerSource(queue: .main)
@@ -278,7 +238,7 @@ final class LoomFrameClock: NSObject {
     }
 
     private func stop() {
-        if #available(macOS 14.0, *), let link = link as? CADisplayLink { link.invalidate() }
+        link?.invalidate()
         link = nil
         timer?.cancel()
         timer = nil
@@ -286,30 +246,29 @@ final class LoomFrameClock: NSObject {
         syncBatching()
     }
 
-    @available(macOS 14.0, *)
-    @objc private func step(_ link: CADisplayLink) {
+    func step(_ tick: LoomFrameTick) {
         if pacingGeneration != LoomFramePacing.generation { updateRate() }
-        framePeriod = LoomFrameClockPolicy.clampedFramePeriod(link.targetTimestamp - link.timestamp)
+        framePeriod = LoomFrameClockPolicy.clampedFramePeriod(tick.target - tick.timestamp)
         guard paces || LoomFramePacing.probe != nil else {
-            deliver(link.targetTimestamp)
+            deliver(tick.target)
             return
         }
-        let start = CACurrentMediaTime()
-        deliver(link.targetTimestamp)
-        paced(timestamp: link.timestamp, target: link.targetTimestamp, start: start)
+        let start = LoomHostClock.now
+        deliver(tick.target)
+        paced(timestamp: tick.timestamp, target: tick.target, start: start)
     }
 
     private func timerStep() {
         if pacingGeneration != LoomFramePacing.generation { updateRate() }
-        let start = CACurrentMediaTime()
+        let start = LoomHostClock.now
         framePeriod = timerRate > 0 ? 1 / timerRate : 0
         deliver(start)
         guard paces || LoomFramePacing.probe != nil, timerRate > 0 else { return }
         paced(timestamp: start, target: start + 1 / timerRate, start: start)
     }
 
-    private func paced(timestamp: CFTimeInterval, target: CFTimeInterval, start: CFTimeInterval) {
-        let end = CACurrentMediaTime()
+    private func paced(timestamp: Double, target: Double, start: Double) {
+        let end = LoomHostClock.now
         let native = Double(max(1, nativeRate))
         if let probe = LoomFramePacing.probe {
             var sample = LoomFrameSample(timestamp: timestamp, target: target, start: start, end: end, nativeRate: native, divisor: rateDivisor)
@@ -339,11 +298,11 @@ final class LoomFrameClock: NSObject {
         #endif
     }
 
-    func noteWork(_ seconds: CFTimeInterval) {
+    func noteWork(_ seconds: Double) {
         if paces { extraWork += seconds }
     }
 
-    func deliver(_ now: CFTimeInterval) {
+    func deliver(_ now: Double) {
         frames += 1
         frameTarget = now
         let previous = LoomFrameCommit.transaction
@@ -351,7 +310,7 @@ final class LoomFrameClock: NSObject {
         defer { LoomFrameCommit.transaction = previous }
         if batchesFrames { LoomRetiredContents.release() }
         let traced = LoomGlideTrace.enabled
-        let began = traced ? CACurrentMediaTime() : 0
+        let began = traced ? LoomHostClock.now : 0
         var spent: [String] = []
         #if DEBUG || LOOM_TEST_CLOCK
         let ordered = manual
@@ -362,85 +321,19 @@ final class LoomFrameClock: NSObject {
             at: now,
             ordered: ordered,
             bracket: { shared, body in
-                if shared { CATransaction.begin() }
+                if shared { LoomLayerTransaction.begin() }
                 body()
-                if shared { CATransaction.commit() }
+                if shared { LoomLayerTransaction.commit() }
             },
             onSubscriberTick: traced ? { id, fast, run in
-                let start = CACurrentMediaTime()
+                let start = LoomHostClock.now
                 run()
-                spent.append("\(id)\(fast ? "f" : ""):\(String(format: "%.2f", (CACurrentMediaTime() - start) * 1000))")
+                spent.append("\(id)\(fast ? "f" : ""):\(String(format: "%.2f", (LoomHostClock.now - start) * 1000))")
             } : nil,
             afterTicks: { LoomFrameCommit.runDueWork() }
         )
-        if traced, CACurrentMediaTime() - began > 0.005 {
-            LoomGlideTrace.log("frame.work total=\(String(format: "%.2f", (CACurrentMediaTime() - began) * 1000))ms subscribers=\(spent.joined(separator: ","))")
+        if traced, LoomHostClock.now - began > 0.005 {
+            LoomGlideTrace.log("frame.work total=\(String(format: "%.2f", (LoomHostClock.now - began) * 1000))ms subscribers=\(spent.joined(separator: ","))")
         }
     }
-}
-
-extension LoomView: LoomFrameDriver {
-    static let untrustedFrameRate: Double = LoomFrameClockPolicy.untrustedFrameRate
-
-    public func loomFrames(maxFps: Double, _ tick: @escaping (Double) -> Void) -> () -> Void {
-        let clock = frameClock ?? LoomFrameClock(view: self)
-        frameClock = clock
-        let fps = LoomFrameClockPolicy.clampedRequestedFps(maxFps, untrusted: trust == .untrusted)
-        return clock.add(maxFps: fps, tick)
-    }
-
-    public func loomPauseAnimationsWhenHidden(in layer: CALayer?) {
-        if frameClock == nil, layer != nil { frameClock = LoomFrameClock(view: self) }
-        frameClock?.pauseAnimationsWhenHidden(in: layer)
-    }
-
-    func loomScrollFrames(_ tick: @escaping (Double) -> Void) -> () -> Void {
-        let clock = frameClock ?? LoomFrameClock(view: self)
-        frameClock = clock
-        return clock.add(maxFps: 0, fast: true, tick)
-    }
-
-    var canDeferToFrames: Bool {
-        guard #available(macOS 14.0, *) else { return false }
-        return loomIsVisible
-    }
-
-    public var frameClockRunning: Bool { frameClock?.isRunning ?? false }
-
-    public var frameClockDivisor: Int { frameClock?.rateDivisor ?? 1 }
-
-    public var frameClockPacingTransitions: Int { frameClock?.pacer.transitions ?? 0 }
-
-    public func noteSkippedFrame() {
-        guard let clock = frameClock, clock.framePeriod > 0 else { return }
-        clock.noteWork(clock.framePeriod)
-    }
-
-    public static var frameRateMode: LoomFrameRateMode {
-        get { LoomFramePacing.mode }
-        set { LoomFramePacing.mode = newValue }
-    }
-
-    @_spi(LoomBench) public static var benchFrameRate: Int? {
-        get { LoomFrameClock.benchRate }
-        set { LoomFrameClock.benchRate = newValue.map(LoomFrameClockPolicy.clampedBenchRate) }
-    }
-
-    public static var frameClockProbe: ((LoomFrameSample) -> Void)? {
-        get { LoomFramePacing.probe }
-        set { LoomFramePacing.probe = newValue }
-    }
-
-    public var loomIsVisible: Bool {
-        guard playbackActive else { return false }
-        if let clock = frameClock { return clock.isVisible }
-        guard let window else { return false }
-        return (LoomFrameClock.assumeVisible || window.occlusionState.contains(.visible)) && !window.isMiniaturized && !isHiddenOrHasHiddenAncestor && !bounds.isEmpty
-    }
-
-    public static var framesIgnoreOcclusion: Bool {
-        get { LoomFrameClock.assumeVisible }
-        set { LoomFrameClock.assumeVisible = newValue }
-    }
-
 }

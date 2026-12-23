@@ -1943,6 +1943,18 @@ public final class LayoutEngine {
 
     private func fastLazy(_ c: Element, spacing: CGFloat, proposal: CGSize, width: CGFloat, place: Bool, origin: CGPoint, horizontal: Bool, band: (lo: CGFloat, hi: CGFloat)? = nil) -> Bool {
         let s = c.lazyState
+        if let parent = c.layoutParent {
+            var mixed = false
+            var siblingsNeedLayout = false
+            for sibling in parent.layoutChildren where sibling !== c && !sibling.isLazy && !sibling.storedStyle.hidden {
+                mixed = true
+                if sibling.needsLayout || sibling.subtreeNeedsLayout {
+                    siblingsNeedLayout = true
+                    break
+                }
+            }
+            if mixed && (!s.rowsPlaced || c.estimatedRowHeight == 0 || s.placedProposal != proposal || siblingsNeedLayout) { return false }
+        }
         let extent = c.layoutParent.flatMap { horizontal && $0.rightToLeft ? $0.frame.width : nil } ?? width
         let full = c.estimatedRowHeight == 0 || !s.rowsPlaced || s.placedProposal != proposal || (place && (s.placedOrigin != origin || s.placedWidth != extent))
         let count = s.lazyRows?.count ?? 0

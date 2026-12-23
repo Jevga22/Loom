@@ -2178,7 +2178,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         retireListMoveNatives(crossfades)
         let liftsMoves = animation > 0 && !crossfadesListMoves && listMoveBackdrop != nil && !result.lazyRowMoves.isEmpty
         let groupsControls = liftsMoves || !natives.isEmpty
-        if !natives.isEmpty { LoomFrameCommit.joinRunLoopCommit() }
+        if !natives.isEmpty { LoomLayerTransaction.joinRunLoopCommit() }
         if groupsControls { CATransaction.begin() }
         renderer.slideCurve = renderer.suppressesLayoutAnimations ? nil : curve
         for r in resumes { renderer.setPinOffset(ObjectIdentifier(r.scroll), resumeTarget(r)) }
@@ -6744,10 +6744,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         playbackActive = active
         if !active { releasePointerLock() }
         if active {
-            LoomView.resume(content)
+            content.resumeAnimations()
             runtime.activateSources()
         } else {
-            LoomView.pause(content)
+            content.pauseAnimations()
             runtime.suspendSources()
         }
         frameClock?.refresh()

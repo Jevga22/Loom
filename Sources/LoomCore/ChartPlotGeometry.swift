@@ -1,18 +1,18 @@
 import Foundation
 
-package struct ChartPlotInput {
-    package let data: ChartData
-    package let type: ChartType
-    package let size: CGSize
-    package let scale: CGFloat
-    package let range: ClosedRange<Double>
-    package let left: ClosedRange<Double>
-    package let right: ClosedRange<Double>?
-    package let weights: [Double]
-    package var hoveredIndex: Int? = nil
-    package var preview = false
+public struct ChartPlotInput {
+    public let data: ChartData
+    public let type: ChartType
+    public let size: CGSize
+    public let scale: CGFloat
+    public let range: ClosedRange<Double>
+    public let left: ClosedRange<Double>
+    public let right: ClosedRange<Double>?
+    public let weights: [Double]
+    public var hoveredIndex: Int? = nil
+    public var preview = false
 
-    package init(data: ChartData, type: ChartType, size: CGSize, scale: CGFloat, range: ClosedRange<Double>,
+    public init(data: ChartData, type: ChartType, size: CGSize, scale: CGFloat, range: ClosedRange<Double>,
                  left: ClosedRange<Double>, right: ClosedRange<Double>?, weights: [Double],
                  hoveredIndex: Int? = nil, preview: Bool = false) {
         self.data = data
@@ -28,15 +28,15 @@ package struct ChartPlotInput {
     }
 }
 
-package struct ChartSeriesPath<Path> {
-    package let seriesIndex: Int
-    package let path: Path
-    package var stroke = false
-    package var underlay: Path? = nil
-    package var highlight: Path? = nil
+public struct ChartSeriesPath<Path> {
+    public let seriesIndex: Int
+    public let path: Path
+    public var stroke = false
+    public var underlay: Path? = nil
+    public var highlight: Path? = nil
 }
 
-package protocol ChartPathBuilder {
+public protocol ChartPathBuilder {
     associatedtype Path
     static func polyline(_ points: [CGPoint], closed: Bool) -> Path
     static func outline(_ line: Path, step: Bool) -> Path
@@ -45,10 +45,10 @@ package protocol ChartPathBuilder {
     static func rectangle(_ rect: CGRect) -> Path
 }
 
-package final class ChartPlotLayout<Builder: ChartPathBuilder> {
-    package typealias ChartPlotPath = ChartSeriesPath<Builder.Path>
+public final class ChartPlotLayout<Builder: ChartPathBuilder> {
+    public typealias ChartPlotPath = ChartSeriesPath<Builder.Path>
 
-    package init() {}
+    public init() {}
 
     private static var maximumOutlinedSamples: Int { 128 }
 
@@ -81,7 +81,7 @@ package final class ChartPlotLayout<Builder: ChartPathBuilder> {
     private var bars: [[CGRect]] = []
     private var barPlot: BarPlot?
 
-    package func makePaths(_ input: ChartPlotInput) -> [ChartPlotPath] {
+    public func makePaths(_ input: ChartPlotInput) -> [ChartPlotPath] {
         let size = input.size
         var paths: [ChartPlotPath] = []
         if input.type != .bars && input.type != .stackedBars {

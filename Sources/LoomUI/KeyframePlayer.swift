@@ -1,9 +1,9 @@
-import AppKit
+import Foundation
 import LoomCore
 import LoomCoreAnimation
 
 public final class LoomKeyframePlayer {
-    public typealias Target = LoomKeyframePlaybackTarget<CALayer>
+    public typealias Target = LoomLayerPlaybackTarget
 
     private let view: LoomView?
 

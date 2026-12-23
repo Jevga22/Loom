@@ -38,7 +38,7 @@ public enum LoomHostedKeyframes {
             }
         }
         if let matrices = frames.lists["matrix"] {
-            let values = matrices.compactMap { LoomSurfaceValues.matrix($0).map { NSValue(caTransform3D: $0) } }
+            let values = matrices.compactMap { CATransform3D(loom: $0).map { NSValue(caTransform3D: $0) } }
             channels.append(("transform", "transform", values, false))
         } else if let scales = frames.values["scale"] {
             channels.append(("transform", "transform", scales.map { NSValue(caTransform3D: CATransform3DMakeScale($0, $0, 1)) }, false))
@@ -71,7 +71,7 @@ public enum LoomHostedKeyframes {
         var mask: CAShapeLayer?
         if present.contains("strokeEnd") {
             guard layer.mask == nil || layer.mask?.name == strokeMaskName, layer.bounds.width > 0, case let .record(spec)? = record["strokeMask"],
-                  let data = spec["path"]?.asString, let path = LoomEffects.path(data) else { return false }
+                  let data = spec["path"]?.asString, let path = LoomPathData.path(data) else { return false }
             let box = CGFloat(max(1, spec["box"]?.asDouble ?? Double(layer.bounds.width)))
             let scale = layer.bounds.width / box
             let scaled = CGMutablePath()

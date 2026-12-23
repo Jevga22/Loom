@@ -1,10 +1,24 @@
 import Foundation
 import LoomCore
 
-struct ChartShape {
-    let series: Int
-    var points: [CGPoint] = []
-    var bars: [(index: Int, rect: CGRect)] = []
+typealias ChartShape = ChartSeriesPath<ChartTrace>
+typealias ChartShapes = ChartPlotLayout<ChartTraces>
+
+enum ChartTrace: Equatable {
+    case line([CGPoint])
+    case polygon([CGPoint])
+    case bars([CGRect])
+}
+
+enum ChartTraces: ChartPathBuilder {
+    static func polyline(_ points: [CGPoint], closed: Bool) -> ChartTrace { closed ? .polygon(points) : .line(points) }
+    static func outline(_ line: ChartTrace, step: Bool) -> ChartTrace { line }
+    static func underlay(_ line: ChartTrace, end: CGPoint, start: CGPoint) -> ChartTrace? {
+        guard case let .line(points) = line else { return nil }
+        return .polygon(points + [end, start])
+    }
+    static func rectangles(_ rects: [CGRect]) -> ChartTrace { .bars(rects) }
+    static func rectangle(_ rect: CGRect) -> ChartTrace { .bars([rect]) }
 }
 
 struct ChartPlane {
@@ -36,60 +50,12 @@ struct ChartPlane {
 
     func axis(_ series: Int) -> ClosedRange<Double> { series == 1 ? right ?? left : left }
 
-    func shapes() -> [ChartShape] {
-        let window = ChartMath.visibleIndexWindow(x: data.x, range: range, leadingInterval: Self.leading(data, type))
-        let columns = max(1, Int((size.width * 2).rounded(.up)))
-        let shown = data.series.indices.filter { mask[$0] }
-        switch type {
-        case .line, .area, .step: return shown.compactMap { line($0, window, columns) }
-        case .stackedArea, .percent: return bands(shown, window, columns)
-        case .bars, .stackedBars: return bars(shown, window, columns)
-        case .pie: return []
-        }
+    func shapes(_ layout: ChartShapes, hovered: Int? = nil) -> [ChartShape] {
+        layout.makePaths(ChartPlotInput(data: data, type: type, size: size, scale: 2, range: range, left: left, right: right, weights: weights,
+                                        hoveredIndex: hovered, preview: isPreview))
     }
 
-    private func line(_ index: Int, _ window: Range<Int>, _ columns: Int) -> ChartShape? {
-        let values = data.series[index].values, axis = axis(index)
-        var samples: [Int] = []
-        ChartMath.pixelColumnSamples(x: data.x, y: values, window: window, lowerX: low, upperX: high, columns: columns, into: &samples)
-        var shape = ChartShape(series: index)
-        var previous = samples.first.map { data.x[$0] - data.stepInterval } ?? 0
-        for sample in samples {
-            let y = y(values[sample], axis)
-            if type == .step { shape.points.append(CGPoint(x: x(previous), y: y)) }
-            previous = data.x[sample]
-            shape.points.append(CGPoint(x: x(previous), y: y))
-        }
-        return shape.points.count > 1 ? shape : nil
-    }
-
-    private func bands(_ shown: [Int], _ window: Range<Int>, _ columns: Int) -> [ChartShape] {
-        let (xs, bands) = ChartMath.decimateStacked(x: data.x, series: data.series, weights: weights, window: window, maxBuckets: columns, normalized: type == .percent)
-        guard xs.count > 1 else { return [] }
-        func edge(_ index: Int) -> [CGPoint] { xs.indices.map { CGPoint(x: x(xs[$0]), y: y(index < 0 ? 0 : bands[index][$0], left)) } }
-        return shown.map { ChartShape(series: $0, points: edge($0) + edge($0 - 1).reversed()) }
-    }
-
-    private func bars(_ shown: [Int], _ window: Range<Int>, _ columns: Int) -> [ChartShape] {
-        var shapes = shown.map { ChartShape(series: $0) }
-        let stacked = type == .stackedBars
-        for bucket in ChartMath.decimateBars(x: data.x, series: data.series, weights: weights, window: window, maxBuckets: columns, stepInterval: data.stepInterval) {
-            let start = x(bucket.x - bucket.width), width = max(1, x(bucket.x) - start)
-            let gap: CGFloat = width > 4 ? 1 : 0
-            let bar = max(1, (width - gap * CGFloat(shown.count + 1)) / CGFloat(max(1, shown.count)))
-            var sum = 0.0
-            for (slot, index) in shown.enumerated() where bucket.values[index] > 0 {
-                let bottom = stacked ? y(sum, left) : size.height
-                sum = stacked ? sum + bucket.values[index] : bucket.values[index]
-                let top = y(sum, left)
-                shapes[slot].bars.append((bucket.index, CGRect(x: stacked ? start : start + gap + CGFloat(slot) * (bar + gap), y: top,
-                                                               width: stacked ? width + 0.35 : bar, height: max(0.5, bottom - top))))
-            }
-        }
-        return shapes
-    }
-
-    private var weights: [Double] { mask.map { $0 ? 1 : 0 } }
+    var weights: [Double] { mask.map { $0 ? 1 : 0 } }
 }
 
 struct ChartPlot {
@@ -102,7 +68,8 @@ struct ChartPlot {
 
     let area: CGRect
     let plane: ChartPlane
-    let shapes: [ChartShape]
+    private let layout = ChartShapes()
+    private let shapes: [ChartShape]
     var slices: [ChartPieSlice] = []
     var leftTicks: [ChartYTick] = []
     var rightTicks: [ChartYTick] = []
@@ -126,12 +93,17 @@ struct ChartPlot {
         rightTicks = scales.rightTicks
         xTicks = ChartMath.horizontalTicks(x: data.x, plotWidth: area.width, sideInset: area.minX, xFormat: options.xFormat, stepInterval: data.stepInterval, range: range, type: type)
         plane = ChartPlane(data, type, size: area.size, range: range, left: scales.left.range, right: scales.right?.range, mask: mask)
-        shapes = data.isEmpty ? [] : plane.shapes()
+        shapes = data.isEmpty ? [] : plane.shapes(layout)
         title = options.title.isEmpty ? Self.title(state) : options.title
     }
 
     private static func title(_ state: ChartState) -> String {
         ChartMath.formatRangeTitle(x: state.data.x, range: state.range, xFormat: state.options.xFormat, stepInterval: state.data.stepInterval, type: state.shownType, dualAxis: state.options.dualAxis)
+    }
+
+    func shapes(hovered: Int?) -> [ChartShape] {
+        guard let hovered, plane.type == .bars || plane.type == .stackedBars else { return shapes }
+        return plane.shapes(layout, hovered: hovered)
     }
 
     func target(at p: CGPoint) -> Int? {
@@ -244,7 +216,7 @@ final class ChartState {
         if let small, small.plane.size == size, small.plane.mask == mask { return small }
         let limits = ChartMath.visibleYRange(data: data, type: type, visible: mask, window: 0..<data.count, dualAxis: options.dualAxis)
         let plane = ChartPlane(data, type, size: size, range: 0...1, left: limits.left, right: limits.right, mask: mask, isPreview: true)
-        let made = (plane, plane.shapes())
+        let made = (plane, plane.shapes(ChartShapes()))
         small = made
         return made
     }

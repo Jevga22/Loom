@@ -1,12 +1,12 @@
-import AppKit
+import Foundation
 import LoomCore
 import LoomCoreAnimation
 
 public final class LoomFrameLink {
     fileprivate weak var frames: LoomScreenFrames?
-    fileprivate let interval: CFTimeInterval
+    fileprivate let interval: Double
     fileprivate let tick: (Double) -> Void
-    fileprivate var last: CFTimeInterval = 0
+    fileprivate var last: Double = 0
     fileprivate var isValid = true
 
     public var isPaused: Bool {
@@ -33,8 +33,10 @@ public final class LoomFrameLink {
     }
 }
 
-public final class LoomScreenFrames: NSObject {
+public final class LoomScreenFrames {
     public static let shared = LoomScreenFrames()
+
+    public init() {}
 
     private final class Entry {
         weak var link: LoomFrameLink?
@@ -42,20 +44,20 @@ public final class LoomScreenFrames: NSObject {
     }
 
     private var entries: [Entry] = []
-    private var link: AnyObject?
-    private weak var linkScreen: NSScreen?
+    private var link: LoomDisplayLink?
+    private weak var linkScreen: LoomFrameScreen?
     private var timer: DispatchSourceTimer?
     private var timerRate: Double = 0
-    private var observers: [NSObjectProtocol] = []
+    private var stopObserving: (() -> Void)?
     private var delivering = false
     private var needsRefresh = false
     public private(set) var deliveredFrames = 0
-    public private(set) var frameTime: CFTimeInterval = 0
+    public private(set) var frameTime: Double = 0
     private(set) var frameGrid: MetalGlassSegmentedLens.FrameGrid?
-    public var vsyncPeriod: CFTimeInterval { frameGrid?.period ?? 0 }
-    var hostTime: () -> CFTimeInterval = CACurrentMediaTime
+    public var vsyncPeriod: Double { frameGrid?.period ?? 0 }
+    var hostTime: () -> Double = { LoomHostClock.now }
 
-    var modelTime: CFTimeInterval {
+    var modelTime: Double {
         let host = hostTime()
         return frameTime > 0 && abs(host - frameTime) < 0.25 ? frameTime : host
     }
@@ -77,19 +79,15 @@ public final class LoomScreenFrames: NSObject {
         entries.compactMap { $0.link }.filter { $0.isActive }
     }
 
-    private var screen: NSScreen? {
-        NSApp?.keyWindow?.screen ?? NSApp?.mainWindow?.screen ?? NSScreen.main
-    }
-
     private var screenRate: Double {
-        Double(screen?.loomMaximumFramesPerSecond ?? 60)
+        Double(LoomPlatformScreens.current.map { LoomFrameClock.benchRate ?? $0.frameRate } ?? 60)
     }
 
-    static func ticks(every interval: CFTimeInterval, at rate: Double) -> Double {
+    static func ticks(every interval: Double, at rate: Double) -> Double {
         rate / max(1, (rate * interval * 0.9 - 1e-9).rounded(.up))
     }
 
-    static func rate(for intervals: [CFTimeInterval], screenRate top: Double) -> Double {
+    static func rate(for intervals: [Double], screenRate top: Double) -> Double {
         guard !intervals.isEmpty, !intervals.contains(0), let slowest = intervals.max() else { return top }
         let wanted = intervals.map { ticks(every: $0, at: top) }
         for divisor in stride(from: max(1, Int((top * slowest).rounded(.up))), to: 1, by: -1) {
@@ -115,19 +113,14 @@ public final class LoomScreenFrames: NSObject {
 
     private func start(rate: Double) {
         observe()
-        if #available(macOS 14.0, *), let screen = screen {
-            let current = link as? CADisplayLink
-            if current == nil || linkScreen !== screen {
-                current?.invalidate()
-                let created = screen.displayLink(target: self, selector: #selector(step(_:)))
-                created.add(to: .main, forMode: .common)
-                link = created
-                linkScreen = screen
-            }
-            if let link = link as? CADisplayLink {
-                let range = rate >= screenRate ? CAFrameRateRange.default : LoomFrameClock.steadyRange(Float(rate))
-                if link.preferredFrameRateRange != range { link.preferredFrameRateRange = range }
-            }
+        let screen = LoomPlatformScreens.current
+        if link == nil || linkScreen !== screen {
+            link?.invalidate()
+            link = screen?.makeDisplayLink { [weak self] in self?.deliver(timestamp: $0.timestamp, target: $0.target, refresh: $0.duration) }
+            linkScreen = screen
+        }
+        if let link {
+            link.setRate(rate >= screenRate ? nil : .steady(Float(rate)))
             return
         }
         if timer == nil {
@@ -144,32 +137,22 @@ public final class LoomScreenFrames: NSObject {
     }
 
     private func stop() {
-        if #available(macOS 14.0, *), let link = link as? CADisplayLink { link.invalidate() }
+        link?.invalidate()
         link = nil
         linkScreen = nil
         timer?.cancel()
         timer = nil
         timerRate = 0
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
-        observers = []
+        stopObserving?()
+        stopObserving = nil
     }
 
     private func observe() {
-        guard observers.isEmpty else { return }
-        let names = [NSWindow.didBecomeKeyNotification, NSWindow.didChangeScreenNotification, NSApplication.didChangeScreenParametersNotification]
-        for name in names {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                self?.refresh()
-            })
-        }
+        guard stopObserving == nil else { return }
+        stopObserving = LoomPlatformScreens.observe { [weak self] in self?.refresh() }
     }
 
-    @available(macOS 14.0, *)
-    @objc private func step(_ link: CADisplayLink) {
-        deliver(timestamp: link.timestamp, target: link.targetTimestamp, refresh: link.duration)
-    }
-
-    func deliver(timestamp: CFTimeInterval, target: CFTimeInterval, refresh: CFTimeInterval) {
+    func deliver(timestamp: Double, target: Double, refresh: Double) {
         let interval = target - timestamp
         let period = refresh > 0 ? refresh : interval
         if period > 0 {
@@ -186,7 +169,7 @@ public final class LoomScreenFrames: NSObject {
         deliver(now: hostTime(), period: timerRate > 0 ? 1 / timerRate : 1.0 / 60)
     }
 
-    func deliver(now: CFTimeInterval, period: CFTimeInterval) {
+    func deliver(now: Double, period: Double) {
         deliveredFrames += 1
         frameTime = now
         delivering = true
@@ -194,12 +177,12 @@ public final class LoomScreenFrames: NSObject {
             !(link.last > 0 && link.interval > 0 && now - link.last < link.interval * 0.9)
         }
         let batched = due.count > 1
-        if batched { CATransaction.begin() }
+        if batched { LoomLayerTransaction.begin() }
         for link in due where link.isActive {
             link.last = now
             link.tick(link.interval > 0 ? link.interval : period)
         }
-        if batched { CATransaction.commit() }
+        if batched { LoomLayerTransaction.commit() }
         delivering = false
         let lost = entries.contains { $0.link?.isValid != true }
         if needsRefresh || lost {
@@ -221,12 +204,12 @@ public final class LoomTween {
     private let curve: LoomCurve
     private let from: CGFloat
     private let to: CGFloat
-    private let start: CFTimeInterval
-    private let now: () -> CFTimeInterval
+    private let start: Double
+    private let now: () -> Double
     private let update: (CGFloat) -> Void
     private let completion: () -> Void
 
-    public init(duration: Double, from: CGFloat, to: CGFloat, curve: LoomCurve.Kind = .timing("easeOut"), frames: LoomScreenFrames = .shared, now: @escaping () -> CFTimeInterval = CACurrentMediaTime, update: @escaping (CGFloat) -> Void, completion: @escaping () -> Void = {}) {
+    public init(duration: Double, from: CGFloat, to: CGFloat, curve: LoomCurve.Kind = .timing("easeOut"), frames: LoomScreenFrames = .shared, now: @escaping () -> Double = { LoomHostClock.now }, update: @escaping (CGFloat) -> Void, completion: @escaping () -> Void = {}) {
         self.curve = LoomCurve(kind: curve, duration: max(0, duration), delay: 0)
         self.from = from
         self.to = to

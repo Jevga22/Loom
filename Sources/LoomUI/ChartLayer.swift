@@ -28,12 +28,6 @@ final class ChartLayer: LoomLayer {
     private var visibleMask: [Bool] = []
     private var interactiveVisibleOverride: [String]?
 
-    private struct PieZoomState {
-        let data: ChartData
-        var range: ClosedRange<Double>
-
-        var selectedIndex: Int { ChartMath.pagedIndex(center: (range.lowerBound + range.upperBound) / 2, count: data.count) }
-    }
     private var pieZoom: PieZoomState?
 
     private(set) var hoveredIndex: Int?
@@ -116,19 +110,6 @@ final class ChartLayer: LoomLayer {
         let space: CGColorSpace
         let scale: CGFloat
         let currency: String
-    }
-
-    private struct TooltipKey: Equatable {
-        let index: Int
-        let pieSum: Double
-        let type: ChartType
-        let zoomable: Bool
-        let zoomed: Bool
-        let currency: String
-        let rate: Double
-        let visibleMask: [Bool]
-        let themeIdentity: Int
-        let scale: CGFloat
     }
 
     override func commonInit() {
@@ -237,7 +218,6 @@ final class ChartLayer: LoomLayer {
         let s = e.style
         self.theme = theme
         self.palette = ChartPalette(theme: theme)
-        let prevData = data
         let nextData = chartRenderer?.resolveChartData(dataCache, x: s.axisX, series: s.series)
             ?? dataCache.resolve(x: s.axisX, series: s.series)
         let nextType = ChartType.parse(s.chartType)
@@ -245,68 +225,49 @@ final class ChartLayer: LoomLayer {
         configuredRange = s.chartRange
         let nextRange = ChartRange.parse(configuredRange, minRange: nextOpts.minRange)
 
-        let changedData = nextData != prevData || nextType != chartType
         let previousRange = effectiveRange
-        let reveal = options.loading && !nextOpts.loading && nextOpts.error.isEmpty
-        let animate = hasRenderedOnce && nextOpts.animated && !ChartLayer.reduceMotion()
-        if changedData {
+        let change = ChartInteractiveModel(data: data, type: chartType, options: options, nextData: nextData, nextType: nextType,
+                                           nextOptions: nextOpts, rendered: hasRenderedOnce, reduceMotion: ChartLayer.reduceMotion(),
+                                           overrideIDs: &interactiveVisibleOverride)
+        if change.changedData {
             pieZoom = nil
             clearHover()
             invalidateAxes()
             lastPlotKey = nil
             invalidatePlot()
             plotGeometry = ChartPlotGeometry()
-            if nextData.series.map(\.id) != prevData.series.map(\.id) {
-                interactiveVisibleOverride = nil
-            }
         }
-        selection.configure(nextRange, zoomed: nextOpts.zoomed, changedData: changedData)
+        selection.configure(nextRange, zoomed: nextOpts.zoomed, changedData: change.changedData)
         self.data = nextData
         self.chartType = nextType
         self.options = nextOpts
         seriesColors = nextData.series.enumerated().map { palette.seriesColor($0.element, index: $0.offset, theme: theme) }
 
-        if let overrideIds = interactiveVisibleOverride, s.chartVisible == .null {
-            let val = Value.list(overrideIds.map { .string($0) })
-            self.visibleMask = ChartVisibility.parse(val, series: nextData.series)
-        } else {
-            self.visibleMask = ChartVisibility.parse(s.chartVisible, series: nextData.series)
-        }
-
-        if reveal { animateTransition() }
-        if animate && !changedData && pieZoom == nil && previousRange != targetRange {
-            motion.startRange(from: previousRange)
-        } else if changedData || !animate {
-            motion.clearRange()
-        }
-        syncTargets(animate: animate)
+        visibleMask = ChartInteractiveModel.visibility(s.chartVisible, overrideIDs: interactiveVisibleOverride, series: nextData.series)
+        if change.reveal { animateTransition() }
+        change.configureMotion(&motion, previous: previousRange, target: targetRange, pie: pieZoom != nil)
+        syncTargets(animate: change.animate)
         autoreleasepool { renderNow() }
     }
 
     func updateRange(_ value: Value) {
-        guard value != configuredRange else { return }
-        configuredRange = value
         let previous = effectiveRange
-        selection.configure(ChartRange.parse(value, minRange: options.minRange), zoomed: options.zoomed, changedData: false)
-        guard pieZoom == nil, previous != targetRange else { return }
-        let animate = hasRenderedOnce && options.animated && !ChartLayer.reduceMotion()
+        guard ChartInteractiveModel.updateRange(value, configured: &configuredRange, previous: previous, selection: &selection,
+                                                options: options, pie: pieZoom != nil) else { return }
+        let animate = ChartInteractiveModel.animates(options, rendered: hasRenderedOnce, reduceMotion: ChartLayer.reduceMotion())
         if animate { motion.startRange(from: previous) }
         syncTargets(animate: animate)
         renderNow()
     }
 
     func applyInteractiveRange(_ newRange: ClosedRange<Double>, dragging: Bool = false) {
-        guard newRange != targetRange || motion.range != nil else { return }
-        motion.clearRange()
-        if pieZoom != nil {
-            pieZoom?.range = newRange
-            clearHover()
-        } else {
-            selection.select(newRange)
-        }
-        let dragPlot = dragging && effectiveType != .pie && hasRenderedOnce && !options.loading && options.error.isEmpty
-        syncTargets(animate: !dragPlot && hasRenderedOnce && options.animated && !ChartLayer.reduceMotion(), syncWeights: false)
-        if dragPlot {
+        guard let change = ChartInteractiveModel.applyInteractiveRange(
+            newRange, target: targetRange, motion: &motion, pieZoom: &pieZoom, selection: &selection, dragging: dragging,
+            type: effectiveType, rendered: hasRenderedOnce, options: options, reduceMotion: ChartLayer.reduceMotion()
+        ) else { return }
+        if change.clearHover { clearHover() }
+        syncTargets(animate: change.animate, syncWeights: false)
+        if change.dragPlot {
             renderPlot(plotRect: plotRect(), offMain: true)
         } else {
             renderNow()
@@ -314,9 +275,8 @@ final class ChartLayer: LoomLayer {
     }
 
     func applyInteractiveVisible(_ ids: [String]) {
-        interactiveVisibleOverride = ids
-        visibleMask = ChartVisibility.parse(.list(ids.map { .string($0) }), series: data.series)
-        syncTargets(animate: hasRenderedOnce && options.animated && !ChartLayer.reduceMotion())
+        visibleMask = ChartInteractiveModel.applyInteractiveVisible(ids, overrideIDs: &interactiveVisibleOverride, series: data.series)
+        syncTargets(animate: ChartInteractiveModel.animates(options, rendered: hasRenderedOnce, reduceMotion: ChartLayer.reduceMotion()))
         renderNow()
     }
 
@@ -748,8 +708,8 @@ final class ChartLayer: LoomLayer {
 
     private func updateYAxis(_ axis: YAxisKey) {
         let pr = axis.plotRect
-        let usesBarGrid = ChartAxisLayout.usesBarGrid(type: axis.type, dualAxis: axis.dualAxis)
-        let gridColor = usesBarGrid ? palette.barGridLine : palette.gridLine
+        let paint = ChartAxisPaint(type: axis.type, dualAxis: axis.dualAxis, seriesCount: seriesColors.count)
+        let gridColor = palette[paint.grid]
         let active = ChartAxisLayout.activeGridTicks(
             leftTicks: axis.leftTicks,
             leftRange: axis.left,
@@ -773,11 +733,11 @@ final class ChartLayer: LoomLayer {
         }
         for i in grid.lines.count..<gridLayers.count { gridLayers[i].isHidden = true }
         baselineLayer.isHidden = false
-        baselineLayer.backgroundColor = usesBarGrid ? palette.barGridLine : palette.baseLine
+        baselineLayer.backgroundColor = palette[paint.baseline]
         baselineLayer.frame = grid.baseline
 
-        let leftColor = axis.dualAxis ? seriesColors.first ?? palette.secondary : palette.secondary
-        let rightColor = axis.dualAxis && seriesColors.count >= 2 ? seriesColors[1] : palette.secondary
+        let leftColor = paint.leftSeries.map { seriesColors[$0] } ?? palette.secondary
+        let rightColor = paint.rightSeries.map { seriesColors[$0] } ?? palette.secondary
         updateVerticalTickLayers(&leftTickLayers, ticks: axis.leftTicks, range: axis.left, color: leftColor, currency: axis.currency, plotRect: pr, scale: axis.scale, rightAligned: false)
         updateVerticalTickLayers(&rightTickLayers, ticks: axis.rightTicks, range: axis.right ?? axis.left, color: rightColor, currency: "", plotRect: pr, scale: axis.scale, rightAligned: true)
     }

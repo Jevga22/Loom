@@ -331,15 +331,15 @@ final class FramePacingTests: XCTestCase {
         let clock = try XCTUnwrap(view.frameClock)
         LoomFramePacing.mode = .fixed(60)
         let high = Float(view.window?.screen?.maximumFramesPerSecond ?? 60) >= LoomFramePacing.pacedScreenRate
-        XCTAssertEqual(clock.frameRateRange, high ? LoomFrameClock.steadyRange(60) : .default)
+        XCTAssertEqual(clock.ratePreference, high ? LoomFrameRatePreference.steady(60) : nil)
         LoomFramePacing.mode = .native
-        let full = LoomFrameClock.fastRange(screenRate: Float(view.window?.screen?.maximumFramesPerSecond ?? 60), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled) ?? .default
-        XCTAssertEqual(clock.frameRateRange, full)
+        let full = LoomFrameRatePreference.fast(screenRate: Float(view.window?.screen?.maximumFramesPerSecond ?? 60), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        XCTAssertEqual(clock.ratePreference, full)
         LoomFramePacing.mode = .auto
         LoomFramePacing.systemCapped = true
-        XCTAssertEqual(clock.frameRateRange, high ? LoomFrameClock.steadyRange(60) : .default)
+        XCTAssertEqual(clock.ratePreference, high ? LoomFrameRatePreference.steady(60) : nil)
         LoomFramePacing.systemCapped = false
-        if !ProcessInfo.processInfo.isLowPowerModeEnabled { XCTAssertEqual(clock.frameRateRange, full) }
+        if !ProcessInfo.processInfo.isLowPowerModeEnabled { XCTAssertEqual(clock.ratePreference, full) }
     }
 
     func testHalvedClockCapsUnboundedSubscribersButNotSlowOnes() throws {
@@ -349,10 +349,10 @@ final class FramePacingTests: XCTestCase {
         let high = Float(view.window?.screen?.maximumFramesPerSecond ?? 60) >= LoomFramePacing.pacedScreenRate
         LoomFramePacing.mode = .fixed(60)
         let stopUnbounded = clock.add(maxFps: 0) { _ in }
-        XCTAssertEqual(clock.frameRateRange, high ? CAFrameRateRange(minimum: 10, maximum: 60, preferred: 60) : .default)
+        XCTAssertEqual(clock.ratePreference, high ? LoomFrameRatePreference(minimum: 10, maximum: 60, preferred: 60) : nil)
         stopUnbounded()
         let stopSlow = clock.add(maxFps: 30) { _ in }
-        XCTAssertEqual(clock.frameRateRange, CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30))
+        XCTAssertEqual(clock.ratePreference, LoomFrameRatePreference(minimum: 10, maximum: 30, preferred: 30))
         stopSlow()
     }
 

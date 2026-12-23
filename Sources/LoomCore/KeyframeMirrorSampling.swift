@@ -1,5 +1,4 @@
 import Foundation
-import LoomCore
 
 public enum LoomKeyframeMirrorSampling {
     public static let keyPrefix = "loom.mirror."

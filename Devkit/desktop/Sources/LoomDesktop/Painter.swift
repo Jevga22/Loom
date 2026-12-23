@@ -7,7 +7,9 @@ final class Painter {
     let type: Typesetter
     let images: Images
     let animations: Animations
+    let tilts: PointerTilts
     var palette: Palette { type.palette }
+    var scale: CGFloat = 1
     var time = 0.0 {
         didSet {
             active = loom_host_active()
@@ -53,6 +55,7 @@ final class Painter {
         self.type = type
         self.images = images
         animations = Animations(document)
+        tilts = PointerTilts(document)
     }
 
     func again(_ seconds: Double) { wake = min(wake ?? seconds, seconds) }
@@ -61,6 +64,7 @@ final class Painter {
         wake = nil
         presses.removeSettled(at: time)
         animations.begin(at: time, size: size)
+        tilts.begin(at: time, reducesMotion: reducesMotion)
         animations.reordered = reorder.flatMap { $0.isLifted ? $0.container : nil }
         turn &+= 1
         let bounds = CGRect(origin: .zero, size: size)
@@ -172,6 +176,11 @@ final class Painter {
         var c = canvas
         let shown = animated(e), swipe = swipes.swipe(e)
         c.alpha *= shown?.opacity ?? look.opacity
+        let tilt = tilts.tilt(e, palette, type.generation)
+        if let tilt {
+            if tilt.moving { again(1.0 / 60) }
+            guard tilt.visible else { return }
+        }
         var beside = c
         if pressed === e, e.style.pressOpacity < 1, !PressScales.replacesDimming(e), !answersWithGlass(e) { c.alpha *= Double(e.style.pressOpacity) }
         guard c.alpha > 0.001 else { return }
@@ -190,12 +199,14 @@ final class Painter {
             c.pressFactor *= press.scale
             if press.isMoving { again(1.0 / 60) }
         }
+        if let matrix = tilt?.matrix { c.t = matrix.then(c.t) }
         let resting = c.t
         if !swells.isEmpty, let press = pressState(e) { c.t = Self.swell(press.scale, frame.size).then(c.t) }
         let bounds = CGRect(origin: .zero, size: frame.size)
         let area = c.t.area(bounds), leaf = e.children.isEmpty
         if (look.clips || leaf) && !area.touches(visible, within: 60) { return }
         let radii = e.kind == .circle ? look.radii(e, frame.size) : shown?.radii.clamped(frame.size) ?? look.radii(e, frame.size)
+        if let color = tilt?.color { c.fill(bounds, radii, color) }
         switch look.surface {
         case _ where shown != nil: box(e, c, bounds, radii, shown, resting: resting)
         case .none: break

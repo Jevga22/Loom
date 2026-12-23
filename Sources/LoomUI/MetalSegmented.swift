@@ -1,5 +1,4 @@
 import AppKit
-import CoreText
 import IOSurface
 import LoomCore
 import Metal

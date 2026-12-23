@@ -54,6 +54,14 @@ struct ChartPalette {
         self.skeletonShine = LoomTheme.rgb(colors.skeletonShine)
     }
 
+    subscript(line: ChartAxisLine) -> CGColor {
+        switch line {
+        case .grid: return gridLine
+        case .barGrid: return barGridLine
+        case .baseline: return baseLine
+        }
+    }
+
     func seriesColor(_ s: ChartSeries, index: Int, theme: LoomTheme) -> CGColor {
         if isDark, let dark = s.darkColor, let c = theme.colorOrNil(dark) { return c }
         if let light = s.color, let c = theme.colorOrNil(light) { return c }
@@ -142,11 +150,9 @@ enum ChartTextCache {
         var descent: CGFloat = 0
         var leading: CGFloat = 0
         let rawW = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
-        let iconLead: CGFloat = currencyIcon.isEmpty ? 0 : 11
-        let ptW = ceil(rawW + iconLead + 2)
-        let ptH = ceil(ascent + descent + 2)
-        let pw = Int(ceil(ptW * s))
-        let ph = Int(ceil(ptH * s))
+        let layout = ChartAxisLabelLayout(textSize: CGSize(width: rawW, height: ascent + descent), hasIcon: !currencyIcon.isEmpty)
+        let pw = Int(ceil(layout.size.width * s))
+        let ph = Int(ceil(layout.size.height * s))
         guard pw > 0, ph > 0, let bitmap = LoomBitmap(width: pw, height: ph, space: space) else { return nil }
         let ctx = bitmap.context
         ctx.translateBy(x: 0, y: CGFloat(ph))
@@ -155,12 +161,12 @@ enum ChartTextCache {
         ctx.setShouldSmoothFonts(true)
 
         if !currencyIcon.isEmpty {
-            drawCurrencyIcon(currencyIcon, in: ctx, origin: CGPoint(x: 0.5, y: (ptH - 8) * 0.5), color: color)
+            drawCurrencyIcon(currencyIcon, in: ctx, origin: layout.iconOrigin, color: color)
         }
-        draw(line, in: ctx, at: CGPoint(x: iconLead + 0.5, y: ceil(ascent) + 0.5))
+        draw(line, in: ctx, at: CGPoint(x: layout.textX, y: ceil(ascent) + 0.5))
 
         guard let img = bitmap.makeImage() else { return nil }
-        let out = (img, CGSize(width: ptW, height: ptH))
+        let out = (img, layout.size)
         if images.count > 1024 { images.removeAll(keepingCapacity: true) }
         images[key] = out
         return out
@@ -211,27 +217,9 @@ enum ChartTextCache {
     }
 }
 
-enum ChartSiblings {
+extension ChartSiblings {
     static func find(from element: Element) -> (chart: ChartLayer?, preview: ChartPreviewLayer?, legend: ChartLegendLayer?) {
-        var container = element.parent
-        while let p = container, p.kind.isTransparent { container = p.parent }
-        guard let parent = container else { return (nil, nil, nil) }
-        var chart: ChartLayer?
-        var preview: ChartPreviewLayer?
-        var legend: ChartLegendLayer?
-        func visit(_ node: Element) {
-            if node.kind.isTransparent {
-                for c in node.children { visit(c) }
-                return
-            }
-            switch node.kind {
-            case .chart: if chart == nil { chart = node.renderObject as? ChartLayer }
-            case .chartPreview: if preview == nil { preview = node.renderObject as? ChartPreviewLayer }
-            case .chartLegend: if legend == nil { legend = node.renderObject as? ChartLegendLayer }
-            default: break
-            }
-        }
-        for c in parent.children { visit(c) }
-        return (chart, preview, legend)
+        find(from: element, chartLayer: { $0.renderObject as? ChartLayer }, previewLayer: { $0.renderObject as? ChartPreviewLayer },
+             legendLayer: { $0.renderObject as? ChartLegendLayer })
     }
 }

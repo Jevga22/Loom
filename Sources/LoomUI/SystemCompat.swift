@@ -109,9 +109,7 @@ public extension ProcessInfo {
 
 public extension NSScreen {
     var loomMaximumFramesPerSecond: Int {
-        if let rate = LoomFrameClock.benchRate { return rate }
-        if #available(macOS 12.0, *) { return maximumFramesPerSecond }
-        return 60
+        LoomFrameClock.benchRate ?? frameRate
     }
 }
 
@@ -328,4 +326,35 @@ extension LoomSymbolStyle {
         return size
     }
 
+}
+
+extension LoomHapticKind {
+    var feedbackPattern: NSHapticFeedbackManager.FeedbackPattern {
+        switch self {
+        case .generic: return .generic
+        case .alignment: return .alignment
+        case .levelChange: return .levelChange
+        }
+    }
+}
+
+extension LoomHapticTiming {
+    var performanceTime: NSHapticFeedbackManager.PerformanceTime {
+        switch self {
+        case .now: return .now
+        case .drawCompleted: return .drawCompleted
+        }
+    }
+}
+
+public final class LoomSystemHapticPerformer: LoomHapticPerformer {
+    public init() {}
+
+    public func perform(_ kind: LoomHapticKind, timing: LoomHapticTiming) {
+        NSHapticFeedbackManager.defaultPerformer.perform(kind.feedbackPattern, performanceTime: timing.performanceTime)
+    }
+}
+
+enum LoomApplicationActivity {
+    static var isActive: Bool { NSApplication.shared.isActive }
 }

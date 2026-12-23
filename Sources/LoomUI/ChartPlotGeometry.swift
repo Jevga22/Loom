@@ -14,7 +14,7 @@ enum CoreGraphicsChartPaths: ChartPathBuilder {
     }
 
     static func outline(_ line: CGPath, step: Bool) -> CGPath {
-        line.copy(strokingWithWidth: 2, lineCap: step ? .butt : .round,
+        line.copy(strokingWithWidth: ChartSeriesPaint.lineWidth, lineCap: step ? .butt : .round,
                   lineJoin: step ? .miter : .round, miterLimit: 10)
     }
 
@@ -46,9 +46,8 @@ extension ChartPlotLayout where Builder == CoreGraphicsChartPaths {
         let ctx = bitmap.context
         ctx.translateBy(x: 0, y: height)
         ctx.scaleBy(x: input.scale, y: -input.scale)
-        let step = input.type == .step
-        ctx.setLineWidth(step ? 2 : 1)
-        ctx.setLineJoin(step ? .miter : .round)
+        ctx.setLineWidth(ChartSeriesPaint.previewLineWidth(input.type))
+        ctx.setLineJoin(input.type == .step ? .miter : .round)
         for part in makePaths(input) {
             ctx.addPath(part.path)
             if part.stroke {

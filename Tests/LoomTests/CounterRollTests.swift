@@ -28,6 +28,30 @@ final class CounterRollTests: XCTestCase {
         XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments("COVID-19", count: "19")), 19)
     }
 
+    func testLocalizedCountsKeepTheirGlyphsAndRollLikeASCIIDigits() throws {
+        for (high, low) in [("\u{661}\u{663}", "\u{661}\u{662}"), ("\u{6f1}\u{6f3}", "\u{6f1}\u{6f2}"), ("\u{ff11}\u{ff13}", "\u{ff11}\u{ff12}")] {
+            let count = LoomCounterText.segments("Items: \(low)!", count: low)
+            XCTAssertEqual(count.map(\.numeric), [false, true, true, false])
+            XCTAssertEqual(LoomCounterText.numericValue(count), 12)
+            var label = LoomCounterRoll(try line("Items: \(high)!", count: high))
+            label.change(to: try line("Items: \(low)!", count: low), reversed: false, at: 0)
+            XCTAssertLessThan(try XCTUnwrap(moving(label, at: middle).last).pose.offset, 0)
+            for (from, to, sign) in [(high, low, -1.0), (low, high, 1.0)] {
+                let animation = try roll(from, to)
+                let glyphs = moving(animation, at: middle)
+                XCTAssertEqual(glyphs.map(\.text), [String(from.suffix(1)), String(to.suffix(1))])
+                XCTAssertGreaterThan(try XCTUnwrap(glyphs.last).pose.offset * sign, 0)
+                XCTAssertEqual(animation.glyphs(at: finish).map(\.text).joined(), to)
+            }
+        }
+        let mixed = "\u{2212}\u{967},2\u{663}"
+        XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments(mixed, count: mixed)), -123)
+        let long = String(repeating: "\u{660}", count: 17) + "42"
+        XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments(long, count: long)), 4)
+        let symbols = "\u{b2}\u{2460}1\u{fe0f}\u{20e3}"
+        XCTAssertFalse(LoomCounterText.segments(symbols, count: symbols).contains(where: \.numeric))
+    }
+
     func testMatchKeepsTheEndsAndPairsTheRestFromTheRight() {
         let grow = LoomCounterText.Match(["9", "9"], ["1", "0", "0"])
         XCTAssertEqual(grow.replaced, [1: 0, 2: 1])

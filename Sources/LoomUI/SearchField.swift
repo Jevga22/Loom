@@ -2,15 +2,7 @@ import AppKit
 import LoomCore
 
 final class LoomSearchFieldControl: LoomNativeTextInput, LoomHostFramedControl {
-    private struct Key: Equatable {
-        var background: CGColor
-        var text: CGColor
-        var placeholder: CGColor
-        var icon: CGColor?
-        var tint: CGColor?
-        var isDark: Bool
-        var title: String
-    }
+    private typealias Key = LoomSearchStyleKey<CGColor>
 
     let search: LoomSearchField
     let view: NSView

@@ -141,15 +141,15 @@ final class EffectsTests: XCTestCase {
         XCTAssertEqual(shape.lineWidth, 2)
         XCTAssertNil(l.backgroundColor)
         XCTAssertEqual(l.borderWidth, 0)
-        XCTAssertNotNil(LoomEffects.path("m1 1 h4 v4 c0 1 1 1 1 0 q1 1 2 0 z"))
-        XCTAssertNil(LoomEffects.path("M0 0 X3"))
+        XCTAssertNotNil(LoomPathData.path("m1 1 h4 v4 c0 1 1 1 1 0 q1 1 2 0 z"))
+        XCTAssertNil(LoomPathData.path("M0 0 X3"))
         _ = window
     }
 
     func testPathDataFollowsSVGForSmoothCurvesArcsAndClose() throws {
         func same(_ a: String, _ b: String, file: StaticString = #filePath, line: UInt = #line) throws {
-            let x = try XCTUnwrap(LoomEffects.parsePath(a), a, file: file, line: line)
-            let y = try XCTUnwrap(LoomEffects.parsePath(b), b, file: file, line: line)
+            let x = try XCTUnwrap(LoomPathData.parsePath(a), a, file: file, line: line)
+            let y = try XCTUnwrap(LoomPathData.parsePath(b), b, file: file, line: line)
             XCTAssertEqual(x, y, "\(a) vs \(b)", file: file, line: line)
         }
         try same("M0 0 C10 0 20 10 20 20 S30 40 40 40", "M0 0 C10 0 20 10 20 20 C20 30 30 40 40 40")
@@ -164,28 +164,28 @@ final class EffectsTests: XCTestCase {
         try same("M0 0a10 10 0 0120 0", "M0 0 a10 10 0 0 1 20 0")
         try same("M0 0 A0 10 0 0 1 20 0", "M0 0 L20 0")
 
-        let half = try XCTUnwrap(LoomEffects.parsePath("M0 0 A10 10 0 0 1 20 0"))
+        let half = try XCTUnwrap(LoomPathData.parsePath("M0 0 A10 10 0 0 1 20 0"))
         let box = half.boundingBoxOfPath
         XCTAssertEqual(box.minX, 0, accuracy: 0.01)
         XCTAssertEqual(box.maxX, 20, accuracy: 0.01)
         XCTAssertEqual(box.minY, -10, accuracy: 0.05)
         XCTAssertEqual(box.maxY, 0, accuracy: 0.01)
         XCTAssertEqual(half.currentPoint.x, 20, accuracy: 1e-9)
-        let other = try XCTUnwrap(LoomEffects.parsePath("M0 0 A10 10 0 0 0 20 0")).boundingBoxOfPath
+        let other = try XCTUnwrap(LoomPathData.parsePath("M0 0 A10 10 0 0 0 20 0")).boundingBoxOfPath
         XCTAssertEqual(other.maxY, 10, accuracy: 0.05)
-        let scaled = try XCTUnwrap(LoomEffects.parsePath("M0 0 A1 1 0 0 1 20 0")).boundingBoxOfPath
+        let scaled = try XCTUnwrap(LoomPathData.parsePath("M0 0 A1 1 0 0 1 20 0")).boundingBoxOfPath
         XCTAssertEqual(scaled.minY, -10, accuracy: 0.05)
-        let large = try XCTUnwrap(LoomEffects.parsePath("M0 0 A20 20 0 1 1 20 0")).boundingBoxOfPath
+        let large = try XCTUnwrap(LoomPathData.parsePath("M0 0 A20 20 0 1 1 20 0")).boundingBoxOfPath
         XCTAssertGreaterThan(large.height, 30)
-        let rotated = try XCTUnwrap(LoomEffects.parsePath("M0 0 A20 10 90 0 1 0 40")).boundingBoxOfPath
+        let rotated = try XCTUnwrap(LoomPathData.parsePath("M0 0 A20 10 90 0 1 0 40")).boundingBoxOfPath
         XCTAssertEqual(rotated.width, 10, accuracy: 0.05)
         XCTAssertEqual(rotated.height, 40, accuracy: 0.05)
 
-        XCTAssertNil(LoomEffects.parsePath("L10 10"))
-        XCTAssertNil(LoomEffects.parsePath("M0 0 Z 5"))
-        XCTAssertNil(LoomEffects.parsePath("M0 0 A10 10 0 2 1 20 0"))
-        XCTAssertNil(LoomEffects.parsePath("M0 0 L"))
-        XCTAssertNil(LoomEffects.parsePath("5 5"))
+        XCTAssertNil(LoomPathData.parsePath("L10 10"))
+        XCTAssertNil(LoomPathData.parsePath("M0 0 Z 5"))
+        XCTAssertNil(LoomPathData.parsePath("M0 0 A10 10 0 2 1 20 0"))
+        XCTAssertNil(LoomPathData.parsePath("M0 0 L"))
+        XCTAssertNil(LoomPathData.parsePath("5 5"))
     }
 
     func testPathViewsCompileAndDrawArcsAndSmoothCurves() throws {

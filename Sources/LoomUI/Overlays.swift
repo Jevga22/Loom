@@ -236,7 +236,6 @@ public final class LoomOverlayWindow {
         for record in borrowed.reversed() { giveBack(record.view) }
         for mirror in view.keyframeMirrors {
             if let target = mirror.target { view.stopMirroringKeyframes(onto: target) }
-            if let layer = mirror.layer { view.stopMirroringKeyframes(onto: layer) }
         }
         window.orderOut(nil)
         window.contentView = nil

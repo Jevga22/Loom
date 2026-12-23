@@ -406,7 +406,7 @@ enum LoomNativeFollow {
 
     private static func transform(_ copy: CAPropertyAnimation, source: CALayer, geometry g: Geometry) -> [(String, CAAnimation)] {
         if let keyframes = copy as? CAKeyframeAnimation, keyframes.value(forKey: LoomKeyframeGeometry.marker) as? Bool == true {
-            return LoomKeyframeGeometry.mirror(keyframes, source: source, geometry: g)
+            return LoomKeyframeGeometry.mirror(keyframes, source: source, scale: CGSize(width: g.sx, height: g.sy), pivot: g.pivot)
         }
         guard let basic = copy as? CABasicAnimation, let from = (basic.fromValue as? NSValue)?.caTransform3DValue else { return [] }
         let to = (basic.toValue as? NSValue)?.caTransform3DValue ?? source.transform
@@ -898,5 +898,13 @@ extension LoomView {
         CATransaction.setDisableActions(true)
         layer.transform = transform
         CATransaction.commit()
+    }
+}
+
+extension LoomView {
+    func syncKeyframeMask(_ view: NSView, _ e: Element, detached: CAShapeLayer?) {
+        guard let source = e.renderObject as? LoomLayer, let mask = LoomKeyframeGeometry.mask(of: source),
+              source.keyframes?.lists["maskRect"] != nil, let layer = view.layer else { return }
+        LoomKeyframeGeometry.syncMask(from: mask, to: layer, flips: view.isFlipped != isFlipped, detached: detached)
     }
 }

@@ -15,7 +15,7 @@ final class MaskOutlineTests: XCTestCase {
 
     func testTheOutlinesOfEveryWidthAreOneFilledShape() throws {
         let (view, mask) = try stage("outline: [wide, 1.3], join: \"round\", cap: \"round\", fillRule: \"evenOdd\"")
-        let source = try XCTUnwrap(LoomEffects.path(data))
+        let source = try XCTUnwrap(LoomPathData.path(data))
         func expected(_ widths: [CGFloat]) -> CGPath {
             let path = CGMutablePath()
             for width in widths { path.addPath(source.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10)) }
@@ -35,7 +35,7 @@ final class MaskOutlineTests: XCTestCase {
 
     func testAMaskWithoutAnOutlineIsUnchanged() throws {
         let (_, mask) = try stage("stroke: 3, outline: nil, cap: \"round\"")
-        XCTAssertEqual(mask.path, LoomEffects.path(data))
+        XCTAssertEqual(mask.path, LoomPathData.path(data))
         XCTAssertEqual(mask.lineWidth, 3)
         XCTAssertNil(mask.fillColor)
     }

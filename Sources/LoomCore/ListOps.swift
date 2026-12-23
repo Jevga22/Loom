@@ -64,10 +64,31 @@ enum ResolvedListOp {
 }
 
 struct PendingListOpBatch {
+    struct ListReconciliation {
+        let element: ElementLink
+        let applied: Int
+        let items: [Value]?
+    }
+
     let oldCount: Int
     var ops: [ResolvedListOp]
     var structural: Bool
     var rekeyedLists: Set<ObjectIdentifier>
+    var reconciledLists: [ObjectIdentifier: ListReconciliation] = [:]
+    var activeItems: [Value]?
+
+    var hasReconciledLists: Bool {
+        reconciledLists.values.contains { $0.element.element != nil }
+    }
+
+    mutating func recordReconciliation(of list: Element, items: [Value]? = nil) {
+        reconciledLists[ObjectIdentifier(list)] = ListReconciliation(element: list.link, applied: ops.count, items: items)
+    }
+
+    func reconciliation(of list: Element) -> ListReconciliation? {
+        guard let reconciliation = reconciledLists[ObjectIdentifier(list)], reconciliation.element.element === list else { return nil }
+        return reconciliation
+    }
 }
 
 enum ListKeyExtractor: Hashable {

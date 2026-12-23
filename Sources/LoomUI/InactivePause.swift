@@ -41,7 +41,7 @@ extension LoomView {
         inactivePaused = false
         renderer.collectsCreated = false
         renderer.createdSincePause.removeAll()
-        for layer in inactivePausedLayers.allObjects { LoomView.resume(layer) }
+        for layer in inactivePausedLayers.allObjects { layer.resumeAnimations() }
         inactivePausedLayers.removeAllObjects()
     }
 
@@ -81,7 +81,7 @@ extension LoomView {
             if layer.speed == 0 {
                 if inactivePausedLayers.contains(layer) { return }
             } else if LoomView.repeatsForever(layer, keys: keys) {
-                LoomView.pause(layer)
+                layer.pauseAnimations()
                 inactivePausedLayers.add(layer)
                 return
             }
@@ -103,39 +103,5 @@ extension LoomView {
 
     private static func repeatsForever(_ a: CAAnimation) -> Bool {
         LoomInactivePausePolicy.repeatsForever(repeatCount: a.repeatCount, repeatDuration: a.repeatDuration)
-    }
-
-    private static let pausedSpeedKey = "loomPausedSpeed"
-
-    static func pause(_ layer: CALayer) {
-        let now = layer.convertTime(CACurrentMediaTime(), from: nil)
-        layer.setValue(NSNumber(value: layer.speed), forKey: pausedSpeedKey)
-        layer.speed = 0
-        layer.timeOffset = now
-    }
-
-    static func resume(_ layer: CALayer) {
-        guard layer.speed == 0 else { return }
-        let paused = layer.timeOffset
-        let speed = restoredSpeed(layer)
-        layer.speed = 1
-        layer.timeOffset = 0
-        layer.beginTime = 0
-        let now = layer.convertTime(CACurrentMediaTime(), from: nil)
-        layer.speed = speed
-        layer.beginTime = LoomInactivePausePolicy.resumedBeginTime(now: now, pausedOffset: paused, speed: speed)
-    }
-
-    static func reset(_ layer: CALayer) {
-        guard layer.speed == 0 else { return }
-        layer.speed = restoredSpeed(layer)
-        layer.timeOffset = 0
-        layer.beginTime = 0
-    }
-
-    private static func restoredSpeed(_ layer: CALayer) -> Float {
-        let speed = (layer.value(forKey: pausedSpeedKey) as? NSNumber)?.floatValue
-        layer.setValue(nil, forKey: pausedSpeedKey)
-        return LoomInactivePausePolicy.restoredSpeed(speed)
     }
 }

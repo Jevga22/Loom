@@ -1,32 +1,5 @@
-import AppKit
+import Foundation
 import LoomCore
-
-extension LoomHapticKind {
-    var feedbackPattern: NSHapticFeedbackManager.FeedbackPattern {
-        switch self {
-        case .generic: return .generic
-        case .alignment: return .alignment
-        case .levelChange: return .levelChange
-        }
-    }
-}
-
-extension LoomHapticTiming {
-    var performanceTime: NSHapticFeedbackManager.PerformanceTime {
-        switch self {
-        case .now: return .now
-        case .drawCompleted: return .drawCompleted
-        }
-    }
-}
-
-public final class LoomSystemHapticPerformer: LoomHapticPerformer {
-    public init() {}
-
-    public func perform(_ kind: LoomHapticKind, timing: LoomHapticTiming) {
-        NSHapticFeedbackManager.defaultPerformer.perform(kind.feedbackPattern, performanceTime: timing.performanceTime)
-    }
-}
 
 final class LoomHapticState {
     var gate: LoomHapticGate
@@ -61,7 +34,7 @@ public enum LoomHaptics {
 
     static func isPresented(_ view: LoomView) -> Bool {
         if let presentedOverride { return presentedOverride }
-        return NSApplication.shared.isActive && view.loomIsVisible
+        return LoomApplicationActivity.isActive && view.loomIsVisible
     }
 }
 

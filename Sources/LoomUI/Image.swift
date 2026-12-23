@@ -151,3 +151,13 @@ public protocol LoomInlineMedia: AnyObject {
 public extension LoomInlineMedia {
     func hosted(in view: NSView?) {}
 }
+
+extension LoomCornerRadii {
+    init(_ options: LoomImageOptions) {
+        self.init()
+        topLeading = options.topLeft
+        topTrailing = options.topRight
+        bottomLeading = options.bottomLeft
+        bottomTrailing = options.bottomRight
+    }
+}

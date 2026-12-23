@@ -98,17 +98,17 @@ final class GlassOutlineTests: XCTestCase {
 
     func testParsedPathsAreSharedForTheSameDataAndLongDataIsNotKept() throws {
         let data = "M0 0 L100 0 L100 30 L60 30 L50 40 L40 30 L0 30 Z"
-        let first = try XCTUnwrap(LoomEffects.path(data))
-        let second = try XCTUnwrap(LoomEffects.path(data))
+        let first = try XCTUnwrap(LoomPathData.path(data))
+        let second = try XCTUnwrap(LoomPathData.path(data))
         XCTAssertTrue(first === second)
         XCTAssertEqual(first.boundingBoxOfPath, CGRect(x: 0, y: 0, width: 100, height: 40))
-        let other = try XCTUnwrap(LoomEffects.path("M0 0 L10 0 L10 10 Z"))
+        let other = try XCTUnwrap(LoomPathData.path("M0 0 L10 0 L10 10 Z"))
         XCTAssertFalse(other === first)
-        let long = "M0 0" + String(repeating: " L1 1", count: LoomEffects.parsedPathMaxBytes / 5 + 1)
-        let longFirst = try XCTUnwrap(LoomEffects.path(long))
-        let longSecond = try XCTUnwrap(LoomEffects.path(long))
+        let long = "M0 0" + String(repeating: " L1 1", count: LoomPathData.parsedPathMaxBytes / 5 + 1)
+        let longFirst = try XCTUnwrap(LoomPathData.path(long))
+        let longSecond = try XCTUnwrap(LoomPathData.path(long))
         XCTAssertFalse(longFirst === longSecond)
-        XCTAssertNil(LoomEffects.path("M0 0 X"))
+        XCTAssertNil(LoomPathData.path("M0 0 X"))
     }
 }
 

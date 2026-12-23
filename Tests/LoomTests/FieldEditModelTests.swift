@@ -190,6 +190,135 @@ final class FieldEditModelTests: XCTestCase {
         }
     }
 
+    func testMovingTheComposingRegionBeforeRejectedDraftReplacesCommittedText() {
+        var editor = LoomFieldEditor(text: "12", limit: 2, sessionID: 1)
+        editor.edit.allow = "[0-9]"
+        XCTAssertFalse(editor.setComposingText("x", newCursorPosition: 1, session: 1).committed)
+        XCTAssertEqual(editor.text, "12x")
+
+        XCTAssertFalse(editor.setComposingRegion(utf16Start: 0, utf16End: 2, session: 1).committed)
+        XCTAssertEqual(editor.text, "12")
+        XCTAssertEqual(editor.markedText, "12")
+        XCTAssertEqual(editor.commitCount, 0)
+        XCTAssertEqual(editor.edit.undoDepth, 0)
+
+        XCTAssertTrue(editor.commitText("3", newCursorPosition: 1, session: 1).committed)
+        XCTAssertEqual(editor.text, "3")
+        XCTAssertNil(editor.marked)
+        XCTAssertEqual(editor.commitCount, 1)
+        XCTAssertEqual(editor.edit.undoDepth, 1)
+        editor.revert()
+        XCTAssertEqual(editor.text, "12")
+        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 2, end: 2))
+    }
+
+    func testMovingTheComposingRegionAfterRejectedDraftTracksUTF16Suffix() {
+        for (start, end, draft) in [(1, 1, "💡x"), (3, 1, "x")] {
+            var editor = LoomFieldEditor(text: "1😀23", limit: 4, sessionID: 1)
+            editor.edit.allow = "[0-9]"
+            editor.setSelection(utf16Start: start, utf16End: end, session: 1)
+            editor.setComposingText(draft, newCursorPosition: 1, session: 1)
+            let suffix = editor.utf16Count - 2
+
+            XCTAssertFalse(editor.setComposingRegion(utf16Start: suffix, utf16End: suffix + 2, session: 1).committed)
+            XCTAssertEqual(editor.text, "1😀23")
+            XCTAssertEqual(editor.utf16Marked, LoomUTF16Range(start: 3, end: 5))
+            XCTAssertEqual(editor.edit.anchor, start)
+            XCTAssertEqual(editor.edit.caret, end)
+
+            XCTAssertTrue(editor.commitText("4", newCursorPosition: 1, session: 1).committed)
+            XCTAssertEqual(editor.text, "1😀4")
+            XCTAssertEqual(editor.edit.undoDepth, 1)
+            editor.revert()
+            XCTAssertEqual(editor.text, "1😀23")
+            XCTAssertEqual(editor.edit.anchor, start)
+            XCTAssertEqual(editor.edit.caret, end)
+        }
+    }
+
+    func testMovingTheComposingRegionAfterExpandingRejectedDraftKeepsThePrefix() {
+        var editor = LoomFieldEditor(text: "12", limit: 2, sessionID: 1)
+        editor.edit.allow = "[0-9]"
+        editor.setComposingText("x", newCursorPosition: 1, session: 1)
+
+        XCTAssertFalse(editor.setComposingRegion(utf16Start: 1, utf16End: 3, session: 1).committed)
+        XCTAssertEqual(editor.markedText, "2x")
+        XCTAssertFalse(editor.setComposingRegion(utf16Start: 0, utf16End: 1, session: 1).committed)
+        XCTAssertEqual(editor.text, "12")
+        XCTAssertEqual(editor.markedText, "1")
+
+        XCTAssertTrue(editor.commitText("3", newCursorPosition: 1, session: 1).committed)
+        XCTAssertEqual(editor.text, "32")
+        XCTAssertEqual(editor.edit.undoDepth, 1)
+        editor.revert()
+        XCTAssertEqual(editor.text, "12")
+        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 2, end: 2))
+    }
+
+    func testMovingTheComposingRegionAfterExpandingRejectedDraftTracksUTF16Suffix() {
+        var editor = LoomFieldEditor(text: "1😀243", limit: 5, sessionID: 1)
+        editor.edit.allow = "[0-9]"
+        editor.setSelection(utf16Start: 1, utf16End: 3, session: 1)
+        editor.setComposingText("x", newCursorPosition: 1, session: 1)
+        XCTAssertEqual(editor.text, "1x243")
+
+        XCTAssertFalse(editor.setComposingRegion(utf16Start: 0, utf16End: 4, session: 1).committed)
+        XCTAssertEqual(editor.markedText, "1x24")
+        XCTAssertFalse(editor.setComposingRegion(utf16Start: 4, utf16End: 5, session: 1).committed)
+        XCTAssertEqual(editor.text, "1😀243")
+        XCTAssertEqual(editor.utf16Marked, LoomUTF16Range(start: 5, end: 6))
+
+        XCTAssertTrue(editor.commitText("5", newCursorPosition: 1, session: 1).committed)
+        XCTAssertEqual(editor.text, "1😀245")
+        editor.revert()
+        XCTAssertEqual(editor.text, "1😀243")
+        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 1, end: 3))
+    }
+
+    func testMovingTheComposingRegionOverPartOfRejectedDraftRestoresSelection() {
+        var editor = LoomFieldEditor(text: "1234", sessionID: 1)
+        editor.edit.allow = "[0-9]"
+        editor.setSelection(utf16Start: 3, utf16End: 1, session: 1)
+        editor.setComposingText("xx", newCursorPosition: 1, session: 1)
+        XCTAssertEqual(editor.text, "1xx4")
+
+        XCTAssertFalse(editor.setComposingRegion(utf16Start: 2, utf16End: 4, session: 1).committed)
+        XCTAssertEqual(editor.text, "1234")
+        XCTAssertNil(editor.marked)
+        XCTAssertEqual(editor.edit.anchor, 3)
+        XCTAssertEqual(editor.edit.caret, 1)
+        XCTAssertEqual(editor.edit.undoDepth, 0)
+    }
+
+    func testMovingTheComposingRegionDoesNotSplitRestoredFlag() {
+        var editor = LoomFieldEditor(text: "1🇧🇷3", sessionID: 1)
+        editor.edit.allow = "[0-9]"
+        editor.setSelection(utf16Start: 0, utf16End: 1, session: 1)
+        editor.setComposingText("🇦", newCursorPosition: 1, session: 1)
+        XCTAssertEqual(editor.text, "🇦🇧🇷3")
+
+        XCTAssertFalse(editor.setComposingRegion(utf16Start: 4, utf16End: 6, session: 1).committed)
+        XCTAssertEqual(editor.text, "1🇧🇷3")
+        XCTAssertNil(editor.marked)
+        XCTAssertEqual(editor.selectedText, "1")
+    }
+
+    func testMovingTheComposingRegionAfterSurroundingDeletionRestoresSelection() {
+        var editor = LoomFieldEditor(text: "12333", limit: 5, sessionID: 1)
+        editor.edit.allow = "[0-9]"
+        editor.setSelection(utf16Start: 2, utf16End: 2, session: 1)
+        editor.setComposingText("x", newCursorPosition: 1, session: 1)
+        editor.setSelection(utf16Start: 6, utf16End: 6, session: 1)
+        editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 1)
+        XCTAssertEqual(editor.text, "12x33")
+
+        XCTAssertFalse(editor.setComposingRegion(utf16Start: 3, utf16End: 4, session: 1).committed)
+        XCTAssertEqual(editor.text, "12333")
+        XCTAssertNil(editor.marked)
+        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 2, end: 2))
+        XCTAssertEqual(editor.edit.undoDepth, 0)
+    }
+
     func testEmojiDeletionPreservesValidGraphemes() {
         var editor = LoomFieldEditor(text: "Hi 👋🏽👨‍👩‍👧‍👦😀", sessionID: 3)
         XCTAssertEqual(editor.text.count, 6)

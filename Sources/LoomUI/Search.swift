@@ -64,7 +64,7 @@ public final class LoomSearchField: NSObject, NSTextViewDelegate {
     private weak var loomPresentation: LoomView?
     private var loomImages: LoomSearchImages?
     private var loomEditor: LoomSearchEditorControl?
-    private var loomFacts: Value = .null
+    private var chrome = LoomSearchChromeState()
     private var loomStateChanging = false
     private var loomEditorPolicy: LoomRuntime?
 
@@ -166,51 +166,23 @@ public final class LoomSearchField: NSObject, NSTextViewDelegate {
         return presentation
     }
 
-    private enum LoomEditorEvent: String {
-        case pointer
-        case accessibility
-        case became
-        case resigned
-        case editingBegan
-        case editingEnded
-        case windowDetached
-        case cancel
-    }
-
-    private func routeLoomEditor(_ event: LoomEditorEvent) -> Bool {
+    private func routeLoomEditor(_ event: LoomSearchEditorEvent) -> Bool {
         guard let policy = loomEditorPolicy else { return false }
-        if policy.handle("searchEditorEvent", [.string(event.rawValue), .bool(state == .focus), .bool(!query.isEmpty),
-                                               .bool(hasTokens), .bool(isResponder)]),
-           case let .record(action)? = policy.value(of: "editorAction") {
-            let animated = action["animated"] == .bool(true)
-            switch action["name"]?.asString {
-            case "activate": change(state: .focus, animated: animated)
-            case "refocus": window?.makeFirstResponder(makeInput())
-            case "dismiss": change(state: .none, animated: animated)
-            case "clear": setString("")
-            default: break
-            }
+        switch event.route(to: policy, model: model, responder: isResponder) {
+        case let .change(state, animated): change(state: state, animated: animated)
+        case .refocus: window?.makeFirstResponder(makeInput())
+        case .clear: setString("")
+        case nil: break
         }
         return true
     }
 
     private func publishLoomChrome(animated: Bool) {
         guard let loomPresentation else { return }
-        let value: Value = .record([
-            "focused": .bool(state == .focus), "leftOriented": .bool(isLeftOriented),
-            "hasText": .bool(!query.isEmpty), "hasTokens": .bool(hasTokens),
-            "loading": .bool(isLoading), "clearHidden": .bool(isClearHidden),
-            "tokensWidth": .double(tokensWidth), "inset": .double(LoomSearchFieldLayout.inset), "leftInset": .double(LoomSearchFieldLayout.inset),
-            "placeholder": .string(loomImages?.placeholder ?? ""),
-            "placeholderW": .double(placeholderSize.width), "placeholderH": .double(placeholderSize.height),
-            "icon": .string(loomImages?.search ?? ""), "iconW": .double(searchImageSize.width),
-            "iconH": .double(searchImageSize.height),
-            "clear": .string(loomImages?.clear ?? ""), "clearW": .double(clearSize.width), "clearH": .double(clearSize.height),
-            "background": .string(LoomSearchImages.color(style.background)), "radius": .double(style.cornerRadius),
-            "spinnerColor": .string(LoomSearchImages.color(style.textColor.native.usingColorSpace(.sRGB)?.cgColor ?? style.textColor)),
-        ])
-        guard value != loomFacts else { return }
-        loomFacts = value
+        guard let value = chrome.update(model: model, layout: layout, isLeftOriented: isLeftOriented,
+                                        placeholder: loomImages?.placeholder ?? "", icon: loomImages?.search ?? "", clear: loomImages?.clear ?? "",
+                                        background: LoomSearchImages.color(style.background), radius: style.cornerRadius,
+                                        spinnerColor: LoomSearchImages.color(style.textColor.native.usingColorSpace(.sRGB)?.cgColor ?? style.textColor)) else { return }
         input?.isHidden = !model.showsText
         _ = loomPresentation.handle("searchChrome", [value, .bool(animated)])
     }
@@ -713,7 +685,7 @@ public final class LoomSearchField: NSObject, NSTextViewDelegate {
         if !input.hasMarkedText(), let storage = input.textStorage {
             LoomWritingDirection.alignParagraphs(storage, around: NSRange(location: 0, length: storage.length))
         }
-        let trimmed = input.string.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+        let trimmed = LoomSearchChromeState.trimmed(input.string)
         if trimmed != input.string {
             setString(trimmed)
             return
@@ -724,27 +696,21 @@ public final class LoomSearchField: NSObject, NSTextViewDelegate {
     }
 
     private func showTypedText() {
-        guard let input else { return }
-        if editorOnly {
+        guard input != nil else { return }
+        switch LoomSearchChromeState.typedText(model, editorOnly: editorOnly, changing: loomStateChanging) {
+        case let .editor(publish):
             layoutInput()
-            if !loomStateChanging { publishLoomChrome(animated: false) }
-            return
-        }
-        let hidden = !input.string.isEmpty
-        if placeholder.isHidden != hidden { placeholder.isHidden = hidden }
-        if state == .none {
-            showUnfocusedText()
-        } else {
+            if publish { publishLoomChrome(animated: false) }
+        case let .focused(hidden):
+            if placeholder.isHidden != hidden { placeholder.isHidden = hidden }
             layoutInput()
+        case let .unfocused(hidden, shown):
+            if placeholder.isHidden != hidden { placeholder.isHidden = hidden }
+            if scroll?.isHidden != !shown { scroll?.isHidden = !shown }
+            clear.opacity = shown ? 1 : 0
+            updateLoading()
+            layoutParts(animated: false)
         }
-    }
-
-    private func showUnfocusedText() {
-        let shown = !isEmpty
-        if scroll?.isHidden != !shown { scroll?.isHidden = !shown }
-        clear.opacity = shown ? 1 : 0
-        updateLoading()
-        layoutParts(animated: false)
     }
 
     public func textViewDidChangeSelection(_ notification: Notification) {

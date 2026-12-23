@@ -48,6 +48,7 @@ thread_local! {
     static ATTEND: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
     static PASTE: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
     static LIFT: Cell<Option<extern "C" fn() -> bool>> = const { Cell::new(None) };
+    static STEP: Cell<Option<extern "C" fn(f32, f32, f32, f32) -> bool>> = const { Cell::new(None) };
     static HOOKS: Cell<Option<Hooks>> = const { Cell::new(None) };
     static PENDING: RefCell<Pending> = RefCell::default();
     static GLIDE: RefCell<Glide> = RefCell::default();
@@ -305,10 +306,30 @@ fn glide(position: gpui::Point<Pixels>, window: &mut Window) {
     }
     window.on_next_frame(|window, cx| {
         let Some(position) = GLIDE_POSITION.take() else { return };
-        let Some((dx, dy)) = GLIDE.with_borrow_mut(|g| g.step(now())) else { return };
-        input(|h| (h.scroll)(position.x.into(), position.y.into(), dx, dy, true));
+        let (x, y) = (position.x.into(), position.y.into());
+        let Some((dx, dy)) = GLIDE.with_borrow_mut(|g| g.step(now())) else {
+            if let Some(step) = STEP.get() {
+                step(x, y, 0., 0.);
+                settle(window, cx);
+            }
+            return;
+        };
+        if dx == 0. && dy == 0. {
+            return glide(position, window);
+        }
+        let moves = STEP.get().map_or_else(
+            || {
+                input(|h| (h.scroll)(x, y, dx, dy, true));
+                true
+            },
+            |step| step(x, y, dx, dy),
+        );
         settle(window, cx);
-        glide(position, window);
+        if moves {
+            glide(position, window);
+        } else {
+            GLIDE.with_borrow_mut(Glide::stop);
+        }
     });
 }
 
@@ -745,6 +766,11 @@ pub fn loom_host_on_paste(paste: extern "C" fn()) {
 }
 
 #[ffi_export]
+pub fn loom_host_on_glide(step: extern "C" fn(f32, f32, f32, f32) -> bool) {
+    STEP.set(Some(step));
+}
+
+#[ffi_export]
 pub fn loom_host_on_lift(lift: extern "C" fn() -> bool) {
     LIFT.set(Some(lift));
 }
@@ -873,6 +899,75 @@ mod tests {
         field::loom_host_field(1, c"a".into(), false, 1, 1, u32::MAX, u32::MAX, 0., 0., 1., 16.);
         assert_eq!(received(&["space", "left"]), [vec![], vec![Received::Key("left", 0)]]);
         field::reset();
+    }
+
+    #[test]
+    fn a_stopped_glide_tells_the_screen_once() {
+        thread_local! {
+            static STEPS: RefCell<Vec<bool>> = RefCell::default();
+        }
+        extern "C" fn step(_: f32, _: f32, dx: f32, dy: f32) -> bool {
+            STEPS.with_borrow_mut(|steps| steps.push(dx != 0. || dy != 0.));
+            true
+        }
+
+        let _guard = media::tests::exclusive();
+        install_hooks(frame, mouse, scroll, key);
+        loom_host_on_glide(step);
+        let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, gpui_platform::current_text_system());
+        let handle = cx.open_window(size(px(480.), px(320.)), screen_view);
+        cx.update_window(handle.into(), |_, window, cx| {
+            let time = now();
+            GLIDE.with_borrow_mut(|g| {
+                g.track(0., -40., time - 0.03);
+                g.track(0., -40., time - 0.02);
+                assert!(g.lift(time - 0.01));
+            });
+            glide(gpui::point(px(30.), px(40.)), window);
+            window.simulate_next_frame(cx);
+            GLIDE.with_borrow_mut(Glide::stop);
+            for _ in 0..3 {
+                window.simulate_next_frame(cx);
+            }
+        })
+        .unwrap();
+        STEP.set(None);
+        assert_eq!(STEPS.take(), [true, false]);
+        forget();
+    }
+
+    #[test]
+    fn a_glide_ends_when_the_screen_has_nothing_left_to_move() {
+        thread_local! {
+            static STEPS: Cell<u32> = const { Cell::new(0) };
+        }
+        extern "C" fn step(_: f32, _: f32, _: f32, _: f32) -> bool {
+            STEPS.set(STEPS.get() + 1);
+            STEPS.get() < 3
+        }
+
+        let _guard = media::tests::exclusive();
+        install_hooks(frame, mouse, scroll, key);
+        loom_host_on_glide(step);
+        let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, gpui_platform::current_text_system());
+        let handle = cx.open_window(size(px(480.), px(320.)), screen_view);
+        cx.update_window(handle.into(), |_, window, cx| {
+            let time = now();
+            GLIDE.with_borrow_mut(|g| {
+                g.track(0., -40., time - 0.02);
+                g.track(0., -40., time - 0.01);
+                assert!(g.lift(time));
+            });
+            glide(gpui::point(px(30.), px(40.)), window);
+            for _ in 0..6 {
+                window.simulate_next_frame(cx);
+            }
+        })
+        .unwrap();
+        STEP.set(None);
+        assert_eq!(STEPS.get(), 3);
+        assert!(!GLIDE.with_borrow(Glide::is_moving));
+        forget();
     }
 
     #[cfg(target_os = "linux")]

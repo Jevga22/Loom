@@ -259,6 +259,417 @@ final class LazyRowRecycleTests: XCTestCase {
         XCTAssertEqual(freshRt.value(of: "name"), .string("new"))
     }
 
+    func testReboundRowReadsStateDuringFlush() throws {
+        let rt = try runtime("""
+        state items = []
+        state draft = "old"
+        state title = "Old title"
+        VStack {
+            ScrollView {
+                List {
+                    for item in items { Text(item) }
+                }
+            }
+            ScrollView {
+                List {
+                    for i in range(24) {
+                        VStack {
+                            Text(title)
+                            TextField("Message", text: $draft)
+                        }
+                    }
+                }
+            }
+        }
+        """)
+        let heights = try list(rt)
+        let rows = try XCTUnwrap(rt.lazyForEaches.dropFirst().first)
+        _ = try XCTUnwrap(rt.realize(rows, row: 0))
+        _ = rt.flush()
+        var rebound: Element?
+        rt.rowHeightHint = { [weak rt] list, _ in
+            if list === heights, rebound == nil, let rt {
+                rt.unrealize(rows, row: 0)
+                rt.set("draft", .string("new"))
+                rebound = rt.realize(rows, row: 1)
+                XCTAssertEqual(rebound.flatMap { self.first(.text, $0) }?.style.text, "New title")
+                XCTAssertEqual(rebound.flatMap { self.first(.textField, $0) }?.style.text, "new")
+            }
+            return nil
+        }
+        rt.set("items", .list([.string("item")]))
+        rt.set("title", .string("New title"))
+        _ = rt.flush()
+        let visible = try XCTUnwrap(rows.lazyRows?[1] ?? nil)
+        XCTAssertTrue(visible === rebound)
+        XCTAssertEqual(first(.text, visible)?.style.text, "New title")
+        XCTAssertEqual(first(.textField, visible)?.style.text, "new")
+    }
+
+    func testReboundRowDoesNotReplayActiveListMove() throws {
+        try verifyActiveListUpdate(parkFirstRow: true)
+    }
+
+    func testFreshRowDoesNotReplayActiveListMove() throws {
+        try verifyActiveListUpdate(parkFirstRow: false)
+    }
+
+    func testFreshEagerListDefersMoveQueuedDuringActiveUpdate() throws {
+        try verifyActiveListUpdate(parkFirstRow: false, queueOperationDuringUpdate: true)
+    }
+
+    func testFreshLazyListDefersRemovalQueuedDuringActiveUpdate() throws {
+        try verifyActiveListUpdate(parkFirstRow: false, queueOperationDuringUpdate: true, nestedLazy: true)
+    }
+
+    func testFreshLazyListKeepsHeightsAfterSynchronousRowMove() throws {
+        try verifySynchronousMoveWithActiveUpdate(expectedTexts: ["b", "updated", "c"],
+                                                  expectedHeights: [21, 11, 31], section: 2)
+    }
+
+    func testFreshLazyListKeepsHeightsAfterSynchronousRowMoveWithQueuedInsert() throws {
+        let inserted = Value.record(["id": .string("d"), "title": .string("d"), "h": .int(40)])
+        try verifySynchronousMoveWithActiveUpdate(pending: .insert(at: 0, record: inserted),
+                                                  expectedTexts: ["updated", nil, "b", "c"],
+                                                  expectedHeights: [11, 41, 21, 31], section: 3)
+    }
+
+    func testFreshLazyListKeepsHeightsAfterSynchronousRowMoveWithQueuedMove() throws {
+        try verifySynchronousMoveWithActiveUpdate(pending: .move(key: .string("c"), to: 0, from: 2),
+                                                  expectedTexts: ["updated", "c", "b"],
+                                                  expectedHeights: [11, 31, 21], section: 1)
+    }
+
+    func testFreshLazyListKeepsHeightsAfterSynchronousRowMoveWithQueuedPatch() throws {
+        let patch = LoomListOp.patch(key: .string("b"), fields: ["title": .string("patched"), "h": .int(45)], at: 1)
+        try verifySynchronousMoveWithActiveUpdate(pending: patch, expectedTexts: ["patched", "updated", "c"],
+                                                  expectedHeights: [46, 11, 31], section: 2)
+    }
+
+    private func verifySynchronousMoveWithActiveUpdate(pending: LoomListOp? = nil, expectedTexts: [String?],
+                                                       expectedHeights: [CGFloat], section: Int) throws {
+        let rt = try runtime("""
+        state items = []
+        state nested = []
+        state extra = 0
+        VStack {
+            ScrollView { List { for item in items { Text(item) } } }
+            ScrollView {
+                List {
+                    for i in range(24) {
+                        VStack {
+                            ScrollView {
+                                List {
+                                    for item in nested key item.id {
+                                        Text(item.title).section(extra > 0 && item.id == "c")
+                                    }.rowHeight(item.h + extra)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        """, state: ["nested": .list(["a", "b", "c"].enumerated().map { index, id in
+            .record(["id": .string(id), "title": .string(id), "h": .int((index + 1) * 10)])
+        })])
+        let heights = try list(rt)
+        let rows = try XCTUnwrap(rt.lazyForEaches.dropFirst().first)
+        let expectedOrder = expectedTexts.count == 4 ? [1, 0, 2, 3] : [1, 0, 2]
+        func checkRows(_ nested: Element) -> Bool {
+            XCTAssertEqual(nested.lazyRows?.map { $0.flatMap { first(.text, $0)?.style.text } }, expectedTexts)
+            XCTAssertEqual(nested.displayOrder, expectedOrder)
+            guard nested.rowHeights.count == nested.rowCount else {
+                XCTFail("Число высот строк \(nested.rowHeights.count) отличается от числа строк \(nested.rowCount)")
+                return false
+            }
+            XCTAssertEqual(nested.rowHeights, expectedHeights)
+            XCTAssertEqual(nested.sectionRows, [section])
+            return true
+        }
+        var movedList: Element?
+        rt.rowHeightHint = { [weak rt] list, _ in
+            if list === heights, movedList == nil, let rt {
+                guard let outer = rt.realize(rows, row: 0), let nested = self.first(.forEach, outer) else {
+                    XCTFail("Вложенный список не создан")
+                    return nil
+                }
+                movedList = nested
+                for index in 0..<3 { XCTAssertNotNil(rt.realize(nested, row: index)) }
+                if let pending { XCTAssertTrue(rt.applyListOps("nested", [pending])) }
+                XCTAssertTrue(rt.moveRow(nested, from: 0, to: 1))
+                _ = checkRows(nested)
+            }
+            return nil
+        }
+        XCTAssertTrue(rt.applyListOps("nested", [.patch(key: .string("a"), fields: ["title": .string("updated")], at: 0)]))
+        rt.set("items", .list([.string("item")]))
+        rt.set("extra", .int(1))
+        _ = rt.flush()
+        let nested = try XCTUnwrap(movedList)
+        guard checkRows(nested) else { return }
+        _ = rt.flush()
+        _ = checkRows(nested)
+    }
+
+    func testPartiallyUpdatedEagerListDefersMoveQueuedDuringFlush() throws {
+        try verifyPartiallyUpdatedListDefersOperation(nestedLazy: false)
+    }
+
+    func testPartiallyUpdatedLazyListDefersRemovalQueuedDuringFlush() throws {
+        try verifyPartiallyUpdatedListDefersOperation(nestedLazy: true)
+    }
+
+    private func verifyPartiallyUpdatedListDefersOperation(nestedLazy: Bool) throws {
+        let section = nestedLazy ? #".section(extra > 0 && item.id == "c")"# : ""
+        let nestedLoop = "for item in nested key item.id { Text(item.title)\(section) }"
+        let nestedList = nestedLazy ? "ScrollView { List { \(nestedLoop).rowHeight(item.h + extra) } }" : nestedLoop
+        let rt = try runtime("""
+        state items = []
+        state nested = []
+        state extra = 0
+        VStack {
+            ScrollView { List { for item in items { Text(item) } } }
+            ScrollView {
+                List {
+                    for i in range(24) {
+                        VStack { \(nestedList) }
+                    }
+                }
+            }
+        }
+        """, state: ["nested": .list(["a", "b", "c"].enumerated().map { index, id in
+            .record(["id": .string(id), "title": .string(id), "h": .int((index + 1) * 10)])
+        })])
+        let heights = try list(rt)
+        let rows = try XCTUnwrap(rt.lazyForEaches.dropFirst().first)
+        XCTAssertTrue(rt.applyListOps("nested", [.patch(key: .string("a"), fields: ["title": .string("first")], at: 0)]))
+        let outer = try XCTUnwrap(rt.realize(rows, row: 0))
+        let nested = try XCTUnwrap(first(.forEach, outer))
+        if nestedLazy {
+            XCTAssertTrue(nested.isLazy)
+            for index in 0..<3 { _ = try XCTUnwrap(rt.realize(nested, row: index)) }
+        }
+        XCTAssertTrue(rt.applyListOps("nested", [.patch(key: .string("b"), fields: ["title": .string("second"), "h": .int(25)], at: 1)]))
+        let pending: LoomListOp = nestedLazy ? .remove(key: .string("c"), at: 2) : .move(key: .string("a"), to: 2, from: 0)
+        var queued = false
+        rt.rowHeightHint = { [weak rt] list, _ in
+            if list === heights, !queued, let rt {
+                queued = true
+                XCTAssertTrue(rt.applyListOps("nested", [pending]))
+            }
+            return nil
+        }
+        rt.set("items", .list([.string("item")]))
+        rt.set("extra", .int(1))
+        _ = rt.flush()
+        XCTAssertEqual(listRowTexts(nested), ["first", "second", "c"])
+        if nestedLazy {
+            guard nested.rowHeights.count == nested.rowCount else {
+                XCTFail("Число высот строк \(nested.rowHeights.count) отличается от числа строк \(nested.rowCount)")
+                return
+            }
+            XCTAssertEqual(nested.rowHeights, [11, 26, 31])
+            XCTAssertEqual(nested.sectionRows, [2])
+        }
+        _ = rt.flush()
+        XCTAssertTrue(queued)
+        XCTAssertEqual(listRowTexts(nested), nestedLazy ? ["first", "second"] : ["second", "c", "first"])
+        if nestedLazy {
+            XCTAssertEqual(nested.rowHeights, [11, 26])
+            XCTAssertEqual(nested.sectionRows, [])
+        }
+    }
+
+    private func listRowTexts(_ list: Element) -> [String] {
+        let rows = list.lazyRows?.compactMap { $0 } ?? list.children
+        return rows.compactMap { first(.text, $0)?.style.text }
+    }
+
+    private func verifyActiveListUpdate(parkFirstRow: Bool, queueOperationDuringUpdate: Bool = false, nestedLazy: Bool = false) throws {
+        let section = nestedLazy ? #".section(extra > 0 && item.id == "c")"# : ""
+        let nestedLoop = "for item in nested key item.id { Text(item.title)\(section) }"
+        let nestedList = nestedLazy ? "ScrollView { List { \(nestedLoop).rowHeight(item.h + extra) } }" : nestedLoop
+        let rt = try runtime("""
+        state items = []
+        state nested = []
+        state extra = 0
+        VStack {
+            ScrollView {
+                List {
+                    for item in items { Text(item) }
+                }
+            }
+            ScrollView {
+                List {
+                    for i in range(24) {
+                        VStack {
+                            \(nestedList)
+                        }
+                    }
+                }
+            }
+        }
+        """, state: ["nested": .list(["a", "b", "c"].enumerated().map { index, id in
+            .record(["id": .string(id), "title": .string(id), "h": .int((index + 1) * 10)])
+        })])
+        let heights = try list(rt)
+        let rows = try XCTUnwrap(rt.lazyForEaches.dropFirst().first)
+        if parkFirstRow {
+            _ = try XCTUnwrap(rt.realize(rows, row: 0))
+            _ = rt.flush()
+            rt.unrealize(rows, row: 0)
+        }
+        let move = LoomListOp.move(key: .string("a"), to: 2, from: 0)
+        let pending: LoomListOp = nestedLazy ? .remove(key: .string("c"), at: 2) : move
+        let afterActiveUpdate = queueOperationDuringUpdate ? ["updated", "b", "c"] : ["b", "c", "a"]
+        let afterPending = nestedLazy ? ["updated", "b"] : ["b", "c", "updated"]
+        var rebound: Element?
+        rt.rowHeightHint = { [weak rt] list, _ in
+            if list === heights, rebound == nil, let rt {
+                rebound = rt.realize(rows, row: 1)
+                guard let nested = rebound.flatMap({ self.first(.forEach, $0) }) else {
+                    XCTFail("Вложенный список не создан")
+                    return nil
+                }
+                if nestedLazy {
+                    XCTAssertTrue(nested.isLazy)
+                    for index in 0..<3 { XCTAssertNotNil(rt.realize(nested, row: index)) }
+                }
+                XCTAssertEqual(self.listRowTexts(nested), afterActiveUpdate)
+                if queueOperationDuringUpdate { XCTAssertTrue(rt.applyListOps("nested", [pending])) }
+            }
+            return nil
+        }
+        let active = queueOperationDuringUpdate ? LoomListOp.patch(key: .string("a"), fields: ["title": .string("updated")], at: 0) : move
+        XCTAssertTrue(rt.applyListOps("nested", [active]))
+        rt.set("items", .list([.string("item")]))
+        rt.set("extra", .int(1))
+        _ = rt.flush()
+        let visible = try XCTUnwrap(rows.lazyRows?[1] ?? nil)
+        let nested = try XCTUnwrap(first(.forEach, visible))
+        XCTAssertEqual(listRowTexts(nested), afterActiveUpdate)
+        if queueOperationDuringUpdate {
+            if nestedLazy {
+                guard nested.rowHeights.count == nested.rowCount else {
+                    XCTFail("Число высот строк \(nested.rowHeights.count) отличается от числа строк \(nested.rowCount)")
+                    return
+                }
+                XCTAssertEqual(nested.rowHeights, [11, 21, 31])
+                XCTAssertEqual(nested.sectionRows, [2])
+            }
+            _ = rt.flush()
+            let updated = try XCTUnwrap(rows.lazyRows?[1] ?? nil)
+            let updatedNested = try XCTUnwrap(first(.forEach, updated))
+            XCTAssertEqual(listRowTexts(updatedNested), afterPending)
+            if nestedLazy {
+                XCTAssertEqual(updatedNested.rowHeights, [11, 21])
+                XCTAssertEqual(updatedNested.sectionRows, [])
+            }
+        }
+    }
+
+    func testReboundRowDoesNotReplayPendingListMove() throws {
+        let rt = try runtime("""
+        state nested = []
+        List {
+            for i in range(24) {
+                VStack {
+                    for item in nested key item.id { Text(item.id) }
+                }
+            }
+        }
+        """, state: ["nested": .list(["a", "b", "c"].map { .record(["id": .string($0)]) })])
+        let rows = try list(rt)
+        _ = try XCTUnwrap(rt.realize(rows, row: 0))
+        _ = rt.flush()
+        XCTAssertTrue(rt.applyListOps("nested", [.move(key: .string("a"), to: 2, from: 0)]))
+        rt.unrealize(rows, row: 0)
+        let rebound = try XCTUnwrap(rt.realize(rows, row: 1))
+        let nested = first(.forEach, rebound)
+        let expected = ["b", "c", "a"]
+        XCTAssertEqual(nested?.children.compactMap { self.first(.text, $0)?.style.text }, expected)
+        _ = rt.flush()
+        XCTAssertEqual(nested?.children.compactMap { self.first(.text, $0)?.style.text }, expected)
+    }
+
+    func testFreshNestedLazyListMapsOnlyMovesQueuedAfterRealization() throws {
+        let rt = try runtime("""
+        state nested = []
+        List {
+            for i in range(24) {
+                ScrollView {
+                    List {
+                        for item in nested key item.id { Text(item.id) }
+                    }
+                }
+            }
+        }
+        """, state: ["nested": .list(["a", "b", "c"].map { .record(["id": .string($0)]) })])
+        let rows = try list(rt)
+        XCTAssertTrue(rt.applyListOps("nested", [.move(key: .string("a"), to: 2, from: 0)]))
+        let outer = try XCTUnwrap(rt.realize(rows, row: 0))
+        let nested = try XCTUnwrap(first(.forEach, outer))
+        XCTAssertTrue(nested.isLazy)
+        let firstRow = try XCTUnwrap(rt.realize(nested, row: 0))
+        XCTAssertEqual(first(.text, firstRow)?.style.text, "b")
+
+        XCTAssertTrue(rt.applyListOps("nested", [.move(key: .string("c"), to: 0, from: 1)]))
+        let secondRow = try XCTUnwrap(rt.realize(nested, row: 1))
+        XCTAssertEqual(first(.text, secondRow)?.style.text, "c")
+        _ = rt.flush()
+        let visibleFirst = try XCTUnwrap(nested.lazyRows?[0] ?? nil)
+        let visibleSecond = try XCTUnwrap(nested.lazyRows?[1] ?? nil)
+        XCTAssertEqual(first(.text, visibleFirst)?.style.text, "c")
+        XCTAssertEqual(first(.text, visibleSecond)?.style.text, "b")
+    }
+
+    func testReboundRowReadsStateFlushedByResourceRetirement() throws {
+        let rt = try runtime("""
+        state draft = "old"
+        List {
+            for i in range(24) key i {
+                TextField("Message", text: $draft)
+            }
+        }
+        """)
+        let rows = try list(rt)
+        XCTAssertTrue(rt.bindLazyRowResources(to: rows, prepare: { _, _ in }, retire: { [weak rt] _ in
+            rt?.set("draft", .string("new"))
+            _ = rt?.flush()
+        }))
+        _ = try XCTUnwrap(rt.realize(rows, row: 0))
+        _ = rt.flush()
+
+        rt.unrealize(rows, row: 0)
+        let rebound = try XCTUnwrap(rt.realize(rows, row: 1))
+        XCTAssertEqual(first(.textField, rebound)?.style.text, "new")
+    }
+
+    func testReboundRowSurvivesUnrelatedStateFlushedByResourceRetirement() throws {
+        let rt = try runtime("""
+        state draft = "old"
+        state unrelated = false
+        List {
+            for i in range(24) key i {
+                TextField("Message", text: $draft)
+            }
+        }
+        """)
+        let rows = try list(rt)
+        XCTAssertTrue(rt.bindLazyRowResources(to: rows, prepare: { _, _ in }, retire: { [weak rt] _ in
+            rt?.set("unrelated", .bool(true))
+            _ = rt?.flush()
+        }))
+        let original = try XCTUnwrap(rt.realize(rows, row: 0))
+        _ = rt.flush()
+
+        rt.unrealize(rows, row: 0)
+        let rebound = try XCTUnwrap(rt.realize(rows, row: 1))
+        XCTAssertTrue(rebound === original)
+        XCTAssertEqual(first(.textField, rebound)?.style.text, "old")
+    }
+
     func testSelectorsUseReboundLocals() throws {
         let source = """
         state rows = []

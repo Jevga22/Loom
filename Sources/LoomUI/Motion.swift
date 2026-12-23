@@ -3,91 +3,8 @@ import LoomCore
 import LoomCoreAnimation
 import LoomGeometry
 
-public final class LoomAnimationCompletion: NSObject, CAAnimationDelegate {
-    private var completion: ((Bool) -> Void)?
-
-    public init(_ completion: @escaping (Bool) -> Void) { self.completion = completion }
-
-    public func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
-        let done = completion
-        completion = nil
-        done?(flag)
-    }
-}
-
-struct LoomKeyframeTiming {
-    private let main: CAMediaTimingFunction
-    private let segments: [CAMediaTimingFunction]
-    private let tracks: [String: LoomTiming]
-
-    init(_ frames: LoomKeyframes) {
-        main = LoomCurve.timingFunction(frames.timing)
-        segments = frames.curves?.map(LoomCurve.timingFunction) ?? []
-        tracks = frames.trackCurves
-    }
-
-    func functions(for track: String?, values: Int) -> [CAMediaTimingFunction] {
-        let count = max(1, values - 1)
-        if let track, let own = tracks[track] {
-            return Array(repeating: LoomCurve.timingFunction(own), count: count)
-        }
-        if segments.isEmpty { return Array(repeating: main, count: count) }
-        return (0..<count).map { segments[min($0, segments.count - 1)] }
-    }
-}
-
 extension LoomCurve {
     static let standard = LoomCurve.spring(response: 0.5, bounce: 0)
-
-    func timingFunction(_ name: String) -> CAMediaTimingFunction { LoomTiming.named(name).function }
-
-    static func timingFunction(_ t: LoomTiming) -> CAMediaTimingFunction { t.function }
-
-    public func animation(keyPath: String, from: Any?, to: Any? = nil, additive: Bool = false) -> CAAnimation {
-        let a: CABasicAnimation
-        switch kind {
-        case let .spring(mass, stiffness, damping, springDuration):
-            let s = CASpringAnimation(keyPath: keyPath)
-            s.mass = CGFloat(mass)
-            s.stiffness = CGFloat(stiffness)
-            s.damping = CGFloat(damping)
-            if springDuration > 0 {
-                s.duration = springDuration
-                s.speed = Float(springDuration / duration)
-                s.timingFunction = timingFunction("linear")
-            } else {
-                s.duration = s.settlingDuration
-            }
-            a = s
-        case let .timing(name):
-            a = CABasicAnimation(keyPath: keyPath)
-            a.duration = duration
-            a.timingFunction = timingFunction(name)
-        case let .bezier(x1, y1, x2, y2):
-            a = CABasicAnimation(keyPath: keyPath)
-            a.duration = duration
-            a.timingFunction = CAMediaTimingFunction(controlPoints: Float(x1), Float(y1), Float(x2), Float(y2))
-        }
-        a.fromValue = from
-        if let to = to { a.toValue = to }
-        if additive { a.isAdditive = true }
-        return delay > 0 ? LoomCurve.afterCommit(a, delay: delay) : a
-    }
-
-    static func afterCommit(_ a: CAAnimation, delay: Double, layer: CALayer? = nil) -> CAAnimation {
-        let total = delay + a.duration * (a.autoreverses ? 2 : 1) * Double(max(1, a.repeatCount)) / Double(a.speed)
-        guard total.isFinite, total < 86_400 else {
-            a.beginTime = (layer?.convertTime(CACurrentMediaTime(), from: nil) ?? CACurrentMediaTime()) + delay
-            a.fillMode = .backwards
-            return a
-        }
-        a.beginTime = delay
-        a.fillMode = .backwards
-        let group = CAAnimationGroup()
-        group.animations = [a]
-        group.duration = total
-        return group
-    }
 }
 
 extension LoomLayer {
@@ -243,7 +160,7 @@ extension Renderer {
     static let keyframePaths: [String: String] = ["opacity": "opacity", "scale": "transform.scale", "rotation": "transform.rotation.z", "x": "transform.translation.x", "y": "transform.translation.y", "width": "bounds.size.width", "height": "bounds.size.height", "scaleX": "transform.scale.x", "scaleY": "transform.scale.y", "shadowOpacity": "shadowOpacity", "blur": LoomBlur.keyPath, "cornerRadius": "cornerRadius"]
     static let keyframeKeys: [String] = LoomKeyframes.tracks.map { "loom.kf." + $0 } + LoomKeyframes.colorTracks.map { "loom.kf." + $0 } + ["loom.kf.width.edge", "loom.kf.height.edge", "loom.kf.shadowPath", "loom.kf.cornerRadius", LoomKeyframeGeometry.matrixKey]
     static let keyframeKeySet = Set(keyframeKeys)
-    static let keyframeMaskName = "loom.kf.mask"
+    static let keyframeMaskName = LoomKeyframeMask.name
 
     static func circleRadii(_ widths: [Double]?, _ heights: [Double]?, bounds: CGRect) -> [NSNumber]? {
         guard widths != nil || heights != nil else { return nil }
@@ -398,7 +315,7 @@ extension Renderer {
             l.add(make("shadowPath", paths, track: k.values["width"] != nil ? "width" : (k.values["height"] != nil ? "height" : "cornerRadius")), forKey: "loom.kf.shadowPath")
         }
         if k.values.keys.contains(where: LoomKeyframes.maskTracks.contains) {
-            Renderer.applyKeyframeMask(k, to: l, make: { make($0, $1, additive: $2, track: $3) })
+            LoomKeyframeMask.apply(k, to: l, make: { make($0, $1, additive: $2, track: $3) })
         }
         for (track, values) in k.colors {
             let colors = values.map { ColorRef($0).map { theme.color($0, default: "text") } ?? CGColor.clear }
@@ -439,12 +356,12 @@ extension Renderer {
                 guard let paths = LoomKeyframeGeometry.maskPaths(k, layer: l) else { continue }
                 LoomKeyframeGeometry.install(paths, on: l, animation: make("path", paths, track: track))
             case "path":
-                var paths = values.compactMap { $0.asString.flatMap(LoomEffects.path) }
+                var paths = values.compactMap { $0.asString.flatMap(LoomPathData.path) }
                 guard paths.count == values.count else { continue }
                 let target: CAShapeLayer
                 if let mask = Renderer.pathMask(l) {
                     target = mask
-                } else if let shape = Renderer.pathLayers(l).first, let own = LoomEffects.path(e.style.pathData) {
+                } else if let shape = Renderer.pathLayers(l).first, let own = LoomPathData.path(e.style.pathData) {
                     var t = LoomEffects.pathTransform(own, in: l.bounds, style: e.style)
                     paths = paths.compactMap { $0.copy(using: &t) }
                     target = shape
@@ -467,31 +384,6 @@ extension Renderer {
             let width = max(0, CGFloat(widths?[i] ?? Double(bounds.width))), height = max(0, CGFloat(heights?[i] ?? Double(bounds.height)))
             let r = max(0, min(CGFloat(radii?[i] ?? Double(radius)), width / 2, height / 2))
             return CGPath(roundedRect: CGRect(x: bounds.minX, y: bounds.minY, width: width, height: height), cornerWidth: r, cornerHeight: r, transform: nil)
-        }
-    }
-
-    static func applyKeyframeMask(_ k: LoomKeyframes, to l: CALayer, name: String = keyframeMaskName, ySign: Double = 1, make: (String, [Any], Bool, String) -> CAAnimation) {
-        guard l.mask == nil || l.mask?.name == name else { return }
-        let mask = l.mask ?? CALayer()
-        mask.name = name
-        mask.actions = FireTimerLayer.noActions
-        if #available(macOS 10.15, *) { mask.cornerCurve = k.maskContinuous ? .continuous : (k.maskCircular ? .circular : l.cornerCurve) }
-        let ring = k.maskInverted ? invertedMaskRing(k, bounds: l.bounds) : 0
-        mask.backgroundColor = k.maskInverted ? nil : LoomTheme.rgb(0)
-        mask.borderColor = k.maskInverted ? LoomTheme.rgb(0) : nil
-        mask.borderWidth = CGFloat(ring)
-        let width = k.values["maskWidth"]?.last ?? Double(l.bounds.width), height = k.values["maskHeight"]?.last ?? Double(l.bounds.height)
-        mask.bounds = CGRect(x: 0, y: 0, width: max(0, width) + 2 * ring, height: max(0, height) + 2 * ring)
-        mask.position = CGPoint(x: l.bounds.midX + CGFloat(k.values["maskX"]?.last ?? 0), y: l.bounds.midY + CGFloat((k.values["maskY"]?.last ?? 0) * ySign))
-        mask.cornerRadius = CGFloat(max(0, k.values["maskRadius"]?.last ?? 0) + ring)
-        if l.mask !== mask { l.mask = mask }
-        let paths: [(String, String, Bool, Double)] = [("maskWidth", "bounds.size.width", false, 2 * ring), ("maskHeight", "bounds.size.height", false, 2 * ring), ("maskRadius", "cornerRadius", false, ring), ("maskX", "position.x", true, 0), ("maskY", "position.y", true, 0)]
-        for (track, path, offset, grow) in paths {
-            guard let values = k.values[track] else { continue }
-            let last = values.last ?? 0
-            let sign = track == "maskY" ? ySign : 1
-            let numbers = values.map { NSNumber(value: offset ? ($0 - last) * sign : max(0, $0) + grow) }
-            mask.add(make(path, numbers, offset, track), forKey: "loom.kf." + track)
         }
     }
 
@@ -520,11 +412,6 @@ extension Renderer {
         if color != nil { return images }
         text.trackFrames = TextLayer.TrackFrames(texts: values, signature: signature, images: images)
         return images
-    }
-
-    static func invertedMaskRing(_ k: LoomKeyframes, bounds: CGRect) -> Double {
-        let shifts = (k.values["maskX"] ?? []) + (k.values["maskY"] ?? [])
-        return Double(bounds.width + bounds.height) + 2 * (shifts.map(abs).max() ?? 0)
     }
 
     static func discreteSteps(_ a: CAAnimation, count: Int, times: [Double]?) -> CAAnimation {

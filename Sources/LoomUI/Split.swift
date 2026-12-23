@@ -201,7 +201,7 @@ final class LoomSplitTicker {
             split.tickerRegistered = true
             splits.append(Weak(split: split))
         }
-        if stop == nil || clock?.view?.window == nil {
+        if stop == nil || clock?.view?.frameWindow == nil {
             attach(to: split)
         }
     }

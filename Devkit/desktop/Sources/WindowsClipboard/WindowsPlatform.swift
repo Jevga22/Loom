@@ -21,10 +21,10 @@ public final class WindowsPlatform: PlatformServicing {
     public let input: PlatformInput
     public let network: PlatformNetwork
     public let application: PlatformApplication
+    public let sounds: PlatformSounds
     public var accessibility: PlatformAccessibility { base.accessibility }
     public var cursor: PlatformCursor { base.cursor }
     public var haptics: PlatformHaptics { base.haptics }
-    public var sounds: PlatformSounds { base.sounds }
     public var notifications: PlatformNotifications { base.notifications }
     public var sharing: PlatformSharing { base.sharing }
     public var glass: PlatformGlassFactory { base.glass }
@@ -52,11 +52,13 @@ public final class WindowsPlatform: PlatformServicing {
         filePanels = WindowsFilePanels(driver: HostFileDialogs(), deliver: Self.onMain)
         mediaControls = WindowsMediaControls(host: HostMediaControls())
         network = WindowsNetwork(source: HostNetwork())
+        sounds = WindowsFeedback(cursorHost: HostSounds(), soundHost: HostSounds())
         #else
         screens = base.screens
         filePanels = base.filePanels
         mediaControls = base.mediaControls
         network = base.network
+        sounds = base.sounds
         #endif
     }
 

@@ -83,8 +83,8 @@ struct ChartPlotPresentationPlan {
         case step
     }
 
-    static let strokeWidth: CGFloat = 2
-    static let areaTopAlpha: CGFloat = 0.28
+    static let strokeWidth = ChartSeriesPaint.lineWidth
+    static let areaTopAlpha = CGFloat(ChartSeriesPaint.fillAlpha)
 
     let drawing: ChartPlotInput
     let frame: CGRect
@@ -127,11 +127,15 @@ struct ChartPlotPresentationPlan {
     }
 
     func seriesOpacity(forSeries index: Int) -> Float {
-        hasHighlight ? 0.5 : (drawing.type.startsAtZero ? 1 : Float(drawing.weights[index]))
+        Float(paint(forSeries: index).opacity)
     }
 
     func areaOpacity(forSeries index: Int) -> Float {
-        Float(drawing.weights[index])
+        Float(paint(forSeries: index).fillOpacity ?? 0)
+    }
+
+    private func paint(forSeries index: Int) -> ChartSeriesPaint {
+        ChartSeriesPaint(type: drawing.type, weight: drawing.weights[index], highlighting: hasHighlight)
     }
 
     func visibleAreaCount(pathCount: Int) -> Int {

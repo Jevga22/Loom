@@ -17,6 +17,14 @@ enum LoomFramePacing {
 
     private(set) static var generation = 0
     static var probe: ((LoomFrameSample) -> Void)?
+    static var lowPower: Bool {
+        #if canImport(Darwin)
+        if #available(macOS 12.0, *) { return ProcessInfo.processInfo.isLowPowerModeEnabled }
+        #endif
+        return false
+    }
+
+    #if canImport(Darwin)
     private static var observers: [NSObjectProtocol] = []
 
     static func observeSystem() {
@@ -30,8 +38,10 @@ enum LoomFramePacing {
     }
 
     static func readSystem() {
-        let info = ProcessInfo.processInfo
-        let hot = info.thermalState == .serious || info.thermalState == .critical
-        systemCapped = hot || info.loomLowPowerMode
+        let state = ProcessInfo.processInfo.thermalState
+        systemCapped = state == .serious || state == .critical || lowPower
     }
+    #else
+    static func observeSystem() {}
+    #endif
 }

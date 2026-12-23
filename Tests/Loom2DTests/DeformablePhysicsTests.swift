@@ -109,6 +109,22 @@ final class DeformablePhysicsTests: XCTestCase {
         XCTAssertEqual(view.runtime.value(of: "woke"), .bool(true))
     }
 
+    func testRegionQueryFindsTheDrawnSoftBodyInBothDirections() throws {
+        Loom2D.install()
+        let view = try makeView("""
+        Physics(gravity: [0, 0], bounds: false) {
+            Circle().frame(width: 50, height: 50).offset(x: 80, y: 30).body(.soft).id("soft")
+        }.frame(width: 180, height: 120)
+        """)
+        let plugin = try XCTUnwrap(view.plugin(LoomPhysicsPlugin.self))
+        plugin.tick(1 / 60)
+        let frame = try XCTUnwrap(plugin.deformables.first?.drawing.path).boundingBox
+        let x = Double(frame.midX), y = Double(frame.midY)
+        XCTAssertEqual(plugin.query("p2d.regionQuery", [.double(x - 1), .double(y - 1), .double(x + 1), .double(y + 1)]), .list([.string("soft")]))
+        XCTAssertEqual(plugin.query("p2d.regionQuery", [.double(x + 1), .double(y + 1), .double(x - 1), .double(y - 1)]), .list([.string("soft")]))
+        XCTAssertEqual(plugin.query("p2d.regionQuery", [.int(-20), .int(-20), .int(-10), .int(-10)]), .list([]))
+    }
+
     func testGearAndPulleyRatiosAreConstrained() throws {
         Loom2D.install()
         let view = try makeView("""

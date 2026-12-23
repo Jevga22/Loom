@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(CoreGraphics)
-import CoreGraphics
-#endif
 
 public enum LoomTextAlignment: UInt8, Hashable {
     case leading
@@ -88,9 +85,6 @@ public protocol LoomTextLayout: AnyObject {
     var truncated: Bool { get }
     func characterIndex(at point: CGPoint) -> Int?
     func offset(ofCharacter index: Int) -> CGPoint?
-    #if canImport(CoreGraphics)
-    func draw(in context: CGContext, at origin: CGPoint)
-    #endif
 }
 
 public protocol LoomTextBackend: AnyObject {

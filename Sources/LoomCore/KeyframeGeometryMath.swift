@@ -1,33 +1,44 @@
 import Foundation
-import LoomCore
 
-struct LoomPlanarMatrix: Equatable {
-    var m11: Double
-    var m12: Double
-    var m14: Double
-    var m21: Double
-    var m22: Double
-    var m24: Double
-    var m41: Double
-    var m42: Double
-    var m44: Double
+package struct LoomPlanarMatrix: Equatable {
+    package var m11: Double
+    package var m12: Double
+    package var m14: Double
+    package var m21: Double
+    package var m22: Double
+    package var m24: Double
+    package var m41: Double
+    package var m42: Double
+    package var m44: Double
 
-    static let identity = LoomPlanarMatrix(
+    package init(m11: Double, m12: Double, m14: Double, m21: Double, m22: Double, m24: Double, m41: Double, m42: Double, m44: Double) {
+        self.m11 = m11
+        self.m12 = m12
+        self.m14 = m14
+        self.m21 = m21
+        self.m22 = m22
+        self.m24 = m24
+        self.m41 = m41
+        self.m42 = m42
+        self.m44 = m44
+    }
+
+    package static let identity = LoomPlanarMatrix(
         m11: 1, m12: 0, m14: 0,
         m21: 0, m22: 1, m24: 0,
         m41: 0, m42: 0, m44: 1
     )
 }
 
-enum LoomKeyframeGeometryMath {
-    static let maxVertices = 12
+package enum LoomKeyframeGeometryMath {
+    package static let maxVertices = 12
 
-    static func foldsOffset(_ k: LoomKeyframes, _ track: String) -> Bool {
+    package static func foldsOffset(_ k: LoomKeyframes, _ track: String) -> Bool {
         guard track == "x" || track == "y", let frames = k.lists["matrix"] else { return false }
         return k.values[track]?.count == frames.count
     }
 
-    static func maskRects(_ k: LoomKeyframes) -> [CGRect]? {
+    package static func maskRects(_ k: LoomKeyframes) -> [CGRect]? {
         guard let frames = k.lists["maskRect"], frames.count >= 2 else { return nil }
         return frames.map { frame in
             let n = (frame.asList ?? []).map { CGFloat($0.asDouble ?? 0) }
@@ -36,14 +47,14 @@ enum LoomKeyframeGeometryMath {
         }
     }
 
-    static func paddedVertices(_ points: [CGPoint], origin: CGPoint, limit: Int = maxVertices) -> [CGPoint] {
+    package static func paddedVertices(_ points: [CGPoint], origin: CGPoint, limit: Int = maxVertices) -> [CGPoint] {
         var padded = points.map { CGPoint(x: $0.x - origin.x, y: $0.y - origin.y) }
         if padded.isEmpty { padded = [.zero] }
         while padded.count < limit { padded.append(padded[padded.count - 1]) }
         return Array(padded.prefix(limit))
     }
 
-    static func polygon(_ rect: CGRect, bounds: CGRect, anchor a: CGPoint, matrix t: LoomPlanarMatrix) -> [CGPoint] {
+    package static func polygon(_ rect: CGRect, bounds: CGRect, anchor a: CGPoint, matrix t: LoomPlanarMatrix) -> [CGPoint] {
         let shift = CGPoint(x: a.x - bounds.minX, y: a.y - bounds.minY)
         func forward(_ q: CGPoint) -> CGPoint? {
             let x = Double(q.x - a.x), y = Double(q.y - a.y)
@@ -97,7 +108,7 @@ enum LoomKeyframeGeometryMath {
         return clip(quad, to: rect).map(backward)
     }
 
-    static func clip(_ polygon: [CGPoint], to r: CGRect) -> [CGPoint] {
+    package static func clip(_ polygon: [CGPoint], to r: CGRect) -> [CGPoint] {
         var out = polygon
         let edges: [(CGPoint) -> CGFloat] = [
             { $0.x - r.minX },
@@ -128,7 +139,7 @@ enum LoomKeyframeGeometryMath {
         return CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)
     }
 
-    static func conjugated(_ m: LoomPlanarMatrix, pivot: CGPoint, scaleX: CGFloat, scaleY: CGFloat) -> LoomPlanarMatrix {
+    package static func conjugated(_ m: LoomPlanarMatrix, pivot: CGPoint, scaleX: CGFloat, scaleY: CGFloat) -> LoomPlanarMatrix {
         let sx = Double(scaleX == 0 ? 1 : scaleX)
         let sy = Double(scaleY == 0 ? 1 : scaleY)
         let px = Double(pivot.x)

@@ -235,6 +235,14 @@ extension LoomPhysicsPlugin {
         CATransform3DMakeTranslation(CGFloat(model.displayedCenter.x) - model.layout.x, CGFloat(model.displayedCenter.y) - model.layout.y, 0)
     }
 
+    func appendDeformableIDs(from a: V2, to b: V2, into result: inout [String]) {
+        guard !deformables.isEmpty else { return }
+        let bounds = CGRect(x: CGFloat(min(a.x, b.x)), y: CGFloat(min(a.y, b.y)), width: CGFloat(abs(b.x - a.x)), height: CGFloat(abs(b.y - a.y)))
+        for model in deformables {
+            if let id = model.element?.style.id, !id.isEmpty, model.drawing.path?.boundingBox.intersects(bounds) == true { result.append(id) }
+        }
+    }
+
     func hitDeformable(_ point: SIMD3<Float>) -> P2Deformable? {
         deformables.reversed().first { model in
             let p = CGPoint(x: CGFloat(point.x), y: CGFloat(point.y))

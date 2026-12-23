@@ -102,8 +102,19 @@ public extension LoomFont {
     var native: NSFont { self as NSFont }
     func with(_ descriptor: NSFontDescriptor, size: CGFloat) -> LoomFont { NSFont(descriptor: descriptor, size: size).map { $0 as LoomFont } ?? self }
 }
+
+extension LoomSymbolAvailability {
+    static let system: LoomSymbolCache? = {
+        guard #available(macOS 11.0, *) else { return nil }
+        return LoomSymbolCache { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }
+    }()
+}
 #else
 import Foundation
+
+extension LoomSymbolAvailability {
+    static let system: LoomSymbolCache? = nil
+}
 
 public final class LoomFont: Hashable {
     public let fontName: String

@@ -1395,6 +1395,7 @@ public final class LoomRuntime {
 
     public func refreshEnvironment() {
         guard !isPreparingLazyRowResource else { return }
+        lazyRowRetirementChanges?.refreshedEnvironment = true
         refreshing = true
         let saved = beginMarks()
         update(root, changed: SlotSet(), localsChanged: false)
@@ -1518,6 +1519,7 @@ public final class LoomRuntime {
     }
 
     private var changedSlots = SlotSet()
+    private var activeSlotChanges = SlotSet()
 
     private func noteChangedSlot(_ slot: Int) {
         var set = SlotSet()
@@ -1656,6 +1658,7 @@ public final class LoomRuntime {
     public var lazyAllowed = true
     public var rowHeightHint: ((_ list: Element, _ item: Value) -> CGFloat?)?
     private var lazyRowResources: LazyRowResources?
+    private var lazyRowRetirementChanges: (slots: SlotSet, refreshedEnvironment: Bool)?
     private var lazyLists: [Element] = []
     private enum LazyRowStructure: Equatable {
         case bits(count: UInt8, mask: UInt64)
@@ -2004,11 +2007,17 @@ public final class LoomRuntime {
 
     private func reuseLazyRow(_ list: Element, node: Node, item: Value, index: Int) -> Element? {
         let id = ObjectIdentifier(list)
-        guard let match = parkedLazyRowIndex(list, node: node, item: item, index: index),
+        guard !refreshing, let match = parkedLazyRowIndex(list, node: node, item: item, index: index),
               let entry = parkedLazyRows[id]?.remove(at: match) else { return nil }
         if parkedLazyRows[id]?.isEmpty == true { parkedLazyRows[id] = nil }
-        rebindLazyRow(entry.row, elementCount: entry.elementCount, list: list, node: node, item: item, index: index)
-        return entry.row
+        let row = entry.row
+        guard retireParkedLazyRowResources(row), !row.subtreeDeps.intersects(activeSlotChanges),
+              !row.subtreeDeps.intersects(changedSlots) else {
+            discardNestedParkedLazyRows(row)
+            return nil
+        }
+        rebindLazyRow(row, elementCount: entry.elementCount, list: list, node: node, item: item, index: index)
+        return row
     }
 
     private func parkedLazyRowIndex(_ list: Element, node: Node, item: Value, index: Int) -> Int? {
@@ -2019,7 +2028,6 @@ public final class LoomRuntime {
     }
 
     private func rebindLazyRow(_ row: Element, elementCount: Int, list: Element, node: Node, item: Value, index: Int) {
-        cancelParkedLazyRowRemoval(row)
         dropPendingRemoved(row)
         liveElements += elementCount
         prepareReboundLazyRow(row)
@@ -2058,10 +2066,18 @@ public final class LoomRuntime {
         resources.preparing = false
     }
 
-    private func cancelParkedLazyRowRemoval(_ row: Element) {
-        guard let resources = lazyRowResources, let removal = resources.removals.removeValue(forKey: ObjectIdentifier(row)) else { return }
+    private func retireParkedLazyRowResources(_ row: Element) -> Bool {
+        guard let resources = lazyRowResources, let removal = resources.removals.removeValue(forKey: ObjectIdentifier(row)) else { return true }
+        let outerChanges = lazyRowRetirementChanges
+        lazyRowRetirementChanges = (SlotSet(), false)
         for lease in removal.leases { lease.end() }
-        if !resources.isActive { lazyRowResources = nil }
+        if lazyRowResources === resources, !resources.isActive { lazyRowResources = nil }
+        let changes = lazyRowRetirementChanges
+        lazyRowRetirementChanges = outerChanges
+        guard let changes else { return true }
+        lazyRowRetirementChanges?.slots.formUnion(changes.slots)
+        if changes.refreshedEnvironment { lazyRowRetirementChanges?.refreshedEnvironment = true }
+        return !changes.refreshedEnvironment && !row.subtreeDeps.intersects(changes.slots)
     }
 
     private func dropPendingRemoved(_ row: Element) {
@@ -4516,10 +4532,19 @@ public final class LoomRuntime {
             if !pendingListOps.isEmpty {
                 swap(&flushListOps, &pendingListOps)
                 hasFlushListOps = true
+                for (target, batch) in flushListOps where batch.hasReconciledLists {
+                    var source = slots[target.slot]
+                    if let field = target.field, case let .record(record) = source { source = record[field] ?? .null }
+                    if case let .list(items) = source { flushListOps[target]?.activeItems = items }
+                }
             }
             let saved = beginMarks()
+            let outerChanges = activeSlotChanges
+            activeSlotChanges.formUnion(changed)
+            lazyRowRetirementChanges?.slots.formUnion(changed)
             runSelectors(changed)
             update(root, changed: changed, localsChanged: false)
+            activeSlotChanges = outerChanges
             discardParkedLazyRows(reading: changed)
             if hasFlushListOps {
                 hasFlushListOps = false
@@ -4854,7 +4879,8 @@ public final class LoomRuntime {
             let children = branch.map { nodes[Int($0)].kind == .group ? nodes[Int($0)].children : [$0] } ?? []
             e.children = buildElements(children) { instantiate($0, scope: e.scope, parent: e) }
         case .forEach:
-            let items = forEachItems(e, node: node)
+            let items = rawItems(e, node: node)
+            recordListReconciliation(e, items: items)
             if lazyAllowed && (e.layoutParent?.kind == .list || e.layoutParent?.kind == .hlist) {
                 e.lazyRows = [Element?](repeating: nil, count: items.count)
                 e.rowHeights = hintedHeights(e, items)
@@ -4927,10 +4953,14 @@ public final class LoomRuntime {
         }
     }
 
-    private func refreshRowHeights(_ e: Element, node: Node, changed: SlotSet, localsChanged: Bool) {
-        guard e.isLazy, case let .expr(x) = node.prop(.rowHeight),
-              refreshing || (localsChanged && node.locals > 0) || affected(exprs[Int(x)], x, changed) else { return }
-        e.rowHeights = hintedHeights(e, forEachItems(e, node: node))
+    private func rowHeightInputsChanged(_ e: Element, node: Node, changed: SlotSet, localsChanged: Bool) -> Bool {
+        guard e.isLazy, case let .expr(x) = node.prop(.rowHeight) else { return false }
+        return refreshing || (localsChanged && node.locals > 0) || affected(exprs[Int(x)], x, changed)
+    }
+
+    private func refreshRowHeights(_ e: Element, node: Node, changed: SlotSet, localsChanged: Bool, items: [Value]? = nil) {
+        guard rowHeightInputsChanged(e, node: node, changed: changed, localsChanged: localsChanged) else { return }
+        e.rowHeights = hintedHeights(e, items ?? forEachItems(e, node: node))
         e.offsetsValid = false
         mark(e, .layout)
     }
@@ -4983,7 +5013,8 @@ public final class LoomRuntime {
         let v = structuralValue(e, node, .items)
         var at = i
         if !pendingListOps.isEmpty, let binding = forEachBinding(e.node), let batch = pendingListOps[binding.target] {
-            guard let mapped = LoomRuntime.indexAfter(i, batch.ops) else { return nil }
+            let applied = batch.reconciliation(of: e)?.applied ?? 0
+            guard let mapped = LoomRuntime.indexAfter(i, batch.ops.dropFirst(applied)) else { return nil }
             at = mapped
         }
         if let order = e.displayOrder {
@@ -5010,7 +5041,7 @@ public final class LoomRuntime {
         return 0
     }
 
-    static func indexAfter(_ index: Int, _ ops: [ResolvedListOp]) -> Int? {
+    static func indexAfter(_ index: Int, _ ops: ArraySlice<ResolvedListOp>) -> Int? {
         var i = index
         for op in ops {
             switch op {
@@ -5049,9 +5080,18 @@ public final class LoomRuntime {
         return order
     }
 
-    private func forEachItems(_ e: Element, node: Node) -> [Value] {
-        let items = rawItems(e, node: node)
+    private func itemsInDisplayOrder(_ e: Element, _ items: [Value]) -> [Value] {
         return displayOrder(e, count: items.count)?.map { items[$0] } ?? items
+    }
+
+    private func forEachItems(_ e: Element, node: Node) -> [Value] {
+        itemsInDisplayOrder(e, rawItems(e, node: node))
+    }
+
+    private func recordListReconciliation(_ e: Element, items: [Value]) {
+        guard hasFlushListOps || !pendingListOps.isEmpty, let target = forEachBinding(e.node)?.target else { return }
+        pendingListOps[target]?.recordReconciliation(of: e)
+        flushListOps[target]?.recordReconciliation(of: e, items: items)
     }
 
     public func itemCount(_ e: Element) -> Int {
@@ -5069,7 +5109,9 @@ public final class LoomRuntime {
         order.insert(order.remove(at: from), at: to)
         e.displayOrder = order.elementsEqual(0..<count) ? nil : order
         guard !e.isLazy, e.children.count == count else {
-            reconcile(e, node: node, changed: SlotSet(), localsChanged: false)
+            let items = rawItems(e, node: node)
+            recordListReconciliation(e, items: items)
+            reconcile(e, node: node, changed: SlotSet(), localsChanged: false, updatedItems: itemsInDisplayOrder(e, items))
             recomputeUp(e)
             return true
         }
@@ -5878,21 +5920,30 @@ public final class LoomRuntime {
             }
             return
         }
-        if hasFlushListOps && e.kind == .forEach, let binding = forEachBinding(e.node), let batch = flushListOps[binding.target] {
+        let binding = hasFlushListOps && e.kind == .forEach ? forEachBinding(e.node) : nil
+        let batch = binding.flatMap { flushListOps[$0.target] }
+        let reconciliation = batch?.reconciliation(of: e)
+        let applied = reconciliation?.applied ?? 0
+        var reflectedItems: [Value]?
+        if let binding, let batch, applied < batch.ops.count {
             updateForEachExtraProps(e, changed: changed, localsChanged: localsChanged)
             let node = nodes[Int(e.node)]
             if e.isLazyGrid { e.captureGridAnchor(editing: true) }
             let handled = e.isLazy
-                ? applyLazyOps(e, node: node, target: binding.target, batch: batch, changed: changed, localsChanged: localsChanged)
-                : applyEagerOps(e, node: node, target: binding.target, batch: batch, changed: changed, localsChanged: localsChanged)
+                ? applied == 0 && applyLazyOps(e, node: node, target: binding.target, batch: batch, changed: changed, localsChanged: localsChanged)
+                : applied == 0 && applyEagerOps(e, node: node, target: binding.target, batch: batch, changed: changed, localsChanged: localsChanged)
             if handled { return }
             e.displayOrder = nil
             let savedLocal = localPatchLocal
             localPatchLocal = -1
-            reconcile(e, node: node, changed: changed, localsChanged: localsChanged, previous: nil, edit: nil)
+            let updatedItems = applied > 0 ? batch.activeItems : nil
+            reconcile(e, node: node, changed: changed, localsChanged: localsChanged, updatedItems: updatedItems)
             localPatchLocal = savedLocal
             recomputeUp(e)
             return
+        } else if let batch, let items = reconciliation?.items ?? batch.activeItems {
+            reflectedItems = itemsInDisplayOrder(e, items)
+            if own { updateForEachExtraProps(e, changed: changed, localsChanged: localsChanged) }
         }
         var itemsChanged = false
         var previousItems: [Value]? = nil
@@ -5900,7 +5951,7 @@ public final class LoomRuntime {
         var wholeList = false
         if own && e.kind != .group && e.kind != .forEach {
             updateProps(e, changed: changed, localsChanged: localsChanged)
-        } else if own && e.kind == .forEach {
+        } else if own && e.kind == .forEach && reflectedItems == nil {
             let node = nodes[Int(e.node)]
             let before = structuralValue(e, node, .items)
             if (hasFlushListOps || !listProjections.isEmpty),
@@ -5969,9 +6020,9 @@ public final class LoomRuntime {
             return
         case .forEach where e.isLazy:
             let node = nodes[Int(e.node)]
-            if own { refreshRowHeights(e, node: node, changed: changed, localsChanged: localsChanged) }
+            if own { refreshRowHeights(e, node: node, changed: changed, localsChanged: localsChanged, items: reflectedItems) }
             if e.sectionRows != nil && (refreshing || localsChanged || stickyInputsChanged(e, node: node, changed: changed)) {
-                updateSticky(e, from: 0) { refreshSticky(e, node: node, items: forEachItems(e, node: node)) }
+                updateSticky(e, from: 0) { refreshSticky(e, node: node, items: reflectedItems ?? forEachItems(e, node: node)) }
             }
         default:
             break
@@ -6831,7 +6882,7 @@ public final class LoomRuntime {
         return true
     }
 
-    private func reconcileLazy(_ e: Element, node: Node, items: [Value], changed: SlotSet) {
+    private func reconcileLazy(_ e: Element, node: Node, items: [Value], changed: SlotSet, refreshHints: Bool) {
         var old = RowKeyQueues<(Element, CGFloat)>(capacity: e.children.count)
         var reusableCount = 0
         var oldFirst = Int.max, oldLast = -1
@@ -6868,7 +6919,7 @@ public final class LoomRuntime {
                 if stats.evaluations != before { stats.rowUpdates += 1 }
                 recomputeSubtree(row)
                 rows[i] = row
-                if !rowChanged || !hasHeightHint(e) { heights[i] = rowChanged ? 0 : h }
+                if (!refreshHints && !rowChanged) || !hasHeightHint(e) { heights[i] = rowChanged ? 0 : h }
                 children.append(row)
                 firstMatched = min(firstMatched, i)
                 lastMatched = i
@@ -7835,11 +7886,14 @@ public final class LoomRuntime {
         return !ex.deps.isEmpty || ex.calls || ex.code.contains { if case let .local(l) = $0 { return l == index } else { return false } }
     }
 
-    private func reconcile(_ e: Element, node: Node, changed: SlotSet, localsChanged: Bool, previous: [Value]? = nil, edit: LazyEdit? = nil) {
-        let items = e.isLazy ? forEachItems(e, node: node) : eager(forEachItems(e, node: node), node)
+    private func reconcile(_ e: Element, node: Node, changed: SlotSet, localsChanged: Bool,
+                           updatedItems: [Value]? = nil, previous: [Value]? = nil, edit: LazyEdit? = nil) {
+        let updated = updatedItems ?? forEachItems(e, node: node)
+        let items = e.isLazy ? updated : eager(updated, node)
         if e.isLazy {
             if let previous = previous, reconcileLazyEdit(e, node: node, items: items, previous: previous, changed: changed, localsChanged: localsChanged, precomputed: edit) { return }
-            reconcileLazy(e, node: node, items: items, changed: changed)
+            let refreshHints = updatedItems != nil && rowHeightInputsChanged(e, node: node, changed: changed, localsChanged: localsChanged)
+            reconcileLazy(e, node: node, items: items, changed: changed, refreshHints: refreshHints)
             return
         }
         let current = e.children

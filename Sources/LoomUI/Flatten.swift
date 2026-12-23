@@ -559,7 +559,7 @@ final class FlatRasterizer {
             DispatchQueue.main.async {
                 LoomFrameCommit.deliver(refreshingShaders: true) {
                     for (job, image) in zip(jobs, images) where job.0.generation == job.1 {
-                        LoomRetiredContents.retire(job.0)
+                        LoomRetiredContents.retire(job.0.contents)
                         job.0.contents = image
                     }
                 }

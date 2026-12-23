@@ -1,11 +1,12 @@
-import AppKit
+import Foundation
+import LoomCore
 import LoomCoreAnimation
-import LoomCoreAnimationCA
 
 enum LoomFrameCommit {
     static var transaction = LoomAnimationTransaction()
     private static var scheduler = LoomFrameCommitScheduler()
-    private static var retiredLayers: [CALayer] = []
+    private static var retiredLayers: [AnyObject] = []
+    static var shaderContentsChanged: (() -> Void)?
 
     static var defers: Bool { scheduler.defers }
     static var hasPending: Bool { scheduler.hasPending }
@@ -30,12 +31,10 @@ enum LoomFrameCommit {
 
     static func deliver(refreshingShaders: Bool = false, _ action: @escaping () -> Void) {
         if scheduler.enqueueDelivery(refreshingShaders: refreshingShaders, action) { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         action()
-        CATransaction.commit()
-        if refreshingShaders, LoomShaders.live > 0 { LoomShaders.contentsChanged() }
-        if refreshingShaders { LoomPanelContents.contentsChanged() }
+        LoomLayerTransaction.commit()
+        if refreshingShaders { contentsChanged() }
     }
 
     static func perform(_ action: @escaping () -> Void) {
@@ -43,11 +42,11 @@ enum LoomFrameCommit {
         action()
     }
 
-    static func retire(_ layer: CALayer) {
+    static func retire(_ layer: AnyObject) {
         guard defers else { return }
         if retiredLayers.isEmpty {
             _ = scheduler.deferWork {
-                var releasing: [CALayer] = []
+                var releasing: [AnyObject] = []
                 swap(&releasing, &retiredLayers)
             }
         }
@@ -58,38 +57,23 @@ enum LoomFrameCommit {
         scheduler.deferWork(work)
     }
 
-    static func afterAnimations(on layer: CALayer, keys: [String], _ work: @escaping () -> Void) -> Bool {
+    static func afterAnimations(on layer: LoomAnimatedLayer, keys: [String], _ work: @escaping () -> Void) -> Bool {
         guard defers else { return false }
-        let now = CACurrentMediaTime()
-        var tracks: [LoomAnimationTimingTrack] = []
-        for key in keys {
-            guard let animation = layer.animation(forKey: key) else { continue }
-            guard animation.repeatCount == 0, animation.repeatDuration == 0, !animation.autoreverses, animation.speed > 0 else { return false }
-            let start = animation.beginTime == 0 ? nil : layer.convertTime(animation.beginTime, to: nil)
-            tracks.append(LoomAnimationTimingTrack(
-                repeatCount: Double(animation.repeatCount),
-                repeatDuration: animation.repeatDuration,
-                autoreverses: animation.autoreverses,
-                speed: Double(animation.speed),
-                startTime: start,
-                duration: animation.duration
-            ))
-        }
-        return scheduler.scheduleAfterAnimations(now: now, tracks: tracks, work)
+        return scheduler.scheduleAfterAnimations(now: LoomHostClock.now, tracks: layer.timingTracks(for: keys), work)
     }
 
     static func inNextFrame(_ work: @escaping () -> Void) -> Bool {
         guard defers else { return false }
-        return scheduler.scheduleInNextFrame(now: CACurrentMediaTime(), work)
+        return scheduler.scheduleInNextFrame(now: LoomHostClock.now, work)
     }
 
     static func runDueWork() {
-        for work in scheduler.takeDueWork(now: CACurrentMediaTime()) { work() }
+        for work in scheduler.takeDueWork(now: LoomHostClock.now) { work() }
     }
 
     private static func scheduleTimedWork(_ pending: [LoomFrameCommitScheduler.TimedWork]) {
         for item in pending {
-            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, item.due - CACurrentMediaTime()), execute: item.work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, item.due - LoomHostClock.now), execute: item.work)
         }
     }
 
@@ -101,20 +85,16 @@ enum LoomFrameCommit {
             step()
         case let .topLevel(shouldBracket):
             LoomRetiredContents.release()
-            joinRunLoopCommit()
+            LoomLayerTransaction.joinRunLoopCommit()
             guard shouldBracket else {
                 step()
                 return
             }
-            transaction.commit {
-                drain()
-                step()
-            }
+            LoomLayerTransaction.begin()
+            drain()
+            step()
+            LoomLayerTransaction.commit()
         }
-    }
-
-    static func joinRunLoopCommit() {
-        CATransaction.setValue(true, forKey: "loom.frame")
     }
 
     static func tick(active: Bool, _ step: () -> Void) {
@@ -128,7 +108,9 @@ enum LoomFrameCommit {
 
     private static func drainOwnTransaction() {
         guard hasPending else { return }
-        transaction.commit(drain)
+        LoomLayerTransaction.begin()
+        drain()
+        LoomLayerTransaction.commit()
     }
 
     private static func drain() {
@@ -137,12 +119,15 @@ enum LoomFrameCommit {
         for work in scheduler.takeHostWork() { work() }
         let batch = scheduler.takeDeliveries()
         guard !batch.deliveries.isEmpty else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         for action in batch.deliveries { action() }
-        CATransaction.commit()
-        if batch.refreshesShaders, LoomShaders.live > 0 { LoomShaders.contentsChanged() }
-        if batch.refreshesShaders { LoomPanelContents.contentsChanged() }
+        LoomLayerTransaction.commit()
+        if batch.refreshesShaders { contentsChanged() }
+    }
+
+    private static func contentsChanged() {
+        shaderContentsChanged?()
+        LoomPanelContents.contentsChanged()
     }
 }
 
@@ -151,8 +136,8 @@ enum LoomRetiredContents {
     private static var hopScheduled = false
     private static let queue = DispatchQueue(label: "loom.retired-contents", qos: .userInteractive)
 
-    static func retire(_ layer: CALayer) {
-        guard LoomFrameCommit.defers, let old = layer.contents else { return }
+    static func retire(_ contents: Any?) {
+        guard LoomFrameCommit.defers, let old = contents else { return }
         retired.append(old)
     }
 
@@ -171,36 +156,4 @@ enum LoomRetiredContents {
         swap(&taken, &retired)
         queue.async { withExtendedLifetime(taken) {} }
     }
-}
-
-extension LoomView {
-    private static var appearanceCompletions: [() -> Void]?
-    public static var isReplacingAppearance: Bool { appearanceCompletions != nil }
-
-    public static func afterAppearanceChange(_ action: @escaping () -> Void) {
-        if isReplacingAppearance { appearanceCompletions?.append(action) } else { action() }
-    }
-
-    public static func replaceAppearance(_ changes: () -> Void) {
-        precondition(Thread.isMainThread)
-        guard !isReplacingAppearance else { return changes() }
-        LoomFrameCommit.frame(bracket: true) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            appearanceCompletions = []
-            changes()
-            while let completions = appearanceCompletions, !completions.isEmpty {
-                appearanceCompletions = []
-                completions.forEach { $0() }
-            }
-            appearanceCompletions = nil
-            CATransaction.commit()
-        }
-    }
-
-    public static func beginFrameBatching() { LoomFrameCommit.beginFrames() }
-
-    public static func endFrameBatching() { LoomFrameCommit.endFrames() }
-
-    public static func performOnScrollFrame(_ action: @escaping () -> Void) { LoomFrameCommit.perform(action) }
 }

@@ -824,7 +824,7 @@ final class Renderer {
 
     private func unpause(within l: CALayer) {
         if pausedLayers.contains(l) {
-            LoomView.reset(l)
+            l.resetAnimations()
             pausedLayers.remove(l)
         }
         for sub in l.sublayers ?? [] where (sub as? LoomLayer)?.owner == nil { unpause(within: sub) }
@@ -943,7 +943,7 @@ final class Renderer {
             switch l {
             case let t as TextLayer: t.reset()
             case let f as FlatLayer:
-                LoomRetiredContents.retire(f)
+                LoomRetiredContents.retire(f.contents)
                 f.contents = nil
                 f.generation += 1
             case let c as CounterLayer: c.reset()

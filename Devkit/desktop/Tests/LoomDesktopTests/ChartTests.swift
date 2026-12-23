@@ -272,7 +272,10 @@ final class ChartTests: XCTestCase {
         ])
         for type in [ChartType.bars, .stackedBars] {
             let plane = ChartPlane(data, type, size: CGSize(width: 368, height: 175), range: 0...1, left: 0...200, right: nil, mask: [true, true])
-            let rects = plane.shapes().flatMap { $0.bars.map(\.rect) }
+            let rects = plane.shapes(ChartShapes()).flatMap { shape -> [CGRect] in
+                guard case let .bars(rects) = shape.path else { return [] }
+                return rects
+            }
             XCTAssertEqual(rects.count, 14, "\(type)")
             for rect in rects {
                 XCTAssertGreaterThanOrEqual(rect.minX, 0, "\(type)")
@@ -281,5 +284,21 @@ final class ChartTests: XCTestCase {
                 XCTAssertLessThanOrEqual(rect.maxY, plane.size.height + 0.5, "\(type)")
             }
         }
+    }
+
+    func testHoveringAColumnLightsOnlyItsBars() {
+        let data = ChartData(x: [1, 2, 3], series: [
+            ChartSeries(id: "y0", name: "Joined", color: nil, darkColor: nil, values: [40, 80, 60]),
+            ChartSeries(id: "y1", name: "Left", color: nil, darkColor: nil, values: [10, 30, 90])
+        ])
+        let plane = ChartPlane(data, .bars, size: CGSize(width: 300, height: 100), range: 0...1, left: 0...100, right: nil, mask: [true, true])
+        let layout = ChartShapes(), plain = plane.shapes(layout), hovered = plane.shapes(layout, hovered: 1)
+        XCTAssertEqual(plain.map(\.path), hovered.map(\.path))
+        XCTAssertEqual(plain.compactMap(\.highlight), [])
+        XCTAssertEqual(hovered.compactMap(\.highlight), plain.compactMap { shape in
+            guard case let .bars(rects) = shape.path else { return nil }
+            return .bars([rects[1]])
+        })
+        XCTAssertEqual(hovered.count, 2)
     }
 }

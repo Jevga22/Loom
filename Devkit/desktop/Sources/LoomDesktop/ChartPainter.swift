@@ -27,49 +27,44 @@ extension Painter {
         put(block, c, x: bounds.midX - block.size.width / 2, y: bounds.midY - block.size.height / 2)
     }
 
-    private func trace(_ points: [CGPoint], _ c: Canvas) {
+    private func trace(_ shape: ChartTrace, _ c: Canvas) {
         loom_path_begin()
-        for (i, p) in points.enumerated() { if i == 0 { c.move(Double(p.x), Double(p.y)) } else { c.line(Double(p.x), Double(p.y)) } }
-    }
-
-    private func trace(_ rects: [CGRect], _ c: Canvas) {
-        loom_path_begin()
-        for r in rects {
-            c.move(Double(r.minX), Double(r.minY))
-            c.line(Double(r.maxX), Double(r.minY))
-            c.line(Double(r.maxX), Double(r.maxY))
-            c.line(Double(r.minX), Double(r.maxY))
-            loom_path_close()
-        }
-    }
-
-    private func paint(_ shape: ChartShape, _ plane: ChartPlane, _ c: Canvas, hovered: Int? = nil) {
-        let ink = ink(plane.data.series[shape.series], shape.series).faded(c.alpha)
-        guard plane.type == .line || plane.type == .area || plane.type == .step else {
-            if shape.points.isEmpty {
-                guard !shape.bars.isEmpty else { return }
-                trace(shape.bars.map(\.rect), c)
-                loom_path_fill(ink.faded(hovered == nil ? 1 : 0.5).packed, false)
-                let lit = shape.bars.filter { $0.index == hovered }.map(\.rect)
-                guard !lit.isEmpty else { return }
-                trace(lit, c)
-            } else {
-                trace(shape.points, c)
+        switch shape {
+        case let .line(points), let .polygon(points):
+            for (i, p) in points.enumerated() { if i == 0 { c.move(Double(p.x), Double(p.y)) } else { c.line(Double(p.x), Double(p.y)) } }
+            if case .polygon = shape { loom_path_close() }
+        case let .bars(rects):
+            for r in rects {
+                c.move(Double(r.minX), Double(r.minY))
+                c.line(Double(r.maxX), Double(r.minY))
+                c.line(Double(r.maxX), Double(r.maxY))
+                c.line(Double(r.minX), Double(r.maxY))
                 loom_path_close()
             }
-            return loom_path_fill(ink.packed, false)
         }
-        let points = shape.points, step = plane.type == .step
-        if plane.type == .area, !plane.isPreview, let first = points.first, let last = points.last, let top = points.map(\.y).min(), top < plane.size.height {
-            trace(points + [CGPoint(x: last.x, y: plane.size.height), CGPoint(x: first.x, y: plane.size.height)], c)
-            loom_path_close()
+    }
+
+    private func paint(_ shape: ChartShape, _ plane: ChartPlane, _ c: Canvas, highlighting: Bool = false) {
+        let ink = ink(plane.data.series[shape.seriesIndex], shape.seriesIndex).faded(c.alpha)
+        let paint = ChartSeriesPaint(type: plane.type, weight: plane.weights[shape.seriesIndex], highlighting: highlighting)
+        if let fillOpacity = paint.fillOpacity, let underlay = shape.underlay, case let .polygon(points) = underlay,
+           let top = points.map(\.y).min(), top < plane.size.height {
+            trace(underlay, c)
             loom_gradient(180)
-            loom_gradient_stop(0, ink.faded(0.28 * Double(1 - max(0, top) / plane.size.height)).packed)
+            loom_gradient_stop(0, ink.faded(fillOpacity * ChartSeriesPaint.fillAlpha * Double(1 - max(0, top) / plane.size.height)).packed)
             loom_gradient_stop(1, ink.opaque(0).packed)
             loom_path_fill(ink.packed, false)
         }
-        trace(points, c)
-        loom_path_stroke(ink.packed, Float((plane.isPreview && !step ? 1 : 2) * c.t.magnitude), step ? 0 : 1, step ? 0 : 1)
+        trace(shape.path, c)
+        if case .line = shape.path {
+            let width = plane.isPreview ? ChartSeriesPaint.previewLineWidth(plane.type) : ChartSeriesPaint.lineWidth
+            loom_path_stroke(ink.faded(paint.opacity).packed, Float(Double(width) * c.t.magnitude), paint.isMitered ? 0 : 1, paint.isMitered ? 0 : 1)
+        } else {
+            loom_path_fill(ink.faded(paint.opacity).packed, false)
+        }
+        guard let highlight = shape.highlight else { return }
+        trace(highlight, c)
+        loom_path_fill(ink.packed, false)
     }
 
     func chart(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
@@ -86,7 +81,8 @@ extension Painter {
         c.clipping(area.insetBy(dx: -16, dy: -1), Radii()) { c in
             var c = c
             c.t = Affine.translation(Double(area.minX), Double(area.minY)).then(c.t)
-            for shape in plot.shapes { self.paint(shape, plot.plane, c, hovered: target) }
+            let highlighting = target != nil && (plot.plane.type == .bars || plot.plane.type == .stackedBars)
+            for shape in plot.shapes(hovered: target) { self.paint(shape, plot.plane, c, highlighting: highlighting) }
             if plot.plane.type == .pie { self.pie(plot, state, c, hovered: target) }
         }
         if plot.plane.type != .pie { axes(plot, state, c) }
@@ -124,30 +120,30 @@ extension Painter {
     }
 
     private func axes(_ plot: ChartPlot, _ state: ChartState, _ c: Canvas) {
-        let area = plot.area, plane = plot.plane, dual = state.options.dualAxis, currency = state.options.currency, series = state.data.series
-        let strong = plane.type == .bars || plane.type == .stackedBars || plane.type == .percent || (plane.type == .step && !dual)
-        let bar = tint(\.barGridLine), right = plane.right ?? plane.left
-        let mirrored = dual && state.mask.first == false
-        for tick in mirrored ? plot.rightTicks : plot.leftTicks {
-            let y = area.minY + plane.y(tick.value, mirrored ? right : plane.left)
-            if y < area.maxY - 2, y >= area.minY - 0.5 { c.fill(CGRect(x: area.minX, y: y - 0.25, width: area.width, height: 0.5), strong ? bar : tint(\.gridLine)) }
-        }
-        c.fill(CGRect(x: area.minX, y: area.maxY - 0.25, width: area.width, height: 0.5), strong ? bar : tint(\.baseLine))
+        let area = plot.area, plane = plot.plane, dual = state.options.dualAxis, series = state.data.series
+        let paint = ChartAxisPaint(type: plane.type, dualAxis: dual, seriesCount: series.count), colors = ChartColors(dark: palette.isDark)
+        let active = ChartAxisLayout.activeGridTicks(leftTicks: plot.leftTicks, leftRange: plane.left, rightTicks: plot.rightTicks, rightRange: plane.right,
+                                                     dualAxis: dual, leftVisible: state.mask.first ?? true)
+        let grid = ChartAxisLayout.gridFrames(ticks: active.ticks, range: active.range, plotRect: area, scale: max(1, scale))
+        for line in grid.lines { c.fill(line, Ink(colors[paint.grid])) }
+        c.fill(grid.baseline, Ink(colors[paint.baseline]))
         let gray = palette.ink(nil, "secondary")
-        func column(_ ticks: [ChartYTick], _ range: ClosedRange<Double>, _ ink: Ink, trailing: Bool) {
+        func column(_ ticks: [ChartYTick], _ range: ClosedRange<Double>, _ index: Int?, currency: String, trailing: Bool) {
+            let ink = index.map { self.ink(series[$0], $0) } ?? gray
             for tick in ticks {
-                let y = area.minY + plane.y(tick.value, range), text = label(tick.label, 11, "regular", ink)
-                guard y >= area.minY, y <= area.maxY else { continue }
-                let icon: CGFloat = trailing || currency.isEmpty ? 0 : 11
-                if icon > 0 { coin(currency, c, x: area.minX + 0.5, y: y - 19 + (text.size.height - 6) / 2, ink) }
-                put(text, c, x: trailing ? area.maxX - text.size.width : area.minX + icon, y: y - 18)
+                let text = label(tick.label, 11, "regular", ink), layout = ChartAxisLabelLayout(textSize: text.size, hasIcon: !currency.isEmpty)
+                guard let frame = ChartAxisLayout.yTickLabelFrame(value: tick.value, range: range, plotRect: area, labelSize: layout.size, rightAligned: trailing) else { continue }
+                if !currency.isEmpty { coin(currency, c, x: frame.minX + layout.iconOrigin.x, y: frame.minY + layout.iconOrigin.y, ink) }
+                put(text, c, x: frame.minX + layout.textX, y: frame.minY + 0.5)
             }
         }
-        column(plot.leftTicks, plane.left, dual ? series.first.map { ink($0, 0) } ?? gray : gray, trailing: false)
-        column(plot.rightTicks, right, dual && series.count > 1 ? ink(series[1], 1) : gray, trailing: true)
+        column(plot.leftTicks, plane.left, paint.leftSeries, currency: state.options.currency, trailing: false)
+        column(plot.rightTicks, plane.right ?? plane.left, paint.rightSeries, currency: "", trailing: true)
         for tick in plot.xTicks {
-            let text = label(tick.label, 11, "regular", gray)
-            put(text, c, x: area.minX + plane.x(tick.x) - text.size.width, y: area.maxY + 7)
+            let text = label(tick.label, 11, "regular", gray), layout = ChartAxisLabelLayout(textSize: text.size, hasIcon: false)
+            let frame = ChartAxisLayout.xTickLabelFrame(value: tick.x, plotXMin: plane.data.xMin - ChartPlane.leading(plane.data, plane.type), xMax: plane.data.xMax,
+                                                        visibleRange: plane.range, plotRect: area, labelSize: layout.size)
+            put(text, c, x: frame.minX + layout.textX, y: frame.minY + 0.5)
         }
     }
 

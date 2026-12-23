@@ -515,7 +515,7 @@ extension Renderer {
 
     func glassOutline(_ l: CALayer, _ e: Element) -> CGPath? {
         let data = e.style.pathData
-        guard !data.isEmpty, let path = LoomEffects.path(data) else { return nil }
+        guard !data.isEmpty, let path = LoomPathData.path(data) else { return nil }
         var fit = LoomEffects.fit(path.boundingBoxOfPath, in: l.bounds)
         return path.copy(using: &fit)
     }

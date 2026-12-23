@@ -11,6 +11,38 @@ pub fn padded(extent: u32) -> u32 {
     extent.saturating_add(2 * GUTTER)
 }
 
+#[derive(Default)]
+pub struct ScratchShelf {
+    pub needed: u32,
+    x: u32,
+    y: u32,
+    row_height: u32,
+}
+
+impl ScratchShelf {
+    pub fn alloc(&mut self, height: u32, w: u32, h: u32) -> Option<(u32, u32)> {
+        let (w, h) = (padded(w), padded(h));
+        if w > PAGE || h > height {
+            return None;
+        }
+        let wrap = self.x + w > PAGE;
+        let y = if wrap { self.y + self.row_height } else { self.y };
+        if y + h > height {
+            return None;
+        }
+        if wrap {
+            self.y = y;
+            self.x = 0;
+            self.row_height = 0;
+        }
+        let at = (self.x + GUTTER, self.y + GUTTER);
+        self.x += w;
+        self.row_height = self.row_height.max(h);
+        self.needed = self.needed.max(self.y + self.row_height);
+        Some(at)
+    }
+}
+
 /// Page heights are the powers of two from the short page to the full one.
 pub fn scratch_page_height(padded_height: u32) -> u32 {
     padded_height.clamp(SHORT_PAGE_HEIGHT, PAGE).next_power_of_two()
@@ -44,6 +76,18 @@ pub fn pixmap_bytes(width: u32, height: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_wrap_leaves_room_for_a_narrow_slot() {
+        let mut page = ScratchShelf::default();
+        assert_eq!(page.alloc(256, 1200, 200), Some((2, 2)));
+        assert_eq!(page.alloc(256, 2000, 200), None);
+        assert_eq!(page.alloc(256, 800, 200), Some((1206, 2)));
+        assert_eq!(page.needed, 204);
+        assert_eq!(page.alloc(256, 2000, 48), Some((2, 206)));
+        assert_eq!(page.needed, 256);
+        assert_eq!(page.alloc(256, 2000, 1), None);
+    }
 
     #[test]
     fn short_slots_use_quarter_megabyte_pages() {

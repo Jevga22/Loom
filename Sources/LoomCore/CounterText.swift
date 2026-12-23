@@ -47,13 +47,19 @@ public enum LoomCounterText {
         public var replaced: [Int: Int] { Dictionary(uniqueKeysWithValues: source.indices.compactMap { j in replaced(j).map { (j, $0) } }) }
     }
 
+    private static func decimal(_ ch: Character) -> Int? {
+        if let byte = ch.asciiValue { return (48...57).contains(byte) ? Int(byte) - 48 : nil }
+        guard ch.unicodeScalars.count == 1, ch.unicodeScalars.first?.properties.generalCategory == .decimalNumber else { return nil }
+        return ch.wholeNumberValue
+    }
+
     public static func segments(_ text: String, count: String) -> [Segment] {
         var out: [Segment] = []
         if !count.isEmpty, count == text {
             out.reserveCapacity(text.utf8.count)
             for ch in text {
                 let t = String(ch)
-                out.append(Segment(text: t, numeric: ch.isASCII && ch.isNumber))
+                out.append(Segment(text: t, numeric: decimal(ch) != nil))
             }
             return out
         }
@@ -61,7 +67,7 @@ public enum LoomCounterText {
             out.append(Segment(text: String(text[..<r.lowerBound]), numeric: false))
             for ch in text[r] {
                 let t = String(ch)
-                out.append(Segment(text: t, numeric: Int(t) != nil))
+                out.append(Segment(text: t, numeric: decimal(ch) != nil))
             }
             out.append(Segment(text: String(text[r.upperBound...]), numeric: false))
         } else {
@@ -71,9 +77,17 @@ public enum LoomCounterText {
     }
 
     public static func numericValue(_ segments: [Segment]) -> Int {
-        var digits = ""
-        for s in segments where s.numeric { digits += s.text }
-        let value = Int(digits.prefix(18)) ?? 0
+        var magnitude: Int64 = 0
+        var remaining = 18
+        digits: for segment in segments where segment.numeric {
+            for ch in segment.text {
+                guard let digit = decimal(ch) else { return 0 }
+                magnitude = magnitude * 10 + Int64(digit)
+                remaining -= 1
+                if remaining == 0 { break digits }
+            }
+        }
+        guard let value = Int(exactly: magnitude) else { return 0 }
         let first = segments.firstIndex(where: \.numeric) ?? segments.endIndex
         let prefix = segments[..<first].map(\.text).joined()
         guard let sign = prefix.last, sign == "-" || sign == "\u{2212}" else { return value }

@@ -164,7 +164,7 @@ public final class LoomWindowScale: NSObject {
     }
 
     private func apply(_ windows: [NSWindow]) {
-        LoomFrameCommit.joinRunLoopCommit()
+        LoomLayerTransaction.joinRunLoopCommit()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         CATransaction.setAnimationDuration(0)

@@ -1,4 +1,3 @@
-import AppKit
 import LoomCore
 import LoomSIMD
 
@@ -66,7 +65,7 @@ extension LoomPhysicsPlugin {
                 append("physicsBreak", [.string(element.style.id), .string("body"), .double(Double(impulse))])
                 brokenBodies[ObjectIdentifier(element)] = element.style.body
                 remove(at: i)
-                (element.renderObject as? CALayer)?.opacity = 0
+                hideBrokenBody(element)
             }
         }
         if handlers.contains("physicsWake") || handlers.contains("physicsSleep") {
@@ -135,11 +134,9 @@ extension LoomPhysicsPlugin {
             return .string(id)
         case "p2d.regionQuery":
             guard let x = number(0), let y = number(1), let x2 = number(2), let y2 = number(3) else { return Value.null }
-            var result = world.region(V2(x, y) / config.scale, V2(x2, y2) / config.scale).map(eventID).filter { !$0.isEmpty }
-            let bounds = CGRect(x: CGFloat(min(x, x2)), y: CGFloat(min(y, y2)), width: CGFloat(abs(x2 - x)), height: CGFloat(abs(y2 - y)))
-            for model in deformables {
-                if let id = model.element?.style.id, !id.isEmpty, model.drawing.path?.boundingBox.intersects(bounds) == true { result.append(id) }
-            }
+            let a = V2(x, y), b = V2(x2, y2)
+            var result = world.region(a / config.scale, b / config.scale).map(eventID).filter { !$0.isEmpty }
+            appendDeformableIDs(from: a, to: b, into: &result)
             return .list(Set(result).sorted().prefix(64).map(Value.string))
         default:
             return nil

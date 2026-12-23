@@ -595,7 +595,7 @@ public final class LoomContextInk {
         case let .string(name): shape = name
         case let .record(r):
             if let data = r["path"]?.asString {
-                guard let source = LoomEffects.path(data) else { return Mask.none }
+                guard let source = LoomPathData.path(data) else { return Mask.none }
                 var transform = CGAffineTransform(translationX: bounds.minX, y: bounds.minY)
                 let outline = LoomEffects.outline(r)
                 guard let path = (outline?.path(around: source) ?? source).copy(using: &transform) else { return nil }
@@ -738,7 +738,7 @@ public final class LoomContextInk {
 
     private static func vector(_ frame: CGRect, style: ElementStyle, theme: LoomTheme) -> [Paint]? {
         guard style.stroke == .null, style.dash == .null,
-              let source = LoomEffects.path(style.pathData) else { return nil }
+              let source = LoomPathData.path(style.pathData) else { return nil }
         var transform = LoomEffects.pathTransform(source, in: CGRect(origin: .zero, size: frame.size), style: style)
         transform.tx += frame.minX
         transform.ty += frame.minY
