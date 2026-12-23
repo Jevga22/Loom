@@ -89,6 +89,10 @@ For `Emitter3D` in an app document, supply the sprite image through the host or 
 
 `Scene3D` runs rigid bodies, joints and motors on the same fixed steps as on macOS. In [Pebble Mill](../../Tests/Fixtures/demos/games/pebblemill.loom), press Space to throw the ball and R to reset the bodies. See [Loom3D](../../docs/loom3d.md#loomdesktop) for the available events and `g3d` operations.
 
+## Mouse look
+
+On Windows a click on a view with [`onLook`](../../Sources/LoomCompiler/Docs/input.md#onlook) hides the cursor, keeps it inside the window and gives the way of the mouse to the document once per frame, by the rules of LoomUI. The cursor waits in the middle of the window, so a turn never ends at the edge of the screen, and returns to the place of the click. Esc, a right click, a shortcut with the Windows key, a menu, a card, another page, a focused field and a window that loses focus end it. Shortcuts with Ctrl don't, because games use that key. Esc then goes to `on key("escape")` only and closes nothing. The notice comes from `PointerLook.hint`, and without a text the pointer never locks. On Linux and macOS a click on such a view does nothing.
+
 ## Bent edge
 
 `.bendsBottom()` curves the last 21 points of a vertical `ScrollView` away from the viewer and fades the rows at the bottom. Scrolling, layout and hit testing stay the same.

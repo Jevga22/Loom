@@ -67,26 +67,35 @@ func frame(_ width: Float, _ height: Float, _ scale: Float, _ time: Double) {
     Desktop.size = size
     if let draw = Desktop.draw { return draw(Double(scale)) }
     let now = time + Desktop.ahead
+    PointerLook.frame(scale: Double(scale))
     Desktop.arrange(in: size, scale: Double(scale), time: now)
     guard let screen = Desktop.screen else { return }
     screen.frame(size, scale: Double(scale), time: now)
+    _ = PointerLook.active
     if Desktop.screen === screen { Desktop.followPopoverAnchors(in: size, at: now) }
 }
 
 func mouse(_ kind: UInt32, _ x: Float, _ y: Float, _ button: UInt32, _ clicks: UInt32, _ modifiers: UInt32) {
-    let p = CGPoint(x: Double(x), y: Double(y))
+    var p = CGPoint(x: Double(x), y: Double(y))
+    if let look = PointerLook.active {
+        guard let spot = look.route(kind, p, button: button) else { return }
+        p = spot
+    }
     Desktop.trackPopovers(at: kind < 3 ? p : nil, held: kind == 0 && button == 1)
     if kind == 1 { Desktop.leavePopovers(at: p) }
     guard let screen = Desktop.screen else { return }
     switch kind {
     case 0: screen.move(p, held: button == 1, modifiers: modifiers)
-    case 1: screen.down(p, button: button, clicks: Int(clicks), modifiers: modifiers)
+    case 1:
+        screen.down(p, button: button, clicks: Int(clicks), modifiers: modifiers)
+        PointerLook.current?.start(at: p)
     case 2: screen.up(p, button: button, clicks: Int(clicks), modifiers: modifiers)
     default: screen.exit()
     }
 }
 
 func scroll(_ x: Float, _ y: Float, _ dx: Float, _ dy: Float, _ precise: Bool) {
+    if let look = PointerLook.active { return look.scroll(dx: Double(dx), dy: Double(dy), precise: precise) }
     let p = CGPoint(x: Double(x), y: Double(y))
     Desktop.leavePopovers(at: p)
     Desktop.screen?.scroll(p, dx: Double(dx), dy: Double(dy), precise: precise, modifiers: loom_host_scroll_modifiers())
@@ -95,6 +104,7 @@ func scroll(_ x: Float, _ y: Float, _ dx: Float, _ dy: Float, _ precise: Bool) {
 func key(_ kind: UInt32, _ code: UInt32, _ modifiers: UInt32) {
     if kind == 0, Int(code) < Screen.keys.count {
         let name = Screen.keys[Int(code)]
+        if PointerLook.takesKey(name, modifiers: modifiers) { return }
         if name == "menu" {
             if modifiers & 32 == 0 { Desktop.screen?.openFocusedMenu() }
             return
@@ -137,6 +147,7 @@ func listen() {
     loom_host_on_scroll_cancel { Desktop.screen?.cancelScroll() }
     loom_host_on_pinch { kind, x, y, magnification in
         guard let phase = Screen.Pinch(rawValue: kind) else { return }
+        if let look = PointerLook.active { return look.pinch(by: Double(magnification), phase) }
         Desktop.screen?.pinch(CGPoint(x: Double(x), y: Double(y)), by: Double(magnification), phase)
     }
 }

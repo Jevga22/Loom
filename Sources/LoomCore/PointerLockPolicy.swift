@@ -1,15 +1,14 @@
 import Foundation
-import LoomCore
 
-enum LoomPointerLockPolicy {
-    enum CapturedPointerAction: Equatable {
+public enum LoomPointerLockPolicy {
+    public enum CapturedPointerAction: Equatable {
         case ignore
         case release
         case accumulate
         case forwardGesture
     }
 
-    enum GestureCaptureAction: Equatable {
+    public enum GestureCaptureAction: Equatable {
         case none
         case scroll
         case swipe
@@ -17,9 +16,30 @@ enum LoomPointerLockPolicy {
         case rotate
     }
 
-    static let escapeKeyCode: UInt16 = 53
+    public struct Travel: Equatable {
+        public private(set) var dx: CGFloat = 0
+        public private(set) var dy: CGFloat = 0
 
-    static func canBeginLock(
+        public init() {}
+
+        public var isEmpty: Bool { dx == 0 && dy == 0 }
+
+        public mutating func add(_ dx: CGFloat, _ dy: CGFloat) {
+            self.dx += dx
+            self.dy += dy
+        }
+
+        public mutating func take() -> Travel {
+            defer { self = Travel() }
+            return self
+        }
+
+        public func arguments(locked: Bool, scale: CGFloat = 1) -> [Value] { [.double(Double(dx / scale)), .double(Double(dy / scale)), .bool(locked)] }
+    }
+
+    public static let escapeKeyCode: UInt16 = 53
+
+    public static func canBeginLock(
         lookHandlers: Bool,
         alreadyLocked: Bool,
         kind: LoomEventKind,
@@ -47,7 +67,7 @@ enum LoomPointerLockPolicy {
             && containsPoint()
     }
 
-    static func shouldReleaseOnMonitor(
+    public static func shouldReleaseOnMonitor(
         kind: LoomEventKind,
         keyCode: @autoclosure () -> UInt16,
         hasCommand: Bool,
@@ -66,7 +86,7 @@ enum LoomPointerLockPolicy {
         }
     }
 
-    static func capturedPointerAction(kind: LoomEventKind, hasValidTarget: () -> Bool) -> CapturedPointerAction {
+    public static func capturedPointerAction(kind: LoomEventKind, hasValidTarget: () -> Bool) -> CapturedPointerAction {
         switch kind {
         case .moved, .primaryDragged, .secondaryDragged, .otherDragged:
             return hasValidTarget() ? .accumulate : .release
@@ -77,7 +97,7 @@ enum LoomPointerLockPolicy {
         }
     }
 
-    static func gestureCaptureAction(
+    public static func gestureCaptureAction(
         kind: LoomEventKind,
         containsPoint: Bool,
         hasScrollHandlers: Bool,
@@ -97,7 +117,7 @@ enum LoomPointerLockPolicy {
         )
     }
 
-    static func deliverCapturedGesture(
+    public static func deliverCapturedGesture(
         kind: @autoclosure () -> LoomEventKind,
         lockedPoint: CGPoint?,
         eventPoint: @autoclosure () -> CGPoint,

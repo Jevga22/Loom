@@ -9,6 +9,10 @@ void loom_specks(LoomSpecks specks) {
 }
 void loom_shadow(float x, float y, float w, float h, float tl, float tr, float br, float bl, float dx, float dy, float blur, float spread, bool inset, uint32_t color) { }
 void loom_cursor(uint32_t kind) { }
+bool loom_pointer_lock(void) { return 0; }
+bool loom_pointer_locked(void) { return 0; }
+LoomPointerMove loom_pointer_move(void) { return (LoomPointerMove){0}; }
+void loom_pointer_unlock(void) { }
 void loom_smooth_corners(bool on) { }
 bool loom_group_begin(float x, float y, float w, float h, bool clears) { return false; }
 void loom_group_next(void) { }

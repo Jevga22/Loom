@@ -5,8 +5,7 @@ final class LoomPointerLock {
     weak var element: Element?
     weak var window: LoomHostWindow?
     let point: CGPoint
-    var dx: CGFloat = 0
-    var dy: CGFloat = 0
+    var travel = LoomPointerLockPolicy.Travel()
     var monitors: [LoomEventMonitor] = []
     var stopFrames: (() -> Void)?
     private let capture: LoomPointerCapture
@@ -110,7 +109,7 @@ extension LoomView {
                              return false
                          }]
         lock.stopFrames = loomFrames(maxFps: 0) { [weak self] _ in self?.flushPointerLook() }
-        deliverLook(e, dx: 0, dy: 0, locked: true)
+        deliverLook(e, LoomPointerLockPolicy.Travel(), locked: true)
         showInputCaptureHint()
     }
 
@@ -120,7 +119,7 @@ extension LoomView {
         if LoomView.pointerLockOwner === self { LoomView.pointerLockOwner = nil }
         lock.end()
         if let e = lock.element, e.style.onLook != nil, attached(e) {
-            deliverLook(e, dx: lock.dx, dy: lock.dy, locked: false)
+            deliverLook(e, lock.travel, locked: false)
         }
     }
 
@@ -157,8 +156,7 @@ extension LoomView {
         guard let lock = pointerLockState else { return false }
         switch LoomPointerLockPolicy.capturedPointerAction(kind: event.eventKind, hasValidTarget: { validLookElement() != nil }) {
         case .accumulate:
-            lock.dx += event.deltaX
-            lock.dy += event.deltaY
+            lock.travel.add(event.deltaX, event.deltaY)
             return true
         case .release:
             releasePointerLock()
@@ -172,22 +170,18 @@ extension LoomView {
     }
 
     @_spi(LoomTools) public func flushPointerLook() {
-        guard let lock = pointerLockState, lock.dx != 0 || lock.dy != 0 else { return }
+        guard let lock = pointerLockState, !lock.travel.isEmpty else { return }
         guard let e = validLookElement() else {
             releasePointerLock()
             return
         }
-        let dx = lock.dx
-        let dy = lock.dy
-        lock.dx = 0
-        lock.dy = 0
-        deliverLook(e, dx: dx, dy: dy, locked: true)
+        deliverLook(e, lock.travel.take(), locked: true)
     }
 
-    private func deliverLook(_ e: Element, dx: CGFloat, dy: CGFloat, locked: Bool) {
+    private func deliverLook(_ e: Element, _ travel: LoomPointerLockPolicy.Travel, locked: Bool) {
         guard let action = e.style.onLook else { return }
         renderer.tracking = true
-        runtime.perform(action: action, on: e, arguments: [.double(Double(dx)), .double(Double(dy)), .bool(locked)])
+        runtime.perform(action: action, on: e, arguments: travel.arguments(locked: locked))
         updateNow()
         renderer.tracking = false
     }

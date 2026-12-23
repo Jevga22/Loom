@@ -141,6 +141,11 @@ void loom_cursor_ask(uint32_t kind);
 void loom_cursor_hold(uint32_t kind);
 void loom_cursor_release(void);
 void loom_cursor_visible(bool visible);
+typedef struct { float dx, dy; } LoomPointerMove;
+bool loom_pointer_lock(void);
+bool loom_pointer_locked(void);
+LoomPointerMove loom_pointer_move(void);
+void loom_pointer_unlock(void);
 enum {
     LOOM_CURSOR_ARROW = 0,
     LOOM_CURSOR_POINTING_HAND,

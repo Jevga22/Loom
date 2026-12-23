@@ -51,6 +51,7 @@ mod pasteboard;
 mod pictures;
 mod pinch;
 mod pointer;
+mod pointer_lock;
 #[cfg(target_os = "linux")]
 mod notifications;
 #[cfg(target_os = "windows")]

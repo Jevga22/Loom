@@ -222,4 +222,17 @@ final class PointerLockPolicyTests: XCTestCase {
         ), .scroll)
         XCTAssertEqual(probes, 0)
     }
+
+    func testTravelAddsUpUntilItIsTaken() {
+        var travel = LoomPointerLockPolicy.Travel()
+        XCTAssertTrue(travel.isEmpty)
+        travel.add(3, -1)
+        travel.add(1, 5)
+        XCTAssertEqual(travel.arguments(locked: true, scale: 2), [.double(2), .double(2), .bool(true)])
+        XCTAssertEqual(travel.take().arguments(locked: false), [.double(4), .double(4), .bool(false)])
+        XCTAssertTrue(travel.isEmpty)
+        travel.add(2, 0)
+        travel.add(-2, 0)
+        XCTAssertTrue(travel.isEmpty)
+    }
 }

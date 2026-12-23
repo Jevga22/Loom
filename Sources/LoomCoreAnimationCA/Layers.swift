@@ -629,7 +629,7 @@ public struct LoomSnapshotLayer {
 }
 
 public final class LoomCaptureHintPill {
-    public static var visibleDuration: TimeInterval = 2.5
+    public static var visibleDuration: TimeInterval = LoomCaptureHintPlan.visibleDuration
     public let layer = CALayer()
     private let label = CALayer()
     private var hideWork: DispatchWorkItem?

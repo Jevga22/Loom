@@ -649,6 +649,9 @@ pub fn screen_view(window: &mut Window, cx: &mut Context<Screen>) -> Screen {
         }
     });
     let activation = cx.observe_window_activation(window, |_, window, _| {
+        if !window.is_window_active() {
+            super::pointer_lock::loom_pointer_unlock();
+        }
         report_presence(window);
         window.refresh();
     });

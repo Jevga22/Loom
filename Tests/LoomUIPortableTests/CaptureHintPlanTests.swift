@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import LoomUI
+import LoomCore
 
 final class CaptureHintPlanTests: XCTestCase {
     func testTheHintIsCenteredUnderTheTopEdgeWithItsTextInTheMiddle() {
@@ -13,5 +13,11 @@ final class CaptureHintPlanTests: XCTestCase {
         let plan = LoomCaptureHintPlan(text: CGSize(width: 100, height: 15), width: 60, top: 0)
         XCTAssertEqual(plan.frame, CGRect(x: 8, y: 10, width: 44, height: 25))
         XCTAssertEqual(plan.label, CGRect(x: -28, y: 5, width: 100, height: 15))
+    }
+
+    func testTheNoticeFadesInWaitsAndFadesOut() {
+        XCTAssertEqual([0, 0.075, 0.15, 2.5].map(LoomCaptureHintPlan.opacity), [0, 0.5, 1, 1])
+        XCTAssertEqual(LoomCaptureHintPlan.opacity(after: 2.65), 0.5, accuracy: 0.001)
+        XCTAssertEqual(LoomCaptureHintPlan.opacity(after: 9), 0)
     }
 }
