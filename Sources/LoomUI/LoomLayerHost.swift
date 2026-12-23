@@ -50,7 +50,7 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
         appliedTokenState = tokenState
         let theme = theme.applyingDocumentTokens(document.meta, state: tokenState)
         appliedTheme = theme
-        let pipeline = LoomPipeline(document: document, theme: theme, root: content, trust: trust, images: images, hostedLayers: layers,
+        let pipeline = LoomPipeline(document: document, theme: theme, renderer: Renderer(theme: theme, root: content), trust: trust, images: images, hostedLayers: layers,
                                     hostTextRegistry: hostTextRegistry, fractionalFrames: false, scale: scale ?? NSScreen.main?.backingScaleFactor ?? 2,
                                     pagers: false)
         self.pipeline = pipeline
@@ -67,7 +67,7 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
         root.anchorPoint = .zero
         root.bounds = CGRect(origin: .zero, size: size)
         root.contentsScale = pipeline.scale
-        LoomPipeline.prepareContentLayer(content)
+        Renderer.prepareContentLayer(content)
         content.contentsScale = pipeline.scale
         root.addSublayer(content)
         renderer.onInlineMedia = { [weak self] in self?.syncPlayback() }

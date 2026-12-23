@@ -12,6 +12,13 @@ enum LoomFrameCommit {
     static var hasPending: Bool { scheduler.hasPending }
     static var queuesHostWork: Bool { scheduler.queuesHostWork(isMainThread: Thread.isMainThread) }
 
+    static func waitsForFrame() -> Bool { defers || (!scheduler.inFrame && Thread.isMainThread && LoomFrameClock.requestFrame()) }
+
+    static func drainInFrame() {
+        guard hasPending || scheduler.pendingTimedCount > 0 else { return }
+        frame(bracket: true) {}
+    }
+
     static func beginFrames() {
         scheduler.beginFrames()
     }
@@ -20,7 +27,12 @@ enum LoomFrameCommit {
         let result = scheduler.endFrames()
         if result.releaseRetired {
             LoomRetiredContents.releaseLater()
-            scheduleTimedWork(result.timedWork)
+            let now = LoomHostClock.now
+            if hasPending || result.timedWork.contains(where: { $0.due <= now }), LoomFrameClock.requestFrame() {
+                scheduler.restore(result.timedWork)
+            } else {
+                scheduleTimedWork(result.timedWork)
+            }
         }
         guard result.shouldScheduleDrain else { return }
         DispatchQueue.main.async {
@@ -31,6 +43,7 @@ enum LoomFrameCommit {
 
     static func deliver(refreshingShaders: Bool = false, _ action: @escaping () -> Void) {
         if scheduler.enqueueDelivery(refreshingShaders: refreshingShaders, action) { return }
+        if waitsForFrame(), scheduler.enqueueDelivery(refreshingShaders: refreshingShaders, action) { return }
         LoomLayerTransaction.begin(animated: false)
         action()
         LoomLayerTransaction.commit()
@@ -53,8 +66,8 @@ enum LoomFrameCommit {
         retiredLayers.append(layer)
     }
 
-    static func deferWork(_ work: @escaping () -> Void) -> Bool {
-        scheduler.deferWork(work)
+    static func deferWork(requestsFrame: Bool = true, _ work: @escaping () -> Void) -> Bool {
+        (requestsFrame ? waitsForFrame() : defers) && scheduler.deferWork(work)
     }
 
     static func afterAnimations(on layer: LoomAnimatedLayer, keys: [String], _ work: @escaping () -> Void) -> Bool {
@@ -63,7 +76,7 @@ enum LoomFrameCommit {
     }
 
     static func inNextFrame(_ work: @escaping () -> Void) -> Bool {
-        guard defers else { return false }
+        guard waitsForFrame() else { return false }
         return scheduler.scheduleInNextFrame(now: LoomHostClock.now, work)
     }
 

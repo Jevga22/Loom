@@ -1,4 +1,3 @@
-import AppKit
 import LoomCore
 
 public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape {
@@ -10,7 +9,7 @@ public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape 
 
     public let plane: Plane
     public let name: String
-    public let layer = CALayer()
+    public let layer = LoomPlainLayer.make(still: ["bounds", "position", "sublayers"])
     public var probe: String?
     public var onChange: (() -> Void)?
     public private(set) var isShown = false
@@ -33,7 +32,6 @@ public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape 
     public init(plane: Plane, name: String) {
         self.plane = plane
         self.name = name
-        layer.actions = ["bounds": NSNull(), "position": NSNull(), "sublayers": NSNull()]
     }
 
     public func update(_ element: Element, size: CGSize, scale: CGFloat, space: CGColorSpace, theme: LoomTheme) {
@@ -69,18 +67,14 @@ public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape 
     @discardableResult
     public func deliver(_ handler: String, at point: CGPoint, _ arguments: [Value] = []) -> Bool {
         guard let host, let local = hostPoint(point) else { return false }
-        let time = NSApp?.currentEvent?.timestamp ?? CACurrentMediaTime()
-        return host.handle(handler, [.string(name), .double(Double(local.x)), .double(Double(local.y))] + arguments + [.double(time)])
+        return host.handle(handler, [.string(name), .double(Double(local.x)), .double(Double(local.y))] + arguments + [.double(LoomHostClock.eventTime)])
     }
 
     func align() {
         guard plane == .foreground, let host, host.foreground.superlayer === layer, host.layer.superlayer != nil else { return }
         let origin = layer.convert(CGPoint.zero, from: host.layer)
         guard host.foreground.position != origin else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        host.foreground.position = origin
-        CATransaction.commit()
+        LoomLayerTransaction.still { host.foreground.position = origin }
     }
 
     private func place() {
@@ -88,11 +82,10 @@ public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape 
         switch plane {
         case .content:
             let frame = hostFrame ?? CGRect(origin: .zero, size: layer.bounds.size)
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+            LoomLayerTransaction.begin(animated: false)
             if host.layer.superlayer !== layer { layer.addSublayer(host.layer) }
             if host.layer.position != frame.origin { host.layer.position = frame.origin }
-            CATransaction.commit()
+            LoomLayerTransaction.commit()
             host.size = frame.size
             host.foregroundSlot?.align()
         case .foreground:

@@ -58,6 +58,10 @@ public enum LoomAssetServiceInterface {
             valueLimits?.replyBytes ?? LoomAssetArchivePayload.maximumReplyBytes
         }
 
+        public func replyBytes(forInput count: Int) -> Int {
+            self == .storeBlob ? min(maxReplyBytes, 16 + count * 32) : maxReplyBytes
+        }
+
         public var executionSeconds: TimeInterval { valueLimits == nil ? 10 : 2 }
         public var totalSeconds: TimeInterval { valueLimits == nil ? 15 : 3 }
     }

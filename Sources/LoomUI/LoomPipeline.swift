@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 final class LoomPipeline {
@@ -9,14 +9,14 @@ final class LoomPipeline {
     static let shapingQueue = DispatchQueue(label: "loom.text.shape", qos: .userInitiated)
     private static var startedTextPreparation = false
 
-    init(document: Document, theme: LoomTheme, root: CALayer, trust: LoomTrust, images: LoomImageSource?, hostedLayers: LoomHostedLayerFactory?,
+    init(document: Document, theme: LoomTheme, renderer: Renderer, trust: LoomTrust, images: LoomImageSource?, hostedLayers: LoomHostedLayerFactory?,
          hostTextRegistry: LoomHostText?, fractionalFrames: Bool, scale: CGFloat?, pagers: Bool) {
         LoomPipeline.prepareText(for: document)
         textSystem = TextSystem(theme: theme, hostTextRegistry: hostTextRegistry)
         textSystem.hostTextTrust = trust
         textSystem.images = images
         layoutEngine = LayoutEngine(measurer: textSystem)
-        renderer = Renderer(theme: theme, root: root)
+        self.renderer = renderer
         if fractionalFrames || document.meta["pixelSnap"] != nil {
             layoutEngine.fractionalFrames = true
             renderer.fractionalFrames = true
@@ -50,11 +50,6 @@ final class LoomPipeline {
             node.kind == .text && node.props.contains { $0.key == .fontWeight || $0.key == .font }
         }
         shapingQueue.async { TextSystem.prepareGlyphDrawing(emphasized: emphasized) }
-    }
-
-    static func prepareContentLayer(_ content: CALayer) {
-        content.anchorPoint = .zero
-        content.actions = ["bounds": NSNull(), "position": NSNull(), "sublayers": NSNull()]
     }
 
     var scale: CGFloat { renderer.scale }

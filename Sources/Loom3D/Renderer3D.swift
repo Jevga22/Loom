@@ -65,28 +65,6 @@ final class GPUSkinnedMesh {
     }
 }
 
-final class DrawableRelay3D {
-    typealias Take = LoomPrefetchRelay<CAMetalDrawable>.Take
-
-    static let patience: TimeInterval = 0.0015
-
-    private let relay = LoomPrefetchRelay<CAMetalDrawable>(label: "loom.3d.drawables")
-
-    var holdsDrawable: Bool { relay.holdsItem }
-
-    func take(_ layer: CAMetalLayer, patience: TimeInterval) -> Take {
-        let width = Int(layer.drawableSize.width), height = Int(layer.drawableSize.height)
-        let framebufferOnly = layer.framebufferOnly
-        return relay.take(patience: patience) {
-            $0.texture.width == width && $0.texture.height == height && $0.texture.isFramebufferOnly == framebufferOnly
-        }
-    }
-
-    func prefetch(_ layer: CAMetalLayer) { relay.prefetch { layer.nextDrawable() } }
-
-    func reset() { relay.reset() }
-}
-
 final class ParticleHeightTexture3D {
     let field = ParticleHeights3D()
     private(set) var texture: MTLTexture?
@@ -1828,6 +1806,21 @@ private struct ModelAssetDraw {
     var count = 0
 }
 
+typealias DrawableRelay3D = FrameRelay3D<CAMetalDrawable>
+
+extension FrameRelay3D where Frame == CAMetalDrawable {
+    static var patience: TimeInterval { 0.0015 }
+
+    func take(_ layer: CAMetalLayer, patience: TimeInterval) -> Take {
+        let width = Int(layer.drawableSize.width), height = Int(layer.drawableSize.height)
+        return take(patience: patience) {
+            $0.texture.width == width && $0.texture.height == height && $0.texture.isFramebufferOnly == layer.framebufferOnly
+        }
+    }
+
+    func prefetch(_ layer: CAMetalLayer) { prefetch { layer.nextDrawable() } }
+}
+
 final class SceneRenderer {
     let metal: Metal3D
     let layer = CAMetalLayer()
@@ -2627,5 +2620,69 @@ final class SceneRenderer {
     func waitIdle() {
         for _ in 0..<SceneRenderer.framesInFlight { inFlight.wait() }
         for _ in 0..<SceneRenderer.framesInFlight { inFlight.signal() }
+    }
+}
+
+final class DrawableRelay3D {
+    enum Take {
+        case ready(CAMetalDrawable)
+        case fetching
+        case none
+    }
+
+    static let patience: TimeInterval = 0.0015
+
+    private let condition = NSCondition()
+    private var ready: CAMetalDrawable?
+    private var fetching = false
+    private var generation = 0
+    private let queue = DispatchQueue(label: "loom.3d.drawables", qos: .userInteractive)
+
+    var holdsDrawable: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return ready != nil
+    }
+
+    func take(_ layer: CAMetalLayer, patience: TimeInterval) -> Take {
+        let width = Int(layer.drawableSize.width), height = Int(layer.drawableSize.height)
+        let framebufferOnly = layer.framebufferOnly
+        condition.lock()
+        if fetching, ready == nil, patience > 0 {
+            let deadline = Date(timeIntervalSinceNow: patience)
+            while fetching, ready == nil, condition.wait(until: deadline) {}
+        }
+        let drawable = ready
+        ready = nil
+        let busy = fetching
+        condition.unlock()
+        if let drawable, drawable.texture.width == width, drawable.texture.height == height, drawable.texture.isFramebufferOnly == framebufferOnly {
+            return .ready(drawable)
+        }
+        return busy ? .fetching : .none
+    }
+
+    func prefetch(_ layer: CAMetalLayer) {
+        condition.lock()
+        guard !fetching, ready == nil else { condition.unlock(); return }
+        fetching = true
+        let issued = generation
+        condition.unlock()
+        queue.async { [weak self] in
+            let drawable = layer.nextDrawable()
+            guard let self else { return }
+            self.condition.lock()
+            self.fetching = false
+            if issued == self.generation { self.ready = drawable }
+            self.condition.broadcast()
+            self.condition.unlock()
+        }
+    }
+
+    func reset() {
+        condition.lock()
+        ready = nil
+        generation += 1
+        condition.unlock()
     }
 }

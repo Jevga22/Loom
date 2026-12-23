@@ -1,6 +1,4 @@
-import AppKit
 import AVFoundation
-import CoreMedia
 import LoomCore
 
 final class LoomCaptureMask: AVSampleBufferDisplayLayer {

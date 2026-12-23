@@ -222,17 +222,8 @@ extension Painter {
     static let stepThumb = CGSize(width: 32, height: 20)
     static let liftedStepThumb = CGSize(width: 46, height: 28)
 
-    func drawGlassStep(_ e: Element, _ c: Canvas, _ rect: CGRect) -> Bool {
-        guard let lens = liveLens(e), !e.style.vertical else { return false }
-        let s = e.style
-        let f = s.stepCount > 1 ? CGFloat(s.value) / CGFloat(s.stepCount - 1) : 0
-        let tint = palette.ink(s.tint, "accent"), off = palette.ink(s.offTint, "track")
-        let knob = CGRect(x: rect.minX + (rect.width - 16) * f, y: rect.midY - 8, width: 16, height: 16)
-        c.fill(CGRect(x: rect.minX, y: rect.midY - 2, width: rect.width, height: 4), Radii(2), off)
-        c.fill(CGRect(x: rect.minX, y: rect.midY - 2, width: knob.midX - rect.minX, height: 4), Radii(2), tint)
-        if drawLens(lens, e, c, around: CGPoint(x: knob.midX, y: knob.midY)), lens.lifted { return true }
-        c.shadow(knob, radius: 8, dx: 0, dy: 1, blur: 2, Ink(0, 0, 0, 0.25))
-        c.fill(knob, Radii(8), Ink(1, 1, 1))
-        return true
+    func drawGlassStep(_ e: Element, _ c: Canvas, _ knob: CGRect) -> Bool {
+        guard let lens = liveLens(e) else { return false }
+        return drawLens(lens, e, c, around: CGPoint(x: knob.midX, y: knob.midY)) && lens.lifted
     }
 }

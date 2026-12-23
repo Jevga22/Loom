@@ -58,6 +58,12 @@ final class StandardLibraryTests: XCTestCase {
         XCTAssertEqual(ColorRef(try eval("mixColors(.accent, .clear, 0.25, \"hsb\")")), .mixHSB(.token("accent"), .rgba(0), 0.25))
     }
 
+    func testAPairInsideAPairKeepsTheSideOfItsTheme() throws {
+        let pair = "color(light: \"#ffffff\", dark: \"#000000\")"
+        XCTAssertEqual(ColorRef(try eval("color(light: \(pair), dark: .accent)")), .themed(.rgba(0xffffffff), .token("accent")))
+        XCTAssertEqual(ColorRef(try eval("color(light: .accent, dark: \(pair))")), .themed(.token("accent"), .rgba(0x000000ff)))
+    }
+
     func testCallLabelsPreserveOrdinaryArgumentsAndOrderColorChannels() throws {
         XCTAssertEqual(try eval(#"substring("abcd", from: 1, to: 3,)"#), .string("bc"))
         for name in ["color", "colour"] {

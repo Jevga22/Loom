@@ -1,4 +1,3 @@
-import AppKit
 import LoomCore
 
 final class WaveformLayer: LoomLayer {
@@ -18,7 +17,7 @@ final class WaveformLayer: LoomLayer {
     private(set) var drawing = Drawing()
     private var peaksSource: Value = .null
     private(set) var draws = 0
-    private let playedClip = CALayer()
+    private let playedClip = LoomPlainLayer.make()
     private let playedContent = WaveformPlayedLayer()
     private var playedDirty = true
     private var paths: (outside: CGPath, inside: CGPath)?
@@ -81,8 +80,7 @@ final class WaveformLayer: LoomLayer {
     }
 
     private func layoutPlayed() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         let width = playedWidth
         playedClip.isHidden = width <= 0
         if width > 0, playedDirty {
@@ -97,7 +95,7 @@ final class WaveformLayer: LoomLayer {
         playedContent.frame = CGRect(x: -lo, y: 0, width: bounds.width, height: bounds.height)
         displayIfNeeded()
         if width > 0 { playedContent.displayIfNeeded() }
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
     }
 
     override func layoutSublayers() {
@@ -140,44 +138,5 @@ final class WaveformLayer: LoomLayer {
         let paths = currentPaths()
         WaveformLayer.fill(ctx, paths.outside, drawing.outside)
         WaveformLayer.fill(ctx, paths.inside, drawing.unplayed)
-    }
-}
-
-final class WaveformPlayedLayer: CALayer {
-    private(set) var draws = 0
-    var drawing = WaveformLayer.Drawing()
-    var inside: CGPath?
-
-    override init() {
-        super.init()
-        needsDisplayOnBoundsChange = true
-    }
-
-    override init(layer: Any) {
-        super.init(layer: layer)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError()
-    }
-
-    override func action(forKey event: String) -> CAAction? {
-        NSNull()
-    }
-
-    override func draw(in ctx: CGContext) {
-        draws += 1
-        guard let inside, bounds.width > 0, bounds.height > 0 else { return }
-        orientWaveform(ctx)
-        WaveformLayer.fill(ctx, inside, drawing.played)
-    }
-}
-
-private extension CALayer {
-    func orientWaveform(_ ctx: CGContext) {
-        if !contentsAreFlipped() {
-            ctx.translateBy(x: 0, y: bounds.height)
-            ctx.scaleBy(x: 1, y: -1)
-        }
     }
 }

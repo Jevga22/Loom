@@ -12,7 +12,6 @@ enum GLTFTextureDecoder {
 }
 
 #if canImport(ImageIO) && canImport(CoreGraphics)
-import CoreGraphics
 import ImageIO
 
 enum GLTFImageIODecoder {

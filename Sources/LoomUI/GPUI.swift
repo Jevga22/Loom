@@ -111,7 +111,8 @@ final class LoomGPUIOverlay: CALayer {
         let arcs = (0..<(copies?.count ?? 1)).map { i -> GPUIRing.Arc in
             let elapsed = frame.elapsed(since: started, replica: i, delay: copies?.delay ?? 0) ?? 0
             let start = trim?.sample(elapsed: elapsed) ?? 0
-            return .init(start: Float(angle + Double(i) * (copies?.step ?? 0) + start * 2 * .pi), length: Float(max(0, end - start) * 2 * .pi))
+            let turn = angle + Double(i) * (copies?.step ?? 0)
+            return .init(start: Float(turn + start * 2 * .pi), length: Float(max(0, end - start) * 2 * .pi))
         }
         let ring = GPUIRing(rect: bounds, radius: Float(model.stroke.rect.width / 2), width: Float(model.stroke.width),
                             top: palette.top, bottom: palette.bottom, arcs: arcs)

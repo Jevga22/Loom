@@ -17,6 +17,7 @@ struct Area {
 
     var width: Double { right - left }
     var height: Double { bottom - top }
+    var isEmpty: Bool { !(width > 0 && height > 0) }
     var rect: CGRect { CGRect(x: left, y: top, width: width, height: height) }
 
     func touches(_ o: Area, within margin: Double = 0) -> Bool {

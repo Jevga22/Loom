@@ -45,6 +45,18 @@ extension ModalStack where Modal: ModalStackMember {
     }
 }
 
+func modalInsertionAnchor<View>(
+    isOverlay: Bool,
+    subviews: () -> [View],
+    isOverlayRoot: (View) -> Bool,
+    isExternalOverlayRoot: (View) -> Bool,
+    floatsAbove: @autoclosure () -> (View) -> Bool
+) -> View? {
+    guard !isOverlay else { return nil }
+    return subviews().first { isOverlayRoot($0) || isExternalOverlayRoot($0) }
+        ?? subviews().first(where: floatsAbove())
+}
+
 struct ModalDimHandover {
     let times: [Double]
     let alphas: [CGFloat]

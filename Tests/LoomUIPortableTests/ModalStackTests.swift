@@ -17,6 +17,55 @@ final class ModalStackTests: XCTestCase {
         }
     }
 
+    func testAnOverlaySkipsSubviewLookup() {
+        let anchor = modalInsertionAnchor(
+            isOverlay: true, subviews: { XCTFail(); return [1] },
+            isOverlayRoot: { _ in true }, isExternalOverlayRoot: { _ in true }, floatsAbove: { _ in true }
+        )
+        XCTAssertNil(anchor)
+    }
+
+    func testFirstOverlayOfEitherKindTakesPriorityOverFloatingViews() {
+        for local in [2, 3] {
+            var checks: [String] = []
+            let anchor = modalInsertionAnchor(
+                isOverlay: false, subviews: { [1, 2, 3] },
+                isOverlayRoot: { checks.append("local \($0)"); return $0 == local },
+                isExternalOverlayRoot: { checks.append("external \($0)"); return $0 >= 2 },
+                floatsAbove: { _ in XCTFail(); return true }
+            )
+            XCTAssertEqual(anchor, 2)
+            let expected = ["local 1", "external 1", "local 2"]
+            XCTAssertEqual(checks, local == 2 ? expected : expected + ["external 2"])
+        }
+    }
+
+    func testFloatingFallbackReadsSubviewsAgainAndStopsAtTheFirstMatch() {
+        var reads = 0
+        var checked: [Int] = []
+        var floats: (Int) -> Bool = { _ in XCTFail(); return false }
+        let anchor = modalInsertionAnchor(
+            isOverlay: false, subviews: {
+                reads += 1
+                if reads == 1 { return [1] }
+                floats = { checked.append($0); return $0 > 2 }
+                return [2, 3, 4]
+            },
+            isOverlayRoot: { _ in false }, isExternalOverlayRoot: { _ in false }, floatsAbove: floats
+        )
+        XCTAssertEqual(anchor, 3)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(checked, [2, 3])
+    }
+
+    func testOrdinarySiblingsLeaveTheNewModalOnTop() {
+        let anchor = modalInsertionAnchor(
+            isOverlay: false, subviews: { [1, 2] },
+            isOverlayRoot: { _ in false }, isExternalOverlayRoot: { _ in false }, floatsAbove: { _ in false }
+        )
+        XCTAssertNil(anchor)
+    }
+
     func testReleasedAndRemovedSheetsLeaveTheStackInOrder() {
         var stack = ModalStack<Sheet>()
         let first = Sheet(nil), last = Sheet(nil)

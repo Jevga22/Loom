@@ -1,5 +1,4 @@
 #if DEBUG
-import CoreServices
 import Foundation
 import LoomCore
 import LoomUI
@@ -33,14 +32,7 @@ public final class LoomLiveRegistry {
 
     private let tooling: LoomHostTooling
     private var themeURL: URL? { tooling.themeOverridePath.map { root.appendingPathComponent($0) } }
-    private let preludePath: String?
-    private var preludeURL: URL? { preludePath.map { root.appendingPathComponent($0) } }
-    private let preludeFamiliesDirectory: String?
-
-    private func isPreludeFamily(_ path: String) -> Bool {
-        guard let preludeFamiliesDirectory else { return false }
-        return path.hasPrefix(preludeFamiliesDirectory) && Self.hasSuffix(path, ".loom")
-    }
+    private let rules: LoomLiveRules
 
     public var prelude: String {
         lock.lock()
@@ -52,8 +44,6 @@ public final class LoomLiveRegistry {
     private var librariesRevision = 0
     private var librariesAreBundled = true
     private var serviceRefused = false
-    private let librariesPath: String?
-    private var librariesURL: URL? { librariesPath.map { root.appendingPathComponent($0) } }
     private let readLibraries: () -> LoomLibraries?
 
     public var libraries: LoomLibraries {
@@ -169,13 +159,13 @@ public final class LoomLiveRegistry {
         self.bundledPrelude = prelude
         self.currentPrelude = prelude
         self.readPrelude = readPrelude
-        self.preludePath = preludePath
         let canonicalRoot = self.root
-        self.preludeFamiliesDirectory = preludeFamiliesPath.map { canonicalRoot.appendingPathComponent($0).path + "/" }
+        let absolute = { (path: String) in canonicalRoot.appendingPathComponent(path).path }
+        self.rules = LoomLiveRules(themePath: tooling.themeOverridePath.map(absolute), preludePath: preludePath.map(absolute),
+                                   librariesPath: librariesPath.map(absolute), preludeFamiliesDirectory: preludeFamiliesPath.map { absolute($0) + "/" })
         self.readStrings = readStrings
         self.bundledLibraries = libraries
         self.currentLibraries = libraries
-        self.librariesPath = librariesPath
         self.readLibraries = readLibraries
 
         let eventContext = EventContext()
@@ -342,7 +332,7 @@ public final class LoomLiveRegistry {
         for package in entries {
             let sources = package.appendingPathComponent("Sources")
             guard let files = manager.enumerator(at: sources, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { continue }
-            for case let file as URL in files where file.pathExtension == "loom" && !file.lastPathComponent.hasSuffix(".test.loom") && !file.lastPathComponent.hasSuffix(".mock.loom") && !isPreludeFamily(file.path) {
+            for case let file as URL in files where file.pathExtension == "loom" && !file.lastPathComponent.hasSuffix(".test.loom") && !file.lastPathComponent.hasSuffix(".mock.loom") && !rules.isPreludeFamily(file.path) {
                 let id = file.deletingPathExtension().lastPathComponent
                 if indexed.updateValue(file, forKey: id) != nil { ambiguous.insert(id) }
             }
@@ -356,16 +346,11 @@ public final class LoomLiveRegistry {
     private func startPolling() {
         let directory = tooling.localizationDirectory.map { root.appendingPathComponent($0) }
         let localizations = directory.flatMap { try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) } ?? []
-        let families = preludeFamiliesDirectory.map { directory in
-            ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []).filter { Self.hasSuffix($0, ".loom") }.sorted().map { directory + $0 }
+        let families = rules.preludeFamiliesDirectory.map { directory in
+            ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []).filter { LoomLiveRules.hasSuffix($0, ".loom") }.sorted().map { directory + $0 }
         } ?? []
         let strings: [String] = localizations.filter { $0.pathExtension == "lproj" }.map { $0.appendingPathComponent("Localizable.strings").path }
-        var sharedPaths: [String] = []
-        if let themeURL { sharedPaths.append(themeURL.path) }
-        if let preludeURL { sharedPaths.append(preludeURL.path) }
-        sharedPaths += families
-        if let librariesURL { sharedPaths.append(librariesURL.path) }
-        sharedPaths += strings
+        let sharedPaths = [rules.themePath, rules.preludePath].compactMap { $0 } + families + [rules.librariesPath].compactMap { $0 } + strings
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .milliseconds(80), leeway: .milliseconds(10))
         timer.setEventHandler { [weak self] in self?.poll(sharedPaths: sharedPaths) }
@@ -402,10 +387,7 @@ public final class LoomLiveRegistry {
     }
 
     private func received(_ changedPaths: [String], rescan: Bool) {
-        let themePath = themeURL?.path
-        let preludeFile = preludeURL?.path
-        let librariesFile = librariesURL?.path
-        let relevant = changedPaths.filter { $0 == librariesFile || Self.isWatched($0, themePath: themePath, preludePath: preludeFile) }
+        let relevant = changedPaths.filter(rules.isWatched)
         guard rescan || !relevant.isEmpty else { return }
         pendingPaths.formUnion(relevant)
         pendingRescan = pendingRescan || rescan
@@ -425,41 +407,7 @@ public final class LoomLiveRegistry {
         pendingRescan = false
         pendingSince = nil
         pendingFlush = nil
-        changed(Array(paths), rescan: rescan)
-    }
-
-    private static func isWatched(_ path: String, themePath: String?, preludePath: String?) -> Bool {
-        if path == themePath || path == preludePath { return true }
-        if hasSuffix(path, "/Localizable.strings") || isMock(path) { return !containsBuildDirectory(path) }
-        return isScreenSource(path) && !containsBuildDirectory(path)
-    }
-
-    private static func isMock(_ path: String) -> Bool {
-        hasSuffix(path, ".mock.json") || hasSuffix(path, ".mock.loom")
-    }
-
-    private static func isScreenSource(_ path: String) -> Bool {
-        hasSuffix(path, ".loom") && !hasSuffix(path, ".test.loom") && !hasSuffix(path, ".mock.loom")
-    }
-
-    private static func hasSuffix(_ path: String, _ suffix: String) -> Bool {
-        let wanted = suffix.utf8
-        let tail = path.utf8.suffix(wanted.count)
-        return tail.count == wanted.count && tail.elementsEqual(wanted)
-    }
-
-    private static let buildDirectory = Array("/.build/".utf8)
-
-    private static func containsBuildDirectory(_ path: String) -> Bool {
-        let bytes = Array(path.utf8)
-        let pattern = buildDirectory
-        guard bytes.count >= pattern.count else { return false }
-        var start = 0
-        while start + pattern.count <= bytes.count {
-            if bytes[start] == pattern[0], bytes[start..<(start + pattern.count)].elementsEqual(pattern) { return true }
-            start += 1
-        }
-        return false
+        changed(paths, rescan: rescan)
     }
 
     private func reloadPrelude() {
@@ -472,7 +420,7 @@ public final class LoomLiveRegistry {
     }
 
     private func reloadLibraries() -> Bool {
-        guard librariesPath != nil, let next = readLibraries() else { return false }
+        guard rules.librariesPath != nil, let next = readLibraries() else { return false }
         lock.lock()
         let changed = currentLibraries.libraries != next.libraries
         if changed {
@@ -485,34 +433,25 @@ public final class LoomLiveRegistry {
         return changed
     }
 
-    private func changed(_ changedPaths: [String], rescan: Bool) {
-        let changes = Set(changedPaths)
-        let sources = changes.filter { Self.isScreenSource($0) && !isPreludeFamily($0) }
-        let themePath = themeURL?.path
-        let preludeChanged = rescan || preludeURL.map { changes.contains($0.path) } == true || changes.contains(where: isPreludeFamily)
-        let resourcesChanged = changes.contains { Self.hasSuffix($0, "/Localizable.strings") || $0 == themePath }
-        if preludeChanged { reloadPrelude() }
-        let librariesChanged = (rescan || librariesURL.map { changes.contains($0.path) } == true) && reloadLibraries()
-        if rescan || resourcesChanged { reloadAppearance() }
-        if rescan || changes.contains(where: Self.isMock) { revisions.notify(id: mocksId) }
+    private func changed(_ changedPaths: Set<String>, rescan: Bool) {
+        let change = LoomLiveChange(changedPaths, rescan: rescan, rules: rules)
+        if change.reloadsPrelude { reloadPrelude() }
+        let librariesChanged = change.reloadsLibraries && reloadLibraries()
+        if change.reloadsAppearance { reloadAppearance() }
+        if change.reloadsMocks { revisions.notify(id: mocksId) }
 
         lock.lock()
         let registeredIDs = Set(registered.keys)
         let indexed = paths
         lock.unlock()
         let ids = registeredIDs.union(revisions.snapshotIDs)
-        let indexedPaths = Set(indexed.values.map(\.path))
-        if rescan || sources.contains(where: { !indexedPaths.contains($0) }) { indexSources() }
-        let sourceIds = sources.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
-            .filter { id in
-                guard let path = sourceURL(for: id) ?? indexed[id] else { return false }
-                return sources.contains(path.path)
-            }
+        if change.needsIndex(Set(indexed.values.map(\.path))) { indexSources() }
+        let location = { (id: String) in self.sourceURL(for: id) ?? indexed[id] }
+        let sourceIds = change.sourceIDs(location: location)
         let dependents = ids.filter { id in
             guard let input = previousInputs[id], LoomCompilation.mayImportModules(String(decoding: input.source, as: UTF8.self)),
-                  let source = sourceURL(for: id) ?? indexed[id] else { return false }
-            let directory = source.deletingLastPathComponent().path + "/"
-            return sources.contains { $0.hasPrefix(directory) }
+                  let source = location(id) else { return false }
+            return change.touchesImports(of: source)
         }
         for id in revisions.observedIDs where id.hasPrefix(sourcePrefix) {
             let sourceId = String(id.dropFirst(sourcePrefix.count))
@@ -522,7 +461,8 @@ public final class LoomLiveRegistry {
             notifiedSources[sourceId] = bytes
             revisions.notify(id: id)
         }
-        reload(preludeChanged || librariesChanged ? ids.union(sourceIds) : Set(sourceIds).union(dependents), retryingFailures: rescan ? ids : Set(dependents))
+        let next = change.recompiles(known: ids, sourceIDs: sourceIds, dependents: dependents, librariesChanged: librariesChanged)
+        reload(next.ids, retryingFailures: next.retryingFailures)
     }
 
     private func readSource(_ path: URL) -> Data? {

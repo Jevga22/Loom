@@ -145,9 +145,8 @@ public final class LoomAssetClient {
 
     private func requestWire(_ input: Data, operation: LoomAssetServiceInterface.Operation,
                              makeTransport: () -> LoomAssetWireTransport?) throws -> Payload {
-        let maximumReply = operation.maxReplyBytes
         let deadline = DispatchTime.now() + operation.totalSeconds
-        let reservedBytes = input.count + maximumReply
+        let reservedBytes = input.count + operation.replyBytes(forInput: input.count)
         let (transport, generation, requestId) = try reserveWire(reservedBytes, makeTransport: makeTransport)
         defer { release(reservedBytes) }
         guard let frame = LoomAssetWireMessage.encodeRequest(input, operation: operation,
@@ -238,7 +237,7 @@ public final class LoomAssetClient {
                             makeConnection: () -> NSXPCConnection?) throws -> Payload {
         let maximumReply = operation.maxReplyBytes
         let deadline = DispatchTime.now() + operation.totalSeconds
-        let reservedBytes = input.count + maximumReply
+        let reservedBytes = input.count + operation.replyBytes(forInput: input.count)
         let connection = try reserveXPC(reservedBytes, makeConnection: makeConnection)
         defer { release(reservedBytes) }
         let result = Reply()

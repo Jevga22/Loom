@@ -61,9 +61,52 @@ final class LoomFrameClock {
     init(view: LoomFrameHost) {
         self.view = view
         playback = view as? LoomFramePlayback
+        LoomFrameClock.clocks.removeAll { $0.clock == nil }
+        LoomFrameClock.clocks.append(Reference(clock: self))
+    }
+
+    private struct Reference {
+        weak var clock: LoomFrameClock?
+    }
+
+    private static var clocks: [Reference] = []
+    private static let requestPatience = 0.1
+    private var cancelRequest: (() -> Void)?
+    private var requests = 0
+
+    static func requestFrame() -> Bool {
+        let clocks = LoomFrameClock.clocks.compactMap(\.clock)
+        return clocks.contains { $0.cancelRequest != nil } || clocks.contains { $0.requestFrame() }
+    }
+
+    func requestFrame() -> Bool {
+        if cancelRequest != nil { return true }
+        guard view?.frameWindow != nil, isVisible else { return false }
+        requests += 1
+        let request = requests
+        cancelRequest = add(maxFps: 0, fast: true) { [weak self] _ in self?.finishRequest() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + LoomFrameClock.requestPatience) { [weak self] in
+            guard let self, self.cancelRequest != nil, self.requests == request else { return }
+            self.finishRequest()
+        }
+        return true
+    }
+
+    private func finishRequest() {
+        LoomFrameCommit.drainInFrame()
+        endRequest()
+    }
+
+    private func endRequest() {
+        let cancel = cancelRequest
+        cancelRequest = nil
+        cancel?()
     }
 
     deinit {
+        #if DEBUG || LOOM_TEST_CLOCK
+        driven = false
+        #endif
         stop()
         stopObserving?()
     }
@@ -317,19 +360,20 @@ final class LoomFrameClock {
         #else
         let ordered = false
         #endif
+        var joined = false
         registry.deliver(
             at: now,
             ordered: ordered,
-            bracket: { shared, body in
-                if shared { LoomLayerTransaction.begin() }
-                body()
-                if shared { LoomLayerTransaction.commit() }
-            },
-            onSubscriberTick: traced ? { id, fast, run in
+            onSubscriberTick: { id, fast, run in
+                if !fast, !joined {
+                    joined = true
+                    LoomLayerTransaction.joinRunLoopCommit()
+                }
+                guard traced else { return run() }
                 let start = LoomHostClock.now
                 run()
                 spent.append("\(id)\(fast ? "f" : ""):\(String(format: "%.2f", (LoomHostClock.now - start) * 1000))")
-            } : nil,
+            },
             afterTicks: { LoomFrameCommit.runDueWork() }
         )
         if traced, LoomHostClock.now - began > 0.005 {

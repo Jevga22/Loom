@@ -259,7 +259,7 @@ public struct LoomFixtureExpression {
         case let .index(base, index): return nested(base) + "[" + source(index) + "]"
         case let .ident(name, _): return name
         case let .binding(name, _): return "$" + name
-        case let .call(name, args, _): return name + "(" + args.map(source).joined(separator: ", ") + ")"
+        case let .call(name, args, _): return String(name.drop { $0 == "$" }) + "(" + args.map(source).joined(separator: ", ") + ")"
         default: return "…"
         }
     }

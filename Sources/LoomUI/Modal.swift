@@ -363,11 +363,6 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         stack.contains { $0.options.contains(.overlay) && $0.root === view }
     }
 
-    private static func belowView(in parent: NSView) -> NSView? {
-        parent.subviews.first { isOverlayRoot($0) || isExternalOverlayRoot?($0) == true }
-            ?? parent.subviews.first(where: floatsAboveModals)
-    }
-
     private func show(in parent: NSView, appear: Appear, animated: Bool) {
         let window = parent.window
         let dimmedBelow = LoomModalView.stack.dimOwner(in: window, except: self)
@@ -375,7 +370,11 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         let root = self.root
         presentedAnimated = animated
         root.layer?.opacity = 0
-        let below = options.contains(.overlay) ? nil : LoomModalView.belowView(in: parent)
+        let below = modalInsertionAnchor(
+            isOverlay: options.contains(.overlay), subviews: { parent.subviews },
+            isOverlayRoot: Self.isOverlayRoot, isExternalOverlayRoot: { Self.isExternalOverlayRoot?($0) == true },
+            floatsAbove: Self.floatsAboveModals
+        )
         if contentBelow {
             content.layer?.opacity = 0
             if options.contains(.overlay) {

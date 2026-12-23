@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCoreAnimation
 import LoomGeometry
 import LoomCore
@@ -23,27 +23,20 @@ final class FireTimerSparks {
         }
     }
 
-    let layer = CALayer()
     private var simulation = LoomFireTimerSparksSimulation()
     var particles: [Particle] { simulation.particles.map(Particle.init) }
     private var atStartupClamp = false
-
-    init() {
-        layer.actions = FireTimerLayer.noActions
-    }
 
     func advance(time: CFTimeInterval, head: CGPoint, angle: CGFloat, random: (UInt32) -> UInt32 = arc4random_uniform, speedRandom: () -> UInt32 = arc4random) {
         simulation.advance(time: time, head: LoomPoint(x: head.x, y: head.y), angle: Double(angle), random: random, speedRandom: speedRandom)
     }
 
-    func draw(time: CFTimeInterval, head: CGPoint, angle: CGFloat, lineWidth: CGFloat, color: CGColor, space: CGColorSpace, atStartupClamp: Bool) {
-        guard !atStartupClamp || !self.atStartupClamp || layer.contents == nil else { return }
+    func draw(time: CFTimeInterval, head: CGPoint, angle: CGFloat, lineWidth: CGFloat, color: CGColor, size: CGSize, scale: CGFloat, space: CGColorSpace, atStartupClamp: Bool, isBlank: Bool) -> CGContext? {
+        guard !atStartupClamp || !self.atStartupClamp || isBlank else { return nil }
         self.atStartupClamp = atStartupClamp
         advance(time: time, head: head, angle: angle)
-        let size = layer.bounds.size
-        let scale = layer.contentsScale
         guard let (width, height) = LoomRuntimeLimits.bitmap(width: size.width, height: size.height, scale: scale),
-              let context = LoomRasterSpace.context(width: width, height: height, space: space) else { return }
+              let context = LoomRasterSpace.context(width: width, height: height, space: space) else { return nil }
 
         context.scaleBy(x: scale, y: -scale)
         context.translateBy(x: 0, y: -size.height)
@@ -54,6 +47,6 @@ final class FireTimerSparks {
             context.setAlpha(particle.opacity(at: time))
             context.fillEllipse(in: CGRect(x: particle.position.x - radius, y: particle.position.y - radius, width: diameter, height: diameter))
         }
-        layer.contents = context.makeImage()
+        return context
     }
 }

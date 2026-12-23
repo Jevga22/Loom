@@ -85,7 +85,9 @@ struct Access {
     let screen: Screen
     let type: Typesetter
     let field: Field?
+    let timeEntry: TimeEntry?
     let texts: FieldTexts
+    let strings: [String: String]
     let place: (Element) -> Affine
     let embedded: (Element) -> Screen?
 
@@ -107,6 +109,7 @@ struct Access {
         }
         if let inner = embedded(e) { return found.append(contentsOf: inner.accessNodes()) }
         if e.kind == .segments { return found.append(contentsOf: segments(e)) }
+        if e.kind == .timePicker { return found.append(contentsOf: timeFields(e)) }
         let rich = rich(e)
         if let role = role(e, rich) {
             var node = describe(e, role, rich)
@@ -224,9 +227,10 @@ struct Access {
             let low = e.kind == .slider ? s.minValue : 0, high = e.kind == .slider ? s.maxValue : 1
             node.range = (s.value, low, high)
         case .stepSlider:
-            let options = LoomSegmentOption.read(s.steps).map(\.title), index = Int(s.value.rounded())
-            node.range = (s.value, 0, Double(max(0, s.stepCount - 1)))
-            if node.value.isEmpty, options.indices.contains(index) { node.value = options[index] }
+            let options = StepOption.read(s.steps), index = screen.shownStep(e)
+            node.range = (Double(index), 0, Double(max(0, s.stepCount - 1)))
+            if node.label.isEmpty { node.label = [options.first, options.last].compactMap { $0?.label }.joined(separator: " \u{2013} ") }
+            if node.value.isEmpty, options.indices.contains(index) { node.value = options[index].label }
         case .textField, .searchField, .tokenField, .codeField:
             if node.label.isEmpty { node.label = s.placeholder }
             if !Field.secret(e) { node.value = field?.element === e ? field?.edit.text ?? "" : texts.text(e) }

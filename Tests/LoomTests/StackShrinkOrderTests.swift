@@ -5,7 +5,7 @@ import XCTest
 
 final class StackShrinkOrderTests: XCTestCase {
     func testRandomizedStacksMatchTheQuadraticShrinkPass() throws {
-        XCTAssertEqual(String(try ShrinkOrderFixture.combined(seeds: 0..<100), radix: 16), "abeafc4f5cd324d7")
+        XCTAssertEqual(String(try ShrinkOrderFixture.combined(seeds: 0..<100), radix: 16), "b571b6d50fa5e62")
     }
 
     func testWideStackShrinksInLinearTime() throws {

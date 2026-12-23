@@ -541,13 +541,11 @@ public final class LoomDocumentModal: NSObject {
         let morphStaticSource = plan["snapshot"] == .bool(true) ? morphSnapshot ?? Self.host.snapshot() : nil
         rootView.onParentResize = { [weak self] size in self?.applySize(plan.layoutName("resize"), size) }
 
-        var belowView: NSView?
-        if !isOverlay {
-            belowView = view.subviews.first { Self.isOverlayRoot($0) || Self.host.overlayRoot($0) }
-            if belowView == nil {
-                belowView = view.subviews.first(where: Self.host.floatsAbove)
-            }
-        }
+        let belowView = modalInsertionAnchor(
+            isOverlay: isOverlay, subviews: { view.subviews },
+            isOverlayRoot: Self.isOverlayRoot, isExternalOverlayRoot: { Self.host.overlayRoot($0) },
+            floatsAbove: Self.host.floatsAbove
+        )
 
         let background = rootView
         let presentedContainer = containerView

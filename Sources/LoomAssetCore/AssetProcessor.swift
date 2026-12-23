@@ -26,7 +26,7 @@ public final class LoomAssetProcessor {
             reply(.malformed, nil)
             return
         }
-        let reservedBytes = input.count + operation.maxReplyBytes
+        let reservedBytes = input.count + operation.replyBytes(forInput: input.count)
         guard reserve(reservedBytes) else { reply(.busy, nil); return }
         let deadline = DispatchTime.now() + operation.executionSeconds
         queue.async {

@@ -1,6 +1,13 @@
 import Foundation
 import Loom2DAtomics
 import Synchronization
+#if os(Windows)
+import WinSDK
+
+private func sched_yield() {
+    _ = SwitchToThread()
+}
+#endif
 
 package final class WorkerPool {
     package let maxWorkers = max(1, min(6, ProcessInfo.processInfo.activeProcessorCount / 2))

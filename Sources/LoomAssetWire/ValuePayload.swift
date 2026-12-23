@@ -34,7 +34,7 @@ public enum LoomAssetValuePayload {
         public static let json = Limits(inputBytes: 64 << 10, nodes: 8192, depth: 24)
         public static let pluginMetadata = Limits(inputBytes: 2 << 20, nodes: 65_536, depth: 24)
         public static let storeRegistry = Limits(inputBytes: 4 << 20, nodes: 100_000, depth: 16)
-        public static let storeBlob = Limits(inputBytes: (4 << 20) + (64 << 10), nodes: 100_001, depth: 17)
+        public static let storeBlob = Limits(inputBytes: (4 << 20) + (64 << 10), nodes: 500_001, depth: 17)
         public static let storeBroker = Limits(inputBytes: 4 << 20, nodes: 100_000, depth: 16)
         public static let widgetState = Limits(inputBytes: 16 << 10, nodes: 4097, depth: 17)
         public static let widgetCallback = Limits(inputBytes: 1 << 20, nodes: 16_384, depth: 24)

@@ -56,6 +56,20 @@ final class TextLineGeometryTests: XCTestCase {
         XCTAssertEqual(geometry.selectionRects(range, maxY: 10).count, 1)
     }
 
+    func testDraggingByWordSelectsTheWordsUnderBothPoints() {
+        func drag(_ start: CGFloat, _ current: CGFloat, in text: String = "one two three", breaks: [Int]? = nil) -> NSRange {
+            geometry(text, breaks: breaks ?? [text.utf16.count]).selectedRange(start: CGPoint(x: start, y: 15), current: CGPoint(x: current, y: 15),
+                                                         word: { TextUnits.word(in: text as NSString, at: $0) ?? NSRange(location: $0, length: 1) })
+        }
+        XCTAssertEqual(drag(28, 62), NSRange(location: 0, length: 7))
+        XCTAssertEqual(drag(1, 68), NSRange(location: 0, length: 7))
+        XCTAssertEqual(drag(42, 1), NSRange(location: 0, length: 7))
+        XCTAssertEqual(drag(28, 32), NSRange(location: 0, length: 4))
+        XCTAssertEqual(drag(45, 200, breaks: [8, 5]), NSRange(location: 4, length: 4))
+        XCTAssertEqual(drag(5, 57, in: "ab \u{5e9}\u{5dc}\u{5d5}"), NSRange(location: 0, length: 6))
+        XCTAssertEqual(drag(35, 5, in: "\u{5d0}\u{5d1} ab"), NSRange(location: 0, length: 5))
+    }
+
     func testHitTestingFindsTheCharacterUnderThePoint() {
         let geometry = geometry("abcdefg", breaks: [4, 3])
         XCTAssertEqual(geometry.character(at: CGPoint(x: 18, y: 15)), 2)

@@ -123,6 +123,27 @@ class LoomMotionLayer: CALayer {
     }
 }
 
+extension CALayer: LoomPausableLayer {
+    var hasParentLayer: Bool { superlayer != nil }
+    var holdsAnimations: Bool { speed == 0 }
+    var animationNames: [String] { animationKeys() ?? [] }
+
+    func pausableAnimation(named name: String) -> LoomPausableAnimation? {
+        animation(forKey: name).map {
+            LoomPausableAnimation(repeatCount: $0.repeatCount, repeatDuration: $0.repeatDuration, isRemovedOnCompletion: $0.isRemovedOnCompletion)
+        }
+    }
+
+    func removeAnimation(named name: String) { removeAnimation(forKey: name) }
+
+    func forEachPausableChild(_ body: (LoomPausableLayer) -> Void) {
+        sublayers?.forEach(body)
+        if let mask { body(mask) }
+    }
+}
+
+extension LoomLayer: LoomPauseMarkedLayer {}
+
 class LoomLayer: LoomMotionLayer {
     private final var ownerLink: ElementLink?
     final var owner: Element? {
@@ -2202,7 +2223,7 @@ final class TextLayer: LoomLayer {
                 let generation = emoji[i].generation
                 var loading = true
                 request = source.loadImage(name, size: frame.size, scale: contentsScale) { [weak self, weak target] image, _ in
-                    guard !loading, LoomFrameCommit.queuesHostWork else {
+                    guard !loading, LoomFrameCommit.queuesHostWork || LoomFrameCommit.waitsForFrame() else {
                         self?.setEmojiImage(image, on: target, at: i, generation: generation)
                         return
                     }
@@ -2783,7 +2804,7 @@ final class ImageLayer: LoomLayer {
             let shade = k.gray && tint == nil ? image.map(LoomLinearGray.image) : image
             let drawn = space.flatMap { space in shade.map { LoomRasterSpace.drawn($0, space: space) } } ?? shade
             let image = tint.flatMap { tint in drawn.flatMap { ImageLayer.tinted($0, tint, grey: k.greyTint) } } ?? drawn
-            guard !loading, LoomFrameCommit.queuesHostWork else {
+            guard !loading, LoomFrameCommit.queuesHostWork || LoomFrameCommit.waitsForFrame() else {
                 self.applyLoaded(image, animated: animated)
                 return
             }
@@ -4344,6 +4365,45 @@ public enum LoomScrollIndicator {
     }
 
     public static var style: Style?
+}
+
+final class WaveformPlayedLayer: CALayer {
+    private(set) var draws = 0
+    var drawing = WaveformLayer.Drawing()
+    var inside: CGPath?
+
+    override init() {
+        super.init()
+        needsDisplayOnBoundsChange = true
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError()
+    }
+
+    override func action(forKey event: String) -> CAAction? {
+        NSNull()
+    }
+
+    override func draw(in ctx: CGContext) {
+        draws += 1
+        guard let inside, bounds.width > 0, bounds.height > 0 else { return }
+        orientWaveform(ctx)
+        WaveformLayer.fill(ctx, inside, drawing.played)
+    }
+}
+
+extension CALayer {
+    func orientWaveform(_ ctx: CGContext) {
+        if !contentsAreFlipped() {
+            ctx.translateBy(x: 0, y: bounds.height)
+            ctx.scaleBy(x: 1, y: -1)
+        }
+    }
 }
 
 final class LetterLayer: CALayer {

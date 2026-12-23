@@ -1,5 +1,7 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 import AppKit
+import LoomCoreAnimationCA
+import LoomGeometry
 import ObjectiveC
 
 struct GPUILayerParts: OptionSet {
@@ -571,4 +573,120 @@ extension CAReplicatorLayer {
     }
 }
 
+private extension GPUILayerGeometry {
+    var trackTransform: LoomTransform3D? { transformIsIdentity ? nil : LoomTransform3D(transform) }
+}
+
+extension GPUIAnimated {
+    init(_ model: GPUILayerGeometry, opacity: Float, cornerRadius: CGFloat) {
+        self.init(position: model.position, bounds: model.bounds, opacity: Double(opacity), cornerRadius: Double(cornerRadius),
+                  transform: model.trackTransform)
+    }
+
+    var transform: CATransform3D { CATransform3D(matrix) }
+}
+
+private extension GPUILayerTracks.Target {
+    func value(_ value: Any) -> SIMD4<Double>? {
+        if let number = value as? NSNumber {
+            switch self {
+            case .position, .bounds, .boundsOrigin, .boundsSize, .transform, .translation: return nil
+            default: return SIMD4(repeating: number.doubleValue)
+            }
+        }
+        guard let boxed = value as? NSValue else { return nil }
+        switch self {
+        case .position, .boundsOrigin: return SIMD4(Double(boxed.pointValue.x), Double(boxed.pointValue.y), 0, 0)
+        case .boundsSize, .translation: return SIMD4(Double(boxed.sizeValue.width), Double(boxed.sizeValue.height), 0, 0)
+        case .bounds:
+            let rect = boxed.rectValue
+            return SIMD4(Double(rect.origin.x), Double(rect.origin.y), Double(rect.size.width), Double(rect.size.height))
+        case .transform: return GPUIAnimated.parts(LoomTransform3D(boxed.caTransform3DValue))
+        default: return nil
+        }
+    }
+}
+
+private extension GPUILayerTracks.Ease {
+    init(_ function: CAMediaTimingFunction?) {
+        guard let function else {
+            self.init()
+            return
+        }
+        var first: [Float] = [0, 0], second: [Float] = [0, 0]
+        function.getControlPoint(at: 1, values: &first)
+        function.getControlPoint(at: 2, values: &second)
+        self.init(x1: Double(first[0]), y1: Double(first[1]), x2: Double(second[0]), y2: Double(second[1]))
+    }
+}
+
+private extension GPUILayerTracks.Timing {
+    init?(_ animation: CAAnimation, inherited: Double) {
+        let fill = animation.fillMode
+        self.init(begin: animation.beginTime, speed: Double(animation.speed), offset: animation.timeOffset,
+                  duration: animation.duration, inherited: inherited, repeatCount: Double(animation.repeatCount),
+                  repeatDuration: animation.repeatDuration, reverses: animation.autoreverses,
+                  fillsBefore: fill == .backwards || fill == .both, fillsAfter: fill == .forwards || fill == .both,
+                  ends: animation.isRemovedOnCompletion)
+    }
+}
+
+extension GPUILayerTracks {
+    init?(_ layer: CALayer, model: GPUILayerGeometry) {
+        guard let keys = layer.animationKeys() else { return nil }
+        var tracks: [Track] = []
+        for key in keys {
+            guard let animation = layer.animation(forKey: key), animation.beginTime != 0 else { return nil }
+            if let group = animation as? CAAnimationGroup {
+                guard let timing = Timing(group, inherited: 0.25) else { return nil }
+                for child in group.animations ?? [] {
+                    guard var track = Self.track(child, inherited: timing.duration) else { return nil }
+                    track.group = timing
+                    track.groupEase = Ease(group.timingFunction)
+                    tracks.append(track)
+                }
+            } else {
+                guard let track = Self.track(animation, inherited: 0.25) else { return nil }
+                tracks.append(track)
+            }
+        }
+        self.init(tracks, transform: model.trackTransform)
+    }
+
+    static func isPending(_ layer: CALayer) -> Bool {
+        layer.animationKeys()?.contains { layer.animation(forKey: $0)?.beginTime == 0 } ?? false
+    }
+
+    private static func track(_ animation: CAAnimation, inherited: Double) -> Track? {
+        guard let property = animation as? CAPropertyAnimation, let path = property.keyPath, let target = Target(path),
+              property.valueFunction == nil, !property.isCumulative, let timing = Timing(property, inherited: inherited) else { return nil }
+        let isAdditive = property.isAdditive
+        guard !isAdditive || !target.scales else { return nil }
+        let curve: Curve
+        if let basic = property as? CABasicAnimation {
+            let first = basic.fromValue, last = basic.toValue
+            guard basic.byValue == nil, first != nil || last != nil else { return nil }
+            let from = first.flatMap(target.value), to = last.flatMap(target.value)
+            guard from != nil || first == nil && !isAdditive, to != nil || last == nil && !isAdditive else { return nil }
+            if let animation = basic as? CASpringAnimation {
+                guard animation.timingFunction == nil,
+                      let spring = Spring(mass: Double(animation.mass), stiffness: Double(animation.stiffness),
+                                          damping: Double(animation.damping), velocity: Double(animation.initialVelocity)) else { return nil }
+                curve = .spring(spring, from: from, to: to)
+            } else {
+                curve = .ease(Ease(basic.timingFunction), from: from, to: to)
+            }
+        } else if let frames = property as? CAKeyframeAnimation {
+            let isDiscrete = frames.calculationMode == .discrete
+            guard frames.path == nil, isDiscrete || frames.calculationMode == .linear, frames.rotationMode == nil, let raw = frames.values, raw.count > 1 else { return nil }
+            let values = raw.compactMap(target.value)
+            guard values.count == raw.count else { return nil }
+            guard let times = keyTimes(frames.keyTimes?.map(\.doubleValue), count: values.count, discrete: isDiscrete) else { return nil }
+            curve = .keys(Ease(frames.timingFunction), times: times, values: values, eases: (frames.timingFunctions ?? []).map { Ease($0) }, isDiscrete: isDiscrete)
+        } else {
+            return nil
+        }
+        return Track(target: target, timing: timing, curve: curve, isAdditive: isAdditive)
+    }
+}
 #endif

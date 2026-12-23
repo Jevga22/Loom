@@ -134,7 +134,7 @@ extension LoomView: NSTextInputClient, NSUserInterfaceValidations {
     public func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         guard let action = item.action else { return false }
         guard let documentTextInput else { return true }
-        return documentTextInput.validateItem(item) ?? documentTextInput.allowsCommand(action) ?? true
+        return LoomDocumentTextInputPolicy.validationResult(documentTextInput.validateItem(item), allows: documentTextInput.allowsCommand(action))
     }
 
     @objc public func cut(_ sender: Any?) { _ = documentTextInput?.performCommand(#selector(cut(_:)), sender: sender) }
@@ -142,16 +142,9 @@ extension LoomView: NSTextInputClient, NSUserInterfaceValidations {
     @objc public func undo(_ sender: Any?) { _ = documentTextInput?.performCommand(#selector(undo(_:)), sender: sender) }
     @objc public func redo(_ sender: Any?) { _ = documentTextInput?.performCommand(#selector(redo(_:)), sender: sender) }
 
-    static let documentTextInputActions: Set<Selector> = Set([
-        "cut:", "paste:", "undo:", "redo:", "toggleBoldface:", "toggleItalics:", "toggleUnderline:",
-    ].map(NSSelectorFromString))
+    static let documentTextInputActions = Set(LoomDocumentTextInputPolicy.requiredActionNames.map(NSSelectorFromString))
 
-    static let documentTextInputOptionalActions: Set<Selector> = Set([
-        "delete:", "pasteAsPlainText:", "toggleContinuousSpellChecking:", "toggleGrammarChecking:", "toggleAutomaticSpellingCorrection:", "toggleAutomaticQuoteSubstitution:",
-        "toggleAutomaticDashSubstitution:", "toggleAutomaticTextReplacement:", "checkSpelling:", "showGuessPanel:", "ignoreSpelling:", "changeSpelling:",
-        "toggleSmartInsertDelete:", "toggleAutomaticLinkDetection:", "toggleAutomaticDataDetection:", "uppercaseWord:", "lowercaseWord:", "capitalizeWord:",
-        "replaceQuotesInSelection:", "replaceDashesInSelection:", "replaceTextInSelection:", "orderFrontSubstitutionsPanel:", "startSpeaking:", "stopSpeaking:",
-    ].map(NSSelectorFromString))
+    static let documentTextInputOptionalActions = Set(LoomDocumentTextInputPolicy.optionalActionNames.map(NSSelectorFromString))
 
     @objc(delete:) public func deleteSelection(_ sender: Any?) { _ = documentTextInput?.performCommand(NSSelectorFromString("delete:"), sender: sender) }
     @objc public func pasteAsPlainText(_ sender: Any?) { _ = documentTextInput?.performCommand(#selector(pasteAsPlainText(_:)), sender: sender) }

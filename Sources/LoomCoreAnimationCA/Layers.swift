@@ -2,6 +2,14 @@ import Foundation
 import LoomCoreAnimation
 import QuartzCore
 
+public enum LoomPlainLayer {
+    public static func make(still keys: [String] = []) -> CALayer {
+        let layer = CALayer()
+        if !keys.isEmpty { layer.actions = Dictionary(uniqueKeysWithValues: keys.map { ($0, NSNull()) }) }
+        return layer
+    }
+}
+
 public enum LoomBlur {
     public static let keyPath = LoomBlurFilter.keyPath
     public static let animationKey = "loom.blur"
@@ -134,60 +142,6 @@ extension CALayer {
 
 private final class Stroke: CAShapeLayer {
     override func action(forKey event: String) -> CAAction? { NSNull() }
-}
-
-extension CALayer {
-    public func removeStalledAnimations() {
-        for key in animationKeys() ?? [] {
-            guard let animation = self.animation(forKey: key),
-                  LoomInactivePausePolicy.isStalledAnimation(
-                    repeatsForever: Self.loomRepeatsForever(animation),
-                    isRemovedOnCompletion: animation.isRemovedOnCompletion,
-                    key: key
-                  ) else { continue }
-            removeAnimation(forKey: key)
-        }
-        for sub in sublayers ?? [] { sub.removeStalledAnimations() }
-        mask?.removeStalledAnimations()
-    }
-
-    public func pauseRepeatingAnimations(visit: (CALayer) -> Bool,
-                                         alreadyPaused: (CALayer) -> Bool,
-                                         didPause: (CALayer) -> Void) {
-        guard visit(self) else { return }
-        let keys = animationKeys() ?? []
-        switch LoomInactivePausePolicy.visit(hasAnimations: !keys.isEmpty, speed: speed,
-                                             alreadyPaused: alreadyPaused(self),
-                                             repeatsForever: loomRepeatsForever(keys: keys)) {
-        case .skip:
-            return
-        case .pause:
-            pauseAnimations()
-            didPause(self)
-            return
-        case .descend:
-            break
-        }
-        if let sublayers {
-            for sub in sublayers {
-                sub.pauseRepeatingAnimations(visit: visit, alreadyPaused: alreadyPaused, didPause: didPause)
-            }
-        }
-        mask?.pauseRepeatingAnimations(visit: visit, alreadyPaused: alreadyPaused, didPause: didPause)
-    }
-
-    public func loomRepeatsForever() -> Bool {
-        guard let keys = animationKeys(), !keys.isEmpty else { return false }
-        return loomRepeatsForever(keys: keys)
-    }
-
-    private func loomRepeatsForever(keys: [String]) -> Bool {
-        keys.contains { key in animation(forKey: key).map { Self.loomRepeatsForever($0) } ?? false }
-    }
-
-    private static func loomRepeatsForever(_ animation: CAAnimation) -> Bool {
-        LoomInactivePausePolicy.repeatsForever(repeatCount: animation.repeatCount, repeatDuration: animation.repeatDuration)
-    }
 }
 
 private final class Replicas: CAReplicatorLayer {

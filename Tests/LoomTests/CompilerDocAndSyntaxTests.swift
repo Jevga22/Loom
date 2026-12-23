@@ -115,6 +115,7 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         XCTAssertEqual(LoomFixtureExpression.describe(.string("hi")), "\"hi\"")
         XCTAssertEqual(LoomFixtureExpression.describe(.int(42)), "42")
         XCTAssertEqual(LoomFixtureExpression.describe(.bool(true)), "true")
+        XCTAssertEqual(try LoomFixtureExpression.parse("[...meta]").source, "mergeRecord(meta)")
 
         let longList = Value.list((0..<10).map { .int($0) })
         XCTAssertEqual(LoomFixtureExpression.describe(longList), "[0, 1, 2, 3, 4, 5, 6, 7, … 10 items]")

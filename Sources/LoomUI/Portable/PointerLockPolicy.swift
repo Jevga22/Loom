@@ -48,14 +48,14 @@ enum LoomPointerLockPolicy {
 
     static func shouldReleaseOnMonitor(
         kind: LoomEventKind,
-        keyCode: UInt16,
+        keyCode: @autoclosure () -> UInt16,
         hasCommand: Bool,
         hasControl: Bool,
         sameWindow: Bool
     ) -> Bool {
         switch kind {
         case .keyDown:
-            return keyCode == escapeKeyCode || hasCommand
+            return keyCode() == escapeKeyCode || hasCommand
         case .secondaryDown:
             return true
         case .primaryDown:

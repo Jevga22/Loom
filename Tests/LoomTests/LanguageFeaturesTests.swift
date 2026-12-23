@@ -107,6 +107,18 @@ final class LanguageFeaturesTests: XCTestCase {
         XCTAssertThrowsError(try LoomCompiler.compile("func twice(n: string) -> int = format(n)\nText(str(twice(\"a\")))"))
     }
 
+    func testAnOwnMergeRecordFunctionIsNotCheckedAsASpread() throws {
+        let runtime = LoomRuntime(document: try compile("""
+        type User { name: string }
+        state user: User = ["name": "Ann"]
+        func mergeRecord(users, options) = users[options.index]
+        on pick() { user = mergeRecord([["name": "Bo"], ["name": "Cy"]], ["index": 1]) }
+        Text("")
+        """))
+        XCTAssertTrue(runtime.handle("pick"))
+        XCTAssertEqual(runtime.value(of: "user"), .record(["name": .string("Cy")]))
+    }
+
     func testNamedSlotsUseTheirLexicalScopeAndDefaults() throws {
         let document = try compile("""
         state number = 4

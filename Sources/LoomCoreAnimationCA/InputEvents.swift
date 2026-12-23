@@ -131,3 +131,7 @@ public struct LoomAppKitInput: LoomInputHost {
         EventMonitor(NSEvent.addLocalMonitorForEvents(matching: LoomEventKind.mask(kinds)) { consumes($0) ? nil : $0 })
     }
 }
+
+public extension LoomHostClock {
+    static var eventTime: TimeInterval { NSApp?.currentEvent?.timestamp ?? CACurrentMediaTime() }
+}

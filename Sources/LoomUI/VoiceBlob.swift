@@ -123,7 +123,9 @@ final class VoiceBlobShape {
             }))
         } else {
             a.delegate = LoomAnimationCompletion { [weak self, generation] finished in
-                if finished { self?.cycleEnded(generation) }
+                guard finished else { return }
+                let next = { [weak self] () -> Void in self?.cycleEnded(generation) }
+                if !LoomFrameCommit.inNextFrame(next) { next() }
             }
         }
         shape.path = values[steps]
@@ -267,7 +269,8 @@ final class VoiceBlobLayer: LoomLayer {
         if let time = SnapshotReplay.time {
             SnapshotReplay.pending.append((time, { [weak self] in self?.flushStart() }))
         } else {
-            DispatchQueue.main.async { [weak self] in self?.flushStart() }
+            let flush = { [weak self] () -> Void in self?.flushStart() }
+            if !LoomFrameCommit.inNextFrame(flush) { DispatchQueue.main.async(execute: flush) }
         }
     }
 

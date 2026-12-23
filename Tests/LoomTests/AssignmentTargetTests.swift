@@ -214,6 +214,22 @@ final class AssignmentTargetTests: XCTestCase {
         ]))
     }
 
+    func testOwnFunctionsNamedLikeHelpersDoNotChangeSpreadOrRemove() throws {
+        let runtime = try run("""
+        state user = ["name": "Ann"]
+        state cart = [["id": 7, "notes": ["a", "b"]]]
+        func mergeRecord(base, patch) = [...base, ...patch]
+        func removeAt(list, id) = filter(list, x => x.id != id)
+        on go() {
+            user = [...user, "age": 3]
+            cart[0].notes.remove(at: 0)
+        }
+        Text("x")
+        """)
+        XCTAssertEqual(runtime.value(of: "user"), .record(["name": .string("Ann"), "age": .int(3)]))
+        XCTAssertEqual(runtime.value(of: "cart")?.asList?.first?.fields?["notes"], .list([.string("b")]))
+    }
+
     func testRemoveAcceptsVariableNamedAt() throws {
         let runtime = try run("""
         state items = ["a", "b", "c"]

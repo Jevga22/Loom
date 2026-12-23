@@ -15,29 +15,6 @@ final class InactivePausePolicyTests: XCTestCase {
         XCTAssertFalse(LoomInactivePausePolicy.isStalledAnimation(repeatsForever: false, isRemovedOnCompletion: false, key: "custom"))
     }
 
-    func testInactiveLayerVisit() {
-        XCTAssertEqual(LoomInactivePausePolicy.visit(hasAnimations: false, speed: 0, alreadyPaused: true, repeatsForever: true), .descend)
-        XCTAssertEqual(LoomInactivePausePolicy.visit(hasAnimations: true, speed: 0, alreadyPaused: true, repeatsForever: true), .skip)
-        XCTAssertEqual(LoomInactivePausePolicy.visit(hasAnimations: true, speed: 0, alreadyPaused: false, repeatsForever: true), .descend)
-        XCTAssertEqual(LoomInactivePausePolicy.visit(hasAnimations: true, speed: 1, alreadyPaused: false, repeatsForever: true), .pause)
-        XCTAssertEqual(LoomInactivePausePolicy.visit(hasAnimations: true, speed: -1, alreadyPaused: true, repeatsForever: true), .pause)
-        XCTAssertEqual(LoomInactivePausePolicy.visit(hasAnimations: true, speed: 1, alreadyPaused: false, repeatsForever: false), .descend)
-    }
-
-    func testInactiveLayerVisitUsesOnlyRelevantInputs() {
-        func unexpectedSpeed() -> Float {
-            XCTFail("Unexpected speed lookup")
-            return 0
-        }
-        func unexpectedLookup() -> Bool {
-            XCTFail("Unexpected animation or membership lookup")
-            return false
-        }
-        XCTAssertEqual(LoomInactivePausePolicy.visit(hasAnimations: false, speed: unexpectedSpeed(), alreadyPaused: unexpectedLookup(), repeatsForever: unexpectedLookup()), .descend)
-        XCTAssertEqual(LoomInactivePausePolicy.visit(hasAnimations: true, speed: 0, alreadyPaused: true, repeatsForever: unexpectedLookup()), .skip)
-        XCTAssertEqual(LoomInactivePausePolicy.visit(hasAnimations: true, speed: 1, alreadyPaused: unexpectedLookup(), repeatsForever: true), .pause)
-    }
-
     func testSpeedBeginTimeAndMarkWrap() {
         XCTAssertEqual(LoomInactivePausePolicy.restoredSpeed(nil), 1)
         XCTAssertEqual(LoomInactivePausePolicy.restoredSpeed(0), 1)

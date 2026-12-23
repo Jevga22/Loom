@@ -53,6 +53,7 @@ public struct LoomFrameCommitScheduler {
     public init() {}
 
     public var defers: Bool { frames > 0 }
+    public var inFrame: Bool { depth > 0 }
     public var hasPending: Bool { !deliveries.isEmpty || !frameWork.isEmpty || !hostWork.isEmpty }
     public var pendingTimedCount: Int { timedWork.count }
 
@@ -122,6 +123,10 @@ public struct LoomFrameCommitScheduler {
         while index > timedWork.startIndex, timedWork[index - 1].due > now { index -= 1 }
         timedWork.insert(TimedWork(due: now, work: work), at: index)
         return true
+    }
+
+    public mutating func restore(_ work: [TimedWork]) {
+        timedWork = work + timedWork
     }
 
     public mutating func takeDueWork(now: Double) -> [() -> Void] {

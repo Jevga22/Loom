@@ -82,13 +82,15 @@ final class ModalPresentationTests: XCTestCase {
         let w = window()
         defer { w.close() }
         let parent = w.contentView!
+        let floating = Floating(frame: .zero)
+        parent.addSubview(floating)
         let externalOverlay = content()
         parent.addSubview(externalOverlay)
         LoomModalView.isExternalOverlayRoot = { $0 === externalOverlay }
 
         let modal = LoomModalView.present(content(), size: NSSize(width: 200, height: 100), in: parent, style: style, animated: false, options: .contentBelowBackground)
         defer { modal.close(.noneDelayed(0)) }
-        XCTAssertEqual(parent.subviews, [modal.content, modal.view, externalOverlay])
+        XCTAssertEqual(parent.subviews, [floating, modal.content, modal.view, externalOverlay])
     }
 
     func testModalsOpenBelowFloatingViews() {

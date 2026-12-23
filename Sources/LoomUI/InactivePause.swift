@@ -3,7 +3,7 @@ import LoomCoreAnimation
 
 extension LoomView {
     var isInactiveForPause: Bool {
-        guard pausesWhenInactive, let window else { return false }
+        guard pausesWhenInactive, let window = frameWindow else { return false }
         return !window.isKeyWindow
     }
 
@@ -23,7 +23,7 @@ extension LoomView {
             renderer.collectsCreated = true
             pauseRepeatingLayers()
         }
-        for layer in inactivePausedLayers.allObjects { layer.removeStalledAnimations() }
+        for layer in inactivePausedLayers.allObjects { LoomInactivePauseTree.removeStalledAnimations(in: layer) }
     }
 
     func resetInactivePause() {
@@ -40,42 +40,28 @@ extension LoomView {
         renderer.createdSincePause.removeAll(keepingCapacity: true)
         renderer.inactivePauseMark = LoomInactivePausePolicy.nextMark(after: renderer.inactivePauseMark)
         let mark = renderer.inactivePauseMark
-        for layer in created where layer.owner != nil && layer.superlayer != nil { pauseRepeating(in: layer, mark: mark) }
+        for layer in created where layer.owner != nil && layer.hasParentLayer {
+            LoomInactivePauseTree.pauseRepeating(in: layer, mark: mark, store: renderer)
+        }
     }
 
     private func pauseRepeatingLayers() {
-        var roots: [LoomHostLayer] = [content]
+        var roots: [LoomPausableLayer] = [content]
         if let raised = raisedView?.content { roots.append(raised) }
         if let below = belowView?.content { roots.append(below) }
         for container in mediaContainers.values {
             if let raised = container.document.raised?.content { roots.append(raised) }
         }
-        for root in roots { pauseRepeating(in: root) }
+        for root in roots { LoomInactivePauseTree.pauseRepeating(in: root, store: renderer) }
     }
 
     private func pauseRepeating(in element: Element) {
-        if let layer = element.appKitLayer {
-            pauseRepeating(in: layer)
+        if let layer = element.renderObject as? LoomPausableLayer {
+            LoomInactivePauseTree.pauseRepeating(in: layer, store: renderer)
         } else {
             for child in element.children { pauseRepeating(in: child) }
         }
     }
 
-    private func pauseRepeating(in layer: LoomHostLayer, mark: UInt32 = 0) {
-        layer.appKitLayer?.pauseRepeatingAnimations(visit: { candidate in
-            if mark != 0, let own = candidate as? LoomLayer {
-                if own.inactivePauseMark == mark { return false }
-                own.inactivePauseMark = mark
-            }
-            return true
-        }, alreadyPaused: { candidate in
-            self.inactivePausedLayers.contains(candidate)
-        }, didPause: { candidate in
-            self.inactivePausedLayers.add(candidate)
-        })
-    }
-
-    static func repeatsForever(_ layer: LoomHostLayer) -> Bool {
-        layer.appKitLayer?.loomRepeatsForever() ?? false
-    }
+    static func repeatsForever(_ layer: LoomPausableLayer) -> Bool { LoomInactivePauseTree.repeatsForever(layer) }
 }

@@ -46,14 +46,17 @@ struct TextLineGeometry<Line: LoomLineGeometry> {
         let line = lines[i]
         let x = point.x - origins[i].x
         guard line.metrics.width > x, !isBeforeLeadingEdge(point, line: i, constrainsLeadingEdge) else { return -1 }
-        let index = line.character(at: CGPoint(x: x, y: 0))
-        if underPoint, index > 0, index <= string.length {
-            let previous = string.rangeOfComposedCharacterSequence(at: index - 1).location
-            let start = line.caret(at: previous).primary
-            let end = line.caret(at: index).primary
-            if x >= min(start, end), x < max(start, end) { return previous }
-        }
+        let index = underPoint ? character(under: x, in: line) : line.character(at: CGPoint(x: x, y: 0))
         return index == string.length && !allowsEnd ? index - 1 : index
+    }
+
+    private func character(under x: CGFloat, in line: Line) -> Int {
+        let index = line.character(at: CGPoint(x: x, y: 0))
+        guard index > 0, index <= string.length else { return index }
+        let previous = string.rangeOfComposedCharacterSequence(at: index - 1).location
+        let start = line.caret(at: previous).primary
+        let end = line.caret(at: index).secondary
+        return x >= min(start, end) && x < max(start, end) ? previous : index
     }
 
     func selectedRange(start: CGPoint, current: CGPoint, dragX: ((Int) -> CGFloat)? = nil, word: ((Int) -> NSRange)? = nil) -> NSRange {
@@ -61,6 +64,14 @@ struct TextLineGeometry<Line: LoomLineGeometry> {
         guard !lines.isEmpty else { return selected }
         let anchor = (line: line(near: start), point: start)
         let cursor = (line: line(near: current), point: current)
+        if let word, string.length > 0 {
+            let words = [anchor, cursor].map { end -> NSRange in
+                let range = lines[end.line].characterRange
+                let index = character(under: end.point.x - (dragX?(end.line) ?? origins[end.line].x), in: lines[end.line])
+                return word(min(max(range.location, min(index, NSMaxRange(range) - 1)), string.length - 1))
+            }
+            return NSUnionRange(words[0], words[1])
+        }
         let reversed = cursor.line < anchor.line
         let first = reversed ? cursor : anchor
         let last = reversed ? anchor : cursor
@@ -78,9 +89,7 @@ struct TextLineGeometry<Line: LoomLineGeometry> {
             }
             selected.length += endIndex - startIndex
         }
-        guard let word, string.length > 0, selected.location != NSNotFound, selected.length > 0 else { return selected }
-        let bounds = [selected.location, NSMaxRange(selected)].map { word(min(max(0, $0), string.length - 1)) }
-        return NSRange(location: bounds[0].location, length: NSMaxRange(bounds[1]) - bounds[0].location)
+        return selected
     }
 
     func selectionRects(_ selection: NSRange, maxY: CGFloat? = nil, overTiles: Bool = false, stopsAfterSelection: Bool = true,

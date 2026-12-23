@@ -81,7 +81,7 @@ final class FireTimerLayer: LoomLayer {
     var arcLayer: CALayer?
     let stroke = CALayer()
     var emitter: CAEmitterLayer?
-    private(set) var legacySparks: FireTimerSparks?
+    private(set) var legacySparks: (sparks: FireTimerSparks, layer: CALayer)?
     private var stopSparkFrames: (() -> Void)?
     let painter = FireTimerPainter()
     var key: Key?
@@ -352,22 +352,23 @@ final class FireTimerLayer: LoomLayer {
             stopLegacySparks()
             return
         }
-        let sparks = legacySparks ?? FireTimerSparks()
+        let layer = legacySparks?.layer ?? CALayer()
         if legacySparks == nil {
-            legacySparks = sparks
-            addSublayer(sparks.layer)
+            layer.actions = Self.noActions
+            legacySparks = (FireTimerSparks(), layer)
+            addSublayer(layer)
         }
-        if sparks.layer.frame.size != frame.size || sparks.layer.contentsScale != scale {
-            sparks.layer.contents = nil
+        if layer.frame.size != frame.size || layer.contentsScale != scale {
+            layer.contents = nil
         }
-        sparks.layer.frame = frame
-        sparks.layer.contentsScale = scale
+        layer.frame = frame
+        layer.contentsScale = scale
         guard stopSparkFrames == nil else { return }
         stopSparkFrames = view.loomFrames(maxFps: 0) { [weak self] _ in self?.drawLegacySparks() }
     }
 
     private func drawLegacySparks() {
-        guard let key, let legacySparks, let palette else { return }
+        guard let key, let (sparks, layer) = legacySparks, let palette else { return }
         let now = clock()
         let left = remaining(at: now)
         guard visible, left > 0 else {
@@ -377,7 +378,8 @@ final class FireTimerLayer: LoomLayer {
         let share = FireTimerTiming.share(left, timeout: key.timeout)
         let angle = FireTimerTiming.angle(share)
         let geometry = FireTimerGeometry.make(key.size, lineWidth: key.lineWidth)
-        legacySparks.draw(time: CACurrentMediaTime(), head: geometry.head(angle), angle: angle, lineWidth: key.lineWidth, color: Self.color(key, palette, wall: now), space: rasterSpace, atStartupClamp: share == 0.99)
+        guard let context = sparks.draw(time: CACurrentMediaTime(), head: geometry.head(angle), angle: angle, lineWidth: key.lineWidth, color: Self.color(key, palette, wall: now), size: layer.bounds.size, scale: layer.contentsScale, space: rasterSpace, atStartupClamp: share == 0.99, isBlank: layer.contents == nil) else { return }
+        layer.contents = context.makeImage()
     }
 
     private func stopLegacySparks() {

@@ -739,7 +739,7 @@ struct Parser {
                 let e = try index == nil && field == nil ? expr() : operand("$value", awaited: &awaited)
                 try expect(")")
                 guard index != nil || field != nil else { return .remove(name, e, l) }
-                return Parser.after(awaited, Parser.store(name, index, field, .call("removeAt", [Parser.read(name, index, field, l, fieldLocation), e], l), l))
+                return Parser.after(awaited, Parser.store(name, index, field, .call("$removeAt", [Parser.read(name, index, field, l, fieldLocation), e], l), l))
             default:
                 throw error("unknown mutation .\(method)(): \(target) takes = value, += value, -= value, *= value, .toggle(), .append(value) or .remove(at: index)")
             }
@@ -1138,7 +1138,7 @@ struct Parser {
         next()
         if !spreadParts.isEmpty {
             if !fields.isEmpty { spreadParts.append(.record(fields)) }
-            return .call("mergeRecord", spreadParts, l)
+            return .call("$mergeRecord", spreadParts, l)
         }
         if !fields.isEmpty { return .record(fields) }
         return .list(items)
@@ -1168,7 +1168,7 @@ struct Parser {
         next()
         if !fields.isEmpty { parts.append(.record(fields)) }
         guard !parts.isEmpty, parts.count <= 16 else { throw error("record spread needs 1…16 segments") }
-        return .call("mergeRecord", parts, l)
+        return .call("$mergeRecord", parts, l)
     }
 
     func isMethodCall() -> Bool {

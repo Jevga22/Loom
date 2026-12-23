@@ -56,6 +56,10 @@ Call `LoomShaders.register(bundle: .module)` once before a screen uses it, then 
 - `MetalView` output is clipped to the view's `cornerRadius`.
 - Native controls (switches, text fields, hosted media) are views above the layer tree and are never shaded.
 
+## LoomDesktop
+
+GPUI gives a host no way to run its own shaders on Windows, so LoomDesktop draws only the built-in `blob` of `MetalView`, as a path. `clock:`, `passes:` and `animatesArgs:` are ignored, and an animated blob runs at normal speed, also with Reduce Motion or Low Power Mode on. With `.mask(image:)` a blob is not drawn. No other shader is drawn: the view stays plain.
+
 ## Watchdog
 
 Each draw reads the command buffer's GPU time. Three frames in a row over budget, 8 ms at app trust and 2 ms below it, switch that shader off for that library and show the plain view.

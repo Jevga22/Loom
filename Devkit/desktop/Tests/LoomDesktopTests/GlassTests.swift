@@ -621,6 +621,29 @@ final class GlassTests: XCTestCase {
         XCTAssertEqual(seen, "false")
     }
 
+    func testAHeldStepSliderMovesItsLensWithThePointer() throws {
+        let size = CGSize(width: 400, height: 70)
+        let screen = try screen("""
+        state step = 0
+        StepSlider(value: step, steps: ["1h", "1d", "1w", "Never"]).padding(h: 14, v: 12).fillWidth().onChange { step = newValue }
+        """, size: size)
+        func lens() throws -> CGRect { bounds(try XCTUnwrap(programs.last)) }
+        XCTAssertTrue(programs.isEmpty)
+        screen.down(CGPoint(x: 200, y: 47), button: 0, clicks: 1, modifiers: 0)
+        time = 0.5
+        draw(screen, size)
+        XCTAssertEqual(try lens().midX, 200, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(try lens().width, Painter.liftedStepThumb.width)
+        screen.move(CGPoint(x: 300, y: 47), held: true)
+        draw(screen, size)
+        XCTAssertEqual(try lens().midX, 300, accuracy: 2)
+        screen.up(CGPoint(x: 300, y: 47), button: 0, clicks: 1, modifiers: 0)
+        time = 5
+        draw(screen, size)
+        draw(screen, size)
+        XCTAssertTrue(screen.painter.lenses.isEmpty)
+    }
+
     func testAPressAroundADraggedGlassToggleEnds() throws {
         let size = CGSize(width: 44, height: 24)
         let screen = try screen("""

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "rules": {"base": 50, "growth": 1.25, "cap": 300, "bonus": 1.5, "bonusGain": 0.15, "pullRequestCap": 450, "gain": 0.03, "loudest": 0.5},
+ "rules": {"base": 50, "growth": 1.25, "cap": 300, "bonus": 1.5, "bonusGain": 0.15, "pullRequestCap": 450, "gain": 0.03, "loudest": 0.5, "memoryBoost": [[0.5, 3], [0.3, 2], [0.15, 1.5]]},
  "machines": {"linux-wayland": {"commit": "320879dd05", "date": "2026-12-22", "model": "aarch64", "system": "Linux-6.8.0-147-generic-aarch64-with-glibc2.39"}, "linux-x11": {"commit": "320879dd05", "date": "2026-12-22", "model": "aarch64", "system": "Linux-6.8.0-147-generic-aarch64-with-glibc2.39"}, "macos-ca": {"commit": "c790c98c0e", "date": "2026-12-22", "model": "Apple M5 Ultra", "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O"}, "macos-gpui": {"commit": "c790c98c0e", "date": "2026-12-22", "model": "Apple M5 Ultra", "system": "macOS-27.2.1-arm64-arm-64bit-Mach-O"}, "windows": {"commit": "adb49718", "date": "2026-12-22", "model": "ARMv8 (64-bit) Family 8 Model 0 Revision   0, QEMU", "system": "Windows-11-10.0.26300-SP0"}},
  "benches": {
   "chat-albums-loading": {
@@ -646,18 +646,18 @@
    },
    "macos-ca": {
     "commits": {"round": 1, "median": 30, "p95": 30, "noise": 0},
-    "energy": {"round": 1, "median": 25.328, "p95": 25.466, "noise": 0.0159},
-    "instructions": {"round": 1, "median": 97.786, "p95": 97.803, "noise": 0.0006},
-    "memory": {"round": 1, "median": 198.736, "p95": 205.314, "noise": 0.0701},
+    "energy": {"round": 2, "median": 18.092, "p95": 18.544, "noise": 0.1357, "won": [{"round": 1, "pr": "TelegramMessenger/Loom#1166", "by": "null00x", "points": 75, "commit": "8d1e282c6f", "previous": [25.328, 25.466, 0.0159]}]},
+    "instructions": {"round": 2, "median": 76.6175, "p95": 80.165, "noise": 0.0239, "won": [{"round": 1, "pr": "TelegramMessenger/Loom#1166", "by": "null00x", "points": 75, "commit": "8d1e282c6f", "previous": [97.786, 97.803, 0.0006]}]},
+    "memory": {"round": 2, "median": 178.328, "p95": 183.639, "noise": 0.0169, "won": [{"round": 1, "pr": "TelegramMessenger/Loom#1166", "by": "null00x", "points": 50, "commit": "8d1e282c6f", "previous": [198.736, 205.314, 0.0701]}]},
     "time": {"round": 1, "median": 0.558, "p95": 1.778, "noise": 0.0442}
    },
    "macos-gpui": {
     "dropped": {"round": 1, "median": 5, "p95": 5, "noise": 0},
-    "energy": {"round": 1, "median": 29.79, "p95": 31.242, "noise": 0.0624},
+    "energy": {"round": 2, "median": 21.909, "p95": 23.329, "noise": 0.1546, "won": [{"round": 1, "pr": "TelegramMessenger/Loom#1166", "by": "null00x", "points": 75, "commit": "8d1e282c6f", "previous": [29.79, 31.242, 0.0624]}]},
     "footprint": {"round": 1, "median": 4.16, "p95": 4.16, "noise": 0},
     "gpu": {"round": 1, "median": 0.415, "p95": 0.42, "noise": 0.034},
     "idle": {"round": 1, "median": 0.017, "p95": 0.017, "noise": 0},
-    "instructions": {"round": 1, "median": 110.733, "p95": 111.053, "noise": 0.0102},
+    "instructions": {"round": 2, "median": 78.91, "p95": 80.429, "noise": 0.0208, "won": [{"round": 1, "pr": "TelegramMessenger/Loom#1166", "by": "null00x", "points": 75, "commit": "8d1e282c6f", "previous": [110.733, 111.053, 0.0102]}]},
     "memory": {"round": 1, "median": 826.362, "p95": 852.127, "noise": 0.1099},
     "mirror": {"round": 1, "median": 3.952, "p95": 3.952, "noise": 0},
     "submissions": {"round": 1, "median": 1, "p95": 1, "noise": 0},
