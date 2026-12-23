@@ -1,5 +1,4 @@
 import Foundation
-import CoreMedia
 
 public final class LoomImageDisplayScope {
     public let id: Int
@@ -130,7 +129,7 @@ public final class LoomScopedImageCache {
         var image: CGImage?
         var store: LoomPurgeableImages?
         var storeSlice: Int = 0
-        let sampleBuffer: CMSampleBuffer?
+        let sampleBuffer: LoomSampleBuffer?
         let cost: Int
         let generation: Int
         var lastUsed: CFAbsoluteTime
@@ -201,7 +200,7 @@ public final class LoomScopedImageCache {
         sweepTimer?.cancel()
     }
 
-    public func setImage(_ image: CGImage, sampleBuffer: CMSampleBuffer?, forKey key: Int) {
+    public func setImage(_ image: CGImage, sampleBuffer: LoomSampleBuffer?, forKey key: Int) {
         let cost = image.bytesPerRow * image.height
         var released: [Entry] = []
 
@@ -220,7 +219,7 @@ public final class LoomScopedImageCache {
         released.removeAll()
     }
 
-    public func image(forKey key: Int) -> (CGImage, CMSampleBuffer?)? {
+    public func image(forKey key: Int) -> (CGImage, LoomSampleBuffer?)? {
         var released: [Entry] = []
         lock.lock()
         guard let entry = entries[key] else {

@@ -1,6 +1,8 @@
 import AVFoundation
 import LoomCore
 
+public typealias LoomSampleBuffer = CMSampleBuffer
+
 final class LoomCaptureMask: AVSampleBufferDisplayLayer {
     final class Request {
         weak var element: Element?
