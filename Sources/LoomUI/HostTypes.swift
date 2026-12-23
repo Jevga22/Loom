@@ -12,6 +12,29 @@ import LoomCore
 @_exported import protocol LoomCore.LoomInputEvent
 @_exported import struct LoomCore.LoomModifierFlags
 
+final class LoomRendererHost {
+    weak var view: NSView?
+    weak var mediaView: NSView?
+}
+
+extension Renderer {
+    var hostView: NSView? {
+        get { nativeHost.view }
+        set { nativeHost.view = newValue }
+    }
+
+    var mediaVisibilityView: NSView? {
+        get { nativeHost.mediaView }
+        set { nativeHost.mediaView = newValue }
+    }
+
+    var mediaOwnerView: NSView? { mediaVisibilityView ?? hostView }
+}
+
+extension CALayer {
+    var isHostFlipped: Bool? { (delegate as? NSView)?.isFlipped }
+}
+
 extension LoomFont {
     func width(of text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: self]).width }
 }
@@ -165,6 +188,22 @@ extension LoomRasterSpace {
     static func of(_ window: NSWindow?) -> CGColorSpace {
         guard let window else { return sRGB }
         return canonical(window.colorSpace?.cgColorSpace ?? (window.screen ?? NSScreen.main)?.colorSpace?.cgColorSpace)
+    }
+}
+
+extension LoomShaderState {
+    var displaySpace: CGColorSpace {
+        let w = window
+        return w?.colorSpace?.cgColorSpace ?? (w?.screen ?? NSScreen.main)?.colorSpace?.cgColorSpace ?? LoomRasterSpace.sRGB
+    }
+
+    var window: NSWindow? {
+        var l: CALayer? = owner
+        while let x = l {
+            if let v = x.delegate as? NSView { return v.window }
+            l = x.superlayer
+        }
+        return nil
     }
 }
 

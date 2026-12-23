@@ -197,6 +197,7 @@ final class ParagraphTests: XCTestCase {
                     while start < content.length {
                         let count = breaker.count(at: start, width: width), note = "\(text) \(start) \(width)"
                         XCTAssertEqual(measurer.count(at: start, width: width), count, note)
+                        XCTAssertEqual(measurer.suggestedCount(at: start, width: width), breaker.suggestedCount(at: start, width: width), note)
                         guard count > 0 else { break }
                         check(measurer.line(at: start, count: count), breaker.line(at: start, count: count), note)
                         check(measurer.rest(at: start), breaker.rest(at: start), note)
@@ -205,6 +206,7 @@ final class ParagraphTests: XCTestCase {
                             let drawn = breaker.lastLine(at: start, count: count, width: width, truncation: truncation) { mark }
                             check(line.line, drawn.line, "\(note) \(truncation)")
                             check(line.source, drawn.source, "\(note) \(truncation)")
+                            XCTAssertEqual(line.isCut, drawn.line !== drawn.source, "\(note) \(truncation)")
                         }
                         start += count
                     }

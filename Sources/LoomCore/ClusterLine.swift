@@ -337,6 +337,10 @@ public struct LoomClusterBreaker {
 
         public var length: Int { breaker.length }
 
+        public func suggestedCount(at start: Int, width: CGFloat) -> Int {
+            breaker.suggestedCount(at: start, width: width)
+        }
+
         public func count(at start: Int, width: CGFloat) -> Int {
             breaker.count(at: start, width: width)
         }
@@ -350,9 +354,9 @@ public struct LoomClusterBreaker {
         }
 
         public func lastLine(at start: Int, count: Int, width: CGFloat, truncation: LoomTextTruncation,
-                             token: () -> LoomClusterLine) -> (line: Line, source: Line) {
+                             token: () -> LoomClusterLine) -> (line: Line, source: Line, isCut: Bool) {
             let result = breaker.lastLine(at: start, count: count, width: width, truncation: truncation, token: token)
-            return (Line(result.line), Line(result.source))
+            return (Line(result.line), Line(result.source), result.line !== result.source)
         }
     }
 
