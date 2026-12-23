@@ -907,13 +907,13 @@ mod tests {
         begin(rect(0., 0., 40., 40.), 1.);
         let geometry = [0., 0., 0., 0., 0., 1., 10., 1.];
         let alphas = [1., 0.];
-        let capture = |blends: bool| {
+        let capture = |sunken: bool| {
             loom_clip_push(0., 30., 40., 10.);
             loom_bend_begin();
             loom_clip_push(0., 30., 40., 20.);
             square(0., 40.);
-            if blends {
-                loom_blend(1, false);
+            if sunken {
+                loom_shadow(0., 30., 40., 20., 0., 0., 0., 0., 0., 2., 4., 0., true, 0x000000ff);
             }
             loom_clip_pop();
             let result = loom_bend_end(10., 2., 30., geometry.as_slice().into(), alphas.as_slice().into());
