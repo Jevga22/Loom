@@ -15,6 +15,8 @@ enum Desktop {
         let width = Float(screen.initialSize.width), height = Float(screen.initialSize.height)
         listen()
         GlassHost.capturing = options.shot != nil
+        PressFades.areInstant = options.shot != nil
+        defer { PressFades.areInstant = false }
         if let shot = options.shot {
             #if LOOM_CAPTURE
             return loom_host_capture(shot, width, height, Float(options.scale), { frame($0, $1, $2, $3) }, { mouse($0, $1, $2, $3, $4, $5) },

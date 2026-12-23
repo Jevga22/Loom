@@ -44,7 +44,7 @@ final class LoomOverlayEffects {
     }
 }
 
-public enum LoomParabola {
+extension LoomParabola {
     @discardableResult
     public static func animate(_ layer: CALayer, fromPoint: NSPoint, toPoint: NSPoint, in window: NSWindow, completion: ((Bool) -> Void)? = nil, duration: Double = 0.2) -> LoomPresentationHost {
         let overlay = LoomPresentationHost(frame: CGRect(origin: .zero, size: window.frame.size))
@@ -89,18 +89,6 @@ public enum LoomParabola {
             flying.add(grow, forKey: "transform.scale")
         }
     }
-
-    static func points(from a: CGPoint, to b: CGPoint, elevation: CGFloat, count: Int = 10) -> [CGPoint] {
-        let mid = CGPoint(x: (a.x + b.x) / 2, y: a.y + (a.y > b.y ? elevation : -elevation))
-        let straight = abs(a.y - b.y) < 5 && abs(a.x - b.x) < 5
-        return (0..<count).map { i in
-            let k = CGFloat(i) / CGFloat(count - 1)
-            let x = a.x * (1 - k) + b.x * k
-            if straight { return CGPoint(x: x, y: a.y * (1 - k) + b.y * k) }
-            let y = a.y * 2 * (k - 0.5) * (k - 1) - mid.y * 4 * k * (k - 1) + b.y * 2 * k * (k - 0.5)
-            return CGPoint(x: x, y: y)
-        }
-    }
 }
 
 extension LoomView {
@@ -133,30 +121,8 @@ extension LoomView {
 
     var overlayEffectCount: Int { overlayState?.count ?? 0 }
 
-    private static func size(_ value: Value?, fallback: CGSize) -> CGSize {
-        switch value {
-        case let .list(l)?:
-            let w = l.first?.asDouble ?? Double(fallback.width), h = l.dropFirst().first?.asDouble ?? w
-            return CGSize(width: max(0, w), height: max(0, h))
-        case let v?:
-            if let n = v.asDouble { return CGSize(width: max(0, n), height: max(0, n)) }
-            return fallback
-        case nil:
-            return fallback
-        }
-    }
-
-    private static func fields(_ options: Value) -> [String: Value] {
-        guard case let .record(r) = options else { return [:] }
-        var out: [String: Value] = [:]
-        for key in ["size", "anchor", "inset", "duration", "then", "elevation", "scale"] {
-            if let v = r[key] { out[key] = v }
-        }
-        return out
-    }
-
-    private static func handler(_ options: [String: Value], call: LoomCall) -> () -> Void {
-        guard let then = options["then"]?.asString, !then.isEmpty else { return {} }
+    private static func handler(_ options: LoomOverlayOptions, call: LoomCall) -> () -> Void {
+        guard let then = options.then else { return {} }
         let send = call.send
         return { send(then, []) }
     }
@@ -166,10 +132,7 @@ extension LoomView {
             guard let e = element(id: id), !e.style.hidden else { return nil }
             return rect(of: e)
         }
-        guard let l = value.asList, l.count == 4 else { return nil }
-        let n = l.compactMap { $0.asDouble }
-        guard n.count == 4, n.allSatisfy(\.isFinite) else { return nil }
-        return CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
+        return LoomOverlayOptions.rect(value)
     }
 
     private func finishOverlay(after duration: Double, _ work: @escaping () -> Void) {
@@ -198,41 +161,31 @@ extension LoomView {
     }
 
     func playOverlayEffect(_ name: String, at id: String, options: Value, call: LoomCall) {
-        let fields = LoomView.fields(options)
-        let then = LoomView.handler(fields, call: call)
+        let options = LoomOverlayOptions(options)
+        let then = LoomView.handler(options, call: call)
         updateNow()
         guard let target = element(id: id), !target.style.hidden, let overlay = overlayLayer, overlay.count < overlayLimit else { then(); return }
         let rect = rect(of: target)
-        let size = LoomView.size(fields["size"], fallback: rect.size)
-        let inset = CGFloat(fields["inset"]?.asDouble ?? 0)
-        let rtl = userInterfaceLayoutDirection == .rightToLeft
-        let center: CGPoint
-        switch fields["anchor"]?.asString ?? "center" {
-        case "leading": center = CGPoint(x: rtl ? rect.maxX - inset : rect.minX + inset, y: rect.midY)
-        case "trailing": center = CGPoint(x: rtl ? rect.minX + inset : rect.maxX - inset, y: rect.midY)
-        case "top": center = CGPoint(x: rect.midX, y: rect.minY + inset)
-        case "bottom": center = CGPoint(x: rect.midX, y: rect.maxY - inset)
-        default: center = CGPoint(x: rect.midX, y: rect.midY)
-        }
+        let size = options.size(fallback: rect.size)
+        let center = options.center(in: rect, rightToLeft: userInterfaceLayoutDirection == .rightToLeft)
         guard size.width > 0, size.height > 0, let effect = overlayEffects?(name, size) else { then(); return }
         overlay.container.frame = layer?.bounds ?? overlay.container.frame
         let shown = effect.layer
         shown.frame = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
         let key = overlay.add(effect, layer: shown, finish: then)
-        let duration = max(0, fields["duration"]?.asDouble ?? 3)
         effect.play { [weak overlay] in DispatchQueue.main.async { overlay?.remove(key) } }
-        finishOverlay(after: duration) { [weak overlay] in overlay?.remove(key) }
+        finishOverlay(after: options.duration(fallback: 3)) { [weak overlay] in overlay?.remove(key) }
     }
 
     func flyOverlayEffect(_ name: String, from: Value, to id: String, options: Value, call: LoomCall) {
-        let fields = LoomView.fields(options)
-        let then = LoomView.handler(fields, call: call)
+        let options = LoomOverlayOptions(options)
+        let then = LoomView.handler(options, call: call)
         updateNow()
         guard !LoomView.overlayReduceMotion, let start = overlayRect(from), let target = element(id: id), !target.style.hidden,
               let overlay = overlayLayer, overlay.count < overlayLimit else { then(); return }
         let end = rect(of: target)
-        let size = LoomView.size(fields["size"], fallback: end.size)
-        let duration = max(0, fields["duration"]?.asDouble ?? 0.2)
+        let size = options.size(fallback: end.size)
+        let duration = options.duration(fallback: 0.2)
         guard duration > 0, size.width > 0, size.height > 0, let effect = overlayEffects?(name, size) else { then(); return }
         overlay.container.frame = layer?.bounds ?? overlay.container.frame
         let a = CGPoint(x: start.midX, y: start.midY), b = CGPoint(x: end.midX, y: end.midY)
@@ -242,8 +195,7 @@ extension LoomView {
         flying.frame = CGRect(x: b.x - size.width / 2, y: b.y - size.height / 2, width: size.width, height: size.height)
         let key = overlay.add(effect, layer: flying, finish: then)
         let begin = overlayBeginTime(overlay.container)
-        LoomParabola.animate(flying, from: a, to: b, duration: duration, elevation: CGFloat(fields["elevation"]?.asDouble ?? 50),
-                             peak: fields["scale"]?.asDouble ?? 2, begin: begin, removeOnCompletion: false)
+        LoomParabola.animate(flying, from: a, to: b, duration: duration, elevation: options.elevation, peak: options.scale, begin: begin, removeOnCompletion: false)
         CATransaction.commit()
         effect.play {}
         finishOverlay(after: duration) { [weak overlay] in overlay?.remove(key) }

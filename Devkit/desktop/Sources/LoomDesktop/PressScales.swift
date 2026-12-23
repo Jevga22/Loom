@@ -28,11 +28,15 @@ struct PressScales {
     private var reducesMotion = false
     private var motions: [Motion] = []
 
-    static func replacesDimming(_ e: Element) -> Bool { e.style.pressScale != 1 && !liftsGlass(e) }
+    static func dims(_ e: Element) -> Bool {
+        let s = e.style
+        guard s.pressOpacity < 1, s.pressScale == 1 || liftsGlass(e), s.pressColor == nil, s.hoverColor == nil, !Field.takes(e) else { return false }
+        return ![.toggle, .slider, .stepSlider, .segments, .chart, .chartPreview, .chartLegend].contains(e.kind)
+    }
 
     private static func scales(_ e: Element) -> Bool {
         guard ![.toggle, .segments, .chart, .chartLegend].contains(e.kind) else { return false }
-        return !e.style.disabled && replacesDimming(e)
+        return !e.style.disabled && e.style.pressScale != 1 && !liftsGlass(e)
     }
 
     private static func liftsGlass(_ e: Element) -> Bool {

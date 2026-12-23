@@ -133,10 +133,6 @@ public struct LoomOverrideRecord: Equatable {
         NSNumber(value: (date.timeIntervalSince1970 * 1000).rounded() / 1000)
     }
 
-    private static func date(_ value: Any?) -> Date? {
-        (value as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
-    }
-
     public var json: [String: Any] {
         var object: [String: Any] = [
             "format": LoomOverrideRecord.format,
@@ -166,31 +162,6 @@ public struct LoomOverrideRecord: Equatable {
         }
         guard data.count <= LoomOverrideRecord.maxBytes else { throw LoomOverrideError("the change record is over \(LoomOverrideRecord.maxBytes) bytes") }
         return data
-    }
-
-    public init(data: Data) throws {
-        guard data.count <= LoomOverrideRecord.maxBytes,
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              object["format"] as? String == LoomOverrideRecord.format,
-              let id = object["id"] as? String, LoomScreenResolver.isValidScreenId(id),
-              let baseSource = object["baseSource"] as? String, let source = object["source"] as? String,
-              let request = object["request"] as? String,
-              let created = LoomOverrideRecord.date(object["created"]), let updated = LoomOverrideRecord.date(object["updated"]),
-              let state = (object["state"] as? String).flatMap(State.init(rawValue:)) else {
-            throw LoomOverrideError("not a Loom change record")
-        }
-        let diff: String
-        if let text = object["diff"] as? String {
-            diff = text
-        } else if let encoded = object["diffBase64"] as? String, let bytes = Data(base64Encoded: encoded), let text = String(data: bytes, encoding: .utf8) {
-            diff = text
-        } else {
-            throw LoomOverrideError("not a Loom change diff")
-        }
-        let base = object["base"].flatMap { LoomOverrideBase(json: $0) }
-        self.init(id: id, base: base, baseSource: baseSource, source: source, request: request, diff: diff, created: created, updated: updated,
-                  state: state, reason: object["reason"] as? String ?? "", redoRequested: LoomOverrideRecord.date(object["redoRequested"]),
-                  attempts: (object["attempts"] as? NSNumber)?.intValue ?? 0)
     }
 
     private static let reportDateFormatter = ISO8601DateFormatter()

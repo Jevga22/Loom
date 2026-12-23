@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import CoreMedia
 
 public final class LoomImageDisplayScope {
@@ -169,7 +169,7 @@ public final class LoomScopedImageCache {
     public let idleTimeout: TimeInterval
     public let closedScopeGrace: TimeInterval
     public let volatileAfter: TimeInterval
-    private let sweepInterval: TimeInterval
+    private let policy: LoomScopedImagePolicy
     private let clock: () -> CFAbsoluteTime
 
     private let lock = NSLock()
@@ -185,13 +185,14 @@ public final class LoomScopedImageCache {
     private let sweepQueue = DispatchQueue(label: "loom.scopedImageCache.sweep", qos: .utility)
 
     public init(countLimit: Int, byteLimit: Int, volatileByteLimit: Int? = nil, idleTimeout: TimeInterval, closedScopeGrace: TimeInterval, volatileAfter: TimeInterval = .infinity, sweepInterval: TimeInterval = 60, clock: @escaping () -> CFAbsoluteTime = CFAbsoluteTimeGetCurrent) {
+        let policy = LoomScopedImagePolicy(countLimit: countLimit, byteLimit: byteLimit, volatileByteLimit: volatileByteLimit, idleTimeout: idleTimeout, closedScopeGrace: closedScopeGrace, volatileAfter: volatileAfter, sweepInterval: sweepInterval)
+        self.policy = policy
         self.countLimit = countLimit
         self.byteLimit = byteLimit
-        self.volatileByteLimit = volatileByteLimit ?? (byteLimit > Int.max / 4 ? Int.max : byteLimit * 4)
+        self.volatileByteLimit = policy.volatileByteLimit
         self.idleTimeout = idleTimeout
         self.closedScopeGrace = closedScopeGrace
         self.volatileAfter = volatileAfter
-        self.sweepInterval = sweepInterval
         self.clock = clock
         LoomScopedImageCache.register(self)
     }
@@ -361,7 +362,7 @@ public final class LoomScopedImageCache {
     }
 
     private func parksWhenIdle(_ entry: Entry, _ image: CGImage) -> Bool {
-        return volatileAfter.isFinite && entry.sampleBuffer == nil && !entry.volatileRejected && LoomPurgeableImages.canStore(image)
+        return policy.mayPark(hasSampleBuffer: entry.sampleBuffer != nil, rejected: entry.volatileRejected) && LoomPurgeableImages.canStore(image)
     }
 
     func sweep() {
@@ -374,10 +375,7 @@ public final class LoomScopedImageCache {
             sweepScheduledAt = nil
         }
         let expired = entries.compactMap { key, entry -> Int? in
-            if now - entry.lastUsed >= idleTimeout {
-                return key
-            }
-            if let orphanedAt = entry.orphanedAt, now - orphanedAt >= closedScopeGrace {
+            if policy.hasExpired(lastUsed: entry.lastUsed, orphanedAt: entry.orphanedAt, now: now) {
                 return key
             }
             if entry.image == nil, entry.store?.isPurged != false {
@@ -392,7 +390,7 @@ public final class LoomScopedImageCache {
         }
         if volatileAfter.isFinite {
             for key in entries.keys where isSolelyOwned(key) {
-                guard let entry = entries[key], let image = entry.image, now - entry.lastUsed >= volatileAfter, parksWhenIdle(entry, image) else {
+                guard let entry = entries[key], let image = entry.image, policy.isIdleEnoughToPark(lastUsed: entry.lastUsed, now: now), parksWhenIdle(entry, image) else {
                     continue
                 }
                 candidates.append(VolatileCandidate(key: key, generation: entry.generation, lastUsed: entry.lastUsed, image: image))
@@ -536,14 +534,17 @@ public final class LoomScopedImageCache {
         if let keys = keysByScope.removeValue(forKey: scope) {
             let now = clock()
             for key in keys {
-                guard entries[key]?.scopes.remove(scope) != nil, entries[key]?.scopes.isEmpty == true else {
+                guard entries[key]?.scopes.remove(scope) != nil, let remaining = entries[key]?.scopes.count else {
                     continue
                 }
-                if closedScopeGrace <= 0 {
+                switch policy.exit(remainingScopes: remaining) {
+                case .stays:
+                    break
+                case .releases:
                     if let entry = removeEntry(key) {
                         released.append(entry)
                     }
-                } else {
+                case .lingers:
                     entries[key]?.orphanedAt = now
                     orphaned = true
                 }
@@ -591,14 +592,11 @@ public final class LoomScopedImageCache {
     }
 
     private var isOverLimit: Bool {
-        return entries.count - volatileEntryCount > countLimit || totalCost > byteLimit || volatileCost > volatileByteLimit
+        return policy.isOverLimit(residentCount: entries.count - volatileEntryCount, residentCost: totalCost, volatileCost: volatileCost)
     }
 
     private func isEvictable(_ entry: Entry) -> Bool {
-        if entry.image == nil {
-            return volatileCost > volatileByteLimit
-        }
-        return entries.count - volatileEntryCount > countLimit || totalCost > byteLimit
+        return policy.isEvictable(resident: entry.image != nil, residentCount: entries.count - volatileEntryCount, residentCost: totalCost, volatileCost: volatileCost)
     }
 
     private func evictIfNeeded() -> [Entry] {
@@ -606,12 +604,7 @@ public final class LoomScopedImageCache {
             return []
         }
         let evictsFirst: ((key: Int, value: Entry), (key: Int, value: Entry)) -> Bool = { lhs, rhs in
-            let lhsOrphaned = lhs.value.orphanedAt != nil
-            let rhsOrphaned = rhs.value.orphanedAt != nil
-            if lhsOrphaned != rhsOrphaned {
-                return lhsOrphaned
-            }
-            return lhs.value.lastUsed < rhs.value.lastUsed
+            LoomScopedImagePolicy.evicts(orphaned: lhs.value.orphanedAt != nil, lastUsed: lhs.value.lastUsed, before: rhs.value.orphanedAt != nil, rhs.value.lastUsed)
         }
         var released: [Entry] = []
         var first: (key: Int, value: Entry)?
@@ -644,20 +637,14 @@ public final class LoomScopedImageCache {
         }
         var earliest = TimeInterval.infinity
         for entry in entries.values {
-            earliest = min(earliest, (entry.lastUsed + idleTimeout) - now)
-            if let orphanedAt = entry.orphanedAt {
-                earliest = min(earliest, (orphanedAt + closedScopeGrace) - now)
-            }
-            if entry.image == nil, entry.store?.isPurged != false {
-                earliest = 0
-            } else if let image = entry.image, parksWhenIdle(entry, image) {
-                earliest = min(earliest, (entry.lastUsed + volatileAfter) - now)
-            }
+            let isPurged = entry.image == nil && entry.store?.isPurged != false
+            let parks = entry.image.map { parksWhenIdle(entry, $0) } ?? false
+            earliest = policy.earliestDue(earliest, lastUsed: entry.lastUsed, orphanedAt: entry.orphanedAt, isPurged: isPurged, parks: parks, now: now)
         }
         guard earliest.isFinite else {
             return nil
         }
-        return max(sweepInterval, max(0, earliest))
+        return policy.sweepDelay(earliest)
     }
 
     private func ensureSweepTimer(forDelay candidateDelay: TimeInterval) {
@@ -668,9 +655,9 @@ public final class LoomScopedImageCache {
         guard candidateDelay.isFinite else {
             return
         }
-        let delay = max(sweepInterval, max(0, candidateDelay))
+        let delay = policy.sweepDelay(candidateDelay)
         let targetWall = CFAbsoluteTimeGetCurrent() + delay
-        if sweepTimer != nil, let scheduled = sweepScheduledAt, scheduled <= targetWall + 0.05 {
+        if policy.keepsTimer(scheduledAt: sweepTimer == nil ? nil : sweepScheduledAt, target: targetWall) {
             return
         }
         armSweepTimer(delay: delay, targetWall: targetWall)
@@ -734,7 +721,7 @@ extension LoomScopedImageCache {
 
     public static func noteDisplayed(_ image: CGImage, in host: LoomHost) {
         let holders = liveCaches.filter { $0.contains(image) }
-        guard !holders.isEmpty, let view = host as? NSView, let scope = displayScope(for: view) else {
+        guard !holders.isEmpty, let scope = displayScope(for: host) else {
             return
         }
         for cache in holders {
@@ -742,17 +729,9 @@ extension LoomScopedImageCache {
         }
     }
 
-    static func displayScope(for view: NSView) -> LoomImageDisplayScope? {
-        guard let window = view.window else {
+    static func displayScope(for host: LoomHost) -> LoomImageDisplayScope? {
+        guard let anchor = host.displayScopeAnchor else {
             return nil
-        }
-        var anchor: AnyObject = window
-        var current: NSView? = view
-        while let candidate = current {
-            if candidate is NSScrollView {
-                anchor = candidate
-            }
-            current = candidate.superview
         }
         if let scope = objc_getAssociatedObject(anchor, &scopeKey) as? LoomImageDisplayScope {
             return scope

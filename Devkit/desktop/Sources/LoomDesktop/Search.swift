@@ -86,7 +86,7 @@ final class SearchSlide {
 extension Painter {
     func search(_ e: Element, _ search: SearchLayout, _ block: TextBlock, _ c: Canvas) -> Double {
         let gray = palette.ink(.token("grayIcon"), "secondary")
-        if let spinner = search.spinner { spin(c, spinner, radius: Double(spinner.width) / 2 - 1, width: 2, sweep: 1.6 * .pi, palette.ink(e.effectiveForeground, "text")) }
+        if let spinner = search.spinner { spinnerFins(c, spinner, palette.ink(e.effectiveForeground, "text")) }
         if let clear = search.clear(scale: scale) { icon(.clear, c, clear, gray) }
         guard let frame = search.icon else { return 0 }
         let shift = SearchSlide.of(e).offset(to: Double(frame.minX), focused: search.model.state == .focus, still: reducesMotion, at: time)

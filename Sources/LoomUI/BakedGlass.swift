@@ -1,30 +1,16 @@
 import LoomCore
 
-struct LoomBakedGlassKey: Hashable {
-    let dark: Bool
-    let fill: [CGFloat]
-    let radius: CGFloat
-    let scale: CGFloat
-    let shadow: Bool
-    let border: Bool
-}
-
-struct LoomBakedGlassFillKey: Hashable {
-    let tint: CGColor?
-    let tintAlpha: CGFloat
-    let dark: Bool
-    let card: CGColor
-}
+typealias LoomBakedGlassFillKey = LoomBakedFillKey<CGColor>
 
 enum LoomBakedGlass {
-    static let pad: CGFloat = 8
-    static let fillLimit = 64
+    static let pad = LoomBakedGlassKey.pad
+    static let fillLimit = LoomBakedGlassKey.fillLimit
     static var cache: [LoomBakedGlassKey: CGImage] = [:]
     static var fills: [LoomBakedGlassFillKey: [CGFloat]] = [:]
     static var mixedFills = 0
 
     static func fill(_ spec: LoomGlassSpec, dark: Bool, card: CGColor) -> [CGFloat] {
-        if dark && spec.tint == nil { return [0, 0, 0, ((0.12 + spec.tintAlpha * 0.6) * 255).rounded() / 255] }
+        if dark && spec.tint == nil { return LoomBakedGlassKey.darkFill(alpha: spec.tintAlpha) }
         let key = LoomBakedGlassFillKey(tint: spec.tint, tintAlpha: spec.tintAlpha, dark: dark, card: card)
         if let known = fills[key] { return known }
         let mixed = mix(spec, dark: dark, card: card)
@@ -35,31 +21,18 @@ enum LoomBakedGlass {
     }
 
     static func mix(_ spec: LoomGlassSpec, dark: Bool, card: CGColor) -> [CGFloat] {
-        let base: [CGFloat] = dark ? [0.17, 0.17, 0.18] : [1, 1, 1]
         let tint = spec.tint ?? card.copy(alpha: spec.tintAlpha) ?? card
-        let rgb = srgb(tint)
-        let a = rgb[3]
-        let mixed = (0..<3).map { base[$0] * (1 - a) + rgb[$0] * a }
-        return (mixed + [dark ? 0.94 : 0.97]).map { ($0 * 255).rounded() / 255 }
-    }
-
-    private static func srgb(_ c: CGColor) -> [CGFloat] {
-        let comps = (c.converted(to: LoomRasterSpace.sRGB, intent: .defaultIntent, options: nil) ?? c).components ?? [1, 1, 1, 1]
-        switch comps.count {
-        case 2: return [comps[0], comps[0], comps[0], comps[1]]
-        case 4: return comps
-        default: return [1, 1, 1, 1]
-        }
+        let color = tint.converted(to: LoomRasterSpace.sRGB, intent: .defaultIntent, options: nil) ?? tint
+        return LoomBakedGlassKey.mix(color.components, dark: dark)
     }
 
     static func image(_ key: LoomBakedGlassKey) -> CGImage? {
         if let image = cache[key] { return image }
-        let side = 2 * (pad + key.radius) + 1
-        let px = Int((side * key.scale).rounded(.up))
+        let px = key.pixelSize
         guard px > 0,
               let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0, space: LoomRasterSpace.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.scaleBy(x: key.scale, y: key.scale)
-        let rect = CGRect(x: pad, y: pad, width: side - 2 * pad, height: side - 2 * pad)
+        let rect = key.rect
         let path = CGPath(roundedRect: rect, cornerWidth: key.radius, cornerHeight: key.radius, transform: nil)
         let fill = CGColor.loomSRGB(red: key.fill[0], green: key.fill[1], blue: key.fill[2], alpha: key.fill[3])
         if key.shadow {
@@ -115,7 +88,7 @@ extension Renderer {
         default: dark = theme.isDark
         }
         let size = l.bounds.size
-        let radius = max(0, min(spec.radius, min(size.width, size.height) / 2)).rounded()
+        let radius = LoomBakedGlassKey.radius(spec.radius, in: size)
         let card = theme.color(ColorRef(.string("card")), default: "card")
         let key = LoomBakedGlassKey(dark: dark, fill: LoomBakedGlass.fill(spec, dark: dark, card: card), radius: radius, scale: scale, shadow: spec.shadow, border: spec.border)
         let surface = l.surfaceIfNeeded()
@@ -131,11 +104,9 @@ extension Renderer {
         shapeGlass(b, l, e, offset: LoomBakedGlass.pad)
         guard let image = LoomBakedGlass.image(key) else { return }
         if b.contents as CFTypeRef? !== image as CFTypeRef? {
-            let side = 2 * (LoomBakedGlass.pad + radius) + 1
-            let edge = (LoomBakedGlass.pad + radius) / side
             b.contents = image
             b.contentsScale = scale
-            b.contentsCenter = CGRect(x: edge, y: edge, width: 1 / side, height: 1 / side)
+            b.contentsCenter = key.contentsCenter
         }
     }
 

@@ -12,6 +12,14 @@ public enum ChartPreviewInteraction {
         case upperHandle
         case pan
         case recenter
+
+        public var cursor: String {
+            switch self {
+            case .lowerHandle, .upperHandle: return "resizeLeftRight"
+            case .pan: return "openHand"
+            case .recenter: return "pointingHand"
+            }
+        }
     }
 
     public struct Start: Equatable {

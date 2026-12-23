@@ -219,6 +219,7 @@ final class ScrollBarTests: XCTestCase {
     }
 
     func testAPressElsewhereKeepsThePointerOverTheBar() throws {
+        prepareDesktopText()
         let screen = try open("ScrollView { Text(\"\(String(repeating: "word ", count: 400))\").selectable() }.fillWidth().fillHeight()")
         let scroll = try scroll(screen)
         press(screen, 20, 10)

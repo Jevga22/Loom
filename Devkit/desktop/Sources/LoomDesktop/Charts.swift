@@ -231,10 +231,7 @@ final class ChartState {
     func cursor(at p: CGPoint, in size: CGSize) -> String {
         let area = Self.preview(size)
         guard area.contains(p) else { return "" }
-        switch ChartPreviewInteraction.hit(at: p.x, in: area, range: range, paged: zoom != nil || options.paged) {
-        case .lowerHandle, .upperHandle: return "resizeHorizontal"
-        case .pan, .recenter: return "pointer"
-        }
+        return ChartPreviewInteraction.hit(at: p.x, in: area, range: range, paged: zoom != nil || options.paged).cursor
     }
 
     func press(at p: CGPoint, in size: CGSize, clicks: Int) -> ClosedRange<Double>? {

@@ -9,6 +9,7 @@ final class CopyMenuTests: XCTestCase {
     private var copy: (String) -> Bool = { _ in false }
 
     override func setUp() {
+        prepareDesktopText()
         copy = Screen.copy
         Screen.copy = { text in
             self.copies.append(text)

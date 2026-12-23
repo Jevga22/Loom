@@ -72,14 +72,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         }
     }
 
-    public enum Appear: Equatable {
-        case bottomToCenter
-        case scaleCenter
-        case scaleFrom(NSRect)
-        case alpha
-        case none
-        case animateBackground
-    }
+    public typealias Appear = LoomModalAppear
 
     public enum Disappear: Equatable {
         case common
@@ -409,43 +402,24 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         } else if let snapshot = morphSnapshot, animated, appear == .bottomToCenter, !style.fullScreen, !contentBelow, !LoomModalView.reduceMotion(), !LoomModalMorph.reduceMotion(), let window {
             startSnapshotMorph(snapshot, in: window)
         } else if animated, !LoomModalView.reduceMotion() {
-            switch appear {
-            case .alpha, .animateBackground: break
-            default: LoomModalView.add(containerView.layer, "opacity", from: 0.1, to: 1, duration: 0.25, spring: true)
-            }
-            if !style.fullScreen, let layer = containerView.layer {
-                let origin = containerView.frame.origin
-                switch appear {
-                case .bottomToCenter:
-                    LoomModalView.add(layer, "position", from: NSValue(point: NSPoint(x: origin.x, y: origin.y + 100)), to: NSValue(point: origin), duration: 0.2, spring: true)
-                case .scaleCenter:
-                    LoomModalView.scaleSpring(layer, from: 0.5, size: containerView.frame.size, scale: LoomModalView.scale(view), duration: 0.35)
-                case let .scaleFrom(rect):
-                    let to = containerView.frame
-                    LoomModalView.add(layer, "opacity", from: 0.1, to: 1, duration: 0.15, spring: true)
-                    LoomModalView.add(layer, "position", from: NSValue(point: rect.origin), to: NSValue(point: to.origin), duration: 0.3, spring: true)
-                    LoomModalView.add(layer, "transform.scale.x", from: rect.width / max(1, to.width), to: 1, duration: 0.3, spring: true)
-                    LoomModalView.add(layer, "transform.scale.y", from: rect.height / max(1, to.height), to: 1, duration: 0.3, spring: true)
-                case .animateBackground:
-                    if let effect = effect?.layer { LoomModalView.add(effect, "opacity", from: 0, to: 1, duration: 0.2) }
-                case .alpha, .none:
-                    break
-                }
-            } else if style.fullScreen, appear == .animateBackground, let effect = effect?.layer {
-                LoomModalView.add(effect, "opacity", from: 0, to: 1, duration: 0.2)
+            let entrance = ModalEntrance(appear, to: containerView.frame, fullScreen: style.fullScreen)
+            for animation in entrance.container { LoomModalView.play(animation, on: containerView.layer) }
+            if let animation = entrance.effect { LoomModalView.play(animation, on: effect?.layer) }
+            if entrance.grows, let layer = containerView.layer {
+                LoomModalView.scaleSpring(layer, from: 0.5, size: containerView.frame.size, scale: LoomModalView.scale(view), duration: 0.35)
             }
         }
         if dimColor != nil {
             dimmedBelow?.setDim(visible: false, against: self, duration: animated ? 0.15 : 0)
         }
         if animated, let layer {
-            LoomModalView.add(layer, "opacity", from: 0, to: 1, duration: 0.15, completion: { [weak self] _ in self?.onAppear?() })
+            LoomModalView.play(ModalEntrance.backdrop, on: layer, completion: { [weak self] _ in self?.onAppear?() })
         } else {
             onAppear?()
         }
         if contentBelow {
             if animated, !LoomModalView.reduceMotion() {
-                LoomModalView.add(content.layer, "opacity", from: 0.1, to: 1, duration: 0.4, spring: true)
+                LoomModalView.play(ModalEntrance.contentBelow, on: content.layer)
             }
             content.layer?.opacity = 1
         }
@@ -738,18 +712,13 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
             return
         case .common, .noMorph, .scaleToRect:
             guard let layer = root.layer else { return finish() }
-            if let below {
-                LoomModalView.add(below.layer, "opacity", from: 1, to: 0, duration: 0.25, removeOnCompletion: false)
-            }
-            LoomModalView.add(layer, "opacity", from: 1, to: 0, duration: 0.25, removeOnCompletion: false, completion: { _ in finish() })
+            if let below { LoomModalView.play(ModalExit.fade, on: below.layer, removeOnCompletion: false) }
+            LoomModalView.play(ModalExit.fade, on: layer, removeOnCompletion: false, completion: { _ in finish() })
         }
         if case let .scaleToRect(rect, view) = disappear {
             let old = view.convert(view.bounds, to: root)
             root.addSubview(view)
-            guard let layer = view.layer else { return }
-            LoomModalView.add(layer, "position", from: NSValue(point: old.origin), to: NSValue(point: rect.origin), duration: 0.25, spring: true, removeOnCompletion: false)
-            LoomModalView.add(layer, "transform.scale.x", from: 1, to: rect.width / max(1, old.width), duration: 0.25, spring: true, removeOnCompletion: false)
-            LoomModalView.add(layer, "transform.scale.y", from: 1, to: rect.height / max(1, old.height), duration: 0.25, spring: true, removeOnCompletion: false)
+            for animation in ModalExit.flight(from: old, to: rect) { LoomModalView.play(animation, on: view.layer, removeOnCompletion: false) }
         }
     }
 
@@ -822,28 +791,22 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
 
     static func add(_ layer: CALayer?, _ keyPath: String, from: Any, to: Any, duration: CFTimeInterval, spring: Bool = false, removeOnCompletion: Bool = true, completion: ((Bool) -> Void)? = nil) {
         guard let layer else { return }
-        let animation: CABasicAnimation
-        if spring {
-            let s = CASpringAnimation(keyPath: keyPath)
-            s.mass = 3
-            s.stiffness = 1000
-            s.damping = 500
-            s.initialVelocity = 0
-            s.duration = 0.5
-            s.timingFunction = CAMediaTimingFunction(name: .linear)
-            s.speed = Float(s.duration / duration)
-            animation = s
-        } else {
-            animation = CABasicAnimation(keyPath: keyPath)
-            animation.duration = duration
-            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        }
-        animation.fromValue = from
-        animation.toValue = to
+        let animation = ModalLayerAnimation.curve(duration: duration, springs: spring).animation(keyPath: keyPath, from: from, to: to)
         animation.isRemovedOnCompletion = removeOnCompletion
         animation.fillMode = .forwards
         if let completion { animation.delegate = LoomAnimationCompletion(completion) }
         layer.add(animation, forKey: keyPath)
+    }
+
+    private static func play(_ animation: ModalLayerAnimation, on layer: CALayer?, removeOnCompletion: Bool = true, completion: ((Bool) -> Void)? = nil) {
+        let path: String, from: Any, to: Any
+        switch animation.change {
+        case let .opacity(start, end): (path, from, to) = ("opacity", start, end)
+        case let .position(start, end): (path, from, to) = ("position", NSValue(point: start), NSValue(point: end))
+        case let .scaleX(start, end): (path, from, to) = ("transform.scale.x", start, end)
+        case let .scaleY(start, end): (path, from, to) = ("transform.scale.y", start, end)
+        }
+        add(layer, path, from: from, to: to, duration: animation.duration, spring: animation.springs, removeOnCompletion: removeOnCompletion, completion: completion)
     }
 
     static func scaleSpring(_ layer: CALayer, from: CGFloat, size: NSSize, scale: CGFloat, duration: CFTimeInterval) {

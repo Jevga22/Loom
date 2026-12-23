@@ -1,7 +1,6 @@
 import AppKit
 import LoomGeometry
 import LoomNavigation
-import ObjectiveC
 
 final class LoomLensRuntime {
     static let shared = LoomLensRuntime()

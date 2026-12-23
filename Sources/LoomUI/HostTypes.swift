@@ -22,6 +22,21 @@ public extension LoomDrawerMotion {
     }
 }
 
+extension LoomHost {
+    var displayScopeAnchor: AnyObject? {
+        guard let view = self as? NSView, let window = view.window else { return nil }
+        var anchor: AnyObject = window
+        var current: NSView? = view
+        while let candidate = current {
+            if candidate is NSScrollView {
+                anchor = candidate
+            }
+            current = candidate.superview
+        }
+        return anchor
+    }
+}
+
 public extension LoomView {
     @_spi(LoomTools) static var input: LoomInputHost = LoomAppKitInput()
 

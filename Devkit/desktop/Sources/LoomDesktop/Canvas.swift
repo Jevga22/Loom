@@ -129,15 +129,16 @@ struct Canvas {
 
     func fill(_ rect: CGRect, _ ink: Ink?) { fill(rect, Radii(), ink) }
 
-    func fill(_ rect: CGRect, _ radii: Radii, _ ink: Ink?, gradient g: Gradient? = nil, border: Double = 0, borderInk: Ink = .clear) {
+    func fill(_ rect: CGRect, _ radii: Radii, _ ink: Ink?, gradient g: Gradient? = nil, border: Double = 0, borderInk: Ink = .clear, dash: [Double] = []) {
         guard rect.width > 0, rect.height > 0, alpha > 0, ink != nil || g != nil || border > 0 else { return }
         if let g, let radial = g.radial {
             rings(rect, radii, g, radial)
-            if border > 0 { fill(rect, radii, nil, border: border, borderInk: borderInk) }
+            if border > 0 { fill(rect, radii, nil, border: border, borderInk: borderInk, dash: dash) }
             return
         }
         let ink = (ink ?? .clear).faded(alpha)
-        guard t.isStraight else {
+        let dashed = border > 0 && dash.contains { $0 > 0 }
+        guard t.isStraight && !dashed else {
             outline(rect, radii)
             if ink.a > 0 || g != nil {
                 if let g { gradient(g) }
@@ -145,6 +146,7 @@ struct Canvas {
             }
             if border > 0 {
                 outline(rect.insetBy(dx: CGFloat(border / 2), dy: CGFloat(border / 2)), radii.map { max(0, $0 - border / 2) })
+                for length in dash where length > 0 { loom_path_dash(Float(length * t.magnitude)) }
                 loom_path_stroke(borderInk.faded(alpha).packed, Float(border * t.magnitude), 0, 0)
             }
             return

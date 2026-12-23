@@ -265,23 +265,23 @@ final class HostTests: XCTestCase {
             if $0.style.id == "tab" { tab = $0 }
             if $0.style.id == "automatic" { automatic = $0 }
         }
-        let inferred = Painter.spinnerArc(try XCTUnwrap(automatic), side: 50)
+        let inferred = Painter.progressArc(try XCTUnwrap(automatic), side: 50)
         XCTAssertEqual(inferred.width, 2.25)
         XCTAssertEqual(inferred.radius, 21.375)
         let indicator = try XCTUnwrap(download)
-        let browser = Painter.spinnerArc(try XCTUnwrap(tab), side: 20)
+        let browser = Painter.progressArc(try XCTUnwrap(tab), side: 20)
         XCTAssertEqual(browser.radius, 7.75)
         XCTAssertEqual(browser.sweep, 1.6 * .pi, accuracy: 0.0001)
         for value in [0.0, 0.4, 1.0] {
             runtime.set("progress", .double(value))
             _ = runtime.flush()
-            let arc = Painter.spinnerArc(indicator, side: 32)
+            let arc = Painter.progressArc(indicator, side: 32)
             XCTAssertEqual(arc.radius, 15)
             XCTAssertEqual(arc.sweep, value * 2 * .pi, accuracy: 0.0001)
         }
         runtime.set("progress", .null)
         _ = runtime.flush()
-        XCTAssertEqual(Painter.spinnerArc(indicator, side: 32).sweep, 1.6 * .pi, accuracy: 0.0001)
+        XCTAssertEqual(Painter.progressArc(indicator, side: 32).sweep, 1.6 * .pi, accuracy: 0.0001)
     }
 
     func testSourcesFeedTheirState() throws {

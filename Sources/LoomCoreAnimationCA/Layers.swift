@@ -181,7 +181,7 @@ extension CALayer {
         return loomRepeatsForever(keys: keys)
     }
 
-    public func loomRepeatsForever(keys: [String]) -> Bool {
+    private func loomRepeatsForever(keys: [String]) -> Bool {
         keys.contains { key in animation(forKey: key).map { Self.loomRepeatsForever($0) } ?? false }
     }
 

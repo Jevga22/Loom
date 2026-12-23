@@ -3,14 +3,19 @@ import LoomCore
 import XCTest
 @testable import LoomDesktop
 
+func prepareDesktopText() {
+    let image = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+    defer { try? FileManager.default.removeItem(at: image) }
+    XCTAssertTrue(loom_host_capture(image.path, 16, 16, 1, { _, _, _, _ in }, { _, _, _, _, _, _ in },
+                                   { _, _, _, _, _ in }, { _, _, _ in }, { _ in false }))
+}
+
 final class TypesetterTests: XCTestCase {
     private let face = Face(family: Palette.system, size: 14, weight: 400)
     private var type: Typesetter!
 
     override func setUpWithError() throws {
-        let image = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
-        defer { try? FileManager.default.removeItem(at: image) }
-        XCTAssertTrue(loom_host_capture(image.path, 16, 16, 1, { _, _, _, _ in }, { _, _, _, _, _, _ in }, { _, _, _, _, _ in }, { _, _, _ in }, { _ in false }))
+        prepareDesktopText()
         type = try Typesetter(palette: Palette(file: nil, name: "light"), images: Images(icons: nil, media: nil))
     }
 

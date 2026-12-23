@@ -7155,7 +7155,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             if let (e, local) = target { (e.renderObject as? ChartLayer)?.hover(at: local) }
         }
         if renderer.chartPreviews.count > 0, let p, let (e, local) = hit(runtime.root, p, { $0.kind == .chartPreview }), let l = e.renderObject as? ChartPreviewLayer, let cursor = l.cursor(at: local) {
-            cursor.set()
+            LoomView.cursor(named: cursor)?.set()
         }
     }
 }

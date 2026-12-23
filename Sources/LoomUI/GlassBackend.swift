@@ -3,11 +3,6 @@ import Metal
 import LoomCore
 import LoomGeometry
 
-public enum LoomGlassBackend: String, CaseIterable {
-    case metal
-    case gpui
-}
-
 public enum LoomGlassSetup {
     public static var isEnabled: Bool {
         get { LoomMetalGlass.enabled }
@@ -39,25 +34,25 @@ final class LoomGlassBackends {
     static let shared = LoomGlassBackends(environment: ProcessInfo.processInfo.environment)
     static let bundleName = "LoomGPUI.bundle"
 
-    let isRequestedByEnvironment: Bool
-    var requested: LoomGlassBackend { didSet { if requested != oldValue { changed() } } }
+    private var policy: LoomGlassBackendPolicy
+    var isRequestedByEnvironment: Bool { policy.isRequestedByEnvironment }
+    var requested: LoomGlassBackend {
+        get { policy.requested }
+        set { if policy.select(newValue) { changed() } }
+    }
     var bundle: Bundle? { didSet { if bundle !== oldValue { changed() } } }
-    private let environment: [String: String]
     private let find: (LoomGlassBackends) -> LoomGlassGPUI?
     private let warm: (LoomGlassGPUI) -> Void
     private var resolved: LoomGlassGPUI??
 
     init(environment: [String: String], find: @escaping (LoomGlassBackends) -> LoomGlassGPUI? = { $0.load() },
          warm: @escaping (LoomGlassGPUI) -> Void = { LoomGlassWarmUp.shared.start($0) }) {
-        let named = environment["TG_LOOM_GLASS_BACKEND"].flatMap(LoomGlassBackend.init)
-        self.environment = environment
+        policy = LoomGlassBackendPolicy(environment: environment)
         self.find = find
         self.warm = warm
-        requested = named ?? .metal
-        isRequestedByEnvironment = named != nil
     }
 
-    var active: LoomGlassBackend { gpui == nil ? .metal : .gpui }
+    var active: LoomGlassBackend { policy.active(hasGPUI: gpui != nil) }
 
     var gpui: LoomGlassGPUI? {
         guard requested == .gpui else { return nil }
@@ -90,8 +85,7 @@ final class LoomGlassBackends {
 
     private var namedBundle: Bundle? {
 #if DEBUG || LOOM_BENCH
-        guard let path = environment["LOOM_GPUI_BUNDLE"], path.hasPrefix("/") else { return nil }
-        return Bundle(path: path)
+        return policy.bundlePath.flatMap { Bundle(path: $0) }
 #else
         return nil
 #endif
@@ -173,9 +167,9 @@ extension LoomGlassWarmUp {
 
 final class LoomGlassGPUI {
     private let renderer: ValueTransformer
-    private(set) var draws = 0
-    private(set) var misses = 0
-    private var reported = Set<String>()
+    private var stats = LoomGlassDrawStats()
+    var draws: Int { stats.draws }
+    var misses: Int { stats.misses }
 
     init?(_ renderer: ValueTransformer) {
         guard (renderer.transformedValue(["glass"]) as? NSNumber)?.boolValue == true else { return nil }
@@ -183,8 +177,7 @@ final class LoomGlassGPUI {
     }
 
     func missed(_ reason: String) -> Bool {
-        misses += 1
-        if reported.insert(reason).inserted { NSLog("Loom glass: Metal draws a frame because %@", reason) }
+        if stats.missed(reason) { NSLog("Loom glass: Metal draws a frame because %@", reason) }
         return false
     }
 
@@ -209,7 +202,7 @@ final class LoomGlassGPUI {
 
     func encode(_ program: Data, over texture: MTLTexture, commandBuffer: MTLCommandBuffer) -> Bool {
         guard (renderer.transformedValue(["glass", commandBuffer, texture, program]) as? NSNumber)?.boolValue == true else { return false }
-        draws += 1
+        stats.drew()
         return true
     }
 }

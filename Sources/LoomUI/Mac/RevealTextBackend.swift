@@ -1,20 +1,6 @@
-import AppKit
+import Foundation
+import LoomGeometry
 import LoomCore
-
-final class LoomRevealMask: CAShapeLayer {
-    override func action(forKey event: String) -> CAAction? { NSNull() }
-
-    static func discrete(_ a: CAAnimation) -> CAAnimation {
-        if let k = a as? CAKeyframeAnimation {
-            k.calculationMode = .discrete
-            k.timingFunctions = nil
-            k.keyTimes = nil
-        } else if let group = a as? CAAnimationGroup {
-            group.animations?.forEach { _ = discrete($0) }
-        }
-        return a
-    }
-}
 
 extension TextBox: RevealTextBackend {
     var revealLineCount: Int { lines.count }

@@ -80,3 +80,62 @@ extension Renderer {
         blur.update(size: l.bounds.size, edgeSize: edgeSize, fade: fade, scale: scale, curve: l.animating ? l.curve : nil)
     }
 }
+
+struct LoomAlphaMorphology {
+    let value: Value
+    let tint: CGColor
+    let limit: CGFloat
+    let filters: [NSObject]
+
+    init?(value: Value, tint: CGColor, limit: CGFloat) {
+        guard let plan = AlphaMorphologyPlan(value: value, limit: limit) else { return nil }
+        self.value = value
+        self.tint = tint
+        self.limit = limit
+        var chain: [NSObject] = []
+        if plan.radius != 0 {
+            guard let f = LoomAlphaFilter.morphology(plan.radius) else { return nil }
+            chain.append(f)
+        }
+        if plan.blur > 0 {
+            guard let f = LoomAlphaFilter.blur(plan.blur) else { return nil }
+            chain.append(f)
+        }
+        if let ramp = plan.threshold {
+            guard let threshold = LoomAlphaFilter.matrix(gain: ramp.gain, bias: ramp.bias), let clamp = LoomAlphaFilter.clamp() else { return nil }
+            chain += [threshold, clamp]
+        }
+        guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
+              let components = tint.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+              components.count == 4 else { return nil }
+        let tintMatrix = plan.tintMatrix(alpha: components[3])
+        guard let color = LoomAlphaFilter.matrix(gain: tintMatrix.gain, bias: tintMatrix.bias, red: components[0], green: components[1], blue: components[2]) else { return nil }
+        chain.append(color)
+        filters = chain
+    }
+}
+
+extension Renderer {
+    func applyMorphology(_ layer: LoomLayer, _ style: ElementStyle) {
+        let value = style.alphaMorphology
+        let tint = theme.color(LoomSurfaceValues.field(value, "color").flatMap(ColorRef.init), default: "white")
+        let limit = AlphaMorphologyPlan.limit(blur: limits.blur, trust: trust)
+        let previous = layer.surface?.morphology
+        if let previous, previous.value == value, previous.tint == tint, previous.limit == limit { return }
+        let next = LoomAlphaMorphology(value: value, tint: tint, limit: limit)
+        if next == nil && previous == nil {
+            if layer.shouldRasterize { layer.shouldRasterize = false }
+            return
+        }
+        let blur = layer.hasFilters ? layer.filters?.last : nil
+        let surface = layer.surfaceIfNeeded()
+        surface.morphology = next
+        var filters: [Any] = next?.filters ?? []
+        if let blur { filters.append(blur) }
+        layer.filters = filters.isEmpty ? nil : filters
+        let rasterizes = next != nil
+        if layer.shouldRasterize != rasterizes { layer.shouldRasterize = rasterizes }
+        if rasterizes, layer.rasterizationScale != layer.contentsScale { layer.rasterizationScale = layer.contentsScale }
+        if surface.isEmpty { layer.surface = nil }
+    }
+}

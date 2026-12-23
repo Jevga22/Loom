@@ -1239,3 +1239,11 @@ final class ChartSkeletonLayer: CALayer {
         shimmer.removeAnimation(forKey: "chartShimmer")
     }
 }
+
+extension LoomActionlessDelegate {
+    static func layer() -> CALayer {
+        let layer = CALayer()
+        layer.delegate = shared
+        return layer
+    }
+}

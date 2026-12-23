@@ -78,8 +78,4 @@ extension LoomView {
     static func repeatsForever(_ layer: LoomHostLayer) -> Bool {
         layer.appKitLayer?.loomRepeatsForever() ?? false
     }
-
-    static func repeatsForever(_ layer: LoomHostLayer, keys: [String]) -> Bool {
-        layer.appKitLayer?.loomRepeatsForever(keys: keys) ?? false
-    }
 }

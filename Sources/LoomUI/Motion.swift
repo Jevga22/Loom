@@ -3,6 +3,21 @@ import LoomCore
 import LoomCoreAnimation
 import LoomGeometry
 
+final class LoomRevealMask: CAShapeLayer {
+    override func action(forKey event: String) -> CAAction? { NSNull() }
+
+    static func discrete(_ a: CAAnimation) -> CAAnimation {
+        if let k = a as? CAKeyframeAnimation {
+            k.calculationMode = .discrete
+            k.timingFunctions = nil
+            k.keyTimes = nil
+        } else if let group = a as? CAAnimationGroup {
+            group.animations?.forEach { _ = discrete($0) }
+        }
+        return a
+    }
+}
+
 extension LoomCurve {
     static let standard = LoomCurve.spring(response: 0.5, bounce: 0)
 }

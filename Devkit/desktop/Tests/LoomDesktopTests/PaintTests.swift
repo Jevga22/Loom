@@ -158,4 +158,34 @@ final class PaintTests: XCTestCase {
         XCTAssertNotEqual(type.palette.colors["red"], red)
         XCTAssertEqual(text().content.tint, type.palette.colors["red"])
     }
+
+    func testDashedBorderUsesCustomSurfaceAndDrawsAboveChildren() throws {
+        let (_, _, _, painter) = try label("""
+        HStack { Text("Tile").id("label") }
+            .frame(width: 60, height: 40)
+            .cornerRadius(16)
+            .border("#000000", 1.5, dash: [6, 4])
+        """)
+        let runtime = LoomRuntime(document: try LoomCompiler.compile("""
+        ZStack {
+            VStack(spacing: 0) {
+                Rect().fill("#3388ff").fillWidth().fillHeight()
+            }.frame(width: 120, height: 50).cornerRadius(10).clip().border("#ff0000", 4)
+            HStack { Text("Tile") }.frame(width: 60, height: 40).cornerRadius(16).border("#000000", 1.5, dash: [6, 4])
+        }
+        """))
+        _ = runtime.flush()
+        var bordered: [Element] = []
+        runtime.root.forEachDescendant { if $0.style.borderWidth > 0 { bordered.append($0) } }
+        XCTAssertEqual(bordered.count, 2)
+        if case .plain = painter.look(bordered[0]).surface {
+            XCTAssertFalse(bordered[0].children.isEmpty)
+        } else {
+            XCTFail("Expected plain surface for solid clipped card border")
+        }
+        if case .custom = painter.look(bordered[1]).surface {
+        } else {
+            XCTFail("Expected custom surface for dashed border")
+        }
+    }
 }

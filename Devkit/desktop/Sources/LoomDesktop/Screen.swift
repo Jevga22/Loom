@@ -5,6 +5,7 @@ import LoomCore
 
 final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private lazy var session = open()
+    private let scrollActions = ScrollActions()
     private lazy var focusedFieldSlot = document.slot(named: "$focusedField")
     private let document: Document
     private let state: [String: Value]
@@ -184,7 +185,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func open() -> LoomLayoutSession {
         let images = images, clock = clock
         let state = rightToLeft ? state.merging(["env.rtl": .bool(true)]) { $1 } : state
-        let made = LoomLayoutSession(document: document, state: state, measurer: type, environment: environment, libraries: libraries, trust: .app, visibleRowsOnly: true,
+        let installed = scrollActions.install(in: libraries, for: document)
+        let made = LoomLayoutSession(document: document, state: state, measurer: type, environment: environment, libraries: installed, trust: .app, visibleRowsOnly: true,
                                      imageSizes: { images.size($0) })
         made.engine.rightToLeft = rightToLeft
         made.runtime.actionTimerClock = { kind, seconds, fire in clock.timer(kind, seconds, fire) }
@@ -250,6 +252,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         if parent == nil { GlassSetting.report() }
         var root = session.layout(in: size)
+        let scrolling = scrollActions.update(self, session: session, size: size, time: time)
         if followBar() { root = session.layout(in: size) }
         if let e = unrevealed {
             unrevealed = nil
@@ -318,11 +321,11 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if parent == nil { describe() }
         loadMore.check(runtime) { _ = runtime.handle("loadMore", [.string($0)]) }
         let due = clock.next.map { max(0, $0 - time) }
-        if let next = [wake, due, swiping ? 1.0 / 60 : nil].compactMap({ $0 }).min() { loom_host_wake(next) }
+        if let next = [wake, due, swiping || scrolling ? 1.0 / 60 : nil].compactMap({ $0 }).min() { loom_host_wake(next) }
     }
 
     private var keptElements: [Element] {
-        [painter.field?.element, painter.selection?.element, pinched, painter.pressed, pressing, drag, gesture?.element, painter.reorder?.row, painter.bar.held, hoverTarget, scrubbed?.element, scrubHover?.element].compactMap { $0 } + dropTargets + painter.swipes.elements
+        [painter.field?.element, painter.selection?.element, pinched, painter.pressed, pressing, drag, gesture?.element, painter.reorder?.row, painter.bar.held, hoverTarget, scrubbed?.element, scrubHover?.element].compactMap { $0 } + dropTargets + painter.swipes.elements + scrollActions.keptTargets
     }
 
     private func isBusy(_ e: Element) -> Bool { runtime.hasBusy && e.isInBusySubtree }
@@ -448,7 +451,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if spoiler(at: p) != nil { return loom_cursor(1) }
         if let (e, local) = firstText, link(e, at: local) != nil { return loom_cursor(1) }
         if let (e, local) = firstText, name.isEmpty, e.style.selectable, type.placed(e).covers(local) { return loom_cursor(2) }
-        let kinds: [String: UInt32] = ["pointer": 1, "hand": 1, "pointingHand": 1, "text": 2, "ibeam": 2, "iBeam": 2, "ew": 3, "resizeLeftRight": 3, "resizeHorizontal": 3, "resizeUpDown": 4, "resizeVertical": 4]
+        let kinds: [String: UInt32] = ["pointer": 1, "hand": 1, "pointingHand": 1, "openHand": 1, "closedHand": 1, "text": 2, "ibeam": 2, "iBeam": 2, "ew": 3, "resizeLeftRight": 3, "resizeHorizontal": 3, "resizeUpDown": 4, "resizeVertical": 4]
         loom_cursor(kinds[name] ?? 0)
     }
 
@@ -644,6 +647,11 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if let e = painter.presses.target {
             if held { painter.presses.track(inside: hit(p, { $0 === e }) != nil, at: clock.now) } else { painter.presses.end(at: clock.now) }
         }
+        if !held {
+            painter.pressed = nil
+        } else if let e = painter.pressed {
+            painter.leftPress = hit(p) { $0 === e } == nil ? e : nil
+        }
         hover(p)
     }
 
@@ -820,6 +828,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         exitChild(at: point)
         scrollRouter.reset()
         painter.presses.track(inside: false, at: clock.now)
+        painter.leftPress = painter.pressed
         painter.swipes.lift(cancelled: true)
         hover(nil, leavingAt: point)
     }
@@ -873,6 +882,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         #endif
         cancelLongPress()
         buttonPressCancelled = false
+        (painter.pressed, painter.leftPress) = (nil, nil)
         painter.presses.end(at: clock.now)
         release(at: pressedPoint)
         pressedPoint = p
@@ -1546,7 +1556,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
     }
 
-    func apply(_ step: ScrollStep, to e: Element) {
+    func apply(_ step: ScrollStep, to e: Element, fromAction: Bool = false) {
+        if !fromAction { scrollActions.cancel(e) }
         if step.axis == .vertical {
             e.scrollOffset.y = CGFloat(step.newOffset)
             e.sticksToBottom = e.scrollOffset.y >= e.maxScrollOffset - 0.5
