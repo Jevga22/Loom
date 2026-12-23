@@ -538,9 +538,9 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
                 let failing = self.testResults.first { !$0.passed }
                 if let handler = self.onFixTestFailure {
                     handler(failing)
-                } else if let failing, let window = self.window {
+                } else if let failing, self.window != nil {
                     let index = self.testResults.firstIndex(of: failing) ?? 0
-                    let target = self.makeTestTarget(index: index, test: failing, highlightRect: self.testsHost.convert(self.testsHost.bounds, to: nil), window: window)
+                    let target = self.makeTestTarget(index: index, test: failing, highlightRect: self.testsHost.convert(self.testsHost.bounds, to: nil))
                     self.invokeAssistant(target: target)
                 } else {
                     self.toggleOrOpenAssistant()
@@ -552,8 +552,8 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
                     let test = self.testResults[idx]
                     if let handler = self.onFixTestFailure {
                         handler(test)
-                    } else if let window = self.window {
-                        let target = self.makeTestTarget(index: idx, test: test, highlightRect: self.testsHost.convert(self.testsHost.bounds, to: nil), window: window)
+                    } else if self.window != nil {
+                        let target = self.makeTestTarget(index: idx, test: test, highlightRect: self.testsHost.convert(self.testsHost.bounds, to: nil))
                         self.invokeAssistant(target: target)
                     }
                 }
