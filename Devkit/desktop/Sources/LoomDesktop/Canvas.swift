@@ -361,6 +361,13 @@ struct Canvas {
         loom_clip_pop()
     }
 
+    func rim(_ rect: CGRect, _ radii: Radii, _ g: Gradient, width: Double) {
+        guard Double(rect.width) > width, Double(rect.height) > width, alpha > 0 else { return }
+        outline(rect.insetBy(dx: CGFloat(width / 2), dy: CGFloat(width / 2)), radii.map { max(0, $0 - width / 2) })
+        gradient(g)
+        loom_path_stroke(0, Float(width * t.magnitude), 0, 0)
+    }
+
     func shadow(_ rect: CGRect, radius: Double, dx: Double, dy: Double, blur: Double, _ ink: Ink) {
         shadow(rect, Radii(radius), dx: dx, dy: dy, blur: blur, ink)
     }

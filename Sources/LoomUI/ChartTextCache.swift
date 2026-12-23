@@ -81,6 +81,7 @@ enum ChartTextCache {
         let scaleTenths: Int
         let currencyIcon: String
         let space: CGColorSpace
+        let maxWidth: CGFloat
     }
 
     private static var images: [Key: (image: CGImage, size: CGSize)] = [:]
@@ -122,7 +123,8 @@ enum ChartTextCache {
         scale: CGFloat,
         space: CGColorSpace,
         currencyIcon: String = "",
-        rounded: Bool = false
+        rounded: Bool = false,
+        maxWidth: CGFloat = .infinity
     ) -> (image: CGImage, size: CGSize)? {
         guard !text.isEmpty else { return nil }
         let s = LoomChartTextCachePlan.clampedScale(scale)
@@ -133,12 +135,17 @@ enum ChartTextCache {
             color: color,
             scaleTenths: LoomChartTextCachePlan.scaleTenths(scale: s),
             currencyIcon: currencyIcon,
-            space: space
+            space: space,
+            maxWidth: maxWidth
         )
         if let hit = images[key] { return hit }
 
         let f = font(size: size, weight: weight, rounded: rounded)
-        let line = LoomCoreTextBackend.line(text, font: f, ink: color)
+        var line = LoomCoreTextBackend.line(text, font: f, ink: color)
+        if LoomTypesetter.lineWidth(line) + 2 > maxWidth {
+            let token = LoomCoreTextBackend.line("\u{2026}", font: f, ink: color)
+            line = LoomCoreTextBackend.truncated(line, width: max(0, maxWidth - 2), 0, token: token) ?? token
+        }
         let metrics = line.metrics
         let layout = ChartAxisLabelLayout(textSize: CGSize(width: metrics.width, height: metrics.ascent + metrics.descent), hasIcon: !currencyIcon.isEmpty)
         guard let (pw, ph) = LoomChartTextCachePlan.pixelDimensions(layoutSize: layout.size, scale: s),

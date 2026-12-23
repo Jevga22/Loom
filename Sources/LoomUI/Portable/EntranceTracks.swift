@@ -36,12 +36,14 @@ struct LoomEntranceTrack: Equatable {
     let motion: Motion
     var holds = false
 
-    static func tracks(_ side: LoomTransition.Side, duration: Double, curve: LoomCurve?, animation: Double, outside: @autoclosure () -> CGFloat) -> [LoomEntranceTrack] {
+    static func tracks(_ side: LoomTransition.Side, duration: Double, curve: LoomCurve?, animation: Double, scale: @autoclosure () -> CGFloat = 1,
+                       outside: @autoclosure () -> CGFloat) -> [LoomEntranceTrack] {
         func fade(_ motion: Motion, to: CGFloat? = nil) -> LoomEntranceTrack {
             LoomEntranceTrack(property: .opacity, from: 0, to: to, motion: motion)
         }
         func grow(from: CGFloat, _ motion: Motion, holds: Bool = false) -> LoomEntranceTrack {
-            LoomEntranceTrack(property: .scale, from: from, to: 1, motion: motion, holds: holds)
+            let own = scale()
+            return LoomEntranceTrack(property: .scale, from: from * own, to: own, motion: motion, holds: holds)
         }
         switch side.name {
         case "softGrow", "softGrowHold", "nativeSoftGrow":

@@ -1,5 +1,6 @@
-import AppKit
+import Foundation
 import LoomCore
+import LoomCoreAnimationCA
 
 extension TextBox {
     func selectedSpans(_ range: NSRange) -> LoomRichText? {
@@ -10,7 +11,7 @@ extension TextBox {
         return rich.slice(range)
     }
 
-    private var geometry: TextLineGeometry<CTLine> {
+    private var geometry: TextLineGeometry<LoomShapedLine> {
         TextLineGeometry(lines: lines, origins: origins, lineHeight: lineHeight, string: string, skipsTokens: truncationSource != nil)
     }
 
@@ -47,17 +48,17 @@ extension TextBox {
         return TextUnits.paragraph(in: string, at: index)
     }
 
-    func visualSpans(_ range: NSRange, in line: CTLine) -> [ClosedRange<CGFloat>] {
+    func visualSpans(_ range: NSRange, in line: LoomShapedLine) -> [ClosedRange<CGFloat>] {
         line.leftToRightSpan(of: range, in: string).map { [$0] } ?? line.visualSpans(range, skipsTokens: truncationSource != nil)
     }
 
-    func highlightSpans(_ range: NSRange, in line: CTLine) -> [ClosedRange<CGFloat>] {
+    func highlightSpans(_ range: NSRange, in line: LoomShapedLine) -> [ClosedRange<CGFloat>] {
         guard let start = runEdge(at: range.location, in: line), let end = runEdge(at: NSMaxRange(range), in: line),
               !line.mixesDirections else { return visualSpans(range, in: line) }
         return [min(start, end)...max(start, end)]
     }
 
-    func runEdge(at index: Int, in line: CTLine) -> CGFloat? {
+    func runEdge(at index: Int, in line: LoomShapedLine) -> CGFloat? {
         guard index >= 0, index < string.length, let edge = line.runEdge(at: index),
               string.rangeOfComposedCharacterSequence(at: index).location == index else { return nil }
         return edge
@@ -75,7 +76,7 @@ final class LoomTextSelection {
     weak var anchorElement: Element?
     var anchor: CGPoint?
     var downLocation: CGPoint?
-    weak var observedWindow: NSWindow?
+    weak var observedWindow: LoomHostWindow?
 
     var hasSelection: Bool { element != nil && range.location != NSNotFound }
 }
@@ -118,8 +119,8 @@ extension LoomView {
     }
 
     func selectionColor(for element: Element) -> CGColor {
-        if window?.isKeyWindow == false { return NSColor.lightGray.cgColor }
-        return textSelectionColor?(element) ?? theme.colorOrNil(.token("selection")) ?? theme.color(.token("accent"), default: "accent").copy(alpha: 0.3) ?? NSColor.selectedTextBackgroundColor.cgColor
+        if window?.isKeyWindow == false { return LoomSelectionColors.inactive }
+        return textSelectionColor?(element) ?? theme.colorOrNil(.token("selection")) ?? theme.color(.token("accent"), default: "accent").copy(alpha: 0.3) ?? LoomSelectionColors.system
     }
 
     public func setTextSelection(_ e: Element?, _ range: NSRange) {
@@ -132,9 +133,8 @@ extension LoomView {
         textSelection.range = textSelection.element == nil ? LoomTextSelectionRules.none : range
         textSelection.string = textSelection.element.flatMap { textBox($0)?.string } ?? ""
         renderer.selectionHolder = textSelection.element
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+        LoomLayerTransaction.begin(animated: false)
+        defer { LoomLayerTransaction.commit() }
         if let previous = previous, previous !== textSelection.element {
             (previous.renderObject as? TextLayer)?.selection = nil
         }
@@ -176,13 +176,10 @@ extension LoomView {
         (e.renderObject as? TextLayer)?.selection = (textSelection.range, selectionColor(for: e))
     }
 
-    func observeKeyWindow(_ window: NSWindow?) {
-        if let observed = textSelection.observedWindow, observed !== window {
-            LoomWindowActivity.shared.detach(self, from: observed)
-        }
+    func observeKeyWindow(_ window: LoomHostWindow?) {
+        LoomWindowActivity.follow(window, insteadOf: textSelection.observedWindow, for: self)
         textSelection.observedWindow = window
-        guard let window = window else { return }
-        LoomWindowActivity.shared.attach(self, to: window)
+        guard window != nil else { return }
         refreshSpoilerPlayback()
         syncInactivePause()
         syncWindowMaterials()
@@ -195,12 +192,12 @@ extension LoomView {
         syncWindowMaterials()
     }
 
-    func selectionMouseDown(_ event: NSEvent, _ p: CGPoint) -> Bool {
+    func selectionMouseDown(_ event: LoomInputEvent, _ p: CGPoint) -> Bool {
         guard textSelectionPermitted else {
             clearTextSelection()
             return false
         }
-        let shift = event.modifierFlags.contains(.shift)
+        let shift = event.eventModifiers.contains(.shift)
         if !shift { clearTextSelection() }
         guard let (e, box, local) = selectableText(at: p),
               !usesNativeParagraphTextInteraction || !e.style.disabled else { return false }
@@ -214,7 +211,7 @@ extension LoomView {
         return true
     }
 
-    func selectionMouseDragged(_ event: NSEvent) -> Bool {
+    func selectionMouseDragged(_ event: LoomInputEvent) -> Bool {
         guard textSelectionPermitted else {
             clearTextSelection()
             return false
@@ -233,7 +230,7 @@ extension LoomView {
         return true
     }
 
-    func selectionMouseUp(_ event: NSEvent) -> Bool {
+    func selectionMouseUp(_ event: LoomInputEvent) -> Bool {
         guard textSelectionPermitted else {
             clearTextSelection()
             return false
@@ -257,7 +254,7 @@ extension LoomView {
             if let range = range { setTextSelection(e, range) }
             return true
         }
-        if event.clickCount == 1, event.modifierFlags.contains(.shift), textSelection.hasSelection, let e = textSelection.element, let box = textBox(e) {
+        if event.clickCount == 1, event.eventModifiers.contains(.shift), textSelection.hasSelection, let e = textSelection.element, let box = textBox(e) {
             if anchored == nil, isTextInteractionOccluded(at: p, matching: { $0 === e }) {
                 return false
             }
@@ -445,15 +442,30 @@ extension LoomView {
         spoiler(at: point) != nil
     }
 
-    func textCursor(at p: CGPoint) -> NSCursor? {
-        if spoiler(at: p) != nil { return .pointingHand }
-        if let cursor = textActionCursor(at: p) { return cursor }
-        if link(at: p) != nil { return .pointingHand }
-        if lazyField(at: p) != nil { return .iBeam }
+    func textCursorName(at p: CGPoint) -> String? {
+        if spoiler(at: p) != nil { return "pointingHand" }
+        if let cursor = textActionCursorName(at: p) { return cursor }
+        if link(at: p) != nil { return "pointingHand" }
+        if lazyField(at: p) != nil { return "iBeam" }
         guard pointerCensus.contains(.selectableText), let (e, _) = hitTextInteraction(at: p, matching: { $0.kind == .text && $0.style.selectable }), let box = textBox(e) else { return nil }
         let local = textPoint(e, box, root: p)
         guard local.x >= 0, local.y >= 0, local.x <= box.size.width, local.y <= box.size.height else { return nil }
-        return .iBeam
+        return "iBeam"
+    }
+
+    func textActionCursorName(at p: CGPoint) -> String? {
+        guard let name = textActionHit(at: p)?.action.cursor else { return nil }
+        return LoomHostCursor.named(name) == nil ? "pointingHand" : name
+    }
+
+    func elementCursorName(at p: CGPoint) -> String? {
+        guard Self.buttonPointer || pointerCensus.contains(.cursor), let (e, local) = hit(runtime.root, p, {
+            !$0.style.cursor.isEmpty || ($0.kind == .stepSlider && isInteractive($0)) ||
+                (Self.buttonPointer && !$0.style.disabled && ($0.kind == .button || $0.style.onTap != nil) && $0.style.accessibilityRole != "none")
+        }) else { return nil }
+        if !e.style.cursor.isEmpty { return e.style.cursor }
+        if e.kind != .stepSlider { return "pointingHand" }
+        return (e.renderObject as? StepSliderLayer)?.stepRects.contains { $0.contains(local) } == true ? "pointingHand" : nil
     }
 
     public var selectedAttributedText: NSAttributedString? {
@@ -473,66 +485,6 @@ extension LoomView {
         guard let text = selectedText else { return }
         if let copier = copyAttributedText, let attributed = selectedAttributedText, copier(attributed) { return }
         if copyText?(text) == true { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.declareTypes([.string], owner: nil)
-        pb.setString(text, forType: .string)
-    }
-}
-
-extension LoomView {
-    static func cursor(named name: String) -> NSCursor? {
-        switch name {
-        case "arrow": return .arrow
-        case "pointingHand", "pointer": return .pointingHand
-        case "iBeam", "text": return .iBeam
-        case "iBeamVertical": return .iBeamCursorForVerticalLayout
-        case "crosshair": return .crosshair
-        case "openHand": return .openHand
-        case "closedHand": return .closedHand
-        case "resizeLeftRight": return .resizeLeftRight
-        case "resizeUpDown": return .resizeUpDown
-        case "resizeLeft": return .resizeLeft
-        case "resizeRight": return .resizeRight
-        case "resizeUp": return .resizeUp
-        case "resizeDown": return .resizeDown
-        case "operationNotAllowed": return .operationNotAllowed
-        case "dragCopy": return .dragCopy
-        case "dragLink": return .dragLink
-        case "contextualMenu": return .contextualMenu
-        case "disappearingItem": return .disappearingItem
-        case "resizeNorthWestSouthEast": return systemCursor("_windowResizeNorthWestSouthEastCursor")
-        case "resizeNorthEastSouthWest": return systemCursor("_windowResizeNorthEastSouthWestCursor")
-        default: return nil
-        }
-    }
-
-    private static func systemCursor(_ selector: String) -> NSCursor? {
-        let sel = NSSelectorFromString(selector)
-        guard NSCursor.responds(to: sel) else { return nil }
-        return NSCursor.perform(sel)?.takeUnretainedValue() as? NSCursor
-    }
-
-    public func textAction(at point: CGPoint) -> (id: String, payload: Value, frame: CGRect, cursor: NSCursor)? {
-        guard let hit = textActionHit(at: point), let e = hit.element else { return nil }
-        let origin = rect(of: e).origin
-        return (hit.action.id, hit.action.payload, hit.rect.offsetBy(dx: origin.x, dy: origin.y), LoomView.cursor(named: hit.action.cursor) ?? .pointingHand)
-    }
-
-    func textActionCursor(at p: CGPoint) -> NSCursor? {
-        guard let hit = textActionHit(at: p) else { return nil }
-        return LoomView.cursor(named: hit.action.cursor) ?? .pointingHand
-    }
-
-    func elementCursor(at p: CGPoint) -> NSCursor? {
-        guard Self.buttonPointer || pointerCensus.contains(.cursor), let (e, local) = hit(runtime.root, p, {
-            !$0.style.cursor.isEmpty || ($0.kind == .stepSlider && isInteractive($0)) ||
-                (Self.buttonPointer && !$0.style.disabled && ($0.kind == .button || $0.style.onTap != nil) && $0.style.accessibilityRole != "none")
-        }) else { return nil }
-        if e.style.cursor.isEmpty && e.kind != .stepSlider { return .pointingHand }
-        if e.style.cursor.isEmpty {
-            return (e.renderObject as? StepSliderLayer)?.stepRects.contains { $0.contains(local) } == true ? .pointingHand : nil
-        }
-        return LoomView.cursor(named: e.style.cursor)
+        LoomHostPasteboard.copy(text)
     }
 }

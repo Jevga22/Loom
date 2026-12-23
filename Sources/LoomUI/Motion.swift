@@ -29,7 +29,9 @@ extension LoomLayer {
 
     static var actionShift: CGFloat = 0
 
-    private var displayed: CALayer {
+    var tintCurve: LoomCurve? { animating && shader == nil ? colorCurve ?? (geometryOnly ? nil : curve) : nil }
+
+    var displayed: CALayer {
         guard !animatesFromModel, let shown = presentation(), shown.minificationFilterBias == minificationFilterBias else { return self }
         return shown
     }
@@ -180,6 +182,17 @@ extension Renderer {
     static let keyframeKeySet = Set(keyframeKeys)
     static let keyframeMaskName = LoomKeyframeMaskPlan.name
 
+    static func mirrorSign(_ track: String, _ s: ElementStyle, on l: CALayer) -> Double {
+        let side: CGFloat
+        switch track {
+        case "scale", "rotation": side = 1
+        case "scaleX": side = s.scale * s.scaleX
+        case "scaleY": side = s.scale * s.scaleY
+        default: return 1
+        }
+        return (scale(of: l) < 0) == (side < 0) ? 1 : -1
+    }
+
     static func circleRadii(_ widths: [Double]?, _ heights: [Double]?, bounds: CGRect) -> [NSNumber]? {
         LoomKeyframeSamples.circleRadii(widths, heights, size: bounds.size)?.map { NSNumber(value: $0) }
     }
@@ -295,8 +308,8 @@ extension Renderer {
                 LoomBlur.animate(l, make(path, values.map { NSNumber(value: min(Double(limits.blur), max(0, $0))) }, track: track), key: LoomBlur.keyframeKey)
                 continue
             }
-            let sign: Double = track == "x" && e.mirroredInParent ? -1 : 1
-            l.add(make(path, values.map { NSNumber(value: track == "rotation" ? $0 * .pi / 180 : $0 * sign) }, track: track), forKey: "loom.kf." + track)
+            let sign = track == "x" && e.mirroredInParent ? -1 : Renderer.mirrorSign(track, e.style, on: l)
+            l.add(make(path, values.map { NSNumber(value: (track == "rotation" ? $0 * .pi / 180 : $0) * sign) }, track: track), forKey: "loom.kf." + track)
             if !anchored, track == "width" || track == "height" {
                 let horizontal = track == "width"
                 let size = horizontal ? l.bounds.width : l.bounds.height
@@ -500,14 +513,14 @@ extension Renderer {
     }
 
     func collectMatched(_ removed: [Element], retiring: Bool, exitsRetire: Bool = false) {
-        var found: [String: (CGRect, LoomLayer?)] = [:]
+        var found: [String: (CGRect, CGFloat, LoomLayer?)] = [:]
         swap(&found, &matched)
         found.removeAll(keepingCapacity: true)
         func visit(_ e: Element, _ retiring: Bool) {
             if !e.style.matchedGeometry.isEmpty, let l = e.renderObject as? LoomLayer, l.superlayer != nil {
                 let p = l.presentation() ?? l
                 let frame = (p.superlayer ?? l.superlayer!).convert(p.frame, to: root)
-                found[e.style.matchedGeometry] = (frame, retiring ? l : nil)
+                found[e.style.matchedGeometry] = (frame, l.shapedCorners ? e.style.cornerRadius : p.cornerRadius, retiring ? l : nil)
             }
             for child in e.children { visit(child, retiring) }
         }
@@ -520,11 +533,11 @@ extension Renderer {
     func moveMatched(_ e: Element, _ l: LoomLayer, host: CALayer) -> Bool {
         let id = e.style.matchedGeometry
         guard !id.isEmpty, !matched.isEmpty else { return false }
-        var all: [String: (CGRect, LoomLayer?)] = [:]
+        var all: [String: (CGRect, CGFloat, LoomLayer?)] = [:]
         swap(&all, &matched)
         let taken = all.removeValue(forKey: id)
         swap(&all, &matched)
-        guard let (from, old) = taken else { return false }
+        guard let (from, corner, old) = taken else { return false }
         if let old = old {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -543,6 +556,19 @@ extension Renderer {
         }
         l.add(position, forKey: LoomNativeFollow.matchedPositionKey)
         l.add(size, forKey: LoomNativeFollow.matchedSizeKey)
+        for gradient in Renderer.gradientLayers(l) {
+            gradient.frame = CGRect(origin: .zero, size: start.size)
+            LoomWallpaperFrame.set(gradient, l.bounds, curve: curve)
+        }
+        if corner != l.cornerRadius {
+            for layer in [l] + Renderer.gradientLayers(l) { layer.add(curve.animation(keyPath: "cornerRadius", from: corner), forKey: "loom.matched.cornerRadius") }
+        }
+        if l.castsShadow, let path = l.shadowPath {
+            let radius = min(corner, start.width / 2, start.height / 2)
+            shapeCurve = curve
+            setShadowPath(l, path, from: CGPath(roundedRect: CGRect(origin: .zero, size: start.size), cornerWidth: radius, cornerHeight: radius, transform: nil))
+            shapeCurve = nil
+        }
         l.noteMatchedMove()
         if !revealShifts.isEmpty { followReveal(e, l) }
         return true

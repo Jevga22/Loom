@@ -58,6 +58,7 @@ func scroll(_ x: Float, _ y: Float, _ dx: Float, _ dy: Float, _ precise: Bool) {
 func key(_ kind: UInt32, _ code: UInt32, _ modifiers: UInt32) {
     if kind == 0, Int(code) < Screen.keys.count {
         let name = Screen.keys[Int(code)]
+        if Desktop.screen?.takesShortcut(name, modifiers: modifiers) == true || Int(code) >= Screen.editKeys.count { return }
         if Desktop.screen?.editing != true {
             if Desktop.screen?.takes(name, modifiers: modifiers) == true { return }
             if name == "escape", Desktop.back?() == true { return }

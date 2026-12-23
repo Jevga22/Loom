@@ -41,6 +41,65 @@ final class AnimationTests: XCTestCase {
         try Stage("\(state)\nZStack(alignment: .topLeading) { Rect().fill(\"#ff0000\").frame(width: 40, height: 40)\(modifiers).id(\"box\") }.fillWidth().fillHeight()")
     }
 
+    func testSingleColorGradientFramesWakeAndReturnToModel() throws {
+        let stage = try box(##".gradient(colors: ["#ffffff"]).keyframes(gradientColors: [["#ff0000"], ["#0000ff"]], duration: 1, curve: "linear")"##)
+        let first = try stage.paint(2)
+        XCTAssertNotNil(first.wake)
+        XCTAssertEqual(first.look.gradientColors, [Ink(1, 0, 0), Ink(1, 0, 0)])
+        let ended = try stage.paint(3.1)
+        XCTAssertNil(ended.wake)
+        XCTAssertNil(ended.look.gradientColors)
+    }
+
+    func testMismatchedGradientDoesNotScheduleFrames() throws {
+        let stage = try box(##".gradient(colors: ["#ffffff", "#000000"]).keyframes(gradientStops: [[0], [1]], duration: 1)"##)
+        XCTAssertNil(try stage.paint(2).wake)
+    }
+
+    func testOvershootDoesNotReadTheNextColorSegment() throws {
+        let stage = try box(##".keyframes(background: ["#ff0000", "#00ff00", "#0000ff"], duration: 1, curve: cubicBezier(0.25, 2, 0.75, 2)).scrub(by: 0.25)"##)
+        XCTAssertEqual(try stage.paint(1).look.fill.ink, Ink(0, 1, 0))
+    }
+
+    func testColorKeyframesUseSegmentTimesAndReturnToModel() throws {
+        let stage = try box(##".keyframes(background: ["#000000", "#00ff00", "#0000ff"], times: [0, 0.25, 1], duration: 2, curve: "linear")"##)
+        let first = try stage.paint(2)
+        XCTAssertNotNil(first.wake)
+        XCTAssertEqual(first.look.fill.ink, Ink(0, 0, 0))
+        XCTAssertEqual(try stage.paint(2.5).look.fill.ink, Ink(0, 1, 0))
+        let middle = try XCTUnwrap(stage.paint(3.25).look.fill.ink)
+        XCTAssertEqual(middle.g, 0.5, accuracy: 0.001)
+        XCTAssertEqual(middle.b, 0.5, accuracy: 0.001)
+        let ended = try stage.paint(4.1)
+        XCTAssertNil(ended.wake)
+        XCTAssertEqual(ended.look.fill.ink, Ink(1, 0, 0))
+    }
+
+    func testScrubbedForegroundResolvesCurrentPaletteAndHonorsReducedMotion() throws {
+        let stage = try box(##".keyframes(color: ["text", "#0000ff"], duration: 1, curve: "linear").scrub(by: progress)"##, state: "state progress = 0")
+        let day = try stage.paint(1)
+        XCTAssertNil(day.wake)
+        XCTAssertEqual(day.look.fill.ink, stage.painter.palette.ink(.token("text")))
+        stage.painter.type.palette = try Palette(file: nil, name: "Night")
+        let night = try stage.paint(2)
+        XCTAssertNotEqual(day.look.fill.ink, night.look.fill.ink)
+        XCTAssertEqual(night.look.fill.ink, stage.painter.palette.ink(.token("text")))
+        XCTAssertEqual(try stage.paint(3, ["progress": .double(1)]).look.fill.ink, Ink(0, 0, 1))
+        stage.painter.reducesMotion = true
+        XCTAssertEqual(try stage.paint(4).look.fill.ink, Ink(1, 0, 0))
+    }
+
+    func testForegroundFadesWithoutDarkeningAndDividerKeepsItsOwnGeometry() throws {
+        let stage = try box(##".keyframes(foreground: ["clear", "#00ff00"], duration: 1, curve: "linear").scrub(by: 0.5)"##)
+        let ink = try XCTUnwrap(stage.paint(1).look.fill.ink)
+        XCTAssertEqual(ink.g, 1, accuracy: 0.001)
+        XCTAssertEqual(ink.a, 0.5, accuracy: 0.001)
+        let divider = try Stage(##"Divider().frame(width: 100).keyframes(foreground: ["#ff0000", "#0000ff"], duration: 1, curve: "linear").scrub(by: 0.5).id("box")"##)
+        let line = try divider.paint(1).look
+        XCTAssertNil(line.fill.ink)
+        XCTAssertEqual(line.dividerInk, Ink(0.5, 0, 0.5))
+    }
+
     func testKeyframesShareATimelineAndReleaseTheModel() throws {
         let stage = try box(#".opacity(0.7).keyframes(opacity: [0, 1, 0], x: [0, 20, 40], y: [0, -6, 0], rotation: [0, 90, 0], scale: [1, 2, 1], times: [0, 0.25, 1], duration: 2, curve: "linear")"#)
         let first = try stage.paint(1)

@@ -2,7 +2,7 @@ import Foundation
 import LoomGeometry
 
 public enum LoomFocusTraversal {
-    package static func order(in runtime: LoomRuntime, keeping kept: Element?, isInteractive: (Element) -> Bool) -> [Element] {
+    public static func order(in runtime: LoomRuntime, keeping kept: Element?, isInteractive: (Element) -> Bool) -> [Element] {
         var out: [Element] = []
         func visit(_ e: Element) {
             if e.style.hidden { return }

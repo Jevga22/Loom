@@ -311,3 +311,52 @@ public extension LoomTransform3D {
                   m31: t.m31, m32: t.m32, m33: t.m33, m34: t.m34, m41: t.m41, m42: t.m42, m43: t.m43, m44: t.m44)
     }
 }
+
+package enum LoomCubeTurn {
+    package static let key = "loom.cube"
+    package static let fadeKey = "loom.cubeFade"
+    package static let samples = LoomCubeTurnPlan.samples
+    package static let duration = LoomCubeTurnPlan.duration
+
+    package static func place(_ layer: CALayer, transform: LoomTransform3D, opacity: Float) {
+        let transform = CATransform3D(transform)
+        LoomLayerTransaction.still {
+            if !CATransform3DEqualToTransform(layer.transform, transform) { layer.transform = transform }
+            if layer.opacity != opacity { layer.opacity = opacity }
+        }
+    }
+
+    package static func settle(_ layer: CALayer, from: CGFloat, to: CGFloat, fade: (from: Float, to: Float), pose: (CGFloat) -> LoomTransform3D) {
+        layer.add(turn(from: from, to: to, pose: pose), forKey: key)
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = fade.from
+        opacity.toValue = fade.to
+        opacity.duration = duration
+        opacity.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(opacity, forKey: fadeKey)
+    }
+
+    package static func cancel(_ layer: CALayer) {
+        layer.removeAnimation(forKey: key)
+        layer.removeAnimation(forKey: fadeKey)
+    }
+
+    package static func end(_ layer: CALayer) {
+        LoomLayerTransaction.still {
+            cancel(layer)
+            layer.transform = CATransform3DIdentity
+            layer.opacity = 1
+        }
+    }
+
+    private static func turn(from: CGFloat, to: CGFloat, pose: (CGFloat) -> LoomTransform3D) -> CAKeyframeAnimation {
+        let turn = CAKeyframeAnimation(keyPath: "transform")
+        turn.values = LoomCubeTurnPlan.frames(from: from, to: to) { progress in
+            NSValue(caTransform3D: CATransform3D(pose(progress)))
+        }
+        turn.keyTimes = LoomCubeTurnPlan.keyTimes.map { NSNumber(value: $0) }
+        turn.calculationMode = .discrete
+        turn.duration = duration
+        return turn
+    }
+}

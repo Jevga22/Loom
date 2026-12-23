@@ -166,4 +166,29 @@ final class KeyframeTrackTests: XCTestCase {
         cutEnd.animationDidStop?(CAAnimation(), finished: true)
         XCTAssertEqual(stopped, 1)
     }
+
+    func testAMirroredIconKeepsItsOrientationWhileItsKeyframesPlay() throws {
+        let right = "flipsForRightToLeft()", left = "scale(x: -1, y: 1)", down = "scale(x: 1, y: -1)"
+        for (mirror, track, x, y, turn) in [
+            (right, "scale: [1, 1.5, 1]", -1.5, 1.5, 0), (right, "scaleX: [1, 1.5, 1]", -1.5, 1, 0), (right, "scaleY: [1, 1.5, 1]", -1, 1.5, 0), (right, "rotation: [0, 30, 0]", -1, 1, 30),
+            (left, "scale: [1, 1.5, 1]", -1.5, 1.5, 0), (left, "scaleX: [-1, -1.5, -1]", -1.5, 1, 0), (left, "scaleY: [1, 1.5, 1]", -1, 1.5, 0), (left, "rotation: [0, 30, 0]", -1, 1, 30),
+            (down, "scale: [1, 1.5, 1]", 1.5, -1.5, 0), (down, "scaleX: [1, 1.5, 1]", 1.5, -1, 0), (down, "scaleY: [-1, -1.5, -1]", 1, -1.5, 0), (down, "rotation: [0, 30, 0]", 1, -1, 30),
+            (left + "." + right, "scale: [1, 1.5, 1]", 1.5, 1.5, 0),
+        ] as [(String, String, CGFloat, CGFloat, CGFloat)] {
+            let view = LoomView(document: try LoomCompiler.compile("""
+            Rect().\(mirror).frame(width: 40, height: 20).keyframes(\(track), duration: 1).id("icon")
+            """), frame: CGRect(x: 0, y: 0, width: 80, height: 40), trust: .app)
+            view.userInterfaceLayoutDirection = .rightToLeft
+            view.updateNow()
+            let icon = try XCTUnwrap(view.element(id: "icon")?.renderObject as? CALayer), name = "\(mirror) \(track)"
+            let frames = try XCTUnwrap(icon.animation(forKey: "loom.kf." + track.prefix { $0 != ":" }) as? CAKeyframeAnimation)
+            let shown = CALayer(), pose = CATransform3DRotate(CATransform3DMakeScale(x, y, 1), turn * .pi / 180, 0, 0, 1)
+            shown.transform = icon.transform
+            shown.setValue(frames.values?[1], forKeyPath: try XCTUnwrap(frames.keyPath))
+            XCTAssertEqual(shown.transform.m11, pose.m11, accuracy: 1e-6, name)
+            XCTAssertEqual(shown.transform.m12, pose.m12, accuracy: 1e-6, name)
+            XCTAssertEqual(shown.transform.m21, pose.m21, accuracy: 1e-6, name)
+            XCTAssertEqual(shown.transform.m22, pose.m22, accuracy: 1e-6, name)
+        }
+    }
 }

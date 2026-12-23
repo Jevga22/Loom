@@ -76,3 +76,8 @@ public final class LoomOffscreenWindow {
         window.contentView = view?.appKitView
     }
 }
+
+public enum LoomGrabCursor {
+    public static func push() { NSCursor.closedHand.push() }
+    public static func pop() { NSCursor.pop() }
+}

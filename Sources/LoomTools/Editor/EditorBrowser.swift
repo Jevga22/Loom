@@ -1092,3 +1092,263 @@ public enum LoomEditorBrowserWindow {
         return window
     }
 }
+
+final class HairlineSeparatorView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        applyColor()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @available(macOS 10.14, *)
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColor()
+    }
+
+    private func applyColor() {
+        let dark = effectiveAppearance.loomIsDark
+        layer?.backgroundColor = EditorDesign.separator(dark: dark).cgColor
+    }
+}
+
+final class EmptyHintView: NSView {
+    private let iconView = NSImageView()
+    private let titleLabel: NSTextField
+    private let subtitleLabel: NSTextField
+
+    init(icon: String, title: String, subtitle: String) {
+        titleLabel = NSTextField(labelWithString: title)
+        subtitleLabel = NSTextField(wrappingLabelWithString: subtitle)
+        super.init(frame: .zero)
+        wantsLayer = true
+        if let sym = EditorDesign.symbolImage(icon, pointSize: 22, weight: .regular) {
+            iconView.image = sym
+            if #available(macOS 10.14, *) { iconView.contentTintColor = .tertiaryLabelColor }
+        }
+        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.alignment = .center
+        subtitleLabel.font = NSFont.systemFont(ofSize: 11.5)
+        subtitleLabel.textColor = .secondaryLabelColor
+        subtitleLabel.alignment = .center
+        let stack = NSStackView(views: [iconView, titleLabel, subtitleLabel])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
+        ])
+        applyColor()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @available(macOS 10.14, *)
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColor()
+    }
+
+    private func applyColor() {
+        let dark = effectiveAppearance.loomIsDark
+        layer?.backgroundColor = EditorDesign.editorBackground(dark: dark).cgColor
+    }
+}
+
+public enum LoomEditorWindow {
+    private static var windows: [NSWindow] = []
+
+    @discardableResult
+    public static func present(_ config: LoomEditorConfiguration) -> NSWindow {
+        let editor = LoomEditorView(config)
+        let window = NSWindow(contentRect: editor.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        LoomEditorWindowStyle.configure(window)
+        window.title = "Loom · \(config.title)"
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.contentMinSize = NSSize(width: 900, height: 520)
+        window.contentView = editor
+        window.setFrameAutosaveName("LoomEditor")
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        windows.removeAll { !$0.isVisible }
+        windows.append(window)
+        let observer = WindowCloseObserver(window: window) {
+            editor.releasePreviewRuntime()
+            windows.removeAll { !$0.isVisible }
+        }
+        objc_setAssociatedObject(window, &WindowCloseObserver.key, observer, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return window
+    }
+
+    public static func runApplication(presenting present: () -> Void) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        present()
+        app.activate(ignoringOtherApps: true)
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { _ in
+            DispatchQueue.main.async { if !NSApp.windows.contains(where: { $0.isVisible }) { exit(0) } }
+        }
+        app.run()
+    }
+}
+
+final class WindowCloseObserver: NSObject {
+    static var key = 0
+    private var token: NSObjectProtocol?
+
+    init(window: NSWindow, onClose: @escaping () -> Void) {
+        super.init()
+        token = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self, weak window] _ in
+            if let token = self?.token { NotificationCenter.default.removeObserver(token) }
+            self?.token = nil
+            onClose()
+            window?.contentView = nil
+        }
+    }
+
+    deinit {
+        if let token { NotificationCenter.default.removeObserver(token) }
+    }
+}
+
+extension LoomEditorWindowStyle {
+    public static func configure(_ window: NSWindow) {
+        window.styleMask.insert(.fullSizeContentView)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = false
+        window.colorSpace = .sRGB
+        if #available(macOS 11.0, *) {
+            window.toolbarStyle = .unified
+            if window.toolbar == nil {
+                let toolbar = NSToolbar(identifier: NSToolbar.Identifier("LoomUnifiedHeader"))
+                toolbar.showsBaselineSeparator = false
+                toolbar.displayMode = .iconOnly
+                window.toolbar = toolbar
+            }
+        }
+    }
+}
+
+struct EditorDesign {
+    static let sRGBColorSpace: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    static func color(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255,
+                green: CGFloat((hex >> 8) & 0xff) / 255,
+                blue: CGFloat(hex & 0xff) / 255,
+                alpha: alpha)
+    }
+
+    static func color(_ value: EditorDesignPalette.ColorValue) -> NSColor {
+        color(value.hex, alpha: CGFloat(value.alpha))
+    }
+
+    static func chromeBackground(dark: Bool) -> NSColor { color(EditorDesignPalette.chromeBackground(dark: dark)) }
+    static func sidebarBackground(dark: Bool) -> NSColor { color(EditorDesignPalette.sidebarBackground(dark: dark)) }
+    static func sidebarTint(dark: Bool) -> NSColor { color(EditorDesignPalette.sidebarTint(dark: dark)) }
+    static func editorBackground(dark: Bool) -> NSColor { color(EditorDesignPalette.editorBackground(dark: dark)) }
+    static func gutterBackground(dark: Bool) -> NSColor { color(EditorDesignPalette.gutterBackground(dark: dark)) }
+    static func canvasBackground(dark: Bool) -> NSColor { color(EditorDesignPalette.canvasBackground(dark: dark)) }
+    static func surface(dark: Bool) -> NSColor { color(EditorDesignPalette.surface(dark: dark)) }
+    static func surfaceStrong(dark: Bool) -> NSColor { color(EditorDesignPalette.surfaceStrong(dark: dark)) }
+    static func card(dark: Bool) -> NSColor { color(EditorDesignPalette.card(dark: dark)) }
+    static func separator(dark: Bool) -> NSColor { color(EditorDesignPalette.separator(dark: dark)) }
+    static func accent(dark: Bool) -> NSColor { color(EditorDesignPalette.accent(dark: dark)) }
+    static func listSelection(dark: Bool) -> NSColor { color(EditorDesignPalette.listSelection(dark: dark)) }
+    static func listSelectionText(dark: Bool) -> NSColor { color(EditorDesignPalette.listSelectionText(dark: dark)) }
+    static func listHover(dark: Bool) -> NSColor { color(EditorDesignPalette.listHover(dark: dark)) }
+    static func sectionHeader(dark: Bool) -> NSColor { color(EditorDesignPalette.sectionHeader(dark: dark)) }
+    static func text(dark: Bool) -> NSColor { color(EditorDesignPalette.text(dark: dark)) }
+    static func secondary(dark: Bool) -> NSColor { color(EditorDesignPalette.secondary(dark: dark)) }
+    static func muted(dark: Bool) -> NSColor { color(EditorDesignPalette.muted(dark: dark)) }
+    static func currentLine(dark: Bool) -> NSColor { color(EditorDesignPalette.currentLine(dark: dark)) }
+    static func bracketFill(dark: Bool) -> NSColor { color(EditorDesignPalette.bracketFill(dark: dark)) }
+    static func bracketBorder(dark: Bool) -> NSColor { color(EditorDesignPalette.bracketBorder(dark: dark)) }
+    static func error(dark: Bool) -> NSColor { color(EditorDesignPalette.error(dark: dark)) }
+    static func warning(dark: Bool) -> NSColor { color(EditorDesignPalette.warning(dark: dark)) }
+    static func success(dark: Bool) -> NSColor { color(EditorDesignPalette.success(dark: dark)) }
+
+    static func symbolImage(_ name: String, pointSize: CGFloat = 13, weight: NSFont.Weight = .medium) -> NSImage? {
+        guard #available(macOS 11.0, *) else { return nil }
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        image?.isTemplate = true
+        return image
+    }
+
+    static func renderedSymbolCGImage(_ name: String, pointSize: CGFloat, weight: NSFont.Weight, color: NSColor, canvasSize: NSSize) -> CGImage {
+        let scale: CGFloat = 2
+        let pw = max(2, Int((canvasSize.width * scale).rounded()))
+        let ph = max(2, Int((canvasSize.height * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: pw,
+            height: ph,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: sRGBColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else {
+            preconditionFailure("failed to allocate sRGB symbol bitmap context")
+        }
+        let graphics = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphics
+        ctx.scaleBy(x: scale, y: scale)
+        if let image = symbolImage(name, pointSize: pointSize, weight: weight) {
+            let drawRect = NSRect(
+                x: ((canvasSize.width - image.size.width) / 2).rounded(),
+                y: ((canvasSize.height - image.size.height) / 2).rounded(),
+                width: image.size.width,
+                height: image.size.height
+            )
+            image.draw(in: drawRect)
+            color.set()
+            NSRect(origin: .zero, size: canvasSize).fill(using: .sourceIn)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let rendered = ctx.makeImage() else {
+            preconditionFailure("failed to materialize sRGB symbol image")
+        }
+        return rendered
+    }
+
+    static func searchStyle(dark: Bool) -> LoomSearchField.Style {
+        let iconTint = muted(dark: dark)
+        return LoomSearchField.Style(
+            background: surface(dark: dark).cgColor,
+            searchImage: renderedSymbolCGImage("magnifyingglass", pointSize: 12.5, weight: .medium, color: iconTint, canvasSize: NSSize(width: 16, height: 16)),
+            clearImage: renderedSymbolCGImage("xmark.circle.fill", pointSize: 13, weight: .medium, color: iconTint, canvasSize: NSSize(width: 16, height: 16)),
+            placeholder: "Search",
+            textColor: text(dark: dark).cgColor,
+            placeholderColor: muted(dark: dark).cgColor,
+            font: .systemFont(ofSize: 13, weight: .regular),
+            cornerRadius: 15
+        )
+    }
+
+    static func chromeTheme(dark: Bool) -> LoomTheme {
+        LoomTheme(colors: EditorDesignPalette.chromeColors(dark: dark).mapValues { LoomTheme.rgb($0.hex, CGFloat($0.alpha)) }, isDark: dark)
+    }
+
+    static func parseHexColor(_ string: String) -> NSColor? {
+        EditorDesignPalette.parseHex(string).map(color)
+    }
+
+    static func hexString(_ color: CGColor) -> String {
+        guard let rgb = color.converted(to: sRGBColorSpace, intent: .defaultIntent, options: nil),
+              let comps = rgb.components, comps.count >= 3 else { return "" }
+        let a = comps.count >= 4 ? Double(comps[3]) : 1
+        return EditorDesignPalette.formatHex(red: Double(comps[0]), green: Double(comps[1]), blue: Double(comps[2]), alpha: a)
+    }
+}

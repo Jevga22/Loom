@@ -3672,6 +3672,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     private func applyStateBackground(_ e: Element, pressed on: Bool, animated: Bool = true) {
         guard let l = e.renderObject as? CALayer else { return }
         let color = renderer.stateBackground(e, pressed: on, hovered: hovered === e)
+        if e.style.hasBoxShape, let l = l as? LoomLayer {
+            renderer.fillBox(l, e, with: color, curve: animated && e.style.animation > 0 ? LoomCurve(kind: .timing("easeOut"), duration: e.style.animation, delay: 0) : nil)
+            return
+        }
         guard l.backgroundColor != color else { return }
         let curve = animated ? LoomCurve(kind: .timing("easeOut"), duration: e.style.animation, delay: 0) : nil
         LoomCurve.update(l, properties: [.backgroundColor], curve: curve) { l.backgroundColor = color }
@@ -4036,6 +4040,17 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             p = x.parent
         }
         runtime.handle("link", [.string(target)])
+    }
+
+    static func cursor(named name: String) -> NSCursor? { LoomHostCursor.named(name) }
+    func textCursor(at p: CGPoint) -> NSCursor? { textCursorName(at: p).flatMap(LoomHostCursor.named) }
+    func textActionCursor(at p: CGPoint) -> NSCursor? { textActionCursorName(at: p).flatMap(LoomHostCursor.named) }
+    func elementCursor(at p: CGPoint) -> NSCursor? { elementCursorName(at: p).flatMap(LoomHostCursor.named) }
+
+    public func textAction(at point: CGPoint) -> (id: String, payload: Value, frame: CGRect, cursor: NSCursor)? {
+        guard let hit = textActionHit(at: point), let e = hit.element else { return nil }
+        let origin = rect(of: e).origin
+        return (hit.action.id, hit.action.payload, hit.rect.offsetBy(dx: origin.x, dy: origin.y), LoomHostCursor.named(hit.action.cursor) ?? .pointingHand)
     }
 
     private func resolvedCursor(at p: CGPoint) -> NSCursor? {

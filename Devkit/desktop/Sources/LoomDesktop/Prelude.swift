@@ -111,6 +111,16 @@ struct Prelude {
         if registry.function("ui.pass", kind: .action) != nil {
             registry.implementAction("ui.pass") { _, call in (call.origin as? Screen)?.passEvent() }
         }
+        Screen.implementMenu(in: registry)
+        if registry.function("ui.focus", kind: .action) != nil {
+            registry.implementAction("ui.focus") { arguments, call in
+                guard let id = arguments.first?.asString else { return }
+                (call.origin as? Screen)?.wantFocus(id, selectAll: arguments.count > 1 && arguments[1].isTruthy)
+            }
+        }
+        if registry.function("ui.unfocus", kind: .action) != nil {
+            registry.implementAction("ui.unfocus") { _, call in (call.origin as? Screen)?.endEditing() }
+        }
         return registry
     }
 }

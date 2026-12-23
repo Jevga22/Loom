@@ -461,6 +461,11 @@ extension LoomView {
 }
 
 enum LoomWindowActivity {
+    static func follow(_ window: LoomHostWindow?, insteadOf previous: LoomHostWindow?, for view: LoomView) {
+        if let previous = previous as? NSWindow, previous !== window { shared.detach(view, from: previous) }
+        if let window = window as? NSWindow { shared.attach(view, to: window) }
+    }
+
     static let shared = LoomWindowActivityObserver<NSWindow, LoomView>(
         windowOfView: { $0.window },
         changes: [

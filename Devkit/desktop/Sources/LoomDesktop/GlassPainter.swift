@@ -27,7 +27,7 @@ extension Painter {
         let fields = backdrop.fields ?? [:]
         guard backdrop.asString == "glass" || fields["material"]?.text == "glass" || fields["tint"] != nil,
               let (vector, node, inner) = outline(e, c, bounds) else { return }
-        let coat = panel(fields)
+        let coat = GlassLook.isBaked(backdrop) ? (fill: BakedGlass(backdrop, palette, size: bounds.size).inside, line: nil) : panel(fields)
         loom_path_begin()
         inner.trace(vector, node)
         loom_path_fill(coat.fill.faded(c.alpha).packed, e.style.fillRule == "evenOdd")

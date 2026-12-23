@@ -271,14 +271,20 @@ impl Drop for Screen {
     }
 }
 
-const NAMED: [&str; 18] = [
+const NAMED: [&str; 49] = [
     "enter", "backspace", "delete", "left", "right", "up", "down", "home", "end", "tab", "escape", "pageup", "pagedown", "a",
-    "c", "x", "z", "space",
+    "c", "x", "z", "space", "b", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "w",
+    "y", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
 ];
 
 fn code(key: &str, modifiers: Modifiers) -> Option<u32> {
     let at = NAMED.iter().position(|n| *n == key)?;
-    let sent = if key == "space" { !modifiers.alt && !field::active() } else { at < 13 || secondary(modifiers) };
+    let sent = match at {
+        0..13 => true,
+        13..17 => secondary(modifiers),
+        17 => !modifiers.alt && !field::active(),
+        _ => cfg!(not(target_os = "macos")) && secondary(modifiers) && !modifiers.alt,
+    };
     sent.then_some(at as u32)
 }
 
@@ -286,10 +292,10 @@ fn canonical(stroke: &Keystroke) -> (&str, Modifiers) {
     let (control, shift) = (Modifiers::control(), Modifiers::shift());
     match stroke.key.as_str() {
         _ if cfg!(target_os = "macos") => (&stroke.key, stroke.modifiers),
-        "y" if stroke.modifiers == control => ("z", Modifiers::control_shift()),
+        "y" if stroke.modifiers == control && field::active() => ("z", Modifiers::control_shift()),
         "insert" if stroke.modifiers == control => ("c", control),
         "insert" if stroke.modifiers == shift => ("v", control),
-        "delete" if stroke.modifiers == shift => ("x", control),
+        "delete" if stroke.modifiers == shift && field::active() => ("x", control),
         key => (key, stroke.modifiers),
     }
 }
@@ -1057,7 +1063,14 @@ mod tests {
     fn alternate_editing_shortcuts_reach_the_screen_as_the_usual_ones() {
         let usual = received(&["ctrl-shift-z", "ctrl-c", "ctrl-v", "ctrl-x"]);
         assert_eq!(usual, [[Received::Key("z", 19)], [Received::Key("c", 18)], [Received::Paste], [Received::Key("x", 18)]]);
-        assert_eq!(received(&["ctrl-y", "ctrl-insert", "shift-insert", "shift-delete"]), usual);
+        let keys = ["ctrl-y", "ctrl-insert", "shift-insert", "shift-delete"];
+        assert_eq!(
+            received(&keys),
+            [[Received::Key("y", 18)], [Received::Key("c", 18)], [Received::Paste], [Received::Key("delete", 1)]]
+        );
+        field::loom_host_field(1, c"a".into(), false, 1, 1, u32::MAX, u32::MAX, 0., 0., 1., 16.);
+        assert_eq!(received(&keys), usual);
+        field::reset();
     }
 
     #[cfg(target_os = "macos")]
@@ -1067,6 +1080,23 @@ mod tests {
             received(&["ctrl-y", "ctrl-insert", "shift-insert", "shift-delete"]),
             [vec![], vec![], vec![], vec![Received::Key("delete", 1)]]
         );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn control_letters_and_digits_reach_the_screen() {
+        assert_eq!(
+            received(&["ctrl-f", "ctrl-shift-j", "ctrl-0", "ctrl-9"]),
+            [[Received::Key("f", 18)], [Received::Key("j", 19)], [Received::Key("0", 18)], [Received::Key("9", 18)]]
+        );
+        assert!(received(&["f", "shift-f", "1", "alt-f", "ctrl-alt-f", "ctrl-alt-2", "ctrl-."]).iter().all(Vec::is_empty));
+        assert!(NAMED.iter().enumerate().all(|(at, name)| NAMED.iter().position(|n| n == name) == Some(at)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn command_letters_stay_with_the_window_on_macos() {
+        assert!(received(&["cmd-f", "ctrl-f", "cmd-1"]).iter().all(Vec::is_empty));
     }
 
     #[test]

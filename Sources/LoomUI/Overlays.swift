@@ -219,35 +219,10 @@ public final class LoomOverlayWindow {
     }
 }
 
-public final class LoomSnapshotImages: LoomImageSource {
-    private var images: [String: CGImage] = [:]
-    public var fallback: LoomImageSource?
-
-    public init(fallback: LoomImageSource? = nil) {
-        self.fallback = fallback
-    }
-
-    public func set(_ image: CGImage?, for name: String) {
-        images[name] = image
-    }
-
-    public func handles(_ name: String) -> Bool {
-        images[name] != nil || fallback?.handles(name) == true
-    }
-
-    public func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest? {
-        if let image = images[name] {
-            update(image, false)
-            return nil
-        }
-        return fallback?.loadImage(name, size: size, scale: scale, update: update)
-    }
-
+extension LoomSnapshotImages {
     public static func capture(_ view: NSView, maximumPointSize: CGFloat? = nil, scale requestedScale: CGFloat? = nil) -> CGImage? {
         let size = view.bounds.size
-        guard size.width >= 1, size.height >= 1 else { return nil }
-        let fit = maximumPointSize.map { min(1, $0 / max(size.width, size.height)) } ?? 1
-        let scale = max(1, requestedScale ?? view.window?.loomRasterScale ?? 2) * fit
+        guard let scale = captureScale(of: size, maximumPointSize: maximumPointSize, requested: requestedScale, window: view.window?.loomRasterScale) else { return nil }
         if let layer = view.layer {
             return LoomRaster.capture(size: size, scale: scale, flipped: layer.contentsAreFlipped() || view.isFlipped) { layer.render(in: $0) }
         }
@@ -261,16 +236,16 @@ public final class LoomSnapshotImages: LoomImageSource {
 }
 
 public enum LoomWindowPop {
-    public static let scale: CGFloat = 1.04
+    public static let scale = WindowPopScale.away
     static let key = "loom.windowPop"
-    private static let hides = NSMapTable<NSWindow, NSObject>.weakToStrongObjects()
+    private static var pops = WindowPops<NSWindow>()
 
     public static func show(_ window: NSWindow, content: NSView?, fade: Double = 0.2, scaleDuration: Double = 0.3) {
-        hides.removeObject(forKey: window)
+        pops.show(window)
         window.alphaValue = 0
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
-        if let content, !LoomOverlayWindow.reducesMotion() { scaleCenter(content, from: scale, to: 1, duration: scaleDuration, holds: false) }
+        if let content { scaleCenter(content, hiding: false, duration: scaleDuration) }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = fade
             window.animator().alphaValue = 1
@@ -278,15 +253,13 @@ public enum LoomWindowPop {
     }
 
     public static func hide(_ window: NSWindow, content: NSView?, duration: Double = 0.3, completion: (() -> Void)? = nil) {
-        if let content, !LoomOverlayWindow.reducesMotion() { scaleCenter(content, from: 1, to: scale, duration: duration, holds: true) }
-        let hiding = NSObject()
-        hides.setObject(hiding, forKey: window)
+        if let content { scaleCenter(content, hiding: true, duration: duration) }
+        let hide = pops.hide(window)
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = duration
             window.animator().alphaValue = 0
         }, completionHandler: {
-            if hides.object(forKey: window) === hiding {
-                hides.removeObject(forKey: window)
+            if pops.finish(hide, of: window) {
                 window.orderOut(nil)
                 window.alphaValue = 1
                 content?.layer?.removeAnimation(forKey: key)
@@ -309,17 +282,17 @@ public enum LoomWindowPop {
         }, completionHandler: nil)
     }
 
-    static func scaleCenter(_ content: NSView, from: CGFloat, to: CGFloat, duration: Double, holds: Bool) {
+    private static func scaleCenter(_ content: NSView, hiding: Bool, duration: Double) {
+        guard let pop = WindowPopScale(hiding: hiding, reducesMotion: LoomOverlayWindow.reducesMotion(), size: content.frame.size, scale: content.window?.loomRasterScale) else { return }
         if content.layer == nil { content.wantsLayer = true }
         guard let layer = content.layer else { return }
-        let pivot = PixelPivot(size: content.frame.size, scale: content.window?.loomRasterScale ?? 2)
         let animation = CABasicAnimation(keyPath: "transform")
         animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        animation.fromValue = NSValue(caTransform3D: CATransform3D(pivot.scaled(from)))
-        animation.toValue = NSValue(caTransform3D: CATransform3D(pivot.scaled(to)))
+        animation.fromValue = NSValue(caTransform3D: CATransform3D(pop.from))
+        animation.toValue = NSValue(caTransform3D: CATransform3D(pop.to))
         animation.duration = duration
         animation.fillMode = .forwards
-        animation.isRemovedOnCompletion = !holds
+        animation.isRemovedOnCompletion = !pop.holds
         layer.add(animation, forKey: key)
     }
 }

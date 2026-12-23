@@ -41,6 +41,15 @@ final class EntranceTracksTests: XCTestCase {
         XCTAssertEqual([tracks("pop")[1].motion, tracks("bounce")[1].motion], [.timed(0.2, .plain), .timed(0.2, .out)])
     }
 
+    func testAScaledOrMirroredViewGrowsToItsOwnScale() {
+        for (own, name, from) in [(0.5, "grow@0.2", 0.1), (-1, "softGrow@0.1", -0.1), (-2, "pop", -1.2), (0.5, "bounce@0.4", 0.2)] as [(CGFloat, String, CGFloat)] {
+            let grow = Track.tracks(LoomTransition(name).enter, duration: 0.4, curve: nil, animation: 0.25, scale: own, outside: 0)[0]
+            XCTAssertEqual(grow.from, from, accuracy: 1e-9, name)
+            XCTAssertEqual(grow.to, own, name)
+        }
+        XCTAssertEqual(Track.tracks(LoomTransition("slide").enter, duration: 0.4, curve: nil, animation: 0.25, scale: 0.5, outside: 0)[0].from, 12)
+    }
+
     func testASlideStartsBesideItsPlace() {
         XCTAssertEqual(tracks("slideLeading")[0], Track(property: .x, from: -90, motion: .timed(0.2, .out)))
         XCTAssertEqual(tracks("slide")[0], Track(property: .y, from: 12, motion: .timed(0.25, .out)))

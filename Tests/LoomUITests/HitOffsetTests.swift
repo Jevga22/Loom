@@ -440,4 +440,45 @@ final class HitOffsetTests: XCTestCase {
         XCTAssertEqual(int(view, "gx"), 10, Self.behaviors[10])
         XCTAssertEqual(int(view, "gy"), 20, Self.behaviors[10])
     }
+
+    func testHoverAndPressColoursFillABoxWithUnequalCorners() throws {
+        for corners in ["cornerRadius(12).cornerRadius(bottomLeading: 4)", "cornerRadius(12, curve: \"path\")", "cornerRadius(12, curve: \"drawn\")"] {
+            for base in ["", ".background(\"#0000ff\")"] {
+                let view = try makeView("""
+                ZStack(alignment: .topLeading) {
+                    HStack { }.frame(width: 80, height: 36)\(base).\(corners).hoverColor("#00ff00").pressColor("#ff0000").onTap { }.id("button")
+                }.fillWidth().fillHeight()
+                """)
+                let button = try XCTUnwrap(view.element(id: "button")?.renderObject as? LoomLayer)
+                func shown() -> CGColor? {
+                    XCTAssertNil(button.backgroundColor, "\(corners)\(base): the colour must not leave the rounded shape")
+                    return button.drawnBox?.color ?? (button.sublayers?.first { $0 is LoomBoxFillLayer } as? LoomBoxFillLayer)?.fillColor
+                }
+                let resting = base.isEmpty ? nil : LoomTheme.rgb(0x0000ff), point = CGPoint(x: 40, y: 18)
+                XCTAssertEqual(shown(), resting, corners)
+                view.mouseMoved(with: try event(.mouseMoved, view, point))
+                XCTAssertEqual(shown(), LoomTheme.rgb(0x00ff00), "\(corners)\(base) hovered")
+                view.mouseDown(with: try event(.leftMouseDown, view, point))
+                XCTAssertEqual(shown(), LoomTheme.rgb(0xff0000), "\(corners)\(base) pressed")
+                view.mouseUp(with: try event(.leftMouseUp, view, point))
+                view.mouseMoved(with: try event(.mouseMoved, view, CGPoint(x: 200, y: 200)))
+                XCTAssertEqual(shown(), resting, "\(corners)\(base) after the pointer left")
+            }
+        }
+    }
+
+    func testAPressedBadgeWithDrawnCornersKeepsItsText() throws {
+        let view = try makeView("""
+        ZStack(alignment: .topLeading) {
+            HStack { Text("12").id("count") }.frame(width: 40, height: 20).background("#0000ff").cornerRadius(9, curve: "drawn").pressColor("#ff0000").onTap { }.id("badge")
+        }.fillWidth().fillHeight()
+        """)
+        let badge = try XCTUnwrap(view.element(id: "badge")?.renderObject as? LoomLayer), point = CGPoint(x: 20, y: 10)
+        for (press, colour) in [(true, 0xff0000), (false, 0x0000ff)] as [(Bool, UInt32)] {
+            if press { view.mouseDown(with: try event(.leftMouseDown, view, point)) } else { view.mouseUp(with: try event(.leftMouseUp, view, point)) }
+            XCTAssertEqual(badge.drawnBox?.color, LoomTheme.rgb(colour))
+            XCTAssertNil(badge.backgroundColor, "the colour must not leave the rounded shape")
+            XCTAssertTrue((view.element(id: "count")?.renderObject as? CALayer)?.superlayer === badge)
+        }
+    }
 }

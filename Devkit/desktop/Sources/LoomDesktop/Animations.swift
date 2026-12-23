@@ -130,14 +130,68 @@ struct Shown {
     var fill: Tone
     var border: Double
     var edge: Tone
+    var dividerInk: Ink?
+    var gradientColors: [Ink]?
+    var gradientStops: [Double]?
+}
+
+private struct KeyframeFill {
+    let colors: [ColorRef?]
+    let segments: LoomKeyframeSegments
+
+    init?(_ frames: LoomKeyframes, for element: Element) {
+        let shape = element.kind == .rect || element.kind == .circle || element.kind == .divider || !element.style.pathData.isEmpty
+        let name = shape && frames.colors["foreground"] != nil ? "foreground" : "background"
+        guard let values = frames.colors[name], values.count >= 2 else { return nil }
+        colors = values.map { ColorRef($0) }
+        segments = LoomKeyframeSegments(count: values.count, in: frames, named: name)
+    }
+
+    func ink(at progress: Double, palette: Palette) -> Ink? {
+        guard let part = segments.sample(at: progress), part.fraction.isFinite else { return nil }
+        func resolve(_ i: Int) -> Ink {
+            colors[i].map { palette.ink($0, "text") } ?? Ink(0, 0, 0, 0)
+        }
+        if part.fraction <= 0 { return resolve(part.from) }
+        if part.fraction >= 1 { return resolve(part.to) }
+        return resolve(part.from).mixedPremultiplied(resolve(part.to), part.fraction)
+    }
+}
+
+private struct GradientTrack<Item> {
+    let frames: [[Item]]
+    let segments: LoomKeyframeSegments
+
+    init?(_ k: LoomKeyframes, name: String, decode: ([Value]) -> [Item]) {
+        guard let source = k.lists[name], source.count >= 2 else { return nil }
+        let rows = source.map { decode($0.asList ?? []) }
+        guard let first = rows.first, !first.isEmpty, rows.allSatisfy({ $0.count == first.count }) else { return nil }
+        frames = rows
+        segments = LoomKeyframeSegments(count: rows.count, in: k, named: name)
+    }
+
+    func sample<Output>(_ progress: Double, count: Int, mix: (Item, Item, Double) -> Output) -> [Output]? {
+        guard frames[0].count == count, let part = segments.sample(at: progress), part.fraction.isFinite else { return nil }
+        let t = min(1, max(0, part.fraction))
+        return zip(frames[part.from], frames[part.to]).map { mix($0.0, $0.1, t) }
+    }
 }
 
 private struct DesktopKeyframes {
     let source: LoomKeyframes
     let clock: LoomKeyframeClock
     let tracks: [String: LoomKeyframeTrack]
+    let fill: KeyframeFill?
+    let gradientColors: GradientTrack<ColorRef?>?
+    let gradientStops: GradientTrack<Double>?
 
-    init(_ k: LoomKeyframes, at now: Double) {
+    init(_ k: LoomKeyframes, for element: Element, at now: Double) {
+        gradientColors = GradientTrack<ColorRef?>(k, name: "gradientColors") { list in
+            let colors = list.map { ColorRef($0) }
+            return colors.count == 1 ? colors + colors : colors
+        }
+        gradientStops = GradientTrack<Double>(k, name: "gradientStops") { list in list.map { $0.asDouble ?? 0 } }
+        fill = k.colors.isEmpty ? nil : KeyframeFill(k, for: element)
         source = k
         var start = (k.since ?? now) + k.delay
         if k.globalPhase && k.since == nil {
@@ -154,9 +208,17 @@ private struct DesktopKeyframes {
         tracks = channels
     }
 
-    func apply(_ e: Element, to look: inout Shown, at now: Double) -> Bool {
+    func apply(_ e: Element, to look: inout Shown, palette: Palette, at now: Double) -> Bool {
         let scrub = e.style.scrub.map { Double($0) }
-        guard !tracks.isEmpty, let u = scrub ?? clock.progress(at: now) else { return false }
+        guard let u = scrub ?? clock.progress(at: now) else { return false }
+        if gradientColors != nil || gradientStops != nil,
+           let count = e.style.gradient.fields?["colors"]?.asList?.count, count > 0 {
+            look.gradientColors = gradientColors?.sample(u, count: max(2, count)) { a, b, t in
+                palette.ink(a, "clear").mixedPremultiplied(palette.ink(b, "clear"), t)
+            }
+            look.gradientStops = gradientStops?.sample(u, count: max(2, count)) { a, b, t in a + (b - a) * t }
+        }
+        guard fill != nil || !tracks.isEmpty || look.gradientColors != nil || look.gradientStops != nil else { return false }
         func sample(_ name: String) -> Double? {
             guard let value = tracks[name]?.value(at: u), value.isFinite else { return nil }
             return value
@@ -169,6 +231,10 @@ private struct DesktopKeyframes {
         if let value = sample("scaleX") ?? scale { look.turn.sx = e.style.flipsForRightToLeft ? -value : value }
         if let value = sample("scaleY") ?? scale { look.turn.sy = value }
         if let value = sample("cornerRadius") { look.radii = Radii(max(0, value)) }
+        if let ink = fill?.ink(at: u, palette: palette) {
+            if e.kind == .divider { look.dividerInk = ink }
+            else { look.fill.ink = ink }
+        }
         return scrub == nil
     }
 }
@@ -243,16 +309,16 @@ final class Animations {
         return lastOffsets[id].map { $0 != e.scrollOffset } ?? false
     }
 
-    func shown(_ e: Element, _ look: Shown, reduced: Bool) -> (look: Shown, running: Bool) {
+    func shown(_ e: Element, _ look: Shown, palette: Palette, reduced: Bool) -> (look: Shown, running: Bool) {
         let id = ObjectIdentifier(e), s = e.style
         func present(_ motion: Motion, _ model: Shown) -> (Shown, Bool) {
             guard !reduced, let k = s.keyframes else {
                 motion.frames = nil
                 return (model, motion.running)
             }
-            if motion.frames?.source != k { motion.frames = DesktopKeyframes(k, at: time) }
+            if motion.frames?.source != k { motion.frames = DesktopKeyframes(k, for: e, at: time) }
             var output = model
-            let playing = motion.frames?.apply(e, to: &output, at: time) == true
+            let playing = motion.frames?.apply(e, to: &output, palette: palette, at: time) == true
             return (output, playing || motion.running)
         }
         guard let motion = motions[id], motion.element === e, motion.link === e.link, motion.host == e.layoutParent.map(ObjectIdentifier.init) else {

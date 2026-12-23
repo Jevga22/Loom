@@ -79,7 +79,7 @@ extension TextBox {
 }
 
 final class LoomRenderedTextState {
-    struct Entry {
+    struct Entry: FindEntry {
         weak var element: Element?
         weak var layer: CALayer?
         weak var box: TextBox?
@@ -89,19 +89,10 @@ final class LoomRenderedTextState {
         let revealed: Bool
     }
 
-    var generation = UUID()
-    var entries: [Entry] = []
+    var registry = FindRegistry<Entry>()
     var overlays: [CAShapeLayer] = []
-    var notificationPending = false
-
-    func entry(for match: LoomRenderedTextMatch) -> Entry? {
-        let id = match.segmentID
-        let range = match.range
-        guard id.generation == generation, entries.indices.contains(id.index), range.location >= 0, range.length > 0 else { return nil }
-        let entry = entries[id.index]
-        guard range.location <= entry.sourceRange.length, range.length <= entry.sourceRange.length - range.location else { return nil }
-        return entry
-    }
+    var generation: UUID { registry.generation }
+    var entries: [Entry] { registry.entries }
 
     func clearHighlights() {
         for overlay in overlays { overlay.removeFromSuperlayer() }
@@ -109,8 +100,7 @@ final class LoomRenderedTextState {
     }
 
     func invalidate() {
-        generation = UUID()
-        entries.removeAll()
+        registry.invalidate()
         clearHighlights()
     }
 }
@@ -131,52 +121,37 @@ extension LoomView {
     static func collectRenderedText(_ root: Element, rootLayer: CALayer?, state: LoomRenderedTextState, budget: inout Int, hidden: Bool, theme: LoomTheme) -> LoomRenderedTextSnapshot {
         var segments: [LoomRenderedTextSegment] = []
         var omissions: Set<LoomRenderedTextSnapshot.Omission> = []
+        func read(_ element: Element, flat: FlatLayer?, offset: CGPoint) {
+            let box = element.textLayout as? TextBox
+            guard box != nil || element.textLayout == nil else { return }
+            let textLayer = element.renderObject as? TextLayer
+            let layer: CALayer? = textLayer ?? flat
+            let painted = flat?.displayedGeneration == flat?.generation && flat?.paintedContents != nil
+            let facts = FindTextFacts(isLaidOut: box != nil, isSecret: box?.key.secret ?? !element.style.secretText.isEmpty, isEmpty: box?.string.length == 0,
+                                      isDisplayed: textLayer.map { $0.displayedBox === box } == true || painted,
+                                      isPlain: box?.key.host == nil && textLayer?.roll == nil && textLayer?.letters == nil && textLayer?.morph == nil && textLayer?.shader == nil)
+            let (omitted, clip) = facts.omission { layer.flatMap { findClip(in: $0, root: rootLayer, viewport: false) } }
+            if let omitted { omissions.insert(omitted) }
+            guard let box, let clip else { return }
+            let revealed = textLayer?.revealed == true
+            let origin = TextLayer.origin(box, bounds: textLayer?.bounds ?? CGRect(origin: .zero, size: element.frame.size), inset: element.style.padding, align: element.style.textAlign)
+            let shift = textLayer == nil ? CGPoint(x: origin.x + offset.x, y: origin.y + offset.y) : origin
+            var group = LoomFindGlyphGroup()
+            box.forEachFindGlyph(revealed: revealed, color: textLayer?.color ?? theme.color(element.effectiveForeground, default: "text"), budget: &budget) { glyph in
+                if let glyph = glyph.moved(by: shift, visibleIn: clip) { group.append(glyph) }
+            }
+            segments += state.registry.add(group, of: box.string) { sourceRange, glyphs in
+                LoomRenderedTextState.Entry(element: element, layer: layer, box: box, sourceRange: sourceRange, glyphs: glyphs,
+                                            flatGeneration: textLayer == nil ? flat?.generation : nil, revealed: revealed)
+            }
+        }
         func visit(_ element: Element, flat: FlatLayer? = nil, offset: CGPoint = .zero) {
             guard budget >= 0, !element.style.hidden, element.style.opacity > 0 else { return }
             if element.isLazy, element.children.count < element.rowCount { omissions.insert(.unrealizedContent) }
             let ownFlat = element.renderObject as? FlatLayer
             let flat = ownFlat ?? flat
             let offset = ownFlat != nil ? CGPoint.zero : (element.kind.isTransparent ? offset : CGPoint(x: offset.x + element.frame.minX, y: offset.y + element.frame.minY))
-            if element.kind == .text, let box = element.textLayout as? TextBox, !box.key.secret {
-                let textLayer = element.renderObject as? TextLayer
-                let layer: CALayer? = textLayer ?? flat
-                if let layer, (textLayer?.displayedBox === box || (flat?.displayedGeneration == flat?.generation && flat?.paintedContents != nil)) {
-                    if box.key.host != nil || textLayer?.roll != nil || textLayer?.letters != nil || textLayer?.morph != nil || textLayer?.shader != nil {
-                        omissions.insert(.unsupportedContent)
-                    } else if let clip = findClip(in: layer, root: rootLayer, viewport: false) {
-                        let revealed = textLayer?.revealed == true
-                        let bounds = textLayer?.bounds ?? CGRect(origin: .zero, size: element.frame.size)
-                        let origin = TextLayer.origin(box, bounds: bounds, inset: element.style.padding, align: element.style.textAlign)
-                        let translation = textLayer == nil ? offset : .zero
-                        var group = LoomFindGlyphGroup()
-                        box.forEachFindGlyph(revealed: revealed, color: textLayer?.color ?? theme.color(element.effectiveForeground, default: "text"), budget: &budget) { glyph in
-                            let rect = glyph.rect.offsetBy(dx: origin.x + translation.x, dy: origin.y + translation.y)
-                            let visible: CGRect
-                            if rect.width == 0 {
-                                guard clip.contains(CGPoint(x: rect.minX, y: rect.midY)) else { return }
-                                visible = rect
-                            } else {
-                                visible = rect.intersection(clip)
-                                guard !visible.isEmpty, !visible.isNull else { return }
-                            }
-                            group.append(LoomFindGlyph(range: glyph.range, rect: visible, line: glyph.line))
-                        }
-                        group.forEachSegment { sourceRange, glyphs in
-                            let id = LoomRenderedTextID(generation: state.generation, index: state.entries.count)
-                            segments.append(LoomRenderedTextSegment(id: id, text: box.string.substring(with: sourceRange), sourceRange: sourceRange))
-                            state.entries.append(LoomRenderedTextState.Entry(element: element, layer: layer, box: box, sourceRange: sourceRange,
-                                glyphs: glyphs, flatGeneration: textLayer == nil ? flat?.generation : nil, revealed: revealed))
-                        }
-                    } else {
-                        omissions.insert(.unsupportedContent)
-                    }
-                } else if !box.string.isEqual(to: "") {
-                    omissions.insert(.unrealizedContent)
-                }
-            }
-            if element.kind == .text, element.textLayout == nil, element.style.secretText.isEmpty {
-                omissions.insert(.unrealizedContent)
-            }
+            if element.kind == .text { read(element, flat: flat, offset: offset) }
             for child in element.children where element.hostsChosenAlternative(child) {
                 visit(child, flat: flat, offset: flat == nil ? .zero : offset)
             }
@@ -197,38 +172,22 @@ extension LoomView {
               let clip = findClip(in: layer, viewport: true) else { return [] }
         let presented = layer.presentation() ?? layer
         let destination = root.presentation() ?? root
-        return clippedFindRects(match, entry: entry, clip: clip).compactMap {
-            let rect = presented.convert($0, to: destination).intersection(bounds)
-            return rect.isNull || rect.isEmpty ? nil : rect
-        }
+        return entry.rects(of: match, in: clip).compactMap { presented.convert($0, to: destination).cut(to: bounds) }
     }
 
     @discardableResult
     public func reveal(_ match: LoomRenderedTextMatch) -> Bool {
         precondition(Thread.isMainThread)
-        guard let entry = findEntry(match), let layer = entry.layer else { return false }
-        let rects = findRects(match, entry: entry)
-        guard let first = rects.first else { return false }
-        var verticalBounds = rects.dropFirst().reduce(first) { $0.union($1) }
-        var ancestors: [Element] = []
-        var parent = entry.element?.parent
-        while let element = parent {
-            if element.kind.isScroll { ancestors.append(element) }
-            parent = element.parent
-        }
-        for scroll in ancestors {
-            guard let scrollLayer = scroll.renderObject as? ScrollLayer else { return false }
-            var target = layer.convert(scroll.kind == .scroll ? verticalBounds : first, to: scrollLayer.content)
+        guard let entry = findEntry(match), let layer = entry.layer, var reveal = FindReveal(entry.rects(of: match)) else { return false }
+        let scrolls = entry.element?.parent.map { sequence(first: $0, next: \.parent).filter(\.kind.isScroll) } ?? []
+        for scroll in scrolls {
+            guard let content = (scroll.renderObject as? ScrollLayer)?.content else { return false }
+            let convert = { (rect: CGRect) in layer.convert(rect, to: content) }
             if scroll.kind == .scroll {
                 let geometry = LoomRevealGeometry(viewport: scroll.frame.height, insetTop: scroll.contentInsetTop, insetBottom: scroll.contentInsetBottom, contentHeight: scroll.contentSize.height, scale: renderer.scale)
-                if target.height > geometry.viewport - geometry.insetBottom {
-                    verticalBounds = first
-                    target = layer.convert(first, to: scrollLayer.content)
-                }
-                if let y = geometry.centeredOffset(rowY: target.minY, rowHeight: target.height) { self.scroll(scroll, toOffset: y, animated: false) }
+                if let y = reveal.offset(in: geometry, convert: convert) { self.scroll(scroll, toOffset: y, animated: false) }
             } else {
-                let x = min(max(0, target.midX - scroll.frame.width / 2), max(0, scroll.contentSize.width - scroll.frame.width))
-                self.scroll(scroll, byX: x - scroll.scrollOffset.x)
+                self.scroll(scroll, byX: reveal.distance(from: scroll.scrollOffset.x, viewport: scroll.frame.width, content: scroll.contentSize.width, convert: convert))
             }
         }
         return true
@@ -239,32 +198,26 @@ extension LoomView {
         precondition(Thread.isMainThread)
         guard let state = renderedTextState else { return matches.isEmpty && selected == nil }
         state.clearHighlights()
-        guard matches.allSatisfy({ state.entry(for: $0) != nil }) else { return false }
-        if let selected, !matches.contains(selected) { return false }
+        guard state.registry.accepts(matches, selected: selected) else { return false }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        var paths: [ObjectIdentifier: (CALayer, CGMutablePath, CGMutablePath)] = [:]
-        var remaining = matches[...]
-        while let first = remaining.first {
-            guard let entry = findEntry(first), let layer = entry.layer, let root = self.layer else { return false }
-            let group = remaining.prefix { $0.segmentID == first.segmentID }
-            remaining = remaining.dropFirst(group.count)
+        var highlights = FindHighlights<CALayer>()
+        for run in FindHighlights<CALayer>.runs(matches) {
+            guard let first = run.first, let entry = findEntry(first), let layer = entry.layer, let root = self.layer else { return false }
             guard let clip = findClip(in: layer, viewport: true) else { continue }
             let presented = layer.presentation() ?? layer
             let destination = root.presentation() ?? root
-            let key = ObjectIdentifier(layer)
-            for match in group {
-                let rects = clippedFindRects(match, entry: entry, clip: clip)
-                guard rects.contains(where: { !presented.convert($0, to: destination).intersection(bounds).isEmpty }) else { continue }
-                let pathsForLayer = paths[key] ?? (layer, CGMutablePath(), CGMutablePath())
-                let path = match == selected ? pathsForLayer.2 : pathsForLayer.1
-                for rect in rects { path.addRect(rect) }
-                paths[key] = pathsForLayer
+            for match in run {
+                let rects = entry.rects(of: match, in: clip)
+                guard rects.contains(where: { presented.convert($0, to: destination).cut(to: bounds) != nil }) else { continue }
+                highlights.add(rects, to: layer, selected: match == selected)
             }
         }
-        for (_, (layer, normal, active)) in paths {
-            for (path, fill) in [(normal, color), (active, selectedColor)] where !path.isEmpty {
+        for (layer, normal, active) in highlights.marks {
+            for (rects, fill) in [(normal, color), (active, selectedColor)] where !rects.isEmpty {
+                let path = CGMutablePath()
+                path.addRects(rects)
                 let overlay = CAShapeLayer()
                 overlay.actions = ["path": NSNull(), "fillColor": NSNull(), "position": NSNull(), "bounds": NSNull()]
                 overlay.path = path
@@ -285,17 +238,16 @@ extension LoomView {
         accessibilityGroupContext = nil
         guard let state = renderedTextState else { return }
         state.invalidate()
-        guard !state.notificationPending, onRenderedTextInvalidated != nil else { return }
-        state.notificationPending = true
+        guard state.registry.startNotifying(onRenderedTextInvalidated != nil) else { return }
         DispatchQueue.main.async { [weak self, weak state] in
             guard let self, let state, self.renderedTextState === state else { return }
-            state.notificationPending = false
+            state.registry.notified()
             self.onRenderedTextInvalidated?()
         }
     }
 
     private func findEntry(_ match: LoomRenderedTextMatch) -> LoomRenderedTextState.Entry? {
-        guard !hasPendingUpdate, !isHiddenOrHasHiddenAncestor, let entry = renderedTextState?.entry(for: match),
+        guard !hasPendingUpdate, !isHiddenOrHasHiddenAncestor, let entry = renderedTextState?.registry.entry(for: match),
               let element = entry.element, let layer = entry.layer, let box = entry.box, element.textLayout as? TextBox === box else { return nil }
         if let text = layer as? TextLayer {
             guard text.owner === element, text.displayedBox === box, text.revealed == entry.revealed else { return nil }
@@ -305,45 +257,24 @@ extension LoomView {
         return findClip(in: layer, viewport: false) == nil ? nil : entry
     }
 
-    private func clippedFindRects(_ match: LoomRenderedTextMatch, entry: LoomRenderedTextState.Entry, clip: CGRect) -> [CGRect] {
-        findRects(match, entry: entry).compactMap {
-            let rect = $0.intersection(clip)
-            return rect.isEmpty || rect.isNull ? nil : rect
-        }
-    }
-
-    private func findRects(_ match: LoomRenderedTextMatch, entry: LoomRenderedTextState.Entry) -> [CGRect] {
-        entry.glyphs.rects(in: NSRange(location: entry.sourceRange.location + match.range.location, length: match.range.length))
-    }
-
     private func findClip(in source: CALayer, viewport: Bool) -> CGRect? {
         Self.findClip(in: source, root: layer, viewport: viewport)
     }
 
     private static func findClip(in source: CALayer, root: CALayer?, viewport: Bool) -> CGRect? {
         guard let root else { return nil }
-        var clip = source is TextLayer ? source.bounds.insetBy(dx: -TextLayer.outset.width, dy: -TextLayer.outset.height) : source.bounds
-        var current: CALayer? = source
-        var scrollable = false
-        while let ancestor = current {
-            guard !ancestor.isHidden, ancestor.opacity > 0, ancestor.mask == nil,
-                  (ancestor as? LoomLayer)?.shader == nil, (ancestor as? LoomLayer)?.hasFilters != true,
-                  CATransform3DIsAffine(ancestor.transform), CATransform3DIsIdentity(ancestor.sublayerTransform) else { return nil }
-            let scroll = ancestor is ScrollLayer
-            if scroll { scrollable = true }
-            if ancestor.masksToBounds && (viewport || (!scroll && !(ancestor === root && scrollable))) {
-                guard ancestor.cornerRadius == 0 else { return nil }
+        let bounds = source is TextLayer ? source.bounds.insetBy(dx: -TextLayer.outset.width, dy: -TextLayer.outset.height) : source.bounds
+        let layers = sequence(first: source, next: \.superlayer).lazy.map { ancestor -> FindClipLayer in
+            let isPlain = !ancestor.isHidden && ancestor.opacity > 0 && ancestor.mask == nil
+                && (ancestor as? LoomLayer)?.shader == nil && (ancestor as? LoomLayer)?.hasFilters != true
+                && CATransform3DIsAffine(ancestor.transform) && CATransform3DIsIdentity(ancestor.sublayerTransform)
+            return FindClipLayer(isRoot: ancestor === root, isPlain: isPlain, clips: ancestor.masksToBounds, scrolls: ancestor is ScrollLayer, cornerRadius: ancestor.cornerRadius) {
                 let from = viewport ? (ancestor.presentation() ?? ancestor) : ancestor
                 let to = viewport ? (source.presentation() ?? source) : source
-                let zero = from.convert(CGPoint.zero, to: to)
-                let x = from.convert(CGPoint(x: 1, y: 0), to: to)
-                let y = from.convert(CGPoint(x: 0, y: 1), to: to)
-                guard abs(x.y - zero.y) < 0.0001, abs(y.x - zero.x) < 0.0001 else { return nil }
-                clip = clip.intersection(from.convert(ancestor.bounds, to: to))
+                return FindClipLayer.Placement(zero: from.convert(CGPoint.zero, to: to), x: from.convert(CGPoint(x: 1, y: 0), to: to),
+                                               y: from.convert(CGPoint(x: 0, y: 1), to: to), bounds: from.convert(ancestor.bounds, to: to))
             }
-            if ancestor === root { return clip }
-            current = ancestor.superlayer
         }
-        return nil
+        return FindClip.rect(bounds, through: layers, viewport: viewport)
     }
 }

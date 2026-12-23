@@ -175,4 +175,25 @@ final class BoxModelRenderTests: XCTestCase {
         app.updateNow()
         XCTAssertEqual(layer.cornerRadius, 9.5)
     }
+
+    func testADashedBorderFollowsACircle() throws {
+        let (view, window) = try render("""
+        state dashed = true
+        VStack { Circle().fill(.yellow).border(.blue, 2, dash: dashed ? [4, 2] : []).frame(width: 40, height: 40).id("ring") }
+        """)
+        let layer = try XCTUnwrap(element(view, id: "ring").renderObject as? LoomLayer)
+        let border = try XCTUnwrap(layer.sublayers?.first { $0 is LoomBorderLayer } as? LoomBorderLayer)
+        XCTAssertEqual(border.lineDashPattern, [4, 2])
+        XCTAssertEqual(border.lineWidth, 2)
+        XCTAssertEqual(layer.borderWidth, 0)
+        let path = try XCTUnwrap(border.path)
+        XCTAssertEqual(path.boundingBoxOfPath, CGRect(x: 1, y: 1, width: 38, height: 38))
+        XCTAssertFalse(path.contains(CGPoint(x: 5, y: 5)))
+        XCTAssertEqual(layer.cornerRadius, 20)
+        view.runtime.set("dashed", .bool(false))
+        view.updateNow()
+        XCTAssertNil(border.superlayer)
+        XCTAssertEqual(layer.borderWidth, 2)
+        _ = window
+    }
 }

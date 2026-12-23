@@ -2,16 +2,9 @@ import Foundation
 import LoomCore
 
 public final class LoomOverrideReconciler {
-    public enum Outcome: Equatable {
-        case current
-        case reapplied
-        case pending(String)
-        case failed(String)
-        case skipped(String)
-    }
-
-    public static let maxOverrides = 64
-    public static let sourceUnavailable = "the new screen's source is not available yet"
+    public typealias Outcome = LoomOverrideOutcome
+    public static let maxOverrides = LoomOverrideReconciliationPolicy.maxOverrides
+    public static let sourceUnavailable = LoomOverrideReconciliationPolicy.sourceUnavailable
 
     public let resolver: LoomScreenResolver
     public var baseSource: (String) -> String?
@@ -36,10 +29,8 @@ public final class LoomOverrideReconciler {
     public func needsWork(id: String) -> Bool {
         guard resolver.tracksVersions, let current = resolver.currentBase(id: id), !resolver.isLocked(id), let directory = resolver.directory,
               let data = try? resolver.readSource(directory.appendingPathComponent(id + ".loom")) else { return false }
-        guard let record = resolver.record(id: id), record.source == LoomOverrideRecord.sha256(data) else { return true }
-        if record.state == .failed { return false }
-        guard record.state.isActive, let base = record.base else { return true }
-        return !base.isSameScreen(as: current)
+        let policy = LoomOverrideReconciliationPolicy(stored: resolver.record(id: id), hash: LoomOverrideRecord.sha256(data))
+        return policy.outcome(for: current) == nil
     }
 
     public func staleIDs(_ ids: Set<String>? = nil) -> [String] {
@@ -63,67 +54,31 @@ public final class LoomOverrideReconciler {
         guard let data = try? resolver.readSource(url) else { return .skipped("no readable change") }
         guard resolver.rejection(of: url, data: data) == nil else { return .skipped("the change is not signed") }
         guard let text = String(data: data, encoding: .utf8) else { return .skipped("the change is not UTF-8") }
-        let hash = LoomOverrideRecord.sha256(data)
-        let stored = resolver.record(id: id)
-        let record = stored.flatMap { $0.source == hash ? $0 : nil }
-        let sameBase = record?.base.map { $0.isSameScreen(as: current) } ?? false
-        if let record, sameBase, record.state.isActive { return .current }
-        if let record, record.state == .failed { return .failed(record.reason) }
-        guard let newBase = baseSource(id) else {
-            return pending(id, record: record, stored: stored, hash: hash, reason: LoomOverrideReconciler.sourceUnavailable)
-        }
-        let bundled = bundledDocument(id)
-        guard bundled != nil || resolver.isModule(id) else {
-            return pending(id, record: record, stored: stored, hash: hash, reason: "this app has no screen \(id)")
-        }
-        func unknownBase() -> Outcome {
-            pending(id, record: record, stored: stored, hash: hash, reason: "the change's base is unknown, so it can't be merged")
-        }
-        guard let record, record.base != nil, !record.baseSource.isEmpty else { return unknownBase() }
-        let candidate: String
-        if record.baseSource == LoomOverrideRecord.sha256(newBase) {
-            candidate = text
-        } else {
-            guard let oldBase = LoomTextMerge.reverse(record.diff, appliedTo: text),
-                  LoomOverrideRecord.sha256(oldBase) == record.baseSource else { return unknownBase() }
-            switch LoomTextMerge.merge(base: oldBase, ours: text, theirs: newBase) {
-            case let .merged(merged):
-                candidate = merged
-            case let .conflict(count):
-                let parts = count == 1 ? "1 part" : "\(count) parts"
-                return pending(id, record: record, stored: stored, hash: hash, reason: "the change conflicts with \(parts) of the new screen")
-            case .tooDifferent:
-                return pending(id, record: record, stored: stored, hash: hash, reason: "the new screen is too different to merge the change")
+        let policy = LoomOverrideReconciliationPolicy(stored: resolver.record(id: id), hash: LoomOverrideRecord.sha256(data))
+        if let outcome = policy.outcome(for: current) { return outcome }
+        func pending(_ reason: String) -> Outcome {
+            if let next = policy.pendingRecord(id: id, reason: reason, at: now()) {
+                try? resolver.writeRecord(next)
             }
+            return .pending(reason)
+        }
+        guard let newBase = baseSource(id) else { return pending(Self.sourceUnavailable) }
+        let bundled = bundledDocument(id)
+        guard bundled != nil || resolver.isModule(id) else { return pending("this app has no screen \(id)") }
+        let candidate: String
+        switch policy.candidate(text: text, newBase: newBase) {
+        case let .apply(source): candidate = source
+        case let .pending(reason): return pending(reason)
         }
         if let problem = bundled.map({ resolver.validate(id: id, source: candidate, bundled: $0) }) ?? resolver.validateModule(id: id, source: candidate) {
-            return pending(id, record: record, stored: stored, hash: hash, reason: "the merged screen fails the checks: \(problem)")
+            return pending("the merged screen fails the checks: \(problem)")
         }
         do {
             try resolver.writeOverride(id: id, source: candidate, baseSource: newBase, state: .reapplied)
         } catch {
-            return pending(id, record: record, stored: stored, hash: hash, reason: "can't save the merged screen: \(error)")
+            return pending("can't save the merged screen: \(error)")
         }
         return .reapplied
-    }
-
-    private func pending(_ id: String, record: LoomOverrideRecord?, stored: LoomOverrideRecord?, hash: String, reason: String) -> Outcome {
-        let date = now()
-        var next: LoomOverrideRecord
-        if let record {
-            next = record
-        } else {
-            next = LoomOverrideRecord(id: id, base: nil, baseSource: "", source: hash, request: stored?.request ?? "", diff: "",
-                                      created: stored?.created ?? date, updated: date, state: .pending)
-        }
-        if let stored, stored == next, stored.state == .pending, stored.reason == reason {
-            return .pending(reason)
-        }
-        next.state = .pending
-        next.reason = LoomOverrideRecord.bounded(reason, LoomOverrideRecord.maxReason)
-        next.updated = date
-        try? resolver.writeRecord(next)
-        return .pending(reason)
     }
 
     public func records() -> [LoomOverrideRecord] {

@@ -33,33 +33,32 @@ final class VoiceBlobShape {
     static var random = LoomVoiceBlobRandom()
     static let morphKey = "blobMorph"
     static let levelKey = "blobLevel"
-    static let morphSegments = 4
 
     let container = LoomPlainLayer.make()
     let shape = LoomBlobLayers.makeShape()
-    var morph: LoomVoiceBlobMorph
-    var config: LoomVoiceBlobConfig { morph.config }
-    var generation = 0
+    private var cycles: VoiceBlobCycles
+    var config: LoomVoiceBlobConfig { cycles.morph.config }
 
     init(_ config: LoomVoiceBlobConfig) {
-        morph = LoomVoiceBlobMorph(config)
+        cycles = VoiceBlobCycles(config)
         LoomBlobLayers.prepareContainer(container)
         LoomBlobLayers.setScale(config.minScale, on: shape)
         container.addSublayer(shape)
     }
 
-    func layout(_ bounds: CGRect) {
+    func hear(_ level: CGFloat) { cycles.hear(level) }
+
+    func layout(_ bounds: CGRect) -> Bool {
         container.frame = bounds
         shape.position = CGPoint(x: bounds.midX, y: bounds.midY)
         if config.isCircle {
             let half = bounds.width * 0.5
             shape.path = CGPath(roundedRect: bounds.offsetBy(dx: -half, dy: -half), cornerWidth: half, cornerHeight: half, transform: nil)
         }
-        morph.size = bounds.size
+        return cycles.resize(to: bounds.size)
     }
 
-    static func path(_ points: [CGPoint]) -> CGPath {
-        let outline = LoomVoiceBlobGeometry.outline(points)
+    private static func path(_ outline: LoomVoiceBlobOutline) -> CGPath {
         let path = CGMutablePath()
         path.move(to: outline.start)
         for curve in outline.curves { path.addCurve(to: curve.end, control1: curve.control1, control2: curve.control2) }
@@ -67,44 +66,28 @@ final class VoiceBlobShape {
         return path
     }
 
-    func start(_ now: Double) {
-        guard morph.start(at: now, random: &VoiceBlobShape.random) else { return }
-        playCycle(immediate: true)
-    }
+    func start(_ now: Double) { play(cycles.start(at: now, random: &VoiceBlobShape.random)) }
 
     func stop(_ now: Double) {
         guard !config.isCircle else { return }
-        generation += 1
-        morph.stop(at: now)
-        if let points = morph.from { shape.path = VoiceBlobShape.path(points) }
+        if let outline = cycles.stop(at: now) { shape.path = VoiceBlobShape.path(outline) }
         shape.removeAnimation(forKey: VoiceBlobShape.morphKey)
     }
 
-    func cycleEnded(_ gen: Int) {
-        guard gen == generation, morph.finishCycle(random: &VoiceBlobShape.random) else { return }
-        playCycle(immediate: false)
-    }
+    private func finish(_ run: Int) { play(cycles.finish(run, random: &VoiceBlobShape.random)) }
 
-    private func playCycle(immediate: Bool) {
-        generation += 1
-        guard let from = morph.from, let to = morph.to, let (begin, duration) = morph.cycle else { return }
-        let steps = VoiceBlobShape.morphSegments
-        var values: [CGPath] = []
-        values.reserveCapacity(steps + 1)
-        for i in 0 ... steps {
-            values.append(VoiceBlobShape.path(LoomVoiceBlobGeometry.lerp(from, to, CGFloat(i) / CGFloat(steps))))
-        }
-        let a = LoomBlobLayers.morph(on: shape, paths: values, begin: immediate ? nil : begin, duration: duration)
+    private func play(_ run: VoiceBlobCycles.Run?) {
+        guard let run else { return }
+        let paths = run.outlines.map(VoiceBlobShape.path), finish = { [weak self] () -> Void in self?.finish(run.id) }
+        let a = LoomBlobLayers.morph(on: shape, paths: paths, begin: run.continues ? run.begin : nil, duration: run.duration)
         if SnapshotReplay.time != nil {
-            SnapshotReplay.queue.schedule(at: begin + duration) { [weak self, generation] in self?.cycleEnded(generation) }
+            SnapshotReplay.queue.schedule(at: run.end, finish)
         } else {
-            a.delegate = LoomAnimationCompletion { [weak self, generation] finished in
-                guard finished else { return }
-                let next = { [weak self] () -> Void in self?.cycleEnded(generation) }
-                if !LoomFrameCommit.inNextFrame(next) { next() }
+            a.delegate = LoomAnimationCompletion { finished in
+                if finished, !LoomFrameCommit.inNextFrame(finish) { finish() }
             }
         }
-        shape.path = values[steps]
+        shape.path = paths.last
         shape.add(a, forKey: VoiceBlobShape.morphKey)
     }
 }
@@ -158,7 +141,7 @@ final class VoiceBlobLayer: LoomLayer {
         }
         let now = SnapshotReplay.now
         if playback.hear(s.value, max: s.maxValue) {
-            for b in blobs { b.morph.hear(playback.heard) }
+            for b in blobs { b.hear(playback.heard) }
             if playback.retarget(at: now) { applyLevel() }
         }
         if s.animated != playback.isActive {
@@ -235,9 +218,7 @@ final class VoiceBlobLayer: LoomLayer {
             for b in blobs {
                 b.container.contentsScale = scale
                 b.shape.contentsScale = scale
-                let changed = b.morph.size != bounds.size
-                b.layout(bounds)
-                if changed && playback.isPlaying { b.start(now) }
+                if b.layout(bounds), playback.isPlaying { b.start(now) }
             }
         }
     }

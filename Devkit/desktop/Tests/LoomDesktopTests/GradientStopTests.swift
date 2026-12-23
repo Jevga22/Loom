@@ -18,6 +18,21 @@ final class GradientStopTests: XCTestCase {
         return try Data(contentsOf: file)
     }
 
+    func testGradientKeyframesMatchStaticStopsAndColors() throws {
+        let base = ##"gradient(colors: ["#ffffff", "#ffffff", "#ffffff"], angle: 90)"##
+        let tracks = ##"keyframes(gradientColors: [["#ff0000", "#00ff00", "#0000ff"], ["#0000ff", "#00ff00", "#ff0000"]], gradientStops: [[0, 0, 1], [0, 0.5, 1]], duration: 1, curve: "linear")"##
+        let animated = try shot(base + "." + tracks + ".scrub(by: 0.5)")
+        let expected = try shot(##"gradient(colors: ["#800080", "#00ff00", "#800080"], stops: [0, 0.25, 1], angle: 90)"##)
+        XCTAssertEqual(animated, expected)
+        XCTAssertNotEqual(animated, try shot(base))
+    }
+
+    func testInvalidGradientCountsLeaveTheModelAlone() throws {
+        let base = ##"gradient(colors: ["#ff0000", "#0000ff"], angle: 90)"##
+        let tracks = ##"keyframes(gradientColors: [["#ffffff"], ["#000000", "#000000", "#ffffff"]], gradientStops: [[0], [1]], duration: 1)"##
+        XCTAssertEqual(try shot(base + "." + tracks + ".scrub(by: 0.5)"), try shot(base))
+    }
+
     func testADiagonalBandOfLightIsDrawn() throws {
         let nothing = try shot("fill(\"clear\")")
         XCTAssertNotEqual(try shot("gradient(colors: [\"#ff000000\", \"#ff0000\", \"#ff000000\"], start: [0, 0], end: [1, 1])"), nothing)
