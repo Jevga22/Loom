@@ -20,6 +20,16 @@ final class ImageShotTests: XCTestCase {
         return try Data(contentsOf: file)
     }
 
+    func testLegacyStrikeIsVisibleAndDiffersFromTheOrdinaryStrike() throws {
+        let text = "Text(\"HHH\")"
+        let plain = try shot(text)
+        let ordinary = try shot(text + ".strikethrough()")
+        let legacy = try shot(text + ".strikethrough().strikeStyle(\"legacy\")")
+        XCTAssertNotEqual(legacy, plain)
+        XCTAssertNotEqual(legacy, ordinary)
+        XCTAssertEqual(try shot(text + ".strikeStyle(\"legacy\")"), plain)
+    }
+
     func testAnSVGIconIsCutToItsFrame() throws {
         for (mode, side) in [("fill", 40), ("center", 6)] {
             let image = "Image(\"red\").contentMode(\"\(mode)\").frame(width: \(side), height: \(side / 2))"

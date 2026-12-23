@@ -1,6 +1,7 @@
 import CLoomHost
 import Foundation
 import LoomCore
+import LoomGeometry
 
 struct Span: Hashable {
     var text: String
@@ -10,9 +11,10 @@ struct Span: Hashable {
     var gap = 0.0
     var kern = 0.0
     var attachment: Double?
+    var legacyStrike = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.face == rhs.face && lhs.flags == rhs.flags && lhs.ink == rhs.ink && lhs.gap == rhs.gap
+        lhs.face == rhs.face && lhs.flags == rhs.flags && lhs.legacyStrike == rhs.legacyStrike && lhs.ink == rhs.ink && lhs.gap == rhs.gap
             && lhs.kern == rhs.kern && lhs.attachment == rhs.attachment && lhs.text.utf8.elementsEqual(rhs.text.utf8)
     }
 }
@@ -29,6 +31,7 @@ final class TextBlock {
     let descent: Double
     let lineMetrics: [LoomLineMetrics]
     let quotes: [QuoteBox]
+    private(set) var strikes: [(line: Int, rect: CGRect, ink: Ink)] = []
     private let insets: [Double]
     private let middles: [Double]
     private let bounds: [Range<Int>]
@@ -90,7 +93,8 @@ final class TextBlock {
             if let width = span.attachment {
                 loom_text_attachment(HostTextShaper.plain(span.text), Float(span.face.size), Float(width), Float(span.gap))
             } else {
-                loom_text_span(HostTextShaper.plain(span.text), span.face.family, Float(span.face.size), Float(span.face.weight), span.flags | (span.face.tabular ? 8 : 0),
+                let flags = span.legacyStrike ? span.flags & ~4 : span.flags
+                loom_text_span(HostTextShaper.plain(span.text), span.face.family, Float(span.face.size), Float(span.face.weight), flags | (span.face.tabular ? 8 : 0),
                                span.ink.packed, Float(span.gap), Float(span.kern))
             }
         }
@@ -130,6 +134,36 @@ final class TextBlock {
         middles = origins.map { Double($0.y - middle) }
         let id = id
         widths = bounds.indices.map { Double(loom_text_line_width(id, UInt32($0))) }
+        guard key.spans.contains(where: \.legacyStrike) else { return }
+        var offset = 0
+        for span in key.spans {
+            let from = offset
+            offset += span.text.utf8.count
+            guard span.legacyStrike, span.flags & 4 != 0 else { continue }
+            let cap = shaper.metrics(span.face).font.capHeight
+            for (line, layout) in flowed.enumerated() {
+                let a = max(from, bounds[line].lowerBound), b = min(offset, bounds[line].upperBound)
+                guard a < b else { continue }
+                if let cut = layout.cut {
+                    addStrike(line, a, min(b, byte(cut.lowerBound)), cap, span.ink)
+                    addStrike(line, max(a, byte(cut.upperBound)), b, cap, span.ink)
+                } else {
+                    addStrike(line, a, b, cap, span.ink)
+                }
+            }
+        }
+    }
+
+    private func addStrike(_ line: Int, _ a: Int, _ b: Int, _ cap: CGFloat, _ ink: Ink) {
+        guard a < b else { return }
+        let span = StrikeSpan(start: CGFloat(x(line, a)), end: CGFloat(x(line, b)),
+                              lineEnd: CGFloat(x(line, end(line))), lineWidth: CGFloat(widths[line]))
+        if span.start == 0, !(a..<b).contains(byte(line, 0)) { return }
+        var rect = span.rect(origin: CGPoint(x: 0, y: baselines[line]), capHeight: cap)
+        if truncated && line == lines - 1 {
+            rect = rect.intersection(CGRect(x: 0, y: rect.minY, width: widths[line], height: 1))
+        }
+        if !rect.isEmpty { strikes.append((line, rect, ink)) }
     }
 
     deinit { loom_text_free(id) }
@@ -305,7 +339,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         }
         let secret = !s.secretText.isEmpty
         let text = secret ? self.secret(s) : parsed?.string ?? s.rawText
-        let span = Span(text: text.isEmpty ? "\u{200b}" : text, face: face, flags: flags, kern: Double(s.kerning))
+        let span = Span(text: text.isEmpty ? "\u{200b}" : text, face: face, flags: flags, kern: Double(s.kerning), legacyStrike: s.legacyStrike)
         return Content(spans: [span], marks: [], tint: base, lineHeight: lineHeight, secret: secret)
     }
 
@@ -340,7 +374,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             if run.code, run.size == nil { font.size = CGFloat(max(1, palette.face(font).size - 1)) }
             var face = palette.face(font)
             if run.rounded { face.family = Palette.rounded }
-            var span = Span(text: piece, face: face, flags: flags, ink: base, kern: run.kern ?? kern)
+            var span = Span(text: piece, face: face, flags: flags, ink: base, kern: run.kern ?? kern, legacyStrike: element?.style.legacyStrike == true)
             if run.italic { span.flags |= 1 }
             if run.underline { span.flags |= 2 }
             if run.strike { span.flags |= 4 }

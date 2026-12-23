@@ -28,6 +28,70 @@ final class TypesetterTests: XCTestCase {
         return (0..<block.lines).map { String(decoding: bytes[block.start($0)..<block.end($0)], as: UTF8.self) }
     }
 
+    func testLegacyStrikeUsesTheRunsInkAndCapHeight() throws {
+        let large = Face(family: Palette.system, size: 26, weight: 700)
+        let red = Ink(1, 0, 0), blue = Ink(0, 0, 1)
+        let first = Span(text: "Éa", face: face, flags: 4, ink: red, legacyStrike: true)
+        let second = Span(text: "Big", face: large, flags: 4, ink: blue, legacyStrike: true)
+        var key = Typesetter.Key(spans: [first, second], width: .infinity)
+        let made = type.block(key)
+        XCTAssertEqual(made.strikes.count, 2)
+        let a = try XCTUnwrap(made.strikes.first), b = try XCTUnwrap(made.strikes.last)
+        let edge = made.x(0, first.text.utf8.count)
+        XCTAssertEqual(a.ink, red)
+        XCTAssertEqual(b.ink, blue)
+        XCTAssertEqual(a.rect, CGRect(x: 0, y: CGFloat(made.baselines[0]) - type.shaper.metrics(face).font.capHeight / 2,
+                                      width: edge.rounded(.up), height: 1))
+        XCTAssertEqual(b.rect, CGRect(x: edge.rounded(.down), y: CGFloat(made.baselines[0]) - type.shaper.metrics(large).font.capHeight / 2,
+                                      width: made.widths[0].rounded(.up) - edge.rounded(.down), height: 1))
+        key.spans[0].legacyStrike = false
+        key.spans[1].legacyStrike = false
+        let ordinary = type.block(key)
+        XCTAssertFalse(ordinary === made)
+        XCTAssertTrue(ordinary.strikes.isEmpty)
+    }
+
+    func testLegacyStrikeOnAMixedRightToLeftLine() throws {
+        let prefix = "אב", run = "גד"
+        let spans = [Span(text: prefix, face: face),
+                     Span(text: run, face: face, flags: 4, legacyStrike: true),
+                     Span(text: "ה ABC", face: face)]
+        let made = type.block(.init(spans: spans, width: .infinity))
+        let start = made.x(0, prefix.utf8.count)
+        let end = made.x(0, (prefix + run).utf8.count)
+        XCTAssertGreaterThan(start, end)
+        XCTAssertEqual(made.strikes.count, 1)
+        let strike = try XCTUnwrap(made.strikes.first)
+        XCTAssertEqual(strike.rect.minX, CGFloat(end.rounded(.up)))
+        XCTAssertEqual(strike.rect.maxX, CGFloat(start.rounded(.down)))
+        XCTAssertEqual(strike.rect.height, 1)
+    }
+
+    func testLegacyStrikeStopsAtTheVisibleLineEnd() {
+        let span = Span(text: "one two three four five six seven", face: face, flags: 4, legacyStrike: true)
+        for truncation in [Typesetter.Truncation.end, .middle, .start, .clip] {
+            let made = type.block(.init(spans: [span], width: 80, limit: 1, truncation: truncation))
+            XCTAssertTrue(made.truncated)
+            XCTAssertFalse(made.strikes.isEmpty)
+            for strike in made.strikes {
+                XCTAssertGreaterThanOrEqual(strike.rect.minX, 0)
+                XCTAssertLessThanOrEqual(strike.rect.maxX, CGFloat(made.widths[strike.line]))
+            }
+        }
+    }
+
+    func testLegacyStrikeFollowsWrappedLines() {
+        let span = Span(text: "one two three four five six seven", face: face, flags: 4, legacyStrike: true)
+        let made = type.block(.init(spans: [span], width: 70))
+        XCTAssertGreaterThan(made.lines, 1)
+        XCTAssertEqual(made.strikes.count, made.lines)
+        let cap = type.shaper.metrics(face).font.capHeight
+        for strike in made.strikes {
+            XCTAssertEqual(strike.rect.minY, CGFloat(made.baselines[strike.line]) - cap / 2)
+            XCTAssertEqual(strike.rect.height, 1)
+        }
+    }
+
     func testPaintedLinesAreAsWideAsTheLayoutSays() {
         let bold = Face(family: Palette.system, size: 14, weight: 700)
         for text in ["Plain text that wraps onto a second and a third line", "שלום עולם, one two (12:45) مرحبا بالعالم", "Résumé 👩‍👩‍👧 and 👋🏽 日本語のテキスト"] {
