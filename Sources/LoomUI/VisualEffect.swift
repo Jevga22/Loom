@@ -461,6 +461,11 @@ extension LoomView {
 }
 
 enum LoomWindowActivity {
+    static func follow(_ window: LoomHostWindow?, insteadOf previous: LoomHostWindow?, for view: LoomView) {
+        if let previous = previous as? NSWindow, previous !== window { shared.detach(view, from: previous) }
+        if let window = window as? NSWindow { shared.attach(view, to: window) }
+    }
+
     static let shared = LoomWindowActivityObserver<NSWindow, LoomView>(
         windowOfView: { $0.window },
         changes: [
@@ -583,6 +588,13 @@ public extension NSView {
 enum VoiceBlobFrame {
     static func scheduleStart(_ flush: @escaping () -> Void) {
         if !LoomFrameCommit.inNextFrame(flush) { DispatchQueue.main.async(execute: flush) }
+    }
+}
+
+extension FireTimerLayer.Palette {
+    static func components(_ color: CGColor) -> SIMD4<Double>? {
+        guard let n = NSColor(cgColor: color)?.usingType(.componentBased), n.numberOfComponents >= 3 else { return nil }
+        return SIMD4(Double(n.redComponent), Double(n.greenComponent), Double(n.blueComponent), Double(n.alphaComponent))
     }
 }
 

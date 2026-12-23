@@ -32,6 +32,12 @@ final class CodeEntryTests: XCTestCase {
         XCTAssertEqual(LoomCodeEntry.digits(in: "+7 (9٣)-x"), [7, 9, 3])
     }
 
+    func testNumeralsThatAreNotDecimalDigitsDoNotFillCells() {
+        XCTAssertEqual(LoomCodeEntry.digits(in: "十1百2万3"), [1, 2, 3])
+        XCTAssertEqual(LoomCodeEntry.digits(in: "⑩Ⅻ²①4"), [4])
+        XCTAssertEqual(LoomCodeEntry.digits(in: "１٢۳४5"), [1, 2, 3, 4, 5])
+    }
+
     func testResizingKeepsTheDigitsAndTheFocusInRange() {
         var code = entry("12345", focused: 4)
         code.resize(to: 3)

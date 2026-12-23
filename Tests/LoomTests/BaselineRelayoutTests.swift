@@ -100,3 +100,55 @@ final class BaselineRelayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(try measurements(align: "firstBaseline"), 2 * (try measurements(align: "center")))
     }
 }
+
+extension BaselineRelayoutTests {
+    func testTextIsReshapedForItsFrameWhenAResizeFollowsAZeroWidthLayout() throws {
+        let document = try LoomCompiler.compile("""
+        state s4 = "two words"
+        state n0 = 4.0
+        state n1 = 10.0
+        state b1 = true
+        state rows = [["id": 1, "name": "one", "rank": 1], ["id": 2, "name": "two words", "rank": 2], ["id": 3, "name": "a few more words here", "rank": 3]]
+        VStack {
+        HStack(spacing: 120, align: .bottom) {
+        if b1 {
+        HStack(spacing: 120, align: .bottom) {
+        List(spacing: 60) {
+        for row in rows key row.id {
+        Text(row.name).frame(height: n1)
+        }
+        }.frame(height: n0)
+        Text(s4)
+        Circle().frame(maxWidth: .infinity).padding(2)
+        }
+        } else {
+        Text("never shown")
+        }
+        }
+        }
+        """)
+        let runtime = LoomRuntime(document: document)
+        let measurer = RelayoutFuzzTests.Measurer()
+        let engine = LayoutEngine(measurer: measurer)
+        engine.layout(runtime.root, in: CGSize(width: 320, height: 800))
+        Self.settle(runtime.root)
+        engine.layout(runtime.root, in: CGSize(width: 0, height: 800))
+        Self.settle(runtime.root)
+        _ = runtime.applyListOps("rows", [.remove(key: .int(1), at: nil)])
+        _ = runtime.flush()
+        engine.layout(runtime.root, in: CGSize(width: 0, height: 800))
+        Self.settle(runtime.root)
+        engine.layout(runtime.root, in: CGSize(width: 12, height: 800))
+
+        var stale = 0
+        func walk(_ e: Element) {
+            if e.kind == .text, e.frame.width > 0, let w = measurer.laidOut[ObjectIdentifier(e)] {
+                let inner = max(0, e.frame.width - e.storedStyle.padding.horizontal)
+                if RelayoutFuzzTests.Measurer.measure(e, w) != RelayoutFuzzTests.Measurer.measure(e, inner) { stale += 1 }
+            }
+            for c in e.children { walk(c) }
+        }
+        walk(runtime.root)
+        XCTAssertEqual(stale, 0)
+    }
+}

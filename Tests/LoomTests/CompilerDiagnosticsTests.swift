@@ -551,6 +551,19 @@ final class CompilerDiagnosticsTests: XCTestCase {
         XCTAssertFalse(found.contains(where: \.strict))
     }
 
+    func testAnUnknownEscapeInAModuleIsAWarning() {
+        var found: [CompileError] = []
+        let source = """
+        let digits = "\\d+"
+        func isPrice(text) = regexMatches(text, "^\\(digits) \\u{20AC}$")
+        """
+        XCTAssertThrowsError(try LoomCompiler.compile(source, warnings: { found.append($0) })) { error in
+            XCTAssertEqual((error as? CompileError)?.message, "no views")
+        }
+        XCTAssertEqual(found.map(\.line), [1, 2])
+        XCTAssertEqual(found.map { $0.message.prefix(2) }, ["\\d", "\\u"])
+    }
+
     func testAnUnknownEscapeInAFunctionBodyIsReportedOnce() throws {
         var found: [CompileError] = []
         let source = """

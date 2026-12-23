@@ -1,11 +1,12 @@
-import AppKit
+import Foundation
 import LoomCore
+import LoomCoreAnimationCA
 
 public enum LoomTabGroup {
-    public static var lensEnabled: () -> Bool = { !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
-    public static var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    public static var lensEnabled: () -> Bool = { !LoomView.input.reducesTransparency }
+    public static var reduceMotion: () -> Bool = { LoomView.input.reducesMotion }
     public static var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-    public static var eventTime: () -> TimeInterval = { NSApp.currentEvent?.timestamp ?? now() }
+    public static var eventTime: () -> TimeInterval = { LoomView.input.eventTime }
     static let settleDuration: TimeInterval = 0.22
     static let selectionDuration: TimeInterval = 0.4
     static let restingBlurRadius: CGFloat = 16
@@ -34,22 +35,19 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
     private weak var itemsContainer: Element?
     private(set) var items: [Element] = []
     private var state: LoomTabGroupState
-    private var offsets: [ObjectIdentifier: CGFloat] = [:]
-    private var scales: [ObjectIdentifier: CGFloat] = [:]
-    private var restingCenters: [ObjectIdentifier: CGFloat] = [:]
-    private var restingScale: CGFloat = 0
+    private var poses = TabGroupPoses()
     let host = LoomLensLayers.plain()
     let pill = LoomLensLayers.plain()
     let liftedPlate = LoomLensLayers.plain()
     private(set) var lens: LoomLensLayers?
     private var requestedLensMode: Bool?
     private var pickupLens: LoomLensLayers?
-    private var pickupPlate: CALayer?
+    private var pickupPlate: LoomPluginLayer?
     private weak var pickupItem: Element?
     private var pickupCleanup: DispatchWorkItem?
-    private var escapeMonitor: Any?
-    private var resignObserver: NSObjectProtocol?
-    private var displayObserver: NSObjectProtocol?
+    private var escapeMonitor: LoomEventMonitor?
+    private var resignMonitor: LoomEventMonitor?
+    private var displayMonitor: LoomEventMonitor?
     private var cursorPushed = false
     private var tint: CGColor?
     private var isDark = false
@@ -70,7 +68,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         liftedPlate.shadowColor = CGColor(gray: 0, alpha: 1)
         host.addSublayer(pill)
         host.addSublayer(liftedPlate)
-        displayObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+        displayMonitor = LoomView.input.onAccessibilityChange { [weak self] in
             self?.cancelSelection(animated: false)
             self?.updateSelection(animated: false)
         }
@@ -78,10 +76,8 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
 
     deinit {
         pickupCleanup?.cancel()
-        if cursorPushed { NSCursor.pop() }
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
-        if let displayObserver { NSWorkspace.shared.notificationCenter.removeObserver(displayObserver) }
+        if cursorPushed { LoomGrabCursor.pop() }
+        for monitor in [escapeMonitor, resignMonitor, displayMonitor] { monitor?.cancel() }
     }
 
     var needs: LoomPluginNeeds { [.transforms] }
@@ -104,16 +100,12 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
 
     var selectionFrame: CGRect { lens?.currentFrame ?? pill.frame }
 
-    var isLifted: Bool { state.selectionGesture != nil && !reduceMotion }
+    var isLifted: Bool { state.isLifted(reduceMotion: reduceMotion) }
 
-    func transform(for element: Element) -> CATransform3D? {
-        let id = ObjectIdentifier(element)
-        let dx = offsets[id] ?? 0
-        let s = scales[id] ?? 1
-        guard dx != 0 || s != 1 else { return nil }
-        var t = CATransform3DMakeTranslation(dx, 0, 0)
-        if s != 1 { t = CATransform3DScale(t, s, s, 1) }
-        return t
+    func transform(for element: Element) -> LoomPluginTransform? {
+        let pose = poses[ObjectIdentifier(element)]
+        guard pose != TabGroupPoses.Pose() else { return nil }
+        return LoomPluginTransform(pose.transform)
     }
 
     func didRender(_ view: LoomView) {
@@ -128,8 +120,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         lens = nil
         requestedLensMode = nil
         host.removeFromSuperlayer()
-        offsets.removeAll()
-        scales.removeAll()
+        poses.reset()
     }
 
     func sync(_ view: LoomView) {
@@ -154,34 +145,23 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         group = found.group
         items = found.items
         state.apply(settings, contents)
-        if change.rebuilds {
-            offsets = offsets.filter { contents.keys.contains($0.key) }
-            scales = scales.filter { contents.keys.contains($0.key) }
-            restingCenters = restingCenters.filter { contents.keys.contains($0.key) }
-        }
+        if change.rebuilds { poses.keep(contents.keys) }
         attachHost(view, container: found.container)
         updateTheme(view)
         if settings.hidden { return }
-        if updateLensMode() || change.rebuilds {
-            updateItemFrames(transition: .immediate)
-            updateSelection(animated: false)
-            return
-        }
-        if gesture == nil, pickupItem == nil, restingLayoutMoved() {
-            updateItemFrames(transition: .immediate)
-        }
-        if change.selects && gesture == nil {
-            updateSelection(animated: true)
-        } else {
-            let reordering = state.reorderGesture != nil || pickupItem != nil
-            updateLens(transition: reordering ? reorderTransition : .immediate)
+        let lensChanged = updateLensMode()
+        let refresh = state.refresh(after: change, lensChanged: lensChanged, pickedUp: pickupItem != nil) { !poses.isPlaced(restingCenters(), pixelScale: scale) }
+        if refresh.placesItems { updateItemFrames(transition: .immediate) }
+        switch refresh.selection {
+        case .jumps: updateSelection(animated: false)
+        case .slides: updateSelection(animated: true)
+        case let .follows(reordering): updateLens(transition: reordering ? reorderTransition : .immediate)
         }
     }
 
     private func attachHost(_ view: LoomView, container: Element) {
-        guard let containerLayer = container.renderObject as? CALayer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        guard let containerLayer = container.renderObject as? LoomPluginLayer else { return }
+        LoomLayerTransaction.begin(animated: false)
         if container === group {
             if host.superlayer !== containerLayer || containerLayer.sublayers?.first !== host {
                 containerLayer.insertSublayer(host, at: 0)
@@ -195,7 +175,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
             host.bounds = CGRect(origin: .zero, size: containerLayer.bounds.size)
         }
         lens?.layoutHost(host.bounds)
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
     }
 
     private func updateTheme(_ view: LoomView) {
@@ -205,17 +185,16 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         let next = text.copy(alpha: isDark ? 0.12 : 0.08) ?? text
         guard tint != next else { return }
         tint = next
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         pill.backgroundColor = next
         liftedPlate.backgroundColor = theme.color(.token("card"), default: "card").copy(alpha: 0.85)
         liftedPlate.borderColor = text.copy(alpha: 0.1)
         pickupPlate?.backgroundColor = liftedPlate.backgroundColor
         pickupPlate?.borderColor = liftedPlate.borderColor
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
     }
 
-    private func layer(_ e: Element) -> CALayer? { e.renderObject as? CALayer }
+    private func layer(_ e: Element) -> LoomPluginLayer? { e.renderObject as? LoomPluginLayer }
 
     private func restFrame(_ e: Element) -> CGRect {
         guard let view, let group else { return e.frame }
@@ -233,8 +212,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
     }
 
     private func displayedOffset(_ e: Element) -> CGFloat {
-        let id = ObjectIdentifier(e)
-        guard let l = layer(e), l.animation(forKey: "loom.tabGroup.transform") != nil, let shown = l.presentation()?.transform else { return offsets[id] ?? 0 }
+        guard let l = layer(e), l.animation(forKey: "loom.tabGroup.transform") != nil, let shown = l.presentation()?.transform else { return poses[ObjectIdentifier(e)].offset }
         return shown.m41 - e.style.offsetX * shown.m11
     }
 
@@ -244,46 +222,26 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
     }
 
     private func set(_ e: Element, offset: CGFloat?, scale: CGFloat?, transition: LoomSegmentsTransition, fromCenter: CGFloat? = nil) {
-        guard let view else { return }
-        let id = ObjectIdentifier(e)
-        let nextOffset = offset ?? offsets[id] ?? 0
-        let nextScale = scale ?? scales[id] ?? 1
-        guard fromCenter != nil || nextOffset != (offsets[id] ?? 0) || nextScale != (scales[id] ?? 1) else { return }
+        guard let view, poses.set(ObjectIdentifier(e), offset: offset, scale: scale) || fromCenter != nil else { return }
         let l = layer(e)
-        let previous = l.flatMap { layer -> CATransform3D? in
+        let previous = l.flatMap { layer -> LoomPluginTransform? in
             guard fromCenter == nil else { return nil }
             if layer.animation(forKey: "loom.tabGroup.transform") != nil, let shown = layer.presentation() {
                 return shown.transform
             }
             return layer.transform
         }
-        offsets[id] = nextOffset == 0 ? nil : nextOffset
-        scales[id] = nextScale == 1 ? nil : nextScale
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         view.refreshTransform(e)
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
         guard let l else { return }
         var from = previous ?? l.transform
         if let fromCenter {
             from.m41 += fromCenter - l.convert(l.bounds, to: host).midX
         }
         l.removeAnimation(forKey: "loom.tabGroup.transform")
-        guard !CATransform3DEqualToTransform(from, l.transform) else { return }
-        switch transition {
-        case .immediate:
-            break
-        case let .spring(d):
-            l.add(SegmentsLayer.spring("transform", from: NSValue(caTransform3D: from), to: NSValue(caTransform3D: l.transform), duration: d), forKey: "loom.tabGroup.transform")
-        case let .easeOut(d):
-            let a = CABasicAnimation(keyPath: "transform")
-            a.fromValue = NSValue(caTransform3D: from)
-            a.toValue = NSValue(caTransform3D: l.transform)
-            a.duration = d
-            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            a.isRemovedOnCompletion = true
-            l.add(a, forKey: "loom.tabGroup.transform")
-        }
+        guard LoomTransform3D(from) != LoomTransform3D(l.transform) else { return }
+        animate(l, "transform", from: NSValue(caTransform3D: from), to: NSValue(caTransform3D: l.transform), transition, forKey: "loom.tabGroup.transform")
     }
 
     private func updateItemFrames(transition: LoomSegmentsTransition, from centers: [String: CGFloat] = [:]) {
@@ -293,24 +251,15 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         let base = hostOrigin().x
         for (index, e) in items.enumerated() {
             let rest = restFrame(e)
-            restingCenters[ObjectIdentifier(e)] = rest.midX
             let target = state.itemCenter(index, width: rest.width, in: layout)
             set(e, offset: target - (rest.midX + base), scale: nil, transition: index == dragged ? .immediate : transition, fromCenter: centers[e.style.id])
             if index == dragged { updatePickupFrame() }
         }
-        restingScale = scale
+        poses.place(restingCenters(), pixelScale: scale)
     }
 
-    private func restingLayoutMoved() -> Bool {
-        scale != restingScale || items.contains { restingCenters[ObjectIdentifier($0)] != restFrame($0).midX }
-    }
-
-    private func itemIndex(at point: CGPoint) -> Int? {
-        guard !items.isEmpty else { return nil }
-        if state.allowsReordering {
-            return items.indices.min { abs(displayedCenter($0) - point.x) < abs(displayedCenter($1) - point.x) }
-        }
-        return layout.index(at: point)
+    private func restingCenters() -> [(item: ObjectIdentifier, center: CGFloat)] {
+        items.map { (ObjectIdentifier($0), restFrame($0).midX) }
     }
 
     func local(_ p: CGPoint) -> CGPoint? {
@@ -345,26 +294,24 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
 
     func beginSelection(at point: CGPoint, timestamp: TimeInterval) {
         _ = updateLensMode()
-        guard !settings.hidden, let index = itemIndex(at: point) else { return }
+        let layout = self.layout
+        guard !settings.hidden, let index = state.item(at: point, in: layout, shownCenter: displayedCenter) else { return }
         finishGesture()
         clearPickup()
-        let layout = self.layout
         let item = items[index]
         let center = state.allowsReordering ? displayedCenter(index) : layout.itemFrames[index].midX
-        let resting = restFrame(item).midX + hostOrigin().x + (offsets[ObjectIdentifier(item)] ?? 0)
+        let resting = restFrame(item).midX + hostOrigin().x + poses[ObjectIdentifier(item)].offset
         state.press(index, at: point, center: center, resting: resting, timestamp: timestamp, in: layout)
         if gesture?.heldPosition != nil {
             set(item, offset: center - restFrame(item).midX - hostOrigin().x, scale: nil, transition: .immediate)
         }
         if let window = view?.window {
-            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, self.gesture != nil, event.window === self.view?.window, event.keyCode == 53 else { return event }
+            escapeMonitor = LoomView.input.monitor([.keyDown]) { [weak self] event in
+                guard let self, self.gesture != nil, event.eventWindow === self.view?.window, event.keyCode == 53 else { return false }
                 self.cancelSelection(animated: true)
-                return nil
+                return true
             }
-            resignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
-                self?.cancelSelection(animated: true)
-            }
+            resignMonitor = LoomView.input.onKeyLoss(of: window) { [weak self] in self?.cancelSelection(animated: true) }
         }
         updateSelection(animated: true)
         if gesture != nil, state.stretches, !reduceMotion, let group, let layer = group.renderObject as? LoomLayer {
@@ -398,13 +345,9 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
     }
 
     func updateSelection(at point: CGPoint, timestamp: TimeInterval, updatesFrames: Bool = true) {
-        guard let start = gesture?.start else { return }
-        if state.stretches {
-            if reduceMotion {
-                resetElasticSelection()
-            } else {
-                updateElasticSelection(stretch: CGPoint(x: point.x - start.x, y: point.y - start.y))
-            }
+        guard gesture != nil else { return }
+        if let stretch = state.stretch(at: point) {
+            if reduceMotion { resetElasticSelection() } else { updateElasticSelection(stretch: stretch) }
         }
         switch state.drag(to: point, timestamp: timestamp, in: layout) {
         case .none:
@@ -417,7 +360,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
             guard updatesFrames, let source = gesture?.sourceIndex else { return }
             if started {
                 if !cursorPushed {
-                    NSCursor.closedHand.push()
+                    LoomGrabCursor.push()
                     cursorPushed = true
                 }
                 updateSelection(animated: false)
@@ -465,9 +408,8 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         }
         updateSelection(at: point, timestamp: LoomTabGroup.now(), updatesFrames: false)
         guard let drag = state.reorderGesture else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+        LoomLayerTransaction.begin(animated: false)
+        defer { LoomLayerTransaction.commit() }
         let source = drag.sourceIndex
         let destination = drag.destination
         let draggedId = items[source].style.id
@@ -513,20 +455,15 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
             }
             if previous.reordersTabs {
                 if cursorPushed {
-                    NSCursor.pop()
+                    LoomGrabCursor.pop()
                     cursorPushed = false
                 }
                 settlePickup(transition: transition)
             }
         }
-        if let escapeMonitor {
-            NSEvent.removeMonitor(escapeMonitor)
-            self.escapeMonitor = nil
-        }
-        if let resignObserver {
-            NotificationCenter.default.removeObserver(resignObserver)
-            self.resignObserver = nil
-        }
+        for monitor in [escapeMonitor, resignMonitor] { monitor?.cancel() }
+        escapeMonitor = nil
+        resignMonitor = nil
     }
 
     private func emit(_ name: String, _ args: [Value]) {
@@ -556,20 +493,12 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
 
     private func updateLens(transition: LoomSegmentsTransition) {
         guard group != nil else { return }
-        let hidesResting = state.reorderGesture != nil && !reduceMotion
         pill.isHidden = items.isEmpty
-        let lifted = isLifted
-        var frame: CGRect
-        if state.reorderGesture != nil, items.indices.contains(selectedIndex) {
-            let e = items[selectedIndex]
-            frame = layout.selectionFrame(over: restFrame(e), at: selectedIndex, offset: offsets[ObjectIdentifier(e)] ?? 0)
-        } else {
-            frame = layout.selectionFrame(at: state.shownPosition, lifted: lifted, nativeLens: lens != nil)
-            frame = frame.offsetBy(dx: -hostOrigin().x, dy: -hostOrigin().y)
+        let press = elasticLayer?.pressTransform.map { LoomGlassStretch(scaleX: $0.m11, scaleY: $0.m22, tx: $0.m41, ty: $0.m42) }
+        let look = state.pill(in: layout, nativeLens: lens != nil, reduceMotion: reduceMotion, origin: hostOrigin(), press: press) { index in
+            (restFrame(items[index]), poses[ObjectIdentifier(items[index])].offset)
         }
-        if state.stretches, lifted, let press = elasticLayer?.pressTransform {
-            frame = LoomTabGroupLayout.stretched(frame, by: LoomGlassStretch(scaleX: press.m11, scaleY: press.m22, tx: press.m41, ty: press.m42))
-        }
+        let frame = look.frame
         if let lens {
             let sources: [LoomLensSource] = state.reorderGesture != nil || pickupItem != nil ? [] : items.compactMap { e in
                 guard let l = layer(e), l.animation(forKey: "loom.tabGroup.transform") == nil else { return nil }
@@ -577,41 +506,33 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
                 return LoomLensSource(layer: l, frame: f, bounds: l.bounds, magnificationCenter: CGPoint(x: f.midX, y: f.midY))
             }
             lens.layoutHost(host.bounds)
-            lens.update(lensFrame: frame, progress: lifted ? 1 : 0, backingScale: scale, animation: lensAnimation(transition), restingBlurRadius: LoomTabGroup.restingBlurRadius, restingTint: tint, sources: sources)
-            fade(lens.root, to: hidesResting ? 0 : 1, transition: transition)
-            pill.opacity = 0
-            liftedPlate.opacity = 0
+            lens.update(lensFrame: frame, progress: look.isLifted ? 1 : 0, backingScale: scale, animation: lensAnimation(transition), restingBlurRadius: LoomTabGroup.restingBlurRadius, restingTint: tint, sources: sources)
+            fade(lens.root, to: Float(look.lens), transition: transition)
+            pill.opacity = Float(look.pill)
+            liftedPlate.opacity = Float(look.plate)
             return
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         pill.cornerRadius = frame.height / 2
         move(pill, to: frame, transition: transition)
         liftedPlate.cornerRadius = frame.height / 2
         move(liftedPlate, to: frame, transition: transition)
-        CATransaction.commit()
-        fade(pill, to: hidesResting ? 0 : 1, transition: transition)
-        fade(liftedPlate, to: lifted ? 1 : 0, transition: transition)
+        LoomLayerTransaction.commit()
+        fade(pill, to: Float(look.pill), transition: transition)
+        fade(liftedPlate, to: Float(look.plate), transition: transition)
     }
 
-    private func fade(_ l: CALayer, to opacity: Float, transition: LoomSegmentsTransition) {
+    private func fade(_ l: LoomPluginLayer, to opacity: Float, transition: LoomSegmentsTransition) {
         guard l.opacity != opacity else { return }
         let from = l.animation(forKey: "opacity") != nil ? (l.presentation()?.opacity ?? l.opacity) : l.opacity
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         l.opacity = opacity
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
         l.removeAnimation(forKey: "opacity")
-        guard transition.duration > 0 else { return }
-        let a = CABasicAnimation(keyPath: "opacity")
-        a.fromValue = from
-        a.toValue = opacity
-        a.duration = transition.duration
-        a.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        l.add(a, forKey: "opacity")
+        if transition.duration > 0 { animate(l, "opacity", from: from, to: opacity, .easeOut(transition.duration), forKey: "opacity") }
     }
 
-    private func move(_ l: CALayer, to frame: CGRect, transition: LoomSegmentsTransition) {
+    private func move(_ l: LoomPluginLayer, to frame: CGRect, transition: LoomSegmentsTransition) {
         guard l.position != frame.origin || l.bounds.size != frame.size else { return }
         let presented = l.presentation()
         let fromPosition = l.animation(forKey: "position") != nil ? (presented?.position ?? l.position) : l.position
@@ -622,21 +543,19 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         l.removeAnimation(forKey: "bounds")
         guard transition.duration > 0 else { return }
         if fromPosition != frame.origin {
-            l.add(animation("position", from: NSValue(point: fromPosition), to: NSValue(point: frame.origin), transition), forKey: "position")
+            animate(l, "position", from: NSValue(point: fromPosition), to: NSValue(point: frame.origin), transition, forKey: "position")
         }
         if fromBounds.size != frame.size {
-            l.add(animation("bounds", from: NSValue(rect: CGRect(origin: .zero, size: fromBounds.size)), to: NSValue(rect: l.bounds), transition), forKey: "bounds")
+            animate(l, "bounds", from: NSValue(rect: CGRect(origin: .zero, size: fromBounds.size)), to: NSValue(rect: l.bounds), transition, forKey: "bounds")
         }
     }
 
-    private func animation(_ key: String, from: Any, to: Any, _ transition: LoomSegmentsTransition) -> CAAnimation {
-        if case let .spring(d) = transition { return SegmentsLayer.spring(key, from: from, to: to, duration: d) }
-        let a = CABasicAnimation(keyPath: key)
-        a.fromValue = from
-        a.toValue = to
-        a.duration = transition.duration
-        a.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        return a
+    private func animate(_ l: LoomPluginLayer, _ keyPath: String, from: Any, to: Any, _ transition: LoomSegmentsTransition, forKey key: String) {
+        switch transition {
+        case .immediate: break
+        case let .spring(duration): l.add(SegmentsLayer.spring(keyPath, from: from, to: to, duration: duration), forKey: key)
+        case let .easeOut(duration): l.add(LoomCurve(kind: .timing("easeOut"), duration: duration, delay: 0).animation(keyPath: keyPath, from: from, to: to), forKey: key)
+        }
     }
 
     @discardableResult
@@ -646,8 +565,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         requestedLensMode = enabled
         finishGesture()
         clearPickup()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         if let lens {
             lens.reset()
             lens.root.removeFromSuperlayer()
@@ -658,7 +576,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
             host.addSublayer(lens.root)
             lens.layoutHost(host.bounds)
         }
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
         for e in items { set(e, offset: nil, scale: 1, transition: .immediate) }
         return true
     }
@@ -702,10 +620,9 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
             pickupLens.update(lensFrame: frame, progress: 1, backingScale: scale, animation: .immediate, restingBlurRadius: 0, restingTint: nil, sources: [])
         }
         if let pickupPlate {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+            LoomLayerTransaction.begin(animated: false)
             pickupPlate.frame = frame
-            CATransaction.commit()
+            LoomLayerTransaction.commit()
         }
     }
 
@@ -715,7 +632,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
             return
         }
         if let pickupLens, let frame = pickupLens.currentFrame {
-            pickupLens.update(lensFrame: frame.insetBy(dx: 10, dy: 8), progress: 0, backingScale: scale, animation: lensAnimation(transition), restingBlurRadius: 0, restingTint: nil, sources: [])
+            pickupLens.update(lensFrame: TabGroupPill.dropped(frame), progress: 0, backingScale: scale, animation: lensAnimation(transition), restingBlurRadius: 0, restingTint: nil, sources: [])
         }
         if let pickupPlate { fade(pickupPlate, to: 0, transition: transition) }
         let cleanup = DispatchWorkItem { [weak self] in self?.clearPickup() }

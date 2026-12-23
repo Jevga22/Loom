@@ -831,6 +831,111 @@ final class ListOpsCoreTests: XCTestCase {
         XCTAssertNil(byKey["conflictRows."])
     }
 
+    private func heightRow(_ id: Int) -> Value {
+        .record(["id": .int(id), "h": .int(20 + abs(id) % 7)])
+    }
+
+    private func heightList(_ ids: [Int]) throws -> (LoomRuntime, Element) {
+        let document = try LoomCompiler.compile("""
+        state rows = []
+        ScrollView {
+            List(spacing: 0) {
+                for row in rows key row.id { Text(row.id).frame(height: row.h) }.rowHeight(row.h)
+            }
+        }
+        """)
+        let runtime = LoomRuntime(document: document, initialState: ["rows": .list(ids.map(heightRow))], trust: .app)
+        LayoutEngine(measurer: FixedMeasurer()).layout(runtime.root, in: CGSize(width: 320, height: 480))
+        return (runtime, try XCTUnwrap(runtime.lazyForEaches.first))
+    }
+
+    func testBatchesOfScatteredEditsMatchOneEditAtATime() throws {
+        for seed in 0..<60 {
+            var random = ListDiffFuzzTests.Generator(state: UInt64(seed) &* 0x9e37_79b9_7f4a_7c15 &+ 1)
+            var rows: [(id: Int, element: Element?)] = (0..<(140 + random.next(300))).map { ($0, nil) }
+            var nextID = rows.count
+            let (runtime, list) = try heightList(rows.map(\.id))
+            for index in rows.indices where random.next(3) == 0 { rows[index].element = runtime.realize(list, row: index) }
+
+            var ops: [LoomListOp] = []
+            var removed: [(id: Int, element: Element?)] = []
+            func remove(at index: Int) {
+                removed.append(rows.remove(at: index))
+                ops.append(.remove(key: .int(removed[removed.count - 1].id), at: random.next(8) == 0 ? nil : index))
+            }
+            func insert(at index: Int) {
+                let returns = !removed.isEmpty && random.next(3) == 0
+                rows.insert(returns ? removed.remove(at: random.next(removed.count)) : (nextID, nil), at: index)
+                if !returns { nextID += 1 }
+                ops.append(.insert(at: index, record: heightRow(rows[index].id)))
+            }
+            let limit = rows.count / 2
+            while ops.count < limit {
+                let start = random.next(rows.count), step = 1 + random.next(12)
+                let count = Swift.min(1 + random.next(24), limit - ops.count)
+                switch random.next(8) {
+                case 0: for i in 0..<count where start - i * step >= 0 { remove(at: start - i * step) }
+                case 1: for i in 0..<count where start + i * step < rows.count { remove(at: start + i * step) }
+                case 2: for i in 0..<count where start + i * step <= rows.count { insert(at: start + i * step) }
+                case 3: for i in 0..<count where start - i * step >= 0 { insert(at: start - i * step) }
+                case 4: for _ in 0..<count { remove(at: random.next(rows.count)) }
+                case 5: for _ in 0..<count { insert(at: random.next(rows.count + 1)) }
+                case 6: for _ in 0..<count { insert(at: start) }
+                default:
+                    let to = random.next(rows.count)
+                    guard to != start else { continue }
+                    rows.insert(rows.remove(at: start), at: to)
+                    ops.append(.move(key: .int(rows[to].id), to: to, from: start))
+                }
+            }
+
+            XCTAssertTrue(runtime.applyListOps("rows", ops))
+            _ = runtime.flush()
+            XCTAssertTrue(list.offsetsValid, "seed \(seed)")
+            LayoutEngine(measurer: FixedMeasurer()).layout(runtime.root, in: CGSize(width: 320, height: 480))
+            XCTAssertEqual(runtime.value(of: "rows"), .list(rows.map { heightRow($0.id) }), "seed \(seed)")
+            let heights = rows.map { CGFloat(20 + $0.id % 7) }
+            XCTAssertEqual(list.rowHeights, heights, "seed \(seed)")
+            let elements = try XCTUnwrap(list.lazyRows), offsets = list.rowOffsets
+            guard elements.count == rows.count, offsets.count == rows.count else { return XCTFail("seed \(seed)") }
+            var offset: CGFloat = 0
+            for (index, row) in rows.enumerated() {
+                XCTAssertTrue(elements[index] === row.element, "seed \(seed) row \(index)")
+                if let element = row.element { XCTAssertEqual(element.locals.last, .int(index), "seed \(seed)") }
+                XCTAssertEqual(offsets[index], offset, "seed \(seed) row \(index)")
+                offset += heights[index]
+            }
+        }
+    }
+
+    func testScatteredInsertionsStopAtTheCollectionLimit() throws {
+        let ids = Array(1...(VM.collectionLimit - 2))
+        let (runtime, list) = try heightList(ids)
+        XCTAssertTrue(runtime.applyListOps("rows", (0..<4).map { .insert(at: 10 + $0 * 3, record: heightRow(-$0)) }))
+        _ = runtime.flush()
+        XCTAssertEqual(runtime.value(of: "rows"), .list((ids[..<10] + [0] + ids[10..<12] + [-1] + ids[12...]).map(heightRow)))
+        XCTAssertEqual(list.rowCount, VM.collectionLimit)
+    }
+
+    func testScatteredEditsOfALongListTakeAboutAsLongAsAPage() throws {
+        func seconds(_ edited: [Int]) throws -> Double {
+            let (runtime, list) = try heightList(Array(0..<VM.collectionLimit))
+            let removals = edited.reversed().map { LoomListOp.remove(key: .int($0), at: $0) }
+            let insertions = edited.map { LoomListOp.insert(at: $0, record: heightRow($0)) }
+            let started = ProcessInfo.processInfo.systemUptime
+            for ops in [removals, insertions] {
+                XCTAssertTrue(runtime.applyListOps("rows", ops))
+                _ = runtime.flush()
+            }
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            XCTAssertTrue(list.offsetsValid)
+            return elapsed
+        }
+        let limit = max(try seconds(Array(0..<(VM.collectionLimit / 4))) * 5, 0.5)
+        let scattered = Array(stride(from: 0, to: VM.collectionLimit, by: 4))
+        XCTAssertTrue(try (0..<3).contains { _ in try seconds(scattered) < limit }, "slower than \(limit) s")
+    }
+
     func testRuntimeKeyExtractorModesAndFieldSelectiveInvalidation() throws {
         let source = """
         state names: [string] = ["a", "b"]

@@ -269,6 +269,24 @@ final class SpoilerTests: XCTestCase {
         _ = window
     }
 
+    func testFreezeAndUnfreezeResumesLayerLocalTimeWithoutJumping() {
+        let layer = CALayer()
+        SpoilerDust.freeze(layer, true)
+        let pausedAt = layer.convertTime(CACurrentMediaTime(), from: nil)
+        XCTAssertEqual(layer.speed, 0)
+        Thread.sleep(forTimeInterval: 0.15)
+        XCTAssertEqual(layer.convertTime(CACurrentMediaTime(), from: nil), pausedAt, accuracy: 0.001)
+        let resumedWall = CACurrentMediaTime()
+        SpoilerDust.freeze(layer, false)
+        let resumedLocal = layer.convertTime(resumedWall, from: nil)
+        XCTAssertEqual(layer.speed, 1)
+        XCTAssertEqual(resumedLocal, pausedAt, accuracy: 0.03)
+        Thread.sleep(forTimeInterval: 0.08)
+        let advanced = layer.convertTime(CACurrentMediaTime(), from: nil) - resumedLocal
+        XCTAssertGreaterThan(advanced, 0.04)
+        XCTAssertLessThan(advanced, 0.2)
+    }
+
     func testShimmerMaskMatchesTextViewShimmer() throws {
         let (view, window) = try render("state on = true\nVStack { Text(\"Thinking\").mask(on ? \"shimmer\" : \"\") }")
         let e = try XCTUnwrap(text(view))

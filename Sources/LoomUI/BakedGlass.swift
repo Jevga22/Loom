@@ -37,7 +37,7 @@ enum LoomBakedGlass {
         let fill = CGColor.loomSRGB(red: key.fill[0], green: key.fill[1], blue: key.fill[2], alpha: key.fill[3])
         if key.shadow {
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 10, color: CGColor.loomSRGB(red: 0, green: 0, blue: 0, alpha: key.dark ? 0.32 : 0.13))
+            ctx.setShadow(offset: CGSize(width: 0, height: -LoomBakedGlassKey.shadowDrop), blur: LoomBakedGlassKey.shadowBlur, color: CGColor.loomSRGB(red: 0, green: 0, blue: 0, alpha: key.shadowAlpha))
             ctx.addPath(path)
             ctx.setFillColor(fill)
             ctx.fillPath()
@@ -55,16 +55,16 @@ enum LoomBakedGlass {
             ctx.setLineWidth(1)
             ctx.replacePathWithStrokedPath()
             ctx.clip()
-            let top = CGColor.loomSRGB(red: 1, green: 1, blue: 1, alpha: key.dark ? 0.22 : 0.9)
-            let bottom = CGColor.loomSRGB(red: 1, green: 1, blue: 1, alpha: key.dark ? 0.06 : 0.35)
+            let top = CGColor.loomSRGB(red: 1, green: 1, blue: 1, alpha: key.rimAlphas.top)
+            let bottom = CGColor.loomSRGB(red: 1, green: 1, blue: 1, alpha: key.rimAlphas.bottom)
             if let g = CGGradient(colorsSpace: LoomRasterSpace.sRGB, colors: [top, bottom] as CFArray, locations: [0, 1]) {
                 ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: rect.maxY), end: CGPoint(x: 0, y: rect.minY), options: [])
             }
             ctx.restoreGState()
             ctx.addPath(CGPath(roundedRect: rect.insetBy(dx: -0.25, dy: -0.25), cornerWidth: key.radius + 0.25, cornerHeight: key.radius + 0.25, transform: nil))
             ctx.setLineWidth(0.5)
-            let rim: CGFloat = key.dark ? 1 : 0
-            ctx.setStrokeColor(CGColor.loomSRGB(red: rim, green: rim, blue: rim, alpha: key.dark ? 0.08 : 0.05))
+            let line = key.hairline
+            ctx.setStrokeColor(CGColor.loomSRGB(red: line.white, green: line.white, blue: line.white, alpha: line.alpha))
             ctx.strokePath()
         }
         guard let image = ctx.makeImage() else { return nil }

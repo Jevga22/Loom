@@ -1,6 +1,32 @@
 import Foundation
 import LoomCore
 
+struct FireTimerPlayback {
+    struct Emitter {
+        let angle: CGFloat
+        let paused: Bool
+        let duration: Double?
+    }
+
+    let active: Bool
+    let running: Bool
+    let moving: Bool
+    let emitter: Emitter?
+
+    init(remaining: Double, timeout: Double, counting: Bool, visible: Bool, paused: Bool, hasEmitter: Bool) {
+        let ticking = counting && remaining > 0
+        active = visible && ticking
+        running = active && !paused
+        moving = running && !FireTimerTiming.holds(remaining, timeout: timeout)
+        if ticking, moving || hasEmitter {
+            let angle = FireTimerTiming.angle(FireTimerTiming.share(remaining, timeout: timeout))
+            emitter = Emitter(angle: angle, paused: paused, duration: moving ? remaining : nil)
+        } else {
+            emitter = nil
+        }
+    }
+}
+
 enum FireTimerPaintStep: Equatable {
     case none, queue
     case draw(shared: Bool)

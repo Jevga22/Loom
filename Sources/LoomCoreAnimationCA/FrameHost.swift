@@ -139,6 +139,30 @@ extension CALayer: LoomAnimatedLayer {
     }
 }
 
+public enum LoomAlphaFilter {
+    public static func morphology(_ radius: CGFloat) -> NSObject? {
+        CIFilter(name: radius < 0 ? "CIMorphologyMinimum" : "CIMorphologyMaximum", parameters: [kCIInputRadiusKey: abs(radius)])
+    }
+
+    static func gaussianBlur(_ radius: CGFloat, name: String? = nil) -> NSObject? {
+        let filter = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+        if let name { filter?.name = name }
+        return filter
+    }
+
+    public static func blur(_ radius: CGFloat) -> NSObject? { gaussianBlur(radius) }
+
+    public static func matrix(gain: CGFloat, bias: CGFloat, red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0) -> NSObject? {
+        let zero = CIVector(x: 0, y: 0, z: 0, w: 0)
+        return CIFilter(name: "CIColorMatrix", parameters: [
+            "inputRVector": zero, "inputGVector": zero, "inputBVector": zero,
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: gain), "inputBiasVector": CIVector(x: red, y: green, z: blue, w: bias)
+        ])
+    }
+
+    public static func clamp() -> NSObject? { CIFilter(name: "CIColorClamp") }
+}
+
 extension CALayer: LoomSampledLayer {
     public func setTranslation(_ value: Double, vertical: Bool) {
         setValue(value, forKeyPath: vertical ? "transform.translation.y" : "transform.translation.x")
@@ -188,6 +212,11 @@ public extension NSAppearance {
         if #available(macOS 10.14, *) { return bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
         return name == .vibrantDark
     }
+}
+
+public enum LoomSelectionColors {
+    public static var inactive: CGColor { NSColor.lightGray.cgColor }
+    public static var system: CGColor { NSColor.selectedTextBackgroundColor.cgColor }
 }
 
 extension CGColor {

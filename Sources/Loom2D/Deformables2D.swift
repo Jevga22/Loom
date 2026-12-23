@@ -2,10 +2,11 @@ import Foundation
 import LoomCore
 import LoomDeformables
 import LoomSIMD
+import LoomUI
 
 final class P2Deformable {
     weak var element: Element?
-    let layers = P2DeformableLayers()
+    let shape = LoomDeformableShape()
     let spec: Value
     let size: CGSize
     let drag: Bool
@@ -62,7 +63,7 @@ extension LoomPhysicsPlugin {
 
     func removeDeformable(_ index: Int) {
         let model = deformables.remove(at: index)
-        model.layers.remove(from: model.element)
+        model.shape.remove(opacity: model.element.map { Float($0.style.opacity) })
         if grabbedDeformable?.model === model { grabbedDeformable = nil }
     }
 
@@ -162,14 +163,14 @@ extension LoomPhysicsPlugin {
         guard !deformables.isEmpty else { return }
         let bounds = CGRect(x: CGFloat(min(a.x, b.x)), y: CGFloat(min(a.y, b.y)), width: CGFloat(abs(b.x - a.x)), height: CGFloat(abs(b.y - a.y)))
         for model in deformables {
-            if let id = model.element?.style.id, !id.isEmpty, model.layers.intersects(bounds) { result.append(id) }
+            if let id = model.element?.style.id, !id.isEmpty, model.shape.intersects(bounds) { result.append(id) }
         }
     }
 
     func hitDeformable(_ point: SIMD3<Float>) -> P2Deformable? {
         deformables.reversed().first { model in
             let p = CGPoint(x: CGFloat(point.x), y: CGFloat(point.y))
-            if model.body.kind == .soft, model.layers.contains(p) { return true }
+            if model.body.kind == .soft, model.shape.contains(p) { return true }
             let reach = model.body.radius + 7
             return model.body.positions.contains { simd_distance_squared($0, point) <= reach * reach }
         }

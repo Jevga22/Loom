@@ -503,7 +503,7 @@ public final class LoomDocumentModal: NSObject {
                 self?.morph = nil
             })
         morph = Self.host.morph(request)
-        if morph == nil {
+        if LoomDocumentModalCandidatePolicy.shouldRestoreLiveContainer(morphStarted: morph != nil) {
             restoreContainer(rootView.containerHost)
         }
     }
@@ -557,7 +557,7 @@ public final class LoomDocumentModal: NSObject {
         applySize(plan.layoutName("initial"), rootView.bounds.size)
         layerMotion = plan["layer"]?.asDouble
         let morphSourceView = plan["source"] == .bool(true) ? morphCandidate() : nil
-        let sourceRegion = morphSourceView == nil && plan["region"] == .bool(true) ? morphRegionCandidate() : nil
+        let sourceRegion = LoomDocumentModalCandidatePolicy.shouldSelectRegion(hasSourceView: morphSourceView != nil, regionPlanEnabled: plan["region"] == .bool(true)) ? morphRegionCandidate() : nil
         let morphStaticSource = plan["snapshot"] == .bool(true) ? morphSnapshot ?? Self.host.snapshot() : nil
         rootView.onParentResize = { [weak self] size in self?.applySize(plan.layoutName("resize"), size) }
 
@@ -608,22 +608,25 @@ public final class LoomDocumentModal: NSObject {
         }
         revealBackground()
         if animated {
-            let morphs = morphSourceView != nil || morphStaticSource != nil || sourceRegion != nil
+            let morphs = LoomDocumentModalCandidatePolicy.shouldMorph(hasSource: morphSourceView != nil, hasSnapshot: morphStaticSource != nil, hasRegion: sourceRegion != nil)
             let motion = Self.styled("enterSheet", [.string(kind), .bool(traits.fullScreen),
                 .bool(!morphs && plan["ordinary"] == .bool(true)), .bool(traits.visualEffect), appear.planSource, Self.rectValue(presentedContainer.frame)])
             background.play("present", [motion["body"]!, layerMotion.map(Value.double) ?? .null], moving: [.chrome, .box]) { [weak self] in
-                guard let self, !self.isClosing else { return }
+                guard let self, LoomDocumentModalCandidatePolicy.shouldDeliverDidAppear(isClosing: self.isClosing) else { return }
                 self.content?.modalDidAppear(true)
             }
         }
-        if morph != nil {
-            if let morphSourceView {
-                holdSource(morphSourceView)
-            } else if let onHold = sourceRegion?.onHold {
+        switch LoomDocumentModalCandidatePolicy.postMorphHold(morphStarted: morph != nil, hasSourceView: morphSourceView != nil, hasRegionHold: sourceRegion?.onHold != nil) {
+        case .sourceView:
+            if let morphSourceView { holdSource(morphSourceView) }
+        case .region:
+            if let onHold = sourceRegion?.onHold {
                 releaseHold = { onHold(false) }
                 heldRegionLands = sourceRegion?.landingLayer != nil
                 onHold(true)
             }
+        case .none:
+            break
         }
     }
 
@@ -648,25 +651,9 @@ public final class LoomDocumentModal: NSObject {
     }
 
     private static func hideSource(_ view: NSView) -> () -> Void {
-        let hidden = view.isHidden
-        let opacity = view.layer?.opacity
-        let visibility = LoomDocumentModalHoldVisibility.decide(hostsVisualEffect: hostsVisualEffect(view), hidden: hidden, opacity: opacity)
-        switch visibility {
-        case .hideView: view.isHidden = true
-        case .zeroOpacity: view.layer?.opacity = 0
-        }
-        (view as? LoomMorphHoldObserving)?.morphHoldDidChange(true)
-        return { [weak view] in
-            switch visibility {
-            case let .hideView(restoreHidden): view?.isHidden = restoreHidden
-            case let .zeroOpacity(restoreOpacity): if let restoreOpacity { view?.layer?.opacity = restoreOpacity }
-            }
-            (view as? LoomMorphHoldObserving)?.morphHoldDidChange(false)
-        }
-    }
-
-    private static func hostsVisualEffect(_ view: NSView) -> Bool {
-        view is NSVisualEffectView || view.subviews.contains(where: hostsVisualEffect)
+        let hold = ModalSourceHold<NSView>()
+        hold.hold(view)
+        return hold.release
     }
 
     private static var monitors: [ObjectIdentifier: Any] = [:]

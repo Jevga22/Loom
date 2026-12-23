@@ -297,14 +297,12 @@ final class StandardLibraryTests: XCTestCase {
         }
     }
 
-    #if !canImport(Darwin)
     func testSizesUnderAKilobyteNameBytesInTheLocale() throws {
         for (locale, size, expected) in [("en_US", "0", "0 bytes"), ("en_US", "1", "1 byte"), ("en_US", "512", "512 bytes"), ("en_US", "512.5", "512.5 bytes"), ("ru_RU", "2", "2 байта"), ("ru_RU", "102", "102 байта"), ("ru_RU", "512", "512 байт")] {
             let text = try eval("formatFileSize(\(size))", env: FixedEnvironment(locale: locale, timeZoneSeconds: 0)).asString
             XCTAssertEqual(text?.replacingOccurrences(of: "\u{A0}", with: " "), expected, "\(locale) \(size)")
         }
     }
-    #endif
 
     func testFormatFileSizeAndFormatDuration() throws {
         let en = FixedEnvironment(locale: "en_US", timeZoneSeconds: 0)
@@ -318,6 +316,7 @@ final class StandardLibraryTests: XCTestCase {
                 let f = MeasurementFormatter()
                 f.locale = env.loomLocale
                 f.unitOptions = .providedUnit
+                f.unitStyle = exponent == 0 ? .long : .medium
                 f.numberFormatter.maximumFractionDigits = 1
                 return f.string(from: Measurement(value: value / pow(1000, Double(exponent)), unit: units[exponent]))
             }

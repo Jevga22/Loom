@@ -106,8 +106,8 @@ public final class LoomMenuPresenter {
 
     public static let topPanelOverlap = LoomMenuPlacement.topPanelOverlap
     public static let topPanelDrop = LoomMenuPlacement.topPanelDrop
-    public static let submenuDelay: Double = 0.157
-    public static let submenuCancelDelay: Double = 0.1
+    public static let submenuDelay: Double = LoomMenuSubtree.openDelay
+    public static let submenuCancelDelay: Double = LoomMenuSubtree.closeDelay
     public static let searchReset: Double = 0.3
     public static let hoverDelay: Double = 0.5
 

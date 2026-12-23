@@ -9,14 +9,8 @@ struct LazyEdit: Equatable {
     static let realignBudget = 64
     private static let discardQueue = DispatchQueue(label: "loom.discard", qos: .utility)
 
-    private final class Discarded {
-        var items: [Value]
-        init(_ items: [Value]) { self.items = items }
-    }
-
     static func discard(_ items: [Value]) {
-        let box = Discarded(items)
-        DispatchQueue.main.async { discardQueue.async { box.items = [] } }
+        discardQueue.async { withExtendedLifetime(items) {} }
     }
 
     @inline(__always)

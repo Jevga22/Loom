@@ -87,6 +87,9 @@ public enum LoomLocaleFormatters {
     private static var percentFormatters: [PercentKey: NumberFormatter] = [:]
     private static var separators: [Locale: Separators] = [:]
     private static var calendars: [TimeZone: Calendar] = [:]
+    #if os(Linux)
+    private static var zoneFiles: [String: Bool] = [:]
+    #endif
 
     private static func cached<Key: Hashable, Entry>(_ table: inout [Key: Entry], _ key: Key, _ make: () -> Entry) -> Entry {
         if let existing = table[key] { return existing }
@@ -111,10 +114,20 @@ public enum LoomLocaleFormatters {
     static func formatterZone(_ zone: TimeZone, at date: Date) -> TimeZone {
         #if os(Windows)
         return TimeZone(secondsFromGMT: zone.secondsFromGMT(for: date)) ?? LoomDate.utc
+        #elseif os(Linux)
+        return hasFile(zone) ? zone : TimeZone(secondsFromGMT: zone.secondsFromGMT(for: date)) ?? LoomDate.utc
         #else
         return zone
         #endif
     }
+
+    #if os(Linux)
+    private static func hasFile(_ zone: TimeZone) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cached(&zoneFiles, zone.identifier) { FileManager.default.fileExists(atPath: "/usr/share/zoneinfo/" + zone.identifier) }
+    }
+    #endif
 
     private static let templateLetters = Set("GyYuUQqMLwWdDFgEecabBhHKkjJmsSAzZOvVXx ',-./:".utf8)
 

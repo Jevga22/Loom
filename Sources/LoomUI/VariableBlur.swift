@@ -92,26 +92,21 @@ struct LoomAlphaMorphology {
         self.value = value
         self.tint = tint
         self.limit = limit
-        var chain: [NSObject] = []
-        if plan.radius != 0 {
-            guard let f = LoomAlphaFilter.morphology(plan.radius) else { return nil }
-            chain.append(f)
-        }
-        if plan.blur > 0 {
-            guard let f = LoomAlphaFilter.blur(plan.blur) else { return nil }
-            chain.append(f)
-        }
-        if let ramp = plan.threshold {
-            guard let threshold = LoomAlphaFilter.matrix(gain: ramp.gain, bias: ramp.bias), let clamp = LoomAlphaFilter.clamp() else { return nil }
-            chain += [threshold, clamp]
-        }
-        guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
-              let components = tint.converted(to: space, intent: .defaultIntent, options: nil)?.components,
-              components.count == 4 else { return nil }
-        let tintMatrix = plan.tintMatrix(alpha: components[3])
-        guard let color = LoomAlphaFilter.matrix(gain: tintMatrix.gain, bias: tintMatrix.bias, red: components[0], green: components[1], blue: components[2]) else { return nil }
-        chain.append(color)
+        guard let chain = plan.filters(tint: {
+            guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
+            return tint.converted(to: space, intent: .defaultIntent, options: nil)?.components
+        }, make: Self.filter) else { return nil }
         filters = chain
+    }
+
+    private static func filter(_ stage: AlphaMorphologyPlan.Stage) -> NSObject? {
+        switch stage {
+        case let .morphology(radius): return LoomAlphaFilter.morphology(radius)
+        case let .blur(radius): return LoomAlphaFilter.blur(radius)
+        case let .matrix(gain, bias, red, green, blue):
+            return LoomAlphaFilter.matrix(gain: gain, bias: bias, red: red, green: green, blue: blue)
+        case .clamp: return LoomAlphaFilter.clamp()
+        }
     }
 }
 

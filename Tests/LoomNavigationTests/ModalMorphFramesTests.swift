@@ -1,4 +1,5 @@
 import LoomCore
+import LoomGeometry
 import LoomCoreAnimation
 import LoomGeometry
 @testable import LoomNavigation

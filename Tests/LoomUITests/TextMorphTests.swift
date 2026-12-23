@@ -3,7 +3,7 @@ import CoreText
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
-@testable import LoomUI
+@_spi(LoomBench) @testable import LoomUI
 
 final class TextMorphTests: XCTestCase {
     override func tearDown() {
@@ -156,6 +156,21 @@ final class TextMorphTests: XCTestCase {
         }
         XCTAssertNil(l.morph)
         XCTAssertTrue(l.hasGlyphs)
+    }
+
+    func testAReplayedMorphEndsOnTheSceneClock() throws {
+        TextLayer.reducesMotion = { false }
+        SnapshotReplay.begin(7)
+        defer { SnapshotReplay.end() }
+        let v = try view("18 selected")
+        v.runtime.set("t", .string("19 selected"))
+        v.updateNow()
+        let l = try layer(v)
+        let total = try XCTUnwrap(l.morph).total
+        RunLoop.main.run(until: Date().addingTimeInterval(total + 0.4))
+        XCTAssertNotNil(l.morph)
+        SnapshotReplay.advance(total + 0.01)
+        XCTAssertNil(l.morph)
     }
 
     func testUnchangedTextAndOtherTransitionsDoNotMorph() throws {

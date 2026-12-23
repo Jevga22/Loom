@@ -326,15 +326,8 @@ final class LoomAccessibilityElement: NSAccessibilityElement {
 
     override func accessibilityPerformAction(_ action: NSAccessibility.Action) {
         if scrollArea, let view, let element {
-            if element.kind == .hscroll {
-                let page = max(1, element.frame.width - 24)
-                if action == Self.pageLeftAction { view.scrollAxis(element, to: element.scrollOffset.x - page, animated: true) }
-                if action == Self.pageRightAction { view.scrollAxis(element, to: element.scrollOffset.x + page, animated: true) }
-            } else {
-                let page = element.pageDistance
-                if action == Self.pageUpAction { view.scrollAxis(element, to: element.scrollOffset.y - page, animated: true) }
-                if action == Self.pageDownAction { view.scrollAxis(element, to: element.scrollOffset.y + page, animated: true) }
-            }
+            let pages: [NSAccessibility.Action: LoomScrollPage] = [Self.pageLeftAction: .left, Self.pageRightAction: .right, Self.pageUpAction: .up, Self.pageDownAction: .down]
+            if let offset = pages[action].flatMap(element.scrollOffset(turning:)) { view.scrollAxis(element, to: offset, animated: true) }
             return
         }
         guard exposesRowProxyActions, let view = view, let element = element else { return }

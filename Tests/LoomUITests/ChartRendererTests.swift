@@ -758,4 +758,16 @@ final class ChartRendererTests: XCTestCase {
         }
         XCTAssertFalse(layer.isAnimating)
     }
+
+    func testALongErrorMessageIsCutInsteadOfSqueezed() throws {
+        let view = try mount("""
+        Chart(type: .line, series: [], x: [], error: "The statistics of this channel are not available yet, please come back in a few days").height(200).id("chart")
+        """, state: [:], size: NSSize(width: 300, height: 200))
+        let chart = try XCTUnwrap(view.element(id: "chart")?.renderObject as? ChartLayer)
+        let message = try XCTUnwrap(chart.sublayers?.first { !$0.isHidden && $0.contents != nil })
+        let picture = message.contents as! CGImage
+        XCTAssertLessThanOrEqual(message.frame.width, chart.bounds.width - 32)
+        XCTAssertEqual(CGFloat(picture.width) / message.contentsScale, message.frame.width, accuracy: 1)
+        XCTAssertEqual(message.frame.midX, chart.bounds.midX, accuracy: 1)
+    }
 }

@@ -1526,7 +1526,7 @@ public enum VM {
             if forms.count >= 3 {
                 idx = n10 == 1 && n100 != 11 ? 0 : (n10 >= 2 && n10 <= 4 && !(n100 >= 12 && n100 <= 14) ? 1 : 2)
             } else {
-                idx = n == 1 ? 0 : forms.count - 1
+                idx = n.magnitude == 1 ? 0 : forms.count - 1
             }
             let form = forms[idx].text
             let formBytes = form.utf8.count
@@ -1546,13 +1546,19 @@ public enum VM {
         case .first: return a0.asList?.first ?? .null
         case .last: return a0.asList?.last ?? .null
         case .sum:
-            guard let list = a0.asList else { return .int(0) }
             if args.count > 1 {
+                let items: [Value]
+                switch a0 {
+                case let .list(values): items = values
+                case let .record(entries): items = entries.map { entryShape.make(.string($0.key), $0.value) }
+                default: return .int(0)
+                }
                 let site = LoomFieldSite.make(a1.text)
                 var result: Value = .int(0)
-                for value in list { result = binary(.add, result, field(value, site)) }
+                for value in items { result = binary(.add, result, field(value, site)) }
                 return result
             }
+            guard let list = a0.asList else { return .int(0) }
             var total = 0
             for index in list.indices {
                 if case let .int(integer) = list[index] {

@@ -109,6 +109,19 @@ final class DragTests: XCTestCase {
         }
     }
 
+    func testAControlThatCannotChangeLeavesThePressToTheViewAroundOrBehindIt() throws {
+        let start = CGPoint(x: 100, y: 100), end = CGPoint(x: 120, y: 100)
+        let handlers = ".frame(width: 200, height: 200).onTap { emit(\"tap\") }.onDrag { emit(\"drag\", ended) }"
+        for control in ["StepSlider(value: 1, steps: [\"S\", \"M\", \"L\"])", "Slider(0.5).onTap { emit(\"slider\") }", "Slider(0.5).onChange {}.disabled(true)"] {
+            let view = "\(control).frame(width: 200, height: 200)"
+            for source in ["VStack { \(view) }\(handlers)", "ZStack { Rect()\(handlers); \(view) }"] {
+                let screen = try open(source)
+                XCTAssertEqual(drag(screen, start), ["tap"], source)
+                XCTAssertEqual(drag(screen, start, end), ["drag false", "drag true"], source)
+            }
+        }
+    }
+
     func testATooltipStaysAwayDuringADrag() throws {
         let screen = try open("""
         Rect().frame(width: 200, height: 200).tooltip("Tip").onTap { emit("tap") }.onDrag { emit("drag") }

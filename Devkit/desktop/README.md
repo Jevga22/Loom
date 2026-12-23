@@ -34,7 +34,7 @@ The moving `mask("shimmer")`, `mask("pending")` and `mask("thinking")` fade a vi
 
 ## Blur
 
-`.blur(radius)` softens text, icons, shapes, paths and stacks. The host draws the view into a small bitmap, blurs it and keeps it while nothing in it changes. A view that contains a shadow, an emoji, glass, a `.blend(...)`, or a picture that is not the blurred view itself is drawn sharp, and a changed radius is not animated.
+`.blur(radius)` softens text, icons, shapes, paths, pictures and stacks. The host draws the view into a small bitmap, blurs it and keeps it while nothing in it changes. A view that contains an emoji, an inner shadow, glass or a `.blend(...)` is drawn sharp, and a changed radius is not animated.
 
 ## Telegram screens
 
@@ -214,6 +214,12 @@ A click and the Enter or Space key activate the icon, the middle button is the s
 ## Windows location, camera and microphone
 
 `Platform.current.location` finds one place through `Geolocator`. A request asks Windows for access first, and cancelling it stops the search. An altitude, heading or speed that Windows doesn't know is left out. `Platform.current.capturePermissions` reads and asks for access to the camera and the microphone through `AppCapability`. When this Windows can't answer, the access counts as granted, as `WindowsCapturePermissions` decides. LoomDesktop doesn't open the camera itself.
+
+## Windows notifications
+
+LoomDesktop installs `WindowsNotificationCenter` as `Platform.current.notifications`. The Rust host shows, lists and removes toasts through WinRT. `WindowsPlatform.install(app:name:)` writes the app ID and its display name to `HKCU\Software\Classes\AppUserModelId`, so a program without an installer can show toasts under its own name. Clicks, buttons and replies arrive on the main thread while the program runs, from the popup and from the notification center. Windows hides a popup that is replaced on screen and does not show an unchanged toast again, so the host removes the old toast before it shows the new one.
+
+Set `LOOM_NOTIFICATION_SMOKE=1` to run `NotificationTests` against real toasts on an unlocked Windows 11 desktop. The test posts them and answers through UI Automation, without keys or the mouse. It also opens the notification center, so leave the desktop alone until it finishes. `LOOM_NOTIFICATION_SHOT` names a PNG file for a picture of the first toast.
 
 ## Linux file panels and notifications
 

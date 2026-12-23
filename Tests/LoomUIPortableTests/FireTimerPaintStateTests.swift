@@ -3,6 +3,37 @@ import LoomCore
 import XCTest
 
 final class FireTimerPaintStateTests: XCTestCase {
+    func testEmitterWaitsForMotionAndStopsAtExpiry() {
+        for remaining in [0.0, -1, .nan, 100] {
+            let plan = FireTimerPlayback(remaining: remaining, timeout: 100, counting: true, visible: true, paused: false, hasEmitter: false)
+            XCTAssertNil(plan.emitter)
+            XCTAssertFalse(plan.moving)
+        }
+        let stopped = FireTimerPlayback(remaining: 0, timeout: 100, counting: true, visible: true, paused: false, hasEmitter: true)
+        XCTAssertNil(stopped.emitter)
+        let infinite = FireTimerPlayback(remaining: .infinity, timeout: 100, counting: false, visible: true, paused: false, hasEmitter: true)
+        XCTAssertNil(infinite.emitter)
+    }
+
+    func testEmitterPauseAndVisibilityPreserveTheHead() throws {
+        func playback(visible: Bool, paused: Bool) -> FireTimerPlayback {
+            FireTimerPlayback(remaining: 30, timeout: 60, counting: true, visible: visible, paused: paused, hasEmitter: true)
+        }
+        let paused = playback(visible: true, paused: true)
+        XCTAssertTrue(paused.active)
+        XCTAssertFalse(paused.running)
+        let frozen = try XCTUnwrap(paused.emitter)
+        XCTAssertTrue(frozen.paused)
+        XCTAssertNil(frozen.duration)
+        let hidden = playback(visible: false, paused: false)
+        XCTAssertFalse(hidden.active)
+        XCTAssertNil(hidden.emitter?.duration)
+        let resumed = try XCTUnwrap(playback(visible: true, paused: false).emitter)
+        XCTAssertEqual(resumed.angle, .pi / 2, accuracy: 1e-9)
+        XCTAssertEqual(resumed.angle, frozen.angle)
+        XCTAssertEqual(resumed.duration, 30)
+    }
+
     private typealias State = FireTimerPaintState<[CGFloat]>
 
     private let red: [CGFloat] = [1, 0, 0, 1]

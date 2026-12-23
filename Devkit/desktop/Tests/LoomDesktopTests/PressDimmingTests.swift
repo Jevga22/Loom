@@ -48,7 +48,7 @@ final class PressDimmingTests: XCTestCase {
     }
 
     func testControlsAndFieldsDoNotDim() throws {
-        for control in ["Toggle(value: true).onTap {}", "Slider(value: $level)", "StepSlider(value: 1, steps: [\"S\", \"M\", \"L\"])", "Segments(titles: [\"A\", \"B\"], binding: $step)", "TextField(\"Name\", text: $name)"] {
+        for control in ["Toggle(value: true).onTap {}", "Slider(value: $level)", "StepSlider(value: 1, steps: [\"S\", \"M\", \"L\"]).onChange {}", "Segments(titles: [\"A\", \"B\"], binding: $step)", "TextField(\"Name\", text: $name)"] {
             let screen = try open("state level = 0.5\nstate step = 0\nstate name = \"\"\nZStack { \(control).frame(width: 160, height: 40) }.fillWidth().fillHeight()")
             let e = try XCTUnwrap(screen.hit(point, Screen.interactive)?.element, control)
             XCTAssertFalse(PressScales.dims(e), control)

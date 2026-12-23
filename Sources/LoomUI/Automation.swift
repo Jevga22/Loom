@@ -144,12 +144,7 @@ extension LoomView {
 
     @_spi(LoomTools) public func snapshotImage(scale: CGFloat, drawsNativeControls: Bool = false, space: CGColorSpace = LoomRasterSpace.sRGB) -> CGImage? {
         let size = bounds.size
-        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0, scale.isFinite, scale > 0 else { return nil }
-        let scale = min(scale, 8192 / size.width, 8192 / size.height, (16_777_216 / (size.width * size.height)).squareRoot())
-        let width = (size.width * scale).rounded(.down)
-        let height = (size.height * scale).rounded(.down)
-        guard (1...8192).contains(width), (1...8192).contains(height), width * height <= 16_777_216 else { return nil }
-        let w = Int(width), h = Int(height)
+        guard let (w, h, scale) = AutomationSnapshotPlan.viewPixels(size: size, scale: scale) else { return nil }
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.setFillColor(theme.color(nil, default: "background"))
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
@@ -235,15 +230,11 @@ extension LoomView {
         func visit(_ layer: CALayer) {
             guard let sublayers = layer.sublayers else { return }
             sublayers.forEach(visit)
-            guard sublayers.contains(where: { $0.zPosition != 0 }) else { return }
-            let ordered = sublayers.enumerated().sorted { a, b in
-                a.element.zPosition != b.element.zPosition ? a.element.zPosition < b.element.zPosition : a.offset < b.offset
-            }.map(\.element)
-            guard ordered != sublayers else { return }
+            guard let order = AutomationSnapshotPlan.changedOrder(zPositions: sublayers.map { Double($0.zPosition) }) else { return }
             changed.append((layer, sublayers))
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            layer.sublayers = ordered
+            layer.sublayers = order.map { sublayers[$0] }
             CATransaction.commit()
         }
         visit(root)

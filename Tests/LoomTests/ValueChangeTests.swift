@@ -177,6 +177,27 @@ final class ValueChangeTests: XCTestCase {
         XCTAssertEqual(rt.value(of: "log"), .list([.list([.string("user"), .int(2)])]))
     }
 
+    func testWatchersOfASelectionRunInDocumentOrder() throws {
+        let rt = try runtime("""
+        state selected = 1
+        state other = 1
+        state log = []
+        VStack {
+            for row in [1, 2] key row {
+                Text("a").onChange(of: selected == row) { log.append("a" + row) }
+                Text("b").onChange(of: selected == row) { log.append("b" + row) }
+                Text("c").onChange(of: selected == row) { log.append("c" + row) }
+                Text("d").onChange(of: other == row) { log.append("d" + row) }
+                Text("e").onChange(of: other == row) { log.append("e" + row) }
+            }
+        }
+        """)
+        rt.set("other", .int(2))
+        rt.set("selected", .int(2))
+        _ = rt.flush()
+        XCTAssertEqual(rt.value(of: "log"), .list(["a1", "b1", "c1", "a2", "b2", "c2", "d1", "e1", "d2", "e2"].map(Value.string)))
+    }
+
     func testAValueThatChangesWithTheEnvironmentAsksForAnUpdate() throws {
         final class Delegate: LoomRuntimeDelegate {
             var flushes = 0
@@ -195,5 +216,31 @@ final class ValueChangeTests: XCTestCase {
         XCTAssertGreaterThan(delegate.flushes, 0)
         _ = rt.flush()
         XCTAssertEqual(rt.value(of: "runs"), .int(1))
+    }
+
+    func testRowsThatAppearInAnUpdateDoNotRunTheirBlocks() throws {
+        let rt = try runtime("""
+        state messages = [["id": "a", "status": "sent"]]
+        state newest = 0
+        state log = []
+        VStack {
+            for message, index in messages key message.id {
+                Text(message.status)
+                    .onChange(of: message.status) { log.append([message.id, oldValue, newValue]) }
+                    .onChange(of: index) { log.append([message.id, oldValue, newValue]) }
+                    .onChange(of: index == newest) { log.append([message.id, newValue]) }
+            }
+        }
+        """)
+        func message(_ id: String) -> Value { .record(["id": .string(id), "status": .string("sending")]) }
+        func log(after ops: [LoomListOp]) -> String? {
+            XCTAssertTrue(rt.applyListOps("messages", ops))
+            _ = rt.flush()
+            return rt.value(of: "log")?.text
+        }
+        let sent: [String: Value] = ["status": .string("sent")]
+        XCTAssertEqual(log(after: [.insert(at: 1, record: message("b")), .patch(key: .string("b"), fields: sent)]), "[]")
+        XCTAssertEqual(log(after: [.insert(at: 2, record: message("c")), .remove(key: .string("a"))]), "[[b, 1, 0], [b, true]]")
+        XCTAssertEqual(log(after: [.patch(key: .string("c"), fields: sent)]), "[[b, 1, 0], [b, true], [c, sending, sent]]")
     }
 }

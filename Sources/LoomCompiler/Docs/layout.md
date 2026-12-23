@@ -128,6 +128,8 @@ A bare percentage such as `frame(width: 50%, height: 20)` also works. A comment 
 
 `align(.leading)` (`alignment`) for a stack's cross axis. `HStack(alignment: .firstBaseline)` lines up the first text baseline of every child, including the text inside a one-line `TextField`, so a label and the field it introduces share a baseline at any font size; a view without text uses its bottom edge.
 
+A view that takes its height from the row, such as a `Divider` or a `fillHeight()` bar, spans the row.
+
 A one-line `TextField` stays aligned with its label when its top and bottom margins differ.
 
 ### alignSelf

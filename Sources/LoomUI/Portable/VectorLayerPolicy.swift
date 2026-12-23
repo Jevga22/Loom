@@ -47,6 +47,11 @@ struct VectorDrawnState<Key: Equatable> {
     private(set) var key: Key?
     private(set) var strokeStyle = ""
 
+    init(key: Key? = nil, strokeStyle: String = "") {
+        self.key = key
+        self.strokeStyle = strokeStyle
+    }
+
     func rebuildsLayers(for key: Key, strokeStyle: String, shown: Bool, resized: Bool) -> Bool {
         resized || self.key != key || !shown || self.strokeStyle != strokeStyle
     }

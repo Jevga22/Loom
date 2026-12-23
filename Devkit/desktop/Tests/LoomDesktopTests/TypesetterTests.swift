@@ -93,6 +93,19 @@ final class TypesetterTests: XCTestCase {
         XCTAssertGreaterThan(block("one\ntwo", width: 300, limit: 1).widths[0], block("one").widths[0])
     }
 
+    func testLinesJoinedInOneRowAreMeasuredAsTheyAreDrawn() {
+        let text = "Mara\n\nTy\noffice"
+        for truncation in [Typesetter.Truncation.middle, .start] {
+            let whole = block(text, truncation)
+            XCTAssertEqual(whole.lines, 1)
+            XCTAssertEqual(whole.widths[0], Double(whole.size.width), accuracy: 1, "\(truncation)")
+            for width in stride(from: whole.widths[0] - 8, to: whole.widths[0], by: 1) {
+                let made = block(text, width: width, truncation)
+                XCTAssertLessThanOrEqual(made.widths[0], width + 0.5, "\(truncation) \(width)")
+            }
+        }
+    }
+
     func testBalancedLinesAreCloserInWidth() {
         let text = "Balanced titles do not leave one word alone"
         let width = block(text).widths[0] * 0.8

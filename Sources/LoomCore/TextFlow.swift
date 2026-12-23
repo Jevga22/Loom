@@ -29,6 +29,7 @@ extension LoomFlowBreaking {
         var high = width
         while high - low > 1 {
             let middle = floor((low + high) / 2)
+            guard middle > low else { break }
             if lines(middle, stopAfter: target) > target { low = middle } else { high = middle }
         }
         return high

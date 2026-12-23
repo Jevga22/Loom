@@ -10,6 +10,7 @@ extension Painter {
         swells = swells.filter { $0.value.element != nil }
         segmented = segmented.filter { $0.value.element != nil }
         lenses = lenses.filter { $0.value.element != nil }
+        segmentStrips = segmentStrips.filter { $0.value.element != nil }
     }
 
     func glassFill(_ e: Element, _ look: GlassLook, _ c: Canvas, _ resting: Affine, _ bounds: CGRect, _ radii: Radii, _ shown: Shown?, _ ink: Ink?, gradient: Gradient?, border: Double, borderInk: Ink) {
@@ -27,7 +28,7 @@ extension Painter {
         let fields = backdrop.fields ?? [:]
         guard backdrop.asString == "glass" || fields["material"]?.text == "glass" || fields["tint"] != nil,
               let (vector, node, inner) = outline(e, c, bounds) else { return }
-        let coat = panel(fields)
+        let coat = GlassLook.isBaked(backdrop) ? (fill: BakedGlass(backdrop, palette, size: bounds.size).inside, line: nil) : panel(fields)
         loom_path_begin()
         inner.trace(vector, node)
         loom_path_fill(coat.fill.faded(c.alpha).packed, e.style.fillRule == "evenOdd")
@@ -198,7 +199,7 @@ extension Painter {
         if let control = glassControl(e) {
             return control.model.layout.pillFrames.map { $0.offsetBy(dx: control.origin.x, dy: control.origin.y) }
         }
-        return Painter.segmentFrames(e, type)
+        return segmentsLayout(e).slots
     }
 
     func liveLens(_ e: Element) -> LensGlass? {

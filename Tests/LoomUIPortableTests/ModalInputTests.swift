@@ -64,4 +64,24 @@ final class ModalInputTests: XCTestCase {
         XCTAssertEqual(calls.count, 3)
         for input in [LoomDocumentModal.Input.press, .escape, .enter, .key] { XCTAssertFalse(Handlers().consumes(input, composing: false)) }
     }
+
+    func testAPressOutsideCountsOnlyWhenItStartsAndEndsOutside() {
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 100), container = CGRect(x: 30, y: 30, width: 40, height: 40)
+        let outside = CGPoint(x: 10, y: 10), inside = CGPoint(x: 50, y: 50), beyond = CGPoint(x: 120, y: 10)
+        func closes(_ start: CGPoint, _ end: CGPoint, accepts: Bool = true) -> Bool {
+            var press = ModalOutsidePress()
+            press.begin(accepts, at: start, bounds: bounds, container: container)
+            return press.end(at: end, bounds: bounds, container: container)
+        }
+        XCTAssertTrue(closes(outside, outside))
+        XCTAssertFalse(closes(outside, inside))
+        XCTAssertFalse(closes(inside, outside))
+        XCTAssertFalse(closes(outside, beyond))
+        XCTAssertFalse(closes(beyond, outside))
+        XCTAssertFalse(closes(outside, outside, accepts: false))
+        var press = ModalOutsidePress()
+        press.begin(true, at: outside, bounds: bounds, container: container)
+        XCTAssertFalse(press.end(at: inside, bounds: bounds, container: container))
+        XCTAssertFalse(press.end(at: outside, bounds: bounds, container: container))
+    }
 }

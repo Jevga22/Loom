@@ -71,6 +71,23 @@ final class TextFlowTests: XCTestCase {
         XCTAssertEqual(empty.size, CGSize(width: 0, height: 16))
     }
 
+    func testBalancedTextIsFoundInABoxOfAnyWidth() {
+        let text = "one two three four five six", breaker = breaker(text)
+        func lines(_ width: CGFloat) -> Int {
+            var start = 0, lines = 0
+            while start < text.count {
+                start += breaker.count(at: start, width: width)
+                lines += 1
+            }
+            return lines
+        }
+        for tenths in 300...2800 {
+            let width = CGFloat(tenths) / 10, balanced = breaker.balancedWidth(width)
+            XCTAssertLessThanOrEqual(balanced, width)
+            XCTAssertEqual(lines(balanced), lines(width), "\(width) -> \(balanced)")
+        }
+    }
+
     func testTheLastLineShortensLikeCoreText() {
         XCTAssertEqual(last("one two three", width: 55, .end).shown, "one…")
         XCTAssertEqual(last("one two three", width: 55, .end).cut, 3..<13)

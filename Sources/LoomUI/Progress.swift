@@ -195,58 +195,23 @@ enum RadialRaster {
         ctx.saveGState()
         if alpha < 1 { ctx.setAlpha(alpha) }
         around(ctx, d, scale: scale)
-        switch g {
-        case .none, .impossible:
+        switch RadialGlyphDrawing(g, diameter: d, ringInnerRadius: RadialProgressGlyphGeometry.ringInnerRadius(diameter: d, lineWidth: p.lineWidth, twist: p.twist), hasCancelIcon: p.cancelIcon != nil) {
+        case .none:
             break
-        case .success:
-            let check = RadialProgressCheckmark(diameter: d)
+        case let .strokes(lines, width):
             ctx.setBlendMode(blend)
             ctx.setStrokeColor(p.foreground)
-            ctx.setLineWidth(check.lineWidth)
+            ctx.setLineWidth(width)
             ctx.setLineCap(.round)
             ctx.setLineJoin(.round)
-            ctx.setMiterLimit(10)
-            ctx.move(to: check.tip.cgPoint)
-            ctx.addLine(to: check.corner.cgPoint)
-            ctx.addLine(to: check.start.cgPoint)
-            ctx.strokePath()
-        case .fetching:
-            if let image = p.cancelIcon {
-                iconImage(ctx, image, in: p.focus(image), blend: blend)
-            } else {
-                ctx.setBlendMode(blend)
-                let cross = RadialProgressGlyphGeometry.cross(diameter: d, ringInnerRadius: RadialProgressGlyphGeometry.ringInnerRadius(diameter: d, lineWidth: p.lineWidth, twist: p.twist))
-                ctx.setStrokeColor(p.foreground)
-                ctx.setLineWidth(cross.lineWidth)
-                ctx.setLineCap(.round)
-                ctx.move(to: cross.first.from.cgPoint)
-                ctx.addLine(to: cross.first.to.cgPoint)
-                ctx.strokePath()
-                ctx.move(to: cross.second.from.cgPoint)
-                ctx.addLine(to: cross.second.to.cgPoint)
+            for line in lines {
+                ctx.addLines(between: line.map(\.cgPoint))
                 ctx.strokePath()
             }
-        case .remote:
-            let arrow = RadialProgressGlyphGeometry.arrow(diameter: d)
-            ctx.saveGState()
-            ctx.setBlendMode(blend)
-            ctx.setStrokeColor(p.foreground)
-            ctx.setLineWidth(arrow.lineWidth)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            ctx.move(to: arrow.stem.from.cgPoint)
-            ctx.addLine(to: arrow.stem.to.cgPoint)
-            ctx.strokePath()
-            ctx.move(to: arrow.first.from.cgPoint)
-            ctx.addLine(to: arrow.first.to.cgPoint)
-            ctx.addLine(to: arrow.second.from.cgPoint)
-            ctx.strokePath()
-            ctx.restoreGState()
-        case .play:
+        case let .play(origin, scale):
             ctx.setFillColor(p.foreground)
             ctx.setBlendMode(blend)
-            let size = RadialProgressPlayShape.size, scale = RadialProgressPlayShape.scale(diameter: d)
-            let origin = RadialProgressPlayShape.origin(diameter: d)
+            let size = RadialProgressPlayShape.size
             ctx.translateBy(x: origin.x, y: origin.y)
             if scale != 1 {
                 ctx.translateBy(x: size.width / 2, y: size.height / 2)
@@ -263,6 +228,8 @@ enum RadialRaster {
             ctx.fillPath()
         case let .icon(name):
             if let image = icon(name) { iconImage(ctx, image, in: p.focus(image), blend: blend) }
+        case .cancelIcon:
+            if let image = p.cancelIcon { iconImage(ctx, image, in: p.focus(image), blend: blend) }
         }
         ctx.restoreGState()
     }
@@ -338,11 +305,10 @@ final class RadialProgressLayer: LoomLayer {
     let arc = RadialPartLayer()
     let cut = RadialPartLayer()
     var model = RadialProgressModel()
-    var paint: RadialPaint?
-    var configured = false
+    private var requests = RadialRequests<RadialPaint>()
+    var paint: RadialPaint? { requests.paint }
     var images: ((String) -> CGImage?)?
     var appliedRotation: RadialSpin?
-    var lastKey: [AnyHashable] = []
     var horizon: CFTimeInterval = 0
     var box = CGRect.zero
     private weak var ticker: RadialTicker?
@@ -369,11 +335,9 @@ final class RadialProgressLayer: LoomLayer {
 
     func reset() {
         stopTicking()
-        configured = false
+        requests = RadialRequests()
         model = RadialProgressModel()
-        paint = nil
         appliedRotation = nil
-        lastKey = []
         horizon = 0
         box = .zero
         for l in [body, arc, cut] {
@@ -390,27 +354,18 @@ final class RadialProgressLayer: LoomLayer {
         let s = e.style
         images = theme.images
         model.finishRingFadeOnUpdate = s.finishRingFadeOnUpdate
-        let state = RadialState(glyph: RadialGlyph(s.text, icon: s.image), progress: CGFloat(max(0, min(1, s.progress ?? s.value))), force: s.force)
-        apply(state, glyphKey: [s.text, s.image], paint: makePaint(s, theme: theme, diameter: bounds.width), animated: s.animated, updateID: s.progressUpdateID)
+        let state = RadialState(s.text, icon: s.image, progress: s.progress ?? s.value, force: s.force)
+        apply(state, named: [s.text, s.image], paint: makePaint(s, theme: theme, diameter: bounds.width), animated: s.animated, updateID: s.progressUpdateID)
     }
 
-    func apply(_ state: RadialState, glyphKey: [AnyHashable], paint next: RadialPaint, animated: Bool, updateID: Int? = nil) {
-        var key: [AnyHashable] = glyphKey + [AnyHashable(Double(state.progress)), AnyHashable(state.force)]
-        if let updateID { key.append(updateID) }
-        let paintChanged = next != paint
-        if configured && key == lastKey && !paintChanged { return }
+    func apply(_ state: RadialState, named names: [String], paint next: RadialPaint, animated: Bool, updateID: Int? = nil) {
+        let change = requests.apply(state, named: names, updateID: updateID, paint: next, animated: animated)
+        guard change != .none else { return }
         model.lineWidth = next.lineWidth
         model.twist = next.twist
         model.clockwise = next.clockwise
         model.hasCancelIcon = next.cancelIcon != nil
-        paint = next
-        if configured && key == lastKey {
-            update(model.state, animated: false, relayout: true)
-            return
-        }
-        lastKey = key
-        update(state, animated: configured && animated)
-        configured = true
+        if case let .show(animated) = change { update(state, animated: animated) } else { update(model.state, animated: false, relayout: true) }
     }
 
     func makePaint(_ s: ElementStyle, theme: LoomTheme, diameter: CGFloat) -> RadialPaint {
@@ -419,10 +374,10 @@ final class RadialProgressLayer: LoomLayer {
     }
 
     override func layoutContent() {
-        guard configured, var p = paint, p.diameter != bounds.width || p.scale != max(1, contentsScale) else { return }
+        guard requests.isConfigured, var p = paint, p.diameter != bounds.width || p.scale != max(1, contentsScale) else { return }
         p.diameter = bounds.width
         p.scale = max(1, contentsScale)
-        paint = p
+        requests.paint = p
         update(model.state, animated: false, relayout: true)
     }
 
@@ -444,8 +399,8 @@ final class RadialProgressLayer: LoomLayer {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
         }
-        let frame = CGRect(x: 0, y: 0, width: p.diameter, height: p.diameter)
-        if frame != box || relayout {
+        let frame = RadialProgressPresentationPolicy.layerFrame(diameter: p.diameter)
+        if RadialProgressPresentationPolicy.needsLayerReset(frame: frame, currentBox: box, relayout: relayout) {
             box = frame
             for l in [body, arc, cut] {
                 l.contentsScale = p.scale
@@ -489,15 +444,17 @@ final class RadialProgressLayer: LoomLayer {
     func draw(at time: CFTimeInterval) {
         guard let p = paint else { return }
         let f = model.frame(at: time)
-        let resting = time >= horizon
+        let resting = RadialProgressPresentationPolicy.isResting(time: time, horizon: horizon)
         func show(_ layer: RadialPartLayer, _ part: RadialRaster.Part) {
-            guard layer.part != part else { return }
-            let first = layer.part == nil
-            layer.part = part
-            if resting || first || !layer.drawn {
-                layer.drawn = !(resting || first)
-                layer.contents = RadialRaster.image(p, part, cached: resting || first, icon: { [images] in images?($0) })
-            } else {
+            switch RadialProgressPresentationPolicy.partDisplayDecision(isSamePart: layer.part == part, isFirst: layer.part == nil,
+                                                                       resting: resting, wasDrawn: layer.drawn) {
+            case .skip: return
+            case let .renderImmediate(cached, nextDrawn):
+                layer.part = part
+                layer.drawn = nextDrawn
+                layer.contents = RadialRaster.image(p, part, cached: cached, icon: { [images] in images?($0) })
+            case .setNeedsDisplay:
+                layer.part = part
                 layer.setNeedsDisplay()
             }
         }
@@ -579,7 +536,7 @@ final class RadialProgressLayer: LoomLayer {
     }
 
     func reviveRotation() {
-        guard configured, let p = paint, appliedRotation != nil else { return }
+        guard requests.isConfigured, let p = paint, appliedRotation != nil else { return }
         applyRotation(model.frames(from: now()), to: p.cutout ? cut : arc)
     }
 
@@ -753,7 +710,7 @@ public final class LoomRadialProgressLayer: CALayer {
         if ring.frame != bounds { ring.frame = bounds }
         if ring.contentsScale != scale { ring.contentsScale = scale }
         let paint = RadialPaint(diameter: diameter, scale: scale, imageScale: props.imageScale, background: props.background, foreground: props.foreground, lineWidth: props.lineWidth, twist: props.twist, clockwise: props.clockwise, cutout: props.cutout, cancelIcon: props.cancelIcon, iconOffset: props.iconOffset, badge: props.badge)
-        ring.apply(RadialState(glyph: RadialGlyph(props.kind, icon: props.icon), progress: CGFloat(max(0, min(1, props.progress))), force: props.force), glyphKey: [props.kind, props.icon], paint: paint, animated: animated)
+        ring.apply(RadialState(props.kind, icon: props.icon, progress: props.progress, force: props.force), named: [props.kind, props.icon], paint: paint, animated: animated)
     }
 
     public func frameViewMovedToWindow() {

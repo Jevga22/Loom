@@ -206,6 +206,30 @@ final class CompilerSymbolScanTests: XCTestCase {
         }
     }
 
+    func testHoverFollowsFunctionParametersIntoAnExpressionBody() throws {
+        let source = """
+        state width: int = 1
+        func area(width: int, height: int) = width * height
+        func scaled(height: int) -> int = height * width
+        Text(str(width))
+        """
+        let text = source as NSString
+        let data = LoomCompletionData()
+        for (reference, declaration, signature) in [
+            ("width * height", "width: int, height", "let width: int"),
+            ("height\nfunc", "height: int) = width", "let height: int"),
+            ("height * width", "height: int) ->", "let height: int"),
+            ("width\nText", "width: int = 1", "state width: int"),
+            ("width))", "width: int = 1", "state width: int"),
+        ] {
+            let use = text.range(of: reference).location
+            let definition = text.range(of: declaration).location
+            let hover = try XCTUnwrap(LoomCompletion.documentation(source, at: use + 1, data: data), reference)
+            XCTAssertEqual(hover.doc.signature, signature, reference)
+            XCTAssertEqual(hover.doc.sourceLocation, .document(NSRange(location: definition, length: hover.range.length)), reference)
+        }
+    }
+
     func testLocalVisibilityAcrossCompletedNestedSiblingAndOpenScopes() throws {
         let source = """
         state entries: [string] = ["A"]
@@ -239,6 +263,58 @@ final class CompilerSymbolScanTests: XCTestCase {
         XCTAssertEqual(visible("afterSibling"), ["outer"])
         XCTAssertEqual(visible("atEnd"), ["unfinished"])
         XCTAssertEqual(try XCTUnwrap(symbols.locals.first { $0.name == "unfinished" }).scopeEnd, text.length)
+    }
+
+    func testFunctionParametersAreVisibleOnlyInTheirExpression() {
+        let source = """
+        import kit from "./kit.loom"
+        func area(width: int, height) -> kit.Size = kit.size(width, inExpression)
+
+        func caption(card: kit.Card, limit: int?) -> [kit.Card]? =
+            limit > 3 ? card : onTheNextLine
+        func open(value) = max(value,
+        func next(other) { return afterOpenCall }
+        func empty() = withoutParameters
+        Text(afterBodies)
+        """
+        let symbols = DocumentSymbols.scan(source)
+        let text = source as NSString
+        func visible(at offset: Int) -> [String] {
+            symbols.localsInScope(at: offset).map { symbols.localDoc($0).signature }
+        }
+        let expressionEnd = NSMaxRange(text.range(of: "inExpression)"))
+        XCTAssertEqual(visible(at: expressionEnd), ["let width: int", "let height"])
+        XCTAssertEqual(visible(at: expressionEnd + 1), [])
+        for (marker, signatures) in [
+            ("inExpression", ["let width: int", "let height"]), ("onTheNextLine", ["let card: kit.Card", "let limit: int?"]),
+            ("afterOpenCall", ["let other"]), ("withoutParameters", []), ("afterBodies", []),
+        ] {
+            XCTAssertEqual(visible(at: text.range(of: marker).location), signatures, marker)
+        }
+    }
+
+    func testFunctionParametersAreOfferedWhileTheExpressionIsTyped() {
+        var data = LoomCompletionData()
+        data.enableDocumentSymbolCaching()
+        let typed = [
+            ("", "width"), ("wid", "width"), ("width * ", "height"), ("width * hei", "height"), ("max(width, ", "height"), ("shop.cart.size(width, ", "height"),
+            ("[width, hei", "height"), ("\"\\(wid", "width"), ("map(range(width), row => row * hei", "height"), ("width > 8 ? width : hei", "height"),
+        ]
+        for header in ["func area(width, height) = ", "func area(width, height) =\n    ", "func area(width, height) -> [string: int]? = "] {
+            for (code, parameter) in typed {
+                for rest in ["", "\n\nfunc twice(value) = value * 2\nText(str(twice(4)))"] {
+                    let start = "import shop\n" + header + code
+                    let items = LoomCompletion.complete(start + rest, cursor: start.utf16.count, data: data).items
+                    XCTAssertEqual(items.first { $0.label == parameter }?.signature, "let \(parameter)", start + rest)
+                }
+            }
+        }
+    }
+
+    func testComparingAFunctionParameterOffersTheCasesOfItsEnum() {
+        let source = "enum Tab { all, unread }\nfunc isUnread(tab: Tab) = tab == ."
+        let items = LoomCompletion.complete(source, cursor: source.utf16.count, data: LoomCompletionData()).items
+        XCTAssertEqual(items.map(\.label), ["all", "unread"])
     }
 
     func testPreludeEntriesScanTypedAndNestedDefaultParameters() {

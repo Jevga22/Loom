@@ -19,13 +19,7 @@ public enum SpoilerDust {
     static let revealDuration: Double = 0.2
 
     static let speckle: CGImage? = {
-        let alpha: [UInt8] = [73, 230, 230, 73, 230, 255, 255, 230, 230, 255, 255, 231, 74, 231, 228, 74]
-        let gray: [UInt8] = [255, 254, 254, 255, 254, 255, 255, 254, 254, 255, 255, 254, 255, 254, 255, 255]
-        var data = [UInt8](repeating: 0, count: 32)
-        for i in 0..<16 {
-            data[i * 2] = gray[i]
-            data[i * 2 + 1] = alpha[i]
-        }
+        let data = SpoilerDustPlan.specklePixels()
         guard let space = CGColorSpace(name: CGColorSpace.genericGrayGamma2_2), let provider = CGDataProvider(data: Data(data) as CFData) else { return nil }
         return CGImage(width: 4, height: 4, bitsPerComponent: 8, bitsPerPixel: 16, bytesPerRow: 8, space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }()
@@ -78,18 +72,17 @@ public enum SpoilerDust {
     }
 
     public static func update(_ layer: CAEmitterLayer, rect: CGRect, color: CGColor) {
-        let word = CGRect(origin: .zero, size: rect.size).insetBy(dx: 2, dy: 2)
-        let area = word.isNull ? 0 : Float(word.width * word.height)
-        update(layer, rect: rect, color: color, wordRects: [word.isNull ? .zero : word], birthRate: min(100000, area * 0.35))
+        let planned = SpoilerDustPlan.wordUpdate(for: rect)
+        update(layer, rect: rect, color: color, wordRects: [planned.wordRect], birthRate: planned.birthRate)
     }
 
     public static func update(_ layer: CAEmitterLayer, rect: CGRect, color: CGColor, wordRects: [CGRect], birthRate: Float) {
         if layer.frame != rect { layer.frame = rect }
         layer.setValue(wordRects.map(NSValue.init(rect:)), forKey: "emitterRects")
-        let radius = max(rect.width, rect.height)
+        let attractor = SpoilerDustPlan.attractor(for: rect.size)
         if layer.value(forKey: "emitterBehaviors") != nil {
-            layer.setValue(radius, forKeyPath: "emitterBehaviors.fingerAttractor.radius")
-            layer.setValue(radius * -0.5, forKeyPath: "emitterBehaviors.fingerAttractor.falloff")
+            layer.setValue(attractor.radius, forKeyPath: "emitterBehaviors.fingerAttractor.radius")
+            layer.setValue(attractor.falloff, forKeyPath: "emitterBehaviors.fingerAttractor.falloff")
         }
         if let cell = layer.emitterCells?.first {
             cell.color = color
@@ -99,17 +92,24 @@ public enum SpoilerDust {
     }
 
     public static func freeze(_ layer: CALayer, _ frozen: Bool) {
-        guard frozen != (layer.speed == 0) else { return }
-        if frozen {
-            let paused = layer.convertTime(CACurrentMediaTime(), from: nil)
-            layer.speed = 0
-            layer.timeOffset = paused
-        } else {
-            let paused = layer.timeOffset
-            layer.speed = 1
-            layer.timeOffset = 0
-            layer.beginTime = 0
-            layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - paused
+        guard let step = SpoilerDustPlan.freezeStep(
+            frozen: frozen,
+            currentlyFrozen: layer.speed == 0,
+            currentLocalTime: layer.convertTime(CACurrentMediaTime(), from: nil),
+            currentOffset: layer.timeOffset
+        ) else { return }
+        switch step {
+        case let .pause(speed, timeOffset):
+            layer.speed = speed
+            layer.timeOffset = timeOffset
+        case let .resetBeforeResume(pausedOffset, speed, timeOffset, beginTime):
+            layer.speed = speed
+            layer.timeOffset = timeOffset
+            layer.beginTime = beginTime
+            layer.beginTime = SpoilerDustPlan.resumedBeginTime(
+                localTimeAfterReset: layer.convertTime(CACurrentMediaTime(), from: nil),
+                pausedOffset: pausedOffset
+            )
         }
     }
 
@@ -134,7 +134,7 @@ final class LoomShimmerMask: CAGradientLayer {
         colors = [LoomTheme.rgb(0, LoomTextShimmer.rest), LoomTheme.rgb(0), LoomTheme.rgb(0, LoomTextShimmer.rest)]
         startPoint = CGPoint(x: 0, y: 0.5)
         endPoint = CGPoint(x: 1, y: 0.5)
-        locations = [0, 0.15, 0.3]
+        locations = SpoilerDustPlan.shimmerInitialLocations.map(NSNumber.init(value:))
     }
 
     override init(layer: Any) {
@@ -148,8 +148,8 @@ final class LoomShimmerMask: CAGradientLayer {
     func startIfNeeded() {
         guard animation(forKey: LoomShimmerMask.animationKey) == nil else { return }
         let a = CABasicAnimation(keyPath: "locations")
-        a.fromValue = [-0.6, -0.3, 0.0]
-        a.toValue = [1.0, 1.3, 1.6]
+        a.fromValue = SpoilerDustPlan.shimmerFromLocations
+        a.toValue = SpoilerDustPlan.shimmerToLocations
         a.duration = LoomTextShimmer.duration
         a.repeatCount = .infinity
         a.isRemovedOnCompletion = false
@@ -275,13 +275,13 @@ public final class LoomMediaDustLayer: LoomEmitterLayer {
         emitterSize = size
         emitterPosition = CGPoint(x: size.width / 2, y: size.height / 2)
         let density: Float = mode == .stationary ? 0.016 : 0.02
-        cell.birthRate = min(100000, Float(size.width * size.height) * density, cap.map { $0 / cell.lifetime } ?? .infinity)
+        cell.birthRate = SpoilerDustPlan.mediaBirthRate(size: size, density: density, cap: cap, lifetime: cell.lifetime)
         emitterCells = [cell]
         if mode == .moving {
             holes.frame = CGRect(origin: .zero, size: size)
-            let radius = max(size.width, size.height)
-            setValue(radius, forKeyPath: "emitterBehaviors.fingerAttractor.radius")
-            setValue(radius * -0.5, forKeyPath: "emitterBehaviors.fingerAttractor.falloff")
+            let attractor = SpoilerDustPlan.attractor(for: size)
+            setValue(attractor.radius, forKeyPath: "emitterBehaviors.fingerAttractor.radius")
+            setValue(attractor.falloff, forKeyPath: "emitterBehaviors.fingerAttractor.falloff")
             holeSignature = []
             if animatedFor == nil, size.width > 0 { wander(size) }
         }

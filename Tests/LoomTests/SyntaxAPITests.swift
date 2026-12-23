@@ -490,6 +490,18 @@ final class SyntaxAPITests: XCTestCase {
         XCTAssertEqual(LoomSyntax.range(source, line: 2, column: 99), NSRange(location: 31, length: 1))
     }
 
+    func testDiagnosticsFindNamesAfterStringsThatBeginWithAModifier() throws {
+        for line in [#"Text(join(["🏻", "🏼", "🏽"], missing))"#, "Text(\"\\(1)\u{FE0F}\u{20E3}\").id(missing)"] {
+            let source = "VStack {\n\(line)\n}"
+            let diagnostic = try XCTUnwrap(LoomSyntax.diagnose(source, prelude: nil))
+            let expected = (source as NSString).range(of: "missing")
+            XCTAssertEqual(diagnostic.range, expected, line)
+            XCTAssertEqual(LoomSyntax.diagnosticRanges(source, locations: [(1, 1), (diagnostic.line, diagnostic.column)]).last, expected, line)
+            let excerpt = try XCTUnwrap(CompileError.excerpt(source, line: diagnostic.line, column: diagnostic.column))
+            XCTAssertEqual(excerpt, "2 | \(line)\n  | " + String(repeating: " ", count: diagnostic.column - 1) + "^", line)
+        }
+    }
+
     func testDiagnosticsSelectCompleteIdentifiersAndUnexpectedGraphemes() throws {
         let values = ["missing_total", "_total", "@total", "cafe\u{301}_3", "🤔", "👩🏽‍💻", "value123"]
         for value in values {

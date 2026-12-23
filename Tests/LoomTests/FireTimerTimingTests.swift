@@ -2,6 +2,15 @@ import XCTest
 import LoomCore
 
 final class FireTimerTimingTests: XCTestCase {
+    func testPaletteStepUsesOnlyAdjacentRGBComponents() {
+        let a = SIMD4<Double>(0, 0, 0, 1)
+        let b = SIMD4<Double>(0.25, 0.5, 0.125, 0)
+        XCTAssertEqual(FireTimerBlend([]).perSecondStep, 0)
+        XCTAssertEqual(FireTimerBlend([a]).perSecondStep, 0)
+        XCTAssertEqual(FireTimerBlend([a, nil, b]).perSecondStep, 0)
+        XCTAssertEqual(FireTimerBlend([a, b, a]).perSecondStep, 1)
+    }
+
     func testSparksSurviveTimesThatNoIntegerHolds() {
         let geometry = FireTimerGeometry.make(CGSize(width: 40, height: 40), lineWidth: 2)
         for timeout in [1e17, 1e18, 1e30, 1e300, .greatestFiniteMagnitude, .infinity, .nan] {

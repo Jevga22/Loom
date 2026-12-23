@@ -3,17 +3,8 @@ import CoreText
 import LoomCore
 
 struct LoomGlyphAtlas {
-    struct Glyph {
-        let location: Int
-        let line: Int
-        let ink: CGPoint
-        let frame: CGRect
-        let cell: CGRect
-        let style: Int
-    }
-
     let image: CGImage
-    let glyphs: [Glyph]
+    let glyphs: [TextMorphGlyph]
     let at: CGPoint
 
     static let side = 4096
@@ -143,11 +134,11 @@ struct LoomGlyphAtlas {
         }
         guard let image = bitmap.makeImage() else { return .failed }
         let w = CGFloat(width), hh = CGFloat(height)
-        var glyphs: [Glyph] = []
+        var glyphs: [TextMorphGlyph] = []
         glyphs.reserveCapacity(clusters.count)
         for (k, c) in clusters.enumerated() {
             let cell = cells[k]
-            glyphs.append(Glyph(
+            glyphs.append(TextMorphGlyph(
                 location: c.location,
                 line: c.line,
                 ink: c.ink,

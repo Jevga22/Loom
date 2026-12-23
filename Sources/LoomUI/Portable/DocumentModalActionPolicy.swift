@@ -91,12 +91,3 @@ public enum LoomDocumentModalDismissAction: Equatable {
         !oldRect.isEmpty
     }
 }
-
-public enum LoomDocumentModalHoldVisibility: Equatable {
-    case hideView(restoreHidden: Bool)
-    case zeroOpacity(restoreOpacity: Float?)
-
-    public static func decide(hostsVisualEffect: Bool, hidden: Bool, opacity: Float?) -> Self {
-        hostsVisualEffect ? .hideView(restoreHidden: hidden) : .zeroOpacity(restoreOpacity: opacity)
-    }
-}

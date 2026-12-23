@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 import LoomGame
 import LoomUI
@@ -35,14 +35,14 @@ final class LoomGame2D {
         var clip: String?
         var flip: Bool?
         var playing: Bool
-        let layer: CALayer
+        let layer: LoomPluginLayer
         var shown: Int32 = -1
         var shownFlip = false
         var shownAtlas = false
     }
 
     struct Chunk {
-        let layer: CALayer
+        let layer: LoomPluginLayer
         var drawn = false
         var attached = false
         var lastSeen = 0
@@ -60,7 +60,7 @@ final class LoomGame2D {
         var category: UInt32
         var mask: UInt32
         var friction: Float
-        let root: CALayer
+        let root: LoomPluginLayer
         var atlasKeys: [String]
         var chunks: [Int: Chunk] = [:]
         var bodies: [Int32]
@@ -173,11 +173,10 @@ extension LoomPhysicsPlugin {
     func applyCameraConfig(_ v: Value?) {
         let g = game
         guard let v, v != .null else {
-            if g.camera != nil, let layer = container?.renderObject as? CALayer {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                layer.sublayerTransform = CATransform3DIdentity
-                CATransaction.commit()
+            if g.camera != nil, let layer = container?.renderObject as? LoomPluginLayer {
+                LoomLayerTransaction.begin(animated: false)
+                layer.sublayerTransform = LoomPluginLayerPose.identity
+                LoomLayerTransaction.commit()
             }
             g.camera = nil
             return
@@ -281,7 +280,7 @@ extension LoomPhysicsPlugin {
     }
 
     func applyCamera(_ alpha: Float) {
-        guard let cam = game.camera, let c = container, let layer = c.renderObject as? CALayer else { return }
+        guard let cam = game.camera, let c = container, let layer = c.renderObject as? LoomPluginLayer else { return }
         if !game.rig.started, let p = cameraTargetPoint() {
             game.rig.viewHalf = cameraViewHalf(cam)
             game.rig.reset(to: SIMD3(Float(p.x), Float(p.y), 0))
@@ -295,12 +294,12 @@ extension LoomPhysicsPlugin {
         game.cameraSizeShown = containerSize
         game.cameraZoomShown = z
         let w = containerSize.width, h = containerSize.height
-        var t = CATransform3DMakeScale(z, z, 1)
-        t = CATransform3DConcat(t, CATransform3DMakeTranslation(-z * (snapped.x - w / 2), -z * (snapped.y - h / 2), 0))
-        let wasDisabled = CATransaction.disableActions()
-        CATransaction.setDisableActions(true)
+        let offset = CGPoint(x: -z * (snapped.x - w / 2), y: -z * (snapped.y - h / 2))
+        let t = LoomPluginLayerPose.scale(x: z, y: z, movedBy: offset)
+        let wasDisabled = LoomLayerTransaction.actionsDisabled
+        LoomLayerTransaction.disableActions()
         layer.sublayerTransform = t
-        CATransaction.setDisableActions(wasDisabled)
+        LoomLayerTransaction.actionsDisabled = wasDisabled
     }
 
     func contentPoint(_ q: CGPoint) -> CGPoint {
@@ -417,7 +416,7 @@ extension LoomPhysicsPlugin {
         guard let parsed = LoomGameValues.spriteSheet(r["sheet"]) else { return false }
         if view?.effectBudget != nil, !admitsSprite(parsed.sheet, parsed.pixels) { return false }
         let atlas = registerAtlas(parsed.sheet.image, pixels: parsed.pixels)
-        let layer = CALayer()
+        let layer = LoomPlainLayer.make()
         layer.magnificationFilter = .nearest
         layer.minificationFilter = .nearest
         layer.contentsGravity = .resize
@@ -470,19 +469,17 @@ extension LoomPhysicsPlugin {
 
     func attachSpriteLayer(_ i: Int) {
         let s = game.sprites[i]
-        guard let host = s.element.renderObject as? CALayer else { return }
+        guard let host = s.element.renderObject as? LoomPluginLayer else { return }
         if s.layer.superlayer !== host {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+            LoomLayerTransaction.begin(animated: false)
             host.addSublayer(s.layer)
-            CATransaction.commit()
+            LoomLayerTransaction.commit()
             game.sprites[i].shown = -1
         }
         if s.layer.frame != host.bounds {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+            LoomLayerTransaction.begin(animated: false)
             s.layer.frame = host.bounds
-            CATransaction.commit()
+            LoomLayerTransaction.commit()
         }
         drawSprite(i)
     }
@@ -552,7 +549,7 @@ extension LoomPhysicsPlugin {
         let w = CGFloat(atlas.width), h = CGFloat(atlas.height)
         s.layer.contents = atlas
         s.layer.contentsRect = CGRect(x: CGFloat(rect.x) / w, y: CGFloat(rect.y) / h, width: CGFloat(rect.width) / w, height: CGFloat(rect.height) / h)
-        s.layer.transform = flip ? CATransform3DMakeScale(-1, 1, 1) : CATransform3DIdentity
+        s.layer.transform = flip ? LoomPluginLayerPose.scale(x: -1, y: 1) : LoomPluginLayerPose.identity
         game.sprites[i].shown = frame
         game.sprites[i].shownFlip = flip
         game.sprites[i].shownAtlas = true
@@ -662,7 +659,7 @@ extension LoomPhysicsPlugin {
             recordAdmissionFailure("Tilemap", "Tilemap dimensions or cell data are invalid")
             return false
         }
-        let root = CALayer()
+        let root = LoomPlainLayer.make()
         root.actions = ["sublayers": NSNull(), "bounds": NSNull(), "position": NSNull()]
         root.anchorPoint = .zero
         let keys = parsed.map.tilesets.map { registerAtlas($0.image, pixels: parsed.pixels[$0.image]) }
@@ -711,14 +708,13 @@ extension LoomPhysicsPlugin {
 
     func attachTilemapRoot(_ i: Int) {
         let t = game.tilemaps[i]
-        guard let host = t.element?.renderObject as? CALayer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        guard let host = t.element?.renderObject as? LoomPluginLayer else { return }
+        LoomLayerTransaction.begin(animated: false)
         if t.root.superlayer !== host { host.addSublayer(t.root) }
         let size = CGSize(width: CGFloat(Float(t.map.width * t.map.tileWidth) * t.scale), height: CGFloat(Float(t.map.height * t.map.tileHeight) * t.scale))
         if t.root.bounds.size != size { t.root.bounds = CGRect(origin: .zero, size: size) }
         if t.root.position != .zero { t.root.position = .zero }
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
         cullTilemap(i)
     }
 
@@ -835,8 +831,7 @@ extension LoomPhysicsPlugin {
         t.visible = range
         t.pendingChunks = false
         game.frame += 1
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         var draws = 0
         if x0 <= x1 && y0 <= y1 {
             for cy in Int(y0)...Int(y1) {
@@ -870,7 +865,7 @@ extension LoomPhysicsPlugin {
             let old = t.chunks.filter { !$0.value.attached }.sorted { $0.value.lastSeen < $1.value.lastSeen }
             for (k, _) in old.prefix(t.chunks.count - budget) { t.chunks[k] = nil }
         }
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
         game.tilemaps[i] = t
         startChunkFramesIfNeeded()
     }
@@ -891,8 +886,8 @@ extension LoomPhysicsPlugin {
         stopChunkFrames = nil
     }
 
-    func makeChunkLayer(_ frame: CGRect) -> CALayer {
-        let l = CALayer()
+    func makeChunkLayer(_ frame: CGRect) -> LoomPluginLayer {
+        let l = LoomPlainLayer.make()
         l.frame = frame
         l.magnificationFilter = .nearest
         l.minificationFilter = .nearest

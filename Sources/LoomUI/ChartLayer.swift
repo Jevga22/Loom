@@ -476,7 +476,7 @@ final class ChartLayer: LoomLayer {
         }()
         layer.isHidden = false
         let scale = max(1, contentsScale)
-        if let rendered = ChartTextCache.label(options.error, size: 13, weight: .regular, color: palette.secondary, scale: scale, space: rasterSpace) {
+        if let rendered = ChartTextCache.label(options.error, size: 13, weight: .regular, color: palette.secondary, scale: scale, space: rasterSpace, maxWidth: bounds.width - 32) {
             layer.contents = rendered.image
             layer.contentsScale = scale
             layer.frame = ChartPresentationLayout.errorLabelFrame(bounds: bounds, labelSize: rendered.size)

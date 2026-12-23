@@ -150,7 +150,7 @@ struct Access {
         if Field.takes(e) { return s.disabled ? allowed : allowed.union(Field.secret(e) ? .focus : [.focus, .edit]) }
         let charts = e.kind == .chart || e.kind == .chartPreview || e.kind == .chartLegend
         if s.onAccessibilityPress != nil ? !s.disabled : Screen.interactive(e) && e.kind != .slider && (!charts || s.onTap != nil) { allowed.insert(.press) }
-        let slides = e.kind == .stepSlider || (e.kind == .slider && (s.binding != nil || s.onChange != nil))
+        let slides = (e.kind == .slider || e.kind == .stepSlider) && e.isInteractive
         if !s.disabled, slides || s.onAccessibilityAdjust != nil { allowed.insert(.adjust) }
         if !s.disabled, slides { allowed.insert(.edit) }
         return allowed
@@ -187,7 +187,7 @@ struct Access {
     private static func linked(_ rich: LoomParsedSpans?) -> Bool { rich?.rich.runs.contains { $0.link != nil } ?? false }
 
     private func words(_ e: Element, _ rich: LoomParsedSpans?) -> String {
-        Self.bare(rich?.string ?? e.style.rawText)
+        e.style.secretText.isEmpty ? Self.bare(rich?.string ?? e.style.rawText) : ""
     }
 
     private static func bare(_ text: String) -> String {

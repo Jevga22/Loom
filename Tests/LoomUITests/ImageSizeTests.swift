@@ -88,6 +88,28 @@ final class ImageSizeTests: XCTestCase {
         XCTAssertEqual(images.loads, [CGSize(width: 120, height: 80)])
     }
 
+    func testAPhotoInAGridTileIsLoadedOnlyAtTheSizeItIsShown() throws {
+        let images = LoadingImages()
+        let view = LoomView(document: try LoomCompiler.compile("""
+        component Photo(name) {
+            ZStack { Rect(); Image(name).contentMode("fill").fillWidth().fillHeight().id(name) }.clip()
+        }
+        ScrollView {
+            LazyGrid(columns: 2, spacing: 0) {
+                for i in range(3) key i {
+                    ZStack(alignment: .bottomTrailing) {
+                        Photo(name: "photo:\\(i)").fillWidth().fillHeight()
+                        Text("0:12").margin(5)
+                    }.frame(width: "100%").aspect(1)
+                }
+            }
+        }
+        """), frame: NSRect(x: 0, y: 0, width: 200, height: 200), images: images)
+        view.updateNow()
+        XCTAssertEqual(images.loads, Array(repeating: CGSize(width: 100, height: 100), count: 3))
+        XCTAssertEqual(view.element(id: "photo:2")?.frame, CGRect(x: 0, y: 0, width: 100, height: 100))
+    }
+
     func testAnswersFromTheExportedThemeInLoomTestAndLoomShot() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("loom-image-size-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -1,4 +1,5 @@
 import Foundation
+import LoomCore
 
 struct LoomSelectionLensPlan {
     struct Render: Equatable {

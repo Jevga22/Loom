@@ -16,7 +16,8 @@ final class AlphaMorphologyTests: XCTestCase {
         let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: 40, height: 40))
         let layer = try XCTUnwrap(view.element(id: "cut")?.renderObject as? LoomLayer)
         let filters = try XCTUnwrap(layer.surface?.morphology?.filters as? [CIFilter])
-        XCTAssertEqual(filters[0].name, "CIMorphologyMinimum")
+        XCTAssertEqual(filters.map(\.name), ["CIMorphologyMinimum", "CIGaussianBlur", "CIColorMatrix", "CIColorClamp", "CIColorMatrix"])
+        guard filters.count == 5 else { return }
         XCTAssertEqual(filters[0].value(forKey: kCIInputRadiusKey) as? CGFloat, 8)
         XCTAssertEqual(filters[1].value(forKey: kCIInputRadiusKey) as? CGFloat, 8)
         XCTAssertEqual(LoomBlur.radius(layer), 2)

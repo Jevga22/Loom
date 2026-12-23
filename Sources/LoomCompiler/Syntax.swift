@@ -136,6 +136,10 @@ struct Lexer {
         }
     }
 
+    static func columnCharacters(_ character: Character) -> [Character] {
+        Characters.delimiterPieces(character) ?? [character]
+    }
+
     private let chars: Characters
     var i = 0
     var line = 1
@@ -684,7 +688,7 @@ extension CompileError {
                 current += 1
                 continue
             }
-            if current == line { text.append(character == "\t" || character == "\r" ? " " : character) }
+            if current == line { text += character == "\t" || character == "\r" ? [" "] : Lexer.columnCharacters(character) }
             if current > line { break }
         }
         guard current == line else { return nil }

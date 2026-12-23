@@ -81,7 +81,7 @@ extension LoomTextKitEditor {
             none.isEnabled = false
             menu.addItem(none)
         }
-        for guess in guesses.prefix(8) {
+        for guess in TextEditorMenuPolicy.cappedGuesses(guesses) {
             menu.addItem(standardItem(guess, "applySpellingGuess:", nil, choice: SpellingChoice(range: range, word: word, replacement: guess)))
         }
         menu.addItem(.separator())
@@ -96,7 +96,7 @@ extension LoomTextKitEditor {
         let word = wordRange(at: characterIndex(at: point))
         guard word.length > 0 else { return nil }
         let text = (textStorage.string as NSString).substring(with: word)
-        return text.rangeOfCharacter(from: CharacterSet.alphanumerics) == nil ? nil : word
+        return TextEditorMenuPolicy.isValidLookUpWord(text) ? word : nil
     }
 
     func standardItem(_ fallback: String, _ action: String, _ keyEquivalent: String?, choice: SpellingChoice? = nil) -> NSMenuItem {
@@ -122,14 +122,12 @@ extension LoomTextKitEditor {
     }
 
     func allowsStandardMenuCommand(_ action: Selector) -> Bool? {
-        switch NSStringFromSelector(action) {
-        case "uppercaseWord:", "lowercaseWord:", "capitalizeWord:": return isEditable && textStorage.length > 0
-        case "replaceQuotesInSelection:", "replaceDashesInSelection:", "replaceTextInSelection:": return isEditable && textStorage.length > 0
-        case "startSpeaking:": return textStorage.length > 0
-        case "stopSpeaking:": return LoomTextKitEditor.speech?.isSpeaking == true
-        case "orderFrontSubstitutionsPanel:", "lookUpInDictionary:": return true
-        default: return nil
-        }
+        TextEditorMenuPolicy.allowsCommand(
+            NSStringFromSelector(action),
+            isEditable: isEditable,
+            textLength: textStorage.length,
+            isSpeaking: LoomTextKitEditor.speech?.isSpeaking == true
+        )
     }
 
     func performStandardMenuCommand(_ name: String, sender: Any?) -> Bool {
@@ -165,7 +163,8 @@ extension LoomTextKitEditor {
         var start = 0
         original.enumerateAttributes(in: NSRange(location: 0, length: original.length), options: []) { attributes, run, _ in
             let end = transform((original.string as NSString).substring(to: NSMaxRange(run))).utf16.count
-            result.setAttributes(attributes, range: NSRange(location: start, length: end - start))
+            let mapped = TextEditorMenuPolicy.mappedRunRange(start: start, prefixTransformedUTF16Count: end)
+            result.setAttributes(attributes, range: mapped)
             start = end
         }
         guard result.string != original.string else { return true }
@@ -177,37 +176,32 @@ extension LoomTextKitEditor {
     func replaceInSelection(_ types: NSTextCheckingTypes) -> Bool {
         guard isEditable, textStorage.length > 0 else { return false }
         unmark()
-        let range = selection.length > 0 ? selection : NSRange(location: 0, length: textStorage.length)
-        let results = textChecker(textStorage.string, range, types, documentTag)
-            .compactMap { result -> (NSRange, String)? in
-                guard let replacement = result.replacementString, NSIntersectionRange(result.range, range).length == result.range.length else { return nil }
-                return (result.range, replacement)
-            }
-            .sorted { $0.0.location > $1.0.location }
+        let initialSelection = selection
+        let range = initialSelection.length > 0 ? initialSelection : NSRange(location: 0, length: textStorage.length)
+        let matches = textChecker(textStorage.string, range, types, documentTag)
+        let order = TextEditorMenuPolicy.sortedReplacementIndices(ranges: matches.map(\.range), inside: range)
+        let results = order.compactMap { index -> (NSRange, String)? in
+            let result = matches[index]
+            guard let replacement = result.replacementString else { return nil }
+            return (result.range, replacement)
+        }
         guard !results.isEmpty else { return true }
-        var end = NSMaxRange(range)
-        let selected = selection.length > 0
-        var caret = selection.location
+        var appliedEdits: [TextEditorMenuPolicy.ReplacementEdit] = []
         let applied = editAsOneStep {
             var changed = false
             for (target, replacement) in results {
                 let attributes = textStorage.attributes(at: target.location, effectiveRange: nil)
                 if edit(.other, replacing: target, with: NSAttributedString(string: replacement, attributes: attributes), checks: true) {
-                    let length = (replacement as NSString).length
-                    end += length - target.length
-                    if NSMaxRange(target) <= caret {
-                        caret += length - target.length
-                    } else if target.location < caret {
-                        caret = target.location + length
-                    }
+                    appliedEdits.append(.init(range: target, replacementLength: (replacement as NSString).length))
                     changed = true
                 }
             }
             return changed
         }
         if applied {
-            setSelection(selected ? NSRange(location: range.location, length: max(0, end - range.location)) : NSRange(location: caret, length: 0), user: false)
-            if !selected { updateTypingAttributes() }
+            let next = TextEditorMenuPolicy.adjustedSelection(initial: initialSelection, scope: range, applied: appliedEdits)
+            setSelection(next.range, user: false)
+            if next.updatesTypingAttributes { updateTypingAttributes() }
         }
         return true
     }

@@ -33,9 +33,12 @@ public struct ChartScales: Equatable {
     }
 
     public var rightTicks: [ChartYTick] {
-        if !currency.isEmpty, rate > 0 {
-            return ChartMath.verticalTicks(scale: left, displayedRange: left.range, currency: currency, rate: rate)
+        guard !currency.isEmpty, rate > 0 else {
+            return right.map { ChartMath.verticalTicks(scale: $0, displayedRange: $0.range) } ?? []
         }
-        return right.map { ChartMath.verticalTicks(scale: $0, displayedRange: $0.range) } ?? []
+        let converted = ChartMath.verticalTicks(scale: left, displayedRange: left.range, currency: currency, rate: rate)
+        guard let range = right?.range else { return converted }
+        let span = range.upperBound - range.lowerBound
+        return converted.map { ChartYTick(value: range.lowerBound + $0.normalizedY * span, normalizedY: $0.normalizedY, label: $0.label) }
     }
 }

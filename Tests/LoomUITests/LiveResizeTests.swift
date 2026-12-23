@@ -396,6 +396,39 @@ final class LiveResizeTests: XCTestCase {
         try assertDrawn(try liveLayers(), "Line")
     }
 
+    func testSmallLabelsShareACanvasAndMatchAFreshOne() throws {
+        let doc = try LoomCompiler.compile("""
+        VStack(spacing: 4) {
+            for word in ["9", "12:41", "gjpqy", "Wide", "сб"] { Text(word).id(word).font(size: 11).fillWidth() }
+        }.fillWidth()
+        """)
+        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 320, height: 160), rendersInitially: false)
+        view.updateNow()
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        for word in ["9", "12:41", "gjpqy", "Wide", "сб"] {
+            let label = try XCTUnwrap(view.element(id: word)?.renderObject as? TextLayer)
+            let live = try XCTUnwrap(label.sublayers?.first { $0 is LiveTextLayer } as? LiveTextLayer)
+            let box = try XCTUnwrap(live.box)
+            for (width, height) in [(41, 28), (64, 32), (47, 30)] {
+                XCTAssertLessThan(LoomBitmap.rowBytes(width) * height, 16 << 10)
+                let raster = LiveTextLayer.Raster(box: box, color: live.color, offset: CGPoint(x: 1, y: 2), scale: 2, width: width, height: height, space: space)
+                let shared = try XCTUnwrap(raster.draw())
+                let fresh = try XCTUnwrap(LoomRasterSpace.context(width: width, height: height, space: space))
+                fresh.translateBy(x: 0, y: CGFloat(height))
+                fresh.scaleBy(x: 2, y: -2)
+                fresh.translateBy(x: 1, y: 2)
+                box.draw(in: fresh, color: live.color, height: box.size.height, backingScale: 2, isolated: true, onEmptyCanvas: true)
+                XCTAssertEqual([shared.width, shared.height], [width, height])
+                XCTAssertEqual(try pixels(shared), try pixels(XCTUnwrap(fresh.makeImage())), word)
+            }
+        }
+    }
+
+    private func pixels(_ image: CGImage) throws -> [UInt8] {
+        let data = try XCTUnwrap(image.dataProvider?.data) as Data
+        return (0..<image.height).flatMap { data[($0 * image.bytesPerRow)..<($0 * image.bytesPerRow + image.width * 4)] }
+    }
+
     func testLiveTextLayerDoesNotRedrawWhenOnlyContainerWidthChanges() throws {
         let source = """
         VStack(spacing: 8) {

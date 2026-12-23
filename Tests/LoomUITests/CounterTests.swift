@@ -392,7 +392,7 @@ final class CounterTests: XCTestCase {
             advance([layer], to: start + d)
             for g in moving {
                 let p = try XCTUnwrap(g.presentation())
-                let (t, o) = CounterLayer.current(g)
+                let shown = g.pose(at: CounterLayer.clock()), t = shown.transform, o = shown.opacity
                 XCTAssertEqual(o, p.opacity, accuracy: 0.01)
                 XCTAssertEqual(t.m22, p.transform.m22, accuracy: 0.01)
                 XCTAssertEqual(t.m42, p.transform.m42, accuracy: 0.1)

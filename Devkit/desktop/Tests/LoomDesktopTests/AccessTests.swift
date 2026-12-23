@@ -153,6 +153,14 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(events, ["balance 10", "balance -10"])
     }
 
+    func testAStepSliderThatCannotChangeOnlyReadsItsStep() throws {
+        let screen = try open("StepSlider(value: 1, steps: [\"S\", \"M\", \"L\"]).accessibilityLabel(\"Size\")")
+        let node = try XCTUnwrap(screen.accessNodes().first)
+        XCTAssertEqual(node.label, "Size")
+        XCTAssertEqual(node.value, "M")
+        XCTAssertEqual(node.allowed, .reveal)
+    }
+
     func testDisabledTextLinkRejectsAccessibilityPresses() throws {
         let screen = try open("""
         state off = false

@@ -476,6 +476,35 @@ final class BoxModelTests: XCTestCase {
         }
     }
 
+    func testViewsThatSpanABaselineRowDoNotMoveItsText() throws {
+        let row = """
+        Text("12").font(size: 20).id("number")
+        Divider().id("divider")
+        Text("members").font(size: 10).id("label")
+        Rect().frame(width: 3).fillHeight().id("bar")
+        Rect().frame(width: 3).id("line")
+        """
+        let nested = """
+        HStack(alignment: .firstBaseline) {
+            HStack(alignment: .firstBaseline) { Rect().frame(width: 3).fillHeight(); \(row) }.id("row")
+            Text("online").font(size: 20).id("outer")
+        }
+        """
+        for rows in ["HStack(alignment: .firstBaseline) { \(row) }.id(\"row\")", nested] {
+            let root = try layout("VStack(alignment: .leading) { \(rows) }", CGSize(width: 400, height: 100), measurer: BaselineMeasurer())
+            XCTAssertEqual(find(root, "row").frame.height, 25, rows)
+            XCTAssertEqual(find(root, "number").frame.minY, 0, rows)
+            XCTAssertEqual(find(root, "label").frame.minY, 10, rows)
+            for id in ["divider", "bar", "line"] {
+                XCTAssertEqual(find(root, id).frame.minY, 0, "\(id) \(rows)")
+                XCTAssertEqual(find(root, id).frame.height, 25, "\(id) \(rows)")
+            }
+        }
+        let root = try layout("VStack { \(nested) }", CGSize(width: 400, height: 100), measurer: BaselineMeasurer())
+        XCTAssertEqual(find(root, "row").frame.minY, 0)
+        XCTAssertEqual(find(root, "outer").frame.minY, 0)
+    }
+
     func testLineHeightInheritsLikeFont() throws {
         let rt = LoomRuntime(document: try LoomCompiler.compile("VStack { Text(\"a\").id(\"a\"); Text(\"b\").lineHeight(points: 20).id(\"b\") }.font(size: 14).lineHeight(1.3)"))
         _ = rt.flush()
@@ -552,6 +581,30 @@ final class BoxModelTests: XCTestCase {
             let root = try layout(source, CGSize(width: 70, height: CGFloat.infinity))
             XCTAssertEqual(find(root, "label").frame.size, CGSize(width: 70, height: 32), source)
         }
+    }
+
+    func testAspectOfAShapeDoesNotDependOnTheOfferedHeight() throws {
+        let root = try layout("""
+        VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                Rect().fillWidth().aspect(2).id("cover")
+                Rect().aspect(4).id("banner")
+            }.frame(height: 300)
+            HStack(spacing: 0) {
+                Rect().grow().aspect(2).id("preview")
+                Rect().frame(height: 150).grow()
+            }
+            VStack(spacing: 0) { Rect().grow().aspect(2).id("rest") }.frame(height: 40)
+            ZStack { Rect().fillWidth().fillHeight().aspect(2).id("filled") }.frame(height: 30)
+            LazyGrid(columns: 4, spacing: 0, cellHeight: 50) { Rect().aspect(1).id("cell") }
+        }
+        """, CGSize(width: 400, height: CGFloat.infinity))
+        XCTAssertEqual(find(root, "cover").frame, CGRect(x: 0, y: 0, width: 400, height: 200))
+        XCTAssertEqual(find(root, "banner").frame, CGRect(x: 0, y: 0, width: 400, height: 100))
+        XCTAssertEqual(find(root, "preview").frame, CGRect(x: 0, y: 25, width: 200, height: 100))
+        XCTAssertEqual(find(root, "rest").frame.size, CGSize(width: 400, height: 40))
+        XCTAssertEqual(find(root, "filled").frame.size, CGSize(width: 400, height: 30))
+        XCTAssertEqual(find(root, "cell").frame.size, CGSize(width: 100, height: 50))
     }
 
     func testBoxPropertiesCompile() throws {

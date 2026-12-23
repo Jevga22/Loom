@@ -123,7 +123,7 @@ final class LoomGlass {
             root.backgroundColor = tint
             root.borderColor = border
             root.borderWidth = 0.5
-            if let f = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: 20]) { root.backgroundFilters = [f] }
+            if let f = LoomAlphaFilter.blur(20) { root.backgroundFilters = [f] }
             root.masksToBounds = true
         }
     }
@@ -548,57 +548,39 @@ extension Renderer {
         let nativeSegments = e.kind == .segments && !e.style.glassSize.isEmpty && LoomMetalGlass.usable
         let wrapsSegments = e.kind == .segments && !nativeSegments && (e.textLayout as? SegmentsBox)?.key.compactStyle == nil
         let v = nativeSegments ? Value.null : wrapsSegments ? LoomSegmentsGeometry.glass(e.style.backdrop) : e.style.backdrop
-        let glass = LoomSurfaceValues.field(v, "material")?.text == "glass"
-        guard glass else {
-            dropBakedGlass(l)
-            if let m = l.surface?.metalGlass { recycleMetalGlass(m, from: l) }
-            if let g = l.surface?.glass {
-                recycleGlass(g)
-                l.surface?.glass = nil
+        let mode = GlassSurfaceMode(glass: LoomSurfaceValues.field(v, "material")?.text == "glass",
+                                    baked: Renderer.bakesGlass(v), metal: LoomMetalGlass.usable, hosted: glassFactory != nil)
+        mode.clearUnused { part in
+            switch part {
+            case .baked: dropBakedGlass(l)
+            case .metal:
+                if let m = l.surface?.metalGlass { recycleMetalGlass(m, from: l) }
+            case .legacy:
+                if let g = l.surface?.glass {
+                    recycleGlass(g)
+                    l.surface?.glass = nil
+                }
+            case .hosted:
+                if let h = l.surface?.hostedGlass {
+                    recycleHostedGlass(h)
+                    l.surface?.hostedGlass = nil
+                }
+            case .tracking:
+                parkedHostedGlass.removeObject(forKey: l)
+                liveHostedGlass.removeObject(forKey: l)
             }
-            if let h = l.surface?.hostedGlass {
-                recycleHostedGlass(h)
-                l.surface?.hostedGlass = nil
-            }
-            return
         }
-        if Renderer.bakesGlass(v) {
-            if let m = l.surface?.metalGlass { recycleMetalGlass(m, from: l) }
-            if let g = l.surface?.glass {
-                recycleGlass(g)
-                l.surface?.glass = nil
-            }
-            if let h = l.surface?.hostedGlass {
-                recycleHostedGlass(h)
-                l.surface?.hostedGlass = nil
-            }
-            parkedHostedGlass.removeObject(forKey: l)
-            liveHostedGlass.removeObject(forKey: l)
-            applyBakedGlass(l, e, v)
-            return
-        }
-        dropBakedGlass(l)
-        if LoomMetalGlass.usable {
-            parkedHostedGlass.removeObject(forKey: l)
-            liveHostedGlass.removeObject(forKey: l)
-            applyMetalGlass(l, e, v)
-            return
-        }
-        if let m = l.surface?.metalGlass { recycleMetalGlass(m, from: l) }
-        if let factory = glassFactory {
-            if let g = l.surface?.glass {
-                recycleGlass(g)
-                l.surface?.glass = nil
-            }
-            if parksHostedGlass(l, e) { return }
+        switch mode {
+        case .none: return
+        case .baked: return applyBakedGlass(l, e, v)
+        case .metal: return applyMetalGlass(l, e, v)
+        case .hosted:
+            guard let factory = glassFactory, !parksHostedGlass(l, e) else { return }
             parkedHostedGlass.removeObject(forKey: l)
             applyHostedGlass(l, e, v, factory: factory)
             if l.surface?.hostedGlass != nil, hostedGlassParkable { liveHostedGlass.setObject(e, forKey: l) }
             return
-        }
-        if let h = l.surface?.hostedGlass {
-            recycleHostedGlass(h)
-            l.surface?.hostedGlass = nil
+        case .legacy: break
         }
         let dark: Bool
         switch LoomSurfaceValues.field(v, "appearance")?.text {

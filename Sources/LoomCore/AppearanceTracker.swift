@@ -1,7 +1,12 @@
 package final class LoomAppearanceTracker {
+    private struct View {
+        let element: Element
+        let position: Int
+    }
+
     private struct Row {
         let instance: ObjectIdentifier
-        let handlers: [Element]
+        let handlers: [View]
     }
 
     private struct Tracked {
@@ -10,7 +15,7 @@ package final class LoomAppearanceTracker {
     }
 
     private var lists: [ObjectIdentifier: Tracked] = [:]
-    private var views: [ObjectIdentifier: Element] = [:]
+    private var views: [ObjectIdentifier: View] = [:]
     private var nodesWithHandlers: [Int32: Bool] = [:]
     private var generation = -1
     private var alternativeSwitches = -1
@@ -45,9 +50,14 @@ package final class LoomAppearanceTracker {
         alternativeSwitches = switches
         let nodes = runtime.document.nodes
         var appeared: [(Element, Int32)] = []
-        var disappeared: [(Element, Int32)] = []
+        var disappeared: [View] = []
         var live = Set<ObjectIdentifier>()
-        var seen: [ObjectIdentifier: Element] = [:]
+        var seen: [ObjectIdentifier: View] = [:]
+        var position = 0
+        func place(_ e: Element) -> View {
+            position += 1
+            return View(element: e, position: position)
+        }
         func visit(_ e: Element) {
             if e.isLazy, listHasHandlers(e, nodes: nodes) {
                 track(list: e)
@@ -55,7 +65,7 @@ package final class LoomAppearanceTracker {
             }
             if e.style.onAppear != nil || e.style.onDisappear != nil {
                 let id = ObjectIdentifier(e)
-                seen[id] = e
+                seen[id] = place(e)
                 if views.removeValue(forKey: id) == nil, let action = e.style.onAppear { appeared.append((e, action)) }
             }
             for child in e.children where e.hostsChosenAlternative(child) { visit(child) }
@@ -68,29 +78,29 @@ package final class LoomAppearanceTracker {
             for row in list.children {
                 guard let key = runtime.rowKey(of: row), current[key] == nil else { continue }
                 let instance = ObjectIdentifier(row)
-                let found = handlers(in: row)
+                let found = handlers(in: row).map(place)
                 let kept = previous.removeValue(forKey: key)
                 current[key] = Row(instance: instance, handlers: found)
                 if let kept, kept.instance != instance { continue }
                 let known = kept?.handlers ?? []
-                for e in found where !known.contains(where: { $0 === e }) { if let action = e.style.onAppear { appeared.append((e, action)) } }
-                for e in known where !found.contains(where: { $0 === e }) { if let action = e.style.onDisappear { disappeared.append((e, action)) } }
+                for view in found where !known.contains(where: { $0.element === view.element }) {
+                    if let action = view.element.style.onAppear { appeared.append((view.element, action)) }
+                }
+                disappeared += known.filter { view in !found.contains { $0.element === view.element } }
             }
-            for row in previous.values {
-                for e in row.handlers { if let action = e.style.onDisappear { disappeared.append((e, action)) } }
-            }
+            for row in previous.values { disappeared += row.handlers }
             lists[id] = Tracked(list: list, rows: current)
         }
         visit(runtime.root)
         for (id, tracked) in lists where !live.contains(id) {
-            for row in tracked.rows.values {
-                for e in row.handlers { if let action = e.style.onDisappear { disappeared.append((e, action)) } }
-            }
+            for row in tracked.rows.values { disappeared += row.handlers }
             lists[id] = nil
         }
-        for e in views.values { if let action = e.style.onDisappear { disappeared.append((e, action)) } }
+        disappeared += views.values
+        disappeared.removeAll { $0.element.style.onDisappear == nil }
+        disappeared.sort { $0.position < $1.position }
         views = seen
-        for (e, action) in disappeared { runtime.perform(action: action, on: e) }
+        for view in disappeared { if let action = view.element.style.onDisappear { runtime.perform(action: action, on: view.element) } }
         for (e, action) in appeared { runtime.perform(action: action, on: e) }
         return !appeared.isEmpty || !disappeared.isEmpty
     }

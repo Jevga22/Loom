@@ -19,6 +19,21 @@ final class HostedPlaybackRulesTests: XCTestCase {
 
     private func cell(_ x: CGFloat, _ y: CGFloat) -> CGRect { CGRect(x: x, y: y, width: 40, height: 40) }
 
+    func testAScrollOriginIsMeasuredOncePerScroll() {
+        let scrolls = (0..<3).map { _ in Layer() }
+        let places: [CGPoint?] = [CGPoint(x: 0, y: -120), nil, CGPoint(x: 40, y: 8)]
+        var origins = LoomHostedScrollOrigins()
+        var measured: [Int] = []
+        for i in [0, 0, 1, 1, 0, 2, 1, 2, 0] {
+            let origin = origins.origin(of: ObjectIdentifier(scrolls[i])) {
+                measured.append(i)
+                return places[i]
+            }
+            XCTAssertEqual(origin, places[i])
+        }
+        XCTAssertEqual(measured, [0, 1, 2])
+    }
+
     func testAPlayerStartsAfterItsDwellAndWithinTheBudget() {
         var since = 0.0, other = 0.0
         var first = LoomHostedStarts(dwell: 0.08, budget: 1) { 10 }

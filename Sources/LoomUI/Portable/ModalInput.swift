@@ -1,3 +1,4 @@
+import Foundation
 import LoomCore
 
 enum ModalKeyResponse: Equatable {
@@ -21,6 +22,19 @@ enum ModalKeyResponse: Equatable {
     }
 
     var consumesKey: Bool { self == .handled || self == .escape }
+}
+
+struct ModalOutsidePress {
+    private var began = false
+
+    mutating func begin(_ accepts: Bool, at point: CGPoint, bounds: CGRect, container: CGRect) {
+        began = accepts && bounds.contains(point) && !container.contains(point)
+    }
+
+    mutating func end(at point: CGPoint, bounds: CGRect, container: CGRect) -> Bool {
+        defer { began = false }
+        return began && bounds.contains(point) && !container.contains(point)
+    }
 }
 
 protocol ModalInputHandlers {

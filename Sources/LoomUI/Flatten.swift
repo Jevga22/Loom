@@ -193,7 +193,7 @@ extension Flattener {
 
     static func isDrawnTextBox(_ e: Element) -> Bool {
         let s = e.style
-        guard isTextBox(e), let radii = LoomCornerRadii(s.corners, fallback: s.cornerRadius), radii.drawn, radii.uniform != nil else { return false }
+        guard isTextBox(e), s.pressColor == nil, !e.defaultHoverFeedback, let radii = LoomCornerRadii(s.corners, fallback: s.cornerRadius), radii.drawn, radii.uniform != nil else { return false }
         return hasFlatStyles(e, scope: .drawnRoot)
     }
 

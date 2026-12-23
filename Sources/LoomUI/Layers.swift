@@ -158,6 +158,9 @@ class LoomLayer: LoomMotionLayer {
     final var themeBits: ThemeBits = []
     final var animating = false
     final var geometryOnly = false
+    final var shapedCorners = false
+    final var castsShadow = false
+    final var animatesShadowPath = false
     final var animatesFromModel = false
     final var declaresMove = false
     final var surface: LoomSurface?
@@ -2465,8 +2468,7 @@ final class LiveTextLayer: LoomMotionLayer {
                 ctx.translateBy(x: offset.x, y: offset.y)
                 box.draw(in: ctx, color: color, height: box.size.height, backingScale: scale, isolated: true, onEmptyCanvas: true)
             }
-            let bytes = LoomBitmap.rowBytes(width) * height
-            if bytes >= 16 << 10 && bytes < LoomBitmap.ownedLimit {
+            if LoomBitmap.rowBytes(width) * height < LoomBitmap.ownedLimit {
                 return LoomBitmap.draw(width: width, height: height, space: space, shareStride: true, paint)
             }
             guard let ctx = LoomRasterSpace.context(width: width, height: height, space: space) else { return nil }

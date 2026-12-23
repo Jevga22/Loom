@@ -39,6 +39,30 @@ final class LazyGridLayoutTests: XCTestCase {
         .record(["id": .int(id), "h": .double(h), "head": .bool(head)])
     }
 
+    func testOnlyChangedRowsAreMeasuredAgainAndMatchAFreshLayout() throws {
+        for container in ["LazyGrid(columns: 4, spacing: 8, rowSpacing: 12)", "List(spacing: 6)"] {
+            let source = self.source.replacingOccurrences(of: "LazyGrid(columns: 4, spacing: 8, rowSpacing: 12)", with: container)
+            var items = (0..<24).map { cell($0, h: Double(40 + $0 % 5)) }
+            let (rt, engine) = try runtime(source, items: items)
+            let rows = try forEach(rt)
+            XCTAssertTrue(rows.unsettledChildren().isEmpty)
+            for changed in [[23], [0, 9, 10], [5]] {
+                for i in changed {
+                    items[i] = cell(i, h: 90 + Double(i))
+                    XCTAssertTrue(rt.applyListOps("items", [.patch(key: .int(i), fields: ["h": .double(90 + Double(i))])]))
+                }
+                _ = rt.flush()
+                XCTAssertEqual(rows.unsettledChildren().compactMap { $0.locals.last?.asInt }, changed)
+                engine.layout(rt.root, in: CGSize(width: 320, height: 480))
+                XCTAssertTrue(rows.unsettledChildren().isEmpty)
+                let (fresh, _) = try runtime(source, items: items)
+                let expected = try forEach(fresh)
+                XCTAssertEqual(rows.rowOffsets, expected.rowOffsets)
+                XCTAssertEqual(rows.children.map(\.frame), expected.children.map(\.frame))
+            }
+        }
+    }
+
     func testOnlyGridCellRootsThroughTransparentRowsAreZoomCandidates() throws {
         for (container, isGrid) in [("LazyGrid(columns: 3)", true), ("List()", false)] {
             let (rt, _) = try runtime("""

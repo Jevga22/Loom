@@ -526,3 +526,90 @@ extension Renderer {
         l.add(a, forKey: LoomBlur.animationKey)
     }
 }
+
+public protocol LoomHostedLayer: AnyObject {
+    var layer: CALayer { get }
+    func update(_ element: Element, size: CGSize, scale: CGFloat, space: CGColorSpace, theme: LoomTheme)
+    func hosted(in view: NSView?)
+    var playsMedia: Bool { get }
+    var playbackVisibleAncestorID: String? { get }
+    var playsInBackgroundWindow: Bool { get }
+    func setPlayable(_ playable: Bool)
+}
+
+public extension LoomHostedLayer {
+    func hosted(in view: NSView?) {}
+    var playsMedia: Bool { false }
+    var playbackVisibleAncestorID: String? { nil }
+    var playsInBackgroundWindow: Bool { false }
+    func setPlayable(_ playable: Bool) {}
+}
+
+public enum LoomLayerProperty: String {
+    case position, bounds, transform, sublayerTransform, opacity, contents, backgroundColor
+    case cornerRadius, borderWidth, borderColor, shadowOpacity, shadowRadius, shadowOffset, shadowColor, shadowPath
+}
+
+public extension LoomCurve {
+    static func update(_ layer: CALayer, properties: [LoomLayerProperty], curve: LoomCurve?, changes: () -> Void) {
+        update([(layer, properties)], curve: curve, changes: changes)
+    }
+
+    internal static func update(_ layers: [(CALayer, [LoomLayerProperty])], curve: LoomCurve?, changes: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let curve, curve.duration > 0, curve.duration.isFinite else {
+            changes()
+            for (layer, properties) in layers {
+                for property in properties { layer.removeAnimation(forKey: property.rawValue) }
+            }
+            return
+        }
+        var values: [(CALayer, String, NSObject?, NSObject?)] = []
+        for (layer, properties) in layers {
+            let shown = layer.presentation() ?? layer
+            for property in properties {
+                let key = property.rawValue
+                let model = layer.value(forKey: key) as? NSObject
+                values.append((layer, key, model, shown === layer ? model : shown.value(forKey: key) as? NSObject))
+            }
+        }
+        changes()
+        for (layer, key, model, from) in values {
+            let to = layer.value(forKey: key) as? NSObject
+            guard model != to else { continue }
+            guard from != to else {
+                layer.removeAnimation(forKey: key)
+                continue
+            }
+            layer.add(curve.animation(keyPath: key, from: from, to: to), forKey: key)
+        }
+    }
+
+    static func place(_ layer: CALayer, in frame: CGRect, curve: LoomCurve?) {
+        update(layer, properties: [.position, .bounds], curve: curve) { layer.frame = frame }
+    }
+}
+
+extension Renderer {
+    func rehostMedia(under root: CALayer) {
+        let view = mediaOwnerView
+        var stack: [CALayer] = [root]
+        while let layer = stack.popLast() {
+            if let l = layer as? LoomLayer, let h = l.hosted, h.layer.superlayer === l { h.hosted(in: view) }
+            if let text = layer as? TextLayer { text.rehostEmoji(in: view) }
+            if let sublayers = layer.sublayers { stack.append(contentsOf: sublayers) }
+        }
+    }
+
+    func playbackPresentation(for layer: LoomLayer) -> CALayer? {
+        guard !presentations.isEmpty, let element = layer.owner, let host = presentationHost(for: element),
+              let window = (hostView as? NSView)?.window, host.window === window else { return nil }
+        return host.layer
+    }
+
+    static func attachedScrollContent(_ l: CALayer, to root: CALayer) -> CALayer? {
+        LoomHostedPlayback.attachedContent(of: l, to: root, parent: { $0.superlayer }, isHidden: { $0.isHidden }, isContent: { ScrollLayer.holding($0) != nil })
+    }
+}

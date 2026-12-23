@@ -159,16 +159,19 @@ final class LoomMetalGlassGroup {
     weak var owner: CALayer?
     let spacing: CGFloat
     private(set) var members: [LoomMetalGlassWeak] = []
-    var signature: Int?
-    var dirty = true
+    private var drawState = MetalGlassGroupDrawState()
+    var dirty: Bool {
+        get { drawState.dirty }
+        set { drawState.dirty = newValue }
+    }
     private var targets = LoomMetalGlassTargets()
-    private(set) var draws = 0
+    var draws: Int { drawState.draws }
     private(set) var contentKey: Int?
     private(set) var latest: (texture: MTLTexture, origin: [Int])?
     private(set) var lastCaptureSeconds = 0.0
     private(set) var lastGPUSeconds = 0.0
-    private(set) var lastActive = false
-    private(set) var inFlight = 0
+    var lastActive: Bool { drawState.lastActive }
+    var inFlight: Int { drawState.inFlight }
     private(set) var lastCopiedLayers = 0
     private(set) var usesField = false
     private(set) var onTop = false
@@ -217,8 +220,7 @@ final class LoomMetalGlassGroup {
         owner = nil
         targets.clear()
         latest = nil
-        signature = nil
-        dirty = true
+        drawState.invalidate()
     }
 
     static func rootFrame(_ layer: CALayer, in root: CALayer, live: Bool) -> CGRect {
@@ -265,90 +267,60 @@ final class LoomMetalGlassGroup {
         guard let owner else { return nil }
         let glasses = current.filter { $0.layer != nil && $0.layer?.isHidden == false }
         guard let first = glasses.first else { return nil }
-        var frames: [(frame: [Double], cornerRadius: Double)] = []
+        var layout = GlassSceneLayout(look: first.look, spacing: spacing, single: glasses.count == 1)
+        let grouped = !layout.single && glasses.contains { $0.path != nil }
+            && Self.buildableGroup(glasses, root: root, live: live, layout: layout, scale: Double(scale))
         var shape: (path: CGPath, rect: CGRect)?
-        let grouped = glasses.count > 1 && glasses.contains { $0.path != nil }
-            && LoomMetalGlassGroup.buildableGroup(glasses, root: root, live: live, spacing: spacing >= 0 ? Double(spacing) : 8, scale: Double(scale), dark: first.look.dark)
         var members: [(path: CGPath, rounded: MetalGlassElement?)] = []
         for g in glasses.prefix(MetalGlassUniforms.maxElements) {
             guard let l = g.layer else { continue }
-            let f = LoomMetalGlassGroup.rootFrame(l, in: root, live: live)
-            guard f.width >= 1, f.height >= 1, MetalGlassPathSDF.usable([Double(f.minX), Double(f.minY), Double(f.maxX), Double(f.maxY)]) else { continue }
+            let frame = Self.rootFrame(l, in: root, live: live)
+            guard GlassSceneLayout.usable(frame) else { continue }
+            let radius = g.look.radius * CGFloat(g.pressState?.scale ?? 1)
             if grouped, l.bounds.width > 0, l.bounds.height > 0 {
-                let r = max(0, min(g.look.radius * CGFloat(g.pressState?.scale ?? 1), min(l.bounds.width, l.bounds.height) / 2))
+                let r = GlassSceneLayout.radius(radius, in: l.bounds)
                 let outline = g.path ?? CGPath(roundedRect: l.bounds, cornerWidth: r, cornerHeight: r, transform: nil)
-                if let mapped = LoomMetalGlassGroup.pathShape(outline, bounds: l.bounds, frame: f, dark: first.look.dark) {
-                    let radius = Double(min(g.look.radius * CGFloat(g.pressState?.scale ?? 1), min(f.width, f.height) / 2))
-                    let rounded = g.path == nil ? MetalGlassElement(frame: [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)], cornerRadius: max(0, radius)) : nil
+                if let mapped = Self.pathShape(outline, bounds: l.bounds, frame: frame, dark: layout.look.dark) {
+                    let rounded = g.path == nil ? GlassSceneLayout.rounded(frame, radius: radius) : nil
                     members.append((mapped.path, rounded))
-                    let b = mapped.path.boundingBoxOfPath
-                    frames.append(([Double(b.minX), Double(b.minY), Double(b.width), Double(b.height)], 0))
+                    layout.add(mapped.path.boundingBoxOfPath)
                     continue
                 }
             }
-            if glasses.count == 1, let path = g.path, l.bounds.width > 0, l.bounds.height > 0,
-               let mapped = LoomMetalGlassGroup.pathShape(path, bounds: l.bounds, frame: f, dark: first.look.dark),
-               LoomMetalGlassGroup.buildable(mapped.path, rect: mapped.rect, scale: Double(scale)) {
+            if layout.single, let path = g.path, l.bounds.width > 0, l.bounds.height > 0,
+               let mapped = Self.pathShape(path, bounds: l.bounds, frame: frame, dark: layout.look.dark),
+               Self.buildable(mapped.path, rect: mapped.rect, scale: Double(scale)) {
                 shape = mapped
-                let b = mapped.path.boundingBoxOfPath
-                frames.append(([Double(b.minX), Double(b.minY), Double(b.width), Double(b.height)], 0))
+                layout.add(mapped.path.boundingBoxOfPath)
                 continue
             }
-            let r = Double(max(0, min(g.look.radius * CGFloat(g.pressState?.scale ?? 1), min(f.width, f.height) / 2)))
-            frames.append(([Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)], r))
+            layout.add(frame, radius: radius)
         }
-        var innerMin: Double?
-        if members.count == frames.count, members.count > 1 {
-            let u = members.dropFirst().reduce(members[0].path.boundingBoxOfPath) { $0.union($1.path.boundingBoxOfPath) }
-            innerMin = members.map { Double(min($0.path.boundingBoxOfPath.width, $0.path.boundingBoxOfPath.height)) }.min()
-            frames = [([Double(u.minX), Double(u.minY), Double(u.width), Double(u.height)], 0)]
+        guard owner.superlayer != nil,
+              let (core, group) = layout.plan(size: root.bounds.size, scale: Double(scale), gamma: gamma,
+                                              pressScale: first.pressState?.scale ?? 1, members: members.count) else { return nil }
+        var plan = Plan(core)
+        if layout.single, layout.look.contentLensing, let layer = first.layer {
+            let lens = core.lens(frame: Self.rootFrame(layer, in: root, live: live), bounds: layer.bounds)
+            plan.lensed = (layer, lens.rect, lens.local, lens.frame)
         }
-        let size = root.bounds.size
-        guard !frames.isEmpty, owner.superlayer != nil, size.width >= 1, size.height >= 1 else { return nil }
-        let smoothness = spacing >= 0 ? Double(spacing) : 8
-        let layerScale = glasses.count == 1 && innerMin == nil ? first.pressState?.scale ?? 1 : 1
-        var scene = first.look.recipe(smoothness: smoothness).scene(canvas: [Double(size.width), Double(size.height)], scale: Double(scale), elements: frames, layerScale: layerScale)
-        scene.renderOptions.targetGamma = gamma
-        if let m = innerMin { scene.tuneGroup(innerMinimum: m) }
-        let lensing = glasses.count == 1 && first.look.contentLensing
-        if lensing { scene.foreground = .contentLensing }
-        guard var plan = LoomMetalGlassGroup.plan(scene, pad: 8) else { return nil }
-        if lensing, let l = first.layer {
-            let f = LoomMetalGlassGroup.rootFrame(l, in: root, live: live)
-            let o = plan.core.contentRect(glass: [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)])
-            let rect = CGRect(x: o[0], y: o[1], width: o[2], height: o[3])
-            let sx = l.bounds.width / max(f.width, 1), sy = l.bounds.height / max(f.height, 1)
-            let local = CGPoint(x: l.bounds.minX + (rect.minX - (f.minX - plan.canvas.minX)) * sx, y: l.bounds.minY + (rect.minY - (f.minY - plan.canvas.minY)) * sy)
-            plan.lensed = (l, rect, local, f.offsetBy(dx: -plan.canvas.minX, dy: -plan.canvas.minY))
-        }
-        if members.count > 1, frames.count == 1 {
-            let union = members.dropFirst().reduce(members[0].path.boundingBoxOfPath) { $0.union($1.path.boundingBoxOfPath) }
-            let m = Double(min(union.width, union.height))
-            var shift = CGAffineTransform(translationX: -plan.canvas.minX, y: -plan.canvas.minY)
-            let group = members.compactMap { p -> (path: CGPath, rect: CGRect, rounded: MetalGlassElement?)? in
-                let b = p.path.boundingBoxOfPath
-                let r = MetalGlassPathSDF.groupImageRect(box: [Double(b.minX), Double(b.minY), Double(b.width), Double(b.height)], m: m, spacing: smoothness, dark: first.look.dark)
-                guard let moved = p.path.copy(using: &shift) else { return nil }
-                var rounded = p.rounded
-                rounded?.frame[0] -= Double(plan.canvas.minX)
-                rounded?.frame[1] -= Double(plan.canvas.minY)
-                rounded?.gradientOvalization = scene.elements[0].gradientOvalization
-                return (moved, CGRect(x: r[0], y: r[1], width: r[2], height: r[3]).offsetBy(dx: -plan.canvas.minX, dy: -plan.canvas.minY), rounded)
+        var shift = CGAffineTransform(translationX: -plan.canvas.minX, y: -plan.canvas.minY)
+        if let group {
+            for (member, box) in zip(members, group.rects) {
+                guard let path = member.path.copy(using: &shift) else {
+                    plan.sdfGroup = []
+                    return plan
+                }
+                plan.sdfGroup.append((path, core.localRect(box), member.rounded.map(core.roundedMember)))
             }
-            let rect = group.dropFirst().reduce(group.first?.rect ?? .zero) { $0.union($1.rect) }
-            if group.count == members.count, rect.width * scale <= 4096, rect.height * scale <= 4096 {
-                plan.sdfGroup = group
-                plan.sdfRect = rect
-                plan.sdfSmoothness = smoothness
-                plan.sdfClamp = MetalGlassPathSDF.groupClamp(m: m, spacing: smoothness, dark: first.look.dark)
-                plan.sdfDark = first.look.dark
-            }
-        }
-        if let shape, shape.rect.width * scale <= 4096, shape.rect.height * scale <= 4096, shape.rect.width * scale > 2, shape.rect.height * scale > 2 {
-            var shift = CGAffineTransform(translationX: -plan.canvas.minX, y: -plan.canvas.minY)
+            plan.sdfRect = core.localRect(group.rect)
+            plan.sdfSmoothness = layout.smoothness
+            plan.sdfClamp = group.clamp
+            plan.sdfDark = layout.look.dark
+        } else if let shape, GlassSceneLayout.singleField(shape.rect, scale: scale) {
             plan.sdfPath = shape.path.copy(using: &shift)
-            plan.sdfRect = shape.rect.offsetBy(dx: -plan.canvas.minX, dy: -plan.canvas.minY)
-            plan.sdfDark = first.look.dark
+            plan.sdfRect = core.localRect(shape.rect)
+            plan.sdfDark = layout.look.dark
         }
         return plan
     }
@@ -415,7 +387,7 @@ final class LoomMetalGlassGroup {
         }
     }
 
-    static func buildableGroup(_ glasses: [LoomMetalGlass], root: CALayer, live: Bool, spacing: Double, scale: Double, dark: Bool) -> Bool {
+    static func buildableGroup(_ glasses: [LoomMetalGlass], root: CALayer, live: Bool, layout: GlassSceneLayout, scale: Double) -> Bool {
         var boxes: [CGRect] = []
         var paths: [(path: CGPath, box: CGRect)] = []
         for g in glasses.prefix(MetalGlassUniforms.maxElements) {
@@ -425,17 +397,13 @@ final class LoomMetalGlassGroup {
                 boxes.append(f)
                 continue
             }
-            guard let mapped = pathShape(path, bounds: l.bounds, frame: f, dark: dark) else { continue }
+            guard let mapped = pathShape(path, bounds: l.bounds, frame: f, dark: layout.look.dark) else { continue }
             let box = mapped.path.boundingBoxOfPath
             boxes.append(box)
             paths.append((mapped.path, box))
         }
-        guard let first = boxes.first else { return true }
-        let union = boxes.dropFirst().reduce(first) { $0.union($1) }
-        let m = Double(min(union.width, union.height))
-        return paths.allSatisfy { p in
-            let r = MetalGlassPathSDF.groupImageRect(box: [Double(p.box.minX), Double(p.box.minY), Double(p.box.width), Double(p.box.height)], m: m, spacing: spacing, dark: dark)
-            return buildable(p.path, rect: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), scale: scale)
+        return layout.buildableGroup(boxes, paths: paths) { path, rect in
+            buildable(path, rect: rect, scale: scale)
         }
     }
 
@@ -524,16 +492,18 @@ final class LoomMetalGlassGroup {
         if let lensed = plan.lensed {
             active = LoomMetalGlassGroup.hashContent(lensed.layer, skipping: output, into: &h) || active
         }
-        lastActive = active || inFlight > 0
         h.combine(space.name)
         let key = h.finalize()
-        if !dirty, !active, signature == key, output.contents != nil, !still || !(output.contents is IOSurface) {
+        let outputLayer = output
+        switch drawState.step(signature: key, still: still, active: active,
+                              hasOutput: outputLayer.contents != nil, outputIsSurface: outputLayer.contents is IOSurface) {
+        case .reuse:
             place(plan, owner: owner, root: root, scale: scale, live: !still)
             return false
-        }
-        if !still, inFlight >= 2 {
-            dirty = true
+        case .wait:
             return false
+        case .draw:
+            break
         }
         let start = CACurrentMediaTime()
         let backdrop: MTLTexture
@@ -574,24 +544,23 @@ final class LoomMetalGlassGroup {
             }
             return true
         }
-        signature = key
-        dirty = false
+        drawState.begin(signature: key)
         if still {
             guard let composite = pipelines.render(plan, backdrop: backdrop, overlay: target, keepComposite: true, press: press, content: content, lensed: lensedContent) else { return false }
             lastGPUSeconds = CACurrentMediaTime() - gpu
             let image = LoomShaders.readBack(plan.lensed != nil ? target : composite)
             output.contents = space.name == LoomMetalGlassSpace.sRGB.name ? image : image?.copy(colorSpace: space.cgSpace)
-            draws += 1
+            drawState.finish()
             place(plan, owner: owner, root: root, scale: scale, live: false)
             return true
         }
         let before = (latest: latest, next: targets.next)
         let frame = targets.advance()
-        inFlight += 1
+        drawState.submit()
         latest = (target, plan.originPixels)
         guard pipelines.render(plan, backdrop: backdrop, overlay: target, keepComposite: false, press: press, content: content, lensed: lensedContent, batch: batch, completion: { [weak self, weak owner, weak root] ok, seconds in
             guard let self else { return }
-            self.inFlight -= 1
+            self.drawState.complete()
             self.lastGPUSeconds = seconds
             guard ok, let owner, let root, self.owner === owner else { return }
             CATransaction.begin()
@@ -600,13 +569,11 @@ final class LoomMetalGlassGroup {
             self.place(plan, owner: owner, root: root, scale: scale, live: true)
             CATransaction.commit()
         }) != nil else {
-            inFlight -= 1
+            drawState.rejectSubmission()
             (latest, targets.next) = before
-            signature = nil
-            dirty = true
             return false
         }
-        draws += 1
+        drawState.finish()
         return true
     }
 
@@ -1720,14 +1687,6 @@ extension Renderer {
     }
 
     func applyMetalGlass(_ l: LoomLayer, _ e: Element, _ v: Value) {
-        if let g = l.surface?.glass {
-            recycleGlass(g)
-            l.surface?.glass = nil
-        }
-        if let h = l.surface?.hostedGlass {
-            recycleHostedGlass(h)
-            l.surface?.hostedGlass = nil
-        }
         let surface = l.surfaceIfNeeded()
         let glass = surface.metalGlass ?? LoomMetalGlass(layer: l)
         surface.metalGlass = glass

@@ -32,4 +32,34 @@ struct AlphaMorphologyPlan {
     func tintMatrix(alpha: CGFloat) -> (gain: CGFloat, bias: CGFloat) {
         invert ? (-alpha, alpha) : (alpha, 0)
     }
+
+    enum Stage: Equatable {
+        case morphology(CGFloat)
+        case blur(CGFloat)
+        case matrix(gain: CGFloat, bias: CGFloat, red: CGFloat, green: CGFloat, blue: CGFloat)
+        case clamp
+    }
+
+    func filters<Filter>(tint: () -> [CGFloat]?, make: (Stage) -> Filter?) -> [Filter]? {
+        var chain: [Filter] = []
+        if radius != 0 {
+            guard let filter = make(.morphology(radius)) else { return nil }
+            chain.append(filter)
+        }
+        if blur > 0 {
+            guard let filter = make(.blur(blur)) else { return nil }
+            chain.append(filter)
+        }
+        if let ramp = threshold {
+            guard let matrix = make(.matrix(gain: ramp.gain, bias: ramp.bias, red: 0, green: 0, blue: 0)),
+                  let clamp = make(.clamp) else { return nil }
+            chain.append(matrix)
+            chain.append(clamp)
+        }
+        guard let rgba = tint(), rgba.count == 4 else { return nil }
+        let color = tintMatrix(alpha: rgba[3])
+        guard let filter = make(.matrix(gain: color.gain, bias: color.bias, red: rgba[0], green: rgba[1], blue: rgba[2])) else { return nil }
+        chain.append(filter)
+        return chain
+    }
 }

@@ -20,6 +20,19 @@ final class GlassSegmentsLayoutTests: XCTestCase {
         XCTAssertEqual(LoomSegmentsGeometry.nearestSlot(to: 60, frames: frames), 1)
     }
 
+    func testContentSizeKeepsAMinimumUnlessTheControlFitsItsTitles() {
+        func width(_ labels: [CGFloat], fits: Bool = false, in width: CGFloat = .infinity) -> CGFloat? {
+            LoomSegmentsGeometry.contentSize(labelWidths: labels, fits: fits, compact: false, maxWidth: width)?.width
+        }
+        XCTAssertNil(width([20, 30]))
+        XCTAssertEqual(width([20, 30], fits: true), 120)
+        XCTAssertEqual(width([99.5, 60]), 230)
+        XCTAssertEqual(width([99.5, 60], in: 200), 200)
+        XCTAssertEqual(width([99.5, 60], in: 100), 142)
+        XCTAssertEqual(width([99.5, 60], fits: true, in: 100), 100)
+        XCTAssertEqual(LoomSegmentsGeometry.contentSize(labelWidths: [90, 90], fits: false, compact: true, maxWidth: .infinity)?.height, 30)
+    }
+
     func testSlotWidthsSelectionAndPosition() {
         XCTAssertEqual(LoomSegmentsGeometry.slotWidths(itemWidths: [], availableWidth: 100, paddingAllowance: 10), [])
         XCTAssertNil(LoomSegmentsGeometry.slotWidths(itemWidths: [80, 80], availableWidth: 100, paddingAllowance: 10))

@@ -5,17 +5,13 @@ typealias LoomLazyAppearances = LoomLazyAppearanceCoordinator
 
 extension LoomView {
     var activeLazyAppearances: LoomLazyAppearances? {
-        if let existing = lazyAppearances, existing.runtime === runtime { return existing.enabled ? existing : nil }
-        let created = LoomLazyAppearances(runtime: runtime)
-        lazyAppearances = created
-        return created.enabled ? created : nil
+        LoomLazyAppearanceScheduling.activeCoordinator(for: runtime, cached: &lazyAppearances)
     }
 
     func scheduleLazyAppearances() {
-        guard let tracker = activeLazyAppearances, tracker.requestSchedule() else { return }
-        DispatchQueue.main.async { [weak self, weak tracker] in
-            tracker?.finishSchedule()
-            self?.flushLazyAppearances()
+        guard let work = LoomLazyAppearanceScheduling.PendingFlush(activeLazyAppearances) else { return }
+        DispatchQueue.main.async { [weak self] in
+            work.run { self?.flushLazyAppearances() }
         }
     }
 

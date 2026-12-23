@@ -84,7 +84,7 @@ final class GlideTests: XCTestCase {
         XCTAssertEqual(glide(screen, dy: -10, steps: 2), 2)
         XCTAssertFalse(screen.glide(point, dx: 0, dy: 0))
         XCTAssertFalse(screen.glide(point, dx: 0, dy: 0))
-        let fingers = Array(repeating: "wheel changed/ false", count: 4), inertia = ["wheel /began true", "wheel /changed true", "wheel /ended true"]
+        let fingers = ["wheel began/ false"] + Array(repeating: "wheel changed/ false", count: 3) + ["wheel ended/ false"], inertia = ["wheel /began true", "wheel /changed true", "wheel /ended true"]
         XCTAssertEqual(events, fingers + inertia)
         XCTAssertEqual(offset(screen, "list"), 140)
         events = []
@@ -111,11 +111,11 @@ final class GlideTests: XCTestCase {
         """)
         XCTAssertFalse(flick(screen, dy: -40))
         XCTAssertEqual(glide(screen, dy: -10, steps: 2), 2)
-        XCTAssertEqual(events.count, 6)
+        XCTAssertEqual(events.count, 7)
         screen.send("hide")
         screen.frame(size, scale: 1, time: now)
         XCTAssertFalse(screen.glide(point, dx: 0, dy: -10))
-        XCTAssertEqual(events.count, 6)
+        XCTAssertEqual(events.count, 7)
 
         let window = try open("Media(\"screen:child\").frame(width: 200, height: 200)")
         let child = try open("ScrollView { Rect().frame(width: 200, height: 900) }.id(\"inner\")")

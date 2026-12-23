@@ -3,16 +3,11 @@ import LoomCore
 
 extension Element {
     func isInteractive(nativeKinds: @autoclosure () -> Set<NodeKind>) -> Bool {
-        if style.disabled && style.onTap == nil { return false }
+        guard isInteractive else { return false }
         switch kind {
-        case .toggle: return style.binding != nil || style.onTap != nil || (style.onChange != nil && !nativeKinds().contains(.toggle))
-        case .slider: return style.binding != nil || style.onChange != nil
-        case .stepSlider: return !style.disabled && (style.binding != nil || style.onChange != nil) && !nativeKinds().contains(.stepSlider)
-        case .segments: return !style.disabled && !nativeKinds().contains(.segments)
-        case .pieChart: return true
-        case .chart, .chartPreview, .chartLegend: return !style.disabled
-        case .button: return !style.disabled
-        default: return style.onTap != nil || style.onLongPress != nil
+        case .toggle: return style.binding != nil || style.onTap != nil || !nativeKinds().contains(.toggle)
+        case .stepSlider, .segments: return !nativeKinds().contains(kind)
+        default: return true
         }
     }
 }

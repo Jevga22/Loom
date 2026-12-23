@@ -384,6 +384,17 @@ final class Ascii3DTests: XCTestCase {
         XCTAssertNil(AsciiGlyphAtlas.draw(slot: SIMD2(1, 20), config: config))
     }
 
+    func testFontsFindMeasureAndReplaceGlyphs() throws {
+        let font = LoomFont.loomMonospaced(ofSize: 20, weight: .medium)
+        let glyph = try XCTUnwrap(font.glyph(for: Array("M".utf16)))
+        XCTAssertGreaterThan(font.advance(of: glyph), 0)
+        XCTAssertEqual(font.scaled(by: 0.5).pointSize, 10, accuracy: 0.001)
+        XCTAssertNil(font.glyph(for: Array("😀".utf16)))
+        XCTAssertNil(font.glyph(for: []))
+        XCTAssertFalse(font.hasColorGlyphs)
+        XCTAssertTrue(font.substitute(for: "😀").hasColorGlyphs)
+    }
+
     func testMaterialGlyphsAreDrawnInEveryWeight() throws {
         let slices = try XCTUnwrap(GlyphAtlas3D.draw([0x23, 0x2588, 0x1F600]))
         XCTAssertEqual(slices.count, 3 * GlyphAtlas3D.weights)

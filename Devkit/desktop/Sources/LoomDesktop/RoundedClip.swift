@@ -37,35 +37,37 @@ struct RoundedClip {
     }
 
     func pieces(_ view: CGRect, _ own: Radii) -> [(area: CGRect, isOwn: Bool)] {
-        let top = rect.minY + CGFloat(max(radii.tl, radii.tr)), bottom = rect.maxY - CGFloat(max(radii.bl, radii.br))
+        let r = radii.map { $0.rounded(.up) }
+        let top = rect.minY + CGFloat(max(r.tl, r.tr)), bottom = max(top, rect.maxY - CGFloat(max(r.bl, r.br)))
         var out: [(area: CGRect, isOwn: Bool)] = []
         func add(_ x0: CGFloat, _ y0: CGFloat, _ x1: CGFloat, _ y1: CGFloat, _ isOwn: Bool) {
             guard x1 > x0, y1 > y0 else { return }
             let area = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0).intersection(view)
             if area.width > 0, area.height > 0 { out.append((area, isOwn)) }
         }
-        func corner(_ right: Bool, _ width: Double, _ y0: CGFloat, _ y1: CGFloat) {
+        func corner(_ x0: CGFloat, _ x1: CGFloat, _ right: Bool, _ y0: CGFloat, _ y1: CGFloat) {
             func edge(_ r: CGRect, _ radii: Radii, _ y: CGFloat) -> CGFloat {
                 let inset = CGFloat(right ? Self.inset(y, r, radii.tr, radii.br) : Self.inset(y, r, radii.tl, radii.bl))
                 return right ? -r.maxX + inset : r.minX + inset
             }
-            let x0 = right ? rect.maxX - CGFloat(width) : rect.minX, x1 = right ? rect.maxX : rect.minX + CGFloat(width)
             var from = max(y0, view.minY), isOwn = false
-            for y in stride(from: from, to: min(y1, view.maxY), by: 0.5) {
-                let next = edge(view, own, y + 0.25) >= edge(rect, radii, y + 0.25)
+            for y in stride(from: from, to: min(y1, view.maxY), by: 1) {
+                let next = edge(view, own, y + 0.5) >= edge(rect, radii, y + 0.5)
                 guard next != isOwn else { continue }
                 add(x0, from, x1, y, isOwn)
                 (from, isOwn) = (y, next)
             }
             add(x0, from, x1, y1, isOwn)
         }
-        corner(false, radii.tl, rect.minY, top)
-        add(rect.minX + CGFloat(radii.tl), rect.minY, rect.maxX - CGFloat(radii.tr), top, true)
-        corner(true, radii.tr, rect.minY, top)
+        func band(_ left: Double, _ right: Double, _ y0: CGFloat, _ y1: CGFloat) {
+            let x0 = rect.minX + CGFloat(left), x1 = max(x0, rect.maxX - CGFloat(right))
+            corner(rect.minX, x0, false, y0, y1)
+            add(x0, y0, x1, y1, true)
+            corner(x1, rect.maxX, true, y0, y1)
+        }
+        band(r.tl, r.tr, rect.minY, top)
         add(rect.minX, top, rect.maxX, bottom, true)
-        corner(false, radii.bl, bottom, rect.maxY)
-        add(rect.minX + CGFloat(radii.bl), bottom, rect.maxX - CGFloat(radii.br), rect.maxY, true)
-        corner(true, radii.br, bottom, rect.maxY)
+        band(r.bl, r.br, bottom, rect.maxY)
         return out
     }
 

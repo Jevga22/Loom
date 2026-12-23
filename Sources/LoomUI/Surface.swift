@@ -485,8 +485,7 @@ extension Renderer {
         let surface = l.surfaceIfNeeded()
         let host = surface.maskHost ?? LoomMaskHostLayer()
         surface.maskHost = host
-        host.frame = l.bounds
-        if l.mask !== host { l.mask = host }
+        LoomCaptureMask.install(host, on: l)
         return host
     }
 

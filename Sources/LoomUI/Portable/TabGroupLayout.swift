@@ -1,4 +1,5 @@
 import Foundation
+import LoomCore
 
 extension LoomSegmentsTransition {
     var duration: TimeInterval {

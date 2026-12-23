@@ -218,11 +218,84 @@ public enum LoomBlobLayers {
     }
 }
 
+package enum LoomFireTimerLayers {
+    package typealias Emitter = CAEmitterLayer
+
+    package static let noActions: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "transform": NSNull(), "backgroundColor": NSNull(), "cornerRadius": NSNull(), "hidden": NSNull(), "frame": NSNull(), "anchorPoint": NSNull(), "emitterPosition": NSNull(), "emitterCells": NSNull(), "birthRate": NSNull(), "contents": NSNull(), "contentsScale": NSNull(), "sublayers": NSNull(), "speed": NSNull(), "timeOffset": NSNull(), "beginTime": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
+
+    package static func makeEmitter() -> Emitter {
+        let emitter = CAEmitterLayer()
+        emitter.actions = noActions
+        emitter.emitterShape = .point
+        emitter.emitterSize = .zero
+        emitter.renderMode = .unordered
+        emitter.birthRate = 0
+        return emitter
+    }
+
+    package static func configure(_ emitter: Emitter, spark: CGImage?, color: CGColor, scale: CGFloat) {
+        let cell = CAEmitterCell()
+        cell.name = "spark"
+        cell.birthRate = Float(FireTimerEmitter.rate)
+        cell.lifetime = Float(FireTimerEmitter.lifetime)
+        cell.lifetimeRange = Float(FireTimerEmitter.lifetimeRange)
+        cell.velocity = FireTimerEmitter.velocity
+        cell.velocityRange = FireTimerEmitter.velocityRange
+        cell.emissionRange = FireTimerEmitter.spread
+        cell.alphaSpeed = Float(-FireTimerEmitter.fade)
+        cell.contents = spark
+        cell.color = color
+        cell.scale = scale
+        emitter.emitterCells = [cell]
+    }
+
+    package static func follow(_ em: Emitter, geometry g: FireTimerGeometry, from: CGFloat, duration: Double) {
+        let begin = em.convertTime(CACurrentMediaTime(), from: nil)
+        let to = FireTimerTiming.angle(0)
+        let path = CGMutablePath()
+        path.addArc(center: g.center, radius: g.radius, startAngle: from, endAngle: to, clockwise: false)
+        let follow = CAKeyframeAnimation(keyPath: "emitterPosition")
+        follow.path = path
+        follow.calculationMode = .paced
+        let turn = CABasicAnimation(keyPath: "emitterCells.spark.emissionLongitude")
+        turn.fromValue = FireTimerTiming.longitude(from)
+        turn.toValue = FireTimerTiming.longitude(to)
+        let births = CABasicAnimation(keyPath: "birthRate")
+        births.fromValue = 1
+        births.toValue = 1
+        for a in [follow, turn, births] as [CAPropertyAnimation] {
+            a.beginTime = begin
+            a.duration = duration
+            a.fillMode = a === births ? .removed : .both
+            a.isRemovedOnCompletion = a === births
+            em.add(a, forKey: a.keyPath)
+        }
+    }
+
+    package static func stop(_ emitter: Emitter?) {
+        guard let em = emitter else { return }
+        em.removeAllAnimations()
+        em.birthRate = 0
+        em.speed = 1
+        em.timeOffset = 0
+        em.beginTime = 0
+        em.isHidden = true
+    }
+
+    package static func tint(_ emitter: Emitter?, color: CGColor) {
+        emitter?.setValue(color, forKeyPath: "emitterCells.spark.color")
+    }
+}
+
 public typealias LoomPluginLayer = CALayer
 public typealias LoomPluginTransform = CATransform3D
 
 public enum LoomPluginLayerPose {
     public static let identity: CATransform3D = CATransform3DIdentity
+
+    public static func scale(x: CGFloat, y: CGFloat, movedBy offset: CGPoint = .zero) -> CATransform3D {
+        CATransform3DConcat(CATransform3DMakeScale(x, y, 1), CATransform3DMakeTranslation(offset.x, offset.y, 0))
+    }
 
     public static func isIdentity(_ transform: CATransform3D) -> Bool {
         CATransform3DIsIdentity(transform)
@@ -240,5 +313,54 @@ public extension LoomTransform3D {
     init(_ t: CATransform3D) {
         self.init(m11: t.m11, m12: t.m12, m13: t.m13, m14: t.m14, m21: t.m21, m22: t.m22, m23: t.m23, m24: t.m24,
                   m31: t.m31, m32: t.m32, m33: t.m33, m34: t.m34, m41: t.m41, m42: t.m42, m43: t.m43, m44: t.m44)
+    }
+}
+
+package enum LoomCubeTurn {
+    package static let key = "loom.cube"
+    package static let fadeKey = "loom.cubeFade"
+    package static let samples = LoomCubeTurnPlan.samples
+    package static let duration = LoomCubeTurnPlan.duration
+
+    package static func place(_ layer: CALayer, transform: LoomTransform3D, opacity: Float) {
+        let transform = CATransform3D(transform)
+        LoomLayerTransaction.still {
+            if !CATransform3DEqualToTransform(layer.transform, transform) { layer.transform = transform }
+            if layer.opacity != opacity { layer.opacity = opacity }
+        }
+    }
+
+    package static func settle(_ layer: CALayer, from: CGFloat, to: CGFloat, fade: (from: Float, to: Float), pose: (CGFloat) -> LoomTransform3D) {
+        layer.add(turn(from: from, to: to, pose: pose), forKey: key)
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = fade.from
+        opacity.toValue = fade.to
+        opacity.duration = duration
+        opacity.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(opacity, forKey: fadeKey)
+    }
+
+    package static func cancel(_ layer: CALayer) {
+        layer.removeAnimation(forKey: key)
+        layer.removeAnimation(forKey: fadeKey)
+    }
+
+    package static func end(_ layer: CALayer) {
+        LoomLayerTransaction.still {
+            cancel(layer)
+            layer.transform = CATransform3DIdentity
+            layer.opacity = 1
+        }
+    }
+
+    private static func turn(from: CGFloat, to: CGFloat, pose: (CGFloat) -> LoomTransform3D) -> CAKeyframeAnimation {
+        let turn = CAKeyframeAnimation(keyPath: "transform")
+        turn.values = LoomCubeTurnPlan.frames(from: from, to: to) { progress in
+            NSValue(caTransform3D: CATransform3D(pose(progress)))
+        }
+        turn.keyTimes = LoomCubeTurnPlan.keyTimes.map { NSNumber(value: $0) }
+        turn.calculationMode = .discrete
+        turn.duration = duration
+        return turn
     }
 }

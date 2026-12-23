@@ -92,6 +92,35 @@ final class LiveResizeStackTests: XCTestCase {
         XCTAssertEqual(live.scroll.scrollOffset, full.scroll.scrollOffset)
     }
 
+    func testListsAreAsTallAsTheirRowsAfterALiveResize() throws {
+        let long = "\"See you tomorrow and bring the slides from the long meeting please\""
+        let row = "Text(i % 3 == 0 ? \"Photo\" : \(long))"
+        for list in ["List(spacing: 4) { for i in range(6) key i { \(row).padding(8) } }",
+                     "List { \(Array(repeating: "Text(\(long)).padding(8)", count: 8).joined(separator: "; ")) }",
+                     "LazyGrid(columns: 2) { for i in range(8) key i { \(row) } }"] {
+            let document = try LoomCompiler.compile("""
+            ScrollView { Text("Header that wraps when the window gets narrow enough, and then the list moves down").padding(8); \(list) }
+            """)
+            for (first, last) in [(160, 600), (600, 160)] as [(CGFloat, CGFloat)] {
+                let runtime = LoomRuntime(document: document)
+                for rows in runtime.lazyForEaches {
+                    for index in 0..<rows.rowCount { XCTAssertNotNil(runtime.realize(rows, row: index)) }
+                }
+                let engine = LayoutEngine(measurer: Fuzz.Measurer())
+                engine.resizeMargin = 0
+                engine.layout(runtime.root, in: CGSize(width: first, height: 200))
+                engine.visibleResizeOnly = true
+                engine.layout(runtime.root, in: CGSize(width: last, height: 200))
+                engine.visibleResizeOnly = false
+                if engine.takeDeferredResize() { engine.layout(runtime.root, in: CGSize(width: last, height: 200)) }
+                let height = runtime.root.contentSize.height
+                runtime.root.invalidateSubtreeLayout()
+                engine.layout(runtime.root, in: CGSize(width: last, height: 200))
+                XCTAssertEqual(height, runtime.root.contentSize.height, "\(list) from \(first) to \(last)")
+            }
+        }
+    }
+
     func testEndOfLiveResizeKeepsTheFirstVisibleRowInPlace() throws {
         let live = try Page(rows: 300)
         let full = try Page(rows: 300)

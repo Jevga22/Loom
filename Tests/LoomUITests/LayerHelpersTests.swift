@@ -6,6 +6,21 @@ import LoomCore
 @testable import LoomUI
 
 final class LayerHelpersTests: XCTestCase {
+    func testPluginPosesScaleBeforeMovingAndTransactionsRestoreTheirActions() {
+        let pose = LoomPluginLayerPose.scale(x: 2, y: 3, movedBy: CGPoint(x: -40, y: 15))
+        XCTAssertEqual([pose.m11, pose.m22, pose.m33, pose.m41, pose.m42, pose.m43], [2, 3, 1, -40, 15, 0])
+        XCTAssertTrue(CATransform3DEqualToTransform(LoomPluginLayerPose.scale(x: -1, y: 1), CATransform3DMakeScale(-1, 1, 1)))
+        for disabled in [false, true] {
+            LoomLayerTransaction.begin(animated: !disabled)
+            let before = LoomLayerTransaction.actionsDisabled
+            LoomLayerTransaction.disableActions()
+            XCTAssertTrue(CATransaction.disableActions())
+            LoomLayerTransaction.actionsDisabled = before
+            XCTAssertEqual(CATransaction.disableActions(), disabled)
+            LoomLayerTransaction.commit()
+        }
+    }
+
     private func assertSuppressesActions(_ delegate: CALayerDelegate?, file: StaticString = #filePath, line: UInt = #line) throws {
         let resolved = try XCTUnwrap(delegate, file: file, line: line)
         let probe = CALayer()
