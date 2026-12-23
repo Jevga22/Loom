@@ -1,17 +1,23 @@
 import Foundation
 
-enum LoomPieChartSimulation {
-    static let hoverRate: Double = 120
-    static let hoverStep: Double = 0.016 * 8 * 60 / hoverRate
-    static let maxFrames = 512
+public enum LoomPieChartSimulation {
+    public static let hoverRate: Double = 120
+    public static let hoverStep: Double = 0.016 * 8 * 60 / hoverRate
+    public static let maxFrames = 512
 
-    struct SliceRange: Equatable {
-        let id: String
-        let start: Double
-        let end: Double
+    public struct SliceRange: Equatable {
+        public let id: String
+        public let start: Double
+        public let end: Double
+
+        public init(id: String, start: Double, end: Double) {
+            self.id = id
+            self.start = start
+            self.end = end
+        }
     }
 
-    static func easeInOut(_ x: Double) -> Double {
+    public static func easeInOut(_ x: Double) -> Double {
         let x1 = 0.42, y1 = 0.0, x2 = 0.58, y2 = 1.0
         func a(_ a1: Double, _ a2: Double) -> Double { 1 - 3 * a2 + 3 * a1 }
         func b(_ a1: Double, _ a2: Double) -> Double { 3 * a2 - 6 * a1 }
@@ -28,7 +34,7 @@ enum LoomPieChartSimulation {
         return value >= 0.997 ? 1 : value
     }
 
-    static func simulate(_ sel0: [Double], _ rad0: [Double], selected: Int?, step: Double = hoverStep) -> (selection: [Double], radius: [Double], count: Int) {
+    public static func simulate(_ sel0: [Double], _ rad0: [Double], selected: Int?, step: Double = hoverStep) -> (selection: [Double], radius: [Double], count: Int) {
         let n = sel0.count
         var sel = sel0, rad = rad0
         var outSel = sel0, outRad = rad0
@@ -57,7 +63,7 @@ enum LoomPieChartSimulation {
         return (outSel, outRad, count)
     }
 
-    static func hitSliceId(point: CGPoint, size: CGSize, strokeWidth: Double, slices: [SliceRange]) -> String? {
+    public static func hitSliceId(point: CGPoint, size: CGSize, strokeWidth: Double, slices: [SliceRange]) -> String? {
         let centerX = Double(size.width) / 2
         let centerY = Double(size.height) / 2
         let side = min(Double(size.width), Double(size.height))

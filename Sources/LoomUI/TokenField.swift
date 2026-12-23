@@ -1,7 +1,6 @@
-import AppKit
 import LoomCore
 
-final class LoomTokenFieldControl: LoomNativeTextInput, LoomHostFramedControl {
+final class LoomTokenFieldControl: LoomHostProvider, LoomFocusProvider, LoomHostFramedControl {
     private struct Key: Equatable {
         var background: CGColor
         var surface: CGColor
@@ -23,13 +22,13 @@ final class LoomTokenFieldControl: LoomNativeTextInput, LoomHostFramedControl {
     private var applying = false
     var onSubmit: ((String) -> Void)?
 
-    var view: NSView { field.input }
-    var responder: NSResponder? { field.responder }
+    var nativeHost: LoomHost { field.input }
+    var focusTarget: LoomFocusTarget? { field.responder }
 
     init(_ element: Element, theme: LoomTheme, changed: @escaping (Value) -> Void) {
         self.changed = changed
         let key = LoomTokenFieldControl.key(element, theme)
-        field = LoomTokenizedView(frame: NSRect(x: 0, y: 0, width: 200, height: 30), style: LoomTokenFieldControl.style(key, theme))
+        field = LoomTokenizedView(frame: CGRect(x: 0, y: 0, width: 200, height: 30), style: LoomTokenFieldControl.style(key, theme))
         field.isBare = element.style.stripWheel
         self.key = key
         field.onText = { [weak self] text in self?.report(text) }

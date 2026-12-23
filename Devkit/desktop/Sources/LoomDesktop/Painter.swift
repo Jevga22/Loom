@@ -594,7 +594,8 @@ final class Painter {
         case .progress: progress(e, c, inner)
         case .spinner, .infiniteProgress: spinner(e, c, inner)
         case .radialProgress: radial(e, c, bounds)
-        case .pieChart, .fireTimer: ring(e, c, inner)
+        case .pieChart: pieChart(e, c, bounds)
+        case .fireTimer: ring(e, c, inner)
         case .waveform: waveform(e, c, inner)
         case .storyRing: stories(e, c, bounds)
         case .textField, .searchField, .tokenField: input(e, c, bounds)
@@ -661,7 +662,7 @@ final class Painter {
         again(1.0 / 60)
     }
 
-    private func draw(_ glyph: LoomCounterRoll.Glyph, of placed: Typesetter.Placed, _ c: Canvas) {
+    func draw(_ glyph: LoomCounterRoll.Glyph, of placed: Typesetter.Placed, _ c: Canvas) {
         guard var span = placed.content.spans.first, let baseline = placed.block.baselines.first else { return }
         span.text = glyph.text
         let block = type.block(Typesetter.Key(spans: [span], width: .infinity, limit: 1, lineHeight: placed.content.lineHeight))
@@ -674,7 +675,7 @@ final class Painter {
 
     private static let capHeight = 0.7
 
-    private func draw(_ placed: Typesetter.Placed, _ e: Element, _ c: Canvas) {
+    func draw(_ placed: Typesetter.Placed, _ e: Element, _ c: Canvas) {
         let block = placed.block, x = placed.origin.x, y = placed.origin.y
         c.text(block, x: Double(x), y: Double(y), width: placed.width, align: placed.align, tint: placed.content.tint)
         dust(e, c, placed.content, block, placed.origin, placed.width)

@@ -555,6 +555,21 @@ pub(super) fn shadow_key(items: &[Record], scale: f32, sigma: f32, source: Rect)
     key
 }
 
+pub(super) fn slices_key(path: &[u8], sigma: f32, area: Rect) -> Vec<u8> {
+    let mut key = vec![2];
+    for v in [
+        sigma,
+        area.left().0,
+        area.top().0,
+        area.size.width.0,
+        area.size.height.0,
+    ] {
+        key.extend(v.to_le_bytes());
+    }
+    key.extend_from_slice(path);
+    key
+}
+
 fn records_key(items: &[Record], parameters: &[f32], skip_outer_alpha: bool) -> Vec<u8> {
     // Group keys share the atlas map with opcodes 64 and 65.
     let mut out = vec![0];

@@ -13,6 +13,7 @@ pub(super) use cache::{Cache, Map};
 mod gpu;
 mod gradient;
 mod groups;
+mod slice;
 #[cfg(test)]
 pub(super) use groups::shadow_sigma;
 

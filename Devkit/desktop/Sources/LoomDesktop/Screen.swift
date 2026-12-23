@@ -395,7 +395,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if s.disabled && s.onTap == nil { return false }
         switch e.kind {
         case .toggle, .slider: return s.binding != nil || s.onTap != nil || s.onChange != nil
-        case .stepSlider, .segments, .button, .chart, .chartPreview, .chartLegend: return !s.disabled
+        case .stepSlider, .segments, .button, .chart, .chartPreview, .chartLegend, .pieChart: return !s.disabled
         default: return s.onTap != nil || s.onLongPress != nil || s.onDoubleTap != nil || s.onPress != nil
         }
     }
@@ -491,7 +491,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         tooltips.aim(at: p.flatMap { painter.pressed == nil && gesture?.active != true && painter.reorder?.isLifted != true ? hit($0, { !$0.style.tooltip.isEmpty })?.element : nil }, p)
         let top = p.flatMap { hit($0, { !$0.kind.isTransparent }) }
         painter.hovered = top?.element
-        if let top, top.element.kind == .chart { painter.chartPointer = top.local }
+        if let top, [.chart, .pieChart].contains(top.element.kind) { painter.chartPointer = top.local }
         let found = p.flatMap { point in
             runtime.hoverHandlers ? hit(point) { $0.style.onHover != nil && !$0.style.disabled } : nil
         }
@@ -1193,6 +1193,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return
         }
         if e.kind == .chart, !s.disabled, zoomChart(e, local) { return }
+        if e.kind == .pieChart {
+            if let id = PieChart.of(e).click(at: local), let action = s.onChange { runtime.perform(action: action, on: e, arguments: [.string(id)], directInput: true) }
+            return loom_host_redraw()
+        }
         if e.kind == .toggle, !s.disabled, !setToggle(e, currentValue(s) == 0) { return }
         guard let action = s.onTap else { return }
         let arguments: [Value] = s.tapPoint ? [.double(Double(local.x)), .double(Double(local.y)), .double(Double(p.x)), .double(Double(p.y)), Self.modifiers(modifiers)] : []

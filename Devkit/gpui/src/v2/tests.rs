@@ -2194,6 +2194,88 @@ fn a_moving_shadow_is_blurred_once() {
     assert_eq!(moving.cache.blurs, 2);
 }
 
+#[cfg(has_paths)]
+fn bubble(list: &mut List, id: u32, [w, h]: [f32; 2], tail: f32) {
+    let mut path = vec![id, 0, 1, 0, 10];
+    let mut add = |op: u32, points: [f32; 6]| {
+        path.push(op);
+        path.extend(points.map(F));
+    };
+    let (r, k) = (17.3, 7.8);
+    add(0, [r, 0., 0., 0., 0., 0.]);
+    add(1, [w - r, 0., 0., 0., 0., 0.]);
+    add(3, [w - k, 0., w, k, w, r]);
+    add(1, [w, h - tail, 0., 0., 0., 0.]);
+    add(3, [w, h, w, h, w - tail, h]);
+    add(1, [r, h, 0., 0., 0., 0.]);
+    add(3, [k, h, 0., h - k, 0., h - r]);
+    add(1, [0., r, 0., 0., 0., 0.]);
+    add(3, [0., k, k, 0., r, 0.]);
+    add(4, [0.; 6]);
+    list.push(15, &path);
+}
+
+#[cfg(has_paths)]
+fn bubble_frame(sizes: &[[f32; 2]], tail: f32, blur: f32, whole: bool) -> Vec<u8> {
+    let mut list = List::new();
+    list.quad([0., 0., 700., 900.], WHITE);
+    let mut top = 20.;
+    for (n, size) in sizes.iter().enumerate() {
+        let id = (n + 1) as u32 * 1000 + size[0] as u32;
+        bubble(&mut list, id, *size, tail);
+        moved(&mut list, 12.5, top);
+        begin_shadow(&mut list, 0., 2., blur, 0x000000ff);
+        moved(&mut list, 0., 0.);
+        list.push(6, &[id, 0, 1, 0, 0, RED, 0, 0, 0, 0, F(10.), 0, F(1.), 0, 0]);
+        list.push(12, &[]);
+        if whole {
+            list.quad([1., 1., 1., 1.], 0);
+        }
+        list.push(71, &[]);
+        list.push(12, &[]);
+        top += size[1] + 30.;
+    }
+    list.finish()
+}
+
+#[cfg(has_paths)]
+#[test]
+fn bubbles_of_every_size_share_one_small_shadow() {
+    let sizes = [[300., 150.], [421., 150.], [512.5, 233.], [640., 180.]];
+    for (tail, blur) in [(2.2, 3.), (17.3, 2.), (30., 5.)] {
+        let mut sliced = surface(700, 900);
+        let mut whole = surface(700, 900);
+        let pixels = sliced.read(&bubble_frame(&sizes, tail, blur, false)).unwrap();
+        let expected = whole.read(&bubble_frame(&sizes, tail, blur, true)).unwrap();
+        assert!(close(&pixels, &expected, 1), "tail {tail}, blur {blur}");
+        assert_eq!(sliced.cache.blurs, 2);
+        assert_eq!(whole.cache.blurs, 4);
+        assert!(sliced.cache.target_bytes().0 * 8 < whole.cache.target_bytes().0);
+    }
+}
+
+#[cfg(has_paths)]
+#[test]
+fn a_resized_bubble_keeps_its_shadow() {
+    let mut resized = surface(700, 900);
+    for step in 0..20 {
+        let size = [400. + step as f32 * 11., 120. + step as f32 * 7.];
+        let list = bubble_frame(&[size], 4., 3., false);
+        let pixels = resized.read(&list).unwrap();
+        let fresh = surface(700, 900).read(&list).unwrap();
+        assert!(close(&pixels, &fresh, 1), "step {step}");
+    }
+    assert_eq!(resized.cache.blurs, 1);
+}
+
+#[cfg(has_paths)]
+#[test]
+fn a_small_bubble_is_not_sliced() {
+    let list = |whole| bubble_frame(&[[70., 60.]], 4., 3., whole);
+    let pixels = surface(700, 900).read(&list(false)).unwrap();
+    assert!(pixels == surface(700, 900).read(&list(true)).unwrap());
+}
+
 #[test]
 fn a_growing_shadow_reuses_its_blur() {
     let frame = |matrix: f32, k: f32| {

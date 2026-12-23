@@ -260,6 +260,14 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         return (made.size, made.lines)
     }
 
+    func badge(_ value: Value) -> Placed? {
+        let rich = LoomSpans.parse(value.asString == nil ? value : .list([.record(["text": value])]))
+        guard !rich.string.isEmpty else { return nil }
+        let content = content(rich, Style().font, palette.ink(nil, "text"), 0, kern: 0, link: nil, shown: 1)
+        let block = block(Key(spans: content.spans, width: .infinity, limit: 1, base: palette.face(Style().font)))
+        return Placed(content: content, block: block, align: .start, width: Double(block.size.width), origin: .zero)
+    }
+
     private func content(_ rich: LoomRichText, _ spec: FontSpec, _ base: Ink, _ flags: UInt32, kern: Double, link: ColorRef?, shown: Double, for element: Element? = nil) -> Content {
         let source = Array(rich.string.utf16)
         var spans: [Span] = [], marks: [Mark] = []

@@ -106,6 +106,8 @@ fn apply(m: Transform, x: f32, y: f32) -> [f32; 2] {
 
 const MAX_SHADOW_PIXELS: f32 = 8_388_608.;
 const MAX_SHADOW_SIDE: f32 = 8192.;
+/// Shadows with a smaller sigma are blurred at full size, pixel by pixel.
+const UNREDUCED_SIGMA: f32 = 8.;
 
 pub(in crate::v2) fn shadow_sigma(radius: f32) -> f32 {
     if radius > 3. { radius - 0.4 } else { radius }
@@ -373,6 +375,22 @@ impl Painter<'_, '_> {
         )
     }
 
+    /// The slices of the only path in a shadow, and its index.
+    fn slices(&self, i: usize, mut m: Transform, reach: f32) -> Option<(slice::Slices, usize)> {
+        let (mut index, mut end) = (i + 1, self.items[i].end);
+        while let Some(item) = self.items[..end].get(index)
+            && item.op == 11
+            && item.end + 1 == end
+        {
+            m = m.pre_concat(transform(item.p));
+            (index, end) = (index + 1, item.end);
+        }
+        if index + 1 != end {
+            return None;
+        }
+        Some((slice::slices(&self.items[index], m, reach)?, index))
+    }
+
     fn shadow(&mut self, scene: &mut Scene, state: State, i: usize) -> Result<()> {
         let item = &self.items[i];
         let [dx, dy, blur] = floats(item.p, 0);
@@ -391,9 +409,15 @@ impl Painter<'_, '_> {
         let offset = point(Px(m.tx + dx * scale), Px(m.ty + dy * scale));
         let visible = (state.clip - offset).map(|v| Px(v.0 / stretch));
         let mut source = cover(bounds);
-        if source.size.width.0 * source.size.height.0 > MAX_SHADOW_PIXELS
-            || source.size.width.0.max(source.size.height.0) > MAX_SHADOW_SIDE
-        {
+        let too_large = |area: Rect| {
+            area.size.width.0 * area.size.height.0 > MAX_SHADOW_PIXELS
+                || area.size.width.0.max(area.size.height.0) > MAX_SHADOW_SIDE
+        };
+        let sliced = (sigma < UNREDUCED_SIGMA)
+            .then(|| self.slices(i, local, reach))
+            .flatten()
+            .filter(|(slices, _)| !too_large(slices.shrink(source)));
+        if sliced.is_none() && too_large(source) {
             source = cover(source.intersect(&visible.dilate(Px(reach))));
         }
         let shape = source.dilate(Px(reach));
@@ -407,11 +431,30 @@ impl Painter<'_, '_> {
                 ..Record::leaf(3, quad)
             }]
         });
-        let (items, range) = match &panel {
-            Some(quad) => (&quad[..], 0..1),
-            None => (self.items, i + 1..item.end),
+        let commands: Rc<[u8]>;
+        let path;
+        let (items, range, matrix) = match (&sliced, &panel) {
+            (Some((slices, index)), _) => {
+                commands = slices.path.as_slice().into();
+                path = [Record {
+                    path: Some(&commands),
+                    ..Record::leaf(6, self.items[*index].p)
+                }];
+                (&path[..], 0..1, slices.matrix)
+            }
+            (None, Some(quad)) => (&quad[..], 0..1, local),
+            (None, None) => (self.items, i + 1..item.end, local),
         };
-        let key = cache::shadow_key(&items[range.clone()], drawn, sigma, source);
+        let mut raster = shape;
+        let mut repeated = [0.; 4];
+        let key = match &sliced {
+            Some((slices, _)) => {
+                raster = slices.shrink(shape);
+                repeated = slices.repeated(shape);
+                cache::slices_key(&slices.key, sigma, raster)
+            }
+            None => cache::shadow_key(&items[range.clone()], drawn, sigma, source),
+        };
         let dest = shape.map(|v| Px(v.0 * stretch)) + offset;
         let (l, t, r, b) = (dest.left().0, dest.top().0, dest.right().0, dest.bottom().0);
         let placement = [l, t, r - l, b - t];
@@ -426,11 +469,11 @@ impl Painter<'_, '_> {
                     immediate: self.immediate,
                     level: self.level,
                 }
-                .raster(range, shape, local)?;
+                .raster(range, raster, matrix)?;
                 let texture = self.renderer.blur(&sharp, sigma)?;
                 self.cache.blurs += 1;
                 if !std::ptr::eq(&*texture, &*sharp) {
-                    self.cache.give(extent(shape), sharp);
+                    self.cache.give(extent(raster), sharp);
                 }
                 let size = (texture.width() as u32, texture.height() as u32);
                 let has_gradient = self.cache.gradient_damage().len() > damage_start;
@@ -448,11 +491,16 @@ impl Painter<'_, '_> {
                 mask: None,
                 corners: [[l, t], [r, t], [r, b], [l, b]],
                 bounds: dest,
-                uv: [0., 0., 1., 1.],
+                uv: [
+                    0.,
+                    0.,
+                    shape.size.width.0 / raster.size.width.0,
+                    shape.size.height.0 / raster.size.height.0,
+                ],
                 mask_offset: [0., 0.],
                 opacity: state.alpha,
                 rounded: None,
-                style: gpu::Style::Shadow(color),
+                style: gpu::Style::Shadow(color, repeated),
             },
         )
     }

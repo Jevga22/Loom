@@ -189,7 +189,8 @@ fragment float4 loom_blend_fragment(LoomOut in [[stage_in]], constant float *u [
 
 fragment float4 loom_shadow_fragment(LoomOut in [[stage_in]], constant float *u [[buffer(4)]],
         texture2d<float> a [[texture(0)]], sampler s [[sampler(0)]]) {
-    float alpha = a.sample(s, in.uv).a * u[0] * u[16];
+    float2 uv = in.uv - clamp(in.uv - float2(u[17], u[18]), 0., float2(u[19], u[20]));
+    float alpha = a.sample(s, uv).a * u[0] * u[16];
     return float4(float3(u[13], u[14], u[15]) * alpha, alpha);
 }
 "#;
@@ -239,7 +240,8 @@ pub(super) struct Layer<'a> {
 pub(super) enum Style {
     Normal,
     Blend(u32),
-    Shadow(u32),
+    /// A color, and where and how far the texture repeats its middle.
+    Shadow(u32, [f32; 4]),
 }
 
 pub(super) fn layer(
@@ -256,7 +258,7 @@ pub(super) fn layer(
         let [nx, ny] = ndc(layer.bounds, x, y);
         vertices[n * 6..n * 6 + 6].copy_from_slice(&[nx, ny, uv[corner][0], uv[corner][1], x, y]);
     }
-    let mut uniforms = [0f32; 17];
+    let mut uniforms = [0f32; 21];
     uniforms[11..13].copy_from_slice(&layer.mask_offset);
     uniforms[0] = layer.opacity;
     uniforms[1] = layer.mask.is_some() as u32 as f32;
@@ -284,8 +286,9 @@ pub(super) fn layer(
             uniforms[13] = mode as f32;
             "loom_blend_fragment"
         }
-        Style::Shadow(color) => {
+        Style::Shadow(color, repeated) => {
             uniforms[13..17].copy_from_slice(&components(color));
+            uniforms[17..21].copy_from_slice(&repeated);
             "loom_shadow_fragment"
         }
     };
