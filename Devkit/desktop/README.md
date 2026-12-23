@@ -40,7 +40,7 @@ The moving `mask("shimmer")`, `mask("pending")` and `mask("thinking")` fade a vi
 
 `.bendsBottom()` curves the last 21 points of a vertical `ScrollView` away from the viewer and fades the rows at the bottom. Scrolling, layout and hit testing stay the same.
 
-Horizontal scroll views, pagers, small views and views that are rotated, mirrored or skewed keep a flat edge. The edge also stays flat if its contents cannot be drawn into a bitmap. Use `.bendsBottom(false)` to turn the effect off.
+Horizontal scroll views, pagers, small views, views inside a blurred one and views that are rotated, mirrored or skewed keep a flat edge. The edge also stays flat while a blurred row crosses it or if its contents cannot be drawn into a bitmap. Use `.bendsBottom(false)` to turn the effect off.
 
 ## Telegram screens
 
