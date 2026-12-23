@@ -2,6 +2,7 @@ import LoomCore
 
 enum LoopIdentity: Equatable {
     case field(String)
+    case idOrKey
     case position
     case records
     case dynamic
@@ -18,7 +19,7 @@ extension Codegen {
         let identity = loopIdentity(items, scope)
         guard reorderable else { return identity }
         switch identity {
-        case .field: return identity
+        case .field, .idOrKey: return identity
         case .dynamic, .reorderable: return .reorderable
         case .position, .records, .value: return .value
         }
@@ -37,6 +38,7 @@ extension Codegen {
         guard case let .named(name)? = typeOf(items, scope).element?.unwrapped else { return .dynamic }
         if let declaration = file.types[name]?.shape {
             guard case let .record(fields) = declaration else { return .position }
+            if case .optional? = fields["id"], fields["key"] != nil { return .idOrKey }
             return Self.identityFields.first { fields[$0] != nil }.map(LoopIdentity.field) ?? .records
         }
         return Self.scalarElementTypes.contains(name) ? .position : .dynamic
@@ -68,6 +70,8 @@ extension Codegen {
         switch identity {
         case let .field(name):
             return .field(element, name, loc)
+        case .idOrKey:
+            return .binary(.coalesce, .field(element, "id", loc), .field(element, "key", loc))
         case .position, .records:
             return position
         case .dynamic:
@@ -81,7 +85,7 @@ extension Codegen {
 
     func positionalRecordWarning(_ identity: LoopIdentity, item: String, local: Int32, children: [Int32], loc: Location) -> CompileError? {
         switch identity {
-        case .field, .position, .reorderable, .value:
+        case .field, .idOrKey, .position, .reorderable, .value:
             return nil
         case .records:
             break

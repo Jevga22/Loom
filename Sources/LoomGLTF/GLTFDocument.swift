@@ -99,7 +99,7 @@ struct GLTFDocument {
                     mesh.material = defaultMaterial
                 }
                 if let instances {
-                    if transforms.isEmpty { transforms = try instances.transforms(store: store, world: global[n]) }
+                    if transforms.isEmpty { transforms = try instances.transforms(store: store, world: bindTransform(for: n)) }
                     for transform in transforms {
                         var copy = mesh
                         try bake(&copy, transform: transform, what: what)
@@ -302,6 +302,20 @@ struct GLTFDocument {
         return -1
     }
 
+    private func bindTransform(for node: Int) -> GM4 {
+        let rigid = rigidJoint(for: node)
+        guard rigid >= 0 else { return global[node] }
+        let joint = joints[rigid].node
+        guard GLTFMath.finiteInverse(global[joint]) == nil else { return global[node] }
+        var transform = matrix_identity_float4x4
+        var n = node
+        while n != joint {
+            transform = GLTFMath.tqs(nodes[n].t, nodes[n].r, nodes[n].s) * transform
+            n = parent[n]
+        }
+        return GLTFMath.translation(global[joint].columns.3) * transform
+    }
+
     private mutating func primitive(_ p: JObject, node: Int, meshIndex: Int, what: String, copies: Int) throws -> ModelPreviewPayload.Mesh? {
         let mode = p["mode"] == nil ? 4 : try J.index(p["mode"]).orThrow("\(what) mode")
         guard mode <= 6 else { throw GLTFError.malformed("\(what) mode is invalid") }
@@ -359,7 +373,7 @@ struct GLTFDocument {
             }
             (jointIndices, jointWeights) = try skinWeights(sets, map: skinJointMap[skin], vertexCount: vc, what: what)
         } else {
-            transform = global[node]
+            transform = bindTransform(for: node)
             let rigid = rigidJoint(for: node)
             if rigid >= 0 {
                 jointIndices = [UInt16](repeating: 0, count: vc * 4)

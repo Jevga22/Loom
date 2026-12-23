@@ -1,5 +1,4 @@
 import Foundation
-import ImageIO
 import LoomCore
 import LoomTools
 import LoomUI
@@ -43,7 +42,9 @@ extension LoomGallery {
 
     private static let messageFinderMask: CGImage? = {
         let url = messageFinderResource("message-finder-mask", "png")
-        return CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        return CGDataProvider(url: url as CFURL).flatMap {
+            CGImage(pngDataProviderSource: $0, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        }
     }()
 
     private static func messageFinderResource(_ name: String, _ ext: String) -> URL {

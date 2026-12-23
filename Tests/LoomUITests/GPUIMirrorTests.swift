@@ -1553,11 +1553,12 @@ final class GPUIMirrorTests: XCTestCase {
         encoder.draw(.path(.init(resource: resource, paint: .stroke, color: red, dashes: [1, 2, 3])))
         encoder.draw(.gradient(.init(kind: .sweep, rect: .zero, start: .zero, end: .zero, stops: [.init(location: 0, color: red), .init(location: 1, color: blue)])))
         for item in [GPUIItem.backdrop(.init(rect: .zero, fallback: red)), .beginShadow(.init(x: 1, y: 2, blur: 3, color: red)), .endShadow,
-                     .pushBlend(.softLight, 0.5), .popBlend, .pushLayer, .popLayer] { encoder.draw(item) }
+                     .pushBlend(.softLight, 0.5), .popBlend, .pushLayer, .popLayer,
+                     .ring(.init(rect: .zero, radius: 1, width: 1, top: 0, bottom: 0, arcs: [.init(start: 0, length: 1), .init(start: 2, length: 1)]))] { encoder.draw(item) }
         encoder.release(path: resource)
         encoder.release(image: resource)
         encoder.end()
-        XCTAssertEqual(try opcodes(whole(encoder.take())), [1, 15, 6, 65, 69, 70, 71, 72, 73, 74, 75, 16, 14, 2])
+        XCTAssertEqual(try opcodes(whole(encoder.take())), [1, 15, 6, 65, 69, 70, 71, 72, 73, 74, 75, 76, 16, 14, 2])
         XCTAssertEqual(encodedSizes(continuous: true), encodedSizes(continuous: false).map { $0 + 4 })
         let frame = mirror.frame(root: root, size: root.bounds.size, scale: 2, time: 1)
         XCTAssertEqual(try opcodes(frame.data), [1, 13, 11, 9, 3, 5, 10, 12, 2])

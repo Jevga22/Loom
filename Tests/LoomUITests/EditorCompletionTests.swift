@@ -1,5 +1,6 @@
 import AppKit
 import LoomCompiler
+import LoomUI
 import XCTest
 @testable import LoomTools
 
@@ -52,6 +53,21 @@ final class EditorCompletionTests: XCTestCase {
         XCTAssertEqual(try accept(#"Tex|t /* inline */ ("Hello")"#, "Text", using: enter), #"Text /* inline */ ("Hello")"#)
         XCTAssertEqual(try accept("Tex|", "Text", using: enter), #"Text("")"#)
         XCTAssertEqual(try accept("Physics(pa|used: true) { Rect() }", "paused", using: enter), "Physics(paused: true) { Rect() }")
+    }
+
+    func testTheEditorTypesTextWithLineBreaksAndPressesReturn() throws {
+        let suite = "EditorCompletionTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var config = LoomEditorConfiguration(title: "Typing", source: "", context: LoomUIContext(theme: .light, localize: { $0 }))
+        config.layoutStore = LoomEditorLayoutStore(defaults: defaults)
+        config.compilesSource = false
+        let editor = LoomEditorView(config)
+        defer { editor.codeView.hidePopovers() }
+        editor.type("// one\n// two")
+        XCTAssertEqual(editor.source, "// one\n// two")
+        editor.acceptCompletion()
+        XCTAssertEqual(editor.source, "// one\n// two\n")
     }
 
     func testACompletionInsideMultilineTextLeavesTheSuffixAlone() throws {

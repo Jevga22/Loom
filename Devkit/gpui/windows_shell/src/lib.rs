@@ -4,9 +4,16 @@ use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::sync::LazyLock;
 use windows::Win32::{
+    Foundation::E_INVALIDARG,
     Media::Audio::{Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender},
-    System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage},
+    System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree as free},
+    UI::Shell::{
+        ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, AssocQueryStringW, BHID_Transfer, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource,
+        KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_IDLIST, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetIDListFromObject,
+        SHGetKnownFolderItem, SIGDN_FILESYSPATH, ShellExecuteExW, TSF_NORMAL,
+    },
 };
+use windows::core::{HSTRING, PWSTR, Result};
 
 #[link(name = "shell32")]
 unsafe extern "system" {
@@ -82,11 +89,52 @@ pub fn reveal(folder: &str, files: &[String]) -> bool {
 
 static APARTMENT: LazyLock<bool> = LazyLock::new(|| unsafe { CoIncrementMTAUsage() }.is_ok());
 
-pub fn audible() -> windows::core::Result<bool> {
+pub fn audible() -> Result<bool> {
     LazyLock::force(&APARTMENT);
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let volume: IAudioEndpointVolume = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
         Ok(!volume.GetMute()?.as_bool() && volume.GetMasterVolumeLevelScalar()? > 0.)
     }
+}
+
+fn item(path: &str) -> Result<IShellItem> {
+    if path.split('\\').any(|name| name.ends_with(['.', ' '])) {
+        return Err(E_INVALIDARG.into());
+    }
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
+}
+
+pub fn open(path: &str) -> Result<()> {
+    unsafe {
+        let list = SHGetIDListFromObject(&item(path)?)?;
+        let opened = ShellExecuteExW(&mut SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_IDLIST | SEE_MASK_NOASYNC,
+            nShow: 1,
+            lpIDList: list.cast(),
+            ..Default::default()
+        });
+        free(Some(list.cast()));
+        opened
+    }
+}
+
+pub fn recycle(path: &str) -> Result<String> {
+    unsafe {
+        let item = item(path)?;
+        let bin: IShellItem = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
+        let source: ITransferSource = item.GetParent()?.BindToHandler(None, &BHID_Transfer)?;
+        let name = source.RecycleItem(&item, &bin, TSF_NORMAL.0 as u32)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = name.to_string();
+        free(Some(name.0.cast()));
+        Ok(path?)
+    }
+}
+
+pub fn program(scheme: &str) -> Option<String> {
+    let mut text = [0; 256];
+    let mut length = text.len() as u32;
+    let found = unsafe { AssocQueryStringW(ASSOCF_IS_PROTOCOL | ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_PROGID, &HSTRING::from(scheme), None, Some(PWSTR(text.as_mut_ptr())), &mut length) };
+    (found.0 == 0).then(|| String::from_utf16_lossy(&text[..length as usize]).trim_end_matches('\0').to_owned())
 }

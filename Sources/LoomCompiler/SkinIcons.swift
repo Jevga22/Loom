@@ -70,6 +70,7 @@ public enum LoomSkinIcons {
             }
         }
         guard !vectors.isEmpty else { return Result(table: nil, names: [], failures: failures) }
+        guard vectors.count <= LoomVectorTable.maxIconSetEntries else { throw Failure("Use at most \(LoomVectorTable.maxIconSetEntries) icons in the skin and its parents together.") }
         let table = try LoomVectorTable.encode(vectors.map { LoomVectorTable.Entry(name: $0.key, vector: $0.value) })
         guard table.count <= LoomVectorTable.maxIconSetBytes else { throw Failure("Simplify the icons: their vectors exceed \(LoomVectorTable.maxIconSetBytes >> 20) MiB.") }
         return Result(table: table, names: vectors.keys.sorted(), failures: failures)

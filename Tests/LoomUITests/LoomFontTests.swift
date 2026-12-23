@@ -16,8 +16,67 @@ final class LoomFontTests: XCTestCase {
             for (weight, native) in weights {
                 XCTAssertEqual(LoomFont.systemFont(ofSize: size, weight: weight) as NSFont, NSFont.systemFont(ofSize: size, weight: native))
                 XCTAssertEqual(LoomFont.monospacedDigitSystemFont(ofSize: size, weight: weight) as NSFont, NSFont.monospacedDigitSystemFont(ofSize: size, weight: native))
+                XCTAssertEqual(LoomFont.monospacedSystemFont(ofSize: size, weight: weight) as NSFont, NSFont.monospacedSystemFont(ofSize: size, weight: native))
+                XCTAssertEqual(LoomFont.loomMonospaced(ofSize: size, weight: weight) as NSFont, NSFont.monospacedSystemFont(ofSize: size, weight: native))
             }
         }
+    }
+
+    func testFontsMadeOnManyThreadsHaveTheRightFace() {
+        let factories: [(String, (CGFloat, LoomFontWeight) -> LoomFont)] = [
+            ("monospacedSystemFont", { .monospacedSystemFont(ofSize: $0, weight: $1) }),
+            ("loomMonospaced", { .loomMonospaced(ofSize: $0, weight: $1) }),
+            ("monospaced design", { LoomFont.systemFont(ofSize: $0, weight: $1).designed("monospaced", size: $0) }),
+            ("rounded design", { LoomFont.systemFont(ofSize: $0, weight: $1).designed("rounded", size: $0) }),
+            ("serif design", { LoomFont.systemFont(ofSize: $0, weight: $1).designed("serif", size: $0) }),
+        ]
+        let lock = NSLock()
+        for (name, font) in factories {
+            let faces = weights.map { weight in autoreleasepool { font(13, weight.0).fontName } }
+            var wrong = 0
+            for round in 0..<10 {
+                DispatchQueue.concurrentPerform(iterations: 72) { index in
+                    let face = autoreleasepool { font(CGFloat(10 + (round * 7 + index) % 50), weights[index % 9].0).fontName }
+                    if face != faces[index % 9] { lock.withLock { wrong += 1 } }
+                }
+            }
+            XCTAssertEqual(wrong, 0, "\(name): fonts without a face or with another one, of 720")
+        }
+    }
+
+    func testALostFontIsMadeAgainAndReplacesTheKeptOne() {
+        let faces = LoomKeptFaces()
+        weak var kept: NSFont?
+        weak var madeAgain: NSFont?
+        autoreleasepool {
+            kept = faces.font { NSFont.systemFont(ofSize: 41.5) }.map { $0 as NSFont }
+            var calls = 0
+            madeAgain = faces.font {
+                calls += 1
+                return calls < 3 ? nil : NSFont.systemFont(ofSize: 42.5)
+            }.map { $0 as NSFont }
+            XCTAssertEqual(calls, 3)
+        }
+        XCTAssertNil(kept)
+        XCTAssertEqual(madeAgain?.pointSize, 42.5)
+        XCTAssertNil(faces.font { nil })
+    }
+
+    func testFontsOfManySizesAndWeightsAreReleased() {
+        final class Made { weak var font: NSFont? }
+        func alive(_ font: (Int) -> LoomFont) -> Int {
+            let all = (0..<500).map { index in
+                autoreleasepool { () -> Made in
+                    let made = Made()
+                    made.font = font(index) as NSFont
+                    return made
+                }
+            }
+            return all.filter { $0.font != nil }.count
+        }
+        XCTAssertLessThanOrEqual(alive { .monospacedSystemFont(ofSize: 20 + CGFloat($0) * 0.25, weight: .medium) }, 1)
+        XCTAssertLessThanOrEqual(alive { LoomFont.systemFont(ofSize: 20 + CGFloat($0) * 0.25, weight: .medium).designed("rounded", size: 20 + CGFloat($0) * 0.25) }, 1)
+        XCTAssertLessThanOrEqual(alive { .monospacedSystemFont(ofSize: 13, weight: LoomFontWeight(rawValue: CGFloat($0) / 1000)) }, LoomKeptFaces.limit)
     }
 
     func testMetricsMatchTheNativeFont() throws {

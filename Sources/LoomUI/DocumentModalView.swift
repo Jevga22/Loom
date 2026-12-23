@@ -20,21 +20,6 @@ public final class LoomDocumentModalView: LoomPresentationSlot {
         public func update(_ element: Element, theme: LoomTheme, animated: Bool) {}
     }
 
-    private final class ImageStore {
-        var images: [String: CGImage] = [:]
-        var base: ((String) -> CGImage?)?
-
-        func context(_ context: LoomUIContext) -> LoomUIContext {
-            base = context.theme.images
-            var context = context
-            context.theme.images = { [weak self] name in
-                guard let self else { return nil }
-                return images[name] ?? base?(name)
-            }
-            return context
-        }
-    }
-
     typealias Carrier = LoomDocumentModalCarrier
 
     public let loomView: LoomView
@@ -48,7 +33,7 @@ public final class LoomDocumentModalView: LoomPresentationSlot {
     public var onEvent: ((String, [Value]) -> Void)?
     public var onParentResize: ((NSSize) -> Void)?
     public var footerView: NSView?
-    private let imageStore = ImageStore()
+    private let imageStore = LoomDocumentModalImageStore<CGImage>()
     private var presented = false
     private weak var presentedElement: Element?
     private var context: LoomUIContext
@@ -71,7 +56,7 @@ public final class LoomDocumentModalView: LoomPresentationSlot {
         super.init(frame: frame)
         route = { [weak self] hit, _ in
             guard let self else { return hit }
-            return self.redirectsMouse && (hit === self.view || hit === self.loomView) ? nil : hit
+            return LoomDocumentModalViewPolicy.passesThrough(redirectsMouse: redirectsMouse, hitsChrome: hit === view || hit === loomView) ? nil : hit
         }
         view.layerContentsRedrawPolicy = .never
         view.autoresizingMask = [.width, .height]
@@ -100,13 +85,14 @@ public final class LoomDocumentModalView: LoomPresentationSlot {
 
     override var retainWhilePresented: Bool { true }
     override var passive: Bool { isPassivePreview }
-    override var blocksScroll: Bool { !redirectsMouse }
+    override var blocksScroll: Bool { LoomDocumentModalViewPolicy.blocksScroll(redirectsMouse: redirectsMouse) }
 
     override func resize(from previous: CGSize) {
         let newSize = bounds.size
         LoomDocumentModalView.joinRunLoopCommit()
-        loomView.runtime.set("bw", .double(Double(newSize.width)))
-        loomView.runtime.set("bh", .double(Double(newSize.height)))
+        for (name, value) in LoomDocumentModalViewPolicy.resizeStateValues(size: newSize) {
+            loomView.runtime.set(name, value)
+        }
         loomView.frame = bounds
         loomView.updateNow()
         onParentResize?(newSize)
@@ -232,5 +218,14 @@ public final class LoomDocumentModalView: LoomPresentationSlot {
         case .footer: return footerView.map(HostedControl.init(view:))
         case nil: return nil
         }
+    }
+}
+
+private extension LoomDocumentModalImageStore where Image == CGImage {
+    func context(_ context: LoomUIContext) -> LoomUIContext {
+        var context = context
+        base = context.theme.images
+        context.theme.images = { [weak self] in self?.image(named: $0) }
+        return context
     }
 }

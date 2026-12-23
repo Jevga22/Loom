@@ -442,8 +442,11 @@ private enum LoomLinkDetector {
     static let allowedSchemes: Set<String> = ["http", "https", "ftp", "tg", "mailto"]
     static let alphanumeric = CharacterSet.alphanumerics
 
-    static func continuesHashtag(_ scalar: UnicodeScalar) -> Bool {
-        alphanumeric.contains(scalar) && !scalar.properties.isDefaultIgnorableCodePoint && scalar.properties.generalCategory != .enclosingMark
+    static func isMark(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark: return true
+        default: return false
+        }
     }
 
     static func rawRanges(in text: String, mentions: Bool, hashtags: Bool, commands: Bool, dotInMention: Bool) -> [NSRange] {
@@ -534,7 +537,8 @@ private enum LoomLinkDetector {
                             mentionStart = -1
                         }
                     } else if hashtagStart != -1 {
-                        if c == 32 || (!continuesHashtag(scalar) && c != 95) {
+                        let startsWithMark = i == hashtagStart + 1 && isMark(scalar)
+                        if c == 32 || startsWithMark || (!alphanumeric.contains(scalar) && c != 95) {
                             if i > hashtagStart + 1 {
                                 results.append(NSRange(location: hashtagStart, length: i - hashtagStart))
                             }

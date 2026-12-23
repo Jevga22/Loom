@@ -42,25 +42,16 @@ public struct LoomIconBitmap {
 }
 
 public final class LoomIconRaster {
-    public struct Statistics: Equatable {
-        public var hits: Int
-        public var misses: Int
-        public var bytes: Int
-        public var count: Int
-    }
+    public typealias Statistics = LoomIconRasterStatistics
 
     public static let shared = LoomIconRaster(byteLimit: 16 << 20, countLimit: 4096)
 
     private static let black = CGColor.loomSRGB(red: 0, green: 0, blue: 0, alpha: 1)
 
-    private let lock = NSLock()
-    private let cache: LoomImageCache<VectorRasterKey>
-    private var hits = 0
-    private var misses = 0
-    private var recent: (digest: UInt64, prepared: VectorPrepared)?
+    private let cache: LoomIconRasterCache<VectorPrepared>
 
     public init(byteLimit: Int, countLimit: Int) {
-        self.cache = LoomImageCache(byteLimit: byteLimit, countLimit: countLimit)
+        self.cache = LoomIconRasterCache(byteLimit: byteLimit, countLimit: countLimit)
     }
 
     public static func solidColor(_ content: VectorContent) -> UInt32? {
@@ -72,26 +63,11 @@ public final class LoomIconRaster {
         guard let (pw, ph) = LoomIconRasterPolicy.pixelSize(size: size, scale: scale) else { return nil }
         let solid = LoomIconRaster.solidColor(vector.content)
         let color = solid.map { LoomVectorRender.color($0) }
-        let key = VectorRasterKey(digest: vector.digest, width: pw, height: ph, current: 0x0000_00ff, tint: solid == nil ? 1 : 0)
-        lock.lock()
-        defer { lock.unlock() }
-        if let hit = cache.get(key) {
-            hits += 1
-            return hit.map { LoomIconBitmap(image: $0, color: color) }
+        let image = cache.image(vector, width: pw, height: ph, mask: solid != nil, prepare: { VectorPrepared(vector.content) }) { prepared in
+            solid == nil
+                ? LoomVectorRender.render(vector, prepared, width: pw, height: ph, size: size, current: LoomIconRaster.black, tint: nil)
+                : LoomIconRaster.mask(vector, prepared, width: pw, height: ph, size: size)
         }
-        misses += 1
-        let prepared: VectorPrepared
-        if let recent, recent.digest == vector.digest {
-            prepared = recent.prepared
-            self.recent = nil
-        } else {
-            prepared = VectorPrepared(vector.content)
-            recent = (vector.digest, prepared)
-        }
-        let image = solid == nil
-            ? LoomVectorRender.render(vector, prepared, width: pw, height: ph, size: size, current: LoomIconRaster.black, tint: nil)
-            : LoomIconRaster.mask(vector, prepared, width: pw, height: ph, size: size)
-        cache.set(key, image)
         return image.map { LoomIconBitmap(image: $0, color: color) }
     }
 
@@ -108,18 +84,9 @@ public final class LoomIconRaster {
         return ctx.makeImage()
     }
 
-    public var statistics: Statistics {
-        lock.lock()
-        defer { lock.unlock() }
-        return Statistics(hits: hits, misses: misses, bytes: cache.bytes, count: cache.count)
-    }
+    public var statistics: Statistics { cache.statistics }
 
-    public func removeAll() {
-        lock.lock()
-        cache.removeAll()
-        recent = nil
-        lock.unlock()
-    }
+    public func removeAll() { cache.removeAll() }
 }
 
 public final class LoomIconDrawing {
@@ -284,12 +251,7 @@ final class LoomIconImage: NSImage, @unchecked Sendable {
     public override func bestRepresentation(for rect: NSRect, context: NSGraphicsContext?, hints: [NSImageRep.HintKey: Any]?) -> NSImageRep? {
         state.lock.lock()
         defer { state.lock.unlock() }
-        if let density = LoomIconImage.density(rect: rect, size: size, context: context, hints: hints) {
-            prepare(scale: density > 1 ? 2 : 1)
-        } else {
-            prepare(scale: 1)
-            prepare(scale: 2)
-        }
+        for scale in LoomIconRasterPolicy.scales(density: LoomIconImage.density(rect: rect, size: size, context: context, hints: hints)) { prepare(scale: scale) }
         let best = super.bestRepresentation(for: rect, context: context, hints: hints)
         guard let best, best.pixelsWide > 0 else { return best }
         let mask = (best as? LoomIconMaskRep) ?? state.masks.first { $0.pixelsWide == best.pixelsWide && $0.pixelsHigh == best.pixelsHigh }
@@ -304,19 +266,17 @@ final class LoomIconImage: NSImage, @unchecked Sendable {
     }
 
     static func density(rect: NSRect, size: NSSize, context: NSGraphicsContext?, hints: [NSImageRep.HintKey: Any]?) -> CGFloat? {
-        let device: CGFloat
+        let device: CGAffineTransform
         if let ctm = hints?[.ctm] as? AffineTransform {
-            device = max(hypot(ctm.m11, ctm.m12), hypot(ctm.m21, ctm.m22))
+            device = CGAffineTransform(a: ctm.m11, b: ctm.m12, c: ctm.m21, d: ctm.m22, tx: 0, ty: 0)
         } else if let ctm = hints?[.ctm] as? NSAffineTransform {
             let t = ctm.transformStruct
-            device = max(hypot(t.m11, t.m12), hypot(t.m21, t.m22))
+            device = CGAffineTransform(a: t.m11, b: t.m12, c: t.m21, d: t.m22, tx: 0, ty: 0)
         } else if let cg = context?.cgContext {
-            let t = cg.userSpaceToDeviceSpaceTransform
-            device = max(hypot(t.a, t.b), hypot(t.c, t.d))
+            device = cg.userSpaceToDeviceSpaceTransform
         } else {
             return nil
         }
-        let fit = size.width > 0 && size.height > 0 && rect.width > 0 && rect.height > 0 ? max(rect.width / size.width, rect.height / size.height) : 1
-        return device * fit
+        return LoomIconRasterPolicy.density(device, drawing: size, in: rect)
     }
 }

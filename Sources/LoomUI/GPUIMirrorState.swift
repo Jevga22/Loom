@@ -86,8 +86,11 @@ struct GPUILayerDrawing {
     let gravity: LoomGravity
 
     init?(_ layer: CALayer, shown: CALayer) {
-        let kind = type(of: layer)
-        guard kind == TextLayer.self || kind == FlatLayer.self, let value = (layer as? LoomLayer)?.gpuiDrawing else { return nil }
+        let kind = type(of: layer), drawing: GPUIDrawing?
+        if kind == TextLayer.self || kind == FlatLayer.self { drawing = (layer as? LoomLayer)?.gpuiDrawing }
+        else if kind == LoomGPUIOverlay.self { drawing = (layer as? LoomGPUIOverlay)?.drawing }
+        else { return nil }
+        guard let value = drawing else { return nil }
         self.value = value
         size = value.natural(contentsScale: shown.contentsScale)
         gravity = LoomGravity(shown.contentsGravity)

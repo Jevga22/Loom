@@ -124,6 +124,7 @@ extension Codegen {
             let (preA, aPure) = try lowerExpr(a)
             let loc = Location(line: 0, column: 0)
             let tmp = nextTemp("sc")
+            loweredExpressions[tmp] = e
             var pre = preA
             pre.append(.local(tmp, aPure, mutable: true, loc))
             let cond: ExprAST
@@ -398,7 +399,7 @@ extension Codegen {
                 let inner = Scope(parent: scope)
                 inner.bindLocal(name, mutable: mutable, isLet: !mutable && loc.line > 0)
                 if let declaredType { inner.localTypes[name] = declaredType }
-                else if checksTypes { inner.localTypes[name] = inferredLocalType(e, mutable: mutable, scope) }
+                else if checksTypes { inner.localTypes[name] = inferredLocalType(loweredExpressions[name] ?? e, mutable: mutable, scope) }
                 scope = inner
 
             case let .timer(kind, key, delay, binding, body, loc):

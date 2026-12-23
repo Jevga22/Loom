@@ -304,7 +304,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         let s = element.style
         switch element.kind {
         case .segments:
-            let titles = SegmentOption.read(s.steps)
+            let titles = LoomSegmentOption.read(s.steps)
             if GlassSetting.active == .gpui, !s.disabled, !titles.isEmpty, let size = MetalGlassSegmentSize(name: s.glassSize) {
                 let face = Face(family: Palette.system, size: MetalGlassSegmentedLayout.fontSize, weight: 400)
                 let layout = MetalGlassSegmentedLayout(labels: titles.map(\.title), advances: titles.map { Double(line($0.title, face, Ink(0, 0, 0)).size.width) }, size: size)
@@ -323,19 +323,6 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         case .chart, .chartLegend: return measureChart(element, width: maxWidth)
         default:
             return nil
-        }
-    }
-}
-
-struct SegmentOption {
-    let id: String
-    let title: String
-    let icon: String
-
-    static func read(_ value: Value) -> [SegmentOption] {
-        (value.asList ?? []).enumerated().map { index, option in
-            guard let fields = option.fields else { return SegmentOption(id: String(index), title: option.text, icon: "") }
-            return SegmentOption(id: fields["id"]?.text ?? String(index), title: fields["title"]?.text ?? "", icon: fields["icon"]?.text ?? "")
         }
     }
 }

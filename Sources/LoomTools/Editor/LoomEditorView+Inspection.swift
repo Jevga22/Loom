@@ -99,13 +99,7 @@ extension LoomEditorView {
 
     public func type(_ text: String) {
         window?.makeFirstResponder(codeView)
-        for ch in text {
-            if ch == "\n" {
-                codeView.pressReturn()
-            } else {
-                codeView.insertText(String(ch), replacementRange: NSRange(location: NSNotFound, length: 0))
-            }
-        }
+        codeView.type(text)
         if pendingCompile != nil { compile(immediately: true) }
     }
 

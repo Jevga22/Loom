@@ -219,6 +219,27 @@ extension Codegen {
         }
     }
 
+    func checkRuntimeLimits(_ map: LoomTilemap) throws {
+        func check(_ name: String, _ value: Int, limit: Int = 1024) throws {
+            guard value <= limit else { throw LoomTilemapError("\(name) is \(value), limit \(limit)") }
+        }
+        try check("tilewidth", map.tileWidth)
+        try check("tileheight", map.tileHeight)
+        for tileset in map.tilesets {
+            let owner = "tileset at firstgid \(tileset.firstGid):"
+            if !tileset.image.isEmpty {
+                try check("\(owner) tilewidth", tileset.tileWidth)
+                try check("\(owner) tileheight", tileset.tileHeight)
+                try check("\(owner) margin", tileset.margin)
+                try check("\(owner) spacing", tileset.spacing)
+                try check("\(owner) columns", tileset.columns, limit: 4096)
+            }
+            for (id, info) in tileset.tiles.sorted(by: { $0.key < $1.key }) where info.collision == .custom && info.shapes.count > 8 {
+                throw LoomTilemapError("\(owner) tile \(id) has \(info.shapes.count) collision shapes, limit 8")
+            }
+        }
+    }
+
     mutating func tilemap(_ values: [String: Value], _ loc: Location) throws -> Value {
         try checkLabels(values, Codegen.tilemapLabels, "tilemap", loc)
         var pixels: [String: Value] = [:]
@@ -227,6 +248,7 @@ extension Codegen {
             let source = try tiledText(text, loc)
             guard source.utf8.count <= LoomTiled.maxBytes else { throw error("tilemap tiled: map is larger than \(LoomTiled.maxBytes >> 20) MB", loc) }
             let map = try LoomTiled.parse(source)
+            try checkRuntimeLimits(map)
             for ts in map.tilesets { if let art = try pixelsValue(named: ts.image, loc) { pixels[ts.image] = art } }
             return LoomGameValues.tilemap(map, pixels: pixels)
         }
@@ -292,7 +314,7 @@ extension Codegen {
         var objects: [LoomMapObject] = []
         for (name, text) in sources {
             var rows = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map(String.init)
-            if rows.last?.isEmpty == true { rows.removeLast() }
+            if let last = rows.last, last.trimmingCharacters(in: .whitespaces).isEmpty { rows.removeLast() }
             if !markers.isEmpty {
                 for (y, row) in rows.enumerated() {
                     var cleaned = ""

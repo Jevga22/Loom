@@ -1,5 +1,7 @@
 import AppKit
 import LoomCore
+import LoomCoreAnimationCA
+import LoomGeometry
 
 public enum LoomGlassPressMotion: Equatable {
     case immediate
@@ -15,7 +17,53 @@ public enum LoomGlassPressMotion: Equatable {
     }
 }
 
+final class LoomHostedSubviewPress {
+    static let animationKey = "loom.hostedSubviewPress"
+
+    private var model = LoomHostedSubviewPressModel()
+
+    var isTracking: Bool { model.isTracking }
+
+    func begin(at point: CGPoint, in view: LoomView) {
+        for change in model.begin(at: point, in: view.hostedSubviewPressRegions) { animate(change, in: view) }
+    }
+
+    func move(to point: CGPoint, in view: LoomView) {
+        if let change = model.move(to: point) { animate(change, in: view) }
+    }
+
+    func end(in view: LoomView) {
+        if let change = model.end() { animate(change, in: view) }
+    }
+
+    private func animate(_ change: LoomHostedSubviewPressModel.Change, in view: LoomView) {
+        let region = change.region, pressed = change.pressed
+        let center = view.convertToLayer(CGPoint(x: region.rect.midX, y: region.rect.midY))
+        for subview in view.subviews where region.rect.contains(subview.frame) {
+            guard let layer = subview.layer else { continue }
+            let target = CATransform3D(region.transform(center: center, anchor: layer.position))
+            let spring = LoomView.pressSpring(keyPath: "transform", on: pressed)
+            spring.fromValue = NSValue(caTransform3D: pressed ? CATransform3DIdentity : target)
+            spring.toValue = NSValue(caTransform3D: pressed ? target : CATransform3DIdentity)
+            layer.add(spring, forKey: Self.animationKey)
+        }
+    }
+}
+
 extension LoomView {
+    static func pressSpring(keyPath: String, on: Bool) -> CASpringAnimation {
+        let spring = CASpringAnimation(keyPath: keyPath)
+        spring.mass = 5
+        spring.stiffness = 900
+        spring.damping = 88
+        spring.duration = spring.settlingDuration
+        spring.timingFunction = CAMediaTimingFunction(name: .linear)
+        spring.speed = Float(spring.duration / 0.3)
+        spring.isRemovedOnCompletion = !on
+        spring.fillMode = .forwards
+        return spring
+    }
+
     public static func glassPressTransform(size: CGSize, stretch: CGPoint) -> CATransform3D {
         LoomGlassTouch.transform(size: size, tracking: true, stretch: stretch)
     }

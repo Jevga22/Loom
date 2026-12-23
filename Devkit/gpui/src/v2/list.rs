@@ -52,7 +52,7 @@ struct Open {
     bounds: Option<Area>,
 }
 
-fn map(m: Transform, [x, y, w, h]: Area) -> Option<Area> {
+pub(super) fn map(m: Transform, [x, y, w, h]: Area) -> Option<Area> {
     if w <= 0. || h <= 0. {
         return None;
     }
@@ -130,7 +130,7 @@ fn local_area(op: u32, p: &[u8], path: Option<&Rc<[u8]>>) -> Option<Area> {
             let shadow = dilate([x + dx, y + dy, w, h], spread.max(0.) + 3. * blur.max(0.));
             union(Some(area), Some(shadow))
         }
-        4 | 64 | 65 | 69 => Some(floats::<4>(p, 0)),
+        4 | 64 | 65 | 69 | 76 => Some(floats::<4>(p, 0)),
         5 | 21 => Some(floats::<4>(p, 16)),
         6 => path_area(p, path?),
         _ => None,

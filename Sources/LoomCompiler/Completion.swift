@@ -640,12 +640,16 @@ public enum LoomCompletion {
                 let hasUsable = lib.functions.contains { ($0.function.kind == .action || $0.function.kind == .pure || $0.function.kind == .async) && data.allows($0.function, permission: $0.permission) }
                 if hasUsable { pool.append(lib.bareItem) }
             }
+            pool.append(contentsOf: moduleAliasItems(symbols))
             for enumName in symbols.enums.keys.sorted() {
                 if let entry = symbols.enumDoc(enumName) {
                     pool.append(.init(LoomCompletionItem(label: enumName, insert: enumName, detail: entry.summary, kind: .type, signature: entry.signature, summary: entry.summary, doc: entry)))
                 }
             }
             pool.append(contentsOf: index.actionKeywords)
+            for item in unaliasedModuleItems(symbols, data: data) where item.kind != .component {
+                pool.append(.init(item))
+            }
             pool.append(contentsOf: index.stdlib)
         } else {
             for comp in symbols.components {
@@ -667,10 +671,7 @@ public enum LoomCompletion {
                 }
                 if hasUsable { pool.append(lib.bareItem) }
             }
-            for alias in symbols.moduleAliases.keys.sorted() {
-                let entry = LoomDocEntry(name: alias, qualifiedName: alias, category: "Module", kind: .library, signature: "import \(alias) from \"\(symbols.moduleAliases[alias] ?? "")\"", summary: "Imported module \(alias).")
-                pool.append(.init(LoomCompletionItem(label: alias, insert: alias + ".", detail: entry.summary, kind: .library, signature: entry.signature, summary: entry.summary, doc: entry, retriggerCompletion: true)))
-            }
+            pool.append(contentsOf: moduleAliasItems(symbols))
             for enumName in symbols.enums.keys.sorted() {
                 if let entry = symbols.enumDoc(enumName) {
                     pool.append(.init(LoomCompletionItem(label: enumName, insert: enumName, detail: entry.summary, kind: .type, signature: entry.signature, summary: entry.summary, doc: entry)))
@@ -683,6 +684,13 @@ public enum LoomCompletion {
         var seen = Set<String>()
         pool = pool.filter { seen.insert($0.item.label).inserted }
         return LoomCompletionIndex.rank(pool, partial: partial)
+    }
+
+    private static func moduleAliasItems(_ symbols: DocumentSymbols) -> [LoomCompletionIndex.IndexedItem] {
+        symbols.moduleAliases.keys.sorted().map { alias in
+            let entry = LoomDocEntry(name: alias, qualifiedName: alias, category: "Module", kind: .library, signature: "import \(alias) from \"\(symbols.moduleAliases[alias] ?? "")\"", summary: "Imported module \(alias).")
+            return .init(LoomCompletionItem(label: alias, insert: alias + ".", detail: entry.summary, kind: .library, signature: entry.signature, summary: entry.summary, doc: entry, retriggerCompletion: true))
+        }
     }
 
     private static func rankValues(_ values: [String], detail: String, partial: String) -> [LoomCompletionItem] {

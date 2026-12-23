@@ -110,39 +110,16 @@ final class LoomTextureReservation {
     }
 }
 
-struct LoomAtlasCell: Equatable {
-    var uv: [Float]
-    var size: (Float, Float)
-    var offset: (Float, Float)
-
-    static func == (a: LoomAtlasCell, b: LoomAtlasCell) -> Bool {
-        a.uv == b.uv && a.size == b.size && a.offset == b.offset
-    }
-}
-
-final class LoomShaderTexture {
+final class LoomShaderTexture: LoomShaderAtlas {
     let texture: MTLTexture
     let sampler: MTLSamplerState
     private let reservation: LoomTextureReservation
     var source: CGImage?
-    var columns = 1
-    var rows = 1
-    var glyphCells: [String: LoomAtlasCell] = [:]
-    var orderedCells: [LoomAtlasCell] = []
 
     init(texture: MTLTexture, sampler: MTLSamplerState, reservation: LoomTextureReservation) {
         self.texture = texture
         self.sampler = sampler
         self.reservation = reservation
-    }
-
-    func cell(index: Int, glyph: String?) -> LoomAtlasCell? {
-        if let glyph { return glyphCells[glyph] }
-        if !orderedCells.isEmpty { return index < orderedCells.count ? orderedCells[index] : nil }
-        guard columns > 1 || rows > 1 else { return nil }
-        let c = index % columns, r = (index / columns) % rows
-        let w = 1 / Float(columns), h = 1 / Float(rows)
-        return LoomAtlasCell(uv: [Float(c) * w, Float(r) * h, w, h], size: (0, 0), offset: (0, 0))
     }
 }
 
@@ -571,4 +548,34 @@ package final class LoomMaterialTextures: LoomShaderTextureConsumer {
     package var textures: [MTLTexture?] { (inputs?.bindings ?? []).map { $0?.texture } }
 
     package var samplers: [MTLSamplerState?] { (inputs?.bindings ?? []).map { $0?.sampler } }
+}
+
+extension LoomShaderChain {
+    static func drawInstances(_ buffer: MTLCommandBuffer, _ pipeline: MTLRenderPipelineState, into target: MTLTexture, uniforms: [Float], data: [Float], count: Int, inputs: [LoomShaderTexture?]) -> Bool {
+        let shaders = LoomShaders.shared
+        guard let device = shaders.device else { return false }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        defer { encoder.endEncoding() }
+        guard count > 0 else { return true }
+        let length = data.count * MemoryLayout<Float>.size
+        guard length > 0, let instances = device.makeBuffer(bytes: data, length: length, options: device.loomUnifiedMemory ? .storageModeShared : .storageModeManaged) else { return false }
+        var values = uniforms
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setVertexBytes(&values, length: values.count * MemoryLayout<Float>.size, index: 0)
+        encoder.setVertexBuffer(instances, offset: 0, index: 1)
+        encoder.setFragmentBytes(&values, length: values.count * MemoryLayout<Float>.size, index: 0)
+        for index in 0..<2 {
+            let input = index < inputs.count ? inputs[index] : nil
+            encoder.setFragmentTexture(input?.texture ?? shaders.placeholder, index: 1 + index)
+            encoder.setFragmentSamplerState(input?.sampler ?? shaders.defaultSampler, index: index)
+        }
+        encoder.setFragmentTexture(shaders.placeholder, index: 3)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+        return true
+    }
 }

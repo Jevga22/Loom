@@ -173,7 +173,13 @@ extension LoomCurve {
                 default: preset = nil
                 }
                 if var preset {
-                    if let duration { preset.duration = duration }
+                    if let duration {
+                        guard duration > 0 else { return (0, nil) }
+                        if case let .spring(mass, stiffness, damping, _) = preset.kind {
+                            preset.kind = .spring(mass: mass, stiffness: stiffness, damping: damping, springDuration: preset.duration)
+                        }
+                        preset.duration = duration
+                    }
                     return (preset.duration, preset)
                 }
             }

@@ -207,6 +207,6 @@ public final class LoomLoadMoreTracker {
             if element.style.hidden { return true }
             current = element.parent
         }
-        return false
+        return e.isInactiveAlternative || e.hiddenPage != nil
     }
 }

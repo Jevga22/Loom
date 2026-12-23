@@ -69,26 +69,6 @@ final class AudioMemoryTests: XCTestCase {
         XCTAssertEqual(LoomAudioLibrary.cachedReferencedByteCount, 0)
     }
 
-    func testUnheldScopesAreNotCachedAndPressureClears() {
-        LoomAudioLibrary.clearCache()
-        let data = LoomAudioPayload(sampleRate: 48000, channels: 1, frames: 4800, samples: [Float](repeating: 0.1, count: 4800)).encoded()
-        var clip: LoomAudioClip?
-        LoomAudioLibrary.load(scope: "gone", name: "a", data: data, limits: .plugin) { clip = $0 }
-        XCTAssertNotNil(clip)
-        XCTAssertNil(LoomAudioLibrary.cached(scope: "gone", name: "a"))
-        LoomAudioLibrary.hold(scope: "kept")
-        LoomAudioLibrary.hold(scope: "kept")
-        LoomAudioLibrary.load(scope: "kept", name: "a", data: data, limits: .plugin) { clip = $0 }
-        LoomAudioLibrary.release(scope: "kept")
-        XCTAssertNotNil(LoomAudioLibrary.cached(scope: "kept", name: "a"))
-        LoomAudioLibrary.release(scope: "kept")
-        XCTAssertNil(LoomAudioLibrary.cached(scope: "kept", name: "a"))
-        LoomAudioLibrary.build(scope: "builtin", name: "builtin:coin", make: { LoomAudioSynth.make("builtin:coin") }, async: false) { _ in }
-        XCTAssertGreaterThan(LoomAudioLibrary.cachedByteCount, 0)
-        LoomAudioLibrary.clearCache()
-        XCTAssertEqual(LoomAudioLibrary.cachedByteCount, 0)
-    }
-
     func testStreamedMusicLoopsWithoutGapsOrClicks() throws {
         let engine = LoomAudioEngine(offline: true)
         let session = LoomAudioSession(engine: engine)

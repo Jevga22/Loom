@@ -75,6 +75,19 @@ final class ParagraphTests: XCTestCase {
         XCTAssertEqual(breaks("abc", width: 0), [])
     }
 
+    func testIdeographsKeepTheirPunctuation() {
+        XCTAssertEqual(breaks("漢字。漢字", width: 25), ["漢", "字。", "漢字"])
+        XCTAssertEqual(breaks("漢字「漢」", width: 35), ["漢字", "「漢」"])
+        XCTAssertEqual(breaks("漢字!漢", width: 25), ["漢", "字!", "漢"])
+        XCTAssertEqual(breaks("漢字\u{A0}漢", width: 35), ["漢", "字\u{A0}漢"])
+    }
+
+    func testHyphensStayWithTheNumberTheyPrecede() {
+        XCTAssertEqual(breaks("low -5", width: 55), ["low ", "-5"])
+        XCTAssertEqual(breaks("on 2026-12-22", width: 105), ["on ", "2026-12-22"])
+        XCTAssertEqual(breaks("over-long", width: 60), ["over-", "long"])
+    }
+
     func testTrailingSpacesDoNotCountAsInk() {
         let line = content("ab  ").breaker().rest(at: 0)
         XCTAssertEqual(line.metrics.width, 40)
@@ -107,6 +120,28 @@ final class ParagraphTests: XCTestCase {
         XCTAssertEqual(wrapped.glyphs.map(\.range.location), [4, 5])
     }
 
+    func testNumbersKeepRightToLeftWordsInReadingOrder() {
+        func order(_ text: String) -> [Int] { content(text).breaker().rest(at: 0).glyphs.map(\.range.location) }
+        XCTAssertEqual(order("ab שלו 12 אב"), [0, 1, 2, 11, 10, 9, 7, 8, 6, 5, 4, 3])
+        XCTAssertEqual(order("12 שלו"), [5, 4, 3, 2, 0, 1])
+        XCTAssertEqual(order("שלו 12 ab"), [7, 8, 6, 4, 5, 3, 2, 1, 0])
+        XCTAssertEqual(order("שלו 1.5 25%"), [8, 9, 10, 7, 4, 5, 6, 3, 2, 1, 0])
+        XCTAssertEqual(order("שלו ab 12"), [4, 5, 6, 7, 8, 3, 2, 1, 0])
+        XCTAssertEqual(order("ab 12 cd"), Array(0..<8))
+        XCTAssertEqual(order("ab, 12."), Array(0..<7))
+    }
+
+    func testRightToLeftLinesHangTheirTrailingSpaceOnTheLeft() {
+        let breaker = content("שלו אב").breaker()
+        let line = breaker.line(at: 0, count: 4)
+        XCTAssertEqual(line.metrics.width, 40)
+        XCTAssertEqual(line.metrics.inkWidth, 30)
+        XCTAssertEqual(line.glyphs.map(\.x), [-10, 0, 10, 20])
+        let pen = line.pen(flush: 1, width: 30)
+        XCTAssertEqual(pen + line.caret(at: 0).primary, 30)
+        XCTAssertEqual(line.glyphExtent(of: NSRange(location: 0, length: 3)), LoomLineExtent(minX: 0, maxX: 30))
+    }
+
     func testTruncationKeepsTheAskedEnd() {
         let content = content("abcdefgh")
         let line = content.breaker().rest(at: 0)
@@ -130,6 +165,14 @@ final class ParagraphTests: XCTestCase {
         XCTAssertEqual(cut.caret(at: 4).primary, 40)
         XCTAssertEqual(cut.caret(at: 6).primary, 0)
         XCTAssertEqual(cut.caret(at: 8).primary, 0)
+    }
+
+    func testTruncatedLinesKeepTheParagraphDirection() {
+        let text = content("שלו ab גדה")
+        let line = text.breaker().rest(at: 4)
+        XCTAssertEqual(line.glyphs.map(\.range.location), [9, 8, 7, 6, 4, 5])
+        let cut = line.truncated(maxWidth: 50, reserve: 0, truncation: .end) { content("…").breaker().rest(at: 0) }.line
+        XCTAssertEqual(cut.glyphs.map { $0.isToken ? -1 : $0.range.location }, [-1, 7, 6, 4, 5])
     }
 
     func testKerningAndStylesReachTheClusters() {
@@ -177,6 +220,22 @@ final class ParagraphTests: XCTestCase {
         let limited = paragraph.shape(width: 75, options: options)
         XCTAssertTrue(limited.truncated)
         XCTAssertEqual(limited.lines[0].line.glyphs.last?.isToken, true)
+    }
+
+    func testRulesCoverRightToLeftTextOnTheLastAllowedLine() {
+        var struck = LoomClusterStyle(font: font, color: .black)
+        struck.strikethrough = true
+        var options = LoomParagraphOptions()
+        options.lineLimit = 1
+        func rules(_ runs: [LoomClusterText.Run], width: CGFloat) -> [CGRect] {
+            let text = LoomClusterText(runs, shaper: shaper)
+            return LoomParagraph(text, shaped: text, hasDecorations: true).shape(width: width, options: options).decorations.map(\.frame)
+        }
+        let plain = LoomClusterStyle(font: font, color: .black)
+        XCTAssertEqual(rules([.init("שלום", style: struck)], width: 200), [CGRect(x: 0, y: 0, width: 40, height: 9)])
+        XCTAssertEqual(rules([.init("שלום ", style: plain), .init("עולם", style: struck)], width: 200), [CGRect(x: 0, y: 0, width: 40, height: 9)])
+        XCTAssertEqual(rules([.init("שלום עולם", style: struck)], width: 60), [CGRect(x: 0, y: 0, width: 60, height: 9)])
+        XCTAssertEqual(rules([.init("one ", style: plain), .init("two three", style: struck)], width: 80), [CGRect(x: 40, y: 0, width: 40, height: 9)])
     }
     #endif
 }

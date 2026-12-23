@@ -492,6 +492,8 @@ pub fn loom_host_run(
             super::displays::watch(cx);
             #[cfg(target_os = "windows")]
             super::notify_icon::watch(cx);
+            #[cfg(target_os = "windows")]
+            super::workspace::watch(cx);
             #[cfg(target_os = "linux")]
             super::monitors::watch(cx);
             super::idle::watch(cx);
@@ -505,9 +507,11 @@ pub fn loom_host_run(
             cx.spawn(async move |cx| {
                 let window = window.await?;
                 while let Some(signalled) = ready.next().await {
+                    if signalled {
+                        attend();
+                    }
                     window.update(cx, |_, window, cx| {
                         if signalled {
-                            attend();
                             settle(window, cx);
                         } else if surface::request_redraw() {
                             request_frame(window);

@@ -4,7 +4,7 @@ public enum LoomAudioSynth {
     public static let prefix = "builtin:"
     public static let names: [String] = ["blip", "coin", "jump", "hit", "laser", "explosion", "powerup", "step", "engine", "hum", "music1", "music2"]
     static let loops: Set<String> = ["engine", "hum", "music1", "music2"]
-    static let rate = 48000.0
+    static let rate = LoomAudioClip.outputRate
 
     public static func isBuiltin(_ name: String) -> Bool {
         name.hasPrefix(prefix) && names.contains(String(name.dropFirst(prefix.count)))

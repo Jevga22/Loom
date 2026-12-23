@@ -276,8 +276,4 @@ public struct InteractionContentAnchor {
         guard Self.isValid(screenFrame) else { return nil }
         return Resolved(screenFrame: screenFrame, view: source.view, region: source.region)
     }
-
-    private static func isValid(_ rect: NSRect) -> Bool {
-        !rect.isEmpty && rect.minX.isFinite && rect.minY.isFinite && rect.width.isFinite && rect.height.isFinite
-    }
 }

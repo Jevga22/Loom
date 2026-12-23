@@ -28,6 +28,21 @@ final class ContextualListKeysTests: XCTestCase {
         ])
     }
 
+    func testHostEditsUseTheKeyOfTheFirstLoopOverTheList() throws {
+        let document = try LoomCompiler.compile("""
+        state rows = [["id": 1, "name": "Ada"], ["id": 2, "name": "Bo"]]
+        VStack {
+            VStack { for row in rows key row.id { Text(row.name) } }
+            VStack { for row in rows key row.name { Text(row.name) } }
+        }
+        """)
+        for _ in 0..<32 {
+            let runtime = LoomRuntime(document: document, trust: .app)
+            XCTAssertTrue(runtime.applyListOps("rows", [.remove(key: 1)]))
+            XCTAssertEqual(runtime.value(of: "rows"), .list([["id": 2, "name": "Bo"]]))
+        }
+    }
+
     func testBatchUsesTheCurrentScopeAndBoundsKeyLookups() throws {
         let doc = try LoomCompiler.compile("""
         state scope = "draft/"

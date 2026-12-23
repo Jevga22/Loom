@@ -490,7 +490,7 @@ extension Renderer {
 
     func resetSurface(_ l: LoomLayer) {
         if let s = l.surface {
-            if s.pointer != nil { pointerTransforms?.remove(l) }
+            if s.pointer != nil { unbindPointer(l) }
             if !s.sampling.isEmpty {
                 LoomSurfaceValues.applySampling("", to: l)
                 if let hosted = l.hosted?.layer { LoomSurfaceValues.applySampling("", to: hosted) }

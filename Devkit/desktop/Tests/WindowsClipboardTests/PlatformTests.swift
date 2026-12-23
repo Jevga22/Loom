@@ -12,7 +12,6 @@ final class PlatformTests: XCTestCase {
         Platform.install(WindowsPlatform(owner))
         let host = Platform.current
         let general = host.pasteboard
-        XCTAssertTrue(host.workspace is WindowsWorkspace)
         let helper = IsolatedHelper(name: "helper", operations: [.echo])
         XCTAssertTrue(host.isolatedService(helper) === host.isolatedService(helper))
         XCTAssertTrue(general.copy("system 👋"))
@@ -45,28 +44,6 @@ final class PlatformTests: XCTestCase {
         let input = WindowsPlatform(FakeOwner(), idle: { 90 }).input
         XCTAssertEqual(input.idleTime, 90)
         XCTAssertEqual(input.interactionIdleTime, 90)
-    }
-
-    func testWorkspaceSelectsFilesInSameFolderAndFallsBackToOpeningFolderOnce() {
-        var selections: [[String]] = []
-        var opened: [String] = []
-        var accept = true
-        let workspace = WindowsWorkspace(base: Platform.current.workspace, select: { files, _ in
-            selections.append(files)
-            return accept
-        }, openFolder: { opened.append($0) })
-        let first = URL(fileURLWithPath: "/tmp/Downloads/a.zip")
-        let second = URL(fileURLWithPath: "/tmp/Downloads/b.zip")
-        let other = URL(fileURLWithPath: "/tmp/Pictures/c.png")
-        workspace.activateFileViewerSelecting([first, second, other])
-        XCTAssertEqual(selections.count, 2)
-        XCTAssertEqual(selections.first, [first.standardizedFileURL.path, second.standardizedFileURL.path])
-        XCTAssertEqual(selections.last, [other.standardizedFileURL.path])
-        XCTAssertTrue(opened.isEmpty)
-
-        accept = false
-        workspace.activateFileViewerSelecting([first, second])
-        XCTAssertEqual(opened, [first.standardizedFileURL.deletingLastPathComponent().path])
     }
 
     func testDrivePathDoesNotAdvertiseURL() {

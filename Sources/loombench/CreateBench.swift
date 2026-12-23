@@ -1,12 +1,10 @@
-import AppKit
+import Foundation
 import LoomCore
 import LoomCompiler
 import LoomUI
 import LoomBenchSupport
 
 func createBench(sections: Int, iterations: Int) {
-    let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
     let section = """
         VStack(spacing: 4, alignment: .leading) {
             HStack(spacing: 6) {
@@ -38,9 +36,9 @@ func createBench(sections: Int, iterations: Int) {
         var keep: [LoomView] = []
         for _ in 0..<iterations {
             let i0 = Double(LoomBenchCounters.counters()?.instructions ?? 0)
-            let t0 = CACurrentMediaTime()
-            let view = LoomView(document: document, theme: .light, frame: NSRect(x: 0, y: 0, width: 400, height: 600), trust: .app, rendersInitially: renders)
-            let t1 = CACurrentMediaTime()
+            let t0 = LoomTraceClock.uptime()
+            let view = LoomView(document: document, theme: .light, frame: CGRect(x: 0, y: 0, width: 400, height: 600), trust: .app, rendersInitially: renders)
+            let t1 = LoomTraceClock.uptime()
             counts.append(Double(LoomBenchCounters.counters()?.instructions ?? 0) - i0)
             times.append((t1 - t0) * 1_000_000)
             keep.append(view)

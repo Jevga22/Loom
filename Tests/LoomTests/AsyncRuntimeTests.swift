@@ -453,6 +453,75 @@ final class AsyncRuntimeTests: XCTestCase {
         }
     }
 
+    func testAwaitedIndexRunsOnce() throws {
+        var pending: [LoomCall] = []
+        let libs = makeLibraries(onFetch: { _, call in pending.append(call) })
+        let doc = try LoomCompiler.compile("""
+        import api
+        state rows = [["n": 1, "on": false, "tags": ["a"]], ["n": 5, "on": false, "tags": ["b", "c"]]]
+        state counts = [1, 2]
+        on compound() { rows[await api.fetch(0)].n += 1 }
+        on interpolated() { rows["\\(await api.fetch(0))" == "1" ? 1 : 0].n += 1 }
+        on toggle() { rows[await api.fetch(0)].on.toggle() }
+        on append() { rows[await api.fetch(0)].tags.append("d") }
+        on remove() { rows[await api.fetch(0)].tags.remove(at: 0) }
+        on element() { counts[await api.fetch(0)] *= 10 }
+        Text("ok")
+        """, libraries: libs)
+        let rt = LoomRuntime(document: try Document(data: doc.encoded()), libraries: libs, trust: .app)
+        for handler in ["compound", "interpolated", "toggle", "append", "remove", "element"] {
+            pending = []
+            XCTAssertTrue(rt.handle(handler))
+            try XCTUnwrap(pending.first).reply(.int(1))
+            spin(0.5) { pending.count > 1 || rt.pendingAwaitCount == 0 }
+            XCTAssertEqual(pending.count, 1, handler)
+            rt.cancelPendingAwaits()
+        }
+        XCTAssertEqual(rt.value(of: "counts"), .list([.int(1), .int(20)]))
+        XCTAssertEqual(rt.value(of: "rows"), .list([
+            .record(["n": .int(1), "on": .bool(false), "tags": .list([.string("a")])]),
+            .record(["n": .int(7), "on": .bool(true), "tags": .list([.string("c"), .string("d")])]),
+        ]))
+    }
+
+    func testAwaitedChangesOfAFieldListKeepChangesMadeWhileWaiting() throws {
+        var pending: LoomCall?
+        let libs = makeLibraries(onFetch: { _, call in pending = call })
+        let doc = try LoomCompiler.compile("""
+        import api
+        state plain = ["a", "b"]
+        state note = ["tags": ["a", "b"]]
+        state rows = [["tags": ["a", "b"]]]
+        on append() { plain.append(await api.fetch(0)) }
+        on appendField() { note.tags.append(await api.fetch(0)) }
+        on appendRow() { rows[0].tags.append(await api.fetch(0)) }
+        on remove() { plain.remove(at: await api.fetch(0)) }
+        on removeField() { note.tags.remove(at: await api.fetch(0)) }
+        on removeRow() { rows[0].tags.remove(at: await api.fetch(0)) }
+        on meanwhile() { plain.append("new"); note.tags.append("new"); rows[0].tags.append("new") }
+        Text("ok")
+        """, libraries: libs)
+        for (handlers, reply, expected) in [
+            (["append", "appendField", "appendRow"], Value.string("late"), ["a", "b", "new", "late"]),
+            (["remove", "removeField", "removeRow"], Value.int(0), ["b", "new"]),
+        ] {
+            for handler in handlers {
+                let rt = LoomRuntime(document: try Document(data: doc.encoded()), libraries: libs, trust: .app)
+                XCTAssertTrue(rt.handle(handler))
+                XCTAssertTrue(rt.handle("meanwhile"))
+                try XCTUnwrap(pending).reply(reply)
+                spin(0.5) { rt.pendingAwaitCount == 0 }
+                let list: Value?
+                switch handler {
+                case "append", "remove": list = rt.value(of: "plain")
+                case "appendField", "removeField": list = rt.value(of: "note").map { VM.field($0, "tags") }
+                default: list = rt.value(of: "rows").map { VM.field(VM.subscriptValue($0, .int(0)), "tags") }
+                }
+                XCTAssertEqual(list, .list(expected.map(Value.string)), handler)
+            }
+        }
+    }
+
     func testStateReadsAfterAwaitSeeCurrentState() throws {
         var call: LoomCall?
         let libs = makeLibraries(onFetch: { _, c in call = c })

@@ -100,22 +100,6 @@ extension LoomView {
         layer.add(animation, forKey: LoomView.revealFlashName)
     }
 
-    private func scrollAncestor(_ e: Element) -> Element? {
-        var p = e.layoutParent
-        while let x = p, x.kind != .scroll { p = x.layoutParent }
-        return p
-    }
-
-    func revealRowFrame(_ row: Element) -> CGRect {
-        var frame = absoluteFrame(row)
-        guard let parent = row.layoutParent, let i = parent.layoutChildren.firstIndex(where: { $0 === row }), i + 1 < parent.layoutChildren.count else { return frame }
-        let next = parent.layoutChildren[i + 1]
-        if next.kind == .divider || (next.kind == .spacer && next.frame.height == 1) {
-            frame = frame.union(absoluteFrame(next))
-        }
-        return frame
-    }
-
     public func contentOffset(of id: String, in scroll: Element) -> CGFloat? {
         func find(_ e: Element) -> Element? {
             for c in e.children {
@@ -136,13 +120,13 @@ extension LoomView {
         updateNow()
         if element(id: id) == nil, runtime.realizeRow(withId: id) != nil { updateNow() }
         guard let row = element(id: id), !row.style.hidden else { return false }
-        guard let scroll = scrollAncestor(row) else {
+        guard let scroll = LoomRevealFlashGeometry.scrollAncestor(row) else {
             if flash { flashRow(row, in: nil, delay: 0) }
             return true
         }
         let layer = scroll.renderObject as? ScrollLayer
         layer?.cancelReveal(keepMotion: true)
-        let frame = revealRowFrame(row)
+        let frame = LoomRevealFlashGeometry.revealRowFrame(row, absoluteFrame: absoluteFrame)
         let rowY = frame.minY - absoluteFrame(scroll).minY + scroll.scrollOffset.y
         let geometry = LoomRevealGeometry(viewport: scroll.frame.height, insetTop: scroll.contentInsetTop, insetBottom: scroll.contentInsetBottom, contentHeight: scroll.contentSize.height, scale: window?.loomRasterScale ?? 2)
         guard let target = geometry.centeredOffset(rowY: rowY, rowHeight: frame.height), target != scroll.scrollOffset.y else {
@@ -176,7 +160,7 @@ extension LoomView {
     }
 
     func anchorDuringScale(_ row: Element, at center: CGFloat) {
-        guard let scroll = scrollAncestor(row) else { return }
+        guard let scroll = LoomRevealFlashGeometry.scrollAncestor(row) else { return }
         let frame = absoluteFrame(row)
         let viewport = absoluteFrame(scroll)
         let top = viewport.minY + scroll.contentInsetTop + frame.height / 2
@@ -188,7 +172,7 @@ extension LoomView {
 
     private func revealMinimally(id: String, edge: LoomMinimalRevealAlignment.Edge, previous: String?) {
         updateForMinimalReveal()
-        guard let row = element(id: id), !row.style.hidden, let scroll = scrollAncestor(row) else { return }
+        guard let row = element(id: id), !row.style.hidden, let scroll = LoomRevealFlashGeometry.scrollAncestor(row) else { return }
         let frame = absoluteFrame(row)
         let viewport = absoluteFrame(scroll)
         let rowY = frame.minY - viewport.minY + scroll.scrollOffset.y - scroll.contentInsetTop
@@ -314,32 +298,16 @@ extension LoomView {
         }
     }
 
-    private func revealCard(_ row: Element, below scroll: Element?) -> Element? {
-        var p = row.layoutParent
-        while let x = p, x !== scroll {
-            if x.style.clip && x.style.cornerRadius > 0 { return x }
-            p = x.layoutParent
-        }
-        return nil
-    }
-
     @discardableResult
     private func flashRow(_ row: Element, in scroll: Element?, delay: Double) -> CALayer {
-        let host: CALayer
-        var frame = revealRowFrame(row)
-        if let card = revealCard(row, below: scroll), let layer = card.renderObject as? LoomLayer, !(layer is FlatLayer) {
-            host = layer
-            let cardFrame = absoluteFrame(card)
-            frame = CGRect(x: 0, y: frame.minY - cardFrame.minY, width: cardFrame.width, height: frame.height)
-        } else if let scroll, let layer = scroll.renderObject as? ScrollLayer {
-            host = layer.content
-            let scrollFrame = absoluteFrame(scroll)
-            frame = CGRect(x: 0, y: frame.minY - scrollFrame.minY + scroll.scrollOffset.y, width: scroll.frame.width, height: frame.height)
-        } else {
-            host = content
-            frame.origin.x = 0
-            frame.size.width = bounds.width
-        }
+        let (host, frame) = LoomRevealFlashGeometry.placement(
+            row: row, scroll: scroll, boundsWidth: bounds.width, content: content, absoluteFrame: absoluteFrame,
+            cardHost: { element -> CALayer? in
+                guard let layer = element.renderObject as? LoomLayer, !(layer is FlatLayer) else { return nil }
+                return layer
+            },
+            scrollHost: { ($0.renderObject as? ScrollLayer)?.content }
+        )
         let flash = CALayer()
         flash.actions = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "backgroundColor": NSNull()]
         flash.frame = frame

@@ -61,6 +61,32 @@ final class ComponentCallActionScopeTests: XCTestCase {
         XCTAssertEqual(events.first?.1, [.string("a"), .bool(true)])
     }
 
+    func testLocalsOfAnOnTapKeepTheirValuesWhenTheControlPassesOne() throws {
+        let source = """
+        state draft = "  hello  "
+        state tab = 0
+        VStack {
+            for row in ["a"] {
+                TextField("Message", text: $draft).onTap {
+                    let text = trim(draft)
+                    if text != "" { let line = row + ": " + text; emit("send", text, line) }
+                }.id("field")
+                Segments(titles: ["One", "Two"], binding: $tab).onTap { let name = "tab"; emit("pick", name) }.id("tabs")
+                Slider(value: $tab).onChange { let doubled = newValue * 2; emit("change", newValue, doubled) }.id("slider")
+            }
+        }
+        """
+        let submitted = try run(source, id: "field", kind: { $0.style.onTap }, arguments: [.string("  hello  ")])
+        XCTAssertEqual(submitted.first?.1, [.string("hello"), .string("a: hello")])
+        let picked = try run(source, id: "tabs", kind: { $0.style.onTap }, arguments: [.int(1)])
+        XCTAssertEqual(picked.first?.1, [.string("tab")])
+        let changed = try run(source, id: "slider", kind: { $0.style.onChange }, arguments: [.int(3)])
+        XCTAssertEqual(changed.first?.1, [.int(3), .int(6)])
+        let point = "VStack { Text(\"x\").onTap { let across = x * 2; emit(\"tap\", across, y) }.id(\"text\") }"
+        let tapped = try run(point, id: "text", kind: { $0.style.onTap }, arguments: [.int(4), .int(5), .int(6), .int(7), .list([])])
+        XCTAssertEqual(tapped.first?.1, [.int(8), .int(5)])
+    }
+
     func testTypedLocalsInModuleComponentActionsUseTheirOwnModuleTypes() throws {
         let modules = [
             "./ui.loom": """

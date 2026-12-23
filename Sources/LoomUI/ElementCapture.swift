@@ -94,7 +94,7 @@ final class LoomLayerCopy {
             }
         }
         #if (DEBUG || LOOM_BENCH) && os(macOS)
-        if contents == nil, let text = layer as? TextLayer { contents = text.gpuiText?.picture }
+        if contents == nil { contents = (layer as? TextLayer)?.gpuiText?.picture ?? (layer as? LoomGPUIOverlay)?.drawing?.picture }
         #endif
         filters = layer.filters.map { $0.map { ($0 as? NSObject)?.copy() ?? $0 } }
         #if (DEBUG || LOOM_BENCH) && os(macOS)

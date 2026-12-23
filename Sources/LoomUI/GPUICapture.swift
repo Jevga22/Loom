@@ -2,7 +2,6 @@
 import AppKit
 import CoreImage
 import Metal
-import QuartzCore
 
 public enum LoomHeadless {
     public static let enabled = ProcessInfo.processInfo.environment["LOOM_HEADLESS"] == "1"

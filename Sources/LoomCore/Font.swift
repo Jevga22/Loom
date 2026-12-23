@@ -1,6 +1,5 @@
 #if canImport(AppKit)
 import AppKit
-import CoreText
 
 public typealias LoomFont = CTFont
 
@@ -34,7 +33,7 @@ public extension LoomFont {
         NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight.native) as LoomFont
     }
     static func monospacedSystemFont(ofSize size: CGFloat, weight: LoomFontWeight) -> LoomFont {
-        if #available(macOS 10.15, *) { return NSFont.monospacedSystemFont(ofSize: size, weight: weight.native) as LoomFont }
+        if #available(macOS 10.15, *), let font = systemMonospaced(ofSize: size, weight: weight) { return font }
         return monospacedDigitSystemFont(ofSize: size, weight: weight)
     }
     static func named(_ name: String, size: CGFloat) -> LoomFont? { NSFont(name: name, size: size).map { $0 as LoomFont } }
@@ -42,10 +41,16 @@ public extension LoomFont {
     static func attribute(_ value: Any?) -> LoomFont? { (value as? NSFont).map { $0 as LoomFont } }
 
     static func loomMonospaced(ofSize size: CGFloat, weight: LoomFontWeight) -> LoomFont {
-        if #available(macOS 10.15, *) { return NSFont.monospacedSystemFont(ofSize: size, weight: weight.native) as LoomFont }
+        if #available(macOS 10.15, *), let font = systemMonospaced(ofSize: size, weight: weight) { return font }
         return named(weight >= .semibold ? "Menlo-Bold" : "Menlo-Regular", size: size)
             ?? fixedPitch(ofSize: size) ?? systemFont(ofSize: size, weight: weight)
     }
+
+    @available(macOS 10.15, *)
+    private static func systemMonospaced(ofSize size: CGFloat, weight: LoomFontWeight) -> LoomFont? {
+        LoomKeptFaces.monospaced.font { NSFont.monospacedSystemFont(ofSize: size, weight: weight.native) }
+    }
+
     static func fixedPitch(ofSize size: CGFloat) -> LoomFont? { NSFont.userFixedPitchFont(ofSize: size).map { $0 as LoomFont } }
 
     var pointSize: CGFloat { native.pointSize }
@@ -82,7 +87,13 @@ public extension LoomFont {
         case "serif": system = .serif
         default: system = .monospaced
         }
-        return native.fontDescriptor.withDesign(system).map { with($0, size: size) } ?? self
+        return systemDesigned(system, size: size) ?? self
+    }
+
+    @available(macOS 10.15, *)
+    private func systemDesigned(_ design: NSFontDescriptor.SystemDesign, size: CGFloat) -> LoomFont? {
+        guard let descriptor = native.fontDescriptor.withDesign(design) else { return nil }
+        return LoomKeptFaces.designed.font { NSFont(descriptor: descriptor, size: size) }
     }
 
     func featured(_ features: String, size: CGFloat) -> LoomFont {
@@ -95,7 +106,7 @@ public extension LoomFont {
     func resized(_ size: CGFloat) -> LoomFont { with(native.fontDescriptor, size: size) }
 
     func loomRounded(size: CGFloat) -> LoomFont? {
-        if #available(macOS 10.15, *), let descriptor = native.fontDescriptor.withDesign(.rounded) { return NSFont(descriptor: descriptor, size: size).map { $0 as LoomFont } }
+        if #available(macOS 10.15, *) { return systemDesigned(.rounded, size: size) }
         return nil
     }
 
@@ -108,6 +119,32 @@ extension LoomSymbolAvailability {
         guard #available(macOS 11.0, *) else { return nil }
         return LoomSymbolCache { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }
     }()
+}
+
+final class LoomKeptFaces {
+    static let monospaced = LoomKeptFaces()
+    static let designed = LoomKeptFaces()
+    static let limit = 64
+    static let attempts = 10
+
+    private let lock = NSLock()
+    private var fonts: [String: NSFont] = [:]
+
+    func font(_ make: () -> NSFont?) -> LoomFont? {
+        for attempt in 0..<Self.attempts {
+            guard let font = autoreleasepool(invoking: make) else { continue }
+            let face = font.fontName
+            guard !face.isEmpty else { continue }
+            lock.lock()
+            defer { lock.unlock() }
+            if attempt > 0 || fonts[face] == nil {
+                if fonts.count >= Self.limit { fonts.removeAll() }
+                fonts[face] = font
+            }
+            return font as LoomFont
+        }
+        return nil
+    }
 }
 #else
 import Foundation

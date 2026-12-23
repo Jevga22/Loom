@@ -713,6 +713,7 @@ public final class LoomNavGrid {
         lastExpanded = 0
         let r = self.radius(radius)
         let a = clamp(from), b = clamp(to)
+        if segmentClear(a, b, r, evaluate(a), evaluate(b)) { return LoomNavPath(points: a == b ? [a] : [a, b], reached: b == to) }
         guard let start = startCell(a, r) else { return nil }
         let exits = visibleCells(b, r, evaluate(b))
         let goals: [Int]
@@ -808,7 +809,9 @@ public final class LoomNavGrid {
         guard from.x.isFinite, from.y.isFinite, to.x.isFinite, to.y.isFinite else { return false }
         let r = self.radius(radius)
         let a = clamp(from), b = clamp(to)
-        guard b == to, let start = startCell(a, r) else { return false }
+        guard b == to else { return false }
+        if segmentClear(a, b, r, evaluate(a), evaluate(b)) { return true }
+        guard let start = startCell(a, r) else { return false }
         let exits = visibleCells(b, r, evaluate(b))
         guard !exits.isEmpty else { return false }
         ensureComponents(r)

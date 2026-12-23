@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage
 import Accelerate
 import LoomCore
 
@@ -358,7 +357,12 @@ public final class LoomImagePipeline: LoomImageSource {
 
 extension LoomImageTransform {
     public static func undoOrientation(_ orientation: CGImagePropertyOrientation, of image: CGImage) -> CGImage? {
-        let transform = CIImage(cgImage: image).orientationTransform(for: orientation).inverted()
+        let t = inverseOrientationTransform(rawValue: orientation.rawValue, width: Double(image.width), height: Double(image.height))
+        let transform = CGAffineTransform(
+            a: CGFloat(t.a), b: CGFloat(t.b),
+            c: CGFloat(t.c), d: CGFloat(t.d),
+            tx: CGFloat(t.tx), ty: CGFloat(t.ty)
+        )
         let source = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let bounds = source.applying(transform)
         let space = LoomRasterSpace.canonical(image.colorSpace)

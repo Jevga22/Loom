@@ -123,7 +123,7 @@ extension P3World {
             return hitAt(limit, normal: bestN)
         case .poly:
             let p = polyView(sh.poly)
-            var lower: Float = 0, upper = bestT
+            var lower = -Float.infinity, upper = bestT
             var normal = V3.zero
             var inside = true
             for f in 0..<p.fCount {
@@ -141,7 +141,7 @@ extension P3World {
                 }
                 if upper < lower { inside = false; break }
             }
-            if inside && lenSq3(normal) > 0 && lower < bestT {
+            if inside && lower >= 0 && upper > 0 && lower < bestT {
                 bestT = lower
                 bestN = normal
                 hit = true

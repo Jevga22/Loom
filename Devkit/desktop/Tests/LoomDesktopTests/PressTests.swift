@@ -1,4 +1,5 @@
 @testable import LoomDesktop
+import CLoomHost
 import LoomCompiler
 import XCTest
 
@@ -237,6 +238,129 @@ final class PressTests: XCTestCase {
         screen.frame(size, scale: 1, time: 1)
         screen.up(point, button: 0, clicks: 1, modifiers: 0)
         XCTAssertEqual(events, ["press true", "press false"])
+    }
+
+    func testAViewIsPressedWithTheControlInsideIt() throws {
+        let controls = [
+            ("Rect().onTap { emit(\"tap\") }", ["press true", "press false", "tap"]),
+            ("Button(\"Open\") { emit(\"tap\") }", ["press true", "press false", "tap"]),
+            ("Toggle(false).onChange { emit(\"on\", newValue) }", ["press true", "press false", "on true"]),
+            ("Slider(0, min: 0, max: 100).onChange { emit(\"slide\", newValue) }", ["press true", "slide 50", "press false"]),
+            ("Rect().onTap { emit(\"tap\") }.busy(true)", ["press true", "press false"]),
+            ("Rect().onTap { emit(\"explain\") }.onPress { emit(\"off\") }.disabled(true)", ["press true", "press false", "explain"]),
+            ("Rect().onPress { emit(\"inner\", pressed) }", ["inner true", "inner false"]),
+            ("TextField(\"Name\")", []),
+        ]
+        let size = CGSize(width: 100, height: 100), point = CGPoint(x: 50, y: 50)
+        for (control, expected) in controls {
+            let document = try LoomCompiler.compile("VStack { \(control).frame(width: 100, height: 100) }.onPress { emit(\"press\", pressed) }")
+            let screen = try Screen(document: document, title: "", size: size, state: [:])
+            var events: [String] = []
+            screen.emitted = { name, args in
+                events.append(([name] + args.map(\.text)).joined(separator: " "))
+                return true
+            }
+            screen.frame(size, scale: 1, time: 0)
+            screen.down(point, button: 0, clicks: 1, modifiers: 0)
+            screen.up(point, button: 0, clicks: 1, modifiers: 0)
+            XCTAssertEqual(events, expected, control)
+        }
+    }
+
+    func testAPressThatLeavesAControlIsReleasedOnTheViewAroundIt() throws {
+        let document = try LoomCompiler.compile("""
+        VStack { Rect().frame(width: 40, height: 40).onTap { emit("tap") } }.padding(20)
+            .onPress { emit("press", pressed, x, y) }
+        """)
+        let size = CGSize(width: 80, height: 80), inside = CGPoint(x: 30, y: 40), outside = CGPoint(x: 70, y: 5)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        var events: [String] = []
+        screen.emitted = { name, args in
+            events.append(([name] + args.map(\.text)).joined(separator: " "))
+            return true
+        }
+        screen.frame(size, scale: 1, time: 0)
+        screen.down(inside, button: 0, clicks: 1, modifiers: 0)
+        screen.move(outside, held: true)
+        screen.up(outside, button: 0, clicks: 1, modifiers: 0)
+        XCTAssertEqual(events, ["press true 30 40", "press false 70 5"])
+    }
+
+    func testAPressYieldsOnlyToAControlAboveTheView() throws {
+        let size = CGSize(width: 100, height: 100)
+        for (modifier, above) in [("", ["press true", "press false", "above"]), (".yieldsToControls()", ["above"])] {
+            let document = try LoomCompiler.compile("""
+            ZStack(alignment: .topLeading) {
+                VStack { Rect().frame(width: 100, height: 100).onTap { emit("inside") } }.onPress { emit("press", pressed) }\(modifier)
+                Rect().frame(width: 40, height: 40).onTap { emit("above") }
+            }
+            """)
+            let screen = try Screen(document: document, title: "", size: size, state: [:])
+            var events: [String] = []
+            screen.emitted = { name, args in
+                events.append(([name] + args.map(\.text)).joined(separator: " "))
+                return true
+            }
+            screen.frame(size, scale: 1, time: 0)
+            for (point, expected) in [(CGPoint(x: 20, y: 20), above), (CGPoint(x: 70, y: 70), ["press true", "press false", "inside"])] {
+                events = []
+                screen.down(point, button: 0, clicks: 1, modifiers: 0)
+                screen.up(point, button: 0, clicks: 1, modifiers: 0)
+                XCTAssertEqual(events, expected, modifier)
+            }
+        }
+    }
+
+    func testSelectingOrRevealingTextPressesTheViewAroundIt() throws {
+        let image = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: image) }
+        let captured = loom_host_capture(image.path, 96, 96, 1, { _, _, _, _ in },
+                                         { _, _, _, _, _, _ in }, { _, _, _, _, _ in }, { _, _, _ in }, { _ in false })
+        guard captured else { return XCTFail("Could not initialize the desktop text system") }
+        let size = CGSize(width: 200, height: 60), point = CGPoint(x: 100, y: 30)
+        for (text, clicks, selected, expected) in [
+            ("Text(\"MMMM\").selectable()", 2, "MMMM", ["press true", "press false"]),
+            ("Text { Span(\"MMMM\").spoiler() }", 1, nil, ["press true", "press false", "text reveal"]),
+        ] {
+            let document = try LoomCompiler.compile("""
+            VStack { \(text).font(size: 40).frame(width: 200, height: 60).textAlign(.center) }
+                .onPress { emit("press", pressed) }.onTextAction { emit("text", phase) }
+            """)
+            let screen = try Screen(document: document, title: "", size: size, state: [:])
+            var events: [String] = []
+            screen.emitted = { name, args in
+                events.append(([name] + args.map(\.text)).joined(separator: " "))
+                return true
+            }
+            screen.frame(size, scale: 1, time: 0)
+            screen.down(point, button: 0, clicks: clicks, modifiers: 0)
+            screen.up(point, button: 0, clicks: clicks, modifiers: 0)
+            XCTAssertEqual(events, expected, text)
+            XCTAssertEqual(screen.selectedText, selected)
+        }
+    }
+
+    func testAPressIsReleasedOnItsOwnRowAfterTheListScrolls() throws {
+        let document = try LoomCompiler.compile("""
+        ScrollView { List(spacing: 0) { for row in range(200) key row {
+            VStack { Rect().frame(width: 100, height: 40).onLongPress { emit("hold", row) } }.onPress { emit("press", row, pressed) }
+        } } }
+        """)
+        let size = CGSize(width: 100, height: 200), point = CGPoint(x: 50, y: 20)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        var events: [String] = []
+        screen.emitted = { name, args in
+            events.append(([name] + args.map(\.text)).joined(separator: " "))
+            return true
+        }
+        screen.clock.uptime = { 0 }
+        screen.frame(size, scale: 1, time: 0)
+        screen.down(point, button: 0, clicks: 1, modifiers: 0)
+        screen.frame(size, scale: 1, time: 1)
+        screen.scroll(point, dx: 0, dy: -4000, precise: true)
+        screen.frame(size, scale: 1, time: 2)
+        screen.up(point, button: 0, clicks: 1, modifiers: 0)
+        XCTAssertEqual(events, ["press 0 true", "hold 0", "press 0 false"])
     }
 
     func testMovingThreePointsCancelsALongPress() throws {

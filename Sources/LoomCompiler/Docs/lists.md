@@ -153,7 +153,7 @@ For a lazy list, `for r in rows key r.id { Row(r) }.rowHeight(r.height)` gives t
   A loop whose rows move or animate (an `offset`, `animation`, `transition`, `keyframes` or `matchedGeometry` in the row) over records without an id gets a warning; write `key item.<field>` with a field that stays the same, or `key i` to keep position keys on purpose.
 - **Bounded loops.** Outside `List` and `LazyGrid` the linter wants a compile-time bound when the collection comes from state: a literal list, `slice(items, 0, 50)` with literal numbers, or `filter`, `map` or `sortBy` over one of those;
   otherwise `This for loop builds every row at once and its collection has no compile-time bound`. A top-level `let` holding a list literal that no action assigns is bounded; one that an action changes needs the bound too.
-- **Host edits.** When a loop key reads the row position or document state, `applyListOps` resolves each key against the current context. An earlier move in the batch can change which row has a positional key.
+- **Host edits.** When a loop key reads the row position or document state, `applyListOps` resolves each key against the current context. An earlier move in the batch can change which row has a positional key. When several loops show the same list, the operations use the keys of the first one.
 - **Order.** Outside lazy lists a reorder also restacks the rows' layers, so overlapping views draw in list order.
 
 ### inline for

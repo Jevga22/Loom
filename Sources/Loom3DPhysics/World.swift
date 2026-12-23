@@ -555,7 +555,7 @@ public final class P3World {
         var shape = sims[body].firstShape
         while shape != -1 {
             let support = shapes[shape]
-            if support.flags & P3ShapeFlags.sensor == 0 {
+            if support.flags & P3ShapeFlags.sensor == 0 || sims[body].type == .static {
                 let box = support.tight.inflated(p3SpeculativeDistance)
                 dynamicTree.visit(box, stack: &workerScratch[0].stack) { id in
                     let other = shapes[id]
@@ -581,6 +581,8 @@ public final class P3World {
         states[body].flags &= ~P3BodyFlags.awake
         states[body].v = .zero
         states[body].w = .zero
+        states[body].dp = .zero
+        states[body].dqQuat = p3Identity
     }
 
     // MARK: shapes

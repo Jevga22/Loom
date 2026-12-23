@@ -135,6 +135,23 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(events, ["changed 1", "changed 2", "changed 1"])
     }
 
+    func testASliderWithoutAStepMovesByATwentiethOfItsRange() throws {
+        let screen = try open("""
+        state volume = 40
+        VStack {
+            Slider(value: $volume, min: 0, max: 100).accessibilityLabel("Volume")
+            Slider(0, min: -100, max: 100).accessibilityLabel("Balance").onChange { emit("balance", newValue) }
+        }
+        """)
+        try perform(screen, "Volume", .increment)
+        XCTAssertEqual(screen.accessNodes()[0].range?.value, 45)
+        for _ in 0..<2 { try perform(screen, "Volume", .decrement) }
+        XCTAssertEqual(screen.accessNodes()[0].range?.value, 35)
+        try perform(screen, "Balance", .increment)
+        try perform(screen, "Balance", .decrement)
+        XCTAssertEqual(events, ["balance 10", "balance -10"])
+    }
+
     func testDisabledTextLinkRejectsAccessibilityPresses() throws {
         let screen = try open("""
         state off = false

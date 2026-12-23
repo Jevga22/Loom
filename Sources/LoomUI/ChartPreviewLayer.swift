@@ -4,19 +4,17 @@ import LoomCore
 final class ChartPreviewLayer: LoomLayer {
     private let dataCache = ChartDataCache()
     weak var chartRenderer: Renderer?
-    private(set) var data: ChartData = .empty
-    private(set) var chartType: ChartType = .line
-    private(set) var options = ChartOptions()
+    private var preview = ChartPreviewState()
+    var data: ChartData { preview.data }
+    var chartType: ChartType { preview.chartType }
+    var options: ChartOptions { preview.options }
     private var theme: LoomTheme = .light
     private var palette = ChartPalette(theme: .light)
-    private(set) var range: ClosedRange<Double> = 0.0...1.0
-    private var visibleMask: [Bool] = []
-    private var interactiveVisibleOverride: [String]?
-    private var selection = ChartRangeSelection()
-    private var configuredRange: Value = .null
-    private var pieData: ChartData?
-    var isPieZoomed: Bool { pieData != nil }
-    private var isPaged: Bool { isPieZoomed || options.paged }
+    var range: ClosedRange<Double> { preview.range }
+    private var visibleMask: [Bool] { preview.visibleMask }
+    private var pieData: ChartData? { preview.pieData }
+    var isPieZoomed: Bool { preview.isPieZoomed }
+    private var isPaged: Bool { preview.isPaged }
     private var dragMode: ChartPreviewInteraction.Drag?
 
     private let clipLayer = CALayer()
@@ -72,15 +70,7 @@ final class ChartPreviewLayer: LoomLayer {
 
     func reset() {
         dataCache.clear()
-        data = .empty
-        chartType = .line
-        options = ChartOptions()
-        range = 0.0...1.0
-        visibleMask = []
-        interactiveVisibleOverride = nil
-        selection = ChartRangeSelection()
-        configuredRange = .null
-        pieData = nil
+        preview = ChartPreviewState()
         dragMode = nil
         lastMiniKey = nil
         lastHandleKey = nil
@@ -94,68 +84,39 @@ final class ChartPreviewLayer: LoomLayer {
         let s = e.style
         self.theme = theme
         self.palette = ChartPalette(theme: theme)
-        let prevData = data
         let nextData = chartRenderer?.resolveChartData(dataCache, x: s.axisX, series: s.series)
             ?? dataCache.resolve(x: s.axisX, series: s.series)
-        let nextType = ChartType.parse(s.chartType)
-        let nextOptions = ChartOptions.parse(s.chartOptions)
-        let changedData = nextData != prevData || nextType != chartType
-        if changedData {
+        if preview.configure(data: nextData, type: ChartType.parse(s.chartType), options: ChartOptions.parse(s.chartOptions),
+                             range: s.chartRange, visible: s.chartVisible) {
             lastMiniKey = nil
-            pieData = nil
             dragMode = nil
-        }
-        if nextData.series.map(\.id) != prevData.series.map(\.id) {
-            interactiveVisibleOverride = nil
-        }
-        self.data = nextData
-        self.chartType = nextType
-        self.options = nextOptions
-        configuredRange = s.chartRange
-        selection.configure(ChartRange.parse(configuredRange, minRange: options.minRange), zoomed: options.zoomed, changedData: changedData)
-        if !isPieZoomed {
-            range = selection.range
-        }
-        if let overrideIds = interactiveVisibleOverride, s.chartVisible == .null {
-            self.visibleMask = ChartVisibility.parse(.list(overrideIds.map { .string($0) }), series: nextData.series)
-        } else {
-            self.visibleMask = ChartVisibility.parse(s.chartVisible, series: nextData.series)
         }
         autoreleasepool { renderNow() }
     }
 
     func updateRange(_ value: Value) {
-        guard value != configuredRange else { return }
-        configuredRange = value
-        selection.configure(ChartRange.parse(value, minRange: options.minRange), zoomed: options.zoomed, changedData: false)
-        guard !isPieZoomed, range != selection.range else { return }
-        range = selection.range
-        layoutSelectionChrome()
+        if preview.updateRange(value) { layoutSelectionChrome() }
     }
 
     func applyInteractiveVisible(_ ids: [String]) {
-        interactiveVisibleOverride = ids
-        visibleMask = ChartVisibility.parse(.list(ids.map { .string($0) }), series: data.series)
+        preview.applyInteractiveVisible(ids)
         renderNow()
     }
 
     func beginPieZoom(data: ChartData, range: ClosedRange<Double>) {
-        pieData = data
-        self.range = range
+        preview.beginPieZoom(data: data, range: range)
         lastMiniKey = nil
         renderNow()
     }
 
     func endPieZoom() {
-        pieData = nil
-        range = selection.range
+        preview.endPieZoom()
         lastMiniKey = nil
         renderNow()
     }
 
     func setInteractiveRange(_ range: ClosedRange<Double>) {
-        self.range = range
-        if !isPieZoomed { selection.select(range) }
+        preview.setInteractiveRange(range)
         layoutSelectionChrome()
     }
 

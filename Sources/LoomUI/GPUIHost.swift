@@ -1,6 +1,5 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 import AppKit
-import QuartzCore
 
 enum LoomGPUIRenderer {
     static var shared: ValueTransformer? = {
@@ -215,7 +214,11 @@ enum LoomGPUIHost {
     private static var closing: NSObjectProtocol?
 
     static func attach(_ window: NSWindow) {
-        guard enabled, surfaces[ObjectIdentifier(window)]?.window !== window, LoomGPUIRenderer.shared != nil else { return }
+        guard enabled, surfaces[ObjectIdentifier(window)]?.window !== window else { return }
+        guard LoomGPUIRenderer.shared != nil else {
+            if LoomGPUIOverlay.enabled, let content = window.contentView { DispatchQueue.main.async { returnToPictures(content) } }
+            return
+        }
         surfaces[ObjectIdentifier(window)] = LoomGPUIWindowSurface(window: window)
         guard observer == nil else { return }
         observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, afterCommit) { _, _ in pass() }
@@ -229,6 +232,7 @@ enum LoomGPUIHost {
     static func returnToPictures(_ content: NSView) {
         GPUIText.enabled = false
         GPUIFlatScene.enabled = false
+        LoomGPUIOverlay.enabled = false
         func visit(_ view: NSView) {
             if let view = view as? LoomView {
                 view.renderer.rescale(view.runtime.root)

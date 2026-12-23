@@ -130,7 +130,9 @@ final class MotionParsingTests: XCTestCase {
         let spring = LoomCurve.spring(response: 0.5, bounce: 0)
         let labeled = LoomCurve.parse(try animationValue("animation(duration: 0.4, curve: .spring)"))
         XCTAssertEqual(labeled.0, 0.4)
-        XCTAssertEqual(labeled.1, LoomCurve(kind: spring.kind, duration: 0.4, delay: 0))
+        guard case let .spring(mass, stiffness, damping, _) = spring.kind else { return XCTFail("expected a spring") }
+        XCTAssertEqual(labeled.1, LoomCurve(kind: .spring(mass: mass, stiffness: stiffness, damping: damping, springDuration: spring.duration), duration: 0.4, delay: 0))
+        XCTAssertNil(LoomCurve.parse(try animationValue("animation(duration: 0, curve: .spring)")).1)
 
         let unlabeledCurve = LoomCurve.parse(try animationValue("animation(.spring, delay: 0.1)"))
         XCTAssertEqual(unlabeledCurve.0, spring.duration)

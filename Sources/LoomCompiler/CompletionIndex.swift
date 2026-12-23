@@ -392,7 +392,7 @@ final class LoomCompletionIndex {
             return IndexedItem(item)
         }
         self.keywords = kwItems
-        let actionKwSet: Set<String> = ["let", "var", "if", "else", "emit", "withAnimation", "await", "try", "catch", "return", "true", "false", "nil"]
+        let actionKwSet: Set<String> = ["let", "var", "if", "else", "for", "in", "emit", "withAnimation", "await", "try", "catch", "return", "true", "false", "nil"]
         self.actionKeywords = kwItems.filter { actionKwSet.contains($0.item.label) }
         let topKwSet: Set<String> = ["import", "state", "let", "var", "component", "func", "async", "exclusive", "on", "meta", "requires", "title", "type", "enum", "voxels", "pixels", "tilemap", "spritesheet", "shader", "if", "else", "for", "in", "key", "slot", "content", "true", "false", "nil"]
         self.topLevelKeywords = kwItems.filter { topKwSet.contains($0.item.label) }

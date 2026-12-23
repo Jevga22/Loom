@@ -97,6 +97,17 @@ public enum LoomEditorWindow {
         objc_setAssociatedObject(window, &WindowCloseObserver.key, observer, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return window
     }
+
+    public static func runApplication(presenting present: () -> Void) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        present()
+        app.activate(ignoringOtherApps: true)
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { _ in
+            DispatchQueue.main.async { if !NSApp.windows.contains(where: { $0.isVisible }) { exit(0) } }
+        }
+        app.run()
+    }
 }
 
 final class WindowCloseObserver: NSObject {

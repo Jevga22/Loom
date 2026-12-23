@@ -472,6 +472,11 @@ pub(super) fn read(
             (6, len) if len >= 60 && len == 60 + 4 * word(p, 56) as usize => {
                 path = Some(changes.paths.lookup(&resources.paths, p)?);
             }
+            (76, len) if len >= 36 && len == 36 + 8 * word(p, 32) as usize => {
+                ensure!(word(p, 32) <= 128, "too many arcs");
+                check_floats(&p[..24])?;
+                check_floats(&p[36..])?;
+            }
             (21, 44) => {
                 check_floats(&p[16..])?;
                 text = Some(changes.texts.lookup(&resources.texts, p)?);

@@ -1,5 +1,4 @@
 import LoomCore
-import Metal
 import LoomSIMD
 
 struct ParticlesSpec3D: Equatable {
@@ -175,30 +174,15 @@ final class ParticleHeights3D {
     private(set) var cell: Float = 1
     private var builtAt: Double = -10
     private var builtCenter = SIMD2<Float>(.infinity, .infinity)
-    private var heights = [Float](repeating: 0, count: side * side)
-    private(set) var texture: MTLTexture?
-    private var uploaded = false
+    private(set) var heights = [Float](repeating: 0, count: side * side)
 
-    func update(scene: Scene3DModel, center: SIMD2<Float>, extent: Float, device: MTLDevice) -> MTLTexture? {
+    func update(scene: Scene3DModel, center: SIMD2<Float>, extent: Float) -> Bool {
         let size = max(0.05, extent * 2 / Float(Self.side))
-        if simd_length(center - builtCenter) > size * 2 || abs(size - cell) > 1e-4 || scene.time - builtAt > 0.25 || scene.time < builtAt {
-            rebuild(scene: scene, center: center, cell: size)
-            builtAt = scene.time
-            builtCenter = center
-            uploaded = false
-        }
-        if texture == nil {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: Self.side, height: Self.side, mipmapped: false)
-            d.usage = .shaderRead
-            d.storageMode = .managed
-            texture = device.makeTexture(descriptor: d)
-            uploaded = false
-        }
-        if !uploaded, let texture {
-            texture.replace(region: MTLRegionMake2D(0, 0, Self.side, Self.side), mipmapLevel: 0, withBytes: heights, bytesPerRow: Self.side * 4)
-            uploaded = true
-        }
-        return texture
+        guard simd_length(center - builtCenter) > size * 2 || abs(size - cell) > 1e-4 || scene.time - builtAt > 0.25 || scene.time < builtAt else { return false }
+        rebuild(scene: scene, center: center, cell: size)
+        builtAt = scene.time
+        builtCenter = center
+        return true
     }
 
     func rebuild(scene: Scene3DModel, center: SIMD2<Float>, cell: Float) {

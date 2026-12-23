@@ -39,7 +39,7 @@ How changes animate: the model, curves and timing, enter and exit transitions, l
 
     Circle().fill(.accent).frame(width: 24, height: 24).offset(x: on ? 120 : 0).animation(duration: 0.3, curve: "easeOut")
 
-- `animation()` is 0.25 s. Named curves: `.spring`, `.bouncy`, `.smooth`, `.snappy`, `.interactive`, `.easeIn`, `.easeOut`, `.easeInOut`, `.linear`.
+- `animation()` is 0.25 s. Named curves: `.spring`, `.bouncy`, `.smooth`, `.snappy`, `.interactive`, `.easeIn`, `.easeOut`, `.easeInOut`, `.linear`. A named spring keeps its own length; with `duration: s` it plays in `s` seconds.
 - Springs take either `spring: response, bounce:` or the physical `stiffness:, damping:, mass:`. `springDuration: s, duration: d` plays `s` seconds of the spring in `d`; a playback duration of 0 disables the animation for that update.
 - `cubicBezier(x1, y1, x2, y2)` is a custom curve wherever a curve name goes (`curve: cubicBezier(0.3, 1.4, 0.6, 1)` overshoots); `"cubic-bezier(…)"` works too.
 - `delay` counts from the update, so staggered views keep exact spacing. Every argument can be an expression: `.animation(duration: 0.3, delay: i * 0.05)` staggers rows by index.

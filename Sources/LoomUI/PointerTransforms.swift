@@ -3,94 +3,8 @@ import LoomCore
 import LoomGeometry
 
 typealias LoomPointerControls = LoomPointerTransformControls
-
-final class LoomPointerBinding {
-    weak var reference: Element?
-    weak var layer: LoomLayer?
-    let specification: Value
-    let spec: LoomPointerTransformSpec
-    private var state = LoomPointerTransformState()
-    var rollPending = false
-    private let colors: [LoomColor]
-    private(set) var transform: LoomTransform3D?
-    private(set) var shiftVisible = false
-
-    var pose: SIMD3<Double> { state.pose }
-    var roll: Double { state.roll }
-    var suspended: Bool { state.suspended }
-    var frozen: Bool { state.frozen }
-    var shaderArgument: Int? { spec.shaderArgument }
-    var referenceId: String? { reference?.style.id }
-    var hidesWithoutShift: Bool { spec.hidesWithoutShift }
-    var dependsOnSize: Bool { spec.dependsOnSize }
-    var hasColors: Bool { !colors.isEmpty }
-    var moving: Bool { state.moving }
-    var pitchAngle: Double { state.pitchAngle(spec: spec) }
-    var yawAngle: Double { state.yawAngle(spec: spec) }
-    var argument: SIMD4<Float> { state.argument(spec: spec) }
-
-    init(layer: LoomLayer, reference: Element, specification: Value, colors: [LoomColor] = []) {
-        self.layer = layer
-        self.reference = reference
-        self.specification = specification
-        self.spec = LoomPointerTransformSpec(value: specification)
-        self.colors = colors
-    }
-
-    var color: LoomColor? {
-        guard let index = state.colorIndex(spec: spec, count: colors.count) else { return nil }
-        return colors[index]
-    }
-
-    func aim(_ point: CGPoint?, in view: LoomView) {
-        state.target = .zero
-        guard !state.suspended, let point, let reference, !reference.style.hidden, !reference.style.disabled else { return }
-        let frame = reference.frame
-        let parentPoint: CGPoint
-        if let parent = reference.parent {
-            guard let local = view.drawnContentPoint(point, in: parent) else { return }
-            parentPoint = local
-        } else {
-            parentPoint = point
-        }
-        state.aimNormalized(localPoint: parentPoint, frame: frame)
-    }
-
-    func reset() {
-        state.reset()
-        compose()
-    }
-
-    func adopt(_ other: LoomPointerBinding) {
-        state.adopt(other.state)
-    }
-
-    @discardableResult
-    func setRoll(_ value: Double) -> Bool {
-        state.setRoll(value)
-    }
-
-    func apply(_ controls: LoomPointerControls) -> (aims: Bool, rolls: Bool) {
-        state.apply(controls)
-    }
-
-    func shaderDue(throttled: Bool) -> Bool {
-        state.shaderDue(spec: spec, throttled: throttled)
-    }
-
-    func step(_ dt: Double) {
-        state.step(spec: spec, dt: dt)
-        compose()
-    }
-
-    func compose(size: CGSize? = nil, backingScale: CGFloat? = nil) {
-        let resolvedSize = size ?? layer?.bounds.size ?? .zero
-        let resolvedScale = backingScale ?? layer?.contentsScale ?? 2
-        let result = state.compose(spec: spec, size: resolvedSize, backingScale: resolvedScale)
-        shiftVisible = result.shiftVisible
-        transform = result.transform
-    }
-}
+typealias LoomPointerBinding = LoomPointerTransformBinding<LoomLayer>
+typealias LoomPointerTransforms = LoomPointerTransformDriver<LoomViewPointerHost>
 
 public struct LoomPointerState: Equatable {
     public var x: Double
@@ -110,176 +24,45 @@ public struct LoomPointerState: Equatable {
     }
 }
 
-final class LoomPointerTransforms {
-    weak var view: LoomView?
-    private var bindings: [ObjectIdentifier: LoomPointerBinding] = [:]
-    private var cancel: (() -> Void)?
-    private var observer: LoomEventMonitor?
-    private var point: CGPoint?
-    private var rolls: [String: Double] = [:]
-    private var frozen = false
+final class LoomViewPointerHost: LoomPointerTransformHost {
+    private weak var view: LoomView?
 
     init(view: LoomView) {
         self.view = view
-        frozen = view.freezesPointerTransforms
-        observer = LoomView.input.onAccessibilityChange { [weak self] in
-            if LoomView.input.reducesMotion { self?.reset() }
-        }
     }
 
-    deinit {
-        observer?.cancel()
-        cancel?()
+    var isAttached: Bool { view != nil }
+    var input: LoomInputHost { LoomView.input }
+    var framePeriod: Double { view?.frameClock?.framePeriod ?? 0 }
+
+    func startFrames(_ tick: @escaping (Double) -> Void) -> () -> Void {
+        guard let view else { return {} }
+        return view.trust == .untrusted ? view.loomFrames(maxFps: 30, tick) : view.loomScrollFrames(tick)
     }
 
-    func bind(_ binding: LoomPointerBinding, to layer: LoomLayer) {
-        guard let view else { return }
-        let reference = binding.referenceId
-        let previous = bindings[ObjectIdentifier(layer)]
-        if let peer = previous.flatMap({ $0.referenceId == reference ? $0 : nil }) ?? bindings.values.first(where: { reference != nil && $0.referenceId == reference }) {
-            binding.adopt(peer)
-        }
-        bindings[ObjectIdentifier(layer)] = binding
-        layer.surfaceIfNeeded().pointer = binding
-        if let id = binding.referenceId, let roll = rolls[id] { binding.setRoll(roll) }
-        binding.aim(point, in: view)
-        binding.compose()
-        startIfNeeded()
-    }
-
-    func setRoll(_ roll: Double, reference: String) {
-        rolls[reference] = roll == 0 ? nil : roll
-        var changed: [LoomPointerBinding] = []
-        for binding in bindings.values where binding.referenceId == reference {
-            if binding.setRoll(roll) { changed.append(binding) }
-        }
-        guard !changed.isEmpty else { return }
-        if cancel != nil {
-            for binding in changed { binding.rollPending = true }
-            return
-        }
+    func commit(disablingActions: Bool, _ changes: () -> Void) {
         LoomFrameCommit.frame(bracket: true) {
-            LoomLayerTransaction.disableActions()
-            for binding in changed {
-                binding.compose()
-                apply(binding)
-            }
+            if disablingActions { LoomLayerTransaction.disableActions() }
+            changes()
         }
+    }
+
+    func contentPoint(_ point: CGPoint, in element: Element) -> CGPoint? {
+        view?.drawnContentPoint(point, in: element)
+    }
+
+    func metrics(of layer: LoomLayer) -> (size: CGSize, scale: CGFloat) {
+        (size: layer.bounds.size, scale: layer.contentsScale)
+    }
+
+    func posesChanged() {
         view?.pointerPosesChanged()
     }
 
-    func update(_ binding: LoomPointerBinding, _ controls: LoomPointerControls) {
-        guard let view else { return }
-        let changed = binding.apply(controls)
-        if changed.aims {
-            binding.aim(point, in: view)
-            startIfNeeded()
-        }
-        guard changed.rolls else { return }
-        if cancel != nil {
-            binding.rollPending = true
-            return
-        }
-        binding.compose()
-        apply(binding)
-        view.pointerPosesChanged()
-    }
-
-    func state(of layer: LoomLayer) -> LoomPointerState? {
-        guard let binding = bindings[ObjectIdentifier(layer)] else { return nil }
-        let pose = binding.pose
-        let x = pose.x * pose.z, y = pose.y * pose.z
-        return LoomPointerState(x: x, y: y, hover: pose.z, roll: binding.roll, pitch: binding.pitchAngle, yaw: binding.yawAngle)
-    }
-
-    func remove(_ layer: LoomLayer) {
-        bindings.removeValue(forKey: ObjectIdentifier(layer))
-        layer.surface?.pointer = nil
-        if bindings.isEmpty {
-            stop()
-            view?.renderer.pointerTransforms = nil
-        }
-    }
-
-    func move(to point: CGPoint?) {
-        guard let view else { return }
-        self.point = point
-        guard !frozen else { return }
-        for binding in bindings.values { binding.aim(point, in: view) }
-        startIfNeeded()
-    }
-
-    func setFrozen(_ value: Bool) {
-        guard frozen != value else { return }
-        frozen = value
-        if value {
-            stop()
-        } else {
-            move(to: point)
-        }
-    }
-
-    private func startIfNeeded() {
-        guard !frozen, cancel == nil, let view, bindings.values.contains(where: { $0.moving }),
-              !LoomView.input.reducesMotion else { return }
-        let tick: (Double) -> Void = { [weak self] dt in self?.step(dt) }
-        cancel = view.trust == .untrusted ? view.loomFrames(maxFps: 30, tick) : view.loomScrollFrames(tick)
-    }
-
-    private func stop() {
-        let old = cancel
-        cancel = nil
-        old?()
-        let pending = bindings.values.filter { $0.rollPending }
-        guard !pending.isEmpty else { return }
-        LoomFrameCommit.frame(bracket: true) {
-            LoomLayerTransaction.disableActions()
-            for binding in pending {
-                binding.rollPending = false
-                binding.compose()
-                apply(binding)
-            }
-        }
-        view?.pointerPosesChanged()
-    }
-
-    func reset() {
-        point = nil
-        stop()
-        LoomFrameCommit.frame(bracket: true) {
-            for binding in bindings.values {
-                binding.reset()
-                apply(binding)
-            }
-        }
-    }
-
-    private func step(_ dt: Double) {
-        guard let view else { stop(); return }
-        let period = view.frameClock?.framePeriod ?? 0
-        let seconds = min(0.1, dt > 0 ? dt : period > 0 ? period : 1 / 60)
-        var moving = false
-        LoomFrameCommit.frame(bracket: true) {
-            LoomLayerTransaction.disableActions()
-            for binding in bindings.values where binding.moving || binding.rollPending {
-                binding.rollPending = false
-                if binding.moving {
-                    binding.step(seconds)
-                } else {
-                    binding.compose()
-                }
-                apply(binding, throttled: true)
-                if binding.moving { moving = true }
-            }
-        }
-        if !moving { stop() }
-        view.pointerPosesChanged()
-    }
-
-    func apply(_ binding: LoomPointerBinding, throttled: Bool = false) {
+    func apply(_ binding: LoomPointerBinding, throttled: Bool) {
         guard let layer = binding.layer, let element = layer.owner else { return }
         view?.renderer.applyTransform(element, layer, element.style)
-        if binding.hidesWithoutShift {
+        if binding.spec.hidesWithoutShift {
             let opacity: Float = binding.shiftVisible ? Float(element.style.opacity) : 0
             if layer.opacity != opacity { layer.opacity = opacity }
         }
@@ -292,38 +75,47 @@ final class LoomPointerTransforms {
     }
 }
 
+extension LoomPointerTransformDriver where Host == LoomViewPointerHost {
+    convenience init(view: LoomView) {
+        self.init(host: LoomViewPointerHost(view: view), frozen: view.freezesPointerTransforms)
+    }
+
+    func state(of layer: LoomLayer) -> LoomPointerState? {
+        guard let binding = binding(of: layer) else { return nil }
+        let state = binding.state, pose = state.pose
+        return LoomPointerState(x: pose.x * pose.z, y: pose.y * pose.z, hover: pose.z, roll: state.roll,
+                                pitch: state.pitchAngle(spec: binding.spec), yaw: state.yawAngle(spec: binding.spec))
+    }
+}
+
 extension Renderer {
     func bindPointer(_ layer: LoomLayer, _ element: Element) {
         guard let view = hostView as? LoomView else { return }
         let (spec, controls) = LoomPointerControls.split(element.style.pointerTransform)
-        var reference: Element? = element
-        if let id = LoomSurfaceValues.field(spec, "reference")?.asString {
-            while let candidate = reference, candidate.style.id != id { reference = candidate.parent }
-        }
         let previous = layer.surface?.pointer
-        guard case .record = spec, let reference else {
-            pointerTransforms?.remove(layer)
+        guard let reference = LoomPointerTransformSpec.reference(in: spec, from: element) else {
+            unbindPointer(layer)
             if previous?.hasColors == true { layer.backgroundColor = theme.colorOrNil(element.style.background) }
             applyTransform(element, layer, element.style)
             return
         }
         if let binding = previous, binding.specification == spec, binding.reference === reference {
             pointerTransforms?.update(binding, controls)
-            if binding.dependsOnSize {
-                binding.compose()
-                pointerTransforms?.apply(binding)
-            } else if binding.hasColors {
-                pointerTransforms?.apply(binding)
-            }
             return
         }
         let driver = pointerTransforms ?? LoomPointerTransforms(view: view)
         pointerTransforms = driver
         let binding = LoomPointerBinding(layer: layer, reference: reference, specification: spec, colors: pointerColors(spec))
         if previous?.hasColors == true, !binding.hasColors { layer.backgroundColor = theme.colorOrNil(element.style.background) }
-        _ = binding.apply(controls)
-        driver.bind(binding, to: layer)
-        driver.apply(binding)
+        layer.surfaceIfNeeded().pointer = binding
+        driver.bind(binding, controls, to: layer)
+    }
+
+    func unbindPointer(_ layer: LoomLayer) {
+        guard let driver = pointerTransforms else { return }
+        driver.remove(layer)
+        layer.surface?.pointer = nil
+        if driver.isEmpty { pointerTransforms = nil }
     }
 
     private func pointerColors(_ spec: Value) -> [LoomColor] {

@@ -20,6 +20,7 @@ struct Parser {
     static let gameAssetKeywords: Set<String> = ["pixels", "tilemap", "spritesheet"]
     static let maxConditionalChain = 1024
     var conditionalChain = 0
+    var awaits = 0
 
     mutating func enter() throws {
         depth += 1
@@ -694,12 +695,13 @@ struct Parser {
         }
         let name = try ident()
         if consume("(") { return .callAction(name: name, args: try callArguments(), loc: l) }
+        var awaited: [StmtAST] = []
         var index: ExprAST? = nil
         var field: String? = nil
         var fieldLocation = l
         if isSymbol("[") {
             next()
-            index = try expr()
+            index = try operand("$index", awaited: &awaited)
             try expect("]")
         }
         if isSymbol("."), case let .ident(member) = tokens[min(p + 1, tokens.count - 1)].kind, !isSymbol("(", at: 2) {
@@ -722,22 +724,22 @@ struct Parser {
             case "toggle":
                 try expect("("); try expect(")")
                 guard index != nil || field != nil else { return .toggle(name, l) }
-                return Parser.store(name, index, field, .unary(.not, Parser.read(name, index, field, l, fieldLocation)), l)
+                return Parser.after(awaited, Parser.store(name, index, field, .unary(.not, Parser.read(name, index, field, l, fieldLocation)), l))
             case "append":
                 try expect("(")
-                let e = try expr()
+                let e = try index == nil && field == nil ? expr() : operand("$value", awaited: &awaited)
                 try expect(")")
                 guard index != nil || field != nil else { return .append(name, e, l) }
                 let current = Parser.read(name, index, field, l, fieldLocation)
                 let appended = ExprAST.binary(.add, .binary(.coalesce, current, .list([])), .list([e]))
-                return Parser.store(name, index, field, .binary(.coalesce, appended, current), l)
+                return Parser.after(awaited, Parser.store(name, index, field, .binary(.coalesce, appended, current), l))
             case "remove":
                 try expect("(")
                 if isIdent("at"), isSymbol(":", at: 1) { next(); next() }
-                let e = try expr()
+                let e = try index == nil && field == nil ? expr() : operand("$value", awaited: &awaited)
                 try expect(")")
                 guard index != nil || field != nil else { return .remove(name, e, l) }
-                return Parser.store(name, index, field, .call("removeAt", [Parser.read(name, index, field, l, fieldLocation), e], l), l)
+                return Parser.after(awaited, Parser.store(name, index, field, .call("removeAt", [Parser.read(name, index, field, l, fieldLocation), e], l), l))
             default:
                 throw error("unknown mutation .\(method)(): \(target) takes = value, += value, -= value, *= value, .toggle(), .append(value) or .remove(at: index)")
             }
@@ -747,7 +749,7 @@ struct Parser {
             if index == nil, field == nil, isTimerAction, hasTimerBody() {
                 return try timerAction(.assign(name), loc: l)
             }
-            return Parser.store(name, index, field, try expr(), l)
+            return Parser.after(awaited, Parser.store(name, index, field, try expr(), l))
         }
         let compound: BinaryOp?
         switch tok.kind {
@@ -760,10 +762,23 @@ struct Parser {
             next()
             let e = try expr()
             guard index != nil || field != nil else { return .compound(name, op, e, l) }
-            return Parser.store(name, index, field, .binary(op, Parser.read(name, index, field, l, fieldLocation), e), l)
+            return Parser.after(awaited, Parser.store(name, index, field, .binary(op, Parser.read(name, index, field, l, fieldLocation), e), l))
         }
         if index == nil && field == nil { throw error("expected an assignment") }
         throw error("expected =, +=, -=, *=, .toggle(), .append(value) or .remove(at: index) after \(target)")
+    }
+
+    private mutating func operand(_ name: String, awaited: inout [StmtAST]) throws -> ExprAST {
+        let l = loc
+        let before = awaits
+        let e = try expr()
+        guard awaits > before else { return e }
+        awaited.append(.local(name, e, mutable: false, l, nil))
+        return .ident(name, l)
+    }
+
+    private static func after(_ awaited: [StmtAST], _ change: StmtAST) -> StmtAST {
+        awaited.isEmpty ? change : .ifElse(.literal(.bool(true)), awaited + [change], [])
     }
 
     static func targetText(_ name: String, index: ExprAST?, field: String?) -> String {
@@ -848,6 +863,7 @@ struct Parser {
     }
 
     private mutating func awaitExpression(_ l: Location) throws -> ExprAST {
+        awaits += 1
         let target = try parseAwaitTarget()
         return try postfix(.awaitCall(name: target.name, args: target.args, timeout: target.timeout, loc: l))
     }
@@ -1197,6 +1213,7 @@ struct Parser {
                 parts.append(try sub.expr())
                 guard sub.tok.kind == .eof else { throw CompileError(message: "bad interpolation", line: sub.loc.line, column: sub.loc.column) }
                 environmentSlots = sub.environmentSlots
+                awaits += sub.awaits
                 warnings.append(contentsOf: lexer.warnings)
                 warnings.append(contentsOf: sub.warnings)
                 code = ""

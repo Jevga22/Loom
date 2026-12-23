@@ -135,6 +135,34 @@ final class PlatformerSweepTests: XCTestCase {
         XCTAssertEqual(0.6 * state.position.x + 0.8 * state.position.y, 1.26, accuracy: 0.011)
     }
 
+    private struct RampOnFloor: LoomPlatformerWorld {
+        let ramp: Ramp
+        let floor: BoxWorld
+
+        func cast(halfSize: SIMD2<Float>, from: SIMD2<Float>, by d: SIMD2<Float>, oneWay: Bool) -> LoomCastHit? {
+            let hits = [ramp.cast(halfSize: halfSize, from: from, by: d, oneWay: oneWay), floor.cast(halfSize: halfSize, from: from, by: d, oneWay: oneWay)]
+            return hits.compactMap { $0 }.min { $0.fraction < $1.fraction }
+        }
+    }
+
+    func testWalkingOntoASteepRampKeepsTheGroundWithoutSnapping() {
+        let angle = Float(49) * .pi / 180
+        let world = RampOnFloor(ramp: Ramp(normal: SIMD2(-sin(angle), -cos(angle))), floor: BoxWorld(boxes: [.init(lo: SIMD2(-9, 1), hi: SIMD2(9, 2))]))
+        var tuning = LoomPlatformerTuning()
+        tuning.snap = 0
+        for speed: Float in [1, 2, 3, 4, 5, 6] {
+            tuning.speed = speed
+            var state = LoomPlatformerState(position: SIMD2(0, 0.8))
+            var landings = 0
+            for _ in 0..<240 {
+                LoomPlatformer.step(&state, input: .init(move: 1), tuning: tuning, gravity: 30, halfSize: SIMD2(0.1, 0.1), dt: 1 / 120, world: world)
+                if state.landed { landings += 1 }
+            }
+            XCTAssertEqual(landings, 1, "speed \(speed)")
+            XCTAssertLessThan(state.position.y, 0.5, "speed \(speed)")
+        }
+    }
+
     func testSteepImpactProjectsVelocityAndRemainingTravel() {
         let ramp = Ramp(normal: SIMD2(-0.8, -0.6))
         let state = fly(SIMD2(10, 20), through: ramp)

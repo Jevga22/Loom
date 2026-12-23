@@ -347,13 +347,15 @@ final class SegmentsLayer: LoomLayer {
     private var overlappingOptions: Value = .null
     private var dark = false
     private var textColor: CGColor?
-    private(set) var selectedIndex: Int?
+    private var choice = LoomSegmentSelection()
+    private(set) var selectedIndex: Int? {
+        get { choice.index }
+        set { choice.index = newValue }
+    }
     private var elementRightToLeft = false
-    private var requestedAccessibilityID: String?
     var accessibilityTabs: [String: LoomSegmentAccessibilityItem] = [:]
     private var selectionPosition: CGFloat?
     private var selectionSettlesAt: CFTimeInterval = 0
-    private var appliedPosition: Double?
     private(set) var scrollOffset: CGFloat = 0
     private var lifted = false
     private var viewportWidth: CGFloat = -1
@@ -406,7 +408,7 @@ final class SegmentsLayer: LoomLayer {
             return false
         }
         let titles = LoomSegmentOption.read(s.steps).map(\.title)
-        let index: Int? = s.value.isNaN || titles.isEmpty ? nil : Int(max(0, min(Double(titles.count - 1), s.value)))
+        let index = LoomSegmentSelection.nearestIndex(of: s.value, count: titles.count)
         let dark: Bool
         switch LoomSurfaceValues.field(s.backdrop, "appearance")?.text {
         case "dark": dark = true
@@ -448,13 +450,11 @@ final class SegmentsLayer: LoomLayer {
         lens.reset()
         selection.removeAllAnimations()
         selection.isHidden = true
-        selectedIndex = nil
-        requestedAccessibilityID = nil
+        choice = LoomSegmentSelection()
         overlappingOptions = .null
         accessibilityTabs = [:]
         selectionPosition = nil
         selectionSettlesAt = 0
-        appliedPosition = nil
         scrollOffset = 0
         viewportWidth = -1
         for (i, accessory) in accessories.enumerated() {
@@ -475,17 +475,8 @@ final class SegmentsLayer: LoomLayer {
         let nextTitles = box?.key.titles ?? options.map(\.title)
         let optionIcons = box?.key.icons ?? options.map(\.icons)
         let nextIcons = optionIcons.contains { !$0.isEmpty } ? optionIcons : []
-        let index: Int?
-        if s.overlapping {
-            index = Int(exactly: s.value.rounded(.towardZero)).flatMap {
-                nextTitles.indices.contains($0) ? $0 : nil
-            }
-        } else if !s.value.isNaN, !nextTitles.isEmpty {
-            let last = nextTitles.count - 1
-            index = s.value >= Double(last) ? last : Int(max(0, s.value))
-        } else {
-            index = nil
-        }
+        let index = s.overlapping ? LoomSegmentSelection.exactIndex(of: s.value, count: nextTitles.count)
+            : LoomSegmentSelection.nearestIndex(of: s.value, count: nextTitles.count)
         dark = LoomSurfaceValues.field(s.backdrop, "appearance")?.text == "dark"
         let tinted = LoomSegmentsGeometry.isTinted(s.backdrop)
         let color = dark || tinted ? LoomTheme.rgb(0xFFFFFF) : theme.color(.token("text"), default: "text")
@@ -503,10 +494,10 @@ final class SegmentsLayer: LoomLayer {
             overlappingOptions = nextOptions
             cancelTracking()
             lens.reset()
-            requestedAccessibilityID = nil
+            choice.requestedID = nil
         } else if tracking != nil, nextTitles.count < titles.count {
             cancelTracking()
-            appliedPosition = nil
+            choice.followedPosition = nil
         }
         compact = s.compact
         compactStyle = nextCompactStyle
@@ -568,32 +559,18 @@ final class SegmentsLayer: LoomLayer {
         }
         let disabledOpacity = s.disabled ? Float(0.45 * s.opacity) : Float(s.opacity)
         if opacity != disabledOpacity { opacity = disabledOpacity }
-        let resetOverlappingSelection = overlapping && (optionsChanged || layoutChanged)
-        if tracking == nil, index != selectedIndex || resetOverlappingSelection, overlapping || index != nil {
-            let animated = selectedIndex != nil
-            let movedPosition = s.position.flatMap { $0 != appliedPosition ? min(max(CGFloat($0), 0), CGFloat(max(0, titles.count - 1))) : nil }
-            selectedIndex = index
-            requestedAccessibilityID = nil
-            appliedPosition = s.position
-            if let index {
-                let target = movedPosition ?? CGFloat(index)
-                revealSelection(at: target)
-                setSelection(position: target, animated: animated && target == CGFloat(index))
-            } else {
-                selectionPosition = nil
-                updateLayout(.immediate)
-            }
-        } else if tracking == nil, let index, let position = s.position, position != appliedPosition {
-            appliedPosition = position
-            let target = min(max(CGFloat(position), 0), CGFloat(titles.count - 1))
-            if target != selectionPosition {
-                revealSelection(at: target)
-                setSelection(position: target, animated: target == CGFloat(index))
-            } else {
-                updateLayout(.immediate)
-            }
-        } else {
+        let change: LoomSegmentSelection.Change = tracking != nil ? .keep
+            : choice.update(to: index, position: s.position, shown: selectionPosition, count: titles.count,
+                            overlapping: overlapping, contentChanged: optionsChanged || layoutChanged)
+        switch change {
+        case .keep:
             updateLayout(.immediate)
+        case .clear:
+            selectionPosition = nil
+            updateLayout(.immediate)
+        case let .move(target, animated):
+            revealSelection(at: target)
+            setSelection(position: target, animated: animated)
         }
     }
 
@@ -951,12 +928,11 @@ final class SegmentsLayer: LoomLayer {
     }
 
     func markAccessibilitySelection(_ id: String) {
-        requestedAccessibilityID = id
+        choice.requestedID = id
     }
 
     func isAccessibilitySelected(id: String, index: Int) -> Bool {
-        if let requestedAccessibilityID { return id == requestedAccessibilityID }
-        return index == selectedIndex
+        choice.isSelected(id: id, at: index)
     }
 
     func cancelTracking() {

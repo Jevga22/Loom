@@ -1,4 +1,5 @@
-import AppKit
+import Foundation
+import LoomGeometry
 import CoreText
 import LoomCore
 
@@ -268,6 +269,13 @@ final class TextBox {
         truncationInk = key.font.style.flatMap(theme.nativeRichTruncationInk)
     }
 
+    func copyColors(from source: TextBox, theme: LoomTheme) {
+        guard !inks.isEmpty || !backgroundInks.isEmpty else { return }
+        usedInks = truncated && !inks.isEmpty ? Array(inks.indices) : source.usedInks
+        drawnColors = colors(theme)
+        truncationInk = key.font.style.flatMap(theme.nativeRichTruncationInk)
+    }
+
     func keepsColors(_ theme: LoomTheme) -> Bool {
         imageNames.isEmpty && quotes.isEmpty && !drawnColors.isEmpty && colors(theme) == drawnColors
             && (!truncated || key.font.style.flatMap(theme.nativeRichTruncationInk) == truncationInk)
@@ -295,10 +303,7 @@ final class TextBox {
 
     func runInk(_ attributes: NSDictionary) -> CGColor? {
         if let colors = inkColors, let i = attributes[LoomCoreTextBackend.inkKey.rawValue as NSString] as? Int, i < colors.count { return colors[i] }
-        guard let value = LoomCoreTextBackend.foreground(attributes) else { return nil }
-        if let value = value as? NSColor { return value.cgColor }
-        if CFGetTypeID(value as CFTypeRef) == CGColor.typeID { return (value as! CGColor) }
-        return nil
+        return LoomCoreTextBackend.foregroundColor(attributes)
     }
 
     enum SpoilerMode {
@@ -1305,7 +1310,7 @@ public final class TextSystem: TextMeasurer {
     private let lock = NSLock()
     private var warmedCount = 0
     private var fonts: [FontSpec: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat)] = [:]
-    private var plainEllipsis: (font: LoomFont, line: CTLine)?
+    private var plainEllipses: [ObjectIdentifier: (font: LoomFont, line: CTLine)] = [:]
     private var cacheCount = 0
     var cacheLimit = 4000
     private var cacheUnits = 0
@@ -1354,18 +1359,19 @@ public final class TextSystem: TextMeasurer {
     private func truncationToken(font: LoomFont, attributes: LoomCoreTextBackend.Style) -> CTLine {
         let plain = attributes.plain
         if plain {
+            let id = ObjectIdentifier(font)
             lock.lock()
-            let cached = plainEllipsis
+            let cached = plainEllipses[id]
             lock.unlock()
             if let cached, cached.font === font { return cached.line }
-        }
-        let line = attributes.truncationToken
-        if plain {
+            let line = attributes.truncationToken
             lock.lock()
-            plainEllipsis = (font, line)
+            if plainEllipses.count >= 64 { plainEllipses.removeAll(keepingCapacity: true) }
+            plainEllipses[id] = (font, line)
             lock.unlock()
+            return line
         }
-        return line
+        return attributes.truncationToken
     }
 
     init(theme: LoomTheme, hostTextRegistry: LoomHostText?) {
@@ -1418,7 +1424,7 @@ public final class TextSystem: TextMeasurer {
         lock.lock()
         defer { lock.unlock() }
         fonts.removeAll()
-        plainEllipsis = nil
+        plainEllipses.removeAll()
         previousWrap = nil
         alternateWrap = nil
         typesetters = TypesetterCache()
@@ -1483,6 +1489,10 @@ public final class TextSystem: TextMeasurer {
     }
 
     func learnWrappedWidth(_ node: Int32, _ key: TextKey, _ width: CGFloat) {
+        lock.lock()
+        let resizing = liveResizing
+        lock.unlock()
+        guard !resizing else { return }
         if cached(key, width: width)?.wrapped == true { learn(node, width) }
     }
 
@@ -1753,13 +1763,27 @@ public final class TextSystem: TextMeasurer {
         e.textStamp = e.styleStamp
     }
 
+    static var prepareWorkerLimit = 4
+
+    private struct PrepareWork {
+        let key: TextKey
+        var existingIdeal: TextBox?
+        var needsIdeal: Bool
+        var widths: [CGFloat]
+        let ownerJob: Int
+        let ownerExact: Bool
+    }
+
+    private final class PrepareChunkResult {
+        var ideals: [(job: Int, box: TextBox)] = []
+        var boxes: [TextBox] = []
+    }
+
     func prepare(_ jobs: [(key: TextKey, widths: [CGFloat])], exact: Set<Int> = [], attach owners: [Element]? = nil) {
-        var requests: [(key: TextKey, width: CGFloat)] = []
-        var constrained: [(key: TextKey, widths: [CGFloat])] = []
-        var first: [TextKey: Int] = [:]
+        var work: [PrepareWork] = []
+        var first: [TextKey: (job: Int, work: Int)] = [:]
         first.reserveCapacity(jobs.count)
         var ideal = [TextBox?](repeating: nil, count: owners == nil ? 0 : jobs.count)
-        var idealRequest = [Int](repeating: -1, count: ideal.count)
         var duplicates: [(job: Int, of: Int)] = []
         for (j, job) in jobs.enumerated() {
             let key = job.key.hashingContentOnce()
@@ -1768,41 +1792,129 @@ public final class TextSystem: TextMeasurer {
                 if owners != nil { ideal[j] = b }
                 continue
             }
+            let isExact = !probed && exact.contains(j)
             if let f = first[key] {
-                if owners != nil { duplicates.append((j, f)) }
+                if owners != nil { duplicates.append((j, f.job)) }
+                var wi = f.work
+                if !isExact {
+                    if wi >= 0 {
+                        if !work[wi].needsIdeal && work[wi].existingIdeal == nil {
+                            if let b = cached(key, width: .greatestFiniteMagnitude) {
+                                work[wi].existingIdeal = b
+                            } else {
+                                work[wi].needsIdeal = true
+                            }
+                        }
+                    } else if cached(key, width: .greatestFiniteMagnitude) == nil {
+                        wi = work.count
+                        first[key] = (f.job, wi)
+                        work.append(PrepareWork(key: key, existingIdeal: nil, needsIdeal: true, widths: [], ownerJob: -1, ownerExact: false))
+                    }
+                }
+                if !probed {
+                    let known = wi >= 0 ? work[wi].existingIdeal : nil
+                    for w in job.widths {
+                        if let known, known.serves(w) { continue }
+                        if wi >= 0, work[wi].widths.contains(w) { continue }
+                        if cached(key, width: w) != nil { continue }
+                        if wi < 0 {
+                            wi = work.count
+                            first[key] = (f.job, wi)
+                            work.append(PrepareWork(key: key, existingIdeal: cached(key, width: .greatestFiniteMagnitude), needsIdeal: false, widths: [w], ownerJob: -1, ownerExact: false))
+                        } else {
+                            work[wi].widths.append(w)
+                        }
+                    }
+                }
                 continue
             }
-            first[key] = j
-            let firstWidth = exact.contains(j) ? job.widths[0] : .greatestFiniteMagnitude
-            if !probed, let b = cached(key, width: firstWidth) {
-                if owners != nil { ideal[j] = b }
-            } else {
-                if owners != nil { idealRequest[j] = requests.count }
-                requests.append((key, firstWidth))
-            }
-            if !probed { constrained.append((key, job.widths)) }
-        }
-        if !requests.isEmpty {
-            let boxes = LoomParallel.map(requests.count) { i in layout(requests[i].key, width: requests[i].width, generation: nil) }
-            for case let b? in boxes { insert(b, generation: nil) }
-            if owners != nil {
-                for j in 0..<idealRequest.count where idealRequest[j] >= 0 { ideal[j] = boxes[idealRequest[j]] }
-            }
-        }
-        var widths: [(key: TextKey, widths: [CGFloat])] = []
-        for job in constrained {
-            let missing = job.widths.filter { cached(job.key, width: $0) == nil }
-            if !missing.isEmpty { widths.append((job.key, missing)) }
-        }
-        if !widths.isEmpty {
-            let boxes = LoomParallel.map(widths.count) { i -> [TextBox] in
-                var made: [TextBox] = []
-                for w in widths[i].widths where !made.contains(where: { $0.serves(w) }) {
-                    if let b = layout(widths[i].key, width: w, generation: nil) { made.append(b) }
+            let knownIdeal: TextBox?
+            let needsIdeal: Bool
+            var pendingWidths: [CGFloat] = []
+            var ownerJob = -1
+            if isExact {
+                let firstWidth = job.widths[0]
+                if let b = cached(key, width: firstWidth) {
+                    if owners != nil { ideal[j] = b }
+                    knownIdeal = b.width == .greatestFiniteMagnitude ? b : nil
+                    needsIdeal = false
+                    for w in job.widths where w != firstWidth {
+                        if b.serves(w) || pendingWidths.contains(w) { continue }
+                        if cached(key, width: w) == nil { pendingWidths.append(w) }
+                    }
+                } else {
+                    knownIdeal = cached(key, width: .greatestFiniteMagnitude)
+                    needsIdeal = false
+                    for w in job.widths {
+                        if let knownIdeal, knownIdeal.serves(w) { continue }
+                        if pendingWidths.contains(w) { continue }
+                        if w == firstWidth || cached(key, width: w) == nil { pendingWidths.append(w) }
+                    }
+                    if owners != nil { ownerJob = j }
                 }
-                return made
+            } else {
+                if !probed, let b = cached(key, width: .greatestFiniteMagnitude) {
+                    knownIdeal = b
+                    needsIdeal = false
+                    if owners != nil { ideal[j] = b }
+                } else {
+                    knownIdeal = nil
+                    needsIdeal = true
+                    if owners != nil { ownerJob = j }
+                }
+                for w in job.widths {
+                    if let knownIdeal, knownIdeal.serves(w) { continue }
+                    if pendingWidths.contains(w) { continue }
+                    if cached(key, width: w) == nil { pendingWidths.append(w) }
+                }
             }
-            for b in boxes.compactMap({ $0 }).joined() { insert(b, generation: nil) }
+            guard needsIdeal || !pendingWidths.isEmpty else {
+                first[key] = (j, -1)
+                continue
+            }
+            first[key] = (j, work.count)
+            work.append(PrepareWork(key: key, existingIdeal: knownIdeal, needsIdeal: needsIdeal, widths: pendingWidths, ownerJob: ownerJob, ownerExact: isExact))
+        }
+        if !work.isEmpty {
+            let workers = min(work.count, max(1, Self.prepareWorkerLimit))
+            if workers == 1 {
+                var produced: [TextBox] = []
+                produced.reserveCapacity(work.count)
+                autoreleasepool {
+                    for item in work {
+                        let out = layoutGroup(item.key, existingIdeal: item.existingIdeal, needsIdeal: item.needsIdeal, widths: item.widths, generation: nil)
+                        if item.ownerJob >= 0, let b = item.ownerExact ? (out.boxes.first ?? out.ideal) : out.ideal { ideal[item.ownerJob] = b }
+                        produced.append(contentsOf: out.boxes)
+                    }
+                }
+                insertBatch(produced, generation: nil)
+            } else {
+                let chunks = (0..<workers).map { _ in PrepareChunkResult() }
+                let total = work.count
+                DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                    let chunk = chunks[worker]
+                    let start = worker * total / workers
+                    let end = (worker + 1) * total / workers
+                    chunk.boxes.reserveCapacity(end - start)
+                    autoreleasepool {
+                        for idx in start..<end {
+                            let item = work[idx]
+                            let out = layoutGroup(item.key, existingIdeal: item.existingIdeal, needsIdeal: item.needsIdeal, widths: item.widths, generation: nil)
+                            if item.ownerJob >= 0, let b = item.ownerExact ? (out.boxes.first ?? out.ideal) : out.ideal { chunk.ideals.append((item.ownerJob, b)) }
+                            chunk.boxes.append(contentsOf: out.boxes)
+                        }
+                    }
+                }
+                var totalBoxes = 0
+                for chunk in chunks { totalBoxes += chunk.boxes.count }
+                var allBoxes: [TextBox] = []
+                allBoxes.reserveCapacity(totalBoxes)
+                for chunk in chunks {
+                    for pair in chunk.ideals { ideal[pair.job] = pair.box }
+                    allBoxes.append(contentsOf: chunk.boxes)
+                }
+                insertBatch(allBoxes, generation: nil)
+            }
         }
         guard let owners else { return }
         for d in duplicates { ideal[d.job] = ideal[d.of] }
@@ -1921,6 +2033,21 @@ public final class TextSystem: TextMeasurer {
         var c = BoxCache()
         swap(&c, &boxCache)
         defer { swap(&c, &boxCache) }
+        insertLocked(b, into: &c)
+    }
+
+    private func insertBatch(_ boxes: [TextBox], generation g: Int?) {
+        guard !boxes.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if let g = g, g != generation { return }
+        var c = BoxCache()
+        swap(&c, &boxCache)
+        defer { swap(&c, &boxCache) }
+        for b in boxes where b.key.host == nil { insertLocked(b, into: &c) }
+    }
+
+    private func insertLocked(_ b: TextBox, into c: inout BoxCache) {
         if let i = c.find(b.key) {
             if b.width == .greatestFiniteMagnitude {
                 if c.entries[Int(i)].boxes.contains(where: { $0.width == .greatestFiniteMagnitude }) {
@@ -2047,19 +2174,164 @@ public final class TextSystem: TextMeasurer {
             return key
         }()
         lock.unlock()
-        guard !k.secret, let pool = sharedBoxes else { return shape(k, width: width, generation: g) }
+        guard !k.secret, let pool = sharedBoxes else {
+            let natural = width < .greatestFiniteMagnitude && !k.secret && (k.lineLimit == 1 || k.truncates) ? localNaturalBox(k, palette: identity) : nil
+            if let natural, natural.serves(width) { return natural }
+            return shape(k, width: width, generation: g, natural: natural)
+        }
         let shared = LoomSharedTextBoxes.Key(palette: palette, text: k, width: width)
         if let b = pool.get(shared), !b.themed || b.paletteIdentity == identity { return b }
         var natural: TextBox?
-        if width < .greatestFiniteMagnitude, let ideal = pool.get(LoomSharedTextBoxes.Key(palette: palette, text: k, width: .greatestFiniteMagnitude)), !ideal.themed || ideal.paletteIdentity == identity {
-            if ideal.serves(width) { return ideal }
-            natural = ideal
+        if width < .greatestFiniteMagnitude {
+            if let ideal = pool.get(LoomSharedTextBoxes.Key(palette: palette, text: k, width: .greatestFiniteMagnitude)),
+               !ideal.themed || ideal.paletteIdentity == identity {
+                if ideal.serves(width) { return ideal }
+                natural = ideal
+            } else if k.lineLimit == 1 || k.truncates, let ideal = localNaturalBox(k, palette: identity) {
+                if ideal.serves(width) { return ideal }
+                natural = ideal
+            }
         }
         guard let b = shape(k, width: width, generation: g, natural: natural) else { return nil }
         if b.images.isEmpty, !resizing || b.width == .greatestFiniteMagnitude {
             pool.set(b.width == .greatestFiniteMagnitude ? LoomSharedTextBoxes.Key(palette: palette, text: k, width: .greatestFiniteMagnitude) : shared, b)
         }
         return b
+    }
+
+    private func layoutGroup(_ k: TextKey, existingIdeal: TextBox?, needsIdeal: Bool, widths: [CGFloat], generation g: Int?) -> (ideal: TextBox?, boxes: [TextBox], aborted: Bool) {
+        let (k, hosted) = resolveHost(k, generation: g)
+        if let hosted { return (hosted, [], false) }
+        lock.lock()
+        if let g = g, g != generation {
+            lock.unlock()
+            return (nil, [], true)
+        }
+        let resizing = liveResizing
+        let theme = current
+        let identity = theme.identity
+        let palette = paletteKey ?? {
+            let key = LoomSharedTextBoxes.palette(theme)
+            paletteKey = key
+            return key
+        }()
+        let known = fonts[k.font]
+        let revision = generation
+        lock.unlock()
+        let pool = k.secret ? nil : sharedBoxes
+        var ideal = existingIdeal
+        var boxes: [TextBox] = []
+        if ideal == nil, needsIdeal, let pool,
+           let shared = pool.get(LoomSharedTextBoxes.Key(palette: palette, text: k, width: .greatestFiniteMagnitude)),
+           !shared.themed || shared.paletteIdentity == identity {
+            ideal = shared
+            boxes.append(shared)
+        }
+        var pending: [CGFloat] = []
+        for w in widths {
+            if let ideal, ideal.serves(w) { continue }
+            if let pool, let shared = pool.get(LoomSharedTextBoxes.Key(palette: palette, text: k, width: w)),
+               !shared.themed || shared.paletteIdentity == identity {
+                boxes.append(shared)
+                continue
+            }
+            pending.append(w)
+        }
+        let needShapeIdeal = needsIdeal && ideal == nil
+        guard needShapeIdeal || !pending.isEmpty else { return (ideal, boxes, false) }
+        let usesNativeFont = theme.nativeFont(k.font) != nil
+        let nativeTruncationInk = usesNativeFont && !k.spans.isNull ? k.font.style.flatMap(theme.nativeRichTruncationInk) : nil
+        let base = resolveFont(k.font, known: known, theme: theme, generation: g)
+        var attrs = base.1
+        attrs.apply(k, font: base.0)
+        var shapedCount = 0
+        defer {
+            if shapedCount > 0 {
+                lock.lock()
+                layoutCount += shapedCount
+                lock.unlock()
+            }
+        }
+        func publish(_ box: TextBox, for width: CGFloat) {
+            boxes.append(box)
+            if let pool, box.images.isEmpty, !resizing || box.width == .greatestFiniteMagnitude {
+                let keyWidth = box.width == .greatestFiniteMagnitude ? CGFloat.greatestFiniteMagnitude : width
+                pool.set(LoomSharedTextBoxes.Key(palette: palette, text: k, width: keyWidth), box)
+            }
+        }
+        if usesNativeFont, k.lineLimit == 1, k.align == .start, k.truncation != TextKey.clip, !k.text.isEmpty,
+           k.font.lineHeightBits == 0, k.spans.isNull, k.markdown.isEmpty, k.firstLineIndent == 0, !k.strike, !k.underline, !k.text.contains(where: \.isNewline) {
+            var sourceLine = ideal.flatMap { $0.key.text.utf8.elementsEqual(k.text.utf8) ? $0.lines.first : nil }
+            if needShapeIdeal {
+                let box = shapeNativeSingleLine(k, width: .greatestFiniteMagnitude, theme: theme, base: base, attrs: attrs, sourceLine: sourceLine)
+                shapedCount += 1
+                ideal = box
+                sourceLine = box.lines.first
+                publish(box, for: .greatestFiniteMagnitude)
+            }
+            for w in pending {
+                if let ideal, ideal.serves(w) { continue }
+                if boxes.contains(where: { $0.serves(w) }) { continue }
+                let box = shapeNativeSingleLine(k, width: w, theme: theme, base: base, attrs: attrs, sourceLine: sourceLine)
+                shapedCount += 1
+                publish(box, for: w)
+            }
+            return (ideal, boxes, false)
+        }
+        if !needShapeIdeal, let natural = ideal {
+            var unresolved: [CGFloat] = []
+            for w in pending {
+                if natural.serves(w) { continue }
+                if boxes.contains(where: { $0.serves(w) }) { continue }
+                if let truncated = truncateNatural(natural, key: k, width: w, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk) {
+                    shapedCount += 1
+                    publish(truncated, for: w)
+                } else {
+                    unresolved.append(w)
+                }
+            }
+            pending = unresolved
+            if pending.isEmpty { return (ideal, boxes, false) }
+        }
+        let prepared = prepareLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk)
+        var borrowed: TypesetterCache.Entry?
+        let cacheable = !k.secret && prepared.string.length <= 1_024
+        defer {
+            if cacheable, let borrowed {
+                lock.lock()
+                typesetters.put(borrowed, for: k)
+                lock.unlock()
+            }
+        }
+        if needShapeIdeal {
+            let minPending = pending.min()
+            let preferTypesetter = minPending.map { prepared.limit > 1 && prepared.quoteRanges.isEmpty && CGFloat(prepared.string.length) * base.0.pointSize * 0.5 > $0 && !prepared.string.containsNewline } ?? false
+            let box = shapePrepared(prepared, width: .greatestFiniteMagnitude, natural: nil, preferTypesetter: preferTypesetter, borrowed: &borrowed, previous: nil, revision: revision)
+            shapedCount += 1
+            ideal = box
+            publish(box, for: .greatestFiniteMagnitude)
+        }
+        for w in pending {
+            if let ideal, ideal.serves(w) { continue }
+            if boxes.contains(where: { $0.serves(w) }) { continue }
+            if let ideal, let truncated = truncateNatural(ideal, key: k, width: w, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk) {
+                shapedCount += 1
+                publish(truncated, for: w)
+                continue
+            }
+            let previous: WrappedText?
+            if k.spans.isNull {
+                previous = nil
+            } else {
+                lock.lock()
+                previous = previousWrap?.width == w ? previousWrap : alternateWrap
+                lock.unlock()
+            }
+            let box = shapePrepared(prepared, width: w, natural: ideal, preferTypesetter: false, borrowed: &borrowed, previous: previous, revision: revision)
+            shapedCount += 1
+            publish(box, for: w)
+        }
+        return (ideal, boxes, false)
     }
 
     private func localNaturalBox(_ key: TextKey, palette: Int) -> TextBox? {
@@ -2099,60 +2371,139 @@ public final class TextSystem: TextMeasurer {
         }
     }
 
-    private func shape(_ k: TextKey, width: CGFloat, generation g: Int?, natural: TextBox? = nil) -> TextBox? {
-        lock.lock()
-        if let g = g, g != generation {
-            lock.unlock()
-            return nil
-        }
-        layoutCount += 1
-        let theme = current
-        let known = fonts[k.font]
-        let previous = k.spans.isNull ? nil : (previousWrap?.width == width ? previousWrap : alternateWrap)
-        let revision = generation
-        lock.unlock()
-        let usesNativeFont = theme.nativeFont(k.font) != nil
-        let nativeTruncationInk = usesNativeFont && !k.spans.isNull ? k.font.style.flatMap(theme.nativeRichTruncationInk) : nil
+    private struct PreparedLabel {
+        let key: TextKey
+        let theme: LoomTheme
         let base: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat)
-        if let f = known {
-            base = f
+        let attrs: LoomCoreTextBackend.Style
+        let usesNativeFont: Bool
+        let nativeTruncationInk: ColorRef?
+        let string: LoomCoreTextBackend.Label
+        let parsedLinks: [(range: NSRange, target: String)]
+        let parsedSpoilers: [NSRange]
+        let parsedEmojis: [(range: NSRange, id: String)]
+        let parsedImages: [(range: NSRange, image: CGImage)]
+        let backgrounds: [(range: NSRange, color: CGColor, ascent: CGFloat, descent: CGFloat, badge: Bool, block: Bool, pad: CGFloat, pill: Bool)]
+        let inks: [TextInk]
+        let backgroundInks: [ColorRef]
+        let imageNames: [String]
+        let hiddenBackground: Bool
+        let quoteRanges: [(range: NSRange, quote: LoomQuote)]
+        let strikes: Bool
+        let legacyStrikes: [LoomLegacyStrike]
+        let css: CGFloat?
+        let lineHeight: CGFloat
+        let spacing: CGFloat
+        let cssBaseline: CGFloat
+        let lift: CGFloat
+        let limit: Int
+
+        func baseline(_ index: Int) -> CGFloat {
+            if css != nil { return ((CGFloat(index) * lineHeight + cssBaseline) * 2).rounded() / 2 }
+            let before = index == 0 ? 0 : CGFloat(index) * lineHeight + CGFloat(index - 1) * spacing
+            return floor(before + lineHeight - spacing * 2) + (index > 0 ? spacing : 0) + lift
+        }
+    }
+
+    private func resolveFont(_ spec: FontSpec, known: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat)?, theme: LoomTheme, generation g: Int?) -> (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat) {
+        if let f = known { return f }
+        let font = theme.font(spec)
+        let attrs = LoomCoreTextBackend.Style(font: font)
+        let lh = floor(CTFontGetAscent(font) + CTFontGetDescent(font))
+        let base = (font, attrs, lh, floor(lh * 0.12))
+        lock.lock()
+        if g == nil || g == generation { fonts[spec] = base }
+        lock.unlock()
+        return base
+    }
+
+    private func shapeNativeSingleLine(_ k: TextKey, width: CGFloat, theme: LoomTheme,
+                                       base: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat),
+                                       attrs: LoomCoreTextBackend.Style, sourceLine: CTLine?) -> TextBox {
+        let original: CTLine
+        if let sourceLine {
+            original = sourceLine
         } else {
-            let font = theme.font(k.font)
-            let attrs = LoomCoreTextBackend.Style(font: font)
-            let lh = floor(CTFontGetAscent(font) + CTFontGetDescent(font))
-            base = (font, attrs, lh, floor(lh * 0.12))
-            lock.lock()
-            if g == nil || g == generation { fonts[k.font] = base }
-            lock.unlock()
+            let attributed = attrs.label(k.text)
+            original = LoomTypesetter.Breaker(attributed.typesetter, length: attributed.length).rest(at: 0)
         }
-        var attrs = base.1
-        attrs.apply(k, font: base.0)
-        if usesNativeFont, k.lineLimit == 1, k.align == .start, k.truncation != TextKey.clip, !k.text.isEmpty,
-           k.font.lineHeightBits == 0, k.spans.isNull, k.markdown.isEmpty, k.firstLineIndent == 0, !k.strike, !k.underline, !k.text.contains(where: \.isNewline) {
-            let original: CTLine
-            let source = natural ?? (width < .greatestFiniteMagnitude && !k.secret ? localNaturalBox(k, palette: theme.identity) : nil)
-            if let source, let line = source.lines.first, source.key.text.utf8.elementsEqual(k.text.utf8) {
-                original = line
-            } else {
-                let attributed = attrs.label(k.text)
-                original = LoomTypesetter.Breaker(attributed.typesetter, length: attributed.length).rest(at: 0)
-            }
-            let truncation: CTLineTruncationType = k.truncation == 1 ? .middle : (k.truncation == 2 ? .start : .end)
-            let (line, truncated, truncationSource) = TextSystem.truncate(original, maxWidth: width, truncation: truncation) {
-                truncationToken(font: base.0, attributes: attrs)
-            }
-            let size = CGSize(width: ceil(TextSystem.attributedLineWidth(line)), height: base.2 + base.3)
-            let x = TextSystem.attributedLineContainsRightToLeftRuns(line) ? CGFloat(CTLineGetPenOffsetForFlush(line, 1, Double(size.width))) : 0
-            let baseline = CGPoint(x: x, y: base.2 - base.3 * 2 + LoomTextBaseline.lift(base.0, lineHeight: base.2, spacing: base.3))
-            let box = TextBox(key: k, width: truncated ? width : .greatestFiniteMagnitude, lines: [line],
-                              origins: [baseline], size: size, usesNativeFont: true)
-            box.lineHeight = base.2
-            box.string = k.text as NSString
-            box.paletteIdentity = theme.identity
-            box.truncated = truncated
-            box.truncationSource = truncationSource
-            return box
+        let truncation: CTLineTruncationType = k.truncation == 1 ? .middle : (k.truncation == 2 ? .start : .end)
+        let (line, truncated, truncationSource) = TextSystem.truncate(original, maxWidth: width, truncation: truncation) {
+            truncationToken(font: base.0, attributes: attrs)
         }
+        let size = CGSize(width: ceil(TextSystem.attributedLineWidth(line)), height: base.2 + base.3)
+        let x = TextSystem.attributedLineContainsRightToLeftRuns(line) ? CGFloat(CTLineGetPenOffsetForFlush(line, 1, Double(size.width))) : 0
+        let baseline = CGPoint(x: x, y: base.2 - base.3 * 2 + LoomTextBaseline.lift(base.0, lineHeight: base.2, spacing: base.3))
+        let box = TextBox(key: k, width: truncated ? width : .greatestFiniteMagnitude, lines: [line],
+                          origins: [baseline], size: size, usesNativeFont: true)
+        box.lineHeight = base.2
+        box.string = k.text as NSString
+        box.paletteIdentity = theme.identity
+        box.truncated = truncated
+        box.truncationSource = truncationSource
+        return box
+    }
+
+    private func truncateNatural(_ natural: TextBox, key k: TextKey, width: CGFloat, theme: LoomTheme,
+                                 base: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat),
+                                 attrs: LoomCoreTextBackend.Style, usesNativeFont: Bool,
+                                 nativeTruncationInk: ColorRef?) -> TextBox? {
+        guard width < .greatestFiniteMagnitude, !natural.wrapped, natural.lines.count == 1,
+              natural.inkColors == nil, natural.quotes.isEmpty, natural.images.isEmpty, natural.legacyStrikes.isEmpty,
+              k.firstLineIndent == 0, k.truncation != TextKey.clip, k.truncation != TextKey.balance,
+              (!usesNativeFont || (natural.inks.isEmpty && nativeTruncationInk == nil)),
+              !k.spans.isNull || natural.key.text.utf8.elementsEqual(k.text.utf8) else { return nil }
+        let limit = k.lineLimit > 0 ? k.lineLimit : (k.truncates ? 1 : Int.max)
+        guard limit == 1, let original = natural.lines.first, width >= base.0.pointSize * 2 else { return nil }
+        guard LoomTypesetter.lineWidth(original) > width else { return nil }
+        let truncation: CTLineTruncationType = k.truncation == 1 ? .middle : (k.truncation == 2 ? .start : .end)
+        let token = truncationToken(font: base.0, attributes: attrs)
+        guard let line = CTLineCreateTruncatedLine(original, Double(width), truncation, token) else { return nil }
+        let css = k.font.lineHeightBits != 0 ? k.font.lineHeight(pointSize: base.0.pointSize) : nil
+        let lineHeight = css ?? base.2
+        let spacing = css == nil ? base.3 : 0
+        let cssBaseline: CGFloat = css.map { l in
+            let a = CTFontGetAscent(base.0), d = CTFontGetDescent(base.0)
+            return (l - (a + d)) / 2 + a
+        } ?? 0
+        let lift = css == nil ? LoomTextBaseline.lift(base.0, lineHeight: lineHeight, spacing: spacing) : 0
+        let y = css != nil ? (cssBaseline * 2).rounded() / 2 : floor(lineHeight - spacing * 2) + lift
+        let lineWidth = LoomTypesetter.lineWidth(line)
+        let size = CGSize(width: ceil(min(width, lineWidth)), height: lineHeight + spacing)
+        var x: CGFloat = 0
+        if k.align != .start || k.naturalAlignment {
+            if !k.naturalAlignment || TextSystem.attributedLineContainsRightToLeftRuns(line) {
+                let free = size.width - lineWidth
+                x += k.align == .center ? free / 2 : free
+            }
+        }
+        let box = TextBox(key: k, width: width, lines: [line], origins: [CGPoint(x: x, y: y)], size: size, usesNativeFont: usesNativeFont)
+        box.links = natural.links
+        box.spoilers = natural.spoilers
+        box.emojis = natural.emojis
+        box.images = natural.images
+        box.imageScale = natural.imageScale
+        box.backgrounds = natural.backgrounds
+        box.inks = natural.inks
+        box.backgroundInks = natural.backgroundInks
+        box.imageNames = natural.imageNames
+        box.hasStrike = natural.hasStrike
+        box.legacyStrikes = natural.legacyStrikes
+        box.hiddenBackground = natural.hiddenBackground
+        box.paletteIdentity = theme.identity
+        box.string = natural.string
+        box.lineHeight = lineHeight
+        box.wrapped = true
+        box.truncated = true
+        box.truncationSource = original
+        box.copyColors(from: natural, theme: theme)
+        return box
+    }
+
+    private func prepareLabel(_ k: TextKey, theme: LoomTheme,
+                              base: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat),
+                              attrs: LoomCoreTextBackend.Style, usesNativeFont: Bool,
+                              nativeTruncationInk: ColorRef?) -> PreparedLabel {
         var parsedLinks: [(range: NSRange, target: String)] = []
         var parsedSpoilers: [NSRange] = []
         var parsedEmojis: [(range: NSRange, id: String)] = []
@@ -2202,18 +2553,29 @@ public final class TextSystem: TextMeasurer {
             return (l - (a + d)) / 2 + a
         } ?? 0
         let lift = css == nil ? LoomTextBaseline.lift(base.0, lineHeight: lineHeight, spacing: spacing) : 0
-        func baseline(_ k: Int) -> CGFloat {
-            if css != nil { return ((CGFloat(k) * lineHeight + cssBaseline) * 2).rounded() / 2 }
-            let before = k == 0 ? 0 : CGFloat(k) * lineHeight + CGFloat(k - 1) * spacing
-            return floor(before + lineHeight - spacing * 2) + (k > 0 ? spacing : 0) + lift
-        }
+        let limit = k.lineLimit > 0 ? k.lineLimit : (k.truncates ? 1 : Int.max)
+        return PreparedLabel(key: k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont,
+                             nativeTruncationInk: nativeTruncationInk, string: string, parsedLinks: parsedLinks,
+                             parsedSpoilers: parsedSpoilers, parsedEmojis: parsedEmojis, parsedImages: parsedImages,
+                             backgrounds: backgrounds, inks: inks, backgroundInks: backgroundInks,
+                             imageNames: imageNames, hiddenBackground: hiddenBackground, quoteRanges: quoteRanges,
+                             strikes: strikes, legacyStrikes: legacyStrikes, css: css, lineHeight: lineHeight,
+                             spacing: spacing, cssBaseline: cssBaseline, lift: lift, limit: limit)
+    }
+
+    private func shapePrepared(_ prepared: PreparedLabel, width: CGFloat, natural: TextBox?,
+                               preferTypesetter: Bool, borrowed: inout TypesetterCache.Entry?,
+                               previous: WrappedText?, revision: Int) -> TextBox {
+        let k = prepared.key
+        let theme = prepared.theme
+        let base = prepared.base
+        let attrs = prepared.attrs
+        let string = prepared.string
         let firstLineIndent = min(k.firstLineIndent, max(0, width - 1))
         let exceedsWidth = natural.map { !$0.wrapped && k.firstLineIndent == 0 && k.spans.isNull && k.markdown.isEmpty && $0.size.width > ceil(width) } ?? false
-        let limit = k.lineLimit > 0 ? k.lineLimit : (k.truncates ? 1 : Int.max)
-        var borrowed: TypesetterCache.Entry?
         let cacheable = !k.secret && string.length <= 1_024
         func sharedTypesetter() -> CTTypesetter {
-            if let borrowed { return borrowed.typesetter }
+            if let existing = borrowed { return existing.typesetter }
             if cacheable {
                 lock.lock()
                 let entry = typesetters.take(k)
@@ -2227,22 +2589,15 @@ public final class TextSystem: TextMeasurer {
             borrowed = entry
             return entry.typesetter
         }
-        defer {
-            if cacheable, let borrowed {
-                lock.lock()
-                typesetters.put(borrowed, for: k)
-                lock.unlock()
-            }
-        }
         var measuredLine: CTLine?
-        if !exceedsWidth, quoteRanges.isEmpty, CGFloat(string.length) * base.0.pointSize * 0.12 <= width - firstLineIndent, !string.string.contains(where: \.isNewline) {
+        if !exceedsWidth, prepared.quoteRanges.isEmpty, CGFloat(string.length) * base.0.pointSize * 0.12 <= width - firstLineIndent, !string.containsNewline {
             let line: CTLine
             let reusable = cacheable && width == .greatestFiniteMagnitude
             let isLabel = string.length < 32 && k.spans.isNull
-            let isHighlighted = !backgrounds.isEmpty && k.spans.isNull
-            if CGFloat(string.length) * base.0.pointSize * 0.5 > width - firstLineIndent || (reusable && !isLabel && !isHighlighted) {
+            let isHighlighted = !prepared.backgrounds.isEmpty && k.spans.isNull
+            if preferTypesetter || CGFloat(string.length) * base.0.pointSize * 0.5 > width - firstLineIndent || (reusable && prepared.limit > 1 && !isLabel && !isHighlighted) {
                 line = LoomTypesetter.Breaker(sharedTypesetter(), length: string.length).rest(at: 0)
-                if limit == 1 { measuredLine = line }
+                if prepared.limit == 1 { measuredLine = line }
             } else {
                 line = string.line
             }
@@ -2253,22 +2608,22 @@ public final class TextSystem: TextMeasurer {
                 let trailing = k.align == .end || (k.naturalAlignment && TextSystem.attributedLineContainsRightToLeftRuns(line))
                 let x = firstLineIndent + (k.align == .center ? free / 2 : (trailing ? free : 0))
                 let cacheWidth = firstLineIndent == k.firstLineIndent ? CGFloat.greatestFiniteMagnitude : width
-                let box = TextBox(key: k, width: cacheWidth, lines: [line], origins: [CGPoint(x: x, y: baseline(0))], size: CGSize(width: ceil(occupied), height: lineHeight + spacing), usesNativeFont: usesNativeFont)
-                box.links = parsedLinks
-                box.spoilers = parsedSpoilers
-                box.emojis = parsedEmojis
-                box.images = parsedImages
+                let box = TextBox(key: k, width: cacheWidth, lines: [line], origins: [CGPoint(x: x, y: prepared.baseline(0))], size: CGSize(width: ceil(occupied), height: prepared.lineHeight + prepared.spacing), usesNativeFont: prepared.usesNativeFont)
+                box.links = prepared.parsedLinks
+                box.spoilers = prepared.parsedSpoilers
+                box.emojis = prepared.parsedEmojis
+                box.images = prepared.parsedImages
                 box.imageScale = theme.resolvedImageScale(fallback: scale)
-                box.backgrounds = backgrounds
-                box.inks = inks
-                box.backgroundInks = backgroundInks
-                box.imageNames = imageNames
-                box.hasStrike = strikes
-                box.legacyStrikes = legacyStrikes
-                box.hiddenBackground = hiddenBackground
+                box.backgrounds = prepared.backgrounds
+                box.inks = prepared.inks
+                box.backgroundInks = prepared.backgroundInks
+                box.imageNames = prepared.imageNames
+                box.hasStrike = prepared.strikes
+                box.legacyStrikes = prepared.legacyStrikes
+                box.hiddenBackground = prepared.hiddenBackground
                 box.paletteIdentity = theme.identity
                 box.string = string.string as NSString
-                box.lineHeight = lineHeight
+                box.lineHeight = prepared.lineHeight
                 box.noteColors(string, theme)
                 return box
             }
@@ -2282,9 +2637,9 @@ public final class TextSystem: TextMeasurer {
         var maxW: CGFloat = 0
         var y: CGFloat = 0
         let reusable = length > 1_024 && length <= 32_768 && !k.spans.isNull && !k.secret && k.host == nil
-            && limit == Int.max && k.truncation != TextKey.balance && firstLineIndent == 0
-            && quoteRanges.isEmpty && parsedImages.isEmpty && parsedEmojis.isEmpty
-            && string.string.first?.isLetter == true
+            && prepared.limit == Int.max && k.truncation != TextKey.balance && firstLineIndent == 0
+            && prepared.quoteRanges.isEmpty && prepared.parsedImages.isEmpty && prepared.parsedEmojis.isEmpty
+            && string.startsWithLetter
             && string.isSingleParagraph
         if reusable, let previous, previous.width == width, previous.palette == theme.identity,
            previous.lines.count >= 5 {
@@ -2292,20 +2647,20 @@ public final class TextSystem: TextMeasurer {
             let end = CTLineGetStringRange(previous.lines[count + 1]).location
             if string.matchesPrefix(of: previous.label, through: end) {
                 for line in previous.lines.prefix(count) {
-                    origins.append(CGPoint(x: 0, y: baseline(lines.count)))
+                    origins.append(CGPoint(x: 0, y: prepared.baseline(lines.count)))
                     lines.append(line)
                     maxW = max(maxW, min(width, LoomTypesetter.lineWidth(line)))
-                    y += lineHeight + spacing
+                    y += prepared.lineHeight + prepared.spacing
                 }
                 start = CTLineGetStringRange(previous.lines[count]).location
             }
         }
         let tail = start > 0 ? string.tailTypesetter(at: start) : nil
         let breaker = LoomTypesetter.Breaker(tail ?? sharedTypesetter(), length: length)
-        let breakWidth = k.truncation == TextKey.balance && limit == Int.max ? TextSystem.balancedWidth(breaker, width: width) : width
+        let breakWidth = k.truncation == TextKey.balance && prepared.limit == Int.max ? TextSystem.balancedWidth(breaker, width: width) : width
         var quoteBoxes: [TextQuote] = []
-        if !quoteRanges.isEmpty {
-            let q = TextSystem.quotedLines(breaker, text: string.bridged, width: width, limit: limit, quotes: quoteRanges, lineHeight: lineHeight, spacing: spacing, truncation: Int(k.truncation), attrs: attrs, font: k.font, theme: theme)
+        if !prepared.quoteRanges.isEmpty {
+            let q = TextSystem.quotedLines(breaker, text: string.bridged, width: width, limit: prepared.limit, quotes: prepared.quoteRanges, lineHeight: prepared.lineHeight, spacing: prepared.spacing, truncation: Int(k.truncation), attrs: attrs, font: k.font, theme: theme)
             lines = q.lines
             origins = q.origins
             maxW = q.width
@@ -2319,7 +2674,7 @@ public final class TextSystem: TextMeasurer {
                 let lineWidth = breakWidth - indent
                 let count = breaker.count(at: start, width: lineWidth)
                 let line: CTLine
-                let isLast = lines.count + 1 == limit && start + count < length
+                let isLast = lines.count + 1 == prepared.limit && start + count < length
                 if isLast && k.truncation == TextKey.clip {
                     line = breaker.line(at: start, count: count)
                     truncated = true
@@ -2336,15 +2691,18 @@ public final class TextSystem: TextMeasurer {
                     let mode: CTLineTruncationType = k.truncation == 1 ? .middle : (k.truncation == 2 ? .start : .end)
                     func token() -> CTLine {
                         var tokenAttributes = attrs
-                        if usesNativeFont && (!inks.isEmpty || nativeTruncationInk != nil) {
+                        if prepared.usesNativeFont && (!prepared.inks.isEmpty || prepared.nativeTruncationInk != nil) {
                             let ink: Int
-                            if let nativeTruncationInk {
-                                ink = TextSystem.ink(nativeTruncationInk, "text", &inks)
+                            if let nativeTruncationInk = prepared.nativeTruncationInk {
+                                var mutableInks = prepared.inks
+                                ink = TextSystem.ink(nativeTruncationInk, "text", &mutableInks)
+                                let color = ink < prepared.inks.count ? theme.color(prepared.inks[ink].ref, default: prepared.inks[ink].fallback) : theme.color(nativeTruncationInk, default: "text")
+                                tokenAttributes.setInk(ink, color: color)
                             } else {
                                 let index = min(length - 1, breaker.clusterEnd(at: start, width: lineWidth))
                                 ink = string.truncationInk(near: index)
+                                tokenAttributes.setInk(ink, color: theme.color(prepared.inks[ink].ref, default: prepared.inks[ink].fallback))
                             }
-                            tokenAttributes.setInk(ink, color: theme.color(inks[ink].ref, default: inks[ink].fallback))
                         }
                         return truncationToken(font: base.0, attributes: tokenAttributes)
                     }
@@ -2357,13 +2715,13 @@ public final class TextSystem: TextMeasurer {
                 let w = min(width, LoomTypesetter.lineWidth(line))
                 maxW = max(maxW, min(width, w + indent))
                 lines.append(line)
-                origins.append(CGPoint(x: indent, y: baseline(lines.count - 1)))
-                y += lineHeight + spacing
+                origins.append(CGPoint(x: indent, y: prepared.baseline(lines.count - 1)))
+                y += prepared.lineHeight + prepared.spacing
                 start += count
-                if isLast || lines.count >= limit { break }
+                if isLast || lines.count >= prepared.limit { break }
             }
         }
-        if lines.isEmpty { y = lineHeight + spacing }
+        if lines.isEmpty { y = prepared.lineHeight + prepared.spacing }
         let size = CGSize(width: ceil(maxW), height: y)
         if (k.align != .start || k.naturalAlignment), quoteBoxes.isEmpty {
             for i in 0..<lines.count {
@@ -2373,22 +2731,26 @@ public final class TextSystem: TextMeasurer {
                 origins[i].x += k.align == .center ? free / 2 : free
             }
         }
-        let box = TextBox(key: k, width: width, lines: lines, origins: origins, size: size, usesNativeFont: usesNativeFont)
-        box.links = parsedLinks
-        box.spoilers = parsedSpoilers
-        box.emojis = parsedEmojis
-        box.images = parsedImages
+        let box = TextBox(key: k, width: width, lines: lines, origins: origins, size: size, usesNativeFont: prepared.usesNativeFont)
+        box.links = prepared.parsedLinks
+        box.spoilers = prepared.parsedSpoilers
+        box.emojis = prepared.parsedEmojis
+        box.images = prepared.parsedImages
         box.imageScale = theme.resolvedImageScale(fallback: scale)
-        box.backgrounds = backgrounds
-        box.inks = inks
-        box.backgroundInks = backgroundInks
-        box.imageNames = imageNames
-        box.hasStrike = strikes
-        box.legacyStrikes = legacyStrikes
-        box.hiddenBackground = hiddenBackground
+        box.backgrounds = prepared.backgrounds
+        var finalInks = prepared.inks
+        if truncated, prepared.usesNativeFont, let nativeTruncationInk = prepared.nativeTruncationInk {
+            _ = TextSystem.ink(nativeTruncationInk, "text", &finalInks)
+        }
+        box.inks = finalInks
+        box.backgroundInks = prepared.backgroundInks
+        box.imageNames = prepared.imageNames
+        box.hasStrike = prepared.strikes
+        box.legacyStrikes = prepared.legacyStrikes
+        box.hiddenBackground = prepared.hiddenBackground
         box.paletteIdentity = theme.identity
         box.string = string.string as NSString
-        box.lineHeight = lineHeight
+        box.lineHeight = prepared.lineHeight
         box.wrapped = true
         box.truncated = truncated
         box.noteColors(string, theme)
@@ -2406,6 +2768,45 @@ public final class TextSystem: TextMeasurer {
             lock.unlock()
         }
         return box
+    }
+
+    private func shape(_ k: TextKey, width: CGFloat, generation g: Int?, natural: TextBox? = nil) -> TextBox? {
+        lock.lock()
+        if let g = g, g != generation {
+            lock.unlock()
+            return nil
+        }
+        layoutCount += 1
+        let theme = current
+        let known = fonts[k.font]
+        let previous = k.spans.isNull ? nil : (previousWrap?.width == width ? previousWrap : alternateWrap)
+        let revision = generation
+        lock.unlock()
+        let usesNativeFont = theme.nativeFont(k.font) != nil
+        let nativeTruncationInk = usesNativeFont && !k.spans.isNull ? k.font.style.flatMap(theme.nativeRichTruncationInk) : nil
+        let base = resolveFont(k.font, known: known, theme: theme, generation: g)
+        var attrs = base.1
+        attrs.apply(k, font: base.0)
+        if usesNativeFont, k.lineLimit == 1, k.align == .start, k.truncation != TextKey.clip, !k.text.isEmpty,
+           k.font.lineHeightBits == 0, k.spans.isNull, k.markdown.isEmpty, k.firstLineIndent == 0, !k.strike, !k.underline, !k.text.contains(where: \.isNewline) {
+            let source = natural ?? (width < .greatestFiniteMagnitude && !k.secret ? localNaturalBox(k, palette: theme.identity) : nil)
+            let sourceLine = source.flatMap { $0.key.text.utf8.elementsEqual(k.text.utf8) ? $0.lines.first : nil }
+            return shapeNativeSingleLine(k, width: width, theme: theme, base: base, attrs: attrs, sourceLine: sourceLine)
+        }
+        if let natural, let truncated = truncateNatural(natural, key: k, width: width, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk) {
+            return truncated
+        }
+        let prepared = prepareLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk)
+        var borrowed: TypesetterCache.Entry?
+        let cacheable = !k.secret && prepared.string.length <= 1_024
+        defer {
+            if cacheable, let borrowed {
+                lock.lock()
+                typesetters.put(borrowed, for: k)
+                lock.unlock()
+            }
+        }
+        return shapePrepared(prepared, width: width, natural: natural, preferTypesetter: false, borrowed: &borrowed, previous: previous, revision: revision)
     }
 
     static func balancedWidth(_ breaker: LoomTypesetter.Breaker, width: CGFloat) -> CGFloat {
@@ -2454,16 +2855,7 @@ public final class TextSystem: TextMeasurer {
         fieldMetricsLock.unlock()
         if let cached { return cached }
         guard Thread.isMainThread else { return nil }
-        let field = NSTextField()
-        field.isBordered = false
-        field.drawsBackground = false
-        field.cell?.usesSingleLineMode = true
-        field.cell?.isScrollable = true
-        field.font = font
-        field.stringValue = "Hg"
-        let height = ceil(field.intrinsicContentSize.height)
-        field.frame = NSRect(x: 0, y: 0, width: 200, height: height)
-        let metrics = (height: height, baseline: field.firstBaselineOffsetFromTop)
+        let metrics = LoomCoreTextBackend.singleLineFieldMetrics(font)
         fieldMetricsLock.lock()
         if fieldMetricsCache.count > 64 { fieldMetricsCache.removeAll() }
         fieldMetricsCache[key] = metrics

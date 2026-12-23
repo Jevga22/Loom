@@ -37,6 +37,19 @@ final class SegmentsTests: XCTestCase {
         }
     }
 
+    func testAValueOutsideTheTitlesSelectsNoSegment() throws {
+        let document = try LoomCompiler.compile("""
+        state tab = 0.0
+        Segments(titles: ["One", "Two"], selected: tab).fillWidth()
+        """)
+        let size = CGSize(width: 306, height: 40)
+        for (value, selected) in [(1, [false, true]), (-1, [false, false]), (2, [false, false]), (1e300, [false, false])] as [(Double, [Bool])] {
+            let screen = try Screen(document: document, title: "", size: size, state: ["tab": .double(value)])
+            screen.frame(size, scale: 1, time: 0)
+            XCTAssertEqual(screen.accessNodes().map(\.on), selected, "\(value)")
+        }
+    }
+
     func testNonSegmentMenuPreservesCoordinatesAndReportsNoSegment() throws {
         let document = try LoomCompiler.compile("""
         Rect().frame(width: 40, height: 30).margin(leading: 20, top: 10).onMenu { emit("menu", x, y, rootX, rootY, segment) }

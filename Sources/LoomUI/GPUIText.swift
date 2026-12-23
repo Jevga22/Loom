@@ -1,6 +1,5 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 import AppKit
-import CoreText
 import LoomCore
 
 final class GPUIGlyph {

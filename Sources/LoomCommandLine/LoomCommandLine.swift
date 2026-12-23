@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCompiler
 import LoomCore
 import LoomUI
@@ -88,15 +88,10 @@ public struct LoomCommandLine {
             strings: { strings }
         )
         directoryHost.onDemo = { source, title, id in
-            let app = NSApplication.shared
-            app.setActivationPolicy(.regular)
-            directoryHost.onDemo = nil
-            directoryHost.demo(source: source, title: title, id: id)
-            app.activate(ignoringOtherApps: true)
-            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { _ in
-                DispatchQueue.main.async { if !NSApp.windows.contains(where: { $0.isVisible }) { exit(0) } }
+            LoomEditorWindow.runApplication {
+                directoryHost.onDemo = nil
+                directoryHost.demo(source: source, title: title, id: id)
             }
-            app.run()
         }
         return directoryHost
     }

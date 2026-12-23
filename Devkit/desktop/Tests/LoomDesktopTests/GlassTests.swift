@@ -620,4 +620,21 @@ final class GlassTests: XCTestCase {
         screen.up(CGPoint(x: 30, y: 12), button: 0, clicks: 1, modifiers: 0)
         XCTAssertEqual(seen, "false")
     }
+
+    func testAPressAroundADraggedGlassToggleEnds() throws {
+        let size = CGSize(width: 44, height: 24)
+        let screen = try screen("""
+        state on = false
+        VStack { Toggle(isOn: $on).frame(width: 44, height: 24).onChange { emit("on", newValue) } }.onPress { emit("press", pressed) }
+        """, size: size)
+        var events: [String] = []
+        screen.emitted = { name, args in
+            events.append(([name] + args.map(\.text)).joined(separator: " "))
+            return true
+        }
+        screen.down(CGPoint(x: 10, y: 12), button: 0, clicks: 1, modifiers: 0)
+        screen.move(CGPoint(x: 30, y: 12), held: true)
+        screen.up(CGPoint(x: 30, y: 12), button: 0, clicks: 1, modifiers: 0)
+        XCTAssertEqual(events, ["press true", "press false", "on true"])
+    }
 }

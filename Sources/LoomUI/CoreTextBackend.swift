@@ -517,7 +517,22 @@ extension LoomCoreTextBackend {
         public var length: Int { storage.length }
         public var typesetter: CTTypesetter { CTTypesetterCreateWithAttributedString(storage) }
 
+        private static let newlines = CharacterSet.newlines
         private static let directionChanges = CharacterSet.newlines.union(CharacterSet(charactersIn: "\u{061C}\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}"))
+
+        var startsWithLetter: Bool {
+            guard length > 0 else { return false }
+            let text = CFAttributedStringGetString(storage)!
+            let first = CFStringGetCharacterAtIndex(text, 0)
+            if first < 0x80 { return (65...90).contains(first) || (97...122).contains(first) }
+            return string.first?.isLetter == true
+        }
+
+        var containsNewline: Bool {
+            guard length > 0 else { return false }
+            let text = CFAttributedStringGetString(storage)!
+            return CFStringFindCharacterFromSet(text, Self.newlines as CFCharacterSet, CFRange(location: 0, length: length), [], nil)
+        }
 
         var isSingleParagraph: Bool {
             let text = CFAttributedStringGetString(storage)!
@@ -930,7 +945,15 @@ extension LoomCoreTextBackend {
     }
 
     static func markdown(_ md: LoomMarkdown, key k: TextKey, style: Style, theme: LoomTheme, inks: inout [TextInk]) -> Label {
-        let rich = NSMutableAttributedString(string: md.string, attributes: style.fields)
+        let hasColor = !md.links.isEmpty || (k.boldInk != nil && !md.bold.isEmpty)
+        var baseFields = style.fields
+        if hasColor {
+            baseFields.removeValue(forKey: NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String))
+            baseFields[.foregroundColor] = theme.color(k.ink, default: "text").native
+            baseFields[LoomCoreTextBackend.inkKey] = TextSystem.ink(k.ink, "text", &inks)
+        }
+        let rich = NSMutableAttributedString(string: md.string, attributes: baseFields)
+        rich.beginEditing()
         if !md.bold.isEmpty {
             var spec = k.font
             spec.weight = k.markdown
@@ -943,44 +966,51 @@ extension LoomCoreTextBackend {
             let font = theme.font(spec)
             for l in md.links { rich.addAttribute(.font, value: font, range: l.range) }
         }
-        if !md.links.isEmpty || (k.boldInk != nil && !md.bold.isEmpty) {
-            let all = NSRange(location: 0, length: rich.length)
-            rich.removeAttribute(NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String), range: all)
-            rich.addAttribute(.foregroundColor, value: theme.color(k.ink, default: "text").native, range: all)
-            rich.addAttribute(LoomCoreTextBackend.inkKey, value: TextSystem.ink(k.ink, "text", &inks), range: all)
+        if hasColor {
             let link = theme.color(k.linkInk ?? .token("link"), default: "accent").native
             if let boldInk = k.boldInk, let color = NSColor(cgColor: theme.color(boldInk, default: "text")) {
                 let index = TextSystem.ink(boldInk, "text", &inks)
-                for r in md.bold {
-                    rich.addAttribute(.foregroundColor, value: color, range: r)
-                    rich.addAttribute(LoomCoreTextBackend.inkKey, value: index, range: r)
-                }
+                let boldAttrs: [NSAttributedString.Key: Any] = [.foregroundColor: color, LoomCoreTextBackend.inkKey: index]
+                for r in md.bold { rich.addAttributes(boldAttrs, range: r) }
             }
             if !md.links.isEmpty {
                 let index = TextSystem.ink(k.linkInk ?? .token("link"), "accent", &inks)
-                for l in md.links {
-                    rich.addAttribute(.foregroundColor, value: link, range: l.range)
-                    rich.addAttribute(LoomCoreTextBackend.inkKey, value: index, range: l.range)
-                }
+                let linkAttrs: [NSAttributedString.Key: Any] = [.foregroundColor: link, LoomCoreTextBackend.inkKey: index]
+                for l in md.links { rich.addAttributes(linkAttrs, range: l.range) }
             }
         }
+        rich.endEditing()
         return Label(storage: rich)
     }
 
+    private static func internedAttributes(_ fields: [NSAttributedString.Key: Any]) -> CFDictionary {
+        CFAttributedStringGetAttributes(NSAttributedString(string: " ", attributes: fields), 0, nil)
+    }
+
     static func richLabel(_ rich: LoomRichText, _ k: TextKey, _ style: Style, _ baseFont: LoomFont, theme: LoomTheme, scale: CGFloat) -> (label: Label, backgrounds: [(range: NSRange, color: CGColor, ascent: CGFloat, descent: CGFloat, badge: Bool, block: Bool, pad: CGFloat, pill: Bool)], backgroundInks: [ColorRef], inks: [TextInk], hiddenBackground: Bool) {
-        let out = NSMutableAttributedString(string: rich.string, attributes: style.fields)
-        let all = NSRange(location: 0, length: out.length)
         var backgrounds: [(range: NSRange, color: CGColor, ascent: CGFloat, descent: CGFloat, badge: Bool, block: Bool, pad: CGFloat, pill: Bool)] = []
         var backgroundInks: [ColorRef] = []
         var inks: [TextInk] = []
         var hiddenBackground = false
         let colored = rich.runs.contains { $0.color != nil || $0.link != nil || $0.emoji != nil || $0.image != nil }
+        var baseFields = style.fields
+        var emojiAttrs: CFDictionary?
         if colored {
-            out.removeAttribute(NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String), range: all)
-            out.addAttribute(.foregroundColor, value: theme.color(k.ink, default: "text").native, range: all)
-            out.addAttribute(LoomCoreTextBackend.inkKey, value: TextSystem.ink(k.ink, "text", &inks), range: all)
+            baseFields.removeValue(forKey: NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String))
+            if rich.runs.contains(where: { $0.emoji != nil }) {
+                var clearFields = baseFields
+                clearFields[.foregroundColor] = NSColor.clear
+                emojiAttrs = internedAttributes(clearFields)
+            }
+            baseFields[.foregroundColor] = theme.color(k.ink, default: "text").native
+            baseFields[LoomCoreTextBackend.inkKey] = TextSystem.ink(k.ink, "text", &inks)
         }
+        let out = NSMutableAttributedString(string: rich.string, attributes: baseFields)
+        out.beginEditing()
+        var lastEnd = 0
         for run in rich.runs where NSMaxRange(run.range) <= out.length {
+            let disjoint = run.location >= lastEnd
+            lastEnd = max(lastEnd, NSMaxRange(run.range))
             var font = baseFont
             if let style = run.style, let styled = theme.nativeFont(FontSpec(style: style, size: run.size.map { CGFloat($0) }, weight: run.weight)) {
                 font = styled
@@ -1010,14 +1040,16 @@ extension LoomCoreTextBackend {
                     out.addAttribute(.kern, value: CGFloat(image.width) / theme.resolvedImageScale(fallback: scale) - CGFloat(placeholder), range: run.range)
                 }
             } else if run.emoji != nil {
-                out.addAttribute(.foregroundColor, value: NSColor.clear, range: run.range)
-                out.removeAttribute(LoomCoreTextBackend.inkKey, range: run.range)
+                if let emojiAttrs, disjoint, font === baseFont, run.kern == nil, !run.strike, !run.underline {
+                    CFAttributedStringSetAttributes(out, CFRange(location: run.location, length: run.length), emojiAttrs, true)
+                } else {
+                    out.addAttribute(.foregroundColor, value: NSColor.clear, range: run.range)
+                    out.removeAttribute(LoomCoreTextBackend.inkKey, range: run.range)
+                }
             } else if let c = run.color {
-                out.addAttribute(.foregroundColor, value: theme.color(c, default: "text").native, range: run.range)
-                out.addAttribute(LoomCoreTextBackend.inkKey, value: TextSystem.ink(c, "text", &inks), range: run.range)
+                out.addAttributes([.foregroundColor: theme.color(c, default: "text").native, LoomCoreTextBackend.inkKey: TextSystem.ink(c, "text", &inks)], range: run.range)
             } else if run.link != nil {
-                out.addAttribute(.foregroundColor, value: theme.color(k.linkInk ?? .token("link"), default: "accent").native, range: run.range)
-                out.addAttribute(LoomCoreTextBackend.inkKey, value: TextSystem.ink(k.linkInk ?? .token("link"), "accent", &inks), range: run.range)
+                out.addAttributes([.foregroundColor: theme.color(k.linkInk ?? .token("link"), default: "accent").native, LoomCoreTextBackend.inkKey: TextSystem.ink(k.linkInk ?? .token("link"), "accent", &inks)], range: run.range)
             }
             if run.strike { out.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: run.range) }
             if run.underline { out.addAttribute(LoomCoreTextBackend.underlineKey, value: true, range: run.range) }
@@ -1036,6 +1068,7 @@ extension LoomCoreTextBackend {
                 }
             }
         }
+        out.endEditing()
         return (Label(storage: out), backgrounds, backgroundInks, inks, hiddenBackground)
     }
 
@@ -1141,6 +1174,32 @@ extension LoomCoreTextBackend {
     static func foreground(_ attributes: NSDictionary) -> Any? {
         attributes[NSAttributedString.Key.foregroundColor.rawValue as NSString] ?? attributes[kCTForegroundColorAttributeName as NSString]
     }
+
+    @inline(__always)
+    static func color(_ value: Any?) -> CGColor? {
+        guard let value else { return nil }
+        if CFGetTypeID(value as CFTypeRef) == CGColor.typeID { return (value as! CGColor) }
+        if let value = value as? NSColor { return value.cgColor }
+        return nil
+    }
+
+    @inline(__always)
+    static func foregroundColor(_ attributes: NSDictionary) -> CGColor? {
+        color(foreground(attributes))
+    }
+
+    static func singleLineFieldMetrics(_ font: LoomFont) -> (height: CGFloat, baseline: CGFloat) {
+        let field = NSTextField()
+        field.isBordered = false
+        field.drawsBackground = false
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.font = font
+        field.stringValue = "Hg"
+        let height = ceil(field.intrinsicContentSize.height)
+        field.frame = NSRect(x: 0, y: 0, width: 200, height: height)
+        return (height: height, baseline: field.firstBaselineOffsetFromTop)
+    }
 }
 
 extension LoomLegacyStrike {
@@ -1163,16 +1222,9 @@ extension LoomLegacyStrike {
         var strikes: [LoomLegacyStrike] = []
         out.enumerateAttributes(in: all, options: []) { attributes, range, _ in
             guard let cap = attributes[LoomCoreTextBackend.legacyStrikeKey] as? NSNumber else { return }
-            strikes.append(LoomLegacyStrike(range: range, cap: CGFloat(cap.doubleValue), ink: attributes[LoomCoreTextBackend.inkKey] as? Int, color: color(attributes[.foregroundColor])))
+            strikes.append(LoomLegacyStrike(range: range, cap: CGFloat(cap.doubleValue), ink: attributes[LoomCoreTextBackend.inkKey] as? Int, color: LoomCoreTextBackend.color(attributes[.foregroundColor])))
         }
         return (out, strikes)
-    }
-
-    private static func color(_ value: Any?) -> CGColor? {
-        guard let value else { return nil }
-        if let value = value as? NSColor { return value.cgColor }
-        if CFGetTypeID(value as CFTypeRef) == CGColor.typeID { return (value as! CGColor) }
-        return nil
     }
 }
 

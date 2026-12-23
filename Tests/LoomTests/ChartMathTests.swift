@@ -410,6 +410,16 @@ final class ChartMathTests: XCTestCase {
         XCTAssertEqual(usdTicks.map(\.label), ["~$0.000", "~$10.4", "~$20.8"])
     }
 
+    func testTONAxisWithoutRevenueShowsASingleZero() {
+        let data = ChartData.parse(x: [0, 1, 2], series: [["values": [0, 0, 0]]])
+        for type in [ChartType.line, .area, .bars, .stackedBars, .stackedArea, .step] {
+            let range = ChartMath.visibleYRange(data: data, type: type, visible: [true], window: 0..<3, dualAxis: false).left
+            let scale = ChartMath.verticalScale(range: range, plotHeight: 175)
+            XCTAssertEqual(ChartMath.verticalTicks(scale: scale, displayedRange: scale.range, currency: "TON").map(\.label), ["0"], "\(type)")
+            XCTAssertEqual(ChartMath.verticalTicks(scale: scale, displayedRange: scale.range, currency: "TON", rate: 5.2).map(\.label), ["~$0.000"], "\(type)")
+        }
+    }
+
     func testExplicitDateFormatsKeepSmallEpochValuesInSeconds() {
         let times = [0.0, 12, 24]
         let ticks = ChartMath.horizontalTicks(x: times, plotWidth: 480, sideInset: 16, xFormat: .day, stepInterval: 12, range: 0...1)

@@ -27,10 +27,16 @@ enum GLTFMath {
         let sy = simd_length(c1)
         let sz = simd_length(c2)
         if simd_determinant(simd_float3x3(c0, c1, c2)) < 0 { sx = -sx }
-        guard abs(sx) > 1e-8, sy > 1e-8, sz > 1e-8, sx.isFinite, sy.isFinite, sz.isFinite else {
+        let flat = [abs(sx), sy, sz].filter { $0 <= 1e-8 }.count
+        guard flat <= 1, sx.isFinite, sy.isFinite, sz.isFinite else {
             return (t, GF4(0, 0, 0, 1), GF3(sx.isFinite ? sx : 0, sy.isFinite ? sy : 0, sz.isFinite ? sz : 0))
         }
-        let rot = simd_float3x3(c0 / sx, c1 / sy, c2 / sz)
+        let x = c0 / sx, y = c1 / sy, z = c2 / sz
+        let rot = simd_float3x3(
+            abs(sx) > 1e-8 ? x : simd_cross(y, z),
+            sy > 1e-8 ? y : simd_cross(z, x),
+            sz > 1e-8 ? z : simd_cross(x, y)
+        )
         let q = simd_quatf(rot).vector
         return (t, normalized(q), GF3(sx, sy, sz))
     }
@@ -52,10 +58,20 @@ enum GLTFMath {
         return abs(simd_determinant(m)) > 1e-7 * volume
     }
 
-    static func safeInverse(_ m: GM4) -> GM4 {
-        guard isInvertible(linearPart(m)) else { return matrix_identity_float4x4 }
+    static func finiteInverse(_ m: GM4) -> GM4? {
+        guard isInvertible(linearPart(m)) else { return nil }
         let inv = m.inverse
-        return isFinite(inv) ? inv : matrix_identity_float4x4
+        return isFinite(inv) ? inv : nil
+    }
+
+    static func safeInverse(_ m: GM4) -> GM4 {
+        finiteInverse(m) ?? translation(-m.columns.3)
+    }
+
+    static func translation(_ offset: GF4) -> GM4 {
+        var m = matrix_identity_float4x4
+        m.columns.3 = GF4(offset.x, offset.y, offset.z, 1)
+        return m
     }
 
     static func close(_ a: GM4, _ b: GM4) -> Bool {

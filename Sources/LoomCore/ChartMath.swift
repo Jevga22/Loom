@@ -663,6 +663,8 @@ public enum ChartMath {
             ticks.reserveCapacity(scale.count)
             for index in 0..<scale.count {
                 let value = scale.start + Double(index) * scale.step
+                let isWholeNanoton = value == value.rounded()
+                if isTON, !isWholeNanoton { continue }
                 let label: String
                 if let rate {
                     label = formatUsdAmount((isTON ? value / 1_000_000_000 : value) * rate)

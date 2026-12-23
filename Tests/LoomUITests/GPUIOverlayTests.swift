@@ -6,14 +6,6 @@ import XCTest
 @testable import LoomUI
 
 final class GPUIOverlayTests: XCTestCase {
-    private func waitForImage(_ overlay: CALayer) throws -> CGImage {
-        let deadline = Date(timeIntervalSinceNow: 5)
-        while overlay.contents == nil && overlay.borderWidth == 0 && Date() < deadline {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-        }
-        return try XCTUnwrap(overlay.contents) as! CGImage
-    }
-
     func testUnsupportedGradientIsVisible() {
         let overlay = LoomGPUIOverlay()
         let bounds = CGRect(x: 0, y: 0, width: 60, height: 60)
@@ -23,7 +15,7 @@ final class GPUIOverlayTests: XCTestCase {
         XCTAssertEqual(overlay.frame, bounds)
         XCTAssertEqual(overlay.borderColor, NSColor.magenta.cgColor)
         XCTAssertEqual(overlay.borderWidth, 2)
-        XCTAssertNil(overlay.contents)
+        XCTAssertNil(overlay.drawing)
     }
 
     func testBackendSelectionAndReuse() throws {
@@ -35,100 +27,129 @@ final class GPUIOverlayTests: XCTestCase {
         defer { LoomFrameCommit.transaction = saved }
         LoomFrameCommit.transaction = .init(targetTime: 1)
         ring.apply(model)
-        let overlay = try XCTUnwrap(ring.sublayers?.last)
-        if ProcessInfo.processInfo.environment["LOOM_BACKEND"] == "gpui" {
-            XCTAssertTrue(overlay is LoomGPUIOverlay)
+        let layer = try XCTUnwrap(ring.sublayers?.last)
+        if LoomGPUIOverlay.enabled {
+            let overlay = try XCTUnwrap(layer as? LoomGPUIOverlay)
             XCTAssertNil(overlay.mask)
-            func pixels() throws -> Data {
-                let image = try waitForImage(overlay)
-                return try XCTUnwrap(image.dataProvider?.data) as Data
-            }
-            let arc = try pixels()
+            func pixels() throws -> Data { try XCTUnwrap(overlay.drawing?.picture?.dataProvider?.data) as Data }
             let count = { (data: Data) in stride(from: 3, to: data.count, by: 4).filter { data[$0] > 127 }.count }
+            let first = try XCTUnwrap(overlay.drawing), arc = try pixels()
+            XCTAssertEqual(first.ring.arcs.count, 1)
+            XCTAssertEqual(first.ring.arcs[0].length, .pi / 2, accuracy: 0.001)
             XCTAssertTrue((150...220).contains(count(arc)))
-            overlay.contents = nil
             LoomFrameCommit.transaction = .init(targetTime: 1.5)
             ring.apply(model)
             let rotated = try pixels()
             XCTAssertNotEqual(arc, rotated)
             XCTAssertEqual(count(arc), count(rotated), accuracy: 5)
-            overlay.contents = nil
             model.upload = nil
             model.loading = true
             model.active = true
             ring.apply(model)
+            XCTAssertEqual(overlay.drawing?.ring.arcs.count, 30)
             XCTAssertTrue((680...800).contains(count(try pixels())))
-            overlay.contents = nil
             LoomFrameCommit.transaction = .init(targetTime: 2.75)
             ring.apply(model)
-            let dashes = try pixels()
-            XCTAssertTrue((100...620).contains(count(dashes)))
+            XCTAssertTrue((100...620).contains(count(try pixels())))
             XCTAssertTrue(overlay === ring.sublayers?.last)
         } else {
-            XCTAssertTrue(overlay is CAGradientLayer)
-            XCTAssertTrue(overlay.mask is CAShapeLayer)
+            XCTAssertTrue(layer is CAGradientLayer)
+            XCTAssertTrue(layer.mask is CAShapeLayer)
         }
         ring.reset()
-        XCTAssertNil(overlay.superlayer)
+        XCTAssertNil(layer.superlayer)
     }
 
-    func testLoadingRingsShareFrameTicksAndRefreshOnColorSpaceChanges() throws {
+    func testLoadingRingsFollowTheFrameClock() throws {
         try XCTSkipUnless(LoomGPUIOverlay.enabled, "Requires the GPUI backend")
-        let document = try LoomCompiler.compile("Text(\"Stories\")")
-        let view = LoomView(document: document, trust: .app)
+        let view = LoomView(document: try LoomCompiler.compile("Text(\"Stories\")"), trust: .app)
         let clock = LoomFrameClock(view: view)
         view.frameClock = clock
         clock.drive(period: 1.0 / 60, from: 1)
         var model = LoomStoryRingModel()
         model.loading = true
-        func ring(_ side: CGFloat, in host: LoomView?, space: CGColorSpace = LoomRasterSpace.sRGB) -> StoryRingLayer {
+        let rings = [60, 48].map { side -> StoryRingLayer in
             let ring = StoryRingLayer()
-            ring.gpuiView = host
-            ring.rasterSpace = space
+            ring.gpuiView = view
             ring.bounds = CGRect(x: 0, y: 0, width: side, height: side)
             ring.apply(model)
             return ring
         }
-        let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
-        let rings = [ring(60, in: view), ring(60, in: view, space: p3)]
-        let overlays = try rings.map { try XCTUnwrap($0.sublayers?.last) }
         defer { rings.forEach { $0.reset() } }
-        func waitForEarlierRenders() throws {
-            let last = ring(48, in: nil)
-            _ = try waitForImage(XCTUnwrap(last.sublayers?.last))
-        }
-
-        try waitForEarlierRenders()
-        let initial = try overlays.map(waitForImage)
-        let path = try XCTUnwrap(ProcessInfo.processInfo.environment["LOOM_GPUI_BUNDLE"])
-        let bridge = try XCTUnwrap(Bundle(path: path)?.principalClass as? ValueTransformer.Type).init()
-        let bgra = bridge.transformedValue(["ringBGRA"]) as? Bool == true
-        XCTAssertEqual(initial[0].alphaInfo, bgra ? .premultipliedFirst : .last)
-        XCTAssertEqual(initial[1].alphaInfo, .last)
-        clock.advanceManual(to: 1.25)
-        try waitForEarlierRenders()
-        for (overlay, image) in zip(overlays, initial) {
-            XCTAssertTrue(try waitForImage(overlay) === image)
-        }
+        let overlays = try rings.map { try XCTUnwrap($0.sublayers?.last as? LoomGPUIOverlay) }
+        let before = try overlays.map { try XCTUnwrap($0.drawing?.ring) }
         clock.advanceManual(to: 1.5)
-        for (overlay, image) in zip(overlays, initial) {
-            let current = try XCTUnwrap(overlay.contents)
-            XCTAssertFalse(current as AnyObject === image)
-        }
-        try waitForEarlierRenders()
-        rings[0].rasterSpace = p3
-        try waitForEarlierRenders()
-        clock.advanceManual(to: 1.75)
-        XCTAssertEqual(try waitForImage(overlays[0]).alphaInfo, .last)
+        let after = try overlays.map { try XCTUnwrap($0.drawing?.ring) }
+        for (old, new) in zip(before, after) { XCTAssertNotEqual(old, new) }
+        XCTAssertEqual(after[0].arcs, after[1].arcs)
+    }
 
-        let pausedView = LoomView(document: document, trust: .app)
-        pausedView.setPlaybackActive(false)
-        let paused = ring(60, in: pausedView)
-        let stationary = try XCTUnwrap(paused.sublayers?.last)
-        _ = try waitForImage(stationary)
-        paused.rasterSpace = p3
-        try waitForEarlierRenders()
-        XCTAssertEqual(try waitForImage(stationary).alphaInfo, .last)
+    func testARingIsOneItemScaledWithItsLayer() throws {
+        try XCTSkipUnless(LoomGPUIOverlay.enabled, "Requires the GPUI backend")
+        let root = LoomGPUIPlainLayer(), ring = StoryRingLayer()
+        root.isGeometryFlipped = true
+        root.bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        root.addSublayer(ring)
+        ring.bounds = CGRect(x: 0, y: 0, width: 60, height: 60)
+        ring.position = CGPoint(x: 100, y: 100)
+        ring.transform = CATransform3DMakeScale(0.5, 0.5, 1)
+        var model = LoomStoryRingModel()
+        model.loading = true
+        ring.apply(model)
+        let overlay = try XCTUnwrap(ring.sublayers?.last as? LoomGPUIOverlay)
+        overlay.opacity = 1
+        let source = try XCTUnwrap(overlay.drawing?.ring)
+        let mirror = GPUIMirror()
+        _ = mirror.frame(root: root, size: root.bounds.size, scale: 2, time: 1)
+        let drawn = mirror.items.compactMap { item -> GPUIRing? in
+            if case .ring(let ring) = item { return ring }
+            return nil
+        }
+        XCTAssertEqual(drawn.count, 1)
+        XCTAssertEqual(drawn.first?.rect, CGRect(x: 85, y: 85, width: 30, height: 30))
+        XCTAssertEqual(drawn.first?.radius, source.radius / 2)
+        XCTAssertEqual(drawn.first?.width, source.width / 2)
+        XCTAssertEqual(drawn.first?.arcs, source.arcs)
+    }
+
+    func testALoadingRingStaysVisibleInAWindowWithoutASurface() throws {
+        try checkFallback { view in LoomGPUIHost.returnToPictures(view) }
+    }
+
+    func testALoadingRingStaysVisibleWithoutARenderer() throws {
+        let before = (LoomGPUIRenderer.shared, LoomGPUIHost.enabled)
+        LoomGPUIRenderer.shared = nil
+        LoomGPUIHost.enabled = true
+        defer { (LoomGPUIRenderer.shared, LoomGPUIHost.enabled) = before }
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 60, height: 60), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        try checkFallback { view in
+            window.contentView = view
+            LoomGPUIHost.attach(window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+    }
+
+    private func checkFallback(_ fallBack: (LoomView) -> Void) throws {
+        let before = (LoomGPUIOverlay.enabled, GPUIText.enabled, GPUIFlatScene.enabled)
+        LoomGPUIOverlay.enabled = true
+        defer { (LoomGPUIOverlay.enabled, GPUIText.enabled, GPUIFlatScene.enabled) = before }
+        let view = LoomView(document: try LoomCompiler.compile("StoryRing(loading: true).frame(width: 60, height: 60)"), frame: CGRect(x: 0, y: 0, width: 60, height: 60), trust: .app)
+        view.updateNow()
+        func ring(_ layer: CALayer?) -> StoryRingLayer? { layer as? StoryRingLayer ?? layer?.sublayers?.lazy.compactMap(ring).first }
+        let layer = try XCTUnwrap(ring(view.layer))
+        XCTAssertTrue(layer.sublayers?.last is LoomGPUIOverlay)
+        fallBack(view)
+        view.updateNow()
+        XCTAssertEqual(layer.sublayers?.count, 2)
+        let shown = try XCTUnwrap(layer.sublayers?.last as? CAGradientLayer)
+        XCTAssertEqual(shown.opacity, 1)
+        XCTAssertEqual(shown.frame, layer.bounds)
+        XCTAssertTrue(shown.mask is CAShapeLayer || shown.mask is CAReplicatorLayer)
+        let image = try XCTUnwrap(LoomRaster.image(in: layer.bounds, scale: 1, space: LoomRasterSpace.sRGB) { shown.render(in: $0) })
+        let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+        XCTAssertGreaterThan(stride(from: 3, to: pixels.count, by: 4).filter { pixels[$0] > 127 }.count, 50)
     }
 }
 #endif

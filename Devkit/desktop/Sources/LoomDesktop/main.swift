@@ -55,7 +55,7 @@ do {
     LinuxPlatform.install()
     #else
     WindowsPlatform.install()
-    loom_host_attend { _ = RunLoop.main.run(mode: .default, before: .distantPast) }
+    loom_host_attend { WindowsPlatform.drain() }
     #endif
     if options.verbose {
         func describe() -> String {

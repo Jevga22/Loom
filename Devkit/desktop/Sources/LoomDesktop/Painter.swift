@@ -782,7 +782,7 @@ final class Painter {
     }
 
     static func segmentFrames(_ e: Element, _ type: Typesetter) -> [CGRect] {
-        let options = SegmentOption.read(e.style.steps)
+        let options = LoomSegmentOption.read(e.style.steps)
         guard !options.isEmpty else { return [] }
         let face = type.palette.face(e.effectiveFont)
         let widths = options.map { type.line($0.title, face, Ink(0, 0, 0)).size.width + 32 }
@@ -801,9 +801,9 @@ final class Painter {
         let face = palette.face(e.effectiveFont)
         let clear = s.background == nil && s.desktopBackdrop == .null
         c.fill(bounds, Radii(Double(bounds.height) / 2), palette.ink(s.background, clear ? "surface" : "card"))
-        let options = SegmentOption.read(s.steps)
+        let options = LoomSegmentOption.read(s.steps), picked = LoomSegmentSelection.exactIndex(of: s.value, count: options.count)
         for (i, frame) in Self.segmentFrames(e, type).enumerated() {
-            let selected = i == Int(s.value)
+            let selected = i == picked
             if selected {
                 c.shadow(frame, radius: Double(frame.height) / 2, dx: 0, dy: 1, blur: 3, Ink(0, 0, 0, 0.12))
                 c.fill(frame, Radii(Double(frame.height) / 2), palette.ink(.token("card"), "card"))

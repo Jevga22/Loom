@@ -762,9 +762,8 @@ public final class LoomMenuPresenter {
     }
 
     public static func isShown(excluding names: [String]) -> Bool {
-        shown.contains { item in
-            guard let presenter = item.presenter, !presenter.isClosed else { return false }
-            return presenter.name.map { !names.contains($0) } ?? true
+        LoomMenuVisibilityPolicy.isShown(shown, excluding: names) { item in
+            item.presenter.map { ($0.isClosed, $0.name) }
         }
     }
 
@@ -1059,7 +1058,8 @@ public final class LoomMenuPresenter {
 
     private var visibleBounds: NSRect? {
         guard let owner = parentWindow, let screen = owner.screen else { return nil }
-        return betterInside || owner.styleMask.contains(.fullScreen) ? owner.frame : screen.visibleFrame
+        return LoomMenuVisibilityPolicy.visibleBounds(betterInside: betterInside, isFullScreen: owner.styleMask.contains(.fullScreen),
+                                                      ownerFrame: owner.frame, screenVisibleFrame: screen.visibleFrame)
     }
 
     private func keepInside(_ rect: NSRect) -> NSRect {
@@ -1576,16 +1576,10 @@ open class ContextMenuItem: NSObject {
 
     open override func isEqual(_ object: Any?) -> Bool {
         guard let item = object as? ContextMenuItem else { return false }
-        return item.title == title && item.state == state
+        return LoomMenuVisibilityPolicy.equal(item.title, item.state, to: title, state)
     }
 
-    public enum KeyEquiavalent: String {
-        case none = ""
-        case cmds = "⌘S"
-        case cmdc = "⌘C"
-        case cmde = "⌘E"
-        case cmdr = "⌘R"
-    }
+    public typealias KeyEquiavalent = LoomContextMenuKeyEquivalent
 
     open var rowFields: [String: Any] { [:] }
 
@@ -1623,7 +1617,7 @@ open class ContextMenuItem: NSObject {
         self.keyEquivalentValue = keyEquivalent
         self.titleSpans = titleSpans
         self.locked = locked
-        let truncated = removeTail && title.count > 30 ? String(title.prefix(30)) + "…" : title
+        let truncated = LoomMenuVisibilityPolicy.title(title, removeTail: removeTail)
         self.entry = LoomMenuEntry(title: truncated)
         self.image = image
         self.state = state ?? .off

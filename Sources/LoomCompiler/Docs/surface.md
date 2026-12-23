@@ -227,7 +227,8 @@ The host window must be non-opaque with a clear background (a borderless transpa
 On macOS the host chooses who draws it, once, at setup. The markup and the look stay the same.
 - By default it is the system's glass, where the system has one.
 - `LoomGlassSetup.use(.metal)` draws Loom's own glass with Metal. The environment variable `TG_LOOM_GLASS_BACKEND=metal` (or `TG_LOOM_METAL_GLASS=1`) does the same.
-- `LoomGlassSetup.use(.gpui)` draws Loom's own glass with GPUI, as `TG_LOOM_GLASS_BACKEND=gpui` does. It needs `LoomGPUI.bundle` in the app's `PlugIns` folder, or pass one: `use(.gpui, gpui: bundle)`. Build it with `bash Devkit/gpui/build.sh release`. Call it when the app launches: Loom then compiles the shaders on a background queue, so the first glass does not wait for them. With the environment variable alone the bundle loads at the first glass, which compiles them itself.
+- `LoomGlassSetup.use(.gpui)` draws Loom's own glass with GPUI, as `TG_LOOM_GLASS_BACKEND=gpui` does. It needs `LoomGPUI.bundle` in the app's `PlugIns` folder, or pass one: `use(.gpui, gpui: bundle)`. Build it with `bash Devkit/gpui/build.sh release`.
+- Call `use(.gpui)` when the app launches: Loom then compiles the shaders on a background queue, so the first glass does not wait for them. With the environment variable alone the bundle loads at the first glass, which compiles them itself.
 - `LoomGlassSetup.activeBackend` tells which one draws. Without the bundle that is `.metal`, and the log says so.
 
 "The Metal glass" below means Loom's own glass, with either backend.

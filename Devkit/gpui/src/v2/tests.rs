@@ -1105,6 +1105,32 @@ fn warped_source_tracks_nested_opacity_and_clip() {
 
 #[cfg(has_paths)]
 #[test]
+fn a_ring_paints_its_arcs_with_a_vertical_gradient() {
+    let ring = |arcs: &[f32]| {
+        let mut p = vec![0, 0, F(32.), F(32.), F(12.), F(4.), RED, BLUE, arcs.len() as u32 / 2];
+        p.extend(arcs.iter().map(|v| F(*v)));
+        let mut list = List::new();
+        list.push(76, &p);
+        list.finish()
+    };
+    use std::f32::consts::{PI, TAU};
+    let mut s = surface(32, 32);
+    let whole = s.read(&ring(&[0., TAU])).unwrap();
+    check(&whole, 32, 16, 16, [0; 4]);
+    check(&whole, 32, 3, 16, [124, 0, 131, 255]);
+    check(&whole, 32, 28, 16, [124, 0, 131, 255]);
+    check(&whole, 32, 16, 3, [227, 0, 28, 255]);
+    let right = s.read(&ring(&[-PI / 4., PI / 2.])).unwrap();
+    check(&right, 32, 28, 16, [124, 0, 131, 255]);
+    check(&right, 32, 3, 16, [0; 4]);
+    check(&s.read(&ring(&[0., 0.])).unwrap(), 32, 28, 16, [0; 4]);
+    let mut broken = ring(&[0., TAU]);
+    broken.truncate(broken.len() - 12);
+    assert!(s.read(&broken).is_err());
+}
+
+#[cfg(has_paths)]
+#[test]
 fn cached_paths_follow_new_generations() {
     let frame = |generation: u32, right: bool| {
         let mut list = List::new();

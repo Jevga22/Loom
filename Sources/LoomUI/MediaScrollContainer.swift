@@ -9,6 +9,8 @@ import LoomCore
 
 final class LoomMediaScrollContainer: NSView {
     final class Document: NSView {
+        private typealias Policy = LoomMediaScrollContainerPolicy
+
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? {
             let view = super.hitTest(point)
@@ -24,11 +26,12 @@ final class LoomMediaScrollContainer: NSView {
         func addMedia(_ view: NSView) {
             placingMedia = true
             defer { placingMedia = false }
-            if let raised, raised.superview === self {
+            switch Policy.insertion(raisedAttached: raised?.superview === self, overlayAttached: overlay?.superview === self) {
+            case .belowRaised:
                 autoreleasepool { addSubview(view, positioned: .below, relativeTo: raised) }
-            } else if let overlay, overlay.superview === self {
+            case .belowOverlay:
                 autoreleasepool { addSubview(view, positioned: .below, relativeTo: overlay) }
-            } else {
+            case .top:
                 autoreleasepool { addSubview(view) }
             }
         }
@@ -44,7 +47,7 @@ final class LoomMediaScrollContainer: NSView {
             v.fit(bounds)
             raised = v
             let views = subviews
-            if let ceiling = LoomScrollPlane.ceiling(of: .raised, in: views.map(self.plane)) {
+            if let ceiling = Policy.raisedCeiling(in: views.map(self.plane)) {
                 addSubview(v, positioned: .below, relativeTo: views[ceiling])
             } else {
                 addSubview(v)
@@ -53,8 +56,7 @@ final class LoomMediaScrollContainer: NSView {
         }
 
         func follow(_ content: CALayer) {
-            let followed = CGRect(origin: content.position, size: content.bounds.size)
-            guard frame != followed else { return }
+            guard let followed = Policy.follow(contentOrigin: content.position, contentSize: content.bounds.size, currentFrame: frame) else { return }
             frame = followed
             raised?.fit(bounds)
         }
@@ -81,9 +83,7 @@ final class LoomMediaScrollContainer: NSView {
         }
 
         private func plane(of view: NSView) -> LoomScrollPlane {
-            if view === raised { return .raised }
-            if view === overlay { return .overlay }
-            return (view as? LoomRaisedView)?.plane == .above ? .above : .media
+            Policy.plane(raised: view === raised, overlay: view === overlay, above: (view as? LoomRaisedView)?.plane == .above)
         }
     }
 
@@ -193,8 +193,10 @@ extension LoomView {
     }
 
     func scrollRaisedLayerHost(_ x: Element) -> CALayer? {
-        guard x.kind == .scroll, let s = x.renderObject as? ScrollLayer, !s.horizontal, s.superlayer != nil else { return nil }
-        guard mediaFollowsScroll || hostedViewsFollowScroll else { return nil }
+        guard let s = x.renderObject as? ScrollLayer, LoomMediaScrollContainerPolicy.allowsRaisedHost(
+            isVerticalScroll: x.kind == .scroll && !s.horizontal, attached: s.superlayer != nil,
+            mediaFollowsScroll: mediaFollowsScroll, hostedViewsFollowScroll: hostedViewsFollowScroll
+        ) else { return nil }
         let container = mediaContainer(scroll: x, layer: s)
         container.place(frame: mediaContainerFrame(x), content: s.content)
         applyContainerScale(container, scroll: x)

@@ -226,7 +226,8 @@ final class EmbeddedDocPagesTests: XCTestCase {
         XCTAssertEqual(headings.first?.names, ["Toggle"])
         XCTAssertEqual(LoomDocs.sections("guide", markdown: "## Label\r\nBody\r").first?.lines, ["Body\r"])
         let repeated = index("## Detail\r\nKeep\r\r\nNext")
-        XCTAssertEqual(LoomDocText.excerpt(repeated.first?.text ?? "", matching: ["keep"]), "Keep\r")
+        XCTAssertTrue(repeated.first?.text.contains("Keep\r\n") == true)
+        XCTAssertEqual(LoomDocText.excerpt(repeated.first?.text ?? "", matching: ["keep"]), "Keep")
         for text in [lines.joined(separator: "\r\n"), lf.replacingOccurrences(of: "\n\n", with: "\r\n\n")] {
             XCTAssertEqual(index(text), expected)
             XCTAssertEqual(LoomDocs.sections("guide", markdown: text), headings)

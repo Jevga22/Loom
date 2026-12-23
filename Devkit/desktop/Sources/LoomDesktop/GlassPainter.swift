@@ -172,12 +172,11 @@ extension Painter {
             segmented[id] = nil
             return false
         }
-        let titles = SegmentOption.read(e.style.steps).map(\.title)
+        let titles = LoomSegmentOption.read(e.style.steps).map(\.title)
         guard !titles.isEmpty else { return false }
         let scale = GlassHost.scale
         let layout = { MetalGlassSegmentedLayout(labels: titles, advances: titles.map { self.glassLabels.advance($0, scale: scale) }, size: size) }
-        let value = e.style.value
-        let selected: Int? = value.isNaN ? nil : min(titles.count - 1, max(0, Int(value)))
+        let selected = LoomSegmentSelection.nearestIndex(of: e.style.value, count: titles.count)
         let control = glassControl(e) ?? SegmentedGlass(e, layout: layout(), selected: selected)
         control.configure(labels: titles, size: size, selected: selected, layout: layout)
         let shape = control.model.layout.controlSize

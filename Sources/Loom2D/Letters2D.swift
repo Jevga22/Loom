@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 import LoomUI
 
@@ -82,7 +82,7 @@ extension LoomPhysicsPlugin {
                 }
                 let left = CGFloat(pow(1 - u, 3))
                 let letters = letterSets[k].letters
-                for (i, f) in from.enumerated() { letters.setTransform(i, LoomPhysicsPlugin.letterTransform(f.dx * left, f.dy * left, f.angle * left)) }
+                for (i, f) in from.enumerated() { letters.setTransform(i, LoomPhysicsPlugin.letterTransform(f.dx * left, f.dy * left, cos: cos(f.angle * left), sin: sin(f.angle * left))) }
                 awake += from.count
                 continue
             }
@@ -101,11 +101,7 @@ extension LoomPhysicsPlugin {
                 let xf = world.interpolatedTransform(id, alpha: alpha)
                 let dx = CGFloat(xf.p.x) * s - set.rest[i].x
                 let dy = CGFloat(xf.p.y) * s - set.rest[i].y
-                var t = CATransform3DIdentity
-                t.m11 = CGFloat(xf.q.x); t.m12 = CGFloat(xf.q.y)
-                t.m21 = -CGFloat(xf.q.y); t.m22 = CGFloat(xf.q.x)
-                t.m41 = dx; t.m42 = dy
-                set.letters.setTransform(i, t)
+                set.letters.setTransform(i, LoomPhysicsPlugin.letterTransform(dx, dy, cos: CGFloat(xf.q.x), sin: CGFloat(xf.q.y)))
                 maxD = max(maxD, abs(dx), abs(dy))
                 maxA = max(maxA, abs(atan2(xf.q.y, xf.q.x)))
                 maxV = max(maxV, length(world.linearVelocity(id)))
@@ -146,13 +142,8 @@ extension LoomPhysicsPlugin {
         letterSets[k].snapStart = clock
     }
 
-    static func letterTransform(_ dx: CGFloat, _ dy: CGFloat, _ angle: CGFloat) -> CATransform3D {
-        var t = CATransform3DIdentity
-        let c = cos(angle), sn = sin(angle)
-        t.m11 = c; t.m12 = sn
-        t.m21 = -sn; t.m22 = c
-        t.m41 = dx; t.m42 = dy
-        return t
+    static func letterTransform(_ dx: CGFloat, _ dy: CGFloat, cos: CGFloat, sin: CGFloat) -> LoomTransform3D {
+        LoomTransform3D(affine: LoomTransform(a: cos, b: sin, c: -sin, d: cos, tx: dx, ty: dy))
     }
 
     func endLetters(at k: Int) {

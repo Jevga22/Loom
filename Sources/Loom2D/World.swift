@@ -1472,7 +1472,7 @@ public final class P2World {
         if sh.count == 1 {
             circle(v[0], r)
         } else if r == 0 && sh.count >= 3 {
-            var lower: Float = 0, upper = maxF
+            var lower = -Float.infinity, upper = maxF
             var index = -1
             for i in 0..<Int(sh.count) {
                 let num = dot(nrm[i], v[i] - a)
@@ -1487,7 +1487,7 @@ public final class P2World {
                 }
                 if upper < lower { return nil }
             }
-            if index >= 0 && lower < bestT {
+            if lower >= 0 && upper > 0 && lower < bestT {
                 bestT = lower
                 bestN = nrm[index]
                 hit = true

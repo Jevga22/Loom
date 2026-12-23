@@ -287,8 +287,7 @@ public final class LoomDocumentModal: NSObject {
         let layout = Self.evaluate("modalResize", [.double(size.width), .double(size.height), .bool(animated), .bool(morph?.isOpening == true)])
         contentSize = layout.frame("size").size
         let animate = layout["animate"] == .bool(true)
-        let values = extra.merging(["requested": Self.requested(contentSize)]) { $1 }
-        apply(values, animate: animate, resizing: true)
+        apply(Self.resizeValues(extra, size: contentSize), animate: animate, resizing: true)
         content.modalDidResize(contentSize, animated: animate)
     }
 
@@ -301,7 +300,7 @@ public final class LoomDocumentModal: NSObject {
         let before = rootView.pageFrame.size
         rootView.set(values, animation: animate ? (duration, curve) : nil)
         let page = rootView.pageFrame.size
-        if before != page || (resizing && content.view.frame.size != page) {
+        if Self.shouldRelayoutContent(before: before, page: page, contentSize: content.view.frame.size, resizing: resizing) {
             if morph?.isOpening == true { morph?.retarget(to: rootView.containerFrame, contentSize: rootView.clipFrame.size) }
             content.modalLayout(CGRect(origin: .zero, size: page), duration: animate ? duration : nil, curve: curveName)
             rootView.refreshContent()
@@ -416,7 +415,8 @@ public final class LoomDocumentModal: NSObject {
     private var morphBorder: (width: CGFloat, color: CGColor?) {
         guard let style = rootView.loomView.element(id: "modal.container")?.style, let ref = style.borderColor else { return (0, nil) }
         let color = rootView.loomView.theme.color(ref, default: "clear")
-        return color.alpha > 0 && style.borderWidth > 0 ? (style.borderWidth, color) : (0, nil)
+        guard let width = Self.morphBorder(borderWidth: style.borderWidth, alpha: color.alpha) else { return (0, nil) }
+        return (width, color)
     }
 
     private func restoreContainer(_ view: NSView) {

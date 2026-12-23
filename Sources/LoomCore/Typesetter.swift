@@ -1,7 +1,6 @@
 import Foundation
 #if canImport(AppKit) && canImport(CoreText)
 import AppKit
-import CoreText
 
 public enum LoomTypesetter {
     public struct Lines {

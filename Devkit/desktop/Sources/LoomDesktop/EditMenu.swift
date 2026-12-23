@@ -2,8 +2,10 @@ import Foundation
 import LoomCore
 
 struct EditMenu {
-    enum Command: CaseIterable {
-        case undo, redo, cut, copy, paste, delete, selectAll
+    enum Command {
+        case undo, redo, cut, copy, paste, delete, selectAll, copyLink
+
+        static let editing: [Command] = [.undo, .redo, .cut, .copy, .paste, .delete, .selectAll]
 
         var title: String {
             switch self {
@@ -14,6 +16,7 @@ struct EditMenu {
             case .paste: return "Paste"
             case .delete: return "Delete"
             case .selectAll: return "Select All"
+            case .copyLink: return "Copy Link"
             }
         }
 
@@ -31,11 +34,18 @@ struct EditMenu {
     var selected: Command?
     var pressedInside = false
     private var keyboard = LoomMenuKeyboard(submenus: true)
+    private(set) var copied: String?
 
-    init(at p: CGPoint, enabled: Set<Command>, in size: CGSize) {
+    init(at p: CGPoint, copying text: String, link: Bool, in size: CGSize) {
+        let command = link ? Command.copyLink : .copy
+        self.init(at: p, commands: [command], enabled: [command], in: size)
+        copied = text
+    }
+
+    init(at p: CGPoint, commands: [Command] = Command.editing, enabled: Set<Command>, in size: CGSize) {
         self.enabled = enabled
         var y = Self.inset
-        let places = Command.allCases.map { command -> (Command, Double) in
+        let places = commands.map { command -> (Command, Double) in
             if command.opensGroup { y += Self.gap }
             defer { y += Self.row }
             return (command, y)
@@ -54,7 +64,7 @@ struct EditMenu {
     }
 
     mutating func press(_ key: String?) -> LoomMenuKeyboard.Action {
-        let commands = Command.allCases
+        let commands = rows.map(\.command)
         let entries = commands.map { LoomMenuEntry(title: $0.title, enabled: enabled.contains($0)) }
         let action = keyboard.press(LoomMenuKeyPress(key: key), entries: entries, selected: selected.flatMap(commands.firstIndex))
         if case let .select(row) = action { selected = row.map { commands[$0] } }

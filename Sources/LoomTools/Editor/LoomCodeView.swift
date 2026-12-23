@@ -1069,6 +1069,20 @@ final class LoomCodeTextView: NSTextView {
         }
     }
 
+    func type(_ text: String) {
+        for character in text {
+            if character == "\n" {
+                pressReturn()
+            } else {
+                insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+        }
+    }
+
+    func pressReturn() {
+        doCommand(by: #selector(insertNewline(_:)))
+    }
+
     override func doCommand(by selector: Selector) {
         if popup.isVisible {
             switch selector {
@@ -1093,8 +1107,6 @@ final class LoomCodeTextView: NSTextView {
         }
         super.doCommand(by: selector)
     }
-
-    func pressReturn() { doCommand(by: #selector(insertNewline(_:))) }
 
     override func complete(_ sender: Any?) {
         refreshCompletion(force: true)

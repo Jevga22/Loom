@@ -27,17 +27,25 @@ public struct LoomMarkdown {
         return false
     }
 
-    private static func parseBold(_ text: String, links: [(range: NSRange, target: String)] = []) -> LoomMarkdown {
+    private static func parseBold(_ text: String, links: [(range: NSRange, target: String)] = [], literalStars: Set<Int> = []) -> LoomMarkdown {
         let source = text as NSString
+        func nextMarker(from start: Int) -> NSRange? {
+            var start = start
+            while start < source.length {
+                let found = source.range(of: "**", range: NSRange(location: start, length: source.length - start))
+                guard found.location != NSNotFound else { return nil }
+                guard !literalStars.isEmpty, let literal = (found.location..<found.upperBound).last(where: literalStars.contains) else { return found }
+                start = literal + 1
+            }
+            return nil
+        }
         var output = ""
         var bold: [NSRange] = []
         var cursor = 0
         var offset = 0
         var inside = false
         var markers: [NSRange] = []
-        while cursor < source.length {
-            let marker = source.range(of: "**", range: NSRange(location: cursor, length: source.length - cursor))
-            guard marker.location != NSNotFound else { break }
+        while let marker = nextMarker(from: cursor) {
             let length = marker.location - cursor
             if length > 0 {
                 output.append(source.substring(with: NSRange(location: cursor, length: length)))
@@ -80,16 +88,24 @@ public struct LoomMarkdown {
         var out = ""
         var links: [(range: NSRange, target: String)] = []
         var offset = 0
-        forEachLinkRun(text) { label, target in
+        var literalStars: Set<Int> = []
+        forEachSourceRun(text) { source, target in
+            let label = target == nil ? source : unescape(source) { literalStars.insert(offset + $0) }
             let length = label.utf16.count
             if let target { appendLink(target, range: NSRange(location: offset, length: length), to: &links) }
             out.append(label)
             offset += length
         }
-        return detectBold ? parseBold(out, links: links) : LoomMarkdown(string: out, bold: [], links: links)
+        return detectBold ? parseBold(out, links: links, literalStars: literalStars) : LoomMarkdown(string: out, bold: [], links: links)
     }
 
     public static func forEachLinkRun(_ text: String, keepUnmatchedBrackets: Bool = true, _ append: (String, String?) -> Void) {
+        forEachSourceRun(text, keepUnmatchedBrackets: keepUnmatchedBrackets) { source, target in
+            append(target == nil ? source : unescape(source), target)
+        }
+    }
+
+    private static func forEachSourceRun(_ text: String, keepUnmatchedBrackets: Bool = true, _ append: (String, String?) -> Void) {
         let marker = keepUnmatchedBrackets ? "](" : "["
         if (text as NSString).range(of: marker, options: .literal).location == NSNotFound {
             if !text.isEmpty { append(text, nil) }
@@ -114,7 +130,7 @@ public struct LoomMarkdown {
         var start = 0
         for link in links(in: bytes) {
             plain(start..<link.open)
-            append(unescape(piece(link.open + 1 ..< link.close)), unescape(piece(link.close + 2 ..< link.end)))
+            append(piece(link.open + 1 ..< link.close), unescape(piece(link.close + 2 ..< link.end)))
             start = link.end + 1
         }
         plain(start..<bytes.count)
@@ -160,16 +176,23 @@ public struct LoomMarkdown {
         }
     }
 
-    static func unescape(_ text: String) -> String {
+    static func unescape(_ text: String, literalStar: (Int) -> Void = { _ in }) -> String {
         let backslash = UInt8(ascii: "\\")
         let bytes = text.utf8
         guard let firstEscape = bytes.firstIndex(of: backslash) else { return text }
         var result = Array(bytes[..<firstEscape])
         result.reserveCapacity(bytes.count)
         var input = bytes[firstEscape...].makeIterator()
+        var position = 0
+        var counted = 0
         while let byte = input.next() {
             if byte == backslash, let next = input.next() {
                 if !isASCIIPunctuation(UInt16(next)) { result.append(byte) }
+                if next == UInt8(ascii: "*") {
+                    for unit in result[counted...] where unit & 0xC0 != 0x80 { position += unit >= 0xF0 ? 2 : 1 }
+                    counted = result.count
+                    literalStar(position)
+                }
                 result.append(next)
             } else {
                 result.append(byte)

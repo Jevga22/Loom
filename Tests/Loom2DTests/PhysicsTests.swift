@@ -375,6 +375,23 @@ final class PhysicsTests: XCTestCase {
         XCTAssertEqual(w.rayCastClosest(from: V2(10, 5), to: V2(10, 0))?.body, rounded)
     }
 
+    func testRayStartingOnTheSideOfABoxHitsIt() {
+        for radius: Float in [0.5, 0] {
+            let w = P2World()
+            let box = w.createBody(P2BodyDef(type: .static))
+            w.addShape(box, .box(halfWidth: 1 - radius, halfHeight: 1 - radius, center: .zero, angle: 0, radius: radius))
+            let behind = w.createBody(P2BodyDef(type: .static, position: V2(4, 0)))
+            w.addShape(behind, .circle(0.5))
+            let hit = w.rayCastClosest(from: V2(-1, 0), to: V2(5, 0))
+            XCTAssertEqual(hit?.body, box)
+            XCTAssertEqual(hit?.fraction, 0)
+            XCTAssertEqual(hit?.normal, V2(-1, 0))
+            XCTAssertEqual(w.rayCastClosest(from: .zero, to: V2(5, 0))?.body, behind)
+            XCTAssertNil(w.rayCastClosest(from: V2(-1, 0), to: V2(-5, 0)))
+            XCTAssertNil(w.rayCastClosest(from: V2(-1, 1), to: V2(1, 3)))
+        }
+    }
+
     func testShapeCast() {
         let w = P2World()
         _ = ground(w)

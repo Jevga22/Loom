@@ -3070,7 +3070,7 @@ public final class LoomRuntime {
 
     private func keyExtractor(for target: ListTarget) -> ListKeyExtractor {
         if let ex = listKeyExtractors[target] { return ex }
-        if let fe = boundLists[target]?.values.first {
+        if let fe = boundLists[target]?.values.min(by: { $0.node < $1.node }) {
             let result = ListKeyExtractor.from(node: nodes[Int(fe.node)], exprs: exprs)
             listKeyExtractors[target] = result
             return result
@@ -3764,12 +3764,18 @@ public final class LoomRuntime {
 
     private func performNow(action: Int32, on element: Element?, arguments: [Value]) {
         let act = document.actions[Int(action)]
+        var locals = element.map { Array($0.scope) } ?? []
+        if !dropsArguments(action, on: element) { locals += arguments }
         if act.isAsync {
-            let initialLocals = (element.map { Array($0.scope) } ?? []) + arguments
-            performAsync(action: action, on: element, initialLocals: initialLocals)
+            performAsync(action: action, on: element, initialLocals: locals)
             return
         }
-        runTurn(act.ops, locals: (element.map { Array($0.scope) } ?? []) + arguments)
+        runTurn(act.ops, locals: locals)
+    }
+
+    private func dropsArguments(_ action: Int32, on element: Element?) -> Bool {
+        guard let element, element.storedStyle.onTap == action else { return false }
+        return element.storedStyle.onChange != action && !element.storedStyle.tapPoint
     }
 
     private func runTurn(_ ops: [ActionOp], locals: [Value]) {
@@ -4604,9 +4610,9 @@ public final class LoomRuntime {
                 self = .visibility
             case .alignSelf, .grow, .priority, .maxWidth, .maxHeight,
                  .margin, .marginH, .marginV, .marginTop, .marginBottom, .marginLeading, .marginTrailing,
-                 .width, .height, .maskContent, .pixelSnap, .counter:
+                 .width, .height, .minHeight, .maskContent, .pixelSnap, .counter:
                 if self == .none { self = .placement }
-            case .minWidth, .minHeight:
+            case .minWidth:
                 if element.layoutParentKind != .vstack, self == .none { self = .placement }
             default:
                 break
@@ -7668,6 +7674,7 @@ public final class LoomRuntime {
                     middleRows[j - p] = row
                     let hinted = hasHeightHint(e) && !LazyEdit.same(row.locals[itemSlot], items[j]) ? hintedHeight(e, items[j]) : 0
                     middleHeights[j - p] = hinted > 0 ? hinted : e.rowHeights[i]
+                    if hinted > 0 { row.subtreeNeedsLayout = true }
                 }
             }
         }

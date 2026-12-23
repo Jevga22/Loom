@@ -46,14 +46,16 @@ public final class WindowsPlatform: PlatformServicing {
             WindowsStatusApplication(base: base.application, makeStatusItem: StatusItems(owner: $0, title: ProcessInfo.processInfo.processName).make)
         } ?? base.application
         pasteboard = WindowsPasteboard(Clipboard(owner))
-        workspace = WindowsWorkspace(base: base.workspace)
         #if os(Windows)
+        workspace = WindowsWorkspace(shell: HostShell(), events: WindowsSessionEvents(bus: HostSessionEvents(), deliver: Self.onMain),
+                                     base: base.workspace, deliver: Self.onMain)
         screens = WindowsScreens()
         filePanels = WindowsFilePanels(driver: HostFileDialogs(), deliver: Self.onMain)
         mediaControls = WindowsMediaControls(host: HostMediaControls())
         network = WindowsNetwork(source: HostNetwork())
         sounds = WindowsFeedback(cursorHost: HostSounds(), soundHost: HostSounds())
         #else
+        workspace = base.workspace
         screens = base.screens
         filePanels = base.filePanels
         mediaControls = base.mediaControls
@@ -63,6 +65,15 @@ public final class WindowsPlatform: PlatformServicing {
     }
 
     #if os(Windows)
+    private static var drained = false
+
+    public static func drain() {
+        drained = false
+        DispatchQueue.main.async { drained = true }
+        for _ in 0..<16 where !drained { _ = RunLoop.main.run(mode: .default, before: .distantPast) }
+        if !drained { loom_host_signal() }
+    }
+
     static func onMain(_ work: @escaping () -> Void) {
         DispatchQueue.main.async(execute: work)
         loom_host_signal()

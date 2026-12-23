@@ -204,6 +204,33 @@ final class GLTFImportTests: XCTestCase {
         XCTAssertEqual(simd_length(q), 1, accuracy: 1e-4)
     }
 
+    func testCubicSplineBetweenTwoKeysKeepsItsEasing() throws {
+        var w = triangleWriter()
+        let input = w.floats([0, 2], type: "SCALAR", minMax: true)
+        let eased = w.floats([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0], type: "VEC3")
+        let straight = w.floats([0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 0, 0, 0], type: "VEC3")
+        for (path, output) in [("translation", eased), ("scale", straight)] {
+            w.animations.append([
+                "name": path,
+                "samplers": [["input": input, "output": output, "interpolation": "CUBICSPLINE"]],
+                "channels": [["sampler": 0, "target": ["node": 0, "path": path]]],
+            ])
+        }
+        let clips = try GLTFImporter.payload(from: w.glb()).animations
+        let track = try XCTUnwrap(clips.first?.tracks.first)
+        for step in 0 ... 16 {
+            let time = Float(step) / 8
+            let upper = try XCTUnwrap(track.times.firstIndex { $0 >= time })
+            let lower = max(0, upper - 1)
+            let span = track.times[upper] - track.times[lower]
+            let share = span > 0 ? (time - track.times[lower]) / span : 0
+            let from = track.translations[lower * 3], to = track.translations[upper * 3]
+            let u = time / 2
+            XCTAssertEqual(from + (to - from) * share, 10 * u * u * (3 - 2 * u), accuracy: 0.11, "\(time)")
+        }
+        XCTAssertEqual(clips.last?.tracks.first?.times, [0, 1, 2])
+    }
+
     func testSharedAnimationSamplesKeepJointPathsAndKeyLimits() throws {
         var w = triangleWriter()
         w.nodes = Array(repeating: ["mesh": 0], count: 3)
@@ -383,6 +410,30 @@ final class GLTFImportTests: XCTestCase {
         try assertCardOffsetsSurviveScale(1e-16)
     }
 
+    func testMeshesOfNodesWithZeroBindScaleFollowTheirJoint() throws {
+        for (scale, grown) in [([0.0, 0.0, 0.0], SIMD3<Float>(2, 2, 2)), ([1.0, 0.0, 1.0], SIMD3<Float>(1, 0, 1))] {
+            var w = triangleWriter()
+            let normal = w.floats([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], type: "VEC3")
+            w.meshes = [["primitives": [["attributes": ["POSITION": 0, "NORMAL": normal]]]]]
+            w.nodes = [
+                ["children": [1], "translation": [1, 2, 0], "scale": scale],
+                ["mesh": 0, "translation": [3, 0, 0]],
+            ]
+            let input = w.floats([0, 1], type: "SCALAR")
+            let output = w.floats([Float(scale[0]), Float(scale[1]), Float(scale[2]), grown.x, grown.y, grown.z], type: "VEC3")
+            w.animations = [["samplers": [["input": input, "output": output]], "channels": [["sampler": 0, "target": ["node": 0, "path": "scale"]]]]]
+            let payload = try GLTFImporter.payload(from: w.glb())
+            let mesh = payload.meshes[0]
+            let joint = try XCTUnwrap(payload.skeleton?.joints[Int(mesh.jointIndices[4])])
+            let local = joint.inverseBindMatrix * SIMD4(mesh.positions[3], mesh.positions[4], mesh.positions[5], 1)
+            XCTAssertEqual(mesh.positions[1], 2, "\(scale)")
+            let world = GLTFMath.tqs(joint.bindTranslation, joint.bindRotation, grown) * local
+            XCTAssertEqual(world.x, 1 + 4 * grown.x, accuracy: 1e-5, "\(scale)")
+            XCTAssertEqual(world.y, 2, accuracy: 1e-5, "\(scale)")
+            XCTAssertEqual(Array(mesh.normals[0 ..< 3]), [0, 0, 1], "\(scale)")
+        }
+    }
+
     func testMatrixNodesDecompose() throws {
         var w = triangleWriter()
         let q = simd_quatf(angle: .pi / 2, axis: SIMD3(0, 0, 1))
@@ -394,6 +445,20 @@ final class GLTFImportTests: XCTestCase {
         XCTAssertEqual(p[3], 1, accuracy: 1e-5)
         XCTAssertEqual(p[4], 3, accuracy: 1e-5)
         XCTAssertEqual(p[5], 3, accuracy: 1e-5)
+    }
+
+    func testFlattenedMatrixNodesKeepTheirRotation() throws {
+        let q = simd_quatf(angle: 1.1, axis: simd_normalize(SIMD3<Float>(1, 2, 3)))
+        for scale in [SIMD3<Float>(0, 2, 3), SIMD3(2, 0, 3), SIMD3(2, 3, 0)] {
+            let m = GLTFMath.tqs(SIMD3(1, 2, 3), q.vector, scale)
+            var w = triangleWriter()
+            w.nodes = [["mesh": 0, "matrix": (0 ..< 4).flatMap { c in (0 ..< 4).map { Double(m[c][$0]) } }]]
+            let positions = try GLTFImporter.payload(from: w.glb()).meshes[0].positions
+            let corner = m * SIMD4<Float>(1, 1, 0, 1)
+            XCTAssertEqual(positions[9], corner.x, accuracy: 1e-4, "\(scale)")
+            XCTAssertEqual(positions[10], corner.y, accuracy: 1e-4, "\(scale)")
+            XCTAssertEqual(positions[11], corner.z, accuracy: 1e-4, "\(scale)")
+        }
     }
 
     func testSecondSkinWithDifferentInverseBindDuplicatesJoint() throws {

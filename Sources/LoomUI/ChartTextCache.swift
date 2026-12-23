@@ -84,14 +84,8 @@ enum ChartTextCache {
         let space: CGColorSpace
     }
 
-    struct WidthKey: Hashable {
-        let text: String
-        let sizeTenths: Int
-        let weightRaw: Int
-    }
-
     private static var images: [Key: (image: CGImage, size: CGSize)] = [:]
-    private static var widths: [WidthKey: CGFloat] = [:]
+    private static var widths: [ChartTextWidthKey: CGFloat] = [:]
 
     static func font(size: CGFloat, weight: LoomFontWeight, rounded: Bool = false) -> LoomFont {
         let base = LoomFont.systemFont(ofSize: size, weight: weight)
@@ -103,15 +97,15 @@ enum ChartTextCache {
 
     private static func weightCode(_ weight: LoomFontWeight) -> Int {
         switch weight {
-        case .medium: return 1
-        case .semibold: return 2
-        case .bold: return 3
-        default: return 0
+        case .medium: return ChartFontWeightCode.medium.rawValue
+        case .semibold: return ChartFontWeightCode.semibold.rawValue
+        case .bold: return ChartFontWeightCode.bold.rawValue
+        default: return ChartFontWeightCode.regular.rawValue
         }
     }
 
     static func measureWidth(_ text: String, size: CGFloat, weight: LoomFontWeight) -> CGFloat {
-        let wk = WidthKey(text: text, sizeTenths: Int((size * 10).rounded()), weightRaw: weightCode(weight))
+        let wk = ChartTextWidthKey(text: text, size: size, weightRaw: weightCode(weight))
         if let hit = widths[wk] { return hit }
         let f = font(size: size, weight: weight)
         let line = LoomCoreTextBackend.line(text, font: f)

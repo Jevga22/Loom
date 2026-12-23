@@ -95,6 +95,34 @@ final class LoadMoreTrackerTests: XCTestCase {
         XCTAssertEqual(pages(), [])
     }
 
+    func testOnlyTheShownViewThatFitsAlternativeLoadsPages() throws {
+        let document = try LoomCompiler.compile("""
+        state rows = 2
+        ViewThatFits {
+            HStack(spacing: 0) {
+                ScrollView {
+                    VStack { for i in range(rows) key i { Text("Row") } }
+                }.frame(width: 300).loadMore(token: rows)
+                Text("Details")
+            }
+            ScrollView {
+                VStack { for i in range(rows) key i { Text("Row") } }
+            }.loadMore(token: rows)
+        }
+        """)
+        for width in [240, 500] {
+            let session = LoomLayoutSession(document: document, measurer: FixedMeasurer())
+            let tracker = LoomLoadMoreTracker()
+            for rows in 2...4 {
+                session.runtime.set("rows", .int(rows))
+                _ = session.layout(in: CGSize(width: width, height: 200))
+                var requested: [String] = []
+                tracker.check(session.runtime) { requested.append($0) }
+                XCTAssertEqual(requested, ["list"], "width \(width), rows \(rows)")
+            }
+        }
+    }
+
     func testScrollViewModifierPagesAgainForANewTokenWhileThereIsMore() throws {
         let document = try LoomCompiler.compile("""
         state rows = 2

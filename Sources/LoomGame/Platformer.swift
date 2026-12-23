@@ -237,7 +237,8 @@ public enum LoomPlatformer {
         }
         if vy >= 0 {
             let fall = max(0, rise)
-            let snap: Float = wasGrounded && !s.jumped && s.drop <= 0 ? t.snap : 0
+            let roundingMargin = max(t.skin * 0.1, 1e-6)
+            let snap: Float = s.grounded ? max(t.snap, t.skin) + roundingMargin : 0
             let probe = SIMD2<Float>(0, fall + snap + supportReach)
             let hit = world.cast(halfSize: halfSize, from: p, by: probe, oneWay: s.drop <= 0)
             if let hit, walkable(hit.normal, t) {

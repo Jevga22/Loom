@@ -56,4 +56,15 @@ final class BaselineRelayoutTests: XCTestCase {
 
         XCTAssertEqual(incremental, expected)
     }
+
+    func testColumnsBelowABaselineAreNotMeasuredAgainAtTheSameSize() throws {
+        func measurements(align: String) throws -> Int {
+            let row = "HStack(align: .\(align)) { VStack { VStack { VStack { Text(\"one\"); Text(\"two\") }; Text(\"three\") }; Text(\"four\") }; Text(\"five\") }"
+            let document = try LoomCompiler.compile("VStack {\n\(Array(repeating: row, count: 20).joined(separator: "\n"))\n}")
+            let engine = LayoutEngine(measurer: RelayoutFuzzTests.Measurer())
+            engine.layout(LoomRuntime(document: document).root, in: CGSize(width: 320, height: 800))
+            return engine.measureCount
+        }
+        XCTAssertLessThanOrEqual(try measurements(align: "firstBaseline"), 2 * (try measurements(align: "center")))
+    }
 }

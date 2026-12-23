@@ -372,6 +372,7 @@ struct Codegen {
     var pendingCPSActions: [CPSWorkItem] = []
     var generatedActionCount = 0
     var asyncTempCounter = 0
+    var loweredExpressions: [String: ExprAST] = [:]
     var foldable: [Int32: Bool] = [:]
     private var jsonSchemas: [String: Value] = [:]
     var resources: ((String) -> String?)?
@@ -885,11 +886,14 @@ struct Codegen {
     }
 
     static let inputKinds: Set<NodeKind> = [.textField, .searchField, .tokenField, .codeField]
-    static let fieldModifiers: Set<String> = ["id", "onChange", "onFocus"]
+
+    static func isFieldEvent(_ m: Modifier) -> Bool {
+        m.name == "onFocus" || m.name == "onChange" && !m.args.contains { $0.label == "of" }
+    }
 
     func onlyField(below target: Int32, locals: Int32, modifiers: ArraySlice<Modifier>) -> (index: Int32, locals: Int32)? {
         guard !Self.inputKinds.contains(nodes[Int(target)].kind),
-              modifiers.contains(where: { $0.name == "onChange" || $0.name == "onFocus" }) else { return nil }
+              modifiers.contains(where: Self.isFieldEvent) else { return nil }
         var found: [(index: Int32, locals: Int32)] = []
         var repeated = false
         func visit(_ index: Int32, _ active: Int32, inLoop: Bool) {
@@ -1479,7 +1483,7 @@ struct Codegen {
                 return inner
             }
             for m in modifiers[..<split] {
-                if var routed = fieldNode, let fieldScope, Codegen.fieldModifiers.contains(m.name) {
+                if var routed = fieldNode, let fieldScope, m.name == "id" || Codegen.isFieldEvent(m) {
                     try modifier(m, props: &routed.props, scope: fieldScope)
                     fieldNode = routed
                     continue

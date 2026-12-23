@@ -297,7 +297,7 @@ extension Codegen {
             }
         }
         let actual = typeOf(expression, scope)
-        guard compatible(actual, with: expected) else { throw error("expected \(expected), got \(actual.description(beside: expected))", loc) }
+        guard passes(actual, as: expected) else { throw error("expected \(expected), got \(actual.description(beside: expected))", loc) }
     }
 
     static func projects(_ expression: ExprAST) -> Bool {
@@ -328,6 +328,19 @@ extension Codegen {
         case (.named("int"), .named("double")), (.named("int"), .named("number")), (.named("double"), .named("number")): return true
         case let (.list(a), .list(b)), let (.optional(a), .optional(b)): return compatible(a, with: b)
         case let (.dictionary(ak, av), .dictionary(bk, bv)): return compatible(ak, with: bk) && compatible(av, with: bv)
+        default: return false
+        }
+    }
+
+    private func passes(_ actual: LoomType, as expected: LoomType) -> Bool {
+        if compatible(actual, with: expected) { return true }
+        switch (canonical(actual), canonical(expected)) {
+        case let (.list(a), .list(b)), let (.optional(a), .optional(b)): return passes(a, as: b)
+        case let (.dictionary(ak, av), .dictionary(bk, bv)): return compatible(ak, with: bk) && passes(av, as: bv)
+        case let (.named("record"), .dictionary(key, _)), let (.dictionary(key, _), .named("record")): return compatible(.named("string"), with: key)
+        case let (.named("record"), .named(name)), let (.named(name), .named("record")):
+            guard case .record? = declaration(.named(name)) else { return false }
+            return true
         default: return false
         }
     }
@@ -462,7 +475,9 @@ extension Codegen {
         case let (.dictionary(ak, av), .dictionary(bk, bv)):
             guard let key = commonType(ak, bk), let value = commonType(av, bv) else { return nil }
             return .dictionary(key, value)
-        default: return nil
+        default:
+            if compatible(a, with: b) { return b }
+            return compatible(b, with: a) ? a : nil
         }
     }
 

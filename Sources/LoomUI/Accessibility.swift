@@ -448,7 +448,7 @@ extension LoomView {
             return LoomAccessibilityInfo(role: role, label: explicitLabel.isEmpty ? e.style.placeholder : explicitLabel, value: titles.joined(separator: ", "), help: explicitHelp, enabled: enabled)
         case .segments:
             let titles = LoomSegmentOption.read(e.style.steps).map(\.title)
-            let i = Int(exactly: e.style.value.rounded(.towardZero)).flatMap { titles.indices.contains($0) ? $0 : nil }
+            let i = LoomSegmentSelection.exactIndex(of: e.style.value, count: titles.count)
             return LoomAccessibilityInfo(role: role, label: explicitLabel, value: i.map { titles[$0] }, help: explicitHelp, enabled: enabled)
         case .chart:
             let opts = ChartOptions.parse(e.style.chartOptions)

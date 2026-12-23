@@ -231,8 +231,9 @@ final class LinkScannerTests: XCTestCase {
     func testKeycapEmojiAreNotHashtags() {
         XCTAssertEqual(detected("Press #️⃣ now", hashtags: true), [])
         XCTAssertEqual(detected("Press *️⃣ or 5️⃣", hashtags: true), [])
-        XCTAssertEqual(detected("Use #tag\u{fe0f}\u{20e3} now", hashtags: true), ["#tag"])
+        XCTAssertEqual(detected("Use #tag\u{fe0f}\u{20e3} now", hashtags: true), ["#tag\u{fe0f}\u{20e3}"])
         XCTAssertEqual(detected("Use #cafe\u{301} now", hashtags: true), ["#cafe\u{301}"])
+        XCTAssertEqual(detected("Use #葛\u{e0100}城 now", hashtags: true), ["#葛\u{e0100}城"])
     }
 
     func testLinkRunsSplitTextAroundLinks() {

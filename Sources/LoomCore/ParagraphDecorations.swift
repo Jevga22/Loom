@@ -37,7 +37,7 @@ struct LoomParagraphDecorations {
         let lower = floor(line.line.caret(at: range.location).primary)
         var upper = ceil(line.line.caret(at: NSMaxRange(range)).primary)
         if line.isLastAllowedLine {
-            if lower > 0, upper == 0 { upper = line.frame.width }
+            if lower > 0, upper == 0, !Self.runsLeft(range, from: lower, in: line.line) { upper = line.frame.width }
             let visibleIndex = line.line.character(at: CGPoint(x: lower, y: line.frame.minY))
             if lower == 0, !NSLocationInRange(visibleIndex, range) { return }
         }
@@ -75,6 +75,10 @@ struct LoomParagraphDecorations {
         let height = metrics.ascent + metrics.descent
         let rect = CGRect(x: min(left, right) + 1, y: floor(metrics.descent - height), width: width, height: ceil(height))
         return rect.insetBy(dx: -2, dy: -2)
+    }
+
+    private static func runsLeft(_ range: NSRange, from start: CGFloat, in line: LoomShapedLine) -> Bool {
+        line.glyphExtent(of: range).map { $0.minX + $0.maxX < start * 2 } ?? false
     }
 
     private static func takesColorFromContext(_ line: LoomShapedLine, before start: Int) -> Bool {

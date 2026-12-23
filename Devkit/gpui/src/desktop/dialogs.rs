@@ -51,7 +51,7 @@ fn is_cancelled(id: u32) -> bool {
     lock().as_ref().and_then(|dialogs| dialogs.get(&id).copied()).unwrap_or(true)
 }
 
-fn emit(event: Event, id: u32, kind: u32, text: &str) -> bool {
+pub(super) fn emit(event: Event, id: u32, kind: u32, text: &str) -> bool {
     char_p::Box::try_from(text.to_owned()).map(|text| event(id, kind, text.as_ref().into())).is_ok()
 }
 

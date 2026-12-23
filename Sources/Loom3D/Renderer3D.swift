@@ -58,6 +58,29 @@ final class GPUSkinnedMesh {
     }
 }
 
+final class ParticleHeightTexture3D {
+    let field = ParticleHeights3D()
+    private(set) var texture: MTLTexture?
+    private var uploaded = false
+
+    func update(scene: Scene3DModel, center: SIMD2<Float>, extent: Float, device: MTLDevice) -> MTLTexture? {
+        let side = ParticleHeights3D.side
+        if field.update(scene: scene, center: center, extent: extent) { uploaded = false }
+        if texture == nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: side, height: side, mipmapped: false)
+            d.usage = .shaderRead
+            d.storageMode = .managed
+            texture = device.makeTexture(descriptor: d)
+            uploaded = false
+        }
+        if !uploaded, let texture {
+            texture.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, withBytes: field.heights, bytesPerRow: side * 4)
+            uploaded = true
+        }
+        return texture
+    }
+}
+
 struct Instance3D {
     var m: M4
     var color: UInt32
@@ -1812,7 +1835,7 @@ final class SceneRenderer {
     var relaysDrawables = false
     private(set) var drawablePending = false
     private var dustCards: [GrassCard] = []
-    private let particleHeights = ParticleHeights3D()
+    private let particleHeights = ParticleHeightTexture3D()
     private var glyphBuffer: MTLBuffer?
     private var glyphBufferVersion = -1
     private var extraAtlas: GlyphAtlas3D?
@@ -2496,7 +2519,7 @@ final class SceneRenderer {
                     guard count > 0 else { continue }
                     budget -= count
                     let centre = (spec.followCamera ? target : n.worldPosition) + spec.at
-                    var gpu = ParticlesGPU(spec, count: count, centre: centre, windVelocity: scene.sceneWindVelocity * scene.gust, heights: spec.collide && heights != nil ? particleHeights : nil)
+                    var gpu = ParticlesGPU(spec, count: count, centre: centre, windVelocity: scene.sceneWindVelocity * scene.gust, heights: spec.collide && heights != nil ? particleHeights.field : nil)
                     enc.setVertexBytes(&gpu, length: MemoryLayout<ParticlesGPU>.stride, index: 1)
                     if let tex = heights ?? metal.blankHeights { enc.setVertexTexture(tex, index: 0) }
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count + (spec.hasSplashes ? count * spec.splashCount : 0))

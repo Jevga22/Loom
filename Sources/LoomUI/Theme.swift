@@ -95,10 +95,8 @@ public struct LoomFontFamily: Hashable {
 
     public init(id: String, postScriptName: String, styles: [(LoomFontWeight, String)]) {
         self.init(id: id, font: { size, weight, italic in
-            let face = styles.last(where: { $0.0 <= weight })?.1 ?? "Regular"
-            let suffix = italic ? (face == "Regular" ? "" : face) + "Italic" : face
-            let name = suffix.isEmpty ? postScriptName : postScriptName + "-" + suffix
-            return LoomFont.named(name, size: size) ?? Self.system.font(size, weight: weight, italic: italic)
+            LoomFont.named(LoomThemeFonts.faceName(postScriptName, styles: styles, weight: weight, italic: italic), size: size)
+                ?? Self.system.font(size, weight: weight, italic: italic)
         })
     }
 
@@ -173,7 +171,7 @@ public struct LoomTheme {
 
     public init(colors: [String: CGColor], fontSizes: [String: (CGFloat, String)]? = nil, isDark: Bool, images: ((String) -> CGImage?)? = nil) {
         self.colors = colors
-        self.fontSizes = fontSizes ?? LoomTheme.baseFonts
+        self.fontSizes = fontSizes ?? LoomThemeFonts.styles
         self.isDark = isDark
         self.images = images
         self.identity = LoomTheme.identity(colors, self.fontSizes, [:], isDark, nil, nil)
@@ -237,18 +235,13 @@ public struct LoomTheme {
         CGColor.loomSRGB(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255, blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
     }
 
-    static let baseFonts: [String: (CGFloat, String)] = [
-        "largeTitle": (26, "bold"), "title": (20, "semibold"), "title2": (17, "semibold"), "headline": (15, "semibold"),
-        "body": (13, "regular"), "callout": (12, "regular"), "subheadline": (12, "regular"), "caption": (11, "regular"), "footnote": (10, "regular"),
-    ]
-
     public static let light = LoomTheme(colors: [
         "text": rgb(0x000000), "secondary": rgb(0x8e8e93), "muted": rgb(0x6e6e73), "accent": rgb(0x2481cc), "accentText": rgb(0xffffff),
         "background": rgb(0xffffff), "groupedBackground": rgb(0xf4f4f5), "surface": rgb(0xf4f4f5), "card": rgb(0xffffff), "separator": rgb(0xe3e3e8),
         "red": rgb(0xff3b30), "green": rgb(0x34c759), "orange": rgb(0xff9500), "blue": rgb(0x007aff), "yellow": rgb(0xffcc00),
         "purple": rgb(0xaf52de), "pink": rgb(0xff2d55), "gray": rgb(0x8e8e93), "teal": rgb(0x30b0c7), "indigo": rgb(0x5856d6),
         "white": rgb(0xffffff), "black": rgb(0x000000), "clear": rgb(0, 0), "track": rgb(0xe5e5ea), "overlay": rgb(0x000000, 0.4),
-    ].merging(systemColors(dark: false)) { $1 }, fontSizes: baseFonts, isDark: false)
+    ].merging(systemColors(dark: false)) { $1 }, isDark: false)
 
     public static let dark = LoomTheme(colors: [
         "text": rgb(0xffffff), "secondary": rgb(0x8e8e93), "muted": rgb(0x98989d), "accent": rgb(0x3e88f7), "accentText": rgb(0xffffff),
@@ -256,7 +249,7 @@ public struct LoomTheme {
         "red": rgb(0xff453a), "green": rgb(0x30d158), "orange": rgb(0xff9f0a), "blue": rgb(0x0a84ff), "yellow": rgb(0xffd60a),
         "purple": rgb(0xbf5af2), "pink": rgb(0xff375f), "gray": rgb(0x8e8e93), "teal": rgb(0x40c8e0), "indigo": rgb(0x5e5ce6),
         "white": rgb(0xffffff), "black": rgb(0x000000), "clear": rgb(0, 0), "track": rgb(0x3a3a3c), "overlay": rgb(0x000000, 0.6),
-    ].merging(systemColors(dark: true)) { $1 }, fontSizes: baseFonts, isDark: true)
+    ].merging(systemColors(dark: true)) { $1 }, isDark: true)
 
     public func color(_ ref: ColorRef?, default d: String) -> CGColor {
         guard let ref = ref else { return colors[d] ?? LoomTheme.rgb(0) }
@@ -352,17 +345,7 @@ public struct LoomTheme {
     static var shades: [ShadeKey: CGColor] = [:]
 
     static func weight(_ name: String) -> LoomFontWeight {
-        switch name {
-        case "ultraLight": return .ultraLight
-        case "thin": return .thin
-        case "light": return .light
-        case "medium": return .medium
-        case "semibold": return .semibold
-        case "bold": return .bold
-        case "heavy": return .heavy
-        case "black": return .black
-        default: return .regular
-        }
+        LoomTextMeasure.fontWeight(name)
     }
 
     public mutating func setNativeRichTruncationInk(_ ink: CGColor, for style: String) {
@@ -379,29 +362,22 @@ public struct LoomTheme {
     }
 
     func nativeFont(_ spec: FontSpec) -> LoomFont? {
-        guard let style = spec.style, spec.digits != true, spec.monospaced != true, spec.designName == nil, spec.featureSet == 0 else { return nil }
-        let variant = spec.weight.flatMap { nativeFonts["\(style).\($0)"] }
-        if let variant, spec.size.map({ $0 == variant.pointSize }) ?? true { return variant }
-        guard let font = nativeFonts[style], spec.size.map({ $0 == font.pointSize }) ?? true else { return nil }
-        return font
+        LoomThemeFonts.native(for: spec, in: nativeFonts) { $0.pointSize }
     }
 
     public func font(_ spec: FontSpec) -> LoomFont {
         if let nativeFont = nativeFont(spec) { return nativeFont }
-        let base = fontSizes[spec.style ?? "body"] ?? fontSizes["body"]!
-        let size = max(1, min(200, spec.size ?? base.0))
-        let weight = LoomTheme.weight(spec.weight ?? base.1)
+        let style = LoomThemeFonts.style(for: spec, in: fontSizes)
+        let size = style.size
+        let weight = LoomTheme.weight(style.weight)
         let font: LoomFont
-        if spec.digits == true {
-            font = fontFamily?.digits(size, weight: weight) ?? LoomFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
-        } else if spec.monospaced == true {
-            font = LoomFont.monospacedSystemFont(ofSize: size, weight: weight)
-        } else if spec.designName == "app" {
-            font = LoomTextMetrics.hostFont(size: size, weight: weight) ?? LoomFont.systemFont(ofSize: size, weight: weight)
-        } else {
-            font = fontFamily?.font(size, weight: weight) ?? LoomFont.systemFont(ofSize: size, weight: weight)
+        switch LoomThemeFonts.source(of: spec) {
+        case .digits: font = fontFamily?.digits(size, weight: weight) ?? LoomFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        case .monospaced: font = LoomFont.monospacedSystemFont(ofSize: size, weight: weight)
+        case .host: font = LoomTextMetrics.hostFont(size: size, weight: weight) ?? LoomFont.systemFont(ofSize: size, weight: weight)
+        case .family: font = fontFamily?.font(size, weight: weight) ?? LoomFont.systemFont(ofSize: size, weight: weight)
         }
-        let designed = spec.designName.flatMap { $0 == "app" ? nil : font.designed($0, size: size) } ?? font
+        let designed = LoomThemeFonts.design(of: spec).map { font.designed($0, size: size) } ?? font
         guard let features = spec.features else { return designed }
         return designed.featured(features, size: size)
     }

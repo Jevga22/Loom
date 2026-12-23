@@ -1,31 +1,6 @@
 import AppKit
 import LoomCore
 
-struct LoomSegmentOption {
-    let id: String
-    let title: String
-    let icons: [String]
-
-    static func read(_ value: Value) -> [LoomSegmentOption] {
-        let values: [Value] = value.asList ?? []
-        return values.enumerated().map { index, option in
-            if case let .record(fields) = option,
-               let id = fields["id"]?.asString, let title = fields["title"]?.asString {
-                return LoomSegmentOption(id: id, title: title, icons: icons(fields))
-            }
-            return LoomSegmentOption(id: String(index), title: option.text, icons: [])
-        }
-    }
-
-    private static func icons(_ fields: LoomRecord) -> [String] {
-        if let list = fields["icons"]?.asList {
-            return list.compactMap { $0.asString }.filter { !$0.isEmpty }
-        }
-        guard let icon = fields["icon"]?.asString, !icon.isEmpty else { return [] }
-        return [icon]
-    }
-}
-
 extension SegmentsLayer {
     func accessibilityItems(view: LoomView, element: Element, parent: AnyObject) -> [LoomSegmentAccessibilityItem] {
         let options = LoomSegmentOption.read(element.style.steps)

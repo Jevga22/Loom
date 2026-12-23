@@ -108,6 +108,19 @@ struct GPUIPath: Equatable {
     var dashes: [Float] = []
 }
 
+struct GPUIRing: Equatable {
+    struct Arc: Equatable {
+        var start: Float
+        var length: Float
+    }
+    var rect: CGRect
+    var radius: Float
+    var width: Float
+    var top: UInt32
+    var bottom: UInt32
+    var arcs: [Arc]
+}
+
 struct GPUIGlassLook: Equatable {
     var blur: Float = 0
     var chroma: Float = 1
@@ -155,6 +168,7 @@ enum GPUIItem: Equatable {
     case gradient(GPUIGradient)
     case image(GPUIImage)
     case path(GPUIPath)
+    case ring(GPUIRing)
     case text(GPUITextRun)
     case pushClip(CGRect, GPUIRadii)
     case popClip
@@ -334,7 +348,7 @@ private struct GPUIDisplayListWriter {
         case registerGlyph, releaseGlyph, registerText, releaseText, text, registerColorGlyph
         case keep = 32
         case radialGradient = 64, sweepGradient, beginMask, maskContent, endMask
-        case backdrop, beginShadow, endShadow, pushBlend, popBlend, pushLayer, popLayer
+        case backdrop, beginShadow, endShadow, pushBlend, popBlend, pushLayer, popLayer, ring
     }
 
     private var words = ContiguousArray<UInt32>()
@@ -511,6 +525,18 @@ private struct GPUIDisplayListWriter {
             scalar(path.dashPhase)
             word(UInt32(path.dashes.count))
             for dash in path.dashes { scalar(dash) }
+        case let .ring(ring):
+            record(.ring, 36 + ring.arcs.count * 8)
+            rect(ring.rect)
+            scalar(ring.radius)
+            scalar(ring.width)
+            word(ring.top)
+            word(ring.bottom)
+            word(UInt32(ring.arcs.count))
+            for arc in ring.arcs {
+                scalar(arc.start)
+                scalar(arc.length)
+            }
         case let .text(run):
             record(.text, 44)
             resource(run.resource)

@@ -1,13 +1,13 @@
-import AppKit
 import LoomCore
+import LoomGeometry
 
 public enum LoomRaster {
-    static func capture(_ layer: CALayer, size: CGSize, scale: CGFloat, flipped: Bool, pixelLimit: Int = LoomRuntimeLimits.bitmapPixels) -> CGImage? {
+    static func capture(size: CGSize, scale: CGFloat, flipped: Bool, pixelLimit: Int = LoomRuntimeLimits.bitmapPixels, render: (CGContext) -> Void) -> CGImage? {
         guard let pixels = LoomRuntimeLimits.bitmap(width: size.width, height: size.height, scale: scale),
               let rect = LoomRasterPolicy.captureRect(pixelWidth: pixels.width, pixelHeight: pixels.height, limit: pixelLimit) else { return nil }
         return image(in: rect, scale: 1, flipped: flipped, space: LoomRasterSpace.sRGB) { context in
             context.scaleBy(x: scale, y: scale)
-            layer.render(in: context)
+            render(context)
         }
     }
 

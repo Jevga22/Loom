@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import LoomCompiler
 import LoomCore
 @testable import LoomUI
 
@@ -69,6 +70,20 @@ final class IconCatalogTests: XCTestCase {
         }
         XCTAssertThrowsError(try LoomIconCatalog(bytes: [])) {
             XCTAssertTrue($0 is LoomVectorTable.FormatError)
+        }
+    }
+
+    func testSkinChainCompilesToALoadableCatalogOrReportsTheIconLimit() throws {
+        let max = LoomVectorTable.maxIconSetEntries
+        let square = #"<svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg>"#
+        let parent = LoomSkinIcons.Layer(id: "parent", official: true, icons: Dictionary(uniqueKeysWithValues: (0..<max).map { ("icon\($0)", square) }))
+        func chain(_ childIcons: [String: String]) -> [LoomSkinIcons.Layer] {
+            [parent, LoomSkinIcons.Layer(id: "child", official: false, icons: childIcons)]
+        }
+        let table = try XCTUnwrap(LoomSkinIcons.compile(chain(["icon0": square, "broken": "<svg"])).table)
+        XCTAssertEqual(try LoomIconCatalog(bytes: table).names.count, max)
+        XCTAssertThrowsError(try LoomSkinIcons.compile(chain(["one-more": square]))) {
+            XCTAssertEqual(($0 as? LoomSkinIcons.Failure)?.description, "Use at most \(max) icons in the skin and its parents together.")
         }
     }
 

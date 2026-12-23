@@ -1194,6 +1194,14 @@ final class GPUIMirror {
         let target = node.space.rect(overflow(of: node.state, in: node.bounds) ?? Self.placed(drawing.size, drawing.gravity, in: node.bounds))
         if let text = drawing.value as? GPUIText {
             emit(text, in: target, node.space.clip)
+        } else if let drawn = drawing.value as? GPUIRingDrawing {
+            include(target)
+            guard target.intersects(node.space.clip) else { return }
+            var ring = drawn.ring
+            ring.rect = target
+            ring.radius *= Float(node.space.scale)
+            ring.width *= Float(node.space.scale)
+            items.append(.ring(ring))
         } else if let scene = drawing.value as? GPUIFlatScene {
             let clip = node.space.clip.intersection(target)
             guard !clip.isEmpty else { return include(target) }

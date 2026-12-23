@@ -238,9 +238,6 @@ final class StoryRingLayer: LoomLayer {
 
     override var rasterSpace: CGColorSpace {
         didSet {
-            #if (DEBUG || LOOM_BENCH) && os(macOS)
-            (colorLayer as? LoomGPUIOverlay)?.rendersInSRGB = rasterSpace === LoomRasterSpace.sRGB
-            #endif
             if rasterSpace !== oldValue, let model { showRing(model.drawing) }
         }
     }
@@ -309,7 +306,6 @@ final class StoryRingLayer: LoomLayer {
         if LoomGPUIOverlay.enabled {
             let overlay = colorLayer as? LoomGPUIOverlay ?? LoomGPUIOverlay()
             if colorLayer == nil {
-                overlay.rendersInSRGB = rasterSpace === LoomRasterSpace.sRGB
                 overlay.opacity = 0
                 colorLayer = overlay
                 addSublayer(overlay)
@@ -320,8 +316,12 @@ final class StoryRingLayer: LoomLayer {
             return
         }
         let current = colorLayer as? LoomCAGradient
+        let replaced = current == nil ? colorLayer : nil
+        defer { replaced?.removeFromSuperlayer() }
+        let opacity = replaced?.opacity ?? 0
         #else
         let current = colorLayer
+        let opacity: Float = 0
         #endif
         let colorLayer: LoomCAGradient
         if let current {
@@ -332,7 +332,7 @@ final class StoryRingLayer: LoomLayer {
         } else {
             colorLayer = LoomCAGradient()
             colorLayer.anchorPoint = .zero
-            colorLayer.opacity = 0
+            colorLayer.opacity = opacity
             colorLayer.apply(.init(start: .zero, end: .init(x: 0, y: 1), colors: m.progressColors))
             self.colorLayer = colorLayer
             addSublayer(colorLayer)

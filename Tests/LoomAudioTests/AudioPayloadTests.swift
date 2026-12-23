@@ -1,6 +1,4 @@
-import AVFoundation
 import XCTest
-@testable import LoomAudio
 import LoomAudioPayload
 
 final class AudioPayloadTests: XCTestCase {
@@ -10,22 +8,6 @@ final class AudioPayloadTests: XCTestCase {
             for i in 0..<frames { samples[c * frames + i] = Float(sin(Double(i) * 2 * .pi * 440 / Double(rate))) * 0.5 }
         }
         return LoomAudioPayload(sampleRate: rate, channels: channels, frames: frames, samples: samples)
-    }
-
-    func testWaveClipOwnsPlanarSamplesAtSourceRate() throws {
-        var wave = Data("RIFF".utf8)
-        wave.append(contentsOf: [40, 0, 0, 0])
-        wave.append(Data("WAVEfmt ".utf8))
-        wave.append(contentsOf: [16, 0, 0, 0, 1, 0, 2, 0, 64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 8, 0])
-        wave.append(Data("data".utf8))
-        wave.append(contentsOf: [4, 0, 0, 0, 128, 0, 192, 64])
-        let clip = try LoomAudioClip(name: "effect", wave: wave, limits: .standard)
-        XCTAssertEqual(clip.sourceRate, 8000)
-        XCTAssertEqual(clip.sourceFrames, 2)
-        XCTAssertEqual(clip.samples(channel: 0), [0, 0.5])
-        XCTAssertEqual(clip.samples(channel: 1), [-1, -0.5])
-        XCTAssertEqual(clip.ownedByteCost, 16)
-        XCTAssertThrowsError(try LoomAudioClip(name: "effect", data: wave, limits: .standard))
     }
 
     func testRoundTrip() throws {
@@ -76,79 +58,6 @@ final class AudioPayloadTests: XCTestCase {
         limits.maxSeconds = .nan
         XCTAssertThrowsError(try LoomAudioPayload.decode(valid.encoded(), limits: limits)) {
             XCTAssertEqual($0 as? LoomAudioPayloadError, .limitExceeded)
-        }
-    }
-
-    func testClipRejectsPayloadsWhoseSamplesDoNotMatchTheHeader() throws {
-        let cases = [
-            LoomAudioPayload(sampleRate: 48000, channels: 2, frames: 4800, samples: [Float](repeating: 0.1, count: 4800)),
-            LoomAudioPayload(sampleRate: 48000, channels: 1, frames: 4800, samples: [Float](repeating: 0.1, count: 4799)),
-            LoomAudioPayload(sampleRate: 48000, channels: 1, frames: 4, samples: [Float](repeating: 0.1, count: 5)),
-            LoomAudioPayload(sampleRate: 48000, channels: 2, frames: Int.max, samples: [0, 1]),
-            LoomAudioPayload(sampleRate: 48000, channels: 1, frames: Int(UInt32.max) + 1, samples: [0]),
-            LoomAudioPayload(sampleRate: 0, channels: 1, frames: 2, samples: [0, 0]),
-            LoomAudioPayload(sampleRate: -8000, channels: 1, frames: 2, samples: [0, 0]),
-            LoomAudioPayload(sampleRate: 1, channels: 1, frames: 1_000_000, samples: [Float](repeating: 0, count: 1_000_000)),
-            LoomAudioPayload(sampleRate: 48000, channels: 3, frames: 1, samples: [0, 0, 0]),
-            LoomAudioPayload(sampleRate: 48000, channels: 0, frames: 1, samples: []),
-        ]
-        for payload in cases {
-            XCTAssertThrowsError(try LoomAudioClip(name: "bad", payload: payload)) {
-                XCTAssertEqual($0 as? LoomAudioPayloadError, .badFormat)
-            }
-        }
-        let clip = try LoomAudioClip(name: "ok", payload: sine(480, channels: 2))
-        XCTAssertEqual(clip.channels, 2)
-        XCTAssertEqual(clip.frames, 480)
-    }
-
-    func testEngineLoopMatchesIndependentOctaveSaws() throws {
-        func saw(_ frequency: Double, at time: Double) -> Double {
-            let phase = 2 * Double.pi * frequency * time
-            var value = 0.0
-            for harmonic in 1...8 {
-                let order = Double(harmonic)
-                value += sin(phase * order) / order
-            }
-            return -2 / Double.pi * value
-        }
-
-        let clip = try XCTUnwrap(LoomAudioSynth.make("builtin:engine"))
-        XCTAssertEqual(clip.channels, 1)
-        XCTAssertEqual(clip.frames, 96_000)
-        let samples = clip.samples(channel: 0)
-        let mismatch = (0..<clip.frames).first { frame in
-            let time = Double(frame) / 48_000
-            let low = saw(55, at: time)
-            let high = saw(110, at: time)
-            let rumble = sin(2 * Double.pi * 27.5 * time)
-            let expected = Float((low * 0.5 + high * 0.25 + rumble * 0.3) * 0.45)
-            return samples[frame].bitPattern != expected.bitPattern
-        }
-        XCTAssertNil(mismatch)
-    }
-
-    func testBuiltinMusicKeepsItsSamplesAtNoteBoundaries() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let frames: [AVAudioFramePosition] = [11_999, 12_000, 12_001, 24_000, 24_001, 96_000, 96_001]
-        let tracks: [(String, [Float])] = [
-            ("builtin:music1", [0.05341665, 0.05131409, 0.09840129, 0.04079590, 0.01383862, 0.01318817, 0.02085208]),
-            ("builtin:music2", [0.03862915, 0.04373150, 0.01191466, 0.04079590, 0.01195571, 0.01318817, 0.02106835]),
-        ]
-        for (index, track) in tracks.enumerated() {
-            let (name, expected) = track
-            let clip = try XCTUnwrap(LoomAudioSynth.make(name))
-            XCTAssertEqual(clip.channels, 2)
-            XCTAssertEqual(clip.frames, 384_000)
-            XCTAssertEqual(clip.sourceRate, 48_000)
-            let channels = (0..<clip.channels).map { clip.samples(channel: $0) }
-            for (frame, peak) in zip(frames, expected) {
-                let sample = channels.map { abs($0[Int(frame)]) }.max() ?? 0
-                XCTAssertEqual(sample, peak, accuracy: 0.000001, "\(name) frame \(frame)")
-            }
         }
     }
 

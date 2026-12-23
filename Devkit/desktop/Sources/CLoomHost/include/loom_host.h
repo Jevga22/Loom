@@ -135,7 +135,12 @@ void loom_notify_icon_item(uint32_t depth, uint32_t command, uint32_t flags, con
 bool loom_notify_icon_add(uint32_t id);
 bool loom_notify_icon_modify(uint32_t id);
 void loom_notify_icon_remove(uint32_t id);
+void loom_workspace_observe(void (*_Nonnull sleeping)(bool sleeping));
 bool loom_workspace_reveal(const char *_Nonnull folder, const char *_Nonnull paths);
+bool loom_workspace_open(const char *_Nonnull path);
+bool loom_workspace_visit(const char *_Nonnull link, const char *_Nonnull program);
+void loom_workspace_program(const char *_Nonnull scheme, void (*_Nonnull found)(const char *_Nonnull program));
+bool loom_workspace_recycle(uint32_t id, const char *_Nonnull paths, void (*_Nonnull event)(uint32_t id, uint32_t kind, const char *_Nonnull text));
 void loom_input_observe(void (*_Nonnull received)(void));
 int64_t loom_idle_last_input(void);
 uint64_t loom_idle_ticks(void);

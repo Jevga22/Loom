@@ -16,6 +16,10 @@ struct TextSelection {
         range = anchor
     }
 
+    init(_ element: Element, _ text: String, _ range: Range<Int>) {
+        (self.element, self.text, unit, anchor, self.range) = (element, text, .character, range, range)
+    }
+
     mutating func extend(to offset: Int) {
         let reached = Self.span(text, offset, unit)
         range = min(anchor.lowerBound, reached.lowerBound)..<max(anchor.upperBound, reached.upperBound)
@@ -26,7 +30,9 @@ struct TextSelection {
         range = min(range.lowerBound, at)..<max(range.upperBound, at)
     }
 
-    var selected: String { String(decoding: Array(text.utf8)[range], as: UTF8.self) }
+    var selected: String { Self.part(text, range) }
+
+    static func part(_ text: String, _ range: Range<Int>) -> String { String(decoding: Array(text.utf8)[range], as: UTF8.self) }
 
     static func span(_ text: String, _ offset: Int, _ unit: Unit) -> Range<Int> {
         let bytes = text.utf8, limit = bytes.count

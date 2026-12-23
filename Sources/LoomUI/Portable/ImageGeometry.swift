@@ -82,4 +82,17 @@ public enum LoomImageTransform {
         let target = CGRect(x: rect.minX + shown.minX, y: rect.minY + bounds.maxY - shown.maxY, width: shown.width, height: shown.height)
         return (target, source)
     }
+
+    public static func inverseOrientationTransform(rawValue: UInt32, width: Double, height: Double) -> (a: Double, b: Double, c: Double, d: Double, tx: Double, ty: Double) {
+        switch rawValue {
+        case 2: return (-1, 0, 0, 1, width, 0)
+        case 3: return (-1, 0, 0, -1, width, height)
+        case 4: return (1, 0, 0, -1, 0, height)
+        case 5: return (0, -1, -1, 0, width, height)
+        case 6: return (0, 1, -1, 0, width, 0)
+        case 7: return (0, 1, 1, 0, 0, 0)
+        case 8: return (0, -1, 1, 0, 0, height)
+        default: return (1, 0, 0, 1, 0, 0)
+        }
+    }
 }
