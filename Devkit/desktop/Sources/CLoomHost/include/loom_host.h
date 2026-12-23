@@ -52,6 +52,19 @@ float loom_text_line_width(uint32_t id, uint32_t line);
 float loom_text_x(uint32_t id, uint32_t line, uint32_t byte);
 LoomTextExtent loom_text_extent(uint32_t id, uint32_t line, uint32_t start, uint32_t end);
 uint32_t loom_text_byte(uint32_t id, uint32_t line, float x);
+typedef struct {
+    uint32_t id;
+    uint32_t count;
+} LoomTextPiece;
+
+typedef struct {
+    uint32_t line;
+    float left;
+    float right;
+} LoomTextPass;
+
+LoomTextPiece loom_text_piece(uint32_t id, uint32_t start, uint32_t end, bool token);
+LoomTextPass loom_text_pass(uint32_t id, uint32_t index);
 void loom_text_paint(uint32_t id, uint32_t line, float x, float baseline, float scale, float opacity, bool tinted, uint32_t color);
 
 void loom_clip_push(float x, float y, float w, float h);

@@ -73,11 +73,63 @@ struct Source {
     base: Style,
 }
 
+enum Storage {
+    Plain,
+    Saved(Source),
+    Piece(Rc<Block>, Vec<Pass>),
+}
+
+impl Storage {
+    fn as_ref(&self) -> Option<&Source> {
+        match self {
+            Self::Saved(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
 pub struct Block {
     lines: Vec<Rc<Line>>,
-    source: Option<Source>,
+    source: Storage,
     ascent: f32,
     descent: f32,
+}
+
+enum Part {
+    Whole,
+    Bars,
+    Glyphs(usize, Range<usize>),
+}
+
+struct Pass {
+    line: usize,
+    segment: usize,
+    part: Part,
+    clip: Option<Range<f32>>,
+}
+
+impl Part {
+    fn styles<'a>(&self, segment: &'a Segment) -> &'a [(usize, Style)] {
+        match self {
+            Self::Glyphs(..) => &[],
+            _ => &segment.styles,
+        }
+    }
+
+    fn runs<'a>(&self, layout: &'a LineLayout) -> &'a [ShapedRun] {
+        match self {
+            Self::Whole => &layout.runs,
+            Self::Bars => &[],
+            Self::Glyphs(run, _) => &layout.runs[*run..*run + 1],
+        }
+    }
+
+    fn glyphs<'a>(&self, run: &'a ShapedRun) -> &'a [ShapedGlyph] {
+        match self {
+            Self::Glyphs(_, range) => &run.glyphs[range.clone()],
+            _ => &run.glyphs,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -332,7 +384,7 @@ impl Shaper<'_> {
             let same = known.and_then(|b| b.lines.get(i)).filter(|l| l.row == *row && row.range.end < kept);
             same.cloned().unwrap_or_else(|| Rc::new(self.line(row, base)))
         });
-        Block { lines: lines.collect(), source: None, ascent, descent }
+        Block { lines: lines.collect(), source: Storage::Plain, ascent, descent }
     }
 
     fn block(&self, rows: &[Row], base: &Style, known: Option<&Block>) -> Block {
@@ -661,6 +713,110 @@ impl Segment {
     }
 }
 
+fn parts(indices: impl Iterator<Item = usize>, range: &Range<usize>) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (i, index) in indices.enumerate() {
+        if range.contains(&index) {
+            if let Some(last) = out.last_mut().filter(|last| last.end == i) {
+                last.end += 1;
+            } else {
+                out.push(i..i + 1);
+            }
+        }
+    }
+    out
+}
+
+fn slabs(positions: impl Iterator<Item = (f32, bool)>, end: f32) -> Vec<Range<f32>> {
+    let mut positions = positions.peekable();
+    let mut owners = Vec::new();
+    while let Some((x, selected)) = positions.next() {
+        if positions.peek().map_or(end, |next| next.0) > x {
+            owners.push((x, selected));
+        }
+    }
+    owners.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<Range<f32>> = Vec::new();
+    for (i, &(x, selected)) in owners.iter().enumerate() {
+        if !selected {
+            continue;
+        }
+        let left = if i == 0 { -100_000. } else { x };
+        let right = owners.get(i + 1).map_or(100_000., |next| next.0);
+        if let Some(last) = out.last_mut().filter(|last| last.end == left) {
+            last.end = right;
+        } else if left < right {
+            out.push(left..right);
+        }
+    }
+    out
+}
+
+impl Block {
+    fn passes(&self, range: Range<usize>, token: bool) -> Vec<Pass> {
+        let mut passes = Vec::new();
+        for (line, row) in self.lines.iter().enumerate() {
+            for (segment, s) in row.segments.iter().enumerate() {
+                let Some(layout) = &s.layout else { continue };
+                let mut add = |part, clip| passes.push(Pass { line, segment, part, clip });
+                if s.len == 0 {
+                    if token {
+                        add(Part::Whole, None);
+                    }
+                    continue;
+                }
+                if range.is_empty() || range.start >= s.start + s.len || range.end <= s.start {
+                    continue;
+                }
+                if range.start <= s.start && range.end >= s.start + s.len {
+                    add(Part::Whole, None);
+                    continue;
+                }
+                let selected = |g: &ShapedGlyph| range.contains(&(s.start + g.index));
+                let position = |g: &ShapedGlyph| (s.x + f32::from(g.position.x), selected(g));
+                if s.styles.iter().any(|(_, style)| style.underline || style.strike) {
+                    let positions = layout.runs.iter().flat_map(|run| run.glyphs.iter()).map(position);
+                    for clip in slabs(positions, s.x + s.width) {
+                        add(Part::Bars, Some(clip));
+                    }
+                }
+                for (i, run) in layout.runs.iter().enumerate() {
+                    let glyphs = &run.glyphs;
+                    if glyphs.is_empty() || !glyphs.iter().any(selected) {
+                        continue;
+                    }
+                    if glyphs.iter().all(selected) {
+                        add(Part::Glyphs(i, 0..glyphs.len()), None);
+                        continue;
+                    }
+                    if glyphs.windows(2).any(|pair| pair[0].index > pair[1].index) {
+                        let end = layout.runs[i + 1..].iter().find_map(|r| r.glyphs.first())
+                            .map_or(s.x + s.width, |g| s.x + f32::from(g.position.x));
+                        for clip in slabs(glyphs.iter().map(position), end) {
+                            add(Part::Glyphs(i, 0..glyphs.len()), Some(clip));
+                        }
+                    } else {
+                        for part in parts(glyphs.iter().map(|g| s.start + g.index), &range) {
+                            add(Part::Glyphs(i, part), None);
+                        }
+                    }
+                }
+            }
+        }
+        passes
+    }
+
+    fn drawing(&self, index: usize) -> Option<(&Line, &[Segment], &Part)> {
+        if let Storage::Piece(source, passes) = &self.source {
+            let pass = passes.get(index)?;
+            let line = source.lines.get(pass.line)?;
+            return Some((line, &line.segments[pass.segment..pass.segment + 1], &pass.part));
+        }
+        let line = self.lines.get(index)?;
+        Some((line, &line.segments, &Part::Whole))
+    }
+}
+
 pub enum Mark {
     Rect(Bounds<Pixels>, Hsla),
     Glyph { origin: [f32; 2], font_id: FontId, glyph_id: GlyphId, size: Pixels, color: Hsla },
@@ -669,10 +825,11 @@ pub enum Mark {
 impl Block {
     pub fn marks(&self, line: usize, x: f32, baseline: f32, scale: f32, opacity: f32, ink: Option<Hsla>) -> Option<Vec<Mark>> {
         let mut marks = Vec::new();
-        for s in self.lines.get(line).iter().flat_map(|line| &line.segments) {
+        let Some((_, segments, part)) = self.drawing(line) else { return Some(marks) };
+        for s in segments {
             let Some(layout) = &s.layout else { continue };
             let mut from = 0;
-            for (end, style) in &s.styles {
+            for (end, style) in part.styles(s) {
                 let (a, b) = (s.offset(from), if *end >= s.len.max(1) { s.width } else { s.offset(*end) });
                 from = *end;
                 let left = px(x + (s.x + a.min(b)) * scale);
@@ -689,8 +846,8 @@ impl Block {
                     bar(baseline - style.size * scale * 0.28);
                 }
             }
-            for run in &layout.runs {
-                for glyph in run.glyphs.iter() {
+            for run in part.runs(layout) {
+                for glyph in part.glyphs(run) {
                     if glyph.is_emoji {
                         return None;
                     }
@@ -712,8 +869,8 @@ impl Block {
         if !(opacity > 0.) {
             return;
         }
-        let Some(line) = self.lines.get(line) else { return };
-        if !line.segments.iter().any(|s| s.layout.is_some()) {
+        let Some((line, segments, part)) = self.drawing(line) else { return };
+        if !segments.iter().any(|s| s.layout.is_some()) {
             return;
         }
         let (left_a, left_b) = (x + line.reach_left * scale, x + line.reach_right * scale);
@@ -732,10 +889,10 @@ impl Block {
             return;
         }
         window.paint_layer(|window| {
-            for s in &line.segments {
+            for s in segments {
                 let Some(layout) = &s.layout else { continue };
                 let mut from = 0;
-                for (end, style) in &s.styles {
+                for (end, style) in part.styles(s) {
                     let start = std::mem::replace(&mut from, *end);
                     if !style.underline && !style.strike {
                         continue;
@@ -754,8 +911,8 @@ impl Block {
                         window.paint_strikethrough(point(left, px(baseline - style.size * scale * 0.28)), width, &line);
                     }
                 }
-                for run in &layout.runs {
-                    for glyph in run.glyphs.iter() {
+                for run in part.runs(layout) {
+                    for glyph in part.glyphs(run) {
                         let style = s.style(glyph.index);
                         let gx = s.x + f32::from(glyph.position.x);
                         let origin = point(px(x + gx * scale), px(baseline + f32::from(glyph.position.y) * scale));
@@ -900,18 +1057,71 @@ pub fn loom_text_end() -> u32 {
         let (known, kept) = best.map_or((None, 0), |(candidate, unchanged)| (Some(&**candidate), unchanged));
         let mut block = shaper.block_with_kept(&s.rows, &base, known, kept);
         if block.lines.len() > 2 {
-            block.source = Some(Source { text: std::mem::take(&mut s.text), spans: std::mem::take(&mut s.spans), base });
+            block.source = Storage::Saved(Source { text: std::mem::take(&mut s.text), spans: std::mem::take(&mut s.spans), base });
         }
-        s.next = s.next.wrapping_add(1).max(1);
-        let id = s.next;
-        if let Some(removed) = s.blocks.remove(&id) {
-            remove_source(&mut s.sources, id, &removed);
+        store(s, block)
+    })
+}
+
+fn store(s: &mut State, block: Block) -> u32 {
+    s.next = s.next.wrapping_add(1).max(1);
+    let id = s.next;
+    if let Some(removed) = s.blocks.remove(&id) {
+        remove_source(&mut s.sources, id, &removed);
+    }
+    if let Some(key) = block.source.as_ref().and_then(|source| source_key(&source.text, &source.base)) {
+        s.sources.entry(key).or_default().push(id);
+    }
+    s.blocks.insert(id, Rc::new(block));
+    id
+}
+
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LoomTextPiece {
+    pub id: u32,
+    pub count: u32,
+}
+
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LoomTextPass {
+    pub line: u32,
+    pub left: f32,
+    pub right: f32,
+}
+
+#[ffi_export]
+pub fn loom_text_piece(id: u32, start: u32, end: u32, token: bool) -> LoomTextPiece {
+    STATE.with_borrow_mut(|s| {
+        let Some(source) = s.blocks.get(&id).cloned() else { return LoomTextPiece::default() };
+        if matches!(&source.source, Storage::Piece(..)) {
+            return LoomTextPiece::default();
         }
-        if let Some(key) = block.source.as_ref().and_then(|source| source_key(&source.text, &source.base)) {
-            s.sources.entry(key).or_default().push(id);
+        let passes = source.passes(start as usize..end as usize, token);
+        if passes.is_empty() {
+            return LoomTextPiece::default();
         }
-        s.blocks.insert(id, Rc::new(block));
-        id
+        let count = passes.len() as u32;
+        let piece = Block {
+            lines: Vec::new(),
+            ascent: source.ascent,
+            descent: source.descent,
+            source: Storage::Piece(source, passes),
+        };
+        LoomTextPiece { id: store(s, piece), count }
+    })
+}
+
+#[ffi_export]
+pub fn loom_text_pass(id: u32, index: u32) -> LoomTextPass {
+    read(id, |block| {
+        let Storage::Piece(_, passes) = &block.source else { return LoomTextPass::default() };
+        let Some(pass) = passes.get(index as usize) else { return LoomTextPass::default() };
+        let (left, right) = pass.clip.as_ref().map_or((0., 0.), |clip| (clip.start, clip.end));
+        LoomTextPass { line: pass.line as u32, left, right }
     })
 }
 
@@ -1075,6 +1285,150 @@ mod tests {
     }
 
     #[test]
+    fn piece_parts_keep_cluster_owners_and_visual_order() {
+        let indices = [0, 1, 1, 4, 7, 5, 6, 9];
+        let cut = |range: Range<usize>| parts(indices.iter().copied(), &range);
+        assert_eq!(cut(1..2), vec![1..3]);
+        assert!(cut(2..4).is_empty());
+        assert_eq!(cut(1..5), vec![1..4]);
+        assert_eq!(cut(4..7), vec![3..4, 5..7]);
+        assert!(cut(4..4).is_empty());
+        assert!(cut(7..3).is_empty());
+        assert!(cut(20..30).is_empty());
+    }
+
+    #[test]
+    fn piece_slabs_merge_neighbours_and_ignore_zero_advances() {
+        let positions = [(0., false), (8., false), (8., true), (15., true), (24., false)];
+        assert_eq!(slabs(positions.into_iter(), 30.), vec![8.0..24.0]);
+        let rtl = [(0., true), (9., false), (17., true)];
+        assert_eq!(slabs(rtl.into_iter(), 25.), vec![-100_000.0..9.0, 17.0..100_000.0]);
+        assert!(slabs([(0., false), (8., false)].into_iter(), 15.).is_empty());
+    }
+
+    #[test]
+    fn piece_uses_the_original_layout_and_keeps_absolute_indices() {
+        let system = bundled();
+        let text = "office\nABC مرحبا";
+        let spans = [Span { range: 0..text.len(), style: style(400., 0.) }];
+        let shaper = Shaper { system: &system, text, spans: &spans };
+        let rows = [Row { range: 0..6, cut: None }, Row { range: 7..text.len(), cut: None }];
+        let source = Rc::new(shaper.block(&rows, &spans[0].style, None));
+        let layout = source.lines[0].segments[0].layout.as_ref().unwrap();
+        let original = layout.runs.iter().flat_map(|run| run.glyphs.iter()).collect::<Vec<_>>();
+        let passes = source.passes(1..4, false);
+        assert!(!passes.is_empty());
+        assert!(passes.iter().all(|pass| pass.line == 0));
+        let view = Block {
+            lines: Vec::new(),
+            ascent: source.ascent,
+            descent: source.descent,
+            source: Storage::Piece(source.clone(), passes),
+        };
+        let Storage::Piece(whole, passes) = &view.source else { panic!() };
+        assert!(Rc::ptr_eq(whole, &source));
+        let mut actual = Vec::new();
+        for index in 0..passes.len() {
+            let (_, segments, part) = view.drawing(index).unwrap();
+            let kept = segments[0].layout.as_ref().unwrap();
+            assert!(Arc::ptr_eq(kept, layout));
+            for run in part.runs(kept) {
+                for glyph in part.glyphs(run) {
+                    actual.push((glyph.index, glyph.id, glyph.position));
+                }
+            }
+        }
+        let expected = original.iter().filter(|g| (1..4).contains(&g.index))
+            .map(|g| (g.index, g.id, g.position)).collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        for index in 1..6 {
+            if !original.iter().any(|g| g.index == index) {
+                assert!(source.passes(index..index + 1, false).is_empty());
+            }
+        }
+        let second = source.passes(7..10, false);
+        assert!(!second.is_empty());
+        assert!(second.iter().all(|pass| pass.line == 1));
+        assert!(source.passes(6..7, false).is_empty());
+        assert!(source.passes(0..0, true).is_empty());
+    }
+
+    #[test]
+    fn piece_treats_the_truncation_token_separately() {
+        let system = system();
+        let text = "one two three";
+        let spans = [Span { range: 0..text.len(), style: style(400., 0.) }];
+        let shaper = Shaper { system: &system, text, spans: &spans };
+        for cut in [0..8, 3..8, 3..text.len()] {
+            let row = Row { range: 0..text.len(), cut: Some(cut.clone()) };
+            let block = shaper.block(&[row], &spans[0].style, None);
+            let token = block.passes(0..0, true);
+            assert_eq!(token.len(), 1);
+            assert_eq!(block.lines[0].segments[token[0].segment].len, 0);
+            let visible = block.passes(0..text.len(), false);
+            assert!(visible.iter().all(|pass| block.lines[0].segments[pass.segment].len > 0));
+            assert!(block.passes(cut, false).is_empty());
+            assert_eq!(block.passes(0..text.len(), true).len(), visible.len() + 1);
+        }
+    }
+
+    #[test]
+    fn piece_marks_keep_colours_positions_and_decorations() {
+        let system = system();
+        let text = "ABCDEF";
+        let mut spans = colored(text, &[3]);
+        for span in &mut spans {
+            span.style.underline = true;
+            span.style.strike = true;
+        }
+        let shaper = Shaper { system: &system, text, spans: &spans };
+        let row = Row { range: 0..text.len(), cut: None };
+        let source = Rc::new(shaper.block(&[row], &spans[0].style, None));
+        let passes = source.passes(2..5, false);
+        assert!(passes.iter().any(|p| matches!(p.part, Part::Bars) && p.clip.is_some()));
+        let count = passes.len();
+        let view = Block {
+            lines: Vec::new(),
+            ascent: source.ascent,
+            descent: source.descent,
+            source: Storage::Piece(source.clone(), passes),
+        };
+        let glyphs = |marks: Vec<Mark>| marks.into_iter().filter_map(|mark| match mark {
+            Mark::Glyph { origin, font_id, glyph_id, size, color } => Some((origin, font_id, glyph_id, size, color)),
+            Mark::Rect(..) => None,
+        }).collect::<Vec<_>>();
+        let whole = glyphs(source.marks(0, 12., 30., 2., 0.8, None).unwrap());
+        let marks = (0..count).flat_map(|i| view.marks(i, 12., 30., 2., 0.8, None).unwrap()).collect::<Vec<_>>();
+        assert_eq!(marks.iter().filter(|mark| matches!(mark, Mark::Rect(..))).count(), 4);
+        assert_eq!(glyphs(marks), whole[2..5]);
+    }
+
+    #[test]
+    fn piece_handles_are_independent_and_release_their_source() {
+        reset();
+        install(system());
+        loom_text_begin();
+        loom_text_span(c"abcdef".into(), c".SystemUIFont".into(), 14., 400., 0, 0xff, 0., 0.);
+        loom_text_line(0, 6, false, 0, 0);
+        let id = loom_text_end();
+        let original = block(id).unwrap();
+        let a = loom_text_piece(id, 0, 2, false);
+        let b = loom_text_piece(id, 2, 6, false);
+        assert_ne!(a.id, b.id);
+        assert_eq!(loom_text_piece(id, 2, 2, false).count, 0);
+        assert_eq!(loom_text_piece(id, 4, 2, false).count, 0);
+        assert_eq!(count(), 3);
+        loom_text_free(id);
+        assert!(block(a.id).unwrap().marks(0, 0., 20., 1., 1., None).is_some());
+        assert_eq!(loom_text_pass(b.id, 0).line, 0);
+        loom_text_free(a.id);
+        loom_text_free(b.id);
+        assert_eq!(Rc::strong_count(&original), 1);
+        assert_eq!(count(), 0);
+        reset();
+    }
+
+    #[test]
     fn a_text_that_grows_keeps_its_first_lines() {
         let system = system();
         let base = style(400., 0.);
@@ -1088,7 +1442,7 @@ mod tests {
             let mut block = shaper.block(&rows, &base, known.as_ref());
             assert_eq!(shown(&block), shown(&shaper.block(&rows, &base, None)), "{text}");
             kept += known.as_ref().map_or(0, |b| b.lines.iter().zip(&block.lines).filter(|(a, b)| Rc::ptr_eq(a, b)).count());
-            block.source = Some(Source { text: text.clone(), spans: spans.into(), base: base.clone() });
+            block.source = Storage::Saved(Source { text: text.clone(), spans: spans.into(), base: base.clone() });
             known = Some(block);
         }
         assert!(kept > 1000, "{kept}");

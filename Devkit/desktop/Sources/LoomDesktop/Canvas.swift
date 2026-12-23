@@ -415,6 +415,28 @@ struct Canvas {
         }
     }
 
+    func textPiece(_ piece: LoomTextPiece, of placed: Typesetter.Placed) {
+        let block = placed.block, tint = placed.content.tint
+        let ink = (tint ?? .clear).packed
+        for index in 0..<piece.count {
+            let pass = loom_text_pass(piece.id, index)
+            let line = Int(pass.line)
+            guard block.baselines.indices.contains(line) else { continue }
+            let x = Double(placed.origin.x) + block.lead(line, width: placed.width, align: placed.align)
+            let y = Double(placed.origin.y) + block.baselines[line]
+            func paint(_ canvas: Canvas) {
+                let p = canvas.t.apply(x, y)
+                loom_text_paint(piece.id, index, Float(p.x), Float(p.y), Float(canvas.t.magnitude), Float(canvas.alpha), tint != nil, ink)
+            }
+            if pass.left < pass.right {
+                let rect = CGRect(x: x + Double(pass.left), y: y - 100_000, width: Double(pass.right - pass.left), height: 200_000)
+                clipping(rect, Radii(), paint)
+            } else {
+                paint(self)
+            }
+        }
+    }
+
     func image(_ id: UInt32, _ rect: CGRect, picture: CGRect, _ radii: Radii, time: Double, tint: Ink?) -> Bool {
         let whole = t.area(picture)
         let (r, c) = shaped(rect, radii)

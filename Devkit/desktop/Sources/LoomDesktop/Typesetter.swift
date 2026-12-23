@@ -208,6 +208,12 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         return bytes.map { $0 == end ? block.widths[0] : block.x(0, $0) }
     }
     private(set) var blocks: [Key: TextBlock] = [:]
+    private struct PieceKey: Hashable {
+        let id: UInt32
+        let from: Int
+        let to: Int
+    }
+    private var pieces: [PieceKey: (piece: LoomTextPiece, stamp: Int)] = [:]
     private var secrets: [String: String] = [:]
     private var frame = 0
     private var waiting: [ObjectIdentifier: (element: Element, images: Set<String>)] = [:]
@@ -217,7 +223,17 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         self.images = images
     }
 
+    deinit {
+        for entry in pieces.values { loom_text_free(entry.piece.id) }
+    }
+
     func sweep() {
+        if !pieces.isEmpty {
+            for (key, entry) in pieces where entry.stamp + 2 < frame {
+                loom_text_free(entry.piece.id)
+                pieces[key] = nil
+            }
+        }
         for (key, (element, names)) in waiting where !names.allSatisfy(images.loading) {
             element.invalidateLayout()
             waiting[key] = nil
@@ -253,6 +269,35 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     }
 
     func keep(_ block: TextBlock) { block.stamp = frame }
+
+    func piece(_ value: Value, of placed: Placed) -> LoomTextPiece? {
+        guard case let .list(bounds) = value, bounds.count == 2,
+              let from = bounds[0].asInt, let to = bounds[1].asInt,
+              (-1_048_576...1_048_576).contains(from), (-1_048_576...1_048_576).contains(to),
+              placed.content.backgrounds.isEmpty,
+              !placed.content.marks.contains(where: { $0.spoiler || $0.image != nil }),
+              !placed.content.spans.contains(where: { $0.attachment != nil }) else { return nil }
+        guard from < to else { return LoomTextPiece(id: 0, count: 0) }
+        let key = PieceKey(id: placed.block.id, from: from, to: to)
+        if let known = pieces[key] {
+            pieces[key]?.stamp = frame
+            return known.piece
+        }
+        let text = placed.text
+        var cursor = text.startIndex, units = 0
+        func byte(_ bound: Int) -> UInt32 {
+            while units < bound, cursor < text.endIndex {
+                let next = text.index(after: cursor)
+                units += text[cursor..<next].utf16.count
+                cursor = next
+            }
+            return UInt32(clamping: text.utf8.distance(from: text.startIndex, to: cursor))
+        }
+        let start = byte(from), end = byte(to)
+        let piece = loom_text_piece(placed.block.id, start, end, from <= -1 && to > -1)
+        if piece.id != 0 { pieces[key] = (piece, frame) }
+        return piece
+    }
 
     func line(_ text: String, _ face: Face, _ ink: Ink, width: Double = .infinity) -> TextBlock {
         block(Key(spans: [Span(text: text.isEmpty ? "\u{200b}" : text, face: face, ink: ink)], width: width, limit: 1))

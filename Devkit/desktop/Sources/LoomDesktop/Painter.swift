@@ -868,7 +868,11 @@ final class Painter {
     func draw(_ placed: Typesetter.Placed, _ e: Element, _ c: Canvas) {
         let block = placed.block, x = placed.origin.x, y = placed.origin.y
         c.backgrounds(of: placed)
-        c.text(block, x: Double(x), y: Double(y), width: placed.width, align: placed.align, tint: placed.content.tint)
+        if !e.style.glyphRange.isNull, let piece = type.piece(e.style.glyphRange, of: placed) {
+            c.textPiece(piece, of: placed)
+        } else {
+            c.text(block, x: Double(x), y: Double(y), width: placed.width, align: placed.align, tint: placed.content.tint)
+        }
         dust(e, c, placed.content, block, placed.origin, placed.width)
         block.forEachImageRect(placed.content.marks, origin: { line in
             CGPoint(x: block.lead(line, width: placed.width, align: placed.align), y: 0)
