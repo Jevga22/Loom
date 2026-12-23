@@ -92,7 +92,9 @@ impl Page {
 #[derive(Default)]
 pub(in crate::v2) struct Cache {
     pub(super) pages: Vec<Page>,
-    spare_scenes: Vec<Scene>,
+    pub(super) spare_scenes: Vec<Scene>,
+    recycled: Vec<((u32, u32), GpuTexture)>,
+    pub(super) lookup_key: Vec<u8>,
     // Uncached layers by the frame they first appeared in and their last.
     layer_seen: Map<Vec<u8>, (u64, u64)>,
     layers: Map<Vec<u8>, Layer>,
@@ -131,7 +133,12 @@ const MAX_GRADIENT_PIXELS: usize = 256 * 256;
 const LAYER_BUDGET: usize = 256 * 1024 * 1024;
 const POOL_BUDGET: usize = 128 * 1024 * 1024;
 const POOL_IDLE_FRAMES: u64 = 2;
-const SPARE_SCENE_LIMIT: usize = 8;
+pub(super) const SPARE_SCENE_LIMIT: usize = 8;
+const TILE_LIMIT: usize = 256;
+#[cfg(has_paths)]
+const PATH_LIMIT: usize = 1024;
+const RECYCLED_CAPACITY_LIMIT: usize = 256;
+const LOOKUP_KEY_CAPACITY_LIMIT: usize = 64 * 1024;
 
 fn texture_bytes((w, h): (u32, u32)) -> usize {
     w as usize * h as usize * 4
@@ -218,15 +225,25 @@ impl Cache {
     }
 
     pub(super) fn finish(&mut self) {
-        let unused: Vec<_> = self
-            .layers
-            .iter()
-            .filter(|(_, layer)| !layer.usage.used)
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in unused {
-            let layer = self.layers.remove(&key).unwrap();
-            self.recycle(layer);
+        let mut freed_bytes = 0usize;
+        for (_, layer) in self.layers.extract_if(|_, layer| !layer.usage.used) {
+            freed_bytes += Self::layer_size(&layer);
+            let size = layer.size;
+            for texture in [Some(layer.content), layer.mask].into_iter().flatten() {
+                self.recycled.push((size, texture));
+            }
+        }
+        self.layer_bytes -= freed_bytes;
+        let mut recycled = std::mem::take(&mut self.recycled);
+        for (size, texture) in recycled.drain(..) {
+            self.give(size, texture);
+        }
+        if recycled.capacity() > RECYCLED_CAPACITY_LIMIT {
+            recycled.shrink_to(RECYCLED_CAPACITY_LIMIT);
+        }
+        self.recycled = recycled;
+        if self.lookup_key.capacity() > LOOKUP_KEY_CAPACITY_LIMIT {
+            self.lookup_key.shrink_to(LOOKUP_KEY_CAPACITY_LIMIT);
         }
         for layer in std::mem::take(&mut self.transient) {
             for texture in [Some(layer.content), layer.mask].into_iter().flatten() {
@@ -234,8 +251,32 @@ impl Cache {
             }
         }
         self.tiles.retain(|_, (_, usage)| usage.used);
+        if self.tiles.len() > TILE_LIMIT {
+            let mut excess = self.tiles.len() - TILE_LIMIT;
+            self.tiles.retain(|_, _| {
+                if excess > 0 {
+                    excess -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         #[cfg(has_paths)]
-        self.paths.retain(|_, (_, _, used)| std::mem::take(used));
+        {
+            self.paths.retain(|_, (_, _, used)| std::mem::take(used));
+            if self.paths.len() > PATH_LIMIT {
+                let mut excess = self.paths.len() - PATH_LIMIT;
+                self.paths.retain(|_, _| {
+                    if excess > 0 {
+                        excess -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        }
         let frame = self.frame;
         self.fresh.retain(|_, (_, last)| *last == frame);
         self.layer_seen.retain(|_, (_, last)| *last == frame);
@@ -307,18 +348,14 @@ impl Cache {
 
     /// Whether an uncached layer was also drawn in the previous frame, in
     /// which case it is worth a texture of its own.
-    pub(super) fn layer_stable(&mut self, key: &[u8]) -> bool {
+    pub(super) fn lookup_layer_stable(&mut self) -> bool {
         let frame = self.frame;
-        match self.layer_seen.get_mut(key) {
-            Some((first, last)) => {
-                *last = frame;
-                *first < frame
-            }
-            None => {
-                self.layer_seen.insert(key.to_vec(), (frame, frame));
-                false
-            }
+        if let Some((first, last)) = self.layer_seen.get_mut(self.lookup_key.as_slice()) {
+            *last = frame;
+            return *first < frame;
         }
+        self.layer_seen.insert(self.lookup_key.clone(), (frame, frame));
+        false
     }
 
     /// Reserves a rectangle in this frame's scratch pages, or None if it is
@@ -388,8 +425,8 @@ impl Cache {
         Ok(Some((self.pages.len() - 1, x, y)))
     }
 
-    pub(super) fn layer(&mut self, key: &[u8], bounds: [f32; 4], isolated: bool) -> Option<&Layer> {
-        let layer = self.layers.get_mut(key)?;
+    pub(super) fn layer_for_lookup(&mut self, bounds: [f32; 4], isolated: bool) -> Option<&Layer> {
+        let layer = self.layers.get_mut(self.lookup_key.as_slice())?;
         layer
             .usage
             .draw(bounds, isolated, &mut self.gradient_damage);
@@ -530,12 +567,14 @@ impl Cache {
     }
 }
 
-pub(super) fn key(items: &[Record], parameters: &[f32]) -> Vec<u8> {
-    records_key(items, parameters, true)
+pub(super) fn write_key(out: &mut Vec<u8>, items: &[Record], parameters: &[f32]) {
+    write_records_key(out, 0, items, parameters, true);
 }
 
-pub(super) fn source_key(items: &[Record], scale: f32, source: Rect) -> Vec<u8> {
-    records_key(
+pub(super) fn write_source_key(out: &mut Vec<u8>, items: &[Record], scale: f32, source: Rect) {
+    write_records_key(
+        out,
+        0,
         items,
         &[
             scale,
@@ -545,18 +584,35 @@ pub(super) fn source_key(items: &[Record], scale: f32, source: Rect) -> Vec<u8> 
             source.size.height.0,
         ],
         false,
-    )
+    );
 }
 
-pub(super) fn shadow_key(items: &[Record], scale: f32, sigma: f32, source: Rect) -> Vec<u8> {
-    let mut key = source_key(items, scale, source);
-    key[0] = 1;
-    key.extend(sigma.to_le_bytes());
-    key
+pub(super) fn write_shadow_key(
+    out: &mut Vec<u8>,
+    items: &[Record],
+    scale: f32,
+    sigma: f32,
+    source: Rect,
+) {
+    write_records_key(
+        out,
+        1,
+        items,
+        &[
+            scale,
+            source.left().0,
+            source.top().0,
+            source.size.width.0,
+            source.size.height.0,
+        ],
+        false,
+    );
+    out.extend_from_slice(&sigma.to_le_bytes());
 }
 
-pub(super) fn slices_key(path: &[u8], sigma: f32, area: Rect) -> Vec<u8> {
-    let mut key = vec![2];
+pub(super) fn write_slices_key(out: &mut Vec<u8>, path: &[u8], sigma: f32, area: Rect) {
+    out.clear();
+    out.push(2);
     for v in [
         sigma,
         area.left().0,
@@ -564,26 +620,126 @@ pub(super) fn slices_key(path: &[u8], sigma: f32, area: Rect) -> Vec<u8> {
         area.size.width.0,
         area.size.height.0,
     ] {
-        key.extend(v.to_le_bytes());
+        out.extend_from_slice(&v.to_le_bytes());
     }
-    key.extend_from_slice(path);
-    key
+    out.extend_from_slice(path);
 }
 
-fn records_key(items: &[Record], parameters: &[f32], skip_outer_alpha: bool) -> Vec<u8> {
-    // Group keys share the atlas map with opcodes 64 and 65.
-    let mut out = vec![0];
+fn write_records_key(
+    out: &mut Vec<u8>,
+    tag: u8,
+    items: &[Record],
+    parameters: &[f32],
+    skip_outer_alpha: bool,
+) {
+    out.clear();
+    out.push(tag);
     for v in parameters {
-        out.extend(v.to_le_bytes())
+        out.extend_from_slice(&v.to_le_bytes());
     }
     for (i, item) in items.iter().enumerate() {
-        out.extend((item.op | (item.curve as u32) << 16).to_le_bytes());
+        out.extend_from_slice(&(item.op | (item.curve as u32) << 16).to_le_bytes());
         if skip_outer_alpha && i == 0 && matches!(item.op, 9 | 72) {
             continue;
         }
-        out.extend((item.p.len() as u32).to_le_bytes());
-        out.extend(item.p);
+        out.extend_from_slice(&(item.p.len() as u32).to_le_bytes());
+        out.extend_from_slice(item.p);
     }
+}
+
+#[cfg(test)]
+pub(super) fn key(items: &[Record], parameters: &[f32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_key(&mut out, items, parameters);
     out
+}
+
+#[cfg(test)]
+pub(super) fn source_key(items: &[Record], scale: f32, source: Rect) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_source_key(&mut out, items, scale, source);
+    out
+}
+
+#[cfg(test)]
+pub(super) fn shadow_key(items: &[Record], scale: f32, sigma: f32, source: Rect) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_shadow_key(&mut out, items, scale, sigma, source);
+    out
+}
+
+#[cfg(test)]
+pub(super) fn slices_key(path: &[u8], sigma: f32, area: Rect) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_slices_key(&mut out, path, sigma, area);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_keys_match_owned_keys_and_reuse_buffer() {
+        let alpha_params = 0.5f32.to_le_bytes();
+        let quad_params = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let items = [
+            Record {
+                curve: CornerCurve::Continuous,
+                ..Record::leaf(9, &alpha_params)
+            },
+            Record::leaf(3, &quad_params),
+        ];
+        let blend_items = [
+            Record::leaf(72, &alpha_params),
+            Record::leaf(3, &quad_params),
+        ];
+        let params = [2.0, 1.0, -3.5, 40.0, 50.0];
+        let area = rect(4.0, 8.0, 64.0, 32.0);
+        let path_bytes = [9u8, 8, 7, 6, 5];
+
+        let mut buf = vec![0xff; 128];
+        write_key(&mut buf, &items, &params);
+        assert_eq!(buf, key(&items, &params));
+        assert_eq!(buf[0], 0);
+
+        write_key(&mut buf, &blend_items, &params);
+        assert_eq!(buf, key(&blend_items, &params));
+
+        write_source_key(&mut buf, &items, 2.0, area);
+        assert_eq!(buf, source_key(&items, 2.0, area));
+        assert_ne!(buf, key(&items, &[2.0, 4.0, 8.0, 64.0, 32.0]));
+
+        write_shadow_key(&mut buf, &items, 2.0, 3.25, area);
+        assert_eq!(buf, shadow_key(&items, 2.0, 3.25, area));
+        assert_eq!(buf[0], 1);
+
+        write_slices_key(&mut buf, &path_bytes, 1.5, area);
+        assert_eq!(buf, slices_key(&path_bytes, 1.5, area));
+        assert_eq!(buf[0], 2);
+    }
+
+    #[test]
+    fn lookup_key_stability_and_cloned_parent_isolation() {
+        let mut cache = Cache::default();
+        let parent = [Record::leaf(3, &[1, 2, 3, 4])];
+        let child = [Record::leaf(3, &[5, 6, 7, 8])];
+        let area = rect(0.0, 0.0, 20.0, 20.0);
+
+        cache.frame = 1;
+        write_source_key(&mut cache.lookup_key, &parent, 1.0, area);
+        assert!(!cache.lookup_layer_stable());
+        assert!(!cache.lookup_layer_stable());
+
+        let owned_parent = cache.lookup_key.clone();
+        write_source_key(&mut cache.lookup_key, &child, 1.0, area);
+        assert_ne!(owned_parent, cache.lookup_key);
+        assert_eq!(owned_parent, source_key(&parent, 1.0, area));
+        assert!(!cache.lookup_layer_stable());
+
+        cache.frame = 2;
+        write_source_key(&mut cache.lookup_key, &parent, 1.0, area);
+        assert!(cache.lookup_layer_stable());
+    }
 }
 

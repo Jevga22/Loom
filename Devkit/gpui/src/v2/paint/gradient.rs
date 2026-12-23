@@ -59,6 +59,10 @@ impl State {
                 "too many gradient segments"
             );
         }
+        let batch = count > 2;
+        if batch {
+            scene.push_layer();
+        }
         for i in 0..count - 1 {
             let pair = &stops[i * 8..];
             let (a, b) = (scalar(pair, 0), scalar(pair, 8));
@@ -109,6 +113,9 @@ impl State {
                     }
                 }
             }
+        }
+        if batch {
+            scene.pop_layer();
         }
         Ok(())
     }

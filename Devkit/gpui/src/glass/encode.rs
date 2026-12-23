@@ -34,9 +34,12 @@ fn warm(
     program: &[u8],
 ) -> bool {
     super::decode::decode(program, &mut super::cache::Cache::default()).is_some_and(|effect| {
-        EffectRenderer::new(&frame.device())
-            .encode(&effect, frame, commands)
-            .is_ok()
+        RENDERER.with_borrow_mut(|renderer| {
+            renderer
+                .get_or_insert_with(|| EffectRenderer::new(&frame.device()))
+                .encode(&effect, frame, commands)
+                .is_ok()
+        })
     })
 }
 
