@@ -196,3 +196,13 @@ extension LoomView: LoomHitPoseHost {
         Renderer.localTransform(e, e.style, pose: true).map(LoomTransform3D.init)
     }
 }
+
+public extension LoomLetters {
+    func setTransform(_ i: Int, _ t: CATransform3D) {
+        layers[i].transform = t
+    }
+
+    func setTransform(_ i: Int, _ t: LoomTransform3D) {
+        setTransform(i, CATransform3D(t))
+    }
+}

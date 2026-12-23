@@ -4346,6 +4346,14 @@ public enum LoomScrollIndicator {
     public static var style: Style?
 }
 
+final class LetterLayer: CALayer {
+    override func action(forKey event: String) -> CAAction? { NSNull() }
+}
+
+final class LoomBakedGlassLayer: CALayer {
+    override func action(forKey event: String) -> CAAction? { NSNull() }
+}
+
 open class SimpleLayer: CALayer {
     public var didEnterHierarchy: (() -> Void)?
     public var didExitHierarchy: (() -> Void)?

@@ -1,4 +1,3 @@
-import AppKit
 import LoomCore
 
 public final class LoomLetters {
@@ -6,8 +5,8 @@ public final class LoomLetters {
     public var count: Int { frames.count }
     public var isActive: Bool { !ended }
 
-    let container: CALayer
-    let layers: [CALayer]
+    let container: LetterLayer
+    let layers: [LetterLayer]
     weak var host: TextLayer?
     var ended = false
 
@@ -21,14 +20,6 @@ public final class LoomLetters {
     #if DEBUG
     static var live = 0
     #endif
-
-    public func setTransform(_ i: Int, _ t: CATransform3D) {
-        layers[i].transform = t
-    }
-
-    public func setTransform(_ i: Int, _ t: LoomTransform3D) {
-        setTransform(i, CATransform3D(t))
-    }
 
     public func end() {
         if let h = host, h.letters === self {
@@ -76,7 +67,7 @@ public final class LoomLetters {
         }
         if hosted { addFills(box.backgroundFills) }
         var frames: [CGRect] = []
-        var layers: [CALayer] = []
+        var layers: [LetterLayer] = []
         frames.reserveCapacity(atlas.glyphs.count)
         layers.reserveCapacity(atlas.glyphs.count)
         for g in atlas.glyphs {
@@ -103,10 +94,6 @@ public final class LoomLetters {
         LoomLetters.live += 1
         #endif
     }
-}
-
-final class LetterLayer: CALayer {
-    override func action(forKey event: String) -> CAAction? { NSNull() }
 }
 
 extension LoomView {

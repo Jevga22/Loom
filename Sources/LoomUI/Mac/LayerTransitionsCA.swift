@@ -482,3 +482,34 @@ extension LoomView {
         }
     }
 }
+
+extension LoomBlur {
+    static func animate(_ l: LoomLayer, _ a: CAAnimation, key: String) {
+        a.delegate = LoomAnimationCompletion { [weak l] finished in
+            guard finished, let l, l.superlayer != nil, l.hasFilters,
+                  l.animation(forKey: animationKey) == nil, l.animation(forKey: keyframeKey) == nil else { return }
+            if radius(l) == 0 { remove(l) }
+        }
+        l.add(a, forKey: key)
+    }
+}
+
+extension Renderer {
+    func appearBlur(_ l: LoomLayer, side: LoomTransition.Side, duration: Double, timing: CAMediaTimingFunction) {
+        guard let radius = side.blurRadius, radius > 0 else { return }
+        let model = l.hasFilters ? LoomBlur.radius(l) : 0
+        if !l.hasFilters { LoomBlur.install(l, radius: 0) }
+        let a = side.blurDuration != nil ? LoomBlur.basic(from: min(limits.blur, radius), to: model, duration: side.blurDuration!, timing: CAMediaTimingFunction(name: .easeOut)) : LoomBlur.basic(from: min(limits.blur, radius), to: model, duration: duration, timing: timing)
+        LoomBlur.animate(l, a, key: LoomBlur.animationKey)
+    }
+
+    func exitBlur(_ l: LoomLayer, side: LoomTransition.Side, duration: Double, timing: CAMediaTimingFunction) {
+        guard let radius = side.blurRadius, radius > 0 else { return }
+        let from = l.hasFilters ? LoomBlur.shownRadius(l) : 0
+        if !l.hasFilters { LoomBlur.install(l, radius: 0) }
+        let a = side.blurDuration != nil ? LoomBlur.basic(from: from, to: min(limits.blur, radius), duration: side.blurDuration!, timing: CAMediaTimingFunction(name: .easeOut)) : LoomBlur.basic(from: from, to: min(limits.blur, radius), duration: duration, timing: timing)
+        a.fillMode = .forwards
+        a.isRemovedOnCompletion = false
+        l.add(a, forKey: LoomBlur.animationKey)
+    }
+}

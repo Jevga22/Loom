@@ -1,7 +1,6 @@
 import Foundation
 import IOSurface
 import LoomCore
-import Metal
 
 final class LoomMetalLens {
     private static var lenses = LoomWeakSet<LoomMetalLens>()
@@ -140,24 +139,7 @@ final class LoomMetalLens {
         }
         guard surfaces.count == 3,
               let target = pipelines.device.makeTexture(descriptor: LoomMetalGlassPipelines.surfaceDescriptor(plan.width, plan.height), iosurface: surfaces[next], plane: 0) else { return }
-        let local = CGRect(x: rect.minX - plan.canvas.minX, y: rect.minY - plan.canvas.minY, width: rect.width, height: rect.height)
-        let pillOffset = dark ? 0.08 : -0.08
-        let s = Double(scale)
-        let isDark = dark
-        let content: (MTLCommandBuffer, MTLTexture) -> Bool = { cb, out in
-            if pipelines.drawsGPUI(plan, over: out, commandBuffer: cb, build: {
-                $0.lens(rect: rect, canvas: canvas, scale: s, progress: Double(progress), dark: isDark, plan: plan.core)
-            }) { return true }
-            let saved = pipelines.gcOrigin
-            pipelines.gcOrigin = [Float(plan.originPixels[0]), Float(plan.originPixels[1]), Float(s)]
-            defer { pipelines.gcOrigin = saved }
-            if progress < 1, !pipelines.vibrant(cb, out, LoomGlassVibrant(matrix: LoomGlassVibrant.offset(pillOffset), opacity: 1 - progress,
-                                                                           shape: (rect, Double(rect.height) / 2)),
-                                                canvas: CGSize(width: canvas[0], height: canvas[1]), scale: s, gamma: 2.2) { return false }
-            guard progress > 0.001 else { return true }
-            let z = MetalGlassPress.lensSourceSize(lens: local, scale: s)
-            return pipelines.encode(plan, source: out, out: out, commandBuffer: cb, foregroundAspect: Double(z.width / z.height), layerOpacity: progress)
-        }
+        let content = pipelines.lensContent(plan, rect: rect, canvas: canvas, scale: Double(scale), progress: progress, dark: dark)
         let surface = surfaces[next]
         next = (next + 1) % 3
         let place = { [weak self, weak host] in

@@ -1,4 +1,3 @@
-import AppKit
 import LoomCore
 
 extension Element {
@@ -57,60 +56,13 @@ extension Renderer {
         guard let t = t else { return }
         func visit(_ e: Element) {
             if e.style.hasStateContent, Renderer.stateTarget(e) === t, let l = e.renderObject as? LoomLayer {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                prepareState(l, e)
-                l.configure(e, theme: theme)
-                CATransaction.commit()
+                LoomLayerTransaction.still {
+                    prepareState(l, e)
+                    l.configure(e, theme: theme)
+                }
             }
             e.children.forEach(visit)
         }
         visit(t)
-    }
-}
-
-extension LoomView {
-    static func cursor(named name: String) -> NSCursor? {
-        switch name {
-        case "arrow": return .arrow
-        case "pointingHand", "pointer": return .pointingHand
-        case "iBeam", "text": return .iBeam
-        case "iBeamVertical": return .iBeamCursorForVerticalLayout
-        case "crosshair": return .crosshair
-        case "openHand": return .openHand
-        case "closedHand": return .closedHand
-        case "resizeLeftRight": return .resizeLeftRight
-        case "resizeUpDown": return .resizeUpDown
-        case "resizeLeft": return .resizeLeft
-        case "resizeRight": return .resizeRight
-        case "resizeUp": return .resizeUp
-        case "resizeDown": return .resizeDown
-        case "operationNotAllowed": return .operationNotAllowed
-        case "dragCopy": return .dragCopy
-        case "dragLink": return .dragLink
-        case "contextualMenu": return .contextualMenu
-        case "disappearingItem": return .disappearingItem
-        case "resizeNorthWestSouthEast": return systemCursor("_windowResizeNorthWestSouthEastCursor")
-        case "resizeNorthEastSouthWest": return systemCursor("_windowResizeNorthEastSouthWestCursor")
-        default: return nil
-        }
-    }
-
-    private static func systemCursor(_ selector: String) -> NSCursor? {
-        let sel = NSSelectorFromString(selector)
-        guard NSCursor.responds(to: sel) else { return nil }
-        return NSCursor.perform(sel)?.takeUnretainedValue() as? NSCursor
-    }
-
-    func elementCursor(at p: CGPoint) -> NSCursor? {
-        guard Self.buttonPointer || pointerCensus.contains(.cursor), let (e, local) = hit(runtime.root, p, {
-            !$0.style.cursor.isEmpty || ($0.kind == .stepSlider && isInteractive($0)) ||
-                (Self.buttonPointer && !$0.style.disabled && ($0.kind == .button || $0.style.onTap != nil) && $0.style.accessibilityRole != "none")
-        }) else { return nil }
-        if e.style.cursor.isEmpty && e.kind != .stepSlider { return .pointingHand }
-        if e.style.cursor.isEmpty {
-            return (e.renderObject as? StepSliderLayer)?.stepRects.contains { $0.contains(local) } == true ? .pointingHand : nil
-        }
-        return LoomView.cursor(named: e.style.cursor)
     }
 }

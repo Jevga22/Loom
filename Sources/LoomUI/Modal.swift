@@ -899,6 +899,36 @@ private struct ModalLayer: ModalMotionLayer {
     }
 }
 
+final class LoomPopoverDismissal {
+    let exitArea: NSTrackingArea?
+    private let resign: NSObjectProtocol?
+
+    init(_ modal: LoomModalView, onMouseExit: Bool, onResignKey: Bool) {
+        if onMouseExit {
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow], owner: modal.view, userInfo: nil)
+            modal.containerView.addTrackingArea(area)
+            exitArea = area
+        } else {
+            exitArea = nil
+        }
+        if onResignKey, let window = modal.window {
+            resign = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak modal] _ in
+                modal?.close(.noneDelayed(0))
+            }
+        } else {
+            resign = nil
+        }
+    }
+
+    deinit {
+        if let resign { NotificationCenter.default.removeObserver(resign) }
+    }
+}
+
+extension LoomPopoverAnchor {
+    var exitArea: NSTrackingArea? { dismissal?.exitArea }
+}
+
 extension NSWindow {
     var isComposingText: Bool { (firstResponder as? NSTextInputClient)?.hasMarkedText() == true }
 }

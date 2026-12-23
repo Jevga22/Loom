@@ -1,9 +1,4 @@
-import AppKit
 import LoomCore
-
-final class LoomBakedGlassLayer: CALayer {
-    override func action(forKey event: String) -> CAAction? { NSNull() }
-}
 
 struct LoomBakedGlassKey: Hashable {
     let dark: Bool
@@ -124,14 +119,12 @@ extension Renderer {
         let card = theme.color(ColorRef(.string("card")), default: "card")
         let key = LoomBakedGlassKey(dark: dark, fill: LoomBakedGlass.fill(spec, dark: dark, card: card), radius: radius, scale: scale, shadow: spec.shadow, border: spec.border)
         let surface = l.surfaceIfNeeded()
-        let b: CALayer
-        if let existing = surface.baked {
-            b = existing
-        } else {
-            b = LoomBakedGlassLayer()
-            b.anchorPoint = .zero
-            surface.baked = b
-        }
+        let b = surface.baked ?? {
+            let created = LoomBakedGlassLayer()
+            created.anchorPoint = .zero
+            surface.baked = created
+            return created
+        }()
         if b.superlayer !== l || l.sublayers?.first !== b { l.insertSublayer(b, at: 0) }
         let frame = CGRect(origin: .zero, size: size).insetBy(dx: -LoomBakedGlass.pad, dy: -LoomBakedGlass.pad)
         if b.frame != frame { b.frame = frame }

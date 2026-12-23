@@ -1,4 +1,3 @@
-import AppKit
 import LoomCore
 
 final class LoomSampledTrack {
@@ -9,23 +8,16 @@ final class LoomSampledTrack {
     }
 
     final class Group {
-        let head: CALayer
-        let copies: [CALayer]
+        let layers: LoomSampledTextLayers
         let frames: [Any]
         var offsets: [Channel]
         var fades: [Channel]
 
-        init(head: CALayer, copies: [CALayer], frames: [Any], offsets: [Channel], fades: [Channel]) {
-            self.head = head
-            self.copies = copies
+        init(layers: LoomSampledTextLayers, frames: [Any], offsets: [Channel], fades: [Channel]) {
+            self.layers = layers
             self.frames = frames
             self.offsets = offsets
             self.fades = fades
-        }
-
-        func remove() {
-            head.removeFromSuperlayer()
-            copies.forEach { $0.removeFromSuperlayer() }
         }
     }
 
@@ -64,31 +56,30 @@ final class LoomSampledTrack {
             finished = true
             return
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         func sample(_ c: Channel) -> Double { warp.map { c.track.value(at: $0) } ?? c.track.value(at: u) }
         for index in channels.indices {
             let v = sample(channels[index])
             guard force || channels[index].shown != v else { continue }
             channels[index].shown = v
             if channels[index].path == "opacity" {
-                if let group { group.head.opacity = Float(v) } else { layer.opacity = Float(v) }
+                if let group { group.layers.head.opacity = Float(v) } else { layer.opacity = Float(v) }
             } else {
                 layer.setValue(v, forKeyPath: channels[index].path)
             }
         }
         if let group {
             if layer.modelOpacity != 1 { layer.opacity = 1 }
-            for index in group.copies.indices {
+            for index in group.layers.copies.indices {
                 let y = sample(group.offsets[index])
                 if force || group.offsets[index].shown != y {
                     group.offsets[index].shown = y
-                    group.copies[index].setValue(y, forKeyPath: "transform.translation.y")
+                    group.layers.copies[index].setValue(y, forKeyPath: "transform.translation.y")
                 }
                 let alpha = sample(group.fades[index])
                 if force || group.fades[index].shown != alpha {
                     group.fades[index].shown = alpha
-                    group.copies[index].opacity = Float(alpha)
+                    group.layers.copies[index].opacity = Float(alpha)
                 }
             }
         }
@@ -98,15 +89,13 @@ final class LoomSampledTrack {
                 shownFrame = index
                 let frame = frames[index]
                 if let group {
-                    group.head.contents = frame is NSNull ? nil : frame
-                    let copy = group.frames[index]
-                    for layer in group.copies { layer.contents = copy is NSNull ? nil : copy }
+                    group.layers.display(frame, copy: group.frames[index])
                 } else {
                     layer.contents = frame is NSNull ? nil : frame
                 }
             }
         }
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
     }
 }
 
@@ -136,7 +125,7 @@ final class LoomSampledKeyframes {
         self.renderer = renderer
     }
 
-    var now: CFTimeInterval { local(CACurrentMediaTime()) }
+    var now: CFTimeInterval { local(LoomLayerTransaction.mediaTime) }
 
     func local(_ media: CFTimeInterval) -> CFTimeInterval {
         guard let view = renderer?.hostView as? LoomView, let layer = view.layer else { return media }
@@ -182,7 +171,7 @@ final class LoomSampledKeyframes {
 
     func tick() {
         let target = (renderer?.hostView as? LoomView)?.frameClock?.frameTarget ?? 0
-        let time = local(target > 0 ? target : CACurrentMediaTime())
+        let time = local(target > 0 ? target : LoomLayerTransaction.mediaTime)
         for (id, track) in tracks {
             guard let layer = track.layer, layer.sampledTrack === track else {
                 tracks[id] = nil
@@ -210,8 +199,7 @@ final class LoomSampledKeyframes {
     }
 
     private func restore(_ track: LoomSampledTrack, _ layer: LoomLayer) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         if let e = layer.owner {
             if track.writesOpacity {
                 let opacity = Float(e.style.opacity)
@@ -219,10 +207,10 @@ final class LoomSampledKeyframes {
             }
             if track.writesTransform { renderer?.applyTransform(e, layer, e.style) }
         }
-        track.group?.remove()
+        track.group?.layers.remove()
         track.group = nil
         if track.writesText, let text = layer as? TextLayer { text.endSampledText() }
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
     }
 }
 
@@ -256,17 +244,7 @@ extension Renderer {
         var group: LoomSampledTrack.Group?
         if let copies = k.copies, !frames.isEmpty, let text = l as? TextLayer, let y = channels.first(where: { $0.path == "transform.translation.y" })?.track, y.values.count == copies.spacing.count,
            let texts = k.lists["text"], let copyFrames = textFrames(e, text, texts, color: ColorRef(copies.color).map { theme.color($0, default: "secondary") } ?? theme.color(nil, default: "secondary")) {
-            func layer() -> CALayer {
-                let c = CALayer()
-                c.anchorPoint = .zero
-                c.frame = text.bounds
-                c.contentsGravity = .center
-                c.contentsScale = text.contentsScale
-                c.opacity = 0
-                return c
-            }
-            let head = layer()
-            let others = (1 ..< copies.count).map { _ in layer() }
+            let layers = LoomSampledTextLayers(source: text, count: copies.count)
             func weight(_ n: Int, _ i: Int) -> Double { n >= 0 && n < copies.weights.count && i < copies.weights[n].count ? copies.weights[n][i] : 0 }
             let offsets = (1 ..< copies.count).map { i in
                 LoomSampledTrack.Channel(path: "copy", track: LoomKeyframeTrack(copies.spacing.indices.map { j in
@@ -280,13 +258,8 @@ extension Renderer {
                     return n > i ? copies.alpha[j] * weight(n, i) : 0
                 }, alongside: y))
             }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            text.addSublayer(head)
-            others.forEach { text.addSublayer($0) }
-            text.opacity = 1
-            CATransaction.commit()
-            group = LoomSampledTrack.Group(head: head, copies: others, frames: copyFrames, offsets: offsets, fades: fades)
+            layers.install(on: text)
+            group = LoomSampledTrack.Group(layers: layers, frames: copyFrames, offsets: offsets, fades: fades)
         }
         var timed = k
         timed.duration = min(k.duration, limits.duration)

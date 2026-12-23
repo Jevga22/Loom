@@ -1,4 +1,3 @@
-import AppKit
 import LoomCore
 import LoomCoreAnimation
 
@@ -24,17 +23,7 @@ extension LoomView {
             renderer.collectsCreated = true
             pauseRepeatingLayers()
         }
-        for layer in inactivePausedLayers.allObjects { LoomView.removeStalledAnimations(in: layer) }
-    }
-
-    private static func removeStalledAnimations(in layer: CALayer) {
-        for key in layer.animationKeys() ?? [] {
-            guard let a = layer.animation(forKey: key),
-                  LoomInactivePausePolicy.isStalledAnimation(repeatsForever: repeatsForever(a), isRemovedOnCompletion: a.isRemovedOnCompletion, key: key) else { continue }
-            layer.removeAnimation(forKey: key)
-        }
-        for sub in layer.sublayers ?? [] { removeStalledAnimations(in: sub) }
-        if let mask = layer.mask { removeStalledAnimations(in: mask) }
+        for layer in inactivePausedLayers.allObjects { layer.removeStalledAnimations() }
     }
 
     func resetInactivePause() {
@@ -55,7 +44,7 @@ extension LoomView {
     }
 
     private func pauseRepeatingLayers() {
-        var roots: [CALayer] = [content]
+        var roots: [LoomHostLayer] = [content]
         if let raised = raisedView?.content { roots.append(raised) }
         if let below = belowView?.content { roots.append(below) }
         for container in mediaContainers.values {
@@ -65,43 +54,32 @@ extension LoomView {
     }
 
     private func pauseRepeating(in element: Element) {
-        if let layer = element.renderObject as? CALayer {
+        if let layer = element.appKitLayer {
             pauseRepeating(in: layer)
         } else {
             for child in element.children { pauseRepeating(in: child) }
         }
     }
 
-    private func pauseRepeating(in layer: CALayer, mark: UInt32 = 0) {
-        if mark != 0, let own = layer as? LoomLayer {
-            if own.inactivePauseMark == mark { return }
-            own.inactivePauseMark = mark
-        }
-        if let keys = layer.animationKeys(), !keys.isEmpty {
-            if layer.speed == 0 {
-                if inactivePausedLayers.contains(layer) { return }
-            } else if LoomView.repeatsForever(layer, keys: keys) {
-                layer.pauseAnimations()
-                inactivePausedLayers.add(layer)
-                return
+    private func pauseRepeating(in layer: LoomHostLayer, mark: UInt32 = 0) {
+        layer.appKitLayer?.pauseRepeatingAnimations(visit: { candidate in
+            if mark != 0, let own = candidate as? LoomLayer {
+                if own.inactivePauseMark == mark { return false }
+                own.inactivePauseMark = mark
             }
-        }
-        if let sublayers = layer.sublayers {
-            for sub in sublayers { pauseRepeating(in: sub, mark: mark) }
-        }
-        if let mask = layer.mask { pauseRepeating(in: mask, mark: mark) }
+            return true
+        }, alreadyPaused: { candidate in
+            self.inactivePausedLayers.contains(candidate)
+        }, didPause: { candidate in
+            self.inactivePausedLayers.add(candidate)
+        })
     }
 
-    static func repeatsForever(_ layer: CALayer) -> Bool {
-        guard let keys = layer.animationKeys(), !keys.isEmpty else { return false }
-        return repeatsForever(layer, keys: keys)
+    static func repeatsForever(_ layer: LoomHostLayer) -> Bool {
+        layer.appKitLayer?.loomRepeatsForever() ?? false
     }
 
-    static func repeatsForever(_ layer: CALayer, keys: [String]) -> Bool {
-        keys.contains { key in layer.animation(forKey: key).map { repeatsForever($0) } ?? false }
-    }
-
-    private static func repeatsForever(_ a: CAAnimation) -> Bool {
-        LoomInactivePausePolicy.repeatsForever(repeatCount: a.repeatCount, repeatDuration: a.repeatDuration)
+    static func repeatsForever(_ layer: LoomHostLayer, keys: [String]) -> Bool {
+        layer.appKitLayer?.loomRepeatsForever(keys: keys) ?? false
     }
 }

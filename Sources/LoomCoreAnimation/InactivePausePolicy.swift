@@ -9,6 +9,20 @@ public enum LoomInactivePausePolicy {
         !repeatsForever && (isRemovedOnCompletion || key.hasPrefix("appear") || key.hasPrefix("retire"))
     }
 
+    public enum Visit: Equatable {
+        case descend
+        case skip
+        case pause
+    }
+
+    public static func visit(hasAnimations: Bool, speed: @autoclosure () -> Float,
+                             alreadyPaused: @autoclosure () -> Bool,
+                             repeatsForever: @autoclosure () -> Bool) -> Visit {
+        guard hasAnimations else { return .descend }
+        if speed() == 0 { return alreadyPaused() ? .skip : .descend }
+        return repeatsForever() ? .pause : .descend
+    }
+
     public static func restoredSpeed(_ stored: Float?) -> Float {
         let speed = stored ?? 1
         return speed == 0 ? 1 : speed

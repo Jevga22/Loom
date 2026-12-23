@@ -18,6 +18,10 @@ public extension LoomHostLayer {
     var appKitLayer: CALayer? { self as? CALayer }
 }
 
+public extension Element {
+    var appKitLayer: CALayer? { renderObject as? CALayer }
+}
+
 public extension NSWindow {
     @_disfavoredOverload @discardableResult
     func makeFirstResponder(_ target: LoomFocusTarget?) -> Bool { makeFirstResponder(target as? NSResponder) }
