@@ -387,12 +387,12 @@ struct Canvas {
         let area = t.area(rect)
         loom_clip_push(Float(area.left), Float(area.top), Float(area.width), Float(area.height))
         var inner = self
-        if !radii.isZero {
-            inner.clip = RoundedClip(rect: area.rect, radii: radii.map { $0 * t.magnitude })
-        } else if let clip, Area(clip.rect).touches(area) {
-            inner.clip = clip
-        }
+        inner.clip = rounding(rect, radii)
         body(inner)
         loom_clip_pop()
+    }
+
+    func rounding(_ rect: CGRect, _ radii: Radii) -> RoundedClip? {
+        radii.isZero ? clip : RoundedClip(rect: t.area(rect).rect, radii: radii.map { $0 * t.magnitude })
     }
 }

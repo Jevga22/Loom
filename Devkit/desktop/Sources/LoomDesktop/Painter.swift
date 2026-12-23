@@ -205,6 +205,13 @@ final class Painter {
         }
     }
 
+    private enum BendCapture {
+        case idle, active, cancelled
+    }
+
+    private var bendCapture = BendCapture.idle
+    private var blurDepth = 0
+
     private func draw(_ e: Element, _ look: Look, _ canvas: Canvas, _ visible: Area) {
         if hidesDividers, e.kind == .divider { return }
         if e.kind.isTransparent { return drawChildren(e, canvas, visible) }
@@ -246,8 +253,20 @@ final class Painter {
         if isGuarded, !showsGuarded { showsGuarded = area.touches(visible) }
         let radii = e.kind == .circle ? look.radii(e, frame.size) : shown?.radii.clamped(frame.size) ?? look.radii(e, frame.size)
         if let color = tilt?.color { c.fill(bounds, radii, color) }
-        if look.blur > 0 { loom_blur_begin() }
-        defer { if look.blur > 0 { _ = loom_blur_end(Float(look.blur * c.t.magnitude)) } }
+        if look.blur > 0 {
+            if bendCapture != .idle, area.touches(visible, within: 3 * look.blur * c.t.magnitude) {
+                bendCapture = .cancelled
+                return
+            }
+            blurDepth += 1
+            loom_blur_begin()
+        }
+        defer {
+            if look.blur > 0 {
+                _ = loom_blur_end(Float(look.blur * c.t.magnitude))
+                blurDepth -= 1
+            }
+        }
         if e.style.mask != .null, let strips = maskStrips(e, c, bounds) {
             if area.touches(visible) { again(1.0 / 60) }
             for strip in strips {
@@ -297,20 +316,31 @@ final class Painter {
                     drawChildren(e, inner, source ? area : visible.shared(area))
                     animations.carried = carried
                 }
-                if e.kind == .scroll, e.style.bendsBottom, !e.isPager,
-                   let bend = ScrollBend(bounds.size, c.t, look.clips ? radii : nil) {
+                if e.kind == .scroll, e.style.bendsBottom, !e.isPager, blurDepth == 0,
+                   let bend = ScrollBend(bounds.size, c.t, look.clips ? c.rounding(bounds, radii) : c.clip) {
                     func bent(_ clipped: Canvas) {
+                        if !bend.edge.shared(visible).isEmpty {
+                            guard bendCapture == .idle else {
+                                bendCapture = .cancelled
+                                return
+                            }
+                            var applied = false
+                            clipped.clipped(to: bend.edge) { _ in
+                                bendCapture = .active
+                                loom_bend_begin()
+                                var whole = c
+                                whole.clip = nil
+                                whole.clipped(to: bend.source) { descend($0, bend.source, source: true) }
+                                applied = bend.finish(cancelled: bendCapture == .cancelled)
+                                bendCapture = .idle
+                            }
+                            guard applied else {
+                                descend(clipped, look.clips ? area : visible)
+                                return
+                            }
+                        }
                         if !bend.head.isEmpty, bend.head.touches(visible) {
                             clipped.clipped(to: bend.head) { descend($0, bend.head) }
-                        }
-                        if !bend.edge.shared(visible).isEmpty {
-                            clipped.clipped(to: bend.edge) { edge in
-                                loom_bend_begin()
-                                c.clipped(to: bend.source) { descend($0, bend.source, source: true) }
-                                if !bend.finish(), bend.rounded {
-                                    descend(edge, bend.edge)
-                                }
-                            }
                         }
                     }
                     if look.clips {

@@ -215,6 +215,7 @@ impl Group {
     }
 
     fn key(&self, resolution: f32, sigma: f32, drawn: &[Drawn]) -> Vec<u32> {
+        let grid = |v: f32| if sigma == 0. { v.to_bits() } else { grid(v) };
         let [left, top, right, bottom] = edges(&self.bounds);
         let place = |b: &Bounds<Pixels>, key: &mut Vec<u32>| {
             let [l, t, r, b] = edges(b);
@@ -447,27 +448,31 @@ impl Bend<'_> {
     fn draw(&self, map: &Pixmap, resolution: f32) -> Option<Arc<RenderImage>> {
         let width = map.width() as usize;
         let height = (self.height * resolution).ceil() as usize;
-        let center = f32::from(self.source.size.width) * resolution / 2.;
+        let logical_width = f32::from(self.source.size.width);
+        let output_x = width as f32 / logical_width;
+        let output_y = height as f32 / self.height;
+        let center = logical_width * resolution / 2.;
         let source = map.data().as_chunks::<4>().0;
         let mut pixels = vec![0u8; width.checked_mul(height)?.checked_mul(4)?];
         let mask = if self.radii.iter().any(|r| *r > 0.) {
             let mut path = PathBuilder::new();
             rounded(&mut path, [0., -self.above, f32::from(self.source.size.width), self.height], self.radii);
             let mut mask = Mask::new(width as u32, height as u32)?;
-            mask.fill_path(&path.finish()?, FillRule::Winding, true, Transform::from_scale(resolution, resolution));
+            mask.fill_path(&path.finish()?, FillRule::Winding, true, Transform::from_scale(output_x, output_y));
             Some(mask)
         } else {
             None
         };
         for (row, line) in pixels.chunks_exact_mut(width * 4).enumerate() {
-            let y = ((row as f32 + 0.5) / resolution).min(self.height);
+            let y = ((row as f32 + 0.5) / output_y).min(self.height);
             let [from, scale, alpha] = self.row(y)?;
             let sy = (from * resolution - 0.5).clamp(0., map.height() as f32 - 1.);
             let y0 = sy as usize;
             let y1 = (y0 + 1).min(map.height() as usize - 1);
             let dy = sy - y0 as f32;
             for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let sx = center + (column as f32 + 0.5 - center) / scale - 0.5;
+                let x = (column as f32 + 0.5 - width as f32 / 2.) / output_x;
+                let sx = center + x * resolution / scale - 0.5;
                 if sx <= -1. || sx >= width as f32 {
                     continue;
                 }
@@ -584,8 +589,8 @@ pub fn loom_bend_end(height: f32, fade: f32, above: f32, geometry: c_slice::Ref<
         }
         let Some(Capture { start, outer: Some(outer) }) = s.layers.open.pop() else { return false };
         let source = std::mem::replace(&mut s.clips, outer).first().copied();
-        let rounded = geometry.get(..4).is_some_and(|radii| radii.iter().any(|r| *r > 0.));
-        if let Some(source) = source
+        if height > 0.
+            && let Some(source) = source
             && let Some((radii, rest)) = geometry.split_first_chunk::<4>()
             && let (strips, []) = rest.as_chunks::<4>()
         {
@@ -594,15 +599,8 @@ pub fn loom_bend_end(height: f32, fade: f32, above: f32, geometry: c_slice::Ref<
                 return true;
             }
         }
-        if rounded {
-            s.frame.items.truncate(start);
-            s.layers.drawn.retain(|drawn| drawn.item < start);
-        } else {
-            let clip = s.clips.last().copied().unwrap_or_default();
-            for item in &mut s.frame.items[start..] {
-                item.clip = item.clip.intersect(&clip);
-            }
-        }
+        s.frame.items.truncate(start);
+        s.layers.drawn.retain(|drawn| drawn.item < start);
         false
     })
 }
@@ -784,6 +782,23 @@ mod tests {
     }
 
     #[test]
+    fn a_fractional_scale_fades_to_the_center_of_the_last_row() {
+        let mut bend = band(&[[0., 1., 21., 1.]], &[1., 0.]);
+        bend.source = rect(0., 0., 40., 21.);
+        bend.height = 21.;
+        bend.fade = 6.;
+        assert!(bend.valid(1.25));
+        let mut map = Pixmap::new(50, 27).unwrap();
+        map.fill(tiny_skia::Color::WHITE);
+        let image = bend.draw(&map, 1.25).unwrap();
+        let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+        assert_eq!(pixels.len(), 50 * 27);
+        let last = 21. / 27. / 2. / 6. * 255.;
+        assert!((f32::from(pixels[26 * 50 + 25][3]) - last).abs() <= 1.);
+        assert_eq!(pixels[10 * 50 + 25][3], 255);
+    }
+
+    #[test]
     fn a_bend_can_sample_below_the_window_and_falls_back_inside_it() {
         let _guard = exclusive();
         reset();
@@ -813,7 +828,7 @@ mod tests {
         assert!(images().is_empty());
         STAGE.with_borrow(|s| {
             assert_eq!(s.clips, [rect(0., 0., 40., 40.)]);
-            assert!(s.frame.items.iter().all(|item| item.clip.bottom() <= px(40.)));
+            assert!(s.frame.items.is_empty());
         });
         reset();
     }

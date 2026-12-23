@@ -24,6 +24,10 @@ final class ScrollBendTests: XCTestCase {
         let view = empty
             ? block("clear", viewport)
             : "\(scroll) { \(content) }.frame(width: \(width), height: \(viewport))\(modifier)"
+        return try picture(view, viewport: viewport, cover: cover)
+    }
+
+    private func picture(_ view: String, viewport: Int = 72, cover: Range<Int>? = nil) throws -> Data {
         var body = "VStack(spacing: 0) { \(view) \(block("clear", height - viewport)) }"
         if let cover {
             var layers = [String]()
@@ -67,5 +71,42 @@ final class ScrollBendTests: XCTestCase {
 
     func testAnUnsupportedBandStaysFlat() throws {
         XCTAssertEqual(try shot("", shadow: true), try shot(".bendsBottom()", shadow: true))
+    }
+
+    private func rows(_ count: Int, marked: Int? = nil, _ mark: String = "") -> String {
+        let blocks = (0 ..< count).map { block($0.isMultiple(of: 2) ? "red" : "blue", 8) + ($0 == marked ? mark : "") }
+        return "VStack(spacing: 0) { \(blocks.joined(separator: " ")) }"
+    }
+
+    private func scroll(_ content: String, height: Int = 72, _ modifier: String) -> String {
+        "ScrollView { \(content) }.frame(width: \(width), height: \(height))\(modifier)"
+    }
+
+    func testABlurredParentKeepsItsBlur() throws {
+        let blurred = { try self.picture("VStack(spacing: 0) { \(self.scroll(self.rows(20), $0)) }.blur(4)") }
+        XCTAssertEqual(try blurred(""), try blurred(".bendsBottom()"))
+        XCTAssertNotEqual(try blurred(""), try shot(""))
+    }
+
+    func testARoundedParentCutsTheBentRowsLikeOwnCorners() throws {
+        let corners = ".cornerRadius(16).clip()"
+        let inside = { try self.picture("VStack(spacing: 0) { \(self.scroll(self.rows(20), $0)) }\(corners)") }
+        XCTAssertEqual(try inside(".bendsBottom()"), try shot(corners + ".bendsBottom()"))
+        XCTAssertNotEqual(try inside(".bendsBottom()"), try inside(""))
+    }
+
+    func testABendInsideTheBandOfAnotherOneIsKept() throws {
+        let nested = { outer, inner in
+            let content = "VStack(spacing: 0) { \(self.block("red", 40)) \(self.scroll(self.rows(20), height: 40, inner)) \(self.block("blue", 40)) }"
+            return try self.picture(self.scroll(content, outer))
+        }
+        XCTAssertEqual(try nested(".bendsBottom()", ".bendsBottom()"), try nested("", ".bendsBottom()"))
+        XCTAssertNotEqual(try nested("", ".bendsBottom()"), try nested("", ""))
+    }
+
+    func testARowBelowTheBandDoesNotTurnTheBendOff() throws {
+        let marked = { try self.picture(self.scroll(self.rows(20, marked: 12, ".shadow(radius: 1)"), $0)) }
+        XCTAssertEqual(try marked(""), try shot(""))
+        XCTAssertEqual(try marked(".bendsBottom()"), try shot(".bendsBottom()"))
     }
 }
