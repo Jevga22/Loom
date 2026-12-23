@@ -12,7 +12,6 @@ final class LoomGlassBoard<Group: LoomGlassBoardMember, Control: LoomGlassBoardM
     private(set) var groups: [ObjectIdentifier: Group] = [:]
     private(set) var controls: [ObjectIdentifier: Control] = [:]
     var stopFrames: (() -> Void)?
-    var observers: [NSObjectProtocol] = []
     private(set) var scheduled = false
     var watch = MetalGlassFrameWatch()
     var idleFrames: Int { watch.idleFrames }

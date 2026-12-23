@@ -548,6 +548,13 @@ extension Renderer {
         }
     }
 
+    var metalGlassKeyWindow: Bool {
+        guard let window = hostView?.appKitView?.window else { return true }
+        return window.isKeyWindow || window.isMainWindow
+    }
+
+    var windowColorSpace: CGColorSpace? { hostView?.appKitView?.window?.colorSpace?.cgColorSpace }
+
     func setWindowInactive(_ inactive: Bool) {
         guard inactive != windowInactive else { return }
         windowInactive = inactive
@@ -574,8 +581,9 @@ extension LoomView {
 
 enum LoomWindowActivity {
     static func follow(_ window: LoomHostWindow?, insteadOf previous: LoomHostWindow?, for view: LoomView) {
-        if let previous = previous as? NSWindow, previous !== window { shared.detach(view, from: previous) }
-        if let window = window as? NSWindow { shared.attach(view, to: window) }
+        if shared.follow(window as? NSWindow, insteadOf: previous as? NSWindow, for: view) {
+            view.renderer.refreshMetalGlassKeyState()
+        }
     }
 
     static let shared = LoomWindowActivityObserver<NSWindow, LoomView>(
@@ -590,6 +598,7 @@ enum LoomWindowActivity {
             NSWindow.didChangeOcclusionStateNotification: .occlusion
         ]
     ) { view, change in
+        if change.affectsGlass { view.renderer.refreshMetalGlassKeyState() }
         switch change {
         case .key:
             view.windowKeyChanged()

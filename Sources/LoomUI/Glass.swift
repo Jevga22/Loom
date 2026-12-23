@@ -29,7 +29,8 @@ final class LoomGlass {
     private var rounded: [CALayer] = []
     private var backdrop: CALayer?
     private var layerLayout = LoomGlassLayerLayout()
-    private var fallback = false
+    private var surface = LoomGlassTemplatePlan.Surface.template
+    private var fallback: Bool { surface != .template }
     private var fill: CAShapeLayer?
 
     init() {
@@ -38,8 +39,19 @@ final class LoomGlass {
         root.isGeometryFlipped = true
     }
 
+    private func setSurface(_ next: LoomGlassTemplatePlan.Surface, tint: CGColor?) {
+        if fallback && next == .template {
+            root.removeAnimation(forKey: "cornerRadius")
+            root.cornerRadius = 0
+        }
+        surface = next
+        root.backgroundColor = next == .rounded ? tint : nil
+        root.borderWidth = next.borderWidth
+        root.masksToBounds = next.masksToBounds
+    }
+
     func configure(key: LoomGlassKey, tint: CGColor, border: CGColor) {
-        guard key != self.key else { return }
+        guard let replacement = LoomGlassTemplatePlan.replacement(for: key, replacing: self.key, clone: LoomGlassTemplates.clone) else { return }
         self.key = key
         root.sublayers = nil
         fill = nil
@@ -47,10 +59,9 @@ final class LoomGlass {
         rounded = []
         backdrop = nil
         layerLayout = LoomGlassLayerLayout()
-        if !key.shaped, let parts = LoomGlassTemplates.clone(key) {
-            fallback = false
-            root.backgroundColor = nil
-            root.borderWidth = 0
+        setSurface(replacement.surface, tint: tint)
+        if replacement.surface == .template {
+            root.borderColor = nil
             root.backgroundFilters = nil
             func walk(_ l: CALayer) {
                 l.delegate = LoomActionlessDelegate.shared
@@ -59,18 +70,14 @@ final class LoomGlass {
                 if (l.filters as? [NSObject])?.contains(where: { ($0.value(forKey: "name") as? String) == LoomGlassTemplatePlan.backdropFilterName }) == true { backdrop = l }
                 for s in l.sublayers ?? [] { walk(s) }
             }
-            for p in parts {
+            for p in replacement.layers {
                 walk(p)
                 if !sized.contains(where: { $0 === p }) { sized.append(p) }
                 root.addSublayer(p)
             }
         } else {
-            fallback = true
-            root.backgroundColor = tint
             root.borderColor = border
-            root.borderWidth = 0.5
-            if let f = LoomAlphaFilter.blur(20) { root.backgroundFilters = [f] }
-            root.masksToBounds = true
+            root.backgroundFilters = LoomAlphaFilter.blur(20).map { [$0] }
         }
     }
 
@@ -111,25 +118,20 @@ final class LoomGlass {
     }
 
     func outline(_ path: CGPath?, tint: CGColor?) {
-        guard fallback else { return }
-        guard let path, let tint else {
-            if let fill {
-                fill.removeFromSuperlayer()
-                self.fill = nil
-                root.backgroundColor = tint
-                root.borderWidth = 0.5
-                root.masksToBounds = true
+        let next = surface.withOutline(hasPath: path != nil, hasTint: tint != nil)
+        if next != surface {
+            setSurface(next, tint: tint)
+            if next == .rounded {
+                fill?.removeFromSuperlayer()
+                fill = nil
             }
-            return
         }
+        guard next == .outline, let path, let tint else { return }
         let layer = fill ?? LoomGlassOutlineMask()
         if fill == nil {
             fill = layer
             root.insertSublayer(layer, at: 0)
         }
-        root.backgroundColor = nil
-        root.borderWidth = 0
-        root.masksToBounds = false
         layer.frame = root.bounds
         layer.path = path
         layer.fillColor = tint

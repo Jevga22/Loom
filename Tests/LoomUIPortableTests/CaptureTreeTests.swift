@@ -29,6 +29,51 @@ final class CaptureTreeTests: XCTestCase {
         }
     }
 
+    private final class Renderer: LoomCaptureRenderer {
+        var events: [String] = []
+        var layer: Layer? { didSet { events.append(layer?.name ?? "detach") } }
+        var bounds: CGRect = .zero { didSet { events.append("bounds") } }
+
+        func commitCaptureTransaction() {
+            XCTAssertEqual(layer?.bounds, bounds)
+            events.append("commit")
+        }
+
+        func flushCaptureTransaction() { events.append("flush") }
+        func beginCaptureFrame() { events.append("begin") }
+        func addUpdate(_ rect: CGRect) {
+            XCTAssertEqual(rect, bounds)
+            events.append("update")
+        }
+        func render() { events.append("render") }
+        func endFrame() { events.append("end") }
+    }
+
+    func testRenderingAnAttachedFrameLeavesItsTransactionAndCanvasAlone() {
+        let renderer = Renderer()
+        let canvas = Layer("source")
+        renderer.layer = canvas
+        renderer.bounds = CGRect(x: 2, y: 1, width: 7, height: 12)
+        renderer.events = []
+        renderer.renderCaptureFrame()
+        XCTAssertTrue(renderer.layer === canvas)
+        XCTAssertEqual(renderer.events, ["begin", "update", "render", "end"])
+    }
+
+    func testCaptureUpdatesTheWholeCanvasAndOnlyFlushesAfterDetachForShaders() {
+        let renderer = Renderer()
+        let shader = Layer("shader")
+        shader.bounds = CGRect(x: 2, y: -3, width: 14, height: 8)
+        renderer.submitCapture(shader, flushAfterDetach: true)
+        XCTAssertNil(renderer.layer)
+        XCTAssertEqual(renderer.events, ["shader", "bounds", "commit", "flush", "begin", "update", "render", "end", "detach", "flush"])
+
+        renderer.events = []
+        renderer.submitCapture(Layer("headless"), flushAfterDetach: false)
+        XCTAssertNil(renderer.layer)
+        XCTAssertEqual(renderer.events, ["headless", "bounds", "commit", "flush", "begin", "update", "render", "end", "detach"])
+    }
+
     func testMaskHasItsOwnUnrestrictedTreeBeforeOrderedChildren() throws {
         let hidden = Layer("hidden")
         hidden.isHidden = true

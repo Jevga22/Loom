@@ -78,6 +78,32 @@ final class StepSliderStateTests: XCTestCase {
         XCTAssertNil(state.settle(at: 10))
     }
 
+    func testLensUpdatesWhileLiftedOrInstalledAndSkipsIdleChecks() {
+        var state = shown()
+        var checks = 0
+        func enabled() -> Bool { checks += 1; return true }
+        XCTAssertEqual(state.lens(installed: false, reduceMotion: false, enabled: enabled()), .unchanged)
+        XCTAssertEqual(checks, 0)
+        _ = press(&state, step: 2)
+        XCTAssertEqual(state.lens(installed: false, reduceMotion: false, enabled: enabled()), .update)
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(state.lens(installed: true, reduceMotion: false, enabled: false), .remove)
+        _ = state.release(reduceMotion: false, time: 10.1)
+        XCTAssertEqual(state.lens(installed: true, reduceMotion: false, enabled: true), .update)
+    }
+
+    func testReducingMotionOnReleaseRemovesTheLensWithoutLosingTheSelection() {
+        var state = shown()
+        _ = press(&state, step: 2)
+        XCTAssertTrue(state.lifted)
+        XCTAssertNotNil(state.settle(at: 10))
+        let release = state.release(reduceMotion: true, time: 10.1)
+        XCTAssertEqual(release?.index, 2)
+        XCTAssertEqual(release?.changes, true)
+        XCTAssertNil(state.settle(at: 10.1))
+        XCTAssertEqual(state.lens(installed: true, reduceMotion: true, enabled: true), .remove)
+    }
+
     func testAChosenStepHoldsUntilTheHostAnswersOrTheHoldEnds() {
         let end = 10 + LoomStepSliderMotion.applyDelay + LoomStepSliderMotion.commitHold
         var state = shown()

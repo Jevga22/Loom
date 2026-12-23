@@ -4,6 +4,8 @@ import LoomCore
 final class LoomWindowActivityObserver<Window: AnyObject, View: AnyObject> {
     enum Change {
         case key, main, application, occlusion
+
+        var affectsGlass: Bool { self == .key || self == .main }
     }
 
     private let registry: LoomWindowViewRegistry<Window, View>
@@ -22,6 +24,13 @@ final class LoomWindowActivityObserver<Window: AnyObject, View: AnyObject> {
 
     deinit {
         for observer in observers { center.removeObserver(observer) }
+    }
+
+    func follow(_ window: Window?, insteadOf previous: Window?, for view: View) -> Bool {
+        guard previous !== window else { return false }
+        if let previous { detach(view, from: previous) }
+        if let window { attach(view, to: window) }
+        return true
     }
 
     func attach(_ view: View, to window: Window) {

@@ -5,6 +5,12 @@ import QuartzCore
 
 extension CALayer: LoomCaptureLayer {}
 
+extension CARenderer: LoomCaptureRenderer {
+    func commitCaptureTransaction() { CATransaction.commit() }
+    func flushCaptureTransaction() { CATransaction.flush() }
+    func beginCaptureFrame() { beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil) }
+}
+
 typealias LoomLayerCopyLimit = LoomCaptureLimit<CALayer>
 typealias LoomLayerCopy = LoomCaptureTree<CALayer, LoomCapturedProperties>
 
@@ -164,16 +170,7 @@ enum LoomElementCapture {
         holder.isGeometryFlipped = true
         holder.addSublayer(root)
         canvas.addSublayer(holder)
-        renderer.layer = canvas
-        renderer.bounds = canvas.bounds
-        CATransaction.commit()
-        CATransaction.flush()
-        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
-        renderer.addUpdate(renderer.bounds)
-        renderer.render()
-        renderer.endFrame()
-        renderer.layer = nil
-        CATransaction.flush()
+        renderer.submitCapture(canvas, flushAfterDetach: true)
         if LoomElementCapturePlan.shouldGenerateMipmaps(mipmapped: mipmapped, mipmapLevelCount: texture.mipmapLevelCount) {
             guard let buffer = queue.makeCommandBuffer(), let blit = buffer.makeBlitCommandEncoder() else { return nil }
             blit.generateMipmaps(for: texture)

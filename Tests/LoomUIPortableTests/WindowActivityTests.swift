@@ -27,6 +27,30 @@ final class WindowActivityTests: XCTestCase {
         }
     }
 
+    func testGlassFollowsWindowChangesAndOnlyKeyAndMainNotifications() {
+        let observer = observer()
+        let first = Window(), second = Window()
+        let view = View(first)
+        XCTAssertTrue(observer.follow(first, insteadOf: nil, for: view))
+        XCTAssertFalse(observer.follow(first, insteadOf: first, for: view))
+        XCTAssertEqual(observer.attachedViewCount(in: first), 1)
+        for name in [key, main, application, occlusion] { center.post(name: name, object: first) }
+        XCTAssertEqual(view.changes.filter { $0.affectsGlass }, [.key, .main])
+
+        view.window = second
+        XCTAssertTrue(observer.follow(second, insteadOf: first, for: view))
+        XCTAssertEqual(observer.attachedViewCount(in: first), 0)
+        view.changes.removeAll()
+        center.post(name: key, object: first)
+        center.post(name: main, object: second)
+        XCTAssertEqual(view.changes, [.main])
+
+        view.window = nil
+        XCTAssertTrue(observer.follow(nil, insteadOf: second, for: view))
+        XCTAssertFalse(observer.follow(nil, insteadOf: nil, for: view))
+        XCTAssertEqual(observer.attachedViewCount(in: second), 0)
+    }
+
     func testWindowChangesStayLocalAndApplicationChangesReachEveryViewOnce() {
         let observer = observer()
         let first = Window(), second = Window()

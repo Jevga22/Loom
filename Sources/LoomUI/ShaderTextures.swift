@@ -438,7 +438,11 @@ final class LoomPassTexturePool {
     static let byteLimit = 64 << 20
     static let idleLimit = 16 << 20
     private let lock = NSLock()
-    private var model = LoomTexturePoolModel<MTLTexture>(byteLimit: LoomPassTexturePool.byteLimit, idleLimit: LoomPassTexturePool.idleLimit)
+    private var model: LoomTexturePoolModel<MTLTexture>
+
+    init(byteLimit: Int = LoomPassTexturePool.byteLimit) {
+        model = LoomTexturePoolModel(byteLimit: byteLimit, idleLimit: LoomPassTexturePool.idleLimit)
+    }
 
     var bytes: Int { locked { $0.bytes } }
     var created: Int { locked { $0.created } }
@@ -597,27 +601,23 @@ enum LoomShaderChain {
         let frame = Frame(device: device, pool: pool)
         let pw = target.width, ph = target.height
         let noArgs = [Float](repeating: 0, count: 32)
-        var ok = true
         func fail() -> MTLCommandBuffer? {
             pool.release(frame.leased)
             return nil
         }
         let directToTarget = steps.isEmpty
+        let drawFirst: Bool
         var current: MTLTexture
         if !directToTarget, builtins != nil, let cachedSource {
             guard let held = cachedSource.cache.target(width: pw, height: ph, key: cachedSource.key, device: device) else { return fail() }
             current = held.texture
-            if held.fresh {
-                ok = first(buffer, current)
-                guard ok else { return fail() }
-                cachedSource.cache.drawn(cachedSource.key)
-            }
+            drawFirst = held.fresh
         } else {
             guard directToTarget || builtins != nil, let made = directToTarget ? target : frame.take(pw, ph) else { return fail() }
             current = made
-            ok = first(buffer, current)
-            guard ok else { return fail() }
+            drawFirst = true
         }
+        guard !drawFirst || first(buffer, current) else { return fail() }
         guard let builtins else {
             if inputs.contains(where: { $0 != nil }) { buffer.addCompletedHandler { _ in withExtendedLifetime(inputs) {} } }
             return buffer
@@ -639,6 +639,7 @@ enum LoomShaderChain {
             frame.give(current)
             current = output
         }
+        if drawFirst, !directToTarget, let cachedSource { cachedSource.cache.drawn(cachedSource.key) }
         let leased = frame.leased
         let retained = inputs
         buffer.addCompletedHandler { _ in

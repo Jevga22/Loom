@@ -115,6 +115,26 @@ final class ElementCaptureTests: XCTestCase {
         XCTAssertTrue(restored.mask is CAGradientLayer)
     }
 
+    func testCaptureDetachesTheCanvasBeforeMetalReadback() throws {
+        guard #available(macOS 10.14, *), let device = LoomShaders.shared.device, let queue = LoomShaders.shared.queue else { throw XCTSkip("Metal capture requires macOS 10.14") }
+        let texture = try XCTUnwrap(LoomElementCapture.clearedTexture(width: 64, height: 8, mipmapped: false, device: device, queue: queue))
+        let red = try XCTUnwrap(CGColor(colorSpace: LoomRasterSpace.sRGB, components: [1, 0, 0, 1]))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let canvas = CALayer(), patch = CALayer()
+        canvas.anchorPoint = .zero
+        canvas.bounds = CGRect(x: 0, y: 0, width: 64, height: 8)
+        patch.frame = CGRect(x: 0, y: 0, width: 32, height: 8)
+        patch.backgroundColor = red
+        canvas.addSublayer(patch)
+        let renderer = CARenderer(mtlTexture: texture, options: [kCARendererColorSpace: LoomRasterSpace.sRGB, kCARendererMetalCommandQueue: queue])
+        renderer.submitCapture(canvas, flushAfterDetach: false)
+        XCTAssertNil(renderer.layer)
+        let bytes = try pixels(texture)
+        XCTAssertEqual(Array(bytes.prefix(4)), [0, 0, 255, 255])
+        XCTAssertEqual(Array(bytes.suffix(4)), [0, 0, 0, 0])
+    }
+
     func testOneRendererServesCapturesOfEverySizeWithoutLeftovers() throws {
         guard LoomShaders.isAvailable, let device = LoomShaders.shared.device, let queue = LoomShaders.shared.queue else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let worker = DispatchQueue(label: "capture.test")

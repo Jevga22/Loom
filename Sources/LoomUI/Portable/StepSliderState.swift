@@ -2,6 +2,12 @@ import Foundation
 import LoomCore
 
 enum LoomStepSliderMotion {
+    enum Lens: Equatable {
+        case unchanged
+        case remove
+        case update
+    }
+
     static let settle = LoomCurve(kind: .bezier(0.5, 1 + 0.4 / 3, 1, 1), duration: 0.35, delay: 0)
     static let applyDelay: TimeInterval = 0.42
     static let commitHold: TimeInterval = 1
@@ -65,6 +71,13 @@ struct LoomStepSliderState {
     var lifted: Bool { press?.lifted == true }
     var dragPosition: CGFloat? { press?.position }
     var target: CGFloat { press?.position ?? CGFloat(current) }
+
+    func lens(installed: Bool, reduceMotion: Bool, enabled: @autoclosure () -> Bool) -> LoomStepSliderMotion.Lens {
+        guard !reduceMotion else { return .remove }
+        guard lifted || installed else { return .unchanged }
+        guard count > 0, enabled() else { return .remove }
+        return .update
+    }
 
     func position(at time: TimeInterval) -> CGFloat { settle?.position(at: time) ?? target }
 

@@ -1488,15 +1488,7 @@ public enum LoomHeadless {
         canvas.anchorPoint = .zero
         canvas.addSublayer(copy)
         let renderer = CARenderer(mtlTexture: texture, options: [kCARendererColorSpace: LoomRasterSpace.sRGB, kCARendererMetalCommandQueue: queue])
-        renderer.layer = canvas
-        renderer.bounds = canvas.bounds
-        CATransaction.commit()
-        CATransaction.flush()
-        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
-        renderer.addUpdate(renderer.bounds)
-        renderer.render()
-        renderer.endFrame()
-        renderer.layer = nil
+        renderer.submitCapture(canvas, flushAfterDetach: false)
         let stagingDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: side.width, height: side.height, mipmapped: false)
         stagingDescriptor.usage = .shaderRead
         stagingDescriptor.storageMode = .managed

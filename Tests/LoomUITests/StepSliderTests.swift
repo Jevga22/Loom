@@ -354,6 +354,50 @@ final class StepSliderTests: XCTestCase {
         XCTAssertEqual(layer.thumb.frame.midX, g.center(3))
     }
 
+    func testReducingMotionDuringADragRemovesTheLensAndKeepsTracking() throws {
+        try XCTSkipIf(LoomLensRuntime.shared == nil, "no liquid glass lens on this system")
+        LoomControlLens.enabled = { true }
+        let (_, _, layer) = try makeView(value: 0)
+        let g = try XCTUnwrap(layer.geometry)
+        XCTAssertTrue(layer.press(at: CGPoint(x: g.center(1), y: 47)))
+        XCTAssertNotNil(layer.lens)
+        LoomStepSliderMotion.reduceMotion = { true }
+        for index in [2, 3] {
+            layer.drag(to: CGPoint(x: g.center(index), y: 47))
+            XCTAssertNil(layer.lens)
+            XCTAssertNil(layer.thumb.animation(forKey: "stepFade"))
+            XCTAssertEqual(layer.thumb.opacity, 1)
+            XCTAssertEqual(layer.current, index)
+            XCTAssertTrue(layer.tracking)
+        }
+    }
+
+    func testReducingMotionOnReleaseStopsAnUnfinishedThumbFade() throws {
+        let (_, _, layer) = try makeView(value: 0)
+        layer.schedule = { _, _ in }
+        let g = try XCTUnwrap(layer.geometry)
+        XCTAssertTrue(layer.press(at: CGPoint(x: g.center(2), y: 47)))
+        XCTAssertNotNil(layer.thumb.animation(forKey: "stepSettle"))
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 1
+        layer.thumb.add(fade, forKey: "stepFade")
+        layer.thumb.add(fade, forKey: "other")
+        XCTAssertEqual(layer.thumb.opacity, 1)
+        XCTAssertNotNil(layer.thumb.animation(forKey: "stepFade"))
+        LoomStepSliderMotion.reduceMotion = { true }
+        layer.release { _ in }
+        XCTAssertNil(layer.thumb.animation(forKey: "stepFade"))
+        XCTAssertNil(layer.thumb.animation(forKey: "stepSettle"))
+        XCTAssertNotNil(layer.thumb.animation(forKey: "other"))
+        XCTAssertEqual(layer.thumb.opacity, 1)
+        XCTAssertEqual(layer.current, 2)
+        XCTAssertNotNil(layer.pendingSelect)
+        layer.reset()
+        XCTAssertNotNil(layer.thumb.animation(forKey: "other"))
+    }
+
     func testVoiceOverSeesASliderThatStepsAtOnce() throws {
         let (view, e, _) = try makeView(value: 1, steps: "[[\"title\": \"1h\", \"label\": \"1 hour\"], [\"title\": \"1d\", \"label\": \"1 day\"], [\"title\": \"1w\", \"label\": \"1 week\"]]")
         XCTAssertEqual(view.accessibilityRole(for: e), .slider)
