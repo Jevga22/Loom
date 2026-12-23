@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 extension LoomCoreTextBackend.Label {
@@ -11,17 +11,14 @@ extension LoomCoreTextBackend.Label {
             self.length = self.spans.reduce(0) { $0 + $1.text.utf16.count }
         }
 
-        public init(_ text: String, font: LoomFont?, color: CGColor?) {
+        public init(_ text: String, font: LoomFont?, color: LoomColor?) {
             self.init([Span(text, font: font, color: color)])
         }
 
-        public init(markdownLinks text: String, body: (font: LoomFont, color: CGColor), link: (font: LoomFont, color: CGColor),
-                    alignment: NSTextAlignment? = nil, substitute: (String) -> String = { $0 }, linkValue: (String) -> Any? = { _ in nil }) {
+        init(markdownLinks text: String, substitute: (String) -> String, linkValue: (String) -> Any?, makeSpan: (String, Bool) -> Span) {
             var spans: [Span] = []
             LoomMarkdown.forEachLinkRun(text, keepUnmatchedBrackets: false) { run, target in
-                let style = target == nil ? body : link
-                var span = Span(substitute(run), font: style.font, color: style.color)
-                span.alignment = alignment
+                var span = makeSpan(substitute(run), target != nil)
                 span.linkValue = target.flatMap(linkValue)
                 spans.append(span)
             }
@@ -33,7 +30,7 @@ extension LoomCoreTextBackend.Label {
         public var label: LoomCoreTextBackend.Label { LoomCoreTextBackend.Label(spans: spans, color: nil) }
 
         @discardableResult
-        public mutating func append(_ text: String, font: LoomFont?, color: CGColor?) -> NSRange {
+        public mutating func append(_ text: String, font: LoomFont?, color: LoomColor?) -> NSRange {
             let range = NSRange(location: length, length: text.utf16.count)
             append(SpanText(text, font: font, color: color))
             return range

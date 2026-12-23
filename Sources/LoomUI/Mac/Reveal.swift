@@ -242,53 +242,39 @@ extension LoomView {
     }
 
     func cancelPendingMinimalReveal() {
-        if case .minimal? = pendingReveal?.mode { pendingReveal = nil }
+        if pendingReveal?.isMinimal == true { pendingReveal = nil }
     }
 
     func recheckPendingMinimalReveal() {
-        guard let pending = pendingReveal, case .minimal = pending.mode else { return }
-        guard element(id: pending.id) != nil || runtime.realizeRow(withId: pending.id) != nil else {
-            pendingReveal = nil
-            return
-        }
-        pending.waitingForLazyRows = false
+        guard let pending = pendingReveal else { return }
+        if !pending.recheck(canPlace: element(id: pending.id) != nil || runtime.realizeRow(withId: pending.id) != nil) { pendingReveal = nil }
     }
 
     func schedulePendingReveal() {
-        guard !pendingRevealScheduled, let pending = pendingReveal else { return }
-        switch pending.mode {
-        case .centered:
-            guard element(id: pending.id) != nil else { return }
-        case .minimal:
-            guard !pending.waitingForLazyRows || element(id: pending.id) != nil else { return }
-        }
+        guard !pendingRevealScheduled, let pending = pendingReveal, pending.isDue(isPresent: element(id: pending.id) != nil) else { return }
         pendingRevealScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let wasPlacing = self.isPlacingMinimalReveal
             defer { self.isPlacingMinimalReveal = wasPlacing }
-            if self.pendingReveal === pending, case .minimal = pending.mode {
+            if self.pendingReveal === pending, pending.isMinimal {
                 self.isPlacingMinimalReveal = true
                 self.updateForMinimalReveal()
             }
             self.pendingRevealScheduled = false
-            guard let current = self.pendingReveal, current.id == pending.id, current.mode == pending.mode else {
+            let current = self.pendingReveal
+            switch pending.step(replacedBy: current, isPresent: self.element(id: pending.id) != nil, realizes: self.runtime.realizeRow(withId: pending.id) != nil) {
+            case .reschedule:
                 self.schedulePendingReveal()
-                return
-            }
-            switch current.mode {
-            case let .centered(flash):
+            case .wait:
+                break
+            case let .center(flash):
                 self.pendingReveal = nil
-                if !self.reveal(id: current.id, flash: flash), self.pendingReveal == nil { self.pendingReveal = current }
-            case let .minimal(edge, previous):
-                guard current === pending else { self.schedulePendingReveal(); return }
-                guard self.element(id: current.id) != nil || (!current.waitingForLazyRows && self.runtime.realizeRow(withId: current.id) != nil) else {
-                    current.waitingForLazyRows = true
-                    return
-                }
-                let placementCompletion = current.takePlacementCompletion()
+                if !self.reveal(id: pending.id, flash: flash), self.pendingReveal == nil { self.pendingReveal = current }
+            case let .place(edge, previous):
+                let placementCompletion = pending.takePlacementCompletion()
                 self.pendingReveal = nil
-                self.revealMinimally(id: current.id, edge: edge, previous: previous)
+                self.revealMinimally(id: pending.id, edge: edge, previous: previous)
                 placementCompletion?()
             }
         }

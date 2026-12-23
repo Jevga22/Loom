@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCompiler
 @_spi(LoomTools) import LoomUI
 @_spi(LoomTools) import LoomCore
@@ -35,28 +35,6 @@ public final class LoomEditorObservation {
     }
 
     deinit { invalidate() }
-}
-
-final class EditorAssistantOverlay {
-    let caret = NSView()
-    let tag = NSTextField(labelWithString: "")
-    var inserted: NSRange?
-    var removed: NSRange?
-    var pluginPanel: NSView?
-
-    init() {
-        caret.wantsLayer = true
-        caret.layer?.backgroundColor = NSColor.systemPurple.cgColor
-        caret.layer?.cornerRadius = 1
-        caret.isHidden = true
-        tag.font = .systemFont(ofSize: 9, weight: .semibold)
-        tag.textColor = .white
-        tag.drawsBackground = true
-        tag.backgroundColor = .systemPurple
-        tag.isBezeled = false
-        tag.isHidden = true
-        tag.setAccessibilityIdentifier("assistant.caret")
-    }
 }
 
 extension LoomEditorView {
@@ -111,111 +89,6 @@ extension LoomEditorView {
     public func setSource(_ text: String) {
         guard text != source else { return }
         replaceSource(in: NSRange(location: 0, length: (source as NSString).length), with: text, reveal: false)
-    }
-
-    public func markAssistantEdit(inserted: NSRange?, removed: NSRange? = nil, caret: Int?) {
-        clearAssistantMarks(keepCaret: true)
-        guard let lm = codeView.layoutManager else { return }
-        let length = (codeView.string as NSString).length
-        if let inserted, inserted.length > 0, NSMaxRange(inserted) <= length {
-            lm.addTemporaryAttribute(.backgroundColor, value: NSColor.systemGreen.withAlphaComponent(0.18), forCharacterRange: inserted)
-            assistantOverlay.inserted = inserted
-        }
-        if let removed, removed.length > 0, NSMaxRange(removed) <= length {
-            lm.addTemporaryAttribute(.backgroundColor, value: NSColor.systemRed.withAlphaComponent(0.22), forCharacterRange: removed)
-            lm.addTemporaryAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, forCharacterRange: removed)
-            assistantOverlay.removed = removed
-        }
-        let overlay = assistantOverlay
-        guard let caret else {
-            overlay.caret.isHidden = true
-            overlay.tag.isHidden = true
-            return
-        }
-        if overlay.caret.superview !== codeView {
-            codeView.addSubview(overlay.caret)
-            codeView.addSubview(overlay.tag)
-        }
-        let rect = caretRect(caret)
-        overlay.caret.frame = NSRect(x: rect.minX, y: rect.minY, width: 2, height: max(12, rect.height))
-        overlay.tag.stringValue = " AI "
-        overlay.tag.sizeToFit()
-        overlay.tag.frame.origin = NSPoint(x: rect.minX, y: max(0, rect.minY - overlay.tag.frame.height))
-        overlay.caret.isHidden = false
-        overlay.tag.isHidden = false
-        codeView.scrollRangeToVisible(NSRange(location: min(caret, length), length: 0))
-    }
-
-    public func clearAssistantMarks() {
-        clearAssistantMarks(keepCaret: false)
-    }
-
-    public var assistantMarks: (inserted: NSRange?, removed: NSRange?, caretVisible: Bool) {
-        (assistantOverlay.inserted, assistantOverlay.removed, !assistantOverlay.caret.isHidden)
-    }
-
-    private func clearAssistantMarks(keepCaret: Bool) {
-        let overlay = assistantOverlay
-        if let lm = codeView.layoutManager {
-            let all = NSRange(location: 0, length: (codeView.string as NSString).length)
-            lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: all)
-            lm.removeTemporaryAttribute(.strikethroughStyle, forCharacterRange: all)
-        }
-        overlay.inserted = nil
-        overlay.removed = nil
-        if !keepCaret {
-            overlay.caret.isHidden = true
-            overlay.tag.isHidden = true
-        }
-    }
-
-    private func caretRect(_ location: Int) -> NSRect {
-        guard let lm = codeView.layoutManager, let container = codeView.textContainer else { return .zero }
-        let text = codeView.string as NSString
-        let length = text.length
-        let index = min(max(0, location), length)
-        lm.ensureLayout(for: container)
-        var rect: NSRect
-        if index < length {
-            let glyph = lm.glyphIndexForCharacter(at: index)
-            rect = lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-        } else if length == 0 || text.character(at: length - 1) == 10 {
-            rect = lm.extraLineFragmentRect
-            if rect.isEmpty, length > 0 {
-                let glyph = lm.glyphIndexForCharacter(at: length - 1)
-                let line = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                rect = NSRect(x: 0, y: line.maxY, width: 2, height: line.height)
-            }
-        } else {
-            let glyph = lm.glyphIndexForCharacter(at: length - 1)
-            let last = lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-            rect = NSRect(x: last.maxX, y: last.minY, width: 2, height: last.height)
-        }
-        rect.origin.x += codeView.textContainerOrigin.x
-        rect.origin.y += codeView.textContainerOrigin.y
-        return rect
-    }
-
-    public var pluginPanel: NSView? { assistantOverlay.pluginPanel }
-
-    public func setPluginPanel(_ view: NSView?) {
-        if let old = assistantOverlay.pluginPanel {
-            old.removeFromSuperview()
-        }
-        assistantOverlay.pluginPanel = view
-        if let view {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            pluginBottomContainer.addSubview(view)
-            NSLayoutConstraint.activate([
-                view.topAnchor.constraint(equalTo: pluginBottomContainer.topAnchor),
-                view.leadingAnchor.constraint(equalTo: pluginBottomContainer.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: pluginBottomContainer.trailingAnchor),
-                view.bottomAnchor.constraint(equalTo: pluginBottomContainer.bottomAnchor),
-            ])
-        } else if selectedBottomTab == "plugin" {
-            selectBottomTab("state", revealPanel: false)
-        }
-        syncChromeBars()
     }
 
     public func togglePluginPanel() {

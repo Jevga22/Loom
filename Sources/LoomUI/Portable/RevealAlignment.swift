@@ -26,6 +26,44 @@ public final class LoomPendingReveal {
         defer { placementCompletion = nil }
         return placementCompletion
     }
+
+    enum Step: Equatable {
+        case reschedule
+        case wait
+        case center(flash: Bool)
+        case place(edge: LoomRevealEdge, previous: String?)
+    }
+
+    var isMinimal: Bool {
+        if case .minimal = mode { return true }
+        return false
+    }
+
+    func isDue(isPresent: @autoclosure () -> Bool) -> Bool {
+        (isMinimal && !waitingForLazyRows) || isPresent()
+    }
+
+    func recheck(canPlace: @autoclosure () -> Bool) -> Bool {
+        guard isMinimal else { return true }
+        guard canPlace() else { return false }
+        waitingForLazyRows = false
+        return true
+    }
+
+    func step(replacedBy current: LoomPendingReveal?, isPresent: @autoclosure () -> Bool, realizes: @autoclosure () -> Bool) -> Step {
+        guard let current, current.id == id, current.mode == mode else { return .reschedule }
+        switch mode {
+        case let .centered(flash):
+            return .center(flash: flash)
+        case let .minimal(edge, previous):
+            guard current === self else { return .reschedule }
+            guard isPresent() || (!waitingForLazyRows && realizes()) else {
+                waitingForLazyRows = true
+                return .wait
+            }
+            return .place(edge: edge, previous: previous)
+        }
+    }
 }
 
 public enum LoomMinimalRevealMath {

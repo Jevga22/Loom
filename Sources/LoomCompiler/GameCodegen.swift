@@ -227,9 +227,12 @@ extension Codegen {
         try check("tileheight", map.tileHeight)
         for tileset in map.tilesets {
             let owner = "tileset at firstgid \(tileset.firstGid):"
-            if !tileset.image.isEmpty {
+            let hasPolygons = tileset.tiles.values.contains { $0.collision == .slopeRight || $0.collision == .slopeLeft || $0.collision == .custom && !$0.shapes.isEmpty }
+            if !tileset.image.isEmpty || hasPolygons {
                 try check("\(owner) tilewidth", tileset.tileWidth)
                 try check("\(owner) tileheight", tileset.tileHeight)
+            }
+            if !tileset.image.isEmpty {
                 try check("\(owner) margin", tileset.margin)
                 try check("\(owner) spacing", tileset.spacing)
                 try check("\(owner) columns", tileset.columns, limit: 4096)

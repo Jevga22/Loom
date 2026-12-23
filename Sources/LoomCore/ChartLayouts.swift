@@ -1,12 +1,12 @@
 import Foundation
-import LoomCore
+import LoomGeometry
 
-enum ChartPreviewLayout {
+public enum ChartPreviewLayout {
     private static let sideInset: CGFloat = 16
     private static let verticalInset: CGFloat = 1
-    static let handlePadding: CGFloat = 5
+    public static let handlePadding: CGFloat = 5
 
-    static func previewRect(in bounds: CGRect) -> CGRect {
+    public static func previewRect(in bounds: CGRect) -> CGRect {
         CGRect(
             x: sideInset,
             y: verticalInset,
@@ -15,20 +15,20 @@ enum ChartPreviewLayout {
         )
     }
 
-    static func cornerRadius(style: ChartVisualStyle) -> CGFloat {
+    public static func cornerRadius(style: ChartVisualStyle) -> CGFloat {
         style.isGlass ? 9 : 6
     }
 
-    struct SelectionChrome {
-        let leftTintFrame: CGRect
-        let rightTintFrame: CGRect
-        let frameRect: CGRect
-        let handleSize: CGSize
-        let leftHandleFrame: CGRect
-        let rightHandleFrame: CGRect
+    public struct SelectionChrome {
+        public let leftTintFrame: CGRect
+        public let rightTintFrame: CGRect
+        public let frameRect: CGRect
+        public let handleSize: CGSize
+        public let leftHandleFrame: CGRect
+        public let rightHandleFrame: CGRect
     }
 
-    static func selectionChrome(in pr: CGRect, range: ClosedRange<Double>, style: ChartVisualStyle) -> SelectionChrome {
+    public static func selectionChrome(in pr: CGRect, range: ClosedRange<Double>, style: ChartVisualStyle) -> SelectionChrome {
         let selMin = CGFloat(range.lowerBound) * pr.width
         let selMax = CGFloat(range.upperBound) * pr.width
         let selW = max(0, selMax - selMin)
@@ -49,21 +49,21 @@ enum ChartPreviewLayout {
                                handleSize: size, leftHandleFrame: leftHandleFrame, rightHandleFrame: rightHandleFrame)
     }
 
-    static func miniPlotPlan(type: ChartType, isPieZoomed: Bool, seriesCount: Int, visibleMask: [Bool]) -> (type: ChartType, weights: [Double]) {
+    public static func miniPlotPlan(type: ChartType, isPieZoomed: Bool, seriesCount: Int, visibleMask: [Bool]) -> (type: ChartType, weights: [Double]) {
         let plotType: ChartType = isPieZoomed || type == .bars ? .stackedBars : type == .pie ? .percent : type
         let weights = (0..<seriesCount).map { $0 < visibleMask.count && !visibleMask[$0] ? 0.0 : 1.0 }
         return (plotType, weights)
     }
 }
 
-struct ChartSkeletonLayout: Equatable {
-    let width: Int
-    let height: Int
-    let seriesCount: Int
-    let isDark: Bool
-    let animated: Bool
+public struct ChartSkeletonLayout: Equatable {
+    public let width: Int
+    public let height: Int
+    public let seriesCount: Int
+    public let isDark: Bool
+    public let animated: Bool
 
-    init(size: CGSize, seriesCount: Int, isDark: Bool, animated: Bool) {
+    public init(size: CGSize, seriesCount: Int, isDark: Bool, animated: Bool) {
         width = Int(size.width.rounded())
         height = Int(size.height.rounded())
         self.seriesCount = seriesCount
@@ -71,7 +71,7 @@ struct ChartSkeletonLayout: Equatable {
         self.animated = animated
     }
 
-    func roundedRects(width: CGFloat, measureTextWidth: (String) -> CGFloat, add: (CGRect, CGFloat) -> Void) {
+    public func roundedRects(width: CGFloat, measureTextWidth: (String) -> CGFloat, add: (CGRect, CGFloat) -> Void) {
         let side: CGFloat = 16
         let w = max(40, width - side * 2)
         add(CGRect(x: floor((width - 140) * 0.5), y: 14, width: 140, height: 14), 7)
@@ -101,29 +101,33 @@ struct ChartSkeletonLayout: Equatable {
     }
 }
 
-struct ChartHeaderLayout {
-    static let height: CGFloat = 40
-    static let buttonHeight: CGFloat = 26
-    let options: ChartOptions
+public struct ChartHeaderLayout {
+    public static let height: CGFloat = 40
+    public static let buttonHeight: CGFloat = 26
+    public let options: ChartOptions
 
-    func title(data: ChartData, range: ClosedRange<Double>, type: ChartType, pieDay: @autoclosure () -> Double?) -> String {
+    public init(options: ChartOptions) {
+        self.options = options
+    }
+
+    public func title(data: ChartData, range: ClosedRange<Double>, type: ChartType, pieDay: @autoclosure () -> Double?) -> String {
         if !options.title.isEmpty { return options.title }
         if let day = pieDay() { return ChartMath.formatDayTitle(day) }
         return ChartMath.formatRangeTitle(x: data.x, range: range, xFormat: options.xFormat,
                                           stepInterval: data.stepInterval, type: type, dualAxis: options.dualAxis)
     }
 
-    static func titleFrame(width: CGFloat, size: CGSize) -> CGRect {
+    public static func titleFrame(width: CGFloat, size: CGSize) -> CGRect {
         let x = floor((width - size.width) * 0.5)
         let y = floor((height - size.height) * 0.5) - 1
         return CGRect(origin: CGPoint(x: x, y: y), size: size)
     }
 
-    var zoomLabel: String { "‹ " + options.strings.zoomOut }
-    var glass: Bool { options.style.isGlass }
-    var borderWidth: CGFloat { glass ? 1 : 0 }
+    public var zoomLabel: String { "‹ " + options.strings.zoomOut }
+    public var glass: Bool { options.style.isGlass }
+    public var borderWidth: CGFloat { glass ? 1 : 0 }
 
-    static func zoomFrames(size: CGSize) -> (button: CGRect, label: CGRect) {
+    public static func zoomFrames(size: CGSize) -> (button: CGRect, label: CGRect) {
         let pad: CGFloat = 10
         let button = CGRect(x: 12, y: floor((height - buttonHeight) * 0.5), width: size.width + pad * 2, height: buttonHeight)
         let label = CGRect(origin: CGPoint(x: pad, y: floor((buttonHeight - size.height) * 0.5)), size: size)
@@ -131,28 +135,28 @@ struct ChartHeaderLayout {
     }
 }
 
-struct ChartHoverState {
-    static let sideInset: CGFloat = 16
-    let normalizedX: Double
-    let redrawsBars: Bool
+public struct ChartHoverState {
+    public static let sideInset: CGFloat = 16
+    public let normalizedX: Double
+    public let redrawsBars: Bool
 
-    static func plotRect(in bounds: CGRect, header: Bool) -> CGRect {
+    public static func plotRect(in bounds: CGRect, header: Bool) -> CGRect {
         let top: CGFloat = header ? ChartHeaderLayout.height : 12
         return CGRect(x: sideInset, y: top, width: max(1, bounds.width - sideInset * 2),
                       height: max(1, bounds.height - top - 35))
     }
 
-    static func canHover(options: ChartOptions, data: ChartData) -> Bool {
+    public static func canHover(options: ChartOptions, data: ChartData) -> Bool {
         !options.loading && options.error.isEmpty && !data.isEmpty
     }
 
-    static func cartesian(at point: CGPoint, plotRect pr: CGRect, type: ChartType) -> ChartHoverState? {
+    public static func cartesian(at point: CGPoint, plotRect pr: CGRect, type: ChartType) -> ChartHoverState? {
         guard pr.insetBy(dx: -8, dy: 0).contains(point) else { return nil }
         let normX = pr.width > 0 ? Double((point.x - pr.minX) / pr.width) : 0
         return ChartHoverState(normalizedX: normX, redrawsBars: type == .bars || type == .stackedBars)
     }
 
-    func index(data: ChartData, range: ClosedRange<Double>, stepMidpointOffset: Bool, leadingInterval: Double) -> Int? {
+    public func index(data: ChartData, range: ClosedRange<Double>, stepMidpointOffset: Bool, leadingInterval: Double) -> Int? {
         ChartMath.hitTestCartesian(x: data.x, range: range, normalizedX: normalizedX, stepInterval: data.stepInterval,
                                    stepMidpointOffset: stepMidpointOffset, leadingInterval: leadingInterval)?.index
     }

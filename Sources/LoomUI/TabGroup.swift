@@ -7,7 +7,6 @@ public enum LoomTabGroup {
     public static var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     public static var eventTime: () -> TimeInterval = { NSApp.currentEvent?.timestamp ?? now() }
     static let settleDuration: TimeInterval = 0.22
-    static let holdDuration: TimeInterval = 0.25
     static let selectionDuration: TimeInterval = 0.4
     static let restingBlurRadius: CGFloat = 16
     private static var installed = false
@@ -19,56 +18,6 @@ public enum LoomTabGroup {
             LoomTabGroupPlugin.applies(to: document) ? LoomTabGroupPlugin(view: view, document: document) : nil
         }
     }
-}
-
-struct LoomTabGroupLayout {
-    static let innerInset: CGFloat = 4
-
-    let itemFrames: [CGRect]
-    let rightToLeft: Bool
-    private let leadingFrames: [CGRect]
-    private let width: CGFloat
-
-    init(size: CGSize, count: Int, scale: CGFloat, rightToLeft: Bool = false) {
-        let inner = max(0, size.width - Self.innerInset * 2)
-        let frames = (0 ..< max(0, count)).map { index in
-            let left = loomFloorPixels(Self.innerInset + inner * CGFloat(index) / CGFloat(count), scale: scale)
-            let right = loomFloorPixels(Self.innerInset + inner * CGFloat(index + 1) / CGFloat(count), scale: scale)
-            return CGRect(x: left, y: Self.innerInset, width: right - left, height: max(0, size.height - Self.innerInset * 2))
-        }
-        leadingFrames = frames
-        width = size.width
-        self.rightToLeft = rightToLeft
-        itemFrames = rightToLeft ? frames.map { CGRect(x: size.width - $0.maxX, y: $0.minY, width: $0.width, height: $0.height) } : frames
-    }
-
-    var forward: CGFloat { rightToLeft ? -1 : 1 }
-
-    func index(at point: CGPoint) -> Int? {
-        itemFrames.indices.min(by: { abs(itemFrames[$0].midX - point.x) < abs(itemFrames[$1].midX - point.x) })
-    }
-
-    func position(at x: CGFloat) -> CGFloat {
-        let x = rightToLeft ? width - x : x
-        for index in 0 ..< max(0, leadingFrames.count - 1) where x < leadingFrames[index + 1].midX {
-            let distance = leadingFrames[index + 1].midX - leadingFrames[index].midX
-            return CGFloat(index) + min(1, max(0, (x - leadingFrames[index].midX) / max(1, distance)))
-        }
-        return CGFloat(max(0, leadingFrames.count - 1))
-    }
-
-    func selectionFrame(at position: CGFloat, lifted: Bool, nativeLens: Bool) -> CGRect {
-        guard !itemFrames.isEmpty else { return .zero }
-        let position = min(CGFloat(itemFrames.count - 1), max(0, position))
-        let lower = Int(position.rounded(.down))
-        let upper = min(lower + 1, itemFrames.count - 1)
-        let progress = position - CGFloat(lower)
-        let first = itemFrames[lower]
-        let second = itemFrames[upper]
-        let frame = CGRect(x: first.minX + (second.minX - first.minX) * progress, y: first.minY, width: first.width + (second.width - first.width) * progress, height: first.height)
-        return lifted ? frame.insetBy(dx: nativeLens ? -10 : -8, dy: -8) : frame
-    }
-
 }
 
 enum LoomTabGroupTransition: Equatable {
@@ -93,18 +42,6 @@ enum LoomTabGroupTransition: Equatable {
 }
 
 final class LoomTabGroupPlugin: LoomViewPlugin {
-    struct Gesture {
-        let start: CGPoint
-        let center: CGFloat
-        let sourceIndex: Int
-        let pressedAt: TimeInterval
-        let heldPosition: CGFloat?
-        var reordersTabs = false
-        var position: CGFloat
-        var destination: Int
-        var isDragging = false
-    }
-
     static func applies(to document: Document) -> Bool {
         !(document.meta["tabGroup"]?.asString ?? "").isEmpty
     }
@@ -120,7 +57,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
     private(set) var items: [Element] = []
     private(set) var selectedIndex = 0
     private(set) var allowsReordering = false
-    private(set) var gesture: Gesture?
+    private(set) var gesture: LoomTabGroupGesture?
     private(set) var previewIndex: Int?
     private var offsets: [ObjectIdentifier: CGFloat] = [:]
     private var scales: [ObjectIdentifier: CGFloat] = [:]
@@ -189,12 +126,12 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         reduceMotion ? .immediate : .easeOut(LoomTabGroup.settleDuration)
     }
 
-    private var reorderGesture: Gesture? {
+    private var reorderGesture: LoomTabGroupGesture? {
         guard let gesture, gesture.reordersTabs, gesture.isDragging else { return nil }
         return gesture
     }
 
-    private var selectionGesture: Gesture? {
+    private var selectionGesture: LoomTabGroupGesture? {
         gesture.flatMap { $0.reordersTabs ? nil : $0 }
     }
 
@@ -432,24 +369,13 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         let base = hostOrigin().x
         for (index, e) in items.enumerated() {
             let isDragged = index == drag?.sourceIndex
-            var slot = index
-            if let drag, !isDragged {
-                if drag.sourceIndex < index && index <= drag.destination {
-                    slot -= 1
-                } else if drag.destination <= index && index < drag.sourceIndex {
-                    slot += 1
-                }
-            }
-            var mid = layout.itemFrames[slot].midX
-            let heldPosition = index == gesture?.sourceIndex ? gesture?.heldPosition : nil
-            if let position = isDragged ? drag?.position : heldPosition {
-                mid = layout.selectionFrame(at: position, lifted: false, nativeLens: false).midX
-            }
+            let followed = gesture?.followedPosition(of: index)
+            let mid = followed.map { layout.selectionFrame(at: $0, lifted: false, nativeLens: false).midX }
+                ?? layout.itemFrames[gesture?.slot(of: index) ?? index].midX
             let restFrame = self.restFrame(e)
             let rest = restFrame.midX + base
             restingCenters[ObjectIdentifier(e)] = restFrame.midX
-            let resting = !isDragged && heldPosition == nil
-            let target = resting ? loomFloorPixels(mid - restFrame.width / 2, scale: scale) + restFrame.width / 2 : mid
+            let target = followed == nil ? loomFloorPixels(mid - restFrame.width / 2, scale: scale) + restFrame.width / 2 : mid
             set(e, offset: target - rest, scale: nil, transition: isDragged ? .immediate : transition, fromCenter: centers[e.style.id])
             if isDragged { updatePickupFrame() }
         }
@@ -507,7 +433,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         let center = allowsReordering ? displayedCenter(index) : layout.itemFrames[index].midX
         let restCenter = restFrame(items[index]).midX + hostOrigin().x + (offsets[ObjectIdentifier(items[index])] ?? 0)
         let heldPosition = center == restCenter ? nil : layout.position(at: center)
-        gesture = Gesture(start: point, center: center, sourceIndex: index, pressedAt: timestamp, heldPosition: heldPosition, position: CGFloat(index), destination: index)
+        gesture = LoomTabGroupGesture(start: point, center: center, sourceIndex: index, pressedAt: timestamp, heldPosition: heldPosition)
         if heldPosition != nil {
             set(items[index], offset: center - restFrame(items[index]).midX - hostOrigin().x, scale: nil, transition: .immediate)
         }
@@ -561,32 +487,14 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
                 updateElasticSelection(stretch: CGPoint(x: point.x - gesture.start.x, y: point.y - gesture.start.y))
             }
         }
-        let delta = point.x - gesture.start.x
-        guard gesture.isDragging || abs(delta) >= 3 else {
+        guard let drag = gesture.drag(to: point, timestamp: timestamp, layout: layout, canReorder: allowsReordering && items.count > 1) else {
             if elasticSelection, !allowsReordering { updateLens(transition: .immediate) }
             return
         }
-        let startedDragging = !gesture.isDragging
-        if startedDragging {
-            gesture.reordersTabs = allowsReordering && items.count > 1 && timestamp > gesture.pressedAt + LoomTabGroup.holdDuration
-        }
-        let layout = self.layout
-        let x = gesture.center + delta
-        let position = layout.position(at: x)
-        if gesture.reordersTabs {
-            let direction: CGFloat = position >= CGFloat(gesture.destination) ? 1 : -1
-            let destination = Int(layout.position(at: x - direction * layout.forward * 4).rounded())
-            if CGFloat(destination - gesture.destination) * direction > 0 {
-                gesture.destination = destination
-            }
-        }
-        let changed = gesture.position != position
-        gesture.position = position
-        gesture.isDragging = true
         self.gesture = gesture
         if gesture.reordersTabs {
             guard updatesFrames else { return }
-            if startedDragging {
+            if drag.started {
                 if !cursorPushed {
                     NSCursor.closedHand.push()
                     cursorPushed = true
@@ -596,7 +504,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
             }
             updateItemFrames(transition: reorderTransition)
             updateLens(transition: gesture.sourceIndex == selectedIndex ? .immediate : reorderTransition)
-        } else if changed || (elasticSelection && !allowsReordering) {
+        } else if drag.changed || (elasticSelection && !allowsReordering) {
             updateSelection(animated: false)
         }
     }
@@ -610,7 +518,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         if gesture.isDragging {
             updateSelection(at: point, timestamp: LoomTabGroup.now())
         }
-        let index = max(0, min(items.count - 1, Int((self.gesture ?? gesture).position.rounded())))
+        let index = (self.gesture ?? gesture).nearestIndex(count: items.count)
         finishGesture(transition: reorderTransition)
         if index == selectedIndex {
             updateSelection(animated: true, emitsPreview: false)
@@ -648,9 +556,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
         let draggedId = items[source].style.id
         let transition = reorderTransition
         if source != destination {
-            var order = Array(items.indices)
-            order.insert(order.remove(at: source), at: destination)
-            selectedIndex = order.firstIndex(of: selectedIndex) ?? selectedIndex
+            selectedIndex = drag.indexAfterReorder(of: selectedIndex, count: items.count)
         }
         finishGesture(transition: transition, updateFrames: false)
         if source != destination {
@@ -714,7 +620,7 @@ final class LoomTabGroupPlugin: LoomViewPlugin {
     }
 
     private var currentPreview: Int? {
-        selectionGesture.map { max(0, min(items.count - 1, Int($0.position.rounded()))) }
+        selectionGesture.map { $0.nearestIndex(count: items.count) }
     }
 
     private func emitPreview(animated: Bool) {

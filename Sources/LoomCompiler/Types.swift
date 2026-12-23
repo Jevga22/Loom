@@ -213,6 +213,9 @@ extension Codegen {
 
     func requireType(_ expression: ExprAST, _ expected: LoomType, scope: Scope, loc: Location?, depth: Int = 0) throws {
         guard depth < 128 else { throw error("typed expression is too deeply nested", loc) }
+        if case let .ident(name, _) = expression, let original = loweredExpressions[name], !compatible(typeOf(expression, scope), with: expected) {
+            return try requireType(original, expected, scope: scope, loc: loc, depth: depth + 1)
+        }
         if unrolling > 0, Self.projects(expression) {
             let (literal, origin) = resolved(expression, scope, members: true)
             switch literal {
@@ -350,6 +353,7 @@ extension Codegen {
         case (.named("int"), .named("double")), (.named("int"), .named("number")), (.named("double"), .named("number")): return true
         case let (.list(a), .list(b)), let (.optional(a), .optional(b)): return compatible(a, with: b)
         case let (.dictionary(ak, av), .dictionary(bk, bv)): return compatible(ak, with: bk) && compatible(av, with: bv)
+        case let (a, .optional(b)): return a == .null || compatible(a, with: b)
         default: return false
         }
     }
@@ -472,8 +476,12 @@ extension Codegen {
                 return arguments.first.map(infer) ?? .unknown
             case "filter", "sort", "sortBy", "reverse", "slice", "unique":
                 let type = arguments.first.map(infer) ?? .unknown
-                if case .dictionary = type.unwrapped { return .unknown }
-                return type
+                switch type.unwrapped {
+                case .dictionary, .named("record"): return .unknown
+                default:
+                    if case .record? = declaration(type) { return .unknown }
+                    return type
+                }
             case "first", "last", "find", "minBy", "maxBy":
                 return arguments.first.map { infer($0).iterated ?? .unknown } ?? .unknown
             case "str", "string", "trim", "upper", "lower", "join", "format", "l10n", "tr": return .named("string")

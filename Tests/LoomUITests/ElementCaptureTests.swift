@@ -85,6 +85,36 @@ final class ElementCaptureTests: XCTestCase {
         }
     }
 
+    func testLayerCopyRestoresMaskAndCropsInTheParentsCoordinates() throws {
+        let root = CALayer(), branch = CALayer(), stop = CALayer()
+        root.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+        branch.frame = root.bounds.offsetBy(dx: 500, dy: 0)
+        let shape = CAShapeLayer()
+        shape.frame = root.bounds.offsetBy(dx: -500, dy: 0)
+        shape.lineWidth = 3
+        shape.mask = CAGradientLayer()
+        let unsupported = CAReplicatorLayer()
+        unsupported.frame = shape.frame
+        root.addSublayer(branch)
+        branch.addSublayer(CALayer())
+        branch.addSublayer(unsupported)
+        branch.addSublayer(shape)
+        branch.addSublayer(stop)
+        root.addSublayer(CALayer())
+        let limit = LoomLayerCopyLimit(stop: stop, skipped: [], clip: root.bounds)
+        let tree = try XCTUnwrap(LoomLayerCopy(root, presentation: false, limit: limit))
+        shape.lineWidth = 7
+        shape.mask = nil
+        let copy = tree.make()
+        XCTAssertEqual(limit.copied, 3)
+        XCTAssertEqual(copy.sublayers?.count, 1)
+        let children = try XCTUnwrap(copy.sublayers?.first?.sublayers)
+        XCTAssertEqual(children.count, 1)
+        let restored = try XCTUnwrap(children.first as? CAShapeLayer)
+        XCTAssertEqual(restored.lineWidth, 3)
+        XCTAssertTrue(restored.mask is CAGradientLayer)
+    }
+
     func testOneRendererServesCapturesOfEverySizeWithoutLeftovers() throws {
         guard LoomShaders.isAvailable, let device = LoomShaders.shared.device, let queue = LoomShaders.shared.queue else { throw XCTSkip("Metal device and LoomUI shader library required") }
         let worker = DispatchQueue(label: "capture.test")

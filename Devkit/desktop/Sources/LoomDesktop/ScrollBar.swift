@@ -49,13 +49,15 @@ final class ScrollBar {
         #if os(Android)
         return nil
         #else
-        guard !isFrozen, let (e, at) = screen.hit(p, { $0.kind == .scroll && $0.maxScrollOffset > 0 }), let track = Track(e), track.contains(at),
-              let front = screen.hit(p, { $0 === e || Self.covers($0) })?.element else { return nil }
+        guard !isFrozen else { return nil }
+        let hits = screen.scrollAndCover(at: p)
+        guard let (e, at) = hits.scroll, let track = Track(e), track.contains(at),
+              let front = hits.cover?.element else { return nil }
         return sequence(first: front, next: \.parent).contains { $0 === e } ? (track, at) : nil
         #endif
     }
 
-    private static func covers(_ e: Element) -> Bool {
+    static func covers(_ e: Element) -> Bool {
         let s = e.style
         return Screen.interactive(e) || e.kind == .media || s.onDrag != nil || s.background != nil || s.backdrop != .null || s.swallowsScroll
     }

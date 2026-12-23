@@ -41,6 +41,57 @@ final class AnimationTests: XCTestCase {
         try Stage("\(state)\nZStack(alignment: .topLeading) { Rect().fill(\"#ff0000\").frame(width: 40, height: 40)\(modifiers).id(\"box\") }.fillWidth().fillHeight()")
     }
 
+    func testKeyframesShareATimelineAndReleaseTheModel() throws {
+        let stage = try box(#".opacity(0.7).keyframes(opacity: [0, 1, 0], x: [0, 20, 40], y: [0, -6, 0], rotation: [0, 90, 0], scale: [1, 2, 1], times: [0, 0.25, 1], duration: 2, curve: "linear")"#)
+        let first = try stage.paint(1)
+        XCTAssertNotNil(first.wake)
+        XCTAssertEqual(first.look.opacity, 0)
+        let middle = try stage.paint(1.5).look
+        XCTAssertEqual(middle.turn.x, 20, accuracy: 0.001)
+        XCTAssertEqual(middle.turn.y, -6, accuracy: 0.001)
+        XCTAssertEqual(middle.turn.angle, 90, accuracy: 0.001)
+        XCTAssertEqual(middle.turn.sx, 2, accuracy: 0.001)
+        XCTAssertEqual(middle.turn.sy, 2, accuracy: 0.001)
+        XCTAssertEqual(middle.opacity, 1, accuracy: 0.001)
+        let done = try stage.paint(3)
+        XCTAssertNil(done.wake)
+        XCTAssertEqual(done.look.opacity, 0.7, accuracy: 0.001)
+        XCTAssertEqual(done.look.turn.x, 0)
+    }
+
+    func testKeyframesRestartAndRespectReducedMotion() throws {
+        let stage = try box(#".keyframes(x: [0, 80], duration: 1, autoreverse: true, repeat: true, restart: on, curve: "linear")"#)
+        stage.draw(0)
+        XCTAssertEqual(try stage.paint(1.25).look.turn.x, 60, accuracy: 0.001)
+        XCTAssertEqual(try stage.paint(1.5, ["on": .bool(true)]).look.turn.x, 0)
+        XCTAssertEqual(try stage.paint(2).look.turn.x, 40, accuracy: 0.001)
+        stage.painter.reducesMotion = true
+        let still = try stage.paint(2.1)
+        XCTAssertNil(still.wake)
+        XCTAssertEqual(still.look.turn.x, 0)
+    }
+
+    func testScrubbedKeyframesStayStillAndFollowInput() throws {
+        let stage = try box(#".keyframes(scaleX: [1, 3], scaleY: [1, 5], cornerRadius: [0, 20], duration: 2, curve: "linear").scrub(by: progress)"#, state: "state progress = 0.25")
+        let first = try stage.paint(10)
+        XCTAssertNil(first.wake)
+        XCTAssertEqual(first.look.turn.sx, 1.5, accuracy: 0.001)
+        XCTAssertEqual(first.look.turn.sy, 2, accuracy: 0.001)
+        XCTAssertEqual(first.look.radii.tl, 5, accuracy: 0.001)
+        let next = try stage.paint(20, ["progress": .double(0.75)])
+        XCTAssertNil(next.wake)
+        XCTAssertEqual(next.look.radii.tl, 15, accuracy: 0.001)
+        XCTAssertNotNil(stage.painter.animated(try XCTUnwrap(stage.find("box"))))
+    }
+
+    func testKeyframesJoinGlobalAndExplicitClocks() throws {
+        let global = try box(#".keyframes(x: [0, 100], duration: 2, repeat: true, phase: "global", curve: "linear")"#)
+        XCTAssertEqual(try global.paint(10.5).look.turn.x, 25, accuracy: 0.001)
+        let late = try box(#".keyframes(x: [0, 100], duration: 2, since: 10, delay: 0.5, curve: "linear")"#)
+        XCTAssertEqual(try late.paint(11.5).look.turn.x, 50, accuracy: 0.001)
+        XCTAssertNil(try late.paint(13).wake)
+    }
+
     func testOpacityMovesBetweenBothStates() throws {
         let stage = try box(".opacity(on ? 1 : 0).animation(duration: 1, curve: \"linear\")")
         XCTAssertEqual(try stage.paint(0).look.opacity, 0)

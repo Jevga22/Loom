@@ -518,6 +518,25 @@ extension MetalGlassTests {
         return b & 0x8000 != 0 ? -v : v
     }
 
+    func testGPUIOutlineAndMetalFieldShareTheSameLocalCoordinates() throws {
+        guard #available(macOS 10.14, *) else { throw XCTSkip("Glass paths need macOS 10.14") }
+        let rect = CGRect(x: -4, y: 10, width: 32, height: 24)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: -2, y: 12))
+        path.addLine(to: CGPoint(x: 20, y: 12))
+        path.addQuadCurve(to: CGPoint(x: 20, y: 28), control: CGPoint(x: 26, y: 18))
+        path.addCurve(to: CGPoint(x: 0, y: 28), control1: CGPoint(x: 18, y: 32), control2: CGPoint(x: 4, y: 32))
+        path.closeSubpath()
+        let outline = try XCTUnwrap(GlassProgramOutline(path, rect: rect, scale: 2))
+        XCTAssertEqual(outline.steps.first, .move([-2, 12]))
+        XCTAssertEqual(outline.localSteps.first, .move([2, 22]))
+        XCTAssertEqual(outline.localSteps, LoomMetalGlassPipelines.steps(path, rect: rect))
+        let mask = try XCTUnwrap(outline.coverage?(64, 48))
+        XCTAssertEqual(mask.count, 64 * 48)
+        XCTAssertEqual(mask[0], 0)
+        XCTAssertEqual(mask[24 * 64 + 32], 255)
+    }
+
     func testPathFieldOfACircleIsItsExactDistanceClampedAtTheImageMargin() throws {
         try checkCircleField(CGPath(ellipseIn: CGRect(x: 30, y: 30, width: 100, height: 100), transform: nil), accuracy: 0.05)
     }

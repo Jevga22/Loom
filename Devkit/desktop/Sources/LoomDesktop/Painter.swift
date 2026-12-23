@@ -103,7 +103,7 @@ final class Painter {
 
     func forEachShown(_ e: Element, backwards: Bool = false, _ body: (Element, Look) -> Bool) {
         let children = e.children
-        guard !e.isPager, !children.contains(where: { look($0).raised }) else {
+        guard !e.isPager, !children.contains(where: { $0.style.zIndex != 0 }) else {
             let sorted = Self.children(e)
             for i in sorted.indices {
                 let c = sorted[backwards ? sorted.count - 1 - i : i]
@@ -364,15 +364,15 @@ final class Painter {
     func animated(_ e: Element) -> Shown? {
         guard animations.covers(e) else { return nil }
         let shown = shown(e)
-        guard shown.running else { return nil }
-        again(1.0 / 60)
+        guard shown.running || e.style.scrub != nil else { return nil }
+        if shown.running { again(1.0 / 60) }
         return shown.look
     }
 
     func shown(_ e: Element) -> (look: Shown, running: Bool) {
         let s = e.style
         return animations.shown(e, Shown(frame: e.frame, padding: Self.stretches(e) ? s.padding : Insets(), opacity: Double(s.opacity), turn: Turn(s), radii: Radii(s, e.frame.size), fill: fill(e), border: Double(s.borderWidth),
-                                         edge: Tone(color: s.borderColor, ink: s.borderWidth > 0 ? palette.ink(s.borderColor, "separator") : nil)))
+                                         edge: Tone(color: s.borderColor, ink: s.borderWidth > 0 ? palette.ink(s.borderColor, "separator") : nil)), reduced: reducesMotion)
     }
 
     private static func stretches(_ e: Element) -> Bool {
@@ -414,9 +414,9 @@ final class Painter {
         if case let .record(r) = s.shadowStyle {
             let radius = r["radius"]?.asDouble ?? 6
             let ink = palette.ink(r["color"].flatMap { ColorRef($0) }, "black").faded(r["opacity"]?.asDouble ?? 0.18)
-            c.shadow(bounds, radius: radii.tl, dx: r["x"]?.asDouble ?? 0, dy: r["y"]?.asDouble ?? radius / 3, blur: radius, ink)
+            c.shadow(bounds, radii, dx: r["x"]?.asDouble ?? 0, dy: r["y"]?.asDouble ?? radius / 3, blur: radius, ink)
         } else if s.shadow > 0 {
-            c.shadow(bounds, radius: radii.tl, dx: 0, dy: Double(s.shadow) / 3, blur: Double(s.shadow), Ink(0, 0, 0, 0.18))
+            c.shadow(bounds, radii, dx: 0, dy: Double(s.shadow) / 3, blur: Double(s.shadow), Ink(0, 0, 0, 0.18))
         }
         let look = glass.enabled && glassSegments(e) == nil ? glassLook(e) : nil
         if !s.pathData.isEmpty {
@@ -490,7 +490,7 @@ final class Painter {
             return
         }
         let coat = panel(fields)
-        if fields["shadow"]?.isTruthy ?? true { c.shadow(bounds, radius: radii.tl, dx: 0, dy: 1, blur: 6, Ink(0, 0, 0, 0.12)) }
+        if fields["shadow"]?.isTruthy ?? true { c.shadow(bounds, radii, dx: 0, dy: 1, blur: 6, Ink(0, 0, 0, 0.12)) }
         c.fill(bounds, radii, coat.fill, border: coat.line == nil ? 0 : 0.5, borderInk: coat.line ?? Ink.clear)
     }
 
@@ -1057,8 +1057,7 @@ final class Painter {
         }
         func icon(_ name: String) {
             guard let size = images.size(name) else { return }
-            let x = ((d - size.width) / 2).rounded() + s.iconOffset.x, y = ((d - size.height) / 2).rounded() + s.iconOffset.y
-            image(e, face(e, name), c, CGRect(origin: CGPoint(x: x, y: y), size: size), Radii())
+            image(e, face(e, name), c, RadialProgressGlyphGeometry.iconFrame(diameter: d, size: size, offset: s.iconOffset), Radii())
         }
         func ring() {
             let progress = max(0, min(1, Double(s.progress ?? s.value))), shown = s.twist ? max(progress, 0.05) : progress
@@ -1079,20 +1078,20 @@ final class Painter {
             ring()
         case "impossible", "impossibleFetching": ring()
         case "success", "done", "check":
-            let small = d < 36, x = d / 2 - (small ? 7 : 10), y = d / 2 + 1
-            let low = small ? CGPoint(x: x + 4.5, y: y + 4.5) : CGPoint(x: x + 7, y: y + 7)
-            stroke([CGPoint(x: x, y: y), low, small ? CGPoint(x: low.x + 10.05, y: low.y - 11.055) : CGPoint(x: low.x + 15.075, y: low.y - 16.08)], abs(d - 32) < 0.1 ? 2 : 2.5)
+            let check = RadialProgressCheckmark(diameter: d)
+            stroke([check.start, check.corner, check.tip].map { CGPoint(x: $0.x, y: $0.y) }, check.lineWidth)
         case "play":
             var inner = c
-            let k = d < 40 ? Double(d) / 50 : 1
+            let k = Double(RadialProgressPlayShape.scale(diameter: d)), start = RadialProgressPlayShape.start
             inner.t = Affine.translation(-7.5, -9).then(.scale(k, k)).then(.translation(half + 1.5, half)).then(c.t)
             loom_path_begin()
-            inner.move(1.719, 0.209)
-            inner.cubic(0.77, -0.351, 0, 0.091, 0, 1.188)
-            inner.line(0, 16.856)
-            inner.cubic(0, 17.957, 0.751, 18.357, 1.674, 17.752)
-            inner.line(14.107, 9.602)
-            inner.cubic(15.032, 8.996, 15.009, 8.05, 14.062, 7.491)
+            inner.move(Double(start.x), Double(start.y))
+            for step in RadialProgressPlayShape.steps {
+                switch step {
+                case let .line(to: p): inner.line(Double(p.x), Double(p.y))
+                case let .curve(to: p, control1: a, control2: b): inner.cubic(Double(a.x), Double(a.y), Double(b.x), Double(b.y), Double(p.x), Double(p.y))
+                }
+            }
             loom_path_close()
             loom_path_fill(ink.faded(c.alpha).packed, false)
         case "icon": icon(s.image)

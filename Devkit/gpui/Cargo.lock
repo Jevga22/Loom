@@ -3136,6 +3136,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "windows 0.62.2",
+ "windows-future",
  "winsafe",
  "x11rb",
  "zbus 5.19.0",

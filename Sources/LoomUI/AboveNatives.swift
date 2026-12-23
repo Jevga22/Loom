@@ -377,7 +377,7 @@ extension Renderer {
     func scrollRaisedHit(_ p: CGPoint, scroll: Element) -> Bool {
         for a in scrollRaised.values where a.scroll === scroll {
             guard let e = a.element, e.rendered, a.clip.contains(p) else { continue }
-            if Renderer.paintedHit(e, CGPoint(x: p.x - a.origin.x, y: p.y - a.origin.y)) { return true }
+            if LoomView.paintedHit(e, CGPoint(x: p.x - a.origin.x, y: p.y - a.origin.y)) { return true }
         }
         return false
     }
@@ -502,38 +502,9 @@ extension Renderer {
     func raisedHit(_ p: CGPoint, in top: CALayer) -> Bool {
         for a in raised.values where a.layer.superlayer === top {
             guard let e = a.element, e.rendered, a.clip.contains(p) else { continue }
-            if Renderer.paintedHit(e, CGPoint(x: p.x - a.origin.x, y: p.y - a.origin.y)) { return true }
+            if LoomView.paintedHit(e, CGPoint(x: p.x - a.origin.x, y: p.y - a.origin.y)) { return true }
         }
         return false
-    }
-
-    static func paintedHit(_ e: Element, _ p: CGPoint) -> Bool {
-        let s = e.style
-        if s.hitThrough || s.hidden || s.opacity <= 0 { return false }
-        if e.kind.isTransparent { return e.children.contains { paintedHit($0, p) } }
-        var p = p
-        if e.hitFlags & LoomView.hitPosed != 0 {
-            guard let q = LoomView.unpose(e, p) else { return false }
-            p = q
-        }
-        let f = e.frame
-        if s.clip && !f.contains(p) { return false }
-        let inner = CGPoint(x: p.x - f.minX, y: p.y - f.minY)
-        if e.children.contains(where: { paintedHit($0, inner) }) { return true }
-        guard f.contains(p), LoomView.inHitShape(e, inner) else { return false }
-        return paintsItself(e)
-    }
-
-    static func paintsItself(_ e: Element) -> Bool {
-        let s = e.style
-        switch e.kind {
-        case .spacer:
-            return false
-        case .vstack, .hstack, .zstack, .list, .hlist, .grid, .wrap, .fits:
-            return s.background != nil || s.borderWidth > 0 || s.shadow > 0 || s.hasEffects || s.onTap != nil
-        default:
-            return true
-        }
     }
 }
 

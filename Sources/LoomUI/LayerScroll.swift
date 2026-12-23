@@ -218,7 +218,9 @@ final class LoomLayerScrollMotion {
     private func scrollByWheel(_ dy: CGFloat, on e: Element) {
         guard let view else { return }
         if e.overscrollY != 0 { place(e, min(max(0, e.scrollOffset.y), e.maxScrollOffset), force: true) }
+        view.scrollMotionStep = true
         view.scrollByUser(e, by: dy)
+        view.scrollMotionStep = false
         (e.renderObject as? ScrollLayer)?.flashIndicator()
     }
 

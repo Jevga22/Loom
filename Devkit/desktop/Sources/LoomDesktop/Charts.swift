@@ -78,14 +78,12 @@ struct ChartPlot {
 
     init(_ state: ChartState, _ size: CGSize) {
         let options = state.options, data = state.data, type = state.shownType, range = state.range, mask = state.mask
-        let top: CGFloat = options.header ? 40 : 12
-        area = CGRect(x: 16, y: top, width: max(1, size.width - 32), height: max(1, size.height - top - 35))
+        area = ChartHoverState.plotRect(in: CGRect(origin: .zero, size: size), header: options.header)
+        title = ChartHeaderLayout(options: options).title(data: data, range: range, type: type, pieDay: state.zoom.map { $0.data.x[$0.selectedIndex] })
         guard type != .pie else {
-            let selected = state.zoom?.selectedIndex
-            slices = ChartMath.pieSlices(data: state.zoom?.data ?? data, visible: mask, range: range, selectedIndex: selected)
+            slices = ChartMath.pieSlices(data: state.zoom?.data ?? data, visible: mask, range: range, selectedIndex: state.zoom?.selectedIndex)
             plane = ChartPlane(data, type, size: area.size, range: range, left: 0...1, right: nil, mask: mask)
             shapes = []
-            title = options.title.isEmpty ? selected.flatMap { index in state.zoom.map { ChartMath.formatDayTitle($0.data.x[index]) } } ?? Self.title(state) : options.title
             return
         }
         let scales = ChartScales(data: data, type: type, options: options, visible: mask, range: range, plotHeight: area.height)
@@ -94,11 +92,6 @@ struct ChartPlot {
         xTicks = ChartMath.horizontalTicks(x: data.x, plotWidth: area.width, sideInset: area.minX, xFormat: options.xFormat, stepInterval: data.stepInterval, range: range, type: type)
         plane = ChartPlane(data, type, size: area.size, range: range, left: scales.left.range, right: scales.right?.range, mask: mask)
         shapes = data.isEmpty ? [] : plane.shapes(layout)
-        title = options.title.isEmpty ? Self.title(state) : options.title
-    }
-
-    private static func title(_ state: ChartState) -> String {
-        ChartMath.formatRangeTitle(x: state.data.x, range: state.range, xFormat: state.options.xFormat, stepInterval: state.data.stepInterval, type: state.shownType, dualAxis: state.options.dualAxis)
     }
 
     func shapes(hovered: Int?) -> [ChartShape] {
@@ -112,10 +105,9 @@ struct ChartPlot {
             let pie = ChartPieLayout(size: area.size)
             return ChartMath.hitTestPie(point: CGPoint(x: p.x - area.minX, y: p.y - area.minY), center: pie.center, radius: pie.radius, slices: slices)
         }
-        guard !data.isEmpty, area.insetBy(dx: -8, dy: 0).contains(p) else { return nil }
-        return ChartMath.hitTestCartesian(x: data.x, range: plane.range, normalizedX: Double((p.x - area.minX) / area.width), stepInterval: data.stepInterval,
-                                          stepMidpointOffset: plane.type == .bars || plane.type == .stackedBars || (plane.type == .step && plane.right != nil),
-                                          leadingInterval: ChartPlane.leading(data, plane.type))?.index
+        guard !data.isEmpty, let hit = ChartHoverState.cartesian(at: p, plotRect: area, type: plane.type) else { return nil }
+        return hit.index(data: data, range: plane.range, stepMidpointOffset: hit.redrawsBars || (plane.type == .step && plane.right != nil),
+                         leadingInterval: ChartPlane.leading(data, plane.type))
     }
 }
 
@@ -224,7 +216,7 @@ final class ChartState {
         return ids
     }
 
-    static func preview(_ size: CGSize) -> CGRect { CGRect(x: 16, y: 1, width: max(1, size.width - 32), height: max(1, size.height - 2)) }
+    static func preview(_ size: CGSize) -> CGRect { ChartPreviewLayout.previewRect(in: CGRect(origin: .zero, size: size)) }
 
     func cursor(at p: CGPoint, in size: CGSize) -> String {
         let area = Self.preview(size)

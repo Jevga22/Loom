@@ -1,5 +1,18 @@
 import Foundation
 
+public struct LoomMenuMotion: Equatable {
+    public var show: Double?
+    public var hide: Double?
+
+    package let reveal: LoomMenuReveal
+
+    public init(show: Double?, hide: Double?, reveal: Value? = nil) {
+        self.show = show.map { max(0, $0) }
+        self.hide = hide.map { max(0, $0) }
+        self.reveal = LoomMenuReveal(reveal)
+    }
+}
+
 private struct LoomMenuBubbleSpring {
     let omega: Double
     let damping: Double
@@ -25,7 +38,27 @@ private struct LoomMenuBubbleSpring {
     }
 }
 
-package enum LoomMenuBubble {
+package struct LoomMenuBubble {
+    package struct Frame {
+        package let fraction: Double
+        package let scale: CGFloat
+        package let opacity: CGFloat
+        package let radius: CGFloat
+    }
+
+    package let frames: [Frame]
+    package let morphsCorner: Bool
+
+    package init(fromScale: CGFloat, restingRadius: CGFloat, size: CGSize) {
+        let pillRadius = max(restingRadius, floor(min(size.width, size.height) / 2))
+        let openness = Self.openness
+        morphsCorner = pillRadius > restingRadius
+        frames = openness.enumerated().map { index, open in
+            Frame(fraction: Double(index) / Double(openness.count - 1), scale: fromScale + (1 - fromScale) * open,
+                  opacity: Self.opacity(open), radius: pillRadius + (restingRadius - pillRadius) * open)
+        }
+    }
+
     package static let duration = LoomMenuBubbleSpring.open.settlingTime
 
     package static let openness: [CGFloat] = {
@@ -63,6 +96,24 @@ package struct LoomMenuReveal: Equatable {
         }
         samples = []
         band = 0
+    }
+
+    package struct Plan {
+        package let fractions: [Double]
+        package let rects: [CGRect]
+        package let opacities: [Double]
+        package let fade: (starts: [CGPoint], ends: [CGPoint])?
+    }
+
+    package func plan(anchor: CGPoint, shape: CGRect, duration: Double) -> Plan? {
+        guard duration > 0, shape.width > 0, shape.height > 0 else { return nil }
+        let leading = anchor.x <= shape.midX
+        let upper = anchor.y <= shape.midY
+        let count = frameCount(duration: duration)
+        let frames = (0 ..< count).map { frame(at: $0, count: count, shape: shape, leading: leading, upper: upper) }
+        let fades = band > 0 ? (0 ..< count).map { fade(at: $0, upper: upper) } : []
+        return Plan(fractions: frames.map { $0.fraction }, rects: frames.map { $0.rect }, opacities: frames.map { $0.opacity },
+                    fade: fades.isEmpty ? nil : (fades.map { $0.start }, fades.map { $0.end }))
     }
 
     package func frameCount(duration: Double) -> Int {

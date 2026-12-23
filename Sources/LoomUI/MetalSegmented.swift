@@ -331,9 +331,7 @@ final class LoomGlassSegmentedControl {
     var redraw: (() -> Void)?
     var onPick: ((Int) -> Void)?
     private var link: LoomFrameLink?
-    private var surfaces: [IOSurface] = []
-    private var surfaceSpace = ""
-    private var next = 0
+    private var targets = LoomMetalGlassTargets()
     private var inFlight = 0
     private var signature: Int?
     var dirty = true
@@ -395,7 +393,7 @@ final class LoomGlassSegmentedControl {
         link = nil
         output.removeFromSuperlayer()
         output.contents = nil
-        surfaces = []
+        targets.clear()
         host = nil
     }
 
@@ -535,12 +533,7 @@ final class LoomGlassSegmentedControl {
               let backdrop = pipelines.capture(copy, origin: plan.canvas.origin, width: plan.width, height: plan.height, scale: scale,
                                                background: background, space: space.cgSpace, owner: self) else { return false }
         lastCopiedLayers = limit.copied
-        if surfaces.count < 3 || surfaces[0].width != plan.width || surfaces[0].height != plan.height || surfaceSpace != space.name {
-            surfaces = (0..<3).compactMap { _ in LoomShaders.shared.makeStillTarget(width: plan.width, height: plan.height, space: space.cgSpace.copyPropertyList())?.0 }
-            surfaceSpace = space.name
-        }
-        guard surfaces.count == 3,
-              let target = pipelines.device.makeTexture(descriptor: LoomMetalGlassPipelines.surfaceDescriptor(plan.width, plan.height), iosurface: surfaces[next], plane: 0) else { return false }
+        guard let target = targets.texture(for: plan, on: pipelines.device, space: space, resetOnResize: false) else { return false }
         let renderer = LoomGlassSegmentedRenderer.shared
         let content: (MTLCommandBuffer, MTLTexture) -> Bool = { cb, out in
             pipelines.drawsGPUI(plan, over: out, commandBuffer: cb) { renderer.program($0, frame: f, plan: plan) }
@@ -553,8 +546,7 @@ final class LoomGlassSegmentedControl {
             let image = LoomShaders.readBack(composite)
             output.contents = space.name == LoomMetalGlassSpace.sRGB.name ? image : image?.copy(colorSpace: space.cgSpace)
         } else {
-            let surface = surfaces[next]
-            next = (next + 1) % 3
+            let rendered = targets.advance()
             inFlight += 1
             let placed = { [weak self] in
                 guard let self else { return }
@@ -567,7 +559,7 @@ final class LoomGlassSegmentedControl {
                 guard ok, self.host != nil else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                self.output.contents = surface
+                rendered.present(on: self.output)
                 placed()
                 CATransaction.commit()
             }) != nil else {

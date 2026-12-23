@@ -14,24 +14,28 @@ public final class LoomAnimationCompletion: NSObject, CAAnimationDelegate {
     }
 }
 
+public extension LoomTiming {
+    var function: CAMediaTimingFunction {
+        switch self {
+        case .named("linear"): return CAMediaTimingFunction(name: .linear)
+        case .named("easeIn"): return CAMediaTimingFunction(name: .easeIn)
+        case .named("easeOut"): return CAMediaTimingFunction(name: .easeOut)
+        case .named("easeInOut"): return CAMediaTimingFunction(name: .easeInEaseOut)
+        case .named: return CAMediaTimingFunction(name: .default)
+        case let .bezier(a, b, c, d): return CAMediaTimingFunction(controlPoints: Float(a), Float(b), Float(c), Float(d))
+        }
+    }
+}
+
 public struct LoomKeyframeTiming {
-    private let main: CAMediaTimingFunction
-    private let segments: [CAMediaTimingFunction]
-    private let tracks: [String: LoomTiming]
+    private let plan: LoomSegmentCurves<CAMediaTimingFunction>
 
     public init(_ frames: LoomKeyframes) {
-        main = LoomCurve.timingFunction(frames.timing)
-        segments = frames.curves?.map(LoomCurve.timingFunction) ?? []
-        tracks = frames.trackCurves
+        plan = LoomSegmentCurves(frames) { $0.function }
     }
 
     public func functions(for track: String?, values: Int) -> [CAMediaTimingFunction] {
-        let count = max(1, values - 1)
-        if let track, let own = tracks[track] {
-            return Array(repeating: LoomCurve.timingFunction(own), count: count)
-        }
-        if segments.isEmpty { return Array(repeating: main, count: count) }
-        return (0..<count).map { segments[min($0, segments.count - 1)] }
+        plan.expanded(for: track, values: values)
     }
 }
 

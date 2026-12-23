@@ -174,6 +174,21 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(c.clipNodes.map(\.evenOdd), [true, false])
     }
 
+    func testUnpaintedShapesCountForTheBoxOfAClippedGroup() throws {
+        for hidden in ["fill='none'", "visibility='hidden'"] {
+            let shapes = "<rect width='40' height='40' \(hidden)/><rect width='10' height='40'/>"
+            let (c, _) = try vector("""
+            <svg viewBox="0 0 40 40">
+              <clipPath id="half" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>
+              <g clip-path="url(#half)">\(shapes)</g><g>\(shapes)</g>
+            </svg>
+            """)
+            XCTAssertEqual(c.nodes.map(\.group), [true, false, false, false], hidden)
+            XCTAssertEqual(c.nodes[1].fill, .none, hidden)
+            XCTAssertEqual(c.points[Int(c.nodes[1].pointStart) + 2], 40, hidden)
+        }
+    }
+
     func testBoundingBoxClipPercentagesAreFractionsOfTheBox() throws {
         let (c, _) = try vector("""
         <svg viewBox="0 0 48 48">
@@ -372,6 +387,23 @@ final class SVGTests: XCTestCase {
         }
     }
 
+    func testPathLengthScalesTheDashes() throws {
+        let (c, _) = try vector("""
+        <svg viewBox="0 0 100 100" stroke="red" stroke-dasharray="75 25" stroke-dashoffset="25">
+          <circle cx="50" cy="50" r="40" pathLength="100"/>
+          <path d="M0 0H200M0 9V109Q50 109 100 109Z" pathLength="50" stroke-dasharray="10"/>
+          <path d="M0 0H200" pathLength="0"/>
+        </svg>
+        """)
+        let circle = 2 * Float.pi * 40
+        for (value, expected) in zip(c.dashes, [circle * 0.75, circle * 0.25]) { XCTAssertEqual(value, expected, accuracy: 0.05) }
+        XCTAssertEqual(c.nodes[0].dashOffset, circle * 0.25, accuracy: 0.05)
+        let outline = Float(400 + 100 * 2.0.squareRoot())
+        for value in c.dashes[2..<4] { XCTAssertEqual(value, outline / 5, accuracy: 0.05) }
+        XCTAssertEqual(Array(c.dashes[4...]), [75, 25])
+        XCTAssertEqual(c.nodes[2].dashOffset, 25)
+    }
+
     func testInvalidDashArraysKeepTheInheritedDash() throws {
         let (content, warnings) = try vector("""
         <svg viewBox="0 0 20 20">
@@ -472,6 +504,21 @@ final class SVGTests: XCTestCase {
         for expected in ["scripts", "event attributes", "foreignObject", "images", "external references", "text", "style selector", "filters"] {
             XCTAssertTrue(w.contains { $0.contains(expected) }, "missing warning about \(expected): \(w)")
         }
+    }
+
+    func testPaintOrderDrawsTheStrokeUnderTheFill() throws {
+        let red = VectorPaint.color(0xff00_00ff), blue = VectorPaint.color(0x0000_ffff)
+        for order in ["paint-order='stroke'", "style='paint-order:markers stroke fill'"] {
+            let (c, warnings) = try vector("<svg viewBox='0 0 9 9' fill='red' stroke='blue'><g \(order)><path d='M0 0h9v9z'/><path d='M0 0h9v9z' paint-order='normal'/></g></svg>")
+            XCTAssertEqual(c.nodes.map(\.fill), [.none, red, red], order)
+            XCTAssertEqual(c.nodes.map(\.stroke), [blue, .none, blue], order)
+            XCTAssertEqual(warnings, [])
+        }
+        let (faded, _) = try vector("<svg viewBox='0 0 9 9'><path d='M0 0h9v9z' transform='scale(2)' fill='red' stroke='blue' opacity='.5' paint-order='stroke'/><rect width='9' height='9'/></svg>")
+        XCTAssertEqual(faded.nodes.map(\.group), [true, false, false, false])
+        XCTAssertEqual(faded.nodes.map(\.end), [3, 2, 3, 4])
+        XCTAssertEqual(faded.nodes.map(\.opacity), [0.5, 1, 1, 1])
+        XCTAssertEqual(faded.nodes.map(\.transform), [0, -1, -1, -1])
     }
 
     func testMarkerNoneDoesNotWarn() throws {
@@ -607,6 +654,18 @@ final class SVGTests: XCTestCase {
         XCTAssertThrowsError(try vector("   "))
     }
 
+    func testNamespacePrefixesAreResolved() throws {
+        let (c, warnings) = try vector("""
+        <ns0:svg xmlns:ns0="http://www.w3.org/2000/svg" xmlns:ns1="http://www.w3.org/1999/xlink" xmlns:x="urn:other" viewBox="0 0 9 9">
+          <ns0:defs><ns0:rect id="r" width="4" height="4"/></ns0:defs>
+          <ns0:g fill="red"><ns0:use ns1:href="#r"/></ns0:g>
+          <x:rect width="9" height="9"/>
+        </ns0:svg>
+        """)
+        XCTAssertEqual(c.nodes.map(\.fill), [.color(0xff00_00ff)])
+        XCTAssertEqual(warnings, [])
+    }
+
     func testAttributeValuesReadLineBreaksAsSpaces() throws {
         for lineBreak in ["\n", "\r\n", "\t"] {
             let (c, warnings) = try vector("""
@@ -631,6 +690,36 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(SVGBuilder.transform("translate(10 0)\r\n  scale(2)\r\n"), expected)
     }
 
+    func testTransformSeparatorsAreOptional() {
+        let spaced = SVGBuilder.transform("translate(10 -20) scale(2) rotate(90 .5 .5)")
+        XCTAssertNotEqual(spaced, .identity)
+        XCTAssertEqual(SVGBuilder.transform("translate(10 -20)scale(2)rotate(90 .5 .5)"), spaced)
+        XCTAssertEqual(SVGBuilder.transform("translate(10-20)scale(2)rotate(90 .5.5)"), spaced)
+        XCTAssertEqual(SVGBuilder.transform("translate(10-20),scale(2),rotate(90,.5,.5)"), spaced)
+    }
+
+    func testTransformOriginMovesTheFixedPoint() throws {
+        func placed(_ attributes: String) throws -> (CGPoint, [String]) {
+            let (c, warnings) = try vector("<svg viewBox='0 0 24 48'><path d='M12 0h9v9z' \(attributes)/></svg>")
+            return (CGPoint(x: 12, y: 0).applying(c.transform(c.nodes[0].transform)), warnings)
+        }
+        let cases: [(String, CGPoint)] = [
+            ("transform='rotate(90)' transform-origin='12 12'", CGPoint(x: 24, y: 12)),
+            ("style='transform:rotate(90deg);transform-origin:12px 12px'", CGPoint(x: 24, y: 12)),
+            ("transform='rotate(90)' transform-origin='center'", CGPoint(x: 36, y: 24)),
+            ("transform='rotate(90)' transform-origin='50% 25%'", CGPoint(x: 24, y: 12)),
+            ("transform='scale(2)' transform-origin='bottom right'", CGPoint(x: 0, y: -48)),
+            ("transform='rotate(90)' transform-origin='nowhere'", CGPoint(x: 0, y: 12)),
+        ]
+        for (attributes, expected) in cases {
+            let (point, warnings) = try placed(attributes)
+            XCTAssertEqual(point.x, expected.x, accuracy: 0.001, attributes)
+            XCTAssertEqual(point.y, expected.y, accuracy: 0.001, attributes)
+            XCTAssertEqual(warnings, [], attributes)
+        }
+        XCTAssertEqual(try placed("transform='scale(2)' style='transform-box:fill-box;transform-origin:center'").1, ["transform-origin is ignored with transform-box fill-box"])
+    }
+
     func testStyleTransformsReadUnits() throws {
         let (c, _) = try vector("""
         <svg viewBox="0 0 90 90">
@@ -644,6 +733,8 @@ final class SVGTests: XCTestCase {
             CGAffineTransform(a: 2, b: 0, c: 0, d: 2, tx: 16, ty: -2),
             CGAffineTransform(translationX: 10, y: 20),
         ])
+        let (axes, _) = try vector("<svg viewBox='0 0 90 90'><rect width='9' height='9' style='transform: translateX(24px) translateY(3px) scaleX(-1) scaleY(2)'/></svg>")
+        XCTAssertEqual(axes.transform(axes.nodes[0].transform), CGAffineTransform(a: -1, b: 0, c: 0, d: 2, tx: 24, ty: 3))
         let quarter = SVGBuilder.transform("rotate(90)")
         for angle in ["90deg", "100grad", "0.25turn"] {
             XCTAssertEqual(SVGBuilder.transform("rotate(\(angle))"), quarter, angle)
@@ -847,8 +938,7 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(SVGBuilder.transform("rotate(10 1 2 3)"), .identity)
         XCTAssertEqual(SVGBuilder.transform("translate(10,)"), .identity)
         XCTAssertEqual(SVGBuilder.transform("translate(10 0) junk scale(2)"), .identity)
-        XCTAssertEqual(SVGBuilder.transform("translate(10 0)scale(2)"), .identity)
-        XCTAssertEqual(SVGBuilder.transform("translate(10-20)"), .identity)
+        XCTAssertEqual(SVGBuilder.transform("translate(10 0),"), .identity)
 
         let combined = SVGBuilder.transform(" translate(10, 20), scale(2) rotate(90 5 5) skewX(0) skewY(0) matrix(1 0 0 1 3 4) ")
         let expected = CGAffineTransform(a: 1, b: 0, c: 0, d: 1, tx: 3, ty: 4)

@@ -78,7 +78,7 @@ final class HitThroughTests: XCTestCase {
         var raised: Element?
         view.runtime.root.forEachDescendant { if $0.style.id == "raised" { raised = $0 } }
         let root = try XCTUnwrap(raised)
-        XCTAssertFalse(Renderer.paintedHit(root, CGPoint(x: 50, y: 30)))
-        XCTAssertTrue(Renderer.paintedHit(root, CGPoint(x: 170, y: 30)))
+        XCTAssertFalse(LoomView.paintedHit(root, CGPoint(x: 50, y: 30)))
+        XCTAssertTrue(LoomView.paintedHit(root, CGPoint(x: 170, y: 30)))
     }
 }

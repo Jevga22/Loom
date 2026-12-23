@@ -184,7 +184,7 @@ final class PresentationHostTests: XCTestCase {
         let view = LoomView(document: try LoomCompiler.compile(source), frame: NSRect(x: 0, y: 0, width: 300, height: 200), trust: .app)
         view.updateNow()
         let clipped = try XCTUnwrap(view.element(id: "clipped"))
-        XCTAssertFalse(Renderer.foregroundHit(clipped, CGPoint(x: 190, y: 10)))
-        XCTAssertFalse(Renderer.foregroundHit(clipped, CGPoint(x: 10, y: 10)))
+        XCTAssertFalse(LoomView.foregroundHit(clipped, CGPoint(x: 190, y: 10)))
+        XCTAssertFalse(LoomView.foregroundHit(clipped, CGPoint(x: 10, y: 10)))
     }
 }

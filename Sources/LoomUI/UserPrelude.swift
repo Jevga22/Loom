@@ -2,97 +2,12 @@ import Foundation
 import LoomCore
 
 public final class LoomUserPrelude {
-    public struct Screen {
-        public let id: String
-        public let servedKey: String
-        public let sourceID: String?
-        public let modules: LoomModuleResolver?
-        public let source: () -> Data?
-
-        public init(id: String, servedKey: String = "", sourceID: String? = nil, modules: LoomModuleResolver? = nil, source: @escaping () -> Data?) {
-            self.id = id
-            self.servedKey = servedKey
-            self.sourceID = sourceID
-            self.modules = modules
-            self.source = source
-        }
-    }
-
-    public enum Status: Equatable {
-        case inactive
-        case waiting(String)
-        case applied
-        case fallback(String)
-    }
-
-    public struct Summary: Equatable {
-        public let screens: Int
-        public let compiled: Int
-        public let cached: Int
-        public let failed: Int
-        public let skipped: Int
-        public let unaffected: Int
-        public let seconds: Double
-    }
-
-    public struct Counters: Equatable {
-        public var lookups: Int
-        public var reads: Int
-        public var verifications: Int
-        public var decodes: Int
-        public var contractChecks: Int
-        public var prewarms: Int
-
-        public init(lookups: Int = 0, reads: Int = 0, verifications: Int = 0, decodes: Int = 0, contractChecks: Int = 0, prewarms: Int = 0) {
-            self.lookups = lookups
-            self.reads = reads
-            self.verifications = verifications
-            self.decodes = decodes
-            self.contractChecks = contractChecks
-            self.prewarms = prewarms
-        }
-    }
-
-    public static let waitingReason = "the user prelude hasn't compiled this screen yet"
-    public static let changedReason = "the screen changed, so it is compiling again with the user prelude"
-    public static let sourcesUnavailableReason = "the screen sources aren't available yet"
-    public static let noSourceReason = "this screen has no source to compile"
-    public static let missingReason = "the compiled copy is missing or was changed, so it is compiling again"
-    public static let cacheExtension = "loomc"
-    static let cacheVersion = 3
-    static let maxCacheBytes = 16 << 20
-    static let maxHeaderBytes = 256 << 10
     static let maxRetries = 3
     static let retainedCount = 16
     static let retainedBytes = 3 << 20
     static let decodedCostFactor = 2
     static let prewarmedChildren = 4
     static let workerStackSize = 16 << 20
-
-    private enum Compiled: Equatable {
-        case memory(Data)
-        case file
-        case failure(String)
-        case served
-
-        var isMemory: Bool {
-            if case .memory = self { return true }
-            return false
-        }
-    }
-
-    private struct Entry: Equatable {
-        let servedKey: String
-        let key: String
-        let compiled: Compiled
-    }
-
-    private struct Table {
-        let key: String
-        let url: URL
-        var entries: [String: Entry]
-        var ineligible: Set<String>
-    }
 
     private final class Preparation {
         private let lock = NSLock()
@@ -141,16 +56,6 @@ public final class LoomUserPrelude {
         let cacheDirectory: () -> URL?
         let servedKey: (String) -> String
         let screens: (@escaping ([Screen]?) -> Void) -> Void
-    }
-
-    private enum Outcome {
-        case compiled
-        case cached
-        case failed
-        case skipped
-        case unaffected
-        case transient(String)
-        case stale
     }
 
     private struct Verdict {
@@ -291,30 +196,6 @@ public final class LoomUserPrelude {
         }
     }
 
-    private final class Tally {
-        private let lock = NSLock()
-        private(set) var compiled = 0
-        private(set) var cached = 0
-        private(set) var failed = 0
-        private(set) var skipped = 0
-        private(set) var unaffected = 0
-        private(set) var transient: Set<String> = []
-
-        func add(_ outcome: Outcome) {
-            lock.lock()
-            defer { lock.unlock() }
-            switch outcome {
-            case .compiled: compiled += 1
-            case .cached: cached += 1
-            case .failed: failed += 1
-            case .skipped: skipped += 1
-            case .unaffected: unaffected += 1
-            case let .transient(id): transient.insert(id)
-            case .stale: break
-            }
-        }
-    }
-
     public var maxConcurrent = 2
     public var restoresStaleLaunchIndex = false
     public var retryDelay: TimeInterval = 10
@@ -353,7 +234,7 @@ public final class LoomUserPrelude {
     private let sessionSigner: LoomOverrideSigner
     private var cacheSigner: LoomOverrideSigner?
     private var environment: (abi: String, cacheDirectory: URL?)?
-    private var analyses: [(key: String, changes: LoomPreludeChanges)] = []
+    private var analyses = Analyses()
     private var storedLaunchIndex: Data?
 
     private static let instancesLock = NSLock()
@@ -475,10 +356,7 @@ public final class LoomUserPrelude {
         let url = components
         lock.unlock()
         if refusal(id: id, bundled: nil, resolver: host.resolver, source: url) != nil { return .inactive }
-        guard let entry else { return .waiting(unavailable ? Self.sourcesUnavailableReason : Self.waitingReason) }
-        guard entry.servedKey == host.servedKey(id) else { return .waiting(Self.changedReason) }
-        if case let .failure(reason) = entry.compiled { return .fallback(reason) }
-        return .applied
+        return Self.status(entry, unavailable: unavailable, servedKey: host.servedKey(id))
     }
 
     #if DEBUG
@@ -559,16 +437,6 @@ public final class LoomUserPrelude {
         return problem.map { (bundled, .userPreludeFallback(url, $0)) } ?? (document, .userPrelude(url))
     }
 
-    private enum Use {
-        case open
-        case prewarm(evicting: Bool)
-
-        var isPrewarm: Bool {
-            if case .prewarm = self { return true }
-            return false
-        }
-    }
-
     private func retained(id: String, entry: Entry, host: Host, use: Use = .open) -> Resolved? {
         let hit: Resolved? = locked {
             if let memo = staged?.documents[id], memo.key == entry.key { return memo }
@@ -637,44 +505,7 @@ public final class LoomUserPrelude {
     }
 
     static func screenLiterals(in document: Document) -> [String] {
-        document.memoized("userPreludeScreenLiterals") {
-            var seen: Set<String> = []
-            var found: [String] = []
-            func note(_ text: String) {
-                guard found.count < 64, text.utf8.count <= 96, text.utf8.contains(UInt8(ascii: ".")),
-                      LoomScreenResolver.isValidScreenId(text), seen.insert(text).inserted else { return }
-                found.append(text)
-            }
-            func note(_ value: Value, depth: Int = 0) {
-                switch value {
-                case let .string(text):
-                    note(text)
-                case let .list(items) where depth < 4:
-                    for item in items { note(item, depth: depth + 1) }
-                case let .record(record) where depth < 4:
-                    for key in record.keys { note(key) }
-                    for item in record.values { note(item, depth: depth + 1) }
-                default:
-                    break
-                }
-            }
-            for expr in document.exprs {
-                for instr in expr.code {
-                    switch instr {
-                    case let .push(value): note(value)
-                    case let .makeRecord(literal): for key in literal.keys { note(key) }
-                    default: break
-                    }
-                }
-            }
-            for slot in document.state { note(slot.initial) }
-            for node in document.nodes {
-                for prop in node.props {
-                    if case let .constant(value) = prop.value { note(value) }
-                }
-            }
-            return found
-        }
+        screenLiterals(in: document, valid: LoomScreenResolver.isValidScreenId)
     }
 
     private func dropRetained(_ id: String) {
@@ -771,10 +602,7 @@ public final class LoomUserPrelude {
     private func missing(_ open: Set<String>, in table: Table?) -> Set<String> {
         guard let table else { return open }
         let host = locked { self.host }
-        return open.filter { id in
-            guard let entry = table.entries[id] else { return !table.ineligible.contains(id) }
-            return entry.servedKey != host?.servedKey(id)
-        }
+        return table.missing(open) { host?.servedKey($0) }
     }
 
     public func prepareSwitch(_ skin: LoomScreenResolver.Skin, cancelled: @escaping () -> Bool, completion: @escaping (Bool) -> Void) {
@@ -1047,8 +875,7 @@ public final class LoomUserPrelude {
             if skin != nil, text.contains("sensitive"), LoomSourceCatalog.isSensitive(text) {
                 return skip(screen.id, generation: generation, into: preparation)
             }
-            if let base = resolver.prelude, !LoomCompilation.mayImportModules(text),
-               !changes(base: base, key: preludeKey, prelude: { pass.text(prelude) }).affects(text) {
+            if let base = resolver.prelude, Self.unaffected(text, changes: changes(base: base, key: preludeKey, prelude: { pass.text(prelude) })) {
                 record(screen, key: "", .served, generation: generation, into: preparation)
                 return .unaffected
             }
@@ -1090,13 +917,9 @@ public final class LoomUserPrelude {
     }
 
     private func changes(base: String, key: String, prelude: () -> String) -> LoomPreludeChanges {
-        if let known = locked({ analyses.first { $0.key == key }?.changes }) { return known }
+        if let known = locked({ analyses.cached(key) }) { return known }
         let made = LoomPreludeChanges(base: base, prelude: prelude())
-        locked {
-            analyses.removeAll { $0.key == key }
-            analyses.insert((key, made), at: 0)
-            if analyses.count > 2 { analyses.removeLast() }
-        }
+        locked { analyses.record(made, key: key) }
         return made
     }
 
@@ -1209,10 +1032,6 @@ public final class LoomUserPrelude {
         if let failure = header["failure"] as? String { return .failure(failure) }
         if header["unchanged"] as? Bool == true { return .served }
         return .file
-    }
-
-    private static func describes(_ header: [String: Any], id: String, key: String) -> Bool {
-        header["v"] as? Int == cacheVersion && header["id"] as? String == id && header["key"] as? String == key
     }
 
     private func document(for entry: Entry, id: String, host: Host, counting: Bool) -> (Document, Int)? {
@@ -1364,10 +1183,6 @@ public final class LoomUserPrelude {
         }
     }
 
-    static func lengthPrefix(_ length: Int) -> Data {
-        Data([UInt8((length >> 24) & 0xff), UInt8((length >> 16) & 0xff), UInt8((length >> 8) & 0xff), UInt8(length & 0xff)])
-    }
-
     static func readHeader(_ url: URL, signer: LoomOverrideSigner) -> [String: Any]? {
         guard let size = cacheFileSize(url), let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { handle.closeFile() }
@@ -1388,22 +1203,10 @@ public final class LoomUserPrelude {
         return (header, body)
     }
 
-    private static func hasBody(_ header: [String: Any]) -> Bool {
-        header["failure"] == nil && header["unchanged"] == nil
-    }
-
     private static func cacheFileSize(_ url: URL) -> Int? {
         guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), info.isRegularFile == true,
               let size = info.fileSize, size >= 4, size <= maxCacheBytes else { return nil }
         return size
-    }
-
-    private static func headerLength(_ prefix: Data, fileSize: Int) -> Int? {
-        let bytes = Array(prefix)
-        guard bytes.count == 4 else { return nil }
-        let length = Int(bytes[0]) << 24 | Int(bytes[1]) << 16 | Int(bytes[2]) << 8 | Int(bytes[3])
-        guard length > 0, length <= maxHeaderBytes, length <= fileSize - 4 else { return nil }
-        return length
     }
 
     private static func verifiedHeader(_ json: Data, url: URL, fileSize: Int, signer: LoomOverrideSigner) -> [String: Any]? {

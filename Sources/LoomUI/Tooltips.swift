@@ -30,7 +30,7 @@ extension LoomView {
     }
 
     func syncTooltips(includingProjection: Bool = false) {
-        guard renderLayerHost == nil || includingProjection else { return }
+        guard includingProjection || (renderLayerHost == nil && !tooltipSyncScheduled) else { return }
         guard runtime.realizedTooltipCount > 0 else {
             if !tooltipTags.isEmpty { setTooltips([]) }
             return

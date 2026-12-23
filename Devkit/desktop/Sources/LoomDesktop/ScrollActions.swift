@@ -1,5 +1,4 @@
 import CLoomHost
-import Foundation
 import LoomCore
 import LoomGeometry
 
@@ -46,7 +45,8 @@ final class ScrollActions {
         let kept = session.keptElements
         defer { session.keptElements = kept }
         for request in pending {
-            guard let target = find(request.id, session, size), !target.style.hidden,
+            guard let target = find(request.id, session, size),
+                  !sequence(first: target, next: { $0.parent }).contains(where: { $0.style.hidden }),
                   let (scroll, offset) = destination(request, target), offset.isFinite else { continue }
             screen.endGlide()
             cancel(scroll)
@@ -60,10 +60,13 @@ final class ScrollActions {
         }
         var needsLayout = false
         for (id, motion) in motions {
-            guard let scroll = motion.scroll, screen.fieldIsVisible(scroll) else { motions[id] = nil; continue }
+            guard let scroll = motion.scroll, let target = motion.target,
+                  target.style.id == motion.request.id, screen.fieldIsVisible(target) else {
+                motions[id] = nil
+                continue
+            }
             let t = screen.reducesMotion ? 1 : min(1, max(0, (time - motion.start) / 0.3))
             let remaining = CGFloat((1 - t) * (1 - t) * (1 - t))
-            guard let target = motion.target, target.style.id == motion.request.id else { motions[id] = nil; continue }
             let end = revisedOffset(motion.request, target, scroll) ?? motion.to
             move(screen, scroll, clamp(scroll, end + (motion.from - end) * remaining))
             if t == 1 {

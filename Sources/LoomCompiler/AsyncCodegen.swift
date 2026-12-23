@@ -92,6 +92,7 @@ extension Codegen {
                 default:
                     let loc = Location(line: 0, column: 0)
                     let temporary = nextTemp("operand")
+                    loweredExpressions[temporary] = operand
                     steps.append(.local(temporary, value, mutable: false, loc))
                     values.append(.ident(temporary, loc))
                 }

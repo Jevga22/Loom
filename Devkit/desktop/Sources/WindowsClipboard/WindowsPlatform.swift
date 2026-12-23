@@ -29,8 +29,8 @@ public final class WindowsPlatform: PlatformServicing {
     public var sharing: PlatformSharing { base.sharing }
     public var glass: PlatformGlassFactory { base.glass }
     public var mapSnapshots: PlatformMapSnapshots { base.mapSnapshots }
-    public var capturePermissions: PlatformCapturePermissions { base.capturePermissions }
-    public var location: PlatformLocation { base.location }
+    public let capturePermissions: PlatformCapturePermissions
+    public let location: PlatformLocation
     public var userVerification: PlatformUserVerification { base.userVerification }
     public var fonts: PlatformFonts { base.fonts }
     public var formulaFonts: PlatformFormulaFonts { base.formulaFonts }
@@ -54,6 +54,8 @@ public final class WindowsPlatform: PlatformServicing {
         filePanels = WindowsFilePanels(driver: HostFileDialogs(), deliver: Self.onMain)
         mediaControls = WindowsMediaControls(host: HostMediaControls())
         network = WindowsNetwork(source: HostNetwork())
+        capturePermissions = WindowsCapturePermissions(host: HostCapture(), deliver: Self.onMain)
+        location = WindowsLocation(host: HostLocation(), onMain: Self.onMain)
         sounds = WindowsFeedback(cursorHost: HostSounds(), soundHost: HostSounds())
         #else
         workspace = base.workspace
@@ -61,6 +63,8 @@ public final class WindowsPlatform: PlatformServicing {
         filePanels = base.filePanels
         mediaControls = base.mediaControls
         network = base.network
+        capturePermissions = base.capturePermissions
+        location = base.location
         sounds = base.sounds
         #endif
     }

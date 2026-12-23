@@ -657,7 +657,7 @@ pub fn loom_quad(x: f32, y: f32, w: f32, h: f32, a: f32, b: f32, c: f32, d: f32,
 }
 
 #[ffi_export]
-pub fn loom_shadow(x: f32, y: f32, w: f32, h: f32, radius: f32, dx: f32, dy: f32, blur: f32, spread: f32, inset: bool, color: u32) {
+pub fn loom_shadow(x: f32, y: f32, w: f32, h: f32, a: f32, b: f32, c: f32, d: f32, dx: f32, dy: f32, blur: f32, spread: f32, inset: bool, color: u32) {
     let shadow = BoxShadow {
         color: rgba(color).into(),
         offset: point(px(finite(dx)), px(finite(dy))),
@@ -665,7 +665,7 @@ pub fn loom_shadow(x: f32, y: f32, w: f32, h: f32, radius: f32, dx: f32, dy: f32
         spread_radius: px(finite(spread)),
         inset,
     };
-    stage(|s| s.push(None, Shape::Shadow(rect(x, y, w, h), corners(radius, radius, radius, radius), shadow)));
+    stage(|s| s.push(None, Shape::Shadow(rect(x, y, w, h), corners(a, b, c, d), shadow)));
 }
 
 #[ffi_export]

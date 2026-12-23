@@ -1,4 +1,4 @@
-import Foundation
+import LoomGeometry
 
 public struct LoomScrollRequest: Equatable, Sendable {
     public enum Target: Equatable, Sendable {

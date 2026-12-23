@@ -22,8 +22,7 @@ struct RadialPaint: Hashable {
 
     func focus(_ image: CGImage) -> CGRect {
         let factor = max(1, imageScale)
-        let w = CGFloat(image.width) / factor, h = CGFloat(image.height) / factor
-        return CGRect(x: ((diameter - w) / 2).rounded() + iconOffset.x, y: ((diameter - h) / 2).rounded() + iconOffset.y, width: w, height: h)
+        return RadialProgressGlyphGeometry.iconFrame(diameter: diameter, size: CGSize(width: CGFloat(image.width) / factor, height: CGFloat(image.height) / factor), offset: iconOffset)
     }
 }
 
@@ -200,24 +199,16 @@ enum RadialRaster {
         case .none, .impossible:
             break
         case .success:
-            let lw: CGFloat = abs(d - 32) < 0.1 ? 2 : 2.5
-            let c = CGPoint(x: d / 2, y: d / 2)
+            let check = RadialProgressCheckmark(diameter: d)
             ctx.setBlendMode(blend)
             ctx.setStrokeColor(p.foreground)
-            ctx.setLineWidth(lw)
+            ctx.setLineWidth(check.lineWidth)
             ctx.setLineCap(.round)
             ctx.setLineJoin(.round)
             ctx.setMiterLimit(10)
-            var s = CGPoint(x: c.x - 10, y: c.y + 1), p1 = CGPoint(x: 7, y: 7), p2 = CGPoint(x: 15, y: -16)
-            if d < 36 {
-                s = CGPoint(x: c.x - 7, y: c.y + 1)
-                p1 = CGPoint(x: 4.5, y: 4.5)
-                p2 = CGPoint(x: 10, y: -11)
-            }
-            let second: CGFloat = (1 - 0.33) * 1.5
-            ctx.move(to: CGPoint(x: s.x + p1.x + p2.x * second, y: s.y + p1.y + p2.y * second))
-            ctx.addLine(to: CGPoint(x: s.x + p1.x, y: s.y + p1.y))
-            ctx.addLine(to: s)
+            ctx.move(to: check.tip.cgPoint)
+            ctx.addLine(to: check.corner.cgPoint)
+            ctx.addLine(to: check.start.cgPoint)
             ctx.strokePath()
         case .fetching:
             if let image = p.cancelIcon {
@@ -236,40 +227,39 @@ enum RadialRaster {
                 ctx.strokePath()
             }
         case .remote:
+            let arrow = RadialProgressGlyphGeometry.arrow(diameter: d)
             ctx.saveGState()
             ctx.setBlendMode(blend)
             ctx.setStrokeColor(p.foreground)
-            ctx.setLineWidth(d < 24 ? 1.3 : 2)
+            ctx.setLineWidth(arrow.lineWidth)
             ctx.setLineCap(.round)
             ctx.setLineJoin(.round)
-            let f = d / 50
-            let head = 15 * f, length = 18 * f, offset = 1 * f
-            ctx.move(to: CGPoint(x: d / 2, y: d / 2 - length / 2 + offset))
-            ctx.addLine(to: CGPoint(x: d / 2, y: d / 2 + length / 2 - 1 + offset))
+            ctx.move(to: arrow.stem.from.cgPoint)
+            ctx.addLine(to: arrow.stem.to.cgPoint)
             ctx.strokePath()
-            ctx.move(to: CGPoint(x: d / 2 - head / 2, y: d / 2 + length / 2 - head / 2 + offset))
-            ctx.addLine(to: CGPoint(x: d / 2, y: d / 2 + length / 2 + offset))
-            ctx.addLine(to: CGPoint(x: d / 2 + head / 2, y: d / 2 + length / 2 - head / 2 + offset))
+            ctx.move(to: arrow.first.from.cgPoint)
+            ctx.addLine(to: arrow.first.to.cgPoint)
+            ctx.addLine(to: arrow.second.from.cgPoint)
             ctx.strokePath()
             ctx.restoreGState()
         case .play:
             ctx.setFillColor(p.foreground)
             ctx.setBlendMode(blend)
-            let f = d / 50
-            let size = CGSize(width: 15, height: 18)
-            ctx.translateBy(x: (d - size.width) / 2 + 1.5, y: (d - size.height) / 2)
-            if d < 40 {
+            let size = RadialProgressPlayShape.size, scale = RadialProgressPlayShape.scale(diameter: d)
+            let origin = RadialProgressPlayShape.origin(diameter: d)
+            ctx.translateBy(x: origin.x, y: origin.y)
+            if scale != 1 {
                 ctx.translateBy(x: size.width / 2, y: size.height / 2)
-                ctx.scaleBy(x: f, y: f)
+                ctx.scaleBy(x: scale, y: scale)
                 ctx.translateBy(x: -size.width / 2, y: -size.height / 2)
             }
-            ctx.move(to: CGPoint(x: 1.71891969, y: 0.209353049))
-            ctx.addCurve(to: CGPoint(x: 0, y: 1.18800046), control1: CGPoint(x: 0.769586558, y: -0.350676705), control2: CGPoint(x: 0, y: 0.0908839327))
-            ctx.addLine(to: CGPoint(x: 0, y: 16.8564753))
-            ctx.addCurve(to: CGPoint(x: 1.67393713, y: 17.7519379), control1: CGPoint(x: 0, y: 17.9569971), control2: CGPoint(x: 0.750549162, y: 18.357187))
-            ctx.addLine(to: CGPoint(x: 14.1073836, y: 9.60224049))
-            ctx.addCurve(to: CGPoint(x: 14.062401, y: 7.49100858), control1: CGPoint(x: 15.0318735, y: 8.99626906), control2: CGPoint(x: 15.0094718, y: 8.04970371))
-            ctx.addLine(to: CGPoint(x: 1.71891969, y: 0.209353049))
+            ctx.move(to: RadialProgressPlayShape.start.cgPoint)
+            for step in RadialProgressPlayShape.steps {
+                switch step {
+                case let .line(to: point): ctx.addLine(to: point.cgPoint)
+                case let .curve(to: point, control1: a, control2: b): ctx.addCurve(to: point.cgPoint, control1: a.cgPoint, control2: b.cgPoint)
+                }
+            }
             ctx.fillPath()
         case let .icon(name):
             if let image = icon(name) { iconImage(ctx, image, in: p.focus(image), blend: blend) }

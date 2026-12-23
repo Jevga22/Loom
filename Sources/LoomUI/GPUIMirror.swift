@@ -1,6 +1,5 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 import AppKit
-import AVFoundation
 import LoomGeometry
 
 protocol GPUIMirrorHook: AnyObject {
@@ -41,8 +40,8 @@ final class GPUIMirror {
         (NSClassFromString("LoomGPUIMirrorShapes") as? NSObject.Type)?.init() as? GPUIMirrorHook
     }
     static var nativeClasses: [AnyClass] = [
-        CAMetalLayer.self, AVPlayerLayer.self, AVSampleBufferDisplayLayer.self, AVCaptureVideoPreviewLayer.self, CAEmitterLayer.self, NSText.self,
-    ] + ["CAOpenGLLayer", "CALayerHost", "WKWebView", "NSTextInsertionIndicator"].compactMap { NSClassFromString($0) }
+        CAMetalLayer.self, CAEmitterLayer.self, NSText.self,
+    ] + ["AVPlayerLayer", "AVSampleBufferDisplayLayer", "AVCaptureVideoPreviewLayer", "CAOpenGLLayer", "CALayerHost", "WKWebView", "NSTextInsertionIndicator"].compactMap { NSClassFromString($0) }
     static var materialClasses: [AnyClass] = [NSVisualEffectView.self, LoomGlassLayer.self]
         + ["NSGlassEffectView"].compactMap { NSClassFromString($0) }
 

@@ -416,6 +416,8 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
             (source(grid: (16, 1025)), "tileheight is 1025, limit 1024"),
             (source(tile: (1025, 16)), "tileset at firstgid 5: tilewidth is 1025, limit 1024"),
             (source(tile: (16, 1025)), "tileset at firstgid 5: tileheight is 1025, limit 1024"),
+            (source(image: "", tile: (1025, 16)), "tileset at firstgid 5: tilewidth is 1025, limit 1024"),
+            (source(image: "", tile: (16, 1025), type: "slopeLeft"), "tileset at firstgid 5: tileheight is 1025, limit 1024"),
             (source(margin: 1025), "tileset at firstgid 5: margin is 1025, limit 1024"),
             (source(spacing: 1025), "tileset at firstgid 5: spacing is 1025, limit 1024"),
             (source(columns: 4097), "tileset at firstgid 5: columns is 4097, limit 4096"),
@@ -423,7 +425,7 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         ] {
             XCTAssertThrowsError(try LoomCompiler.compile(oversized), message) { XCTAssertTrue("\($0)".contains("tilemap m: \(message)"), "\($0)") }
         }
-        XCTAssertNoThrow(try LoomCompiler.compile(source(image: "", tile: (4096, 4096))))
+        XCTAssertNoThrow(try LoomCompiler.compile(source(image: "", tile: (4096, 4096), margin: 4096, spacing: 4096, columns: 65536, type: "solid")))
         XCTAssertNoThrow(try LoomCompiler.compile(source(type: "solid", shapes: 9)))
     }
 

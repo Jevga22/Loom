@@ -70,6 +70,9 @@ final class RowMotionTests: XCTestCase {
         XCTAssertEqual(fallback.duration, 0.2)
         XCTAssertEqual(fallback.curve, .easeOut)
         XCTAssertEqual(fallback.entryDirectives, [Int](repeating: 0, count: 128))
+        let eased = LoomRowMotion.Policy(document: try LoomCompiler.compile("meta curve = \"easeInOut\"\nSpacer()"))
+        XCTAssertEqual(eased.curve, .easeInEaseOut)
+        XCTAssertEqual(eased.timing, CAMediaTimingFunction(name: .easeInEaseOut))
     }
 
     func testAKeyedInsertSlidesTheSurvivorsAndFadesTheNewRow() throws {

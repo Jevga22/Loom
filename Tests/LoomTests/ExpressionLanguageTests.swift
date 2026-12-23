@@ -621,6 +621,27 @@ final class ExpressionLanguageTests: XCTestCase {
         """))
     }
 
+    func testCollectionFunctionsOverTypedRecordsReturnLists() throws {
+        let doc = try LoomCompiler.compile("""
+        type Votes { yes: int, no: int, blank: int? }
+        state votes: Votes = ["yes": 3, "no": 5]
+        func ranking(answers: record) -> [record] = sortBy(answers, e => -e.value)
+        func chosen(answers: Votes) -> [record] = filter(answers, e => e.value > 3)
+        VStack {
+            let ranked = sortBy(votes, e => -e.value)
+            Text("\\(ranked.count) \\(ranked[0].key) \\(ranked.first.value)")
+            Text(join(map(ranking(votes), e => e.key), ","))
+            Text(join(map(chosen(votes), e => e.key), ","))
+        }
+        """)
+        XCTAssertEqual(texts(LoomRuntime(document: try roundTrip(doc)).root), ["2 no 5", "no,yes", "no"])
+        XCTAssertThrowsError(try LoomCompiler.compile("""
+        type Votes { yes: int }
+        state polls: [Votes] = [["yes": 1]]
+        Text(sortBy(polls, p => p.yes)[0].no)
+        """)) { XCTAssertEqual(($0 as? CompileError)?.message, "unknown field no on Votes") }
+    }
+
     func testSpreadsOfTypedRecordsKeepTheFieldsTheyAdd() throws {
         let doc = try LoomCompiler.compile("""
         type Message { id: int, text: string }

@@ -768,4 +768,42 @@ final class AsyncCompilerTests: XCTestCase {
         )
         XCTAssertThrowsError(try Document(data: badLocal.encoded()))
     }
+
+    func testArgumentsBeforeAnAwaitAreCheckedLikeOtherArguments() throws {
+        func document(_ call: String) throws -> Document {
+            try compile("""
+            type Item { name: string }
+            enum Tab { all, unread }
+            state ready: bool = false
+            state title: string = ""
+            func add(item: Item, note: string) { title = item.name + note }
+            func pick(tab: Tab, note: string) { title = tab + note }
+            func list(tabs: [Tab], note: string) { title = join(tabs, ",") + note }
+            func label(item: Item, note: string) -> string = item.name + note
+            async func load() { return "!" }
+            on go() { \(call) }
+            Text(title)
+            """)
+        }
+        for (call, expected) in [
+            ("add([\"name\": \"Ada\"], await load())", "Ada!"),
+            ("title = label([\"name\": \"Ada\"], await load())", "Ada!"),
+            ("pick(ready ? .all : .unread, await load())", "unread!"),
+            ("list([.all, .unread], await load())", "all,unread!"),
+        ] {
+            let runtime = LoomRuntime(document: try document(call))
+            XCTAssertTrue(runtime.handle("go"), call)
+            _ = runtime.flush()
+            XCTAssertEqual(runtime.root.style.text, expected, call)
+        }
+        for (call, message) in [
+            ("add([\"nme\": \"Ada\"], await load())", "unknown field nme on Item"),
+            ("add([\"name\": 5], await load())", "expected string, got int"),
+            ("pick(ready ? .all : .unred, await load())", "unknown case unred on Tab"),
+        ] {
+            XCTAssertThrowsError(try document(call), call) { error in
+                XCTAssertEqual((error as? CompileError)?.message, message, call)
+            }
+        }
+    }
 }

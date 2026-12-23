@@ -2076,7 +2076,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         let motion = rowMotion.map { captureRowMotion(duration: $0) } ?? []
         let counts = pins.isEmpty ? [] : runtime.lazyForEaches.map { ($0, $0.rowCount) }
         let revealLists: [(Element, UInt32)]?
-        if case .minimal? = pendingReveal?.mode {
+        if pendingReveal?.isMinimal == true {
             revealLists = runtime.lazyForEaches.map { ($0, $0.styleStamp) }
         } else {
             revealLists = nil

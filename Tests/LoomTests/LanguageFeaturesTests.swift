@@ -801,6 +801,37 @@ final class LanguageFeaturesTests: XCTestCase {
         XCTAssertEqual(runtime.value(of: "output"), .null)
     }
 
+    func testListsAndDictionariesOfValuesPassAsOptionalOnes() throws {
+        let document = try compile("""
+        type Row { name: string, note: string? }
+        state tags: [string] = ["a", "b"]
+        state sizes: [string: int] = ["x": 1]
+        state rows: [Row] = [["name": "Ann"]]
+        func shown(notes: [string?]) -> string = join(map(notes, n => n ?? "-"), ",")
+        func total(sizes: [string: int?]) -> number = sum(sizes, e => e.value ?? 0)
+        func names(rows: [Row]) -> [string?] = map(rows, r => r.name)
+        VStack {
+            let blanks = [nil, nil]
+            Text(shown(tags))
+            Text(shown(splitWhitespace("c d")))
+            Text(shown(blanks))
+            Text(shown(names(rows)))
+            Text(str(total(sizes)))
+        }
+        """)
+        XCTAssertEqual(text(LoomRuntime(document: document)), ["a,b", "c,d", "-,-", "Ann", "1"])
+        XCTAssertThrowsError(try compile("""
+        state notes: [string?] = ["a", nil]
+        func shown(notes: [string]) = join(notes, ",")
+        Text(shown(notes))
+        """)) { XCTAssertEqual(($0 as? CompileError)?.message, "expected [string], got [string?]") }
+        XCTAssertThrowsError(try compile("""
+        state sizes: [int] = [1]
+        func shown(notes: [string?]) = join(notes, ",")
+        Text(shown(sizes))
+        """)) { XCTAssertEqual(($0 as? CompileError)?.message, "expected [string?], got [int]") }
+    }
+
     func testTypedAssignmentsAndLambdaFields() throws {
         let header = """
         type Message { text: string, date: int? }

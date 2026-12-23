@@ -24,12 +24,16 @@ public final class LoomPreludeText {
     }
 
     var bytes: Data {
+        #if canImport(Darwin)
         let (data, isPacked) = locked { (stored, packed) }
         guard isPacked else { return data }
         if #available(macOS 10.15, *), let raw = try? (data as NSData).decompressed(using: .lzfse) as Data, raw.count == byteCount {
             return raw
         }
         return Data()
+        #else
+        return locked { stored }
+        #endif
     }
 
     public var isPacked: Bool { locked { packed } }
@@ -44,6 +48,7 @@ public final class LoomPreludeText {
     }
 
     public func pack() {
+        #if canImport(Darwin)
         guard #available(macOS 10.15, *) else { return }
         let data: Data? = locked { packed ? nil : stored }
         guard let data, let compact = try? (data as NSData).compressed(using: .lzfse) as Data, compact.count < data.count,
@@ -53,5 +58,6 @@ public final class LoomPreludeText {
             stored = compact
             packed = true
         }
+        #endif
     }
 }

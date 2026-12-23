@@ -67,4 +67,56 @@ final class MenuMotionTests: XCTestCase {
         XCTAssertEqual(LoomMenuBubble.opacity(0.175), 0.5)
         XCTAssertEqual(LoomMenuBubble.opacity(0.5), 1)
     }
+
+    func testBubbleFramesGrowFromTheGivenScaleAndSettleOnTheRestingCorner() throws {
+        let bubble = LoomMenuBubble(fromScale: 0.4, restingRadius: 12, size: CGSize(width: 200, height: 61))
+        XCTAssertTrue(bubble.morphsCorner)
+        XCTAssertEqual(bubble.frames.count, LoomMenuBubble.openness.count)
+        let first = try XCTUnwrap(bubble.frames.first)
+        XCTAssertEqual(first.fraction, 0)
+        XCTAssertEqual(first.scale, 0.4, accuracy: 0.000001)
+        XCTAssertEqual(first.opacity, 0, accuracy: 0.000001)
+        XCTAssertEqual(first.radius, 30, accuracy: 0.000001)
+        let last = try XCTUnwrap(bubble.frames.last)
+        XCTAssertEqual(last.fraction, 1)
+        XCTAssertEqual(last.scale, 1)
+        XCTAssertEqual(last.opacity, 1)
+        XCTAssertEqual(last.radius, 12)
+    }
+
+    func testBubbleKeepsTheCornerWhenThePanelIsNoTallerThanItsRounding() {
+        for height in [10, 24, 25] as [CGFloat] {
+            let bubble = LoomMenuBubble(fromScale: 0.4, restingRadius: 12, size: CGSize(width: 200, height: height))
+            XCTAssertFalse(bubble.morphsCorner)
+            XCTAssertTrue(bubble.frames.allSatisfy { $0.radius == 12 })
+        }
+        XCTAssertTrue(LoomMenuBubble(fromScale: 0.4, restingRadius: 12, size: CGSize(width: 26, height: 200)).morphsCorner)
+    }
+
+    func testPlanOpensFromTheCornerNearestTheAnchorAndTiesGoToTheTopLeading() throws {
+        let motion = LoomMenuReveal(nil)
+        func first(_ x: CGFloat, _ y: CGFloat) throws -> CGRect {
+            try XCTUnwrap(motion.plan(anchor: CGPoint(x: x, y: y), shape: shape, duration: 0.25)?.rects.first)
+        }
+        XCTAssertEqual(try first(110, 70), CGRect(x: 10, y: 20, width: 100, height: 30))
+        XCTAssertEqual(try first(110.5, 70), CGRect(x: 110, y: 20, width: 100, height: 30))
+        XCTAssertEqual(try first(110, 70.5), CGRect(x: 10, y: 90, width: 100, height: 30))
+        let plan = try XCTUnwrap(motion.plan(anchor: .zero, shape: shape, duration: 0.25))
+        XCTAssertEqual(plan.fractions.count, 31)
+        XCTAssertEqual(plan.opacities.count, 31)
+        XCTAssertEqual(plan.rects.last, shape)
+        XCTAssertNil(plan.fade)
+    }
+
+    func testPlanCarriesTheDocumentFadeAndRejectsEmptyShapesOrDurations() throws {
+        let motion = LoomMenuMotion(show: -1, hide: 0.15, reveal: ["frames": [[0.25, 0.5, 0.75, 0.125], complete], "band": 0.25])
+        XCTAssertEqual(motion.show, 0)
+        XCTAssertEqual(motion.hide, 0.15)
+        let fade = try XCTUnwrap(motion.reveal.plan(anchor: CGPoint(x: 0, y: 100), shape: shape, duration: 0.2)?.fade)
+        XCTAssertEqual(fade.starts, [CGPoint(x: 0.5, y: 0.875), CGPoint(x: 0.5, y: 0)])
+        XCTAssertEqual(fade.ends, [CGPoint(x: 0.5, y: 0.625), CGPoint(x: 0.5, y: -0.25)])
+        XCTAssertNil(motion.reveal.plan(anchor: .zero, shape: shape, duration: 0))
+        XCTAssertNil(motion.reveal.plan(anchor: .zero, shape: CGRect(x: 0, y: 0, width: 0, height: 10), duration: 0.2))
+        XCTAssertNil(motion.reveal.plan(anchor: .zero, shape: CGRect(x: 0, y: 0, width: 10, height: 0), duration: 0.2))
+    }
 }

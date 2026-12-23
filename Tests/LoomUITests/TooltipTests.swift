@@ -225,4 +225,26 @@ final class TooltipTests: XCTestCase {
         XCTAssertTrue(view.tooltipOwners[tag] === owner)
         XCTAssertEqual(owner.description, "row 99")
     }
+
+    func testWheelScrollRegistersTooltipsOnceItSettles() throws {
+        let view = try makeView(Self.list)
+        let scroll = try XCTUnwrap(view.firstScroll())
+        let tags = view.tooltipTags
+        let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0))
+        view.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: cg)), at: CGPoint(x: 100, y: 100))
+        XCTAssertEqual(scroll.scrollOffset.y, 20)
+        view.runtime.set("hide", .int(3))
+        view.updateNow()
+        XCTAssertEqual(view.tooltipTags, tags)
+        let settled = expectation(description: "tooltips settle")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { settled.fulfill() }
+        wait(for: [settled], timeout: 5)
+        XCTAssertEqual(region(view, "row 2")?.minY, 30)
+        XCTAssertNil(region(view, "row 3"))
+        XCTAssertEqual(region(view, "row 9")?.minY, 330)
+        view.runtime.set("hide", .int(2))
+        view.updateNow()
+        XCTAssertNil(region(view, "row 2"))
+        XCTAssertEqual(region(view, "row 3")?.minY, 30)
+    }
 }

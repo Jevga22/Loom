@@ -148,11 +148,11 @@ extension Painter {
     }
 
     private func header(_ plot: ChartPlot, _ state: ChartState, _ c: Canvas, _ bounds: CGRect) {
-        if !plot.title.isEmpty { put(label(plot.title, 14, "bold", palette.ink(nil, "text")), c, centered: CGRect(x: 0, y: -1, width: bounds.width, height: 40)) }
+        if !plot.title.isEmpty { put(label(plot.title, 14, "bold", palette.ink(nil, "text")), c, centered: CGRect(x: 0, y: -1, width: bounds.width, height: ChartHeaderLayout.height)) }
         guard state.isZoomed else { return }
-        let glass = state.options.style.isGlass, text = label("‹ " + state.options.strings.zoomOut, 12, "semibold", palette.ink(nil, glass ? "text" : "accent"))
-        let button = CGRect(x: 12, y: 7, width: text.size.width + 20, height: 26)
-        if glass { c.fill(button, Radii(13), tint(\.zoomOutBackground), border: 1, borderInk: tint(\.zoomOutBorder)) }
+        let layout = ChartHeaderLayout(options: state.options), text = label(layout.zoomLabel, 12, "semibold", palette.ink(nil, layout.glass ? "text" : "accent"))
+        let button = ChartHeaderLayout.zoomFrames(size: text.size).button
+        if layout.glass { c.fill(button, Radii(Double(button.height / 2)), tint(\.zoomOutBackground), border: Double(layout.borderWidth), borderInk: tint(\.zoomOutBorder)) }
         put(text, c, centered: button)
         state.zoomOut = button
     }
@@ -244,24 +244,17 @@ extension Painter {
             let stops = ([from] + bends + [to]).map { (at: Double(($0 - from) / (to - from)), ink: ink($0 * bounds.width)) }
             c.fill(rect, Radii(radius).clamped(rect.size), nil, gradient: Gradient(stops: stops, angle: 90))
         }
-        let width = max(40, bounds.width - 32), bar = max(4, (width - 90) / 16)
-        bone(CGRect(x: ((bounds.width - 140) / 2).rounded(.down), y: 14, width: 140, height: 14), 7)
-        for (i, share) in [0.32, 0.52, 0.44, 0.72, 0.61, 0.85, 0.54, 0.68, 0.92, 0.64, 0.48, 0.77, 0.58, 0.83, 0.69, 0.45].enumerated() {
-            bone(CGRect(x: 16 + CGFloat(i) * (bar + 6), y: 214 - 162 * share, width: bar, height: 162 * share), 4)
-        }
-        bone(CGRect(x: 16, y: 251, width: width, height: 46), 9)
-        for chip in type.chips([String](repeating: "Series", count: options.skeletonSeries), width: bounds.width).frames {
-            bone(chip.offsetBy(dx: 0, dy: ChartLegendLayout.baseCardContentHeight), 15)
-        }
+        let layout = ChartSkeletonLayout(size: bounds.size, seriesCount: options.skeletonSeries, isDark: palette.isDark, animated: options.animated)
+        layout.roundedRects(width: bounds.width, measureTextWidth: { type.line($0, Typesetter.chip, Ink(0, 0, 0)).size.width }) { bone($0, Double($1)) }
         if options.animated { again(1.0 / 60) }
     }
 
     func chartPreview(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
         let state = ChartState.of(e), data = state.zoom?.data ?? state.data, glass = state.options.style.isGlass
-        let kind: ChartType = state.zoom != nil || state.type == .bars ? .stackedBars : state.type == .pie ? .percent : state.type
-        let area = ChartState.preview(bounds.size), radii = Radii(glass ? 9 : 6)
+        let kind = ChartPreviewLayout.miniPlotPlan(type: state.type, isPieZoomed: state.zoom != nil, seriesCount: data.series.count, visibleMask: state.mask).type
+        let area = ChartState.preview(bounds.size), radii = Radii(Double(ChartPreviewLayout.cornerRadius(style: state.options.style)))
         guard bounds.width > 1, bounds.height > 1 else { return }
-        let low = area.minX + CGFloat(state.range.lowerBound) * area.width, high = area.minX + CGFloat(state.range.upperBound) * area.width
+        let chrome = ChartPreviewLayout.selectionChrome(in: area, range: state.range, style: state.options.style)
         c.clipping(area, radii) { c in
             if !data.isEmpty {
                 var inner = c
@@ -270,13 +263,11 @@ extension Painter {
                 for shape in plane.shapes { self.paint(shape, plane.plane, inner) }
             }
             let shade = self.palette.ink(nil, "track").opaque(glass ? 0.64 : 0.4)
-            c.fill(CGRect(x: area.minX, y: area.minY, width: low + 10 - area.minX, height: area.height), radii, shade)
-            c.fill(CGRect(x: high - 10, y: area.minY, width: area.maxX - high + 10, height: area.height), radii, shade)
+            for frame in [chrome.leftTintFrame, chrome.rightTintFrame] { c.fill(frame.offsetBy(dx: area.minX, dy: area.minY), radii, shade) }
         }
-        c.fill(CGRect(x: low, y: area.minY, width: high - low, height: area.height), radii, nil, border: 1.5, borderInk: tint(\.previewFrame))
-        let handle = glass ? CGSize(width: 8, height: max(0, area.height - 8)) : CGSize(width: 2, height: 16)
-        for x in [low + 4, high - 4 - handle.width] {
-            let rect = CGRect(origin: CGPoint(x: x, y: area.minY + ((area.height - handle.height) / 2).rounded(.down)), size: handle)
+        c.fill(chrome.frameRect, radii, nil, border: 1.5, borderInk: tint(\.previewFrame))
+        for handle in [chrome.leftHandleFrame, chrome.rightHandleFrame] {
+            let rect = handle.insetBy(dx: ChartPreviewLayout.handlePadding, dy: ChartPreviewLayout.handlePadding).offsetBy(dx: chrome.frameRect.minX, dy: chrome.frameRect.minY)
             guard glass else {
                 c.fill(rect, Radii(1), Ink(1, 1, 1))
                 continue

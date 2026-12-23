@@ -8,13 +8,7 @@ public struct LoomKeyframeTrack {
     public init(_ values: [Double], in k: LoomKeyframes, named name: String? = nil) {
         self.values = values
         keys = k.times.flatMap { $0.count == values.count ? $0 : nil } ?? values.indices.map { Double($0) / Double(max(1, values.count - 1)) }
-        if let own = name.flatMap({ k.trackCurves[$0] }) {
-            curves = [LoomKeyframeCurve(own)]
-        } else if let segments = k.curves, !segments.isEmpty {
-            curves = segments.map(LoomKeyframeCurve.init)
-        } else {
-            curves = [LoomKeyframeCurve(k.timing)]
-        }
+        curves = LoomSegmentCurves(k).selected(for: name).map(LoomKeyframeCurve.init)
     }
 
     public init(_ values: [Double], alongside track: LoomKeyframeTrack) {

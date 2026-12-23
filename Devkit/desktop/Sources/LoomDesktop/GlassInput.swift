@@ -136,9 +136,8 @@ extension Screen {
         toggling = nil
     }
 
-    func hoverSegments(_ p: CGPoint?) {
+    func hoverSegments(_ p: CGPoint?, top: Element?) {
         guard painter.glass.enabled else { return }
-        let top = p.flatMap { hit($0, { !$0.kind.isTransparent }) }?.element
         let next = top.flatMap { painter.glassControl($0) == nil ? nil : $0 }
         if let old = hoveredSegments, old !== next { _ = painter.glassControl(old)?.hover(nil) }
         hoveredSegments = next

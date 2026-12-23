@@ -352,6 +352,22 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return found
     }
 
+    func scrollAndCover(at p: CGPoint) -> (scroll: (element: Element, local: CGPoint)?, cover: (element: Element, local: CGPoint)?) {
+        var scroll: (element: Element, local: CGPoint)?
+        var cover: (element: Element, local: CGPoint)?
+        _ = hit(runtime.root, p) { e, local in
+            if scroll == nil, e.kind == .scroll, e.maxScrollOffset > 0 {
+                scroll = (e, local)
+                if cover == nil { cover = (e, local) }
+            }
+            if cover == nil, ScrollBar.covers(e) { cover = (e, local) }
+            return scroll != nil && cover != nil
+        }
+        if let found = scroll, isBusy(found.element) { scroll = nil }
+        if let found = cover, isBusy(found.element) { cover = nil }
+        return (scroll, cover)
+    }
+
     private func hitChildren(_ e: Element, _ p: CGPoint, _ match: (Element, CGPoint) -> Bool) -> (element: Element, local: CGPoint)? {
         var found: (element: Element, local: CGPoint)?
         painter.forEachShown(e, backwards: true) { child, look in
@@ -455,17 +471,20 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         guard let p = pointer else { return }
         if painter.menu != nil || painter.bar.shown != nil { return loom_cursor(0) }
         var firstText: (Element, CGPoint)?
+        var firstTextOrInteractive: (Element, CGPoint)?
         var name = ""
         let field = hit(runtime.root, p) { e, local in
             if Field.takes(e), Field.opens(e) { return true }
             if firstText == nil, takesText(e) { firstText = (e, local) }
+            if firstTextOrInteractive == nil, takesText(e) || Self.interactive(e) { firstTextOrInteractive = (e, local) }
             if name.isEmpty { name = e.style.cursor }
             if name.isEmpty, e.kind == .chartPreview, !e.style.disabled { name = ChartState.of(e).cursor(at: local, in: e.frame.size) }
             return false
         }
         if let (e, local) = field, clears(e, at: local) { return loom_cursor(0) }
         if field != nil { return loom_cursor(2) }
-        if spoiler(at: p) != nil { return loom_cursor(1) }
+        if let (e, local) = firstTextOrInteractive, !isBusy(e), e.kind == .text,
+           type.marks(e, at: local).contains(where: { $0.spoiler && $0.shown == 0 }) { return loom_cursor(1) }
         if let (e, local) = firstText, link(e, at: local) != nil { return loom_cursor(1) }
         if let (e, local) = firstText, name.isEmpty, e.style.selectable, type.placed(e).covers(local) { return loom_cursor(2) }
         let kinds: [String: UInt32] = ["pointer": 1, "hand": 1, "pointingHand": 1, "openHand": 1, "closedHand": 1, "text": 2, "ibeam": 2, "iBeam": 2, "ew": 3, "resizeLeftRight": 3, "resizeHorizontal": 3, "resizeUpDown": 4, "resizeVertical": 4]
@@ -486,15 +505,25 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func hover(_ point: CGPoint?, leavingAt: CGPoint? = nil) {
         pointer = point
         let p = showBar(at: point) ? nil : point
-        hoverSegments(p)
+        var tooltipHit: (element: Element, local: CGPoint)?
+        var topHit: (element: Element, local: CGPoint)?
+        var hoverHit: (element: Element, local: CGPoint)?
+        let showsTooltip = painter.pressed == nil && gesture?.active != true && painter.reorder?.isLifted != true
+        if let p {
+            _ = hit(runtime.root, p) { e, local in
+                if showsTooltip, tooltipHit == nil, !e.style.tooltip.isEmpty { tooltipHit = (e, local) }
+                if topHit == nil, !e.kind.isTransparent { topHit = (e, local) }
+                if runtime.hoverHandlers, hoverHit == nil, e.style.onHover != nil && !e.style.disabled { hoverHit = (e, local) }
+                return topHit != nil && (!showsTooltip || tooltipHit != nil) && (!runtime.hoverHandlers || hoverHit != nil)
+            }
+        }
+        let top = topHit.flatMap { !isBusy($0.element) ? $0 : nil }
+        hoverSegments(p, top: top?.element)
         hoverScrub(p)
-        tooltips.aim(at: p.flatMap { painter.pressed == nil && gesture?.active != true && painter.reorder?.isLifted != true ? hit($0, { !$0.style.tooltip.isEmpty })?.element : nil }, p)
-        let top = p.flatMap { hit($0, { !$0.kind.isTransparent }) }
+        tooltips.aim(at: tooltipHit.flatMap { !isBusy($0.element) ? $0.element : nil }, p)
         painter.hovered = top?.element
         if let top, [.chart, .pieChart].contains(top.element.kind) { painter.chartPointer = top.local }
-        let found = p.flatMap { point in
-            runtime.hoverHandlers ? hit(point) { $0.style.onHover != nil && !$0.style.disabled } : nil
-        }
+        let found = hoverHit.flatMap { !isBusy($0.element) ? $0 : nil }
         func arguments(_ on: Bool, _ e: Element, _ at: CGPoint?) -> [Value] {
             guard e.style.hoverPoint else { return [.bool(on)] }
             if let at {
@@ -1524,11 +1553,23 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                 return true
             }
         }
-        if runtime.hasSwallowsScroll, let top = hit(runtime.root, p, { _, _ in true })?.element, Self.chain(top).contains(where: { $0.style.swallowsScroll }) {
+        var topHit: (element: Element, local: CGPoint)?
+        var actionHit: (element: Element, local: CGPoint)?
+        var containerHit: (element: Element, local: CGPoint)?
+        var fieldHit: (element: Element, local: CGPoint)?
+        let needsTop = runtime.hasSwallowsScroll
+        _ = hit(runtime.root, p) { e, local in
+            if needsTop, topHit == nil { topHit = (e, local) }
+            if actionHit == nil, e.style.onScroll != nil && !e.style.disabled { actionHit = (e, local) }
+            if containerHit == nil, e.kind == .scroll || e.kind == .hscroll { containerHit = (e, local) }
+            if fieldHit == nil, Field.takes(e) { fieldHit = (e, local) }
+            return (!needsTop || topHit != nil) && actionHit != nil && containerHit != nil && fieldHit != nil
+        }
+        if let top = topHit?.element, Self.chain(top).contains(where: { $0.style.swallowsScroll }) {
             if pointerChanged { hoverAfterScroll(p) }
             return true
         }
-        if let (e, local) = hit(runtime.root, p, { e, _ in e.style.onScroll != nil && !e.style.disabled }), let action = e.style.onScroll, !yieldsToScroll(e, at: p) {
+        if let (e, local) = actionHit, let action = e.style.onScroll, !yieldsToScroll(e, at: p) {
             performScroll(action, on: e, at: local, dx: dx, dy: dy, precise: precise)
             glideOwner = GlideOwner(e, .action)
             hoverAfterScroll(p)
@@ -1537,7 +1578,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if swipe(p, dx: dx, dy: dy, precise: precise) { return true }
         var targets: [ScrollTarget] = []
         var elements: [String: Element] = [:]
-        var node = hit(runtime.root, p) { e, _ in e.kind == .scroll || e.kind == .hscroll }?.element
+        var node = containerHit?.element
         while let e = node {
             if e.kind == .scroll {
                 let id = String(describing: ObjectIdentifier(e))
@@ -1552,9 +1593,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             }
             node = e.parent
         }
+        let firstField = fieldHit.flatMap { !isBusy($0.element) ? $0.element : nil }
         let editor = painter.field.flatMap { field in
             field.element.flatMap { e -> (field: Field, id: String, overflow: Double)? in
-                guard Field.multiline(e), hit(p, Field.takes)?.element === e else { return nil }
+                guard Field.multiline(e), firstField === e else { return nil }
                 return (field, String(describing: ObjectIdentifier(e)), FieldLayout(e, type, field: field, texts: painter.texts).overflow)
             }
         }
@@ -1612,6 +1654,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func pressBar(at p: CGPoint, jumps: Bool) -> Bool {
         guard let (e, offset) = painter.bar.press(at: p, jumps: jumps, in: self) else { return false }
+        scrollActions.cancel(e)
         _ = closeSwipes()
         cancelLongPress()
         (pressedChild, painter.pressed, drag, swipePress, selecting, selectingText) = (nil, nil, nil, false, false, false)
@@ -2519,6 +2562,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         guard let (e, _) = hit(runtime.root, pointer ?? CGPoint(x: size.width / 2, y: size.height / 2), { e, _ in e.kind == .scroll && e.maxScrollOffset > 0 }) else { return }
         let steps: [String: CGFloat] = ["up": -40, "down": 40, "pageup": -e.frame.height * 0.9, "pagedown": e.frame.height * 0.9, "home": -.greatestFiniteMagnitude, "end": .greatestFiniteMagnitude]
         guard let step = steps[name] else { return }
+        scrollActions.cancel(e)
         e.scrollOffset.y = min(max(0, e.scrollOffset.y + step), e.maxScrollOffset)
         e.sticksToBottom = e.scrollOffset.y >= e.maxScrollOffset - 0.5
         painter.scrolled = (e, clock.now)
