@@ -884,7 +884,7 @@ final class Painter {
         }) { name, rect, shown, height in
             var c = c
             c.alpha *= shown
-            let height = height ?? min(rect.width, rect.height * 1.25)
+            let height: Double = height ?? Double(min(rect.width, rect.height * 1.25))
             image(e, face(e, name), c, CGRect(x: x + rect.minX, y: y + rect.midY - height / 2, width: rect.width, height: height), Radii())
         }
     }
