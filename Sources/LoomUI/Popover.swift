@@ -44,8 +44,8 @@ final class LoomPopoverAnchor {
     }
 
     func observe(_ modal: LoomModalView, closeOnMouseExit: Bool) {
-        scroll = source?.addScrollObserver(strips: true) { [weak modal] _ in modal?.refreshAnchor() }
         dismissal = LoomPopoverDismissal(modal, onMouseExit: closeOnMouseExit, onResignKey: transient)
+        scroll = source?.addScrollObserver(strips: true) { [weak modal] _ in modal?.refreshAnchor() }
     }
 
     func detach() {
