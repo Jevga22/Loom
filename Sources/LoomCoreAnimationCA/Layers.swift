@@ -6,6 +6,17 @@ public enum LoomPlainLayer {
     public static func make() -> CALayer { CALayer() }
 }
 
+public enum LoomColorPickerPart {
+    private static let noActions: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "contents": NSNull(), "contentsScale": NSNull(), "opacity": NSNull(), "backgroundColor": NSNull(), "sublayers": NSNull(), "hidden": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
+
+    public static func make() -> CALayer {
+        let layer = CALayer()
+        layer.actions = noActions
+        layer.anchorPoint = .zero
+        return layer
+    }
+}
+
 public struct LoomWallpaperPatternArgs {
     public var size: CGSize?
     public var tiled: Bool

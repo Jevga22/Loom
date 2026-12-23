@@ -1,27 +1,4 @@
-import AppKit
 import LoomCore
-
-public protocol LoomViewPlugin: AnyObject {
-    func didRender(_ view: LoomView)
-    func transform(for element: Element) -> CATransform3D?
-    func mouseDown(_ view: LoomView, at point: CGPoint, event: LoomInputEvent) -> Bool
-    func mouseDragged(_ view: LoomView, at point: CGPoint) -> Bool
-    func mouseUp(_ view: LoomView, at point: CGPoint) -> Bool
-    func scrollWheel(_ view: LoomView, at point: CGPoint, event: LoomInputEvent) -> Bool
-    func mouseMoved(_ view: LoomView, at point: CGPoint?)
-    func detach(_ view: LoomView)
-    func windowChanged(_ view: LoomView)
-    func keyDown(_ view: LoomView, event: LoomInputEvent) -> Bool
-    func keyUp(_ view: LoomView, event: LoomInputEvent) -> Bool
-    func didScroll(_ view: LoomView, _ scroll: Element)
-    func hitTransform(for element: Element) -> CATransform3D?
-    func contentTransform(for element: Element) -> CGAffineTransform?
-    var needs: LoomPluginNeeds { get }
-    var transformOrder: Int { get }
-    var ownsPose: Bool { get }
-    var renderOrder: Int { get }
-    var blocksScrollFastPath: Bool { get }
-}
 
 public struct LoomPluginNeeds: OptionSet {
     public let rawValue: UInt8
@@ -31,7 +8,6 @@ public struct LoomPluginNeeds: OptionSet {
 }
 
 extension LoomViewPlugin {
-    public func transform(for element: Element) -> CATransform3D? { nil }
     public func mouseDown(_ view: LoomView, at point: CGPoint, event: LoomInputEvent) -> Bool { false }
     public func mouseDragged(_ view: LoomView, at point: CGPoint) -> Bool { false }
     public func mouseUp(_ view: LoomView, at point: CGPoint) -> Bool { false }
@@ -41,7 +17,6 @@ extension LoomViewPlugin {
     public func keyUp(_ view: LoomView, event: LoomInputEvent) -> Bool { false }
     public func didScroll(_ view: LoomView, _ scroll: Element) {}
     public func windowChanged(_ view: LoomView) {}
-    public func hitTransform(for element: Element) -> CATransform3D? { nil }
     public func contentTransform(for element: Element) -> CGAffineTransform? { nil }
     public var needs: LoomPluginNeeds { [] }
     public var transformOrder: Int { 100 }
@@ -89,8 +64,6 @@ extension LoomView {
         return found
     }
 
-    public var contentLayer: CALayer { content }
-
     public func interactiveElement(at p: CGPoint) -> Element? {
         hit(runtime.root, p) { self.isInteractive($0) }?.0
     }
@@ -119,10 +92,6 @@ extension LoomView {
         composer = c
         renderer.composer = transformers.isEmpty ? nil : c
         hitTransforms = !hitters.isEmpty
-    }
-
-    public func composedTransform(_ e: Element, from plugin: LoomViewPlugin, _ t: CATransform3D) -> CATransform3D {
-        composer.map { CATransform3D($0.compose(e, from: plugin, ownsPose: plugin.ownsPose, LoomTransform3D(t))) } ?? t
     }
 
     public func pluginMovedLayers() {
@@ -157,17 +126,6 @@ extension LoomView {
     public func hasLocalTransform(_ e: Element) -> Bool {
         Renderer.localTransform(e, e.style, pose: false) != nil
     }
-
-    public func localTransform(_ e: Element) -> CATransform3D {
-        Renderer.localTransform(e, e.style, pose: true) ?? CATransform3DIdentity
-    }
-
-    public func refreshTransform(_ e: Element) {
-        guard let l = e.renderObject as? CALayer else { return }
-        let t = composer?.transform(e, e.style, curve: nil).map { CATransform3D($0) } ?? localTransform(e)
-        LoomView.notePose(e, !CATransform3DIsIdentity(t))
-        if !CATransform3DEqualToTransform(l.transform, t) { l.transform = t }
-    }
 }
 
 extension LoomTransformSource {
@@ -185,24 +143,12 @@ extension LoomView: LoomTransformHost {
     }
 
     func setTransform(_ transform: LoomTransform3D, of e: Element) {
-        guard let l = e.renderObject as? CALayer else { return }
-        let t = CATransform3D(transform)
-        if !CATransform3DEqualToTransform(l.transform, t) { l.transform = t }
+        e.appKitLayer?.setLoomTransformIfNeeded(.init(transform))
     }
 }
 
 extension LoomView: LoomHitPoseHost {
     static func localPose(_ e: Element) -> LoomTransform3D? {
         Renderer.localTransform(e, e.style, pose: true).map(LoomTransform3D.init)
-    }
-}
-
-public extension LoomLetters {
-    func setTransform(_ i: Int, _ t: CATransform3D) {
-        layers[i].transform = t
-    }
-
-    func setTransform(_ i: Int, _ t: LoomTransform3D) {
-        setTransform(i, CATransform3D(t))
     }
 }

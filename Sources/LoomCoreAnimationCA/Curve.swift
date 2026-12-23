@@ -119,6 +119,14 @@ public extension CATransform3D {
     }
 }
 
+public extension CALayer {
+    func setLoomTransformIfNeeded(_ transform: CATransform3D) {
+        if !CATransform3DEqualToTransform(self.transform, transform) {
+            self.transform = transform
+        }
+    }
+}
+
 public extension LoomTransform3D {
     init(_ t: CATransform3D) {
         self.init(m11: t.m11, m12: t.m12, m13: t.m13, m14: t.m14, m21: t.m21, m22: t.m22, m23: t.m23, m24: t.m24,
