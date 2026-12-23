@@ -197,39 +197,14 @@ package extension LoomGestureHost {
     func gestureScroll(at p: CGPoint, phase: LoomEventPhase, momentum: LoomEventPhase, dx: CGFloat, dy: CGFloat, timestamp: TimeInterval, precise: Bool = true, modifiers: LoomModifierFlags = [], inverted: Bool = false) -> Bool {
         guard runtime.scrollHandlers else { return false }
         gestures.scrollPoint = p
-        if !momentum.isEmpty {
-            guard gestures.scrollMomentumClaimed else { return false }
-            let target = gestures.scrollMomentumTarget
-            if momentum == .ended || momentum == .cancelled {
-                gestures.scrollMomentumClaimed = false
-                gestures.scrollMomentumTarget = nil
-            }
-            guard let e = target else { return true }
-            let momentumPhase = momentum == .began ? "began" : (momentum == .ended ? "ended" : (momentum == .cancelled ? "cancelled" : "changed"))
-            return deliverScroll(e, at: p, dx: dx, dy: dy, phase: "", momentum: true, timestamp: timestamp, precise: precise, modifiers: modifiers, inverted: inverted, momentumPhase: momentumPhase)
+        var route = gestures.scroll
+        let outcome = route.route(phase: phase, momentum: momentum) { scrollHandler(at: p) }
+        gestures.scroll = route
+        switch outcome {
+        case .passes: return false
+        case .swallowed: return true
+        case let .delivers(delivery): return deliverScroll(delivery, at: p, dx: dx, dy: dy, timestamp: timestamp, precise: precise, modifiers: modifiers, inverted: inverted)
         }
-        if phase.isEmpty {
-            guard let e = scrollHandler(at: p) else { return false }
-            return deliverScroll(e, at: p, dx: dx, dy: dy, phase: "", momentum: false, timestamp: timestamp, precise: precise, modifiers: modifiers, inverted: inverted)
-        }
-        if phase == .mayBegin { return false }
-        let ended = phase == .ended || phase == .cancelled
-        if !ended, phase == .began || !gestures.scrollResolved {
-            gestures.scrollResolved = true
-            gestures.scrollMomentumTarget = nil
-            gestures.scrollMomentumClaimed = false
-            gestures.scrollTarget = scrollHandler(at: p)
-        }
-        let target = gestures.scrollTarget
-        if ended {
-            gestures.scrollTarget = nil
-            gestures.scrollResolved = false
-            gestures.scrollMomentumClaimed = phase == .ended && target != nil
-            gestures.scrollMomentumTarget = gestures.scrollMomentumClaimed ? target : nil
-        }
-        guard let e = target else { return false }
-        let name = phase == .began ? "began" : (phase == .ended ? "ended" : (phase == .cancelled ? "cancelled" : "changed"))
-        return deliverScroll(e, at: p, dx: dx, dy: dy, phase: name, momentum: false, timestamp: timestamp, precise: precise, modifiers: modifiers, inverted: inverted)
     }
 
     func scrollHandler(at p: CGPoint) -> Element? {
@@ -241,24 +216,20 @@ package extension LoomGestureHost {
     func cancelScrollGestures() {
         _ = gestureMagnify(at: gestures.pinchPoint, phase: .cancelled, magnification: 0)
         _ = gestureRotate(at: gestures.pinchPoint, phase: .cancelled, degrees: 0)
-        let target = gestures.scrollTarget
-        gestures.scrollTarget = nil
-        gestures.scrollResolved = false
-        gestures.scrollMomentumTarget = nil
-        gestures.scrollMomentumClaimed = false
+        let target = gestures.scroll.cancel()
         gestures.magnifyTarget = nil
         gestures.rotateTarget = nil
         gestures.magnifyResolved = false
         gestures.rotateResolved = false
         guard let e = target else { return }
-        _ = deliverScroll(e, at: gestures.scrollPoint, dx: 0, dy: 0, phase: "cancelled", momentum: false, timestamp: ProcessInfo.processInfo.systemUptime, precise: true, modifiers: [])
+        _ = deliverScroll(LoomScrollRoute.Delivery(element: e, phase: "cancelled", momentum: ""), at: gestures.scrollPoint, dx: 0, dy: 0, timestamp: ProcessInfo.processInfo.systemUptime, precise: true, modifiers: [])
     }
 
-    private func deliverScroll(_ e: Element, at p: CGPoint, dx: CGFloat, dy: CGFloat, phase: String, momentum: Bool, timestamp: TimeInterval, precise: Bool, modifiers: LoomModifierFlags, inverted: Bool = false, momentumPhase: String = "") -> Bool {
+    private func deliverScroll(_ delivery: LoomScrollRoute.Delivery, at p: CGPoint, dx: CGFloat, dy: CGFloat, timestamp: TimeInterval, precise: Bool, modifiers: LoomModifierFlags, inverted: Bool = false) -> Bool {
+        let e = delivery.element
         guard let action = e.style.onScroll else { return false }
-        let local = localPoint(p, in: e)
         tracksPointer = true
-        runtime.perform(action: action, on: e, arguments: [.double(Double(e.rightToLeft ? -dx : dx)), .double(Double(dy)), .string(phase), .bool(momentum), .double(Double(local.x)), .double(Double(local.y)), .double(timestamp), .bool(precise), modifiers.names, .bool(inverted), .string(momentumPhase)])
+        runtime.perform(action: action, on: e, arguments: LoomScrollRoute.arguments(for: e, dx: Double(dx), dy: Double(dy), at: localPoint(p, in: e), phase: delivery.phase, momentum: delivery.momentum, time: timestamp, precise: precise, modifiers: modifiers.names, inverted: inverted))
         updateNow()
         tracksPointer = false
         return true

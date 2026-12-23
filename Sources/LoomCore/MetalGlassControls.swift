@@ -766,6 +766,7 @@ public final class MetalGlassSegmentedLens {
     var platter: MetalGlassPress
     var pending: [(t: Double, seq: Int, frame: FrameStart?, apply: (MetalGlassSegmentedLens, Double) -> Void)] = []
     var seq = 0
+    var releaseSeq = 0
     public private(set) var pressing = false
     public private(set) var releasedSelection: Int?
     var pressSeg = 0
@@ -880,6 +881,11 @@ public final class MetalGlassSegmentedLens {
         }
     }
 
+    func finishRelease() {
+        guard let release = pending.first(where: { $0.seq == releaseSeq }) else { return }
+        advance(to: release.t)
+    }
+
     func retargetRect(_ r: CGRect, spring s: MetalGlassSpring, at t: Double) {
         x.retarget(r.minX, spring: s, at: t, quantum: clockQuantum)
         w.retarget(r.width, spring: s, at: t, quantum: clockQuantum)
@@ -896,6 +902,7 @@ public final class MetalGlassSegmentedLens {
     public func mouseDown(x px: Double, y py: Double = 0, time t: Double) {
         advance(to: t)
         guard layout.count > 0 else { return }
+        finishRelease()
         let seg = layout.segment(atX: px)
         pressing = true
         pressSeg = seg
@@ -1038,6 +1045,7 @@ public final class MetalGlassSegmentedLens {
                 m.onSelectionChange?(newSel)
             }
         }
+        releaseSeq = seq
         dragging = false
         morphed = false
     }
@@ -1059,11 +1067,13 @@ public final class MetalGlassSegmentedLens {
             m.retargetRect(target, spring: .drop, at: ts)
             m.p.retarget(0, spring: .drop, at: ts, quantum: m.clockQuantum)
         }
+        releaseSeq = seq
     }
 
     public func setSelected(_ i: Int, animated: Bool, time t: Double, frames: Int? = nil) {
         advance(to: t)
         guard i >= 0, i < layout.count else { return }
+        finishRelease()
         selected = i
         let r = layout.pillFrames[i]
         if animated {

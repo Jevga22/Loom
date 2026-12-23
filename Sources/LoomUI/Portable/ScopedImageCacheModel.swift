@@ -72,3 +72,20 @@ struct LoomScopedImagePolicy {
         return closedScopeGrace <= 0 ? .releases : .lingers
     }
 }
+
+enum LoomImageRegions {
+    static func pack(_ lengths: [Int], limit: Int) -> [Range<Int>] {
+        var regions: [Range<Int>] = []
+        var start = 0, bytes = 0
+        for (index, length) in lengths.enumerated() {
+            if index > start, bytes + length > limit {
+                regions.append(start..<index)
+                start = index
+                bytes = 0
+            }
+            bytes += length
+        }
+        if start < lengths.count { regions.append(start..<lengths.count) }
+        return regions
+    }
+}

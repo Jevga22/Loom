@@ -81,3 +81,122 @@ public enum LoomGrabCursor {
     public static func push() { NSCursor.closedHand.push() }
     public static func pop() { NSCursor.pop() }
 }
+
+public enum LoomApplicationFocus {
+    public static let gained = [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification]
+    public static let lost = [NSApplication.didResignActiveNotification, NSWindow.didResignKeyNotification]
+    public static var isActive: Bool { NSApp?.isActive == true }
+}
+
+public enum LoomPhysicsColor {
+    private static let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    public static func components(of color: CGColor) -> [CGFloat]? {
+        guard let parts = color.converted(to: space, intent: .defaultIntent, options: nil)?.components, parts.count >= 3 else { return nil }
+        return Array(parts.prefix(3))
+    }
+}
+
+public final class LoomRopeShape {
+    public let layer = CAShapeLayer()
+
+    public init(width: CGFloat, color: CGColor?, in host: CALayer) {
+        layer.fillColor = nil
+        layer.lineWidth = width
+        layer.lineCap = .round
+        layer.lineJoin = .round
+        layer.strokeColor = color ?? CGColor(gray: 0.5, alpha: 1)
+        layer.frame = host.bounds
+        layer.zPosition = -1
+        LoomLayerTransaction.still { host.insertSublayer(layer, at: 0) }
+    }
+
+    public var isDrawn: Bool { layer.path != nil }
+
+    public func draw(_ points: [CGPoint]) {
+        let path = CGMutablePath()
+        path.addLines(between: points)
+        if let host = layer.superlayer, layer.frame != host.bounds { layer.frame = host.bounds }
+        layer.path = path
+    }
+
+    public func remove() { layer.removeFromSuperlayer() }
+}
+
+public final class LoomDeformableShape {
+    private weak var maskedLayer: CALayer?
+    private var priorMask: CALayer?
+    private weak var hiddenLayer: CALayer?
+    public let clipping = CAShapeLayer()
+    public let drawing = CAShapeLayer()
+
+    public init() {}
+
+    public func contains(_ point: CGPoint) -> Bool { drawing.path?.contains(point) == true }
+
+    public func intersects(_ rect: CGRect) -> Bool { drawing.path?.boundingBox.intersects(rect) == true }
+
+    public func remove(opacity: Float?) {
+        if let layer = maskedLayer, layer.mask === clipping { layer.mask = priorMask }
+        maskedLayer = nil
+        priorMask = nil
+        if let opacity, let layer = hiddenLayer { layer.opacity = opacity }
+        hiddenLayer = nil
+        drawing.removeFromSuperlayer()
+    }
+
+    public func drawBody(_ outline: [CGPoint], clip: [CGPoint], transform: CATransform3D, of layer: CALayer) {
+        if layer.mask !== clipping {
+            priorMask = layer.mask
+            layer.mask = clipping
+            maskedLayer = layer
+        }
+        clipping.path = Self.closed(clip)
+        layer.transform = transform
+        drawing.fillColor = layer.backgroundColor
+        drawing.path = Self.closed(outline)
+    }
+
+    public func drawEdges(_ edges: [(CGPoint, CGPoint)], width: CGFloat, of layer: CALayer) {
+        let path = CGMutablePath()
+        for (from, to) in edges {
+            path.move(to: from)
+            path.addLine(to: to)
+        }
+        drawing.strokeColor = color(of: layer)
+        drawing.fillColor = nil
+        drawing.lineCap = .round
+        drawing.lineWidth = width
+        hide(layer)
+        drawing.path = path
+    }
+
+    public func drawParticles(_ centers: [CGPoint], radius: CGFloat, of layer: CALayer) {
+        let path = CGMutablePath()
+        for p in centers { path.addEllipse(in: CGRect(x: p.x - radius, y: p.y - radius, width: 2 * radius, height: 2 * radius)) }
+        drawing.fillColor = color(of: layer)
+        hide(layer)
+        drawing.path = path
+    }
+
+    public func show(in host: CALayer, opacity: Float) {
+        if drawing.superlayer !== host { host.insertSublayer(drawing, at: 0) }
+        drawing.opacity = opacity
+    }
+
+    private func color(of layer: CALayer) -> CGColor {
+        layer.backgroundColor ?? drawing.fillColor ?? NSColor.systemTeal.cgColor
+    }
+
+    private func hide(_ layer: CALayer) {
+        layer.opacity = 0
+        hiddenLayer = layer
+    }
+
+    private static func closed(_ points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        path.addLines(between: points)
+        path.closeSubpath()
+        return path
+    }
+}

@@ -445,8 +445,10 @@ fn listen(window: &mut Window) {
                 settle(window, cx);
             }
             let lifted = normalized.precise && e.touch_phase == gpui::TouchPhase::Ended;
-            if lifted && LIFT.get().is_some_and(|lift| lift()) {
-                GLIDE.with_borrow_mut(Glide::stop);
+            if lifted {
+                if LIFT.get().is_some_and(|lift| lift()) {
+                    GLIDE.with_borrow_mut(Glide::stop);
+                }
                 settle(window, cx);
             }
             if cfg!(target_os = "linux") {
@@ -1195,6 +1197,7 @@ mod tests {
         }
         extern "C" fn left() -> bool {
             LIFTS.set(LIFTS.get() + 1);
+            loom_host_redraw();
             false
         }
         let _guard = media::tests::exclusive();
@@ -1223,6 +1226,7 @@ mod tests {
             assert_eq!(LIFTS.get(), 0);
             send(0., gpui::TouchPhase::Ended);
             assert_eq!(LIFTS.get(), 1);
+            assert!(!PENDING.with_borrow(|p| p.redraw));
             assert_eq!(GLIDE.with_borrow(Glide::is_moving), glides);
         }
         LIFT.set(None);

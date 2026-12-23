@@ -1,4 +1,5 @@
 import Foundation
+import LoomCore
 
 struct LoomSegmentsPillMotion: Equatable {
     struct Place: Equatable {

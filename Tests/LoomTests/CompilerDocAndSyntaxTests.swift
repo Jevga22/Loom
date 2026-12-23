@@ -133,7 +133,7 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         ])
         XCTAssertEqual(
             LoomFixtureExpression.describe(record),
-            "[a: 1, b: \"beta\", c: nil, d: false, e: 5, f: 6, g: 7, h: 8]"
+            "[a: 1, b: \"beta\", c: nil, d: false, e: 5, f: 6, g: 7, h: 8, … 9 fields]"
         )
 
         let blocks = try LoomFixtureBlock.parse("""
@@ -149,6 +149,8 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
             return .record(["b": .int(2), "a": .int(1)])
         }
         XCTAssertEqual(message, "meta == [\"a\": 1]: meta is [a: 1, b: 2] and [\"a\": 1] is [a: 1]")
+        let empty = try LoomFixtureExpression.parse("filters == [:]")
+        XCTAssertEqual(try empty.failure { _, _ in .list([]) }, "filters == [:]: filters is [] and [:] is [:]")
     }
 
     func testFixtureLogicalOperatorsReturnTheirOperandsLikeADocument() throws {

@@ -458,6 +458,42 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(without, 0)
     }
 
+    func testEachDropLandsOnTheNextFloor() {
+        let floors: [Float] = [6, 6.16, 6.5, 7.2, 8]
+        let w = BoxWorld(boxes: floors.map { .init(lo: SIMD2(-50, $0), hi: SIMD2(50, $0 + 0.04), oneWay: $0 < 8) })
+        for (move, hz): (Float, Float) in [(0, 30), (0, 60), (0, 120), (0, 240), (1, 60), (1, 120)] {
+            var s = LoomPlatformerState(position: SIMD2(0, 5.2))
+            simulate(w, &s, { _ in LoomPlatformerInput(move: move) }, steps: Int(hz / 2), hz: hz)
+            for floor in 1..<floors.count {
+                simulate(w, &s, { i in LoomPlatformerInput(move: move, jump: i == 0, down: true) }, steps: Int(hz / 2), hz: hz)
+                XCTAssertEqual(s.groundBody, Int32(floor), "move \(move) at \(hz) Hz")
+            }
+        }
+    }
+
+    func testDropFromAMovingPlatformLandsBelowIt() {
+        func groundsTouched(_ boxes: [BoxWorld.Box], movingFirstBy speed: Float) -> [Int32] {
+            var w = BoxWorld(boxes: boxes)
+            var s = LoomPlatformerState(position: SIMD2(0, 5.49))
+            var grounds: [Int32] = []
+            for i in 0..<90 {
+                simulate(w, &s, { _ in LoomPlatformerInput(jump: i == 12, down: true) }, steps: 1)
+                if s.grounded && grounds.last != s.groundBody { grounds.append(s.groundBody) }
+                w.boxes[0].lo.y += speed / 120
+                w.boxes[0].hi.y += speed / 120
+            }
+            return grounds
+        }
+        let below = BoxWorld.Box(lo: SIMD2(-5, 6.9), hi: SIMD2(5, 7), oneWay: true)
+        let floor = BoxWorld.Box(lo: SIMD2(-5, 10), hi: SIMD2(5, 12))
+        for speed: Float in [-2, 0.5, 2] {
+            let lift = BoxWorld.Box(lo: SIMD2(-5, 6), hi: SIMD2(5, 6.1), oneWay: true, velocity: SIMD2(0, speed))
+            XCTAssertEqual(groundsTouched([lift, below, floor], movingFirstBy: speed), [0, 1], "speed \(speed)")
+        }
+        let withoutVelocity = BoxWorld.Box(lo: SIMD2(-5, 6), hi: SIMD2(5, 6.1), oneWay: true)
+        XCTAssertEqual(groundsTouched([withoutVelocity, floor], movingFirstBy: 1), [0, 1])
+    }
+
     func testOneWayPlatformsPassUpwardLandAndDropThrough() {
         let w = level()
         var s = LoomPlatformerState(position: SIMD2(6.5, 9.49))

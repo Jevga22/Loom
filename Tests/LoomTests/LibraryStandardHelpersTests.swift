@@ -294,4 +294,38 @@ final class LibraryStandardHelpersTests: XCTestCase {
         }
         XCTAssertEqual(mismatches, 0)
     }
+
+    #if !canImport(Darwin)
+    func testDateTimeNamesTheDaysAroundToday() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let now = Date(timeIntervalSince1970: 1_793_520_000)
+        for (locale, expected) in [
+            ("en_GB", ["30 Oct 2026 at 00:00", "Yesterday at 00:00", "Today at 00:00", "Tomorrow at 00:00", "3 Nov 2026 at 00:00"]),
+            ("de_DE", ["Vorgestern, 00:00", "Gestern, 00:00", "Heute, 00:00", "Morgen, 00:00", "Übermorgen, 00:00"]),
+            ("ja_JP", ["一昨日 0:00", "昨日 0:00", "今日 0:00", "明日 0:00", "明後日 0:00"]),
+        ] {
+            func formatter(_ time: DateFormatter.Style) -> DateFormatter {
+                let f = DateFormatter()
+                f.locale = Locale(identifier: locale)
+                f.timeZone = zone
+                f.dateStyle = .medium
+                f.timeStyle = time
+                return f
+            }
+            let full = formatter(.short), day = formatter(.none)
+            let shown = [1_793_332_800, 1_793_419_200, 1_793_505_600, 1_793_595_600, 1_793_682_000].map { seconds -> String in
+                let date = Date(timeIntervalSince1970: seconds)
+                return LoomStandardLibrary.namingNearDay(date, writtenAs: day.string(from: date), in: full.string(from: date), now: now, locale: full.locale, timeZone: zone)
+            }
+            XCTAssertEqual(shown, expected, locale)
+        }
+        let day = LoomStandardLibrary.clockFormatter(includeDate: true)
+        day.timeStyle = .none
+        for (offset, isNamed) in [(0.0, true), (-86_400 * 10, false)] {
+            let seconds = Date().timeIntervalSince1970 + offset
+            let text = try XCTUnwrap(libs.callPure("format.dateTime", [.double(seconds)]).asString)
+            XCTAssertEqual(text.contains(day.string(from: Date(timeIntervalSince1970: seconds))), !isNamed, text)
+        }
+    }
+    #endif
 }

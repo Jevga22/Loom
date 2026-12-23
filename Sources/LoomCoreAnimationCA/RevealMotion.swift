@@ -3,17 +3,17 @@ import QuartzCore
 
 public enum LoomRevealMotion {
     public static let key = "reveal"
-    public static let duration: Double = 0.35
+    public static let duration: Double = LoomSlideMotion.stripDuration
     public static let far = LoomTiming.bezier(0.5, 1.0 + 0.4 / 3.0, 1.0, 1.0)
     public static let flashName = "loom.reveal.flash"
 
     public static func spring(_ keyPath: String) -> CASpringAnimation {
         let a = CASpringAnimation(keyPath: keyPath)
-        a.mass = 3
-        a.stiffness = 1000
-        a.damping = 500
+        a.mass = LoomSlideMotion.mass
+        a.stiffness = LoomSlideMotion.stiffness
+        a.damping = LoomSlideMotion.damping
         a.initialVelocity = 0
-        a.duration = 0.5
+        a.duration = LoomSlideMotion.springDuration
         a.timingFunction = CAMediaTimingFunction(name: .linear)
         return a
     }

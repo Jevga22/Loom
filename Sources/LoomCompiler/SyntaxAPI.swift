@@ -146,9 +146,9 @@ public enum LoomSyntax {
         var currentColumn = 1
         while start < suffix.endIndex {
             let character = suffix[start]
-            if currentColumn == column || character == "\n" || character == "\r\n" { break }
+            if currentColumn >= column || character == "\n" || character == "\r\n" { break }
             offset += character.utf16.count
-            currentColumn += 1
+            currentColumn += Lexer.columnCharacters(character).count
             suffix.formIndex(after: &start)
         }
         guard start < suffix.endIndex, suffix[start] != "\n", suffix[start] != "\r\n" else {

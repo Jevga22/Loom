@@ -1,8 +1,7 @@
 import Foundation
-import LoomCore
 
-enum DocumentWindowInput {
-    enum Phase: String {
+public enum DocumentWindowInput {
+    public enum Phase: String {
         case none = "", began, changed, ended, cancelled
     }
 
@@ -11,8 +10,7 @@ enum DocumentWindowInput {
     case context
 }
 
-@MainActor
-protocol DocumentEventHost: AnyObject {
+public protocol DocumentEventHost: AnyObject {
     var runtime: LoomRuntime { get }
     var documentLiveScroll: Element? { get set }
     var documentLiveScrollOffset: CGFloat { get set }
@@ -20,7 +18,8 @@ protocol DocumentEventHost: AnyObject {
     func updateNow()
 }
 
-extension DocumentEventHost {
+public extension DocumentEventHost {
+    static var wheelRest: Double { 0.1 }
     static var liveScrollHandler: String { "liveScroll" }
     static var windowInputHandler: String { "windowInput" }
 

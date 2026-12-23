@@ -25,7 +25,7 @@ public enum LoomJSON {
         }
         var remaining = byteLimit
         var nodes = nodeLimit
-        guard let object = object(value, depth: depthLimit, nodes: &nodes, remaining: &remaining),
+        guard let object = object(value, depth: depthLimit, nodes: &nodes, remaining: &remaining, shortest: true),
               let data = try? JSONSerialization.data(withJSONObject: [object], options: [.sortedKeys]),
               data.count <= byteLimit + 2 else { return nil }
         return String(decoding: data.dropFirst().dropLast(), as: UTF8.self)
@@ -90,7 +90,7 @@ public enum LoomJSON {
         return object(value, depth: depthLimit, nodes: &nodes, remaining: &remaining)
     }
 
-    private static func object(_ value: Value, depth: Int, nodes: inout Int, remaining: inout Int) -> Any? {
+    private static func object(_ value: Value, depth: Int, nodes: inout Int, remaining: inout Int, shortest: Bool = false) -> Any? {
         guard depth >= 0, nodes > 0, remaining > 0 else { return nil }
         nodes -= 1
         remaining -= 1
@@ -98,7 +98,14 @@ public enum LoomJSON {
         case .null: return NSNull()
         case let .bool(value): return value
         case let .int(value): return value
-        case let .double(value): return value.isFinite ? value : nil
+        case let .double(value):
+            #if canImport(Darwin)
+            if shortest, value.isFinite, value != value.rounded() {
+                let number = NSDecimalNumber(string: "\(value)")
+                if Double(number.stringValue) == value { return number }
+            }
+            #endif
+            return value.isFinite ? value : nil
         case let .string(value):
             remaining -= value.utf8.count
             return remaining >= 0 ? value : nil
@@ -117,7 +124,7 @@ public enum LoomJSON {
             }
             var result: [Any] = []
             for item in items {
-                guard let entry = object(item, depth: depth - 1, nodes: &nodes, remaining: &remaining) else { return nil }
+                guard let entry = object(item, depth: depth - 1, nodes: &nodes, remaining: &remaining, shortest: shortest) else { return nil }
                 result.append(entry)
             }
             return result
@@ -126,7 +133,7 @@ public enum LoomJSON {
             var result: [String: Any] = [:]
             for (key, item) in fields {
                 remaining -= key.utf8.count
-                guard let entry = object(item, depth: depth - 1, nodes: &nodes, remaining: &remaining) else { return nil }
+                guard let entry = object(item, depth: depth - 1, nodes: &nodes, remaining: &remaining, shortest: shortest) else { return nil }
                 result[key] = entry
             }
             return result

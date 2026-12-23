@@ -31,6 +31,7 @@ final class Field {
     private(set) var synced: String
     var shift = 0.0
     var scroll = 0.0
+    var revealed: [CGSize] = []
     var since: Double
 
     init(_ element: Element, texts: FieldTexts = FieldTexts(), session: UInt32, since: Double) {
@@ -50,7 +51,8 @@ final class Field {
     static func multiline(_ e: Element) -> Bool { e.kind == .textField && e.style.lineLimit > 1 }
     static let margin = 5.0
     static func bare(_ e: Element) -> Bool { e.kind == .textField && [nil, .token("clear"), .rgba(0)].contains(e.style.background) }
-    static func inset(_ e: Element) -> CGFloat { max(bare(e) ? 2 : 8, e.style.padding.leading) }
+    static func edge(_ e: Element) -> CGFloat { bare(e) ? 2 : 8 }
+    static func inset(_ e: Element) -> CGFloat { max(edge(e), e.style.logicalPadding.leading) }
 
     static func block(_ e: Element, _ type: Typesetter, width: CGFloat, text: String? = nil) -> TextBlock {
         let s = e.style
@@ -65,6 +67,15 @@ final class Field {
     var edit: LoomTextEdit {
         get { editor.edit }
         set { editor.edit = newValue }
+    }
+
+    private var hidesWords: Bool { element?.style.secure == true }
+
+    func word(at offset: Int) -> Range<Int> { hidesWords ? 0..<edit.length : edit.word(at: offset) }
+
+    func word(from offset: Int, forward: Bool) -> Int {
+        if hidesWords { return forward ? edit.length : 0 }
+        return edit.word(from: offset, forward: forward)
     }
 
     func place(_ spot: FieldSpot, extending: Bool = false) {
@@ -117,6 +128,7 @@ struct FieldSpot {
 struct FieldLayout {
     let block: TextBlock
     let area: CGRect
+    let textWidth: Double
     let left: Double
     let top: Double
     let align: Align
@@ -130,18 +142,18 @@ struct FieldLayout {
     private(set) var cells: [CGRect] = []
 
     init(_ e: Element, _ type: Typesetter, field: Field?, texts: FieldTexts) {
-        let inset = Field.inset(e), multiline = Field.multiline(e), width = e.frame.width
-        let flips = e.kind == .searchField && e.rightToLeft
+        let inset = Field.inset(e), edge = Field.edge(e), multiline = Field.multiline(e)
         edit = field?.edit ?? LoomTextEdit(texts.text(e))
-        let plain = CGRect(x: inset, y: 0, width: max(0, width - (Field.bare(e) ? 2 : 8) - inset), height: e.frame.height)
-        mirrored = flips
+        let plain = CGRect(x: e.rightToLeft ? edge : inset, y: 0, width: max(0, e.frame.width - edge - inset), height: e.frame.height)
+        mirrored = e.rightToLeft && !multiline && (e.kind == .searchField || e.style.textAlign == .end)
         block = Field.block(e, type, width: plain.width, text: edit.text)
         search = e.kind == .searchField ? SearchLayout(e, block: block, focused: field != nil, hasText: !edit.text.isEmpty) : nil
         area = search?.area ?? plain
         overflow = multiline ? max(0, Double(block.size.height - area.height) + Field.margin * 2) : 0
         top = multiline ? Field.margin - min(overflow, field?.scroll ?? 0) : Double(area.height - block.size.height) / 2
         spot = field?.spot
-        left = Double(area.minX) + (flips ? max(0, Double(area.width - block.size.width) - 1) : 0) - (field?.shift ?? 0)
+        textWidth = max(Double(block.size.width), multiline ? 0 : block.x(0, block.end(0)))
+        left = Double(area.minX) + (mirrored ? max(0, Double(area.width) - textWidth - 1) : 0) - (field?.shift ?? 0)
         align = multiline ? e.style.textAlign : .start
         secure = e.style.secure
         wraps = multiline
@@ -149,6 +161,8 @@ struct FieldLayout {
         let row = LoomCodeCells(count: max(1, e.style.columns), in: e.frame.size)
         cells = (0..<row.count).map(row.frame)
     }
+
+    var sizes: [CGSize] { [area.size, CGSize(width: textWidth, height: Double(block.size.height))] }
 
     private func byte(_ offset: Int) -> Int { secure ? edit.characters(before: offset) * 3 : edit.bytes(before: offset) }
 
@@ -164,7 +178,7 @@ struct FieldLayout {
         let byte = edit.text.isEmpty ? 0 : byte(offset)
         let line = line(offset, byte)
         let baseline = block.baselines.indices.contains(line) ? block.baselines[line] : 0
-        let x = lead(line) + (mirrored && edit.text.isEmpty ? Double(block.size.width) : block.x(line, byte))
+        let x = edit.text.isEmpty && (mirrored || align == .end) ? Double(area.maxX) - 1 : lead(line) + block.x(line, byte)
         return CGRect(x: !wraps ? x : min(x, max(left, Double(area.maxX) - 1)), y: top + baseline - block.ascent, width: 1, height: block.ascent + block.descent)
     }
 

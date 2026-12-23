@@ -33,25 +33,6 @@ final class HitTargetsTests: XCTestCase {
         try element(source).isInteractive(nativeKinds: native)
     }
 
-    func testElementsReactWhenTheyHaveSomethingToDo() throws {
-        XCTAssertFalse(try reacts("Rect()"))
-        XCTAssertTrue(try reacts("Rect().onTap { on = true }"))
-        XCTAssertTrue(try reacts("Rect().onLongPress { on = true }"))
-        XCTAssertTrue(try reacts("Rect().disabled(true).onTap { on = true }"))
-        XCTAssertFalse(try reacts("Rect().disabled(true).onLongPress { on = true }"))
-        XCTAssertTrue(try reacts("Button(\"Go\") { on = true }"))
-        XCTAssertTrue(try reacts("PieChart([[\"value\": 1]])"))
-    }
-
-    func testSlidersReactWhenTheirValueIsUsed() throws {
-        XCTAssertFalse(try reacts("Slider(v)"))
-        XCTAssertTrue(try reacts("Slider(value: $v)"))
-        XCTAssertTrue(try reacts("Slider(v).onChange { v = newValue }"))
-        XCTAssertFalse(try reacts("Slider(value: $v).disabled(true)"))
-        XCTAssertFalse(try reacts("StepSlider(value: pick, steps: [\"a\", \"b\"])"))
-        XCTAssertTrue(try reacts("StepSlider(value: pick, steps: [\"a\", \"b\"]).onChange { pick = newValue }"))
-    }
-
     func testControlsOfTheSystemHandleTheirOwnClicks() throws {
         let slider = "StepSlider(value: pick, steps: [\"a\", \"b\"]).onChange { pick = newValue }"
         XCTAssertFalse(try reacts(slider, native: [.stepSlider]))

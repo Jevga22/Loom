@@ -64,13 +64,15 @@ final class Look {
         clips = (s.clip || scrolls) && s.shadow == 0 && s.pathData.isEmpty
         bounded = s.clip || scrolls
         guarded = s.preventsCapture
-        opacity = Double(s.opacity)
+        opacity = Self.opacity(e)
         padding = s.padding
         blur = min(200, max(0, Double(s.blur)))
         surface = Self.surface(e, palette)
         posed = s.scale != 1 || s.scaleX != 1 || s.scaleY != 1 || s.rotation != 0 || s.offsetX != 0 || s.offsetY != 0
         rounded = s.cornerRadius != 0 || s.corners != .null
     }
+
+    static func opacity(_ e: Element) -> Double { Double(e.style.opacity) * (e.kind == .segments && e.style.disabled ? 0.45 : 1) }
 
     private static func draws(_ kind: NodeKind) -> Bool {
         switch kind {

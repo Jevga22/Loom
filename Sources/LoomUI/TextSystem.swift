@@ -244,13 +244,8 @@ public final class TextSystem: TextMeasurer {
         if let m = measureNativeControl?(element, maxWidth) { return m }
         if element.kind == .segments, !element.style.overlapping, element.style.width == nil, element.style.maxWidth != .infinity, element.style.widthPercent == nil {
             let segments = segmentsBox(element)
-            let needed = segments.sizes.reduce(LoomSegmentsGeometry.lensInset * 2) { $0 + ceil($1.width) + LoomSegmentsGeometry.itemInset * 2 }
-            let standard = CGFloat(max(1, segments.boxes.count)) * 68 + 6
-            let fits = segments.hasIcons || element.style.fit
-            if needed > standard || fits {
-                let height = element.style.compact ? LoomSegmentsGeometry.compactHeight : LoomSegmentsGeometry.height
-                return CGSize(width: maxWidth.isFinite ? min(needed, fits ? maxWidth : max(standard, maxWidth)) : needed, height: height)
-            }
+            if let size = LoomSegmentsGeometry.contentSize(labelWidths: segments.sizes.map(\.width), fits: segments.hasIcons || element.style.fit,
+                                                           compact: element.style.compact, maxWidth: maxWidth) { return size }
         }
         if element.kind == .textField, LoomMultilineField.applies(element) {
             return LoomMultilineField.size(element, font: cachedFont(element.effectiveFont), maxWidth: maxWidth)

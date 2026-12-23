@@ -50,12 +50,8 @@ final class DocumentModalActionPolicyTests: XCTestCase {
         XCTAssertEqual(LoomDocumentModalDismissAction.decide(isLiveLandingSource: false, heldRegionLands: true, dismissal: .common, layerMotion: nil), .cancelLiveMorph(.common(nil), .none))
     }
 
-    func testLayerFlightChecksRectAndHoldVisibilityRestoresState() {
+    func testLayerFlightChecksRect() {
         XCTAssertFalse(LoomDocumentModalDismissAction.shouldFlyLayer(oldRect: .zero))
         XCTAssertTrue(LoomDocumentModalDismissAction.shouldFlyLayer(oldRect: CGRect(x: 1, y: 2, width: 3, height: 4)))
-        XCTAssertEqual(LoomDocumentModalHoldVisibility.decide(hostsVisualEffect: true, hidden: false, opacity: nil), .hideView(restoreHidden: false))
-        XCTAssertEqual(LoomDocumentModalHoldVisibility.decide(hostsVisualEffect: true, hidden: true, opacity: 0.5), .hideView(restoreHidden: true))
-        XCTAssertEqual(LoomDocumentModalHoldVisibility.decide(hostsVisualEffect: false, hidden: false, opacity: nil), .zeroOpacity(restoreOpacity: nil))
-        XCTAssertEqual(LoomDocumentModalHoldVisibility.decide(hostsVisualEffect: false, hidden: true, opacity: 0.5), .zeroOpacity(restoreOpacity: 0.5))
     }
 }

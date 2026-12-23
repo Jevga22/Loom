@@ -115,6 +115,7 @@ struct DocumentSymbols {
     let types: [String: (fields: [(String, String)], range: NSRange)]
     let enums: [String: (cases: [String], range: NSRange)]
     let locals: [LocalInfo]
+    let expressionBodies: [(tokenIndex: Int, parameters: [LocalInfo])]
     let frames: [BraceFrame]
 
     private static let actionModifiers = Set(Codegen.actionModifierNames).union(["onMove", "action"])
@@ -138,6 +139,7 @@ struct DocumentSymbols {
         var types: [String: (fields: [(String, String)], range: NSRange)] = [:]
         var enums: [String: (cases: [String], range: NSRange)] = [:]
         var locals: [LocalInfo] = []
+        var expressionBodies: [(tokenIndex: Int, parameters: [LocalInfo])] = []
         var completedFrames: [BraceFrame] = []
         var openFrames: [BraceFrame] = []
 
@@ -508,6 +510,9 @@ struct DocumentSymbols {
                         locals.append(LocalInfo(name: name, typeName: type, range: range, scopeStart: bodyStart, scopeEnd: ns.length))
                     }
                 }
+                if j < tokens.count, tokens[j].kind == .symbol("=") {
+                    expressionBodies.append((j, parameterLocals.map { LocalInfo(name: $0.0, typeName: $0.1, range: $0.2, scopeStart: tokens[j].loc.offset, scopeEnd: ns.length) }))
+                }
                 i = j
                 continue
             }
@@ -627,6 +632,7 @@ struct DocumentSymbols {
             types: types,
             enums: enums,
             locals: locals,
+            expressionBodies: expressionBodies,
             frames: allFrames
         )
     }
@@ -718,7 +724,17 @@ struct DocumentSymbols {
     }
 
     func localsInScope(at offset: Int) -> [LocalInfo] {
-        locals.filter { $0.scopeStart <= offset && offset <= $0.scopeEnd && $0.range.location <= offset }
+        expressionParameters(at: offset) + locals.filter { $0.scopeStart <= offset && offset <= $0.scopeEnd && $0.range.location <= offset }
+    }
+
+    private func expressionParameters(at offset: Int) -> [LocalInfo] {
+        guard let body = expressionBodies.last(where: { tokens[$0.tokenIndex].loc.offset <= offset }) else { return [] }
+        var probe = localDeclarationParser()
+        probe.p = body.tokenIndex + 1
+        if (try? probe.expr()) != nil {
+            return offset <= probe.tokens[probe.p - 1].end ? body.parameters : []
+        }
+        return probe.tok.kind == .eof || offset <= probe.loc.offset ? body.parameters : []
     }
 
     func localForDocumentation(named name: String, at offset: Int) -> LocalInfo? {

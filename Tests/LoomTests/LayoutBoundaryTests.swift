@@ -115,6 +115,46 @@ final class LayoutBoundaryTests: XCTestCase {
         XCTAssertEqual(try frame("bottom").height, 150)
     }
 
+    func testInfiniteFrameLengthsFillLikeInfiniteMaximums() throws {
+        for (width, height) in [("width", "height"), ("maxWidth", "maxHeight")] {
+            let document = try LoomCompiler.compile("""
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Rect().frame(width: 40, height: 10)
+                    Rect().frame(\(width): "infinity", height: 10).id("row")
+                }
+                Wrap(spacing: 0) {
+                    Rect().frame(width: 40, height: 10)
+                    Rect().frame(\(width): "infinity", height: 10, minWidth: 80).id("wrapped")
+                }
+                ZStack {
+                    ViewThatFits { Rect().frame(\(height): "infinity").id("fitted") }
+                }.frame(height: 50)
+                ScrollView {
+                    Rect().frame(height: 10)
+                    Rect().frame(\(height): "infinity").id("scrolled")
+                }.frame(height: 50)
+                ScrollView(anchor: .bottom) {
+                    Rect().frame(height: 10)
+                    Rect().frame(\(height): "infinity").id("anchored")
+                }.frame(height: 50)
+                Rect().frame(\(height): "infinity").id("column")
+            }
+            """)
+            let runtime = LoomRuntime(document: document)
+            LayoutEngine(measurer: M()).layout(runtime.root, in: CGSize(width: 200, height: 300))
+            func frame(_ id: String) throws -> CGRect {
+                try XCTUnwrap(LayoutEngine.descendant(of: runtime.root, id: id)).frame
+            }
+            XCTAssertEqual(try frame("row"), CGRect(x: 40, y: 0, width: 160, height: 10), width)
+            XCTAssertEqual(try frame("wrapped"), CGRect(x: 40, y: 0, width: 160, height: 10), width)
+            XCTAssertEqual(try frame("fitted"), CGRect(x: 0, y: 0, width: 200, height: 50), height)
+            XCTAssertEqual(try frame("scrolled"), CGRect(x: 0, y: 10, width: 200, height: 40), height)
+            XCTAssertEqual(try frame("anchored"), CGRect(x: 0, y: 10, width: 200, height: 40), height)
+            XCTAssertEqual(try frame("column"), CGRect(x: 0, y: 170, width: 200, height: 130), height)
+        }
+    }
+
     func testDividerKeepsItsCrossAxisFrame() throws {
         let document = try LoomCompiler.compile("""
         VStack(spacing: 0) {
@@ -429,6 +469,39 @@ final class LayoutBoundaryTests: XCTestCase {
             engine.layout(runtime.root, in: size)
             XCTAssertEqual(child.frame.size, fill ? CGSize(width: 200, height: 50) : CGSize(width: 20, height: 10))
             XCTAssertEqual(runtime.root.layoutChildren.last?.frame.minY, fill ? 50 : 10)
+        }
+    }
+
+    func testInfiniteLengthsChangeHowTheStackDividesItsBounds() throws {
+        let text = "Text(\"x\").frame(width: fill ? .infinity : 20, height: fill ? .infinity : 17, maxHeight: most).id(\"child\")"
+        for view in [text, "ViewThatFits { \(text) }"] {
+            let doc = try LoomCompiler.compile("""
+            state fill = false
+            state most = nil
+            VStack(spacing: 0, alignment: .leading) {
+                \(view)
+                Rect().grow()
+            }
+            """)
+            let runtime = LoomRuntime(document: doc)
+            let engine = LayoutEngine(measurer: M())
+            let size = CGSize(width: 200, height: 100)
+            engine.layout(runtime.root, in: size)
+            let child = try XCTUnwrap(LayoutEngine.descendant(of: runtime.root, id: "child"))
+            XCTAssertEqual(child.frame.size, CGSize(width: 20, height: 17), view)
+            let steps: [(Bool, Value, CGSize)] = [
+                (true, .null, CGSize(width: 200, height: 50)),
+                (true, .int(30), CGSize(width: 200, height: 30)),
+                (false, .null, CGSize(width: 20, height: 17)),
+                (true, .null, CGSize(width: 200, height: 50))
+            ]
+            for (fill, most, expected) in steps {
+                runtime.set("fill", .bool(fill))
+                runtime.set("most", most)
+                XCTAssertTrue(runtime.flush().needsLayout)
+                engine.layout(runtime.root, in: size)
+                XCTAssertEqual(child.frame.size, expected, "\(view) \(fill) \(most)")
+            }
         }
     }
 

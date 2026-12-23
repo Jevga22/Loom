@@ -190,6 +190,28 @@ final class OneWayPlatformTests: XCTestCase {
         }
     }
 
+    func testDropFromATiltedOneWayPlatformLandsOnTheOneBelow() {
+        for direction: Float in [-1, 1] {
+            for move: Float in [-1, 0, 1] {
+                let (world, tilted, _) = tiltedWorld(direction: direction)
+                var platform = P2ShapeDef()
+                platform.oneWay = true
+                let flat = world.createBody(P2BodyDef(type: .static))
+                world.addShape(flat, .box(halfWidth: 20, halfHeight: 0.1, center: V2(0, 3.1), angle: 0, radius: 0), platform)
+                var state = run(world, from: V2(2 * direction, 1.1), move: 0, steps: 30)
+                XCTAssertEqual(state.groundBody, tilted)
+                let queries = P2PlatformerWorld(world: world, body: -1, category: 1, mask: .max)
+                var landings: [Int32] = []
+                for i in 0..<45 {
+                    LoomPlatformer.step(&state, input: LoomPlatformerInput(move: move, jump: i == 0, down: true), tuning: LoomPlatformerTuning(),
+                                        gravity: 30, halfSize: halfSize, dt: 1 / 60, world: queries)
+                    if state.landed { landings.append(state.groundBody) }
+                }
+                XCTAssertEqual(landings, [flat], "direction \(direction), move \(move)")
+            }
+        }
+    }
+
     func testABoxBesideEitherEndOfATiltedOneWayPlatformPasses() {
         for direction: Float in [-1, 1] {
             let (world, _, normal) = tiltedWorld(direction: direction)

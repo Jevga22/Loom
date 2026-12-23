@@ -300,7 +300,7 @@ final class Animations {
         carried = false
     }
 
-    func moves(_ e: Element) -> Bool { motions[ObjectIdentifier(e)].map { $0.center.running || $0.size.running } ?? false }
+    func moves(_ e: Element) -> Bool { motions[ObjectIdentifier(e)].map { $0.center.running || $0.size.running || $0.turn.running } ?? false }
 
     func scrolled(_ e: Element) -> Bool {
         guard !nodes.isEmpty else { return false }

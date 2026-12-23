@@ -80,7 +80,7 @@ final class WheelTests: XCTestCase {
     func testAPlainWheelHasNoPhase() throws {
         let screen = try open("Rect().frame(width: 100, height: 100).onScroll { emit(\"wheel\", phase, x, dx, dy) }")
         XCTAssertEqual(wheel(screen, dx: 3, precise: false), [["wheel", "", "25", "0.075", "-0.5"]])
-        XCTAssertEqual(wheel(screen, dx: 3), [["wheel", "changed", "25", "3", "-20"]])
+        XCTAssertEqual(wheel(screen, dx: 3), [["wheel", "began", "25", "3", "-20"]])
     }
 
     func testABusyViewLetsTheWheelThrough() throws {
@@ -155,5 +155,52 @@ final class WheelTests: XCTestCase {
         XCTAssertTrue(screen.glide(point, dx: 0, dy: 10))
         screen.frame(size, scale: 1, time: 0.2)
         XCTAssertEqual(try XCTUnwrap(top), 30, accuracy: 0.001)
+    }
+
+    func testATrackpadGestureBeginsAndEndsInItsView() throws {
+        let document = try LoomCompiler.compile("""
+        VStack(spacing: 0) {
+            Rect().frame(width: 100, height: 50).onScroll { emit("scroll", phase, dy, momentum) }
+            ScrollView { Rect().frame(width: 100, height: 400) }.frame(width: 100, height: 50)
+        }
+        """)
+        let size = CGSize(width: 100, height: 100), view = CGPoint(x: 50, y: 25), list = CGPoint(x: 50, y: 75)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        var events: [String] = [], now = 0.0
+        screen.clock.uptime = { now }
+        screen.emitted = { _, args in events.append(args.map(\.text).joined(separator: " ")); return true }
+        func seen(_ steps: () -> Void) -> [String] {
+            events = []
+            steps()
+            return events
+        }
+        func move(_ points: CGPoint..., precise: Bool = true) {
+            for p in points {
+                now += 0.1
+                screen.scroll(p, dx: 0, dy: -8, precise: precise)
+            }
+        }
+        func offset() -> CGFloat? { screen.hit(list) { $0.kind == .scroll }?.element.scrollOffset.y }
+        screen.frame(size, scale: 1, time: 0)
+        XCTAssertEqual(seen { move(view, list, view); _ = screen.lift() }, ["began -8 false", "changed -8 false", "changed -8 false", "ended 0 false"])
+        XCTAssertEqual(offset(), 0)
+        XCTAssertEqual(seen { move(list, view, list); _ = screen.lift() }, [])
+        XCTAssertEqual(offset(), 16)
+        let ends = Screen.endsScrollAtRest
+        defer { Screen.endsScrollAtRest = ends }
+        Screen.endsScrollAtRest = false
+        func rest(_ time: Double) {
+            now += time
+            screen.frame(size, scale: 1, time: now)
+        }
+        XCTAssertEqual(seen { move(view, view); rest(0.3); move(view); _ = screen.lift() }, ["began -8 false", "changed -8 false", "changed -8 false", "ended 0 false"])
+        XCTAssertEqual(seen { move(view); rest(0.3); screen.move(view, held: false) }, ["began -8 false"])
+        XCTAssertEqual(seen { screen.move(CGPoint(x: 51, y: 25), held: false); _ = screen.lift() }, ["ended 0 false"])
+        Screen.endsScrollAtRest = true
+        XCTAssertEqual(seen { move(view); rest(0.2) }, ["began -8 false"])
+        XCTAssertEqual(seen { rest(0.1); _ = screen.lift() }, ["ended 0 false"])
+        XCTAssertEqual(seen { move(view); screen.exit() }, ["began -8 false", "cancelled 0 false"])
+        XCTAssertEqual(seen { move(view); screen.cancelScroll(); _ = screen.lift() }, ["began -8 false", "cancelled 0 false"])
+        XCTAssertEqual(seen { move(view, view, precise: false); _ = screen.lift() }, [" -0.2 false", " -0.2 false"])
     }
 }

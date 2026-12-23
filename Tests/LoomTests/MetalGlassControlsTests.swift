@@ -52,6 +52,53 @@ final class MetalGlassControlsTests: XCTestCase {
         XCTAssertEqual(end.rect, l.pillFrames[2])
     }
 
+    func testAPressRightAfterAReleaseLiftsTheLensAgain() {
+        let l = MetalGlassSegmentedLayout(labels: ["One", "Two", "Three"], advances: [24, 25, 36], size: .extraLarge)
+        let centers = l.pillFrames.map { Double($0.midX) }
+        for grid in [nil, MetalGlassSegmentedLens.FrameGrid(origin: 0, period: 1.0 / 60)] {
+            for held in [0.1, 0.7, 1] {
+                for pause in [0, 0.003, 0.015] {
+                    for next in 0..<3 {
+                        let m = MetalGlassSegmentedLens(layout: l, selected: 0)
+                        m.frameGrid = grid
+                        var picked: [Int] = []
+                        m.onSelectionChange = { picked.append($0) }
+                        m.mouseDown(x: centers[2], time: 0)
+                        m.mouseUp(x: centers[2], time: held)
+                        m.mouseDown(x: centers[next], time: held + pause)
+                        let gesture = "segment \(next) pressed \(pause) s after a click of \(held) s, \(grid == nil ? "no" : "60 Hz") frames"
+                        let pressed = m.state(at: held + 1)
+                        XCTAssertGreaterThan(pressed.p, 0.99, gesture)
+                        XCTAssertEqual(pressed.rect, l.lifted(l.pressedFrame(next, selected: 2)), gesture)
+                        m.mouseUp(x: centers[next], time: held + 1)
+                        XCTAssertEqual(m.state(at: held + 3).rect, l.pillFrames[next], gesture)
+                        XCTAssertEqual(picked, next == 2 ? [2] : [2, next], gesture)
+                    }
+                }
+            }
+        }
+    }
+
+    func testASelectionSetRightAfterAReleaseOrACancelStays() {
+        let l = MetalGlassSegmentedLayout(labels: ["One", "Two", "Three"], advances: [24, 25, 36], size: .extraLarge)
+        let x2 = Double(l.pillFrames[2].midX)
+        for held in [0.1, 0.7, 1] {
+            for animated in [true, false] {
+                for cancels in [false, true] {
+                    let m = MetalGlassSegmentedLens(layout: l, selected: 0)
+                    m.mouseDown(x: x2, time: 0)
+                    if cancels { m.cancel(time: held) } else { m.mouseUp(x: x2, time: held) }
+                    m.setSelected(1, animated: animated, time: held + 0.001)
+                    let end = m.state(at: held + 2)
+                    let change = "held \(held) s, animated \(animated), cancelled \(cancels)"
+                    XCTAssertEqual(end.selected, 1, change)
+                    XCTAssertEqual(end.rect, l.pillFrames[1], change)
+                    XCTAssertFalse(end.lifted, change)
+                }
+            }
+        }
+    }
+
     func testHoverOverTheSelectedSegmentDoublesThePill() {
         let l = MetalGlassSegmentedLayout(labels: ["One", "Two", "Three"], advances: [24, 25, 36], size: .extraLarge)
         let m = MetalGlassSegmentedLens(layout: l, selected: 0)

@@ -75,7 +75,10 @@ final class HostTextShaper: LoomTextShaper {
                                                advance: cluster.advance, rightToLeft: cluster.rightToLeft))
             }
             location += part.utf16.count
-            if location < text.utf16.count { result.append(LoomGlyphCluster(range: NSRange(location: location, length: 1), advance: 0)) }
+            if location < text.utf16.count {
+                let space = paragraph(Paragraph(text: " ", face: style.face, kern: Double(style.kern))).first?.advance ?? 0
+                result.append(LoomGlyphCluster(range: NSRange(location: location, length: 1), advance: space))
+            }
             location += 1
         }
         return result

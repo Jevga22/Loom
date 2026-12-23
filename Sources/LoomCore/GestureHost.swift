@@ -24,10 +24,7 @@ package struct LoomGestureState {
     package weak var rotateTarget: Element?
     package var rotateResolved = false
     package var pinchMonitor: LoomEventMonitor?
-    package weak var scrollTarget: Element?
-    package var scrollResolved = false
-    package var scrollMomentumClaimed = false
-    weak var scrollMomentumTarget: Element?
+    package var scroll = LoomScrollRoute()
     var scrollPoint: CGPoint = .zero
     var pinchPoint: CGPoint = .zero
 

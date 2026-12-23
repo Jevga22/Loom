@@ -581,7 +581,7 @@ extension Renderer {
         let from = -start
         s.cancelReveal()
         let a = LoomRevealMotion.spring("position.x")
-        a.speed = Float(a.duration / (pager == nil ? LoomRevealMotion.duration : LoomPaging.settleDuration))
+        a.speed = Float(a.duration / LoomSlideMotion.duration(ofPages: pager != nil))
         a.fromValue = start
         a.toValue = s.content.position.x
         a.isRemovedOnCompletion = true

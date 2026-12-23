@@ -593,6 +593,55 @@ final class GlassTests: XCTestCase {
         XCTAssertEqual(screen.painter.glassControl(element)?.model.selected, 2)
     }
 
+    func testGlassSegmentsShowTheSegmentTheDocumentPicksOnRelease() throws {
+        try pickThird(action: "tab = newValue == 2 ? 1 : newValue", times: 2, shows: 1)
+    }
+
+    func testGlassSegmentsGoBackWhenTheDocumentRefusesAPick() throws {
+        try pickThird(action: "tab = newValue == 2 ? tab : newValue", times: 1, shows: 0)
+    }
+
+    func testGlassSegmentsShowASelectionMadeWhileThePointerIsDown() throws {
+        let (screen, _, _) = try segments()
+        let size = CGSize(width: 400, height: 50)
+        let element = try XCTUnwrap(screen.hit(CGPoint(x: 200, y: 18)) { $0.kind == .segments }?.element)
+        let control = try XCTUnwrap(screen.painter.glassControl(element))
+        control.press(CGPoint(x: control.origin.x + control.model.layout.pillFrames[1].midX, y: 18))
+        time = 1
+        screen.change(0) { $0.set("tab", .int(2)) }
+        draw(screen, size)
+        control.cancel()
+        for moment in [1.1, 3] {
+            time = moment
+            draw(screen, size)
+        }
+        XCTAssertEqual(control.model.state(at: time).rect, control.model.layout.pillFrames[2])
+    }
+
+    private func pickThird(action: String, times: Int, shows expected: Int) throws {
+        let size = CGSize(width: 400, height: 50)
+        let screen = try screen("""
+        state tab = 0
+        Segments(titles: ["One", "Two", "Three"], selected: tab, glassSize: "xl").onChange { \(action) }.frame(width: 400, height: 50)
+        """, size: size)
+        let element = try XCTUnwrap(screen.hit(CGPoint(x: 200, y: 25)) { $0.kind == .segments }?.element)
+        let control = try XCTUnwrap(screen.painter.glassControl(element))
+        let third = CGPoint(x: screen.window(element).apply(control.origin).x + control.model.layout.pillFrames[2].midX, y: 25)
+        for pick in 1...times {
+            screen.down(third, button: 0, clicks: 1, modifiers: 0)
+            time += 1
+            draw(screen, size)
+            screen.up(third, button: 0, clicks: 1, modifiers: 0)
+            for pause in [0.01, 2] {
+                time += pause
+                draw(screen, size)
+            }
+            XCTAssertEqual(screen.runtime.value(of: "tab")?.asInt, expected, "pick \(pick)")
+            XCTAssertEqual(control.model.selected, expected, "pick \(pick)")
+            XCTAssertEqual(control.model.state(at: time).rect, control.model.layout.pillFrames[expected], "pick \(pick)")
+        }
+    }
+
     func testToggleLiftsALensWhileHeldAndDragSwitchesIt() throws {
         let screen = try screen("""
         state on = false

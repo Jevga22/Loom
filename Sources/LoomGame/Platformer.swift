@@ -85,6 +85,7 @@ public struct LoomPlatformerState: Equatable {
     public var rising = false
     public var airJumps = 0
     public var drop: Float = 0
+    var dropOrigin = SIMD2<Float>(0, 0)
     public var facing: Float = 1
     public var wall: Float = 0
     public var landed = false
@@ -149,6 +150,7 @@ public enum LoomPlatformer {
         if pressed || s.buffer > 0 {
             if s.grounded && input.down && s.groundOneWay {
                 s.drop = t.dropTime
+                s.dropOrigin = s.position + s.groundVelocity * dt
                 s.buffer = 0
                 s.coyote = 0
                 s.grounded = false
@@ -289,6 +291,12 @@ public enum LoomPlatformer {
             s.groundBody = -1
             s.groundVelocity = .zero
             s.groundOneWay = false
+        }
+
+        if s.drop > 0, let platform = world.cast(halfSize: halfSize, from: s.dropOrigin, by: SIMD2(0, 2 * t.skin), oneWay: true), platform.oneWay {
+            s.dropOrigin += platform.velocity * dt
+            let depth = -simd_dot(p - s.dropOrigin, s.groundNormal)
+            if depth > 3 * t.skin { s.drop = 0 }
         }
 
         s.position = p

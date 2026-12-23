@@ -178,6 +178,15 @@ extension Element {
     }
 }
 
+extension Element {
+    func unsettledChildren() -> [Element] {
+        let rows = storedChildren
+        var found: [Element] = []
+        for i in rows.indices where rows[i].subtreeNeedsLayout { found.append(rows[i]) }
+        return found
+    }
+}
+
 extension LayoutEngine {
     func gridHeight(_ c: Element, _ i: Int, estimate: CGFloat) -> CGFloat {
         let h = c.lazyState.rowHeights[i]
@@ -296,7 +305,7 @@ extension LayoutEngine {
         let headerEstimate0 = c.estimatedHeaderHeight
         let estimate = uniform ? g.cellHeight : (estimate0 > 0 ? estimate0 : 44)
         let headerEstimate = headerEstimate0 > 0 ? headerEstimate0 : estimate
-        let unsettled = measureAll ? c.children : c.children.filter { $0.subtreeNeedsLayout }
+        let unsettled = measureAll ? c.children : c.unsettledChildren()
         for row in unsettled {
             guard let i = row.locals.last?.asInt, i >= 0, i < count else { continue }
             let header = hasSections && c.gridSectionStart(i).header
@@ -308,8 +317,8 @@ extension LayoutEngine {
                     if place {
                         row.needsLayout = true
                         row.subtreeNeedsLayout = true
-                        markDeferred(c)
                     }
+                    markDeferred(c)
                     continue
                 }
             }

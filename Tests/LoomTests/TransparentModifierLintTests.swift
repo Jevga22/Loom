@@ -1,5 +1,6 @@
 @testable import LoomCompiler
 import LoomCore
+import LoomGeometry
 import XCTest
 
 final class TransparentModifierLintTests: XCTestCase {
@@ -130,5 +131,44 @@ final class TransparentModifierLintTests: XCTestCase {
         """)
         XCTAssertEqual(found.count, 1, "\(found)")
         XCTAssertTrue(found[0].message.hasPrefix(".transition on Leaving is dropped (.transition keeps only its exit side)"), found[0].message)
+    }
+
+    func testEffectsThatRunWithoutALayerDoNotWarn() throws {
+        let source = """
+        state on = true
+        state shown = true
+        state log = []
+        component Badge() { if on { Text("on") } else { Text("off") } }
+        component Dots() { for i in [1, 2] key i { Circle() } }
+        component Pair() { Group { Text("a"); Text("b") } }
+        VStack {
+            if shown {
+                Badge().onAppear { log.append("badge in") }.onDisappear { log.append("badge out") }.onChange(of: on) { log.append("badge") }
+                Dots().onAppear { log.append("dots in") }.onDisappear { log.append("dots out") }.onChange(of: on) { log.append("dots") }
+                Pair().onAppear { log.append("pair in") }.onDisappear { log.append("pair out") }.onChange(of: on) { log.append("pair") }
+            }
+        }
+        """
+        XCTAssertEqual(try warnings(source).map(\.message), [])
+        let session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: FixedMeasurer(), trust: .app)
+        func run(_ name: String?) -> [String] {
+            if let name { session.runtime.set(name, .bool(false)) }
+            session.runtime.set("log", .list([]))
+            _ = session.layout(in: CGSize(width: 100, height: 100))
+            _ = session.runAppearanceHandlers()
+            return (session.runtime.value(of: "log")?.asList ?? []).map(\.text).sorted()
+        }
+        XCTAssertEqual(run(nil), ["badge in", "dots in", "pair in"])
+        XCTAssertEqual(run("on"), ["badge", "dots", "pair"])
+        XCTAssertEqual(run("shown"), ["badge out", "dots out", "pair out"])
+    }
+
+    func testAGroupRootIsNamedInTheWarning() throws {
+        let found = try warnings("""
+        component Pair() { Group { Text("a"); Text("b") } }
+        VStack { Pair().padding(4) }
+        """)
+        XCTAssertEqual(found.count, 1)
+        XCTAssertTrue(found.first?.message.contains("its body is a Group,") == true, "\(found)")
     }
 }

@@ -426,29 +426,16 @@ public final class LoomScopedImageCache {
             }
         }
         candidates.removeAll()
-        var batch: [(candidate: VolatileCandidate, data: Data)] = []
-        var batchBytes = 0
-        func flush() {
-            guard !batch.isEmpty else { return }
+        for region in LoomImageRegions.pack(small.map { $0.candidate.image.bytesPerRow * $0.candidate.image.height }, limit: LoomPurgeableImages.sharedRegionLimit) {
+            let batch = small[region]
             if let store = LoomPurgeableImages(copying: batch.map { ($0.candidate.image, $0.data) }) {
-                for (index, item) in batch.enumerated() {
-                    prepared.append(PreparedStore(key: item.candidate.key, generation: item.candidate.generation, lastUsed: item.candidate.lastUsed, store: store, slice: index))
+                for (slice, item) in batch.enumerated() {
+                    prepared.append(PreparedStore(key: item.candidate.key, generation: item.candidate.generation, lastUsed: item.candidate.lastUsed, store: store, slice: slice))
                 }
             } else {
                 rejected.append(contentsOf: batch.map { ($0.candidate.key, $0.candidate.generation) })
             }
-            batch.removeAll()
-            batchBytes = 0
         }
-        for item in small {
-            let length = item.candidate.image.bytesPerRow * item.candidate.image.height
-            if batchBytes + length > LoomPurgeableImages.sharedRegionLimit {
-                flush()
-            }
-            batch.append(item)
-            batchBytes += length
-        }
-        flush()
         small.removeAll()
 
         var dropped: [CGImage] = []

@@ -90,4 +90,12 @@ final class ScopedImageCacheModelTests: XCTestCase {
         XCTAssertEqual(policy(grace: -1).exit(remainingScopes: 0), .releases)
         XCTAssertEqual(policy(grace: .infinity).exit(remainingScopes: 0), .lingers)
     }
+
+    func testSmallPicturesShareARegionUntilItIsFull() {
+        XCTAssertEqual(LoomImageRegions.pack([], limit: 10), [])
+        XCTAssertEqual(LoomImageRegions.pack([4, 6], limit: 10), [0..<2])
+        XCTAssertEqual(LoomImageRegions.pack([4, 6, 1], limit: 10), [0..<2, 2..<3])
+        XCTAssertEqual(LoomImageRegions.pack([4, 7, 3, 1], limit: 10), [0..<1, 1..<3, 3..<4])
+        XCTAssertEqual(LoomImageRegions.pack([20, 1, 20], limit: 10), [0..<1, 1..<2, 2..<3])
+    }
 }

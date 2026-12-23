@@ -30,10 +30,11 @@ struct ScrollBend {
         return nil
     }()
 
-    init?(_ size: CGSize, _ t: Affine, _ clip: RoundedClip?) {
+    init?(_ size: CGSize, _ canvas: Canvas, _ clips: [RoundedClip]) {
         #if os(Android)
         return nil
         #else
+        let t = canvas.t
         guard size.width.isFinite, size.height.isFinite,
               size.width >= Self.band, size.height >= Self.band,
               t.isStraight, t.b == 0, t.c == 0,
@@ -50,12 +51,15 @@ struct ScrollBend {
                 .allSatisfy({ Float($0).isFinite }) else { return nil }
 
         var values = [Float]()
-        let view = t.area(CGRect(origin: .zero, size: size)).rect
-        let shape = clip?.quad(view, Radii()) ?? (rect: view, radii: Radii(), isExact: true)
-        guard shape.isExact, abs(shape.rect.minX - view.minX) < 0.01, abs(shape.rect.maxX - view.maxX) < 0.01,
-              abs(shape.rect.minY - view.minY) < 0.01, abs(shape.rect.maxY - view.maxY) < 0.01 else { return nil }
-        _ = shape.radii.map { radius in
-            values.append(Float(radius))
+        let view = canvas.pixels(t.area(CGRect(origin: .zero, size: size)))
+        var radii = Radii()
+        for clip in clips {
+            let shape = clip.quad(view, radii)
+            guard shape.isExact, shape.rect == view else { return nil }
+            radii = shape.radii
+        }
+        _ = radii.map { radius in
+            values.append(Float(radius / canvas.scale))
             return radius
         }
         guard values.count == 4 else { return nil }

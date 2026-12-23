@@ -439,6 +439,23 @@ final class LanguageFeaturesTests: XCTestCase {
         XCTAssertEqual(runtime.value(of: "text"), .string("Sections: 0"))
     }
 
+    func testSumWithAFieldNameReadsTheEntriesOfARecord() throws {
+        let document = try compile("""
+        state votes = ["yes": 3, "no": 5, "blank": 0.5]
+        state empty = [:]
+        VStack {
+            Text(str(sum(votes, "value")))
+            Text(str(votes.sum("value") - sum(votes, e => e.value)))
+            Text(str(sum(empty, "value")) + str(sum(nil, "value")) + str(sum([["value": 2], ["value": 3]], "value")))
+        }
+        """)
+        let runtime = LoomRuntime(document: document)
+        XCTAssertEqual(text(runtime), ["8.5", "0", "005"])
+        runtime.set("votes", ["yes": 4])
+        _ = runtime.flush()
+        XCTAssertEqual(text(runtime), ["4", "0", "005"])
+    }
+
     func testRecordLambdasKeepKeyOrderAndEntryValues() throws {
         let document = try compile("""
         state firstMatch = nil

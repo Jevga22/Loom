@@ -116,6 +116,40 @@ final class ContentTransitionTests: XCTestCase {
         }
     }
 
+    func testLeavingTextStaysInPlaceWhenItsViewMovesAgain() throws {
+        let stage = try Stage("""
+        state text = "one"
+        state moved = false
+        VStack { Text(text).contentTransition("fade").frame(width: text == "two" ? 100 : 20).offset(x: moved ? 30 : 0).animation(duration: 1, curve: "linear") }.fillWidth()
+        """)
+        func places(at time: Double) throws -> [CGPoint] {
+            XCTAssertNotNil(stage.paint(at: time))
+            let shown = try stage.shown()
+            return try XCTUnwrap(shown.swap).leaving(at: time).map { CGPoint(x: $0.content.origin.x - shown.frame.minX, y: $0.content.origin.y - shown.frame.minY) }
+        }
+        XCTAssertNil(stage.paint(at: 0))
+        stage.set("text", "two")
+        XCTAssertEqual(try places(at: 1), [.zero])
+        stage.set("text", "three")
+        XCTAssertEqual(try places(at: 1.05), [.zero, .zero])
+        stage.set("moved", true)
+        XCTAssertEqual(try places(at: 1.1), [.zero, .zero])
+    }
+
+    func testACounterKeepsItsPlaceWhenItsViewMovesAgain() throws {
+        let stage = try Stage("""
+        state n = 128
+        VStack { Text("\\(n)").counter().frame(width: n == 129 ? 40 : 20).animation(duration: 1, curve: "linear") }.fillWidth()
+        """)
+        XCTAssertNil(stage.paint(at: 0))
+        stage.set("n", 129)
+        XCTAssertNotNil(stage.paint(at: 1))
+        XCTAssertNotNil(stage.paint(at: 1.1))
+        stage.set("n", 127)
+        XCTAssertNotNil(stage.paint(at: 1.1))
+        XCTAssertEqual(try XCTUnwrap(stage.shown().roll).glyphs(at: 1.1).first { $0.text == "1" }?.x, 0)
+    }
+
     func testTextThatWasNotOnTheScreenDoesNotAnimate() throws {
         let stage = try Stage("state n = 1\nstate shown = true\nVStack { Text(\"\\(n)\").counter().opacity(shown ? 1 : 0) }")
         XCTAssertNil(stage.paint(at: 0))

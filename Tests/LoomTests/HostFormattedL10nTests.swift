@@ -65,6 +65,23 @@ final class HostFormattedL10nTests: XCTestCase {
         XCTAssertEqual(texts(rt.root), ["2 items"])
     }
 
+    func testPluralAndCatalogLookupPickTheSameFormForSignedCounts() throws {
+        let source = #"""
+        state change = 1
+        VStack {
+            Text(plural(change, "# point", "# points"))
+            Text(l10nPlural("Points", change))
+        }
+        """#
+        let strings = ["Points_one": "%d point", "Points_other": "%d points"]
+        let rt = LoomRuntime(document: try LoomCompiler.compile(source), environment: DefaultEnvironment(strings: strings))
+        for (change, expected) in [(1, "1 point"), (-1, "-1 point"), (0, "0 points"), (-2, "-2 points"), (21, "21 points")] {
+            rt.set("change", .int(change))
+            _ = rt.flush()
+            XCTAssertEqual(texts(rt.root), [expected, expected])
+        }
+    }
+
     func testStaticLocalizationReferencesUseTheRuntimePluralKey() throws {
         let source = #"""
         state count = 3

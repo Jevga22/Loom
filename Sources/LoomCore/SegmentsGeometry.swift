@@ -1,64 +1,38 @@
 import Foundation
-import LoomCore
 
-public struct LoomCompactSegmentStyle: Equatable {
-    let height: CGFloat
-    let fontSize: CGFloat
-    let minimumSlotWidth: CGFloat
-    let titleInset: CGFloat
-    let selectionInset: CGFloat
-    let springDuration: TimeInterval
-    let track: ColorRef
-    let selection: ColorRef
-    let inactiveText: ColorRef
-    let rightToLeft: Bool
+public enum LoomSegmentsGeometry {
+    public static let height: CGFloat = 40
+    public static let compactHeight: CGFloat = 30
+    public static let lensInset: CGFloat = 3
+    public static let itemInset: CGFloat = 16
+    public static let overlappingItemInset: CGFloat = 12
+    public static let itemOverlap: CGFloat = 8
+    public static let iconSize: CGFloat = 18
+    public static let iconTitleSpacing: CGFloat = 2
+    public static let iconSpacing: CGFloat = 1
 
-    public init(height: CGFloat, fontSize: CGFloat, minimumSlotWidth: CGFloat, titleInset: CGFloat,
-                selectionInset: CGFloat, springDuration: TimeInterval, track: ColorRef, selection: ColorRef, inactiveText: ColorRef,
-                rightToLeft: Bool = false) {
-        self.height = height
-        self.fontSize = fontSize
-        self.minimumSlotWidth = minimumSlotWidth
-        self.titleInset = titleInset
-        self.selectionInset = selectionInset
-        self.springDuration = springDuration
-        self.track = track
-        self.selection = selection
-        self.inactiveText = inactiveText
-        self.rightToLeft = rightToLeft
-    }
-
-    func slotWidths(_ labelSizes: [CGSize]) -> [CGFloat] {
-        labelSizes.map { max(minimumSlotWidth, ceil($0.width) + titleInset * 2) }
-    }
-}
-
-enum LoomSegmentsGeometry {
-    static let height: CGFloat = 40
-    static let compactHeight: CGFloat = 30
-    static let lensInset: CGFloat = 3
-    static let itemInset: CGFloat = 16
-    static let overlappingItemInset: CGFloat = 12
-    static let itemOverlap: CGFloat = 8
-    static let iconSize: CGFloat = 18
-    static let iconTitleSpacing: CGFloat = 2
-    static let iconSpacing: CGFloat = 1
-
-    static func iconsExtent(_ count: Int) -> CGFloat {
+    public static func iconsExtent(_ count: Int) -> CGFloat {
         guard count > 0 else { return 0 }
         return iconTitleSpacing + CGFloat(count) * iconSize + CGFloat(count - 1) * iconSpacing
     }
 
-    static func iconX(textWidth: CGFloat, index: Int) -> CGFloat {
+    public static func iconX(textWidth: CGFloat, index: Int) -> CGFloat {
         textWidth + iconTitleSpacing + CGFloat(index) * (iconSize + iconSpacing)
     }
 
-    static func itemSize(text: CGSize, iconCount: Int) -> CGSize {
+    public static func itemSize(text: CGSize, iconCount: Int) -> CGSize {
         guard iconCount > 0 else { return text }
         return CGSize(width: text.width + iconsExtent(iconCount), height: max(text.height, iconSize))
     }
 
-    static func overlappingFrames(labelWidths: [CGFloat], height: CGFloat) -> [CGRect] {
+    public static func contentSize(labelWidths: [CGFloat], fits: Bool, compact: Bool, maxWidth: CGFloat) -> CGSize? {
+        let needed = labelWidths.reduce(lensInset * 2) { $0 + ceil($1) + itemInset * 2 }
+        let standard = CGFloat(max(1, labelWidths.count)) * 68 + 6
+        guard needed > standard || fits else { return nil }
+        return CGSize(width: maxWidth.isFinite ? min(needed, fits ? maxWidth : max(standard, maxWidth)) : needed, height: compact ? compactHeight : height)
+    }
+
+    public static func overlappingFrames(labelWidths: [CGFloat], height: CGFloat) -> [CGRect] {
         var x: CGFloat = 0
         return labelWidths.map { labelWidth in
             let frame = CGRect(x: x, y: 0, width: labelWidth + overlappingItemInset * 2, height: height)
@@ -67,11 +41,11 @@ enum LoomSegmentsGeometry {
         }
     }
 
-    static func nearestSlot(to x: CGFloat, frames: [CGRect]) -> Int? {
+    public static func nearestSlot(to x: CGFloat, frames: [CGRect]) -> Int? {
         frames.indices.min { abs(frames[$0].midX - x) < abs(frames[$1].midX - x) }
     }
 
-    static func slotWidths(itemWidths: [CGFloat], availableWidth: CGFloat, paddingAllowance: CGFloat) -> [CGFloat]? {
+    public static func slotWidths(itemWidths: [CGFloat], availableWidth: CGFloat, paddingAllowance: CGFloat) -> [CGFloat]? {
         if itemWidths.isEmpty { return [] }
         let totalWidth = itemWidths.reduce(0, +)
         if totalWidth > availableWidth + paddingAllowance { return nil }
@@ -108,12 +82,12 @@ enum LoomSegmentsGeometry {
         return nil
     }
 
-    static func isTinted(_ backdrop: Value) -> Bool {
+    public static func isTinted(_ backdrop: Value) -> Bool {
         guard let tint = recordField(backdrop, "tint") else { return false }
         return tint != .null
     }
 
-    static func glass(_ v: Value) -> Value {
+    public static func glass(_ v: Value) -> Value {
         var fields: [String: Value] = [:]
         if case let .record(r) = v { fields = r.dictionary }
         fields["material"] = .string("glass")
@@ -121,7 +95,7 @@ enum LoomSegmentsGeometry {
         return .record(fields)
     }
 
-    static func selectionFrame(at position: CGFloat, slots: [CGRect]) -> CGRect {
+    public static func selectionFrame(at position: CGFloat, slots: [CGRect]) -> CGRect {
         let clamped = min(max(position, 0), CGFloat(slots.count - 1))
         let lower = Int(clamped.rounded(.down))
         let upper = min(lower + 1, slots.count - 1)
@@ -131,7 +105,7 @@ enum LoomSegmentsGeometry {
         return CGRect(x: minX, y: slots[lower].minY, width: width, height: slots[lower].height)
     }
 
-    static func position(forCenterX x: CGFloat, slots: [CGRect]) -> CGFloat {
+    public static func position(forCenterX x: CGFloat, slots: [CGRect]) -> CGFloat {
         let direction: CGFloat = (slots.first?.midX ?? 0) > (slots.last?.midX ?? 0) ? -1 : 1
         let centers = slots.map { $0.midX * direction }
         let position = x * direction

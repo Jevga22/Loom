@@ -62,12 +62,7 @@ extension LoomView {
     }
 
     func topmostHit(at p: CGPoint, hasGuard: (Element) -> Bool) -> Bool {
-        guard var x = hit(runtime.root, p, { _ in true })?.0 else { return false }
-        while true {
-            if hasGuard(x) { return true }
-            guard let parent = x.parent else { return false }
-            x = parent
-        }
+        LoomWheelGuard.guards(hit(runtime.root, p, { _ in true })?.0, by: hasGuard)
     }
 
     private func canBeginPaging(_ e: Element, towards delta: CGFloat, at p: CGPoint) -> Bool {
@@ -75,16 +70,11 @@ extension LoomView {
         let neighbor = delta > 0 ? e.selectedPage - 1 : e.selectedPage + 1
         guard neighbor >= 0, neighbor < e.pageCount, drawnContains(e, p) else { return false }
         if let row = revealSession?.element, case let .record(options) = row.style.reveal, options["edge"] != nil { return false }
-        guard !runtime.hasBlocksPaging || !topmostHit(at: p, hasGuard: { $0.style.blocksPaging }) else { return false }
+        guard !runtime.hasBlocksPaging || !LoomWheelGuard.holdsPages(under: hit(runtime.root, p, { _ in true })?.0) else { return false }
         let blocker = hit(runtime.root, p) { x in
             (x.kind == .hscroll && !x.style.pager && x.contentSize.width > x.frame.width) || (x.style.reveal != .null && !x.style.disabled && revealEdgeBlocksPaging(x, at: p)) || x.style.onSwipe != nil
         }?.0
-        var x = blocker
-        while let y = x {
-            if y === e { return false }
-            x = y.parent
-        }
-        return true
+        return !LoomWheelGuard.guards(blocker) { $0 === e }
     }
 
     private func catchPagerSettle(_ e: Element) {

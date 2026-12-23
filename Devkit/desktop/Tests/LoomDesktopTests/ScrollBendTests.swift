@@ -99,6 +99,9 @@ final class ScrollBendTests: XCTestCase {
         let inside = { try self.picture("VStack(spacing: 0) { \(self.scroll(self.rows(20), $0)) }\(corners)") }
         XCTAssertEqual(try inside(".bendsBottom()"), try shot(corners + ".bendsBottom()"))
         XCTAssertNotEqual(try inside(".bendsBottom()"), try inside(""))
+        let twice = { try self.picture("VStack(spacing: 0) { VStack(spacing: 0) { \(self.scroll(self.rows(20), $0)) }\(corners) }.cornerRadius(24).clip()") }
+        XCTAssertNotEqual(try twice(".bendsBottom()"), try twice(""))
+        XCTAssertNotEqual(try twice(".bendsBottom()"), try inside(".bendsBottom()"))
     }
 
     func testABendInsideTheBandOfAnotherOneIsKept() throws {

@@ -103,6 +103,15 @@ final class PieChartTests: XCTestCase {
         XCTAssertEqual(picked, ["a"])
     }
 
+    func testADisabledChartRunsOnlyItsTap() throws {
+        let (screen, element) = try open(".disabled(true).onTap { emit(\"explain\", \"why\") }")
+        settle(screen)
+        let p = point(PieChart.of(element), 0)
+        screen.down(p, button: 0, clicks: 1, modifiers: 0)
+        screen.up(p, button: 0, clicks: 1, modifiers: 0)
+        XCTAssertEqual(picked, ["why"])
+    }
+
     func testShadeDarkensBothEdgesOfTheRing() {
         XCTAssertEqual(PieChartShade.shade(40), 1)
         XCTAssertEqual(PieChartShade.shade(75), 0)

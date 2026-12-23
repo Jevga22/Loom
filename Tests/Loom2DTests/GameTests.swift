@@ -207,7 +207,7 @@ final class GameTests: XCTestCase {
         let rec = try XCTUnwrap(p.records.first)
         XCTAssertEqual(rec.links.count, 12)
         XCTAssertEqual(rec.joints.count, 14, "12 links + 1 end + 1 max-length rope")
-        let rope = try XCTUnwrap(rec.rope)
+        let rope = try XCTUnwrap(rec.rope).layer
         XCTAssertNotNil(rope.superlayer)
         let start = hypot(center(p, "ball").x - center(p, "hook").x, center(p, "ball").y - center(p, "hook").y)
         var lowest: CGFloat = 0, longest: CGFloat = 0

@@ -477,6 +477,31 @@ final class LayoutSessionTests: XCTestCase {
         XCTAssertEqual(scroll.scrollOffset.y, 0)
     }
 
+    func testRowsStayInOrderWhenOneChangesAfterAResize() throws {
+        let row = "Text(i % 2 == 0 ? status : \"See you tomorrow and bring the slides from the long meeting please\").id(str(i))"
+        for list in ["List { for i in range(6) key i { \(row) } }",
+                     "List { Text(\"Today\"); for i in range(6) key i { \(row) } }"] {
+            for content in ["ScrollView { \(list) }.grow()", "ScrollView { VStack { \(list) } }"] {
+                let document = try LoomCompiler.compile("state status = \"online\"\nVStack(spacing: 0) { Text(status); \(content) }")
+                for (first, last) in [(240, 600), (600, 240)] {
+                    let session = LoomLayoutSession(document: document, measurer: FixedMeasurer(), visibleRowsOnly: true)
+                    _ = session.layout(in: CGSize(width: first, height: 400))
+                    _ = session.layout(in: CGSize(width: last, height: 400))
+                    for status in ["offline", "away"] {
+                        session.runtime.set("status", .string(status))
+                        let root = session.layout(in: CGSize(width: last, height: 400))
+                        var rows: [CGRect] = []
+                        root.forEachDescendant { if Int($0.style.id) != nil { rows.append($0.frame) } }
+                        XCTAssertEqual(rows.count, 6)
+                        for (above, below) in zip(rows, rows.dropFirst()) {
+                            XCTAssertEqual(below.minY, above.maxY, "\(content) from \(first) to \(last), \(status)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testUpdatingReleasedRowsKeepsAScrolledPosition() throws {
         for container in ["ScrollView(anchor: .bottom)", "ScrollView"] {
             try checkUpdatingReleasedRows(container, appended: 0)

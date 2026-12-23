@@ -147,5 +147,45 @@ final class LoomAsyncMockSequenceTests: XCTestCase {
         XCTAssertTrue(result.ok, result.message)
         XCTAssertEqual(result.payload["passed"] as? Int, 1, result.message)
     }
+
+    func testAwaitTimeoutRunsOnTheTestClock() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("loom-async-timeout-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        try """
+        import time
+        state status = "idle"
+        on load(delay) {
+            status = "loading"
+            try {
+                await(timeout: 2) time.sleep(delay)
+                status = "loaded"
+            } catch err {
+                status = err
+            }
+        }
+        Text(status).id("status")
+        """.write(to: folder.appendingPathComponent("load.loom"), atomically: true, encoding: .utf8)
+        try """
+        test "a slow load times out" {
+            handle("load", args: [3000])
+            advance(1999)
+            expect(element("status").text == "loading")
+            advance(1)
+            expect(element("status").text == "timeout")
+            advance(5000)
+            expect(element("status").text == "timeout")
+        }
+        test "a quick load does not" {
+            handle("load", args: [1000])
+            advance(5000)
+            expect(element("status").text == "loaded")
+        }
+        """.write(to: folder.appendingPathComponent("load.test.loom"), atomically: true, encoding: .utf8)
+
+        let result = LoomDeveloperCommand(currentDirectory: folder).run(["test", "load.loom"])
+        XCTAssertTrue(result.ok, result.message)
+        XCTAssertEqual(result.payload["passed"] as? Int, 2, result.message)
+    }
 }
 #endif

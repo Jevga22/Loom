@@ -322,7 +322,7 @@ extension LoomView {
 }
 
 extension LoomView: DocumentEventHost {
-    var documentEventTime: Double { CACurrentMediaTime() }
+    public var documentEventTime: Double { CACurrentMediaTime() }
 
     func removeWindowInputMonitor() {
         if let monitor = windowInputMonitor { NSEvent.removeMonitor(monitor) }

@@ -182,7 +182,7 @@ final class PointerGestureTests: XCTestCase {
         XCTAssertTrue(scroll(inside, .began, dy: 1, modifiers: .shift))
         XCTAssertTrue(scroll(outside, .changed, dy: 2))
         XCTAssertTrue(scroll(outside, .ended, dy: 3))
-        XCTAssertNil(host.gestures.scrollTarget)
+        XCTAssertNil(host.gestures.scroll.target)
         XCTAssertTrue(scroll(outside, [], momentum: .began, dy: 4))
         XCTAssertTrue(scroll(outside, [], momentum: .changed, dy: 5))
         XCTAssertTrue(scroll(outside, [], momentum: .ended, dy: 6))
@@ -205,7 +205,7 @@ final class PointerGestureTests: XCTestCase {
         host.cancelScrollGestures()
         host.cancelScrollGestures()
         XCTAssertEqual(host.list("log"), ["began", "cancelled"])
-        XCTAssertFalse(host.gestures.scrollResolved)
+        XCTAssertFalse(host.gestures.scroll.isResolved)
     }
 
     func testASurfaceYieldsToTheControlsAboveIt() throws {

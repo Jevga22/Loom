@@ -197,7 +197,13 @@ public enum LoomCompiler {
         gen.lintsUnscrolledLists = warnings != nil && trust < .app
         gen.themeVocabulary = theme
         if let localizationReferences { localizationReferences(LoomSourceIndex.scan(tokens).strings) }
-        var document = try gen.run(sourceIsModule: sourceIsModule)
+        var document: Document
+        do {
+            document = try gen.run(sourceIsModule: sourceIsModule)
+        } catch let error as CompileError where error.isViewlessModule {
+            if let warnings { (lexer.warnings + parser.warnings).forEach(warnings) }
+            throw error
+        }
         gen.recorder.symbols.documentFunctions = gen.documentFunctionTable()
         document.symbols = gen.recorder.symbols
         if trust < .app {
@@ -1977,7 +1983,8 @@ struct Codegen {
         }
     }
 
-    static let keptOnTransparent: Set<PropKey> = [.foreground, .font, .fontSize, .fontWeight, .fontDesign, .fontFeatures, .monospaced, .hidden, .aboveNatives, .belowNatives]
+    static let keptOnTransparent: Set<PropKey> = [.foreground, .font, .fontSize, .fontWeight, .fontDesign, .fontFeatures, .monospaced, .hidden, .aboveNatives, .belowNatives,
+                                                  .onAppear, .onDisappear, .changeOf, .onChangeOf]
 
     static func exitOnly(_ p: Prop) -> Bool {
         guard case let .constant(.string(t)) = p.value else { return false }
@@ -2008,7 +2015,7 @@ struct Codegen {
             return
         }
         guard lintedTransparent.insert("\(scope.module):\(loc.offset)").inserted else { return }
-        let root = kind == .forEach ? "a for loop" : "an if"
+        let root = kind == .forEach ? "a for loop" : kind == .group ? "a Group" : "an if"
         let list = names.map { "." + $0 }.joined(separator: ", ")
         let note = names.contains("transition") ? " (.transition keeps only its exit side)" : ""
         var warning = error("\(list) on \(component) \(names.count == 1 ? "is" : "are") dropped\(note): its body is \(root), which has no layer or frame, so the renderer ignores them. Give \(component) a ZStack root or move the modifiers into its branches", loc)

@@ -33,6 +33,21 @@ extension Element {
     var pageDistance: CGFloat {
         max(1, frame.height - contentInsetTop - contentInsetBottom - 24)
     }
+
+    func scrollOffset(turning page: LoomScrollPage) -> CGFloat? {
+        guard page.isHorizontal == (kind == .hscroll) else { return nil }
+        if page.isHorizontal {
+            let distance = max(1, frame.width - 24)
+            return scrollOffset.x + (page == .left ? -distance : distance)
+        }
+        return scrollOffset.y + (page == .up ? -pageDistance : pageDistance)
+    }
+}
+
+enum LoomScrollPage {
+    case left, right, up, down
+
+    var isHorizontal: Bool { self == .left || self == .right }
 }
 
 struct LoomGlideFrames: Equatable {

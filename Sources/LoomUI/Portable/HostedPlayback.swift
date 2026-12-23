@@ -30,6 +30,22 @@ struct LoomHostedStarts {
     }
 }
 
+struct LoomHostedScrollOrigins {
+    private var known: [(id: ObjectIdentifier, origin: CGPoint?)] = []
+    private var recent = 0
+
+    mutating func origin(of id: ObjectIdentifier, measure: () -> CGPoint?) -> CGPoint? {
+        if recent < known.count, known[recent].id == id { return known[recent].origin }
+        if let index = known.firstIndex(where: { $0.id == id }) {
+            recent = index
+            return known[index].origin
+        }
+        recent = known.count
+        known.append((id, measure()))
+        return known[recent].origin
+    }
+}
+
 enum LoomHostedPlayback {
     static func area(_ visible: CGRect, playing: Bool) -> CGRect {
         playing ? visible.insetBy(dx: -visible.width * 0.5, dy: -max(200, visible.height * 0.5)) : visible

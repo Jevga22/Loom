@@ -139,10 +139,10 @@ final class TextBlock {
         }
     }
 
-    func forEachImageRect(_ marks: [Mark], origin: (Int) -> CGPoint, draw: (String, CGRect, Double) -> Void) {
-        Mark.imageFragments(marks, lines: lines, bounds: { start($0)..<end($0) }) { name, line, bytes, _, shown in
+    func forEachImageRect(_ marks: [Mark], origin: (Int) -> CGPoint, draw: (String, CGRect, Double, Double?) -> Void) {
+        Mark.imageFragments(marks, lines: lines, bounds: { start($0)..<end($0) }) { name, line, bytes, _, shown, height in
             let extent = extent(line, bytes), at = origin(line)
-            draw(name, CGRect(x: Double(at.x) + extent.left, y: Double(at.y) + baselines[line] - ascent, width: extent.right - extent.left, height: ascent + descent), shown)
+            draw(name, CGRect(x: Double(at.x) + extent.left, y: Double(at.y) + baselines[line] - ascent, width: extent.right - extent.left, height: ascent + descent), shown, height)
         }
     }
 
@@ -306,10 +306,11 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         for run in rich.runs where run.location >= 0 && run.length >= 0 && run.location + run.length <= source.count {
             let piece = String(decoding: source[run.location..<(run.location + run.length)], as: UTF16.self)
             var font = spec
-            if let style = run.style { font.style = style; font.size = nil; font.weight = nil }
+            if let style = run.style, palette.fonts[style] != nil { font.style = style; font.size = nil; font.weight = nil }
             if let size = run.size { font.size = CGFloat(size) }
             if let weight = run.weight { font.weight = weight }
             if run.mono || run.code { font.monospaced = true }
+            if run.code, run.size == nil { font.size = CGFloat(max(1, palette.face(font).size - 1)) }
             var face = palette.face(font)
             if run.rounded { face.family = Palette.rounded }
             var span = Span(text: piece, face: face, flags: flags, ink: base, kern: run.kern ?? kern)
@@ -320,7 +321,9 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             var mark = Mark(start: offset, end: offset + piece.utf8.count, link: run.link, spoiler: run.spoiler, shown: run.spoiler ? shown * shown * (3 - 2 * shown) : 1)
             if let image = run.image ?? run.emoji {
                 mark.image = image
-                span.attachment = run.image.flatMap { size($0, for: element) }.map { Double($0.width) } ?? (face.size * 1.25).rounded(.up)
+                let own = run.image.flatMap { size($0, for: element) }
+                mark.height = own.map { Double($0.height) }
+                span.attachment = own.map { Double($0.width) } ?? (face.size * 1.25).rounded(.up)
             }
             if run.spoiler { span.ink = span.ink.faded(mark.shown) }
             if let ink = run.background.map({ palette.ink($0, "surface") }), ink.a > 0 {
@@ -417,11 +420,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
                 let layout = MetalGlassSegmentedLayout(labels: titles.map(\.title), advances: titles.map { Double(line($0.title, face, Ink(0, 0, 0)).size.width) }, size: size)
                 return maxWidth.isFinite ? CGSize(width: min(layout.controlSize.width, maxWidth), height: layout.controlSize.height) : layout.controlSize
             }
-            let height: CGFloat = s.compact ? 30 : 40
-            let needed = segmentWidths(titles, element).reduce(6, +)
-            let standard = CGFloat(max(1, titles.count)) * 68 + 6
-            guard needed > standard || s.fit || titles.contains(where: { !$0.icons.isEmpty }) else { return nil }
-            return CGSize(width: maxWidth.isFinite ? min(needed, maxWidth) : needed, height: height)
+            return SegmentsLayout.measure(element, self, maxWidth: maxWidth)
         case .textField where s.lineLimit != 1 && s.lineLimit != 0:
             let field = Field.block(element, self, width: (maxWidth.isFinite ? maxWidth : 200) - Field.inset(element) - 8)
             let height = Double(min(field.lines, max(1, s.lineLimit))) * field.height

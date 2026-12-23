@@ -396,7 +396,7 @@ public final class LayoutEngine {
         while let y = x {
             x = y.parent
             if y.kind.isTransparent { continue }
-            if y.needsLayout || y.subtreeNeedsLayout { return }
+            if y.needsLayout || y.subtreeNeedsLayout { continue }
             y.subtreeNeedsLayout = true
         }
     }
@@ -445,7 +445,7 @@ public final class LayoutEngine {
         if let fw = width { w = fw.isFinite ? fw : (p.width.isFinite ? p.width : w) } else if maxWidth == .infinity, p.width.isFinite { w = max(w, p.width) }
         if let fh = height { h = fh.isFinite ? fh : (p.height.isFinite ? p.height : h) } else if maxHeight == .infinity, p.height.isFinite { h = max(h, p.height) }
         if let a = e.storedStyle.aspect, a > 0 {
-            if height == nil, width != nil || content.height == 0 {
+            if height == nil, width != nil || content.height == 0 || takesOnlyOfferedHeight(e) {
                 h = min(max(w, e.storedStyle.minWidth ?? 0), maxWidth ?? .infinity) / a
             } else if width == nil, height != nil {
                 if let m = e.storedStyle.minHeight { h = max(h, m) }
@@ -469,6 +469,15 @@ public final class LayoutEngine {
         case .hstack?, .button?, .zstack?, .scroll?, .wrap?: return true
         case .vstack?: return (e.storedStyle.alignSelfValue.map { Align($0, axis: 0) } ?? e.layoutParent?.alignment(axis: 0)) != .stretch
         default: return false
+        }
+    }
+
+    private func takesOnlyOfferedHeight(_ e: Element) -> Bool {
+        guard e.kind == .rect || e.kind == .particles, e.storedStyle.maxHeight != .infinity else { return false }
+        switch e.layoutParentKind {
+        case .vstack: return e.storedStyle.grow <= 0
+        case .list: return false
+        default: return true
         }
     }
 
@@ -645,9 +654,28 @@ public final class LayoutEngine {
         return s.height?.isFinite == true || s.heightPercent != nil || s.maxHeight != nil
     }
 
+    private func sharesBaseline(_ c: Element) -> Bool {
+        guard c.storedStyle.alignSelfValue == nil else { return false }
+        guard c.storedStyle.maxHeight != .infinity else { return holdsText(c) }
+        switch c.kind {
+        case .divider: return limitsCross(c, vertical: false)
+        case .rect, .particles: return limitsCross(c, vertical: false) || c.storedStyle.aspect != nil
+        default: return true
+        }
+    }
+
+    private func holdsText(_ e: Element) -> Bool {
+        switch e.kind {
+        case .text, .textField: return true
+        case .vstack, .hstack, .zstack, .button, .group, .list, .hlist, .fits: return e.layoutChildren.contains(where: holdsText)
+        default: return false
+        }
+    }
+
     private func isFlexible(_ c: Element, vertical: Bool) -> Bool {
         if isFixedSpacer(c, vertical: vertical) { return false }
         if c.kind == .spacer || c.storedStyle.grow > 0 { return true }
+        if (vertical ? c.storedStyle.height : c.storedStyle.width) == .infinity { return true }
         if (vertical ? c.storedStyle.maxHeight : c.storedStyle.maxWidth) == .infinity { return true }
         return vertical && c.kind == .fits && c.layoutChildren.contains { isFlexible($0, vertical: true) }
     }
@@ -698,7 +726,9 @@ public final class LayoutEngine {
         }
         if inner.height.isFinite {
             let c = children[choice]
-            if fillsFitsHeight(c, in: e) {
+            if c.storedStyle.height == .infinity {
+                chosen = self.size(c, inner)
+            } else if fillsFitsHeight(c, in: e) {
                 chosen = CGSize(width: self.size(c, CGSize(width: inner.width, height: inner.height)).width, height: inner.height)
             } else if chosen.height > inner.height + 0.5 {
                 chosen = self.size(c, CGSize(width: inner.width, height: inner.height))
@@ -720,7 +750,7 @@ public final class LayoutEngine {
         case .vstack, .hstack, .zstack, .button, .group, .list, .hlist, .fits:
             let children = e.layoutChildren
             let rowBaseline = (e.kind == .hstack || e.kind == .hlist || e.kind == .button) && e.baselineAligned
-            guard var c = (rowBaseline ? children.first(where: { $0.storedStyle.alignSelfValue == nil }) : nil) ?? children.first else { return nil }
+            guard var c = (rowBaseline ? children.first(where: sharesBaseline) : nil) ?? children.first else { return nil }
             var childSize = c.measured
             let inner = CGSize(width: max(0, size.width - (margin?.horizontal ?? 0) - e.storedStyle.padding.horizontal),
                                height: max(0, size.height - (margin?.vertical ?? 0) - e.storedStyle.padding.vertical))
@@ -748,7 +778,7 @@ public final class LayoutEngine {
             if e.kind == .list || e.kind == .fits { return top + b }
             if rowBaseline {
                 var ascent = max(0, b)
-                for x in children where x !== c && x.storedStyle.alignSelfValue == nil {
+                for x in children where x !== c && sharesBaseline(x) {
                     if x.kind == .circle, x.storedStyle.height?.isFinite != true,
                        e.kind == .hlist || !inner.width.isFinite || !isFlexible(x, vertical: false) {
                         let width = e.kind == .hlist ? .infinity : percentMain(x, vertical: false, inner.width)
@@ -790,10 +820,10 @@ public final class LayoutEngine {
             sizes = Array(scratch.sizes.prefix(children.count))
             baselineSlots?[key] = sizes
         }
-        let first = children.firstIndex { $0.storedStyle.alignSelfValue == nil } ?? 0
+        let first = children.firstIndex(where: sharesBaseline) ?? 0
         guard let baseline = firstBaseline(children[first], sizes[first], depth: depth + 1) else { return nil }
         var ascent = max(0, baseline)
-        for i in children.indices where i != first && children[i].storedStyle.alignSelfValue == nil {
+        for i in children.indices where i != first && sharesBaseline(children[i]) {
             let size = sizes[i]
             ascent = max(ascent, firstBaseline(children[i], size, depth: depth + 1) ?? size.height)
         }
@@ -909,7 +939,7 @@ public final class LayoutEngine {
                 var fills = false
                 for c in children {
                     total += self.size(c, p).height
-                    if c.storedStyle.maxHeight == .infinity { fills = true }
+                    if (c.storedStyle.maxHeight ?? c.storedStyle.height) == .infinity { fills = true }
                 }
                 let lead = fills ? 0 : max(0, inner.height - total)
                 y += lead
@@ -919,7 +949,7 @@ public final class LayoutEngine {
             }
             for c in children {
                 let cs = self.size(c, p)
-                let fillsViewport = c.storedStyle.maxHeight == .infinity && inner.height.isFinite
+                let fillsViewport = (c.storedStyle.maxHeight ?? c.storedStyle.height) == .infinity && inner.height.isFinite
                 let h = fillsViewport ? max(cs.height, inner.height - y - e.contentInsetBottom) : cs.height
                 if place { self.place(c, CGRect(x: origin.x, y: origin.y + y, width: inner.width.isFinite ? max(cs.width, c.storedStyle.maxWidth == .infinity ? inner.width : cs.width) : cs.width, height: h)) }
                 y += h
@@ -1720,7 +1750,7 @@ public final class LayoutEngine {
                 for idx in 0..<children.count { baselines[idx] = 0 }
             }
             var descent: CGFloat = 0
-            for (i, c) in children.enumerated() where c.storedStyle.alignSelfValue == nil {
+            for (i, c) in children.enumerated() where sharesBaseline(c) {
                 baselines[i] = firstBaseline(c, sizes[i], depth: 0) ?? sizes[i].height
                 ascent = max(ascent, baselines[i])
                 descent = max(descent, sizes[i].height - baselines[i])
@@ -1760,7 +1790,7 @@ public final class LayoutEngine {
                     let r = CGRect(x: origin.x + x, y: origin.y + pos, width: s.width, height: s.height)
                     if !LayoutEngine.settled(c, r) { self.place(c, r) }
                     pos += s.height + gap
-                } else if hasBaselines, c.storedStyle.alignSelfValue == nil {
+                } else if hasBaselines, sharesBaseline(c) {
                     self.place(c, CGRect(x: origin.x + pos, y: origin.y + ascent - baselines[i - 1], width: s.width, height: s.height))
                     pos += s.width + gap
                 } else {
@@ -1871,8 +1901,8 @@ public final class LayoutEngine {
                         if place {
                             c.needsLayout = true
                             c.subtreeNeedsLayout = true
-                            markDeferred(e)
                         }
+                        markDeferred(e)
                         y += len
                         maxW = max(maxW, horizontal ? c.frame.height : c.frame.width)
                         return
@@ -1984,6 +2014,7 @@ public final class LayoutEngine {
         let count = s.lazyRows?.count ?? 0
         guard s.rowHeights.count == count, s.rowOffsets.count == count else { return false }
         if full { s.invalidateCreatedRange() }
+        if !place, s.placedProposal != proposal { s.rowsPlaced = false }
         let activeBand = c.estimatedRowHeight > 0 ? band : nil
         var placements: [(Element, Int, CGFloat, CGFloat)] = []
         var changed: [(Int, CGFloat)] = []
@@ -2008,15 +2039,17 @@ public final class LayoutEngine {
             processed.reserveCapacity(c.children.count)
         }
         let estimate = c.estimatedRowHeight > 0 ? c.estimatedRowHeight : 44
-        for row in c.children {
-            if !full && !row.subtreeNeedsLayout { continue }
+        let rows = c.children
+        for n in rows.indices {
+            if !full && !rows[n].subtreeNeedsLayout { continue }
+            let row = rows[n]
             guard let i = row.locals.last?.asInt, i >= 0, i < count else { return false }
             if let b = activeBand, isOutside(row, at: i, of: c, b) {
                 if place {
                     row.needsLayout = true
                     row.subtreeNeedsLayout = true
-                    markDeferred(c)
                 }
+                markDeferred(c)
                 continue
             }
             if place { processed.append(row) }
@@ -2253,7 +2286,8 @@ public final class LayoutEngine {
         let limit = inner.width.isFinite ? inner.width : .greatestFiniteMagnitude
         var x: CGFloat = 0, y: CGFloat = 0, lineH: CGFloat = 0, maxW: CGFloat = 0
         for c in children {
-            let rest = c.storedStyle.maxWidth == .infinity && inner.width.isFinite ? c.storedStyle.minWidth : nil
+            let fills = c.storedStyle.width == .infinity || c.storedStyle.maxWidth == .infinity
+            let rest = fills && inner.width.isFinite ? c.storedStyle.minWidth : nil
             if let rest, x > 0, limit - x < rest {
                 y += lineH + spacing
                 x = 0

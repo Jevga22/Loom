@@ -1131,6 +1131,49 @@ extension Array {
     }
 }
 
+enum ListGap {
+    private static let tailShiftsPerMove = 16
+
+    static func isWorthMoving(from start: Int, to index: Int, count: Int) -> Bool {
+        abs(index - start) <= 1 + (count - start) / tailShiftsPerMove
+    }
+}
+
+extension Array {
+    mutating func moveGap(_ gap: Range<Int>, to index: Int, placeholder: Element) {
+        guard index != gap.lowerBound else { return }
+        var moving = placeholder
+        if index < gap.lowerBound {
+            for position in (index..<gap.lowerBound).reversed() {
+                swap(&moving, &self[position])
+                swap(&moving, &self[position + gap.count])
+            }
+        } else {
+            for position in gap.lowerBound..<index {
+                swap(&moving, &self[position + gap.count])
+                swap(&moving, &self[position])
+            }
+        }
+    }
+
+    mutating func growGap(_ gap: Range<Int>, over index: Int, placeholder: Element) {
+        moveGap(gap, to: index < gap.lowerBound ? index + 1 : index, placeholder: placeholder)
+    }
+
+    mutating func insert(_ elements: [Element], atEach indices: [Int], placeholder: Element) {
+        guard let first = indices.first else { return }
+        if indices.indices.allSatisfy({ indices[$0] == first + $0 }) { return insert(contentsOf: elements, at: first) }
+        if indices.allSatisfy({ $0 == first }) { return insert(contentsOf: elements.reversed(), at: first) }
+        insert(contentsOf: repeatElement(placeholder, count: indices.count), at: first)
+        var gap = first..<(first + indices.count)
+        for (element, index) in zip(elements, indices) {
+            moveGap(gap, to: index, placeholder: placeholder)
+            self[index] = element
+            gap = (index + 1)..<(index + gap.count)
+        }
+    }
+}
+
 @usableFromInline
 struct ListSectionBuffer<Element> {
     @usableFromInline let slice: ArraySlice<Element>

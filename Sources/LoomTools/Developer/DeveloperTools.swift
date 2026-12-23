@@ -405,6 +405,9 @@ final class LoomDeveloperSession {
         view.runtime.developerTimerClock = { [weak mocks] kind, seconds, fire in
             mocks?.scheduleTimer(kind, seconds: seconds, fire: fire)
         }
+        view.runtime.developerAwaitClock = { [weak mocks] seconds, expire in
+            mocks?.scheduleTimer(.after, seconds: seconds, fire: expire)
+        }
         try trace?.attach(view)
         view.runtime.activateSources()
         prepareMs = (ProcessInfo.processInfo.systemUptime - start) * 1000

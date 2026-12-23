@@ -241,7 +241,7 @@ final class LoomLayerScrollMotion {
         wheelEnd?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.endWheel() }
         wheelEnd = work
-        scheduleLiveEndWork(LoomLayerScrollMotion.idleHold, work)
+        scheduleLiveEndWork(LoomView.wheelRest, work)
     }
 
     private func endWheel() {

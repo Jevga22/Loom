@@ -444,8 +444,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     var captureHintPill: LoomCaptureHintPill?
     package var gestures = LoomGestureState()
     var windowInputMonitor: Any?
-    weak var documentLiveScroll: Element?
-    var documentLiveScrollOffset: CGFloat = 0
+    public weak var documentLiveScroll: Element?
+    public var documentLiveScrollOffset: CGFloat = 0
     var lazyAppearances: LoomLazyAppearances?
     var flushingFlights = false
     public internal(set) var windowOverlays: [LoomWindowOverlay] = []
@@ -2113,6 +2113,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if result.needsLayout || force || insetsChanged || contentResized {
             if textsAlone || resizesRootAlone { layoutEngine.recordMoves() }
             realizeRevealedRows()
+            if committed, !force, !contentResized, reorderAnimation == nil, result.animation == 0, motion.isEmpty { removed += releaseOutdatedRows() }
             layoutShapingInParallel(CGSize(width: size.width, height: size.height))
             applyPins(pins, keep: true, excluding: movedRows)
             applyHeldPosition()
@@ -5916,6 +5917,34 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if lazyAppearances?.enabled == true { scheduleLazyAppearances() }
         if !LoomFlights.pending.isEmpty || !LoomFlights.landings.isEmpty { flushFlights() }
         return removed
+    }
+
+    private func releaseOutdatedRows() -> [Element] {
+        guard !isLiveResizing, reorder == nil, pendingReveal == nil, heldPosition == nil, heldScrolls.isEmpty else { return [] }
+        let lists = runtime.lazyForEaches.filter(OutdatedRows.mayRelease)
+        guard !lists.isEmpty else { return [] }
+        let retained = retainedAccessibilityRow()
+        let selected = [focused, textSelection.element].compactMap { $0 }
+        var released = false
+        for rows in lists {
+            guard let list = rows.layoutParent, list.kind == .list, !list.isInactiveAlternative, rows.hiddenPage == nil else { continue }
+            var top = -list.style.padding.top
+            var node = list
+            while let parent = node.layoutParent, node.kind != .scroll {
+                top -= node.frame.minY
+                node = parent
+            }
+            guard node.kind == .scroll, let layer = node.renderObject as? ScrollLayer, layer.revealFrom == nil, layer.activeTrail == nil else { continue }
+            let pinned = rows.pinnedRow?.row
+            let plan = OutdatedRows(viewport: node.frame.height, top: top + node.scrollOffset.y, margin: lazyMargin,
+                                    needsShaping: { self.textSystem.needsShaping($0) != nil },
+                                    isHeld: { row in row === pinned || selected.contains { $0 === row || $0.isDescendant(of: row) } })
+            for index in plan.indices(in: rows) where retained?.list !== rows || retained?.index != index {
+                runtime.unrealize(rows, row: index)
+                released = true
+            }
+        }
+        return released ? flushRuntime().removed : []
     }
 
     private func realizeVisible(prefetch: Bool, deadline: CFTimeInterval?, speculative: inout Int) -> Bool {

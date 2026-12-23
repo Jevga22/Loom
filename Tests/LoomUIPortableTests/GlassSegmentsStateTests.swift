@@ -16,6 +16,16 @@ final class GlassSegmentsStateTests: XCTestCase {
                                 track: .token("a"), selection: .token("b"), inactiveText: .token("c"))
     }
 
+    func testATallControlKeepsItsHeightUnlessItFillsTheFrame() {
+        for (fills, height) in [(false, 34), (true, 94)] as [(Bool, CGFloat)] {
+            let tall = state {
+                $0.bounds.size.height = 100
+                $0.fillsHeight = fills
+            }
+            XCTAssertEqual(tall.slots.map(\.height), [height, height, height])
+        }
+    }
+
     func testFirstSelectionIsPlacedAndLaterOnesSpring() {
         var state = state()
         XCTAssertEqual(state.apply(index: 0, position: nil, count: 3, resets: false), .selection(0, animated: false))

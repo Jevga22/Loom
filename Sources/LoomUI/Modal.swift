@@ -159,16 +159,13 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
     let container: Container
     private let effect: NSVisualEffectView?
     private var contentSize: NSSize
-    private var pressedOutside = false
+    private var outsidePress = ModalOutsidePress()
     private var monitor: Any?
     private var removeWindowEscapeHandler: (() -> Void)?
     private var windowCloseObserver: NSObjectProtocol?
     private var morphSource: (() -> NSView?)?
     private var morph: LoomModalMorph?
-    private weak var heldSource: NSView?
-    private var heldHidden = false
-    private var heldOpacity: Float = 1
-    private var heldViaOpacity = false
+    private let sourceHold = ModalSourceHold<NSView>()
     private var morphOrigin = ModalMorphOrigin<CGImage, CACornerMask, (layer: CALayer, host: NSView)>()
     private weak var preparedSource: NSView?
     private var preparedImage: CGImage?
@@ -240,7 +237,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
 
     deinit {
         removeEventHandlers()
-        releaseSource()
+        sourceHold.release()
     }
 
     public override var retainWhilePresented: Bool { true }
@@ -428,7 +425,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
             content.layer?.opacity = 1
         }
         root.layer?.opacity = 1
-        if morph != nil, let source { holdSource(source) }
+        if morph != nil, let source { sourceHold.hold(source) }
         installEventHandlers()
     }
 
@@ -444,7 +441,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
     private func morphCandidate() -> NSView? {
         guard presentedAnimated, let morphSource, !contentBelow, !LoomModalView.reduceMotion(), !LoomModalMorph.reduceMotion(), !style.fullScreen else { return nil }
         guard let source = morphSource(),
-              ModalMorphSource.accepts(inWindow: source.window === window, held: source === heldSource,
+              ModalMorphSource.accepts(inWindow: source.window === window, held: source === sourceHold.source,
                                        hidden: source.isHiddenOrHasHiddenAncestor, bounds: source.bounds) else { return nil }
         return source
     }
@@ -498,36 +495,6 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
             },
             children: { $0.subviews }
         )
-    }
-
-    private func holdSource(_ view: NSView) {
-        heldSource = view
-        if LoomModalView.hostsVisualEffect(view) {
-            heldViaOpacity = false
-            heldHidden = view.isHidden
-            view.isHidden = true
-        } else {
-            heldViaOpacity = true
-            heldOpacity = view.layer?.opacity ?? 1
-            view.layer?.opacity = 0
-        }
-        (view as? LoomMorphHoldObserving)?.morphHoldDidChange(true)
-    }
-
-    private static func hostsVisualEffect(_ view: NSView) -> Bool {
-        view is NSVisualEffectView || view.subviews.contains(where: hostsVisualEffect)
-    }
-
-    private func releaseSource() {
-        guard let view = heldSource else { return }
-        heldSource = nil
-        if heldViaOpacity {
-            view.layer?.opacity = heldOpacity
-        } else {
-            view.isHidden = heldHidden
-        }
-        heldViaOpacity = false
-        (view as? LoomMorphHoldObserving)?.morphHoldDidChange(false)
     }
 
     private func installEventHandlers() {
@@ -685,7 +652,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
             guard let self else { return }
             root?.removeFromSuperview()
             below?.removeFromSuperview()
-            self.releaseSource()
+            self.sourceHold.release()
             if self.style.anchor != nil || self.options.contains(.preserveFocus), self.content.superview === self.container.clip {
                 self.content.removeFromSuperview()
             }
@@ -700,11 +667,11 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         if disappear == .common, closeMorph(finish: finish) {
             return
         }
-        if heldSource is LoomMorphLiveLandingSource {
+        if sourceHold.source is LoomMorphLiveLandingSource {
             morph?.cancel()
             morph = nil
         }
-        releaseSource()
+        sourceHold.release()
         switch disappear {
         case let .noneDelayed(duration):
             if duration > 0 {
@@ -727,7 +694,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
 
     private func closeMorph(finish: @escaping () -> Void) -> Bool {
         let control = morphCandidate().map { source in
-            ModalMorphOrigin.Control(view: source, isHeld: source === heldSource, in: view, shape: LoomModalView.controlShape)
+            ModalMorphOrigin.Control(view: source, isHeld: source === sourceHold.source, in: view, shape: LoomModalView.controlShape)
         }
         guard let landing = morphOrigin.landing(on: control, container: container.clip.frame), let layer else { return false }
         let live = landing.live
@@ -755,25 +722,21 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
                 return
             }
             self?.morph = nil
-            self?.releaseSource()
+            self?.sourceHold.release()
             guard let rootLayer = root?.layer else { return finish() }
             LoomModalView.add(rootLayer, "opacity", from: 1, to: 0, duration: 0.15, removeOnCompletion: false, completion: { _ in finish() })
         })
         return true
     }
 
-    private func outside(_ event: NSEvent) -> Bool {
-        let point = self.view.convert(event.locationInWindow, from: nil)
-        return bounds.contains(point) && !containerView.frame.contains(point)
-    }
+    private func point(of event: NSEvent) -> CGPoint { view.convert(event.locationInWindow, from: nil) }
 
     public func mouseDown(with event: NSEvent) {
-        pressedOutside = !isClosing && style.anchor?.transient != false && outside(event)
+        outsidePress.begin(!isClosing && style.anchor?.transient != false, at: point(of: event), bounds: bounds, container: containerView.frame)
     }
 
     public func mouseUp(with event: NSEvent) {
-        defer { pressedOutside = false }
-        guard pressedOutside, outside(event) else { return }
+        guard outsidePress.end(at: point(of: event), bounds: bounds, container: containerView.frame) else { return }
         if let onBackgroundClick {
             onBackgroundClick()
         } else if style.closable {
@@ -863,6 +826,17 @@ private struct ModalLayer: ModalMotionLayer {
         case let .height(from, to): LoomModalView.add(layer, path, from: from, to: to, duration: duration)
         }
     }
+}
+
+extension NSView: ModalHeldSource {
+    var heldOpacity: Float? {
+        get { layer?.opacity }
+        set { if let newValue { layer?.opacity = newValue } }
+    }
+
+    var hostsVisualEffect: Bool { self is NSVisualEffectView || subviews.contains(where: \.hostsVisualEffect) }
+
+    func holdDidChange(_ isHeld: Bool) { (self as? LoomMorphHoldObserving)?.morphHoldDidChange(isHeld) }
 }
 
 extension NSWindow {

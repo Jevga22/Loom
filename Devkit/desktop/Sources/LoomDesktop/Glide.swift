@@ -3,7 +3,7 @@ import Foundation
 import LoomCore
 
 struct GlideOwner {
-    enum Kind { case scroll, action, field, screen }
+    enum Kind { case scroll, action, field, screen, titles }
 
     let kind: Kind
     private(set) weak var element: Element?
@@ -19,7 +19,7 @@ struct GlideOwner {
         if let field {
             (self.field, kind) = (field, .field)
         } else if let e = id.flatMap({ elements[$0] }), !e.isPager {
-            (element, kind) = (e, .scroll)
+            (element, kind) = (e, e.kind == .segments ? .titles : .scroll)
         } else {
             return nil
         }
@@ -42,6 +42,7 @@ struct PageSwipe {
 
 extension Screen {
     func cancelScroll() {
+        endScrollGesture(.cancelled)
         scrollRouter.reset()
         endGlide()
         painter.swipes.lift(cancelled: true)
@@ -67,6 +68,7 @@ extension Screen {
             endGlide()
             return false
         }
+        announce(.wheel(dx: dx, dy: dy, precise: true, momentum: true), at: p)
         let moves = moveGlide(p, dx: dx, dy: dy)
         if moves { glideOwner?.last = p } else { glideOwner = nil }
         return moves
@@ -81,12 +83,44 @@ extension Screen {
         performScroll(action, on: e, at: local, dx: 0, dy: 0, precise: true, momentum: "ended")
     }
 
-    func performScroll(_ action: Int32, on e: Element, at local: CGPoint, dx: Double, dy: Double, precise: Bool, momentum: String = "") {
+    static var endsScrollAtRest: Bool = {
+        #if os(Linux)
+        return false
+        #else
+        return true
+        #endif
+    }()
+
+    func scrollView(_ found: Element?, at p: CGPoint, dx: Double, dy: Double, precise: Bool) -> Element? {
+        if precise {
+            scrollPoint = p
+            cancelScrollEnd()
+            if Self.endsScrollAtRest {
+                cancelScrollEnd = clock.schedule(scrollRouter.gestureTimeout) { [weak self] in self?.endScrollGesture(.ended) }
+            }
+        }
+        let wheelLineHeight = 40.0, unit = precise ? 1 : wheelLineHeight
+        return deliverScroll(precise ? scrollRoute.isResolved ? .changed : .began : [], to: found, at: p, dx: dx / unit, dy: dy / unit, precise: precise)
+    }
+
+    func endScrollGesture(_ phase: LoomEventPhase) {
+        for child in nested.values { child.endScrollGesture(phase) }
+        guard scrollRoute.isResolved else { return }
+        cancelScrollEnd()
+        _ = deliverScroll(phase, to: nil, at: scrollPoint, dx: 0, dy: 0, precise: true)
+    }
+
+    private func deliverScroll(_ phase: LoomEventPhase, to found: Element?, at p: CGPoint, dx: Double, dy: Double, precise: Bool) -> Element? {
+        guard case let .delivers(delivery) = scrollRoute.route(phase: phase, momentum: [], find: { found }) else { return nil }
+        let e = delivery.element
+        guard fieldIsVisible(e), !e.style.disabled, let action = e.style.onScroll, let local = window(e).inverse?.apply(p) else { return nil }
+        performScroll(action, on: e, at: local, dx: dx, dy: dy, precise: precise, phase: delivery.phase)
+        return e
+    }
+
+    func performScroll(_ action: Int32, on e: Element, at local: CGPoint, dx: Double, dy: Double, precise: Bool, phase: String = "", momentum: String = "") {
         painter.followsPointer = true
-        runtime.perform(action: action, on: e, arguments: [
-            .double(e.rightToLeft ? -dx : dx), .double(dy), .string(momentum.isEmpty && precise ? "changed" : ""), .bool(!momentum.isEmpty), .double(logicalX(local.x, in: e)), .double(Double(local.y)),
-            .double(clock.now), .bool(precise), Self.modifiers(0), .bool(false), .string(momentum),
-        ])
+        runtime.perform(action: action, on: e, arguments: LoomScrollRoute.arguments(for: e, dx: dx, dy: dy, at: CGPoint(x: logicalX(local.x, in: e), y: Double(local.y)), phase: phase, momentum: momentum, time: clock.now, precise: precise, modifiers: Self.modifiers(0)))
     }
 
     private func moveGlide(_ p: CGPoint, dx: Double, dy: Double) -> Bool {
@@ -110,10 +144,17 @@ extension Screen {
             hoverAfterScroll(p)
             return true
         }
+        if owner.kind == .titles {
+            let offset = painter.strip(e).offset
+            painter.scrollTitles(e, to: offset - CGFloat(e.rightToLeft ? -dx : dx))
+            hoverAfterScroll(p)
+            return painter.strip(e).offset != offset
+        }
         let vertical = e.kind == .scroll, wheel = !vertical && !e.style.stripWheel && dy != 0, delta = vertical || wheel ? dy : dx
         let limit = vertical ? e.maxScrollOffset : e.contentSize.width - e.frame.width
         let step = GlideOwner.step(Double(vertical ? e.scrollOffset.y : e.scrollOffset.x), Double(limit), by: delta)
-        apply(ScrollStep(targetID: "", axis: vertical ? .vertical : .horizontal, newOffset: step.offset, consumed: 0), to: e)
+        scrollLive(ScrollStep(targetID: "", axis: vertical ? .vertical : .horizontal, newOffset: step.offset, consumed: 0), on: e, precise: true)
+        if vertical, !step.moves { endLiveScroll() }
         hoverAfterScroll(p)
         return step.moves
     }
@@ -142,6 +183,7 @@ extension Screen {
         guard let pager = swipe.pager, pager.parent != nil || pager === runtime.root else { return }
         let selected = pager.selectedPage, velocity = LoomPagingState.velocity(at: clock.now, samples: swipe.samples)
         let target = max(0, min(pager.pageCount - 1, LoomPagingState.target(selected: selected, offset: Double(pager.pagerOffset), width: Double(swipe.width), velocity: velocity)))
+        pager.revealAnimationFrom = pager.scrollOffset.x
         pager.pagerOffset = 0
         pager.scrollOffset.x = LayoutEngine.pagerRest(pager, page: selected, width: swipe.width)
         if cancelled {
@@ -156,5 +198,6 @@ extension Screen {
             relayout()
         }
         firePage(pager, position: CGFloat(pager.selectedPage), animated: true)
+        loom_host_redraw()
     }
 }

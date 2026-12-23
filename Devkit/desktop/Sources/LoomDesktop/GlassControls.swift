@@ -96,8 +96,8 @@ final class SegmentedGlass {
             applied = selected
             released = nil
         }
-        guard let selected, selected != applied else { return }
-        if selected != released && !model.pressing { model.setSelected(selected, animated: applied != nil, time: GlassClock.now()) }
+        guard let selected, !model.pressing else { return }
+        if selected != (released ?? applied) { model.setSelected(selected, animated: applied != nil, time: GlassClock.now()) }
         released = nil
         applied = selected
     }

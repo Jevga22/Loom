@@ -651,25 +651,9 @@ public final class LoomDocumentModal: NSObject {
     }
 
     private static func hideSource(_ view: NSView) -> () -> Void {
-        let hidden = view.isHidden
-        let opacity = view.layer?.opacity
-        let visibility = LoomDocumentModalHoldVisibility.decide(hostsVisualEffect: hostsVisualEffect(view), hidden: hidden, opacity: opacity)
-        switch visibility {
-        case .hideView: view.isHidden = true
-        case .zeroOpacity: view.layer?.opacity = 0
-        }
-        (view as? LoomMorphHoldObserving)?.morphHoldDidChange(true)
-        return { [weak view] in
-            switch visibility {
-            case let .hideView(restoreHidden): view?.isHidden = restoreHidden
-            case let .zeroOpacity(restoreOpacity): if let restoreOpacity { view?.layer?.opacity = restoreOpacity }
-            }
-            (view as? LoomMorphHoldObserving)?.morphHoldDidChange(false)
-        }
-    }
-
-    private static func hostsVisualEffect(_ view: NSView) -> Bool {
-        view is NSVisualEffectView || view.subviews.contains(where: hostsVisualEffect)
+        let hold = ModalSourceHold<NSView>()
+        hold.hold(view)
+        return hold.release
     }
 
     private static var monitors: [ObjectIdentifier: Any] = [:]

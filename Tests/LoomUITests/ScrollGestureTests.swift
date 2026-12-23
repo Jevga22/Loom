@@ -71,7 +71,7 @@ final class ScrollGestureTests: XCTestCase {
         XCTAssertEqual(text(view, "phases"), "began,changed,ended,")
         XCTAssertEqual(number(view, "total"), 9, accuracy: 0.0001)
         XCTAssertEqual(number(view, "stamp"), 12, accuracy: 0.0001)
-        XCTAssertNil(view.gestures.scrollTarget)
+        XCTAssertNil(view.gestures.scroll.target)
     }
 
     func testThePointerIsReportedInTheElement() throws {
@@ -182,7 +182,7 @@ final class ScrollGestureTests: XCTestCase {
         """)
         XCTAssertFalse(view.runtime.scrollHandlers)
         XCTAssertFalse(scroll(view, CGPoint(x: 100, y: 100), .began))
-        XCTAssertFalse(view.gestures.scrollResolved)
+        XCTAssertFalse(view.gestures.scroll.isResolved)
         func event(_ dy: Int32, phase: Int64) throws -> NSEvent {
             let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0))
             cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
@@ -213,7 +213,7 @@ final class ScrollGestureTests: XCTestCase {
         XCTAssertTrue(scroll(view, outside, [], momentum: .changed))
         XCTAssertTrue(scroll(view, outside, [], momentum: .ended))
         XCTAssertFalse(scroll(view, outside, [], momentum: .changed))
-        XCTAssertFalse(view.gestures.scrollMomentumClaimed)
+        XCTAssertFalse(view.gestures.scroll.claimsMomentum)
     }
 
     func testLeavingTheWindowCancelsALiveGestureAndResetsTheLatches() throws {
@@ -224,8 +224,8 @@ final class ScrollGestureTests: XCTestCase {
         let window = try XCTUnwrap(view.window)
         window.contentView = nil
         XCTAssertEqual(text(view, "phases"), "began,cancelled,")
-        XCTAssertFalse(view.gestures.scrollResolved)
-        XCTAssertNil(view.gestures.scrollTarget)
+        XCTAssertFalse(view.gestures.scroll.isResolved)
+        XCTAssertNil(view.gestures.scroll.target)
         XCTAssertFalse(view.gestures.magnifyResolved)
         XCTAssertFalse(view.gestures.rotateResolved)
         window.contentView = view

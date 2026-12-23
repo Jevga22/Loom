@@ -10,6 +10,7 @@ extension Painter {
         swells = swells.filter { $0.value.element != nil }
         segmented = segmented.filter { $0.value.element != nil }
         lenses = lenses.filter { $0.value.element != nil }
+        segmentStrips = segmentStrips.filter { $0.value.element != nil }
     }
 
     func glassFill(_ e: Element, _ look: GlassLook, _ c: Canvas, _ resting: Affine, _ bounds: CGRect, _ radii: Radii, _ shown: Shown?, _ ink: Ink?, gradient: Gradient?, border: Double, borderInk: Ink) {
@@ -198,7 +199,7 @@ extension Painter {
         if let control = glassControl(e) {
             return control.model.layout.pillFrames.map { $0.offsetBy(dx: control.origin.x, dy: control.origin.y) }
         }
-        return Painter.segmentFrames(e, type)
+        return segmentsLayout(e).slots
     }
 
     func liveLens(_ e: Element) -> LensGlass? {
