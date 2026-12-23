@@ -6,27 +6,14 @@ extension LoomView: LoomThemeReader {
     public var loomBackingScale: Value { .double(Double(renderer.scale)) }
 
     public func loomColorComponents(_ color: Value) -> Value {
-        if case let .list(items) = color {
-            guard items.count <= 64 else { return .null }
-            return .list(items.map(components))
-        }
-        return components(color)
-    }
-
-    private func components(_ color: Value) -> Value {
-        guard let ref = ColorRef(color), let resolved = theme.colorOrNil(ref),
-              let srgb = LoomTheme.srgbComponents(resolved) else { return .null }
-        return .list(srgb.map(Value.double))
+        LoomThemeComponents.value(of: color) { ref in theme.colorOrNil(ref).flatMap { LoomTheme.srgbComponents($0) } }
     }
 
     public func loomObserveTheme(_ changed: @escaping () -> Void) -> () -> Void {
-        let id = nextThemeListener
-        nextThemeListener += 1
-        themeListeners[id] = changed
-        return { [weak self] in self?.themeListeners[id] = nil }
+        themeListeners.add(changed)
     }
 
     func notifyThemeListeners() {
-        for id in themeListeners.keys.sorted() { themeListeners[id]?() }
+        themeListeners.notify()
     }
 }

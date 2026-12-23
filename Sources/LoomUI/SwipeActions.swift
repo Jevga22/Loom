@@ -20,16 +20,11 @@ public typealias LoomRevealIconFactory = (_ action: String, _ color: CGColor, _ 
 final class LoomSwipeDragSession {
     weak var element: Element?
     let width: CGFloat
-    var samples: [(time: CFTimeInterval, translation: CGFloat)] = []
+    var samples = LoomSwipeSamples()
 
     init(element: Element, width: CGFloat) {
         self.element = element
         self.width = width
-    }
-
-    func progress(_ translation: CGFloat) -> Double {
-        guard width > 0 else { return 0 }
-        return Double(min(1, max(-1, translation / width)))
     }
 }
 
@@ -49,33 +44,32 @@ struct LoomSwipeOption: Equatable {
     var textColor: CGColor
     var destructive: Bool
     var fill: Bool
-    var closeOnUpdate = false
-    var animationGroup: String? = nil
+    var closeOnUpdate: Bool
+    var animationGroup: String?
+
+    init(_ fields: LoomSwipeOptionFields, theme: LoomTheme) {
+        id = fields.id
+        title = fields.title
+        icon = fields.icon
+        color = theme.color(fields.color, default: "accent")
+        iconColor = theme.color(fields.iconColor, default: "white")
+        textColor = theme.color(fields.textColor, default: "secondary")
+        destructive = fields.destructive
+        fill = fields.fill
+        closeOnUpdate = fields.closeOnUpdate
+        animationGroup = fields.animationGroup
+    }
+
+    static func list(_ value: Value?, theme: LoomTheme) -> [LoomSwipeOption] {
+        LoomSwipeOptionFields.list(value).map { LoomSwipeOption($0, theme: theme) }
+    }
 
     var animationKey: String { animationGroup ?? id }
-
-    static func list(_ v: Value?, theme: LoomTheme) -> [LoomSwipeOption] {
-        (v?.asList ?? []).compactMap { item in
-            guard case let .record(r) = item else { return nil }
-            func color(_ key: String, _ d: String) -> CGColor { theme.color(r[key].flatMap { ColorRef($0) }, default: d) }
-            let id = r["id"]?.text ?? ""
-            return LoomSwipeOption(id: id, title: r["title"]?.text ?? id, icon: r["icon"]?.asString ?? "", color: color("color", "accent"), iconColor: color("iconColor", "white"), textColor: color("textColor", "secondary"), destructive: r["destructive"]?.isTruthy ?? false, fill: r["fill"]?.isTruthy ?? false, closeOnUpdate: r["closeOnUpdate"]?.isTruthy ?? false, animationGroup: r["animationGroup"]?.asString)
-        }
-    }
 }
 
-struct LoomSwipeOptionLists: Equatable {
-    let leading: Value
-    let trailing: Value
-
-    init(_ record: LoomRecord) {
-        leading = record["leading"] ?? .null
-        trailing = record["trailing"] ?? .null
-    }
-
+extension LoomSwipeOptionLists {
     func options(direction: CGFloat, rightToLeft: Bool, theme: LoomTheme) -> [LoomSwipeOption] {
-        let list = LoomSwipeOption.list((direction > 0) != rightToLeft ? leading : trailing, theme: theme)
-        return rightToLeft ? list.reversed() : list
+        options(direction: direction, rightToLeft: rightToLeft).map { LoomSwipeOption($0, theme: theme) }
     }
 }
 
@@ -204,7 +198,7 @@ final class LoomSwipeSession {
     var generation = 0
     var tracking = false
     var lastTranslation: CGFloat = 0
-    var samples: [(time: CFTimeInterval, translation: CGFloat)] = []
+    var samples = LoomSwipeSamples()
     var pressed: Int?
     var delivering = false
     var closingAfterOptionsUpdate = false
@@ -691,8 +685,7 @@ final class LoomSwipeSession {
     }
 
     func awaitIdle(_ now: CFTimeInterval) {
-        var interval = 1 / 60.0
-        if samples.count >= 2 { interval = samples[samples.count - 1].time - samples[samples.count - 2].time }
+        let interval = samples.lastInterval ?? 1 / 60.0
         idleDeadline = now + min(1 / 30, max(1.5 / LoomSwipeSession.frameRate, 1.5 * interval))
         idlePending = true
         let current = CACurrentMediaTime()
@@ -882,11 +875,9 @@ final class LoomSwipeSession {
 extension LoomView {
     func revealElement(at p: CGPoint) -> Element? {
         hit(runtime.root, p, { element in
-            guard !element.style.disabled, element.style.onReveal != nil, case let .record(options) = element.style.reveal else { return false }
-            if options["drag"]?.isTruthy == true {
-                return (options["leading"]?.isTruthy == true || options["trailing"]?.isTruthy == true) && revealEdgeClaims(element, options, at: p) && !overflowingStrip(at: p)
-            }
-            return (options["leading"]?.asList?.isEmpty == false || options["trailing"]?.asList?.isEmpty == false) && revealEdgeClaims(element, options, at: p)
+            guard !element.style.disabled, element.style.onReveal != nil, case let .record(options) = element.style.reveal,
+                  LoomSwipeOptionLists.isOffered(options), revealEdgeClaims(element, options, at: p) else { return false }
+            return !LoomSwipeOptionLists.drags(options) || !overflowingStrip(at: p)
         })?.0
     }
 
@@ -896,13 +887,12 @@ extension LoomView {
 
     static func isSwipeDrag(_ e: Element) -> Bool {
         guard case let .record(options) = e.style.reveal else { return false }
-        return options["drag"]?.isTruthy == true
+        return LoomSwipeOptionLists.drags(options)
     }
 
     private func beginSwipeDrag(_ e: Element, direction: CGFloat) -> Bool {
-        guard case let .record(options) = e.style.reveal, !e.style.disabled, e.style.onReveal != nil else { return false }
-        let side = (direction > 0) != e.rightToLeft ? "leading" : "trailing"
-        guard options[side]?.isTruthy == true else { return false }
+        guard case let .record(options) = e.style.reveal, !e.style.disabled, e.style.onReveal != nil,
+              LoomSwipeOptionLists.allowsDrag(options, direction: direction, rightToLeft: e.rightToLeft) else { return false }
         if let s = revealSession {
             revealSession = nil
             closeOther(s, CACurrentMediaTime())
@@ -910,50 +900,36 @@ extension LoomView {
         if swipeDrag != nil { finishSwipeDrag(cancelled: true) }
         let session = LoomSwipeDragSession(element: e, width: rect(of: e).width)
         swipeDrag = session
-        session.samples = [(revealSampleClock(), 0)]
+        session.samples.add(0, at: revealSampleClock())
         emitSwipeDrag(session, phase: "began", translation: 0, velocity: 0)
         return true
     }
 
-    private func swipeDragVelocity(_ s: LoomSwipeDragSession, _ now: CFTimeInterval) -> CGFloat {
-        guard let first = s.samples.first, let last = s.samples.last, now - last.time <= 0.1 else { return 0 }
-        let dt = last.time - first.time
-        guard dt > 0.008 else { return 0 }
-        return (last.translation - first.translation) / CGFloat(dt)
-    }
-
     private func updateSwipeDrag(_ s: LoomSwipeDragSession, translation: CGFloat, velocity: CGFloat?) {
         let now = revealSampleClock()
-        s.samples.append((now, translation))
-        s.samples.removeAll { now - $0.time > 0.1 }
-        emitSwipeDrag(s, phase: "changed", translation: translation, velocity: velocity ?? swipeDragVelocity(s, now))
+        s.samples.add(translation, at: now)
+        emitSwipeDrag(s, phase: "changed", translation: translation, velocity: velocity ?? s.samples.velocity(at: now))
     }
 
     func finishSwipeDrag(translation: CGFloat? = nil, velocity: CGFloat? = nil, cancelled: Bool) {
         guard let s = swipeDrag else { return }
         swipeDrag = nil
         let now = revealSampleClock()
-        let v = velocity ?? swipeDragVelocity(s, now)
-        emitSwipeDrag(s, phase: cancelled ? "cancelled" : "ended", translation: translation ?? s.samples.last?.translation ?? 0, velocity: v)
+        let v = velocity ?? s.samples.velocity(at: now)
+        emitSwipeDrag(s, phase: cancelled ? "cancelled" : "ended", translation: translation ?? s.samples.translation, velocity: v)
     }
 
     private func emitSwipeDrag(_ s: LoomSwipeDragSession, phase: String, translation: CGFloat, velocity: CGFloat) {
         guard let e = s.element, let action = e.style.onReveal else { return }
-        let sign: CGFloat = e.rightToLeft ? -1 : 1
-        let record: Value = .record(LoomRecord([
-            "phase": .string(phase),
-            "progress": .double(s.progress(translation * sign)),
-            "translation": .double(Double(translation * sign)),
-            "velocity": .double(Double(velocity * sign)),
-        ]))
-        runtime.perform(action: action, on: e, arguments: [record])
+        let report = LoomSwipeSamples.report(phase: phase, translation: translation, velocity: velocity, width: s.width, rightToLeft: e.rightToLeft)
+        runtime.perform(action: action, on: e, arguments: [report])
     }
 
     func revealEdgeClaims(_ row: Element, _ options: LoomRecord, at p: CGPoint) -> Bool {
-        guard let zone = options["edge"]?.asDouble, zone > 0 else { return true }
-        let rect = rect(of: row)
-        let x = p.x - rect.minX
-        return x <= zone || x >= rect.width - zone
+        LoomSwipeOptionLists.edgeClaims(options) {
+            let frame = rect(of: row)
+            return (p.x - frame.minX, frame.width)
+        }
     }
 
     func revealEdgeBlocksPaging(_ row: Element, at p: CGPoint) -> Bool {
@@ -1007,7 +983,7 @@ extension LoomView {
         s.completion = nil
         s.tracking = true
         s.motion.begin(highlightAlpha: 0)
-        s.samples = []
+        s.samples = LoomSwipeSamples()
         s.lastTranslation = 0
         updateReveal(translation: 0)
         return true
@@ -1023,9 +999,8 @@ extension LoomView {
         s.catchUp(to: now)
         s.lastTranslation = translation
         let sampled = revealSampleClock()
-        s.samples.append((sampled, translation))
-        s.samples.removeAll { sampled - $0.time > 0.1 }
-        let v = velocity ?? revealVelocity(s, sampled)
+        s.samples.add(translation, at: sampled)
+        let v = velocity ?? s.samples.velocity(at: sampled)
         let wasArmed = s.motion.isArmed
         s.motion.change(translation: Double(translation * s.direction), velocity: Double(v * s.direction), distanceFromCommitEdge: .greatestFiniteMagnitude, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         if wasArmed != s.motion.isArmed { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
@@ -1040,8 +1015,8 @@ extension LoomView {
         guard let s = revealSession, s.motion.state == .dragging else { return }
         let now = CACurrentMediaTime()
         s.catchUp(to: now)
-        let v = velocity ?? revealVelocity(s, revealSampleClock())
-        s.samples = []
+        let v = velocity ?? s.samples.velocity(at: revealSampleClock())
+        s.samples = LoomSwipeSamples()
         s.tracking = false
         let commit = s.motion.end(translation: Double(translation * s.direction), velocity: Double(v * s.direction), cancelled: cancelled, animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         if commit, let option = s.primary, deliverReveal(s, option) { return }
@@ -1100,13 +1075,6 @@ extension LoomView {
         }
         s.motion.settle(to: Double(s.size.width + 74), velocity: s.motion.body.velocity, animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, filling: true)
         settleReveal(s, now)
-    }
-
-    private func revealVelocity(_ s: LoomSwipeSession, _ now: CFTimeInterval) -> CGFloat {
-        guard let first = s.samples.first, let last = s.samples.last, now - last.time <= 0.1 else { return 0 }
-        let dt = last.time - first.time
-        guard dt > 0.008 else { return 0 }
-        return (last.translation - first.translation) / CGFloat(dt)
     }
 
     func settleReveal(_ s: LoomSwipeSession, _ now: CFTimeInterval) {

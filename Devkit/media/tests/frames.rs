@@ -158,6 +158,18 @@ fn sticker_loops_keep_the_authored_frame_rate() {
 }
 
 #[test]
+fn truncated_gif_keeps_its_complete_frames() {
+    let bytes = include_bytes!("../fixtures/sample.gif");
+    let id = loom_media_open_bytes(bytes[..bytes.len() - 1].into());
+    assert_ne!(id, 0);
+    assert_eq!(loom_media_frame_count(id), 4);
+    assert_eq!(loom_media_duration(id), 1.0);
+    assert_eq!(frame(id, 0.0), frame(id, 0.09));
+    assert_ne!(frame(id, 0.0), frame(id, 0.1));
+    loom_media_close(id);
+}
+
+#[test]
 fn gif_clock_and_caller_buffer() {
     let id = loom_media_open_bytes(include_bytes!("../fixtures/sample.gif").as_slice().into());
     assert_ne!(id, 0);

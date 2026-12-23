@@ -782,7 +782,7 @@ final class Painter {
             } else if !soft, !c.image(id, rect, picture: Self.placed(size, in: rect, mode: mode), radii, time: time, tint: tint) {
                 placeholder(name, c, rect, radii)
             }
-            if loom_image_duration(id) > 0 { again(1.0 / 60) }
+            if loom_image_duration(id) > 0, loom_image_frame_count(id) > 1 { again(1.0 / 60) }
         case nil: placeholder(name, c, rect, radii)
         }
     }
@@ -884,7 +884,7 @@ final class Painter {
         if !c.image(id, rect, picture: Self.placed(size, in: rect, mode: e.style.contentMode.isEmpty ? "fill" : e.style.contentMode), radii, time: time, tint: palette.ink(e.style.tint)) {
             placeholder(name, c, rect, radii)
         }
-        if loom_image_duration(id) > 0 { again(1.0 / 60) }
+        if loom_image_duration(id) > 0, loom_image_frame_count(id) > 1 { again(1.0 / 60) }
     }
 
     private func divider(_ e: Element, _ c: Canvas, _ slot: CGRect) {

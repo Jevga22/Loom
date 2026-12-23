@@ -417,7 +417,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         switch e.kind {
         case .toggle, .slider: return s.binding != nil || s.onTap != nil || s.onChange != nil
         case .stepSlider, .segments, .button, .chart, .chartPreview, .chartLegend, .pieChart: return !s.disabled
-        default: return s.onTap != nil || s.onLongPress != nil || s.onDoubleTap != nil || s.onPress != nil
+        default: return s.onTap != nil || s.onLongPress != nil
         }
     }
 
@@ -1050,9 +1050,9 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return
         }
         if !selectingText, pressedLink == nil { painter.presses.begin(e, at: clock.now, reducesMotion: reducesMotion) }
-        if let action = e.style.onLongPress, pressedLink == nil {
+        if let action = e.style.onLongPress, !e.style.disabled, pressedLink == nil {
             longPress = clock.schedule(e.style.longPressDelay ?? 0.35) { [weak self, weak e] in
-                guard let self, let e, self.painter.pressed === e else { return }
+                guard let self, let e, self.painter.pressed === e, !e.style.disabled else { return }
                 self.painter.pressed = nil
                 if e.style.longPressDelay != nil, self.painter.below(self.gesture?.element, e) { self.gesture?.active = true }
                 self.runtime.perform(action: action, on: e, directInput: true)
@@ -1125,12 +1125,12 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                let (now, current) = link(at: p), now === e, target.utf8.elementsEqual(current.utf8) { open(e, target) }
             return
         }
+        if clicks == 2, let (double, doubleLocal) = hit(p, { $0.style.onDoubleTap != nil && !$0.style.disabled }), let action = double.style.onDoubleTap {
+            runtime.perform(action: action, on: double, arguments: [.double(Double(doubleLocal.x)), .double(Double(doubleLocal.y))], directInput: true)
+        }
         guard let e = pressed, !Field.takes(e), e.kind != .slider, e.kind != .stepSlider, e.kind != .chartPreview else { return }
         if e.kind == .chart, hypot(p.x - pressStart.x, p.y - pressStart.y) >= 4 { return }
         guard !e.style.tapOnPress, let (now, local) = hit(p, { $0 === e }), now === e else { return }
-        if clicks == 2, let action = e.style.onDoubleTap {
-            runtime.perform(action: action, on: e, arguments: [.double(Double(local.x)), .double(Double(local.y))], directInput: true)
-        }
         activate(e, local, p, modifiers)
     }
 
@@ -1431,13 +1431,13 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func holdDelay(_ p: CGPoint) -> Double? {
         if painter.menu != nil { return nil }
         if let child = child(p) { return child.holdDelay(child.local(p)) }
-        if !onLink(p), let e = hit(p, Self.interactive)?.element, e.style.onLongPress != nil { return e.style.longPressDelay ?? 0.35 }
+        if !onLink(p), let e = hit(p, Self.interactive)?.element, e.style.onLongPress != nil, !e.style.disabled { return e.style.longPressDelay ?? 0.35 }
         return hit(p, { $0.style.onMenu != nil || Field.takes($0) && !KeyEntry.holds($0) && !$0.style.disabled })?.element.style.onMenu == nil ? nil : 0.5
     }
 
     func hold(_ p: CGPoint) {
         if let child = child(p) { return child.hold(child.local(p)) }
-        guard !onLink(p), let e = hit(p, Self.interactive)?.element, let action = e.style.onLongPress else { return menu(p) }
+        guard !onLink(p), let e = hit(p, Self.interactive)?.element, let action = e.style.onLongPress, !e.style.disabled else { return menu(p) }
         runtime.perform(action: action, on: e, directInput: true)
         loom_host_redraw()
     }
@@ -1454,7 +1454,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             covered = covered || !e.style.id.isEmpty && e.style.id == occluder
             return e.style.onMenu != nil || Field.takes(e) && !KeyEntry.holds(e) && !e.style.disabled || !covered && offersCopy(e)
         }
-        guard var (e, local) = found else { return }
+        guard var (e, local) = found, !yields(e, at: p) else { return }
         if e.kind == .text, e.style.onMenu == nil {
             if openCopyMenu(e, local, p) { return }
             guard let owner = Self.chain(e).first(where: { $0.style.onMenu != nil }) else { return }
@@ -1575,7 +1575,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return true
         }
         if let (e, local) = actionHit, let action = e.style.onScroll, !yieldsToScroll(e, at: p) {
-            performScroll(action, on: e, at: local, dx: dx, dy: dy, precise: precise)
+            let wheelLineHeight = 40.0
+            performScroll(action, on: e, at: local, dx: precise ? dx : dx / wheelLineHeight, dy: precise ? dy : dy / wheelLineHeight, precise: precise)
             glideOwner = GlideOwner(e, .action)
             hoverAfterScroll(p)
             return true
@@ -1979,8 +1980,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if let key = FieldTexts.key(e) { painter.texts[key] = text }
         if let slot = e.style.binding { runtime.set(slot: Int(slot), .string(text)) }
         if let action = e.style.onChange {
-            let change: [String: Value] = e.style.secretField.isEmpty ? ["code": .string(text), "kind": .string(kind)] : ["kind": .string(kind), "length": .int(text.utf16.count)]
-            runtime.perform(action: action, on: e, arguments: [.record(LoomRecord(change))])
+            let change: Value = e.style.secretField.isEmpty ? .record(["code": .string(text), "kind": .string(kind)]) : LoomSecretEdit.report(text, kind: .string(kind))
+            runtime.perform(action: action, on: e, arguments: [change])
         }
     }
 

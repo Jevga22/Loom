@@ -41,6 +41,72 @@ final class PressTests: XCTestCase {
         }
     }
 
+    func testADisabledViewDoesNotDoubleTapOrLongPress() throws {
+        let document = try LoomCompiler.compile("""
+        HStack { Text("Details") }.frame(width: 100, height: 100).disabled(true)
+            .onTap { emit("explain") }.onDoubleTap { emit("double") }.onLongPress { emit("hold") }
+        """)
+        let size = CGSize(width: 100, height: 100), point = CGPoint(x: 50, y: 50)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        var events: [String] = []
+        screen.emitted = { name, _ in
+            events.append(name)
+            return true
+        }
+        screen.clock.uptime = { 0 }
+        screen.frame(size, scale: 1, time: 0)
+        screen.down(point, button: 0, clicks: 2, modifiers: 0)
+        screen.frame(size, scale: 1, time: 0.4)
+        screen.up(point, button: 0, clicks: 2, modifiers: 0)
+        XCTAssertEqual(events, ["explain"])
+    }
+
+    func testARightClickHonoursYieldsToControls() throws {
+        let document = try LoomCompiler.compile("""
+        ZStack(alignment: .topLeading) {
+            Rect().frame(width: 200, height: 200).onMenu { emit("menu") }.yieldsToControls()
+            Rect().frame(width: 60, height: 60).onTap { emit("tap") }
+        }
+        """)
+        let size = CGSize(width: 200, height: 200)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        var events: [String] = []
+        screen.emitted = { name, _ in
+            events.append(name)
+            return true
+        }
+        screen.frame(size, scale: 1, time: 0)
+        screen.down(CGPoint(x: 30, y: 30), button: 1, clicks: 1, modifiers: 0)
+        XCTAssertEqual(events, [])
+        screen.down(CGPoint(x: 100, y: 100), button: 1, clicks: 1, modifiers: 0)
+        XCTAssertEqual(events, ["menu"])
+    }
+
+    func testADoubleTapOrPressOnlyViewDoesNotSwallowTheTapAroundIt() throws {
+        let document = try LoomCompiler.compile("""
+        VStack(spacing: 0) {
+            Rect().frame(width: 100, height: 50).onDoubleTap { emit("like") }
+            Rect().frame(width: 100, height: 50).onPress { emit("press", pressed) }
+        }.onTap { emit("open") }
+        """)
+        let size = CGSize(width: 100, height: 100)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        var events: [String] = []
+        screen.emitted = { name, args in
+            events.append(([name] + args.map(\.text)).joined(separator: " "))
+            return true
+        }
+        screen.frame(size, scale: 1, time: 0)
+        func click(_ y: CGFloat) {
+            let point = CGPoint(x: 50, y: y)
+            screen.down(point, button: 0, clicks: 1, modifiers: 0)
+            screen.up(point, button: 0, clicks: 1, modifiers: 0)
+        }
+        click(25)
+        click(75)
+        XCTAssertEqual(events, ["open", "press true", "press false", "open"])
+    }
+
     func testDisabledRowCanStillExplainWhyItIsDisabled() throws {
         let document = try LoomCompiler.compile("""
         HStack { Text("Details") }.frame(width: 100, height: 100)

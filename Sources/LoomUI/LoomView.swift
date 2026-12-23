@@ -727,8 +727,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
     }
     private var appliedTheme: LoomTheme
-    var themeListeners: [Int: () -> Void] = [:]
-    var nextThemeListener = 0
+    let themeListeners = LoomThemeListeners()
     private var pendingTheme: LoomTheme?
     private var tokenBase: LoomTheme?
     private var appliedTokenState: Value?

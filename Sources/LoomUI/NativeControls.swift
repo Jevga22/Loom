@@ -165,3 +165,78 @@ public struct LoomNativePreview {
 }
 
 public typealias LoomNativeControlPreview = (_ element: Element, _ size: CGSize, _ scale: CGFloat) -> LoomNativePreview?
+
+final class LoomFieldSecretInput: LoomSecretInput {
+    let field: NSTextField
+    private weak var owner: LoomView?
+    private weak var element: Element?
+    var onSubmit: ((String) -> Void)?
+
+    init(field: NSTextField, owner: LoomView, element: Element) {
+        self.field = field
+        self.owner = owner
+        self.element = element
+    }
+
+    var view: NSView { field }
+
+    var responder: NSResponder? { field }
+
+    func update(_ element: Element, theme: LoomTheme, animated: Bool) {}
+
+    func shake() {
+        NSSound.beep()
+    }
+
+    var secretText: String { field.stringValue }
+
+    func setSecretText(_ text: String) {
+        field.stringValue = text
+    }
+
+    func submitSecretText() {
+        guard let owner, let element else { return }
+        owner.performSecretSubmit(element, field.stringValue)
+    }
+}
+
+extension LoomView {
+    func attachFallbackSecret(_ e: Element, _ field: NSTextField, id: ObjectIdentifier) {
+        guard !e.style.secretField.isEmpty else { return }
+        let input = LoomFieldSecretInput(field: field, owner: self, element: e)
+        fallbackSecrets[id] = input
+        secretField(e.style.secretField).attach(input, in: self)
+    }
+}
+
+public enum LoomTextContentType {
+    public static func apply(_ name: String, to field: NSTextField) {
+        guard #available(macOS 11.0, *) else { return }
+        let type: NSTextContentType?
+        switch name {
+        case "username": type = .username
+        case "password": type = .password
+        case "oneTimeCode": type = .oneTimeCode
+        default: type = nil
+        }
+        if field.contentType != type { field.contentType = type }
+    }
+}
+
+enum LoomSecureField {
+    static func configure(_ field: NSTextField, secure: Bool) {
+        let value = field.stringValue
+        let enabled = field.isEnabled
+        let cell: NSTextFieldCell = secure ? NSSecureTextFieldCell(textCell: value) : NSTextFieldCell(textCell: value)
+        cell.isEditable = true
+        cell.isSelectable = true
+        cell.isEnabled = enabled
+        cell.isBordered = false
+        cell.drawsBackground = false
+        cell.focusRingType = .none
+        cell.usesSingleLineMode = true
+        cell.isScrollable = true
+        field.cell = cell
+        if field is NSSecureTextField { field.setAccessibilitySubrole(.secureTextField) }
+    }
+}

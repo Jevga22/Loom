@@ -123,7 +123,25 @@ impl Media {
             if starts.len() >= MAX_FRAMES || pixels.len() + size.bytes > MAX_OUTPUT {
                 return None;
             }
-            let frame = frame.ok()?;
+            let frame = match frame {
+                Ok(frame) => frame,
+                Err(image::ImageError::IoError(error))
+                    if error.kind() == std::io::ErrorKind::UnexpectedEof && !starts.is_empty() =>
+                {
+                    break;
+                }
+                Err(image::ImageError::Decoding(error))
+                    if error.format_hint()
+                        == image::error::ImageFormatHint::Exact(ImageFormat::Gif)
+                        && std::error::Error::source(&error).is_some_and(|source| {
+                            source.to_string() == "Unexpected End of File"
+                        })
+                        && !starts.is_empty() =>
+                {
+                    break;
+                }
+                Err(_) => return None,
+            };
             let (num, den) = frame.delay().numer_denom_ms();
             starts.push(duration);
             duration += (u64::from(num) * 1000 / u64::from(den)).max(10_000);

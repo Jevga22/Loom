@@ -4,6 +4,23 @@ import LoomCore
 import XCTest
 
 final class WheelTests: XCTestCase {
+    func testOnScrollReceivesWheelLinesRatherThanScaledPixels() throws {
+        let document = try LoomCompiler.compile("""
+        Rect().frame(width: 100, height: 100).onScroll { emit("wheel", dy, precise) }
+        """)
+        let size = CGSize(width: 100, height: 100), point = CGPoint(x: 50, y: 50)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        var events: [String] = []
+        screen.emitted = { name, args in
+            events.append(([name] + args.map(\.text)).joined(separator: " "))
+            return true
+        }
+        screen.frame(size, scale: 1, time: 0)
+        screen.scroll(point, dx: 0, dy: -120, precise: false)
+        screen.scroll(point, dx: 0, dy: -20, precise: true)
+        XCTAssertEqual(events, ["wheel -3 false", "wheel -20 true"])
+    }
+
     func testOnScrollAndSwallowsScrollStopTheWheel() throws {
         let list = """
         ScrollView {

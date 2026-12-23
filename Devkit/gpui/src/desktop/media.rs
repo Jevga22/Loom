@@ -1,7 +1,7 @@
 use super::stage::{self, corners, rect};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, BgraImage, Bounds, Corners, ImageFrame, Pixels, RenderImage, Window};
-use loom_media::{loom_media_close, loom_media_duration, loom_media_frame_at, loom_media_height, loom_media_open_path, loom_media_take_still, loom_media_width};
+use loom_media::{loom_media_close, loom_media_duration, loom_media_frame_at, loom_media_frame_count, loom_media_height, loom_media_open_path, loom_media_take_still, loom_media_width};
 use safer_ffi::prelude::*;
 use std::{
     cell::RefCell,
@@ -174,6 +174,7 @@ struct Media {
     handle: u64,
     failed: bool,
     duration: f64,
+    frames: u32,
     size: (u32, u32),
     wanted: Option<i64>,
     tick: i64,
@@ -292,6 +293,7 @@ fn apply(done: Vec<Done>) -> Vec<Arc<RenderImage>> {
                     media.handle = handle;
                     media.failed = handle == 0;
                     media.duration = loom_media_duration(handle);
+                    media.frames = loom_media_frame_count(handle);
                     media.size = (loom_media_width(handle), loom_media_height(handle));
                 }
                 Done::Reduced(generation, id, tick, reduced) => {
@@ -444,6 +446,11 @@ pub fn loom_image_height(id: u32) -> u32 {
 #[ffi_export]
 pub fn loom_image_duration(id: u32) -> f64 {
     read(id, |m| m.duration)
+}
+
+#[ffi_export]
+pub fn loom_image_frame_count(id: u32) -> u32 {
+    read(id, |m| m.frames)
 }
 
 fn playback_tick(time: f64, duration: f64) -> i64 {
@@ -655,6 +662,7 @@ pub mod tests {
         reset();
         let id = open_path(&fixture("sample.gif"));
         wait_until(|| loom_image_state(id) == 1);
+        assert_eq!(loom_image_frame_count(id), 4);
         let handle = read(id, |media| media.handle);
         for (time, expected_tick) in [(0.3, 18), (2.299999, 17), (2.3, 18), (3., 0)] {
             loom_image_paint(id, time, 0., 0., 64., 48., 0., 0., 64., 48., 0., 0., 0., 0., 0, 1.);
@@ -680,6 +688,7 @@ pub mod tests {
         let id = open_path(&fixture("sample.png"));
         assert_ne!(id, 0);
         wait_until(|| loom_image_state(id) == 1);
+        assert_eq!(loom_image_frame_count(id), 1);
         STORE.with_borrow_mut(|s| {
             let media = &s.items[0];
             submit(Job::Frame(s.generation, 0, media.handle, 0, false));

@@ -1029,7 +1029,7 @@
     "gpu": {"round": 1, "median": 2.418, "p95": 2.495, "noise": 0.0233},
     "idle": {"round": 1, "median": 0.6, "p95": 0.6, "noise": 0},
     "instructions": {"round": 1, "median": 31.811, "p95": 31.94, "noise": 0.0004},
-    "memory": {"round": 1, "median": 566.455, "p95": 581.252, "noise": 0.0921},
+    "memory": {"round": 2, "median": 536.517, "p95": 552.779, "noise": 0.039, "won": [{"round": 1, "pr": "TelegramMessenger/Loom#1595", "by": "Alkury", "points": 50, "commit": "4654524e00", "previous": [566.455, 581.252, 0.0921]}]},
     "mirror": {"round": 1, "median": 1.367, "p95": 1.367, "noise": 0},
     "submissions": {"round": 1, "median": 1, "p95": 1, "noise": 0},
     "time": {"round": 1, "median": 0.921, "p95": 1.27, "noise": 0.0191}

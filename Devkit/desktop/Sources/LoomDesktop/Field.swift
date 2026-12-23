@@ -145,9 +145,8 @@ struct FieldLayout {
         secure = e.style.secure
         wraps = multiline
         guard e.kind == .codeField else { return }
-        let count = max(1, e.style.columns), side: CGFloat = 40, gap: CGFloat = 8
-        let x = ((e.frame.width - CGFloat(count) * (side + gap) - 12) / 2).rounded() + 10, y = ((e.frame.height - side) / 2).rounded()
-        cells = (0..<count).map { CGRect(x: x + CGFloat($0) * (side + gap), y: y, width: side, height: side) }
+        let row = LoomCodeCells(count: max(1, e.style.columns), in: e.frame.size)
+        cells = (0..<row.count).map(row.frame)
     }
 
     private func byte(_ offset: Int) -> Int { secure ? edit.characters(before: offset) * 3 : edit.bytes(before: offset) }

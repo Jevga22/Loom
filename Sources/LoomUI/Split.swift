@@ -516,18 +516,7 @@ public final class LoomSplit {
     }
 
     private var rendersDeferred = false
-    private static let backdropCover: CGFloat = 100_000
-
-    private struct DocumentState: Equatable {
-        var slots: [String]
-        var handle: NSRect?
-        var backdropX: CGFloat?
-        var backdropAlpha: CGFloat
-        var trailing: Bool
-        var wallpaper: LoomWallpaperMode?
-        var wallpaperPhase: Int
-        var wallpaperInverted: Bool
-    }
+    private typealias DocumentState = LoomSplitDocumentState<LoomWallpaperMode>
 
     private var renderedState: DocumentState?
 
@@ -536,33 +525,29 @@ public final class LoomSplit {
         if !handleDown { documentHandle = handleFrame }
         let next = DocumentState(
             slots: mounted.compactMap { $0.pane == nil ? nil : $0.slot },
-            handle: handleActive && documentHandle.width > 0 && documentHandle.height > 0 ? documentHandle : nil,
-            backdropX: backdropFrame.map { $0.maxX >= bounds.width ? $0.minX : $0.maxX - LoomSplit.backdropCover },
-            backdropAlpha: backdropFrame == nil ? 0 : metrics.dimension("scrim") * backdropOpacity,
+            handle: handleActive ? documentHandle : nil,
+            backdrop: backdropFrame,
+            backdropAlpha: metrics.dimension("scrim") * backdropOpacity,
+            width: bounds.width,
             trailing: trailingSlot != nil,
             wallpaper: view.theme.wallpaper,
             wallpaperPhase: wallpaperPhase,
             wallpaperInverted: wallpaperInverted)
         if next != renderedState {
             renderedState = next
-            view.runtime.set("view", documentValue(next))
+            view.runtime.set("view", next.value(panes: paneValues()))
             view.updateNow()
         }
         placeSlots()
     }
 
-    private func documentValue(_ state: DocumentState) -> Value {
+    private func paneValues() -> [Value] {
         var panes: [Value] = []
         panes.reserveCapacity(mounted.count)
         for (index, entry) in mounted.enumerated() where entry.pane != nil {
-            panes.append(.record(["slot": .string(entry.slot), "z": .int(-index)]))
+            panes.append(DocumentState.pane(entry.slot, at: index))
         }
-        var record: [String: Value] = ["panes": .list(panes), "handle": state.handle.map(rect) ?? .null, "backdrop": .null, "trailing": .bool(state.trailing)]
-        if state.wallpaper != nil { record["wallpaper"] = .record(["phase": .int(state.wallpaperPhase), "invert": .bool(state.wallpaperInverted)]) }
-        if let x = state.backdropX {
-            record["backdrop"] = .record(["x": .double(Double(x)), "cover": .double(Double(LoomSplit.backdropCover)), "alpha": .double(Double(state.backdropAlpha))])
-        }
-        return .record(record)
+        return panes
     }
 
     private func placeSlots() {
@@ -572,10 +557,6 @@ public final class LoomSplit {
             if paneView.superview === view { place(paneView, entry.rect) }
         }
         if let trailingSlot, trailingContainer.superview?.isDescendant(of: view) == true { place(trailingContainer, trailingSlot) }
-    }
-
-    private func rect(_ rect: NSRect) -> Value {
-        .list([.double(Double(rect.minX)), .double(Double(rect.minY)), .double(Double(rect.width)), .double(Double(rect.height))])
     }
 
     private func inTrailing(_ pane: LoomSplitPane) -> Bool {

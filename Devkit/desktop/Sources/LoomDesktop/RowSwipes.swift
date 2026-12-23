@@ -2,64 +2,19 @@ import CLoomHost
 import Foundation
 import LoomCore
 
-struct SwipeOption: Equatable {
-    let id: String
-    let title: String
-    let icon: String
-    let color: ColorRef?
-    let iconColor: ColorRef?
-    let textColor: ColorRef?
-    let destructive: Bool
-    let fill: Bool
-    let closeOnUpdate: Bool
-    let group: String
+typealias SwipeOption = LoomSwipeOptionFields
 
-    init?(_ value: Value) {
-        guard let r = value.fields else { return nil }
-        id = r["id"]?.text ?? ""
-        title = r["title"]?.text ?? id
-        icon = r["icon"]?.asString ?? ""
-        color = r["color"].flatMap { ColorRef($0) }
-        iconColor = r["iconColor"].flatMap { ColorRef($0) }
-        textColor = r["textColor"].flatMap { ColorRef($0) }
-        destructive = r["destructive"]?.isTruthy ?? false
-        fill = r["fill"]?.isTruthy ?? false
-        closeOnUpdate = r["closeOnUpdate"]?.isTruthy ?? false
-        group = r["animationGroup"]?.asString ?? id
-    }
-
-    static func list(_ value: Value?) -> [SwipeOption] { value?.asList?.compactMap(SwipeOption.init) ?? [] }
-
+extension LoomSwipeOptionFields {
     static func fields(_ e: Element) -> LoomRecord? {
         guard !e.style.disabled, e.style.onReveal != nil, case let .record(fields) = e.style.reveal else { return nil }
         return fields
     }
 
-    static func drags(_ fields: LoomRecord) -> Bool { fields["drag"]?.isTruthy == true }
+    static func drags(_ fields: LoomRecord) -> Bool { LoomSwipeOptionLists.drags(fields) }
 
     static func all(_ e: Element) -> [SwipeOption] {
         guard let fields = fields(e), !drags(fields) else { return [] }
         return list(fields["leading"]) + list(fields["trailing"])
-    }
-
-    static func side(_ fields: LoomRecord, _ direction: CGFloat, rightToLeft: Bool) -> [SwipeOption] {
-        let options = list(fields[(direction > 0) != rightToLeft ? "leading" : "trailing"])
-        return rightToLeft ? options.reversed() : options
-    }
-}
-
-struct SwipeSamples {
-    private var samples: [(time: Double, translation: CGFloat)] = []
-    var translation: CGFloat { samples.last?.translation ?? 0 }
-
-    mutating func add(_ translation: CGFloat, at time: Double) {
-        samples.append((time, translation))
-        samples.removeAll { time - $0.time > 0.1 }
-    }
-
-    func velocity(at time: Double) -> CGFloat {
-        guard let first = samples.first, let last = samples.last, time - last.time <= 0.1, last.time - first.time > 0.008 else { return 0 }
-        return (last.translation - first.translation) / CGFloat(last.time - first.time)
     }
 }
 
@@ -68,19 +23,19 @@ final class RowSwipe {
     let id: String
     let rowSize: CGSize
     let direction: CGFloat
-    var lists: [Value]
+    var lists: LoomSwipeOptionLists
     var options: [SwipeOption]
     var layout: LoomSwipeLayout
     var motion = LoomSwipeMotion()
     var time: Double
-    var samples = SwipeSamples()
+    var samples = LoomSwipeSamples()
     var pressed: Int?
     var aimed = false
     var delivered = false
     var awaitsUpdate = false
     var refills = false
 
-    init(_ e: Element, direction: CGFloat, lists: [Value], options: [SwipeOption], layout: LoomSwipeLayout, time: Double) {
+    init(_ e: Element, direction: CGFloat, lists: LoomSwipeOptionLists, options: [SwipeOption], layout: LoomSwipeLayout, time: Double) {
         element = e
         id = e.style.id
         rowSize = e.frame.size
@@ -114,7 +69,7 @@ final class RowSwipe {
 final class RowSwipes {
     private enum Gesture {
         case row
-        case drag(Element, SwipeSamples)
+        case drag(Element, LoomSwipeSamples)
         case view(Element, CGFloat)
     }
 
@@ -144,11 +99,8 @@ final class RowSwipes {
     }
 
     static func claims(_ e: Element, at x: CGFloat) -> Bool {
-        guard let fields = SwipeOption.fields(e) else { return false }
-        let sides = [fields["leading"], fields["trailing"]]
-        guard SwipeOption.drags(fields) ? sides.contains(where: { $0?.isTruthy == true }) : sides.contains(where: { $0?.asList?.isEmpty == false }) else { return false }
-        guard let edge = fields["edge"]?.asDouble, edge > 0 else { return true }
-        return x <= CGFloat(edge) || x >= e.frame.width - CGFloat(edge)
+        guard let fields = SwipeOption.fields(e), LoomSwipeOptionLists.isOffered(fields) else { return false }
+        return LoomSwipeOptionLists.edgeClaims(fields) { (x, e.frame.width) }
     }
 
     func begin(_ e: Element, by dx: CGFloat) -> Bool {
@@ -157,7 +109,7 @@ final class RowSwipes {
         guard SwipeOption.drags(fields) else {
             guard let swipe = take(e, fields, direction: dx > 0 ? 1 : -1, now) else { return false }
             swipe.motion.begin()
-            swipe.samples = SwipeSamples()
+            swipe.samples = LoomSwipeSamples()
             swipe.samples.add(0, at: now)
             swipe.pressed = nil
             swipe.delivered = false
@@ -165,9 +117,9 @@ final class RowSwipes {
             move(by: dx)
             return true
         }
-        guard fields[(dx > 0) != e.rightToLeft ? "leading" : "trailing"]?.isTruthy == true else { return false }
+        guard LoomSwipeOptionLists.allowsDrag(fields, direction: dx, rightToLeft: e.rightToLeft) else { return false }
         shut()
-        var samples = SwipeSamples()
+        var samples = LoomSwipeSamples()
         samples.add(0, at: now)
         gesture = .drag(e, samples)
         report(e, samples, "began", now)
@@ -259,9 +211,9 @@ final class RowSwipes {
 
     private func sync(_ swipe: RowSwipe, _ root: Element, _ now: Double) -> Bool {
         guard let e = swipe.element, e.parent != nil || e === root, e.style.id == swipe.id, e.frame.size == swipe.rowSize, let fields = SwipeOption.fields(e), !SwipeOption.drags(fields) else { return false }
-        let lists = Self.lists(fields)
+        let lists = LoomSwipeOptionLists(fields)
         if lists != swipe.lists {
-            let options = SwipeOption.side(fields, swipe.direction, rightToLeft: e.rightToLeft)
+            let options = lists.options(direction: swipe.direction, rightToLeft: e.rightToLeft)
             guard options.map(\.group) == swipe.options.map(\.group), options.map(\.destructive) == swipe.options.map(\.destructive) else { return false }
             swipe.lists = lists
             if options != swipe.options {
@@ -295,16 +247,14 @@ final class RowSwipes {
             if abs(swipe.motion.body.value) < 0.1, abs(swipe.motion.body.velocity) < 5, direction != swipe.direction { open = nil }
         }
         if open == nil {
-            let options = SwipeOption.side(fields, direction, rightToLeft: e.rightToLeft)
+            let lists = LoomSwipeOptionLists(fields), options = lists.options(direction: direction, rightToLeft: e.rightToLeft)
             guard !options.isEmpty else { return nil }
             let size = CGSize(width: max(0, e.frame.width - CGFloat(max(0, fields["trailingInset"]?.asDouble ?? 0))), height: e.frame.height)
-            open = RowSwipe(e, direction: direction, lists: Self.lists(fields), options: options,
+            open = RowSwipe(e, direction: direction, lists: lists, options: options,
                             layout: layout(options, direction, size: size, pills: fields["style"]?.asString == "pills"), time: now)
         }
         return open
     }
-
-    private static func lists(_ fields: LoomRecord) -> [Value] { [fields["leading"] ?? .null, fields["trailing"] ?? .null] }
 
     private func shut() {
         guard let swipe = open else { return }
@@ -346,14 +296,9 @@ final class RowSwipes {
         perform(action, e, [.string(option.id)])
     }
 
-    private func report(_ e: Element, _ samples: SwipeSamples, _ phase: String, _ now: Double) {
+    private func report(_ e: Element, _ samples: LoomSwipeSamples, _ phase: String, _ now: Double) {
         guard let action = e.style.onReveal else { return }
-        let side: CGFloat = e.rightToLeft ? -1 : 1, translation = samples.translation * side
-        let progress = e.frame.width > 0 ? min(1, max(-1, translation / e.frame.width)) : 0
-        perform(action, e, [.record(LoomRecord([
-            "phase": .string(phase), "progress": .double(Double(progress)), "translation": .double(Double(translation)),
-            "velocity": .double(Double(samples.velocity(at: now) * side)),
-        ]))])
+        perform(action, e, [LoomSwipeSamples.report(phase: phase, translation: samples.translation, velocity: samples.velocity(at: now), width: e.frame.width, rightToLeft: e.rightToLeft)])
     }
 
     func title(_ option: SwipeOption, inside: Bool) -> TextBlock {
