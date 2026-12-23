@@ -2,12 +2,7 @@ import Foundation
 import LoomCore
 
 final class SegmentsBox {
-    struct Key: Equatable {
-        let titles: [String]
-        let icons: [[String]]
-        let compact: Bool
-        let compactStyle: LoomCompactSegmentStyle?
-    }
+    typealias Key = LoomSegmentsLabels
 
     let key: Key
     let boxes: [TextBox]
@@ -31,19 +26,9 @@ final class SegmentsBox {
 
 extension TextSystem {
     func segmentsBox(_ e: Element) -> SegmentsBox {
-        let options = LoomSegmentOption.read(e.style.steps)
-        let style = e.style
-        let compactStyle = style.compact && !style.overlapping && style.backdrop == .null && options.allSatisfy(\.icons.isEmpty)
-            ? theme.compactSegmentStyle : nil
-        let key = SegmentsBox.Key(titles: options.map(\.title), icons: options.map(\.icons), compact: style.compact, compactStyle: compactStyle)
+        let key = SegmentsBox.Key(e, themed: theme.compactSegmentStyle)
         if let b = e.textLayout as? SegmentsBox, b.key == key { return b }
-        var font = e.effectiveFont
-        font.style = nil
-        font.monospaced = nil
-        font.digits = nil
-        font.lineHeightBits = 0
-        font.size = compactStyle?.fontSize ?? (key.compact ? 13 : 14)
-        font.weight = "medium"
+        let font = key.font(e.effectiveFont)
         let boxes = key.titles.map { box(for: TextKey(text: $0, font: font, lineLimit: 1, align: .start, strike: false, underline: false)) }
         let b = SegmentsBox(key: key, boxes: boxes)
         e.textLayout = b
@@ -86,7 +71,7 @@ final class LoomSelectionLens {
     var now: () -> TimeInterval = { LoomHostClock.now }
     var schedule: (TimeInterval, DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1) }
     private let stage: LoomSegmentsStage
-    private var requestedMode: Bool?
+    private var mode = LoomSelectionLensMode()
     private var sources: [SegmentsLayer.Label] = []
     private var plan = LoomSelectionLensPlan()
     private var travel: DispatchWorkItem?
@@ -112,9 +97,7 @@ final class LoomSelectionLens {
 
     @discardableResult
     func updateMode(content: [SegmentsLayer.Label], permitsLens: Bool = true) -> Bool {
-        let enabled = permitsLens && LoomLensLayers.available && LoomSegmentsLens.enabled()
-        guard requestedMode != enabled else { return false }
-        requestedMode = enabled
+        guard mode.update(permitted: permitsLens, available: LoomLensLayers.available, enabled: LoomSegmentsLens.enabled()) else { return false }
         settle()
         let viewport = stage.viewport
         LoomLayerTransaction.still {
@@ -124,14 +107,14 @@ final class LoomSelectionLens {
                 layers.root.removeFromSuperlayer()
                 self.layers = nil
             }
-            if enabled, let lens = LoomLensLayers.make() {
+            if mode.isEnabled == true, let lens = LoomLensLayers.make() {
                 layers = lens
                 viewport.addSublayer(lens.root)
                 lens.layoutHost(viewport.bounds)
                 for l in content { lens.content.addSublayer(l.layer) }
             }
             stage.selection.removeAnimation(forKey: "opacity")
-            stage.selection.opacity = layers == nil ? 1 : 0
+            stage.selection.opacity = LoomSelectionLensMode.pillOpacity(hasLens: layers != nil)
         }
         return true
     }
@@ -139,7 +122,7 @@ final class LoomSelectionLens {
     func update(selection frame: CGRect?, lifted: Bool, sources: [SegmentsLayer.Label], transition: LoomSegmentsTransition) {
         plan.request(frame)
         self.sources = sources
-        let opacity: Float = layers == nil ? 1 : 0
+        let opacity = LoomSelectionLensMode.pillOpacity(hasLens: layers != nil)
         if stage.selection.opacity != opacity {
             stage.selection.removeAnimation(forKey: "opacity")
             stage.selection.opacity = opacity
@@ -325,12 +308,7 @@ final class SegmentsLayer: LoomLayer {
         }
         let titles = LoomSegmentOption.read(s.steps).map(\.title)
         let index = LoomSegmentSelection.nearestIndex(of: s.value, count: titles.count)
-        let dark: Bool
-        switch LoomSurfaceValues.field(s.backdrop, "appearance")?.text {
-        case "dark": dark = true
-        case "light": dark = false
-        default: dark = theme.isDark
-        }
+        let dark = LoomGlassAppearance.isDark(s.backdrop, theme: theme.isDark)
         let key = LoomMetalGlass.stills ? LoomMetalGlass.stillKey : (renderer?.metalGlassKeyWindow ?? true)
         let control: LoomGlassSegmentedControl
         if let n = native {

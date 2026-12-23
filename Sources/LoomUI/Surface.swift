@@ -11,13 +11,6 @@ final class LoomTransformLayer: CATransformLayer {
     override func action(forKey event: String) -> CAAction? { NSNull() }
 }
 
-public class LoomEmitterLayer: CAEmitterLayer {
-    var signature: Value = .null
-    var playing = true
-    var burstSeconds: Double?
-    public override func action(forKey event: String) -> CAAction? { NSNull() }
-}
-
 final class LoomMaskHostLayer: CALayer {
     override func action(forKey event: String) -> CAAction? { NSNull() }
 }
@@ -74,55 +67,21 @@ extension LoomLayer {
     }
 }
 
-enum LoomSurfaceValues {
-    static func field(_ v: Value, _ names: String...) -> Value? {
-        guard case let .record(r) = v else { return nil }
-        for n in names { if let x = r[n] { return x } }
-        return nil
-    }
-
-    static func unplaced(_ v: Value) -> Value {
-        guard case var .record(r) = v else { return v }
-        for placement in ["playing", "x", "y", "width", "height"] { r[placement] = nil }
-        return .record(r)
-    }
-
+extension LoomSurfaceValues {
     static func dashPattern(_ v: Value) -> [NSNumber]? {
-        let list: [Value]
-        switch v {
-        case let .list(d): list = d
-        case .record: list = field(v, "pattern", "value")?.asList ?? []
-        default: return nil
-        }
-        guard !list.isEmpty else { return nil }
-        return list.map { NSNumber(value: max(0, $0.asDouble ?? 0)) }
-    }
-
-    static func number(_ v: Value, _ names: String..., default d: CGFloat) -> CGFloat {
-        guard case let .record(r) = v else { return d }
-        for n in names { if let x = r[n]?.asDouble { return CGFloat(x) } }
-        return d
+        LoomSurfaceStyle.dashPattern(v)?.map { NSNumber(value: $0) }
     }
 
     static func matrix(_ v: Value) -> CATransform3D? { CATransform3D(loom: v) }
 
-    static let blendModes: Set<String> = ["multiply", "screen", "overlay", "darken", "lighten", "colorDodge", "colorBurn", "softLight", "hardLight", "difference", "exclusion", "hue", "saturation", "color", "luminosity", "sourceAtop", "sourceIn", "sourceOut", "sourceOver", "linearBurn", "linearDodge", "subtract", "divide"]
-
-    static func samplingFilters(_ name: String) -> (minify: CALayerContentsFilter, magnify: CALayerContentsFilter) {
-        switch name {
-        case "nearest": return (.nearest, .nearest)
-        case "trilinear": return (.trilinear, .linear)
-        default: return (.linear, .linear)
-        }
-    }
-
     static func applySampling(_ name: String, to layer: CALayer) {
-        let filters = samplingFilters(name)
-        if layer.minificationFilter != filters.minify { layer.minificationFilter = filters.minify }
-        if layer.magnificationFilter != filters.magnify { layer.magnificationFilter = filters.magnify }
+        let filters = LoomSurfaceStyle.samplingFilters(name)
+        let minify = CALayerContentsFilter(rawValue: filters.minify.rawValue)
+        let magnify = CALayerContentsFilter(rawValue: filters.magnify.rawValue)
+        if layer.minificationFilter != minify { layer.minificationFilter = minify }
+        if layer.magnificationFilter != magnify { layer.magnificationFilter = magnify }
     }
 
-    static let coreAnimationBlends: Set<String> = Set(["plusL", "plusD"] + blendModes.filter { !$0.hasPrefix("source") }.map { $0 + "BlendMode" })
     private static let groupBlendingKey = "allowsGroupBlending"
     private static let hasGroupBlending = CALayer.instancesRespond(to: NSSelectorFromString("setAllowsGroupBlending:"))
 
@@ -137,27 +96,19 @@ enum LoomSurfaceValues {
     }
 
     static func blendFilter(_ name: String) -> Any? {
-        if coreAnimationBlends.contains(name) { return name }
-        guard blendModes.contains(name) else { return nil }
-        let base = name.prefix(1).uppercased() + name.dropFirst()
-        if name.hasPrefix("source") { return CIFilter(name: "CI\(base)Compositing") }
-        return CIFilter(name: "CI\(base)BlendMode")
+        switch LoomSurfaceStyle.blendFilter(name) {
+        case let .named(key): return key
+        case let .filter(key): return CIFilter(name: key)
+        case nil: return nil
+        }
     }
 
     static func lineCap(_ s: String) -> CAShapeLayerLineCap {
-        switch s {
-        case "round": return .round
-        case "square": return .square
-        default: return .butt
-        }
+        LoomStrokeCap(named: s).layerCap
     }
 
     static func lineJoin(_ s: String) -> CAShapeLayerLineJoin {
-        switch s {
-        case "round": return .round
-        case "bevel": return .bevel
-        default: return .miter
-        }
+        LoomStrokeJoin(named: s).layerJoin
     }
 
     static func elementCount(_ path: CGPath?) -> Int {
@@ -721,6 +672,12 @@ extension Renderer {
             fade.timingFunction = Renderer.cubeFadeCurve
             l.add(fade, forKey: "cubeFade")
         }
+    }
+}
+
+extension LoomView: LoomRowMotionHost {
+    public func rowImage(of layers: [CALayer], in frame: CGRect, relativeTo root: CALayer) -> CGImage? {
+        LoomLayerSnapshot.image(of: layers, in: frame, relativeTo: root, scale: root.contentsScale)
     }
 }
 

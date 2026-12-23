@@ -15,12 +15,6 @@ extension LoomTextKitEditor {
         case grammar = 2
     }
 
-    struct SpellingChoice {
-        let range: NSRange
-        let word: String
-        let replacement: String?
-    }
-
     var documentTag: Int {
         if let spellDocumentTag { return spellDocumentTag }
         let tag = NSSpellChecker.uniqueSpellDocumentTag()
@@ -29,8 +23,7 @@ extension LoomTextKitEditor {
     }
 
     public func checkTextNow() {
-        pendingCheckRange = nil
-        skippedCheckRange = nil
+        textChecking.reset()
         checkText(in: NSRange(location: 0, length: textStorage.length), skippingCaretWord: false)
         refresh()
     }
@@ -48,16 +41,12 @@ extension LoomTextKitEditor {
     }
 
     func checkPendingText() {
-        guard composition == nil, let range = pendingCheckRange else { return }
-        pendingCheckRange = nil
+        guard let range = textChecking.takePendingRange(isComposing: composition != nil) else { return }
         checkText(in: range, skippingCaretWord: openGroup == .typing)
     }
 
     func recheckSkippedWord() -> Bool {
-        guard let skipped = skippedCheckRange else { return false }
-        let caret = selection.location
-        if selection.length == 0, caret >= skipped.location, caret <= NSMaxRange(skipped) { return false }
-        skippedCheckRange = nil
+        guard let skipped = textChecking.takeRecheckSkippedRange(selection: selection) else { return false }
         checkText(in: skipped, skippingCaretWord: false)
         return true
     }
@@ -74,27 +63,19 @@ extension LoomTextKitEditor {
         if isContinuousSpellCheckingEnabled { types |= NSTextCheckingResult.CheckingType.spelling.rawValue }
         if isGrammarCheckingEnabled { types |= NSTextCheckingResult.CheckingType.grammar.rawValue }
         let caret = skippingCaretWord && selection.length == 0 ? selection.location : nil
-        for result in textChecker(textStorage.string, paragraphs, types, documentTag) {
+        let mapped: [LoomTextCheckingSession.CheckResult] = textChecker(textStorage.string, paragraphs, types, documentTag).compactMap { result in
             if result.resultType == .spelling {
-                if let caret, result.range.location <= caret, NSMaxRange(result.range) >= caret {
-                    skippedCheckRange = result.range
-                    continue
-                }
-                flag(result.range, .spelling)
-            } else if result.resultType == .grammar {
-                for detail in result.grammarDetails ?? [] {
-                    guard let value = detail["NSGrammarRange"] as? NSValue else { continue }
-                    let local = value.rangeValue
-                    flag(NSRange(location: result.range.location + local.location, length: local.length), .grammar)
-                }
+                return .spelling(result.range)
             }
+            if result.resultType == .grammar {
+                let details = (result.grammarDetails ?? []).compactMap { ($0["NSGrammarRange"] as? NSValue)?.rangeValue }
+                return .grammar(range: result.range, details: details)
+            }
+            return nil
         }
-    }
-
-    private func flag(_ range: NSRange, _ mark: SpellingMark) {
-        let clamped = clamp(range)
-        guard clamped.length > 0 else { return }
-        layoutManager.addTemporaryAttribute(.spellingState, value: mark.rawValue, forCharacterRange: clamped)
+        for flag in textChecking.classifyResults(mapped, activeCaret: caret, textLength: textStorage.length) {
+            layoutManager.addTemporaryAttribute(.spellingState, value: flag.mark.rawValue, forCharacterRange: flag.range)
+        }
     }
 
     func spellingMarkPaint() -> [LoomContextPaint] {
@@ -124,56 +105,68 @@ extension LoomTextKitEditor {
             let piece = NSIntersectionRange(line.glyphs, glyphs)
             guard piece.length > 0 else { continue }
             let bounds = layoutManager.boundingRect(forGlyphRange: piece, in: textContainer)
-            let baseline = line.rect.minY + layoutManager.location(forGlyphAt: piece.location).y
-            let y = min(baseline + 2, line.rect.maxY - 2.5) + textOriginY
-            var x = bounds.minX + textInset.width
-            while x + 2.5 <= bounds.maxX + textInset.width {
-                path.addEllipse(in: CGRect(x: x, y: y, width: 2.5, height: 2.5))
-                x += 4
+            let rects = LoomTextCheckingSession.underlineDotRects(
+                lineMinY: Double(line.rect.minY),
+                lineMaxY: Double(line.rect.maxY),
+                baselineOffsetY: Double(layoutManager.location(forGlyphAt: piece.location).y),
+                boundsMinX: Double(bounds.minX),
+                boundsMaxX: Double(bounds.maxX),
+                insetX: Double(textInset.width),
+                originY: Double(textOriginY)
+            )
+            for rect in rects {
+                path.addEllipse(in: CGRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height))
             }
         }
     }
 
     func substituteAfterTyping(_ typed: String) {
-        guard composition == nil, selection.length == 0, let last = typed.unicodeScalars.last else { return }
-        let boundary = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).contains(last) && typed != "'" && typed != "\""
+        guard composition == nil, selection.length == 0 else { return }
+        let kinds = LoomTextCheckingSession.typingSubstitutionKinds(
+            for: typed,
+            settings: .init(
+                quote: isAutomaticQuoteSubstitutionEnabled,
+                dash: isAutomaticDashSubstitutionEnabled,
+                correction: isAutomaticSpellingCorrectionEnabled,
+                replacement: isAutomaticTextReplacementEnabled
+            )
+        )
+        guard !kinds.isEmpty else { return }
         var types: NSTextCheckingTypes = 0
-        if isAutomaticQuoteSubstitutionEnabled, typed == "\"" || typed == "'" { types |= NSTextCheckingResult.CheckingType.quote.rawValue }
-        if isAutomaticDashSubstitutionEnabled { types |= NSTextCheckingResult.CheckingType.dash.rawValue }
-        if boundary, isAutomaticSpellingCorrectionEnabled { types |= NSTextCheckingResult.CheckingType.correction.rawValue }
-        if boundary, isAutomaticTextReplacementEnabled { types |= NSTextCheckingResult.CheckingType.replacement.rawValue }
-        guard types != 0 else { return }
+        if kinds.contains(.quote) { types |= NSTextCheckingResult.CheckingType.quote.rawValue }
+        if kinds.contains(.dash) { types |= NSTextCheckingResult.CheckingType.dash.rawValue }
+        if kinds.contains(.correction) { types |= NSTextCheckingResult.CheckingType.correction.rawValue }
+        if kinds.contains(.replacement) { types |= NSTextCheckingResult.CheckingType.replacement.rawValue }
         let caret = selection.location
         let typedLength = (typed as NSString).length
         let text = textStorage.string as NSString
         let paragraph = text.paragraphRange(for: NSRange(location: max(0, caret - 1), length: 0))
         let checked = NSRange(location: paragraph.location, length: caret - paragraph.location)
         guard checked.length > 0 else { return }
-        var accepted: [(NSRange, String)] = []
-        for result in textChecker(textStorage.string, checked, types, documentTag) {
-            guard let replacement = result.replacementString else { continue }
-            let range = result.range
+        let candidates: [LoomTextCheckingSession.SubstitutionCandidate] = textChecker(textStorage.string, checked, types, documentTag).compactMap { result in
+            guard let replacement = result.replacementString else { return nil }
+            let kind: LoomTextCheckingSession.SubstitutionKind
             switch result.resultType {
-            case .quote:
-                guard range.location <= caret - 1, NSMaxRange(range) >= caret else { continue }
-            case .dash:
-                guard NSMaxRange(range) >= caret - typedLength else { continue }
-            case .correction, .replacement:
-                guard NSMaxRange(range) == caret - typedLength else { continue }
-            default:
-                continue
+            case .quote: kind = .quote
+            case .dash: kind = .dash
+            case .correction: kind = .correction
+            case .replacement: kind = .replacement
+            default: return nil
             }
-            if accepted.contains(where: { NSIntersectionRange($0.0, range).length > 0 }) { continue }
-            accepted.append((range, replacement))
+            return LoomTextCheckingSession.SubstitutionCandidate(kind: kind, range: result.range, replacement: replacement)
         }
-        var position = caret
-        for (range, replacement) in accepted.sorted(by: { $0.0.location > $1.0.location }) {
-            let attributes = textStorage.attributes(at: min(range.location, textStorage.length - 1), effectiveRange: nil)
-            let text = NSAttributedString(string: replacement, attributes: attributes)
-            guard edit(.other, replacing: range, with: text, checks: true) else { continue }
-            if NSMaxRange(range) <= position { position += text.length - range.length }
+        let planned = LoomTextCheckingSession.planSubstitutions(candidates, caret: caret, typedLength: typedLength)
+        var applied: [LoomTextCheckingSession.AppliedSubstitution] = []
+        for candidate in planned {
+            let attributes = textStorage.attributes(at: min(candidate.range.location, textStorage.length - 1), effectiveRange: nil)
+            let text = NSAttributedString(string: candidate.replacement, attributes: attributes)
+            guard edit(.other, replacing: candidate.range, with: text, checks: true) else { continue }
+            applied.append(LoomTextCheckingSession.AppliedSubstitution(range: candidate.range, replacementLength: text.length))
         }
-        if !accepted.isEmpty { setSelection(NSRange(location: min(position, textStorage.length), length: 0), user: false) }
+        if !planned.isEmpty {
+            let nextCaret = LoomTextCheckingSession.adjustedCaret(from: caret, applied: applied, finalTextLength: textStorage.length)
+            setSelection(NSRange(location: nextCaret, length: 0), user: false)
+        }
     }
 
     func misspelledRange(at index: Int) -> NSRange? {
@@ -247,7 +240,7 @@ extension LoomTextKitEditor {
     @objc func toggleAutomaticTextReplacement(_ sender: Any?) { _ = performTextCheckingCommand("toggleAutomaticTextReplacement:", sender: sender) }
 
     @objc func applySpellingGuess(_ sender: Any?) {
-        guard let choice = (sender as? NSMenuItem)?.representedObject as? SpellingChoice, let replacement = choice.replacement,
+        guard let choice = (sender as? NSMenuItem)?.representedObject as? TextEditorSpellingChoice, let replacement = choice.replacement,
               NSMaxRange(choice.range) <= textStorage.length,
               (textStorage.string as NSString).substring(with: choice.range) == choice.word else { return }
         let attributes = textStorage.attributes(at: choice.range.location, effectiveRange: nil)
@@ -274,7 +267,7 @@ extension LoomTextKitEditor {
     }
 
     private func chosenWord(_ sender: Any?) -> String? {
-        if let choice = (sender as? NSMenuItem)?.representedObject as? SpellingChoice { return choice.word }
+        if let choice = (sender as? NSMenuItem)?.representedObject as? TextEditorSpellingChoice { return choice.word }
         guard selection.length > 0 else { return nil }
         return (textStorage.string as NSString).substring(with: selection)
     }
@@ -282,15 +275,14 @@ extension LoomTextKitEditor {
     func selectNextMisspelling() -> Bool {
         let length = textStorage.length
         guard length > 0 else { return false }
-        let start = NSMaxRange(selection)
         let results = textChecker(textStorage.string, NSRange(location: 0, length: length), NSTextCheckingResult.CheckingType.spelling.rawValue, documentTag)
             .filter { $0.resultType == .spelling }
-        guard let next = results.first(where: { $0.range.location >= start }) ?? results.first else {
+        guard let next = LoomTextCheckingSession.nextMisspelling(in: results.map(\.range), after: selection) else {
             NSSpellChecker.shared.updateSpellingPanel(withMisspelledWord: "")
             return false
         }
-        select(next.range)
-        NSSpellChecker.shared.updateSpellingPanel(withMisspelledWord: (textStorage.string as NSString).substring(with: next.range))
+        select(next)
+        NSSpellChecker.shared.updateSpellingPanel(withMisspelledWord: (textStorage.string as NSString).substring(with: next))
         return true
     }
 }
@@ -306,14 +298,7 @@ extension LoomTextKitEditor: NSTextStorageDelegate {
         if alignsParagraphsByWritingDirection, charactersChanged || editedMask.contains(.editedAttributes) { alignParagraphs(around: editedRange) }
         onProcessEditing?(editedMask, editedRange, delta)
         guard charactersChanged else { return }
-        var range = editedRange
-        if let pending = pendingCheckRange {
-            let shifted = pending.location >= editedRange.location ? NSRange(location: max(0, pending.location + delta), length: pending.length) : pending
-            range = NSUnionRange(shifted, editedRange)
-        }
-        let length = textStorage.length
-        let location = min(range.location, length)
-        pendingCheckRange = NSRange(location: location, length: min(range.length, length - location))
+        textChecking.recordEdit(range: editedRange, delta: delta, textLength: textStorage.length)
     }
 }
 
@@ -455,5 +440,194 @@ extension LoomTextKitEditor {
         let target = line.target(from: head, right: right, text: textStorage.string as NSString)
         if target.upstream { pendingUpstream = true }
         return target.index
+    }
+}
+
+extension LoomTextKitEditor {
+    static let stockMenuTitles: [String: String] = {
+        var titles: [String: String] = [:]
+        func collect(_ menu: NSMenu) {
+            for item in menu.items {
+                if let submenu = item.submenu {
+                    if let first = submenu.items.first(where: { $0.action != nil }), let action = first.action {
+                        titles["menu:" + NSStringFromSelector(action)] = item.title
+                    }
+                    collect(submenu)
+                } else if let action = item.action {
+                    titles[NSStringFromSelector(action)] = titles[NSStringFromSelector(action)] ?? item.title
+                }
+            }
+        }
+        if let menu = NSTextView.defaultMenu { collect(menu) }
+        return titles
+    }()
+
+    static let appKitBundle = Bundle(identifier: "com.apple.AppKit")
+    static var speech: NSSpeechSynthesizer?
+
+    @objc func lookUpInDictionary(_ sender: Any?) {
+        _ = lookUp(sender)
+    }
+
+    static func stockTitle(_ key: String, _ fallback: String) -> String {
+        stockMenuTitles[key] ?? fallback
+    }
+
+    static func lookUpTitle(_ word: String) -> String {
+        let format = appKitBundle?.localizedString(forKey: "Look Up \u{201C}%@\u{201D}", value: "Look Up \u{201C}%@\u{201D}", table: "MenuCommands") ?? "Look Up \u{201C}%@\u{201D}"
+        return String(format: format, word)
+    }
+
+    public func standardMenu(for event: NSEvent?) -> NSMenu {
+        let point = event.flatMap { event in view.map { $0.convert(event.locationInWindow, from: nil) } }
+        let text = textStorage.string as NSString
+        var menu = TextEditorMenu()
+        menu.noGuesses = textCheckingMenuTitles.noGuesses
+        menu.ignoreSpelling = textCheckingMenuTitles.ignoreSpelling
+        menu.learnSpelling = textCheckingMenuTitles.learnSpelling
+        menu.misspelling = point.flatMap { misspelledRange(at: index(at: $0)) }.map {
+            .init(range: $0, word: text.substring(with: $0), guesses: spellingGuesses(textStorage.string, $0, documentTag))
+        }
+        menu.lookUp = lookUpRange(at: point).map {
+            let word = text.substring(with: $0)
+            return .init(range: $0, word: word, title: Self.lookUpTitle(word))
+        }
+        if #available(macOS 13.0, *) { menu.sharesSelection = selection.length > 0 }
+        return nativeMenu(menu.items)
+    }
+
+    private func nativeMenu(_ items: [TextEditorMenuItem], title: String = "") -> NSMenu {
+        let menu = NSMenu(title: title)
+        for item in items { menu.addItem(nativeItem(item)) }
+        return menu
+    }
+
+    private func nativeItem(_ item: TextEditorMenuItem) -> NSMenuItem {
+        switch item {
+        case .separator:
+            return .separator()
+        case .share:
+            guard #available(macOS 13.0, *) else { return .separator() }
+            return NSSharingServicePicker(items: [plainString(in: selection)]).standardShareMenuItem
+        case let .note(title):
+            let note = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            return note
+        case let .command(fallback, action):
+            return commandItem(Self.stockTitle(action, fallback), action)
+        case let .choice(title, action, choice):
+            let command = commandItem(title, action)
+            command.target = self
+            command.representedObject = choice
+            return command
+        case let .submenu(fallback, action, items):
+            let title = Self.stockTitle("menu:" + action, fallback)
+            let submenu = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            submenu.submenu = nativeMenu(items, title: title)
+            return submenu
+        }
+    }
+
+    private func commandItem(_ title: String, _ action: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: NSSelectorFromString(action), keyEquivalent: "")
+        if let state = toggleState(NSSelectorFromString(action)) { item.state = state ? .on : .off }
+        return item
+    }
+
+    func lookUpRange(at point: CGPoint?) -> NSRange? {
+        if selection.length > 0 { return selection }
+        guard let point, textStorage.length > 0 else { return nil }
+        let word = wordRange(at: characterIndex(at: point))
+        guard word.length > 0 else { return nil }
+        let text = (textStorage.string as NSString).substring(with: word)
+        return TextEditorMenuPolicy.isValidLookUpWord(text) ? word : nil
+    }
+
+    func allowsStandardMenuCommand(_ action: Selector) -> Bool? {
+        TextEditorMenuPolicy.allowsCommand(
+            NSStringFromSelector(action),
+            isEditable: isEditable,
+            textLength: textStorage.length,
+            isSpeaking: LoomTextKitEditor.speech?.isSpeaking == true
+        )
+    }
+
+    func performStandardMenuCommand(_ name: String, sender: Any?) -> Bool {
+        if let change = TextEditorCaseChange(rawValue: name) { return changeCase(change) }
+        switch name {
+        case "replaceQuotesInSelection:": return replaceInSelection(NSTextCheckingResult.CheckingType.quote.rawValue)
+        case "replaceDashesInSelection:": return replaceInSelection(NSTextCheckingResult.CheckingType.dash.rawValue)
+        case "replaceTextInSelection:": return replaceInSelection(NSTextCheckingResult.CheckingType.replacement.rawValue)
+        case "orderFrontSubstitutionsPanel:": NSSpellChecker.shared.substitutionsPanel.orderFront(sender)
+        case "startSpeaking:":
+            guard textStorage.length > 0 else { return false }
+            let text = selection.length > 0 ? plainString(in: selection) : textStorage.string
+            let speech = LoomTextKitEditor.speech ?? NSSpeechSynthesizer()
+            LoomTextKitEditor.speech = speech
+            return speech.startSpeaking(text)
+        case "stopSpeaking:": LoomTextKitEditor.speech?.stopSpeaking()
+        case "lookUpInDictionary:": return lookUp(sender)
+        default: return false
+        }
+        return true
+    }
+
+    private func changeCase(_ change: TextEditorCaseChange) -> Bool {
+        guard isEditable else { return false }
+        unmark()
+        let range = selection.length > 0 ? selection : wordRange(at: head)
+        guard range.length > 0 else { return false }
+        let original = textStorage.attributedSubstring(from: range)
+        let result = change.apply(to: original)
+        guard result.string != original.string else { return true }
+        guard edit(.other, replacing: range, with: result, checks: true) else { return false }
+        setSelection(NSRange(location: range.location, length: result.length), user: false)
+        return true
+    }
+
+    func replaceInSelection(_ types: NSTextCheckingTypes) -> Bool {
+        guard isEditable, textStorage.length > 0 else { return false }
+        unmark()
+        let initialSelection = selection
+        let range = initialSelection.length > 0 ? initialSelection : NSRange(location: 0, length: textStorage.length)
+        let matches = textChecker(textStorage.string, range, types, documentTag)
+        let order = TextEditorMenuPolicy.sortedReplacementIndices(ranges: matches.map(\.range), inside: range)
+        let results = order.compactMap { index -> (NSRange, String)? in
+            let result = matches[index]
+            guard let replacement = result.replacementString else { return nil }
+            return (result.range, replacement)
+        }
+        guard !results.isEmpty else { return true }
+        var appliedEdits: [TextEditorMenuPolicy.ReplacementEdit] = []
+        let applied = editAsOneStep {
+            var changed = false
+            for (target, replacement) in results {
+                let attributes = textStorage.attributes(at: target.location, effectiveRange: nil)
+                if edit(.other, replacing: target, with: NSAttributedString(string: replacement, attributes: attributes), checks: true) {
+                    appliedEdits.append(.init(range: target, replacementLength: (replacement as NSString).length))
+                    changed = true
+                }
+            }
+            return changed
+        }
+        if applied {
+            let next = TextEditorMenuPolicy.adjustedSelection(initial: initialSelection, scope: range, applied: appliedEdits)
+            setSelection(next.range, user: false)
+            if next.updatesTypingAttributes { updateTypingAttributes() }
+        }
+        return true
+    }
+
+    func lookUp(_ sender: Any?) -> Bool {
+        guard let view else { return false }
+        let range = ((sender as? NSMenuItem)?.representedObject as? TextEditorSpellingChoice)?.range ?? (selection.length > 0 ? selection : wordRange(at: head))
+        guard range.length > 0, NSMaxRange(range) <= textStorage.length else { return false }
+        layoutManager.ensureLayout(for: textContainer)
+        let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
+        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let location = layoutManager.location(forGlyphAt: glyph)
+        let baseline = CGPoint(x: line.minX + location.x + textInset.width, y: line.minY + location.y + textOriginY)
+        view.showDefinition(for: textStorage.attributedSubstring(from: range), at: baseline)
+        return true
     }
 }
