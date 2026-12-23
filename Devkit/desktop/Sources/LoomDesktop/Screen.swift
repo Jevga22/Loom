@@ -3,7 +3,7 @@ import Foundation
 import LoomCompiler
 import LoomCore
 
-final class Screen: LoomRuntimeDelegate {
+final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private lazy var session = open()
     private lazy var focusedFieldSlot = document.slot(named: "$focusedField")
     private let document: Document
@@ -59,6 +59,9 @@ final class Screen: LoomRuntimeDelegate {
     private var pageSettles: [ObjectIdentifier: () -> Void] = [:]
     private var swipePress = false
     private var shown = false
+    private var drawing = false
+    private(set) var scale = 1.0
+    let themeListeners = ThemeListeners()
     struct Described: Hashable { let id: UInt64, part: UInt32 }
     var described: [Described: Access.Node] = [:]
     private let loadMore = LoomLoadMoreTracker()
@@ -153,6 +156,7 @@ final class Screen: LoomRuntimeDelegate {
         palette.apply(tokens: [document.meta["tokens"], state])
         type.palette = palette
         background = shade == "clear" ? palette.ink(.token("background"), "background") : palette.ink(shade.flatMap { ColorRef(string: $0) }, "background")
+        themeListeners.notify()
     }
 
     private func open() -> LoomLayoutSession {
@@ -175,12 +179,24 @@ final class Screen: LoomRuntimeDelegate {
     }
 
     func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) { loom_host_redraw() }
+
+    func loomFrames(maxFps: Double, _ tick: @escaping (Double) -> Void) -> () -> Void {
+        loom_host_redraw()
+        return clock.frames(maxFps: maxFps, since: drawing ? clock.frameTime : nil, tick)
+    }
+
     func loomRuntimeWillScheduleActions(_ runtime: LoomRuntime) {}
 
     func frame(_ size: CGSize, scale: Double, time: Double, on canvas: Canvas = Canvas()) {
         if size != self.size || !shown { resized?(size) }
         self.size = size
         shown = true
+        drawing = true
+        defer { drawing = false }
+        if scale != self.scale {
+            self.scale = scale
+            themeListeners.notify()
+        }
         nested = [:]
         painter.embed = embedded.map { find in { [weak self] name, canvas, rect, radii in
             guard let self, let child = find(name) else { return false }
@@ -246,7 +262,10 @@ final class Screen: LoomRuntimeDelegate {
             }
         }
         let tokens = document.meta["tokensState"]?.asString.flatMap { runtime.value(of: $0) }
-        if tokens != tokenState { dress(tokens) }
+        if tokens != tokenState {
+            dress(tokens)
+            if !themeListeners.isEmpty { root = session.layout(in: size) }
+        }
         let swiping = painter.swipes.update(root: root)
         if parent == nil {
             GlassHost.size = size

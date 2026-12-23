@@ -845,7 +845,7 @@ public enum LoomStandardLibrary {
             #if canImport(AppKit) && canImport(CoreText)
             return .bool(LoomTextMeasure.rightToLeft(args.first?.text ?? ""))
             #else
-            return .bool(false)
+            return .bool(LoomTextDirection.isRightToLeft(args.first?.text ?? ""))
             #endif
         }
         l.implement("text.font") { args in

@@ -1,0 +1,67 @@
+@testable import LoomDesktop
+import LoomCompiler
+import LoomCore
+import XCTest
+
+final class ThemeReaderTests: XCTestCase {
+    private let size = CGSize(width: 200, height: 100), point = CGPoint(x: 50, y: 50)
+
+    private func open(_ source: String) throws -> Screen {
+        try Screen(document: try LoomCompiler.compile(source), title: "", size: size, state: [:])
+    }
+
+    private func numbers(_ value: Value?) -> [Double]? { value?.asList?.compactMap(\.asDouble) }
+
+    private func numbers(_ ink: Ink) -> [Double] { [ink.r, ink.g, ink.b, ink.a] }
+
+    func testComponentsAndKeyFollowTheTheme() throws {
+        let screen = try open("""
+        import theme
+        state ink = nil from theme.components(.text)
+        state pair = nil from theme.components([.accent, "#ff000080", "nosuchtoken"])
+        state key = 0 from theme.key()
+        Text(str(key))
+        """)
+        screen.frame(size, scale: 1, time: 0)
+        XCTAssertEqual(numbers(screen.runtime.value(of: "ink")), [0, 0, 0, 1])
+        let pair = try XCTUnwrap(screen.runtime.value(of: "pair")?.asList)
+        XCTAssertEqual(pair.count, 3)
+        XCTAssertEqual(numbers(pair.first), numbers(screen.ink("accent")))
+        XCTAssertEqual(numbers(pair.dropFirst().first), [1, 0, 0, 128.0 / 255])
+        XCTAssertEqual(pair.last, .null)
+        let light = try XCTUnwrap(screen.runtime.value(of: "key")?.asInt)
+        screen.repaint(dark: true)
+        screen.frame(size, scale: 1, time: 1)
+        XCTAssertEqual(numbers(screen.runtime.value(of: "ink")), [1, 1, 1, 1])
+        XCTAssertEqual(numbers(screen.runtime.value(of: "pair")?.asList?.first), numbers(screen.ink("accent")))
+        XCTAssertNotEqual(screen.runtime.value(of: "key")?.asInt, light)
+        screen.repaint(dark: false)
+        screen.frame(size, scale: 1, time: 2)
+        XCTAssertEqual(screen.runtime.value(of: "key")?.asInt, light)
+    }
+
+    func testComponentsIncludeTheTokensOfTheDocument() throws {
+        let screen = try open("""
+        import theme
+        meta tokens = ["card": "accent"]
+        meta tokensState = "t"
+        state t = ["card": "#ff0000"]
+        state card = nil from theme.components(.card)
+        Rect().fillWidth().fillHeight().onTap { t = ["card": "#0000ff"] }
+        """)
+        screen.frame(size, scale: 1, time: 0)
+        XCTAssertEqual(numbers(screen.runtime.value(of: "card")), [1, 0, 0, 1])
+        screen.down(point, button: 0, clicks: 1, modifiers: 0)
+        screen.up(point, button: 0, clicks: 1, modifiers: 0)
+        screen.frame(size, scale: 1, time: 1)
+        XCTAssertEqual(numbers(screen.runtime.value(of: "card")), [0, 0, 1, 1])
+    }
+
+    func testScaleFollowsTheWindow() throws {
+        let screen = try open("import theme\nstate scale = 0 from theme.scale()\nText(str(scale))")
+        screen.frame(size, scale: 1.5, time: 0)
+        XCTAssertEqual(screen.runtime.value(of: "scale")?.asDouble, 1.5)
+        screen.frame(size, scale: 2, time: 1)
+        XCTAssertEqual(screen.runtime.value(of: "scale")?.asDouble, 2)
+    }
+}

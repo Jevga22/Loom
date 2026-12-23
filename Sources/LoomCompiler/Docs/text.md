@@ -176,7 +176,7 @@ quotes and spoilers take the size the rendered box has and the line height comes
 
 ### text.rightToLeft
 
-`text.rightToLeft(string)` is whether CoreText lays the string out right to left (its first glyph run, default font, natural direction), so a document mirrors an inset or an alignment for a localized label itself: `.margin(leading: x + (text.rightToLeft(l10n("PeerInfo.ShowMoreText")) ? 0 : 10))`. False for empty text and past 4096 UTF-16 units.
+`text.rightToLeft(string)` is whether CoreText lays the string out right to left (its first glyph run, default font, natural direction), so a document mirrors an inset or an alignment for a localized label itself: `.margin(leading: x + (text.rightToLeft(l10n("PeerInfo.ShowMoreText")) ? 0 : 10))`. False for empty text and past 4096 UTF-16 units. On Linux and Windows the first letter decides, so digits and punctuation before it are skipped.
 
 ### text.size
 

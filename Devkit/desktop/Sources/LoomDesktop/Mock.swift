@@ -73,6 +73,7 @@ final class Clock {
 
     var uptime: () -> Double = { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
     private var advanced = 0.0
+    var frameTime: Double { advanced }
     private var advancedAt: Double?
     var now: Double { advanced + (advancedAt.map { uptime() - $0 } ?? 0) }
     private var entries: [Entry] = []
@@ -114,6 +115,36 @@ final class Clock {
         return {
             stopped = true
             cancel()
+        }
+    }
+
+    private final class Ticks {
+        static let earliestShareOfPeriod = 0.9
+        let period: Double
+        let tick: (Double) -> Void
+        var last: Double?
+        var cancel: () -> Void = {}
+
+        init(_ maxFps: Double, since start: Double?, _ tick: @escaping (Double) -> Void) {
+            period = maxFps.isFinite && maxFps > 0 ? Self.earliestShareOfPeriod / maxFps : 0
+            last = start
+            self.tick = tick
+        }
+    }
+
+    func frames(maxFps: Double, since start: Double?, _ tick: @escaping (Double) -> Void) -> () -> Void {
+        let ticks = Ticks(maxFps, since: start, tick)
+        scheduleNext(ticks)
+        return { ticks.cancel() }
+    }
+
+    private func scheduleNext(_ ticks: Ticks) {
+        ticks.cancel = schedule(ticks.period) { [weak self] in
+            guard let self else { return }
+            let passed = ticks.last.map { self.advanced - $0 } ?? 0
+            ticks.last = self.advanced
+            self.scheduleNext(ticks)
+            ticks.tick(passed)
         }
     }
 }
