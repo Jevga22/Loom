@@ -348,7 +348,8 @@ public enum LoomCompletion {
 
     private static func dotCompletions(source: String, ns: NSString, range: NSRange, partial: String, scope: DocumentSymbols.CursorScope, afterAwait: Bool, symbols: DocumentSymbols, index: LoomCompletionIndex, data: LoomCompletionData) -> [LoomCompletionItem] {
         let dotPos = range.location - 1
-        let chain = dottedChainBefore(ns, dotPos)
+        let receiverEnd = isOptionalMemberDot(ns, dotPos) ? dotPos - 1 : dotPos
+        let chain = dottedChainBefore(ns, receiverEnd)
 
         if let root = chain.first {
             if let lib = index.librariesByName[root] {
@@ -378,7 +379,7 @@ public enum LoomCompletion {
             }
         }
 
-        if let prev = previousNonSpace(ns, dotPos), ["(", ":", ",", "=", "?", "[", "{"].contains(prev) {
+        if let prev = previousNonSpace(ns, receiverEnd), ["(", ":", ",", "=", "?", "[", "{"].contains(prev) {
             return leadingDotCompletions(ns: ns, dotPos: dotPos, partial: partial, symbols: symbols, index: index) {
                 typedMembers(source, replacing: range, data: data, tokens: symbols.tokens)
             }
@@ -398,8 +399,8 @@ public enum LoomCompletion {
             return valueDotCompletions(partial: partial, scope: scope, index: index)
         }
 
-        if let prev = previousNonSpace(ns, dotPos), prev == "}" || prev == ")" {
-            if let callName = receiverCallName(ns, closingAt: dotPos - 1) {
+        if let prev = previousNonSpace(ns, receiverEnd), prev == "}" || prev == ")" {
+            if let callName = receiverCallName(ns, closingAt: receiverEnd - 1) {
                 if callName == "for" || callName == "ForEach" {
                     let onMove = index.modifiers.filter { $0.item.label == "onMove" }
                     return LoomCompletionIndex.rank(onMove, partial: partial)
@@ -729,6 +730,11 @@ public enum LoomCompletion {
         var s = dot
         while s > 0, let scalar = Unicode.Scalar(ns.character(at: s - 1)), isIdentScalar(scalar) { s -= 1 }
         return ns.substring(with: NSRange(location: s, length: max(0, dot - s)))
+    }
+
+    private static func isOptionalMemberDot(_ ns: NSString, _ dot: Int) -> Bool {
+        guard dot >= 2, ns.character(at: dot - 1) == 63, let scalar = Unicode.Scalar(ns.character(at: dot - 2)) else { return false }
+        return isIdentScalar(scalar) || scalar == ")" || scalar == "]"
     }
 
     static func dottedChainBefore(_ ns: NSString, _ dot: Int) -> [String] {

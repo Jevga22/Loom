@@ -126,6 +126,11 @@ extension LoomEditorView {
         merged.attach = config.attach
         merged.layoutStore = config.layoutStore
         config = merged
+        if editedScenario != nil {
+            editedScenario = try? config.scenarioFile?.resolve(selectedScenarioName)
+            if editedScenario == nil { selectedScenarioName = "Live state" }
+            canvas.previewWidth = editedScenario?.width.map { CGFloat($0) }
+        }
         var nextContext = next.context
         if config.themes.indices.contains(selectedThemeIndex) { nextContext.theme = config.themes[selectedThemeIndex].theme }
         context = nextContext

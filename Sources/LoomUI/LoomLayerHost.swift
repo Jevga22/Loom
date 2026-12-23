@@ -1,17 +1,9 @@
-import AppKit
+import Foundation
 import LoomCore
-
-final class LoomLayerHostRootLayer: CALayer {
-    weak var host: LoomLayerHost?
-
-    override func layoutSublayers() {
-        super.layoutSublayers()
-        host?.rootLayerDidLayout()
-    }
-}
+import LoomCoreAnimationCA
 
 public final class LoomLayerHost: LoomRuntimeDelegate {
-    public let layer: CALayer
+    public let layer: LoomLayerHostRootLayer
     public private(set) var runtime: LoomRuntime
     public var textSystem: TextSystem { pipeline.textSystem }
     public var layoutEngine: LayoutEngine { pipeline.layoutEngine }
@@ -23,14 +15,12 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
     public var structuralAnimation: Double = 0
 
     let pipeline: LoomPipeline
-    let content = CALayer()
-    private var foregroundLayer: CALayer?
+    let content = LoomPlaneLayer.make()
     weak var foregroundSlot: LoomLayerHostSlot?
     var renderer: Renderer { pipeline.renderer }
     private var appliedTheme: LoomTheme
     private var requestedTheme: LoomTheme
-    private var appliedTokenState: Value?
-    private let tokensSlot: String?
+    private var tokens: LoomDocumentTokenState
     private var cycle = LoomHostedDocumentCycle()
     private var committed: Bool { cycle.isCommitted }
 
@@ -41,14 +31,11 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
         let root = LoomLayerHostRootLayer()
         layer = root
         requestedTheme = theme
-        let tokenSlot = document.meta["tokensState"]?.asString
-        let tokenState = tokenSlot.flatMap { slot in initialState[slot] ?? document.state.first { $0.name == slot }?.initial }
-        tokensSlot = tokenSlot
-        appliedTokenState = tokenState
-        let theme = theme.applyingDocumentTokens(document.meta, state: tokenState)
+        tokens = LoomDocumentTokenState(document: document, initialState: initialState)
+        let theme = theme.applyingDocumentTokens(document.meta, state: tokens.value)
         appliedTheme = theme
         let pipeline = LoomPipeline(document: document, theme: theme, renderer: Renderer(theme: theme, root: content), trust: trust, images: images, hostedLayers: layers,
-                                    hostTextRegistry: hostTextRegistry, fractionalFrames: false, scale: scale ?? NSScreen.main?.backingScaleFactor ?? 2,
+                                    hostTextRegistry: hostTextRegistry, fractionalFrames: false, scale: scale ?? LoomMainScreen.scale ?? 2,
                                     pagers: false)
         self.pipeline = pipeline
         runtime = LoomRuntime(document: document, environment: environment, initialState: LoomAccessibilityDisplay.seeded(initialState, for: document), lazy: false, libraries: libraries, trust: trust,
@@ -101,10 +88,7 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
         get { layer.bounds.size }
         set {
             guard layer.bounds.size != newValue else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.bounds = CGRect(origin: .zero, size: newValue)
-            CATransaction.commit()
+            LoomLayerTransaction.still { layer.bounds = CGRect(origin: .zero, size: newValue) }
             refresh()
         }
     }
@@ -156,27 +140,16 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
         }
     }
 
-    public weak var mediaVisibilityView: NSView? {
+    public weak var mediaVisibilityView: LoomHost? {
         didSet {
             guard mediaVisibilityView !== oldValue else { return }
-            renderer.mediaVisibilityView = mediaVisibilityView
+            renderer.mediaVisibilityView = mediaVisibilityView?.appKitView
             renderer.rehostMedia(under: content)
         }
     }
 
     public var playsMedia = false {
         didSet { if playsMedia != oldValue { syncPlayback() } }
-    }
-
-    public var foreground: CALayer {
-        if let foregroundLayer { return foregroundLayer }
-        let plane = LoomPlaneLayer.make()
-        plane.anchorPoint = .zero
-        foregroundLayer = plane
-        renderer.raisedClipsToRoot = false
-        renderer.raisedHost = { [weak plane] in plane }
-        rebuild()
-        return plane
     }
 
     public var hasPendingUpdate: Bool { cycle.isScheduled || runtime.hasPendingChanges }
@@ -250,7 +223,7 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
         if runtime.readsImageSizes { runtime.refreshEnvironment() }
     }
 
-    private func rebuild() {
+    func rebuild() {
         guard committed else { return }
         renderer.detach(runtime.root)
         LoomPipeline.touchSubtree(runtime.root)
@@ -260,8 +233,8 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
 
     private func applyTheme(_ requested: LoomTheme) {
         requestedTheme = requested
-        appliedTokenState = tokensSlot.flatMap { runtime.value(of: $0) }
-        let next = requested.applyingDocumentTokens(runtime.document.meta, state: appliedTokenState)
+        tokens.read(from: runtime)
+        let next = requested.applyingDocumentTokens(runtime.document.meta, state: tokens.value)
         let old = appliedTheme
         if let environment = runtime.environment as? ContextEnvironment {
             environment.theme = next
@@ -276,10 +249,9 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
         }
         switch LoomThemeChange(from: old, to: next).step(sameIdentity: next.identity == old.identity) {
         case .recolor, .redraw:
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+            LoomLayerTransaction.begin(animated: false)
             let result = pipeline.recolor(next, root: runtime.root)
-            CATransaction.commit()
+            LoomLayerTransaction.commit()
             if result.reshaped > 0 { update(force: true) }
         case let .rebuild(keepsLayout):
             pipeline.retheme(next, runtime: runtime, keepsLayout: keepsLayout)
@@ -297,9 +269,7 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
 
     func update(force requestedForce: Bool) {
         guard !cycle.isUpdating else { return }
-        if let slot = tokensSlot, runtime.value(of: slot) != appliedTokenState {
-            applyTheme(requestedTheme)
-        }
+        if tokens.isStale(in: runtime) { applyTheme(requestedTheme) }
         let force = cycle.begin(force: requestedForce)
         defer { cycle.end() }
         let result = runtime.flush()
@@ -309,10 +279,7 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
         if sizesToFit {
             size = measured
             if layer.bounds.size != size {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                layer.bounds = CGRect(origin: .zero, size: size)
-                CATransaction.commit()
+                LoomLayerTransaction.still { layer.bounds = CGRect(origin: .zero, size: size) }
             }
         } else {
             size = layer.bounds.size
@@ -336,30 +303,4 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
         if changedIntrinsic { onIntrinsicSizeChange?(measured) }
         onUpdate?()
     }
-}
-
-open class LoomDocumentLayer: CALayer {
-    public var host: LoomLayerHost? {
-        didSet {
-            if host === oldValue { return }
-            oldValue?.layer.removeFromSuperlayer()
-            if let host {
-                host.scale = contentsScale
-                addSublayer(host.layer)
-            }
-        }
-    }
-
-    open override var contentsScale: CGFloat {
-        didSet { host?.scale = contentsScale }
-    }
-
-    public override func display() {}
-
-    public override func draw(in context: CGContext) {
-        guard let host else { return }
-        LoomLayerSnapshot.render(host, in: context)
-    }
-
-    public override class func defaultAction(forKey event: String) -> CAAction? { NSNull() }
 }

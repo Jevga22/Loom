@@ -230,6 +230,18 @@ struct RadialSpin: Equatable {
     }
 }
 
+struct RadialSpinState {
+    enum Change: Equatable { case keep, stop, turn(RadialSpin) }
+
+    private(set) var shown: RadialSpin?
+
+    mutating func change(to next: RadialSpin?, isTurning: Bool) -> Change {
+        guard next != shown || next != nil && !isTurning else { return .keep }
+        shown = next
+        return next.map { .turn($0) } ?? .stop
+    }
+}
+
 enum RadialRingPicture: Equatable {
     case arc(RadialRingKey, opacity: CGFloat)
     case cut(RadialRingKey)

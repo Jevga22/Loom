@@ -29,6 +29,8 @@ extension Desktop {
         LoomStandardLibrary.reduceMotionSource = (
             current: { Platform.current.accessibility.reduceMotion },
             observe: { Platform.current.accessibility.observeDisplayOptions($0).cancel })
+        SystemDisplay.follow(reduceTransparency: { Platform.current.accessibility.reduceTransparency },
+                             observe: { Platform.current.accessibility.observeDisplayOptions($0).cancel })
     }
     #endif
 
@@ -66,6 +68,7 @@ do {
     Log.verbose = options.verbose
     #if os(macOS)
     ReducedMotion.install()
+    if options.followsSystem { ReducedMotion.followTransparency() }
     #endif
     GlassSetting.requested = options.glass
     #if LOOM_PLATFORM_SERVICES && (os(Linux) || os(Windows))
@@ -84,6 +87,7 @@ do {
         Desktop.displays = Platform.current.screens.observeParameters { Log.warn("displays changed: " + describe()) }
         #if os(Windows)
         Desktop.network = Platform.current.network.observePath(on: .main) { Log.warn("network: connected \($0.isConnected), metered \($0.isMetered)") }
+        #endif
         let application = Platform.current.application, accessibility = Platform.current.accessibility
         func report() {
             let accent = application.accentColor.map { color in
@@ -94,7 +98,6 @@ do {
         }
         report()
         Desktop.settings = [application.observeAppearance(report), accessibility.observeDisplayOptions(report)]
-        #endif
     }
     #endif
     #if os(Windows) && LOOM_PLATFORM_SERVICES

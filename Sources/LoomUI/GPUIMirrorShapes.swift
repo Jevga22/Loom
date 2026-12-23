@@ -193,6 +193,7 @@ private func replicaSample(_ layer: CALayer, time: Double, delay: Double) -> CAL
     } else if base is CAReplicatorLayer { return nil }
     else { sample = CALayer() }
     sample.anchorPoint = base.anchorPoint
+    sample.zPosition = base.zPosition
     sample.transform = base.transform
     sample.sublayerTransform = base.sublayerTransform
     sample.opacity = base.opacity

@@ -1,5 +1,6 @@
 use location::LoomLocation;
 use safer_ffi::prelude::*;
+use settings::LoomPortalAppearance;
 use std::{
     collections::HashMap,
     num::NonZeroU32,
@@ -13,6 +14,7 @@ use zbus::{
 };
 
 mod location;
+mod settings;
 
 const BUS: &str = "org.freedesktop.DBus";
 const SERVICE: &str = "org.freedesktop.portal.Desktop";
@@ -32,13 +34,38 @@ const COUNT_LIMIT: usize = 4096;
 
 type Event = extern "C" fn(u32, u32, u32, char_p::Raw);
 type Located = extern "C" fn(char_p::Raw, LoomLocation);
+type Appeared = extern "C" fn(u32, bool, LoomPortalAppearance);
 type Filter = (String, Vec<(u32, String)>);
+
+#[derive(Clone, Copy)]
+enum Reply {
+    Handle(u32),
+    Appearance(u32, Appeared),
+}
+
+impl Reply {
+    fn finish(self, event: Event, message: Option<&Message>) {
+        match self {
+            Self::Handle(id) => {
+                let handle = message
+                    .map(Message::body)
+                    .filter(|body| body.data().len() <= HANDLE_LIMIT)
+                    .and_then(|body| body.deserialize::<OwnedObjectPath>().ok());
+                emit(event, 1, id, handle.is_some() as u32, handle.as_ref().map_or("", |path| path.as_str()));
+            }
+            Self::Appearance(id, appeared) => {
+                let appearance = message.and_then(settings::read);
+                appeared(id, appearance.is_some(), appearance.unwrap_or_default());
+            }
+        }
+    }
+}
 
 struct Portal {
     connection: Connection,
     event: Event,
     owner: String,
-    pending: HashMap<NonZeroU32, u32>,
+    pending: HashMap<NonZeroU32, Reply>,
     options: HashMap<String, Value<'static>>,
     filters: Vec<Filter>,
 }
@@ -87,14 +114,9 @@ fn receive(event: Event, located: Located, message: &Message) {
     let genuine = portal(|p| is_genuine(message.message_type(), sender, &p.owner)) == Some(true);
     match message.message_type() {
         kind @ (Type::MethodReturn | Type::Error) if genuine => {
-            let Some(id) = header.reply_serial().and_then(|serial| portal(|p| p.pending.remove(&serial)).flatten()) else {
-                return;
-            };
-            let body = message.body();
-            let handle = (kind == Type::MethodReturn && body.data().len() <= HANDLE_LIMIT)
-                .then(|| body.deserialize::<OwnedObjectPath>().ok())
-                .flatten();
-            emit(event, 1, id, handle.is_some() as u32, handle.as_ref().map_or("", |path| path.as_str()));
+            if let Some(reply) = header.reply_serial().and_then(|serial| portal(|p| p.pending.remove(&serial)).flatten()) {
+                reply.finish(event, (kind == Type::MethodReturn).then_some(message));
+            }
         }
         Type::Signal => match (header.interface().map(|name| name.as_str()), header.member().map(|name| name.as_str())) {
             (Some(REQUEST), Some("Response")) if genuine => {
@@ -117,14 +139,23 @@ fn receive(event: Event, located: Located, message: &Message) {
                     located(session.as_ref().into(), place);
                 }
             }
+            (Some(settings::INTERFACE), Some("SettingChanged")) if genuine && path == PATH => {
+                if settings::changed(message) {
+                    emit(event, 7, 0, 0, "");
+                }
+            }
             (Some(BUS), Some("NameOwnerChanged")) if sender == BUS => {
                 let Ok((name, old, new)) = message.body().deserialize::<(String, String, String)>() else {
                     return;
                 };
                 if name == SERVICE {
+                    let started = !new.is_empty();
                     portal(|p| p.owner = new);
                     if !old.is_empty() {
                         emit(event, 4, 0, 0, "");
+                    }
+                    if started {
+                        emit(event, 7, 0, 0, "");
                     }
                 }
             }
@@ -141,6 +172,11 @@ fn connect(connection: Connection, event: Event, located: Located) -> zbus::Resu
         format!("type='signal',sender='{SERVICE}',interface='{REQUEST}',member='Response'"),
         format!("type='signal',sender='{SERVICE}',interface='{SESSION}',member='Closed'"),
         format!("type='signal',sender='{SERVICE}',path='{PATH}',interface='{}',member='LocationUpdated'", location::INTERFACE),
+        format!(
+            "type='signal',sender='{SERVICE}',path='{PATH}',interface='{}',member='SettingChanged',arg0='{}'",
+            settings::INTERFACE,
+            settings::NAMESPACE
+        ),
         format!("type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{SERVICE}'"),
     ];
     for rule in &rules {
@@ -230,6 +266,10 @@ pub fn loom_portal_rule(kind: u32, pattern: char_p::Ref<'_>) {
 }
 
 fn call(id: u32, interface: &str, member: &str, body: &(impl serde::Serialize + DynamicType)) {
+    request(Reply::Handle(id), interface, member, body);
+}
+
+fn request(reply: Reply, interface: &str, member: &str, body: &(impl serde::Serialize + DynamicType)) {
     let failed = portal(|p| {
         let message = Message::method_call(PATH, member)
             .and_then(|call| call.destination(SERVICE))
@@ -237,15 +277,20 @@ fn call(id: u32, interface: &str, member: &str, body: &(impl serde::Serialize + 
             .and_then(|call| call.build(body));
         let Ok(message) = message else { return Some(p.event) };
         let serial = message.primary_header().serial_num();
-        p.pending.insert(serial, id);
+        p.pending.insert(serial, reply);
         if p.connection.send(&message).is_ok() {
             return None;
         }
         p.pending.remove(&serial).map(|_| p.event)
     });
     if let Some(Some(event)) = failed {
-        emit(event, 1, id, 0, "");
+        reply.finish(event, None);
     }
+}
+
+#[ffi_export]
+pub fn loom_portal_appearance(id: u32, appeared: extern "C" fn(u32, bool, LoomPortalAppearance)) {
+    request(Reply::Appearance(id, appeared), settings::INTERFACE, "ReadAll", &([settings::NAMESPACE].as_slice(),));
 }
 
 #[ffi_export]

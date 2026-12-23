@@ -3,15 +3,7 @@ import LoomCore
 import XCTest
 
 final class ChartHoverMotionPolicyTests: XCTestCase {
-    func testOffsetPieAndClear() {
-        let rect = CGRect(x: 200, y: 120, width: 100, height: 60)
-        let slices = [ChartPieSlice(seriesIndex: 2, sum: 1, fraction: 1, startAngle: 0, endAngle: 2 * .pi, percentText: "100%")]
-        func change(_ x: CGFloat, from current: Int?) -> ChartMotion.PieHover? {
-            ChartPieHoverPolicy.change(at: CGPoint(x: x, y: 150), plotRect: rect, slices: slices, current: current)
-        }
-        XCTAssertEqual(change(280, from: nil), .init(sliceCount: 1, slice: 0))
-        XCTAssertNil(change(280, from: 0))
-        XCTAssertEqual(change(281, from: 0), .init(sliceCount: 1, slice: nil))
+    func testMotionFollowsTheOptionsAndClearingRedrawsFilledPlots() {
         XCTAssertTrue(ChartPieHoverPolicy.shouldTick(animated: true, reduceMotion: false))
         XCTAssertFalse(ChartPieHoverPolicy.shouldTick(animated: true, reduceMotion: true))
         XCTAssertFalse(ChartPieHoverPolicy.shouldTick(animated: false, reduceMotion: false))

@@ -87,6 +87,23 @@ final class ComponentCallActionScopeTests: XCTestCase {
         XCTAssertEqual(tapped.first?.1, [.int(8), .int(5)])
     }
 
+    func testJointOnComponentCallKeepsTheComponentsOwnJointArguments() throws {
+        let document = try LoomCompiler.compile("""
+        component Box(anchor) { Rect().frame(width: 4, height: 4).body(.dynamic).joint(anchor, kind: .rope) }
+        VStack { Box("a").joint("b").id("box") }
+        """)
+        let runtime = LoomRuntime(document: document)
+        _ = runtime.flush()
+        var box: Element?
+        runtime.root.forEachDescendant { if $0.style.id == "box" { box = $0 } }
+        let joints = try XCTUnwrap(box?.style.joint.asList)
+        let targets = joints.compactMap { joint -> String? in
+            guard case let .record(fields) = joint else { return nil }
+            return fields["to"]?.asString
+        }
+        XCTAssertEqual(targets, ["a", "b"])
+    }
+
     func testTypedLocalsInModuleComponentActionsUseTheirOwnModuleTypes() throws {
         let modules = [
             "./ui.loom": """

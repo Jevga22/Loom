@@ -148,7 +148,7 @@ extension LoomEditorView {
         selectedThemeIndex = index
         context.theme = config.themes[index].theme
         if editedScenario != nil {
-            editedScenario?.theme = index == 0 ? "light" : "dark"
+            editedScenario?.theme = nil
             rebuildScenario()
         } else {
             journal.diagnostics.withRecording { preview?.update(context: context) }

@@ -48,6 +48,19 @@ final class EditorAssistantSupportTests: XCTestCase {
         XCTAssertEqual(changes.count, count, "an invalidated observation stops reporting")
     }
 
+    func testAChosenThemeAppliesWhileAScenarioIsSelected() throws {
+        let (editor, window) = makeEditor {
+            $0.themes = [("Night", .dark), ("Day", .light)]
+            $0.scenarioFile = LoomScenarioFile()
+        }
+        defer { window.close() }
+        editor.selectScenario("default")
+        editor.selectTheme(0)
+        XCTAssertEqual(try XCTUnwrap(editor.preview).theme.isDark, true)
+        editor.selectTheme(1)
+        XCTAssertEqual(try XCTUnwrap(editor.preview).theme.isDark, false)
+    }
+
     func testToolbarChecksUseTheRequestedCompilation() throws {
         let (editor, window) = makeEditor()
         defer { window.close() }
@@ -155,6 +168,25 @@ final class EditorAssistantSupportTests: XCTestCase {
         XCTAssertTrue(editor.pluginPanel === panel)
         editor.setPluginPanel(nil)
         XCTAssertNil(panel.superview)
+    }
+
+    func testReconfiguringDropsTheScenarioOfThePreviousDocument() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data(#"{"scenarios": {"full": {"state": {"count": 5}}}}"#.utf8).write(to: folder.appendingPathComponent("first.mock.json"))
+        let scenarios = try LoomScenarioFile.load(beside: folder.appendingPathComponent("first.loom"))
+        let (editor, window) = makeEditor {
+            $0.source = "state count = 0\nText(str(count))"
+            $0.scenarioFile = scenarios
+        }
+        defer { window.close() }
+        editor.selectScenario("full")
+        XCTAssertEqual(editor.preview?.runtime.value(of: "count"), .int(5))
+        let second = "state name = \"second\"\nText(name)"
+        editor.reconfigure(LoomEditorConfiguration(title: "second", source: second, context: LoomUIContext(theme: .light, localize: { $0 })), source: second)
+        XCTAssertNil(editor.errorText)
+        XCTAssertEqual(editor.preview?.runtime.value(of: "name"), .string("second"))
     }
 
     func testStrictValidationPreventsRenderingAndPlainModeClearsPreview() {

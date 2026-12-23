@@ -41,8 +41,9 @@ public struct LoomMenuEntry {
     public static func purify(_ entries: [LoomMenuEntry]) -> [LoomMenuEntry] {
         var result: [LoomMenuEntry] = []
         result.reserveCapacity(entries.count)
-        for entry in entries {
+        for var entry in entries {
             if entry.separator, result.last?.separator ?? true { continue }
+            entry.submenu = purify(entry.submenu)
             result.append(entry)
         }
         if result.last?.separator == true { result.removeLast() }

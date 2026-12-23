@@ -22,48 +22,35 @@ final class RowSwipe {
     private(set) weak var element: Element?
     let id: String
     let rowSize: CGSize
-    let direction: CGFloat
     var lists: LoomSwipeOptionLists
     var options: [SwipeOption]
     var layout: LoomSwipeLayout
-    var motion = LoomSwipeMotion()
-    var time: Double
-    var samples = LoomSwipeSamples()
+    var run: LoomSwipeRun
     var pressed: Int?
     var aimed = false
     var delivered = false
-    var awaitsUpdate = false
     var refills = false
 
     init(_ e: Element, direction: CGFloat, lists: LoomSwipeOptionLists, options: [SwipeOption], layout: LoomSwipeLayout, time: Double) {
         element = e
         id = e.style.id
         rowSize = e.frame.size
-        (self.direction, self.lists, self.options, self.layout, self.time) = (direction, lists, options, layout, time)
-        motion.configure(layout.parameters(isDestructive: primary?.destructive ?? false))
+        (self.lists, self.options, self.layout) = (lists, options, layout)
+        run = LoomSwipeRun(direction: direction, time: time)
+        configure(animated: false)
     }
+
+    var direction: CGFloat { run.direction }
+    var motion: LoomSwipeMotion { run.motion }
 
     var primary: SwipeOption? { direction > 0 ? options.first : options.last }
-    var filling: Bool { motion.state == .filling }
+    var filling: Bool { run.isFilling }
 
-    func catchUp(to now: Double) {
-        while now - time > 0.000001, !motion.isAtRest {
-            let step = min(1.0 / 120, now - time)
-            motion.advance(by: step)
-            time += step
-        }
-        time = max(time, now)
+    func configure(animated: Bool) {
+        run.configure(layout.parameters(isDestructive: primary?.destructive ?? false), animated: animated)
     }
 
-    func button(at p: CGPoint) -> Int? {
-        let header = layout.header(motion)
-        guard header.strip.contains(p) else { return nil }
-        let local = CGPoint(x: p.x - header.strip.minX, y: p.y)
-        return options.indices.first {
-            let frame = layout.buttonFrame(motion, $0, distance: header.distance)
-            return frame.opacity > 0.1 && frame.scale > 0.3 && frame.slot.contains(local)
-        }
-    }
+    func button(at p: CGPoint) -> Int? { layout.button(at: p, in: motion) }
 }
 
 final class RowSwipes {
@@ -108,9 +95,8 @@ final class RowSwipes {
         let now = clock.now
         guard SwipeOption.drags(fields) else {
             guard let swipe = take(e, fields, direction: dx > 0 ? 1 : -1, now) else { return false }
-            swipe.motion.begin()
-            swipe.samples = LoomSwipeSamples()
-            swipe.samples.add(0, at: now)
+            swipe.run.begin()
+            swipe.run.samples.add(0, at: now)
             swipe.pressed = nil
             swipe.delivered = false
             gesture = .row
@@ -137,10 +123,7 @@ final class RowSwipes {
         switch gesture {
         case .row:
             guard let swipe = open else { return gesture = nil }
-            swipe.catchUp(to: now)
-            swipe.samples.add(swipe.samples.translation + dx, at: now)
-            swipe.motion.change(translation: Double(swipe.samples.translation * swipe.direction), velocity: Double(swipe.samples.velocity(at: now) * swipe.direction),
-                                distanceFromCommitEdge: .greatestFiniteMagnitude, reduceMotion: reducesMotion())
+            _ = swipe.run.drag(to: swipe.run.samples.translation + dx, sampledAt: now, now: now, reduceMotion: reducesMotion())
         case .drag(let e, var samples):
             samples.add(samples.translation + dx, at: now)
             gesture = .drag(e, samples)
@@ -158,9 +141,7 @@ final class RowSwipes {
         switch ended {
         case .row:
             guard let swipe = open else { return }
-            swipe.catchUp(to: now)
-            let translation = Double(swipe.samples.translation * swipe.direction), velocity = Double(swipe.samples.velocity(at: now) * swipe.direction)
-            if swipe.motion.end(translation: translation, velocity: velocity, cancelled: cancelled, animated: !reducesMotion()), let option = swipe.primary { deliver(swipe, option) }
+            if swipe.run.lift(at: swipe.run.samples.translation, sampledAt: now, now: now, cancelled: cancelled, animated: !reducesMotion()), let option = swipe.primary { deliver(swipe, option) }
         case let .drag(e, samples): report(e, samples, cancelled ? "cancelled" : "ended", now)
         case let .view(e, moved):
             guard !cancelled, abs(moved) > 50, !e.style.disabled, let action = e.style.onSwipe else { return }
@@ -179,7 +160,7 @@ final class RowSwipes {
     func press(_ p: CGPoint, inside: Bool) -> Bool {
         lift(cancelled: true)
         guard let swipe = open else { return false }
-        swipe.catchUp(to: clock.now)
+        swipe.run.catchUp(to: clock.now)
         if let index = swipe.button(at: p) {
             swipe.pressed = index
             swipe.aimed = true
@@ -210,28 +191,25 @@ final class RowSwipes {
     }
 
     private func sync(_ swipe: RowSwipe, _ root: Element, _ now: Double) -> Bool {
-        guard let e = swipe.element, e.parent != nil || e === root, e.style.id == swipe.id, e.frame.size == swipe.rowSize, let fields = SwipeOption.fields(e), !SwipeOption.drags(fields) else { return false }
+        guard let e = swipe.element, e.parent != nil || e === root, sequence(first: e, next: \.parent).allSatisfy({ !$0.style.hidden }), e.style.id == swipe.id, e.frame.size == swipe.rowSize, let fields = SwipeOption.fields(e), !SwipeOption.drags(fields) else { return false }
         let lists = LoomSwipeOptionLists(fields)
         if lists != swipe.lists {
             let options = lists.options(direction: swipe.direction, rightToLeft: e.rightToLeft)
             guard options.map(\.group) == swipe.options.map(\.group), options.map(\.destructive) == swipe.options.map(\.destructive) else { return false }
             swipe.lists = lists
             if options != swipe.options {
-                swipe.catchUp(to: now)
+                swipe.run.catchUp(to: now)
                 (swipe.options, swipe.pressed) = (options, nil)
                 swipe.layout = layout(options, swipe.direction, size: swipe.layout.size, pills: fields["style"]?.asString == "pills")
-                swipe.motion.configure(swipe.layout.parameters(isDestructive: swipe.primary?.destructive ?? false))
-                if swipe.motion.state == .open || swipe.motion.state == .settling(open: true) {
-                    swipe.motion.settle(to: swipe.motion.parameters.openDistance, velocity: swipe.motion.body.velocity, animated: !reducesMotion())
-                }
+                swipe.configure(animated: !reducesMotion())
             }
-            if swipe.awaitsUpdate { settle(swipe) }
+            if swipe.run.awaitsUpdate { settle(swipe) }
         }
-        swipe.catchUp(to: now)
+        swipe.run.catchUp(to: now)
         guard swipe.motion.isAtRest else { return true }
         if swipe.filling, !swipe.refills {
             swipe.refills = true
-            clock.schedule(0.3) { [weak self, weak swipe] in
+            clock.schedule(LoomSwipeRun.fillHold) { [weak self, weak swipe] in
                 if let swipe, swipe.filling { self?.settle(swipe) }
             }
         }
@@ -242,9 +220,11 @@ final class RowSwipes {
         if open?.element !== e { shut() }
         if open == nil, let index = closing.firstIndex(where: { $0.element === e }) { open = closing.remove(at: index) }
         if let swipe = open {
-            guard !swipe.filling, !swipe.awaitsUpdate else { return nil }
-            swipe.catchUp(to: now)
-            if abs(swipe.motion.body.value) < 0.1, abs(swipe.motion.body.velocity) < 5, direction != swipe.direction { open = nil }
+            switch swipe.run.resume(toward: direction, at: now) {
+            case .refused: return nil
+            case .ended: open = nil
+            case .continues: break
+            }
         }
         if open == nil {
             let lists = LoomSwipeOptionLists(fields), options = lists.options(direction: direction, rightToLeft: e.rightToLeft)
@@ -272,23 +252,21 @@ final class RowSwipes {
     }
 
     private func settle(_ swipe: RowSwipe) {
-        swipe.catchUp(to: clock.now)
         swipe.pressed = nil
-        swipe.awaitsUpdate = false
-        swipe.motion.settle(to: 0, velocity: swipe.filling ? 0 : swipe.motion.body.velocity, animated: !reducesMotion())
+        swipe.run.close(at: clock.now, animated: !reducesMotion())
         loom_host_redraw()
     }
 
     private func deliver(_ swipe: RowSwipe, _ option: SwipeOption) {
-        guard !swipe.delivered, !swipe.awaitsUpdate, !swipe.filling, let e = swipe.element, let action = e.style.onReveal else { return }
+        guard !swipe.delivered, !swipe.run.awaitsUpdate, !swipe.filling, let e = swipe.element, let action = e.style.onReveal else { return }
         swipe.delivered = true
         if option.fill {
             swipe.refills = false
-            swipe.motion.settle(to: Double(swipe.layout.size.width + 74), velocity: swipe.motion.body.velocity, animated: !reducesMotion(), filling: true)
+            swipe.run.fill(swipe.layout.size.width, at: clock.now, animated: !reducesMotion())
         } else if option.closeOnUpdate {
-            swipe.awaitsUpdate = true
-            clock.schedule(0.5) { [weak self, weak swipe] in
-                if let swipe, swipe.awaitsUpdate { self?.settle(swipe) }
+            swipe.run.awaitUpdate()
+            clock.schedule(LoomSwipeRun.updateTimeout) { [weak self, weak swipe] in
+                if let swipe, swipe.run.awaitsUpdate { self?.settle(swipe) }
             }
         } else {
             settle(swipe)
@@ -334,7 +312,7 @@ extension Painter {
         let layout = swipe.layout, header = layout.header(swipe.motion)
         guard header.distance > 0 else { return }
         canvas.clipping(header.strip, Radii()) { strip in
-            for index in swipe.direction > 0 ? Array(swipe.options.indices.reversed()) : Array(swipe.options.indices) {
+            for index in layout.drawingOrder {
                 let frame = layout.buttonFrame(swipe.motion, index, distance: header.distance)
                 guard frame.opacity > 0 else { continue }
                 let option = swipe.options[index], inside = layout.buttons[index].icon == nil

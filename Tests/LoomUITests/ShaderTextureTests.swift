@@ -40,6 +40,33 @@ final class ShaderTextureTests: XCTestCase {
     }
 
     #if DEBUG || LOOM_TEST_CLOCK
+    @MainActor func testGeneratedTexturesKeepTheirPixelsAcrossRefreshes() throws {
+        guard LoomShaders.shared.device != nil else { throw XCTSkip("Metal device required") }
+        let document = try LoomCompiler.compile("Rect()", trust: .app)
+        let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: 8, height: 8), trust: .app, rendersInitially: false)
+        let clock = try XCTUnwrap(LoomTestAnimationClock(view: view, framesPerSecond: 60))
+        let values: [Float] = [0, -0.0, -2, 0.5, .leastNormalMagnitude, .greatestFiniteMagnitude]
+        let inputs = try XCTUnwrap(LoomMaterialTextures(.list([
+            .record(["values": .list(values.map { .double(Double($0)) }), "width": .int(3), "height": .int(2)]),
+            .record(["noise": .int(7), "width": .int(4), "height": .int(2)])
+        ]), view: view, element: nil, changed: {}))
+        inputs.refresh()
+        let numbers = try XCTUnwrap(inputs.textures[0])
+        let noise = try XCTUnwrap(inputs.textures[1])
+        XCTAssertEqual(numbers.pixelFormat, .r32Float)
+        XCTAssertEqual(noise.pixelFormat, .r8Unorm)
+        var samples = [Float](repeating: 0, count: values.count)
+        numbers.getBytes(&samples, bytesPerRow: 12, from: MTLRegionMake2D(0, 0, 3, 2), mipmapLevel: 0)
+        XCTAssertEqual(samples.map(\.bitPattern), values.map(\.bitPattern))
+        var bytes = [UInt8](repeating: 0, count: 8)
+        noise.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D(0, 0, 4, 2), mipmapLevel: 0)
+        XCTAssertEqual(bytes, [61, 233, 156, 237, 12, 219, 92, 13])
+        clock.advance()
+        inputs.refresh()
+        XCTAssertTrue(inputs.textures[0] === numbers)
+        XCTAssertTrue(inputs.textures[1] === noise)
+    }
+
     @MainActor func testIndependentSamplersLiveSubtreeAndRebinding() throws {
         guard LoomShaders.isAvailable else { throw XCTSkip("Metal device and LoomUI shader library required") }
         var document = try LoomCompiler.compile(#"""

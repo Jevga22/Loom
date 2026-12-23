@@ -21,8 +21,14 @@ final class PaletteTests: XCTestCase {
     }
 
     func testAnHSBMixTakesTheShorterHueArc() throws {
-        XCTAssertEqual(try packed("mixhsb(red,blue,0.5)"), 0xce18_ffff)
-        XCTAssertEqual(try packed("mix(red,blue,0.25)"), 0xbf4b_64ff)
+        XCTAssertEqual(try packed("mixhsb(red,blue,0.5)"), 0xda45_ffff)
+    }
+
+    func testColoursBlendInTheGenericRGBSpaceOfMacOS() throws {
+        XCTAssertEqual(try packed("mix(red,blue,0.25)"), 0xcd48_6fff)
+        XCTAssertEqual(try packed("mix(black,white,0.5)"), 0x9292_92ff)
+        XCTAssertEqual(try packed("mix(white,white,0.5)"), 0xffff_ffff)
+        XCTAssertNil(try packed("mix(red,nope,0.5)"))
     }
 
     func testTokensResolveAgainstTheThemeAndLaterLayersWin() throws {

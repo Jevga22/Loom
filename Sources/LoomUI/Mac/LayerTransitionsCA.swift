@@ -1,5 +1,6 @@
 import AppKit
 import LoomCore
+import LoomCoreAnimationCA
 import LoomGeometry
 
 final class LoomCardFlip {
@@ -194,6 +195,8 @@ final class TextRoll {
     }()
     let string: NSString
     let size: CGSize
+    private let color: CGColor
+    private let scale: CGFloat
     private var columns: [Column] = []
 
     init?(box: TextBox, color: CGColor, turns: Int, scale: CGFloat, space: CGColorSpace) {
@@ -207,6 +210,8 @@ final class TextRoll {
         guard !digits.isEmpty, digits.count <= TextRoll.maxDigits else { return nil }
         self.string = string
         self.size = box.size
+        self.color = color
+        self.scale = scale
 
         let source = LoomCoreTextBackend.DigitSource(box: box, line: line, color: color)
         var ascent: CGFloat = 0
@@ -266,6 +271,10 @@ final class TextRoll {
             if steps > 0 { columns.append(Column(cells: cells, steps: steps, height: height)) }
         }
         CATransaction.commit()
+    }
+
+    func isDrawn(in color: CGColor, scale: CGFloat) -> Bool {
+        CFEqual(self.color, color) && self.scale == scale
     }
 
     static func render(_ line: CTLine, at position: CGPoint, size: CGSize, scale: CGFloat, space: CGColorSpace, smooth: Bool) -> CGImage? {
@@ -415,6 +424,11 @@ extension LoomView {
         guard let ref = e.style.ripple ?? (e.defaultFeedback ? .token("track") : nil), !e.style.disabled, let host = e.renderObject as? CALayer,
               let color = renderer.theme.colorOrNil(ref) else { return }
         activeRipple = LoomRippleLayer.grow(in: host, at: host.convert(p, from: content), color: color)
+        if let ripple = activeRipple, ripple.cornerRadius == 0, e.style.pathData.isEmpty, let radii = LoomCornerRadii(e.style.corners, fallback: e.style.cornerRadius) {
+            let mask = CAShapeLayer()
+            mask.path = radii.path(ripple.bounds)
+            ripple.mask = mask
+        }
     }
 
     func endRipple() {

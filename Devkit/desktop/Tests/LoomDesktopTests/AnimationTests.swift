@@ -41,6 +41,55 @@ final class AnimationTests: XCTestCase {
         try Stage("\(state)\nZStack(alignment: .topLeading) { Rect().fill(\"#ff0000\").frame(width: 40, height: 40)\(modifiers).id(\"box\") }.fillWidth().fillHeight()")
     }
 
+    #if !os(Android)
+    func testOnlyConicGradientsScheduleAngleKeyframes() throws {
+        let frames = ".keyframes(startAngle: [0, 3], duration: 1)"
+        let stage = try box(##".gradient(type: "conic", colors: ["#ffffff", "#000000"])"## + frames)
+        XCTAssertNotNil(try stage.paint(2).wake)
+        XCTAssertNil(try stage.paint(3.1).wake)
+        XCTAssertNil(try box(##".gradient(colors: ["#ffffff", "#000000"])"## + frames).paint(2).wake)
+        XCTAssertNil(try box(frames).paint(2).wake)
+    }
+    #endif
+
+    func testPathGeometryInterpolatesCurveControls() throws {
+        let stage = try Stage(##"Path("M0 0 C0 20 60 40 80 40").frame(width: 80, height: 40).keyframes(path: ["M0 0 C0 20 60 40 80 40", "M0 0 C20 0 40 20 80 40"], duration: 1, curve: "linear").id("box")"##)
+        _ = try stage.paint(2)
+        let middle = try XCTUnwrap(stage.paint(2.5).look.pathFrame)
+        XCTAssertEqual(middle.content.points, [0, 0, 10, 10, 50, 30, 80, 40])
+        XCTAssertNil(try stage.paint(3.1).look.pathFrame)
+    }
+
+    func testPathGeometryUpdatesGlassWithoutRefitting() throws {
+        let a = try XCTUnwrap(PathFrame("M0 0 H80 V40 Z"))
+        let b = try XCTUnwrap(PathFrame("M0 0 H40 V40 Z"))
+        let bounds = CGRect(x: 10, y: 20, width: 160, height: 80)
+        let original = try XCTUnwrap(GlassPath(a.content, a.node, into: bounds))
+        let changed = try XCTUnwrap(GlassPath(a.content, a.node, into: bounds, frame: b))
+        XCTAssertEqual(changed.box, CGRect(x: 10, y: 20, width: 80, height: 80))
+        XCTAssertNotEqual(GlassKey(numbers: [], text: [], paths: [original]), GlassKey(numbers: [], text: [], paths: [changed]))
+    }
+
+    func testPathGeometrySchedulesOnlyDrawableFrames() throws {
+        let frames = ##".keyframes(path: ["M0 0 H100", "M0 0 H50"], duration: 1, curve: "linear")"##
+        let stage = try Stage(##"Path("M0 0 H100").frame(width: 100, height: 40).border("#ff0000", 2)"## + frames + #".id("box")"#)
+        XCTAssertNotNil(try stage.paint(2).wake)
+        XCTAssertNil(try stage.paint(3.1).wake)
+        XCTAssertNil(try box(frames).paint(2).wake)
+        let invalid = try Stage(##"Path("M0 0 H100").keyframes(path: ["M0 0 H100", ""], duration: 1).id("box")"##)
+        XCTAssertNil(try invalid.paint(2).wake)
+    }
+
+    func testPathStrokeAloneSchedulesFramesAndStops() throws {
+        let stage = try Stage(##"Path("M0 0 H100").frame(width: 100, height: 40).border("#ff0000", 2).keyframes(strokeEnd: [0, 1], lineWidth: [2, 6], duration: 1, curve: "linear").id("box")"##)
+        XCTAssertNotNil(try stage.paint(2).wake)
+        XCTAssertEqual(try stage.paint(2.5).look.border, 4)
+        let ended = try stage.paint(3.1)
+        XCTAssertNil(ended.wake)
+        XCTAssertEqual(ended.look.border, 2)
+        XCTAssertNil(try box(".keyframes(strokeEnd: [0, 1], duration: 1)").paint(2).wake)
+    }
+
     func testSingleColorGradientFramesWakeAndReturnToModel() throws {
         let stage = try box(##".gradient(colors: ["#ffffff"]).keyframes(gradientColors: [["#ff0000"], ["#0000ff"]], duration: 1, curve: "linear")"##)
         let first = try stage.paint(2)

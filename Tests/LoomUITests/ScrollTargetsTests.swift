@@ -71,6 +71,20 @@ final class ScrollTargetsTests: XCTestCase {
         XCTAssertNil(view.scrollElement(id: "a1"))
     }
 
+    func testScrollElementFindsAScrollViewAfterItsIdChanges() throws {
+        let view = try makeView("""
+        state tab = "inbox"
+        ScrollView { Rect().frame(height: 900) }.frame(width: 100, height: 100).id(tab)
+        """)
+        XCTAssertNotNil(view.scrollElement(id: "inbox"))
+        XCTAssertNil(view.scrollElement(id: "archive"))
+
+        view.runtime.set("tab", .string("archive"))
+        view.updateNow()
+        XCTAssertNotNil(view.scrollElement(id: "archive"))
+        XCTAssertNil(view.scrollElement(id: "inbox"))
+    }
+
     func testScrollingOneScrollViewLeavesTheOtherAlone() throws {
         let view = try twoScrollView()
         let a = try XCTUnwrap(view.scrollElement(id: "a"))
@@ -209,6 +223,17 @@ final class ScrollTargetsTests: XCTestCase {
         XCTAssertEqual(b.scrollOffset.y, 0, accuracy: 0.5)
     }
 
+    func testScrollingAnotherScrollViewKeepsTheLegacyHold() throws {
+        let view = try twoScrollView()
+        let a = try XCTUnwrap(view.scrollElement(id: "a"))
+        let b = try XCTUnwrap(view.scrollElement(id: "b"))
+        view.setScrollPosition(try XCTUnwrap(view.scrollPosition()), updateImmediately: false)
+        view.scrollByUser(b, by: 5)
+        view.runtime.set("rowsA", rows(-9...30))
+        view.updateNow()
+        XCTAssertEqual(a.scrollOffset.y, 10 * 40, accuracy: 0.5)
+    }
+
     func testAHoldOnOneScrollViewLeavesTheFastPathsOfTheOtherOpen() throws {
         let view = try twoScrollView()
         let a = try XCTUnwrap(view.scrollElement(id: "a"))
@@ -236,6 +261,23 @@ final class ScrollTargetsTests: XCTestCase {
         XCTAssertNil(view.scrollElement(id: "nothing"))
         XCTAssertNotNil(view.scrollElement(id: "wideScroll"))
         XCTAssertNil(view.scrollElement(id: "narrowScroll"))
+    }
+
+    func testScrollTargetsFollowTheShownFitsAlternative() throws {
+        let view = try makeView("""
+        ViewThatFits {
+            HStack { ScrollView { Rect().frame(height: 900) }.frame(width: 100, height: 100).id("wide") }.frame(minWidth: 480)
+            ScrollView { Rect().frame(height: 900) }.frame(width: 100, height: 100).id("narrow")
+        }
+        """, width: 400)
+        XCTAssertNil(view.scrollElement(id: "wide"))
+        XCTAssertTrue(view.firstScroll() === view.scrollElement(id: "narrow"))
+
+        view.setFrameSize(NSSize(width: 600, height: 300))
+        view.updateNow()
+        let wide = try XCTUnwrap(view.scrollElement(id: "wide"))
+        XCTAssertNil(view.scrollElement(id: "narrow"))
+        XCTAssertTrue(view.firstScroll() === wide)
     }
 
     func testTheLegacyHoldStillAnchorsTheFirstScrollView() throws {

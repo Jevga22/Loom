@@ -44,7 +44,7 @@ public final class LoomSections {
     }
 
     public convenience init(frame: NSRect, count: Int, selected: Int = 0) {
-        self.init(frame: frame, contents: Array(repeating: nil, count: max(1, count)), selected: selected, hostsContent: true)
+        self.init(frame: frame, contents: Array(repeating: nil, count: LoomSectionsPlan.clampedPageCount(count)), selected: selected, hostsContent: true)
     }
 
     private init(frame: NSRect, contents: [NSView?], selected: Int, hostsContent: Bool) {
@@ -70,7 +70,7 @@ public final class LoomSections {
         view.hostAccessibilityChildren = { [weak self] fallback in self?.accessibilityChildren() ?? fallback() }
         if hostsContent {
             view.hostAccessibilityHitTest = { [weak self] point, fallback in
-                guard let self, self.view.window != nil, self.pages.order.count > 1 else { return fallback() }
+                guard let self, LoomSectionsPlan.shouldHandleAccessibilityHit(hasWindow: self.view.window != nil, pageOrderCount: self.pages.order.count) else { return fallback() }
                 guard let selected = self.contents[self.selectedIndex], selected.superview === self.view,
                       selected.accessibilityFrame().contains(point) else {
                     return self.view.accessibilityHitFallback?(point) ?? self.view
@@ -128,8 +128,10 @@ public final class LoomSections {
             content.removeFromSuperview()
             let placement = pages.placement(of: index)
             content.frame = placement == .page ? pageFrame(index) : NSRect(origin: .zero, size: bounds.size)
-            content.alphaValue = placement == .parked ? 0 : 1
-            if placement != .detached, let running = previous?.layer?.animation(forKey: "position"), let layer = content.layer {
+            content.alphaValue = LoomSectionsPlan.contentAlpha(isParked: placement == .parked)
+            if let running = previous?.layer?.animation(forKey: "position"),
+               LoomSectionsPlan.shouldPreserveRunningAnimation(isDetached: placement == .detached, hasRunningAnimation: true),
+               let layer = content.layer {
                 layer.add(running, forKey: "position")
             }
         }

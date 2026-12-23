@@ -46,6 +46,6 @@ enum LoomKeyframeSamples {
     }
 
     static func stroke(_ track: String, _ value: Double) -> Double {
-        track == "lineDashPhase" ? value : track == "lineWidth" ? max(0, value) : min(1, max(0, value))
+        StrokeTrim.keyframe(track, value)
     }
 }

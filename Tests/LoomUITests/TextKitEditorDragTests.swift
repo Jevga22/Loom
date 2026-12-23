@@ -52,6 +52,19 @@ final class TextKitEditorDragTests: XCTestCase {
         XCTAssertNil(editor.dropOperation(pasteboard: empty, at: point(editor, 1), fromSelf: false, allowed: .copy))
     }
 
+    func testATextChangeDuringADragKeepsTheMoveOnTheDraggedText() {
+        let (editor, _, _) = makeEditor()
+        editor.setAttributedText(NSAttributedString(string: "one two three"))
+        editor.draggedRange = NSRange(location: 4, length: 4)
+        editor.textStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "zero ")
+        editor.finishTextDrag(operation: .move)
+        XCTAssertEqual(editor.string, "zero one three")
+        editor.draggedRange = NSRange(location: 0, length: 5)
+        editor.setAttributedText(NSAttributedString(string: "new draft"))
+        editor.finishTextDrag(operation: .move)
+        XCTAssertEqual(editor.string, "new draft")
+    }
+
     func testDraggingTheSelectionWithinTheEditorMovesItAsOneUndoStep() {
         let (editor, view, window) = makeEditor()
         window.contentView?.addSubview(view)

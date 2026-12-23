@@ -165,6 +165,36 @@ final class HostTextActionTests: XCTestCase {
         XCTAssertEqual(view.runtime.value(of: "action"), .string("mention"))
     }
 
+    func testAccessibilityDoesNotRunTheActionsOfDisabledText() throws {
+        let (view, element) = try makeView(textModifiers: ".disabled(true)")
+        let parent = LoomAccessibilityElement()
+        let children = try XCTUnwrap(view.linkChildren(of: element, parent: parent) as? [LoomAccessibilityElement])
+        XCTAssertFalse(children[1].accessibilityPerformPress())
+        XCTAssertFalse(children[0].accessibilityPerformShowMenu())
+        XCTAssertFalse(children[0].isAccessibilityEnabled())
+        XCTAssertEqual(view.runtime.value(of: "count"), .int(0))
+    }
+
+    func testAccessibilityDoesNotOpenTheLinkOfDisabledText() throws {
+        _ = NSApplication.shared
+        let source = """
+        state opened = ""
+        VStack { Text("[Terms](terms)").markdown().disabled(true).onLink { opened = url } }
+        """
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 100)
+        let view = LoomView(document: try LoomCompiler.compile(source), frame: frame, trust: .app)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        self.window = window
+        view.updateNow()
+        let link = try XCTUnwrap(view.accessibilityChildren()?.first as? LoomAccessibilityElement)
+        XCTAssertEqual(link.accessibilityRole(), .link)
+        XCTAssertFalse(link.isAccessibilityEnabled())
+        XCTAssertFalse(link.accessibilityPerformPress())
+        XCTAssertEqual(view.runtime.value(of: "opened"), .string(""))
+    }
+
     func testActionsNeedAHandler() throws {
         let (view, element) = try makeView(handler: false)
         let p = try point(view, element, action: 0)

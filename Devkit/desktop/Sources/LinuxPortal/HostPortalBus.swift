@@ -3,7 +3,7 @@ import Foundation
 import PlatformLinux
 import PlatformServices
 
-public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus, PortalCameraBus {
+public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus, PortalCameraBus, PortalAppearanceBus {
     private typealias Listeners<Value> = [UInt32: (handle: String, handler: (Value) -> Void)]
 
     private static let lock = NSLock()
@@ -19,6 +19,8 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
     private var places: Listeners<PortalLocationUpdate> = [:]
     private var closures: Listeners<Void> = [:]
     private var losses: [UInt32: () -> Void] = [:]
+    private var readers: [UInt32: (PortalAppearanceSnapshot?) -> Void] = [:]
+    private var observers: [UInt32: (PortalAppearanceSignal) -> Void] = [:]
     private var uris: [String] = []
     private var isConnected = false
 
@@ -105,6 +107,28 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
         loom_portal_access_camera(id, token)
     }
 
+    public func read(_ reply: @escaping (PortalAppearanceSnapshot?) -> Void) {
+        let id: UInt32? = lock.withLock {
+            guard isConnected else { return nil }
+            let id = nextID()
+            readers[id] = reply
+            return id
+        }
+        guard let id else { return reply(nil) }
+        loom_portal_appearance(id) { id, found, appearance in
+            HostPortalBus.connected?.finish(id, found ? PortalAppearanceSnapshot(appearance) : nil)
+        }
+    }
+
+    public func observe(_ handler: @escaping (PortalAppearanceSignal) -> Void) -> PlatformObservation {
+        let id = lock.withLock {
+            let id = nextID()
+            observers[id] = handler
+            return id
+        }
+        return PlatformBlockObservation { [weak self] in self?.lock.withLock { self?.observers[id] = nil } }
+    }
+
     public func close(handle: String) { loom_portal_close(handle) }
     public func close(session: String) { loom_portal_close_session(session) }
 
@@ -150,6 +174,10 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
         lock.withLock { self[keyPath: listeners].values.filter { $0.handle == handle }.map(\.handler) }.forEach { $0(value) }
     }
 
+    private func finish(_ id: UInt32, _ snapshot: PortalAppearanceSnapshot?) {
+        lock.withLock { readers.removeValue(forKey: id) }?(snapshot)
+    }
+
     private func receive(_ kind: UInt32, id: UInt32, code: UInt32, text: String) {
         switch kind {
         case 0:
@@ -171,6 +199,8 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
             notify(\.answers, text, code)
         case 6:
             notify(\.closures, text, ())
+        case 7:
+            lock.withLock { Array(observers.values) }.forEach { $0(.changed) }
         default:
             let (handlers, unanswered) = lock.withLock {
                 guard id == 1 else { return (Array(losses.values), [(String?) -> Void]()) }
@@ -180,7 +210,22 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
             }
             handlers.forEach { $0() }
             unanswered.forEach { $0(nil) }
+            guard id == 1 else { return }
+            let (readers, observers) = lock.withLock {
+                defer { self.readers = [:] }
+                return (Array(self.readers.values), Array(self.observers.values))
+            }
+            readers.forEach { $0(nil) }
+            observers.forEach { $0(.invalidated) }
         }
+    }
+}
+
+private extension PortalAppearanceSnapshot {
+    init(_ appearance: LoomPortalAppearance) {
+        self.init(colorScheme: Int(appearance.color_scheme),
+                  accentColor: appearance.has_accent ? PortalRGB(red: appearance.red, green: appearance.green, blue: appearance.blue) : nil,
+                  enableAnimations: !appearance.reduced_motion)
     }
 }
 

@@ -25,12 +25,15 @@ final class HostMainQueueTests: XCTestCase {
     }
 
     func testAnswersOfThePortalAndOfNotificationsWakeTheWindow() {
-        let platform = LinuxPlatform(portal: ClosedPortal(), notifications: ClosedNotifications(), monitors: nil, idle: LinuxPlatform.systemIdleTime())
+        let portal = ClosedPortal()
+        let platform = LinuxPlatform(portal: portal, notifications: ClosedNotifications(), monitors: nil, idle: LinuxPlatform.systemIdleTime())
         let camera = PortalCapturePermissions(bus: ClosedPortal())
         assertWakes("file panel") { kept.append(platform.filePanels.open(PlatformOpenPanelRequest(), host: .modal) { _ in }) }
         assertWakes("location") { kept.append(platform.location.requestFix(accuracy: .street) { _ in }) }
         assertWakes("camera") { camera.request(.video) { _ in } }
         assertWakes("known permission") { camera.request(.audio) { _ in } }
+        kept.append(platform.application.observeAppearance {})
+        assertWakes("appearance") { portal.turnDark() }
         assertWakes("notifications") { platform.notifications.requestAuthorization { _ in } }
     }
 
@@ -52,8 +55,20 @@ final class HostMainQueueTests: XCTestCase {
     }
 }
 
-private final class ClosedPortal: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus, PortalCameraBus {
+private final class ClosedPortal: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus, PortalCameraBus, PortalAppearanceBus {
     let uniqueName = ":1.1"
+    private var isDark = false
+    private var changed: ((PortalAppearanceSignal) -> Void)?
+
+    func turnDark() {
+        isDark = true
+        changed?(.changed)
+    }
+    func read(_ reply: @escaping (PortalAppearanceSnapshot?) -> Void) { reply(isDark ? PortalAppearanceSnapshot(colorScheme: 1) : nil) }
+    func observe(_ handler: @escaping (PortalAppearanceSignal) -> Void) -> PlatformObservation {
+        changed = handler
+        return PlatformBlockObservation {}
+    }
 
     func send(_ request: PortalFileChooserRequest, reply: @escaping (String?) -> Void) { reply(nil) }
     func createSession(token: String, accuracy: UInt32, reply: @escaping (String?) -> Void) { reply(nil) }

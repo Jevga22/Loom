@@ -91,17 +91,6 @@ struct ChartPlot {
         guard let hovered, plane.type == .bars || plane.type == .stackedBars else { return shapes }
         return plane.shapes(layout, hovered: hovered)
     }
-
-    func target(at p: CGPoint) -> Int? {
-        let data = plane.data
-        if plane.type == .pie {
-            let pie = ChartPieLayout(size: area.size)
-            return ChartMath.hitTestPie(point: CGPoint(x: p.x - area.minX, y: p.y - area.minY), center: pie.center, radius: pie.radius, slices: slices)
-        }
-        guard !data.isEmpty, let hit = ChartHoverState.cartesian(at: p, plotRect: area, type: plane.type) else { return nil }
-        return hit.index(data: data, range: plane.range, stepMidpointOffset: hit.redrawsBars || (plane.type == .step && plane.right != nil),
-                         leadingInterval: ChartPlane.leading(data, plane.type))
-    }
 }
 
 final class ChartState {
@@ -120,6 +109,7 @@ final class ChartState {
     private(set) var zoom: ChartPieZoom?
     private(set) var motion = ChartMotion()
     private(set) var isMoving = false
+    var tooltip: CGRect?
     var reducesMotion = false
     var zoomOut = CGRect.zero
     private let cache = ChartDataCache(includeValues: true)
@@ -132,7 +122,7 @@ final class ChartState {
     private var height: CGFloat?
     private var drawn: (key: ChartPlot.Key, plot: ChartPlot)?
     private var small: (plane: ChartPlane, shapes: [ChartShape])?
-    private var hovered: Int?
+    private var pointer = ChartPointerState()
     private var rendered = false
     private var jumps = false
     private var stepped = 0.0
@@ -155,7 +145,7 @@ final class ChartState {
     var shownRange: ClosedRange<Double> { motion.range ?? range }
     private var animates: Bool { ChartInteractiveModel.animates(options, rendered: rendered, reduceMotion: reducesMotion) }
     private var pie: ChartMotion.PieHover? {
-        shownType == .pie ? ChartMotion.PieHover(sliceCount: drawn?.plot.slices.count ?? 0, slice: hovered) : nil
+        shownType == .pie ? ChartMotion.PieHover(sliceCount: drawn?.plot.slices.count ?? 0, slice: pointer.pieSlice) : nil
     }
 
     private func sync(_ e: Element) {
@@ -166,6 +156,7 @@ final class ChartState {
         let change = ChartInteractiveModel(data: self.data, type: self.type, options: self.options, nextData: data, nextType: type, nextOptions: options,
                                            rendered: rendered, reduceMotion: reducesMotion, overrideIDs: &pickedSeries)
         if change.changedData {
+            pointer.clear()
             zoom = nil
             drag = nil
             aim = nil
@@ -190,6 +181,7 @@ final class ChartState {
     }
 
     func show(_ zoom: ChartPieZoom?) {
+        pointer.clear()
         motion.clearRange()
         self.zoom = zoom
         drawn = nil
@@ -226,10 +218,20 @@ final class ChartState {
         return plot(size)
     }
 
-    func hover(_ index: Int?) {
-        hovered = shownType == .pie ? index : nil
+    @discardableResult
+    func hover(at point: CGPoint?, in plot: ChartPlot) -> Int? {
+        pointer.move(at: point, plotRect: plot.area, type: plot.plane.type, data: plot.plane.data, options: options, pieSlices: plot.slices,
+                     presentedRange: nil, effectiveRange: plot.plane.range)
         if !animates { motion.settle(pie: pie) }
         isMoving = motion.isMoving(toward: range, pie: pie)
+        return plot.plane.type == .pie ? pointer.pieSlice : pointer.index
+    }
+
+    func click(at point: CGPoint, in size: CGSize) -> ChartClick {
+        ChartPointerState.click(at: point, zoomOutButton: zoomOut, options: options, showsPie: zoom != nil, tooltipFrame: tooltip, data: data, type: shownType) { refreshes in
+            if refreshes { hover(at: point, in: plot(size)) }
+            return pointer.index
+        }
     }
 
     func previewPlane(_ data: ChartData, _ type: ChartType, _ size: CGSize) -> (plane: ChartPlane, shapes: [ChartShape]) {

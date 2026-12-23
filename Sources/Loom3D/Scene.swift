@@ -100,6 +100,10 @@ public final class Node3D {
     public internal(set) var modelAsset: Model3DAsset?
     public internal(set) var animPlayer: AnimationPlayer3D?
     var playSpec: Value = .null
+    var clipSpeed: Float? {
+        guard case let .record(r) = playSpec, let speed = r["speed"] else { return speedSpec }
+        return Scene3DModel.float(speed, 1)
+    }
     var stopSpec = false
     var speedSpec: Float? = nil
     var timeSpec: Float? = nil
@@ -522,6 +526,10 @@ public final class Scene3DModel {
             let blend = Scene3DModel.float(pr["blend"], 0)
             let speed = pr["speed"].map { Scene3DModel.float($0, 1) }
             let startTime = pr["time"].map { Scene3DModel.float($0, 0) }
+            if !force && startTime == nil && player.playing && player.clipName == clip && player.loop == loop {
+                if let speed { player.setSpeed(speed) }
+                return
+            }
             player.play(clip: clip, loop: loop, blend: blend, speed: speed, startTime: startTime)
         }
     }
@@ -580,6 +588,7 @@ public final class Scene3DModel {
             let mixChanged = mixVal != n.mixSpec
             n.mixSpec = mixVal
             let playChanged = playVal != n.playSpec || stopVal != n.stopSpec
+            let resuming = n.stopSpec && !stopVal && playVal == n.playSpec
             let speedChanged = speedVal != n.speedSpec
             let timeChanged = timeVal != n.timeSpec
             let eventsChanged = eventsVal != n.eventsSpec
@@ -600,7 +609,16 @@ public final class Scene3DModel {
             } else if let player = n.animPlayer {
                 if eventsChanged { applyCustomEvents(eventsVal, to: player) }
                 if speedChanged, let s = speedVal { player.setSpeed(s) }
-                if playChanged { applyPlaySpec(playVal, stop: stopVal, to: player, force: false) }
+                if playChanged {
+                    let pausedClip = player.clipName, pausedTime = player.time, queued = player.pendingEvents.count
+                    let finished = !player.loop && player.clipIndex >= 0
+                        && (player.speed < 0 ? player.time <= 0 : player.time >= player.asset.clips[player.clipIndex].duration)
+                    applyPlaySpec(playVal, stop: stopVal, to: player, force: false)
+                    if resuming && !finished && player.clipName == pausedClip {
+                        player.setTime(pausedTime)
+                        player.pendingEvents.removeLast(player.pendingEvents.count - queued)
+                    }
+                }
                 if timeChanged, let t = timeVal { player.setTime(t) }
                 if mixChanged { applyMix(mixVal, to: player) }
             }
@@ -764,7 +782,7 @@ public final class Scene3DModel {
             if let rig = n.rig { rig.update(spec: rigSpec) } else { n.rig = CharacterRig3D(spec: rigSpec) }
             hasRigs = true
         } else if let rig = n.rig {
-            if let player = n.animPlayer { rig.releaseLocomotion(speed: n.speedSpec, player: player) }
+            if let player = n.animPlayer { rig.releaseLocomotion(speed: n.clipSpeed, player: player) }
             n.rig = nil
             n.animPlayer?.rig = nil
             n.animPlayer?.markPoseDirty()
@@ -1369,7 +1387,7 @@ public final class Scene3DModel {
             rig.probe = rig.spec.footIK == nil ? nil : { [weak self] x, z, top, bottom in
                 self?.groundProbe(x, z, top: top, bottom: bottom, skipping: skip)
             }
-            rig.step(node: RigNode3D(instance: n.instance, position: n.worldPosition, speed: n.speedSpec), player: player, dt: dt, docClip: Scene3DModel.playClipName(n.playSpec))
+            rig.step(node: RigNode3D(instance: n.instance, position: n.worldPosition, speed: n.clipSpeed), player: player, dt: dt, docClip: Scene3DModel.playClipName(n.playSpec))
             rig.probe = nil
             if !rig.footsteps.isEmpty {
                 if let color = rig.spec.footIK?.dust {

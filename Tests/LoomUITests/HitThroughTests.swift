@@ -46,6 +46,26 @@ final class HitThroughTests: XCTestCase {
         container.hitTest(container.convert(p, to: container.superview))
     }
 
+    func testARaisedScrollViewIsNotPaintedOutsideItsFrame() throws {
+        let (view, _, _) = try makeView("""
+        ZStack(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        Rect().frame(width: 100, height: 40).background("#000000")
+                        Rect().frame(width: 150, height: 40).background("#000000")
+                    }
+                }.frame(width: 100, height: 40)
+            }.frame(width: 300, height: 60, alignment: .topLeading).aboveNatives().id("raised")
+        }.frame(width: 300, height: 200)
+        """)
+        var raised: Element?
+        view.runtime.root.forEachDescendant { if $0.style.id == "raised" { raised = $0 } }
+        let root = try XCTUnwrap(raised)
+        XCTAssertTrue(LoomView.paintedHit(root, CGPoint(x: 50, y: 20)))
+        XCTAssertFalse(LoomView.paintedHit(root, CGPoint(x: 170, y: 20)))
+    }
+
     func testAHitThroughViewAndItsSubtreeLetClicksReachTheViewBelow() throws {
         let (view, below, container) = try makeView("""
         ZStack(alignment: .topLeading) {
@@ -64,6 +84,23 @@ final class HitThroughTests: XCTestCase {
         XCTAssertFalse(view.takesClick(at: CGPoint(x: 80, y: 30)))
         XCTAssertFalse(view.takesClick(at: CGPoint(x: 130, y: 30)))
         XCTAssertTrue(view.takesClick(at: CGPoint(x: 180, y: 30)))
+    }
+
+    func testARaisedContainerWithAGestureIsPainted() throws {
+        let (view, _, _) = try makeView("""
+        state count = 0
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack { Spacer() }.frame(width: 100, height: 40).aboveNatives().onDoubleTap { count += 1 }.id("double")
+            ZStack { Spacer() }.frame(width: 100, height: 40).aboveNatives().onLongPress { count += 1 }.id("long")
+            ZStack { Spacer() }.frame(width: 100, height: 40).aboveNatives().onDrag { count += 1 }.id("drag")
+        }.frame(width: 300, height: 200)
+        """)
+        for id in ["double", "long", "drag"] {
+            var found: Element?
+            view.runtime.root.forEachDescendant { if $0.style.id == id { found = $0 } }
+            let element = try XCTUnwrap(found)
+            XCTAssertTrue(LoomView.paintedHit(element, CGPoint(x: element.frame.midX, y: element.frame.midY)), id)
+        }
     }
 
     func testARaisedHitThroughSubtreeIsNotPainted() throws {

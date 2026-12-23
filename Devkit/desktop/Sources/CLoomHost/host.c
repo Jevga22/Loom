@@ -18,8 +18,11 @@ double loom_image_duration(uint32_t id) { return 0; }
 bool loom_image_paint(uint32_t id, double time, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, uint32_t tint, float opacity) { return 0; }
 bool loom_image_blur(uint32_t id, double time, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float vx, float vy, float vw, float vh, float tl, float tr, float br, float bl, float sigma, uint32_t tint, float opacity) { return 0; }
 bool loom_pattern_paint(uint32_t id, uint32_t mode, bool linear, float x, float y, float w, float h, float tx, float ty, float tw, float th, uint32_t columns, float tl, float tr, float br, float bl, float opacity) { return 0; }
+bool loom_backdrop(float x, float y, float w, float h, float tl, float tr, float br, float bl, LoomBackdrop look, LoomLevels levels) { return 0; }
 void loom_blur_begin(void) { }
 bool loom_blur_end(float sigma) { return 0; }
+void loom_bend_begin(void) { }
+bool loom_bend_end(float height, float fade, float above, LoomBendValues geometry, LoomBendValues alphas) { return 0; }
 bool loom_pixels_paint(LoomPixels bgra, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity) { return 0; }
 void loom_host_field(uint32_t session, const char *_Nonnull text, bool secure, uint32_t anchor, uint32_t caret, uint32_t marked_start, uint32_t marked_end, float x, float y, float w, float h) { }
 void loom_host_copy(const char *_Nonnull text) { }

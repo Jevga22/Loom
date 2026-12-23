@@ -113,6 +113,17 @@ final class LimitsTests: XCTestCase {
         XCTAssertLessThan(t, 30)
     }
 
+    func testAnEagerListUpdateUnderTheElementBudgetKeepsEveryRow() throws {
+        let document = try Document(data: LoomCompiler.compile("state items = []\nVStack { for item in items { Text(\"\\(item)\") } }").encoded())
+        let r = LoomRuntime(document: document, initialState: ["items": .list((0..<30).map(Value.int))], trust: .untrusted, maximumElements: 100)
+        _ = r.flush()
+        let built = r.liveElements
+        r.set("items", .list((0..<31).map(Value.int)))
+        _ = r.flush()
+        XCTAssertNil(r.exceeded)
+        XCTAssertEqual(r.liveElements, built + 2)
+    }
+
     func testSteadyCheapWorkIsNeverCut() throws {
         let r = try runtime("state n = 0\non tick() { n += 1 }\nScrollView { List { for i in range(1000) { Text(\"\\(i) \\(n)\") } } }")
         _ = r.flush()

@@ -67,6 +67,7 @@ struct ModuleGraph {
     var sources: [Int: String] = [:]
     var imports: [Int: Set<String>] = [:]
     var constants: [String: (ExprAST, Location)] = [:]
+    var constantTypes: [String: LoomType] = [:]
     var orderedConstants: [String] = []
     var prelude: [String: ComponentAST] = [:]
 
@@ -263,6 +264,7 @@ struct ModuleGraph {
             for (name, expr, loc) in file.state {
                 guard let key = own[name] else { continue }
                 graph.constants[key] = (expr, loc)
+                graph.constantTypes[key] = file.stateTypes[name].map { remap($0, table: visibleTypes) }
                 graph.orderedConstants.append(key)
             }
         }

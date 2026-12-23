@@ -577,6 +577,26 @@ final class TextKitEditorTests: XCTestCase {
         view.mouseUp(with: try event(.leftMouseUp, at: 15, clicks: 2))
     }
 
+    func testADragSelectionTypesInTheStyleBeforeItsStart() throws {
+        let (editor, view, window) = makeEditor()
+        let bold = NSFont.boldSystemFont(ofSize: 13)
+        let text = NSMutableAttributedString(string: "plain ", attributes: [.font: font])
+        text.append(NSAttributedString(string: "bold", attributes: [.font: bold]))
+        editor.setAttributedText(text)
+        func event(_ type: NSEvent.EventType, at index: Int) throws -> NSEvent {
+            let caret = editor.caretRect(at: index)
+            let point = view.convert(NSPoint(x: caret.minX + 0.5, y: caret.midY), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        view.mouseDown(with: try event(.leftMouseDown, at: 10))
+        view.mouseDragged(with: try event(.leftMouseDragged, at: 2))
+        view.mouseUp(with: try event(.leftMouseUp, at: 2))
+        XCTAssertEqual(editor.selection, NSRange(location: 2, length: 8))
+        view.insertText("x", replacementRange: notFound)
+        XCTAssertEqual(editor.textStorage.attribute(.font, at: 2, effectiveRange: nil) as? NSFont, font)
+    }
+
     func testDoubleClickOnTheRightHalfOfTheLastLetterSelectsItsWord() throws {
         let (editor, view, window) = makeEditor()
         view.insertText("hello brave world", replacementRange: notFound)

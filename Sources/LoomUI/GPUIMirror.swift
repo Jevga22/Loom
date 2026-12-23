@@ -2,6 +2,14 @@
 import AppKit
 import LoomGeometry
 
+extension GPUIDisplayEncoder: GPUIRecordWriter {}
+
+extension GPUILayerState: GPUIRosterMember, GPUIRecordedLayer {
+    var firstRecord: Int? { emitted?.items.lowerBound }
+    var hasNoRecords: Bool { emitted?.isEmpty == true }
+    func forgetRecords() { emitted = nil }
+}
+
 protocol GPUIMirrorHook: AnyObject {
     func paint(_ node: GPUIMirrorNode, in mirror: GPUIMirror) -> GPUIMirrorPainted
     func clip(_ mask: GPUILayerState, of owner: GPUIMirrorNode, in mirror: GPUIMirror) -> (rect: CGRect, radii: GPUIRadii)?
@@ -11,6 +19,36 @@ protocol GPUIMirrorHook: AnyObject {
 extension GPUIMirrorHook {
     func clip(_ mask: GPUILayerState, of owner: GPUIMirrorNode, in mirror: GPUIMirror) -> (rect: CGRect, radii: GPUIRadii)? { nil }
     func shown(_ layer: CALayer, delay: Double, in mirror: GPUIMirror) -> CALayer? { nil }
+}
+
+extension GPUIMirrorSpace: GPUIDrawnSpace {}
+
+extension GPUILayerState: GPUIDrawnNode {
+    var box: CGRect { geometry.bounds }
+    var frame: CGRect { GPUIReach.frame(of: geometry.bounds, anchor: geometry.anchor, position: geometry.position) }
+    var isTransformed: Bool { !geometry.transformIsIdentity }
+    var castsShadow: Bool { shadow != nil }
+    var drawsFreely: Bool { drawing != nil || contents?.fills == false }
+}
+
+extension GPUIMirror: GPUIDrawnTree {
+    func readIfStale(_ node: GPUILayerState) {
+        if node.isStale { node.read(in: self, delay: delay) }
+    }
+
+    func pictureArea(of node: GPUILayerState) -> CGRect? {
+        guard let contents = node.contents, !contents.fills, contents.image != nil else { return nil }
+        if node.drawing == nil, contents.rect == GPUIPicturePart.whole, let spilled = overflow(of: node, in: node.box) { return spilled }
+        return area(of: contents, showing: GPUIPicturePart.whole, in: node.box)
+    }
+
+    func drawingArea(of node: GPUILayerState) -> CGRect? {
+        node.drawing.map { overflow(of: node, in: node.box) ?? Self.placed($0.size, $0.gravity, in: node.box) }
+    }
+
+    func space(of child: GPUILayerState, in parent: GPUILayerState, _ space: GPUIMirrorSpace) -> GPUIMirrorSpace {
+        space.child(child.geometry, of: parent.geometry).space
+    }
 }
 
 struct GPUIMirrorFrame {
@@ -35,7 +73,6 @@ final class GPUIMirror {
         var uploadSeconds = 0.0
     }
 
-    private static let forgottenPerFrame = 24
     static var makeHook: () -> GPUIMirrorHook? = {
         (NSClassFromString("LoomGPUIMirrorShapes") as? NSObject.Type)?.init() as? GPUIMirrorHook
     }
@@ -57,12 +94,10 @@ final class GPUIMirror {
     private var lastItems: [GPUIItem] = []
     private var lastNatives: [CGRect] = []
     private var shownNatives: [CGRect] = []
-    private var reuses: [(start: Int, range: Range<Int>)] = []
+    private var reuses = GPUIRepeats()
     private var emitted: [GPUILayerState] = []
-    private var states: [ObjectIdentifier: GPUILayerState] = [:]
-    private var roster: [GPUILayerState] = []
-    private var checked = 0
-    private var dropped: [GPUILayerState] = []
+    private var roster = GPUIRoster<GPUILayerState>()
+    private var dropped = GPUIDropped<GPUILayerState>()
     private(set) var missedChanges = 0
     private var rootState: GPUILayerState?
     private var volatile = 0
@@ -102,8 +137,7 @@ final class GPUIMirror {
     }
 
     private func forgetTree() {
-        for state in roster { state.detach() }
-        states.removeAll()
+        for state in roster.members { state.detach() }
         roster.removeAll()
         rootState = nil
         dropped.removeAll()
@@ -137,7 +171,7 @@ final class GPUIMirror {
 
     private func applyChanges() {
         guard let changes = GPUIMirrorChanges.shared.take(self) else { return forgetTree() }
-        for change in changes { states[change.id]?.expire(change.parts) }
+        for change in changes { roster[change.id]?.expire(change.parts) }
     }
 
     func frame(root: CALayer, size: CGSize, scale: CGFloat, time: Double, sink: GPUIDisplaySink) -> (natives: [CGRect], animates: Bool) {
@@ -188,43 +222,18 @@ final class GPUIMirror {
             for item in items { sink.draw(item) }
             return
         }
-        var next = 0, last = 0
-        for reuse in reuses {
-            draw(next ..< reuse.start, over: last ..< max(last, reuse.range.lowerBound))
-            encoder.keep(reuse.range)
-            next = reuse.start + reuse.range.count
-            last = reuse.range.upperBound
-        }
-        draw(next ..< items.count, over: last ..< max(last, lastItems.count))
-    }
-
-    private func draw(_ range: Range<Int>, over last: Range<Int>) {
-        let shared = min(range.count, last.count)
-        var head = 0
-        while head < shared, items[range.lowerBound + head] == lastItems[last.lowerBound + head] { head += 1 }
-        var tail = 0
-        while tail < shared - head, items[range.upperBound - 1 - tail] == lastItems[last.upperBound - 1 - tail] { tail += 1 }
-        encoder.keep(last.lowerBound ..< last.lowerBound + head)
-        for offset in head ..< range.count - tail {
-            let index = range.lowerBound + offset, known = last.lowerBound + offset
-            if range.count == last.count, items[index] == lastItems[known] {
-                encoder.keep(known ..< known + 1)
-            } else {
-                encoder.draw(items[index])
-            }
-        }
-        encoder.keep(last.upperBound - tail ..< last.upperBound)
+        reuses.write(items, over: lastItems, to: encoder)
     }
 
     @discardableResult
     private func checkRoster() -> Bool {
         var missed = false
-        for _ in 0 ..< min(roster.count, max(2, roster.count / 960)) {
-            checked = checked + 1 < roster.count ? checked + 1 : 0
-            let state = roster[checked]
+        for _ in 0 ..< roster.checksPerFrame {
+            let state = roster.nextToCheck()
             guard !state.isStale, !state.isAnimated else { continue }
             let fresh = GPUILayerState(state.layer, colors: colors)
             fresh.isRoot = state.isRoot
+            fresh.parent = state.parent
             fresh.read(in: self)
             if !fresh.matches(state) || !state.hasCurrentTree {
                 missedChanges += 1
@@ -238,7 +247,7 @@ final class GPUIMirror {
 
     private func state(for layer: CALayer, parent: GPUILayerState?) -> GPUILayerState {
         let id = ObjectIdentifier(layer)
-        if let known = states[id] {
+        if let known = roster[id] {
             if known.parent !== parent {
                 adoptions += 1
                 timing += 1
@@ -248,20 +257,14 @@ final class GPUIMirror {
         }
         let state = GPUILayerState(layer, colors: colors)
         state.parent = parent
-        state.index = roster.count
-        states[id] = state
-        roster.append(state)
+        roster.add(state, as: id)
         return state
     }
 
     private func drop(_ state: GPUILayerState, from parent: GPUILayerState) {
-        guard state.parent === parent, states[ObjectIdentifier(state.layer)] === state else { return }
-        states[ObjectIdentifier(state.layer)] = nil
-        let last = roster.removeLast()
-        if last !== state {
-            roster[state.index] = last
-            last.index = state.index
-        }
+        let id = ObjectIdentifier(state.layer)
+        guard state.parent === parent, roster[id] === state else { return }
+        roster.remove(state, as: id)
         state.parent = nil
         state.emitted = nil
         for child in state.children { drop(child, from: state) }
@@ -271,21 +274,18 @@ final class GPUIMirror {
     }
 
     private func forgetDropped(all: Bool) {
-        dropped.removeLast(all ? dropped.count : min(dropped.count, max(Self.forgottenPerFrame, dropped.count / 16)))
+        dropped.release(all: all)
     }
 
-    private func children(of state: GPUILayerState) -> [GPUILayerState] {
+    func children(of state: GPUILayerState) -> [GPUILayerState] {
         guard state.needsChildren else { return state.children }
         state.needsChildren = false
         let sublayers = state.layer.sublayers ?? []
         let old = state.children
-        func isKept(_ child: GPUILayerState, _ layer: CALayer) -> Bool { child.layer === layer && child.parent === state }
-        var first = 0
-        while first < old.count, first < sublayers.count, isKept(old[first], sublayers[first]) { first += 1 }
-        guard first < old.count || first < sublayers.count else { return old }
-        var tail = 0
-        while tail < min(old.count, sublayers.count) - first, isKept(old[old.count - 1 - tail], sublayers[sublayers.count - 1 - tail]) { tail += 1 }
-        let new = sublayers[first ..< sublayers.count - tail], gone = first ..< old.count - tail
+        let change = GPUIListChange(from: old.lazy.map { $0.parent === state ? ObjectIdentifier($0.layer) : nil },
+                                    to: sublayers.lazy.map { Optional(ObjectIdentifier($0)) })
+        guard change.head < old.count || change.head < sublayers.count else { return old }
+        let new = sublayers[change.head ..< sublayers.count - change.tail], gone = change.head ..< old.count - change.tail
         let added = new.map { self.state(for: $0, parent: state) }
         state.children.replaceSubrange(gone, with: added)
         state.checksBlend = true
@@ -316,19 +316,8 @@ final class GPUIMirror {
     }
 
     private func forgetReuse(from first: Int) {
-        while let last = reuses.last, last.start >= first { reuses.removeLast() }
-        var end = emitted.count
-        while end > 0, (emitted[end - 1].emitted?.items.lowerBound ?? first) >= first { end -= 1 }
-        for index in end ..< emitted.count {
-            let state = emitted[index]
-            if state.emitted?.isEmpty == true {
-                emitted[end] = state
-                end += 1
-            } else {
-                state.emitted = nil
-            }
-        }
-        emitted.removeLast(emitted.count - end)
+        reuses.forget(from: first)
+        emitted.forget(from: first)
     }
 
     private func walkRoot(_ root: CALayer, size: CGSize) {
@@ -701,6 +690,9 @@ final class GPUIMirror {
             case var .text(run) where depth == 0:
                 run.rect = run.rect.offsetBy(dx: shift.x, dy: shift.y)
                 items.append(.text(run))
+            case var .ring(ring) where depth == 0:
+                ring.rect = ring.rect.offsetBy(dx: shift.x, dy: shift.y)
+                items.append(.ring(ring))
             case var .gradient(gradient) where depth == 0:
                 gradient.rect = gradient.rect.offsetBy(dx: shift.x, dy: shift.y)
                 items.append(.gradient(gradient))
@@ -786,14 +778,7 @@ final class GPUIMirror {
             guard scale == nil, positions == nil else { return nil }
             return GPUIMirrorSpace(clip: .infinite).child(rest, of: GPUILayerGeometry()).space.rect(extent)
         }
-        extent = extent.offsetBy(dx: -bounds.origin.x - rest.anchor.x * bounds.size.width, dy: -bounds.origin.y - rest.anchor.y * bounds.size.height)
-        if let scale {
-            let radius = scale * hypot(max(abs(extent.minX), abs(extent.maxX)), max(abs(extent.minY), abs(extent.maxY)))
-            extent = CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius)
-        }
-        var places = CGRect(origin: rest.position, size: .zero)
-        if let positions { places = places.union(positions) }
-        return CGRect(x: places.minX + extent.minX, y: places.minY + extent.minY, width: places.width + extent.width, height: places.height + extent.height)
+        return GPUIReach.moving(extent, of: bounds, anchor: rest.anchor, position: rest.position, scale: scale, positions: positions)
     }
 
     private func emit(_ state: GPUILayerState, space: GPUIMirrorSpace) {
@@ -854,7 +839,7 @@ final class GPUIMirror {
 
     private func covers(_ state: GPUILayerState, _ bounds: CGRect) -> Bool {
         guard !state.isHidden, state.opacity == 1, state.filter == nil, state.cornerRadius == 0, state.geometry.transformIsIdentity,
-              Self.frame(of: state).insetBy(dx: -0.01, dy: -0.01).contains(bounds), state.layer.mask == nil else { return false }
+              state.frame.insetBy(dx: -0.01, dy: -0.01).contains(bounds), state.layer.mask == nil else { return false }
         if state.background & 0xFF == 0xFF { return true }
         if state.kind == .gradient, let colors = (state.shown as? CAGradientLayer)?.colors as? [CGColor], colors.count > 1 {
             return colors.allSatisfy { color($0) & 0xFF == 0xFF }
@@ -878,13 +863,6 @@ final class GPUIMirror {
         guard blended.allSatisfy({ $0.geometry.zPosition == 0 && children(of: $0).isEmpty && $0.kind != .native }),
               node.state.background & 0xFF == 0xFF || isOpaque(node.state) || blended.contains(where: { covers($0, node.bounds) }) else { return nil }
         return sublayers[last]
-    }
-
-    private static func frame(of state: GPUILayerState) -> CGRect {
-        let geometry = state.geometry
-        let size = geometry.bounds.size
-        return CGRect(x: geometry.position.x - geometry.anchor.x * size.width, y: geometry.position.y - geometry.anchor.y * size.height,
-                      width: size.width, height: size.height)
     }
 
     private func needsPush(_ node: GPUIMirrorNode) -> Bool {
@@ -977,10 +955,11 @@ final class GPUIMirror {
         let rect = node.rect
         let reach = CGFloat(3 * cast.blur)
         let cover = outline(of: node.state, in: node.space)
-        let shaded = cover.offsetBy(dx: CGFloat(cast.x), dy: CGFloat(cast.y)).insetBy(dx: -reach, dy: -reach)
+        let shaded = GPUIReach.shadow(of: cover, x: cast.x, y: cast.y, reach: reach)
         include(cover.union(shaded))
         guard cover.union(shaded).intersects(node.space.clip) else {
             statistics.skipped += 1
+            markClean(sublayers)
             return
         }
         var inner = node
@@ -1010,6 +989,13 @@ final class GPUIMirror {
         for index in native ..< natives.count {
             let area = natives[index].intersection(visible)
             natives[index] = area.isNull ? .zero : area
+        }
+    }
+
+    private func markClean(_ states: [GPUILayerState]) {
+        for state in states {
+            state.isDirty = false
+            markClean(state.children)
         }
     }
 
@@ -1095,7 +1081,7 @@ final class GPUIMirror {
 
     private func shadow(_ node: GPUIMirrorNode, into quad: inout GPUIQuad) {
         guard let (box, radii) = shadowBox(of: node), let drawn = drawnShadow(of: node) else { return }
-        let reach = box.offsetBy(dx: CGFloat(drawn.x), dy: CGFloat(drawn.y)).insetBy(dx: -3 * CGFloat(drawn.blur), dy: -3 * CGFloat(drawn.blur))
+        let reach = GPUIReach.shadow(of: box, x: drawn.x, y: drawn.y, reach: 3 * CGFloat(drawn.blur))
         include(reach)
         guard reach.intersects(node.space.clip) else { return }
         if box == quad.rect, radii == quad.radii {
@@ -1131,44 +1117,6 @@ final class GPUIMirror {
         return GPUICastShadow(x: shadow.x, y: shadow.y, blur: min(512, shadow.blur), color: shadow.color, hidesContent: state.shadow?.path != nil)
     }
 
-    private func overflows(_ state: GPUILayerState) -> Bool {
-        if state.drawing != nil { return true }
-        if let contents = state.contents, !contents.fills { return true }
-        let area = state.geometry.bounds.insetBy(dx: -0.01, dy: -0.01)
-        for child in children(of: state) {
-            if child.isStale { child.read(in: self, delay: delay) }
-            guard !child.isHidden, child.opacity > 0.001 else { continue }
-            guard child.geometry.transformIsIdentity, area.contains(Self.frame(of: child)) || child.geometry.bounds.isEmpty,
-                  child.shadow == nil || child.masksToBounds else { return true }
-            if !child.masksToBounds, overflows(child) { return true }
-        }
-        return false
-    }
-
-    private func outline(of state: GPUILayerState, in space: GPUIMirrorSpace) -> CGRect {
-        var area = space.rect(state.geometry.bounds)
-        guard !state.masksToBounds else { return area }
-        if let contents = state.contents, !contents.fills, let image = contents.image {
-            let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
-            if state.drawing == nil, contents.rect == unit, let spilled = overflow(of: state, in: state.geometry.bounds) {
-                area = area.union(space.rect(spilled))
-            } else {
-                let density = max(0.01, contents.scale)
-                let natural = CGSize(width: CGFloat(image.width) / density, height: CGFloat(image.height) / density)
-                if natural.width > 0, natural.height > 0 { area = area.union(space.rect(Self.placed(natural, contents.gravity, in: state.geometry.bounds))) }
-            }
-        }
-        if let drawing = state.drawing {
-            area = area.union(space.rect(overflow(of: state, in: state.geometry.bounds) ?? Self.placed(drawing.size, drawing.gravity, in: state.geometry.bounds)))
-        }
-        for child in children(of: state) {
-            if child.isStale { child.read(in: self, delay: delay) }
-            guard !child.isHidden, child.opacity > 0.001 else { continue }
-            area = area.union(outline(of: child, in: space.child(child.geometry, of: state.geometry).space))
-        }
-        return area
-    }
-
     private func contentsOverflow(_ node: GPUIMirrorNode) -> Bool {
         guard let area = overflow(of: node.state, in: node.bounds) else { return false }
         let target = node.space.rect(area)
@@ -1193,9 +1141,14 @@ final class GPUIMirror {
 
     private func measureOverflow(of state: GPUILayerState, in bounds: CGRect) -> CGRect? {
         if let drawing = state.drawing { return Self.placed(drawing.size, drawing.gravity, in: bounds) }
-        guard let contents = state.contents, !contents.fills, let image = contents.image else { return nil }
+        guard let contents = state.contents else { return nil }
+        return area(of: contents, showing: contents.rect, in: bounds)
+    }
+
+    private func area(of contents: GPUILayerContents, showing part: CGRect, in bounds: CGRect) -> CGRect? {
+        guard !contents.fills, let image = contents.image else { return nil }
         let natural = LoomContentsOverflow.naturalSize(pixelWidth: CGFloat(image.width), pixelHeight: CGFloat(image.height),
-                                                       contentsRect: contents.rect, scale: contents.scale)
+                                                       contentsRect: part, scale: contents.scale)
         guard natural.width > 0, natural.height > 0 else { return nil }
         return Self.placed(natural, contents.gravity, in: bounds)
     }
@@ -1271,85 +1224,43 @@ final class GPUIMirror {
     @discardableResult
     private func image(_ contents: GPUIMirrorResources.Shown, in node: GPUIMirrorNode, rounded: Bool) -> Bool {
         let bounds = node.bounds
-        guard let placement = node.state.contents, bounds.size.width > 0, bounds.size.height > 0 else { return true }
-        let flipped = node.space.flipped
-        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
-        func upright(_ value: CGRect) -> CGRect {
-            flipped ? value : CGRect(x: value.origin.x, y: 1 - value.origin.y - value.size.height, width: value.size.width, height: value.size.height)
-        }
-        let part = placement.rect
-        let source = part == unit ? unit : upright(part)
-        let density = max(0.01, placement.scale)
-        let natural = CGSize(width: contents.size.width * source.width / density, height: contents.size.height * source.height / density)
-        guard natural.width > 0, natural.height > 0 else { return true }
-        let center = placement.center
-        let gravity = placement.gravity
-        if center != unit, placement.fills {
+        guard let placement = node.state.contents, bounds.size.width > 0, bounds.size.height > 0,
+              let part = GPUIPicturePart(placement.rect, of: contents.size, scale: placement.scale, flipped: node.space.flipped) else { return true }
+        if placement.center != GPUIPicturePart.whole, placement.fills {
             guard !rounded else { return false }
-            slices(contents, source: source, natural: natural, center: upright(center), in: node)
+            slices(contents, part, center: GPUIPicturePart.upright(placement.center, flipped: node.space.flipped), in: node)
             return true
         }
         let image = placement.image
         let matchesImage = image.map { contents.size.width == CGFloat($0.width) && contents.size.height == CGFloat($0.height) } ?? false
         let cached = !placement.fills && node.state.drawing == nil && matchesImage ? overflow(of: node.state, in: bounds) : nil
-        let target = node.space.rect(placement.fills ? bounds : (cached ?? Self.placed(natural, gravity, in: bounds)))
-        return emit(contents, source: source, target: target, in: node, rounded: rounded)
+        let target = node.space.rect(placement.fills ? bounds : (cached ?? Self.placed(part.natural, placement.gravity, in: bounds)))
+        return emit(contents, part.source, at: target, in: node, rounded: rounded)
     }
 
     static func placed(_ size: CGSize, _ gravity: LoomGravity, in bounds: CGRect) -> CGRect {
         LoomContentsOverflow.placed(size, gravity: LoomContentsGravity(rawValue: gravity.rawValue) ?? .center, in: bounds)
     }
 
-    private func emit(_ contents: GPUIMirrorResources.Shown, source: CGRect, target: CGRect, in node: GPUIMirrorNode, rounded: Bool) -> Bool {
-        var limits = CGRect(x: target.minX - source.minX / source.width * target.width, y: target.minY - source.minY / source.height * target.height,
-                            width: target.width / source.width, height: target.height / source.height)
-        limits = limits.intersection(target)
+    private func emit(_ contents: GPUIMirrorResources.Shown, _ part: CGRect, at target: CGRect, in node: GPUIMirrorNode, rounded: Bool) -> Bool {
         let rect = node.rect
-        if rounded { limits = limits.intersection(rect) }
-        guard !limits.isNull, limits.width > 0, limits.height > 0 else { return true }
-        include(limits)
-        guard limits.intersects(node.space.clip) else { return true }
+        guard let cut = GPUIPictureCut(part, at: target, within: rounded ? rect : nil) else { return true }
+        include(cut.limits)
+        guard cut.limits.intersects(node.space.clip) else { return true }
         let radii = rounded ? node.radii : .zero
-        if !radii.isZero, abs(limits.minX - rect.minX) > 0.01 || abs(limits.maxX - rect.maxX) > 0.01
-            || abs(limits.minY - rect.minY) > 0.01 || abs(limits.maxY - rect.maxY) > 0.01 { return false }
-        var crop = source
-        if limits != target {
-            let x = source.width / target.width, y = source.height / target.height
-            crop = CGRect(x: source.minX + (limits.minX - target.minX) * x, y: source.minY + (limits.minY - target.minY) * y,
-                          width: limits.width * x, height: limits.height * y)
-        }
-        items.append(.image(GPUIImage(resource: contents.resource, rect: limits, radii: radii, source: crop)))
+        if !radii.isZero, cut.leavesGap(in: rect) { return false }
+        items.append(.image(GPUIImage(resource: contents.resource, rect: cut.limits, radii: radii, source: cut.source)))
         return true
     }
 
-    private func slices(_ contents: GPUIMirrorResources.Shown, source: CGRect, natural: CGSize, center: CGRect, in node: GPUIMirrorNode) {
-        let rect = node.rect
-        let device = CGFloat(scale)
+    private func slices(_ contents: GPUIMirrorResources.Shown, _ part: GPUIPicturePart, center: CGRect, in node: GPUIMirrorNode) {
         isSnapped = true
-        func edges(_ start: CGFloat, _ length: CGFloat, _ size: CGFloat, _ low: CGFloat, _ high: CGFloat) -> [CGFloat] {
-            var head = low * size, tail = (1 - high) * size
-            if head + tail > length, head + tail > 0 {
-                let ratio = length / (head + tail)
-                head *= ratio
-                tail *= ratio
-            }
-            let near = ((start + head) * device).rounded() / device, far = ((start + length - tail) * device).rounded() / device
-            return [start, near, max(near, far), start + length]
-        }
-        let ratio = node.space.scale
-        let vertical = abs(node.space.local.d)
-        let x = edges(rect.minX, rect.width, natural.width * ratio, center.minX, center.maxX)
-        let y = edges(rect.minY, rect.height, natural.height * vertical, center.minY, center.maxY)
-        let u = [0, center.minX, center.maxX, 1], v = [0, center.minY, center.maxY, 1]
-        for row in 0 ..< 3 where y[row + 1] > y[row] && v[row + 1] >= v[row] {
-            for column in 0 ..< 3 where x[column + 1] > x[column] && u[column + 1] >= u[column] {
-                let target = CGRect(x: x[column], y: y[row], width: x[column + 1] - x[column], height: y[row + 1] - y[row])
-                guard target.intersects(node.space.clip) else { continue }
-                let texel = CGSize(width: 1 / contents.size.width, height: 1 / contents.size.height)
-                let width = max(texel.width, (u[column + 1] - u[column]) * source.width), height = max(texel.height, (v[row + 1] - v[row]) * source.height)
-                let part = CGRect(x: min(source.minX + u[column] * source.width, source.maxX - width),
-                                  y: min(source.minY + v[row] * source.height, source.maxY - height), width: width, height: height)
-                items.append(.image(GPUIImage(resource: contents.resource, rect: target, source: part)))
+        let slices = GPUIPictureSlices(part, of: contents.size, center: center, in: node.rect,
+                                       scale: CGSize(width: node.space.scale, height: abs(node.space.local.d)), device: CGFloat(scale))
+        for row in 0 ..< 3 {
+            for column in 0 ..< 3 {
+                guard let target = slices.target(row: row, column: column), target.intersects(node.space.clip) else { continue }
+                items.append(.image(GPUIImage(resource: contents.resource, rect: target, source: slices.source(row: row, column: column))))
             }
         }
     }
@@ -1550,5 +1461,153 @@ extension LoomGPUIHost {
     }
 
     static func surface(for window: NSWindow) -> LoomGPUIWindowSurface? { surfaces[ObjectIdentifier(window)] }
+}
+
+public enum LoomHeadless {
+    public static let enabled = LoomGPUICaptureRuntimePlan.isHeadlessEnabled(ProcessInfo.processInfo.environment[LoomGPUICaptureRuntimePlan.headlessEnvKey])
+    public static let scale: CGFloat = LoomGPUICaptureRuntimePlan.defaultScale
+    public static let frame = LoomGPUICaptureRuntimePlan.defaultFrame
+    private static let device = MTLCreateSystemDefaultDevice()
+    private static let queue = device?.makeCommandQueue()
+
+    public static func start() {
+        guard enabled else { return }
+        LoomFrameClock.assumeVisible = true
+        LoomFrameClock.benchRate = LoomGPUICaptureRuntimePlan.defaultBenchRate
+    }
+
+    private static let dump = ProcessInfo.processInfo.environment[LoomGPUICaptureRuntimePlan.dumpEnvKey].map { URL(fileURLWithPath: $0) }
+
+    public static func image(of window: NSWindow) -> CGImage? {
+        guard let root = window.contentView?.layer else { return nil }
+        window.displayIfNeeded()
+        display(root)
+        CATransaction.flush()
+        let mirrored = LoomGPUIHost.surface(for: window)?.showsFrames == true ? mirrored(root) : nil
+        if LoomGPUIHost.enabled, mirrored == nil { return nil }
+        if mirrored != nil { record(window, root) }
+        return composed(window, below: mirrored, layers: layers(root, masked: true))
+    }
+
+    private static func display(_ layer: CALayer) {
+        layer.displayIfNeeded()
+        layer.sublayers?.forEach(display)
+    }
+
+    private static func composed(_ window: NSWindow, below: CGImage?, layers: CGImage?) -> CGImage? {
+        guard let content = window.contentView, let layers else { return nil }
+        let bounds = CGRect(origin: .zero, size: content.bounds.size)
+        let frame = GPUICapturePlan.compositionFrame(windowSize: window.frame.size, boundsSize: bounds.size)
+        return LoomRaster.image(in: frame, scale: scale, flipped: false, space: LoomRasterSpace.sRGB) { context in
+            context.setFillColor(window.backgroundColor.cgColor)
+            context.fill(frame)
+            if let below { context.draw(below, in: bounds) }
+            context.draw(layers, in: bounds)
+        }
+    }
+
+    private static func pixels(_ size: CGSize) -> (width: Int, height: Int) {
+        let sized = GPUICapturePlan.pixelSize(for: size, scale: scale)
+        return (sized.width, sized.height)
+    }
+
+    private static func layers(_ root: CALayer, masked: Bool) -> CGImage? {
+        guard #available(macOS 10.14, *) else { return nil }
+        let side = pixels(root.bounds.size)
+        guard side.width > 0, side.height > 0, let device, let queue, let copy = LoomLayerCopy(root, presentation: true)?.make() else { return nil }
+        guard let texture = LoomElementCapture.clearedTexture(width: side.width, height: side.height, mipmapped: false, device: device, queue: queue) else { return nil }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        copy.anchorPoint = .zero
+        copy.position = .zero
+        copy.transform = CATransform3DMakeScale(scale, scale, 1)
+        if !masked { copy.mask = nil }
+        let canvas = LoomGPUIPlainLayer()
+        canvas.bounds = CGRect(x: 0, y: 0, width: side.width, height: side.height)
+        canvas.anchorPoint = .zero
+        canvas.addSublayer(copy)
+        let renderer = CARenderer(mtlTexture: texture, options: [kCARendererColorSpace: LoomRasterSpace.sRGB, kCARendererMetalCommandQueue: queue])
+        renderer.layer = canvas
+        renderer.bounds = canvas.bounds
+        CATransaction.commit()
+        CATransaction.flush()
+        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+        renderer.addUpdate(renderer.bounds)
+        renderer.render()
+        renderer.endFrame()
+        renderer.layer = nil
+        let stagingDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: side.width, height: side.height, mipmapped: false)
+        stagingDescriptor.usage = .shaderRead
+        stagingDescriptor.storageMode = .managed
+        let rowBytes = LoomBitmap.rowBytes(side.width)
+        guard let staging = device.makeTexture(descriptor: stagingDescriptor),
+              let total = LoomTexturePixels.bufferSize(height: side.height, bytesPerRow: rowBytes),
+              let drained = queue.makeCommandBuffer(),
+              let blit = drained.makeBlitCommandEncoder() else { return nil }
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: side.width, height: side.height, depth: 1),
+                  to: staging, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        blit.synchronize(resource: staging)
+        blit.endEncoding()
+        drained.commit()
+        drained.waitUntilCompleted()
+        guard drained.status == .completed else { return nil }
+        var pixels = [UInt8](repeating: 0, count: total)
+        staging.getBytes(&pixels, bytesPerRow: rowBytes, from: MTLRegionMake2D(0, 0, side.width, side.height), mipmapLevel: 0)
+        LoomTexturePixels.flipRowsVertically(&pixels, width: side.width, height: side.height, bytesPerRow: rowBytes)
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: side.width, height: side.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
+                       space: LoomRasterSpace.sRGB, bitmapInfo: CGBitmapInfo(rawValue: LoomBitmap.bgra),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    private static func mirrored(_ root: CALayer) -> CGImage? {
+        let side = pixels(root.bounds.size)
+        let mirror = GPUIMirror()
+        mirror.resources.asynchronousPixels = .max
+        let frame = mirror.frame(root: root, size: root.bounds.size, scale: scale, time: CACurrentMediaTime())
+        guard let data = LoomGPUIRenderer.call(["render", side.width, side.height, Double(scale), frame.data]) as? Data,
+              GPUICapturePlan.isValidMirrorPayload(byteCount: data.count, width: side.width, height: side.height),
+              let provider = CGDataProvider(data: data as CFData) else {
+            NSLog("Loom GPUI capture: the renderer refused %d bytes", frame.byteCount)
+            return nil
+        }
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        return CGImage(width: side.width, height: side.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side.width * 4,
+                       space: LoomRasterSpace.sRGB, bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    private static func record(_ window: NSWindow, _ root: CALayer) {
+        guard let dump else { return }
+        if let image = composed(window, below: nil, layers: layers(root, masked: false)) {
+            try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: dump.appendingPathComponent("same.png"))
+        }
+        var lines: [String] = []
+        describe(root, depth: 0, kinds: GPUIMirror(), into: &lines)
+        try? lines.joined(separator: "\n").write(to: dump.appendingPathComponent("tree.txt"), atomically: true, encoding: .utf8)
+    }
+
+    private static func describe(_ layer: CALayer, depth: Int, kinds: GPUIMirror, into lines: inout [String]) {
+        guard GPUICapturePlan.shouldDescribe(isHidden: layer.isHidden, opacity: layer.opacity, depth: depth) else { return }
+        lines.append(GPUICapturePlan.formatDescriptionLine(.init(
+            depth: depth,
+            typeName: "\(type(of: layer))",
+            ownerName: layer.delegate.map { "\(type(of: $0))" },
+            frame: layer.frame,
+            kind: "\(kinds.classify(layer).kind)",
+            backgroundHex: layer.backgroundColor.map { kinds.color($0) },
+            contentsDescription: layer.contents.map { CFCopyTypeIDDescription(CFGetTypeID($0 as AnyObject)) as String? ?? "?" },
+            clips: layer.masksToBounds,
+            maskTypeName: layer.mask.map { "\(type(of: $0))" },
+            flipped: layer.isGeometryFlipped,
+            filtersText: layer.filters?.isEmpty == false ? "\(layer.filters ?? [])" : nil,
+            blendText: layer.compositingFilter.map { "\($0)" },
+            cornerRadius: layer.cornerRadius,
+            opacity: layer.opacity,
+            zPosition: layer.zPosition,
+            animationKeys: layer.animationKeys()
+        )))
+        for child in layer.sublayers ?? [] { describe(child, depth: depth + 1, kinds: kinds, into: &lines) }
+    }
 }
 #endif

@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import LoomCompiler
-import LoomCore
+@testable import LoomCore
 import LoomUI
 import XCTest
 @testable import LoomTools
@@ -109,6 +109,25 @@ final class EditorJournalTests: XCTestCase {
         editor.config.documentScope = nil
         editor.showJournal()
         XCTAssertEqual(editor.journalText, "event  saved")
+    }
+
+    func testAPreviewPaneKeepsItsDocumentScopeAcrossSourceChanges() throws {
+        _ = NSApplication.shared
+        LoomCompilation.useInProcessCompiler()
+        let scope = LoomDocumentScope()
+        var config = LoomEditorConfiguration(title: "Pane", source: #"Text("One")"#,
+                                             context: LoomUIContext(theme: .light, localize: { $0 }))
+        config.documentScope = scope
+        let pane = LoomPreviewPane(configuration: config)
+        defer { pane.release() }
+        func show(_ source: String) throws {
+            pane.apply(.success(try EditorCompilation(source, prelude: nil, libraries: config.context.libraries,
+                                                      trust: config.trust, modules: nil, sourceID: nil)))
+        }
+        try show(#"Text("One")"#)
+        XCTAssertTrue(try XCTUnwrap(pane.preview).runtime.documentScope === scope)
+        try show(#"Text("Two")"#)
+        XCTAssertTrue(try XCTUnwrap(pane.preview).runtime.documentScope === scope)
     }
 
     func testJournalTailKeepsOrderAfterEvictionAndReplacement() throws {

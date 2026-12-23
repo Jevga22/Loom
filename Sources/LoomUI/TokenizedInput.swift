@@ -257,6 +257,7 @@ public final class LoomTokenizedView: NSObject, NSTextViewDelegate {
 
     private func configureInput() {
         input.delegate = self
+        editor.onBecome = { [weak self] in self?.setFocused(true) }
         input.textContainer?.widthTracksTextView = false
         input.clipsToBounds = true
         editor.onResign = { [weak self] in self?.setFocused(false) }

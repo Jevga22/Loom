@@ -26,6 +26,13 @@ final class SplitTestPane: LoomSplitPane {
     func splitPaneDismissOverlay() { dismissed += 1 }
 }
 
+private final class SplitTestOwner: LoomSplitTrailingOwner {
+    let host = NavigationBarStyle.surface(frame: NSRect(x: 0, y: 0, width: 1100, height: 650))
+    var splitOwnerIsCovered = false
+    var splitOwnerNavigationMinY: CGFloat { 0 }
+    func splitTrailingHost(reservedWidth: CGFloat?) -> LoomView? { host }
+}
+
 private final class SplitTestWindow: NSWindow {
     var pointer = NSPoint.zero
     override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
@@ -850,6 +857,26 @@ final class SplitTests: XCTestCase {
         XCTAssertNil(second.view.superview)
         XCTAssertEqual(third.view.frame.minX, 0)
         XCTAssertNotNil(third.view.superview)
+    }
+
+    func testAnotherPaneReplacingASuspendedOneSendsEachLifecycleEventOnce() {
+        let (split, main, window, _) = trailingSplit(width: 1100)
+        defer { window.close(); withExtendedLifetime(main) {} }
+        let owner = SplitTestOwner()
+        split.view.addSubview(owner.host)
+        let first = SplitTestPane(), second = SplitTestPane()
+        split.setTrailing(pane: first, width: 358, minimumLeadingWidth: 380, owner: owner)
+        split.layoutSubtreeIfNeeded()
+        owner.splitOwnerIsCovered = true
+        split.setTrailing(pane: nil, width: 0, minimumLeadingWidth: 0)
+        split.layoutSubtreeIfNeeded()
+        owner.splitOwnerIsCovered = false
+        split.setTrailing(pane: second, width: 358, minimumLeadingWidth: 380, owner: owner)
+        split.layoutSubtreeIfNeeded()
+        XCTAssertNil(first.view.superview)
+        XCTAssertNotNil(second.view.superview)
+        XCTAssertEqual(first.events, ["willAppear", "didAppear", "willDisappear", "didDisappear"])
+        XCTAssertEqual(second.events, ["willAppear", "didAppear"])
     }
 
     func testPaneIsReleasedAfterItsViewIsRemoved() {

@@ -876,44 +876,29 @@ struct LoomMetalGlassWeak {
     init(_ g: LoomMetalGlass) { glass = g }
 }
 
-final class LoomMetalGlassBoard {
-    var groups: [ObjectIdentifier: LoomMetalGlassGroup] = [:]
-    var controls: [ObjectIdentifier: LoomGlassSegmentedControl] = [:]
-    var scheduled = false
-    var stopFrames: (() -> Void)?
-    var watch = MetalGlassFrameWatch()
-    var idleFrames: Int { watch.idleFrames }
-    var busy = false
-    var observers: [NSObjectProtocol] = []
-    private(set) var passes = 0
-    private(set) var lastPassSeconds = 0.0
-    private(set) var lastHashSeconds = 0.0
+typealias LoomMetalGlassBoard = LoomGlassBoard<LoomMetalGlassGroup, LoomGlassSegmentedControl>
 
-    var isEmpty: Bool { groups.isEmpty && controls.isEmpty }
+extension LoomMetalGlassGroup: LoomGlassBoardMember {
+    var isMounted: Bool { owner != nil && !current.isEmpty }
+    var isBusy: Bool { lastActive || current.contains { $0.pressLink != nil } }
 
-    func register(_ g: LoomMetalGlassGroup, owner: CALayer) {
-        groups[ObjectIdentifier(owner)] = g
+    func follow(keyWindow: Bool) -> Bool {
+        var changed = false
+        for glass in current where glass.look.keyWindow != keyWindow {
+            glass.look.keyWindow = keyWindow
+            changed = true
+        }
+        return changed
     }
+}
 
-    func drop(owner: CALayer) {
-        groups[ObjectIdentifier(owner)] = nil
-    }
+extension LoomGlassSegmentedControl: LoomGlassBoardMember {
+    var isMounted: Bool { host?.superlayer != nil }
 
-    func register(control: LoomGlassSegmentedControl, owner: CALayer) {
-        controls[ObjectIdentifier(owner)] = control
-    }
-
-    func drop(control owner: CALayer) {
-        controls[ObjectIdentifier(owner)] = nil
-    }
-
-    func record(pass seconds: Double) {
-        passes += 1
-        lastPassSeconds = seconds
-    }
-
-    func record(hash seconds: Double) {
-        lastHashSeconds = seconds
+    func follow(keyWindow: Bool) -> Bool {
+        guard key != keyWindow else { return false }
+        key = keyWindow
+        return true
     }
 }
 
@@ -1785,11 +1770,10 @@ extension Renderer {
     }
 
     func scheduleMetalGlass() {
-        guard !metalGlass.scheduled else { return }
-        metalGlass.scheduled = true
+        guard metalGlass.schedule() else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.metalGlass.scheduled = false
+            self.metalGlass.startScheduled()
             self.drawMetalGlass(still: LoomMetalGlass.stills)
         }
         watchMetalGlass()
@@ -1836,17 +1820,7 @@ extension Renderer {
     }
 
     private func refreshMetalGlassKeyState() {
-        let key = metalGlassKeyWindow
-        for c in metalGlass.controls.values where c.key != key {
-            c.key = key
-            c.dirty = true
-        }
-        for g in metalGlass.groups.values {
-            for m in g.current where m.look.keyWindow != key {
-                m.look.keyWindow = key
-                g.dirty = true
-            }
-        }
+        metalGlass.follow(keyWindow: metalGlassKeyWindow)
         scheduleMetalGlass()
     }
 
@@ -1883,53 +1857,15 @@ extension Renderer {
         let background = theme.color(nil, default: "background")
         let space = metalGlassSpace(still: still)
         let skipped = metalGlassSkipped()
-        if !still {
-            let key = metalGlassKeyWindow
-            for g in metalGlass.groups.values {
-                for m in g.current where m.look.keyWindow != key {
-                    m.look.keyWindow = key
-                    g.dirty = true
-                }
-            }
-            for c in metalGlass.controls.values where c.key != key {
-                c.key = key
-                c.dirty = true
-            }
-        }
-        var order: [ObjectIdentifier: Int] = [:]
-        var index = 0
-        func number(_ l: CALayer) {
-            order[ObjectIdentifier(l)] = index
-            index += 1
-            for c in l.sublayers ?? [] { number(c) }
-        }
-        if metalGlass.groups.count > 1 { number(root) }
-        var drawn = 0
-        var busy = false
-        let groups = metalGlass.groups.sorted { (order[$0.key] ?? Int.max) < (order[$1.key] ?? Int.max) }
-        let batch = still || !LoomMetalGlass.sharesCaptures ? nil : LoomMetalGlassBatch(groups.map { $0.value }, root: root, scale: scale, background: background, space: space, skipped: skipped)
-        for (id, g) in groups {
-            guard g.owner != nil, !g.current.isEmpty else {
-                g.unmount()
-                metalGlass.groups[id] = nil
-                continue
-            }
-            if g.draw(root: root, scale: scale, background: background, space: space, skipped: skipped, still: still,
-                      batch: batch?.contains(g) == true ? batch : nil) { drawn += 1 }
-            busy = busy || g.lastActive || g.current.contains { $0.pressLink != nil }
-        }
-        batch?.commit()
-        for (id, c) in metalGlass.controls {
-            guard c.host?.superlayer != nil else {
-                c.unmount()
-                metalGlass.controls[id] = nil
-                continue
-            }
-            if c.draw(root: root, scale: scale, background: background, space: space, skipped: skipped, still: still) { drawn += 1 }
-            busy = busy || c.isBusy
-        }
-        metalGlass.busy = busy
-        if drawn > 0 { metalGlass.record(pass: CACurrentMediaTime() - start) } else { metalGlass.record(hash: CACurrentMediaTime() - start) }
+        if !still { metalGlass.follow(keyWindow: metalGlassKeyWindow) }
+        let groups = metalGlass.ordered(from: root) { $0.sublayers }
+        let batch = still || !LoomMetalGlass.sharesCaptures ? nil : LoomMetalGlassBatch(groups.map(\.group), root: root, scale: scale, background: background, space: space, skipped: skipped)
+        let drawn = metalGlass.draw(groups, group: {
+            $0.draw(root: root, scale: scale, background: background, space: space, skipped: skipped, still: still, batch: batch?.contains($0) == true ? batch : nil)
+        }, commit: { batch?.commit() }, control: {
+            $0.draw(root: root, scale: scale, background: background, space: space, skipped: skipped, still: still)
+        })
+        metalGlass.record(drawn: drawn, seconds: CACurrentMediaTime() - start)
         return drawn
     }
 }

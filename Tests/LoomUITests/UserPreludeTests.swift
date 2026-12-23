@@ -374,6 +374,37 @@ final class UserPreludeTests: XCTestCase {
         XCTAssertEqual(third.resolve(id: "settings.rows", bundled: rows).1, .userPreludeFallback(components, LoomUserPrelude.sourcesUnavailableReason))
     }
 
+    func testACompilerRestartIsRetriedAfterEarlierRetriesRanOut() throws {
+        try writeComponents("let pageInset = 40")
+        sources = ["settings.main": "state on = false\nText(pageInset)"]
+        let installed = LoomCompilation.compile
+        let lock = NSLock()
+        var failures = 4
+        LoomCompilation.compile = { source, prelude, libraries, trust in
+            lock.lock()
+            let down = failures > 0
+            failures -= 1
+            lock.unlock()
+            if down { throw LoomCompilation.Failure(message: "the Loom compiler service is restarting", transient: true) }
+            return try installed(source, prelude, libraries, trust)
+        }
+        let store = LoomUserPrelude()
+        store.retryDelay = 0.01
+        _ = install(store)
+        XCTAssertEqual(store.status(id: "settings.main"), .waiting(LoomUserPrelude.waitingReason))
+        store.refresh()
+        XCTAssertTrue(store.waitUntilIdle())
+        XCTAssertEqual(store.status(id: "settings.main"), .applied)
+        served["settings.main"] = "update-1"
+        sources["settings.main"] = "state on = false\nText(pageInset * 2)"
+        lock.lock()
+        failures = 1
+        lock.unlock()
+        store.refresh()
+        XCTAssertTrue(store.waitUntilIdle())
+        XCTAssertEqual(store.status(id: "settings.main"), .applied)
+    }
+
     func testABrokenContractIsCaughtWhenTheScreenIsShown() throws {
         sources["settings.rows"] = "Inset { Text(rowInset) }"
         try writeComponents("let pageInset = 40")
@@ -481,6 +512,28 @@ final class UserPreludeTests: XCTestCase {
         XCTAssertEqual(store.compiles, 5)
     }
 
+    func testARepairedCopyReloadsTheScreenThatShowedTheServedOne() throws {
+        try writeComponents("let pageInset = 40")
+        let store = LoomUserPrelude()
+        let resolver = install(store)
+        for name in try FileManager.default.contentsOfDirectory(atPath: cacheDirectory.path) where name.hasSuffix(".loomc") {
+            try FileManager.default.removeItem(at: cacheDirectory.appendingPathComponent(name))
+        }
+        let lock = NSLock()
+        var delivered: Set<String> = []
+        store.deliver = { ids in
+            lock.lock()
+            delivered.formUnion(ids)
+            lock.unlock()
+        }
+        let bundled = try bundled("settings.main")
+        XCTAssertEqual(resolver.resolve(id: "settings.main", bundled: bundled).1, .userPreludeFallback(componentsFile, LoomUserPrelude.missingReason))
+        XCTAssertTrue(store.waitUntilIdle())
+        lock.lock()
+        defer { lock.unlock() }
+        XCTAssertEqual(delivered, ["settings.main"])
+    }
+
     func testWithoutAnInstallKeyCopiesAreSignedForThisSessionOnly() throws {
         try LoomScreenResolver(directory: directory, prelude: prelude).writeComponents("let pageInset = 40")
         func keyless(_ store: LoomUserPrelude) -> LoomScreenResolver {
@@ -570,6 +623,24 @@ final class UserPreludeTests: XCTestCase {
         XCTAssertEqual(origin, .userPrelude(directory.appendingPathComponent("components.loom")))
         XCTAssertEqual(text(document), "80")
         XCTAssertEqual(store.compiles, 5)
+    }
+
+    func testAScreenCompilesAgainOnceItsSourcesComeBack() throws {
+        try writeComponents("let pageInset = 40")
+        let store = LoomUserPrelude()
+        let resolver = install(store)
+        served["settings.main"] = "update-1"
+        sources["settings.main"] = "state on = false\nText(pageInset * 2)"
+        let bundled = try bundled("settings.main")
+        unavailable = true
+        XCTAssertEqual(resolver.resolve(id: "settings.main", bundled: bundled).1, .userPreludeFallback(componentsFile, LoomUserPrelude.changedReason))
+        XCTAssertTrue(store.waitUntilIdle())
+        unavailable = false
+        _ = resolver.resolve(id: "settings.main", bundled: bundled)
+        XCTAssertTrue(store.waitUntilIdle())
+        let (document, origin) = resolver.resolve(id: "settings.main", bundled: bundled)
+        XCTAssertEqual(origin, .userPrelude(componentsFile))
+        XCTAssertEqual(text(document), "80")
     }
 
     func testOpenScreensFollowTheComponentsFileThroughTheWatcher() throws {

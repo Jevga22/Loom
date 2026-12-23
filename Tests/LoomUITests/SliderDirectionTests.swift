@@ -67,6 +67,20 @@ final class SliderDirectionTests: XCTestCase {
         """
     }
 
+    func testAKnobSliderTurnedVerticalDropsItsOriginTick() throws {
+        let view = try view("""
+        state up = false
+        state v = 0.8
+        VStack { Slider(value: $v, knob: 12, origin: 0.5, vertical: up).frame(width: 30, height: 100).id("s") }
+        """, rtl: false)
+        let layer = try XCTUnwrap(view.element(id: "s")?.renderObject as? BarLayer)
+        let tick = CGSize(width: 4, height: 12)
+        XCTAssertTrue((layer.sublayers ?? []).contains { $0.bounds.size == tick })
+        view.runtime.set("up", .bool(true))
+        view.updateNow()
+        XCTAssertFalse((layer.sublayers ?? []).contains { $0.bounds.size == tick })
+    }
+
     func testAPlainSliderFillsFromTheRightAndAClickMapsFromTheRight() throws {
         let view = try view(sliders(""), rtl: true)
         let e = try XCTUnwrap(view.element(id: "s"))

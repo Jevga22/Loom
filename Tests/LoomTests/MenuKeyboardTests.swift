@@ -83,6 +83,23 @@ final class MenuKeyboardTests: XCTestCase {
         XCTAssertEqual(nested.press(key(nil, "m"), entries: entries, selected: 2), .search(1))
     }
 
+    func testAPauseInTypingStartsANewSearch() {
+        let entries = [LoomMenuEntry(title: "Cut"), LoomMenuEntry(title: "Copy"), LoomMenuEntry(title: "Paste"), LoomMenuEntry(title: "Paste as Text")]
+        var keyboard = LoomMenuKeyboard(submenus: true)
+        func type(_ text: String, _ time: Double) -> LoomMenuKeyboard.Action { keyboard.type(text, at: time, entries: entries, selected: nil) }
+        XCTAssertEqual(type("c", 10), .search(0))
+        XCTAssertEqual(type("o", 10.25), .search(1))
+        XCTAssertEqual(type("p", 10.5), .search(1))
+        XCTAssertEqual(type("p", 10.75), .search(nil))
+        XCTAssertEqual(type("p", 11.25), .search(2))
+        XCTAssertEqual(type("paste", 12), .search(2))
+        XCTAssertEqual(type(" ", 12.125), .search(3))
+        XCTAssertEqual(type("a", 12.25), .search(3))
+        XCTAssertEqual(type(" ", 13), .consume)
+        XCTAssertEqual(type(".", 13), .pass)
+        XCTAssertEqual(type("c", 13), .search(0))
+    }
+
     func testReturnRunsTheSelectedRowAndIsNeverPassedOn() {
         let entries = [copy, paste, LoomMenuEntry(title: "Send", key: "⌘↩")]
         var keyboard = LoomMenuKeyboard(submenus: false)

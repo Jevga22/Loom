@@ -55,6 +55,17 @@ final class ChartPlotGeometryTests: XCTestCase {
         XCTAssertNil(next.highlight)
     }
 
+    func testBarHighlightCoversTheBucketThatMergesTheHoveredSample() throws {
+        let series = ChartSeries(id: "a", name: "A", color: nil, darkColor: nil, values: (1...40).reversed().map(Double.init))
+        let input = ChartPlotInput(data: ChartData(x: (0..<40).map(Double.init), series: [series]), type: .bars,
+                                   size: CGSize(width: 8, height: 100), scale: 1, range: 0...1,
+                                   left: 0...40, right: nil, weights: [1], hoveredIndex: 6)
+        let bars = try XCTUnwrap(ChartPlotLayout<Paths>().makePaths(input).first)
+        guard case let .rects(rects) = bars.path else { return XCTFail("bars are rectangles") }
+        XCTAssertEqual(rects.count, 8)
+        XCTAssertEqual(bars.highlight, .rects([rects[1]]))
+    }
+
     func testStackedBarsUseWeightedHeightAndSkipHiddenSeries() {
         let series = [2.0, 9.0, 6.0].enumerated().map { index, value in
             ChartSeries(id: String(index), name: "", color: nil, darkColor: nil, values: [value, value])

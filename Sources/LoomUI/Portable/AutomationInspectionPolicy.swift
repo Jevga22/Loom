@@ -58,19 +58,4 @@ enum AutomationInspectionPolicy {
             rows[limit - 2]["more"] = true
         }
     }
-
-    static func describeRect(_ r: CGRect) -> String { "x \(Int(r.minX)), y \(Int(r.minY)), \(Int(r.width))×\(Int(r.height))" }
-
-    static func clippedFrame(_ element: Element, bounds: CGRect, drawnFrameInRoot: (Element) -> CGRect) -> CGRect {
-        var frame = drawnFrameInRoot(element).intersection(bounds)
-        var ancestor: Element? = element
-        while let current = ancestor {
-            if current.style.hidden || current.style.opacity <= 0 { return .null }
-            if current !== element && (current.kind.isScroll || current.style.clip) {
-                frame = frame.intersection(drawnFrameInRoot(current))
-            }
-            ancestor = current.parent
-        }
-        return frame
-    }
 }

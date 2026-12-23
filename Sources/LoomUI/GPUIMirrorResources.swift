@@ -482,7 +482,8 @@ final class GPUIMirrorResources {
     }
 
     private static func stored(_ image: CGImage) -> NSData? {
-        guard image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.bitmapInfo.rawValue == LoomBitmap.bgra,
+        guard image.bitsPerComponent == 8, image.bitsPerPixel == 32,
+              image.bitmapInfo.rawValue == LoomBitmap.bgra || GPUIDisplayImages.isFilled(image),
               image.decode == nil, !image.isMask, image.colorSpace == sRGB,
               max(image.width, image.height) <= maximumSide, image.width * image.height <= maximumPixels,
               let data = image.dataProvider?.data as NSData?, data.length == image.bytesPerRow * image.height else { return nil }

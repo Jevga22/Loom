@@ -38,7 +38,7 @@ final class Tooltips {
     }
 
     func current(in root: Element) -> (text: String, at: CGPoint)? {
-        guard shown, let point, let element, !element.style.hidden, element.parent != nil || element === root, !element.style.tooltip.isEmpty else { return nil }
+        guard shown, let point, let element, sequence(first: element, next: \.parent).allSatisfy({ !$0.style.hidden }), element.parent != nil || element === root, !element.style.tooltip.isEmpty else { return nil }
         return (element.style.tooltip, point)
     }
 }

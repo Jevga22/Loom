@@ -516,6 +516,16 @@ final class StructuralAnimationTests: XCTestCase {
         XCTAssertTrue(avatar.contents as AnyObject? === FakeImageSource.image("peer:2"))
     }
 
+    func testAWideCircleIsACapsuleInAFlatRow() throws {
+        let view = LoomView(document: try LoomCompiler.compile("VStack { Circle().fill(.accent).frame(width: 40, height: 10).id(\"c\") }"), frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        view.updateNow()
+        let circle = try XCTUnwrap(view.element(id: "c"))
+        XCTAssertEqual(circle.frame.size, CGSize(width: 40, height: 10))
+        guard case let .fill(_, _, radius, ellipse) = Flattener.ops(circle, theme: .light, scale: 2).first else { return XCTFail() }
+        XCTAssertFalse(ellipse)
+        XCTAssertEqual(radius, 5)
+    }
+
     func testFlatRowOpacityFollowsExplicitAnimationOnly() throws {
         let view = try structuralView("""
         state dim = false
@@ -653,6 +663,27 @@ final class DrawnTextBoxTests: XCTestCase {
         let wider = try XCTUnwrap(view.element(id: "a")?.renderObject as? FlatLayer)
         XCTAssertFalse(wider.contents as AnyObject === image as AnyObject)
         XCTAssertGreaterThan(wider.bounds.width, 20)
+    }
+
+    func testSharedBitmapFollowsTheSpanColorsOfItsTheme() throws {
+        FlatImageKey.cache.removeAll()
+        let source = """
+        VStack {
+            HStack(spacing: 0) { Text(spans: [["text": "new", "background": "accent"]]).color("#ffffff") }.frame(minWidth: 40, height: 20).background("#222222").cornerRadius(10, curve: "drawn").id("a")
+        }
+        """
+        let document = try Document(data: LoomCompiler.compile(source).encoded())
+        func bitmap(_ accent: CGColor) throws -> AnyObject {
+            var theme = LoomTheme.light
+            theme.colors["accent"] = accent
+            let view = LoomView(document: document, theme: theme, frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+            view.updateNow()
+            let row = try XCTUnwrap(view.element(id: "a")?.renderObject as? FlatLayer)
+            return try XCTUnwrap(row.contents) as AnyObject
+        }
+        let red = try bitmap(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        let green = try bitmap(CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1))
+        XCTAssertFalse(red === green)
     }
 
     func testAnimatedDrawnBoxKeepsItsLayers() throws {

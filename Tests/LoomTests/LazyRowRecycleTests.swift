@@ -259,6 +259,24 @@ final class LazyRowRecycleTests: XCTestCase {
         XCTAssertEqual(freshRt.value(of: "name"), .string("new"))
     }
 
+    func testReboundRowKeepsTheLayerForItsDynamicBackground() throws {
+        let rt = try runtime("""
+        state ink = "accent"
+        List {
+            for name in ["a", "b", "c"] key name {
+                VStack { Text(name) }.background(ink)
+            }
+        }
+        """)
+        let list = try XCTUnwrap(rt.lazyForEaches.first)
+        let first = try XCTUnwrap(rt.realize(list, row: 0)?.children.first)
+        XCTAssertTrue(first.mayPaint)
+        rt.unrealize(list, row: 0)
+        let rebound = try XCTUnwrap(rt.realize(list, row: 1)?.children.first)
+        XCTAssertTrue(rebound === first)
+        XCTAssertTrue(rebound.mayPaint)
+    }
+
     func testReboundRowReadsStateDuringFlush() throws {
         let rt = try runtime("""
         state items = []

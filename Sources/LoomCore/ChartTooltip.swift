@@ -45,7 +45,8 @@ public struct ChartTooltip: Equatable {
     public init?(data: ChartData, options: ChartOptions, zoomed: Bool, pieSeries index: Int, sum: Double) {
         guard data.series.indices.contains(index) else { return nil }
         title = ""
-        rows = [Row(label: data.series[index].name, value: ChartMath.formatDetailNumber(sum), tone: .series(index))]
+        rows = [Row(label: data.series[index].name, value: ChartMath.formatCurrencyDetail(sum, currency: options.currency),
+                    tone: .series(index), currency: options.currency)]
         showsArrow = !zoomed && options.zoomable
         showsShares = false
     }
@@ -131,5 +132,57 @@ public struct ChartTooltipLayout: Equatable {
     public static func originX(anchor: CGFloat, width: CGFloat, containerWidth: CGFloat) -> CGFloat {
         let margin: CGFloat = 8
         return max(0, anchor < width + margin ? min(anchor + margin, containerWidth - width) : anchor - width - margin)
+    }
+}
+
+public struct ChartTooltipDrawing: Equatable {
+    public enum Ink: Equatable {
+        case text
+        case softText
+        case secondary
+        case series(Int)
+    }
+
+    public enum Mark: Equatable {
+        case text(String, bold: Bool, ink: Ink, baseline: CGPoint)
+        case currency(String, ink: Ink, origin: CGPoint)
+    }
+
+    public let layout: ChartTooltipLayout
+    public let marks: [Mark]
+
+    public init(_ tooltip: ChartTooltip, glass: Bool, textWidth: (_ text: String, _ bold: Bool) -> CGFloat) {
+        let valueWidths = tooltip.rows.map { textWidth($0.value, true) }
+        let layout = ChartTooltipLayout(tooltip, glass: glass, titleWidth: textWidth(tooltip.title, true),
+                                        labelWidths: tooltip.rows.map { textWidth($0.label, false) }, valueWidths: valueWidths)
+        let rowInk = glass ? Ink.softText : .secondary
+        let titleBaseline = layout.titleY + ChartTooltipLayout.baseline
+        var marks: [Mark] = []
+        if !tooltip.title.isEmpty {
+            marks.append(.text(tooltip.title, bold: true, ink: glass ? .text : .secondary, baseline: CGPoint(x: layout.titleX, y: titleBaseline)))
+        }
+        if tooltip.showsArrow {
+            marks.append(.text("›", bold: true, ink: .secondary, baseline: CGPoint(x: layout.arrowX, y: titleBaseline)))
+        }
+        for (index, row) in tooltip.rows.enumerated() {
+            let top = layout.rowY(index)
+            let baseline = top + ChartTooltipLayout.baseline
+            let valueInk: Ink
+            switch row.tone {
+            case let .series(series): valueInk = .series(series)
+            case .text: valueInk = .text
+            }
+            if !row.share.isEmpty {
+                marks.append(.text(row.share, bold: true, ink: rowInk, baseline: CGPoint(x: layout.shareTrailing - textWidth(row.share, true), y: baseline)))
+            }
+            marks.append(.text(row.label, bold: false, ink: rowInk, baseline: CGPoint(x: layout.labelX, y: baseline)))
+            let valueX = layout.valueTrailing - valueWidths[index]
+            if !row.currency.isEmpty {
+                marks.append(.currency(row.currency, ink: valueInk, origin: CGPoint(x: valueX - ChartTooltipLayout.currencyAdvance, y: top + 4)))
+            }
+            marks.append(.text(row.value, bold: true, ink: valueInk, baseline: CGPoint(x: valueX, y: baseline)))
+        }
+        self.layout = layout
+        self.marks = marks
     }
 }

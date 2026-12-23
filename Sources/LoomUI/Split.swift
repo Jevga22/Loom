@@ -819,6 +819,13 @@ public final class LoomSplit {
         case .change:
             break
         }
+        if trailingSuspended, let current = trailingPane, current !== pane {
+            if inTrailing(current) {
+                current.splitPaneView.removeFromSuperview()
+                removeEmptyTrailingContainer()
+            }
+            trailingPane = nil
+        }
         trailingSuspended = false
         if pane != nil, trailingOwner !== owner {
             _ = trailingOwner?.splitTrailingHost(reservedWidth: nil)
@@ -858,8 +865,10 @@ public final class LoomSplit {
         if change.resumes, let pane {
             trailingShown = width
             trailingTarget = width
-            pane.splitPaneWillAppear(false)
-            pane.splitPaneDidAppear(false)
+            if inTrailing(pane) {
+                pane.splitPaneWillAppear(false)
+                pane.splitPaneDidAppear(false)
+            }
         }
         if pane != nil {
             trailingWidth = width
@@ -1092,12 +1101,15 @@ public final class LoomSplit {
         }
         pane.splitPaneView.removeFromSuperview()
         pane.splitPaneDidDisappear(wasHiding || wasOutgoing)
-        if trailingContainer.subviews.isEmpty {
-            if trailingSlot != nil {
-                dockTrailing(nil)
-            } else {
-                trailingContainer.removeFromSuperview()
-            }
+        removeEmptyTrailingContainer()
+    }
+
+    private func removeEmptyTrailingContainer() {
+        guard trailingContainer.subviews.isEmpty else { return }
+        if trailingSlot != nil {
+            dockTrailing(nil)
+        } else {
+            trailingContainer.removeFromSuperview()
         }
     }
 }

@@ -372,6 +372,11 @@ extension Renderer {
 extension LoomView {
     static let belowPlaneZ: CGFloat = -1000
 
+    public func mountedMediaDocument(for scroll: Element) -> NSView? {
+        guard let container = mediaContainers[ObjectIdentifier(scroll)], container.superview === self else { return nil }
+        return container.document
+    }
+
     func raisedLayerHost(forLift: Bool = false, below: Bool = false) -> LoomRaisedView {
         if !forLift, let view = below ? belowView : raisedView { return view }
         let v = LoomRaisedView(frame: bounds, plane: below ? .below : .above)
@@ -502,5 +507,118 @@ extension LoomView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.pruneScrollRaisedViews(retry: false)
         }
+    }
+}
+
+final class LoomMediaScrollContainer: NSView {
+    final class Document: NSView, LoomMediaStackHost {
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let view = super.hitTest(point)
+            return view === self ? nil : view
+        }
+        override func isAccessibilityElement() -> Bool { false }
+
+        weak var overlay: NSView?
+        var raised: LoomRaisedView?
+        private let stack = LoomMediaScrollStack()
+
+        var stackedItems: [NSView] { subviews }
+        var raisedItem: NSView? { raised }
+        var overlayItem: NSView? { overlay }
+        func holds(_ view: NSView) -> Bool { view.superview === self }
+        func isRaised(_ view: NSView) -> Bool { view is LoomRaisedView }
+        func isAbove(_ view: NSView) -> Bool { (view as? LoomRaisedView)?.plane == .above }
+
+        func place(_ view: NSView, below ceiling: NSView?) {
+            addSubview(view, positioned: ceiling == nil ? .above : .below, relativeTo: ceiling)
+        }
+
+        func addMedia(_ view: NSView) {
+            autoreleasepool { stack.add(media: view, to: self) }
+        }
+
+        func raisedLayer(owner: LoomView, scroll: Element) -> CALayer {
+            if let raised, holds(raised) {
+                raised.scroll = scroll
+                return raised.content
+            }
+            let v = raised ?? LoomRaisedView(frame: bounds, plane: .overMedia)
+            v.owner = owner
+            v.scroll = scroll
+            v.fit(bounds)
+            raised = v
+            stack.raise(v, in: self)
+            return v.content
+        }
+
+        func follow(_ content: CALayer) {
+            guard let followed = LoomMediaScrollContainerPolicy.follow(contentOrigin: content.position, contentSize: content.bounds.size, currentFrame: frame) else { return }
+            frame = followed
+            raised?.fit(bounds)
+        }
+
+        func pruneRaised(live: Bool) {
+            guard let v = raised, LoomMediaScrollPolicy.pruneRaisedDecision(live: live, empty: v.content.sublayers?.isEmpty != false) else { return }
+            v.removeFromSuperview()
+            raised = nil
+        }
+
+        override func didAddSubview(_ subview: NSView) {
+            super.didAddSubview(subview)
+            stack.added(subview, to: self)
+        }
+    }
+
+    let document = Document()
+    var followedOpacity: Float?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        document.wantsLayer = true
+        document.clipsToBounds = false
+        document.layer?.masksToBounds = false
+        addSubview(document)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let view = super.hitTest(point)
+        return view === self ? nil : view
+    }
+    override func isAccessibilityElement() -> Bool { false }
+
+    var raisedBounds: CGRect {
+        LoomMediaScrollGeometry.raisedBounds(documentBounds: document.bounds, containerBounds: bounds)
+    }
+
+    private var visibleMask: CALayer?
+
+    func place(frame: CGRect, content: CALayer) {
+        if LoomMediaScrollMaskPlan.shouldUpdateFrame(current: self.frame, next: frame) { self.frame = frame }
+        document.follow(content)
+        document.raised?.fit(document.bounds)
+    }
+
+    func clip(to geometry: LoomMediaScrollGeometry) {
+        guard let layer else { return }
+        let visible = geometry.visibleClipMask(in: layer.bounds)
+        guard LoomMediaScrollMaskPlan.shouldKeepMask(visibleRect: visible), let visible else {
+            if layer.mask != nil { layer.mask = nil }
+            visibleMask = nil
+            return
+        }
+        let mask = visibleMask ?? CALayer()
+        visibleMask = mask
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.backgroundColor = CGColor(gray: 0, alpha: 1)
+        mask.frame = visible
+        if layer.mask !== mask { layer.mask = mask }
+        CATransaction.commit()
     }
 }

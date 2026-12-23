@@ -71,6 +71,7 @@ extension Painter {
         let state = ChartState.of(e), options = state.options
         guard bounds.width > 1, bounds.height > 1 else { return }
         state.zoomOut = .zero
+        state.tooltip = nil
         if !options.error.isEmpty {
             let text = type.line(options.error, Face(family: Palette.system, size: 13, weight: 400), palette.ink(nil, "secondary"), width: Double(max(1, bounds.width - 32)))
             return put(text, c, centered: bounds)
@@ -78,8 +79,7 @@ extension Painter {
         if options.loading { return skeleton(options, c, bounds) }
         state.reducesMotion = reducesMotion
         let plot = state.frame(bounds.size, at: time), area = plot.area
-        let target = hovered === e ? plot.target(at: chartPointer) : nil
-        state.hover(target)
+        let target = state.hover(at: hovered === e ? chartPointer : nil, in: plot)
         if state.isMoving { again(1.0 / 60) }
         c.clipping(area.insetBy(dx: -16, dy: -1), Radii()) { c in
             var c = c
@@ -121,25 +121,22 @@ extension Painter {
     }
 
     private func axes(_ plot: ChartPlot, _ state: ChartState, _ c: Canvas) {
-        let area = plot.area, plane = plot.plane, dual = state.options.dualAxis, series = state.data.series
-        let paint = ChartAxisPaint(type: plane.type, dualAxis: dual, seriesCount: series.count), colors = ChartColors(dark: palette.isDark)
-        let active = ChartAxisLayout.activeGridTicks(leftTicks: plot.leftTicks, leftRange: plane.left, rightTicks: plot.rightTicks, rightRange: plane.right,
-                                                     dualAxis: dual, leftVisible: state.mask.first ?? true)
-        let grid = ChartAxisLayout.gridFrames(ticks: active.ticks, range: active.range, plotRect: area, scale: max(1, scale))
-        for line in grid.lines { c.fill(line, Ink(colors[paint.grid])) }
-        c.fill(grid.baseline, Ink(colors[paint.baseline]))
+        let area = plot.area, plane = plot.plane, options = state.options, series = state.data.series, colors = ChartColors(dark: palette.isDark)
+        let axes = ChartValueAxes(type: plane.type, dualAxis: options.dualAxis, seriesCount: series.count, leftVisible: state.mask.first ?? true,
+                                  left: plane.left, right: plane.right, leftTicks: plot.leftTicks, rightTicks: plot.rightTicks,
+                                  currency: options.currency, plotRect: area, scale: max(1, scale))
+        for line in axes.lines { c.fill(line, Ink(colors[axes.line])) }
+        c.fill(axes.baseline, Ink(colors[axes.baselineLine]))
         let gray = palette.ink(nil, "secondary")
-        func column(_ ticks: [ChartYTick], _ range: ClosedRange<Double>, _ index: Int?, currency: String, trailing: Bool) {
-            let ink = index.map { self.ink(series[$0], $0) } ?? gray
-            for tick in ticks {
-                let text = label(tick.label, 11, "regular", ink), layout = ChartAxisLabelLayout(textSize: text.size, hasIcon: !currency.isEmpty)
-                guard let frame = ChartAxisLayout.yTickLabelFrame(value: tick.value, range: range, plotRect: area, labelSize: layout.size, rightAligned: trailing) else { continue }
-                if !currency.isEmpty { coin(currency, c, x: frame.minX + layout.iconOrigin.x, y: frame.minY + layout.iconOrigin.y, ink) }
+        for column in [axes.left, axes.right] {
+            let ink = column.seriesIndex.map { self.ink(series[$0], $0) } ?? gray
+            for tick in column.ticks {
+                let text = label(tick.label, 11, "regular", ink), layout = ChartAxisLabelLayout(textSize: text.size, hasIcon: !column.currency.isEmpty)
+                guard let frame = column.labelFrame(tick, size: layout.size) else { continue }
+                if !column.currency.isEmpty { coin(column.currency, c, x: frame.minX + layout.iconOrigin.x, y: frame.minY + layout.iconOrigin.y, ink) }
                 put(text, c, x: frame.minX + layout.textX, y: frame.minY + 0.5)
             }
         }
-        column(plot.leftTicks, plane.left, paint.leftSeries, currency: state.options.currency, trailing: false)
-        column(plot.rightTicks, plane.right ?? plane.left, paint.rightSeries, currency: "", trailing: true)
         for tick in plot.xTicks {
             let text = label(tick.label, 11, "regular", gray), layout = ChartAxisLabelLayout(textSize: text.size, hasIcon: false)
             let frame = ChartAxisLayout.xTickLabelFrame(value: tick.x, plotXMin: plane.data.xMin - ChartPlane.leading(plane.data, plane.type), xMax: plane.data.xMax,
@@ -173,36 +170,31 @@ extension Painter {
             ? ChartTooltip(data: state.data, options: options, zoomed: state.isZoomed, pieSeries: plot.slices[index].seriesIndex, sum: plot.slices[index].sum)
             : ChartTooltip(data: state.data, type: kind, options: options, visible: state.mask, zoomed: state.isZoomed, index: index)
         guard let content else { return }
-        let text = palette.ink(nil, "text"), gray = palette.ink(nil, "secondary"), soft = glass ? text.faded(0.75) : gray
-        let inks = content.rows.map { row in
-            switch row.tone {
-            case let .series(i): ink(series[i], i)
-            case .text: text
+        func write(_ text: String, _ bold: Bool, _ ink: Ink) -> TextBlock { label(text, 12, bold ? "bold" : "regular", ink, tabular: bold && glass) }
+        func ink(_ role: ChartTooltipDrawing.Ink) -> Ink {
+            switch role {
+            case .text: palette.ink(nil, "text")
+            case .softText: palette.ink(nil, "text").faded(0.75)
+            case .secondary: palette.ink(nil, "secondary")
+            case let .series(i): self.ink(series[i], i)
             }
         }
-        func bold(_ text: String, _ ink: Ink) -> TextBlock { label(text, 12, "bold", ink, tabular: glass) }
-        let head = content.title.isEmpty ? nil : bold(content.title, glass ? text : gray)
-        let names = content.rows.map { label($0.label, 12, "regular", soft) }, values = zip(content.rows, inks).map { bold($0.value, $1) }
-        let layout = ChartTooltipLayout(content, glass: glass, titleWidth: head?.size.width ?? 0, labelWidths: names.map(\.size.width), valueWidths: values.map(\.size.width))
+        let drawing = ChartTooltipDrawing(content, glass: glass) { $0.isEmpty ? 0 : write($0, $1, ink(.text)).size.width }
+        let layout = drawing.layout
         let x = ChartTooltipLayout.originX(anchor: anchor, width: layout.size.width, containerWidth: bounds.width)
         let box = CGRect(origin: CGPoint(x: x.rounded(.down), y: plot.area.minY + 5), size: layout.size)
+        state.tooltip = box
         let radius = Double(layout.cornerRadius)
         c.shadow(box, radius: radius, dx: 0, dy: 2, blur: 8, tint(\.tooltipShadow))
         c.fill(box, Radii(radius), palette.ink(nil, "card").faded(ChartColors(dark: palette.isDark).tooltipOpacity), border: 1, borderInk: tint(\.tooltipBorder))
-        func write(_ block: TextBlock, _ x: CGFloat, _ y: CGFloat) {
-            put(block, c, x: box.minX + x, y: box.minY + y + ChartTooltipLayout.baseline - CGFloat(block.baselines.first ?? 0))
-        }
-        if let head { write(head, layout.titleX, layout.titleY) }
-        if content.showsArrow { write(bold("›", gray), layout.arrowX, layout.titleY) }
-        for (i, row) in content.rows.enumerated() {
-            let y = layout.rowY(i), x = layout.valueTrailing - values[i].size.width
-            if !row.share.isEmpty {
-                let share = bold(row.share, soft)
-                write(share, layout.shareTrailing - share.size.width, y)
+        for mark in drawing.marks {
+            switch mark {
+            case let .text(text, bold, role, baseline):
+                let block = write(text, bold, ink(role))
+                put(block, c, x: box.minX + baseline.x, y: box.minY + baseline.y - CGFloat(block.baselines.first ?? 0))
+            case let .currency(currency, role, origin):
+                coin(currency, c, x: box.minX + origin.x, y: box.minY + origin.y, ink(role))
             }
-            write(names[i], layout.labelX, y)
-            if !row.currency.isEmpty { coin(row.currency, c, x: box.minX + x - ChartTooltipLayout.currencyAdvance, y: box.minY + y + 4, inks[i]) }
-            write(values[i], x, y)
         }
     }
 

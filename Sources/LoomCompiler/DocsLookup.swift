@@ -175,12 +175,15 @@ extension LoomDocs {
     public static func section(_ topic: String, _ query: String, markdown: String? = nil, limit: Int = 4000) -> String? {
         let all = sections(topic, markdown: markdown)
         let q = query.lowercased()
-        var found = all.filter { $0.names.contains(query) || $0.heading.lowercased() == q }
-        if found.isEmpty { found = all.filter { $0.heading.lowercased().contains(q) } }
+        var found = all.indices.filter { all[$0].names.contains(query) || all[$0].heading.lowercased() == q }
+        if found.isEmpty { found = all.indices.filter { all[$0].heading.lowercased().contains(q) } }
         guard !found.isEmpty else { return nil }
-        return clip(found.map { s -> String in
-            let deeper = all.drop { $0 != s }.dropFirst().prefix { $0.level > s.level }
-            return ([s.text] + deeper.map(\.text)).joined(separator: "\n\n")
+        var printedEnd = 0
+        return clip(found.compactMap { index -> String? in
+            guard index >= printedEnd else { return nil }
+            let deeper = all[(index + 1)...].prefix { $0.level > all[index].level }
+            printedEnd = deeper.endIndex
+            return ([all[index].text] + deeper.map(\.text)).joined(separator: "\n\n")
         }.joined(separator: "\n\n"), limit)
     }
 

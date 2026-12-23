@@ -127,10 +127,14 @@ final class Images {
         return probe(id).state == 0
     }
 
+    static func compilePath(_ data: String) -> LoomVector? {
+        let clean = data.filter { $0 != "\"" && $0 != "<" && $0 != "&" }
+        return try? LoomSVG.compile("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" viewBox=\"0 0 100 100\"><path d=\"\(clean)\"/></svg>").vector
+    }
+
     func path(_ data: String) -> LoomVector? {
         if let known = paths[data] { return known }
-        let clean = data.filter { $0 != "\"" && $0 != "<" && $0 != "&" }
-        let made = try? LoomSVG.compile("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" viewBox=\"0 0 100 100\"><path d=\"\(clean)\"/></svg>").vector
+        let made = Self.compilePath(data)
         if paths.count > 512 { paths.removeAll() }
         paths[data] = .some(made)
         return made

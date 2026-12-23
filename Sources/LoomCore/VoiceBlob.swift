@@ -76,25 +76,37 @@ public enum LoomVoiceBlobGeometry {
     }
 
     public static func lerp(_ a: [CGPoint], _ b: [CGPoint], _ t: CGFloat) -> [CGPoint] {
-        zip(a, b).map { CGPoint(x: $0.x + ($1.x - $0.x) * t, y: $0.y + ($1.y - $0.y) * t) }
+        (0..<min(a.count, b.count)).map { i in
+            let p = a[i], q = b[i]
+            return CGPoint(x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t)
+        }
     }
 
     public static func outline(_ points: [CGPoint]) -> LoomVoiceBlobOutline {
-        let n = points.count
+        guard let first = points.first, let last = points.last else { return LoomVoiceBlobOutline(start: .zero, curves: []) }
         func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) }
-        let smooth = (0 ..< n).map { i -> (inC: CGPoint, outC: CGPoint) in
-            let prev = points[(i + n - 1) % n], curr = points[i], next = points[(i + 1) % n]
+        func controls(_ prev: CGPoint, _ curr: CGPoint, _ next: CGPoint, _ inLength: CGFloat, _ outLength: CGFloat) -> (inC: CGPoint, outC: CGPoint) {
             let raw = atan2(-next.y + prev.y, next.x - prev.x)
             let angle = raw < 0 ? abs(raw) : 2 * .pi - raw
-            let inLength = smoothness * distance(curr, prev)
-            let outLength = smoothness * distance(curr, next)
             let inAngle = angle + .pi
             return (CGPoint(x: curr.x + inLength * cos(inAngle), y: curr.y + inLength * sin(inAngle)), CGPoint(x: curr.x + outLength * cos(angle), y: curr.y + outLength * sin(angle)))
         }
-        return LoomVoiceBlobOutline(start: points.first ?? .zero, curves: (0 ..< n).map { i in
-            let next = (i + 1) % n
-            return LoomVoiceBlobOutline.Curve(control1: smooth[i].outC, control2: smooth[next].inC, end: points[next])
-        })
+        let closing = smoothness * distance(last, first)
+        var length = points.count > 1 ? smoothness * distance(first, points[1]) : closing
+        let start = controls(last, first, points.count > 1 ? points[1] : first, closing, length)
+        var outgoing = start.outC
+        var curves: [LoomVoiceBlobOutline.Curve] = []
+        curves.reserveCapacity(points.count)
+        for i in 1..<points.count {
+            let next = i + 1 < points.count ? points[i + 1] : first
+            let nextLength = i + 1 < points.count ? smoothness * distance(points[i], next) : closing
+            let pair = controls(points[i - 1], points[i], next, length, nextLength)
+            curves.append(.init(control1: outgoing, control2: pair.inC, end: points[i]))
+            outgoing = pair.outC
+            length = nextLength
+        }
+        curves.append(.init(control1: outgoing, control2: start.inC, end: first))
+        return LoomVoiceBlobOutline(start: first, curves: curves)
     }
 
     static func easeOut(_ x: Double) -> Double {

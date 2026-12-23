@@ -89,6 +89,17 @@ final class FileModuleCacheTests: XCTestCase {
         }
     }
 
+    func testScreenHeaderListsBoundLibrariesImportedByModules() throws {
+        let libraries = LoomLibraries.standard.merged(with: LoomLibraries([LoomLibrary(name: "giftCards", summary: "Cards", binding: "Gifts.Cards", functions: [])]))
+        let document = try LoomCompiler.compile("""
+        import parts from "./parts.loom"
+        parts.Gift()
+        """, libraries: libraries, modules: { path, _ in
+            LoomModuleSource(id: path, text: "import giftCards\ncomponent Gift { Text(\"Gift\") }")
+        })
+        XCTAssertEqual(LoomScreenHeader(id: "gift", meta: document.meta).libraries, ["giftCards"])
+    }
+
     func testRequirementsNameAnAccountOrStateSlots() throws {
         let document = try LoomCompiler.compile("requires account, peerId\nstate peerId = nil\nText(\"Gift\")")
         let header = LoomScreenHeader(id: "gift", meta: document.meta)

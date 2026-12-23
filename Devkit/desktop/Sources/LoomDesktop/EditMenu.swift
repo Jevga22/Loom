@@ -63,12 +63,18 @@ struct EditMenu {
         rows.first { $0.frame.contains(p) && enabled.contains($0.command) }?.command
     }
 
+    private var entries: [LoomMenuEntry] { rows.map { LoomMenuEntry(title: $0.command.title, enabled: enabled.contains($0.command)) } }
+    private var selectedRow: Int? { rows.firstIndex { $0.command == selected } }
+
     mutating func press(_ key: String?) -> LoomMenuKeyboard.Action {
-        let commands = rows.map(\.command)
-        let entries = commands.map { LoomMenuEntry(title: $0.title, enabled: enabled.contains($0)) }
-        let action = keyboard.press(LoomMenuKeyPress(key: key), entries: entries, selected: selected.flatMap(commands.firstIndex))
-        if case let .select(row) = action { selected = row.map { commands[$0] } }
+        if key == "space" { return .consume }
+        let action = keyboard.press(LoomMenuKeyPress(key: key), entries: entries, selected: selectedRow)
+        if case let .select(row) = action { selected = row.map { rows[$0].command } }
         return action
+    }
+
+    mutating func type(_ text: String, at time: Double) {
+        if case let .search(row?) = keyboard.type(text, at: time, entries: entries, selected: selectedRow) { selected = rows[row].command }
     }
 }
 

@@ -246,7 +246,7 @@ extension Flattener {
         func color(_ c: CGColor) -> CGColor { alpha < 1 ? c.copy(alpha: c.alpha * alpha) ?? c : c }
         switch e.kind {
         case .circle:
-            if let c = theme.colorOrNil(s.background ?? s.foreground) { out.append(.fill(r, color(c), 0, ellipse: true)) }
+            if let c = theme.colorOrNil(s.background ?? s.foreground) { out.append(.fill(r, color(c), min(r.width, r.height) / 2, ellipse: r.width == r.height)) }
         case .rect:
             if let c = theme.colorOrNil(s.background ?? s.foreground) { out.append(.fill(r, color(c), s.cornerRadius, ellipse: false)) }
         case .divider:
@@ -378,6 +378,7 @@ struct FlatImageKey: Hashable {
     private var radii: [LoomCornerRadii] = []
     private var images: [CGImage] = []
     private var modes: [String] = []
+    private var palettes: [Int] = []
     private var space: CGColorSpace
 
     init?(_ ops: [DrawOp], size: CGSize, scale: CGFloat, space: CGColorSpace) {
@@ -394,6 +395,7 @@ struct FlatImageKey: Hashable {
                 numbers += [1, r.minX, r.minY, r.width, r.height, box.width, inset.top, inset.leading, inset.bottom, inset.trailing, CGFloat(align.rawValue)]
                 colors.append(c)
                 texts.append(box.key)
+                if box.themed { palettes.append(box.paletteIdentity) }
             case let .image(r, img, mode, imgScale, alpha, radius):
                 numbers += [2, r.minX, r.minY, r.width, r.height, imgScale, alpha, radius]
                 images.append(img)

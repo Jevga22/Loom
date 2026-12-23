@@ -62,6 +62,37 @@ final class StreamingLineTests: XCTestCase {
         }
     }
 
+    func testItalicSpansKeepTheirOwnFonts() throws {
+        let italic: Value = .record(["text": .string("plain "), "italic": .bool(true)])
+        let heavy: Value = .record(["text": .string("heavy "), "italic": .bool(true), "weight": .string("semibold")])
+        let code: Value = .record(["text": .string("code "), "italic": .bool(true), "code": .bool(true)])
+        let spans = [italic, heavy, italic, code, code, heavy, italic]
+        let together = try fontNames(spans)
+        let apart = try spans.flatMap { try fontNames([$0]) }
+        XCTAssertEqual(together, apart)
+        XCTAssertEqual(Set(together).count, 3)
+    }
+
+    private func fontNames(_ spans: [Value]) throws -> [String] {
+        let system = TextSystem(theme: .light)
+        system.sharedBoxes = nil
+        var key = TextKey(text: "", font: FontSpec(size: 14), lineLimit: 0, align: .start, strike: false, underline: false)
+        key.markdown = "rich"
+        key.spans = .list(spans)
+        let box = try XCTUnwrap(system.layout(key, width: 2_000, generation: nil))
+        let line = try XCTUnwrap(box.lines.first)
+        var names: [String] = []
+        for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+            let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
+            let name = "\(CTFontCopyPostScriptName(font)) \(CTFontGetSize(font))"
+            let range = CTRunGetStringRange(run)
+            for i in range.location..<range.location + range.length where box.string.character(at: i) == 32 {
+                names.append(name)
+            }
+        }
+        return names
+    }
+
     private func compare(_ box: TextBox, _ full: TextBox) {
         XCTAssertEqual(box.size, full.size)
         XCTAssertEqual(box.origins, full.origins)

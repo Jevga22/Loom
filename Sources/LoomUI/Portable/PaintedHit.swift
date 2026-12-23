@@ -27,7 +27,7 @@ extension LoomPaintedHitHost {
             p = q
         }
         let f = e.frame
-        if s.clip && !f.contains(p) { return false }
+        if s.clip || e.kind.isScroll, !f.contains(p) { return false }
         let inner = CGPoint(x: p.x - f.minX, y: p.y - f.minY)
         if e.children.contains(where: { paintedHit($0, inner) }) { return true }
         guard f.contains(p), inHitShape(e, inner) else { return false }
@@ -40,7 +40,8 @@ extension LoomPaintedHitHost {
         case .spacer:
             return false
         case .vstack, .hstack, .zstack, .list, .hlist, .grid, .wrap, .fits:
-            return s.background != nil || s.borderWidth > 0 || s.shadow > 0 || s.hasEffects || s.onTap != nil
+            return s.background != nil || s.borderWidth > 0 || s.shadow > 0 || s.hasEffects || s.onTap != nil || s.onDoubleTap != nil || s.onLongPress != nil
+                || s.onPress != nil || s.onDrag != nil || s.onMenu != nil
         default:
             return true
         }

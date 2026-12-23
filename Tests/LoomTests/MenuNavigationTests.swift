@@ -12,6 +12,15 @@ final class MenuNavigationTests: XCTestCase {
         XCTAssertTrue(LoomMenuEntry.purify([separator, separator]).isEmpty)
     }
 
+    func testPurifyCleansTheSeparatorsOfSubmenus() {
+        let copy = LoomMenuEntry(title: "Copy")
+        let inner = LoomMenuEntry(title: "Inner", submenu: [copy, separator])
+        let outer = LoomMenuEntry(title: "More", submenu: [separator, inner, separator, separator, copy, separator])
+        let submenu = LoomMenuEntry.purify([outer])[0].submenu
+        XCTAssertEqual(submenu.map(\.title), ["Inner", "", "Copy"])
+        XCTAssertEqual(submenu.first?.submenu.map(\.title), ["Copy"])
+    }
+
     func testSubmenuTracksItsSourceAndUsesTitlesOnlyForSourcelessRows() {
         final class Source {}
         let source = Source()

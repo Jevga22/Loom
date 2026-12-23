@@ -405,6 +405,20 @@ final class LayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(runtime.root.dirty.contains(.paint))
     }
 
+    func testAnInheritedColorChangeRepaintsAGlassWave() throws {
+        let doc = try LoomCompiler.compile("""
+        state warm = false
+        VStack { GlassWave(level: 0.5) }.color(warm ? .red : .blue)
+        """)
+        let runtime = LoomRuntime(document: doc, trust: .app)
+        _ = runtime.flush()
+        let wave = try XCTUnwrap(runtime.root.children.first)
+        runtime.clearDirty(wave)
+        runtime.set("warm", .bool(true))
+        _ = runtime.flush()
+        XCTAssertTrue(wave.dirty.contains(.paint))
+    }
+
     func testSelfAlignmentChangesMoveEqualSizeChildrenOnTheNextLayout() throws {
         let doc = try LoomCompiler.compile("""
         state edge = "leading"

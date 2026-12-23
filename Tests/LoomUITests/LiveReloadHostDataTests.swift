@@ -90,6 +90,31 @@ final class LiveReloadHostDataTests: XCTestCase {
         XCTAssertEqual(editor.selectedRange, selection)
     }
 
+    func testAppearanceSwapPreservesHorizontalScrollOffsets() throws {
+        func screen(_ title: String) throws -> Document {
+            try LoomCompiler.compile("""
+            VStack(spacing: 0) {
+                Text("\(title)")
+                ScrollView(.horizontal) { Rect().frame(width: 900, height: 40) }.frame(width: 220, height: 40).id("strip")
+            }
+            """)
+        }
+        for (direction, distance, expected) in [(NSUserInterfaceLayoutDirection.leftToRight, CGFloat(70), CGFloat(70)), (.rightToLeft, -680, 0)] {
+            let view = LoomView(document: try screen("Old"), frame: NSRect(x: 0, y: 0, width: 320, height: 300))
+            view.userInterfaceLayoutDirection = direction
+            let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            windows.append(window)
+            view.updateNow()
+            view.scroll(try XCTUnwrap(view.element(id: "strip")), byX: distance)
+            XCTAssertEqual(view.element(id: "strip")?.scrollOffset.x, expected)
+            let next = try screen("New")
+            LoomView.replaceAppearance { view.reload(context: LoomUIContext(theme: .dark, localize: { $0 }), document: next) }
+            XCTAssertEqual(view.element(id: "strip")?.scrollOffset.x, expected)
+        }
+    }
+
     func testLiveSwapKeepsHostPublishedListAndUpdates() throws {
         let session = Session()
         let libs = libraries(session)

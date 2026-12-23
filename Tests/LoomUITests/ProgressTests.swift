@@ -83,7 +83,7 @@ final class ProgressTests: XCTestCase {
         XCTAssertTrue(fading.repeatDuration.isFinite)
         l.tick(at: l.horizon)
         XCTAssertNil(l.arc.animation(forKey: "rotation"))
-        XCTAssertNil(l.appliedRotation)
+        XCTAssertNil(l.spin.shown)
         XCTAssertEqual(v.frameClock?.subscriberCount ?? 0, 0)
         v.runtime.set("s", .string("fetching"))
         v.updateNow()
@@ -318,6 +318,32 @@ final class ProgressTests: XCTestCase {
         XCTAssertGreaterThan(a.beginTime, 0)
         window.contentView = nil
         window.close()
+    }
+
+    func testLinearPlaybackWithoutABeginKeepsItsStartWhenTheWidthChanges() throws {
+        let bar = LoomLinearBar()
+        var time: CFTimeInterval = 1000
+        bar.now = { time }
+        bar.motion(playback: .record(["duration": .double(30)]), fraction: 0, lineWidth: 4, bounds: CGRect(x: 0, y: 0, width: 200, height: 20), scale: 1, curve: nil)
+        time += 10
+        bar.layout(bounds: CGRect(x: 0, y: 0, width: 300, height: 20), scale: 1)
+        let progress = try XCTUnwrap(bar.container.sublayers?.last)
+        let a = try XCTUnwrap(progress.animation(forKey: LoomLinearBar.widthKey) as? CABasicAnimation)
+        XCTAssertEqual(a.beginTime, 1000)
+    }
+
+    func testLinearPlaybackWithoutABeginDoesNotRunAgainAfterItsEnd() throws {
+        let bar = LoomLinearBar()
+        var time: CFTimeInterval = 1000
+        bar.now = { time }
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 20)
+        for (elapsed, fraction) in [(0, 0), (31, 0.9), (32, 1)] as [(CFTimeInterval, CGFloat)] {
+            time = 1000 + elapsed
+            bar.motion(playback: .record(["duration": .double(30)]), fraction: fraction, lineWidth: 4, bounds: bounds, scale: 1, curve: nil)
+        }
+        let progress = try XCTUnwrap(bar.container.sublayers?.last)
+        XCTAssertNil(progress.animation(forKey: LoomLinearBar.widthKey))
+        XCTAssertFalse(bar.isPlaying)
     }
 
     func testProgressLayersAreReleased() throws {

@@ -338,6 +338,33 @@ final class FieldTests: XCTestCase {
         XCTAssertFalse(screen.editing)
     }
 
+    func testAPressBesideAFieldFocusesIt() throws {
+        let document = try LoomCompiler.compile("""
+        VStack(spacing: 0) {
+            HStack(spacing: 0) { Rect().frame(width: 50, height: 40); TextField("Name").id("name").frame(width: 150, height: 40) }
+            HStack(spacing: 0) { Rect().frame(width: 50, height: 40); TextField("Off").id("off").disabled(true).frame(width: 150, height: 40) }
+            Rect().frame(width: 200, height: 40).onTap { emit("tap") }
+        }
+        """)
+        let size = CGSize(width: 200, height: 120)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        screen.frame(size, scale: 1, time: 0)
+        func click(_ y: CGFloat) {
+            screen.down(CGPoint(x: 20, y: y), button: 0, clicks: 1, modifiers: 0)
+            screen.up(CGPoint(x: 20, y: y), button: 0, clicks: 1, modifiers: 0)
+        }
+        click(20)
+        XCTAssertEqual(screen.painter.field?.element?.style.id, "name")
+        let field = screen.painter.field
+        click(20)
+        XCTAssertTrue(screen.painter.field === field)
+        click(60)
+        XCTAssertNil(screen.painter.field)
+        click(20)
+        click(100)
+        XCTAssertNil(screen.painter.field)
+    }
+
     func testAPressAroundAnEmbeddedScreenEndsItsEditing() throws {
         let size = CGSize(width: 200, height: 100)
         let window = try Screen(document: LoomCompiler.compile("Media(\"screen:child\").padding(20).frame(width: 200, height: 100)"), title: "", size: size, state: [:])

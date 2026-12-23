@@ -50,12 +50,51 @@ private struct StrokeEdge {
     }
 }
 
+struct StrokeDash {
+    private let lengths: [Double]
+    private var index = 0
+    private(set) var remaining: Double
+    var draws: Bool { index.isMultiple(of: 2) }
+
+    init?(_ pattern: [Double], phase: Double, scale: Double) {
+        guard phase != 0, phase.isFinite, scale.isFinite, scale > 0, !pattern.isEmpty else { return nil }
+        let base = pattern.prefix(32).map { max(0, $0) * scale }
+        lengths = base.count.isMultiple(of: 2) ? base : base + base
+        let cycle = lengths.reduce(0, +)
+        guard cycle.isFinite, cycle > 0 else { return nil }
+        var offset = (phase * scale).truncatingRemainder(dividingBy: cycle)
+        guard offset.isFinite, offset != 0 else { return nil }
+        if offset < 0 { offset += cycle }
+        remaining = lengths[0]
+        while offset >= remaining {
+            offset -= remaining
+            advance()
+        }
+        remaining -= offset
+    }
+
+    private mutating func advance() {
+        repeat {
+            index = (index + 1) % lengths.count
+            remaining = lengths[index]
+        } while remaining == 0
+    }
+
+    mutating func consume(_ distance: Double) {
+        if distance >= remaining { advance() }
+        else { remaining -= distance }
+    }
+}
+
 extension VectorContent {
-    func steps(_ node: VectorNode, stroke: Value, _ visit: (VectorVerb, VectorStepPoints) -> Void) {
-        if stroke.isNull { return steps(node, visit) }
-        let trim = StrokeTrim(stroke), start = trim.start, end = trim.end
-        guard start < end else { return }
-        if start == 0 && end == 1 { return steps(node, visit) }
+    @discardableResult
+    func steps(_ node: VectorNode, stroke: StrokeTrim?, dash: StrokeDash? = nil, _ visit: (VectorVerb, VectorStepPoints) -> Void) -> Bool {
+        let start = stroke?.start ?? 0, end = stroke?.end ?? 1
+        guard start < end else { return true }
+        if start == 0 && end == 1 && dash == nil {
+            steps(node, visit)
+            return true
+        }
 
         var edges: [(edge: StrokeEdge, length: Double, move: Bool, close: Bool)] = []
         edges.reserveCapacity(Int(node.verbCount))
@@ -99,33 +138,63 @@ extension VectorContent {
             scalars.removeAll(keepingCapacity: true)
         }
 
+        func draw(_ edge: StrokeEdge, length: Double, offset: Double, lower: Double, upper: Double, move: Bool) {
+            let t0 = lower > offset ? edge.parameter(lower - offset, length: length) : 0
+            let t1 = upper < offset + length ? edge.parameter(upper - offset, length: length) : 1
+            var part = t1 < 1 ? edge.split(t1).0 : edge
+            if t0 > 0 { part = part.split(t0 / t1).1 }
+            if move {
+                append(part.start)
+                emit(.move)
+            }
+            if let (a, b) = part.controls {
+                append(a)
+                append(b)
+            }
+            append(part.end)
+            emit(part.controls == nil ? .line : .cubic)
+        }
+
+        var cursor = dash
+        var needsMove = true
+        var budget = 32768
         var lower = total * start, upper = total * end
         var offset = 0.0, contourStart = 0.0
         for (edge, length, moved, close) in edges {
-            if moved { contourStart = offset }
+            if moved {
+                contourStart = offset
+                cursor = dash
+                needsMove = true
+            }
             let next = offset + length
             if abs(lower - next) <= 4 * next.ulp { lower = next }
             if abs(upper - next) <= 4 * next.ulp { upper = next }
-            if close && contourStart >= lower && next <= upper {
+            if dash == nil && close && contourStart >= lower && next <= upper {
                 emit(.close)
             } else if next > lower && offset < upper && length > 0 {
-                let t0 = lower > offset ? edge.parameter(lower - offset, length: length) : 0
-                let t1 = upper < next ? edge.parameter(upper - offset, length: length) : 1
-                var part = t1 < 1 ? edge.split(t1).0 : edge
-                if t0 > 0 { part = part.split(t0 / t1).1 }
-                if moved || offset <= lower {
-                    append(part.start)
-                    emit(.move)
+                if var pattern = cursor {
+                    var position = max(offset, lower)
+                    let limit = min(next, upper)
+                    while position < limit {
+                        let amount = min(pattern.remaining, limit - position)
+                        let end = position + amount
+                        guard budget > 0, end > position else { return false }
+                        budget -= 1
+                        if pattern.draws {
+                            draw(edge, length: length, offset: offset, lower: position, upper: end, move: needsMove)
+                        }
+                        needsMove = !pattern.draws
+                        pattern.consume(amount)
+                        position = end
+                    }
+                    cursor = pattern
+                } else {
+                    draw(edge, length: length, offset: offset, lower: lower, upper: upper, move: moved || offset <= lower)
                 }
-                if let (a, b) = part.controls {
-                    append(a)
-                    append(b)
-                }
-                append(part.end)
-                emit(part.controls == nil ? .line : .cubic)
             }
             offset = next
             if offset > upper { break }
         }
+        return true
     }
 }

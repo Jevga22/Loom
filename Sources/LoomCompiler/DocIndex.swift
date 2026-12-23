@@ -149,20 +149,20 @@ public enum LoomDocText {
             }
             terms.append(QueryTerm(text: text, weight: weight, phrase: phrase))
         }
+        var synonyms: [String] = []
         for token in query.split(whereSeparator: { !($0.isLetter || $0.isNumber) }) {
             let lowered = token.lowercased()
             guard lowered.count >= 2, lowered.first?.isNumber != true else { continue }
-            for word in words(String(token)) {
-                if stopWords.contains(word) || stopWords.contains(lowered) {
-                    add(word, 0.2, false)
+            for word in tokens(String(token)) {
+                if stopWords.contains(word.stem) || stopWords.contains(lowered) {
+                    add(word.stem, 0.2, false)
                 } else {
-                    add(word, 1, true)
+                    add(word.stem, 1, true)
+                    synonyms += related[word.raw] ?? related[word.stem] ?? []
                 }
             }
         }
-        for term in terms where term.phrase {
-            for word in related[term.text] ?? [] { add(stem(word), 0.6, false) }
-        }
+        for word in synonyms { add(stem(word), 0.6, false) }
         return terms
     }
 

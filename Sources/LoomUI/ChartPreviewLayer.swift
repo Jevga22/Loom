@@ -15,8 +15,6 @@ final class ChartPreviewLayer: LoomLayer {
     private var visibleMask: [Bool] { preview.visibleMask }
     private var pieData: ChartData? { preview.pieData }
     var isPieZoomed: Bool { preview.isPieZoomed }
-    private var isPaged: Bool { preview.isPaged }
-    private var dragMode: ChartPreviewInteraction.Drag?
 
     private let clipLayer = LoomActionlessDelegate.layer()
     private let miniPlotLayer = LoomActionlessDelegate.layer()
@@ -49,7 +47,6 @@ final class ChartPreviewLayer: LoomLayer {
     func reset() {
         dataCache.clear()
         preview = ChartPreviewState()
-        dragMode = nil
         lastMiniKey = nil
         lastHandleKey = nil
         miniRedraws = 0
@@ -67,7 +64,6 @@ final class ChartPreviewLayer: LoomLayer {
         if preview.configure(data: nextData, type: ChartType.parse(s.chartType), options: ChartOptions.parse(s.chartOptions),
                              range: s.chartRange, visible: s.chartVisible) {
             lastMiniKey = nil
-            dragMode = nil
         }
         autoreleasepool { renderNow() }
     }
@@ -99,8 +95,8 @@ final class ChartPreviewLayer: LoomLayer {
     }
 
     func selectAdjacentPage(_ offset: Int) -> ClosedRange<Double>? {
-        guard let pieData, let next = ChartPreviewInteraction.adjacentPage(of: range, offset: offset, count: pieData.count) else { return nil }
-        setInteractiveRange(next)
+        guard let next = preview.selectAdjacentPage(offset) else { return nil }
+        layoutSelectionChrome()
         return next
     }
 
@@ -202,25 +198,18 @@ final class ChartPreviewLayer: LoomLayer {
     }
 
     func beginDrag(at point: CGPoint, clickCount: Int) -> ClosedRange<Double>? {
-        guard let start = ChartPreviewInteraction.begin(at: point.x, in: previewRect(), range: range, clicks: clickCount, paged: isPaged, pageCount: pieData?.count) else { return nil }
-        dragMode = start.drag
-        if let next = start.range { setInteractiveRange(next) }
-        return start.range
-    }
-
-    func continueDrag(to point: CGPoint) -> ClosedRange<Double>? {
-        guard let dragMode, let next = ChartPreviewInteraction.continueDrag(dragMode, to: point.x, in: previewRect(), range: range, minRange: options.minRange, pageCount: pieData?.count) else { return nil }
-        setInteractiveRange(next)
+        guard let next = preview.beginDrag(at: point.x, in: previewRect(), clicks: clickCount) else { return nil }
+        layoutSelectionChrome()
         return next
     }
 
-    func endDrag() {
-        dragMode = nil
+    func continueDrag(to point: CGPoint) -> ClosedRange<Double>? {
+        guard let next = preview.continueDrag(to: point.x, in: previewRect()) else { return nil }
+        layoutSelectionChrome()
+        return next
     }
 
-    func cursor(at point: CGPoint) -> String? {
-        let pr = previewRect()
-        guard pr.contains(point) else { return nil }
-        return ChartPreviewInteraction.hit(at: point.x, in: pr, range: range, paged: isPaged).cursor
-    }
+    func endDrag() { preview.endDrag() }
+
+    func cursor(at point: CGPoint) -> String? { preview.cursor(at: point, in: previewRect()) }
 }

@@ -20,27 +20,24 @@ public enum LoomModalMorphContext {
         view is LoomAttributedText || view is LoomPresentationHost
     }
 
-    public private(set) static var current: (() -> NSView?)?
-    public private(set) static var currentRegion: (() -> InteractionContentAnchor.Region?)?
+    private static let sources = ModalContextPolicy<NSView>()
+    private static let regions = ModalContextPolicy<InteractionContentAnchor.Region>()
+
+    public static var current: (() -> NSView?)? { sources.current }
+    public static var currentRegion: (() -> InteractionContentAnchor.Region?)? { regions.current }
 
     public static func withRegion<Result>(_ region: (() -> InteractionContentAnchor.Region?)?, perform action: () throws -> Result) rethrows -> Result {
-        let previous = currentRegion
-        currentRegion = region
-        defer { currentRegion = previous }
-        return try action()
+        try regions.withSource(region, perform: action)
     }
 
     private static let handoff = ModalMorphHandoff<CGImage, NSView>()
 
     public static func withSource<Result>(_ source: (() -> AnyObject?)?, perform action: () throws -> Result) rethrows -> Result {
-        let previous = current
-        current = source.map { source in { source() as? NSView } }
-        defer { current = previous }
-        return try action()
+        try sources.withSource(source.map { source in { source() as? NSView } }, perform: action)
     }
 
     public static func withSource<Result>(host: AnyObject?, perform action: () throws -> Result) rethrows -> Result {
-        try withSource((host as? NSView).map { view in { [weak view] in view } } ?? current, perform: action)
+        try sources.withSource(host: host, perform: action)
     }
 
     public static func register(image: CGImage, screenRect: CGRect) {
@@ -213,9 +210,9 @@ public struct InteractionContentAnchor {
         fileprivate let region: NSRect?
 
         public func frame(in target: NSView) -> NSRect? {
-            guard let window = target.window else { return nil }
-            let frame = target.convert(window.convertFromScreen(screenFrame), from: nil)
-            return InteractionContentAnchor.isValid(frame) ? frame : nil
+            InteractionContentAnchor.frame(in: target.window) { window in
+                target.convert(window.convertFromScreen(screenFrame), from: nil)
+            }
         }
 
         public func snapshotView() -> NSView? {
@@ -245,7 +242,7 @@ public struct InteractionContentAnchor {
     public init(host: LoomHost) { self.init(view: host as! NSView) }
 
     public func child(_ index: Int) -> InteractionContentAnchor? {
-        source().flatMap { $0.view.subviews.indices.contains(index) ? InteractionContentAnchor(view: $0.view.subviews[index]) : nil }
+        source().flatMap { Self.child(index, in: $0.view.subviews) }.map(Self.init(view:))
     }
 
     public init(region: @escaping () -> Region?) {
@@ -255,11 +252,10 @@ public struct InteractionContentAnchor {
     public var isAttached: Bool { source()?.view.window != nil }
 
     public func resolve() -> Resolved? {
-        guard let source = source(), let window = source.view.window else { return nil }
-        let rect = source.region ?? source.view.bounds
-        guard Self.isValid(rect) else { return nil }
-        let screenFrame = window.convertToScreen(source.view.convert(rect, to: nil))
-        guard Self.isValid(screenFrame) else { return nil }
+        guard let source = source(),
+              let screenFrame = Self.resolve(in: source.view.window, rect: source.region ?? source.view.bounds, convert: { window, rect in
+                  window.convertToScreen(source.view.convert(rect, to: nil))
+              }) else { return nil }
         return Resolved(screenFrame: screenFrame, view: source.view, region: source.region)
     }
 }

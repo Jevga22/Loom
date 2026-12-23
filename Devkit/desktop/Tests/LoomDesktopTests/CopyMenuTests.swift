@@ -75,6 +75,19 @@ final class CopyMenuTests: XCTestCase {
         XCTAssertEqual(copies, ["brave", "brave"])
     }
 
+    func testAHiddenContainerDropsTheSelection() throws {
+        let screen = try open("""
+        state gone = false
+        on hide() { gone = true }
+        VStack { Text("Hello brave world").selectable().frame(width: 400, height: 100) }.hidden(gone)
+        """)
+        select(screen, try point(screen, "brave"))
+        XCTAssertEqual(screen.selectedText, "brave")
+        screen.send("hide")
+        screen.frame(size, scale: 1, time: 1)
+        XCTAssertNil(screen.selectedText)
+    }
+
     func testALinkCopiesItsAddress() throws {
         let screen = try open("Text(\"See [our **full** terms](https://example.com/terms) now\").markdown().selectable().frame(width: 400, height: 100).onLink { emit(\"link\", url) }")
         rightClick(screen, try point(screen, "full"))
@@ -132,6 +145,18 @@ final class CopyMenuTests: XCTestCase {
         let plain = try open("Text(\"Hello world\").frame(width: 400, height: 100)")
         rightClick(plain, try point(plain, "world"))
         XCTAssertNil(plain.openMenu)
+    }
+
+    func testAnOpenMenuTakesTheKeysBeforeTheDocument() throws {
+        let screen = try open("""
+        on key(name) { emit("key", name) }
+        Text("Hello world").selectable().frame(width: 400, height: 100)
+        """)
+        select(screen, try point(screen, "world"))
+        rightClick(screen, try point(screen, "world"))
+        XCTAssertTrue(screen.takes("escape", modifiers: 0))
+        XCTAssertNil(screen.openMenu)
+        XCTAssertEqual(events, [])
     }
 
     func testTheKeyboardCopiesAndEscapeCloses() throws {

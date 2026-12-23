@@ -150,7 +150,7 @@ final class LoomLinearBar {
         }
         let c = geometry.container(in: bounds, scale: scale)
         if c.width != containerWidth {
-            run = LoomLinearPlayback()
+            run.reposition()
             for l in [progressLayer, fetchingLayer] + rangeLayers { l.removeAnimation(forKey: LoomLinearBar.widthKey) }
             scrubber.removeAnimation(forKey: LoomLinearBar.positionKey)
             containerWidth = c.width

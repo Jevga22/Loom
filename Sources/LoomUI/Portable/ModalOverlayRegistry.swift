@@ -47,6 +47,7 @@ final class ModalOverlayRegistry<Overlay: ModalOverlayHost> {
             return existing
         }
         guard let source, isVisible(source) else { return nil }
+        if let existing = live.first(where: { $0.mainWindow === main && $0.sourceWindow === source }) { return existing }
         return register(create(main, source))
     }
 

@@ -92,6 +92,21 @@ final class RollTests: XCTestCase {
         XCTAssertNil(layer.roll, "a roll that already ended doesn't play")
     }
 
+    func testAColorChangeRebuildsAPendingRoll() throws {
+        let view = try makeView("""
+        state tint = "#ff0000"
+        VStack { Text("+12").font(size: 32).color(tint).roll(pending: true, at: 0) }
+        """)
+        let layer = try text(view)
+        let first = try XCTUnwrap(layer.roll)
+        view.runtime.set("tint", .string("#0000ff"))
+        view.updateNow()
+        let second = try XCTUnwrap(layer.roll)
+        XCTAssertFalse(second === first)
+        XCTAssertNil(first.container.superlayer)
+        XCTAssertEqual(layer.glyphs?.opacity, 0)
+    }
+
     func testTextWithoutRollTakesNoRollPath() throws {
         let view = try makeView("VStack { Text(\"12\").font(size: 20) }")
         let layer = try text(view)

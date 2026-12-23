@@ -2,6 +2,7 @@
 import AppKit
 import AVFoundation
 import LoomCore
+import LoomCoreAnimation
 import XCTest
 @testable import LoomCore
 @testable import LoomUI
@@ -149,6 +150,17 @@ final class GPUIMirrorTests: XCTestCase {
         parent.masksToBounds = true
         record()
         XCTAssertEqual(sink.items, [])
+    }
+
+    func testAChildThatLeavesAnOffscreenShadowGroupIsDrawn() {
+        let group = box(-300, 10, 40, 40)
+        group.shadowOpacity = 0.5
+        let child = box(0, 0, 20, 20, green, in: group)
+        record()
+        XCTAssertEqual(sink.items, [])
+        child.position.x += 320
+        record()
+        XCTAssertTrue(sink.quads.contains { $0.fill == green })
     }
 
     func testContentsOverflowingAnOffscreenLayerAreDrawn() throws {
@@ -373,6 +385,26 @@ final class GPUIMirrorTests: XCTestCase {
         XCTAssertEqual(sink.quads.map(\.shadow), Array(repeating: GPUIShadow(x: 0, y: 4, blur: 0, color: blue), count: 2))
     }
 
+    func testDelayedReplicasKeepTheirZPosition() {
+        mirror.hook = GPUIMirror().hook
+        let group = CAReplicatorLayer()
+        group.delegate = LoomActionlessDelegate.shared
+        group.frame = rect(0, 0, 100, 40)
+        group.instanceCount = 3
+        group.instanceDelay = 0.1
+        root.addSublayer(group)
+        let raised = box(10, 10, 20, 20, blue, in: group)
+        raised.zPosition = 1
+        let pulse = basic("opacity", 1, 1)
+        pulse.duration = 1000
+        raised.add(pulse, forKey: "pulse")
+        box(20, 10, 20, 20, red, in: group)
+        for _ in 0 ..< 2 {
+            record()
+            XCTAssertEqual(sink.quads.map(\.fill), [red, blue, red, blue, red, blue])
+        }
+    }
+
     func testShadow() {
         let layer = box(10, 10, 40, 40, red)
         layer.shadowOpacity = 0.5
@@ -392,6 +424,22 @@ final class GPUIMirrorTests: XCTestCase {
         layer.masksToBounds = true
         record()
         XCTAssertEqual(sink.quads.map(\.shadow), [.init()])
+    }
+
+    func testAScrolledRingMovesWithItsRow() {
+        let row = box(0, 0, 100, 40)
+        let overlay = LoomGPUIOverlay()
+        row.addSublayer(overlay)
+        let bounds = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let model = LoomStrokeLayer(bounds: bounds, stroke: .init(rect: bounds.insetBy(dx: 2, dy: 2), width: 4), end: 1)
+        let paint = LoomLinearGradient(start: .zero, end: .init(x: 0, y: 1), colors: [color(red), color(blue)])
+        overlay.apply(model, paint: paint, scale: 2, rotation: .init(.rotation, .tween(0, 1), duration: 1), trim: nil, animated: false, view: nil)
+        var rings: [CGRect] { sink.items.compactMap { if case let .ring(ring) = $0 { return ring.rect } else { return nil } } }
+        record()
+        XCTAssertEqual(rings, [rect(0, 0, 40, 40)])
+        row.position.y += 30
+        record()
+        XCTAssertEqual(rings, [rect(0, 30, 40, 40)])
     }
 
     func testContentsGravity() throws {
@@ -741,6 +789,37 @@ final class GPUIMirrorTests: XCTestCase {
         }
     }
 
+    func testOpaqueDisplayImagesUploadTheirStoredPixels() throws {
+        let format = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        func picture() throws -> CGImage {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 100, height: 64, bitsPerComponent: 8, bytesPerRow: 448,
+                                                  space: LoomRasterSpace.sRGB, bitmapInfo: format))
+            context.setFillColor(CGColor(srgbRed: 1, green: 0.5, blue: 0.25, alpha: 1))
+            context.fill(rect(10, 10, 40, 30))
+            return try XCTUnwrap(context.makeImage())
+        }
+        let source = try picture()
+        let images = GPUIDisplayImages()
+        let display = images.matching(source)
+        XCTAssertTrue(images.matching(display) === display)
+        XCTAssertTrue(images.matching(try picture()) === display)
+        XCTAssertEqual(display.alphaInfo, .noneSkipFirst)
+        let layer = box(0, 0, 40, 40)
+        func upload(_ image: CGImage) throws -> (stride: Int, rows: [UInt8]) {
+            layer.contents = image
+            record()
+            let upload = try XCTUnwrap(sink.uploads.first)
+            let pixels = [UInt8](upload.bgra)
+            let rows = (0 ..< upload.height).flatMap { pixels[($0 * upload.bytesPerRow) ..< ($0 * upload.bytesPerRow + upload.width * 4)] }
+            return (upload.bytesPerRow, rows)
+        }
+        let drawn = try upload(source), stored = try upload(display)
+        XCTAssertEqual(drawn.stride, 400)
+        XCTAssertEqual(stored.stride, 448)
+        XCTAssertEqual(stored.rows, drawn.rows)
+        XCTAssertTrue(stride(from: 3, to: stored.rows.count, by: 4).allSatisfy { stored.rows[$0] == 255 })
+    }
+
     func testDisplayImageLookupDoesNotRetainImages() throws {
         let images = GPUIDisplayImages()
         weak var released: CGImage?
@@ -1001,6 +1080,20 @@ final class GPUIMirrorTests: XCTestCase {
         XCTAssertEqual(sink.quads.map(\.fill), [0xFFFFFFFF, 0xFF000080, green])
         XCTAssertEqual(sink.quads.prefix(2).map(\.radii), [radii, radii])
         XCTAssertEqual(sink.quads.first?.rect.size, CGSize(width: 100, height: 40))
+    }
+
+    func testSystemMaterialBackdropsAreNotReportedAsMissedChanges() throws {
+        let backdrop = try XCTUnwrap((NSClassFromString("CABackdropLayer") as? NSObject.Type)?.init() as? CALayer)
+        let effect = NSVisualEffectView()
+        let material = box(0, 0, 100, 40)
+        material.delegate = try XCTUnwrap(effect as Any as? CALayerDelegate)
+        let container = CALayer()
+        container.frame = material.bounds
+        container.addSublayer(backdrop)
+        material.addSublayer(container)
+        for _ in 0 ..< 4 { record() }
+        XCTAssertEqual(mirror.missedChanges, 0)
+        withExtendedLifetime(effect) {}
     }
 
     func testTextViewsAreNative() {

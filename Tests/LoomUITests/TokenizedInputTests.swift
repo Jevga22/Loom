@@ -157,6 +157,18 @@ final class TokenizedInputTests: XCTestCase {
         XCTAssertTrue(v.perform(command: #selector(NSResponder.insertNewline(_:))))
     }
 
+    func testFocusIsReportedBeforeAnythingIsTyped() {
+        let (w, v) = make()
+        defer { w.close() }
+        var focus: [Bool] = []
+        v.onFocus = { focus.append($0) }
+        v.focus()
+        XCTAssertEqual(focus, [true])
+        XCTAssertTrue(v.isFocused)
+        w.makeFirstResponder(nil)
+        XCTAssertEqual(focus, [true, false])
+    }
+
     func testTypingClearsTheSelectionAndHidesThePlaceholder() {
         let (_, v) = make()
         var texts: [String] = []

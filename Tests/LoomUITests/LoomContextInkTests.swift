@@ -197,6 +197,54 @@ final class LoomContextInkTests: XCTestCase {
         }
     }
 
+    func testPictureThroughAPathKeepsTheCoverageOfThePath() throws {
+        let outlines = [("M6 6 L34 30 L34 8 L6 32", ##", stroke: 7, cap: "round", join: "round""##, ##".border("#000000", width: 7).lineCap("round").lineJoin("round")"##),
+                        ("M20 2 L38 38 L2 38 Z", "", ##".fill("#000000")"##)]
+        let picture = try pixelImage(width: 5, height: 5) { CGColor(red: CGFloat($0) / 4, green: CGFloat($1) / 4, blue: 0.5, alpha: 1) }
+        func bytes(_ body: String) throws -> [UInt8] {
+            let ink = LoomContextInk(document: try LoomCompiler.compile("ZStack(alignment: .topLeading) { \(body) }.frame(width: 40, height: 40)"))
+            ink.prepare(state: [:], size: CGSize(width: 40, height: 40), theme: .light, images: ["photo": picture])
+            return [UInt8](try XCTUnwrap(XCTUnwrap(ink.renderedImage(scale: 2)).dataProvider?.data) as Data)
+        }
+        let photo = #"Image("photo").contentMode("stretch").frame(width: 40, height: 40)"#
+        let whole = try bytes(photo)
+        for (path, stroke, paint) in outlines {
+            let masked = try bytes(photo + #".mask(path: "\#(path)"\#(stroke))"#)
+            let shape = try bytes(#"Path("\#(path)").contentMode("original")\#(paint).frame(width: 40, height: 40)"#)
+            XCTAssertEqual(masked.count, shape.count)
+            for pixel in stride(from: 0, to: masked.count, by: 4) {
+                for channel in 0 ..< 4 {
+                    XCTAssertEqual(Int(masked[pixel + channel]), Int(whole[pixel + channel]) * Int(shape[pixel + 3]) / 255, accuracy: 3)
+                }
+            }
+        }
+    }
+
+    func testCopiedPathReplacesEarlierPaint() throws {
+        let document = try LoomCompiler.compile("""
+        state base = true
+        state mark = true
+        ZStack(alignment: .topLeading) {
+            if base { Rect().frame(width: 24, height: 16).fill("#ff0000") }
+            if mark {
+                Path("M4 8H20").contentMode("original").border("#0000ff80", width: 6).frame(width: 24, height: 16).blend("copy")
+            }
+        }.frame(width: 24, height: 16)
+        """)
+        let ink = LoomContextInk(document: document)
+        func frame(_ base: Bool, _ mark: Bool, over previous: CGImage? = nil) throws -> CGImage {
+            ink.prepare(state: ["base": .bool(base), "mark": .bool(mark)], size: CGSize(width: 24, height: 16), theme: .light)
+            return try XCTUnwrap(ink.renderedImage(scale: 2, over: previous))
+        }
+        let result = try frame(false, true, over: frame(true, false))
+        XCTAssertEqual(try XCTUnwrap(result.dataProvider?.data) as Data, try XCTUnwrap(frame(true, true).dataProvider?.data) as Data)
+        let pixels = NSBitmapImageRep(cgImage: result), mark = try XCTUnwrap(pixels.colorAt(x: 24, y: 16)), base = try XCTUnwrap(pixels.colorAt(x: 24, y: 2))
+        XCTAssertEqual(mark.alphaComponent, 0.5, accuracy: 0.01)
+        XCTAssertEqual(mark.redComponent, 0, accuracy: 0.02)
+        XCTAssertEqual(base.alphaComponent, 1)
+        XCTAssertGreaterThan(base.redComponent, 0.9)
+    }
+
     func testRoundedFillAndClippedStripeMatchAppKitInTheOriginalContext() throws {
         let frame = CGRect(x: 4.25, y: 7.7, width: 57.5, height: 24.25)
         let accent = NSColor(srgbRed: 0.2, green: 0.5, blue: 0.8, alpha: 0.81)
@@ -319,6 +367,47 @@ final class LoomContextInkTests: XCTestCase {
         let actual = try pixels(scale: 2) { _ in view.draw(bounds) }
         XCTAssertNotEqual(actual, try pixels(scale: 2) { _ in })
         XCTAssertEqual(actual, expected)
+    }
+
+    func testContextInkTextInheritsTheForegroundOfItsContainer() throws {
+        let accent = NSColor(srgbRed: 0.2, green: 0.5, blue: 0.8, alpha: 1)
+        let document = try LoomCompiler.compile("""
+        ZStack(alignment: .topLeading) {
+            Text("Hi").font(.body).offset(x: 4, y: 6)
+        }.fillWidth().fillHeight().color(.testAccent)
+        """)
+        var theme = LoomTheme.light
+        theme.colors["testAccent"] = accent.cgColor
+        let font = theme.font(FontSpec(style: "body"))
+        let ink = LoomContextInk(document: document)
+        ink.prepare(state: [:], size: CGSize(width: 72, height: 40), theme: theme)
+        let expected = try pixels(scale: 2) { _ in
+            NSAttributedString(string: "Hi", attributes: [.font: font, .foregroundColor: accent]).draw(at: CGPoint(x: 4, y: 6))
+        }
+        let actual = try pixels(scale: 2) { context in
+            XCTAssertTrue(ink.draw(in: context, dirtyRect: CGRect(x: 0, y: 0, width: 72, height: 40)))
+        }
+        XCTAssertEqual(actual, expected)
+    }
+
+    func testContextInkRefusesTextItCannotDraw() throws {
+        for source in [
+            "Text(\"**bold**\").markdown()",
+            "Text(\"`code`\").markdown(\"rich\")",
+            "Text { Span(\"styled\").color(.accent) }",
+            "Text(\"struck\").strikethrough()",
+            "Text(\"underlined\").underline()",
+            "VStack { Text(\"two short words\").font(size: 11).frame(width: 60) }",
+        ] {
+            let ink = LoomContextInk(document: try LoomCompiler.compile(source))
+            ink.prepare(state: [:], size: CGSize(width: 72, height: 200), theme: .light)
+            XCTAssertNil(ink.renderedImage(scale: 1), source)
+        }
+        for source in ["Text(\"[1]\").markdown()", "Text(\"a * b\").markdown(\"rich\")", "Text(\"plain\").frame(width: 60)"] {
+            let ink = LoomContextInk(document: try LoomCompiler.compile(source))
+            ink.prepare(state: [:], size: CGSize(width: 72, height: 200), theme: .light)
+            XCTAssertNotNil(ink.renderedImage(scale: 1), source)
+        }
     }
 
     func testAsymmetricInsetStrokeAndCircleMatchAppKitInTheOriginalContext() throws {
@@ -704,6 +793,20 @@ final class LoomContextInkTests: XCTestCase {
         XCTAssertEqual(try pixels(scale: 2) { context in XCTAssertTrue(ink.draw(in: context, dirtyRect: bounds)) }, wideExpected)
     }
 
+    func testAReplacedImageOfAnotherSizeIsMeasuredAgain() throws {
+        func frame(_ side: Int) throws -> CGImage {
+            let context = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return try XCTUnwrap(context.makeImage())
+        }
+        let ink = LoomContextInk(document: try LoomCompiler.compile("Image(\"frame\")"))
+        let unbounded = CGSize(width: CGFloat.infinity, height: CGFloat.infinity)
+        ink.prepare(state: [:], size: unbounded, theme: .light, images: ["frame": try frame(20)])
+        let small = ink.size
+        ink.prepare(state: [:], size: unbounded, theme: .light, images: ["frame": try frame(40)])
+        XCTAssertEqual(ink.size, CGSize(width: small.width * 2, height: small.height * 2))
+    }
+
     func testShadowsMatchCoreGraphicsAtEveryScale() throws {
         let box = "Rect().frame(width: 30, height: 16).background(\"#ffffff\").cornerRadius(4)"
         let dot = "ZStack { Circle().frame(width: 16, height: 16).fill(\"#ffffff\") }.frame(width: 30, height: 16)"
@@ -833,5 +936,11 @@ final class LoomContextInkTests: XCTestCase {
         defer { NSGraphicsContext.restoreGraphicsState() }
         draw(context)
         return try XCTUnwrap(context.makeImage()?.dataProvider?.data) as Data
+    }
+
+    private func pixelImage(width: Int, height: Int, _ color: (Int, Int) -> CGColor) throws -> CGImage {
+        let context = try XCTUnwrap(LoomRasterSpace.context(width: width, height: height, space: LoomRasterSpace.sRGB))
+        for y in 0 ..< height { for x in 0 ..< width { context.setFillColor(color(x, y)); context.fill(CGRect(x: x, y: y, width: 1, height: 1)) } }
+        return try XCTUnwrap(context.makeImage())
     }
 }

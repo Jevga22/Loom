@@ -121,6 +121,24 @@ final class LoopKernelTests: XCTestCase {
         XCTAssertFalse(fast.loopKernels.isEmpty)
     }
 
+    func testInPlaceMapKernelLeavesAnotherTargetToTheInterpreter() throws {
+        let (fast, slow) = try runtimes("""
+        state nums = [1, 2, 3]
+        state shifted = [10]
+        on advance() { nums = map(nums, n => n + 1) }
+        on preview() { shifted = map(nums, n => n + 1) }
+        VStack { Text("loops") }
+        """)
+        for _ in 0..<20 {
+            fast.handle("advance", [])
+            slow.handle("advance", [])
+        }
+        XCTAssertEqual(fast.inPlaceKernels.count, 1)
+        fast.handle("preview", [])
+        slow.handle("preview", [])
+        assertSame(fast, slow, "preview")
+    }
+
     final class Flushes: LoomRuntimeDelegate {
         var count = 0
         func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {}

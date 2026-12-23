@@ -35,8 +35,11 @@ public struct LoomMenuKeyboard {
         case select(Int?)
     }
 
+    package static let searchReset = 0.3
+
     private let submenus: Bool
     private var query = ""
+    private var typedAt = -Double.infinity
 
     public init(submenus: Bool) {
         self.submenus = submenus
@@ -44,6 +47,14 @@ public struct LoomMenuKeyboard {
 
     package mutating func endSearch() {
         query = ""
+    }
+
+    public mutating func type(_ text: String, at time: Double, entries: [LoomMenuEntry], selected: Int?) -> Action {
+        if time - typedAt >= Self.searchReset { endSearch() }
+        let action = press(LoomMenuKeyPress(key: text == " " ? "space" : nil, characters: text, command: false, isRepeat: false, returnKey: nil, shortcut: nil),
+                           entries: entries, selected: selected)
+        if case .search = action { typedAt = time }
+        return action
     }
 
     public mutating func press(_ press: LoomMenuKeyPress, entries: [LoomMenuEntry], selected: Int?, hovered: Int? = nil, parentRow: Int? = nil, rtl: Bool = false) -> Action {

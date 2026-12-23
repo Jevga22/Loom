@@ -202,6 +202,11 @@ public final class LoomContextInk {
             case let .masked(bounds, content, mask):
                 context.saveGState()
                 context.clip(to: bounds)
+                if content.count == 1, mask.count == 1, case let .picture(picture) = content[0], case let .vector(outline) = mask[0], outline.clip(in: context) {
+                    picture.draw(in: context)
+                    context.restoreGState()
+                    return
+                }
                 context.beginTransparencyLayer(auxiliaryInfo: nil)
                 for op in content { op.draw(in: context, dirtyRect: dirtyRect) }
                 context.setBlendMode(.destinationIn)
@@ -232,11 +237,29 @@ public final class LoomContextInk {
         let lineCap: CGLineCap
         let lineJoin: CGLineJoin
         let fillRule: CGPathFillRule
-        var erases = false
+        var blend = CGBlendMode.normal
+
+        func clip(in context: CGContext) -> Bool {
+            guard blend == .normal, (fill == nil) != (stroke == nil), (fill ?? stroke)?.alpha == 1 else { return false }
+            context.beginPath()
+            context.addPath(path)
+            guard stroke != nil else {
+                context.clip(using: fillRule)
+                return true
+            }
+            context.setLineWidth(width)
+            context.setLineCap(lineCap)
+            context.setLineJoin(lineJoin)
+            context.setMiterLimit(10)
+            context.setLineDash(phase: 0, lengths: [])
+            context.replacePathWithStrokedPath()
+            context.clip()
+            return true
+        }
 
         func draw(in context: CGContext) {
             context.saveGState()
-            if erases { context.setBlendMode(.destinationOut) }
+            context.setBlendMode(blend)
             context.beginPath()
             context.addPath(path)
             if let fill { context.setFillColor(fill) }
@@ -352,7 +375,9 @@ public final class LoomContextInk {
             if let previous, previous.width != pixels.width || previous.height != pixels.height { return nil }
             guard let context = LoomRasterSpace.context(width: pixels.width, height: pixels.height, space: space) else { return nil }
             if let previous {
+                context.setBlendMode(.copy)
                 context.draw(previous, in: CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
+                context.setBlendMode(.normal)
             }
             context.translateBy(x: 0, y: CGFloat(pixels.height))
             context.scaleBy(x: scale, y: -scale)
@@ -385,6 +410,12 @@ public final class LoomContextInk {
 
     private static func label(_ style: ElementStyle, font: LoomFont, color: CGColor? = nil) -> LoomCoreTextBackend.Label {
         LoomCoreTextBackend.Label(style.text, font: font, color: color, kern: style.kerning != 0 ? style.kerning : nil)
+    }
+
+    private static func readsMarkdown(_ style: ElementStyle) -> Bool {
+        if style.markdown.isEmpty { return false }
+        if style.markdown == LoomRichMarkdown.mode { return LoomRichMarkdown.parse(style.text).string != style.text }
+        return LoomMarkdown.parse(style.text, bold: style.markdown != LoomMarkdown.linksOnly).string != style.text
     }
 
     private final class InkMeasurer: TextMeasurer {
@@ -438,6 +469,7 @@ public final class LoomContextInk {
         var resolved = theme
         if !fonts.isEmpty { resolved.nativeFonts.merge(fonts) { _, override in override } }
         let refonts = !textSystem.theme.sameFonts(resolved)
+        for element in textSystem.themedImagesResized(under: resolved) { element.invalidateLayout() }
         textSystem.theme = resolved
         if refonts {
             textSystem.reset()
@@ -639,11 +671,12 @@ public final class LoomContextInk {
         if element.kind == .text {
             guard style.gradient == .null, element.children.isEmpty, !style.clip, style.background == nil, style.borderWidth == 0,
                   let font = fonts.font(element.effectiveFont) else { return nil }
-            let color = theme.color(style.foreground, default: "text")
+            let color = theme.color(element.effectiveForeground, default: "text")
             if !style.id.isEmpty, let source = fonts.labels[style.id] {
                 let label = source.replacingForeground(color)
                 return [.text(label, CGRect(origin: frame.origin, size: label.size))]
             }
+            guard style.spans.isNull, !style.strikethrough, !style.underline, !readsMarkdown(style) else { return nil }
             let text = label(style, font: font, color: color)
             if style.lineLimit == 1 {
                 guard let layout = text.singleLine(maxWidth: frame.width), let line = layout.lines.first else { return [] }
@@ -651,7 +684,9 @@ public final class LoomContextInk {
                 let x = CGFloat(CTLineGetPenOffsetForFlush(line, flush, Double(frame.width)))
                 return [.line(line, CGPoint(x: frame.minX + x, y: frame.minY + layout.origins[0].y), frame, style.smoothFonts)]
             }
-            return [.text(text, CGRect(origin: frame.origin, size: text.size))]
+            let size = text.size
+            guard size.width <= frame.width + 1 || frame.height < size.height * 1.5 else { return nil }
+            return [.text(text, CGRect(origin: frame.origin, size: size))]
         }
         switch element.kind {
         case .rect, .circle, .zstack, .vstack, .hstack, .spacer: break
@@ -752,7 +787,8 @@ public final class LoomContextInk {
         let bounds = stroke == nil ? path.boundingBoxOfPath
             : path.copy(strokingWithWidth: width, lineCap: lineCap, lineJoin: lineJoin, miterLimit: 10).boundingBoxOfPath
         return [.vector(Vector(bounds: bounds, path: path, fill: fill, stroke: stroke, width: width, lineCap: lineCap,
-                               lineJoin: lineJoin, fillRule: style.fillRule == "evenOdd" ? .evenOdd : .winding, erases: style.blend == "destinationOut"))]
+                               lineJoin: lineJoin, fillRule: style.fillRule == "evenOdd" ? .evenOdd : .winding,
+                               blend: style.blend == "destinationOut" ? .destinationOut : style.blend == "copy" ? .copy : .normal))]
     }
 
     private static func border(_ frame: CGRect, style: ElementStyle, theme: LoomTheme) -> Paint? {

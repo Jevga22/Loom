@@ -326,6 +326,16 @@ final class ImagePipelineTests: XCTestCase {
         XCTAssertEqual(LoomWallpaperGradient.positions(-1), LoomWallpaperGradient.positions(7))
     }
 
+    func testWallpaperPhaseChangeShorterThanTwoFramesShowsTheNewPhase() {
+        let colors: [[Float]] = [[0.5, 0.6, 0.5], [1, 0.96, 0.77], [0.2, 0.43, 0.33], [0.98, 0.89, 0.49]]
+        let layer = LoomWallpaperLayer()
+        layer.frame = CGRect(x: 0, y: 0, width: 64, height: 32)
+        LoomWallpaperGradient.apply(layer, rgb: colors, phase: 0, duration: 0.05)
+        LoomWallpaperGradient.apply(layer, rgb: colors, phase: 3, duration: 0.05)
+        let expected = LoomWallpaperGradient.still(size: LoomWallpaperGradient.imageSize(layer.bounds.size), colors: colors, phase: 3)
+        XCTAssertTrue((layer.contents as AnyObject?) === expected)
+    }
+
     func testWallpaperImagesAreSharedPerColoursSizeAndPhase() {
         let colors: [[Float]] = [[0.5, 0.6, 0.5], [1, 0.96, 0.77], [0.2, 0.43, 0.33], [0.98, 0.89, 0.49]]
         let size = CGSize(width: 16, height: 8)

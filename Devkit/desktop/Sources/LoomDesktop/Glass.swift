@@ -11,11 +11,15 @@ enum GlassSetting {
     static var environment = ProcessInfo.processInfo.environment["LOOM_GLASS"].flatMap(GlassBackend.init)
     static var supported: () -> Bool = { loom_glass_supported() }
 
+    static var reducesTransparency = false
+
     static var wanted: GlassBackend { requested ?? environment ?? .gpui }
-    static var active: GlassBackend { wanted == .gpui && supported() ? .gpui : .flat }
+    static var active: GlassBackend { wanted == .gpui && !reducesTransparency && supported() ? .gpui : .flat }
 
     static var summary: String {
-        wanted == active ? "glass: \(active.rawValue)" : "glass: \(active.rawValue), this renderer has no effects for \(wanted.rawValue)"
+        guard wanted != active else { return "glass: \(active.rawValue)" }
+        let reason = reducesTransparency ? "the system reduces transparency" : "this renderer has no effects for \(wanted.rawValue)"
+        return "glass: \(active.rawValue), \(reason)"
     }
 
     private static var reported: String?

@@ -47,7 +47,8 @@ struct Ink: Hashable {
 
     func shaded(_ k: Double) -> Ink { Ink(ColorRef.scaledBrightness(components, k)) }
     func mixedPremultiplied(_ o: Ink, _ t: Double) -> Ink { Ink(ColorRef.mixedComponents(components, o.components, t)) }
-    func mixedHSB(_ o: Ink, _ t: Double) -> Ink { Ink(ColorRef.mixedHSBComponents(components, o.components, t)) }
+    func blended(_ o: Ink, _ t: Double) -> Ink { Ink(ColorRef.blendedComponents(components, o.components, t)) }
+    func blendedHSB(_ o: Ink, _ t: Double) -> Ink { Ink(ColorRef.blendedHSBComponents(components, o.components, t)) }
 }
 
 struct Face: Hashable {
@@ -164,10 +165,10 @@ struct Palette {
             return x.mixedPremultiplied(y, t)
         case let .mixColors(a, b, t):
             guard let x = resolve(a), let y = resolve(b) else { return nil }
-            return x.mixed(y, t)
+            return x.blended(y, t)
         case let .mixHSB(a, b, t):
             guard let x = resolve(a), let y = resolve(b) else { return nil }
-            return x.mixedHSB(y, t)
+            return x.blendedHSB(y, t)
         }
     }
 

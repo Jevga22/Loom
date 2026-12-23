@@ -1,5 +1,6 @@
-import AppKit
+import Foundation
 import LoomCore
+import LoomCoreAnimationCA
 import LoomGeometry
 import LoomNavigation
 
@@ -115,7 +116,7 @@ final class LoomLensRuntime {
 typealias LoomLensAnimation = LoomGlassLensAnimation
 
 public enum LoomControlLens {
-    public static var enabled: () -> Bool = { !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
+    public static var enabled: () -> Bool = { !LoomView.input.reducesTransparency }
 }
 
 struct LoomLensSource {

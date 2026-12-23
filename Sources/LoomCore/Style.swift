@@ -355,7 +355,7 @@ public enum LoomFontFeatures {
         let tags: [String]
         switch v {
         case let .list(items): tags = items.compactMap { $0.asString }
-        case let .string(text): tags = text.split(separator: ",").map { String($0) }
+        case let .string(text): tags = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         default: tags = []
         }
         var valid: [String] = []
@@ -2917,7 +2917,7 @@ public struct Style: Hashable {
     mutating func applyFont(_ key: PropKey, _ v: Value) {
         switch key {
         case .font:
-            if let size = v.asDouble, v.asString == nil { font.size = Style.fontSize(size) } else { font.style = v.text }
+            if let size = v.asDouble, v.asString == nil { font.size = Style.fontSize(size) } else { font.style = v == .null ? nil : v.text }
         case .fontSize: font.size = v.asDouble.flatMap { Style.fontSize($0) }
         case .fontWeight: font.weight = v == .null ? nil : v.text
         case .fontDesign: font.design = FontSpec.designCode(v)
@@ -2927,7 +2927,7 @@ public struct Style: Hashable {
                 font.monospaced = false
                 font.digits = true
             } else {
-                font.monospaced = v.isTruthy
+                font.monospaced = v == .null ? nil : v.isTruthy
                 font.digits = nil
             }
         }
@@ -3075,6 +3075,7 @@ public struct Style: Hashable {
             switch v {
             case let .bool(on):
                 markdown = on ? "semibold" : ""
+                markdownInk = nil
                 markdownLink = ""
                 markdownLinkInk = nil
             case let .record(r):
@@ -3084,6 +3085,7 @@ public struct Style: Hashable {
                 markdownLinkInk = r["linkColor"].flatMap(ColorRef.init)
             default:
                 markdown = v.text
+                markdownInk = nil
                 markdownLink = ""
                 markdownLinkInk = nil
             }
@@ -3179,10 +3181,10 @@ public struct Style: Hashable {
                 if aboveNativesInScroll { aboveNativesInScroll = false }
             }
         case .belowNatives: belowNatives = v.isTruthy
-        case .scrollIndicators: scrollIndicators = v.isTruthy
+        case .scrollIndicators: scrollIndicators = v == .null || v.isTruthy
         case .bendsBottom: bendsBottom = v.isTruthy
         case .yieldsToControls: yieldsToControls = v.isTruthy
-        case .takesFocus: declinesFocus = !v.isTruthy
+        case .takesFocus: declinesFocus = v != .null && !v.isTruthy
         case .dragThreshold: dragThreshold = Style.finite(v).map { max(0, $0) }
         case .longPressDelay: longPressDelay = Style.finite(v).map { min(10, max(0, Double($0))) }
         case .focusable: skipsTab = v != .null && !v.isTruthy

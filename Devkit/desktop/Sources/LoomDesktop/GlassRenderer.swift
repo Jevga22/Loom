@@ -7,13 +7,13 @@ struct GlassMember {
     var rect: CGRect
     var look: GlassLook
     var path: GlassPath?
-    var pathData = ""
     var press: MetalGlassPress.State?
 }
 
 struct GlassKey: Equatable {
     var numbers: [Double]
     var text: [String]
+    var paths: [GlassPath?] = []
 }
 
 struct GlassCacheID: Hashable {
@@ -75,7 +75,7 @@ final class GlassRenderer {
         for m in members {
             key.numbers += [Double(m.rect.minX), Double(m.rect.minY), Double(m.rect.width), Double(m.rect.height)] + m.look.numbers
             if let p = m.press { key.numbers += Self.glow(p) }
-            key.text.append(m.pathData)
+            key.paths.append(m.path)
         }
         return draw(GlassCacheID(element: id, part: spacing == nil ? 0 : 1), key) {
             Self.build(members, spacing: spacing, opacity: opacity)

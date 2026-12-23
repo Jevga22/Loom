@@ -17,8 +17,7 @@ extension LoomVariableBlur {
 
     static func maskImage(height: CGFloat, edgeSize: CGFloat, fade: Fade, scale: CGFloat) -> CGImage? {
         let maskHeight = LoomVariableBlurMask.maskHeight(for: height)
-        let pixelHeight = max(1, Int((maskHeight * scale).rounded(.up)))
-        let pixelWidth = max(1, Int(scale.rounded(.up)))
+        let (pixelWidth, pixelHeight) = LoomVariableBlurPlan.pixelDimensions(maskHeight: maskHeight, scale: scale)
         guard let ctx = CGContext(data: nil, width: pixelWidth, height: pixelHeight, bitsPerComponent: 8, bytesPerRow: LoomBitmap.rowBytes(pixelWidth), space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: LoomBitmap.bgra) else { return nil }
         ctx.scaleBy(x: CGFloat(pixelWidth), y: CGFloat(pixelHeight) / maskHeight)
         ctx.translateBy(x: 0, y: maskHeight)
@@ -33,17 +32,17 @@ extension LoomVariableBlur {
     }
 
     func update(size: CGSize, edgeSize: CGFloat, fade: Fade, scale: CGFloat, curve: LoomCurve?) {
-        let backdropScale = min(1, LoomVariableBlurMask.captureDensity / max(1, scale))
+        let backdropScale = LoomVariableBlurPlan.backdropScale(captureDensity: LoomVariableBlurMask.captureDensity, scale: scale)
         if (layer.value(forKey: "scale") as? CGFloat) != backdropScale {
             layer.setValue(backdropScale, forKey: "scale")
         }
-        let key = MaskKey(height: size.height, edgeSize: min(size.height, max(1, edgeSize)), fade: fade, scale: scale)
+        let key = MaskKey(height: size.height, edgeSize: LoomVariableBlurPlan.clampedEdgeSize(requested: edgeSize, height: size.height), fade: fade, scale: scale)
         updateMask(key) {
             LoomVariableBlur.maskImage(height: key.height, edgeSize: key.edgeSize, fade: fade, scale: scale)
         }
         let rect = CGRect(origin: .zero, size: size)
         for l in [layer, maskSource].compactMap({ $0 }) where l.bounds != rect {
-            if let curve, l.bounds.size != .zero {
+            if LoomVariableBlurPlan.shouldAnimateBounds(hasCurve: curve != nil, currentSize: l.bounds.size), let curve {
                 l.add(curve.animation(keyPath: "bounds", from: NSValue(rect: (l.presentation() ?? l).bounds)), forKey: "bounds")
             }
             l.bounds = rect
@@ -56,7 +55,7 @@ extension LoomVariableBlur {
 extension Renderer {
     func applyVariableBlur(_ l: LoomLayer, _ e: Element) {
         let v = e.style.backdrop
-        guard LoomSurfaceValues.field(v, "material")?.text == "variableBlur" else {
+        guard LoomVariableBlurPlan.isVariableBlur(material: LoomSurfaceValues.field(v, "material")?.text) else {
             if let current = l.surface?.variableBlur {
                 current.layer.removeFromSuperlayer()
                 l.surface?.variableBlur = nil
@@ -64,7 +63,7 @@ extension Renderer {
             return
         }
         let existing = l.sublayers?.first { $0.name == LoomVariableBlur.layerName }
-        let radius = max(0, min(limits.blur, LoomSurfaceValues.number(v, "blur", "radius", default: 1)))
+        let radius = LoomVariableBlurPlan.clampedRadius(requested: LoomSurfaceValues.number(v, "blur", "radius", default: 1), limit: limits.blur)
         let blur: LoomVariableBlur
         if let current = l.surface?.variableBlur, current.radius == radius, current.layer === existing {
             blur = current
@@ -75,7 +74,7 @@ extension Renderer {
             l.surfaceIfNeeded().variableBlur = created
             l.insertSublayer(created.layer, at: 0)
         }
-        let fade: LoomVariableBlur.Fade = LoomSurfaceValues.field(v, "fade")?.text == "top" ? .top : .bottom
+        let fade: LoomVariableBlur.Fade = LoomVariableBlurPlan.isTopFade(fade: LoomSurfaceValues.field(v, "fade")?.text) ? .top : .bottom
         let edgeSize = LoomSurfaceValues.number(v, "edgeSize", default: l.bounds.height)
         blur.update(size: l.bounds.size, edgeSize: edgeSize, fade: fade, scale: scale, curve: l.animating ? l.curve : nil)
     }

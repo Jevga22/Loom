@@ -52,6 +52,20 @@ final class AsyncRuntimeTests: XCTestCase {
         rt.perform(action: try XCTUnwrap(e.style.onTap), on: e)
     }
 
+    func testAnimatedSetOfTheSameValueDoesNotAnimateALaterFlush() throws {
+        let rt = LoomRuntime(document: try LoomCompiler.compile("""
+        state title = "Inbox"
+        state badge = "1"
+        Text(title + badge)
+        """))
+        _ = rt.flush()
+        rt.set("title", .string("Inbox"), animation: 0.3)
+        rt.set("badge", .string("2"))
+        XCTAssertEqual(rt.flush().animation, 0)
+        rt.set("title", .string("Sent"), animation: 0.3)
+        XCTAssertEqual(rt.flush().animation, 0.3)
+    }
+
     func testPlainFunctionsOfLetsAndReturnsMayAwait() throws {
         let libs = makeLibraries(
             onFetch: { args, call in call.reply(.string("user \(args[0].text)")) },

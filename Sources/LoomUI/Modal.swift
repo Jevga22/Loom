@@ -241,8 +241,8 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
     }
 
     public override var retainWhilePresented: Bool { true }
-    public override var passive: Bool { options.contains(.preserveFocus) }
-    public override var blocksScroll: Bool { !options.contains(.redirectMouseAfterClosing) }
+    public override var passive: Bool { ModalInteractionPolicy.passive(preserveFocus: options.contains(.preserveFocus)) }
+    public override var blocksScroll: Bool { ModalInteractionPolicy.blocksScroll(redirectsMouse: options.contains(.redirectMouseAfterClosing)) }
 
     private func centerContentBelow() {
         guard contentBelow, let parent = content.superview else { return }
@@ -251,27 +251,26 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
 
     private func center() {
         centerContentBelow()
-        if !style.fullScreen, !contentBelow, style.sheet != nil || style.anchor != nil {
+        switch ModalInteractionPolicy.centerBranch(fullScreen: style.fullScreen, contentBelow: contentBelow, hasSheet: style.sheet != nil, hasAnchor: style.anchor != nil) {
+        case .anchored:
             if view.superview != nil { resize(contentSize, animated: false) }
-            return
-        }
-        if style.fullScreen {
+        case .fullScreen:
             containerView.frame = bounds
             container.clip.frame = container.contentFrame(for: bounds.size)
             content.frame = container.clip.bounds
             place(ModalContainerLayout.footer(footerHeight, in: container.clip.bounds.size), duration: nil)
-            return
+        case .centered:
+            containerView.setFrameOrigin(ModalContainerLayout.centered(containerView.frame.size, in: bounds.size).origin)
         }
-        containerView.setFrameOrigin(ModalContainerLayout.centered(containerView.frame.size, in: bounds.size).origin)
     }
 
     public override func resize(from oldSize: CGSize) {
-        if style.anchor == nil { center() } else { refreshAnchor(settled: false) }
+        if ModalInteractionPolicy.resizeBranch(hasAnchor: style.anchor != nil) { refreshAnchor(settled: false) } else { center() }
         if bounds.size != oldSize { onParentResize?(bounds.size) }
     }
 
     var dimColor: CGColor? {
-        guard !style.fullScreen, effect == nil, view.superview != nil, let dim = style.dim, dim.alpha > 0, dim.alpha < 1 else { return nil }
+        guard let dim = style.dim, ModalInteractionPolicy.showsDim(fullScreen: style.fullScreen, hasEffect: effect != nil, hasSuperview: view.superview != nil, alpha: Double(dim.alpha)) else { return nil }
         return dim
     }
 
@@ -302,15 +301,14 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
     }
 
     private static func present(_ content: NSView, size: NSSize, in parent: NSView, style: Style, appear: Appear, animated: Bool, key: String?, morphFrom source: (() -> NSView?)?, morphSnapshot: (image: CGImage, screenRect: CGRect)?, options: Options, overlay: LoomModalOverlayPresentation?) -> LoomModalView {
-        let passive = options.contains(.preserveFocus)
+        let passive = ModalInteractionPolicy.passive(preserveFocus: options.contains(.preserveFocus))
+        let normalized = ModalInteractionPolicy.normalizedPresentation(visualEffect: style.visualEffect, contentBelow: options.contains(.contentBelowBackground), redirectsMouse: options.contains(.redirectMouseAfterClosing), preserveFocus: passive)
         var style = style
         var options = options
-        if passive {
-            style.visualEffect = false
-            options.subtract([.contentBelowBackground, .redirectMouseAfterClosing])
-        } else {
-            LoomView.releaseActivePointerLock()
-        }
+        style.visualEffect = normalized.visualEffect
+        if !normalized.contentBelow { options.remove(.contentBelowBackground) }
+        if !normalized.redirectsMouse { options.remove(.redirectMouseAfterClosing) }
+        if normalized.releasesPointerLock { LoomView.releaseActivePointerLock() }
         if let key, overlay == nil {
             for modal in stack.presented where modal.key == key && modal.window === parent.window && modal.overlayPresentation == nil {
                 modal.close()
@@ -498,21 +496,25 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
     }
 
     private func installEventHandlers() {
-        guard monitor == nil, removeWindowEscapeHandler == nil else { return }
-        if overlayPresentation == nil, let window {
+        let plan = ModalInteractionPolicy.eventBindingPlan(monitorInstalled: monitor != nil, escapeHandlerInstalled: removeWindowEscapeHandler != nil, hasOverlayPresentation: overlayPresentation != nil, hasWindow: window != nil, passive: passive, redirectsMouse: options.contains(.redirectMouseAfterClosing), anchored: style.anchor != nil)
+        if plan.installWindowCloseObserver, let window {
             windowCloseObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
                 self?.close(.noneDelayed(0))
             }
         }
-        guard !options.contains(.preserveFocus) else { return }
-        let redirect = options.contains(.redirectMouseAfterClosing)
-        if !redirect, style.anchor == nil, let window, let removeHandler = Self.installWindowEscapeHandler?(window, { [weak self] in
+        guard let mask = plan.localMonitorMask else { return }
+        if plan.tryWindowEscapeHandler, let window, let removeHandler = Self.installWindowEscapeHandler?(window, { [weak self] in
             self?.handleEscape()
         }) {
             removeWindowEscapeHandler = removeHandler
             return
         }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: redirect ? [.keyDown, .leftMouseDown] : .keyDown) { [weak self] event in
+        let events: NSEvent.EventTypeMask
+        switch mask {
+        case .keyDown: events = .keyDown
+        case .keyDownAndLeftMouseDown: events = [.keyDown, .leftMouseDown]
+        }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
             guard let self, event.window === self.window else { return event }
             if event.type == .leftMouseDown { self.close(); return event }
             return self.routeKey(event.keyCode) ? nil : event
@@ -548,7 +550,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         }
     }
 
-    var blocksInput: Bool { !isClosing && !options.contains(.preserveFocus) }
+    var blocksInput: Bool { ModalInteractionPolicy.blocksInput(isClosing: isClosing, preserveFocus: options.contains(.preserveFocus)) }
     var dimAlpha: CGFloat? { dimColor?.alpha }
 
     private var isTop: Bool { LoomModalView.stack.receivesInput(self) }
@@ -576,13 +578,13 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
     }
 
     public func setFooter(_ view: LoomView?, height: CGFloat = 0) {
-        guard !contentBelow, !isClosing, height.isFinite, view !== content, view === footer || view?.superview == nil else { return }
+        guard let validatedHeight = ModalInteractionPolicy.footerHeight(contentBelow: contentBelow, isClosing: isClosing, height: Double(height), sameAsContent: view === content, isSameOrDetached: view === footer || view?.superview == nil) else { return }
         if footer !== view {
             footer?.removeFromSuperview()
             footer = view
             if let view { container.clip.addSubview(view, positioned: .above, relativeTo: content) }
         }
-        footerHeight = view == nil ? 0 : max(0, height)
+        footerHeight = view == nil ? 0 : CGFloat(validatedHeight)
         place(ModalContainerLayout.footer(footerHeight, in: container.clip.bounds.size), duration: nil)
     }
 
@@ -630,7 +632,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
     }
 
     public func close(_ disappear: Disappear = .common, completion: (() -> Void)? = nil) {
-        guard !isClosing else { return }
+        guard ModalInteractionPolicy.canStartClose(isClosing: isClosing) else { return }
         let window = self.window
         let wasDimOwner = LoomModalView.stack.dimOwner(in: window) === self
         isClosing = true
@@ -638,12 +640,10 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         if let source = style.anchor?.source, source.anchoredPopover === self { source.anchoredPopover = nil }
         removeEventHandlers()
         LoomModalView.stack.remove(self)
+        let isNoneDelayed: Bool
+        if case .noneDelayed = disappear { isNoneDelayed = true } else { isNoneDelayed = false }
         if wasDimOwner, let below = LoomModalView.stack.dimOwner(in: window, except: self) {
-            if case .noneDelayed = disappear {
-                below.setDim(visible: true, against: self, duration: 0)
-            } else {
-                below.setDim(visible: true, against: self, duration: 0.25)
-            }
+            below.setDim(visible: true, against: self, duration: ModalInteractionPolicy.dimReturnDuration(isNoneDelayed: isNoneDelayed))
         }
         let root = self.root
         let below = contentBelow ? content : nil
@@ -664,7 +664,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
             self.overlayPresentation = nil
             self.onDisappear?()
         }
-        if disappear == .common, closeMorph(finish: finish) {
+        if ModalInteractionPolicy.shouldTryCloseMorph(isCommon: disappear == .common), closeMorph(finish: finish) {
             return
         }
         if sourceHold.source is LoomMorphLiveLandingSource {
@@ -674,7 +674,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         sourceHold.release()
         switch disappear {
         case let .noneDelayed(duration):
-            if duration > 0 {
+            if ModalInteractionPolicy.shouldDelayCloseFinish(duration: duration) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: finish)
             } else {
                 finish()

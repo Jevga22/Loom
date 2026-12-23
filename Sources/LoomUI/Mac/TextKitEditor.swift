@@ -577,6 +577,7 @@ public final class LoomTextKitEditor: NSObject, LoomDocumentTextInput {
             applySelectionFilter(from: origin)
             goalX = nil
             closeUndoGroup()
+            updateTypingAttributes()
             selectionDidChange()
             return true
         case .leftMouseUp:

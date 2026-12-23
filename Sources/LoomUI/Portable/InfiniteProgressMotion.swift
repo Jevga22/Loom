@@ -14,6 +14,23 @@ struct InfiniteProgressRing: Equatable {
     }
 }
 
+struct InfiniteProgressTrack: Equatable {
+    enum Property: String { case strokeStart, strokeEnd, rotation = "transform.rotation.z" }
+    enum Rest { case none, before, after }
+
+    let property: Property
+    let from: CGFloat
+    let to: CGFloat
+    var begin = 0.0
+    let duration: Double
+    var rest = Rest.none
+
+    static let turn = Self(property: .rotation, from: .pi + 0.58, to: 3 * .pi + 0.58, duration: 1.5)
+    static let grow = Self(property: .strokeEnd, from: 0, to: 1, duration: 1.25, rest: .after)
+    static let shrink = Self(property: .strokeStart, from: 0, to: 1, begin: grow.duration, duration: 1.25, rest: .before)
+    static let cycle = shrink.begin + shrink.duration
+}
+
 struct InfiniteProgressMotion {
     struct Style: Equatable {
         var progress: CGFloat?

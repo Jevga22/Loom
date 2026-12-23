@@ -166,8 +166,11 @@ struct LoomLinearPlayback {
 
     private var applied: Applied?
     private(set) var source: LoomLinearOptions.Playback?
+    private var startedAt: Double?
 
     var isPlaying: Bool { applied != nil }
+
+    mutating func reposition() { applied = nil }
 
     func isRunning(at t: Double) -> Bool {
         guard let a = applied else { return false }
@@ -177,12 +180,10 @@ struct LoomLinearPlayback {
     mutating func apply(_ p: LoomLinearOptions.Playback, at t: Double, width: CGFloat, scrubber: CGRect, attached: Bool) -> Step {
         if source == p, attached { return .keep }
         var run = p
-        if p.begin == nil, source == p, let a = applied {
-            run.begin = a.begin
-            run.offset = a.offset
-        }
+        if p.begin == nil { run.begin = source == p ? startedAt : nil }
         source = p
         let next = Applied(seek: p.seek, duration: p.duration, begin: run.begin ?? t, offset: run.offset, speed: p.speed, width: width, scrubber: scrubber)
+        startedAt = next.begin
         if let a = applied, attached, a.continues(next) { return .keep }
         if next.speed > 0, t >= next.end {
             applied = nil

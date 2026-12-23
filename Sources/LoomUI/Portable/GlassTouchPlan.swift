@@ -10,6 +10,12 @@ struct LoomGlassStretch: Equatable {
     static let identity = LoomGlassStretch(scaleX: 1, scaleY: 1, tx: 0, ty: 0)
 }
 
+enum LoomGlassPressAnswer {
+    case glass(Element)
+    case outside
+    case nobody
+}
+
 enum LoomGlassTouchPlan {
     private static func field(_ v: Value, _ name: String) -> Value? {
         if case let .record(r) = v { return r[name] }
@@ -29,6 +35,12 @@ enum LoomGlassTouchPlan {
             c = x.parent
         }
         return ancestorPressed(e)
+    }
+
+    static func answer(to e: Element) -> LoomGlassPressAnswer {
+        guard !e.style.disabled else { return .nobody }
+        guard let glass = target(e) else { return .outside }
+        return glass.style.disabled ? .nobody : .glass(glass)
     }
 
     static func ancestorPressed(_ e: Element) -> Element? {

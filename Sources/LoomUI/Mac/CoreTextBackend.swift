@@ -1126,7 +1126,7 @@ extension LoomCoreTextBackend {
                 backgroundInks.append(bg)
                 if pad == 0 { continue }
                 let last = out.mutableString.rangeOfComposedCharacterSequence(at: NSMaxRange(run.range) - 1)
-                out.addAttribute(.kern, value: CGFloat(run.kern ?? 0) + pad, range: last)
+                out.addAttribute(.kern, value: (run.kern.map { CGFloat($0) } ?? k.kern) + pad, range: last)
                 if run.location > 0 {
                     let before = out.mutableString.rangeOfComposedCharacterSequence(at: run.location - 1)
                     let k0 = (out.attribute(.kern, at: before.location, effectiveRange: nil) as? CGFloat) ?? 0

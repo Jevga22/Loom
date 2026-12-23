@@ -211,19 +211,15 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
     private var writer = GPUIDisplayListWriter()
     private var pixels: [(wordOffset: Int, data: NSData)] = []
     private var sequence: UInt64 = 0
-    private var base: UInt64 = 0
-    private var count = 0
-    private var lastCount = 0
-    private var kept: Range<Int>?
-    private(set) var changes = false
+    private var records = GPUIFrameRecords()
+    private(set) var changes: Bool {
+        get { records.changes }
+        set { records.changes = newValue }
+    }
 
     func begin(sequence: UInt64, time: Double) {
-        if changes { base = self.sequence }
+        records.begin(after: self.sequence)
         self.sequence = sequence
-        lastCount = count
-        count = 0
-        kept = nil
-        changes = false
         pixels.removeAll()
         writer.begin(sequence: sequence, time: time)
     }
@@ -251,21 +247,15 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
     }
 
     func keep(_ range: Range<Int>) {
-        guard !range.isEmpty else { return }
-        count += range.count
-        guard let last = kept, last.upperBound == range.lowerBound else {
-            kept = range
-            writer.keep(range, of: base)
-            return
+        switch records.keep(range) {
+        case let .starts(range, base)?: writer.keep(range, of: base)
+        case let .extends(count)?: writer.extendKeep(to: count)
+        case nil: break
         }
-        kept = last.lowerBound ..< range.upperBound
-        writer.extendKeep(to: last.count + range.count)
     }
 
     func draw(_ item: GPUIItem) {
-        count += 1
-        kept = nil
-        changes = true
+        records.draw()
         writer.draw(item)
     }
 
@@ -290,7 +280,7 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
     }
 
     func end() {
-        if (kept?.count ?? 0) != count || count != lastCount { changes = true }
+        records.end()
         writer.end()
     }
 

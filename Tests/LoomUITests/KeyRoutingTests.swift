@@ -97,6 +97,23 @@ final class KeyRoutingTests: XCTestCase {
         XCTAssertEqual(slot(view, "log"), .list([]))
     }
 
+    func testRoutedGameKeysReportAutoRepeat() throws {
+        let view = try make("""
+        state presses = 0
+        state repeats = 0
+        VStack { Text("game") }
+        on key(name, mods, repeated) { if repeated { repeats += 1 } else { presses += 1 } }
+        """)
+        for repeated in [false, true] {
+            let right = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                                       characters: "\u{f703}", charactersIgnoringModifiers: "\u{f703}", isARepeat: repeated, keyCode: 124))
+            view.routeGameKey(right, down: true)
+        }
+        view.updateNow()
+        XCTAssertEqual(slot(view, "presses"), .int(1))
+        XCTAssertEqual(slot(view, "repeats"), .int(1))
+    }
+
     func testTabActivatesOnlyTheChosenViewThatFitsAlternative() throws {
         let view = try make("""
         state activated = []

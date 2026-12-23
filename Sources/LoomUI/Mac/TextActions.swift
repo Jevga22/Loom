@@ -106,7 +106,7 @@ extension LoomView {
     }
 
     func performAccessibilityTextAction(_ phase: String, element e: Element, index: Int, id: String) -> Bool {
-        guard !isBusy(e), let box = textBox(e), box.actions.indices.contains(index), box.actions[index].id == id,
+        guard !e.style.disabled, !isBusy(e), let box = textBox(e), box.actions.indices.contains(index), box.actions[index].id == id,
               let rect = textActionRect(e, index: index) else { return false }
         return performTextAction(phase, LoomTextActionHit(element: e, index: index, action: box.actions[index], rect: rect))
     }

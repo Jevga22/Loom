@@ -155,6 +155,33 @@ final class ChartTests: XCTestCase {
         XCTAssertEqual(events, ["zoom 1704412800 4"])
     }
 
+    func testClickingTheTooltipOpensTheDayItNames() throws {
+        let screen = try open(chart: ["zoomable: true"])
+        screen.move(CGPoint(x: 200, y: 100), held: false)
+        screen.frame(size, scale: 1, time: 1)
+        let chart = ChartState.of(try XCTUnwrap(screen.runtime.root.children.first { $0.kind == .chart }))
+        let tooltip = try XCTUnwrap(chart.tooltip), point = CGPoint(x: tooltip.minX + 4, y: tooltip.midY)
+        XCTAssertLessThan(point.x, 150)
+        screen.move(point, held: false)
+        tap(screen, point)
+        XCTAssertEqual(events, ["zoom 1704240000 2"])
+        events = []
+        screen.frame(size, scale: 1, time: 2)
+        screen.move(CGPoint(x: 384, y: 300), held: false)
+        screen.frame(size, scale: 1, time: 3)
+        XCTAssertNil(chart.tooltip)
+        tap(screen, point)
+        XCTAssertNotEqual(events, ["zoom 1704240000 2"])
+    }
+
+    func testALoadingOrFailedChartTakesNoClicks() throws {
+        for reason in ["loading: true", "error: \"No data\""] {
+            let screen = try open(chart: ["zoomable: true", reason])
+            tap(screen, CGPoint(x: 200, y: 100))
+            XCTAssertEqual(events, [], reason)
+        }
+    }
+
     func testClickingAnyPartOfABarZoomsIntoThatBar() throws {
         for type in ["bars", "stackedBars"] {
             let screen = try open(type: type, count: 7, chart: ["zoomable: true"])

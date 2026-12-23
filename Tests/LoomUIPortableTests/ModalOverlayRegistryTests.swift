@@ -79,6 +79,17 @@ final class ModalOverlayRegistryTests: XCTestCase {
         XCTAssertTrue(resolve(main) === first)
     }
 
+    func testEachChildWindowReusesItsOwnOverlay() throws {
+        let main = Window(), a = Window(), b = Window()
+        a.parent = main
+        b.parent = main
+        let first = try XCTUnwrap(resolve(a))
+        let second = try XCTUnwrap(resolve(b))
+        XCTAssertTrue(resolve(b) === second)
+        XCTAssertTrue(resolve(main, key: b) === second)
+        XCTAssertTrue(resolve(a) === first)
+    }
+
     func testAdoptionRequiresBothWindowAndHostAndDoesNotRetainThePresentation() {
         let window = Window(), host = Window()
         var creations = 0

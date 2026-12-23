@@ -12,6 +12,10 @@ import LoomCore
 @_exported import protocol LoomCore.LoomInputEvent
 @_exported import struct LoomCore.LoomModifierFlags
 
+extension LoomFont {
+    func width(of text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: self]).width }
+}
+
 public extension LoomDrawerMotion {
     func move(_ host: LoomHost, to frame: CGRect) {
         guard duration > 0, let view = host as? NSView else { host.frame = frame; return }

@@ -414,6 +414,21 @@ final class CounterTests: XCTestCase {
         XCTAssertTrue(glyphs(layer).allSatisfy { ($0.animationKeys() ?? []).isEmpty })
     }
 
+    func testAnUnrelatedStyleChangeKeepsTheRunningRoll() throws {
+        let view = try makeView("state n = 18\nstate lit = false\nVStack(alignment: .leading) { Text(\"\\(n)\").counter().cornerRadius(lit ? 4 : 0) }")
+        view.window?.orderFrontRegardless()
+        let (_, layer) = try counter(view)
+        _ = freeze([layer])
+        view.runtime.set("n", .int(19))
+        view.updateNow()
+        let outgoing = layer.outgoingCount
+        XCTAssertGreaterThan(outgoing, 0)
+        view.runtime.set("lit", .bool(true))
+        view.updateNow()
+        XCTAssertEqual(layer.outgoingCount, outgoing)
+        XCTAssertTrue(glyphs(layer).contains { $0.animation(forKey: "opacity") != nil })
+    }
+
     private func drain(timeout: TimeInterval = 5, until done: () -> Bool) {
         let deadline = Date().addingTimeInterval(timeout)
         while !done() && Date() < deadline {

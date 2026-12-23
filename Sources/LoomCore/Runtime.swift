@@ -1610,6 +1610,7 @@ public final class LoomRuntime {
         var synced = false
         var epoch: UInt64 = 0
         var inFlight = 0
+        var publisher: SourceToken?
     }
 
     private final class OffMainHub {
@@ -2143,9 +2144,10 @@ public final class LoomRuntime {
                 for k in keys { removeSelector(e, from: &selectors[k.slot, default: [:]][k.key]) }
                 swap(&keys, &e.selectorKeys)
             }
-            let planSelectors = propPlan(Int(e.node)).selectors
-            if !planSelectors.isEmpty {
-                for selector in planSelectors {
+            let plan = propPlan(Int(e.node))
+            if e !== row { e.mayPaint = plan.mayPaint }
+            if !plan.selectors.isEmpty {
+                for selector in plan.selectors {
                     register(e, slot: selector.slot, key: selector.key.value(slots, e.locals))
                 }
             }
@@ -2550,12 +2552,10 @@ public final class LoomRuntime {
         if inPlaceState.count != exprs.count { inPlaceState = [UInt8](repeating: 0, count: exprs.count) }
         let state = inPlaceState[i]
         if state == LoomRuntime.treeNone { return false }
-        if state == 0 {
-            let code = exprs[i].code
-            guard code.count == 2, case .slot(s) = code[0], case .each(.map, _, _) = code[1] else {
-                inPlaceState[i] = LoomRuntime.treeNone
-                return false
-            }
+        let code = exprs[i].code
+        guard code.count == 2, case .slot(s) = code[0], case .each(.map, _, _) = code[1] else {
+            if state == 0 { inPlaceState[i] = LoomRuntime.treeNone }
+            return false
         }
         #if DEBUG || LOOM_DIAGNOSTICS
         if diagnostics != nil { return false }
@@ -2813,7 +2813,11 @@ public final class LoomRuntime {
 
     public func publish(slot: Int, _ value: Value) {
         if Thread.isMainThread {
-            set(slot: slot, value)
+            if let successor, document.state.indices.contains(slot) {
+                successor.set(document.state[slot].name, value)
+            } else {
+                set(slot: slot, value)
+            }
         } else {
             publishOffMain(slot: slot, value, notifyChange: false)
         }
@@ -2834,13 +2838,13 @@ public final class LoomRuntime {
         }
         let state = offMainHub().state(for: slot)
         state.lock.lock()
-        let base = state.synced ? state.shadow : nil
+        let base = state.synced && state.publisher === token ? state.shadow : nil
         let baseEpoch = state.epoch
         state.lock.unlock()
         var delivery = LoomSlotDelivery.full(value)
         if let base { delivery = LoomOffMainListDiffer.diffSlot(old: base, new: value, targets: targets, exprs: exprs) }
         state.lock.lock()
-        if state.epoch != baseEpoch || !state.synced { delivery = .full(value) }
+        if state.epoch != baseEpoch || !state.synced || state.publisher !== token { delivery = .full(value) }
         if case .unchanged = delivery {
             state.lock.unlock()
             return
@@ -2849,6 +2853,7 @@ public final class LoomRuntime {
         let dropValue = state.shadow
         state.shadow = value
         state.synced = true
+        state.publisher = token
         state.epoch &+= 1
         if state.epoch == 0 { state.epoch = 1 }
         let ticket = state.epoch
@@ -5045,14 +5050,18 @@ public final class LoomRuntime {
         return nil
     }
 
-    public func textExpr(of e: Element) -> Expr? {
-        guard e.kind == .text, let p = nodes[Int(e.node)].prop(.text), case let .expr(x) = p else { return nil }
+    public func textExpr(of e: Element) -> Expr? { contentExpr(.text, of: e) }
+
+    public func spansExpr(of e: Element) -> Expr? { contentExpr(.spans, of: e) }
+
+    private func contentExpr(_ key: PropKey, of e: Element) -> Expr? {
+        guard e.kind == .text, let p = nodes[Int(e.node)].prop(key), case let .expr(x) = p else { return nil }
         return exprs[Int(x)]
     }
 
-    private func eager(_ items: [Value], _ node: Node) -> [Value] {
+    private func eager(_ items: [Value], _ node: Node, holding rows: Int = 0) -> [Value] {
         guard trust < .app else { return items }
-        let room = max(0, maximumElements - liveElements) / (1 + node.children.count)
+        let room = rows + max(0, maximumElements - liveElements) / (1 + node.children.count)
         guard items.count > room else { return items }
         if exceeded == nil { exceeded = "more than \(maximumElements) elements" }
         return Array(items.prefix(room))
@@ -5309,6 +5318,7 @@ public final class LoomRuntime {
             if !initial && e.values[i] == v { return }
             if !initial, key == .changeOf { noteValueChange(e, dynamicIndex: i, old: e.values[i], new: v) }
             if !e.values.isEmpty { e.setValue(i, v) }
+            if !initial, key == .id, e.kind == .scroll { scrollTargetGeneration &+= 1 }
             switch key {
             case .loadMore:
                 updateLoadMore(e, v)
@@ -5464,7 +5474,7 @@ public final class LoomRuntime {
             mark(e, dirty, parentChange: parentChange, paint: paint == 0 ? Element.otherPaint : paint)
             if inherited && !e.children.isEmpty {
                 e.forEachDescendant { d in
-                    if d.kind == .text || d.kind == .image || d.kind == .textField || d.kind == .segments || d.kind == .svg { mark(d, [.paint, .layout]) }
+                    if d.kind == .text || d.kind == .image || d.kind == .textField || d.kind == .segments || d.kind == .svg || d.kind == .glassWave { mark(d, [.paint, .layout]) }
                 }
             }
         }
@@ -5674,7 +5684,7 @@ public final class LoomRuntime {
             mark(e, dirty, parentChange: parentChange)
             if inherited && !e.children.isEmpty {
                 e.forEachDescendant { d in
-                    if d.kind == .text || d.kind == .image || d.kind == .textField || d.kind == .segments || d.kind == .svg { mark(d, [.paint, .layout]) }
+                    if d.kind == .text || d.kind == .image || d.kind == .textField || d.kind == .segments || d.kind == .svg || d.kind == .glassWave { mark(d, [.paint, .layout]) }
                 }
             }
         }
@@ -6758,7 +6768,7 @@ public final class LoomRuntime {
         guard !e.isLazy, e.displayOrder == nil, !localsChanged, !refreshing, !rowKeyNeedsEval(node) else { return false }
         guard e.children.count == batch.oldCount, maximumElements == LoomRuntimeLimits.elements || !batch.structural else { return false }
         guard case let .list(items) = structuralValue(e, node, .items) else { return false }
-        if trust < .app && items.count > eager(items, node).count { return false }
+        if trust < .app && items.count > eager(items, node, holding: e.children.count).count { return false }
 
         let base = Int(node.locals)
         let itemSlot = base
@@ -7966,7 +7976,7 @@ public final class LoomRuntime {
     private func reconcile(_ e: Element, node: Node, changed: SlotSet, localsChanged: Bool,
                            updatedItems: [Value]? = nil, previous: [Value]? = nil, edit: LazyEdit? = nil) {
         let updated = updatedItems ?? forEachItems(e, node: node)
-        let items = e.isLazy ? updated : eager(updated, node)
+        let items = e.isLazy ? updated : eager(updated, node, holding: e.children.count)
         if e.isLazy {
             if let previous = previous, reconcileLazyEdit(e, node: node, items: items, previous: previous, changed: changed, localsChanged: localsChanged, precomputed: edit) { return }
             let refreshHints = updatedItems != nil && rowHeightInputsChanged(e, node: node, changed: changed, localsChanged: localsChanged)

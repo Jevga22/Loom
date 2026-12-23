@@ -1,20 +1,36 @@
 import Foundation
 import LoomGeometry
 
+enum LoomGlassTierPosition: Equatable {
+    case keep
+    case top
+    case at(Int)
+    case below(Int)
+}
+
+enum LoomGlassTierResize: Equatable {
+    case keep
+    case wait
+    case now
+}
+
 enum LoomGlassTierLayoutPlan {
     static let tierLimit = 3
     static let poolLimit = 16
 
-    static func blendingInsertIndex(sublayerCount: Int, firstContentIndex: Int?) -> Int {
-        firstContentIndex ?? sublayerCount
+    static func position<Layer: AnyObject>(of host: Layer, at index: Int, in layers: [Layer]) -> LoomGlassTierPosition {
+        layers.indices.contains(index) && layers[index] === host ? .keep : .at(index)
     }
 
-    static func needsBlendingReorder(currentIndex: Int?, expectedIndex: Int) -> Bool {
-        currentIndex.map { $0 + 1 } != expectedIndex
+    static func blendingPosition<Layer: AnyObject>(of host: Layer, in layers: [Layer], isContent: (Layer) -> Bool) -> LoomGlassTierPosition {
+        let content = layers.firstIndex { $0 !== host && isContent($0) } ?? layers.count
+        if content > 0, layers[content - 1] === host { return .keep }
+        return content < layers.count ? .below(content) : .top
     }
 
-    static func shouldDeferResize(blends: Bool, currentSize: CGSize, nextSize: CGSize) -> Bool {
-        blends && currentSize.height == nextSize.height && currentSize.width > 0 && nextSize.width > 0
+    static func resize(from current: CGSize, to next: CGSize, blends: Bool) -> LoomGlassTierResize {
+        guard current != next else { return .keep }
+        return blends && current.height == next.height && current.width > 0 && next.width > 0 ? .wait : .now
     }
 
     static func keptBounds(currentWidth: CGFloat, nextWidth: CGFloat, height: CGFloat) -> CGRect {

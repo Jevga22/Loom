@@ -701,6 +701,23 @@ final class LanguageFeaturesTests: XCTestCase {
         }
     }
 
+    func testTypedModuleConstantsAreTypeChecked() throws {
+        for (module, message) in [
+            ("let limit: int = \"ten\"", "expected int, got string"),
+            ("type Item { title: string }\nlet limit: Item = [\"name\": \"One\"]", "unknown field name on"),
+            ("let limit: Itme = 1", "unknown type Itme"),
+        ] {
+            XCTAssertThrowsError(try LoomCompiler.compile("""
+            import parts from "./parts.loom"
+            Text(str(parts.limit))
+            """, modules: { path, _ in
+                LoomModuleSource(id: path, text: module)
+            }), module) { error in
+                XCTAssertTrue(String(describing: error).contains(message), "\(error)")
+            }
+        }
+    }
+
     func testModuleCyclesAndConflictingExportsAreDiagnosed() throws {
         XCTAssertThrowsError(try LoomCompiler.compile("""
         import "./a.loom"
@@ -1043,6 +1060,13 @@ final class LanguageFeaturesTests: XCTestCase {
         let cursor = (source as NSString).range(of: ". }").location + 1
         let items = LoomCompletion.complete(source, cursor: cursor, data: LoomCompletionData()).items
         XCTAssertEqual(items.map(\.label), ["idle", "busy"])
+    }
+
+    func testCompletionOffersRecordFieldsAfterOptionalChaining() {
+        let source = "type Item { title: string }\nstate item: Item = [\"title\": \"a\"]\nText(item?.)"
+        let cursor = (source as NSString).range(of: "?.").location + 2
+        let items = LoomCompletion.complete(source, cursor: cursor, data: LoomCompletionData()).items
+        XCTAssertEqual(items.map(\.label), ["title"])
     }
 
     func testFormattingEncodingAndExtremeInputsAreBounded() throws {

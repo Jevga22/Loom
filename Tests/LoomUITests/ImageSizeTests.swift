@@ -110,6 +110,40 @@ final class ImageSizeTests: XCTestCase {
         XCTAssertEqual(view.element(id: "photo:2")?.frame, CGRect(x: 0, y: 0, width: 100, height: 100))
     }
 
+    func testAMediaTileLoadsItsPhotoOnlyAtTheSizeItIsShown() throws {
+        let images = LoadingImages()
+        let view = LoomView(document: try LoomCompiler.compile("""
+        state name = "photo:1"
+        VStack(spacing: 0, alignment: .leading) {
+            ZStack {
+                ZStack { Rect().fillWidth().fillHeight(); Image(name).contentMode("fill").fillWidth().fillHeight() }.clip().fillWidth().fillHeight()
+                Text("0:42")
+            }.frame(width: "50%").aspect(2)
+        }
+        """), frame: NSRect(x: 0, y: 0, width: 300, height: 300), images: images)
+        view.updateNow()
+        XCTAssertEqual(images.loads, [CGSize(width: 150, height: 75)])
+        view.runtime.set("name", .string("photo:2"))
+        view.updateNow()
+        XCTAssertEqual(images.loads, [CGSize(width: 150, height: 75), CGSize(width: 150, height: 75)])
+    }
+
+    func testAThemePictureThatFillsItsBoxStillBringsTheNewTheme() throws {
+        let view = LoomView(document: try LoomCompiler.compile("""
+        state more = false
+        VStack {
+            ZStack { Image("icon.probe").fillWidth().fillHeight() }.frame(width: 60, height: 60)
+            if more { Image("icon.probe").id("late") }
+        }
+        """), theme: theme(image(30, 42), imageScale: 2), frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        view.updateNow()
+        view.theme = theme(image(20, 10), imageScale: 2)
+        view.updateNow()
+        view.runtime.set("more", .bool(true))
+        view.updateNow()
+        XCTAssertEqual(view.element(id: "late")?.frame.size, CGSize(width: 10, height: 5))
+    }
+
     func testAnswersFromTheExportedThemeInLoomTestAndLoomShot() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("loom-image-size-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -43,6 +43,20 @@ final class TextKerningTests: XCTestCase {
         }
     }
 
+    func testKerningSurvivesTheTrailingPaddingOfASpanBackground() {
+        let ts = TextSystem(theme: .light)
+        ts.sharedBoxes = nil
+        func width(_ fields: [String: Value]) -> CGFloat {
+            var key = TextKey(text: "", font: FontSpec(size: 13), lineLimit: 0, align: .start, strike: false, underline: false)
+            key.spans = .list([.record(fields), .record(["text": .string("after")])])
+            key.kern = 2
+            return ts.box(for: key).size.width
+        }
+        let plain = width(["text": .string("code"), "color": .string("accent")])
+        let marked = width(["text": .string("code"), "color": .string("accent"), "background": .string("accent")])
+        XCTAssertEqual(marked - plain, LoomBackgroundFigure.plainPadding)
+    }
+
     func testKerningTruncatesWithAKernedEllipsisAndChangesTheKey() throws {
         let (cut, _) = try box("Text(\"EQDtFpEwcFAEcRe5mLVh2N6C0x\").font(size: 13).kerning(1).lineLimit(1).frame(width: 90).id(\"t\")")
         XCTAssertTrue(cut.truncated)

@@ -6,9 +6,9 @@ import LoomGeometry
 @_exported import enum LoomCore.LoomMenuNavigation
 
 public enum LoomMenuLayout {
-    public static let minWidth: CGFloat = 100
-    public static let clickMaxHeight: CGFloat = 600
-    public static let hoverMaxHeight: CGFloat = 288
+    public static let minWidth: CGFloat = LoomMenuRuntimePlan.minWidth
+    public static let clickMaxHeight: CGFloat = LoomMenuRuntimePlan.clickMaxHeight
+    public static let hoverMaxHeight: CGFloat = LoomMenuRuntimePlan.hoverMaxHeight
 
     public static func naturalSize(_ view: LoomView) -> CGSize {
         view.updateNow()
@@ -18,7 +18,7 @@ public enum LoomMenuLayout {
     public static func measure(_ view: LoomView, maxHeight: CGFloat, screenHeight: CGFloat, entries: [LoomMenuEntry] = []) -> CGSize {
         let natural = naturalSize(view)
         let sizing = LoomMenuSizing(natural: natural, minWidth: minWidth, maxHeight: maxHeight, screenHeight: screenHeight, entries: entries)
-        if let scrolls = view.runtime.value(of: "scrolls"), scrolls.isTruthy != sizing.scrolls {
+        if let scrolls = view.runtime.value(of: "scrolls"), LoomMenuRuntimePlan.shouldToggleScrolls(current: scrolls.isTruthy, next: sizing.scrolls) {
             view.runtime.set("scrolls", .bool(sizing.scrolls))
         }
         let size = sizing.size
@@ -34,10 +34,7 @@ public final class LoomMenuPresenter {
         case hover
 
         public var maxHeight: CGFloat {
-            switch self {
-            case .click: return LoomMenuLayout.clickMaxHeight
-            case .hover: return LoomMenuLayout.hoverMaxHeight
-            }
+            LoomMenuRuntimePlan.maxHeight(isClick: self == .click)
         }
     }
 
@@ -108,8 +105,8 @@ public final class LoomMenuPresenter {
     public static let topPanelDrop = LoomMenuPlacement.topPanelDrop
     public static let submenuDelay: Double = LoomMenuSubtree.openDelay
     public static let submenuCancelDelay: Double = LoomMenuSubtree.closeDelay
-    public static let searchReset: Double = 0.3
-    public static let hoverDelay: Double = 0.5
+    public static let searchReset: Double = LoomMenuRuntimePlan.searchReset
+    public static let hoverDelay: Double = LoomMenuRuntimePlan.hoverDelay
 
     public let style: Style
     public let appearMode: AppearMode
@@ -694,6 +691,7 @@ public final class LoomMenuPresenter {
             let pending = LoomMenuSubtree.SubmenuLoad(row: row, entry: entry, keyboardRevision: keyboardRevision)
             level.loading = pending
             load { [weak self, weak level] entries in
+                let entries = LoomMenuEntry.purify(entries)
                 guard let self, let level, !self.isClosed, self.levels.contains(where: { $0 === level }),
                       pending.accept(entries, in: level.entries, loading: &level.loading) else { return }
                 level.entries[row].submenu = entries

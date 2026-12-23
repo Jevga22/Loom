@@ -2,14 +2,6 @@ import Foundation
 import LoomCore
 
 enum ChartPieHoverPolicy {
-    static func change(at point: CGPoint, plotRect: CGRect, slices: [ChartPieSlice], current: Int?) -> ChartMotion.PieHover? {
-        let center = CGPoint(x: plotRect.width * 0.5, y: plotRect.height * 0.5)
-        let radius = min(plotRect.width, plotRect.height) / 2
-        let local = CGPoint(x: point.x - plotRect.minX, y: point.y - plotRect.minY)
-        let slice = ChartMath.hitTestPie(point: local, center: center, radius: radius, slices: slices)
-        return slice == current ? nil : ChartMotion.PieHover(sliceCount: slices.count, slice: slice)
-    }
-
     static func shouldTick(animated: Bool, reduceMotion: @autoclosure () -> Bool) -> Bool {
         animated && !reduceMotion()
     }

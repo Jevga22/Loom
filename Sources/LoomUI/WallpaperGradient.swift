@@ -115,9 +115,11 @@ extension LoomWallpaperGradient {
         if sameColors, sameSize, layer.phase == phase { return }
         if let previous = layer.phase, sameColors, sameSize, duration > 0.001 {
             let images = morph(size: size, colors: rgb, from: previous, to: phase, duration: duration)
-            layer.phase = phase
-            layer.animateContents(images, duration: duration)
-            return
+            if !images.isEmpty {
+                layer.phase = phase
+                layer.animateContents(images, duration: duration)
+                return
+            }
         }
         layer.colors = rgb
         layer.pixelSize = size
@@ -202,80 +204,60 @@ public enum TableBackgroundMode: Equatable {
 }
 
 public func drawBg(_ backgroundMode: TableBackgroundMode, isDark: Bool, bubbled: Bool, rect: NSRect, in ctx: CGContext) {
-    func focus(_ size: NSSize) -> NSRect { LoomWallpaperBackground.centered(size, in: NSSize(width: rect.width, height: rect.height)) }
-    switch backgroundMode {
-    case let .background(image, intensity, colors, rotation):
-        let imageSize = LoomWallpaperBackground.filling(rect.size, with: image.size)
+    func turned(_ turn: () -> Void, _ body: () -> Void) {
         ctx.saveGState()
-        if let colors = colors, !colors.isEmpty {
-            if isDark {
+        ctx.translateBy(x: rect.width / 2.0, y: rect.height / 2.0)
+        turn()
+        ctx.translateBy(x: -rect.width / 2.0, y: -rect.height / 2.0)
+        body()
+        ctx.restoreGState()
+    }
+    func draw(_ steps: [LoomWallpaperStep], colors: [CGColor], picture: CGImage?) {
+        ctx.saveGState()
+        for step in steps {
+            switch step {
+            case let .cutOut(frame):
                 ctx.setBlendMode(.normal)
-                ctx.clear(focus(imageSize))
+                ctx.clear(frame)
                 ctx.setFillColor(CGColor.black)
-                ctx.fill(focus(imageSize))
-                if let mask = image.cgImage { ctx.clip(to: focus(imageSize), mask: mask) } else { ctx.clip(to: .zero) }
-            }
-            if colors.count > 2 {
-                let preview = LoomWallpaperGradient.preview(size: LoomWallpaperBackground.fitting(NSMakeSize(200, 100), in: NSMakeSize(32, 32)), colors: colors)
-                ctx.saveGState()
-                ctx.translateBy(x: rect.width / 2.0, y: rect.height / 2.0)
-                ctx.scaleBy(x: 1, y: -1.0)
-                ctx.translateBy(x: -rect.width / 2.0, y: -rect.height / 2.0)
-                ctx.draw(preview, in: focus(NSMakeSize(500, 500)))
-                ctx.restoreGState()
-            } else if colors.count > 1 {
-                let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil)!
-                ctx.saveGState()
-                ctx.translateBy(x: rect.width / 2.0, y: rect.height / 2.0)
-                ctx.rotate(by: CGFloat(rotation ?? 0) * CGFloat.pi / -180.0)
-                ctx.translateBy(x: -rect.width / 2.0, y: -rect.height / 2.0)
-                ctx.drawLinearGradient(gradient, start: CGPoint(x: 0.0, y: 0.0), end: CGPoint(x: 0.0, y: rect.height), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                ctx.restoreGState()
-            } else if let color = colors.first {
-                ctx.setFillColor(color)
+                ctx.fill(frame)
+                if let picture { ctx.clip(to: frame, mask: picture) } else { ctx.clip(to: .zero) }
+            case .color:
+                ctx.setFillColor(colors[0])
                 ctx.fill(rect)
-            }
-        }
-        if let colors = colors, !colors.isEmpty {
-            if let image = image.cgImage {
-                if !isDark {
-                    ctx.setBlendMode(.softLight)
-                    ctx.setAlpha(CGFloat(abs(intensity ?? 50)) / 100.0)
+            case let .mesh(frame, pixels):
+                let preview = LoomWallpaperGradient.preview(size: pixels, colors: colors)
+                turned({ ctx.scaleBy(x: 1, y: -1.0) }) { ctx.draw(preview, in: frame) }
+            case let .ramp(angle, reversed):
+                let ordered: [CGColor] = reversed ? colors.reversed() : colors
+                let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: ordered as CFArray, locations: nil)!
+                turned({ ctx.rotate(by: angle) }) {
+                    ctx.drawLinearGradient(gradient, start: CGPoint(x: 0.0, y: 0.0), end: CGPoint(x: 0.0, y: rect.height), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
                 }
-                ctx.draw(image, in: focus(imageSize))
+            case let .picture(frame, softLight, flipped):
+                guard let picture else { continue }
+                if let softLight {
+                    ctx.setBlendMode(.softLight)
+                    ctx.setAlpha(softLight)
+                }
+                if flipped {
+                    turned({ ctx.scaleBy(x: 1, y: -1.0) }) { ctx.draw(picture, in: frame) }
+                } else {
+                    ctx.draw(picture, in: frame)
+                }
             }
-        } else if let image = image.cgImage {
-            ctx.saveGState()
-            ctx.translateBy(x: rect.width / 2.0, y: rect.height / 2.0)
-            ctx.scaleBy(x: 1, y: -1.0)
-            ctx.translateBy(x: -rect.width / 2.0, y: -rect.height / 2.0)
-            ctx.draw(image, in: focus(imageSize))
-            ctx.restoreGState()
         }
         ctx.restoreGState()
+    }
+    switch backgroundMode {
+    case let .background(image, intensity, colors, rotation):
+        let colors = colors ?? []
+        draw(LoomWallpaperStep.background(image.size, colors: colors.count, intensity: intensity, rotation: rotation, isDark: isDark, in: rect.size), colors: colors, picture: image.cgImage)
     case let .color(color):
         ctx.setFillColor(color)
         ctx.fill(rect)
     case let .gradient(colors, rotation):
-        if bubbled {
-            if colors.count > 2 {
-                let preview = LoomWallpaperGradient.preview(size: LoomWallpaperBackground.fitting(rect.size, in: NSMakeSize(32, 32)), colors: colors)
-                ctx.saveGState()
-                ctx.translateBy(x: rect.width / 2.0, y: rect.height / 2.0)
-                ctx.scaleBy(x: 1, y: -1.0)
-                ctx.translateBy(x: -rect.width / 2.0, y: -rect.height / 2.0)
-                ctx.draw(preview, in: NSRect(origin: .zero, size: rect.size))
-                ctx.restoreGState()
-            } else {
-                let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: Array(colors.reversed()) as CFArray, locations: nil)!
-                ctx.saveGState()
-                ctx.translateBy(x: rect.width / 2.0, y: rect.height / 2.0)
-                ctx.rotate(by: CGFloat(rotation ?? 0) * CGFloat.pi / -180.0)
-                ctx.translateBy(x: -rect.width / 2.0, y: -rect.height / 2.0)
-                ctx.drawLinearGradient(gradient, start: CGPoint(x: 0.0, y: 0.0), end: CGPoint(x: 0.0, y: rect.height), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                ctx.restoreGState()
-            }
-        }
+        if bubbled { draw(LoomWallpaperStep.gradient(colors: colors.count, rotation: rotation, in: rect.size), colors: colors, picture: nil) }
     default:
         break
     }

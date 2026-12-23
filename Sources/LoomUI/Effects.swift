@@ -614,7 +614,7 @@ extension Renderer {
                 rgb = items.map { LoomWallpaperGradient.rgb(theme.color(ColorRef($0), default: "clear")) }
                 wallpaperColors = (items, rgb)
             }
-            LoomWallpaperGradient.apply(layer, rgb: rgb, phase: g["phase"]?.asInt ?? themePhase, duration: LoomEffects.number(g["duration"]) ?? 0.5)
+            LoomWallpaperGradient.apply(layer, rgb: rgb, phase: g["phase"]?.asInt ?? themePhase, duration: min(Double(LoomEffects.number(g["duration"]) ?? 0.5), limits.duration))
         } else {
             if layer.contents != nil {
                 layer.contents = nil

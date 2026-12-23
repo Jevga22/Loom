@@ -19,6 +19,18 @@ final class ReentrantSourceLifecycleTests: XCTestCase {
         return LoomRuntime(document: doc, libraries: libraries)
     }
 
+    func testPublishOnTheMainThreadReachesTheReplacementRuntime() throws {
+        let document = try LoomCompiler.compile("""
+        state status = "old"
+        Text(status)
+        """)
+        let retired = LoomRuntime(document: document)
+        let current = LoomRuntime(document: document)
+        retired.replacement = current
+        retired.publish("status", .string("new"))
+        XCTAssertEqual(current.value(of: "status"), .string("new"))
+    }
+
     func testSuspendingDuringActivationSkipsRemainingSubscriptions() throws {
         var starts: [Value] = []
         var cancels: [Value] = []

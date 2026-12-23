@@ -222,3 +222,168 @@ public enum LoomSelectionColors {
 extension CGColor {
     package var native: NSColor { NSColor(cgColor: self) ?? .clear }
 }
+
+public enum LoomKeyframeGeometry {
+    public static let matrixKey = LoomKeyframeMaskPolicy.matrixKey
+    public static let maskKey = LoomKeyframeMaskPolicy.maskKey
+    public static let maskName = LoomKeyframeMaskPolicy.maskName
+    public static let marker = LoomKeyframeMaskPolicy.marker
+    public static let serialKey = LoomKeyframeMaskPolicy.serialKey
+    public static let startKey = LoomKeyframeMaskPolicy.startKey
+    public static let vertices = LoomKeyframeMaskPolicy.vertices
+    public static var serial = 0
+
+    public static func foldsOffset(_ k: LoomKeyframes, _ track: String) -> Bool {
+        LoomKeyframeGeometryMath.foldsOffset(k, track)
+    }
+
+    public static func matrices(_ k: LoomKeyframes, model: CATransform3D) -> [CATransform3D]? {
+        guard let frames = k.lists["matrix"], frames.count >= 2 else { return nil }
+        let xs = foldsOffset(k, "x") ? k.values["x"] : nil
+        let ys = foldsOffset(k, "y") ? k.values["y"] : nil
+        return frames.enumerated().map { index, frame in
+            var t = CATransform3DConcat(CATransform3D(loom: frame) ?? CATransform3DIdentity, model)
+            if let offset = LoomKeyframeMaskPolicy.translationOffset(xs: xs, ys: ys, index: index) {
+                t = CATransform3DConcat(t, CATransform3DMakeTranslation(offset.x, offset.y, 0))
+            }
+            return t
+        }
+    }
+
+    public static func rects(_ k: LoomKeyframes) -> [CGRect]? {
+        LoomKeyframeGeometryMath.maskRects(k)
+    }
+
+    public static func maskPaths(_ k: LoomKeyframes, layer l: CALayer) -> [CGPath]? {
+        guard let rects = rects(k) else { return nil }
+        let poses = matrices(k, model: l.transform).flatMap { LoomKeyframeMaskPolicy.usesPoseMatrices(poseCount: $0.count, rectCount: rects.count) ? $0 : nil }
+        let bounds = l.bounds
+        let anchor = LoomKeyframeMaskPolicy.anchorPoint(in: bounds, normalized: l.anchorPoint)
+        return rects.enumerated().map { index, rect in
+            path(polygon(rect, bounds: bounds, anchor: anchor, transform: poses?[index] ?? l.transform), origin: bounds.origin)
+        }
+    }
+
+    public static func path(_ points: [CGPoint], origin: CGPoint) -> CGPath {
+        let path = CGMutablePath()
+        path.addLines(between: LoomKeyframeGeometryMath.paddedVertices(points, origin: origin, limit: LoomKeyframeMaskPolicy.vertices))
+        path.closeSubpath()
+        return path
+    }
+
+    public static func polygon(_ rect: CGRect, bounds: CGRect, anchor a: CGPoint, transform t: CATransform3D) -> [CGPoint] {
+        let matrix = LoomPlanarMatrix(
+            m11: Double(t.m11), m12: Double(t.m12), m14: Double(t.m14),
+            m21: Double(t.m21), m22: Double(t.m22), m24: Double(t.m24),
+            m41: Double(t.m41), m42: Double(t.m42), m44: Double(t.m44)
+        )
+        return LoomKeyframeGeometryMath.polygon(rect, bounds: bounds, anchor: a, matrix: matrix)
+    }
+
+    public static func clip(_ polygon: [CGPoint], to r: CGRect) -> [CGPoint] {
+        LoomKeyframeGeometryMath.clip(polygon, to: r)
+    }
+
+    public static func mask(of layer: CALayer?) -> CAShapeLayer? {
+        var link = layer?.mask
+        while let current = link {
+            if current.name == LoomKeyframeMaskPolicy.maskName { return current as? CAShapeLayer }
+            link = current.mask
+        }
+        return nil
+    }
+
+    public static func attach(_ mask: CAShapeLayer, to layer: CALayer) {
+        guard Self.mask(of: layer) !== mask else { return }
+        var host = layer
+        while let next = host.mask { host = next }
+        host.mask = mask
+    }
+
+    @discardableResult
+    public static func detachMask(from layer: CALayer?) -> CAShapeLayer? {
+        var host = layer
+        while let current = host, let next = current.mask {
+            if next.name == LoomKeyframeMaskPolicy.maskName {
+                current.mask = next.mask
+                next.mask = nil
+                return next as? CAShapeLayer
+            }
+            host = next
+        }
+        return nil
+    }
+
+    public static func install(_ paths: [CGPath], on l: CALayer, animation: CAAnimation) {
+        let mask = mask(of: l) ?? CAShapeLayer()
+        mask.name = LoomKeyframeMaskPolicy.maskName
+        mask.fillColor = CGColor(gray: 0, alpha: 1)
+        mask.frame = l.bounds
+        mask.path = paths.last
+        serial += 1
+        mask.setValue(serial, forKey: LoomKeyframeMaskPolicy.serialKey)
+        mask.setValue(CACurrentMediaTime(), forKey: LoomKeyframeMaskPolicy.startKey)
+        attach(mask, to: l)
+        mask.add(animation, forKey: LoomKeyframeMaskPolicy.maskKey)
+    }
+
+    public static func conjugated(_ m: CATransform3D, scale: CGSize, pivot: CGPoint) -> CATransform3D {
+        let planar = LoomPlanarMatrix(
+            m11: Double(m.m11), m12: Double(m.m12), m14: Double(m.m14),
+            m21: Double(m.m21), m22: Double(m.m22), m24: Double(m.m24),
+            m41: Double(m.m41), m42: Double(m.m42), m44: Double(m.m44)
+        )
+        let z = LoomKeyframeMaskPolicy.zRowConjugation(m31: m.m31, m32: m.m32, m34: m.m34, scale: scale, pivot: pivot)
+        let r = LoomKeyframeGeometryMath.conjugated(planar, pivot: pivot, scaleX: scale.width, scaleY: scale.height)
+        return CATransform3D(
+            m11: CGFloat(r.m11), m12: CGFloat(r.m12), m13: 0, m14: CGFloat(r.m14),
+            m21: CGFloat(r.m21), m22: CGFloat(r.m22), m23: 0, m24: CGFloat(r.m24),
+            m31: z.m31, m32: z.m32, m33: 1, m34: m.m34,
+            m41: CGFloat(r.m41), m42: CGFloat(r.m42), m43: 0, m44: CGFloat(r.m44)
+        )
+    }
+
+    public static func mirror(_ keyframes: CAKeyframeAnimation, source: CALayer, scale: CGSize, pivot: CGPoint) -> [(String, CAAnimation)] {
+        guard let raw = keyframes.values else { return [] }
+        let values = raw.compactMap { ($0 as? NSValue)?.caTransform3DValue }
+        guard values.count == raw.count, !values.isEmpty else { return [] }
+        let inverse = CATransform3DInvert(source.transform)
+        keyframes.values = values.map { NSValue(caTransform3D: conjugated(CATransform3DConcat(inverse, $0), scale: scale, pivot: pivot)) }
+        keyframes.isAdditive = true
+        return [("", keyframes)]
+    }
+
+    package static func syncMask(from element: Element, to view: NSView, rootFlipped: Bool, detached: CAShapeLayer?) {
+        guard let mask = mask(of: element.appKitLayer), let layer = view.layer else { return }
+        syncMask(from: mask, to: layer, flips: view.isFlipped != rootFlipped, detached: detached)
+    }
+
+    public static func syncMask(from sourceMask: CAShapeLayer, to layer: CALayer, flips: Bool, detached: CAShapeLayer?) {
+        let serial = sourceMask.value(forKey: LoomKeyframeMaskPolicy.serialKey) as? Int
+        if let detached, LoomKeyframeMaskPolicy.canReuseDetachedMask(sourceSerial: serial, detachedSerial: detached.value(forKey: LoomKeyframeMaskPolicy.serialKey) as? Int, detachedSize: detached.bounds.size, targetSize: layer.bounds.size) {
+            attach(detached, to: layer)
+            return
+        }
+        let mask = detached ?? CAShapeLayer()
+        mask.removeAllAnimations()
+        mask.name = LoomKeyframeMaskPolicy.maskName
+        mask.fillColor = CGColor(gray: 0, alpha: 1)
+        mask.frame = layer.bounds
+        mask.setValue(serial, forKey: LoomKeyframeMaskPolicy.serialKey)
+        let parameters = LoomKeyframeMaskPolicy.flipTransformParameters(flips: flips, height: layer.bounds.height)
+        var flip = CGAffineTransform(a: parameters.a, b: parameters.b, c: parameters.c, d: parameters.d, tx: parameters.tx, ty: parameters.ty)
+        func placed(_ path: CGPath?) -> CGPath? { path.flatMap { $0.copy(using: &flip) } }
+        mask.path = placed(sourceMask.path)
+        if let animation = sourceMask.animation(forKey: LoomKeyframeMaskPolicy.maskKey)?.copy() as? CAKeyframeAnimation {
+            animation.values = animation.values?.compactMap { value in CFGetTypeID(value as CFTypeRef) == CGPath.typeID ? placed(value as! CGPath) : nil }
+            animation.delegate = nil
+            let plan = LoomKeyframeMaskPolicy.animationBeginTimePlan(beginTime: animation.beginTime, storedStart: sourceMask.value(forKey: LoomKeyframeMaskPolicy.startKey) as? CFTimeInterval)
+            if let beginTime = plan.beginTime {
+                animation.beginTime = animation.beginTime == 0 ? mask.convertTime(beginTime, from: nil) : mask.convertTime(sourceMask.convertTime(beginTime, to: nil), from: nil)
+                if plan.fillModeBackwards { animation.fillMode = .backwards }
+            }
+            mask.add(animation, forKey: LoomKeyframeMaskPolicy.maskKey)
+        }
+        attach(mask, to: layer)
+    }
+}

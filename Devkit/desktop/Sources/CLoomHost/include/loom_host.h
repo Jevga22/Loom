@@ -113,8 +113,20 @@ bool loom_image_paint(uint32_t id, double time, float x, float y, float w, float
 bool loom_image_blur(uint32_t id, double time, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float vx, float vy, float vw, float vh, float tl, float tr, float br, float bl, float sigma, uint32_t tint, float opacity);
 typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomPixels;
 bool loom_pattern_paint(uint32_t id, uint32_t mode, bool linear, float x, float y, float w, float h, float tx, float ty, float tw, float th, uint32_t columns, float tl, float tr, float br, float bl, float opacity);
+typedef struct { float blur, saturation, brightness, edge, opacity; uint32_t tone, darken, tint; } LoomBackdrop;
+typedef struct { const float *_Nonnull data; size_t length; } LoomLevels;
+bool loom_backdrop(float x, float y, float w, float h, float tl, float tr, float br, float bl, LoomBackdrop look, LoomLevels levels);
+static inline bool loom_backdrop_paint(float x, float y, float w, float h, float tl, float tr, float br, float bl, LoomBackdrop look, const float *_Nonnull levels, size_t count) {
+    return loom_backdrop(x, y, w, h, tl, tr, br, bl, look, (LoomLevels){levels, count});
+}
 void loom_blur_begin(void);
 bool loom_blur_end(float sigma);
+typedef struct { const float *_Nonnull data; size_t length; } LoomBendValues;
+void loom_bend_begin(void);
+bool loom_bend_end(float height, float fade, float above, LoomBendValues geometry, LoomBendValues alphas);
+static inline bool loom_bend_finish(float height, float fade, float above, const float *_Nonnull geometry, size_t count, const float *_Nonnull alphas, size_t stops) {
+    return loom_bend_end(height, fade, above, (LoomBendValues){geometry, count}, (LoomBendValues){alphas, stops});
+}
 bool loom_pixels_paint(LoomPixels bgra, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity);
 static inline bool loom_pixels_draw(const uint8_t *_Nonnull data, size_t length, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity) {
     return length > 0 && loom_pixels_paint((LoomPixels){data, length}, width, x, y, w, h, ix, iy, iw, ih, tl, tr, br, bl, opacity);
@@ -254,6 +266,11 @@ typedef struct {
     uint64_t seconds, microseconds;
     bool dated;
 } LoomLocation;
+typedef struct {
+    double red, green, blue;
+    uint32_t color_scheme;
+    bool has_accent, reduced_motion;
+} LoomPortalAppearance;
 bool loom_portal_connect(void (*_Nonnull event)(uint32_t kind, uint32_t id, uint32_t code, const char *_Nonnull text),
                          void (*_Nonnull located)(const char *_Nonnull session, LoomLocation place));
 void loom_portal_text(const char *_Nonnull name, const char *_Nonnull text);
@@ -266,6 +283,7 @@ void loom_portal_create_session(uint32_t id, const char *_Nonnull token, uint32_
 void loom_portal_start_session(uint32_t id, const char *_Nonnull session, const char *_Nonnull token);
 void loom_portal_inhibit(uint32_t id, const char *_Nonnull token, const char *_Nonnull reason);
 void loom_portal_access_camera(uint32_t id, const char *_Nonnull token);
+void loom_portal_appearance(uint32_t id, void (*_Nonnull appeared)(uint32_t id, bool found, LoomPortalAppearance appearance));
 void loom_portal_close(const char *_Nonnull handle);
 void loom_portal_close_session(const char *_Nonnull session);
 bool loom_portal_open_uri(const char *_Nonnull uri);
@@ -292,6 +310,17 @@ bool loom_tray_register(void);
 void loom_tray_withdraw(void);
 bool loom_launcher_connect(void (*_Nonnull restarted)(void));
 bool loom_launcher_update(const char *_Nonnull uri, int64_t count);
+typedef struct { uint32_t width, height, uri, modified; } LoomFilePicture;
+typedef struct { uint8_t *_Nonnull data; size_t length; } LoomFileBuffer;
+LoomFilePicture loom_file_picture(const char *_Nonnull path, uint32_t pixels);
+bool loom_file_picture_read(LoomFileBuffer buffer);
+static inline bool loom_file_picture_copy(uint8_t *_Nonnull data, size_t length) {
+    return length > 0 && loom_file_picture_read((LoomFileBuffer){data, length});
+}
+void loom_file_icon_theme(void (*_Nonnull found)(const char *_Nonnull name));
+bool loom_thumbnails_connect(void (*_Nonnull finished)(uint32_t id));
+bool loom_thumbnails_queue(uint32_t id, const char *_Nonnull uri, const char *_Nonnull type, const char *_Nonnull flavor);
+void loom_thumbnails_cancel(uint32_t id);
 typedef struct { double x, y, width, height; } LoomArea;
 typedef struct {
     LoomArea bounds, work;

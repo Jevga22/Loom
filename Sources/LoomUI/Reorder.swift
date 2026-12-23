@@ -83,10 +83,10 @@ final class LoomReorder {
 extension LoomView {
     public var isReordering: Bool { reorder != nil }
 
-    static let reorderSlide = LoomCurve(kind: .timing("default"), duration: 0.25, delay: 0)
-    static let reorderDrop = 0.25
-    static let reorderCorners = 0.18
-    static let stripSlide = LoomCurve(kind: .timing("easeOut"), duration: 0.2, delay: 0)
+    static let reorderSlide = LoomCurve(kind: .timing("default"), duration: LoomReorderRuntimePlan.slideDuration, delay: 0)
+    static let reorderDrop = LoomReorderRuntimePlan.dropDuration
+    static let reorderCorners = LoomReorderRuntimePlan.cornersDuration
+    static let stripSlide = LoomCurve(kind: .timing("easeOut"), duration: LoomReorderRuntimePlan.stripSlideDuration, delay: 0)
 
     func reorderItem(at p: CGPoint) -> (forEach: Element, group: Element)? {
         guard let (e, _) = hit(runtime.root, p, { _ in true }) else { return nil }
@@ -119,7 +119,7 @@ extension LoomView {
         reorder = r
         guard hold else { return }
         let item = DispatchWorkItem { [weak self, weak r] in
-            guard let self, let r, self.reorder === r, !r.drag.isActive else { return }
+            guard let self, let r, self.reorder === r, LoomReorderRuntimePlan.shouldStartLift(isDragging: r.drag.isActive, isLanding: r.landing) else { return }
             r.holding = nil
             guard r.drag.finishHold(), self.beginReorder(r) else {
                 self.reorder = nil

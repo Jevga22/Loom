@@ -92,6 +92,58 @@ final class OffMainLayoutTests: XCTestCase {
         XCTAssertGreaterThan(view.textSystem.evictions, 50, "the text cache evicted while scrolling")
     }
 
+    func testScrollingLongSpansShapesNothingOnMainAndMatchesAColdLayout() throws {
+        let source = """
+        state posts = []
+        ScrollView {
+            List(spacing: 10) {
+                for p in posts key p.id {
+                    VStack(alignment: .leading) {
+                        Text(spans: p.spans).markdown(.rich).font(size: 14).lineHeight(1.35).fillWidth()
+                    }.padding(14).fillWidth()
+                }
+            }
+        }
+        """
+        let posts = (0..<200).map { i -> Value in
+            let spans = (0..<(i % 5 == 4 ? 1 : 12)).map { j -> Value in
+                var span: [String: Value] = ["text": .string("\(OffMainLayoutTests.messages[(i + j) % 7]) #\(i) ")]
+                if j % 3 == 1 { span["weight"] = .string("semibold") }
+                if j % 3 == 2 { span["link"] = .string("https://example.com/\(i)") }
+                return .record(LoomRecord(span))
+            }
+            return .record(["id": .int(i), "spans": .list(spans)])
+        }
+        let document = try LoomCompiler.compile(source)
+        let view = LoomView(document: document, initialState: ["posts": .list(posts)], frame: NSRect(x: 0, y: 0, width: 420, height: 720))
+        view.textSystem.sharedBoxes = nil
+        view.updateNow()
+        settle(view)
+        let scroll = try XCTUnwrap(view.firstScroll())
+        let layouts = view.textSystem.mainLayouts
+        for _ in 0..<30 {
+            view.scroll(scroll, by: 400)
+            settle(view)
+        }
+        XCTAssertGreaterThan(scroll.scrollOffset.y, 10_000)
+        XCTAssertEqual(view.textSystem.mainLayouts - layouts, 0, "long posts reached by scrolling find their spans shaped by the background warm")
+
+        let cold = TextSystem(theme: view.theme)
+        cold.sharedBoxes = nil
+        var checked = 0
+        view.runtime.root.forEachDescendant { e in
+            guard e.kind == .text, let box = e.textLayout as? TextBox else { return }
+            guard let expected = cold.layout(box.key, width: box.width, generation: nil) else { return XCTFail() }
+            XCTAssertEqual(box.size, expected.size)
+            XCTAssertEqual(box.origins, expected.origins)
+            XCTAssertEqual(box.drawnGlyphs, expected.drawnGlyphs)
+            XCTAssertEqual(box.drawnPositions, expected.drawnPositions)
+            XCTAssertEqual(box.links.map { $0.target }, expected.links.map { $0.target })
+            checked += 1
+        }
+        XCTAssertGreaterThan(checked, 3)
+    }
+
     func testIncrementalOffsetsEqualAFullWalk() throws {
         let view = try makeChat()
         let scroll = view.firstScroll()!

@@ -107,6 +107,15 @@ struct LoomGlassPlacementGeometry {
     }
 }
 
+extension CALayer: LoomGlassMemberLayer {
+    var unpressedShift: CGPoint? {
+        guard let pressed = self as? LoomLayer, pressed.pressTransform != nil else { return nil }
+        let geometry = LoomGlassPlacementGeometry(pressed)
+        let style = pressed.owner.flatMap { Renderer.localTransform($0, $0.style, pose: true) } ?? CATransform3DIdentity
+        return CGPoint(x: geometry.origin.x - geometry.bounds.minX + style.m41, y: geometry.origin.y - geometry.bounds.minY + style.m42)
+    }
+}
+
 extension Renderer {
     func blendingGlassMotion(from member: CALayer, to group: CALayer, joining: Bool, now: CFTimeInterval)
         -> (motion: LoomGlassPlacementMotion, initialFrame: CGRect, layer: CALayer, key: String)? {

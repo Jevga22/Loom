@@ -3,17 +3,6 @@ import Foundation
 import LoomCore
 import LoomGeometry
 
-struct VectorStepPoints: RandomAccessCollection {
-    let scalars: ArraySlice<Float>
-    var startIndex: Int { 0 }
-    var endIndex: Int { scalars.count / 2 }
-
-    subscript(index: Int) -> (x: Double, y: Double) {
-        let i = scalars.startIndex + index * 2
-        return (Double(scalars[i]), Double(scalars[i + 1]))
-    }
-}
-
 extension Affine {
     init(_ t: CGAffineTransform) {
         self.init(a: Double(t.a), b: Double(t.b), c: Double(t.c), d: Double(t.d), tx: Double(t.tx), ty: Double(t.ty))
@@ -22,17 +11,6 @@ extension Affine {
 
 extension VectorContent {
     func affine(_ index: Int32) -> Affine { Affine(transform(index)) }
-
-    func steps(_ n: VectorNode, _ visit: (VectorVerb, VectorStepPoints) -> Void) {
-        var p = Int(n.pointStart)
-        for i in Int(n.verbStart)..<Int(n.verbStart + n.verbCount) {
-            guard verbs.indices.contains(i), let verb = VectorVerb(rawValue: verbs[i]) else { return }
-            let end = p + verb.pointCount * 2
-            guard end <= points.count else { return }
-            visit(verb, VectorStepPoints(scalars: points[p..<end]))
-            p = end
-        }
-    }
 
     func clipsAll(_ n: VectorNode) -> Bool {
         n.clip >= 0 && clips[Int(n.clip)].start == clips[Int(n.clip)].end
@@ -45,9 +23,10 @@ extension VectorContent {
 }
 
 extension Canvas {
-    func trace(_ c: VectorContent, _ n: VectorNode, stroke: Value = .null) {
+    @discardableResult
+    func trace(_ c: VectorContent, _ n: VectorNode, stroke: StrokeTrim? = nil, dash: StrokeDash? = nil) -> Bool {
         var last = (x: 0.0, y: 0.0), start = last
-        c.steps(n, stroke: stroke) { verb, p in
+        return c.steps(n, stroke: stroke, dash: dash) { verb, p in
             switch verb {
             case .move:
                 move(p[0].x, p[0].y)

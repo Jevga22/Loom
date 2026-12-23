@@ -232,7 +232,7 @@ final class GlassWaveLayer: LoomLayer {
         shape = nil
     }
 
-    private var mode: LoomGlassWaveMode { spec.flat ? .flat : backdrop != nil ? .glass : .plain }
+    private var mode: LoomGlassWaveMode { GlassWaveStatePolicy.mode(flat: spec.flat, hasBackdrop: backdrop != nil) }
     private var animates: Bool {
         LoomGlassWaveRuntimePlan.shouldAnimateWave(
             isFlat: spec.flat,
@@ -257,7 +257,7 @@ final class GlassWaveLayer: LoomLayer {
             addSublayer(stack)
         }
         let resized = next.rest != spec.rest || next.disc != spec.disc
-        stack.mask = next.disc == nil ? shape?.layer : nil
+        stack.mask = GlassWaveStatePolicy.usesMask(hasDisc: next.disc != nil) ? shape?.layer : nil
         spec = next
         dark = theme.isDark
         let level = e.style.value
@@ -266,8 +266,8 @@ final class GlassWaveLayer: LoomLayer {
             model?.setLevel(CGFloat(level) / next.maxLevel)
             disc?.setLevel(CGFloat(level) / next.maxLevel)
         }
-        installGlass(LoomGlassWaveBackdrop.available && LoomGlassWaves.enabled() && !next.flat)
-        if resized || changed { place() }
+        installGlass(GlassWaveStatePolicy.wantsGlass(available: LoomGlassWaveBackdrop.available, enabled: LoomGlassWaves.enabled(), flat: next.flat))
+        if GlassWaveStatePolicy.shouldPlace(resized: resized, changed: changed) { place() }
         let colors = (0 ..< 2).map { i -> CGColor in
             let value = next.color(at: i)
             return value == .null ? theme.color(e.effectiveForeground, default: "accent") : theme.color(ColorRef(value), default: "accent")
@@ -285,7 +285,7 @@ final class GlassWaveLayer: LoomLayer {
             fade = animated ? (shown, 0) : nil
         }
         refreshFrames()
-        if changed || recolored { redraw() }
+        if GlassWaveStatePolicy.shouldRedraw(changed: changed, recolored: recolored) { redraw() }
     }
 
     override func layoutContent() {
@@ -377,12 +377,11 @@ final class GlassWaveLayer: LoomLayer {
         if let converted, converted.space === space, converted.palette == palette {
             target = converted.values
         } else {
-            target = palette.flatMap { LoomGlassWaveLayerColor.components($0, in: space) }
+            target = palette.flatMap { GlassWaveStatePolicy.components(((($0.converted(to: space, intent: .defaultIntent, options: nil) ?? $0).components ?? []).map { Float($0) })) }
             converted = (palette, space, target)
         }
         guard let fade, fade.from.count == target.count else { return target }
-        let k = Float(min(1, fade.elapsed / Self.colorDuration))
-        return zip(fade.from, target).map { $0 + ($1 - $0) * k }
+        return GlassWaveStatePolicy.mix(fade.from, target, progress: fade.elapsed / Self.colorDuration)
     }
 
     private func redraw() {
@@ -443,16 +442,5 @@ final class GlassWaveLayer: LoomLayer {
         guard encode(buffer, pipelines: pipelines, heights: heights, model: model, atlas: picture, mode: .plain, draws: [(pipelines.content, slot)]) else { return nil }
         buffer.commit()
         return LoomShaders.readBack(picture.texture)?.copy(colorSpace: rasterSpace).map { ($0, picture.rect(slot)) }
-    }
-}
-
-enum LoomGlassWaveLayerColor {
-    static func components(_ color: CGColor, in space: CGColorSpace) -> [Float] {
-        let parts = (color.converted(to: space, intent: .defaultIntent, options: nil) ?? color).components ?? []
-        switch parts.count {
-        case 4...: return parts.prefix(4).map { Float($0) }
-        case 2: return [Float(parts[0]), Float(parts[0]), Float(parts[0]), Float(parts[1])]
-        default: return [0, 0, 0, 0]
-        }
     }
 }

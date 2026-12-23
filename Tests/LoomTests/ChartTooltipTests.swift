@@ -80,6 +80,12 @@ final class ChartTooltipTests: XCTestCase {
         XCTAssertEqual(tooltip(.area, ["zoomToPie": .bool(true)])?.showsArrow, false)
     }
 
+    func testPieTooltipOfATonChartShowsTonRatherThanNanotons() throws {
+        let row = try XCTUnwrap(ChartTooltip(data: data, options: options(["currency": .string("TON")]), zoomed: false, pieSeries: 0, sum: 1_500_000_000)?.rows.first)
+        XCTAssertEqual(row.value, "1.5")
+        XCTAssertEqual(row.currency, "TON")
+    }
+
     func testPieShowsOneSeriesWithoutATitle() throws {
         let pie = try XCTUnwrap(ChartTooltip(data: data, options: options(), zoomed: true, pieSeries: 2, sum: 80))
         XCTAssertEqual(pie.title, "")

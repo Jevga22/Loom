@@ -145,6 +145,18 @@ final class RippleTests: XCTestCase {
         XCTAssertNil(view.activeRipple)
     }
 
+    func testTheWaveKeepsUnevenCorners() throws {
+        let window = window()
+        defer { window.close() }
+        let view = try pressableRow(".cornerRadius(bottomLeading: 2).ripple(.accent)", window: window)
+        let host = try XCTUnwrap(view.element(id: "row")?.renderObject as? CALayer)
+        view.mouseDown(with: try event(.leftMouseDown, in: view, at: CGPoint(x: 30, y: 20)))
+        let ripple = try XCTUnwrap(ripples(in: host).first)
+        let shape = try XCTUnwrap((ripple.mask as? CAShapeLayer)?.path)
+        XCTAssertFalse(shape.contains(CGPoint(x: 0.5, y: 0.5)))
+        XCTAssertTrue(shape.contains(CGPoint(x: ripple.bounds.midX, y: ripple.bounds.midY)))
+    }
+
     func testRowsWithoutARippleOrDisabledRowsGrowNone() throws {
         let window = window()
         defer { window.close() }

@@ -178,8 +178,7 @@ final class Painter {
     func ordered(_ e: Element) -> [Element] {
         var children: [Element] = []
         if e.isPager { children = e.layoutChildren.filter { e.pageAttached($0) && !look($0).skipped } } else { gather(e, into: &children) }
-        guard children.contains(where: { $0.style.zIndex != 0 }) else { return children }
-        return children.enumerated().sorted { ($0.element.style.zIndex, $0.offset) < ($1.element.style.zIndex, $1.offset) }.map(\.element)
+        return Element.stackedByDepth(children)
     }
 
     func below(_ target: Element?, _ e: Element) -> Bool {
@@ -215,6 +214,13 @@ final class Painter {
             return true
         }
     }
+
+    private enum BendCapture {
+        case idle, active, cancelled
+    }
+
+    private var bendCapture = BendCapture.idle
+    private var blurDepth = 0
 
     private func draw(_ e: Element, _ look: Look, _ canvas: Canvas, _ visible: Area) {
         if hidesDividers, e.kind == .divider { return }
@@ -258,8 +264,20 @@ final class Painter {
         let radii = e.kind == .circle ? look.radii(e, frame.size) : shown?.radii.clamped(frame.size) ?? look.radii(e, frame.size)
         if let color = tilt?.color { c.fill(bounds, radii, color) }
         let blurs = look.blur > 0 && !blursItself(e)
-        if blurs { loom_blur_begin() }
-        defer { if blurs { _ = loom_blur_end(Float(look.blur * c.t.magnitude)) } }
+        if blurs {
+            if bendCapture != .idle, area.touches(visible, within: 3 * look.blur * c.t.magnitude) {
+                bendCapture = .cancelled
+                return
+            }
+            blurDepth += 1
+            loom_blur_begin()
+        }
+        defer {
+            if blurs {
+                _ = loom_blur_end(Float(look.blur * c.t.magnitude))
+                blurDepth -= 1
+            }
+        }
         if e.style.mask != .null, let strips = maskStrips(e, c, bounds) {
             if area.touches(visible) { again(1.0 / 60) }
             for strip in strips {
@@ -305,15 +323,47 @@ final class Painter {
                 _ = e.takeRevealAnimation()
             }
             if look.clips || scrolls {
-                func descend(_ clipped: Canvas, _ area: Area) {
+                func descend(_ clipped: Canvas, _ area: Area, source: Bool = false) {
                     var inner = clipped
                     if scrolls { inner.t = clipped.t.moved(-e.scrollOffset.x.native, -e.scrollOffset.y.native) }
                     let carried = animations.carried
                     if scrolls { animations.carried = animations.scrolled(e) }
-                    drawChildren(e, inner, visible.shared(area))
+                    drawChildren(e, inner, source ? area : visible.shared(area))
                     animations.carried = carried
                 }
-                if look.clips {
+                if e.kind == .scroll, e.style.bendsBottom, !e.isPager, blurDepth == 0,
+                   let bend = ScrollBend(bounds.size, c, look.clips ? c.rounding(bounds, radii) : c.clips) {
+                    func bent(_ clipped: Canvas) {
+                        if !bend.edge.shared(visible).isEmpty {
+                            guard bendCapture == .idle else {
+                                bendCapture = .cancelled
+                                return
+                            }
+                            var applied = false
+                            clipped.clipped(to: bend.edge) { _ in
+                                bendCapture = .active
+                                loom_bend_begin()
+                                var whole = c
+                                whole.clips = []
+                                whole.clipped(to: bend.source) { descend($0, bend.source, source: true) }
+                                applied = bend.finish(cancelled: bendCapture == .cancelled)
+                                bendCapture = .idle
+                            }
+                            guard applied else {
+                                descend(clipped, look.clips ? area : visible)
+                                return
+                            }
+                        }
+                        if !bend.head.isEmpty, bend.head.touches(visible) {
+                            clipped.clipped(to: bend.head) { descend($0, bend.head) }
+                        }
+                    }
+                    if look.clips {
+                        c.clipping(bounds, radii) { bent($0) }
+                    } else {
+                        bent(c)
+                    }
+                } else if look.clips {
                     c.clipping(bounds, radii) { descend($0, area) }
                 } else {
                     descend(c, visible)
@@ -484,7 +534,7 @@ final class Painter {
         }
         let look = glass.enabled && glassSegments(e) == nil ? glassLook(e) : nil
         if !s.pathData.isEmpty {
-            if look == nil { flatOutline(e, c, bounds) }
+            if look == nil { flatOutline(e, c, bounds, frame: shown?.pathFrame) }
             path(e, c, bounds, shown)
             if let look { glassPath(e, look, c, resting, bounds, shown) }
             return nil
@@ -513,8 +563,9 @@ final class Painter {
         if baked {
             if let ink, stencil == nil { c.fill(bounds, radii, ink) }
             BakedGlass(backdrop, palette, corner: Double(s.cornerRadius), size: bounds.size).paint(c, bounds)
-        } else if backdrop != .null, isFlat {
-            surface(backdrop, c, bounds, radii)
+        } else if s.backdrop != .null, isFlat {
+            let blurred = Backdrop(s.backdrop, palette).map { c.backdrop($0, bounds, radii) } ?? false
+            if !blurred, backdrop != .null { surface(backdrop, c, bounds, radii) }
         }
         if let ink, let mask = s.mask.fields, let id = stencil {
             let scale = max(1, mask["assetScale"]?.asDouble ?? 1)
@@ -638,10 +689,10 @@ final class Painter {
             }
             let center = unit("center") ?? unit("start") ?? CGPoint(x: 0.5, y: 0.5)
             let angle: Double
-            if g["startAngle"] == nil, let end = unit("end") {
+            if shown?.gradientAngle == nil, g["startAngle"] == nil, let end = unit("end") {
                 angle = atan2(Double(end.y - center.y), Double(end.x - center.x))
             } else {
-                let a = g["startAngle"]?.asDouble ?? 0
+                let a = shown?.gradientAngle ?? g["startAngle"]?.asDouble ?? 0
                 angle = a.isFinite && a.truncatingRemainder(dividingBy: 2 * .pi) != 0 ? atan2(sin(a), cos(a)) : 0
             }
             return Gradient(stops: zip(places, inks).map { ($0, $1) }, angle: angle, conic: center)
@@ -680,7 +731,7 @@ final class Painter {
         return Gradient(stops: stops.map { ((offset + $0.at * length) / span, $0.ink) }, angle: atan2(dy, dx) * 180 / .pi + 90)
     }
 
-    func outline(_ e: Element, _ c: Canvas, _ bounds: CGRect) -> (VectorContent, VectorNode, Canvas)? {
+    func outline(_ e: Element, _ c: Canvas, _ bounds: CGRect, frame: PathFrame? = nil) -> (VectorContent, VectorNode, Canvas)? {
         let s = e.style
         guard let vector = images.path(s.pathData), let node = vector.content.nodes.first(where: { !$0.group && $0.verbCount > 0 }), let box = vector.content.box(node) else { return nil }
         var inner = c
@@ -689,12 +740,12 @@ final class Painter {
             let dx = (Double(bounds.width) - Double(box.width) * k) / 2, dy = (Double(bounds.height) - Double(box.height) * k) / 2
             inner.t = Affine.translation(-Double(box.minX), -Double(box.minY)).then(.scale(k, k)).then(.translation(dx, dy)).then(c.t)
         }
-        return (vector.content, node, inner)
+        return (frame?.content ?? vector.content, frame?.node ?? node, inner)
     }
 
     private func path(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ shown: Shown?) {
         let s = e.style
-        guard let (vector, node, inner) = outline(e, c, bounds) else { return }
+        guard let (vector, node, inner) = outline(e, c, bounds, frame: shown?.pathFrame) else { return }
         if let ink = shown?.fill.ink ?? palette.ink(s.background ?? s.foreground) {
             loom_path_begin()
             inner.trace(vector, node)
@@ -703,9 +754,18 @@ final class Painter {
         let border = shown?.border ?? Double(s.borderWidth)
         guard border > 0 else { return }
         loom_path_begin()
-        inner.trace(vector, node, stroke: s.stroke)
-        let dash = s.dash.asList ?? s.dash.fields?["pattern"]?.asList ?? []
-        for length in dash.compactMap(\.asDouble) { loom_path_dash(Float(length * c.t.magnitude)) }
+        let lengths = (s.dash.asList ?? s.dash.fields?["pattern"]?.asList ?? s.dash.fields?["value"]?.asList ?? []).compactMap(\.asDouble)
+        let phase = shown?.dashPhase ?? s.dash.fields?["phase"]?.asDouble ?? 0
+        let dash = StrokeDash(lengths, phase: phase, scale: c.t.magnitude / inner.t.magnitude)
+        let trim = shown?.pathStroke ?? StrokeTrim(s.stroke)
+        let complete = inner.trace(vector, node, stroke: trim, dash: dash)
+        if !complete {
+            loom_path_begin()
+            inner.trace(vector, node, stroke: trim)
+        }
+        if dash == nil || !complete {
+            for length in lengths { loom_path_dash(Float(length * c.t.magnitude)) }
+        }
         let caps = ["butt": 0, "round": 1, "square": 2], joins = ["miter": 0, "round": 1, "bevel": 2]
         loom_path_stroke((shown?.edge.ink ?? palette.ink(s.borderColor, "separator")).faded(c.alpha).packed, Float(border * c.t.magnitude), UInt32(caps[s.lineCap] ?? 0), UInt32(joins[s.lineJoin] ?? 0))
     }
@@ -1198,13 +1258,13 @@ final class Painter {
     }
 
     private func waveform(_ e: Element, _ c: Canvas, _ rect: CGRect) {
-        let peaks = (e.style.peaks.asList ?? []).map { max(0, min(1, $0.asDouble ?? 0)) }
-        guard !peaks.isEmpty else { return }
+        guard let peaks = e.style.peaks.asList, !peaks.isEmpty else { return }
         let count = max(1, min(peaks.count, Int(rect.width / 4)))
         let played = Double(Self.fraction(e)) * Double(count)
         let on = palette.ink(e.style.tint, "accent"), off = palette.ink(e.style.offTint, "track")
         for i in 0..<count {
-            let height = max(2, CGFloat(peaks[i * peaks.count / count]) * rect.height)
+            let peak = max(0, min(1, peaks[i * peaks.count / count].asDouble ?? 0))
+            let height = max(2, CGFloat(peak) * rect.height)
             c.fill(CGRect(x: rect.minX + CGFloat(i) * 4, y: rect.maxY - height, width: 2, height: height), Radii(1), Double(i) < played ? on : off)
         }
     }

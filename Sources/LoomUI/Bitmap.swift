@@ -227,15 +227,17 @@ final class GPUIDisplayImages {
     }
 
     static let shared = GPUIDisplayImages()
+    private static let opaque = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    private static let filled = NSHashTable<CGImage>(options: [.weakMemory, .objectPointerPersonality])
+    private static let filledLock = NSLock()
     private let lock = NSLock()
     private var images: [Key: [Candidate]] = [:]
 
     func matching(_ image: CGImage) -> CGImage {
         let width = image.width, height = image.height
-        let opaque = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard (4...1024).contains(width), (1...1024).contains(height), width * height >= 4096,
               image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.bytesPerRow <= 4096,
-              image.bitmapInfo.rawValue == opaque || image.bitmapInfo.rawValue == LoomBitmap.bgra,
+              image.bitmapInfo.rawValue == Self.opaque || image.bitmapInfo.rawValue == LoomBitmap.bgra,
               image.decode == nil, image.utType == nil, !image.isMask, image.colorSpace == LoomRasterSpace.sRGB else { return image }
         if #available(macOS 15, *), image.contentHeadroom > 1 { return image }
         guard let sample = Self.sample(image) else { return image }
@@ -243,21 +245,58 @@ final class GPUIDisplayImages {
         lock.lock()
         let candidates = images[key] ?? []
         lock.unlock()
+        if let other = twin(of: image, sample: sample, in: candidates) { return other }
+        let filled = Self.filling(image)
+        guard filled !== image, let redrawn = Self.sample(filled) else { return keep(image, sample: sample, as: key) }
+        return twin(of: filled, sample: redrawn, in: candidates) ?? keep(filled, sample: redrawn, as: key)
+    }
+
+    private func twin(of image: CGImage, sample: Data, in candidates: [Candidate]) -> CGImage? {
         for candidate in candidates where candidate.sample == sample {
             guard let other = candidate.image else { continue }
             if other === image { return image }
             guard image.bitmapInfo == other.bitmapInfo, image.bytesPerRow == other.bytesPerRow,
                   image.shouldInterpolate == other.shouldInterpolate, image.renderingIntent == other.renderingIntent,
-                  let pixels = image.dataProvider?.data, CFDataGetLength(pixels) == image.bytesPerRow * height,
+                  let pixels = image.dataProvider?.data, CFDataGetLength(pixels) == image.bytesPerRow * image.height,
                   let previous = other.dataProvider?.data, CFEqual(pixels, previous) else { continue }
             return other
         }
+        return nil
+    }
+
+    private func keep(_ image: CGImage, sample: Data, as key: Key) -> CGImage {
         lock.lock()
+        defer { lock.unlock() }
         var kept = (images[key] ?? []).filter { $0.image != nil }
         if kept.count < 64 { kept.append(Candidate(image, sample: sample)) }
         images[key] = kept
-        lock.unlock()
         return image
+    }
+
+    static func isFilled(_ image: CGImage) -> Bool {
+        guard image.bitmapInfo.rawValue == opaque else { return false }
+        filledLock.lock()
+        defer { filledLock.unlock() }
+        return filled.contains(image)
+    }
+
+    private static func filling(_ image: CGImage) -> CGImage {
+        guard image.bitmapInfo.rawValue == opaque, !isFilled(image) else { return image }
+        let width = image.width, height = image.height, row = image.bytesPerRow
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: row,
+                                      space: LoomRasterSpace.sRGB, bitmapInfo: LoomBitmap.bgra) else { return image }
+        context.interpolationQuality = .none
+        context.setBlendMode(.copy)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let pixels = context.makeImage()?.dataProvider?.data, CFDataGetLength(pixels) == row * height,
+              let provider = CGDataProvider(data: pixels),
+              let made = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: row,
+                                 space: LoomRasterSpace.sRGB, bitmapInfo: image.bitmapInfo, provider: provider, decode: nil,
+                                 shouldInterpolate: image.shouldInterpolate, intent: image.renderingIntent) else { return image }
+        filledLock.lock()
+        filled.add(made)
+        filledLock.unlock()
+        return made
     }
 
     private static func sample(_ image: CGImage) -> Data? {

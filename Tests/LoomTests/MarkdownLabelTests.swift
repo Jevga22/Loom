@@ -135,6 +135,17 @@ final class MarkdownLabelTests: XCTestCase {
         XCTAssertEqual(target.links.map(\.target), [#"a\"#])
     }
 
+    func testANewMarkdownModeDropsTheEarlierBoldColour() {
+        let coloured = Value.record(["weight": .string("bold"), "color": .string("#ff0000")])
+        for plain in [Value.bool(true), .string("medium")] {
+            var style = Style()
+            style.apply(.markdown, coloured)
+            XCTAssertNotNil(style.markdownInk)
+            style.apply(.markdown, plain)
+            XCTAssertNil(style.markdownInk)
+        }
+    }
+
     func testInnerLinkWinsWithoutCapturingSurroundingText() {
         let source = "[broken [outer [ok](a[b]) tail](b) [end](c)"
         for keep in [true, false] {

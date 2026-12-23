@@ -1642,7 +1642,8 @@ final class TextLayer: LoomLayer {
     }
 
     private func updateRoll(_ spec: TextRollSpec?) {
-        if let current = roll, current.string != box?.string || current.size != box?.size {
+        if let current = roll, current.string != box?.string || current.size != box?.size || !current.isDrawn(in: color, scale: contentsScale) {
+            if current.string == box?.string, current.size == box?.size { rollPlayed = 0 }
             current.remove()
             roll = nil
         }
@@ -3532,6 +3533,7 @@ final class BarLayer: LoomLayer {
             return
         }
         if verticalPadding != nil {
+            if knobShape != nil { resetKnob() }
             layoutVertical()
             return
         }
@@ -4465,4 +4467,53 @@ open class SimpleLayer: CALayer {
         super.draw(in: ctx)
         onDraw?(self, ctx)
     }
+}
+
+public final class LoomLayerHostRootLayer: CALayer {
+    weak var host: LoomLayerHost?
+    fileprivate var foreground: CALayer?
+
+    public override func layoutSublayers() {
+        super.layoutSublayers()
+        host?.rootLayerDidLayout()
+    }
+}
+
+extension LoomLayerHost {
+    public var foreground: CALayer {
+        if let plane = layer.foreground { return plane }
+        let plane = LoomPlaneLayer.make()
+        plane.anchorPoint = .zero
+        layer.foreground = plane
+        renderer.raisedClipsToRoot = false
+        renderer.raisedHost = { [weak plane] in plane }
+        rebuild()
+        return plane
+    }
+}
+
+open class LoomDocumentLayer: CALayer {
+    public var host: LoomLayerHost? {
+        didSet {
+            if host === oldValue { return }
+            oldValue?.layer.removeFromSuperlayer()
+            if let host {
+                host.scale = contentsScale
+                addSublayer(host.layer)
+            }
+        }
+    }
+
+    open override var contentsScale: CGFloat {
+        didSet { host?.scale = contentsScale }
+    }
+
+    public override func display() {}
+
+    public override func draw(in context: CGContext) {
+        guard let host else { return }
+        LoomLayerSnapshot.render(host, in: context)
+    }
+
+    public override class func defaultAction(forKey event: String) -> CAAction? { NSNull() }
 }

@@ -181,9 +181,9 @@ public final class ChartPlotLayout<Builder: ChartPathBuilder> {
             if !input.preview { barPlot = plot }
         }
         var paths = plot.paths
-        guard let index = input.hoveredIndex, let position = Self.barPosition(at: index, in: plot.positions) else { return paths }
+        guard let index = input.hoveredIndex, data.x.indices.contains(index), let position = Self.barPosition(holding: data.x[index], at: index, in: plot.positions) else { return paths }
         addBarRects(input, x: position.x, width: position.width, active: plot.active, mapX: mapX, mapY: mapY,
-                    value: { max(0, data.series[$0].values[index]) * input.weights[$0] }) { slot, _, rect in
+                    value: { max(0, data.series[$0].values[position.index]) * input.weights[$0] }) { slot, _, rect in
             paths[slot].highlight = Builder.rectangle(rect)
         }
         return paths
@@ -242,16 +242,16 @@ public final class ChartPlotLayout<Builder: ChartPathBuilder> {
         }
     }
 
-    private static func barPosition(at index: Int, in positions: [BarPosition]) -> BarPosition? {
+    private static func barPosition(holding x: Double, at index: Int, in positions: [BarPosition]) -> BarPosition? {
         var lower = 0
         var upper = positions.count
         while lower < upper {
             let middle = lower + (upper - lower) / 2
-            let position = positions[middle]
-            if position.index == index { return position }
-            if position.index < index { lower = middle + 1 }
+            if positions[middle].x < x { lower = middle + 1 }
             else { upper = middle }
         }
-        return nil
+        guard lower < positions.count else { return nil }
+        let position = positions[lower]
+        return position.index == index || x > position.x - position.width ? position : nil
     }
 }

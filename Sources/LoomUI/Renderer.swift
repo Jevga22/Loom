@@ -2,44 +2,18 @@ import AppKit
 import LoomCore
 import LoomCoreAnimation
 
-struct ThemeBits: OptionSet {
-    let rawValue: UInt16
-    static let base = ThemeBits(rawValue: 1 << 0)
-    static let border = ThemeBits(rawValue: 1 << 1)
-    static let configure = ThemeBits(rawValue: 1 << 2)
-    static let effects = ThemeBits(rawValue: 1 << 3)
-    static let vector = ThemeBits(rawValue: 1 << 4)
-    static let surface = ThemeBits(rawValue: 1 << 5)
-    static let shader = ThemeBits(rawValue: 1 << 6)
-    static let group = ThemeBits(rawValue: 1 << 7)
-    static let flat = ThemeBits(rawValue: 1 << 8)
-    static let hosted = ThemeBits(rawValue: 1 << 9)
-    static let all = ThemeBits(rawValue: 0x3ff)
-}
-
-public struct LoomRecolorResult {
-    public var layers = 0
-    public var properties = 0
-    public var reshaped = 0
-}
-
-extension ColorRef {
-    var isLiteral: Bool {
-        switch self {
-        case .rgba: return true
-        case let .alpha(base, _), let .fixed(base, _): return base.isLiteral
-        case let .mix(a, b, _), let .mixColors(a, b, _), let .mixHSB(a, b, _): return a.isLiteral && b.isLiteral
-        case .token, .themed, .shade: return false
-        }
-    }
-}
-
 struct LoomListRowCrossfade {
     let outgoing: Element?
     let incoming: Element?
     let visibleOrigin: Bool
     let scrollShift: CGFloat
 }
+
+extension ImageLayer: LoomPostponableImage {
+    var showsPicture: Bool { contents != nil }
+}
+
+extension LoomLayer: LoomThemeBoundLayer {}
 
 final class Renderer {
     var theme: LoomTheme {
@@ -58,9 +32,9 @@ final class Renderer {
     var gradientColors: (items: [Value], colors: [CGColor])?
     var materialTint: (value: Value, generation: Int, color: CGColor)?
     private(set) var themeGeneration = 0
-    private(set) var themeBindings: [LoomLayer?] = []
+    private let boundLayers = LoomThemeBindings<LoomLayer>()
+    var themeBindings: [LoomLayer?] { boundLayers.slots }
     var readsThemeWallpaper = false
-    private var deadBindings = 0
     private(set) var detaches = 0
     private(set) var renders = 0
     var placements = 0
@@ -330,41 +304,21 @@ final class Renderer {
     }
 
     static let imageResizePause = 0.25
-    private var postponedImages: [ImageLayer] = []
+    private let postponedImages = LoomPostponedImages<ImageLayer>(pause: Renderer.imageResizePause)
     private(set) var postponesImages = false
-    private var lastDistantResize = -CFTimeInterval.infinity
-    private var postponedImagesTimer: Timer?
 
     var imageResizeClock: () -> CFTimeInterval = CACurrentMediaTime
 
-    var distantImagesResize: Bool { imageResizeClock() - lastDistantResize < Renderer.imageResizePause }
+    var distantImagesResize: Bool { postponedImages.resizes(at: imageResizeClock()) }
 
     func postpone(_ image: ImageLayer) {
-        postponedImages.append(image)
+        postponedImages.add(image)
     }
 
     func loadPostponedImages() {
         guard !postponedImages.isEmpty else { return }
-        var images: [ImageLayer] = []
-        swap(&images, &postponedImages)
-        var distant: [(image: ImageLayer, key: ImageLayer.SourceKey)] = []
-        for image in images {
-            guard let postponed = image.postponed else { continue }
-            image.postponed = nil
-            if nearsViewport(image, margin: image.contents == nil ? createMargin : 0) {
-                loadPostponed(image)
-            } else {
-                if postponed.resized { lastDistantResize = imageResizeClock() }
-                distant.append((image, postponed.key))
-            }
-        }
-        guard !distant.isEmpty else { return }
-        guard distantImagesResize else { return distant.forEach { loadPostponed($0.image) } }
-        for (image, key) in distant {
-            image.postponed = (key, resized: false)
-            postponedImages.append(image)
-        }
-        schedulePostponedImages()
+        let wait = postponedImages.load(margin: createMargin, clock: imageResizeClock, isNear: { nearsViewport($0, margin: $1) }, load: { loadPostponed($0) })
+        if let wait { schedulePostponedImages(after: wait) }
     }
 
     func updatePostponedImages() {
@@ -378,48 +332,30 @@ final class Renderer {
         image.configure(e, theme: theme)
     }
 
-    private func schedulePostponedImages() {
-        guard postponedImagesTimer == nil else { return }
-        let wait = max(0.01, lastDistantResize + Renderer.imageResizePause - imageResizeClock())
+    private func schedulePostponedImages(after wait: Double) {
         let timer = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
             guard let self else { return }
-            self.postponedImagesTimer = nil
-            if self.distantImagesResize { return self.schedulePostponedImages() }
+            if let wait = self.postponedImages.wake(clock: self.imageResizeClock) { return self.schedulePostponedImages(after: wait) }
             LoomFrameCommit.deliver { [weak self] in self?.updatePostponedImages() }
         }
         RunLoop.main.add(timer, forMode: .common)
-        postponedImagesTimer = timer
     }
 
-    private func nearsViewport(_ image: ImageLayer, margin: CGFloat) -> Bool {
-        var inner: CALayer = image
-        var outer = image.superlayer
-        while let layer = outer, layer !== root {
-            if let scroll = layer as? ScrollLayer, let e = scroll.owner {
-                let presented = scroll.presentedRect(offset: e.scrollOffset, size: scroll.bounds.size)
-                guard inner.convert(inner.bounds, to: scroll.content).intersects(presented.insetBy(dx: -margin, dy: -margin)) else { return false }
-                inner = scroll
-            }
-            outer = layer.superlayer
-        }
-        return outer == nil || inner.convert(inner.bounds, to: root).intersects(root.bounds.insetBy(dx: -margin, dy: -margin))
+    private func nearsViewport(_ image: CALayer, margin: CGFloat) -> Bool {
+        LoomImageVisibility.isNear(image, root: root, margin: margin, parent: { $0.superlayer }, placement: { inner, outer in
+            if outer === root { return (root.bounds, inner.convert(inner.bounds, to: root)) }
+            guard let scroll = outer as? ScrollLayer, let e = scroll.owner else { return nil }
+            return (scroll.presentedRect(offset: e.scrollOffset, size: scroll.bounds.size), inner.convert(inner.bounds, to: scroll.content))
+        })
     }
 
     private func updateImagePriorities() {
         for image in pendingImages.allObjects {
-            guard let owner = image.owner, let frame = layerFrameInRoot(owner) else {
+            guard let owner = image.owner, let frame = layerFrameInRoot(owner),
+                  image.updateViewportPriority(LoomImageVisibility.isVisible(frame, of: owner, in: root.bounds, clip: layerFrameInRoot)) else {
                 pendingImages.remove(image)
                 continue
             }
-            var viewport = root.bounds
-            var parent = owner.layoutParent
-            while frame.intersects(viewport), let ancestor = parent {
-                if ancestor.kind == .scroll || ancestor.kind == .hscroll, let clip = layerFrameInRoot(ancestor) {
-                    viewport = viewport.intersection(clip)
-                }
-                parent = ancestor.layoutParent
-            }
-            if !image.updateViewportPriority(frame.intersects(viewport)) { pendingImages.remove(image) }
         }
         hasPendingImagePriorities = pendingImages.count > 0
     }
@@ -439,6 +375,7 @@ final class Renderer {
     let emojiLayers = NSHashTable<TextLayer>.weakObjects()
     let inlineMediaLayers = NSHashTable<TextLayer>.weakObjects()
     private(set) var playingHosts: [LoomLayer] = []
+    private var retiringHosts: [ObjectIdentifier: [LoomLayer]] = [:]
     let dataHostedLayers = NSHashTable<LoomLayer>.weakObjects()
     let activeHosts = NSHashTable<LoomLayer>.weakObjects()
     let motionHosts = NSHashTable<LoomLayer>.weakObjects()
@@ -1173,23 +1110,25 @@ final class Renderer {
 
     private typealias RetiringMasks = [(owner: LoomLayer, mask: LoomSlicedImageMask)]
 
-    private static func finishRetirementInFrame(_ layer: LoomLayer, masks: RetiringMasks) {
-        let finish = { Renderer.finishRetirement(layer, masks: masks) }
+    private func finishRetirementInFrame(_ layer: LoomLayer, masks: RetiringMasks) {
+        let finish = { self.finishRetirement(layer, masks: masks) }
         if !LoomFrameCommit.inNextFrame(finish) { finish() }
     }
 
-    private static func finishRetirement(_ layer: LoomLayer, masks: RetiringMasks) {
+    private func finishRetirement(_ layer: LoomLayer, masks: RetiringMasks) {
+        let hosts = retiringHosts.removeValue(forKey: ObjectIdentifier(layer)) ?? []
         guard layer.owner == nil else { return }
         ImageLayer.endRequests(under: layer)
         layer.removeFromSuperlayer()
         for (owner, mask) in masks where owner.owner == nil && owner.slicedImageMask === mask {
             owner.mask = nil
         }
+        for host in hosts { stopHosted(host) }
     }
 
     private func exit(_ l: LoomLayer, side: LoomTransition.Side, owner: Element, masks: RetiringMasks) {
         if side.isImmediate {
-            Renderer.finishRetirement(l, masks: masks)
+            finishRetirement(l, masks: masks)
             return
         }
         let (duration, timing) = Renderer.motion(side, owner: owner)
@@ -1201,7 +1140,7 @@ final class Renderer {
             move.fillMode = .forwards
             move.isRemovedOnCompletion = false
             CATransaction.begin()
-            CATransaction.setCompletionBlock { Renderer.finishRetirementInFrame(l, masks: masks) }
+            CATransaction.setCompletionBlock { self.finishRetirementInFrame(l, masks: masks) }
             l.add(move, forKey: slide.fade ? "retireSlide" : "retire")
             if slide.fade {
                 l.add(Renderer.sideOpacity(from: l.presentation()?.opacity ?? l.opacity, to: 0, curve: nil, duration: duration, timing: LoomSlide.fadeTiming(spring: spring, timing: timing)), forKey: "retire")
@@ -1215,7 +1154,7 @@ final class Renderer {
         let shown = l.presentation() ?? l
         let o = soft ? LoomNativeMotion.softFade(from: shown.opacity, to: 0) : Renderer.sideOpacity(from: shown.opacity, to: 0, curve: side.curve, duration: duration, timing: timing)
         CATransaction.begin()
-        CATransaction.setCompletionBlock { Renderer.finishRetirementInFrame(l, masks: masks) }
+        CATransaction.setCompletionBlock { self.finishRetirementInFrame(l, masks: masks) }
         l.add(o, forKey: "retire")
         let name = side.name
         if name == "softShrink" || name == "nativeSoftShrink" {
@@ -1417,6 +1356,9 @@ final class Renderer {
             if let l = layer {
                 if (top == nil && l.superlayer != nil) || liftedLayers.contains(ObjectIdentifier(l)) { top = ObjectIdentifier(l) }
                 if l.themeSlot >= 0 { unbindTheme(l) }
+                if l.hosted?.playsMedia == true {
+                    if let top { retiringHosts[top, default: []].append(l) } else { stopHosted(l) }
+                }
                 if let member = l.surface?.hostedGlass, member.group?.owner?.blends == true {
                     retireBlendingGlass(member, element: x, root: e)
                     l.surface?.hostedGlass = nil
@@ -1451,7 +1393,7 @@ final class Renderer {
         if ghost {
             for l in tops {
                 l.owner = nil
-                Renderer.finishRetirement(l, masks: retiringMasks.removeValue(forKey: ObjectIdentifier(l)) ?? [])
+                finishRetirement(l, masks: retiringMasks.removeValue(forKey: ObjectIdentifier(l)) ?? [])
             }
             return
         }
@@ -1475,7 +1417,7 @@ final class Renderer {
                 continue
             }
             if !fades {
-                Renderer.finishRetirement(l, masks: masks)
+                finishRetirement(l, masks: masks)
                 continue
             }
             let fade: CAAnimation
@@ -1492,7 +1434,7 @@ final class Renderer {
                 if quietAppears { l.zPosition = -1 }
                 fade = linear
             }
-            CATransaction.setCompletionBlock { Renderer.finishRetirementInFrame(l, masks: masks) }
+            CATransaction.setCompletionBlock { self.finishRetirementInFrame(l, masks: masks) }
             l.add(fade, forKey: "retire")
             l.animating = false
             l.opacity = 0
@@ -1776,13 +1718,9 @@ final class Renderer {
                 if !texts.contains(where: { $0 === e }) { texts.append(e) }
                 continue
             }
-            let painted = e.dirty.contains(.paint)
-            guard e.rendered, e.dirty.rawValue != 0, e.dirty.isSubset(of: painted ? Renderer.uniformDirt : Dirty.motion),
-                  let l = e.renderObject as? LoomLayer, l.owner === e,
-                  l.shader != nil ? painted && e.uniformPaint : !painted || (e.backgroundPaint && Renderer.recolorsInPlace(e, l)),
-                  e.children.isEmpty || (!painted && movesWhole(e, l)),
-                  l.surface == nil || e.dirty == .paint, l.keyframes == nil,
-                  e.kind != .textField, e.kind != .particles, !(l is ScrollLayer), !(l is FlatLayer), !hostsNative(e.kind), l.superlayer != nil,
+            guard let l = e.renderObject as? LoomLayer, l.owner === e,
+                  LoomMotionRepaint.standsAlone(e, shaded: l.shader != nil, surfaced: l.surface != nil, recolors: Renderer.recolorsInPlace(e, l), carriesChildren: movesWhole(e, l)),
+                  l.keyframes == nil, !(l is ScrollLayer), !(l is FlatLayer), !hostsNative(e.kind), l.superlayer != nil,
                   !shaded || !Renderer.capturedByShader(l) else { return false }
             if !outer, !l.motionActionless { outer = true }
         }
@@ -1814,31 +1752,29 @@ final class Renderer {
         for e in changed where e.dirty.rawValue != 0 {
             observeBlendingGlassChange(e)
             let l = e.renderObject as! LoomLayer
-            let duration = e.style.animation
-            let animate = duration > 0 && !tracking && !suppressesLayoutAnimations
-            let recolor = !tracking && !suppressesLayoutAnimations ? e.style.colorCurve : nil
-            if !animate, recolor == nil, !l.animating, !l.pixelSteps {
+            let s = e.style
+            let motion = LoomStyleMotion(s, held: tracking || suppressesLayoutAnimations)
+            if !motion.runs, !l.animating, !l.pixelSteps {
                 paintMotion(e, l)
                 _ = l.consumeHostChange()
                 e.dirty = Dirty(rawValue: 0)
                 e.touched = false
                 continue
             }
-            let s = e.style
-            l.curve = animate ? (s.animationCurve ?? LoomCurve(kind: .timing("default"), duration: min(duration, limits.duration), delay: 0)) : nil
+            l.curve = motion.curve(s, limit: limits.duration)
             l.geometryOnly = false
-            l.colorCurve = recolor
-            l.animating = animate || recolor != nil
-            let steps = animate && l.modelOpacity == 0 && s.opacity > 0 && s.animationAppear == "pixelSteps"
+            l.colorCurve = motion.recolor
+            l.animating = motion.runs
+            let steps = motion.stepsPixels(s, from: l.modelOpacity)
             if l.pixelSteps != steps { l.pixelSteps = steps }
-            if animate || recolor != nil {
+            if motion.runs {
                 CATransaction.begin()
                 CATransaction.setDisableActions(false)
-                CATransaction.setAnimationDuration(animate ? duration : recolor?.duration ?? 0)
+                CATransaction.setAnimationDuration(motion.duration(s))
             }
             paintMotion(e, l)
             _ = l.consumeHostChange()
-            if animate || recolor != nil { CATransaction.commit() }
+            if motion.runs { CATransaction.commit() }
             l.animating = false
             l.pixelSteps = false
             l.curve = nil
@@ -1858,7 +1794,6 @@ final class Renderer {
         return true
     }
 
-    static let uniformDirt: Dirty = [.paint, .opacity, .transform]
     static let textDirt: Dirty = [.paint, .layout, .moved]
 
     var repaintsTextAlone = true
@@ -3394,50 +3329,26 @@ final class Renderer {
     }
 
     @inline(__always) private func bindTheme(_ l: LoomLayer, _ bits: ThemeBits, keeping: ThemeBits) {
-        let merged = bits.union(l.themeBits.intersection(keeping))
-        l.themeBits = merged
-        if l.themeSlot < 0, !merged.isEmpty {
-            l.themeSlot = Int32(themeBindings.count)
-            themeBindings.append(l)
-        }
+        boundLayers.bind(l, bits, keeping: keeping)
     }
 
     private func unbindTheme(_ l: LoomLayer) {
-        let slot = Int(l.themeSlot)
-        l.themeSlot = -1
-        l.themeBits = []
-        themeBindings[slot] = nil
-        deadBindings += 1
-    }
-
-    private func compactBindings() {
-        var live: [LoomLayer?] = []
-        live.reserveCapacity(themeBindings.count - deadBindings)
-        for case let layer? in themeBindings {
-            layer.themeSlot = Int32(live.count)
-            live.append(layer)
-        }
-        themeBindings = live
-        deadBindings = 0
+        boundLayers.unbind(l)
     }
 
     func recolor() -> LoomRecolorResult {
         (hostView as? LoomView)?.invalidateRenderedText()
-        var result = LoomRecolorResult()
-        if deadBindings > 0 && deadBindings * 2 > themeBindings.count { compactBindings() }
-        guard !themeBindings.isEmpty else { return result }
+        boundLayers.compact()
+        guard !boundLayers.isEmpty else { return LoomRecolorResult() }
         TextRasterizer.shared.beginSync()
         FlatRasterizer.shared.beginSync()
-        for i in themeBindings.indices {
-            guard let layer = themeBindings[i], !layer.themeBits.isEmpty, let element = layer.owner else { continue }
-            let bits = layer.themeBits
-            result.layers += 1
-            result.properties += bits.rawValue.nonzeroBitCount
-            if !recolor(element, layer, bits) { result.reshaped += 1 }
+        let result = boundLayers.recolor { layer, element, bits in
+            let keepsLines = recolor(element, layer, bits)
             if let text = layer as? TextLayer, text.textTrackLayer != nil, text.textTrackStale {
                 text.keyframes = nil
                 applyKeyframes(element, text)
             }
+            return keepsLines
         }
         FlatRasterizer.shared.endThemeSync()
         TextRasterizer.shared.endThemeSync()
@@ -3446,24 +3357,15 @@ final class Renderer {
         return result
     }
 
-    private func adoptText(_ e: Element) -> Bool {
+    private func takesColors(_ e: Element) -> Bool {
         guard let box = e.textLayout as? TextBox, let text = textSystem else { return true }
-        if text.adopt(box) { return true }
-        e.invalidateLayout()
-        e.dirty.insert(.layout)
-        return false
-    }
-
-    private func adoptTexts(_ e: Element) -> Bool {
-        var ok = e.kind == .text ? adoptText(e) : true
-        for c in e.children where !c.style.hidden { ok = adoptTexts(c) && ok }
-        return ok
+        return text.adopt(box)
     }
 
     private func recolor(_ e: Element, _ l: LoomLayer, _ bits: ThemeBits) -> Bool {
         let s = e.style
         if bits.contains(.flat), let f = l as? FlatLayer {
-            guard adoptTexts(e) else { return false }
+            guard LoomThemedText.keepsAllLines(in: e, takesColors: takesColors) else { return false }
             f.paint(Flattener.plan(e, theme: theme, scale: scale, interfaceScale: interfaceScale, text: textSystem, lift: isSourceImage), size: f.bounds.size, scale: scale, async: false)
             return true
         }
@@ -3487,7 +3389,7 @@ final class Renderer {
         }
         if bits.contains(.border) { l.borderColor = theme.color(s.borderColor, default: "separator") }
         if bits.contains(.configure) {
-            if e.kind == .text { ok = adoptText(e) }
+            ok = LoomThemedText.keepsLines(e, takesColors: takesColors)
             if ok { l.configure(e, theme: theme) }
         }
         if bits.contains(.effects) { applyEffects(l, e, s) }
@@ -3577,74 +3479,45 @@ final class Renderer {
         return l.superlayer === host && l.surface == nil && l.shader == nil && l.keyframes == nil && !walkingLifted
     }
 
+    @inline(__always) private static func motionLayer(_ l: LoomLayer) -> LoomMotionRepaint.Layer {
+        if LoomLayerRedirects.isClass(l, LoomLayer.self) || l is ImageLayer || l is TextLayer { return .plain }
+        if let bar = l as? BarLayer { return bar.linear != nil ? .linearBar : .special }
+        return l is CheckboxLayer ? .checkbox : .special
+    }
+
     private func paintMotion(_ e: Element, _ l: LoomLayer) {
         counters.motionPainted &+= 1
-        if e.dirty.contains(.paint), l.shader != nil {
-            paintUniforms(e, l)
-            return
-        }
-        if e.dirty.contains(.paint) {
-            let s = e.style
+        let s = e.style
+        let repaint = LoomMotionRepaint(e, layer: Renderer.motionLayer(l), shaded: l.shader != nil, surfaced: l.surface != nil, turned: !CATransform3DIsIdentity(l.transform),
+                                        turnsCube: !cubes.isEmpty && cubes[ObjectIdentifier(l)] != nil, inCube: Renderer.cubeContainer(of: e) != nil)
+        let steps = repaint.steps
+        if steps.contains(.background) {
             let bg = theme.colorOrNil(s.background ?? s.foreground)
             if l.backgroundColor != bg { l.backgroundColor = bg }
             repaintDrawnBox(l, s)
             recolorRenders &+= 1
         }
-        if e.dirty.contains(.transform) {
-            switch e.kind {
-            case .chart: (l as? ChartLayer)?.updateRange(e.style.chartRange)
-            case .chartPreview: (l as? ChartPreviewLayer)?.updateRange(e.style.chartRange)
-            default: break
-            }
+        if steps.contains(.chartRange) {
+            if e.kind == .chart { (l as? ChartLayer)?.updateRange(s.chartRange) } else { (l as? ChartPreviewLayer)?.updateRange(s.chartRange) }
         }
-        if let bar = l as? BarLayer, bar.linear != nil, l.shader == nil, l.surface == nil {
-            let s = e.style
-            if e.dirty.contains(.opacity) {
-                let opacity = Float(s.opacity)
-                if l.modelOpacity != opacity { l.opacity = opacity }
-            }
-            if e.dirty.contains(.transform) {
-                if s.scale != 1 || s.rotation != 0 || s.offsetX != 0 || s.offsetY != 0 || !CATransform3DIsIdentity(l.transform) { applyTransform(e, l, s) }
-                bar.configureMotion(e, style: s, theme: { theme })
-            }
-            return
-        }
-        if let check = l as? CheckboxLayer, l.shader == nil, l.surface == nil {
-            let s = e.style
-            if e.dirty.contains(.opacity) {
-                let opacity = Float(s.opacity)
-                if l.modelOpacity != opacity { l.opacity = opacity }
-            }
-            if e.dirty.contains(.transform) {
-                if s.scale != 1 || s.rotation != 0 || s.offsetX != 0 || s.offsetY != 0 || !CATransform3DIsIdentity(l.transform) { applyTransform(e, l, s) }
-                check.setSelected(s.value != 0, animated: true)
-            }
-            return
-        }
-        let check = l as? CheckboxLayer
-        let plain = LoomLayerRedirects.isClass(l, LoomLayer.self) || l is ImageLayer || l is TextLayer || e.kind == .chart || e.kind == .chartPreview
-        guard plain, check == nil, l.shader == nil, l.surface == nil, !e.style.hasSurface else {
+        if repaint.route == .full {
             paint(e, l)
             return
         }
-        if e.dirty.contains(.opacity) {
-            let opacity = Float(e.style.opacity)
-            if l.modelOpacity != opacity { l.opacity = opacity }
-        }
-        if e.dirty.contains(.transform) {
-            applyTransform(e, l, e.style)
-            if e.style.cube != .null || (!cubes.isEmpty && cubes[ObjectIdentifier(l)] != nil) { applyCube(e, l) }
-        }
-        if Renderer.cubeContainer(of: e) != nil { applyCubeFace(e, l) }
-    }
-
-    private func paintUniforms(_ e: Element, _ l: LoomLayer) {
-        let s = e.style
-        if e.dirty.contains(.opacity) {
+        if steps.contains(.opacity) {
             let opacity = Float(s.opacity)
             if l.modelOpacity != opacity { l.opacity = opacity }
         }
-        if e.dirty.contains(.transform) { applyTransform(e, l, s) }
+        if steps.contains(.transform) { applyTransform(e, l, s) }
+        if steps.contains(.value) {
+            if let bar = l as? BarLayer { bar.configureMotion(e, style: s, theme: { theme }) } else { (l as? CheckboxLayer)?.setSelected(s.value != 0, animated: true) }
+        }
+        if steps.contains(.cube) { applyCube(e, l) }
+        if steps.contains(.cubeFace) { applyCubeFace(e, l) }
+        if repaint.route == .uniforms { refreshUniforms(e, l, s) }
+    }
+
+    private func refreshUniforms(_ e: Element, _ l: LoomLayer, _ s: ElementStyle) {
         applyShader(l, e, s)
         uniformRenders &+= 1
         guard let state = l.shader else { return }

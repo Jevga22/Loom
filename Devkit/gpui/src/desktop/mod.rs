@@ -11,12 +11,15 @@ mod clipboard;
 mod dialogs;
 #[cfg(target_os = "windows")]
 mod displays;
+mod backdrop;
 mod blend;
 mod drops;
 #[cfg(any(target_os = "windows", test))]
 mod badge;
 mod blur;
 mod field;
+#[cfg(target_os = "linux")]
+mod files;
 mod glass;
 mod glide;
 mod idle;
@@ -48,6 +51,8 @@ mod surface;
 #[cfg(target_os = "windows")]
 mod taskbar;
 mod text;
+#[cfg(target_os = "linux")]
+mod thumbnails;
 #[cfg(target_os = "windows")]
 mod toasts;
 #[cfg(target_os = "windows")]

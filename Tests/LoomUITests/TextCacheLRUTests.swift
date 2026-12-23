@@ -31,6 +31,19 @@ final class TextCacheLRUTests: XCTestCase {
         XCTAssertGreaterThan(narrow.lines.count, 1)
     }
 
+    func testSpanTextCountsTowardTheUnitLimit() {
+        let ts = TextSystem(theme: .light)
+        ts.sharedBoxes = nil
+        ts.cacheUnitLimit = 600
+        let keys = ["a", "b"].map { letter -> TextKey in
+            var long = key("")
+            long.spans = .list([.record(["text": .string(String(repeating: letter, count: 500)), "color": .string("accent")])])
+            return long
+        }
+        for long in keys { XCTAssertEqual(layoutsFor(ts, long), 1) }
+        XCTAssertEqual(layoutsFor(ts, keys[0]), 1)
+    }
+
     func testEvictsTheLeastRecentlyUsedKey() {
         let ts = TextSystem(theme: .light)
         ts.sharedBoxes = nil

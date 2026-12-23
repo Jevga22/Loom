@@ -1,6 +1,5 @@
 import Foundation
 import LoomCore
-import Metal
 import LoomSIMD
 
 struct GlyphGPU {
@@ -200,105 +199,6 @@ final class GlyphCodes3D {
     }
 }
 
-final class GlyphAtlas3D {
-    static let slot = SIMD2<Int>(40, 64)
-    static let first: UInt8 = 33
-    static let count = 94
-    static let weights = 3
-    static let ascii: [UInt32] = (0..<UInt32(count)).map { UInt32(first) + $0 }
-    let texture: MTLTexture
-    let sampler: MTLSamplerState
-    let scalars: [UInt32]
-
-    static func bytes(glyphs: Int) -> Int {
-        let w = slot.x, h = slot.y
-        var total = 0, lw = w, lh = h
-        while true {
-            total += lw * lh
-            if lw == 1 && lh == 1 { break }
-            lw = max(1, lw / 2)
-            lh = max(1, lh / 2)
-        }
-        return total * glyphs * weights
-    }
-
-    static func face(size: CGFloat, weight: Int) -> GlyphFace3D {
-        GlyphFace3D(size: size, weight: weight == 0 ? .medium : (weight == 1 ? .bold : .heavy), legacyBold: weight != 0)
-    }
-
-    static func draw(_ scalars: [UInt32]) -> [[UInt8]]? {
-        guard let canvas = GlyphCanvas3D(width: slot.x, height: slot.y) else { return nil }
-        let cell = CGRect(x: 0, y: 0, width: slot.x, height: slot.y)
-        let size = Self.face(size: 10, weight: 0).size(fittingWidth: cell.width * 0.86, height: cell.height * 0.94)
-        var slices: [[UInt8]] = []
-        for weight in 0 ..< weights {
-            let face = Self.face(size: size, weight: weight), baseline = face.baseline(height: cell.height)
-            for scalar in scalars {
-                canvas.clear()
-                if let scalar = UnicodeScalar(scalar) {
-                    face.draw(Character(scalar), in: cell, baseline: baseline, maxWidth: cell.width * 0.96, fallback: true, context: canvas.context)
-                }
-                guard let pixels = canvas.pixels() else { return nil }
-                slices.append(pixels)
-            }
-        }
-        return slices
-    }
-
-    convenience init?(device: MTLDevice) {
-        self.init(device: device, scalars: Self.ascii)
-    }
-
-    init?(device: MTLDevice, scalars: [UInt32]) {
-        guard !scalars.isEmpty, scalars.count <= Self.count + LoomGlyphScalars.maxPerScene else { return nil }
-        self.scalars = scalars
-        let glyphCount = scalars.count
-        let w = Self.slot.x, h = Self.slot.y
-        let levels = Int(log2(Double(max(w, h)))) + 1
-        let d = MTLTextureDescriptor()
-        d.textureType = .type2DArray
-        d.pixelFormat = .r8Unorm
-        d.width = w
-        d.height = h
-        d.arrayLength = glyphCount * Self.weights
-        d.mipmapLevelCount = levels
-        d.usage = .shaderRead
-        d.storageMode = .managed
-        guard let texture = device.makeTexture(descriptor: d) else { return nil }
-        let s = MTLSamplerDescriptor()
-        s.minFilter = .linear
-        s.magFilter = .linear
-        s.mipFilter = .linear
-        s.maxAnisotropy = 4
-        s.sAddressMode = .clampToEdge
-        s.tAddressMode = .clampToEdge
-        guard let sampler = device.makeSamplerState(descriptor: s) else { return nil }
-        guard let slices = Self.draw(scalars) else { return nil }
-        for (slice, drawn) in slices.enumerated() {
-            var pixels = drawn
-            var lw = w, lh = h
-            for level in 0..<levels {
-                texture.replace(region: MTLRegionMake2D(0, 0, lw, lh), mipmapLevel: level, slice: slice, withBytes: pixels, bytesPerRow: lw, bytesPerImage: lw * lh)
-                guard level + 1 < levels else { break }
-                let nw = max(1, lw / 2), nh = max(1, lh / 2)
-                var next = [UInt8](repeating: 0, count: nw * nh)
-                for y in 0..<nh {
-                    for x in 0..<nw {
-                        let x0 = min(lw - 1, x * 2), x1 = min(lw - 1, x * 2 + 1), y0 = min(lh - 1, y * 2), y1 = min(lh - 1, y * 2 + 1)
-                        let sum = Int(pixels[y0 * lw + x0]) + Int(pixels[y0 * lw + x1]) + Int(pixels[y1 * lw + x0]) + Int(pixels[y1 * lw + x1])
-                        next[y * nw + x] = UInt8((sum + 2) / 4)
-                    }
-                }
-                pixels = next
-                lw = nw
-                lh = nh
-            }
-        }
-        self.texture = texture
-        self.sampler = sampler
-    }
-}
-
 struct GrassCard {
     var x: Float
     var y: Float
@@ -323,7 +223,7 @@ final class GlyphGrass3D {
     let live: LiveGlyphs3D
     let liveCodes: SIMD4<UInt32>
     let glyphCount: Int
-    private var buffer: MTLBuffer?
+    let buffer = GrassBuffer3D()
 
     static func cardBudget(_ trust: LoomTrust) -> Int {
         switch trust {
@@ -413,13 +313,6 @@ final class GlyphGrass3D {
         cards = out
         lo = F3(-width / 2 - height, 0, -depth / 2 - height)
         hi = F3(width / 2 + height, height * 1.4, depth / 2 + height)
-    }
-
-    func gpu(_ device: MTLDevice) -> MTLBuffer? {
-        if let buffer { return buffer }
-        guard !cards.isEmpty else { return nil }
-        buffer = device.makeBuffer(bytes: cards, length: cards.count * MemoryLayout<GrassCard>.stride, options: .storageModeShared)
-        return buffer
     }
 }
 

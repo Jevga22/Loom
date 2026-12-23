@@ -25,7 +25,8 @@ extension LoomView {
             return
         }
         guard animated, duration > 0, let layer = e.renderObject as? ScrollLayer, target != old else {
-            if (!animated || duration <= 0), let layer = e.renderObject as? ScrollLayer, layer.activeNavigation != nil {
+            if let layer = e.renderObject as? ScrollLayer,
+               LoomScrollMotionPlan.shouldCancelActiveNavigation(animated: animated, duration: duration, hasActiveNavigation: layer.activeNavigation != nil) {
                 layer.cancelReveal()
                 layer.dropResiduals()
             }
@@ -68,8 +69,8 @@ extension LoomView {
         let displacement = LoomScrollNavigationPlan.displacement(from: from, to: to, contentsScale: layer.contentsScale)
         let now = layer.localTime
         let remaining = LoomScrollNavigationPlan.remainingDuration(deadline: deadline, now: now, fallbackDuration: duration)
-        guard displacement != 0, remaining > 0 else { return }
-        layer.installFlight(from: displacement, at: now, duration: remaining, timing: timing, screenRate: screenRate ?? 60, bottom: bottom, target: target)
+        guard LoomScrollMotionPlan.shouldInstallFlight(displacement: displacement, remaining: remaining) else { return }
+        layer.installFlight(from: displacement, at: now, duration: remaining, timing: timing, screenRate: LoomScrollMotionPlan.resolvedScreenRate(screenRate), bottom: bottom, target: target)
     }
 
     public func scrollFlight(of e: Element) -> (from: CGFloat, remaining: Double)? {
@@ -83,8 +84,8 @@ extension LoomView {
     }
 
     func visibleOffsetY(_ e: Element) -> CGFloat {
-        guard let layer = e.renderObject as? ScrollLayer, layer.activeNavigation != nil else { return e.scrollOffset.y }
-        return e.scrollOffset.y + layer.residualOffsetY()
+        guard let layer = e.renderObject as? ScrollLayer else { return e.scrollOffset.y }
+        return LoomScrollMotionPlan.resolvedVisibleOffsetY(scrollOffsetY: e.scrollOffset.y, hasActiveNavigation: layer.activeNavigation != nil, residualOffsetY: layer.residualOffsetY())
     }
 
     public func visualScrollOffset(of e: Element) -> CGPoint {

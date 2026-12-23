@@ -26,7 +26,6 @@ final class AutomationInspectionPolicyTests: XCTestCase {
             XCTAssertTrue(Policy.findTappable(in: root, query: "mAt") { _ in true } === label)
             XCTAssertTrue(Policy.findTappable(in: root, query: "container") { $0.style.text == "Match" } === label)
             XCTAssertTrue(Policy.findTappable(in: root, query: "field") { $0 === root } === root)
-            XCTAssertTrue(Policy.clippedFrame(root.children[0].children[0], bounds: .zero) { _ in .zero }.isNull)
         }
     }
 
@@ -40,6 +39,5 @@ final class AutomationInspectionPolicyTests: XCTestCase {
         XCTAssertEqual(Policy.tokenBudget(tokens: 1, analysis: true), 8 << 20)
         XCTAssertEqual(Policy.clampCoordinate(.infinity), 0)
         XCTAssertEqual(Policy.clampCoordinate(-2000000), -1000000)
-        XCTAssertEqual(Policy.describeRect(CGRect(x: 1, y: 2, width: 3, height: 4)), "x 1, y 2, 3×4")
     }
 }

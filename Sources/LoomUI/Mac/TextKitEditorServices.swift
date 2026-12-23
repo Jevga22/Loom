@@ -69,6 +69,17 @@ extension LoomTextKitEditor {
         isEditable ? [.rtf, .string] : []
     }
 
+    func followDraggedText(editedRange: NSRange, changeInLength delta: Int) {
+        func follow(_ dragged: NSRange) -> NSRange? {
+            if NSMaxRange(editedRange) - delta <= dragged.location { return NSRange(location: dragged.location + delta, length: dragged.length) }
+            return editedRange.location >= NSMaxRange(dragged) ? dragged : nil
+        }
+        draggedRange = draggedRange.flatMap(follow)
+        pendingDrag = pendingDrag.flatMap { pending in
+            follow(pending.range).map { (pending.event, $0, pending.index + $0.location - pending.range.location) }
+        }
+    }
+
     func pointInSelection(_ point: CGPoint) -> Bool {
         guard selection.length > 0 else { return false }
         layoutManager.ensureLayout(for: textContainer)

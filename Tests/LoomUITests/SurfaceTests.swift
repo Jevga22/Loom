@@ -52,6 +52,18 @@ final class SurfaceTests: XCTestCase {
         _ = window
     }
 
+    func testWallpaperTransitionIsLimitedToTheTrustDuration() throws {
+        let (view, window) = try render("""
+        state phase = 0
+        ZStack { Rect().frame(width: 100, height: 100).gradient(colors: ["#7FA381", "#FFF5C5", "#336F55", "#FBE37D"], type: "wallpaper", phase: phase, duration: 60).id("paper") }
+        """, trust: .untrusted)
+        view.runtime.set("phase", .int(1))
+        view.updateNow()
+        let wallpaper = try XCTUnwrap(try layer(view, "paper").paintHost.sublayers?.compactMap { $0 as? LoomWallpaperLayer }.first)
+        XCTAssertEqual(try XCTUnwrap(wallpaper.animation(forKey: "contents")).duration, LoomLimits.of(.untrusted).duration)
+        _ = window
+    }
+
     func testStationaryDustMatchesTheMediaBoundsAndFreezesWithTheWindow() throws {
         let (view, window) = try render("""
         state stationary = true

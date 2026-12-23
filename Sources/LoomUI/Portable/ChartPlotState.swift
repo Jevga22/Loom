@@ -8,8 +8,7 @@ struct TooltipKey: Equatable {
     let type: ChartType
     let zoomable: Bool
     let zoomed: Bool
-    let currency: String
-    let rate: Double
+    let options: ChartOptions
     let visibleMask: [Bool]
     let themeIdentity: Int
     let scale: CGFloat

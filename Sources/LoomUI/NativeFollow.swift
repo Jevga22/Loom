@@ -1,5 +1,6 @@
 import Foundation
 import LoomCore
+import LoomCoreAnimation
 
 extension LoomLayer {
     func noteMatchedMove() {
@@ -399,7 +400,7 @@ extension LoomView {
                 x = element.parent
                 let style = element.style
                 let sx = style.scale * style.scaleX, sy = style.scale * style.scaleY
-                guard sx != 1 || sy != 1, let source = element.renderObject as? LoomLayer, let geometry = LoomNativeFollow.Geometry(source: source, target: target) else { continue }
+                guard sx != 1 || sy != 1, let source = element.renderObject as? LoomLayer, let geometry = LoomFollowGeometry(source: source, target: target) else { continue }
                 scale.add(x: sx, y: sy, geometry: geometry)
             }
         }

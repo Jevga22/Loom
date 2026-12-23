@@ -44,6 +44,18 @@ final class HostTypesTests: XCTestCase {
         XCTAssertTrue(window.hasTextResponder)
     }
 
+    func testChangesOfAViewWithoutALayerCallTheirCompletion() {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+        var completed: [Bool] = []
+        view._change(size: NSSize(width: 20, height: 30), animated: false) { completed.append($0) }
+        view._change(size: NSSize(width: 40, height: 30), animated: true) { completed.append($0) }
+        view._change(pos: NSPoint(x: 5, y: 6), animated: true) { completed.append($0) }
+        XCTAssertNil(view.layer)
+        XCTAssertEqual(completed, [true, true, true])
+        XCTAssertEqual(view.frame.origin, NSPoint(x: 5, y: 6))
+        XCTAssertEqual(view.frame.size, NSSize(width: 40, height: 30))
+    }
+
     func testNamedTransitions() {
         XCTAssertFalse(ContainedViewLayoutTransition.named("linear", duration: nil).isAnimated)
         for (name, curve) in ["easeInOut": CAMediaTimingFunctionName.easeInEaseOut, "linear": .linear, "spring": .spring, "other": .easeOut] {

@@ -1,4 +1,3 @@
-import AppKit
 import LoomGeometry
 import LoomCore
 
@@ -252,11 +251,11 @@ final class RadialTicker {
     private let layers = NSHashTable<RadialProgressLayer>.weakObjects()
     private var cancel: (() -> Void)?
     private(set) var clock: LoomFrameClock?
-    private weak var view: NSView?
+    private weak var view: LoomFrameHost?
 
-    static func ticker(for view: NSView) -> RadialTicker? { objc_getAssociatedObject(view, &key) as? RadialTicker }
+    static func ticker(for view: LoomFrameHost) -> RadialTicker? { objc_getAssociatedObject(view, &key) as? RadialTicker }
 
-    static func add(_ layer: RadialProgressLayer, view: NSView) -> RadialTicker {
+    static func add(_ layer: RadialProgressLayer, view: LoomFrameHost) -> RadialTicker {
         let ticker: RadialTicker
         if let t = RadialTicker.ticker(for: view) {
             ticker = t
@@ -287,10 +286,11 @@ final class RadialTicker {
     }
 
     private func tick() {
-        let viewport = (view as? LoomView)?.visibleRect.insetBy(dx: -RadialTicker.viewportMargin, dy: -RadialTicker.viewportMargin)
+        let loom = view as? LoomView
+        let viewport = loom?.visibleRect.insetBy(dx: -RadialTicker.viewportMargin, dy: -RadialTicker.viewportMargin)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for l in layers.allObjects where !l.waits(outside: viewport, of: view?.layer) { l.tick() }
+        for l in layers.allObjects where !l.waits(outside: viewport, of: loom?.layer) { l.tick() }
         CATransaction.commit()
     }
 
@@ -299,7 +299,7 @@ final class RadialTicker {
 
 final class RadialProgressLayer: LoomLayer {
     static let noActions: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "transform": NSNull(), "contents": NSNull(), "hidden": NSNull(), "frame": NSNull(), "anchorPoint": NSNull(), "sublayers": NSNull(), "mask": NSNull(), "contentsScale": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
-    static var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var reduceMotion: () -> Bool = { LoomMotionPreferences.reduceMotion }
 
     let body = RadialPartLayer()
     let arc = RadialPartLayer()
@@ -308,12 +308,12 @@ final class RadialProgressLayer: LoomLayer {
     private var requests = RadialRequests<RadialPaint>()
     var paint: RadialPaint? { requests.paint }
     var images: ((String) -> CGImage?)?
-    var appliedRotation: RadialSpin?
+    private(set) var spin = RadialSpinState()
     var horizon: CFTimeInterval = 0
     var box = CGRect.zero
     private weak var ticker: RadialTicker?
     private weak var hostView: LoomView?
-    weak var clockView: NSView?
+    weak var clockView: LoomFrameHost?
     private var retryPending = false
     private(set) var ticks = 0
 
@@ -337,7 +337,7 @@ final class RadialProgressLayer: LoomLayer {
         stopTicking()
         requests = RadialRequests()
         model = RadialProgressModel()
-        appliedRotation = nil
+        spin = RadialSpinState()
         horizon = 0
         box = .zero
         for l in [body, arc, cut] {
@@ -487,10 +487,10 @@ final class RadialProgressLayer: LoomLayer {
         displayFrame(at: min(t, horizon))
         if t >= horizon {
             stopTicking()
-            if appliedRotation?.duration.isFinite == true {
+            if spin.shown?.duration.isFinite == true {
                 arc.removeAnimation(forKey: "rotation")
                 cut.removeAnimation(forKey: "rotation")
-                appliedRotation = nil
+                spin = RadialSpinState()
             }
         }
     }
@@ -503,7 +503,7 @@ final class RadialProgressLayer: LoomLayer {
     func startTicking() {
         guard ticker == nil else { return }
         if let view = clockView {
-            ticker = RadialTicker.add(self, view: view.window?.contentView ?? view)
+            ticker = RadialTicker.add(self, view: (view as? LoomHost)?.appKitView?.window?.contentView ?? view)
             return
         }
         if let view = hostView, view.layer.map({ isInside($0) }) == true {
@@ -536,7 +536,7 @@ final class RadialProgressLayer: LoomLayer {
     }
 
     func reviveRotation() {
-        guard requests.isConfigured, let p = paint, appliedRotation != nil else { return }
+        guard requests.isConfigured, let p = paint, spin.shown != nil else { return }
         applyRotation(model.frames(from: now()), to: p.cutout ? cut : arc)
     }
 
@@ -553,12 +553,11 @@ final class RadialProgressLayer: LoomLayer {
     }
 
     private func applyRotation(_ frames: [RadialFrame], to target: CALayer) {
-        let spin = RadialSpin(frames)
         (target === arc ? cut : arc).removeAnimation(forKey: "rotation")
-        if spin == appliedRotation, spin == nil || target.animation(forKey: "rotation") != nil { return }
+        let change = spin.change(to: RadialSpin(frames), isTurning: target.animation(forKey: "rotation") != nil)
+        if change == .keep { return }
         target.removeAnimation(forKey: "rotation")
-        appliedRotation = spin
-        guard let spin else { return }
+        guard case let .turn(spin) = change else { return }
         let a = CABasicAnimation(keyPath: "transform.rotation.z")
         a.fromValue = spin.from
         a.toValue = spin.from + 2 * .pi
@@ -627,14 +626,21 @@ final class InfiniteProgressLayer: LoomLayer {
     }
 
     private func startRotation() {
-        let a = CABasicAnimation(keyPath: "transform.rotation.z")
-        a.duration = 1.5
-        a.fromValue = Float.pi + 0.58
-        a.toValue = Float.pi + 0.58 + Float.pi * 2
+        let a = Self.animation(.turn)
         a.repeatCount = .infinity
         a.timingFunction = CAMediaTimingFunction(name: .linear)
         a.beginTime = convertTime(CACurrentMediaTime(), from: nil)
         shape.add(a, forKey: "progressRotation")
+    }
+
+    private static func animation(_ track: InfiniteProgressTrack) -> CABasicAnimation {
+        let a = CABasicAnimation(keyPath: track.property.rawValue)
+        a.fromValue = track.from
+        a.toValue = track.to
+        a.beginTime = track.begin
+        a.duration = track.duration
+        a.fillMode = track.rest == .after ? .forwards : track.rest == .before ? .backwards : .removed
+        return a
     }
 
     private func updateProgress() {
@@ -654,21 +660,9 @@ final class InfiniteProgressLayer: LoomLayer {
             guard shape.animation(forKey: "progressIndefinite") == nil else { return }
             shape.strokeStart = 0
             shape.strokeEnd = 0
-            let grow = CABasicAnimation(keyPath: "strokeEnd")
-            grow.fromValue = 0
-            grow.toValue = 1
-            grow.beginTime = 0
-            grow.duration = 1.25
-            grow.fillMode = .forwards
-            let shrink = CABasicAnimation(keyPath: "strokeStart")
-            shrink.fromValue = 0
-            shrink.toValue = 1
-            shrink.beginTime = 1.25
-            shrink.duration = 1.25
-            shrink.fillMode = .backwards
             let group = CAAnimationGroup()
-            group.animations = [grow, shrink]
-            group.duration = 2.5
+            group.animations = [Self.animation(.grow), Self.animation(.shrink)]
+            group.duration = InfiniteProgressTrack.cycle
             group.repeatCount = .infinity
             group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             group.beginTime = now
@@ -685,7 +679,7 @@ public final class LoomRadialProgressLayer: CALayer {
         set { ring.images = newValue }
     }
 
-    public weak var frameView: NSView? {
+    public weak var frameView: LoomFrameHost? {
         get { ring.clockView }
         set { ring.clockView = newValue }
     }
@@ -715,7 +709,7 @@ public final class LoomRadialProgressLayer: CALayer {
 
     public func frameViewMovedToWindow() {
         ring.reattachClock()
-        if frameView?.window != nil { ring.reviveRotation() }
+        if frameView?.frameWindow != nil { ring.reviveRotation() }
     }
 
     public var isAnimating: Bool { ring.isTicking }

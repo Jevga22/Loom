@@ -53,6 +53,21 @@ final class TooltipTests: XCTestCase {
         XCTAssertNil(screen.tooltip)
     }
 
+    func testATooltipLeavesWithItsHiddenContainer() throws {
+        let screen = try open("""
+        state gone = false
+        on hide() { gone = true }
+        VStack { Rect().frame(width: 200, height: 200).tooltip("First") }.hidden(gone)
+        """)
+        screen.frame(size, scale: 1, time: 0)
+        screen.move(CGPoint(x: 20, y: 100), held: false)
+        screen.frame(size, scale: 1, time: 1.1)
+        XCTAssertEqual(screen.tooltip?.text, "First")
+        screen.send("hide")
+        screen.frame(size, scale: 1, time: 1.2)
+        XCTAssertNil(screen.tooltip)
+    }
+
     func testATooltipInAnEmbeddedScreenIsPlacedInTheWindow() throws {
         let window = try open("VStack(spacing: 0) { Rect().frame(width: 200, height: 40); Media(\"screen:child\").frame(width: 200, height: 160) }")
         let child = try open("Rect().fillWidth().fillHeight().tooltip(\"Inside\")")

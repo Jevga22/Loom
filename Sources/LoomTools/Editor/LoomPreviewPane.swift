@@ -141,7 +141,9 @@ public final class LoomPreviewPane: NSView, LoomConsentSubject {
 
     private func show(_ document: Document) {
         if let preview {
+            configuration.documentScope?.detach(preview.runtime)
             preview.update(context: configuration.context, document: document)
+            _ = configuration.documentScope?.attach(preview.runtime)
             return
         }
         let view = LoomView(document: document, context: configuration.context, initialState: configuration.initialState, frame: canvas.bounds,

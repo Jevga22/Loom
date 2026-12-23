@@ -298,7 +298,10 @@ extension LoomTextKitEditor {
 extension LoomTextKitEditor: NSTextStorageDelegate {
     public func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range editedRange: NSRange, changeInLength delta: Int) {
         let charactersChanged = editedMask.contains(.editedCharacters)
-        if charactersChanged { characterRevision += 1 }
+        if charactersChanged {
+            characterRevision += 1
+            followDraggedText(editedRange: editedRange, changeInLength: delta)
+        }
         if ownedStorageEdits == 0 { followExternalEdit(in: textStorage, range: editedRange, delta: delta, charactersChanged: charactersChanged) }
         if alignsParagraphsByWritingDirection, charactersChanged || editedMask.contains(.editedAttributes) { alignParagraphs(around: editedRange) }
         onProcessEditing?(editedMask, editedRange, delta)

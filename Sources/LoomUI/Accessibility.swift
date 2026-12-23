@@ -122,8 +122,8 @@ final class LoomAccessibilityElement: NSAccessibilityElement {
 
     private var info: LoomAccessibilityInfo? {
         guard isCurrentRowProxyModel, let view = view, let element = element, isCurrentLink(element) else { return nil }
-        if let textAction { return LoomAccessibilityInfo(role: .link, label: textAction.label, value: nil, help: nil, enabled: true) }
-        if let link = link { return LoomAccessibilityInfo(role: .link, label: link.text, value: nil, help: nil, enabled: true) }
+        if let textAction { return LoomAccessibilityInfo(role: .link, label: textAction.label, value: nil, help: nil, enabled: !element.style.disabled) }
+        if let link = link { return LoomAccessibilityInfo(role: .link, label: link.text, value: nil, help: nil, enabled: !element.style.disabled) }
         return view.accessibilityInfo(for: element, prefix: prefix)
     }
 
@@ -236,6 +236,7 @@ final class LoomAccessibilityElement: NSAccessibilityElement {
             if isVirtualRowProxy { _ = view.prepareAccessibilityRowAction(element) }
             return false
         }
+        if element.style.disabled, link != nil || view.singleLink(element) != nil { return false }
         if let textAction {
             return view.performAccessibilityTextAction("tap", element: element, index: textAction.index, id: textAction.id)
         }
@@ -366,9 +367,9 @@ final class LoomAccessibilityElement: NSAccessibilityElement {
             return link == nil && ((element.kind == .slider && !element.style.disabled && (element.style.binding != nil || element.style.onChange != nil)) || (element.kind == .stepSlider && view.isInteractive(element)) || view.isAdjustable(element))
         case #selector(accessibilityPerformPress):
             guard isCurrentLink(element) else { return false }
-            if link != nil || isActionlessGroupRowProxy { return true }
-            if view.accessibilityPressAction(for: element) != nil { return !element.style.disabled }
-            return view.singleLink(element) != nil || view.isInteractive(element)
+            if isActionlessGroupRowProxy { return true }
+            if link != nil || view.accessibilityPressAction(for: element) != nil || view.singleLink(element) != nil { return !element.style.disabled }
+            return view.isInteractive(element)
         default:
             return super.isAccessibilitySelectorAllowed(selector)
         }

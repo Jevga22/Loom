@@ -89,6 +89,26 @@ final class ChartRendererTests: XCTestCase {
         XCTAssertNil(layer.hoveredIndex)
     }
 
+    func testVisibleTooltipFollowsChangedChartStrings() throws {
+        let sample = sampleData()
+        let view = try mount("""
+        state x = []
+        state series = []
+        state labels = ["total": "Total"]
+        Chart(type: .stackedBars, series: series, x: x, strings: labels, animated: false).id("chart")
+        """, state: ["x": sample.x, "series": sample.series])
+        let chart = try XCTUnwrap(view.element(id: "chart")?.renderObject as? ChartLayer)
+        chart.hover(at: CGPoint(x: 100, y: 120))
+        let tip = try XCTUnwrap(chart.sublayers?.first { $0.zPosition == 20 })
+        let before = try XCTUnwrap(tip.contents) as AnyObject
+        let width = tip.frame.width
+        view.runtime.set("labels", .record(["total": .string("Total of every visible series in this period")]))
+        view.updateNow()
+        XCTAssertFalse(tip.isHidden)
+        XCTAssertFalse(try XCTUnwrap(tip.contents) as AnyObject === before)
+        XCTAssertGreaterThan(tip.frame.width, width)
+    }
+
     func testTooltipHidesWhileAllSeriesAreFilteredOut() throws {
         let sample = sampleData()
         let view = try mount("""
@@ -121,6 +141,27 @@ final class ChartRendererTests: XCTestCase {
         filter([true, false, false])
         XCTAssertFalse(tip.isHidden)
         XCTAssertNotNil(tip.contents)
+    }
+
+    func testTooltipShowsNewValuesAfterDataReplacesAPieZoom() throws {
+        let sample = sampleData()
+        let view = try mount("""
+        state x = []
+        state series = []
+        Chart(type: .percent, series: series, x: x, zoomToPie: true, animated: false).id("chart")
+        """, state: ["x": sample.x, "series": sample.series])
+        let chart = try XCTUnwrap(view.element(id: "chart")?.renderObject as? ChartLayer)
+        chart.hover(at: CGPoint(x: 220, y: 120))
+        let tip = try XCTUnwrap(chart.sublayers?.first { $0.zPosition == 20 })
+        let before = try XCTUnwrap(tip.contents) as AnyObject
+        XCTAssertEqual(chart.click(at: CGPoint(x: 220, y: 120)), .internalHandled)
+        let replacement = try XCTUnwrap(sample.series.asList).reversed()
+        view.runtime.set("series", .list(Array(replacement)))
+        view.updateNow()
+        XCTAssertEqual(chart.effectiveType, .percent)
+        chart.hover(at: CGPoint(x: 220, y: 120))
+        XCTAssertFalse(tip.isHidden)
+        XCTAssertFalse(try XCTUnwrap(tip.contents) as AnyObject === before)
     }
 
     func testPieTooltipTracksTheSumAndSeriesAtTheSameSlicePosition() throws {
@@ -184,10 +225,12 @@ final class ChartRendererTests: XCTestCase {
             XCTAssertTrue(hovered.allSatisfy { $0.highlight != nil })
             XCTAssertEqual(hovered.map(\.highlight), builtFromScratch.map(\.highlight))
 
-            let missingIndex = try XCTUnwrap(data.x.indices.first { index in !buckets.contains { $0.index == index } })
-            let missing = geometry.makePaths(input(missingIndex))
-            XCTAssertTrue(missing.allSatisfy { $0.highlight == nil })
-            XCTAssertTrue(zip(original, missing).allSatisfy { $0.path === $1.path })
+            let mergedIndex = try XCTUnwrap(data.x.indices.first { index in !buckets.contains { $0.index == index } })
+            let bucket = try XCTUnwrap(buckets.first { data.x[mergedIndex] <= $0.x })
+            let merged = geometry.makePaths(input(mergedIndex))
+            XCTAssertTrue(merged.allSatisfy { $0.highlight != nil })
+            XCTAssertEqual(merged.map(\.highlight), geometry.makePaths(input(bucket.index)).map(\.highlight))
+            XCTAssertTrue(zip(original, merged).allSatisfy { $0.path === $1.path })
 
             let zoomed = geometry.makePaths(input(nil, range: 0.25...0.75))
             XCTAssertFalse(try XCTUnwrap(zoomed.first?.path) === XCTUnwrap(original.first?.path))
@@ -223,7 +266,8 @@ final class ChartRendererTests: XCTestCase {
                                                  maxBuckets: columns, stepInterval: data.stepInterval)
             let active = data.series.indices.filter { input.weights[$0] > 0.005 }
             var rects: [Int: CGRect] = [:]
-            for bucket in buckets where bucket.index == input.hoveredIndex {
+            let hovered = input.hoveredIndex.map { data.x[$0] }
+            for bucket in buckets where hovered.map({ $0 > bucket.x - bucket.width && $0 <= bucket.x }) == true {
                 let left = mapX(bucket.x - bucket.width)
                 let width = max(1, mapX(bucket.x) - left)
                 let gap: CGFloat = width > 4 ? 1 : 0

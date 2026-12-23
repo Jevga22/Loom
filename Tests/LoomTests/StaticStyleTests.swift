@@ -184,6 +184,22 @@ final class StaticStyleTests: XCTestCase {
         }
     }
 
+    func testNullFontInheritsTheParentFontAgain() throws {
+        let runtime = LoomRuntime(document: try LoomCompiler.compile("""
+        state titled = false
+        VStack { Text("a").font(titled ? "title" : null) }.font(size: 30)
+        """))
+        let text = runtime.root.children[0]
+        XCTAssertNil(text.style.font.style)
+        XCTAssertEqual(text.style.font.merged(with: runtime.root.style.font).size, 30)
+        runtime.set("titled", .bool(true))
+        _ = runtime.flush()
+        XCTAssertEqual(text.style.font.style, "title")
+        runtime.set("titled", .bool(false))
+        _ = runtime.flush()
+        XCTAssertNil(text.style.font.style)
+    }
+
     func testDynamicTextSharesModifiersAndKeepsLaterValuesInOrder() throws {
         let document = try Document(data: LoomCompiler.compile("""
         state rows = ["one", "two", "three"]
@@ -214,6 +230,21 @@ final class StaticStyleTests: XCTestCase {
         }
     }
 
+    func testNullMonospacedKeepsTheParentSetting() throws {
+        let runtime = LoomRuntime(document: try LoomCompiler.compile("""
+        state plain = false
+        VStack { Text("a").monospaced(plain ? false : null) }.monospaced()
+        """))
+        let text = runtime.root.children[0]
+        XCTAssertEqual(text.style.font.merged(with: runtime.root.style.font).monospaced, true)
+        runtime.set("plain", .bool(true))
+        _ = runtime.flush()
+        XCTAssertEqual(text.style.font.merged(with: runtime.root.style.font).monospaced, false)
+        runtime.set("plain", .bool(false))
+        _ = runtime.flush()
+        XCTAssertEqual(text.style.font.merged(with: runtime.root.style.font).monospaced, true)
+    }
+
     func testDynamicTextKeepsTextAndSpanOverridesInOrder() {
         for override in [Prop(.text, .constant(.string("fixed"))), Prop(.spans, .constant(.list([.record(["text": .string("span")])])))] {
             let node = Node(kind: .text, props: [Prop(.text, .expr(0)), Prop(.lineLimit, .constant(.int(1))), override])
@@ -228,6 +259,28 @@ final class StaticStyleTests: XCTestCase {
             }
             XCTAssertEqual(runtime.root.storedStyle, reference.root.storedStyle)
         }
+    }
+
+    func testNullFocusAndScrollIndicatorValuesKeepTheDefaults() throws {
+        let runtime = LoomRuntime(document: try LoomCompiler.compile("""
+        state locked = false
+        VStack {
+            Rect().takesFocus(locked ? false : null)
+            ScrollView { Text("a") }.scrollIndicators(locked ? false : null)
+        }
+        """))
+        let rect = runtime.root.children[0]
+        let scroll = runtime.root.children[1]
+        XCTAssertFalse(rect.style.declinesFocus)
+        XCTAssertTrue(scroll.style.scrollIndicators)
+        runtime.set("locked", .bool(true))
+        _ = runtime.flush()
+        XCTAssertTrue(rect.style.declinesFocus)
+        XCTAssertFalse(scroll.style.scrollIndicators)
+        runtime.set("locked", .bool(false))
+        _ = runtime.flush()
+        XCTAssertFalse(rect.style.declinesFocus)
+        XCTAssertTrue(scroll.style.scrollIndicators)
     }
 
     func testSharedAppearanceCopiesOnWrite() throws {

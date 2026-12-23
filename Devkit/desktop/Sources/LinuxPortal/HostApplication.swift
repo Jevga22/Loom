@@ -7,11 +7,13 @@ final class HostApplication: PlatformApplication {
     private let status: StatusNotifierBus?
     private let launcher: LinuxLauncherBadge?
     private let displayAwake: PortalDisplayAwake?
+    private let appearance: PortalAppearance?
 
-    init(base: PlatformApplication, status: StatusNotifierBus?, portal: PortalInhibitBus?, launcher: LinuxLauncherBadge?) {
+    init(base: PlatformApplication, status: StatusNotifierBus?, portal: PortalInhibitBus?, launcher: LinuxLauncherBadge?, appearance: PortalAppearance?) {
         self.base = base
         self.status = status
         self.launcher = launcher
+        self.appearance = appearance
         displayAwake = portal.map { PortalDisplayAwake(bus: $0) }
         launcher?.update(base.dockBadgeLabel)
     }
@@ -32,8 +34,8 @@ final class HostApplication: PlatformApplication {
     var keyWindow: AnyObject? { base.keyWindow }
     var activeWindowColorSpace: PlatformColorSpace? { base.activeWindowColorSpace }
     var deviceModelName: String { base.deviceModelName }
-    var effectiveAppearance: PlatformAppearance { base.effectiveAppearance }
-    var accentColor: PlatformDeviceRGBA? { base.accentColor }
+    var effectiveAppearance: PlatformAppearance { appearance?.effectiveAppearance ?? base.effectiveAppearance }
+    var accentColor: PlatformDeviceRGBA? { appearance.map(\.platformAccentColor) ?? base.accentColor }
     var signingCertificateDigest: String? { base.signingCertificateDigest }
     var delegate: AnyObject? {
         get { base.delegate }
@@ -60,7 +62,7 @@ final class HostApplication: PlatformApplication {
     func setActivationPolicy(_ policy: PlatformActivationPolicy) { base.setActivationPolicy(policy) }
     func run() { base.run() }
     func notification(_ event: PlatformApplicationEvent) -> Notification.Name { base.notification(event) }
-    func observeAppearance(_ handler: @escaping () -> Void) -> PlatformObservation { base.observeAppearance(handler) }
+    func observeAppearance(_ handler: @escaping () -> Void) -> PlatformObservation { appearance?.observeAppearance(handler) ?? base.observeAppearance(handler) }
     func windowState(_ window: AnyObject) -> PlatformWindowState { base.windowState(window) }
     func windowHit(at screenPoint: CGPoint) -> PlatformWindowHit? { base.windowHit(at: screenPoint) }
     func observeWindow(_ window: AnyObject, _ events: [PlatformWindowEvent], _ handler: @escaping (PlatformWindowEvent) -> Void) -> PlatformObservation {
@@ -72,7 +74,7 @@ final class HostApplication: PlatformApplication {
     func terminate() { base.terminate() }
     func relaunchAfterExit() throws { try base.relaunchAfterExit() }
     func requestUserAttention(_ request: PlatformAttentionRequest) -> Int { base.requestUserAttention(request) }
-    func systemColor(_ color: PlatformSystemColor, appearance: PlatformAppearance?) -> PlatformColor { base.systemColor(color, appearance: appearance) }
+    func systemColor(_ color: PlatformSystemColor, appearance: PlatformAppearance?) -> PlatformColor { base.systemColor(color, appearance: appearance ?? effectiveAppearance) }
     func hasWindow(named name: String) -> Bool { base.hasWindow(named: name) }
     func showDefinition(_ text: String, at pointInWindow: CGPoint, in window: AnyObject) { base.showDefinition(text, at: pointInWindow, in: window) }
     func openWindow(showing content: AnyObject, title: String, size: CGSize, onClose: @escaping () -> Void) -> PlatformContentWindow? {

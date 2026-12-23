@@ -207,7 +207,7 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
     private var canvasTopToDebugBar: NSLayoutConstraint?
     private weak var previewColumnView: NSView?
     var editedScenario: LoomScenario?
-    private var selectedScenarioName = "Live state"
+    var selectedScenarioName = "Live state"
     private var mockPreview: LoomDeveloperSession?
     lazy var journal = LoomJournal { [weak self] in
         if Thread.isMainThread { self?.refreshJournal() }

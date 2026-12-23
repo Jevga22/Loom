@@ -1,0 +1,35 @@
+public enum LoomInputLookup {
+    private static let reach = 2
+
+    public static func isInput(_ e: Element) -> Bool { e.kind == .textField || e.kind.isFieldInput }
+
+    public static func input(at e: Element) -> Element? {
+        if isInput(e) { return e }
+        var found: Element?
+        e.forEachDescendant { if found == nil, $0.kind == .textField || $0.kind == .searchField { found = $0 } }
+        return found
+    }
+
+    public static func first<Target>(in e: Element, open: (Element) -> Target?) -> Target? {
+        if !e.style.disabled, isInput(e), let target = open(e) { return target }
+        for child in e.children {
+            if let target = first(in: child, open: open) { return target }
+        }
+        return nil
+    }
+
+    public static func near<Target>(_ e: Element, open: (Element) -> Target?) -> Target? {
+        if let field = typed(in: e, depth: reach), let target = open(field) { return target }
+        guard let parent = e.parent, let field = typed(in: parent, depth: reach) else { return nil }
+        return open(field)
+    }
+
+    private static func typed(in e: Element, depth: Int) -> Element? {
+        if isInput(e), e.kind != .timePicker, e.kind != .codeField { return e }
+        guard depth > 0 else { return nil }
+        for child in e.children {
+            if let field = typed(in: child, depth: depth - 1) { return field }
+        }
+        return nil
+    }
+}

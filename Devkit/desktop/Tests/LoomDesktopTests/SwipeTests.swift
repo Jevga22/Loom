@@ -226,6 +226,42 @@ final class SwipeTests: XCTestCase {
         XCTAssertEqual(events.count, 1)
     }
 
+    func testAClickOnTheWideButtonOfAReturningRowRunsThatButton() throws {
+        let screen = try list()
+        swipe(screen, by: -260, lift: false)
+        screen.scroll(CGPoint(x: 150, y: 25), dx: 130, dy: 0, precise: true)
+        now += 0.1
+        XCTAssertTrue(screen.lift())
+        XCTAssertEqual(events, [])
+        let swipe = try XCTUnwrap(screen.painter.swipes.open)
+        for _ in 0..<60 {
+            pass(screen, 1.0 / 120)
+            let header = swipe.layout.header(swipe.motion)
+            let buttons = (0..<2).map { swipe.layout.buttonFrame(swipe.motion, $0, distance: header.distance) }
+            let shared = buttons[0].slot.intersection(buttons[1].slot)
+            guard buttons[0].opacity > 0.1, buttons[0].scale > 0.3, shared.width > 4 else { continue }
+            click(screen, header.strip.minX + shared.midX)
+            return XCTAssertEqual(events, ["swipe 0 archive"])
+        }
+        XCTFail("no button is under the wide one")
+    }
+
+    func testAFillingOptionSlidesFromTheMomentOfTheClick() throws {
+        let screen = try list("trailing: [[\"id\": \"archive\", \"title\": \"Archive\", \"fill\": true]]")
+        swipe(screen, by: -100)
+        pass(screen, 3)
+        let open = edge(screen), point = CGPoint(x: 270, y: 25)
+        XCTAssertTrue((200..<290).contains(open))
+        screen.down(point, button: 0, clicks: 1, modifiers: 0)
+        now += 2
+        screen.up(point, button: 0, clicks: 1, modifiers: 0)
+        pass(screen, 0)
+        XCTAssertEqual(events, ["swipe 0 archive"])
+        XCTAssertEqual(edge(screen), open)
+        pass(screen, 0.1)
+        XCTAssertLessThan(edge(screen), open)
+    }
+
     func testTheFirstMovementLocksTheAxis() throws {
         let screen = try list()
         let p = CGPoint(x: 150, y: 25)
@@ -310,6 +346,21 @@ final class SwipeTests: XCTestCase {
         let disabled = try open("Rect().frame(width: 300, height: 50).disabled(true).reveal(\(Self.options)) { emit(\"swipe\", action) }")
         disabled.scroll(CGPoint(x: 150, y: 25), dx: 60, dy: 0, precise: true)
         XCTAssertFalse(disabled.lift())
+    }
+
+    func testAHiddenContainerDropsTheSwipeOfItsRow() throws {
+        let screen = try open("""
+        state gone = false
+        on hide() { gone = true }
+        VStack(spacing: 0) {
+            VStack { Rect().frame(height: 50).fillWidth().reveal(\(Self.options)) { emit("swipe", action) } }.hidden(gone)
+            Spacer()
+        }
+        """)
+        swipe(screen, by: -100)
+        screen.send("hide")
+        pass(screen, 0)
+        XCTAssertFalse(screen.takes("escape", modifiers: 0))
     }
 
     func testAnEdgeLeavesTheMiddleOfTheRowAlone() throws {

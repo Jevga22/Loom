@@ -18,6 +18,51 @@ final class GradientStopTests: XCTestCase {
         return try Data(contentsOf: file)
     }
 
+    func testAnimatedStrokeMatchesTrimmedCurveAndRetainsUnanimatedEndpoint() throws {
+        let path = ##"Path("M0 0 Q50 80 100 0").frame(width: 80, height: 60).border("#ff0000", "##
+        func render(_ suffix: String) throws -> Data {
+            try shot(source: "ZStack { " + path + suffix + " }.fillWidth().fillHeight()", scale: 2)
+        }
+        let expected = try render("4).stroke(start: 0.25, end: 0.75)")
+        XCTAssertEqual(try render(##"2).keyframes(strokeStart: [-1, 0.5], strokeEnd: [0.5, 2], lineWidth: [-2, 8], duration: 1, curve: "linear").scrub(by: 0.5)"##), expected)
+        XCTAssertNotEqual(expected, try render("2)"))
+        XCTAssertEqual(try render(##"2).keyframes(strokeStart: [0, 0.5], strokeEnd: [0.5, 1], lineWidth: [2, 6], duration: 1, curve: "linear").scrub(by: 0.5)"##), expected)
+        XCTAssertEqual(try render(##"4).stroke(start: 0.25, end: 1).keyframes(strokeEnd: [0.5, 1], duration: 1, curve: "linear").scrub(by: 0.5)"##), expected)
+    }
+
+    func testPathGeometryKeepsTheOriginalFit() throws {
+        let path = ##"ZStack { Path("M0 0 H160").frame(width: 80, height: 40).border("#ff0000", 4)"##
+        func render(_ suffix: String) throws -> Data {
+            try shot(source: path + suffix + " }.fillWidth().fillHeight()", scale: 2)
+        }
+        let frames = ##".keyframes(path: ["M0 0 H160", "M0 0 H80", "M0 0 H40"], times: [0, 0.25, 1], duration: 1, curve: "linear")"##
+        XCTAssertEqual(try render(frames + ".scrub(by: 0.125)"), try render(".stroke(0.75)"))
+        XCTAssertEqual(try render(frames + ".scrub(by: 0.25).stroke(0.5)"), try render(".stroke(0.25)"))
+        XCTAssertEqual(try render(frames + ".scrub(by: 1)"), try render(".stroke(0.25)"))
+    }
+
+    func testPathGeometryGivesEachIncompatibleShapeAnEqualInterval() throws {
+        func render(_ fraction: Double) throws -> Data {
+            let path = ##"ZStack { Path("M0 0 H80 V40 Z").frame(width: 80, height: 40).background("#ff0000").keyframes(path: ["M0 0 H80 V40 Z", "M0 0 H80 V40 H0 Z", "M0 0 H40 V40 H0 Z"], times: [0, 0.1, 1], duration: 1, curve: "linear").scrub(by: \##(fraction)) }.fillWidth().fillHeight()"##
+            return try shot(source: path, scale: 2)
+        }
+        XCTAssertEqual(try render(0), try render(0.32))
+        XCTAssertNotEqual(try render(0.32), try render(0.34))
+        XCTAssertEqual(try render(0.34), try render(0.66))
+        XCTAssertNotEqual(try render(0.66), try render(0.67))
+        XCTAssertEqual(try render(0.67), try render(1))
+    }
+
+    func testDashPhaseMovesByPointsInFittedPath() throws {
+        let path = ##"ZStack { Path("M0 0 H160").frame(width: 80, height: 40).border("#ff0000", 4)"##
+        func render(_ suffix: String) throws -> Data {
+            try shot(source: path + suffix + " }.fillWidth().fillHeight()", scale: 2)
+        }
+        let shifted = try render(##".dash([10, 10]).keyframes(dashPhase: [0, 20], duration: 1, curve: "linear").scrub(by: 0.5)"##)
+        XCTAssertNotEqual(shifted, try render(".dash([10, 10])"))
+        XCTAssertEqual(shifted, try render(##".dash([10, 10]).keyframes(lineDashPhase: [-20, 0], duration: 1, curve: "linear").scrub(by: 0.5)"##))
+    }
+
     func testGradientKeyframesMatchStaticStopsAndColors() throws {
         let base = ##"gradient(colors: ["#ffffff", "#ffffff", "#ffffff"], angle: 90)"##
         let tracks = ##"keyframes(gradientColors: [["#ff0000", "#00ff00", "#0000ff"], ["#0000ff", "#00ff00", "#ff0000"]], gradientStops: [[0, 0, 1], [0, 0.5, 1]], duration: 1, curve: "linear")"##
@@ -98,6 +143,17 @@ final class GradientStopTests: XCTestCase {
             XCTAssertTrue(gradient.angle.isFinite)
             XCTAssertEqual(gradient.stops.first?.ink.packed, 0xff000000)
         }
+    }
+
+    func testConicKeyframesPreserveTurnsAndOverrideEndPoint() throws {
+        let base = ##"gradient(type: "conic", colors: ["#ff0000", "#00ff00", "#0000ff"], center: [0.25, 0.5]"##
+        let animated = base + ##", end: [0.75, 0.5]).keyframes(startAngle: [0, 6.283185307179586, 0], times: [0, 0.25, 1], duration: 1, curve: "linear")"##
+        let quarter = try shot(base + ", startAngle: 1.5707963267948966)")
+        let reverse = try shot(base + ", startAngle: 4.71238898038469)")
+        XCTAssertNotEqual(quarter, reverse)
+        XCTAssertEqual(try shot(animated + ".scrub(by: 0.0625)"), quarter)
+        XCTAssertEqual(try shot(animated + ".scrub(by: 0.4375)"), reverse)
+        XCTAssertEqual(try shot(animated + ".scrub(by: 0.25)"), try shot(base + ")"))
     }
 
     func testConicStartsAtTheGivenAngleAroundItsCenter() throws {

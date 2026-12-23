@@ -1,5 +1,7 @@
+import AppKit
 import XCTest
 import LoomNavigation
+@testable import LoomUI
 
 final class NavigationStackTests: XCTestCase {
     private final class Screen {}
@@ -18,6 +20,20 @@ final class NavigationStackTests: XCTestCase {
         XCTAssertTrue(stack.items[stack.selectedIndex] === pages[0])
         _ = stack.remove(at: 1)
         XCTAssertEqual(stack.selectedIndex, 0)
+    }
+
+    func testRemovingScreensAboveAMatchDisplaysTheMatch() {
+        let navigation = LoomNavigationHost(LoomScreenHost(), nil)
+        navigation.loadViewIfNeeded(NSRect(x: 0, y: 0, width: 800, height: 600))
+        let chat = LoomScreenHost(), info = LoomScreenHost()
+        for screen in [chat, info] {
+            screen.readyOnce()
+            navigation.push(screen, false)
+        }
+        XCTAssertTrue(navigation.controller === info)
+        navigation.removeUntil { $0 === chat }
+        XCTAssertEqual(navigation.stack.count, 2)
+        XCTAssertTrue(navigation.controller === chat)
     }
 
     func testReplacementAndPopNeverDuplicateTheRoot() {

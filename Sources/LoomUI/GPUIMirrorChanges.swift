@@ -1,5 +1,4 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
-import AppKit
 import LoomCoreAnimationCA
 import LoomGeometry
 

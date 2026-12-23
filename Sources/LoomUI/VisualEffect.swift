@@ -525,6 +525,10 @@ extension LoomTheme {
         return resolved
     }
 
+    static func deviceRGB(_ c: CGColor) -> CGColor? {
+        NSColor(cgColor: c)?.usingColorSpace(.deviceRGB)?.cgColor
+    }
+
     static func brightness(_ c: CGColor, _ amount: CGFloat) -> CGColor? {
         guard let color = NSColor(cgColor: c)?.usingColorSpace(.deviceRGB) else { return nil }
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0

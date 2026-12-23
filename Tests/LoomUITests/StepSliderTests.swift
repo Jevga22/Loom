@@ -87,6 +87,22 @@ final class StepSliderTests: XCTestCase {
         XCTAssertEqual(layer.thumb.borderColor, view.theme.color(nil, default: "separator"))
     }
 
+    func testTitlesAreDrawnAgainWhenStepsReturnAfterBeingEmpty() throws {
+        let (view, _, layer) = try makeView(source: """
+        state items = ["1h", "1d"]
+        VStack {
+            StepSlider(value: 0, steps: items).fillWidth().id("slider")
+        }.frame(width: 400)
+        """)
+        XCTAssertEqual(layer.titleLayers.count, 2)
+        view.runtime.set("items", .list([]))
+        view.updateNow()
+        view.runtime.set("items", .list([.string("1h"), .string("1d")]))
+        view.updateNow()
+        XCTAssertEqual(layer.titleLayers.count, 2)
+        XCTAssertTrue(layer.titleLayers.allSatisfy { $0.contents != nil })
+    }
+
     func testUntitledStepsAreFortyPointsAndMarkersInsetTheLine() throws {
         let (_, e, layer) = try makeView(value: 0, steps: "[[\"label\": \"11\"], [\"label\": \"12\"], [\"label\": \"13\"]]", markers: "[11, 15]")
         XCTAssertEqual(e.frame.height, 40)

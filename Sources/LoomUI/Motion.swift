@@ -796,7 +796,7 @@ public extension NSView {
         if self is NSVisualEffectView { layer?.sublayers?.forEach(animate) }
         if let layer { animate(layer) }
         setFrameOrigin(position)
-        if !animated { completion?(true) }
+        if !animated || layer == nil { completion?(true) }
     }
 
     func shake(beep: Bool = true) {
@@ -828,6 +828,7 @@ public extension NSView {
             layer?.removeAnimation(forKey: "bounds.size.height")
         }
         frame.size = size
+        if !animated || layer == nil { completion?(true) }
     }
 
     func _change(opacity to: CGFloat, animated: Bool = true, removeOnCompletion: Bool = true, duration: Double = 0.2, timingFunction: CAMediaTimingFunctionName = CAMediaTimingFunctionName.easeOut, completion: ((Bool) -> Void)? = nil) {

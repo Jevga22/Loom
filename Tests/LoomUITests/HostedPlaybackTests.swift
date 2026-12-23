@@ -474,6 +474,40 @@ final class HostedPlaybackTests: XCTestCase {
         settle()
     }
 
+    func testHostsRemovedWithAnExitTransitionLeaveTheListAndPause() throws {
+        var made: [String: TestPlayer] = [:]
+        let doc = try Document(data: LoomCompiler.compile("""
+        state rows = [1, 2]
+        VStack(spacing: 0) { for r in rows key r { Media("p\\(r)").frame(width: 16, height: 16).transition("|fade") } }
+        """).encoded())
+        let view = LoomView(document: doc, context: LoomUIContext(theme: .light, localize: { $0 }), frame: NSRect(x: 0, y: 0, width: 400, height: 400), rendersInitially: false)
+        view.hostedLayers = { element in
+            let player = TestPlayer(key: element.style.image)
+            made[element.style.image] = player
+            return player
+        }
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        view.updateNow()
+        CATransaction.flush()
+        view.renderer.updateInlinePlayback(visible: view.bounds)
+        XCTAssertEqual(made["p1"]?.playable, [true])
+        view.runtime.set("rows", .list([.int(2)]))
+        view.updateNow()
+        CATransaction.flush()
+        let deadline = Date().addingTimeInterval(5)
+        while view.renderer.playingHosts.count > 1, Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(view.renderer.playingHosts.compactMap { ($0.hosted as? TestPlayer)?.key }, ["p2"])
+        XCTAssertEqual(made["p1"]?.playable.last, false)
+    }
+
     func testHostedPlayersFollowRowEditsAndMovedContainers() throws {
         var made: [String: TestPlayer] = [:]
         let doc = try Document(data: LoomCompiler.compile("""

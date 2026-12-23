@@ -481,16 +481,65 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(edits, ["日本", "x!"])
     }
 
-    private func stroke(_ path: String, _ trim: Value) throws -> [(VectorVerb, [CGPoint])] {
+    private func stroke(_ path: String, _ trim: Value, dash: StrokeDash? = nil) throws -> [(VectorVerb, [CGPoint])] {
         let c = try LoomSVG.compile("""
         <svg viewBox="0 0 100 100"><path d="\(path)"/></svg>
         """).vector.content
         let node = try XCTUnwrap(c.nodes.first { !$0.group })
         var commands: [(VectorVerb, [CGPoint])] = []
-        c.steps(node, stroke: trim) { verb, points in
+        c.steps(node, stroke: StrokeTrim(trim), dash: dash) { verb, points in
             commands.append((verb, points.map { CGPoint(x: $0.x, y: $0.y) }))
         }
         return commands
+    }
+
+    func testPathStrokeDensePatternRequestsNativeFallback() throws {
+        let c = try LoomSVG.compile("""
+        <svg viewBox="0 0 1000 100"><path d="M0 0 H1000"/></svg>
+        """).vector.content
+        let node = try XCTUnwrap(c.nodes.first { !$0.group })
+        let dash = try XCTUnwrap(StrokeDash([0.01, 0.01], phase: 0.005, scale: 1))
+        let trim = StrokeTrim(start: 0.2, end: 0.8)
+        XCTAssertFalse(c.steps(node, stroke: trim, dash: dash) { _, _ in })
+        var xs: [Double] = []
+        XCTAssertTrue(c.steps(node, stroke: trim) { _, points in xs.append(points[0].x) })
+        XCTAssertEqual(xs, [200, 800])
+    }
+
+    func testPathStrokePhaseMatchesRepeatedDashIntervals() throws {
+        func endpoints(_ pattern: [Double], _ phase: Double) throws -> [CGFloat] {
+            let dash = try XCTUnwrap(StrokeDash(pattern, phase: phase, scale: 1))
+            return try stroke("M0 0 H12", .null, dash: dash).compactMap { $0.1.last?.x }
+        }
+        XCTAssertEqual(try endpoints([4, 2], 1), [0, 3, 5, 9, 11, 12])
+        XCTAssertEqual(try endpoints([4, 2], 4), [2, 6, 8, 12])
+        XCTAssertEqual(try endpoints([4, 2], 5), [1, 5, 7, 11])
+        XCTAssertEqual(try endpoints([4, 2], -1), [1, 5, 7, 11])
+        XCTAssertEqual(try endpoints([4, 2], 13), [0, 3, 5, 9, 11, 12])
+        XCTAssertEqual(try endpoints([6, 0, 4, 8], 7), [0, 3, 11, 12])
+        XCTAssertEqual(try endpoints([0, 4], 2), [])
+    }
+
+    func testPathStrokePhaseRestartsAtContoursAndPreservesCorners() throws {
+        let dash = try XCTUnwrap(StrokeDash([10, 5], phase: 3, scale: 1))
+        let parts = try stroke("M0 0 H4 V16 M30 0 H50", .null, dash: dash)
+        XCTAssertEqual(parts.map { $0.0 }, [.move, .line, .line, .move, .line, .move, .line, .move, .line])
+        XCTAssertEqual(parts.compactMap { $0.1.last }, [
+            CGPoint.zero, CGPoint(x: 4, y: 0), CGPoint(x: 4, y: 3), CGPoint(x: 4, y: 8), CGPoint(x: 4, y: 16),
+            CGPoint(x: 30, y: 0), CGPoint(x: 37, y: 0), CGPoint(x: 42, y: 0), CGPoint(x: 50, y: 0)
+        ])
+    }
+
+    func testPathStrokePhaseMeasuresCurveLengthAfterTrimming() throws {
+        let dash = try XCTUnwrap(StrokeDash([10], phase: -5, scale: 1))
+        let parts = try stroke("M0 0 C0 0 0 0 100 0", .record(["start": .double(0.25), "end": .double(0.6)]), dash: dash)
+        XCTAssertEqual(parts.map { $0.0 }, [.move, .cubic, .move, .cubic])
+        for (command, x) in zip(parts, [30.0, 40, 50, 60]) {
+            XCTAssertEqual(try XCTUnwrap(command.1.last).x, CGFloat(x), accuracy: 0.001)
+        }
+        XCTAssertNil(StrokeDash([0, 0], phase: 1, scale: 1))
+        XCTAssertNil(StrokeDash([5, 5], phase: 20, scale: 1))
+        XCTAssertNil(StrokeDash([1], phase: .infinity, scale: 1))
     }
 
     func testPathStrokeMeasuresOnlyDrawnEdges() throws {
@@ -542,6 +591,23 @@ final class HostTests: XCTestCase {
         screen.frame(size, scale: 1, time: 1)
         XCTAssertTrue(screen.imeDeleteSurrounding(before: 1, after: 0, codePoints: false, session: session))
         XCTAssertEqual(edits, [["7", "7", "type"], ["", "", "delete"]])
+    }
+
+    func testTheSoftKeyboardTypesOnlyDigitsIntoACode() throws {
+        let screen = try open("""
+        state code = ""
+        VStack { CodeField(count: 4, code: $code).id("input").onChange { emit("changed", newValue.code) } }
+        """)
+        var edits: [String] = []
+        screen.emitted = { _, args in edits.append(args.map(\.text).joined()); return true }
+        let session = try focus(screen)
+        XCTAssertTrue(screen.imeCommitText("a", cursor: 1, session: session))
+        XCTAssertTrue(screen.imeCommitText("7", cursor: 1, session: session))
+        XCTAssertEqual(edits, ["7"])
+        XCTAssertTrue(screen.imeBatch(begin: true, session: session))
+        XCTAssertTrue(screen.imeCommitText("8b", cursor: 1, session: session))
+        XCTAssertTrue(screen.imeBatch(begin: false, session: session))
+        XCTAssertEqual(edits, ["7", "78"])
     }
 
     func testTheKeyboardActionSubmitsOnlyACompleteCodeOnce() throws {
@@ -781,6 +847,46 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(edits, [["1", "1"], ["3", "3"], ["0", "0"]])
     }
 
+    func testReleasingTheSecondButtonKeepsTheSliderDrag() throws {
+        let screen = try open("""
+        state volume = 0
+        Slider(value: $volume, min: 0, max: 4, step: 1).frame(width: 200, height: 100)
+            .onChange { emit("changed", newValue) }
+        """)
+        var changes: [String] = []
+        screen.emitted = { _, args in changes.append(contentsOf: args.map(\.text)); return true }
+        screen.frame(size, scale: 1, time: 0)
+        let start = CGPoint(x: 8, y: 50), end = CGPoint(x: 150, y: 50)
+        screen.down(start, button: 0, clicks: 1, modifiers: 0)
+        screen.down(start, button: 1, clicks: 1, modifiers: 0)
+        screen.up(start, button: 1, clicks: 1, modifiers: 0)
+        screen.move(end, held: true)
+        screen.up(end, button: 0, clicks: 1, modifiers: 0)
+        XCTAssertEqual(changes, ["3"])
+    }
+
+    func testTheSecondButtonKeepsASliderDragInAnEmbeddedScreen() throws {
+        for second in [CGPoint(x: 100, y: 20), CGPoint(x: 100, y: 70)] {
+            let window = try open("VStack(spacing: 0) { Rect().frame(width: 200, height: 40); Media(\"screen:child\").frame(width: 200, height: 60) }")
+            let child = try open("""
+            state volume = 0
+            Slider(value: $volume, min: 0, max: 4, step: 1).frame(width: 200, height: 60)
+                .onChange { emit("changed", newValue) }
+            """)
+            var changes: [String] = []
+            child.emitted = { _, args in changes.append(contentsOf: args.map(\.text)); return true }
+            window.embedded = { $0 == "screen:child" ? child : nil }
+            window.frame(size, scale: 1, time: 0)
+            let end = CGPoint(x: 150, y: 70)
+            window.down(CGPoint(x: 8, y: 70), button: 0, clicks: 1, modifiers: 0)
+            window.down(second, button: 1, clicks: 1, modifiers: 0)
+            window.up(second, button: 1, clicks: 1, modifiers: 0)
+            window.move(end, held: true)
+            window.up(end, button: 0, clicks: 1, modifiers: 0)
+            XCTAssertEqual(changes, ["3"])
+        }
+    }
+
     func testPaddedVerticalSliderUsesTheKnobCentersAsItsLimits() throws {
         let screen = try open("""
         state volume = 0
@@ -905,6 +1011,43 @@ final class HostTests: XCTestCase {
         screen.key("escape", modifiers: 0)
         XCTAssertNil(screen.openMenu)
         XCTAssertTrue(screen.editing)
+    }
+
+    func testTypingWithAnOpenEditMenuSelectsACommandAndLeavesTheTextAlone() throws {
+        let size = CGSize(width: 240, height: 240)
+        let screen = try open("TextField(\"Name\").id(\"input\").frame(width: 240, height: 240)")
+        var session: UInt32 = 0
+        screen.onFieldSync = { field, _ in session = field?.session ?? session }
+        screen.frame(size, scale: 1, time: 0)
+        XCTAssertTrue(screen.focus(on: "input"))
+        screen.type("word")
+        func type(_ text: String, at time: Double) {
+            screen.frame(size, scale: 1, time: time)
+            screen.edit(0, session: session, range: nil, text: text, selected: nil)
+        }
+        func openMenu() {
+            let letter = CGPoint(x: screen.caret(session, 1..<1)?.minX ?? 0, y: screen.caret(session, 1..<1)?.midY ?? 0)
+            screen.down(CGPoint(x: letter.x - 2, y: letter.y), button: 1, clicks: 1, modifiers: 0)
+            screen.up(CGPoint(x: letter.x - 2, y: letter.y), button: 1, clicks: 1, modifiers: 0)
+        }
+        openMenu()
+        for (index, step) in [("p", EditMenu.Command.paste), ("c", .paste), ("se", .selectAll), ("lect a", .selectAll), (" ", .selectAll), (".", .selectAll)].enumerated() {
+            type(step.0, at: 1 + Double(index))
+            XCTAssertEqual(screen.openMenu?.selected, step.1, step.0)
+        }
+        screen.key("space", modifiers: 0)
+        XCTAssertNotNil(screen.openMenu)
+        XCTAssertEqual(screen.text("input"), "word")
+        screen.key("enter", modifiers: 0)
+        XCTAssertNil(screen.openMenu)
+        openMenu()
+        type("c", at: 10)
+        XCTAssertEqual(screen.openMenu?.selected, .cut)
+        type("o", at: 10.0625)
+        XCTAssertEqual(screen.openMenu?.selected, .copy)
+        screen.key("escape", modifiers: 0)
+        type("!", at: 11)
+        XCTAssertEqual(screen.text("input"), "!")
     }
 
     func testAnEditMenuInAnEmbeddedScreenTakesItsOwnPresses() throws {

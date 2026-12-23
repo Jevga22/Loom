@@ -157,6 +157,11 @@ final class StyleAndSpansCOWTests: XCTestCase {
         XCTAssertEqual(rebuilt.hashValue, copy.hashValue)
     }
 
+    func testFontFeatureStringAllowsSpacesAroundCommas() {
+        XCTAssertEqual(FontSpec(features: "ss01, tnum").features, "ss01,tnum")
+        XCTAssertEqual(LoomFontFeatures.tags(of: LoomFontFeatures.set(of: .string(" cv09 ,ss01 "))), "cv09,ss01")
+    }
+
     func testLoomRunRareCopyOnWriteEqualityAndIsPlain() throws {
         var run = LoomRun(location: 0, length: 5)
         XCTAssertTrue(run.isPlain)
