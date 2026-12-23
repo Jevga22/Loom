@@ -3,7 +3,7 @@ import Foundation
 
 struct GPUIFrameLog {
     static let enabled = ProcessInfo.processInfo.environment["LOOM_GPUI_STATS"] == "1"
-    private static let interval = 240
+    private static let interval = LoomGPUIFrameLogPlan.interval
     private var frames = 0
     private var walk = 0.0
     private var encode = 0.0
@@ -20,24 +20,23 @@ struct GPUIFrameLog {
         submit += seconds
         visited += statistics.visited
         bytes += count
-        guard frames == Self.interval else { return }
+        guard LoomGPUIFrameLogPlan.shouldFlush(frameCount: frames) else { return }
         let work = resources.work, sums = self
         let drawn = surface.flatMap { LoomGPUIRenderer.call(["statistics", $0]) as? [Double] } ?? []
         self = GPUIFrameLog()
         before = work
         renderer = drawn
-        guard drawn.count == 11 else { return }
-        let old = sums.before, past = sums.renderer.count == drawn.count ? sums.renderer : drawn.map { _ in 0 }
-        let total = Double(Self.interval)
+        guard LoomGPUIFrameLogPlan.hasRendererMetrics(count: drawn.count) else { return }
+        let old = sums.before, past = LoomGPUIFrameLogPlan.resolvedPastMetrics(sums.renderer, currentCount: drawn.count)
         let readback = work.readbacks.seconds - old.readbacks.seconds, conversion = work.conversions.seconds - old.conversions.seconds
-        func per(_ seconds: Double) -> Double { seconds * 1000 / total }
-        func gone(_ index: Int) -> Double { (drawn[index] - past[index]) / total }
+        func per(_ seconds: Double) -> Double { LoomGPUIFrameLogPlan.millisecondsPerFrame(seconds, interval: Self.interval) }
+        func gone(_ index: Int) -> Double { LoomGPUIFrameLogPlan.deltaPerFrame(current: drawn[index], previous: past[index], interval: Self.interval) }
         let phases: [(String, Double)] = [
             ("traverse", per(sums.walk - readback)), ("readback", per(readback)), ("convert", per(conversion)), ("encode", per(sums.encode - conversion)), ("bridge", per(sums.submit)),
             ("upload", gone(1)), ("paint", gone(2)), ("draw", gone(3)), ("wait", gone(4)), ("gpu", gone(5)),
         ]
         let counts: [(String, Int)] = [
-            ("visited", sums.visited / Self.interval), ("frame bytes", sums.bytes / Self.interval),
+            ("visited", LoomGPUIFrameLogPlan.averagePerFrame(sums.visited, interval: Self.interval)), ("frame bytes", LoomGPUIFrameLogPlan.averagePerFrame(sums.bytes, interval: Self.interval)),
             ("readbacks", work.readbacks.count - old.readbacks.count), ("readback bytes", work.readbacks.bytes - old.readbacks.bytes),
             ("conversions", work.conversions.count - old.conversions.count), ("converted bytes", work.conversions.bytes - old.conversions.bytes),
             ("uploads", Int(drawn[6] - past[6])), ("uploaded bytes", Int(drawn[7] - past[7])),

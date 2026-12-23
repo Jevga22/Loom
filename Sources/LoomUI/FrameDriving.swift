@@ -55,19 +55,20 @@ extension LoomView: LoomFrameDriver, LoomFramePlayback {
     }
 
     var canDeferToFrames: Bool {
-        guard #available(macOS 14.0, *) else { return false }
-        return loomIsVisible
+        let supported: Bool
+        if #available(macOS 14.0, *) { supported = true } else { supported = false }
+        return LoomFrameDrivingPolicy.canDeferToFrames(supportsOS: supported, isVisible: loomIsVisible)
     }
 
     public var frameClockRunning: Bool { frameClock?.isRunning ?? false }
 
-    public var frameClockDivisor: Int { frameClock?.rateDivisor ?? 1 }
+    public var frameClockDivisor: Int { LoomFrameDrivingPolicy.resolvedDivisor(frameClock?.rateDivisor) }
 
-    public var frameClockPacingTransitions: Int { frameClock?.pacer.transitions ?? 0 }
+    public var frameClockPacingTransitions: Int { LoomFrameDrivingPolicy.resolvedTransitions(frameClock?.pacer.transitions) }
 
     public func noteSkippedFrame() {
-        guard let clock = frameClock, clock.framePeriod > 0 else { return }
-        clock.noteWork(clock.framePeriod)
+        guard let period = LoomFrameDrivingPolicy.shouldNoteSkippedFrame(framePeriod: frameClock?.framePeriod) else { return }
+        frameClock?.noteWork(period)
     }
 
     public static var frameRateMode: LoomFrameRateMode {
@@ -86,9 +87,11 @@ extension LoomView: LoomFrameDriver, LoomFramePlayback {
     }
 
     public var loomIsVisible: Bool {
-        guard playbackActive else { return false }
-        if let clock = frameClock { return clock.isVisible }
-        return showsFrames(ignoringOcclusion: LoomFrameClock.assumeVisible)
+        LoomFrameDrivingPolicy.isVisible(
+            playbackActive: playbackActive,
+            clockVisible: frameClock?.isVisible,
+            ignoresOcclusionVisible: showsFrames(ignoringOcclusion: LoomFrameClock.assumeVisible)
+        )
     }
 
     public static var framesIgnoreOcclusion: Bool {

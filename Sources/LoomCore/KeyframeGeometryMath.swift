@@ -1,3 +1,4 @@
+import LoomCoreAnimation
 import Foundation
 
 package struct LoomPlanarMatrix: Equatable {
@@ -31,7 +32,7 @@ package struct LoomPlanarMatrix: Equatable {
 }
 
 package enum LoomKeyframeGeometryMath {
-    package static let maxVertices = 12
+    package static let maxVertices = LoomKeyframeMaskPolicy.vertices
 
     package static func foldsOffset(_ k: LoomKeyframes, _ track: String) -> Bool {
         guard track == "x" || track == "y", let frames = k.lists["matrix"] else { return false }

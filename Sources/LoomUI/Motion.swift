@@ -193,10 +193,6 @@ extension Renderer {
         return (scale(of: l) < 0) == (side < 0) ? 1 : -1
     }
 
-    static func circleRadii(_ widths: [Double]?, _ heights: [Double]?, bounds: CGRect) -> [NSNumber]? {
-        LoomKeyframeSamples.circleRadii(widths, heights, size: bounds.size)?.map { NSNumber(value: $0) }
-    }
-
     func applyKeyframes(_ e: Element, _ l: LoomLayer) {
         let frames = e.style.keyframes
         let skipEntrance = (rescaling || LoomView.isReplacingAppearance) && frames?.repeatCount.isFinite == true && frames?.since == nil && e.style.scrub == nil
@@ -206,13 +202,14 @@ extension Renderer {
         }
         if l.sampledTrack != nil { sampled.cancel(l) }
         if let old = l.keyframes {
-            let shown = Renderer.shownValues(l, settling: old)
+            let settle = suppressesLayoutAnimations ? nil : LoomKeyframeSettle(leaving: old, maximumDuration: limits.duration)
+            let shown = settle.map { Renderer.shownValues(l, of: $0.tracks) } ?? []
             for key in l.animationKeys() ?? [] where Renderer.keyframeKeySet.contains(key) { l.removeAnimation(forKey: key) }
             if old.values["width"] != nil || old.values["height"] != nil, let mask = l.slicedImageMask {
                 mask.removeAnimation(forKey: "loom.kf.width.mask")
                 mask.removeAnimation(forKey: "loom.kf.height.mask")
             }
-            if !suppressesLayoutAnimations { Renderer.settle(l, from: shown, duration: min(old.settle, limits.duration)) }
+            if let settle { Renderer.settle(l, from: shown, duration: settle.duration) }
             for sub in l.sublayers ?? [] where sub is LoomPathLayer { sub.removeAnimation(forKey: "loom.kf.foreground") }
             if l.keyframes?.values["reveal"] != nil, l.mask is LoomRevealMask { l.mask = nil }
             if let old = l.keyframes, old.values.keys.contains(where: LoomKeyframes.shapeTracks.contains) {
@@ -314,14 +311,14 @@ extension Renderer {
                 let horizontal = track == "width"
                 let size = horizontal ? l.bounds.width : l.bounds.height
                 let anchor = horizontal ? l.anchorPoint.x : l.anchorPoint.y
-                l.add(make(horizontal ? "position.x" : "position.y", values.map { NSNumber(value: ($0 - Double(size)) * Double(anchor)) }, additive: true, track: track), forKey: "loom.kf.\(track).edge")
+                l.add(make(horizontal ? "position.x" : "position.y", values.map { NSNumber(value: LoomKeyframeSizes.edgeOffset($0, of: Double(size), anchor: Double(anchor))) }, additive: true, track: track), forKey: "loom.kf.\(track).edge")
                 if let mask = l.slicedImageMask {
                     mask.add(make(path, values.map { NSNumber(value: max(0, $0)) }, track: track), forKey: "loom.kf.\(track).mask")
                 }
             }
         }
-        if e.kind == .circle, k.values["cornerRadius"] == nil, let radii = Renderer.circleRadii(k.values["width"], k.values["height"], bounds: l.bounds) {
-            l.add(make("cornerRadius", radii, track: k.values["width"] != nil ? "width" : "height"), forKey: "loom.kf.cornerRadius")
+        if e.kind == .circle, k.values["cornerRadius"] == nil, let radii = LoomKeyframeSizes.circleRadii(k.values["width"], k.values["height"], size: l.bounds.size) {
+            l.add(make("cornerRadius", radii.map { NSNumber(value: $0) }, track: k.values["width"] != nil ? "width" : "height"), forKey: "loom.kf.cornerRadius")
         }
         if l.shadowPath != nil, let paths = Renderer.roundedRectFrames(k.values["width"], k.values["height"], k.values["cornerRadius"], bounds: l.bounds, radius: l.cornerRadius) {
             l.add(make("shadowPath", paths, track: k.values["width"] != nil ? "width" : (k.values["height"] != nil ? "height" : "cornerRadius")), forKey: "loom.kf.shadowPath")
@@ -435,12 +432,10 @@ extension Renderer {
         return a
     }
 
-    static let settleTracks = ["opacity", "scale", "scaleX", "scaleY", "rotation", "x", "y"]
-
-    static func shownValues(_ l: CALayer, settling old: LoomKeyframes) -> [(String, Any)] {
-        guard old.settle > 0, let shown = l.presentation() else { return [] }
-        return settleTracks.compactMap { track in
-            guard old.values[track] != nil, let path = keyframePaths[track], let value = shown.value(forKeyPath: path) else { return nil }
+    static func shownValues(_ l: CALayer, of tracks: [String]) -> [(String, Any)] {
+        guard let shown = l.presentation() else { return [] }
+        return tracks.compactMap { track in
+            guard let path = keyframePaths[track], let value = shown.value(forKeyPath: path) else { return nil }
             return (path, value)
         }
     }

@@ -14,6 +14,11 @@ struct ChartVerticalAxis<Space: Equatable>: Equatable {
     let space: Space
     let scale: CGFloat
     let currency: String
+
+    func drawing(seriesCount: Int) -> ChartValueAxes {
+        ChartValueAxes(type: type, dualAxis: dualAxis, seriesCount: seriesCount, leftVisible: leftVisible, left: left, right: right,
+                       leftTicks: leftTicks, rightTicks: rightTicks, currency: currency, plotRect: plotRect, scale: scale)
+    }
 }
 
 struct ChartAxesState<Space: Equatable, Label> {

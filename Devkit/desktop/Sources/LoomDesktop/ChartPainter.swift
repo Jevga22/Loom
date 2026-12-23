@@ -7,8 +7,6 @@ private extension Ink {
 }
 
 extension Painter {
-    private func pick(_ light: UInt32, _ lightAlpha: Double, _ dark: UInt32, _ darkAlpha: Double) -> Ink { palette.isDark ? Ink(rgb: dark, darkAlpha) : Ink(rgb: light, lightAlpha) }
-
     private func tint(_ color: KeyPath<ChartColors, ChartTint>) -> Ink { Ink(ChartColors(dark: palette.isDark)[keyPath: color]) }
 
     private func ink(_ series: ChartSeries, _ index: Int) -> Ink {
@@ -68,8 +66,19 @@ extension Painter {
     }
 
     func chart(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
-        let state = ChartState.of(e), options = state.options
+        let state = ChartState.of(e)
         guard bounds.width > 1, bounds.height > 1 else { return }
+        guard let fading = state.fading(at: time, still: reducesMotion || PressFades.areInstant) else { return chart(e, state, hovered: hovered, c, bounds) }
+        var old = c, new = c
+        old.alpha *= 1 - fading.progress
+        new.alpha *= fading.progress
+        chart(e, fading.picture, hovered: nil, old, bounds)
+        chart(e, state, hovered: hovered, new, bounds)
+        again(1.0 / 60)
+    }
+
+    private func chart(_ e: Element, _ state: ChartState, hovered: Element?, _ c: Canvas, _ bounds: CGRect) {
+        let options = state.options
         state.zoomOut = .zero
         state.tooltip = nil
         if !options.error.isEmpty {
@@ -78,6 +87,7 @@ extension Painter {
         }
         if options.loading { return skeleton(options, c, bounds) }
         state.reducesMotion = reducesMotion
+        state.scale = max(1, scale)
         let plot = state.frame(bounds.size, at: time), area = plot.area
         let target = state.hover(at: hovered === e ? chartPointer : nil, in: plot)
         if state.isMoving { again(1.0 / 60) }
@@ -121,25 +131,22 @@ extension Painter {
     }
 
     private func axes(_ plot: ChartPlot, _ state: ChartState, _ c: Canvas) {
-        let area = plot.area, plane = plot.plane, dual = state.options.dualAxis, series = state.data.series
-        let paint = ChartAxisPaint(type: plane.type, dualAxis: dual, seriesCount: series.count), colors = ChartColors(dark: palette.isDark)
-        let active = ChartAxisLayout.activeGridTicks(leftTicks: plot.leftTicks, leftRange: plane.left, rightTicks: plot.rightTicks, rightRange: plane.right,
-                                                     dualAxis: dual, leftVisible: state.mask.first ?? true)
-        let grid = ChartAxisLayout.gridFrames(ticks: active.ticks, range: active.range, plotRect: area, scale: max(1, scale))
-        for line in grid.lines { c.fill(line, Ink(colors[paint.grid])) }
-        c.fill(grid.baseline, Ink(colors[paint.baseline]))
+        let area = plot.area, plane = plot.plane, options = state.options, series = state.data.series, colors = ChartColors(dark: palette.isDark)
+        let axes = ChartValueAxes(type: plane.type, dualAxis: options.dualAxis, seriesCount: series.count, leftVisible: state.mask.first ?? true,
+                                  left: plane.left, right: plane.right, leftTicks: plot.leftTicks, rightTicks: plot.rightTicks,
+                                  currency: options.currency, plotRect: area, scale: max(1, scale))
+        for line in axes.lines { c.fill(line, Ink(colors[axes.line])) }
+        c.fill(axes.baseline, Ink(colors[axes.baselineLine]))
         let gray = palette.ink(nil, "secondary")
-        func column(_ ticks: [ChartYTick], _ range: ClosedRange<Double>, _ index: Int?, currency: String, trailing: Bool) {
-            let ink = index.map { self.ink(series[$0], $0) } ?? gray
-            for tick in ticks {
-                let text = label(tick.label, 11, "regular", ink), layout = ChartAxisLabelLayout(textSize: text.size, hasIcon: !currency.isEmpty)
-                guard let frame = ChartAxisLayout.yTickLabelFrame(value: tick.value, range: range, plotRect: area, labelSize: layout.size, rightAligned: trailing) else { continue }
-                if !currency.isEmpty { coin(currency, c, x: frame.minX + layout.iconOrigin.x, y: frame.minY + layout.iconOrigin.y, ink) }
+        for column in [axes.left, axes.right] {
+            let ink = column.seriesIndex.map { self.ink(series[$0], $0) } ?? gray
+            for tick in column.ticks {
+                let text = label(tick.label, 11, "regular", ink), layout = ChartAxisLabelLayout(textSize: text.size, hasIcon: !column.currency.isEmpty)
+                guard let frame = column.labelFrame(tick, size: layout.size) else { continue }
+                if !column.currency.isEmpty { coin(column.currency, c, x: frame.minX + layout.iconOrigin.x, y: frame.minY + layout.iconOrigin.y, ink) }
                 put(text, c, x: frame.minX + layout.textX, y: frame.minY + 0.5)
             }
         }
-        column(plot.leftTicks, plane.left, paint.leftSeries, currency: state.options.currency, trailing: false)
-        column(plot.rightTicks, plane.right ?? plane.left, paint.rightSeries, currency: "", trailing: true)
         for tick in plot.xTicks {
             let text = label(tick.label, 11, "regular", gray), layout = ChartAxisLabelLayout(textSize: text.size, hasIcon: false)
             let frame = ChartAxisLayout.xTickLabelFrame(value: tick.x, plotXMin: plane.data.xMin - ChartPlane.leading(plane.data, plane.type), xMax: plane.data.xMax,
@@ -173,37 +180,31 @@ extension Painter {
             ? ChartTooltip(data: state.data, options: options, zoomed: state.isZoomed, pieSeries: plot.slices[index].seriesIndex, sum: plot.slices[index].sum)
             : ChartTooltip(data: state.data, type: kind, options: options, visible: state.mask, zoomed: state.isZoomed, index: index)
         guard let content else { return }
-        let text = palette.ink(nil, "text"), gray = palette.ink(nil, "secondary"), soft = glass ? text.faded(0.75) : gray
-        let inks = content.rows.map { row in
-            switch row.tone {
-            case let .series(i): ink(series[i], i)
-            case .text: text
+        func write(_ text: String, _ bold: Bool, _ ink: Ink) -> TextBlock { label(text, 12, bold ? "bold" : "regular", ink, tabular: bold && glass) }
+        func ink(_ role: ChartTooltipDrawing.Ink) -> Ink {
+            switch role {
+            case .text: palette.ink(nil, "text")
+            case .softText: palette.ink(nil, "text").faded(0.75)
+            case .secondary: palette.ink(nil, "secondary")
+            case let .series(i): self.ink(series[i], i)
             }
         }
-        func bold(_ text: String, _ ink: Ink) -> TextBlock { label(text, 12, "bold", ink, tabular: glass) }
-        let head = content.title.isEmpty ? nil : bold(content.title, glass ? text : gray)
-        let names = content.rows.map { label($0.label, 12, "regular", soft) }, values = zip(content.rows, inks).map { bold($0.value, $1) }
-        let layout = ChartTooltipLayout(content, glass: glass, titleWidth: head?.size.width ?? 0, labelWidths: names.map(\.size.width), valueWidths: values.map(\.size.width))
+        let drawing = ChartTooltipDrawing(content, glass: glass) { $0.isEmpty ? 0 : write($0, $1, ink(.text)).size.width }
+        let layout = drawing.layout
         let x = ChartTooltipLayout.originX(anchor: anchor, width: layout.size.width, containerWidth: bounds.width)
         let box = CGRect(origin: CGPoint(x: x.rounded(.down), y: plot.area.minY + 5), size: layout.size)
         state.tooltip = box
         let radius = Double(layout.cornerRadius)
         c.shadow(box, radius: radius, dx: 0, dy: 2, blur: 8, tint(\.tooltipShadow))
         c.fill(box, Radii(radius), palette.ink(nil, "card").faded(ChartColors(dark: palette.isDark).tooltipOpacity), border: 1, borderInk: tint(\.tooltipBorder))
-        func write(_ block: TextBlock, _ x: CGFloat, _ y: CGFloat) {
-            put(block, c, x: box.minX + x, y: box.minY + y + ChartTooltipLayout.baseline - CGFloat(block.baselines.first ?? 0))
-        }
-        if let head { write(head, layout.titleX, layout.titleY) }
-        if content.showsArrow { write(bold("›", gray), layout.arrowX, layout.titleY) }
-        for (i, row) in content.rows.enumerated() {
-            let y = layout.rowY(i), x = layout.valueTrailing - values[i].size.width
-            if !row.share.isEmpty {
-                let share = bold(row.share, soft)
-                write(share, layout.shareTrailing - share.size.width, y)
+        for mark in drawing.marks {
+            switch mark {
+            case let .text(text, bold, role, baseline):
+                let block = write(text, bold, ink(role))
+                put(block, c, x: box.minX + baseline.x, y: box.minY + baseline.y - CGFloat(block.baselines.first ?? 0))
+            case let .currency(currency, role, origin):
+                coin(currency, c, x: box.minX + origin.x, y: box.minY + origin.y, ink(role))
             }
-            write(names[i], layout.labelX, y)
-            if !row.currency.isEmpty { coin(row.currency, c, x: box.minX + x - ChartTooltipLayout.currencyAdvance, y: box.minY + y + 4, inks[i]) }
-            write(values[i], x, y)
         }
     }
 
@@ -235,8 +236,8 @@ extension Painter {
     }
 
     private func skeleton(_ options: ChartOptions, _ c: Canvas, _ bounds: CGRect) {
-        let base = tint(\.skeletonBase), shine = tint(\.skeletonShine)
-        let phase = options.animated ? time.truncatingRemainder(dividingBy: 1.35) / 1.35 * 2 - 0.5 : 0.5
+        let base = tint(\.skeletonBase), shine = tint(\.skeletonShine), animated = options.animated && !reducesMotion
+        let phase = animated ? time.truncatingRemainder(dividingBy: 1.35) / 1.35 * 2 - 0.5 : 0.5
         func bone(_ rect: CGRect, _ radius: Double) {
             func ink(_ x: CGFloat) -> Ink { base.mixed(shine, max(0, 1 - abs(Double(x / bounds.width) - phase) * 2)) }
             let from = rect.minX / bounds.width, to = rect.maxX / bounds.width
@@ -244,36 +245,32 @@ extension Painter {
             let stops = ([from] + bends + [to]).map { (at: Double(($0 - from) / (to - from)), ink: ink($0 * bounds.width)) }
             c.fill(rect, Radii(radius).clamped(rect.size), nil, gradient: Gradient(stops: stops, angle: 90))
         }
-        let layout = ChartSkeletonLayout(size: bounds.size, seriesCount: options.skeletonSeries, isDark: palette.isDark, animated: options.animated)
+        let layout = ChartSkeletonLayout(size: bounds.size, seriesCount: options.skeletonSeries, isDark: palette.isDark, animated: animated)
         layout.roundedRects(width: bounds.width, measureTextWidth: { type.line($0, Typesetter.chip, Ink(0, 0, 0)).size.width }) { bone($0, Double($1)) }
-        if options.animated { again(1.0 / 60) }
+        if animated { again(1.0 / 60) }
     }
 
     func chartPreview(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
-        let state = ChartState.of(e), data = state.zoom?.data ?? state.data, glass = state.options.style.isGlass
-        let kind = ChartPreviewLayout.miniPlotPlan(type: state.type, isPieZoomed: state.zoom != nil, seriesCount: data.series.count, visibleMask: state.mask).type
+        let state = ChartState.of(e), glass = state.options.style.isGlass
         let area = ChartState.preview(bounds.size), radii = Radii(Double(ChartPreviewLayout.cornerRadius(style: state.options.style)))
         guard bounds.width > 1, bounds.height > 1 else { return }
+        state.scale = max(1, scale)
         let chrome = ChartPreviewLayout.selectionChrome(in: area, range: state.range, style: state.options.style)
         c.clipping(area, radii) { c in
-            if !data.isEmpty {
+            if let miniature = state.miniature(area.size) {
                 var inner = c
                 inner.t = Affine.translation(Double(area.minX), Double(area.minY)).then(c.t)
-                let plane = state.previewPlane(data, kind, area.size)
-                for shape in plane.shapes { self.paint(shape, plane.plane, inner) }
+                for shape in miniature.shapes { self.paint(shape, miniature.plane, inner) }
             }
-            let shade = self.palette.ink(nil, "track").opaque(glass ? 0.64 : 0.4)
+            let shade = self.palette.ink(nil, "track").opaque(glass ? Double(ChartPreviewChrome.glassTintAlpha) : 0.4)
             for frame in [chrome.leftTintFrame, chrome.rightTintFrame] { c.fill(frame.offsetBy(dx: area.minX, dy: area.minY), radii, shade) }
         }
         c.fill(chrome.frameRect, radii, nil, border: 1.5, borderInk: tint(\.previewFrame))
+        let handles = ChartPreviewChrome.handleAppearance(isGlass: glass, isDark: palette.isDark), round = Double(handles.cornerRadius), rim = handles.usesLightBorder ? 1.0 : 0
         for handle in [chrome.leftHandleFrame, chrome.rightHandleFrame] {
             let rect = handle.insetBy(dx: ChartPreviewLayout.handlePadding, dy: ChartPreviewLayout.handlePadding).offsetBy(dx: chrome.frameRect.minX, dy: chrome.frameRect.minY)
-            guard glass else {
-                c.fill(rect, Radii(1), Ink(1, 1, 1))
-                continue
-            }
-            c.shadow(rect, radius: 4, dx: 0, dy: 0.5, blur: 1.5, Ink(0, 0, 0, palette.isDark ? 0.35 : 0.18))
-            c.fill(rect, Radii(4), tint(\.previewHandle), border: 0.5, borderInk: pick(0, 0.1, 0xffffff, 0.2))
+            c.shadow(rect, radius: round, dx: 0, dy: Double(-ChartPreviewChrome.shadowOffsetY), blur: Double(ChartPreviewChrome.shadowRadius), Ink(0, 0, 0, Double(handles.shadowOpacity)))
+            c.fill(rect, Radii(round), glass ? tint(\.previewHandle) : Ink(1, 1, 1), border: Double(handles.borderWidth), borderInk: Ink(rim, rim, rim, Double(handles.borderAlpha)))
         }
     }
 

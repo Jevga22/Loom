@@ -54,7 +54,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         set {
             storedRuntime = newValue
             LoomAccessibilityDisplay.adopt(newValue)
-            tokensSlot = newValue.document.meta["tokensState"]?.asString
+            tokens.follow(newValue.document)
             renderer.pagers = runtime.hasPagers
             layoutEngine.holdsHiddenPages = runtime.hasPagers && !runtime.hasGeometryBindings
             firstScrollGeneration = -1
@@ -271,58 +271,32 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     private var missingScrolls: Set<String> = []
     private var rowMotion: Double?
 
-    private struct RowMotionSnapshot {
-        let scroll: Element
-        let list: Element
-        let top: CGFloat
-        let offset: CGFloat
-        let viewport: CGFloat
-        let offsets: [CGFloat]
-        let heights: [CGFloat]
-        let until: CFTimeInterval
-        let rows: [Value: Element]
-    }
-
-    private func captureRowMotion(duration: Double) -> [RowMotionSnapshot] {
-        var snapshots: [RowMotionSnapshot] = []
-        for fe in runtime.lazyForEaches {
-            guard fe.rowCount > 0, fe.offsetsLaidOut, fe.rowOffsets.count == fe.rowCount, fe.rowHeightList.count == fe.rowCount,
-                  let (scroll, top) = verticalListTop(fe), let layer = scroll.renderObject as? ScrollLayer else { continue }
-            var rows: [Value: Element] = [:]
-            for row in fe.children where row.key != .null {
-                rows[row.key] = row
-            }
-            snapshots.append(RowMotionSnapshot(scroll: scroll, list: fe, top: top, offset: scroll.scrollOffset.y, viewport: scroll.frame.height,
-                                               offsets: fe.rowOffsets, heights: fe.rowHeightList, until: layer.localTime + duration, rows: rows))
+    private func captureRowMotion(duration: Double) -> [LoomRowMotionSnapshot] {
+        runtime.lazyForEaches.compactMap { list in
+            LoomRowMotionSnapshot(of: list, until: { scroll in (scroll.renderObject as? ScrollLayer).map { $0.localTime + duration } })
         }
-        return snapshots
     }
 
-    private func rowMotionBlocks(_ snapshots: [RowMotionSnapshot]) -> [ObjectIdentifier: LoomRowMotionOrigin] {
+    private func rowMotionBlocks(_ snapshots: [LoomRowMotionSnapshot]) -> [ObjectIdentifier: LoomRowMotionOrigin] {
         var blocks: [ObjectIdentifier: LoomRowMotionOrigin] = [:]
         for m in snapshots {
             let fe = m.list, s = m.scroll
-            guard let layer = s.renderObject as? ScrollLayer, fe.rowCount == m.offsets.count, fe.rowOffsets.count == m.offsets.count, fe.rowHeightList.count == m.offsets.count else { continue }
+            guard let layer = s.renderObject as? ScrollLayer, let places = m.placesNow else { continue }
             var anchor: Int?
             if let held = heldScrolls[ObjectIdentifier(s)], held.movesRows {
-                anchor = held.index ?? runtime.lazyIndex(of: held.position.key, in: fe, hint: nil)
+                anchor = held.row.index ?? runtime.lazyIndex(of: held.row.key, in: fe, hint: nil)
             }
-            let y = s.scrollOffset.y
-            guard let origin = LoomRowMotionOrigin(from: LoomRowPlaces(offsets: m.offsets, heights: m.heights, scroll: m.offset),
-                                                   to: LoomRowPlaces(offsets: fe.rowOffsets, heights: fe.rowHeightList, scroll: y), top: m.top, anchor: anchor) else { continue }
+            guard let origin = m.origin(to: places, anchor: anchor) else { continue }
             blocks[ObjectIdentifier(fe)] = origin
-            if origin.resizesAnchor, let row = fe.children.first(where: { $0.locals.last?.asInt == origin.anchor }), let old = m.rows[row.key] {
-                renderer.ghostRow(old, key: row.key)
-            }
-            layer.extendTrail(y + origin.reach.low, y + origin.reach.high, until: m.until)
+            if let (old, key) = m.resizedAnchor(of: origin) { renderer.ghostRow(old, key: key) }
+            layer.extendTrail(places.scroll + origin.reach.low, places.scroll + origin.reach.high, until: m.until)
         }
         return blocks
     }
 
     private struct HeldScroll {
         weak var scroll: Element?
-        var position: LoomScrollPosition
-        var index: Int?
+        var row: LoomHeldRow
         var movesRows = false
     }
     private var heldScrolls: [ObjectIdentifier: HeldScroll] = [:]
@@ -431,9 +405,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     var inlinePlaybackRuns = 0
     var inlinePlaybackScheduledRuns = 0
     var pendingReveal: LoomPendingReveal? {
-        didSet {
-            if oldValue !== pendingReveal { oldValue?.takePlacementCompletion()?() }
-        }
+        didSet { oldValue?.leave(for: pendingReveal) }
     }
     public internal(set) var isPlacingMinimalReveal = false
     var pendingRevealScheduled = false
@@ -498,8 +470,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     private var firedOnPress = false
     private(set) weak var hovered: Element?
     private weak var hoveredSegments: SegmentsLayer?
-    private weak var hoverHandler: Element?
-    private var lastHoverPoint: CGPoint = .zero
+    private let hoverHandler = LoomHoverHandler()
     private weak var scrubHover: Element?
     private var scrubHoverValue: Double?
     var dropSession: LoomDropSession?
@@ -708,7 +679,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     let themeListeners = LoomThemeListeners()
     private var pendingTheme: LoomTheme?
     private var tokenBase: LoomTheme?
-    private var appliedTokenState: Value?
+    private var tokens: LoomDocumentTokenState
     private var caretObserver: NSObjectProtocol?
     private var pendingThemeForced = false
     private var pendingThemeRebuilds = false
@@ -759,11 +730,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         CATransaction.commit()
     }
 
-    private var tokensSlot: String?
-
     private func applyTheme(_ requested: LoomTheme, force: Bool = false, rebuilds: Bool = false) {
-        appliedTokenState = tokensSlot.flatMap { runtime.value(of: $0) }
-        let next = requested.applyingDocumentTokens(runtime.document.meta, state: appliedTokenState)
+        tokens.read(from: runtime)
+        let next = requested.applyingDocumentTokens(runtime.document.meta, state: tokens.value)
         tokenBase = LoomTheme.usesDocumentTokens(runtime.document.meta) ? requested : nil
         let old = appliedTheme
         if let environment = runtime.environment as? ContextEnvironment {
@@ -1401,12 +1370,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         _ = LoomView.installScrollLibrary
         _ = LoomHaptics.installed
         _ = LoomView.installEffectsLibrary
-        let tokenSlot = document.meta["tokensState"]?.asString
-        let tokenState = tokenSlot.flatMap { slot in initialState[slot] ?? document.state.first { $0.name == slot }?.initial }
-        let tokenTheme = theme.applyingDocumentTokens(document.meta, state: tokenState)
+        let tokens = LoomDocumentTokenState(document: document, initialState: initialState)
+        let tokenTheme = theme.applyingDocumentTokens(document.meta, state: tokens.value)
         self.tokenBase = LoomTheme.usesDocumentTokens(document.meta) ? theme : nil
-        self.appliedTokenState = tokenState
-        self.tokensSlot = tokenSlot
+        self.tokens = tokens
         self.appliedTheme = tokenTheme
         self.images = images
         self.models = models
@@ -1673,20 +1640,18 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         renderer.space = LoomRasterSpace.of(window)
     }
 
-    private var liveResizing = false
-    private var resizedWidthDuringLiveResize = false
+    private var liveResize = LoomLiveResize()
     private var frameSizeUpdateRequiresForce = false
     public var onFrameSizeChange: ((_ previous: NSSize, _ current: NSSize) -> Void)?
     public var onLiveResize: ((LoomLiveResizeEvent) -> Void)?
-    public var isLiveResizing: Bool { liveResizing || inLiveResize || window?.inLiveResize == true }
+    public var isLiveResizing: Bool { liveResize.isRunning || inLiveResize || window?.inLiveResize == true }
 
     public override func viewWillStartLiveResize() {
         super.viewWillStartLiveResize()
-        liveResizing = true
+        liveResize.begin()
         renderer.liveResizing = true
-        resizedWidthDuringLiveResize = false
         layoutEngine.visibleResizeOnly = true
-        layoutEngine.resizeMargin = max(250, renderer.createMargin + 50)
+        layoutEngine.resizeMargin = LoomLiveResize.margin(createMargin: renderer.createMargin)
         textSystem.setLiveResizing(true)
         onLiveResize?(.began)
     }
@@ -1698,12 +1663,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     package func deferOffscreenRows() {
-        let scrolls = runtime.lazyForEaches.compactMap { fe -> ScrollLayer? in
-            var node = fe.layoutParent
-            while let e = node, e.kind != .scroll { node = e.layoutParent }
-            return node?.renderObject as? ScrollLayer
+        let rowsMayWait = LoomLiveResize.rowsMayWait(in: runtime.lazyForEaches) { scroll in
+            guard let layer = scroll.renderObject as? ScrollLayer else { return false }
+            return layer.glideTrack != nil || layer.revealFrom != nil || layer.activeTrail != nil || layer.hasResiduals
         }
-        if scrolls.allSatisfy({ $0.glideTrack == nil && $0.revealFrom == nil && $0.activeTrail == nil && !$0.hasResiduals }) {
+        if rowsMayWait {
             layoutEngine.visibleReflowOnly = true
         } else {
             settleOffscreenRows()
@@ -1718,24 +1682,24 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func endLiveResizeState(relayout: Bool) {
         layoutEngine.visibleReflowOnly = false
-        liveResizing = false
         renderer.liveResizing = false
         layoutEngine.visibleResizeOnly = false
         textSystem.setLiveResizing(false)
-        let hadDeferred = layoutEngine.takeDeferredResize()
-        if resizedWidthDuringLiveResize {
-            resizedWidthDuringLiveResize = false
-            textSystem.forgetWidths()
-            textSystem.dropSizedBoxes()
-            forgetWarmRanges()
-        }
-        guard relayout else { return }
-        if hadDeferred, committed {
-            update(force: true)
-        } else {
+        let end = liveResize.end(relayout: relayout, rowsWaited: layoutEngine.takeDeferredResize(), committed: committed)
+        if end.forgetsWidths { forgetTextWidths() }
+        switch end.followUp {
+        case .none: break
+        case .update: update(force: true)
+        case .refresh:
             if hasTooltips { syncTooltips() }
             schedulePrefetch()
         }
+    }
+
+    private func forgetTextWidths() {
+        textSystem.forgetWidths()
+        textSystem.dropSizedBoxes()
+        forgetWarmRanges()
     }
 
     public override func setFrameOrigin(_ newOrigin: NSPoint) {
@@ -1745,43 +1709,24 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     public override func setFrameSize(_ newSize: NSSize) {
         let previous = frame.size
-        if isLiveResizing {
+        let isLive = isLiveResizing
+        if isLive {
             layoutEngine.visibleResizeOnly = true
-            layoutEngine.resizeMargin = max(250, renderer.createMargin + 50)
+            layoutEngine.resizeMargin = LoomLiveResize.margin(createMargin: renderer.createMargin)
         }
-        if newSize.width != previous.width {
-            if isLiveResizing {
-                if !resizedWidthDuringLiveResize {
-                    resizedWidthDuringLiveResize = true
-                    textSystem.setLiveResizing(true)
-                }
-            } else if !keepsLayoutOnResize {
-                textSystem.forgetWidths()
-                textSystem.dropSizedBoxes()
-                forgetWarmRanges()
-            }
+        switch liveResize.resizeWidth(from: previous.width, to: newSize.width, isLive: isLive, keepsLayout: keepsLayoutOnResize) {
+        case .none: break
+        case .startResizing: textSystem.setLiveResizing(true)
+        case .forgetWidths: forgetTextWidths()
         }
         super.setFrameSize(newSize)
         if newSize != previous {
-            if renderer.screenWallpapers.count > 0 {
-                for e in renderer.screenWallpapers.allObjects {
-                    e.dirty.insert(.paint)
-                    e.uniformPaint = false
-                    var p: Element? = e
-                    while let x = p { x.touched = true; p = x.parent }
-                }
-            }
-            let meta = runtime.document.meta
-            if let slot = meta["widthState"]?.asString {
-                runtime.set(slot, .int(Int(newSize.width)))
-            }
-            if let slot = meta["heightState"]?.asString {
-                runtime.set(slot, .int(Int(newSize.height)))
-            }
-            frameSizeUpdateRequiresForce = frameSizeUpdateRequiresForce || !keepsLayoutOnResize || !committed
-            let passes = renderPasses
+            if renderer.screenWallpapers.count > 0 { LoomSizeChange.repaint(renderer.screenWallpapers.allObjects) }
+            LoomSizeChange.publish(newSize, to: runtime)
+            let change = LoomSizeChange(keepsLayout: keepsLayoutOnResize, committed: committed, passes: renderPasses)
+            if change.forcesUpdate { frameSizeUpdateRequiresForce = true }
             onFrameSizeChange?(previous, newSize)
-            if onFrameSizeChange == nil || renderPasses == passes {
+            if change.needsUpdate(hasHost: onFrameSizeChange != nil, passes: renderPasses) {
                 update(force: false)
             }
             frameSizeUpdateRequiresForce = false
@@ -1833,17 +1778,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     public func setSecretText(_ text: String?, for name: String) {
-        guard !name.isEmpty, textSystem.setSecretText(text, for: name) else { return }
-        var found = false
-        func mark(_ e: Element) {
-            guard e.kind == .text, e.style.secretText == name else { return }
-            e.textStamp = .max
-            pendingHostTextLayout[ObjectIdentifier(e)] = e
-            found = true
+        let isShown = LoomSecretText.change(name, in: runtime.root, stored: textSystem.setSecretText(text, for: name)) {
+            pendingHostTextLayout[ObjectIdentifier($0)] = $0
         }
-        mark(runtime.root)
-        runtime.root.forEachDescendant(mark)
-        if found { loomRuntimeNeedsFlush(runtime) }
+        if isShown { loomRuntimeNeedsFlush(runtime) }
     }
 
     public func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {
@@ -2033,7 +1971,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             updateContextInk(contextInk, force: force)
             return
         }
-        if !updating, let slot = tokensSlot, runtime.value(of: slot) != appliedTokenState {
+        if !updating, tokens.isStale(in: runtime) {
             applyTheme(tokenBase ?? appliedTheme)
         }
         let first = !committed
@@ -2079,12 +2017,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if let held = heldUpdate {
             heldUpdate = nil
             var merged = held
-            merged.changed += result.changed
-            merged.removed += result.removed
-            merged.lazyRowMoves += result.lazyRowMoves
-            merged.needsLayout = merged.needsLayout || result.needsLayout
-            merged.animation = max(merged.animation, result.animation)
-            merged.animationCurve = result.animationCurve ?? merged.animationCurve
+            merged.merge(result)
             result = merged
         }
         if runtime.mergeLazyRowRemovals(into: &result.removed) { result.needsLayout = true }
@@ -2092,8 +2025,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             revealsHeldLayouts = false
             result.needsLayout = true
         }
-        let textsAlone = result.needsLayout && !force && !offMainShaping && pendingHostTextLayout.isEmpty && result.removed.isEmpty
-            && result.changed.contains { $0.textPaint && $0.dirty.contains(.paint) }
+        let textsAlone = !force && !offMainShaping && pendingHostTextLayout.isEmpty && result.repaintsText
         if !pendingHostTextLayout.isEmpty {
             for e in pendingHostTextLayout.values {
                 e.invalidateLayout()
@@ -2116,11 +2048,12 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         let movedRows = Set(result.lazyRowMoves.compactMap { $0.row.map(ObjectIdentifier.init) })
         let listMoves = captureListMoves(result.lazyRowMoves)
         layoutEngine.rowsResized = false
-        let resizesRootAlone = contentResized && committed && !requestedForce && !renderer.rescaling && !result.needsLayout && result.changed.isEmpty && removed.isEmpty && result.lazyRowMoves.isEmpty
-            && !insetsChanged && pins.isEmpty && motion.isEmpty && reorderAnimation == nil && curve == nil && !runtime.hasGeometryBindings
+        let scope = LoomUpdateScope(isForced: force, isResized: contentResized, insetsChanged: insetsChanged)
+        let resizesRootAlone = scope.onlyResizes && committed && !requestedForce && !renderer.rescaling && result.isEmpty
+            && pins.isEmpty && motion.isEmpty && reorderAnimation == nil && curve == nil && !runtime.hasGeometryBindings
             && !layoutEngine.hasDeferredResize && renderer.presentations.isEmpty && renderer.screenWallpapers.count == 0
             && natives.values.allSatisfy { $0.view.autoresizingMask.isEmpty || $0.view.superview?.autoresizesSubviews == false }
-        if result.needsLayout || force || insetsChanged || contentResized {
+        if scope.laysOut(result) {
             if textsAlone || resizesRootAlone { layoutEngine.recordMoves() }
             realizeRevealedRows()
             if committed, !force, !contentResized, reorderAnimation == nil, result.animation == 0, motion.isEmpty { removed += releaseOutdatedRows() }
@@ -2141,13 +2074,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 passes += 1
                 let again = flushRuntime()
                 scheduled = runtime.hasPendingChanges
-                result.changed += again.changed
-                result.removed += again.removed
+                result.merge(again)
                 removed += again.removed
-                result.lazyRowMoves += again.lazyRowMoves
-                result.needsLayout = result.needsLayout || again.needsLayout
-                result.animation = max(result.animation, again.animation)
-                result.animationCurve = again.animationCurve ?? result.animationCurve
                 if again.needsLayout {
                     layoutShapingInParallel(CGSize(width: size.width, height: size.height))
                     applyPins(pins, keep: true, excluding: movedRows)
@@ -2178,10 +2106,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             renderer.contentResiduals.removeAll(keepingCapacity: true)
         }
         let t2 = CACurrentMediaTime()
-        let recounted = counts.contains { $0.0.rowCount != $0.1 }
-        let structural = !force && (!result.removed.isEmpty || layoutEngine.rowsResized || recounted || result.changed.contains { $0.dirty.contains(.children) })
-        let grew = fieldHeightsChanged() && !force
-        let animation = renderer.suppressesLayoutAnimations ? 0 : reorderAnimation ?? (result.animation > 0 ? result.animation : (structural || grew ? structuralAnimation : 0))
+        let change = LoomUpdateChange(result, isForced: force, rowsChanged: layoutEngine.rowsResized || counts.contains { $0.0.rowCount != $0.1 }, fieldsChanged: fieldHeightsChanged(),
+                                      holdsStill: renderer.suppressesLayoutAnimations, requested: reorderAnimation, structuralDuration: structuralAnimation)
+        let structural = change.isStructural, animation = change.duration
         let crossfades = animation > 0 && tracksListMoveRows && reorder == nil ? listMoveCrossfades(listMoves) : []
         retireListMoveNatives(crossfades)
         let liftsMoves = animation > 0 && !crossfadesListMoves && listMoveBackdrop != nil && !result.lazyRowMoves.isEmpty
@@ -2189,22 +2116,17 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if !natives.isEmpty { LoomLayerTransaction.joinRunLoopCommit() }
         if groupsControls { CATransaction.begin() }
         renderer.slideCurve = renderer.suppressesLayoutAnimations ? nil : curve
-        for r in resumes { renderer.setPinOffset(ObjectIdentifier(r.scroll), resumeTarget(r)) }
+        for r in resumes { renderer.setPinOffset(ObjectIdentifier(r.scroll), r.paused.destination) }
         let textsPlaced = moved != nil && !insetsChanged && !contentResized && !layoutEngine.hasDeferredResize
+        let drawing = LoomUpdateDrawing(scope: scope, change: change, needsLayout: result.needsLayout, removesRows: !removed.isEmpty, hasCurve: curve != nil)
         if let resizedContainers {
             renderer.resizeRoot(contentFrame)
             settleMotionMarks(resizedContainers)
             for e in resizedContainers { e.touched = false }
-        } else if force || contentResized || (result.needsLayout && !textsPlaced) || insetsChanged || !removed.isEmpty || structural || grew || animation > 0 || curve != nil
-            || !renderer.renderMotion(result.changed, root: runtime.root, moved: textsPlaced ? moved : nil) {
+        } else if drawing.walksTree(textsPlaced: textsPlaced) || !renderer.renderMotion(result.changed, root: runtime.root, moved: textsPlaced ? moved : nil) {
             #if DEBUG || LOOM_DIAGNOSTICS
             if let trace = runtime.diagnostics?.onRender {
-                if force { trace("initial or forced") }
-                if contentResized || insetsChanged { trace("viewport") }
-                if result.needsLayout { trace("layout invalidation") }
-                if structural || !removed.isEmpty || grew { trace("structure") }
-                if animation > 0 || curve != nil { trace("animation") }
-                if !result.changed.isEmpty { trace("element changes") }
+                for reason in drawing.reasons(changesElements: !result.changed.isEmpty) { trace(reason.rawValue) }
             }
             #endif
             renderer.holdsRowPlacement = (heldPositionMoved && !heldScrollsMoveRows) || suppressesRowMotion
@@ -2614,10 +2536,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if !scrollRaisedViews.isEmpty { placeScrollRaisedViews(&placedContainers) }
         syncNativeMotion()
         if !mediaContainers.isEmpty {
-            for (id, c) in mediaContainers where !placedContainers.contains(id) && c.document.subviews.isEmpty {
-                c.removeFromSuperview()
-                mediaContainers[id] = nil
-            }
+            let unused = mediaContainers.close(outside: placedContainers) { $0.document.subviews.isEmpty }
+            for container in unused { container.removeFromSuperview() }
         }
         if !reusableMedia.isEmpty {
             for (_, list) in reusableMedia {
@@ -3341,16 +3261,16 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     private func enforceLimit(_ e: Element, _ field: NSTextField) -> Bool {
-        let limit = e.style.limit, text = field.stringValue
-        guard limit > 0, text.count > limit, let editor = field.currentEditor() as? NSTextView else { return true }
-        guard !editor.hasMarkedText() else { return false }
-        let excess = text.count - max(limit, e.style.secretField.isEmpty ? e.style.text.count : 0)
-        guard excess > 0 else { return true }
-        let caret = editor.selectedRange().location
-        let head = String((text as NSString).substring(to: caret).dropLast(excess))
-        field.stringValue = head + (text as NSString).substring(from: caret)
-        editor.setSelectedRange(NSRange(location: head.utf16.count, length: 0))
-        return true
+        let text = field.stringValue
+        guard LoomFieldLimit.isExceeded(by: text, in: e), let editor = field.currentEditor() as? NSTextView else { return true }
+        switch LoomFieldLimit(text, in: e, composing: editor.hasMarkedText(), caret: editor.selectedRange().location) {
+        case .keep: return true
+        case .wait: return false
+        case let .cut(text, caret):
+            field.stringValue = text
+            editor.setSelectedRange(NSRange(location: caret, length: 0))
+            return true
+        }
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -3517,24 +3437,16 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     var pointerCensus: PointerCensus { runtime.pointerCensus }
 
-    private func pressTarget(_ e: Element) -> (CALayer, Float)? {
-        if let l = e.renderObject as? CALayer { return (l, Float(e.style.opacity)) }
-        return nil
-    }
-
     struct ToggleDrag {
         weak var element: Element?
-        let start: CGPoint
-        let initial: Bool
-        let asked: Bool?
-        var dragged = false
+        var motion: LoomToggleDrag
     }
 
     private func liftToggle(at p: CGPoint) {
         guard let (t, _) = hit(runtime.root, p, { $0.kind == .toggle && !$0.style.disabled }), let l = t.renderObject as? ToggleLayer else { return }
         l.setLifted(true)
         liftedToggle = l
-        toggleDrag = ToggleDrag(element: t, start: p, initial: l.isOn, asked: l.isOn == (t.style.value != 0) ? nil : l.isOn)
+        toggleDrag = ToggleDrag(element: t, motion: LoomToggleDrag(at: p, shown: l.isOn, value: t.style.value != 0))
         installToggleEscape()
     }
 
@@ -3548,17 +3460,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func dragToggle(to p: CGPoint) -> Bool {
         guard var d = toggleDrag, let l = liftedToggle else { return false }
-        let dx = (p.x - d.start.x) * (d.element?.style.flipsForRightToLeft == true ? -1 : 1)
-        d.dragged = d.dragged || hypot(dx, p.y - d.start.y) >= 3
+        let dragged = d.motion.move(to: p, unit: l.unit, mirrored: d.element?.style.flipsForRightToLeft == true)
         toggleDrag = d
-        guard d.dragged else { return true }
-        let travel = max(l.travel, 0.001)
-        let position = (d.initial ? 1 : 0) + dx / travel
-        let snapped = position == 0.5 ? d.initial : position > 0.5
-        let displacement = (position - (snapped ? 1 : 0)) * travel
-        let limit = 3 * l.unit
-        l.setDragOffset(limit > 0 ? displacement / (abs(displacement) + limit) * limit : 0)
-        if snapped != l.isOn { l.move(to: snapped, animated: true) }
+        guard dragged else { return true }
+        l.setDragOffset(d.motion.offset)
+        if d.motion.side != l.isOn { l.move(to: d.motion.side, animated: true) }
         return true
     }
 
@@ -3658,30 +3564,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func updateHoverHandler(_ p: CGPoint?, scrolled scroll: Element? = nil) {
         let found = p.flatMap { hit(runtime.root, $0, { $0.style.onHover != nil && !$0.style.disabled }) }
-        let e = found?.0
-        guard hoverHandler !== e else {
-            if let e, let local = found?.1, e.style.hoverPoint, scroll == nil || local != lastHoverPoint, let action = e.style.onHover {
-                runtime.perform(action: action, on: e, arguments: hoverArguments(e, true, local))
-            }
-            return
-        }
-        if let old = hoverHandler, let action = old.style.onHover {
-            hoverHandler = scroll == nil ? e : nil
-            runtime.perform(action: action, on: old, arguments: hoverArguments(old, false, p.map { hoverLocal(old, $0) }))
-            if let scroll {
-                if hoverHandler == nil { refreshHover(scrolled: scroll) }
-                return
-            }
-        } else {
-            hoverHandler = e
-        }
-        if let e = e, let action = e.style.onHover { runtime.perform(action: action, on: e, arguments: hoverArguments(e, true, found?.1)) }
-    }
-
-    private func hoverArguments(_ e: Element, _ hovering: Bool, _ local: CGPoint?) -> [Value] {
-        guard e.style.hoverPoint else { return [.bool(hovering)] }
-        if let local { lastHoverPoint = local }
-        return [.bool(hovering), .double(Double(lastHoverPoint.x)), .double(Double(lastHoverPoint.y))]
+        hoverHandler.update(found.map { ($0.0, $0.1) }, cause: scroll == nil ? .move : .content, leavingAt: { old in p.map { hoverLocal(old, $0) } },
+                            perform: { runtime.perform(action: $0, on: $1, arguments: $2) }, searchAgain: { if let scroll { refreshHover(scrolled: scroll) } })
     }
 
     private func hoverLocal(_ e: Element, _ p: CGPoint) -> CGPoint {
@@ -3702,52 +3586,47 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func setPressed(_ e: Element?, _ on: Bool) {
         if !on { endRipple() }
-        guard let e = e, e.kind != .toggle, e.kind != .slider else { return }
+        guard let e, LoomPressFeedback.applies(to: e) else { return }
         if (renderer.pressTarget === e) != on {
             renderer.pressTarget = on ? e : nil
             if renderer.statefulTargets.contains(e) { renderer.applyStateContent(e) }
         }
-        let colored = e.style.pressColor != nil || e.style.hoverColor != nil || e.defaultHoverFeedback
-        if colored { applyStateBackground(e, pressed: on) }
-        if LoomGlassTouch.target(e) != nil { return }
-        if e.style.pressScale != 1 {
-            if on && !Self.allowsPressScaling { return }
-            if scalesHostLayerOnPress, let layer {
-                LoomView.pressScale(layer, e.style.pressScale, on, hostBackingScale: renderer.scale)
-                return
-            }
-            if let l = e.renderObject as? CALayer {
-                if LoomView.pressScale(l, e.style.pressScale, on) { followPress(of: e, layer: l) }
-                if !renderer.liveGlassGroups.isEmpty { renderer.pressGlassGroups(l, scale: e.style.pressScale, on: on) }
-                return
+        let recolors = LoomPressFeedback.recolors(e, byDefault: e.defaultHoverFeedback)
+        if recolors { applyStateBackground(e, pressed: on) }
+        switch LoomPressFeedback.answer(to: e, pressed: on, recolored: recolors, hasDefaultFeedback: e.defaultFeedback,
+                                        allowsScaling: Self.allowsPressScaling, host: scalesHostLayerOnPress ? layer : nil) {
+        case .none:
+            break
+        case let .scaleHost(host):
+            LoomView.pressScale(host, e.style.pressScale, on, hostBackingScale: renderer.scale)
+        case let .scale(l):
+            pressScale(e, on: on)
+            if !renderer.liveGlassGroups.isEmpty { renderer.pressGlassGroups(l, scale: e.style.pressScale, on: on) }
+        case .dim:
+            LoomPressFeedback.dim(e, pressed: on) { (l: CALayer, opacity: Float, duration: Double) in
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(duration)
+                l.opacity = opacity
+                CATransaction.commit()
             }
         }
-        if colored || e.defaultFeedback || e.style.ripple != nil || e.style.pressOpacity >= 1 { return }
-        let dim = Float(e.style.pressOpacity)
-        guard let (l, base) = pressTarget(e) else {
-            for c in e.children { setPressedChildren(c, on) }
-            return
-        }
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(on ? 0.05 : 0.2)
-        l.opacity = on ? base * dim : base
-        CATransaction.commit()
     }
 
     private func beginGlassPress(_ e: Element, _ p: CGPoint) {
         endGlassPress(animated: false)
-        guard !e.style.disabled else { return }
-        guard let g = LoomGlassTouch.target(e) else {
+        switch LoomGlassTouchPlan.answer(to: e) {
+        case .nobody:
+            return
+        case .outside:
             guard let externalGlassPress else { return }
             let touch = LoomGlassTouch(element: e, start: p, external: externalGlassPress)
             if touch.update(p, tracking: true, animated: true) { glassPress = touch }
-            return
+        case let .glass(glass):
+            let touch = LoomGlassTouch(element: glass, start: p)
+            touch.view = self
+            glassPress = touch
+            touch.update(p, tracking: true, animated: true)
         }
-        guard !g.style.disabled else { return }
-        let touch = LoomGlassTouch(element: g, start: p)
-        touch.view = self
-        glassPress = touch
-        touch.update(p, tracking: true, animated: true)
     }
 
     func endGlassPress(animated: Bool) {
@@ -3818,42 +3697,20 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     @discardableResult
     static func pressScale(_ l: CALayer, _ scale: CGFloat, _ on: Bool, hostBackingScale: CGFloat? = nil) -> Bool {
-        let current = l.animation(forKey: pressScaleKey)
-        let down = current.map { !$0.isRemovedOnCompletion } ?? false
-        if on == down || (!on && current == nil) { return false }
+        let isDown = l.animation(forKey: pressScaleKey)?.isRemovedOnCompletion == false
+        guard let change = LoomPressScale(scale, pressed: on, isDown: isDown) else { return false }
         if l.edgeAntialiasingMask != [] { l.edgeAntialiasingMask = [] }
         let a = pressSpring(keyPath: hostBackingScale == nil ? "transform.scale" : "transform", on: on)
-        let from = on ? 1 : scale
-        let to = on ? scale : 1
         if let hostBackingScale {
-            let center = CGPoint(
-                x: floor(l.bounds.width * hostBackingScale / 2) / hostBackingScale - l.bounds.width * l.anchorPoint.x,
-                y: floor(l.bounds.height * hostBackingScale / 2) / hostBackingScale - l.bounds.height * l.anchorPoint.y
-            )
-            func transform(_ scale: CGFloat) -> NSValue {
-                NSValue(caTransform3D: CATransform3DMakeAffineTransform(CGAffineTransform(
-                    a: scale, b: 0, c: 0, d: scale, tx: center.x * (1 - scale), ty: center.y * (1 - scale)
-                )))
-            }
-            a.fromValue = transform(from)
-            a.toValue = transform(to)
+            let transforms = change.transforms(size: l.bounds.size, anchor: l.anchorPoint, backingScale: hostBackingScale)
+            a.fromValue = NSValue(caTransform3D: CATransform3D(transforms.from))
+            a.toValue = NSValue(caTransform3D: CATransform3D(transforms.to))
         } else {
-            a.fromValue = from
-            a.toValue = to
+            a.fromValue = change.from
+            a.toValue = change.to
         }
         l.add(a, forKey: pressScaleKey)
         return true
-    }
-
-    private func setPressedChildren(_ e: Element, _ on: Bool) {
-        if let l = e.renderObject as? CALayer {
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(on ? 0.05 : 0.2)
-            l.opacity = on ? Float(e.style.opacity) * 0.6 : Float(e.style.opacity)
-            CATransaction.commit()
-            return
-        }
-        for c in e.children { setPressedChildren(c, on) }
     }
 
     public internal(set) var menuEvent: NSEvent?
@@ -4373,8 +4230,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         dragging = nil
         sliderTrack = nil
-        let toggleDragged = toggleDrag?.dragged == true ? liftedToggle : nil
-        let askedSide = toggleDrag?.asked
+        let toggleMotion = toggleDrag?.motion
+        let toggleDragged = toggleMotion?.isDragged == true ? liftedToggle : nil
         let draggedToggle = toggleDragged == nil ? nil : toggleDrag?.element
         let clickedToggle = toggleDragged == nil ? toggleDrag?.element : nil
         dropToggle()
@@ -4433,8 +4290,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         firedOnPress = false
         guard activatesOnRelease else { return }
         let disabledButton = e.kind == .button && e.style.disabled
-        if let l = toggleDragged, let t = draggedToggle, t.renderObject === l, e === t || t.isDescendant(of: e) {
-            if !disabledButton, l.isOn != askedSide ?? (t.style.value != 0) {
+        if let toggleMotion, let l = toggleDragged, let t = draggedToggle, t.renderObject === l, e === t || t.isDescendant(of: e) {
+            if !disabledButton, toggleMotion.turns(to: l.isOn, from: t.style.value != 0) {
                 activate(e, directInput: true, turning: l.isOn)
                 updateNow()
             }
@@ -5003,7 +4860,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             installMediaScrollOverlay()
         }
     }
-    var mediaContainers: [ObjectIdentifier: LoomMediaScrollContainer] = [:]
+    var mediaContainers = LoomMediaContainers<LoomMediaScrollContainer>()
     public var renderMargins: (create: CGFloat, keep: CGFloat) {
         get { (renderer.createMargin, renderer.keepMargin) }
         set {
@@ -5150,8 +5007,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
     }
 
-    private var heldPosition: LoomScrollPosition?
-    private var heldIndex: Int?
+    private var heldPosition: LoomHeldRow?
     private var heldPositionMoved = false
 
     public func scrollPosition() -> LoomScrollPosition? {
@@ -5181,8 +5037,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         #if DEBUG
         if LoomView.anchorLog { NSLog("loom.anchor hold %@ offset %.1f", position.map { "\($0)" } ?? "release", firstScroll()?.scrollOffset.y ?? -1) }
         #endif
-        heldPosition = position
-        heldIndex = nil
+        heldPosition = position.map { LoomHeldRow(key: $0.key, offset: $0.offset) }
         guard updateImmediately, position != nil, committed else { return }
         update(force: false)
     }
@@ -5190,7 +5045,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     public func setScrollPosition(_ position: LoomScrollPosition?, in scroll: Element, updateImmediately: Bool = true) {
         let key = ObjectIdentifier(scroll)
         if let position {
-            heldScrolls[key] = HeldScroll(scroll: scroll, position: position, index: nil)
+            heldScrolls[key] = HeldScroll(scroll: scroll, row: LoomHeldRow(key: position.key, offset: position.offset))
         } else {
             heldScrolls[key] = nil
         }
@@ -5206,7 +5061,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     public func anchorNextUpdate(_ position: LoomScrollPosition, in scroll: Element) {
-        heldScrolls[ObjectIdentifier(scroll)] = HeldScroll(scroll: scroll, position: position, index: nil, movesRows: true)
+        heldScrolls[ObjectIdentifier(scroll)] = HeldScroll(scroll: scroll, row: LoomHeldRow(key: position.key, offset: position.offset), movesRows: true)
     }
 
     private var heldScrollsMoveRows: Bool {
@@ -5229,20 +5084,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func releaseHeldPosition() {
         heldPosition = nil
-        heldIndex = nil
     }
 
     private func rebaseHeldPosition() {
-        guard let p = heldPosition, let s = firstScroll() else { return }
-        for fe in runtime.lazyForEaches {
-            guard let (sc, top) = verticalListTop(fe), sc === s, let i = heldIndex, i < fe.rowOffsets.count, let r = fe.lazyRows?[i], runtime.rowKey(of: r) == p.key else { continue }
-            let y = top + fe.rowOffsets[i]
-            if abs(y - s.scrollOffset.y - p.offset) > 0.01 {
-                var held: LoomScrollPosition? = LoomScrollPosition(key: p.key, offset: y - s.scrollOffset.y)
-                swap(&held, &heldPosition)
-            }
-            return
-        }
+        guard let held = heldPosition, let s = firstScroll(), let offset = held.settledOffset(in: s, of: runtime) else { return }
+        heldPosition?.offset = offset
     }
 
     private func rebaseHeldScrolls() {
@@ -5251,31 +5097,18 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 heldScrolls[key] = nil
                 continue
             }
-            for fe in runtime.lazyForEaches {
-                guard let (sc, top) = verticalListTop(fe), sc === s, let i = held.index, i < fe.rowOffsets.count, let r = fe.lazyRows?[i], runtime.rowKey(of: r) == held.position.key else { continue }
-                let y = top + fe.rowOffsets[i]
-                if abs(y - s.scrollOffset.y - held.position.offset) > 0.01 {
-                    heldScrolls[key]?.position = LoomScrollPosition(key: held.position.key, offset: y - s.scrollOffset.y)
-                }
-                break
-            }
+            if let offset = held.row.settledOffset(in: s, of: runtime) { heldScrolls[key]?.row.offset = offset }
         }
     }
 
     @discardableResult
     private func applyHeldPosition() -> Bool {
         var applied = false
-        if let p = heldPosition, let s = firstScroll() {
-            for fe in runtime.lazyForEaches {
-                guard let (sc, top) = verticalListTop(fe), sc === s, let i = runtime.lazyIndex(of: p.key, in: fe, hint: heldIndex), i < fe.rowOffsets.count else { continue }
-                heldIndex = i
-                let y = top + fe.rowOffsets[i]
-                let target = min(max(0, y - p.offset), s.maxScrollOffset)
-                if target != s.scrollOffset.y {
-                    setAnchoredOffset(s, target)
-                    applied = true
-                }
-                break
+        if let held = heldPosition, let s = firstScroll(), let place = held.place(in: s, of: runtime) {
+            heldPosition?.index = place.index
+            if let target = place.target {
+                setAnchoredOffset(s, target)
+                applied = true
             }
         }
         if !heldScrolls.isEmpty, applyHeldScrolls() { applied = true }
@@ -5290,16 +5123,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 heldScrolls[key] = nil
                 continue
             }
-            for fe in runtime.lazyForEaches {
-                guard let (sc, top) = verticalListTop(fe), sc === s, let i = runtime.lazyIndex(of: held.position.key, in: fe, hint: held.index), i < fe.rowOffsets.count else { continue }
-                heldScrolls[key]?.index = i
-                let y = top + fe.rowOffsets[i]
-                let target = min(max(0, y - held.position.offset), s.maxScrollOffset)
-                if target != s.scrollOffset.y {
-                    setAnchoredOffset(s, target)
-                    applied = true
-                }
-                break
+            guard let place = held.row.place(in: s, of: runtime) else { continue }
+            heldScrolls[key]?.row.index = place.index
+            if let target = place.target {
+                setAnchoredOffset(s, target)
+                applied = true
             }
         }
         return applied
@@ -5554,26 +5382,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func setAnchoredOffset(_ s: Element, _ y: CGFloat) {
         traceGlideShift(s, y - s.scrollOffset.y, source: heldPosition != nil ? "held" : "anchor")
-        s.scrollOffset.y = y
-        s.sticksToBottom = y >= s.maxScrollOffset - 0.5
+        s.settleScroll(at: y)
         var p: Element? = s
         while let x = p { x.touched = true; p = x.parent }
         onScroll?(s)
         if documentLiveScroll === s { reportLiveScrollStep(s, now: false) }
-    }
-
-    private func touchRows(in s: Element) {
-        func tops(_ e: Element) {
-            e.touched = true
-            guard e.renderObject == nil else { return }
-            for c in e.children { tops(c) }
-        }
-        for fe in runtime.lazyForEaches {
-            guard let (sc, _) = verticalListTop(fe), sc === s else { continue }
-            for row in fe.children { tops(row) }
-            var p: Element? = fe
-            while let x = p, x !== s { x.touched = true; p = x.parent }
-        }
     }
 
     private func scrollOffsetsBeforeSettle() -> [(Element, CGFloat)] {
@@ -5590,7 +5403,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 let d = s.scrollOffset.y - y
                 traceGlideShift(s, d, source: "settle")
                 renderer.addRowShift(ObjectIdentifier(s), d)
-                touchRows(in: s)
+                s.touchRows(of: runtime.lazyForEaches)
                 if let l = s.renderObject as? ScrollLayer {
                     if l.activeTrail != nil { l.shiftTrail(d); trailMoved = true }
                     if let from = l.revealFrom { l.revealFrom = CGPoint(x: from.x, y: from.y + d); trailMoved = true }
@@ -5605,62 +5418,46 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         return any
     }
 
-    private struct Resume {
-        let scroll: Element
-        let layer: ScrollLayer
-        let navigation: ScrollLayer.Navigation
-        let from: CGFloat
-    }
+    private typealias Resume = (scroll: Element, layer: ScrollLayer, paused: LoomPausedScroll)
 
     private func suspendNavigations() -> [Resume] {
         guard !renderer.scrolls.isEmpty else { return [] }
         var out: [Resume] = []
         for (_, s) in renderer.scrolls where s.kind == .scroll {
             guard let l = s.renderObject as? ScrollLayer, let n = l.activeNavigation else { continue }
-            let exact = s.scrollOffset.y + l.residualOffsetY()
-            let presented = min(max(0, exact), s.maxScrollOffset)
+            let caught = LoomCaughtScroll(s, residual: l.residualOffsetY())
             l.cancelReveal()
             l.dropResiduals()
-            s.scrollOffset.y = presented
-            s.sticksToBottom = presented >= s.maxScrollOffset - 0.5
+            s.settleScroll(at: caught.offset)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             l.apply(offset: s.scrollOffset, contentSize: s.contentSize)
             CATransaction.commit()
-            if abs(exact - presented) > 0.01 {
-                l.addResidual(y: presented - exact, curve: Renderer.compensationCurve, offset: presented)
-            }
+            if let overshoot = caught.overshoot { l.addResidual(y: overshoot, curve: Renderer.compensationCurve, offset: caught.offset) }
             var p: Element? = s
             while let x = p { x.touched = true; p = x.parent }
-            out.append(Resume(scroll: s, layer: l, navigation: n, from: presented))
+            out.append((s, l, LoomPausedScroll(s, endsAtBottom: n.bottom, target: n.target, end: n.end)))
         }
         return out
     }
 
-    private func resumeTarget(_ r: Resume) -> CGFloat {
-        let s = r.scroll
-        return r.navigation.bottom ? s.maxScrollOffset : min(max(0, r.navigation.target + (s.scrollOffset.y - r.from)), s.maxScrollOffset)
-    }
-
     private func resumeNavigations(_ resumes: [Resume]) {
-        for r in resumes {
-            let s = r.scroll, l = r.layer
-            let remaining = r.navigation.end - l.localTime
-            let target = resumeTarget(r)
-            guard abs(target - s.scrollOffset.y) > 0.01 else {
-                s.sticksToBottom = r.navigation.bottom || s.scrollOffset.y >= s.maxScrollOffset - 0.5
-                continue
-            }
-            let old = s.scrollOffset.y
-            let p0 = l.content.position.y
-            let animates = remaining > 0.001
-            if animates { l.extendTrail(old, target, until: r.navigation.end + 0.05) }
+        func navigate(_ s: Element, to target: CGFloat) {
             resumingNavigation = true
-            navigateScroll(s, by: target - old)
+            navigateScroll(s, by: target - s.scrollOffset.y)
             resumingNavigation = false
-            guard animates else { continue }
-            installScrollFlight(l, bottom: r.navigation.bottom, target: s.scrollOffset.y, from: p0, to: -target,
-                                duration: remaining, timing: .named("easeOut"), deadline: r.navigation.end)
+        }
+        for (s, l, paused) in resumes {
+            switch paused.next(at: l.localTime) {
+            case .stay: paused.settle()
+            case let .jump(target): navigate(s, to: target)
+            case let .fly(target, duration):
+                let from = l.content.position.y
+                l.extendTrail(s.scrollOffset.y, target, until: paused.end + LoomScrollNavigationPlan.trailPadding)
+                navigate(s, to: target)
+                installScrollFlight(l, bottom: paused.endsAtBottom, target: s.scrollOffset.y, from: from, to: -target,
+                                    duration: duration, timing: .named("easeOut"), deadline: paused.end)
+            }
         }
     }
 
@@ -5675,7 +5472,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 renderer.contentResiduals[id] = d
             } else {
                 renderer.setRowShift(id, d)
-                touchRows(in: s)
+                s.touchRows(of: runtime.lazyForEaches)
                 if let l = s.renderObject as? ScrollLayer {
                     l.shiftTrail(d)
                     if let from = l.revealFrom { l.revealFrom = CGPoint(x: from.x, y: from.y + d) }
@@ -5726,12 +5523,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             }
             if keepAnchors(anchors) { prefetchNear = true }
             if applyPins(pins) { prefetchNear = true }
-            if let alignment {
-                let target = alignment.target(in: self).offset
-                if target != alignment.scroll.scrollOffset.y {
-                    setAnchoredOffset(alignment.scroll, target)
-                    prefetchNear = true
-                }
+            if let alignment, let target = alignment.nextOffset {
+                setAnchoredOffset(alignment.scroll, target)
+                prefetchNear = true
             }
             if applyHeldPosition() { prefetchNear = true }
             if prefetch {
@@ -5979,11 +5773,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     public func scroll(_ e: Element, byX dx: CGFloat) {
-        let maxX = max(0, e.contentSize.width - e.frame.width)
-        let x = min(max(0, e.scrollOffset.x + dx), maxX)
-        guard x != e.scrollOffset.x else { return }
-        e.scrollOffset.x = x
-        applyScroll(e)
+        if e.moveStrip(by: dx) { applyScroll(e) }
     }
 
     public func scroll(_ e: Element, by dy: CGFloat) {
@@ -6003,33 +5793,24 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     func moveScroll(_ e: Element, by dy: CGFloat) {
-        let maxY = max(0, e.contentSize.height - e.frame.height)
-        let y = min(max(0, e.scrollOffset.y + dy), maxY)
-        guard y != e.scrollOffset.y else { return }
-        e.scrollOffset.y = y
-        e.sticksToBottom = y >= maxY - 0.5
-        applyScroll(e)
+        if e.moveScroll(by: dy) { applyScroll(e) }
     }
 
     public func scrollByUser(_ e: Element, by dy: CGFloat) {
         cancelPendingMinimalReveal()
         releaseHeldPositionForNavigation(e)
-        var frozen = false
-        if let l = e.renderObject as? ScrollLayer, l.hasResiduals || l.revealFrom != nil || l.glideTrack != nil {
-            let exact = e.scrollOffset.y + l.residualOffsetY()
-            let presented = min(max(0, exact), e.maxScrollOffset)
-            l.cancelReveal()
-            l.dropResiduals()
-            e.scrollOffset.y = presented
-            if abs(exact - presented) > 0.01 {
-                l.addResidual(y: presented - exact, curve: LoomCurve(kind: .timing("easeOut"), duration: 0.2, delay: 0), offset: presented)
-            }
-            frozen = true
+        guard let l = e.renderObject as? ScrollLayer, l.hasResiduals || l.revealFrom != nil || l.glideTrack != nil else {
+            moveScroll(e, by: dy)
+            return
         }
-        let before = e.scrollOffset.y
+        let caught = LoomCaughtScroll(e, residual: l.residualOffsetY())
+        l.cancelReveal()
+        l.dropResiduals()
+        e.scrollOffset.y = caught.offset
+        if let overshoot = caught.overshoot { l.addResidual(y: overshoot, curve: Renderer.compensationCurve, offset: caught.offset) }
         moveScroll(e, by: dy)
-        if frozen && e.scrollOffset.y == before {
-            e.sticksToBottom = before >= e.maxScrollOffset - 0.5
+        if e.scrollOffset.y == caught.offset {
+            e.settleScroll(at: caught.offset)
             applyScroll(e)
         }
     }
@@ -6169,7 +5950,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             compensated = compensateSettle(offsets, removed: &removed, only: e.kind == .scroll ? e : nil)
             runtime.mergeLazyRowRemovals(into: &removed)
             if let alignment = minimalRevealAlignment, alignment.scroll === e, let layer = e.renderObject as? ScrollLayer, let start = alignment.animationStart() {
-                if alignment.target(in: self).canAnimate {
+                if alignment.target.canAnimate {
                     if !start.near { layer.dropResiduals() }
                     layer.revealFrom = CGPoint(x: e.scrollOffset.x, y: start.offset)
                     layer.revealTarget = e.scrollOffset.y
@@ -6498,7 +6279,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             cancelActionsUnlessReattached()
             if runtime.trust < .app { runtime.cancelPendingAwaits() }
             endLiveResizeState(relayout: false)
-        } else if !inLiveResize, liveResizing || resizedWidthDuringLiveResize || layoutEngine.visibleResizeOnly {
+        } else if liveResize.isLeftOver(inLiveResize: inLiveResize, visibleResizeOnly: layoutEngine.visibleResizeOnly) {
             endLiveResizeState(relayout: true)
         }
         for plugin in plugins { plugin.windowChanged(self) }
@@ -6745,86 +6526,23 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
 extension ChartLegendLayer: ChartLegendPressTarget {}
 
-final class LoomControlTimeline {
+extension LoomControlTimeline {
     static var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-
-    private var core: LoomControlKeyframeTimeline
-    weak var control: LoomNativeAnimatedControl?
-
-    var keyframes: LoomKeyframes { core.keyframes }
-    var finished: Bool { core.finished }
-
-    init(_ k: LoomKeyframes, start: CFTimeInterval) {
-        core = LoomControlKeyframeTimeline(k, start: start)
-    }
-
-    func values(at u: Double) -> [String: Double] {
-        core.values(at: u)
-    }
-
-    func redeliver() {
-        core.redeliver()
-    }
-
-    func step(at now: CFTimeInterval, reduced: Bool) -> LoomControlKeyframeStep {
-        core.step(at: now, reduced: reduced)
-    }
 }
 
 extension LoomView: LoomTextHitHost {}
 
-extension LoomView {
-    var animationLocalTime: CFTimeInterval {
-        layer.map { $0.convertTime(CACurrentMediaTime(), from: nil) } ?? CACurrentMediaTime()
-    }
+extension LoomView: LoomControlTimelineHost {
+    var reducesControlMotion: Bool { LoomControlTimeline.reducesMotion() }
 
-    func syncControlTimeline(_ control: LoomNativeAnimatedControl, _ e: Element, id: ObjectIdentifier) {
-        let k = e.style.keyframes.flatMap { $0.params.isEmpty && $0.events.isEmpty ? nil : $0 }
-        if let current = controlTimelines[id], current.keyframes == k {
-            guard current.control !== control else { return }
-            current.control = control
-            current.redeliver()
-            tickControlTimelines(force: true)
-            return
-        }
-        guard let k else {
-            if controlTimelines.removeValue(forKey: id) != nil { stopControlTimelinesIfIdle() }
-            return
-        }
-        let anchor = k.since.map { since in layer.map { $0.convertTime(since, from: nil) } ?? since } ?? animationLocalTime
-        let timeline = LoomControlTimeline(k, start: anchor + k.delay)
-        timeline.control = control
-        controlTimelines[id] = timeline
-        tickControlTimelines()
-        if controlTimelineStop == nil, controlTimelines.values.contains(where: { !$0.finished }) {
-            controlTimelineStop = loomFrames(maxFps: 0) { [weak self] _ in self?.tickControlTimelines() }
-        }
-    }
+    var animationLocalTime: CFTimeInterval { animationLocalTime(at: CACurrentMediaTime()) }
 
-    func tickControlTimelines(force: Bool = false) {
-        let now = animationLocalTime
-        let reduced = LoomControlTimeline.reducesMotion()
-        for (id, timeline) in controlTimelines where !timeline.finished || force {
-            guard let control = timeline.control else {
-                controlTimelines[id] = nil
-                continue
-            }
-            let step = timeline.step(at: now, reduced: reduced)
-            if let values = step.values { control.apply(values) }
-            for event in step.events { control.handle(event: event.name, arguments: event.arguments) }
-        }
-        stopControlTimelinesIfIdle()
-    }
-
-    func stopControlTimelinesIfIdle() {
-        guard controlTimelineStop != nil, !controlTimelines.values.contains(where: { !$0.finished }) else { return }
-        controlTimelineStop?()
-        controlTimelineStop = nil
+    func animationLocalTime(at hostTime: CFTimeInterval) -> CFTimeInterval {
+        layer.map { $0.convertTime(hostTime, from: nil) } ?? hostTime
     }
 
     public func controlParameters(id: String, elapsed: Double) -> [String: Double]? {
-        guard let e = element(id: id), let k = e.style.keyframes, !k.params.isEmpty else { return nil }
-        return LoomControlTimeline(k, start: 0).step(at: elapsed, reduced: false).values
+        element(id: id)?.style.keyframes?.controlParameters(after: elapsed)
     }
 }
 

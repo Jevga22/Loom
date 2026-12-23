@@ -16,7 +16,7 @@ public final class LinuxPlatform: PlatformServicing {
     public let location: PlatformLocation
     public let application: PlatformApplication
     public let capturePermissions: PlatformCapturePermissions
-    public var accessibility: PlatformAccessibility { base.accessibility }
+    public let accessibility: PlatformAccessibility
     public var pasteboard: PlatformPasteboard { base.pasteboard }
     public var cursor: PlatformCursor { base.cursor }
     public var haptics: PlatformHaptics { base.haptics }
@@ -32,7 +32,7 @@ public final class LinuxPlatform: PlatformServicing {
     public var biometricsAvailable: Bool { base.biometricsAvailable }
     public var passkeys: PlatformPasskeys { base.passkeys }
 
-    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil) {
+    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus & PortalAppearanceBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil) {
         base = Platform.current
         workspace = portal.map { [base] in PortalWorkspace(bus: $0, base: base.workspace) } ?? base.workspace
         filePanels = portal.map { PortalFilePanels(bus: $0) } ?? base.filePanels
@@ -42,8 +42,10 @@ public final class LinuxPlatform: PlatformServicing {
         screens = monitors.map { LinuxScreens(source: $0) } ?? base.screens
         input = HostInput(base: base.input) { idle.current }
         mediaControls = media?.makeControls() ?? base.mediaControls
+        let appearance = portal.map { PortalAppearance(bus: $0) }
+        accessibility = appearance.map { LinuxAccessibility(source: PortalAccessibilitySource(appearance: $0), deliver: { $0() }) } ?? base.accessibility
         application = portal == nil && status == nil && launcher == nil ? base.application
-            : HostApplication(base: base.application, status: status, portal: portal, launcher: launcher)
+            : HostApplication(base: base.application, status: status, portal: portal, launcher: launcher, appearance: appearance)
     }
 
     public func pasteboard(named name: String) -> PlatformPasteboard { base.pasteboard(named: name) }

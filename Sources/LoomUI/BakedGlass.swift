@@ -68,7 +68,7 @@ enum LoomBakedGlass {
             ctx.strokePath()
         }
         guard let image = ctx.makeImage() else { return nil }
-        if cache.count >= 64 { cache.removeAll() }
+        if LoomBakedGlassPlan.shouldClearCache(count: cache.count) { cache.removeAll() }
         cache[key] = image
         return image
     }
@@ -76,17 +76,12 @@ enum LoomBakedGlass {
 
 extension Renderer {
     static func bakesGlass(_ v: Value) -> Bool {
-        LoomSurfaceValues.field(v, "look")?.text == "baked"
+        LoomBakedGlassPlan.isBakedLook(LoomSurfaceValues.field(v, "look")?.text)
     }
 
     func applyBakedGlass(_ l: LoomLayer, _ e: Element, _ v: Value) {
         let spec = Renderer.glassSpec(v, e, theme: theme)
-        let dark: Bool
-        switch spec.appearance {
-        case "dark": dark = true
-        case "light": dark = false
-        default: dark = theme.isDark
-        }
+        let dark = LoomBakedGlassPlan.resolvedDark(appearance: spec.appearance, themeIsDark: theme.isDark)
         let size = l.bounds.size
         let radius = LoomBakedGlassKey.radius(spec.radius, in: size)
         let card = theme.color(ColorRef(.string("card")), default: "card")
@@ -99,7 +94,7 @@ extension Renderer {
             return created
         }()
         if b.superlayer !== l || l.sublayers?.first !== b { l.insertSublayer(b, at: 0) }
-        let frame = CGRect(origin: .zero, size: size).insetBy(dx: -LoomBakedGlass.pad, dy: -LoomBakedGlass.pad)
+        let frame = LoomBakedGlassPlan.paddedFrame(size: size, pad: LoomBakedGlass.pad)
         if b.frame != frame { b.frame = frame }
         shapeGlass(b, l, e, offset: LoomBakedGlass.pad)
         guard let image = LoomBakedGlass.image(key) else { return }

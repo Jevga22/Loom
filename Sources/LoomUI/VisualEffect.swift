@@ -492,6 +492,8 @@ enum LoomWindowActivity {
             view.refreshInlinePlayback()
         }
     }
+
+    static let occlusionChange = NSWindow.didChangeOcclusionStateNotification
 }
 
 extension LoomFont {
@@ -523,6 +525,10 @@ extension LoomTheme {
             NSAppearance.current = saved
         }
         return resolved
+    }
+
+    static func deviceRGB(_ c: CGColor) -> CGColor? {
+        NSColor(cgColor: c)?.usingColorSpace(.deviceRGB)?.cgColor
     }
 
     static func brightness(_ c: CGColor, _ amount: CGFloat) -> CGColor? {

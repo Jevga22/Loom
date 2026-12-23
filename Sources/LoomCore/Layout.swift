@@ -4,6 +4,7 @@ public protocol TextMeasurer: AnyObject {
     func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize
     func textBrokeLines(_ element: Element) -> Bool?
     func imageSize(_ element: Element) -> CGSize
+    func imagePlaced(_ element: Element)
     func measureControl(_ element: Element, maxWidth: CGFloat) -> CGSize?
     func firstBaseline(_ element: Element) -> CGFloat?
     func fieldBaseline(_ element: Element, height: CGFloat) -> CGFloat?
@@ -11,6 +12,7 @@ public protocol TextMeasurer: AnyObject {
 
 public extension TextMeasurer {
     func textBrokeLines(_ element: Element) -> Bool? { nil }
+    func imagePlaced(_ element: Element) {}
     func measureControl(_ element: Element, maxWidth: CGFloat) -> CGSize? { nil }
     func firstBaseline(_ element: Element) -> CGFloat? { nil }
     func fieldBaseline(_ element: Element, height: CGFloat) -> CGFloat? { nil }
@@ -439,7 +441,8 @@ public final class LayoutEngine {
         if let h = maxHeight, h.isFinite { inner.height = min(inner.height, h) }
         inner.width = max(0, inner.width - padding.horizontal)
         inner.height = max(0, inner.height - padding.vertical)
-        let content = e.kind == .svg ? svgSize(e, inner, width: width, height: height) : arrange(e, inner, place: false, range: &range)
+        let fixed = e.kind == .zstack && LayoutEngine.hasFixedSize(e, in: p, width: width, height: height)
+        let content = e.kind == .svg ? svgSize(e, inner, width: width, height: height) : arrange(e, inner, place: false, fixed: fixed, range: &range)
         var w = content.width + padding.horizontal
         var h = content.height + padding.vertical
         if let fw = width { w = fw.isFinite ? fw : (p.width.isFinite ? p.width : w) } else if maxWidth == .infinity, p.width.isFinite { w = max(w, p.width) }
@@ -529,15 +532,23 @@ public final class LayoutEngine {
         }
     }
 
-    static func hasFixedSize(_ e: Element, _ inner: CGSize) -> Bool {
-        let s = e.storedStyle
-        guard s.width?.isFinite ?? (s.widthPercent != nil && inner.width.isFinite && s.maxWidth?.isFinite != true) else { return false }
-        return s.height?.isFinite ?? (s.aspect ?? 0 > 0 || s.heightPercent != nil && inner.height.isFinite && s.maxHeight?.isFinite != true)
+    static func hasFixedSize(_ e: Element, in p: CGSize, width: CGFloat?, height: CGFloat?) -> Bool {
+        let fixesWidth = width.map { $0.isFinite || p.width.isFinite } ?? false
+        let fixesHeight = height.map { $0.isFinite || p.height.isFinite } ?? false
+        if fixesWidth && fixesHeight { return true }
+        guard let aspect = e.storedStyle.aspect, aspect > 0 else { return false }
+        return fixesWidth ? height == nil : fixesHeight && width == nil
     }
 
     static func fillsBox(_ e: Element) -> Bool {
         let s = e.storedStyle
         return s.maxWidth == .infinity && s.maxHeight == .infinity && s.width == nil && s.height == nil && s.aspect == nil && s.layoutBox == nil
+    }
+
+    static func isFillingPicture(_ e: Element) -> Bool {
+        guard fillsBox(e) else { return false }
+        if e.kind == .image { return true }
+        return e.kind == .zstack && e.layoutChildren.allSatisfy { $0.kind == .rect || $0.kind == .circle || isFillingPicture($0) }
     }
 
     static func naturalText(_ e: Element) -> Bool {
@@ -858,7 +869,7 @@ public final class LayoutEngine {
         return mainAvail
     }
 
-    private func arrange(_ e: Element, _ inner: CGSize, place: Bool, range: inout MeasureWidthRange, previousWidth: CGFloat = 0, previousHeight: CGFloat = 0) -> CGSize {
+    private func arrange(_ e: Element, _ inner: CGSize, place: Bool, fixed: Bool = false, range: inout MeasureWidthRange, previousWidth: CGFloat = 0, previousHeight: CGFloat = 0) -> CGSize {
         let padding = e.storedStyle.padding
         let origin = CGPoint(x: padding.leading, y: padding.top)
         switch e.kind {
@@ -894,7 +905,7 @@ public final class LayoutEngine {
             guard !children.isEmpty else { return .zero }
             var scratch = takeScratch(children.count)
             defer { scratchBuffers.append(scratch) }
-            return overlay(e, children, inner, place: place, origin: origin, range: &range, sizes: &scratch.sizes)
+            return overlay(e, children, inner, place: place, fixed: fixed, origin: origin, range: &range, sizes: &scratch.sizes)
         case .fits:
             let children = e.layoutChildren
             guard !children.isEmpty else {
@@ -1024,7 +1035,9 @@ public final class LayoutEngine {
             if !e.needsLayout && !e.subtreeNeedsLayout { keepTextPlaceable(e, r, inner.width) }
             return r
         case .image:
-            return place && LayoutEngine.fillsBox(e) ? inner : measurer.imageSize(e)
+            guard place, LayoutEngine.fillsBox(e) else { return measurer.imageSize(e) }
+            measurer.imagePlaced(e)
+            return inner
         case .media:
             if e.storedStyle.height == nil, let m = measurer.measureControl(e, maxWidth: inner.width) { return m }
             return .zero
@@ -1101,14 +1114,14 @@ public final class LayoutEngine {
         }
     }
 
-    private func overlay(_ e: Element, _ children: [Element], _ inner: CGSize, place: Bool, origin: CGPoint, range: inout MeasureWidthRange, sizes: inout [CGSize]) -> CGSize {
+    private func overlay(_ e: Element, _ children: [Element], _ inner: CGSize, place: Bool, fixed: Bool, origin: CGPoint, range: inout MeasureWidthRange, sizes: inout [CGSize]) -> CGSize {
         var size = CGSize.zero
         var i = 0
-        let boxed = place ? inner.width.isFinite && inner.height.isFinite : LayoutEngine.hasFixedSize(e, inner)
+        let boxed = fixed || (place && inner.width.isFinite && inner.height.isFinite)
         Element.withEach(children) { c in
             defer { i += 1 }
             if c.storedStyle.maskContent { sizes[i] = .zero; return }
-            let cs = boxed && (c.kind == .image || c.kind == .zstack) && LayoutEngine.fillsBox(c) ? inner : self.size(c, inner)
+            let cs = boxed && c.awaitsMeasure && LayoutEngine.isFillingPicture(c) ? inner : self.size(c, inner)
             sizes[i] = cs
             size.width = max(size.width, cs.width)
             size.height = max(size.height, cs.height)

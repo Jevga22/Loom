@@ -46,7 +46,8 @@ extension Renderer {
     func hostMedia(_ e: Element, _ l: LoomLayer) {
         let key = e.style.image
         if l.hostedKey != key, l.hosted is LoomHostedPlaybackLayer, let old = l.hostedKey,
-           let previous = LoomMediaSource(old), let next = LoomMediaSource(key), previous.identity == next.identity {
+           let previous = LoomMediaSource(old), let next = LoomMediaSource(key),
+           LoomHostedLayersPlan.shouldReusePlaybackKey(previousIdentity: previous.identity, nextIdentity: next.identity) {
             l.hostedKey = key
         }
         if l.hostedKey != key {
@@ -59,7 +60,7 @@ extension Renderer {
             l.hostedKey = key
             if let h = l.hosted {
                 l.insertSublayer(h.layer, at: 0)
-                if let sampling = l.surface?.sampling, !sampling.isEmpty { LoomSurfaceValues.applySampling(sampling, to: h.layer) }
+                if let sampling = l.surface?.sampling, LoomHostedLayersPlan.shouldApplySampling(sampling) { LoomSurfaceValues.applySampling(sampling, to: h.layer) }
                 h.hosted(in: mediaOwnerView)
                 if h is LoomHostedMotionLayer { motionHosts.add(l) }
                 if let player = h as? LoomHostedPlaybackLayer {

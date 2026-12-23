@@ -1,17 +1,26 @@
 import Foundation
 import LoomCore
 
-struct GlassPath {
+struct GlassPath: Equatable {
     var steps: [MetalGlassPathSDF.Step]
     var box: CGRect
 
-    init?(_ content: VectorContent, _ node: VectorNode, into rect: CGRect) {
+    init?(_ content: VectorContent, _ node: VectorNode, into rect: CGRect, frame: PathFrame? = nil) {
         var raw: [(VectorVerb, [(x: Double, y: Double)])] = []
         content.steps(node) { verb, points in raw.append((verb, points.map { ($0.x, $0.y) })) }
         guard let source = Self.bounds(raw), source.width > 0, source.height > 0, rect.width > 0, rect.height > 0 else { return nil }
         let k = min(Double(rect.width / source.width), Double(rect.height / source.height))
         let dx = Double(rect.minX) + (Double(rect.width) - Double(source.width) * k) / 2 - Double(source.minX) * k
         let dy = Double(rect.minY) + (Double(rect.height) - Double(source.height) * k) / 2 - Double(source.minY) * k
+        let visible: CGRect
+        if let frame {
+            raw.removeAll(keepingCapacity: true)
+            frame.content.steps(frame.node) { verb, points in raw.append((verb, points.map { ($0.x, $0.y) })) }
+            guard let bounds = Self.bounds(raw) else { return nil }
+            visible = bounds
+        } else {
+            visible = source
+        }
         steps = raw.compactMap { verb, points in
             let p = points.map { [$0.x * k + dx, $0.y * k + dy] }
             switch verb {
@@ -22,7 +31,7 @@ struct GlassPath {
             case .close: return .close
             }
         }
-        box = CGRect(x: Double(source.minX) * k + dx, y: Double(source.minY) * k + dy, width: Double(source.width) * k, height: Double(source.height) * k)
+        box = CGRect(x: Double(visible.minX) * k + dx, y: Double(visible.minY) * k + dy, width: Double(visible.width) * k, height: Double(visible.height) * k)
     }
 
     private static func flatten(_ raw: [(VectorVerb, [(x: Double, y: Double)])], pieces: Int) -> [[(x: Double, y: Double)]] {

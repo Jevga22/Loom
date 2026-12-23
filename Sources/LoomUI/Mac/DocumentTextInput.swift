@@ -425,3 +425,127 @@ public extension LoomView {
     func capturesGesture(_ event: NSEvent) -> Bool { capturesGesture(event as LoomInputEvent) }
     func deliverCapturedGesture(_ event: NSEvent) { deliverCapturedGesture(event as LoomInputEvent) }
 }
+
+@MainActor
+final class LoomAllowFilter {
+    private var rule = LoomAllowRule()
+    private var restoring = false
+
+    var pattern: String {
+        get { rule.pattern }
+        set { rule.pattern = newValue }
+    }
+
+    func willChange(_ textView: NSTextView, _ affectedCharRange: NSRange, _ replacementString: String?) {
+        guard !restoring, replacementString != nil, !pattern.isEmpty else { return }
+        rule.willChange(textView.string, in: affectedCharRange, marked: textView.hasMarkedText() ? textView.markedRange() : nil)
+    }
+
+    func didChange(_ notification: Notification) -> Bool {
+        guard !restoring else { return false }
+        guard let editor = notification.object as? NSTextView else { return true }
+        switch rule.didChange(editor.string, isComposing: editor.hasMarkedText()) {
+        case .keep: return true
+        case .wait: return false
+        case let .restore(text, inserted, selection):
+            restoring = true
+            defer { restoring = false }
+            editor.insertText(text, replacementRange: inserted)
+            editor.setSelectedRange(selection)
+            return false
+        }
+    }
+
+    func finishComposition(_ editor: NSText) -> Bool {
+        guard let editor = editor as? NSTextView else { return false }
+        if editor.hasMarkedText() {
+            willChange(editor, editor.markedRange(), "")
+            guard rule.isPending else { return false }
+            editor.unmarkText()
+            editor.inputContext?.discardMarkedText()
+        }
+        return rule.isPending && didChange(Notification(name: NSText.didChangeNotification, object: editor))
+    }
+}
+
+private extension NSTextField {
+    func joinsLines(_ textView: NSTextView, _ range: NSRange, _ replacement: String?) -> Bool {
+        guard cell?.usesSingleLineMode == true, let line = replacement.flatMap(LoomSingleLine.joined) else { return false }
+        textView.insertText(line, replacementRange: range)
+        return true
+    }
+}
+
+final class LoomTextInputField: NSTextField, NSTextViewDelegate {
+    let filter = LoomAllowFilter()
+
+    func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if joinsLines(textView, affectedCharRange, replacementString) { return false }
+        filter.willChange(textView, affectedCharRange, replacementString)
+        return true
+    }
+
+    override func textDidChange(_ notification: Notification) {
+        if filter.didChange(notification) { super.textDidChange(notification) }
+    }
+
+    override func textShouldEndEditing(_ textObject: NSText) -> Bool {
+        if filter.finishComposition(textObject) {
+            super.textDidChange(Notification(name: NSText.didChangeNotification, object: textObject))
+        }
+        return super.textShouldEndEditing(textObject)
+    }
+}
+
+final class LoomSecureTextInputField: NSSecureTextField, NSTextViewDelegate {
+    let filter = LoomAllowFilter()
+
+    func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if joinsLines(textView, affectedCharRange, replacementString) { return false }
+        filter.willChange(textView, affectedCharRange, replacementString)
+        return true
+    }
+
+    override func textDidChange(_ notification: Notification) {
+        if filter.didChange(notification) { super.textDidChange(notification) }
+    }
+
+    override func textShouldEndEditing(_ textObject: NSText) -> Bool {
+        if filter.finishComposition(textObject) {
+            super.textDidChange(Notification(name: NSText.didChangeNotification, object: textObject))
+        }
+        return super.textShouldEndEditing(textObject)
+    }
+}
+
+extension LoomMultilineField {
+    static func lineHeight(_ font: LoomFont) -> CGFloat {
+        NSLayoutManager().defaultLineHeight(for: font)
+    }
+
+    static func lines(_ text: String, font: LoomFont, width: CGFloat, limit: Int) -> Int {
+        guard !text.isEmpty else { return 1 }
+        let storage = NSTextStorage(string: text, attributes: [.font: font])
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: max(1, width), height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var used = manager.usedRect(for: container).height
+        if manager.extraLineFragmentTextContainer != nil { used = max(used, manager.extraLineFragmentRect.maxY) }
+        return LoomFieldLines.count(filling: used, lineHeight: lineHeight(font), limit: limit)
+    }
+
+    static func configure(_ field: NSTextField, multiline: Bool) {
+        field.cell?.usesSingleLineMode = !multiline
+        field.cell?.isScrollable = !multiline
+        field.cell?.wraps = multiline
+        field.lineBreakMode = multiline ? .byWordWrapping : .byClipping
+    }
+
+    static func insertsNewline(_ selector: Selector, modifiers: NSEvent.ModifierFlags) -> Bool {
+        if selector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) || selector == #selector(NSResponder.insertLineBreak(_:)) { return true }
+        return selector == #selector(NSResponder.insertNewline(_:)) && !modifiers.intersection([.shift, .option]).isEmpty
+    }
+}

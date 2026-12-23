@@ -14,8 +14,8 @@ enum CoreGraphicsChartPaths: ChartPathBuilder {
     }
 
     static func outline(_ line: CGPath, step: Bool) -> CGPath {
-        line.copy(strokingWithWidth: ChartSeriesPaint.lineWidth, lineCap: step ? .butt : .round,
-                  lineJoin: step ? .miter : .round, miterLimit: 10)
+        line.copy(strokingWithWidth: ChartSeriesPaint.lineWidth, lineCap: LoomChartPreviewSizePlan.usesSharpCorners(isStep: step) ? .butt : .round,
+                  lineJoin: LoomChartPreviewSizePlan.usesSharpCorners(isStep: step) ? .miter : .round, miterLimit: LoomChartPreviewSizePlan.miterLimit)
     }
 
     static func underlay(_ line: CGPath, end: CGPoint, start: CGPoint) -> CGPath? {
@@ -39,15 +39,17 @@ enum CoreGraphicsChartPaths: ChartPathBuilder {
 
 extension ChartPlotLayout where Builder == CoreGraphicsChartPaths {
     func preview(_ input: ChartPlotInput, colors: [CGColor], space: CGColorSpace) -> CGImage? {
-        let width = input.size.width * input.scale
-        let height = input.size.height * input.scale
-        guard width > 0, height > 0, width <= 16_384, height <= 16_384,
-              let bitmap = LoomBitmap(width: Int(ceil(width)), height: Int(ceil(height)), space: space) else { return nil }
+        let pixels = LoomChartPreviewSizePlan.pixelSize(size: input.size, scale: input.scale)
+        let width = pixels.width
+        let height = pixels.height
+        guard LoomChartPreviewSizePlan.isValidPreviewSize(width: width, height: height) else { return nil }
+        let dims = LoomChartPreviewSizePlan.bitmapDimensions(width: width, height: height)
+        guard let bitmap = LoomBitmap(width: dims.width, height: dims.height, space: space) else { return nil }
         let ctx = bitmap.context
         ctx.translateBy(x: 0, y: height)
         ctx.scaleBy(x: input.scale, y: -input.scale)
         ctx.setLineWidth(ChartSeriesPaint.previewLineWidth(input.type))
-        ctx.setLineJoin(input.type == .step ? .miter : .round)
+        ctx.setLineJoin(LoomChartPreviewSizePlan.usesSharpCorners(isStep: input.type == .step) ? .miter : .round)
         for part in makePaths(input) {
             ctx.addPath(part.path)
             if part.stroke {

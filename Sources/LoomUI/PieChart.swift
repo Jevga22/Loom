@@ -1,4 +1,3 @@
-import AppKit
 import LoomCore
 
 final class PieChartLayer: LoomLayer {
@@ -10,23 +9,8 @@ final class PieChartLayer: LoomLayer {
         let gradient = CAGradientLayer()
         let stroke = CAShapeLayer()
         let label = CALayer()
-        struct Key: Equatable {
-            var start: CGFloat
-            var end: CGFloat
-            var radius: CGFloat
-            var inner: CGFloat
-            var strokeWidth: CGFloat
-            var color: CGColor
-            var stroke: CGColor
-            var scale: CGFloat
-        }
-
-        var key: Key?
+        var state = PieChartSectionState<CGColor, CGImage>()
         var particleBox: CALayer?
-        var particleImage: CGImage?
-        var particleScale: CGFloat = 2
-        var color: CGColor?
-        var labelKey: (String, CGFloat, CGColor, CGFloat)?
 
         override init() {
             super.init()
@@ -66,14 +50,9 @@ final class PieChartLayer: LoomLayer {
             stroke.path = strokePath
             if stroke.strokeColor != strokeColor { stroke.strokeColor = strokeColor }
             if stroke.lineWidth != strokeWidth { stroke.lineWidth = strokeWidth }
-            if color != c {
-                color = c
-                let normal = NSColor(cgColor: c) ?? .white
-                let device = normal.usingColorSpace(.deviceRGB) ?? normal
-                var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
-                device.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-                let darker = NSColor(hue: hue, saturation: saturation, brightness: PieChartSectionPlan.darkenedBrightness(brightness), alpha: alpha).cgColor
-                let n = device.cgColor
+            if state.recolors(c) {
+                let n = LoomTheme.deviceRGB(c) ?? CGColor(gray: 1, alpha: 1)
+                let darker = LoomTheme.brightness(n, PieChartSectionPlan.edgeBrightnessFactor) ?? n
                 gradient.colors = [darker, n, n, n, darker]
             }
             shape.path = path
@@ -85,9 +64,7 @@ final class PieChartLayer: LoomLayer {
                 return
             }
             if label.isHidden { label.isHidden = false }
-            if let k = labelKey, k.0 == text, k.1 == fontSize, k.2 == color, k.3 == scale {
-            } else {
-                labelKey = (text, fontSize, color, scale)
+            if state.redrawsLabel(.init(text: text, fontSize: fontSize, color: color, scale: scale)) {
                 let image = PieChartText.labelImage(text, size: fontSize, color: color, scale: scale, space: space)
                 label.bounds = CGRect(origin: .zero, size: image.size)
                 label.contents = image.image
@@ -97,15 +74,13 @@ final class PieChartLayer: LoomLayer {
 
         func updateParticles(_ image: CGImage?, imageScale: CGFloat, frozen: Bool) {
             let factor = PieChartSectionPlan.particleScale(imageScale)
-            guard image !== particleImage || particleScale != factor else {
-                if let box = particleBox { SpoilerDust.freeze(box, frozen) }
-                return
-            }
-            particleImage = image
-            particleScale = factor
-            guard let image = image else {
-                particleBox?.removeFromSuperlayer()
-                particleBox = nil
+            let change = state.showParticles(image, scale: factor)
+            guard change == .show, let image else {
+                if change == .remove {
+                    particleBox?.removeFromSuperlayer()
+                    particleBox = nil
+                }
+                if let particleBox { SpoilerDust.freeze(particleBox, frozen) }
                 return
             }
             let box: CALayer
@@ -199,7 +174,7 @@ final class PieChartLayer: LoomLayer {
         redraw()
     }
 
-    static var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var reduceMotion: () -> Bool = { LoomMotionPreferences.reduceMotion }
 
     private var countUp = PieChartCountUp()
     private var countGeneration = 0
@@ -318,8 +293,8 @@ final class PieChartLayer: LoomLayer {
     }
 
     private func slice(_ id: String) -> LoomPieChartSimulation.SliceRange? {
-        guard let key = sections[id]?.key else { return nil }
-        return .init(id: id, start: Double(key.start), end: Double(key.end))
+        guard let sector = sections[id]?.state.outline?.sector else { return nil }
+        return .init(id: id, start: Double(sector.start), end: Double(sector.end))
     }
 
     func item(at point: CGPoint) -> Item? {
@@ -447,7 +422,7 @@ final class PieChartLayer: LoomLayer {
 
     private func layoutSections(size: CGSize, scale: CGFloat, time: CFTimeInterval? = nil, force: Bool = false) {
         let layout = PieChartLayout(size: size, strokeWidth: model.strokeWidth)
-        let center = layout.center, chartFrame = layout.chartFrame, innerRadius = layout.innerRadius
+        let chartFrame = layout.chartFrame
         let stroke = model.stroke ?? CGColor(gray: 1, alpha: 1)
         let labelColor = model.labelColor ?? CGColor(gray: 1, alpha: 1)
         let now = time ?? convertTime(CACurrentMediaTime(), from: nil)
@@ -455,17 +430,6 @@ final class PieChartLayer: LoomLayer {
         let frame = hovering.frame(at: now)
         shownHoverFrame = frame
         let (sectors, total) = layout.sectors(model, counting: countUp.counts) { hovering.shrink($0, frame: frame) }
-        func paths(_ start: CGFloat, _ end: CGFloat, _ r: CGFloat) -> (CGPath, CGPath) {
-            let path = CGMutablePath()
-            path.addArc(center: center, radius: r, startAngle: start, endAngle: end, clockwise: false)
-            path.addArc(center: center, radius: innerRadius, startAngle: end, endAngle: start, clockwise: true)
-            path.closeSubpath()
-            let strokePath = CGMutablePath()
-            strokePath.move(to: center)
-            strokePath.addArc(center: center, radius: r, startAngle: start, endAngle: end, clockwise: false)
-            strokePath.closeSubpath()
-            return (path, strokePath)
-        }
         for sector in sectors {
             let item = model.items[sector.index]
             let section: Section
@@ -477,12 +441,11 @@ final class PieChartLayer: LoomLayer {
                 chart.addSublayer(section)
             }
             if section.frame != chartFrame { section.frame = chartFrame }
-            let key = Section.Key(start: sector.start, end: sector.end, radius: sector.radius, inner: innerRadius, strokeWidth: model.strokeWidth, color: item.color, stroke: stroke, scale: scale)
-            if section.key == key, !force { continue }
-            if section.key != key {
-                section.key = key
-                let (path, strokePath) = paths(sector.start, sector.end, sector.radius)
-                section.update(color: item.color, size: chartFrame.size, path: path, strokePath: strokePath, strokeColor: stroke, strokeWidth: model.strokeWidth, scale: scale)
+            let redraw = section.state.redraw(.init(sector: sector, inner: layout.innerRadius, strokeWidth: model.strokeWidth, color: item.color, stroke: stroke, scale: scale), force: force)
+            if redraw == .nothing { continue }
+            if redraw == .outline {
+                section.update(color: item.color, size: chartFrame.size, path: CGPath.arcs(layout.ring(sector)), strokePath: CGPath.arcs([layout.wedge(sector)], from: layout.center),
+                               strokeColor: stroke, strokeWidth: model.strokeWidth, scale: scale)
             }
             section.updateParticles(item.particle, imageScale: model.particleScale, frozen: particlesFrozen || PieChartLayer.reduceMotion())
             let (fontSize, labelCenter) = layout.label(sector.middle, sector.radius)
@@ -513,6 +476,16 @@ final class PieChartLayer: LoomLayer {
         if total.contentsScale != scale { total.contentsScale = scale }
         if total.rasterSpace !== rasterSpace { total.rasterSpace = rasterSpace }
         total.show(counter, color: color, inset: Insets(), align: .start, reversed: false)
+    }
+}
+
+private extension CGPath {
+    static func arcs(_ arcs: [PieChartArc], from origin: CGPoint? = nil) -> CGPath {
+        let path = CGMutablePath()
+        if let origin { path.move(to: origin) }
+        for arc in arcs { path.addArc(center: arc.center, radius: arc.radius, startAngle: arc.start, endAngle: arc.end, clockwise: arc.reversed) }
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -566,20 +539,15 @@ enum PieChartText {
         return f
     }
 
-    static func metrics(_ font: LoomFont) -> (lineHeight: CGFloat, spacing: CGFloat) {
-        let lh = floor(CTFontGetAscent(font) + CTFontGetDescent(font))
-        return (lh, PieChartSectionPlan.lineSpacing(lineHeight: lh))
-    }
-
     static func box(_ text: String, size: CGFloat, align: Align, width: CGFloat = .greatestFiniteMagnitude) -> TextBox {
         let font = font(size)
-        let (lh, spacing) = metrics(font)
+        let (lh, spacing) = LoomTypesetter.lineHeight(font)
         var line = LoomCoreTextBackend.line(text, font: font, fromContext: true)
         var w = LoomTypesetter.lineWidth(line)
         var truncated = false
         if w > width {
             let token = LoomCoreTextBackend.line("\u{2026}", font: font, fromContext: true)
-            line = CTLineCreateTruncatedLine(line, Double(max(0, width)), .end, token) ?? token
+            line = LoomCoreTextBackend.truncated(line, width: max(0, width), 0, token: token) ?? token
             w = min(width, LoomTypesetter.lineWidth(line))
             truncated = true
         }
@@ -602,8 +570,7 @@ enum PieChartText {
 
     static func badgeLine(_ string: LoomCoreTextBackend.Label) -> Line {
         let font = string.firstFont ?? LoomFont.systemFont(ofSize: 13)
-        let lh = floor(CTFontGetAscent(font) + CTFontGetDescent(font))
-        let spacing = PieChartSectionPlan.lineSpacing(lineHeight: lh)
+        let (lh, spacing) = LoomTypesetter.lineHeight(font)
         let line = string.line
         let w = LoomTypesetter.lineWidth(line)
         var spec = baseFont
@@ -617,7 +584,7 @@ enum PieChartText {
 
     static func line(_ text: String, size: CGFloat) -> Line {
         let b = box(text, size: size, align: .start)
-        let spacing = metrics(font(size)).spacing
+        let spacing = LoomTypesetter.lineHeight(font(size)).spacing
         return Line(box: b, labelSize: CGSize(width: b.size.width, height: ceil(b.size.height + spacing)))
     }
 
@@ -635,7 +602,7 @@ enum PieChartText {
     }
 
     static func measure(_ text: String, size: CGFloat, width: CGFloat) -> PieChartTotal<TextBox> {
-        let (lh, spacing) = metrics(font(size))
+        let (lh, spacing) = LoomTypesetter.lineHeight(font(size))
         return PieChartTotal(text, fontSize: size, width: width, digitWidth: digitWidth(size), height: lh + spacing) { character, remaining in
             let b = box(character, size: size, align: .center, width: remaining)
             return (b, b.size.width)

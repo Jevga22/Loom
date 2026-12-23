@@ -1,5 +1,6 @@
 import Foundation
 import LoomCore
+import LoomGeometry
 
 protocol Blended: Equatable {
     func blended(_ to: Self, _ t: Double) -> Self
@@ -37,8 +38,20 @@ extension Radii: Blended {
     }
 }
 
+extension LoomRotation3D: Blended {
+    func blended(_ to: LoomRotation3D, _ t: Double) -> LoomRotation3D {
+        var out = to
+        for axis in 0..<3 {
+            out.degrees[axis] = to.degrees[axis] - (to.degrees[axis] - degrees[axis]).remainder(dividingBy: 360) * (1 - t)
+        }
+        out.depth = (isZero ? to.depth : depth).blended(to.isZero ? depth : to.depth, t)
+        return out
+    }
+}
+
 struct Turn: Blended {
     var sx = 1.0, sy = 1.0, angle = 0.0, x = 0.0, y = 0.0
+    var spin = LoomRotation3D()
     let anchor: CGPoint, inset: Insets
 
     init(_ e: Element) {
@@ -48,6 +61,7 @@ struct Turn: Blended {
         angle = Double(s.rotation)
         x = Double(s.offsetX)
         y = Double(s.offsetY)
+        if s.rotation3D != .null, let rotation = LoomRotation3D(s.rotation3D) { spin = rotation }
         anchor = s.transformAnchor
         switch e.kind {
         case .divider, .image, .media, .segments, .spinner, .svg: inset = s.padding
@@ -62,15 +76,20 @@ struct Turn: Blended {
         out.angle = angle + (to.angle - angle).remainder(dividingBy: 360) * t
         out.x = x.blended(to.x, t)
         out.y = y.blended(to.y, t)
+        if spin != to.spin { out.spin = spin.blended(to.spin, t) }
         return out
     }
 
+    var facesAway: Bool { !spin.isZero && spin.transform.facesAway }
+
     func pose(_ frame: CGRect) -> Affine {
         let place = Affine.translation(Double(frame.minX), Double(frame.minY))
-        guard sx != 1 || sy != 1 || angle != 0 || x != 0 || y != 0 else { return place }
-        let w = Double(inset.leading + max(0, frame.width - inset.horizontal) * anchor.x)
-        let h = Double(inset.top + max(0, frame.height - inset.vertical) * anchor.y)
-        return Affine.translation(-w, -h).then(.rotation(angle * .pi / 180)).then(.scale(sx, sy)).then(.translation(w + x, h + y)).then(place)
+        guard sx != 1 || sy != 1 || angle != 0 || x != 0 || y != 0 || !spin.isZero else { return place }
+        let width = max(0, frame.width - inset.horizontal), height = max(0, frame.height - inset.vertical)
+        let w = Double(inset.leading + width * anchor.x), h = Double(inset.top + height * anchor.y)
+        var pose = Affine.translation(-w, -h)
+        if !spin.isZero { pose = pose.then(Affine(flat: spin.transform.flattened(around: CGPoint(x: width * (0.5 - anchor.x), y: height * (0.5 - anchor.y))))) }
+        return pose.then(.rotation(angle * .pi / 180)).then(.scale(sx, sy)).then(.translation(w + x, h + y)).then(place)
     }
 }
 
@@ -133,6 +152,12 @@ struct Shown {
     var dividerInk: Ink?
     var gradientColors: [Ink]?
     var gradientStops: [Double]?
+    var gradientAngle: Double?
+    var blur: Double?
+    var shadowOpacity: Double?
+    var pathFrame: PathFrame?
+    var pathStroke: StrokeTrim?
+    var dashPhase: Double?
 }
 
 private struct KeyframeFill {
@@ -177,20 +202,84 @@ private struct GradientTrack<Item> {
     }
 }
 
+struct PathFrame {
+    let content: VectorContent
+    let node: VectorNode
+
+    init?(_ data: String) {
+        guard let content = Images.compilePath(data)?.content,
+              let node = content.nodes.first(where: { !$0.group && $0.verbCount > 0 }) else { return nil }
+        self.content = content
+        self.node = node
+    }
+
+    private init(content: VectorContent, node: VectorNode) {
+        self.content = content
+        self.node = node
+    }
+
+    fileprivate func blended(_ other: PathFrame, by fraction: Double) -> PathFrame {
+        if fraction == 0 { return self }
+        if fraction == 1 { return other }
+        var result = content
+        result.points = zip(content.points, other.content.points).map { a, b in
+            Float(Double(a) + (Double(b) - Double(a)) * fraction)
+        }
+        return PathFrame(content: result, node: node)
+    }
+}
+
+private struct PathTrack {
+    let frames: [PathFrame]
+    let segments: LoomKeyframeSegments
+    let discrete: Bool
+
+    init?(_ k: LoomKeyframes) {
+        guard let values = k.lists["path"], values.count >= 2 else { return nil }
+        var decoded: [PathFrame] = []
+        for value in values {
+            guard let data = value.asString, let frame = PathFrame(data) else { return nil }
+            decoded.append(frame)
+        }
+        frames = decoded
+        segments = LoomKeyframeSegments(count: decoded.count, in: k, named: "path")
+        let first = decoded[0].content
+        discrete = decoded.dropFirst().contains {
+            $0.content.verbs != first.verbs || $0.content.points.count != first.points.count
+        }
+    }
+
+    func sample(_ progress: Double) -> PathFrame? {
+        guard progress.isFinite else { return nil }
+        if discrete {
+            let index = Int(min(1, max(0, progress)) * Double(frames.count))
+            return frames[min(index, frames.count - 1)]
+        }
+        guard let part = segments.sample(at: progress), part.fraction.isFinite else { return nil }
+        return frames[part.from].blended(frames[part.to], by: part.fraction)
+    }
+}
+
 private struct DesktopKeyframes {
+    let path: PathTrack?
     let source: LoomKeyframes
     let clock: LoomKeyframeClock
     let tracks: [String: LoomKeyframeTrack]
     let fill: KeyframeFill?
     let gradientColors: GradientTrack<ColorRef?>?
     let gradientStops: GradientTrack<Double>?
+    let gradientAngle: LoomKeyframeTrack?
 
     init(_ k: LoomKeyframes, for element: Element, at now: Double) {
+        path = element.style.pathData.isEmpty ? nil : PathTrack(k)
         gradientColors = GradientTrack<ColorRef?>(k, name: "gradientColors") { list in
             let colors = list.map { ColorRef($0) }
             return colors.count == 1 ? colors + colors : colors
         }
         gradientStops = GradientTrack<Double>(k, name: "gradientStops") { list in list.map { $0.asDouble ?? 0 } }
+        gradientAngle = k.values["startAngle"].flatMap { values in
+            values.count >= 2 ? LoomKeyframeTrack(values, in: k, named: "startAngle") : nil
+        }
         fill = k.colors.isEmpty ? nil : KeyframeFill(k, for: element)
         source = k
         var start = (k.since ?? now) + k.delay
@@ -200,9 +289,22 @@ private struct DesktopKeyframes {
         }
         clock = LoomKeyframeClock(k, start: start)
         var channels: [String: LoomKeyframeTrack] = [:]
-        for name in ["x", "y", "rotation", "scale", "scaleX", "scaleY", "opacity", "cornerRadius"] {
+        for name in ["x", "y", "rotation", "scale", "scaleX", "scaleY", "opacity", "cornerRadius", "width", "height"] {
             if let values = k.values[name], !values.isEmpty {
                 channels[name] = LoomKeyframeTrack(values, in: k, named: name)
+            }
+        }
+        if let values = k.values["blur"], !values.isEmpty {
+            channels["blur"] = LoomKeyframeTrack(values.map { min(200, max(0, $0)) }, in: k, named: "blur")
+        }
+        if let values = k.values["shadowOpacity"], !values.isEmpty, element.style.shadow > 0 || !element.style.shadowStyle.isNull {
+            channels["shadowOpacity"] = LoomKeyframeTrack(values, in: k, named: "shadowOpacity")
+        }
+        if !element.style.pathData.isEmpty {
+            for name in LoomKeyframes.shapeTracks {
+                guard let values = k.values[name], !values.isEmpty else { continue }
+                if name == "lineDashPhase", element.style.dash.isNull { continue }
+                channels[name] = LoomKeyframeTrack(values.map { StrokeTrim.keyframe(name, $0) }, in: k, named: name)
             }
         }
         tracks = channels
@@ -211,18 +313,35 @@ private struct DesktopKeyframes {
     func apply(_ e: Element, to look: inout Shown, palette: Palette, at now: Double) -> Bool {
         let scrub = e.style.scrub.map { Double($0) }
         guard let u = scrub ?? clock.progress(at: now) else { return false }
-        if gradientColors != nil || gradientStops != nil,
-           let count = e.style.gradient.fields?["colors"]?.asList?.count, count > 0 {
+        if gradientColors != nil || gradientStops != nil || gradientAngle != nil,
+           let gradient = e.style.gradient.fields, let count = gradient["colors"]?.asList?.count, count > 0 {
+            #if !os(Android)
+            if let angle = gradientAngle?.value(at: u), angle.isFinite, gradient["type"]?.asString == "conic" {
+                look.gradientAngle = angle
+            }
+            #endif
             look.gradientColors = gradientColors?.sample(u, count: max(2, count)) { a, b, t in
                 palette.ink(a, "clear").mixedPremultiplied(palette.ink(b, "clear"), t)
             }
             look.gradientStops = gradientStops?.sample(u, count: max(2, count)) { a, b, t in a + (b - a) * t }
         }
-        guard fill != nil || !tracks.isEmpty || look.gradientColors != nil || look.gradientStops != nil else { return false }
+        if !e.style.pathData.isEmpty { look.pathFrame = path?.sample(u) }
+        guard look.pathFrame != nil || fill != nil || !tracks.isEmpty || look.gradientColors != nil || look.gradientStops != nil || look.gradientAngle != nil else { return false }
         func sample(_ name: String) -> Double? {
             guard let value = tracks[name]?.value(at: u), value.isFinite else { return nil }
             return value
         }
+        if !e.style.pathData.isEmpty {
+            if let value = sample("lineWidth") { look.border = max(0, value) }
+            look.dashPhase = sample("lineDashPhase")
+            let start = sample("strokeStart"), end = sample("strokeEnd")
+            if start != nil || end != nil {
+                let trim = StrokeTrim(e.style.stroke)
+                look.pathStroke = StrokeTrim(start: start ?? trim.start, end: end ?? trim.end)
+            }
+        }
+        if let value = sample("blur") { look.blur = min(200, max(0, value)) }
+        if let value = sample("shadowOpacity") { look.shadowOpacity = min(1, max(0, value)) }
         if let value = sample("opacity") { look.opacity = min(1, max(0, value)) }
         if let value = sample("x") { look.turn.x = e.mirroredInParent ? -value : value }
         if let value = sample("y") { look.turn.y = value }
@@ -230,6 +349,7 @@ private struct DesktopKeyframes {
         let scale = sample("scale")
         if let value = sample("scaleX") ?? scale { look.turn.sx = e.style.flipsForRightToLeft ? -value : value }
         if let value = sample("scaleY") ?? scale { look.turn.sy = value }
+        look.frame = LoomKeyframeSizes.frame(look.frame, width: sample("width"), height: sample("height"), anchor: e.style.transformAnchor, movesAnchor: e.style.anchor == .null)
         if let value = sample("cornerRadius") { look.radii = Radii(max(0, value)) }
         if let ink = fill?.ink(at: u, palette: palette) {
             if e.kind == .divider { look.dividerInk = ink }
@@ -245,6 +365,7 @@ final class Animations {
         let link: ElementLink
         let host: ObjectIdentifier?
         var frames: DesktopKeyframes?
+        var settling: SettlingKeyframes?
         var paint = 0
         var center: Track<CGPoint>, size: Track<CGSize>, padding: Track<Insets>, opacity: Track<Double>, turn: Track<Turn>
         var radii: Track<Radii>, fill: Track<Tone>, border: Track<Double>, edge: Track<Tone>
@@ -312,14 +433,23 @@ final class Animations {
     func shown(_ e: Element, _ look: Shown, palette: Palette, reduced: Bool) -> (look: Shown, running: Bool) {
         let id = ObjectIdentifier(e), s = e.style
         func present(_ motion: Motion, _ model: Shown) -> (Shown, Bool) {
-            guard !reduced, let k = s.keyframes else {
-                motion.frames = nil
+            guard !reduced else {
+                (motion.frames, motion.settling) = (nil, nil)
                 return (model, motion.running)
             }
-            if motion.frames?.source != k { motion.frames = DesktopKeyframes(k, for: e, at: time) }
             var output = model
+            if motion.settling?.apply(to: &output, at: time) == false { motion.settling = nil }
+            if motion.frames?.source != s.keyframes {
+                if let old = motion.frames {
+                    var left = output
+                    motion.settling = !still && old.apply(e, to: &left, palette: palette, at: time) ? SettlingKeyframes(leaving: old.source, shown: left, at: time) : nil
+                    output = model
+                    _ = motion.settling?.apply(to: &output, at: time)
+                }
+                motion.frames = s.keyframes.map { DesktopKeyframes($0, for: e, at: time) }
+            }
             let playing = motion.frames?.apply(e, to: &output, palette: palette, at: time) == true
-            return (output, playing || motion.running)
+            return (output, playing || motion.settling != nil || motion.running)
         }
         guard let motion = motions[id], motion.element === e, motion.link === e.link, motion.host == e.layoutParent.map(ObjectIdentifier.init) else {
             let made = Motion(e, look)

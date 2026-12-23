@@ -44,7 +44,7 @@ struct ChartPalette {
         self.tooltipBorder = LoomTheme.rgb(colors.tooltipBorder)
         self.tooltipShadowOpacity = Float(colors.tooltipShadow.alpha)
         let track = theme.color(nil, default: "track")
-        self.previewTint = track.copy(alpha: 0.4) ?? track
+        self.previewTint = track.copy(alpha: LoomChartTextCacheRuntimePlan.previewTintAlpha) ?? track
         self.previewFrame = LoomTheme.rgb(colors.previewFrame)
         self.previewHandle = LoomTheme.rgb(colors.previewHandle)
         self.zoomOutBackground = LoomTheme.rgb(colors.zoomOutBackground)
@@ -89,7 +89,7 @@ enum ChartTextCache {
 
     static func font(size: CGFloat, weight: LoomFontWeight, rounded: Bool = false) -> LoomFont {
         let base = LoomFont.systemFont(ofSize: size, weight: weight)
-        if rounded, let f = base.loomRounded(size: size) {
+        if LoomChartTextCacheRuntimePlan.shouldRoundFont(rounded: rounded), let f = base.loomRounded(size: size) {
             return f
         }
         return base
@@ -126,7 +126,7 @@ enum ChartTextCache {
         rounded: Bool = false,
         maxWidth: CGFloat = .infinity
     ) -> (image: CGImage, size: CGSize)? {
-        guard !text.isEmpty else { return nil }
+        guard LoomChartTextCacheRuntimePlan.shouldRenderLabel(text) else { return nil }
         let s = LoomChartTextCachePlan.clampedScale(scale)
         let key = Key(
             text: text,

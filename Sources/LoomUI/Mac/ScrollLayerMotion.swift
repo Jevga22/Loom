@@ -1,6 +1,7 @@
-import AppKit
+import Foundation
 import LoomCore
 import LoomCoreAnimation
+import LoomCoreAnimationCA
 
 extension LoomLayerScrolling {
     static let glideKey = ScrollLayer.residualPrefix + "glide"
@@ -23,7 +24,6 @@ extension CALayer {
 }
 
 extension LoomView {
-    static var mainScreenRate: Int { NSScreen.main?.loomMaximumFramesPerSecond ?? 60 }
     var screenRate: Int? { window?.screen?.loomMaximumFramesPerSecond }
 
     public func scrollContentLayers(of e: Element) -> [CALayer] {

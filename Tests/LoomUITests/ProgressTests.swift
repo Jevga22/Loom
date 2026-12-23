@@ -83,7 +83,7 @@ final class ProgressTests: XCTestCase {
         XCTAssertTrue(fading.repeatDuration.isFinite)
         l.tick(at: l.horizon)
         XCTAssertNil(l.arc.animation(forKey: "rotation"))
-        XCTAssertNil(l.appliedRotation)
+        XCTAssertNil(l.spin.shown)
         XCTAssertEqual(v.frameClock?.subscriberCount ?? 0, 0)
         v.runtime.set("s", .string("fetching"))
         v.updateNow()

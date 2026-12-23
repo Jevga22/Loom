@@ -1,0 +1,31 @@
+import Foundation
+import LoomCore
+
+struct LoomHeldRow {
+    let key: Value
+    var offset: CGFloat
+    var index: Int?
+
+    init(key: Value, offset: CGFloat) {
+        self.key = key
+        self.offset = offset
+    }
+
+    func place(in scroll: Element, of runtime: LoomRuntime) -> (index: Int, target: CGFloat?)? {
+        for rows in runtime.lazyForEaches {
+            guard let (owner, top) = rows.verticalListPlace, owner === scroll, let found = runtime.lazyIndex(of: key, in: rows, hint: index), found < rows.rowOffsets.count else { continue }
+            let target = min(max(0, top + rows.rowOffsets[found] - offset), scroll.maxScrollOffset)
+            return (found, target == scroll.scrollOffset.y ? nil : target)
+        }
+        return nil
+    }
+
+    func settledOffset(in scroll: Element, of runtime: LoomRuntime) -> CGFloat? {
+        for rows in runtime.lazyForEaches {
+            guard let (owner, top) = rows.verticalListPlace, owner === scroll, let index, index < rows.rowOffsets.count, let row = rows.lazyRows?[index], runtime.rowKey(of: row) == key else { continue }
+            let settled = top + rows.rowOffsets[index] - scroll.scrollOffset.y
+            return abs(settled - offset) > 0.01 ? settled : nil
+        }
+        return nil
+    }
+}

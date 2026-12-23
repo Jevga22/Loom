@@ -41,6 +41,83 @@ final class AnimationTests: XCTestCase {
         try Stage("\(state)\nZStack(alignment: .topLeading) { Rect().fill(\"#ff0000\").frame(width: 40, height: 40)\(modifiers).id(\"box\") }.fillWidth().fillHeight()")
     }
 
+    #if !os(Android)
+    func testEffectKeyframesClampAndRespectReducedMotion() throws {
+        let stage = try box(#".shadow(radius: 3).keyframes(blur: [-10, 300], shadowOpacity: [0, 3], width: [40, -60], duration: 1, curve: "linear").scrub(by: 0.5)"#)
+        let sample = try stage.paint(2)
+        XCTAssertEqual(sample.look.blur, 100)
+        XCTAssertEqual(sample.look.shadowOpacity, 1)
+        XCTAssertEqual(sample.look.frame.width, 0)
+        XCTAssertNil(sample.wake)
+        stage.painter.reducesMotion = true
+        let reduced = try stage.paint(3)
+        XCTAssertNil(reduced.look.blur)
+        XCTAssertNil(reduced.look.shadowOpacity)
+        XCTAssertEqual(reduced.look.frame.width, 40)
+        XCTAssertNil(try box(".keyframes(shadowOpacity: [0, 1], duration: 1)").paint(2).wake)
+    }
+
+    func testSizeKeyframesKeepTheLeadingEdgeOrExplicitAnchor() throws {
+        for (anchor, dx, dy) in [("", 0.0, 0.0), (".anchor(.bottomTrailing)", 20.0, 10.0), (".anchor(.center)", 10.0, 5.0)] {
+            let stage = try Stage("ZStack(alignment: .topLeading) { Rect().frame(width: 80, height: 40)" + anchor + #".keyframes(width: [80, 40], height: [40, 20], duration: 1, curve: "linear").id("box") }.fillWidth().fillHeight()"#)
+            let first = try stage.paint(2)
+            XCTAssertNotNil(first.wake)
+            let middle = try stage.paint(2.5).look.frame
+            XCTAssertEqual(middle, CGRect(x: first.look.frame.minX + dx, y: first.look.frame.minY + dy, width: 60, height: 30))
+            let end = try stage.paint(3.1)
+            XCTAssertNil(end.wake)
+            XCTAssertEqual(end.look.frame, first.look.frame)
+        }
+    }
+
+    func testOnlyConicGradientsScheduleAngleKeyframes() throws {
+        let frames = ".keyframes(startAngle: [0, 3], duration: 1)"
+        let stage = try box(##".gradient(type: "conic", colors: ["#ffffff", "#000000"])"## + frames)
+        XCTAssertNotNil(try stage.paint(2).wake)
+        XCTAssertNil(try stage.paint(3.1).wake)
+        XCTAssertNil(try box(##".gradient(colors: ["#ffffff", "#000000"])"## + frames).paint(2).wake)
+        XCTAssertNil(try box(frames).paint(2).wake)
+    }
+    #endif
+
+    func testPathGeometryInterpolatesCurveControls() throws {
+        let stage = try Stage(##"Path("M0 0 C0 20 60 40 80 40").frame(width: 80, height: 40).keyframes(path: ["M0 0 C0 20 60 40 80 40", "M0 0 C20 0 40 20 80 40"], duration: 1, curve: "linear").id("box")"##)
+        _ = try stage.paint(2)
+        let middle = try XCTUnwrap(stage.paint(2.5).look.pathFrame)
+        XCTAssertEqual(middle.content.points, [0, 0, 10, 10, 50, 30, 80, 40])
+        XCTAssertNil(try stage.paint(3.1).look.pathFrame)
+    }
+
+    func testPathGeometryUpdatesGlassWithoutRefitting() throws {
+        let a = try XCTUnwrap(PathFrame("M0 0 H80 V40 Z"))
+        let b = try XCTUnwrap(PathFrame("M0 0 H40 V40 Z"))
+        let bounds = CGRect(x: 10, y: 20, width: 160, height: 80)
+        let original = try XCTUnwrap(GlassPath(a.content, a.node, into: bounds))
+        let changed = try XCTUnwrap(GlassPath(a.content, a.node, into: bounds, frame: b))
+        XCTAssertEqual(changed.box, CGRect(x: 10, y: 20, width: 80, height: 80))
+        XCTAssertNotEqual(GlassKey(numbers: [], text: [], paths: [original]), GlassKey(numbers: [], text: [], paths: [changed]))
+    }
+
+    func testPathGeometrySchedulesOnlyDrawableFrames() throws {
+        let frames = ##".keyframes(path: ["M0 0 H100", "M0 0 H50"], duration: 1, curve: "linear")"##
+        let stage = try Stage(##"Path("M0 0 H100").frame(width: 100, height: 40).border("#ff0000", 2)"## + frames + #".id("box")"#)
+        XCTAssertNotNil(try stage.paint(2).wake)
+        XCTAssertNil(try stage.paint(3.1).wake)
+        XCTAssertNil(try box(frames).paint(2).wake)
+        let invalid = try Stage(##"Path("M0 0 H100").keyframes(path: ["M0 0 H100", ""], duration: 1).id("box")"##)
+        XCTAssertNil(try invalid.paint(2).wake)
+    }
+
+    func testPathStrokeAloneSchedulesFramesAndStops() throws {
+        let stage = try Stage(##"Path("M0 0 H100").frame(width: 100, height: 40).border("#ff0000", 2).keyframes(strokeEnd: [0, 1], lineWidth: [2, 6], duration: 1, curve: "linear").id("box")"##)
+        XCTAssertNotNil(try stage.paint(2).wake)
+        XCTAssertEqual(try stage.paint(2.5).look.border, 4)
+        let ended = try stage.paint(3.1)
+        XCTAssertNil(ended.wake)
+        XCTAssertEqual(ended.look.border, 2)
+        XCTAssertNil(try box(".keyframes(strokeEnd: [0, 1], duration: 1)").paint(2).wake)
+    }
+
     func testSingleColorGradientFramesWakeAndReturnToModel() throws {
         let stage = try box(##".gradient(colors: ["#ffffff"]).keyframes(gradientColors: [["#ff0000"], ["#0000ff"]], duration: 1, curve: "linear")"##)
         let first = try stage.paint(2)
@@ -118,6 +195,16 @@ final class AnimationTests: XCTestCase {
         XCTAssertEqual(done.look.turn.x, 0)
     }
 
+    func testSizeKeyframesGrowFromTheLeadingEdgeOrAroundTheAnchor() throws {
+        let edge = try box(#".keyframes(width: [0, 100], height: [40, 20], duration: 2, curve: "linear")"#)
+        edge.draw(0)
+        XCTAssertEqual(try edge.paint(1).look.frame, CGRect(x: 0, y: 0, width: 50, height: 30))
+        XCTAssertEqual(try edge.paint(3).look.frame, CGRect(x: 0, y: 0, width: 40, height: 40))
+        let anchored = try box(#".anchor("bottomTrailing").keyframes(width: [0, 100], duration: 2, curve: "linear")"#)
+        anchored.draw(0)
+        XCTAssertEqual(try anchored.paint(1).look.frame, CGRect(x: -10, y: 0, width: 50, height: 40))
+    }
+
     func testKeyframesRestartAndRespectReducedMotion() throws {
         let stage = try box(#".keyframes(x: [0, 80], duration: 1, autoreverse: true, repeat: true, restart: on, curve: "linear")"#)
         stage.draw(0)
@@ -149,6 +236,56 @@ final class AnimationTests: XCTestCase {
         let late = try box(#".keyframes(x: [0, 100], duration: 2, since: 10, delay: 0.5, curve: "linear")"#)
         XCTAssertEqual(try late.paint(11.5).look.turn.x, 50, accuracy: 0.001)
         XCTAssertNil(try late.paint(13).wake)
+    }
+
+    func testAStoppedTimelineSettlesBackToTheModel() throws {
+        let stage = try box(#".offset(x: 10).opacity(0.5).keyframes(x: on ? [] : [0, 100], scale: on ? [] : [1, 3], opacity: on ? [] : [1, 0], duration: 2, repeat: true, curve: "linear", settle: 0.4)"#)
+        stage.draw(0)
+        XCTAssertEqual(try stage.paint(1).look.turn.x, 50, accuracy: 0.001)
+        let first = try stage.paint(1, ["on": .bool(true)])
+        XCTAssertNotNil(first.wake)
+        XCTAssertEqual(first.look.turn.x, 50, accuracy: 0.001)
+        XCTAssertEqual(first.look.turn.sx, 2, accuracy: 0.001)
+        let half = try stage.paint(1.2).look
+        XCTAssertEqual(half.turn.x, 30, accuracy: 0.001)
+        XCTAssertEqual(half.turn.sx, 1.5, accuracy: 0.001)
+        XCTAssertEqual(half.turn.sy, 1.5, accuracy: 0.001)
+        XCTAssertEqual(half.opacity, 0.5, accuracy: 0.001)
+        let done = try stage.paint(1.41)
+        XCTAssertNil(done.wake)
+        XCTAssertEqual(done.look.turn.x, 10)
+        XCTAssertEqual(done.look.turn.sx, 1)
+    }
+
+    func testATimelineSnapsBackWithoutSettleWithReducedMotionAndAfterItsEnd() throws {
+        let snapping = try box(#".keyframes(x: on ? [] : [0, 100], duration: 2, repeat: true, curve: "linear")"#)
+        snapping.draw(0)
+        snapping.draw(1)
+        let snapped = try snapping.paint(1, ["on": .bool(true)])
+        XCTAssertNil(snapped.wake)
+        XCTAssertEqual(snapped.look.turn.x, 0)
+        let source = #".keyframes(x: on ? [] : [0, 100], duration: 1, curve: "linear", settle: 1)"#
+        let ended = try box(source)
+        ended.draw(0)
+        ended.draw(3)
+        XCTAssertNil(try ended.paint(3, ["on": .bool(true)]).wake)
+        let calm = try box(source)
+        calm.draw(0)
+        calm.draw(0.5)
+        calm.painter.reducesMotion = true
+        let still = try calm.paint(0.5, ["on": .bool(true)])
+        XCTAssertNil(still.wake)
+        XCTAssertEqual(still.look.turn.x, 0)
+    }
+
+    func testANewTimelineCoversTheOneThatSettles() throws {
+        let stage = try box(#".keyframes(x: on ? [] : [0, 100], y: on ? [0, 10] : [0, 40], duration: 2, curve: "linear", settle: 1)"#)
+        stage.draw(0)
+        stage.draw(1)
+        try stage.paint(1, ["on": .bool(true)])
+        let look = try stage.paint(1.5).look
+        XCTAssertEqual(look.turn.x, 25, accuracy: 0.001)
+        XCTAssertEqual(look.turn.y, 2.5, accuracy: 0.001)
     }
 
     func testOpacityMovesBetweenBothStates() throws {

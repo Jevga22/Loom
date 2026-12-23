@@ -4,10 +4,6 @@ import XCTest
 final class PieChartSectionPlanTests: XCTestCase {
     func testGradientAndBrightnessAndParticles() {
         XCTAssertEqual(PieChartSectionPlan.gradientLocations, [0.5, 0.65, 0.75, 0.85, 1])
-        XCTAssertEqual(PieChartSectionPlan.darkenedBrightness(1.0), 0.96, accuracy: 1e-6)
-        XCTAssertEqual(PieChartSectionPlan.darkenedBrightness(0.5), 0.48, accuracy: 1e-6)
-        XCTAssertEqual(PieChartSectionPlan.darkenedBrightness(-0.2), 0)
-        XCTAssertEqual(PieChartSectionPlan.darkenedBrightness(1.5), 1)
 
         XCTAssertEqual(PieChartSectionPlan.replicatorAngle(instances: 8), .pi / 4, accuracy: 1e-6)
         XCTAssertEqual(PieChartSectionPlan.replicatorAngle(instances: 0), 0)
@@ -29,7 +25,6 @@ final class PieChartSectionPlanTests: XCTestCase {
             PieChartSectionPlan.totalFrame(containerSize: CGSize(width: 100, height: 100), counterSize: CGSize(width: 31, height: 19)),
             CGRect(x: 35, y: 41, width: 31, height: 19)
         )
-        XCTAssertEqual(PieChartSectionPlan.lineSpacing(lineHeight: 20), 2)
         XCTAssertEqual(PieChartSectionPlan.fontCacheLimit, 64)
         XCTAssertEqual(PieChartSectionPlan.labelCacheLimit, 256)
     }

@@ -35,7 +35,7 @@ final class CounterBox {
     static func segments(_ text: String, count: String) -> [Segment] { LoomCounterText.segments(text, count: count) }
 
     static func digitSwap(_ previous: CounterBox, key: Key, segments: [Segment], box: (String) -> TextBox) -> CounterBox? {
-        guard previous.boxes.count == segments.count, previous.offsets.count == segments.count, let changed = CounterRollPlan.swappedDigits(from: previous.segments, to: segments) else { return nil }
+        guard LoomCounterRuntimePlan.canReuseDigitSwap(previousBoxCount: previous.boxes.count, previousOffsetCount: previous.offsets.count, nextSegmentCount: segments.count), let changed = CounterRollPlan.swappedDigits(from: previous.segments, to: segments) else { return nil }
         var boxes = previous.boxes
         for i in changed { boxes[i] = box(segments[i].text) }
         return CounterBox(key: key, segments: segments, boxes: boxes, offsets: previous.offsets, advances: previous.advances, size: previous.size, baseline: previous.baseline, mid: previous.mid, morphHeight: previous.morphHeight)
@@ -48,7 +48,7 @@ extension TextSystem {
     func counterBox(_ e: Element) -> CounterBox {
         let s = e.style
         var font = e.effectiveFont
-        if font.monospaced != true { font.digits = true }
+        if LoomCounterRuntimePlan.shouldForceDigits(monospaced: font.monospaced) { font.digits = true }
         let key = CounterBox.Key(text: s.text, font: font, count: s.counterCount)
         if let c = e.textLayout as? CounterBox, c.key == key { return c }
         func textKey(_ t: String) -> TextKey {
@@ -73,7 +73,7 @@ extension TextSystem {
                 if !seg.numeric, line.containsRightToLeft {
                     boxes[i] = whole.piece(TextPieceRange(from: range.location, to: u))
                     offsets.append(0)
-                    advances.append(2 * left + width)
+                    advances.append(LoomCounterRuntimePlan.rtlAdvance(left: left, width: width))
                 } else {
                     offsets.append(left)
                     advances.append(width)
@@ -86,7 +86,7 @@ extension TextSystem {
         let height = boxes.reduce(whole.size.height) { max($0, $1.size.height) }
         let baseline = whole.origins.first?.y ?? boxes.first?.origins.first?.y ?? 0
         let nsFont = cachedFont(font)
-        let c = CounterBox(key: key, segments: segments, boxes: boxes, offsets: offsets, advances: advances, size: CGSize(width: whole.size.width, height: height), baseline: baseline, mid: baseline - nsFont.capHeight / 2, morphHeight: nsFont.ascender - nsFont.descender)
+        let c = CounterBox(key: key, segments: segments, boxes: boxes, offsets: offsets, advances: advances, size: CGSize(width: whole.size.width, height: height), baseline: baseline, mid: LoomCounterRuntimePlan.midpointY(baseline: baseline, capHeight: nsFont.capHeight), morphHeight: LoomCounterRuntimePlan.morphHeight(ascender: nsFont.ascender, descender: nsFont.descender))
         e.textLayout = c
         return c
     }

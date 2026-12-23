@@ -1716,6 +1716,13 @@ public final class TextSystem: TextMeasurer {
         return CGSize(width: CGFloat(img.width) / imageScale, height: CGFloat(img.height) / imageScale)
     }
 
+    public func imagePlaced(_ element: Element) {
+        let s = element.style
+        guard s.width == nil, s.height == nil, !s.image.isEmpty, images?.handles(s.image) != true,
+              let size = TextSystem.themedImageSize(image: s.image, checkmark: s.checkmark, theme: theme, scale: scale) else { return }
+        noteThemedImage(element, size: size)
+    }
+
     private func noteThemedImage(_ element: Element, size: CGSize) {
         lock.lock()
         defer { lock.unlock() }

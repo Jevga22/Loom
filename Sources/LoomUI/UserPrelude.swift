@@ -1149,6 +1149,15 @@ public final class LoomUserPrelude {
     }
 }
 
+extension LoomUserPrelude: LoomPreludeLookup {}
+
+extension LoomScreenResolver {
+    public var userPrelude: LoomUserPrelude? {
+        get { preludeLookup as? LoomUserPrelude }
+        set { preludeLookup = newValue }
+    }
+}
+
 #if DEBUG
 extension LoomScreenResolver {
     public func skinStatus(id: String, document: Document, origin: LoomScreenOrigin) -> [String: String] {

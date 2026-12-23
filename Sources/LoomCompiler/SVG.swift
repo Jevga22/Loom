@@ -1623,12 +1623,9 @@ private extension VectorContent {
     func outlineLength(_ n: VectorNode) -> Double {
         var total = 0.0
         var start = SIMD2<Double>.zero, last = start
-        var next = Int(n.pointStart)
         func distance(_ a: SIMD2<Double>, _ b: SIMD2<Double>) -> Double { hypot(a.x - b.x, a.y - b.y) }
-        for index in Int(n.verbStart)..<Int(n.verbStart + n.verbCount) {
-            guard let verb = VectorVerb(rawValue: verbs[index]) else { continue }
-            let p = (0..<verb.pointCount).map { SIMD2(Double(points[next + $0 * 2]), Double(points[next + $0 * 2 + 1])) }
-            next += p.count * 2
+        steps(n) { verb, points in
+            let p = points.map { SIMD2($0.x, $0.y) }
             let origin = last
             last = p.last ?? start
             switch verb {

@@ -83,22 +83,13 @@ enum LoomVectorRender {
 
     static func path(_ c: VectorContent, _ n: VectorNode) -> CGPath {
         let path = CGMutablePath()
-        var k = Int(n.pointStart)
-        let pts = c.points
-        func pt() -> CGPoint {
-            defer { k += 2 }
-            return CGPoint(x: CGFloat(pts[k]), y: CGFloat(pts[k + 1]))
-        }
-        for i in Int(n.verbStart)..<Int(n.verbStart + n.verbCount) {
-            switch VectorVerb(rawValue: c.verbs[i]) ?? .close {
-            case .move: path.move(to: pt())
-            case .line: path.addLine(to: pt())
-            case .quad:
-                let a = pt()
-                path.addQuadCurve(to: pt(), control: a)
-            case .cubic:
-                let a = pt(), b = pt()
-                path.addCurve(to: pt(), control1: a, control2: b)
+        c.steps(n) { verb, points in
+            func point(_ i: Int) -> CGPoint { CGPoint(x: points[i].x, y: points[i].y) }
+            switch verb {
+            case .move: path.move(to: point(0))
+            case .line: path.addLine(to: point(0))
+            case .quad: path.addQuadCurve(to: point(1), control: point(0))
+            case .cubic: path.addCurve(to: point(2), control1: point(0), control2: point(1))
             case .close: path.closeSubpath()
             }
         }

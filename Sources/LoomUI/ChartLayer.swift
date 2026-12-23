@@ -1,5 +1,6 @@
-import AppKit
+import Foundation
 import LoomCore
+import LoomCoreAnimationCA
 
 final class ChartLayer: LoomLayer {
     private final class HeaderLayer: CALayer {
@@ -351,10 +352,10 @@ final class ChartLayer: LoomLayer {
     }
 
     private func animateTransition() {
-        guard options.animated && !ChartLayer.reduceMotion() else { return }
+        guard ChartFade.runs(options, reduceMotion: ChartLayer.reduceMotion()) else { return }
         let fade = CATransition()
         fade.type = .fade
-        fade.duration = 0.22
+        fade.duration = ChartFade.duration
         fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
         add(fade, forKey: "chartTransition")
     }
@@ -528,17 +529,21 @@ final class ChartLayer: LoomLayer {
     }
 
     private func renderHeader(range: ClosedRange<Double>) {
-        headerLayer.isHidden = !options.header
-        guard options.header else {
+        let header = ChartHeaderLayout(options: options)
+        let action = ChartHeaderZoomPolicy.headerRenderAction(header: options.header, titleLaidOut: titleLaidOut)
+        let scale = max(1, contentsScale)
+        switch action {
+        case .hideAndClearDeferred:
+            headerLayer.isHidden = true
             headerLayer.layoutTitle = nil
             return
-        }
-        let scale = max(1, contentsScale)
-        if titleLaidOut {
+        case .renderImmediate:
+            headerLayer.isHidden = false
             renderHeaderTitle(range: range, scale: scale)
-        } else {
+        case .scheduleDeferred:
+            headerLayer.isHidden = false
             headerLayer.layoutTitle = { [weak self] in
-                guard let self, self.options.error.isEmpty, !self.options.loading else { return }
+                guard let self, ChartHeaderZoomPolicy.canRunDeferredTitle(error: self.options.error, loading: self.options.loading) else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 self.renderHeaderTitle(range: range, scale: scale)
@@ -546,24 +551,24 @@ final class ChartLayer: LoomLayer {
             }
             headerLayer.setNeedsLayout()
         }
-        if isEffectivelyZoomed {
-            let header = ChartHeaderLayout(options: options)
+        let zoom = ChartHeaderZoomPolicy.zoomOut(isEffectivelyZoomed: isEffectivelyZoomed, glass: header.glass, buttonHeight: ChartHeaderLayout.buttonHeight)
+        if zoom.visible {
             let label = header.zoomLabel
-            let textColor = header.glass ? palette.text : palette.accent
+            let textColor = zoom.textRole == .text ? palette.text : palette.accent
             if let rendered = ChartTextCache.label(label, size: 12, weight: .semibold, color: textColor, scale: scale, space: rasterSpace) {
                 let (zoomOutLayer, zoomOutTextLayer) = zoomOutLayers ?? makeZoomOutLayers()
                 zoomOutLayer.isHidden = false
                 let frames = ChartHeaderLayout.zoomFrames(size: rendered.size)
                 zoomOutButtonFrame = frames.button
                 zoomOutLayer.frame = frames.button
-                zoomOutLayer.backgroundColor = header.glass ? palette.zoomOutBackground : nil
-                zoomOutLayer.borderColor = header.glass ? palette.zoomOutBorder : nil
+                zoomOutLayer.backgroundColor = zoom.glass ? palette.zoomOutBackground : nil
+                zoomOutLayer.borderColor = zoom.glass ? palette.zoomOutBorder : nil
                 zoomOutLayer.borderWidth = header.borderWidth
                 zoomOutTextLayer.contents = rendered.image
                 zoomOutTextLayer.contentsScale = scale
                 zoomOutTextLayer.frame = frames.label
             }
-        } else {
+        } else if zoom.resetFrame {
             zoomOutLayers?.button.isHidden = true
             zoomOutButtonFrame = .zero
         }
@@ -572,7 +577,7 @@ final class ChartLayer: LoomLayer {
     private func makeZoomOutLayers() -> (button: CALayer, label: CALayer) {
         let button = CALayer()
         button.delegate = LoomActionlessDelegate.shared
-        button.cornerRadius = ChartHeaderLayout.buttonHeight / 2
+        button.cornerRadius = ChartHeaderZoomPolicy.zoomOutCornerRadius(buttonHeight: ChartHeaderLayout.buttonHeight)
         let label = CALayer()
         label.delegate = LoomActionlessDelegate.shared
         button.addSublayer(label)
@@ -625,56 +630,35 @@ final class ChartLayer: LoomLayer {
     }
 
     private func updateYAxis(_ axis: ChartVerticalAxis<CGColorSpace>) {
-        let pr = axis.plotRect
-        let paint = ChartAxisPaint(type: axis.type, dualAxis: axis.dualAxis, seriesCount: seriesColors.count)
-        let gridColor = palette[paint.grid]
-        let active = ChartAxisLayout.activeGridTicks(
-            leftTicks: axis.leftTicks,
-            leftRange: axis.left,
-            rightTicks: axis.rightTicks,
-            rightRange: axis.right,
-            dualAxis: axis.dualAxis,
-            leftVisible: axis.leftVisible
-        )
-        let grid = ChartAxisLayout.gridFrames(ticks: active.ticks, range: active.range, plotRect: pr, scale: axis.scale)
-        while gridLayers.count < grid.lines.count {
+        let axes = axis.drawing(seriesCount: seriesColors.count)
+        while gridLayers.count < axes.lines.count {
             let layer = CALayer()
             layer.delegate = LoomActionlessDelegate.shared
             axesLayer.insertSublayer(layer, below: baselineLayer)
             gridLayers.append(layer)
         }
-        for (index, frame) in grid.lines.enumerated() {
+        for (index, frame) in axes.lines.enumerated() {
             let layer = gridLayers[index]
             layer.isHidden = false
-            layer.backgroundColor = gridColor
+            layer.backgroundColor = palette[axes.line]
             layer.frame = frame
         }
-        for i in grid.lines.count..<gridLayers.count { gridLayers[i].isHidden = true }
+        for i in axes.lines.count..<gridLayers.count { gridLayers[i].isHidden = true }
         baselineLayer.isHidden = false
-        baselineLayer.backgroundColor = palette[paint.baseline]
-        baselineLayer.frame = grid.baseline
+        baselineLayer.backgroundColor = palette[axes.baselineLine]
+        baselineLayer.frame = axes.baseline
 
-        let leftColor = paint.leftSeries.map { seriesColors[$0] } ?? palette.secondary
-        let rightColor = paint.rightSeries.map { seriesColors[$0] } ?? palette.secondary
-        updateVerticalTickLayers(&leftTickLayers, ticks: axis.leftTicks, range: axis.left, color: leftColor, currency: axis.currency, plotRect: pr, scale: axis.scale, rightAligned: false)
-        updateVerticalTickLayers(&rightTickLayers, ticks: axis.rightTicks, range: axis.right ?? axis.left, color: rightColor, currency: "", plotRect: pr, scale: axis.scale, rightAligned: true)
+        updateVerticalTickLayers(&leftTickLayers, column: axes.left, scale: axis.scale)
+        updateVerticalTickLayers(&rightTickLayers, column: axes.right, scale: axis.scale)
     }
 
-    private func updateVerticalTickLayers(
-        _ layers: inout [CALayer],
-        ticks: [ChartYTick],
-        range: ClosedRange<Double>,
-        color: CGColor,
-        currency: String,
-        plotRect: CGRect,
-        scale: CGFloat,
-        rightAligned: Bool
-    ) {
-        ensurePool(&layers, count: ticks.count, parent: axesLayer)
-        for (index, tick) in ticks.enumerated() {
+    private func updateVerticalTickLayers(_ layers: inout [CALayer], column: ChartValueAxes.Column, scale: CGFloat) {
+        let color = column.seriesIndex.map { seriesColors[$0] } ?? palette.secondary
+        ensurePool(&layers, count: column.ticks.count, parent: axesLayer)
+        for (index, tick) in column.ticks.enumerated() {
             let layer = layers[index]
-            guard let label = ChartTextCache.label(tick.label, size: 11, weight: .regular, color: color, scale: scale, space: rasterSpace, currencyIcon: currency),
-                  let frame = ChartAxisLayout.yTickLabelFrame(value: tick.value, range: range, plotRect: plotRect, labelSize: label.size, rightAligned: rightAligned) else {
+            guard let label = ChartTextCache.label(tick.label, size: 11, weight: .regular, color: color, scale: scale, space: rasterSpace, currencyIcon: column.currency),
+                  let frame = column.labelFrame(tick, size: label.size) else {
                 layer.isHidden = true
                 continue
             }
@@ -683,7 +667,7 @@ final class ChartLayer: LoomLayer {
             layer.contentsScale = scale
             layer.frame = frame
         }
-        for index in ticks.count..<layers.count { layers[index].isHidden = true }
+        for index in column.ticks.count..<layers.count { layers[index].isHidden = true }
     }
 
     private func renderPlotAndOverlay(plotRect pr: CGRect) {
@@ -844,35 +828,19 @@ final class ChartLayer: LoomLayer {
     }
 
     private func renderOverlayAndTooltip(plotRect pr: CGRect, viewport displayed: ChartPlotViewport? = nil) {
-        let viewport = displayed ?? viewport
-        let type = effectiveType
-        if type == .pie {
-            hoverLineLayer?.isHidden = true
-            for b in bulletLayers { b.isHidden = true }
-            guard let target = ChartTooltipTarget(slice: hoveredPieSlice, in: cachedPieSlices, plotRect: pr) else {
-                tooltipLayer?.isHidden = true
-                return
-            }
-            renderTooltip(target, plotRect: pr)
-            return
-        }
-
-        guard let overlay = ChartPlotOverlay(
+        let overlay = ChartHoverOverlay(
             data: data,
-            type: type,
+            type: effectiveType,
             dualAxis: options.dualAxis,
             visibleMask: visibleMask,
             hoveredIndex: hoveredIndex,
+            hoveredSlice: hoveredPieSlice,
+            slices: cachedPieSlices,
             plotRect: pr,
-            viewport: viewport
-        ) else {
-            hoverLineLayer?.isHidden = true
-            for b in bulletLayers { b.isHidden = true }
-            tooltipLayer?.isHidden = true
-            return
-        }
+            viewport: displayed ?? viewport
+        )
 
-        if let crosshairFrame = overlay.crosshairFrame {
+        if let crosshairFrame = overlay.crosshair {
             let hoverLineLayer = self.hoverLineLayer ?? makeHoverLine(plotRect: pr)
             hoverLineLayer.isHidden = false
             hoverLineLayer.backgroundColor = palette.hoverLine
@@ -898,7 +866,11 @@ final class ChartLayer: LoomLayer {
             for b in bulletLayers { b.isHidden = true }
         }
 
-        renderTooltip(ChartTooltipTarget(overlay, plotRect: pr), plotRect: pr)
+        if let target = overlay.tooltip {
+            renderTooltip(target, plotRect: pr)
+        } else {
+            tooltipLayer?.isHidden = true
+        }
     }
 
     private func makeHoverLine(plotRect: CGRect) -> CALayer {
@@ -954,29 +926,22 @@ final class ChartLayer: LoomLayer {
     }
 
     private func drawTooltipBitmap(_ key: TooltipKey) -> (image: CGImage, size: CGSize)? {
-        let content = key.type == .pie
-            ? ChartTooltip(data: data, options: options, zoomed: key.zoomed, pieSeries: key.index, sum: key.pieSum)
-            : ChartTooltip(data: data, type: key.type, options: options, visible: visibleMask, zoomed: key.zoomed, index: key.index)
-        guard let content else { return nil }
+        guard let content = ChartHoverOverlay.tooltipText(data: data, type: key.type, options: options, visibleMask: visibleMask, zoomed: key.zoomed,
+                                                          index: key.index, pieSum: key.pieSum) else { return nil }
         let isGlass = options.style.isGlass
         let rowFont = ChartTextCache.font(size: 12, weight: .regular)
         let valueFont = isGlass ? LoomFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold) : ChartTextCache.font(size: 12, weight: .bold)
         let drawing = ChartTooltipDrawing(content, glass: isGlass) { text, bold in
-            bold ? ceil((text as NSString).size(withAttributes: [.font: valueFont]).width) : ChartTextCache.measureWidth(text, size: 12, weight: .regular)
+            bold ? ceil(valueFont.width(of: text)) : ChartTextCache.measureWidth(text, size: 12, weight: .regular)
         }
         let layout = drawing.layout
-        let width = layout.size.width
-        let height = layout.size.height
-
-        let pw = Int(ceil(width * key.scale))
-        let ph = Int(ceil(height * key.scale))
-        guard pw > 0, ph > 0, let bitmap = LoomBitmap(width: pw, height: ph, space: rasterSpace) else { return nil }
+        guard let box = ChartTooltipBox(size: layout.size, scale: key.scale),
+              let bitmap = LoomBitmap(width: box.pixelWidth, height: box.pixelHeight, space: rasterSpace) else { return nil }
         let ctx = bitmap.context
-        ctx.translateBy(x: 0, y: CGFloat(ph))
+        ctx.translateBy(x: 0, y: CGFloat(box.pixelHeight))
         ctx.scaleBy(x: key.scale, y: -key.scale)
 
-        let rect = CGRect(x: 0.5, y: 0.5, width: width - 1, height: height - 1)
-        let bgPath = CGPath(roundedRect: rect, cornerWidth: layout.cornerRadius, cornerHeight: layout.cornerRadius, transform: nil)
+        let bgPath = CGPath(roundedRect: box.outline, cornerWidth: layout.cornerRadius, cornerHeight: layout.cornerRadius, transform: nil)
         ctx.setFillColor(palette.tooltipBackground)
         ctx.addPath(bgPath)
         ctx.fillPath()
@@ -1042,7 +1007,7 @@ final class ChartLayer: LoomLayer {
     }
 
     static func reduceMotion() -> Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        LoomMotionPreferences.reduceMotion
     }
 }
 

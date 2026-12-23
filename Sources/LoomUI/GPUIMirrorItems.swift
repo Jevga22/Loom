@@ -186,24 +186,17 @@ extension GPUIDisplaySink {
     func release(text: GPUIResource) {}
 }
 
-enum GPUIColor {
+extension GPUIColor {
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     static func packed(_ color: CGColor) -> UInt32 {
-        guard color.pattern == nil, let channels = color.converted(to: sRGB, intent: .defaultIntent, options: nil)?.components, channels.count == 4 else { return 0 }
-        let packed = channels.reduce(UInt32(0)) { $0 << 8 | UInt32((max(0, min(1, $1.isFinite ? $1 : 0)) * 255).rounded()) }
-        return packed & 0xFF == 0 ? 0 : packed
+        guard color.pattern == nil, let channels = color.converted(to: sRGB, intent: .defaultIntent, options: nil)?.components else { return 0 }
+        return pack(channels)
     }
 
     static func unpacked(_ color: UInt32) -> CGColor {
-        func channel(_ shift: UInt32) -> CGFloat { CGFloat(color >> shift & 0xFF) / 255 }
-        return CGColor.loomSRGB(red: channel(24), green: channel(16), blue: channel(8), alpha: channel(0))
-    }
-
-    static func faded(_ color: UInt32, _ opacity: Float) -> UInt32 {
-        guard opacity < 1 else { return color }
-        let alpha = (Float(color & 0xFF) * max(0, opacity)).rounded()
-        return color & 0xFFFF_FF00 | UInt32(alpha)
+        let rgba = channels(color)
+        return CGColor.loomSRGB(red: rgba.r, green: rgba.g, blue: rgba.b, alpha: rgba.a)
     }
 }
 
@@ -211,19 +204,15 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
     private var writer = GPUIDisplayListWriter()
     private var pixels: [(wordOffset: Int, data: NSData)] = []
     private var sequence: UInt64 = 0
-    private var base: UInt64 = 0
-    private var count = 0
-    private var lastCount = 0
-    private var kept: Range<Int>?
-    private(set) var changes = false
+    private var records = GPUIFrameRecords()
+    private(set) var changes: Bool {
+        get { records.changes }
+        set { records.changes = newValue }
+    }
 
     func begin(sequence: UInt64, time: Double) {
-        if changes { base = self.sequence }
+        records.begin(after: self.sequence)
         self.sequence = sequence
-        lastCount = count
-        count = 0
-        kept = nil
-        changes = false
         pixels.removeAll()
         writer.begin(sequence: sequence, time: time)
     }
@@ -251,21 +240,15 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
     }
 
     func keep(_ range: Range<Int>) {
-        guard !range.isEmpty else { return }
-        count += range.count
-        guard let last = kept, last.upperBound == range.lowerBound else {
-            kept = range
-            writer.keep(range, of: base)
-            return
+        switch records.keep(range) {
+        case let .starts(range, base)?: writer.keep(range, of: base)
+        case let .extends(count)?: writer.extendKeep(to: count)
+        case nil: break
         }
-        kept = last.lowerBound ..< range.upperBound
-        writer.extendKeep(to: last.count + range.count)
     }
 
     func draw(_ item: GPUIItem) {
-        count += 1
-        kept = nil
-        changes = true
+        records.draw()
         writer.draw(item)
     }
 
@@ -290,20 +273,12 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
     }
 
     func end() {
-        if (kept?.count ?? 0) != count || count != lastCount { changes = true }
+        records.end()
         writer.end()
     }
 
     func take() -> [NSData] {
-        var parts: [NSData] = []
-        parts.reserveCapacity(pixels.count * 2 + 1)
-        var start = 0
-        for (offset, data) in pixels {
-            parts.append(writer.bytes(start ..< offset) as NSData)
-            if data.length > 0 { parts.append(data) }
-            start = offset
-        }
-        parts.append(writer.bytes(start ..< writer.count) as NSData)
+        let parts = GPUIDisplaySegments.segments(pixels, count: writer.count, isEmpty: { $0.length == 0 }) { writer.bytes($0) as NSData }
         pixels.removeAll()
         return parts
     }

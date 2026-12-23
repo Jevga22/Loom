@@ -9,6 +9,7 @@ final class LinuxPlatformTests: XCTestCase {
         let platform = LinuxPlatform(portal: nil, notifications: nil, monitors: nil, idle: idle())
         XCTAssertTrue(platform.mediaControls === base.mediaControls)
         XCTAssertTrue(platform.application === base.application)
+        XCTAssertTrue(platform.accessibility === base.accessibility)
         XCTAssertTrue(platform.capturePermissions === base.capturePermissions)
         XCTAssertTrue(platform.location === base.location)
         XCTAssertTrue(platform.userVerification === base.userVerification)
@@ -67,6 +68,48 @@ final class LinuxPlatformTests: XCTestCase {
         XCTAssertEqual(Set(bus.cameraTokens).count, 2)
     }
 
+    func testAppearanceAndReducedMotionFollowThePortal() {
+        let bus = DesktopPortal()
+        bus.settings = PortalAppearanceSnapshot(colorScheme: 1, accentColor: PortalRGB(red: 0.25, green: 0.5, blue: 1), enableAnimations: false)
+        let platform = LinuxPlatform(portal: bus, notifications: nil, monitors: nil, idle: idle())
+        let application = platform.application, accessibility = platform.accessibility
+        XCTAssertEqual(application.effectiveAppearance, .dark)
+        XCTAssertEqual(application.accentColor?.red, 0.25)
+        XCTAssertEqual(application.accentColor?.green, 0.5)
+        XCTAssertEqual(application.accentColor?.blue, 1)
+        XCTAssertTrue(accessibility.reduceMotion)
+
+        var events: [String] = []
+        let appearance = application.observeAppearance { events.append("appearance") }
+        let motion = accessibility.observeDisplayOptions { events.append("motion") }
+        bus.change(to: bus.settings)
+        settle()
+        XCTAssertEqual(events, [])
+
+        bus.change(to: PortalAppearanceSnapshot(colorScheme: 2))
+        settle()
+        XCTAssertEqual(events, ["appearance", "motion"])
+        XCTAssertEqual(application.effectiveAppearance, .light)
+        XCTAssertNil(application.accentColor)
+        XCTAssertFalse(accessibility.reduceMotion)
+
+        appearance.cancel()
+        motion.cancel()
+        bus.change(to: PortalAppearanceSnapshot(colorScheme: 1, enableAnimations: false))
+        settle()
+        XCTAssertEqual(events, ["appearance", "motion"])
+        XCTAssertEqual(application.effectiveAppearance, .dark)
+        XCTAssertTrue(accessibility.reduceMotion)
+    }
+
+    func testWithoutAPortalTheAppearanceComesFromTheInstalledPlatform() {
+        let base = Platform.current
+        let application = LinuxPlatform(portal: nil, notifications: nil, monitors: nil, idle: idle(), status: Tray()).application
+        XCTAssertFalse(application === base.application)
+        XCTAssertEqual(application.effectiveAppearance, base.application.effectiveAppearance)
+        XCTAssertEqual(application.accentColor == nil, base.application.accentColor == nil)
+    }
+
     func testWithoutAPortalTheInstalledPlatformKeepsTheDisplayAwake() {
         let application = LinuxPlatform(portal: nil, notifications: nil, monitors: nil, idle: idle(), status: Tray()).application
         XCTAssertEqual(application.keepDisplayAwake(reason: "Video Playing") == nil, Platform.current.application.keepDisplayAwake(reason: "Video Playing") == nil)
@@ -97,7 +140,9 @@ final class LinuxPlatformTests: XCTestCase {
         func observe(_ handler: @escaping (StatusNotifierEvent) -> Void) -> PlatformObservation { PlatformBlockObservation {} }
     }
 
-    private final class DesktopPortal: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus, PortalCameraBus {
+    private final class DesktopPortal: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus, PortalCameraBus, PortalAppearanceBus {
+        var settings: PortalAppearanceSnapshot?
+        private var observers: [Int: (PortalAppearanceSignal) -> Void] = [:]
         var reasons: [String] = []
         var closed: [String] = []
         var cameraTokens: [String] = []
@@ -105,6 +150,16 @@ final class LinuxPlatformTests: XCTestCase {
         var uniqueName: String { ":1.1" }
         private var losses: [() -> Void] = []
 
+        func read(_ reply: @escaping (PortalAppearanceSnapshot?) -> Void) { reply(settings) }
+        func observe(_ handler: @escaping (PortalAppearanceSignal) -> Void) -> PlatformObservation {
+            let id = observers.count
+            observers[id] = handler
+            return PlatformBlockObservation { [weak self] in self?.observers[id] = nil }
+        }
+        func change(to settings: PortalAppearanceSnapshot?) {
+            self.settings = settings
+            observers.values.forEach { $0(.changed) }
+        }
         func lose() { losses.forEach { $0() } }
         func inhibitIdle(token: String, reason: String, reply: @escaping (String?) -> Void) {
             reasons.append(reason)
@@ -135,6 +190,12 @@ final class LinuxPlatformTests: XCTestCase {
         func openFile(_ path: String) -> Bool { false }
         func openDirectory(containing path: String) {}
         func showItems(_ uris: [String]) -> Bool { false }
+    }
+
+    private func settle() {
+        let settled = expectation(description: "settled")
+        DispatchQueue.main.async { settled.fulfill() }
+        wait(for: [settled], timeout: 5)
     }
 
     private func idle(mutter: UInt64? = nil) -> LinuxIdleTime {

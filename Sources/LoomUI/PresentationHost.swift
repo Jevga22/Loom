@@ -138,36 +138,21 @@ extension LoomFlights {
 }
 
 enum LoomFlightStandIns {
-    struct Entry {
-        weak var poster: CALayer?
-        weak var image: ImageLayer?
-        let until: CFTimeInterval
-    }
-
     static let fadeKey = LoomPresentationHostPlan.standInFadeKey
-    static var entries: [Entry] = []
-    static var polling = false
+    static var queue = LoomFlightStandInQueue<CALayer, ImageLayer>()
 
     static func watch(_ poster: CALayer, image: ImageLayer, until: CFTimeInterval) {
-        entries.append(Entry(poster: poster, image: image, until: until))
+        queue.add(poster, over: image, until: until)
         check()
     }
 
     static func check() {
-        let now = CACurrentMediaTime()
-        entries.removeAll { entry in
-            guard let poster = entry.poster, let image = entry.image, poster.superlayer === image else {
-                entry.poster?.removeFromSuperlayer()
-                return true
-            }
-            guard LoomPresentationHostPlan.shouldFadeStandIn(now: now, until: entry.until, hasVisiblePixels: hasVisiblePixels(image.contents)) else { return false }
-            fade(poster)
-            return true
-        }
-        guard !entries.isEmpty, !polling else { return }
-        polling = true
+        let pass = queue.check(at: CACurrentMediaTime(), covers: { $0.superlayer === $1 }, isDrawn: { hasVisiblePixels($0.contents) })
+        for poster in pass.dropped { poster.removeFromSuperlayer() }
+        for poster in pass.fading { fade(poster) }
+        guard pass.schedulesNext else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + LoomPresentationHostPlan.standInPollInterval) {
-            polling = false
+            queue.pollFired()
             check()
         }
     }
@@ -193,13 +178,12 @@ enum LoomFlightStandIns {
         case .none, .noneSkipFirst, .noneSkipLast:
             return true
         default:
-            let size = 8
+            let size = LoomPictureSample.side
             let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
             guard let sample = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: format) else { return false }
             sample.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
-            guard let made = sample.makeImage(), let data = made.dataProvider?.data as Data?, data.count >= size * size * 4 else { return false }
-            return stride(from: 3, to: size * size * 4, by: 4).contains { data[$0] > 0 }
+            return (sample.makeImage()?.dataProvider?.data as Data?).map(LoomPictureSample.isVisible(rgba:)) ?? false
         }
     }
 }

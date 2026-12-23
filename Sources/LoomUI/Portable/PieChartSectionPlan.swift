@@ -10,17 +10,12 @@ enum PieChartSectionPlan {
     static let tooltipVerticalPadding: CGFloat = 10
     static let tooltipMaterialOrigin = CGPoint(x: -10, y: -5)
     static let tooltipMaterialExtra = CGSize(width: 20, height: 10)
-    static let lineSpacingRatio: CGFloat = 0.12
 
     struct TooltipMetrics: Equatable {
         let size: CGSize
         let textPosition: CGPoint
         let materialSize: CGSize
         let materialOrigin: CGPoint
-    }
-
-    static func darkenedBrightness(_ brightness: CGFloat) -> CGFloat {
-        max(0, min(1, brightness * edgeBrightnessFactor))
     }
 
     static func replicatorAngle(instances: Int) -> CGFloat {
@@ -69,9 +64,5 @@ enum PieChartSectionPlan {
             width: counterSize.width,
             height: counterSize.height
         )
-    }
-
-    static func lineSpacing(lineHeight: CGFloat) -> CGFloat {
-        floor(lineHeight * lineSpacingRatio)
     }
 }

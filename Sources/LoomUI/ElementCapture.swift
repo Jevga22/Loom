@@ -72,13 +72,9 @@ struct LoomCapturedProperties {
     }
 
     private static func drawn(_ layer: CALayer) -> CGImage? {
-        let scale = layer.contentsScale
-        let (width, height) = LoomCaptureCanvasGeometry.pixelSize(boundsSize: layer.bounds.size, scale: scale)
-        guard LoomShaderTextureSpec.valid(width, height), let ctx = LoomShaderState.context(width, height) else { return nil }
-        ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: scale, y: -scale)
-        let originOffset = LoomElementCapturePlan.drawOriginOffset(bounds: layer.bounds)
-        ctx.translateBy(x: originOffset.x, y: originOffset.y)
+        let canvas = LoomCaptureCanvas(covering: layer.bounds.size, scale: layer.contentsScale)
+        guard LoomShaderTextureSpec.valid(canvas.width, canvas.height), let ctx = LoomShaderState.context(canvas.width, canvas.height) else { return nil }
+        ctx.concatenate(canvas.transform(for: layer.bounds))
         layer.draw(in: ctx)
         return ctx.makeImage()
     }
@@ -154,10 +150,11 @@ enum LoomElementCapture {
         let renderer = renderer(texture, device: device, queue: queue)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let layout = LoomCaptureCanvas(width: width, height: height, scale: scale)
         let canvas = LoomShaderSource()
         canvas.anchorPoint = .zero
-        canvas.frame = LoomElementCapturePlan.canvasFrame(pixelWidth: width, pixelHeight: height)
-        canvas.sublayerTransform = CATransform3DScale(CATransform3DMakeTranslation(0, CGFloat(height), 0), scale, -scale, 1)
+        canvas.frame = layout.frame
+        canvas.sublayerTransform = CATransform3DMakeAffineTransform(layout.transform)
         let root = copy.make()
         root.anchorPoint = .zero
         root.position = .zero
@@ -166,7 +163,7 @@ enum LoomElementCapture {
         root.isHidden = false
         let holder = LoomShaderSource()
         holder.anchorPoint = .zero
-        holder.frame = LoomCaptureCanvasGeometry.holderFrame(pixelWidth: width, pixelHeight: height, scale: scale)
+        holder.frame = layout.holder
         holder.isGeometryFlipped = true
         holder.addSublayer(root)
         canvas.addSublayer(holder)

@@ -11,12 +11,16 @@ extension LoomView {
     @discardableResult
     public func presentPopover(_ content: LoomView, at id: String, size: CGSize, edge: LoomPopoverEdge = .below,
                                arrow: Bool = true, transient: Bool = true, closeOnMouseExit: Bool = false, animated: Bool = true) -> LoomModalView? {
-        guard let parent = window?.contentView, !isDescendant(of: content), content.superview == nil,
-              visiblePopoverAnchor(id) != nil,
-              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+        guard LoomPopoverAnchorPolicy.canPresent(
+            hasParent: window?.contentView != nil,
+            isDescendant: isDescendant(of: content),
+            hasSuperview: content.superview != nil,
+            hasAnchor: visiblePopoverAnchor(id) != nil,
+            size: size
+        ), let parent = window?.contentView else { return nil }
         anchoredPopover?.close(.noneDelayed(0))
         let anchor = LoomPopoverAnchor(source: self, id: id, edge: edge, arrow: arrow, transient: transient)
-        var style = LoomModalView.Style(dim: nil, background: content.theme.color(nil, default: "background"), cornerRadius: 10)
+        var style = LoomModalView.Style(dim: nil, background: content.theme.color(nil, default: "background"), cornerRadius: LoomPopoverAnchorPolicy.defaultCornerRadius)
         style.anchor = anchor
         let modal = LoomModalView.present(content, size: size, in: parent, style: style, appear: .alpha, animated: animated)
         guard modal.isPresented else { return nil }
@@ -66,9 +70,9 @@ final class LoomPopoverAnchor {
     deinit { detach() }
 
     func frame(in modal: LoomModalView, size: CGSize) -> CGRect? {
-        guard let source, source.window != nil, source.window === modal.window,
+        guard let source, LoomPopoverAnchorPolicy.hasValidSourceWindow(sourceHasWindow: source.window != nil, sameWindow: source.window === modal.window),
               let rect = source.visiblePopoverAnchor(id) else { return nil }
-        let anchor = modal.view.convert(rect, from: source).intersection(modal.bounds)
+        let anchor = LoomPopoverAnchorPolicy.clippedAnchor(modal.view.convert(rect, from: source), bounds: modal.bounds)
         guard let placement = PopoverPlacement(size, at: anchor, in: modal.bounds.size, edge: edge, arrow: arrow,
                                                cornerRadius: modal.style.cornerRadius) else { return nil }
         if arrow, let content = modal.content as? LoomView {

@@ -113,7 +113,7 @@ struct LoomSwipeTrack {
 }
 
 struct LoomSwipeScene {
-    static let frameRate = 120.0
+    static let frameRate = LoomSwipeRun.frameRate
 
     struct IconChange: Equatable {
         let step: Int
