@@ -91,7 +91,13 @@ public final class LoomClusterLine: LoomLineGeometry {
         self.isRightToLeft = isRightToLeft
         self.cut = cut
         characterRange = range
-        let simple = !isRightToLeft && !clusters.indices.contains { clusters[$0].direction == .rightToLeft }
+        var simple = !isRightToLeft
+        var fonts: [LoomFont] = []
+        for index in clusters.indices {
+            if simple && clusters[index].direction == .rightToLeft { simple = false }
+            let font = clusters[index].style.font
+            if fonts.last !== font { fonts.append(font) }
+        }
         let levels: [Int] = simple ? [] : Self.levels(clusters, isRightToLeft: isRightToLeft)
         let order: [Int] = simple ? [] : Self.visualOrder(levels)
         let trailing = clusters.reversed().prefix { $0.isWhitespace }.reduce(0) { $0 + $1.advance }
@@ -117,10 +123,6 @@ public final class LoomClusterLine: LoomLineGeometry {
         glyphs = placed
         if hasToken { positions.removeAll { $0 < 0 } }
         logical = positions
-        var fonts: [LoomFont] = []
-        for index in clusters.indices where fonts.last !== clusters[index].style.font {
-            fonts.append(clusters[index].style.font)
-        }
         metrics = LoomLineMetrics(width: x - start, trailingWhitespace: trailing, ascent: fonts.lazy.map(\.ascender).max() ?? 0,
                                   descent: fonts.lazy.map { -$0.descender }.max() ?? 0, leading: fonts.lazy.map(\.leading).max() ?? 0)
     }
@@ -300,12 +302,14 @@ public struct LoomClusterBreaker {
         self.text = text
         let source = text.string as NSString
         self.source = source
-        let clusters = text.clusters(in: NSRange(location: 0, length: source.length), source: source)
+        let units = Array(text.string.utf16)
+        let clusters = text.clusters(in: NSRange(location: 0, length: source.length), source: source, units: units)
         self.clusters = clusters
         length = source.length
-        let units = lineBreaks == nil ? [] : Array(text.string.utf16)
-        let scalars = lineBreaks == nil ? clusters.map { Self.scalar(in: source, at: NSMaxRange($0.range) - 1) } : clusters.map { UInt32(units[NSMaxRange($0.range) - 1]) }
-        let isHardBreak = scalars.map(Self.isHardBreak)
+        let scalars = lineBreaks == nil ? clusters.map { Self.scalar(in: units, at: NSMaxRange($0.range) - 1) } : []
+        let isHardBreak = lineBreaks == nil ? scalars.map(Self.isHardBreak) : clusters.map {
+            Self.isHardBreak(UInt32(units[NSMaxRange($0.range) - 1]))
+        }
         var paragraphs: [(end: Int, isRightToLeft: Bool)] = []
         var direction = LoomClusterLine.Direction.neutral
         for index in clusters.indices {
@@ -384,7 +388,7 @@ public struct LoomClusterBreaker {
         let first = index(at: start), end = index(at: NSMaxRange(range))
         let part = splitsRun(at: first) || splitsRun(at: end) ? text.clusters(in: range, source: source)
             : first == 0 && end == clusters.count ? clusters : Array(clusters[first..<end])
-        return LoomClusterLine(part, range: range, isRightToLeft: isRightToLeft(at: start))
+        return LoomClusterLine(part, range: range, isRightToLeft: isRightToLeft(atCluster: first))
     }
 
     public func rest(at start: Int, offset: Double? = nil) -> LoomClusterLine {
@@ -395,8 +399,7 @@ public struct LoomClusterBreaker {
         clusters.orderedFirstIndex { NSMaxRange($0.range) > location }
     }
 
-    private func isRightToLeft(at location: Int) -> Bool {
-        let cluster = index(at: location)
+    private func isRightToLeft(atCluster cluster: Int) -> Bool {
         let paragraph = paragraphs.orderedFirstIndex { $0.end > cluster }
         return paragraph < paragraphs.count && paragraphs[paragraph].isRightToLeft
     }
@@ -418,10 +421,10 @@ public struct LoomClusterBreaker {
         (0x0A...0x0D).contains(scalar) || scalar == 0x85 || scalar == 0x2028 || scalar == 0x2029
     }
 
-    private static func scalar(in text: NSString, at index: Int) -> UInt32 {
-        let unit = UInt32(text.character(at: index))
+    private static func scalar(in units: [UInt16], at index: Int) -> UInt32 {
+        let unit = UInt32(units[index])
         guard unit & 0xFC00 == 0xDC00, index > 0 else { return unit }
-        let lead = UInt32(text.character(at: index - 1))
+        let lead = UInt32(units[index - 1])
         return lead & 0xFC00 == 0xD800 ? 0x10000 + (lead & 0x3FF) << 10 + unit & 0x3FF : unit
     }
 
@@ -483,8 +486,9 @@ public struct LoomClusterText {
         LoomClusterBreaker(self, lineBreaks: shaper.lineBreaks(in: string))
     }
 
-    fileprivate func clusters(in selection: NSRange, source: NSString) -> [LoomClusterLine.Cluster] {
-        let units = Array((selection.length == length ? string : source.substring(with: selection)).utf16)
+    fileprivate func clusters(in selection: NSRange, source: NSString, units supplied: [UInt16]? = nil) -> [LoomClusterLine.Cluster] {
+        let selected = selection.length == length ? string : source.substring(with: selection)
+        let units = supplied ?? Array(selected.utf16)
         var clusters: [LoomClusterLine.Cluster] = []
         clusters.reserveCapacity(selection.length)
         func append(_ range: NSRange, advance: CGFloat, isRightToLeft: Bool, style: LoomClusterStyle) {
@@ -503,7 +507,7 @@ public struct LoomClusterText {
             }
             while last + 1 < runs.count, runs[last + 1].range.location < NSMaxRange(selection), runs[last + 1].style.shapes(like: style) { last += 1 }
             let range = NSIntersectionRange(selection, NSUnionRange(runs[first].range, runs[last].range))
-            for cluster in shaper.clusters(of: range.length == length ? string : source.substring(with: range), style: style) {
+            for cluster in shaper.clusters(of: range == selection ? selected : source.substring(with: range), style: style) {
                 let location = range.location + cluster.range.location
                 while first < last, NSMaxRange(runs[first].range) <= location { first += 1 }
                 let part = NSRange(location: location, length: cluster.range.length), run = runs[first]
