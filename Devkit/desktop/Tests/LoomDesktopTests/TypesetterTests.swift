@@ -133,4 +133,18 @@ final class TypesetterTests: XCTestCase {
         XCTAssertEqual(shaper.clusters(of: "shared text\nsecond", style: style), first)
         XCTAssertEqual(shaper.lineBreaks(in: "a b\nc"), [2, 4, 5])
     }
+
+    func testALongTextThatKeepsChangingLeavesFewOldCopies() {
+        let long = String(repeating: "line\n", count: 40), shown = block(long), title = block("title")
+        XCTAssertGreaterThan(shown.lines, 24)
+        for step in 1...300 {
+            type.sweep()
+            type.keep(shown)
+            _ = block(long + "\(step)")
+            XCTAssertLessThanOrEqual(type.blocks.count, 18)
+            if step < 128 { XCTAssertTrue(type.blocks.values.contains { $0 === title }) }
+        }
+        XCTAssertFalse(type.blocks.values.contains { $0 === title })
+        XCTAssertTrue(block(long) === shown)
+    }
 }

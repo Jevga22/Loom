@@ -265,8 +265,9 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             waiting[key] = nil
         }
         frame += 1
-        guard frame % 64 == 0 else { return }
-        blocks = blocks.filter { $0.value.stamp + 128 > frame }
+        guard frame % 8 == 0 else { return }
+        let stale = blocks.compactMap { key, block in block.stamp + (block.lines > 24 ? 8 : 128) > frame ? nil : key }
+        for key in stale { blocks[key] = nil }
     }
 
     func setSecret(_ text: String?, for name: String) -> Bool {
