@@ -37,6 +37,27 @@ final class ScrollRequestAndNavigationTests: XCTestCase {
         )
     }
 
+    func testRightToLeftStripRevealsTheLeadingEndOfAWideElement() {
+        func target(at current: CGFloat) -> CGFloat? {
+            LoomScrollTargeting.elementTargetOffset(
+                elementFrame: CGRect(x: 200 - current, y: 0, width: 150, height: 40),
+                viewportFrame: CGRect(x: 0, y: 0, width: 100, height: 40),
+                scrollOffset: CGPoint(x: current, y: 0),
+                viewportSize: CGSize(width: 100, height: 40),
+                insetTop: 0,
+                insetBottom: 0,
+                horizontal: true,
+                rightToLeft: true,
+                isPager: false,
+                anchor: "",
+                offset: 0
+            )
+        }
+
+        XCTAssertEqual(target(at: 0), 250)
+        XCTAssertEqual(target(at: 400), 250)
+    }
+
     func testRevealAndElementTargetingLTRAndRTL() {
         XCTAssertEqual(LoomScrollTargeting.clampedOffset(-10, contentLength: 200, viewportLength: 100), 0)
         XCTAssertEqual(LoomScrollTargeting.clampedOffset(150, contentLength: 200, viewportLength: 100), 100)

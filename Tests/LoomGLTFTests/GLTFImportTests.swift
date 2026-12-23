@@ -481,6 +481,24 @@ final class GLTFImportTests: XCTestCase {
         XCTAssertEqual(skel.joints[1].inverseBindMatrix.columns.3.y, 0)
     }
 
+    func testSingleSkinWithOwnInverseBindKeepsOneJointPerNode() throws {
+        var w = GLTFWriter()
+        let pos = w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0], type: "VEC3", minMax: true)
+        let joints = w.uint8([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], type: "VEC4")
+        let weights = w.floats([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], type: "VEC4")
+        let idx = w.uint16([0, 1, 2], type: "SCALAR")
+        w.meshes = [["primitives": [["attributes": ["POSITION": pos, "JOINTS_0": joints, "WEIGHTS_0": weights], "indices": idx]]]]
+        let ibm = w.floats([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], type: "MAT4")
+        w.skins = [["joints": [0], "inverseBindMatrices": ibm]]
+        w.nodes = [["name": "bone", "translation": [0, 1, 0]], ["mesh": 0, "skin": 0]]
+        w.sceneNodes = [0, 1]
+        let payload = try GLTFImporter.payload(from: w.glb())
+        let skel = try XCTUnwrap(payload.skeleton)
+        XCTAssertEqual(skel.joints.map(\.name), ["bone"])
+        XCTAssertEqual(skel.joints[0].inverseBindMatrix.columns.3.y, 0)
+        XCTAssertEqual(payload.meshes[0].jointIndices[0], 0)
+    }
+
     func testSparseAccessorAndQuantizedPositions() throws {
         var w = GLTFWriter()
         let base = w.uint8([0, 0, 0, 255, 0, 0, 0, 255, 0], type: "VEC3", normalized: true)

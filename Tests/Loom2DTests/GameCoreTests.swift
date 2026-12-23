@@ -503,6 +503,24 @@ final class GameCoreTests: XCTestCase {
         XCTAssertEqual(Double(p.game.cameraShown.x), 900, accuracy: 0.6)
     }
 
+    func testSpatialAudioPositionsAreSeenThroughTheCamera() throws {
+        let (view, p) = try view("""
+        Physics(bounds: false, camera: .fixed(at: [600, 50])) {
+            Rectangle().frame(width: 10, height: 10).offset(x: 595, y: 45).body(.static).id("bell")
+            Rectangle().frame(width: 10, height: 10).offset(x: 615, y: 65).id("lamp")
+        }.frame(width: 200, height: 100)
+        """, size: CGSize(width: 200, height: 100))
+        run(p, frames: 2, hz: 60)
+        let origin = try view.absoluteFrame(XCTUnwrap(p.container)).origin
+        for (id, x, y) in [("bell", 100.0, 50.0), ("lamp", 120.0, 70.0)] {
+            let element = try XCTUnwrap(view.element(withId: id))
+            XCTAssertTrue(p.spatialContains(element), id)
+            guard let position = p.spatialPosition(of: element) else { continue }
+            XCTAssertEqual(Double(position.x), Double(origin.x) + x, accuracy: 0.6, id)
+            XCTAssertEqual(Double(position.y), Double(origin.y) + y, accuracy: 0.6, id)
+        }
+    }
+
     func testCameraFollowsAResizeWithoutMoving() throws {
         for paused in [true, false] {
             let (view, p) = try view("""

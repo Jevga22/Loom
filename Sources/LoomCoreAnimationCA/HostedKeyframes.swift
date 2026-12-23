@@ -122,6 +122,7 @@ public enum LoomHostedKeyframes {
         }
         if let mask {
             layer.mask = mask
+            if keep, let last = frames.values["strokeEnd"]?.last, last < 1 { return true }
             let release = frames.delay + frames.duration + 0.05
             DispatchQueue.main.asyncAfter(deadline: .now() + release) { [weak layer, weak mask] in
                 guard let layer, let mask, layer.mask === mask else { return }

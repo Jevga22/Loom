@@ -171,6 +171,37 @@ final class KeyEntryTests: XCTestCase {
         XCTAssertEqual(log(view), [])
     }
 
+    func testVoiceOverCannotEditOrSubmitABusyEntry() throws {
+        let doc = try LoomCompiler.compile("""
+        state saving = true
+        state edits = []
+        state submits = 0
+        VStack {
+            KeyEntry(text: "5", selection: [1, 1]).frame(width: 100, height: 30).id("entry")
+                .onChange { edits = edits + [newValue] }.onTap { submits += 1 }
+        }.busy(saving)
+        """)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 300, height: 100))
+        window.contentView = view
+        view.updateNow()
+        let field = try entry(view)
+        XCTAssertTrue(view.accessibilityChildren()?.contains { ($0 as AnyObject) === field.accessibilityEntry } ?? false)
+        field.accessibilityEntry.setAccessibilityValue("7")
+        field.accessibilityEntry.setAccessibilitySelectedTextRange(NSRange(location: 0, length: 1))
+        XCTAssertFalse(field.accessibilityEntry.accessibilityPerformConfirm())
+        XCTAssertEqual(log(view), [])
+        XCTAssertEqual(view.runtime.value(of: "submits")?.asInt, 0)
+        view.runtime.set("saving", .bool(false))
+        view.updateNow()
+        field.accessibilityEntry.setAccessibilityValue("7")
+        XCTAssertTrue(field.accessibilityEntry.accessibilityPerformConfirm())
+        XCTAssertEqual(log(view), ["set:7"])
+        XCTAssertEqual(view.runtime.value(of: "submits")?.asInt, 1)
+    }
+
     func testVoiceOverSeesATextFieldAndCanSetItsValue() throws {
         let (window, view) = try make(text: "1234.5", selection: [2, 4])
         let field = try entry(view)

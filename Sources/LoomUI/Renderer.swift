@@ -2773,7 +2773,7 @@ final class Renderer {
             var box = insetsLayer ? frame.inset(by: s.padding) : frame
             if insetsLayer && !preservesFractionalFrame { box = snap(box) }
             if e.kind == .divider {
-                box = grid.divider(box, slot: e.frame.inset(by: s.padding).size, vertical: e.layoutParentKind == .hstack)
+                box = grid.divider(box, slot: e.frame.inset(by: s.padding).size, vertical: e.isInRow)
             }
             if keepsFlip { box.origin = .zero }
             if e.kind == .text, s.pushesContent, (e.textLayout as? TextBox)?.string.length ?? 0 == 0 { box.size.height = 0 }

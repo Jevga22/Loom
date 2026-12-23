@@ -93,6 +93,24 @@ final class DocumentValueTests: XCTestCase {
         XCTAssertEqual(runs, 1)
     }
 
+    func testValueStillQueuedCanBeReadByAnotherPrefetch() {
+        let queued = DispatchSemaphore(value: 0)
+        let second = LoomDocumentValue(document: { nil }, handler: "load", value: "table") { _ in 2 }
+        let first = LoomDocumentValue(document: { nil }, handler: "load", value: "table") { _ -> Int in
+            queued.wait()
+            return second.value + 1
+        }
+        first.prefetch()
+        second.prefetch()
+        queued.signal()
+        let deadline = Date().addingTimeInterval(5)
+        while !first.isReady, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.001)
+        }
+        XCTAssertTrue(first.isReady)
+        if first.isReady { XCTAssertEqual(first.value, 3) }
+    }
+
     func testAMissingDocumentGivesTheTransformNil() {
         let table = LoomDocumentValue(document: { nil }, handler: "load", value: "table") { value -> Int in
             value == nil ? 0 : 1

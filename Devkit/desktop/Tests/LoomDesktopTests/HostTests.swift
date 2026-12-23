@@ -527,6 +527,26 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(edits, [["7", "7", "type"], ["", "", "delete"]])
     }
 
+    func testTheKeyboardActionSubmitsOnlyACompleteCodeOnce() throws {
+        let screen = try open("""
+        state code = ""
+        VStack { CodeField(count: 4, code: $code).id("input").onTap { emit("submit", code) } }
+        """)
+        var submissions: [String] = []
+        screen.emitted = { _, args in submissions.append(args.map(\.text).joined()); return true }
+        let session = try focus(screen)
+        XCTAssertTrue(screen.imeCommitText("12", cursor: 1, session: session))
+        screen.frame(size, scale: 1, time: 1)
+        XCTAssertTrue(screen.imePerformAction(4, session: session))
+        XCTAssertEqual(submissions, [])
+        XCTAssertTrue(screen.imeSetComposingText("34", cursor: 1, session: session))
+        XCTAssertTrue(screen.imePerformAction(4, session: session))
+        XCTAssertEqual(submissions, ["1234"])
+        screen.frame(size, scale: 1, time: 2)
+        XCTAssertTrue(screen.imePerformAction(4, session: session))
+        XCTAssertEqual(submissions, ["1234", "1234"])
+    }
+
     func testCodePasteReplacesAllCellsAndSubmitsOnce() throws {
         let screen = try open("""
         state code = ""

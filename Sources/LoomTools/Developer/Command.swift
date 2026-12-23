@@ -549,12 +549,13 @@ public struct LoomDeveloperCommand {
                     }
                 } else if file.lastPathComponent.hasSuffix(".mock.loom") || file.lastPathComponent.hasSuffix(".mock.json") {
                     let screen = file.deletingPathExtension().deletingPathExtension().appendingPathExtension("loom")
+                    let registry = try tools.fixtureRegistry(for: screen)
                     let doc: Document
                     do {
                         if let previousScreen, previousScreen.url == screen.standardizedFileURL {
                             doc = previousScreen.document
                         } else {
-                            doc = try tools.compile(screen)
+                            doc = try tools.compile(screen, registry: registry)
                         }
                     } catch let error as CompileError {
                         if files.contains(where: { $0.standardizedFileURL.path == screen.standardizedFileURL.path }) {
@@ -568,7 +569,7 @@ public struct LoomDeveloperCommand {
                     let scenarios = try LoomScenarioFile.load(beside: screen)
                     for name in scenarios.names {
                         do {
-                            try scenarios.resolve(name).validate(document: doc, registry: tools.registry)
+                            try scenarios.resolve(name).validate(document: doc, registry: registry)
                         } catch {
                             throw LoomToolError("\(name): \(error)")
                         }
@@ -581,7 +582,7 @@ public struct LoomDeveloperCommand {
                         }
                     }
                     do {
-                        let doc = try tools.compile(file, localizationReferences: tools.strings.isEmpty ? nil : checkLocalization) { warning in
+                        let doc = try tools.compile(file, registry: tools.fixtureRegistry(for: file), localizationReferences: tools.strings.isEmpty ? nil : checkLocalization) { warning in
                             issues.append(CheckIssue(file: warning.file ?? file.path, line: warning.line, column: warning.column, severity: warning.strict ? "error" : "warning", message: warning.message))
                         }
                         previousScreen = (file.standardizedFileURL, doc)
@@ -601,7 +602,8 @@ public struct LoomDeveloperCommand {
             if sources[issue.file] == nil { sources[issue.file] = (try? String(contentsOfFile: issue.file, encoding: .utf8)) ?? "" }
             return sources[issue.file].flatMap { CompileError.excerpt($0, line: line, column: column) }
         }
-        let lines = issues.prefix(12).map { issue in
+        let ranked = issues.filter { $0.severity == "error" } + issues.filter { $0.severity != "error" }
+        let lines = ranked.prefix(12).map { issue in
             excerpt(issue).map { issue.formattedLine + "\n" + $0.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n") } ?? issue.formattedLine
         }
         let errors = issues.filter { $0.severity == "error" }.count

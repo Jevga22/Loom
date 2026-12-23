@@ -55,6 +55,15 @@ final class TextMeasureTests: XCTestCase {
         }
     }
 
+    func testContainerSizeAppliesTheKerningOfTheFont() throws {
+        func width(_ font: Value) throws -> Double {
+            try XCTUnwrap(LoomTextMeasure.containerValue("abcdefgh", font: font, maxWidth: nil).asList?.first?.asDouble)
+        }
+        let plain = try width(["size": 13])
+        let kerned = try width(["size": 13, "kern": 4])
+        XCTAssertGreaterThan(kerned - plain, 27)
+    }
+
     func testMeasuringALabelWithALineBreakLeavesRoomForAllOfIt() {
         for label in ["x\ny Grape", "Star\nof the North"] {
             let whole = LoomTypesetter.lineWidth(LoomTypesetter.line(label, font: LoomTextMeasure.font(.int(13))))

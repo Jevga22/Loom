@@ -249,7 +249,7 @@ final class ChildDocumentTests: XCTestCase {
         let host = try XCTUnwrap(view.childView(id: "card")?.superview)
         let layer = try XCTUnwrap(host.layer)
         XCTAssertFalse(CATransform3DIsIdentity(layer.transform))
-        let total = view.ancestorTransform(of: try XCTUnwrap(view.element(id: "card")))
+        let total = CATransform3D(view.ancestorTransform(of: try XCTUnwrap(view.element(id: "card"))))
         let frame = view.unposedFrameInRoot(try XCTUnwrap(view.element(id: "card")))
         let root = try XCTUnwrap(view.layer)
         for corner in [CGPoint(x: 0, y: 0), CGPoint(x: 200, y: 0), CGPoint(x: 0, y: 120), CGPoint(x: 200, y: 120)] {

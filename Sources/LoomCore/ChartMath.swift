@@ -636,7 +636,7 @@ public enum ChartMath {
     }
 
     private static func formatUsdAmount(_ converted: Double) -> String {
-        "~$" + String(format: converted > 1 ? "%.1f" : "%.3f", converted)
+        "~$" + String(format: abs(converted) > 1 ? "%.1f" : "%.3f", converted)
     }
 
     public static func verticalTicks(

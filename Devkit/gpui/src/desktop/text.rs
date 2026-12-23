@@ -354,11 +354,7 @@ impl Line {
         for s in &self.segments {
             if x < s.x + s.width {
                 let local = x - s.x;
-                let Some(layout) = &s.layout else {
-                    return if local * 2. < s.width { s.start } else { s.start + s.len };
-                };
-                let scale = f32::from(layout.width) / s.width.max(0.001);
-                return s.start + layout.closest_index_for_x(px(local * scale)).min(s.len);
+                return s.start + s.closest(local);
             }
         }
         self.row.range.end
@@ -375,6 +371,26 @@ impl Segment {
             layout.runs.iter().flat_map(|r| r.glyphs.iter()).filter(|g| g.index < index).count()
         };
         f32::from(layout.x_for_index(index)) + kern * before as f32
+    }
+
+    fn closest(&self, x: f32) -> usize {
+        let Some(layout) = &self.layout else {
+            return if x * 2. < self.width { 0 } else { self.len };
+        };
+        let glyphs = || layout.runs.iter().flat_map(|r| r.glyphs.iter());
+        let kern = self.styles[0].1.kern;
+        if kern == 0. || !glyphs().is_sorted_by_key(|g| g.index) {
+            let scale = f32::from(layout.width) / self.width.max(0.001);
+            return layout.closest_index_for_x(px(x * scale)).min(self.len);
+        }
+        let mut last = None;
+        glyphs()
+            .enumerate()
+            .filter(|(_, g)| last.replace(g.index) != Some(g.index))
+            .map(|(before, g)| (g.index, f32::from(g.position.x) + kern * before as f32))
+            .chain([(self.len, self.width)])
+            .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+            .map_or(0, |(index, _)| index.min(self.len))
     }
 
     fn style(&self, index: usize) -> &Style {
@@ -775,6 +791,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_click_on_a_kerned_letter_edge_returns_that_letter() {
+        let system = system();
+        let spans = [Span { range: 0..12, style: style(400., 10.) }];
+        let line = Shaper { system: &system, text: "iiiiiiWWWWWW", spans: &spans }.shape(0..12);
+        let found: Vec<_> = (0..=12).map(|byte| line.index(line.x(byte))).collect();
+        assert_eq!(found, (0..=12).collect::<Vec<_>>());
     }
 
     #[test]

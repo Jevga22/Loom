@@ -377,6 +377,13 @@ final class CompilerSymbolScanTests: XCTestCase {
         XCTAssertEqual(nestedSymbols.scope(at: nestedNS.range(of: "Box").location), .scene3D)
     }
 
+    func testCompletionOffersGenericFunctions() {
+        let source = "func identity<T>(value: T) -> T = value\nText(iden)"
+        let cursor = (source as NSString).range(of: "iden)").location + 4
+        let items = LoomCompletion.complete(source, cursor: cursor, data: LoomCompletionData()).items
+        XCTAssertEqual(items.first { $0.label == "identity" }?.signature, "func identity(value: T) -> T")
+    }
+
     func testFunctionBodiesCompleteLikeEventHandlers() {
         var data = LoomCompletionData()
         data.enableDocumentSymbolCaching()

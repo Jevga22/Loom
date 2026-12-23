@@ -187,6 +187,23 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(c.points.last, 48)
     }
 
+    func testZeroLengthGradientsPaintTheLastStop() throws {
+        for gradient in [
+            #"linearGradient x1="0.5" x2="50%""#,
+            #"linearGradient gradientUnits="userSpaceOnUse" x1="4" y1="4" x2="4" y2="4""#,
+            #"radialGradient r="0""#,
+        ] {
+            let name = String(gradient.prefix { $0 != " " })
+            let (c, _) = try vector("""
+            <svg viewBox="0 0 10 10">
+              <\(gradient) id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></\(name)>
+              <rect width="10" height="10" fill="url(#g)"/>
+            </svg>
+            """)
+            XCTAssertEqual(c.nodes.first?.fill, .color(0x0000_ffff), gradient)
+        }
+    }
+
     func testRootSizeReadsTheStyleAttribute() throws {
         let (icon, _) = try vector("<svg style='width:24px;height:24px' viewBox='0 0 512 512'><path d='M0 0h512v512z'/></svg>")
         XCTAssertEqual([icon.width, icon.height], [24, 24])

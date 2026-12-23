@@ -24,7 +24,7 @@ public enum LoomStreamedText {
             }
             for unit in text.utf16 {
                 let isDigit = (48...57).contains(unit) || (0x660...0x669).contains(unit) || (0x6F0...0x6F9).contains(unit)
-                if isDigit || unit == 46 || unit == 44 || unit == 58 {
+                if isDigit || unit == 46 || unit == 44 || unit == 58 || unit == 0x66B || unit == 0x66C {
                     run.append(unit)
                     hasDigit = hasDigit || isDigit
                 } else {

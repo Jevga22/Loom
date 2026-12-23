@@ -1,4 +1,6 @@
+import Foundation
 import LoomCore
+import LoomGeometry
 
 final class LoomTokenFieldControl: LoomHostProvider, LoomFocusProvider, LoomHostFramedControl {
     private struct Key: Equatable {
@@ -99,7 +101,7 @@ final class LoomTokenFieldControl: LoomHostProvider, LoomFocusProvider, LoomHost
     }
 
     private static func style(_ key: Key, _ theme: LoomTheme) -> LoomTokenizedView.Style {
-        let clearColor = key.accentText.native.withAlphaComponent(0.7).cgColor
+        let clearColor = key.accentText.copy(alpha: 0.7) ?? key.accentText
         let themeImage = theme.images?("icon.searchClear")
         let imageScale = themeImage != nil ? theme.resolvedImageScale(fallback: 2) : 2
         return LoomTokenizedView.Style(background: key.background, grayBackground: key.surface, textColor: key.text, grayTextColor: key.secondary,

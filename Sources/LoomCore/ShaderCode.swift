@@ -45,6 +45,11 @@ public enum LoomShaderCode {
         var i = scanner.startIndex
         while i < scanner.endIndex {
             switch scanner.utf8[i] {
+            case 47:
+                if let end = scanner.matchComment(at: i) {
+                    i = end
+                    continue
+                }
             case 76:
                 if let matched = scanner.matchDeclaration(at: i, name: nameUTF8) {
                     kind = matched
@@ -178,6 +183,20 @@ public enum LoomShaderCode {
         private static let loomArgWord = "loom_arg".utf8
         private static let loomColorWord = "loom_color".utf8
         private static let errorMarker = ": error: ".utf8
+
+        func matchComment(at index: Index) -> Index? {
+            guard let afterSlash = matchByte(47, at: index) else { return nil }
+            if var i = matchByte(47, at: afterSlash) {
+                while i < endIndex, utf8[i] != 10 { utf8.formIndex(after: &i) }
+                return i
+            }
+            guard var i = matchByte(42, at: afterSlash) else { return nil }
+            while i < endIndex {
+                if let afterStar = matchByte(42, at: i), let end = matchByte(47, at: afterStar) { return end }
+                utf8.formIndex(after: &i)
+            }
+            return i
+        }
 
         func matchDeclaration(at index: Index, name: String.UTF8View) -> String? {
             guard let afterPrefix = match(Self.loomPrefix, at: index) else { return nil }

@@ -28,6 +28,13 @@ final class CounterRollTests: XCTestCase {
         XCTAssertEqual(LoomCounterText.numericValue(LoomCounterText.segments("COVID-19", count: "19")), 19)
     }
 
+    func testDirectionComparesDecimalValues() {
+        for (smaller, larger) in [("9.5", "10"), ("$9.99", "$10.5"), ("1.25K", "2K"), ("0.125", "0.5"), ("9,5", "10"), ("999", "1.000"), ("999.5", "1,000")] {
+            XCTAssertTrue(grows(smaller, larger), "\(smaller) -> \(larger)")
+            XCTAssertFalse(grows(larger, smaller), "\(larger) -> \(smaller)")
+        }
+    }
+
     func testLocalizedCountsKeepTheirGlyphsAndRollLikeASCIIDigits() throws {
         for (high, low) in [("\u{661}\u{663}", "\u{661}\u{662}"), ("\u{6f1}\u{6f3}", "\u{6f1}\u{6f2}"), ("\u{ff11}\u{ff13}", "\u{ff11}\u{ff12}")] {
             let count = LoomCounterText.segments("Items: \(low)!", count: low)
@@ -82,6 +89,17 @@ final class CounterRollTests: XCTestCase {
         XCTAssertEqual(shrink.replaced, [0: 2, 1: 3, 2: 4])
         XCTAssertEqual(shrink.removed, [0, 1])
         XCTAssertEqual(LoomCounterText.Match(["1", "2", "3"], ["1", "3"]).kept, [0: 0, 1: 2])
+    }
+
+    func testAMinusBeforeACurrencySymbolMakesTheCountNegative() {
+        for (smaller, larger) in [("-$6", "-$5"), ("\u{2212}€12", "\u{2212}€11"), ("Balance -$7", "Balance $1")] {
+            XCTAssertTrue(grows(smaller, larger), "\(smaller) -> \(larger)")
+            XCTAssertFalse(grows(larger, smaller), "\(larger) -> \(smaller)")
+        }
+    }
+
+    private func grows(_ old: String, _ new: String) -> Bool {
+        LoomCounterText.isNondecreasing(from: LoomCounterText.segments(old, count: old), to: LoomCounterText.segments(new, count: new))
     }
 
     func testOnlyDifferentDigitsMoveInTheDirectionOfTheChange() throws {

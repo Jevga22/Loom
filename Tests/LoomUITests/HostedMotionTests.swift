@@ -177,6 +177,18 @@ final class HostedMotionTests: XCTestCase {
         XCTAssertNotNil(second.animation(forKey: "brush"))
     }
 
+    func testKeptHostedStrokeStaysPartlyDrawnAfterItsRun() throws {
+        let brush: Value = ["strokeEnd": [0, 0.5], "duration": 0.05, "keep": true,
+                            "strokeMask": ["path": "M4 6 L46 6", "box": 50, "lineWidth": 18]]
+        let layer = CALayer()
+        layer.bounds = CGRect(x: 0, y: 0, width: 25, height: 25)
+        XCTAssertTrue(LoomHostedKeyframes.run(brush, on: layer, key: "brush"))
+        let settled = expectation(description: "run ended")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+        XCTAssertNotNil(layer.mask)
+    }
+
     func testPresentationEvaluatesUncommittedAndPausedAnimations() {
         let root = CALayer()
         root.frame = CGRect(x: 0, y: 0, width: 300, height: 300)

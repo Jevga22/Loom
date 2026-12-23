@@ -213,7 +213,7 @@ public struct LoomListChange {
             guard result.count < 64, sameKey(current, previous) else { return nil }
             result.insert(current)
         }
-        if count > prefixLimit, start < prefixLimit {
+        if max(count, previousCount) > prefixLimit, start < prefixLimit {
             let lower = max(start, prefixLimit + min(delta, 0))
             let upper = min(count, prefixLimit + max(delta, 0))
             result.formUnion(lower ..< upper)

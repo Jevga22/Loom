@@ -139,6 +139,37 @@ final class LayoutBoundaryTests: XCTestCase {
         XCTAssertEqual(try size("short").height, 16)
     }
 
+    func testDividerStandsUprightInEveryKindOfRow() throws {
+        let document = try LoomCompiler.compile("""
+        VStack(spacing: 0, alignment: .leading) {
+            Button {
+                Text("a")
+                Divider().id("button")
+                Text("b")
+            }.onTap { }.frame(height: 30)
+            ScrollView(.horizontal) {
+                Text("a")
+                Divider().id("strip")
+                Text("b")
+            }.frame(height: 40)
+            ScrollView(.horizontal) {
+                List(.horizontal, spacing: 0) {
+                    for i in range(1) key i {
+                        Divider().id("list")
+                    }
+                }
+            }.frame(height: 50)
+        }.frame(width: 300)
+        """)
+        let runtime = LoomRuntime(document: document)
+        runtime.realize(try XCTUnwrap(runtime.lazyForEaches.first), row: 0)
+        LayoutEngine(measurer: M()).layout(runtime.root, in: CGSize(width: 300, height: 200))
+        func size(_ id: String) throws -> CGSize { try XCTUnwrap(LayoutEngine.descendant(of: runtime.root, id: id)).frame.size }
+        XCTAssertEqual(try size("button"), CGSize(width: 1, height: 30))
+        XCTAssertEqual(try size("strip"), CGSize(width: 1, height: 40))
+        XCTAssertEqual(try size("list"), CGSize(width: 1, height: 50))
+    }
+
     func testFlexibleChildrenTakeTheirMinimumLengthBeforeTheSharesAreSplit() throws {
         let document = try LoomCompiler.compile("""
         VStack(spacing: 0, alignment: .leading) {

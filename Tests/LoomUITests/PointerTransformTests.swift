@@ -537,8 +537,8 @@ final class PointerTransformTests: XCTestCase {
         XCTAssertEqual(probeLayer.transform.m33, 1)
         XCTAssertEqual(probeLayer.transform.m43, 0)
         let face = try XCTUnwrap(view.element(id: "face"))
-        let total = view.ancestorTransform(of: try XCTUnwrap(view.element(id: "twin")))
-        XCTAssertFalse(CATransform3DEqualToTransform(total, view.ancestorTransform(of: face)))
+        let total = CATransform3D(view.ancestorTransform(of: try XCTUnwrap(view.element(id: "twin"))))
+        XCTAssertFalse(CATransform3DEqualToTransform(total, CATransform3D(view.ancestorTransform(of: face))))
         let twinFrame = view.unposedFrameInRoot(try XCTUnwrap(view.element(id: "twin")))
         for corner in [CGPoint(x: 0, y: 0), CGPoint(x: 30, y: 0), CGPoint(x: 0, y: 20), CGPoint(x: 30, y: 20)] {
             let native = viewLayer.convert(view.isFlipped == probe.view.isFlipped ? corner : CGPoint(x: corner.x, y: 20 - corner.y), from: probeLayer)

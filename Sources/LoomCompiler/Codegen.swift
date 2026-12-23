@@ -3024,8 +3024,13 @@ struct Codegen {
         if let f = userFunctions[resolvedName] { return .user(resolvedName, f.index, f.arity) }
         if name.utf8.contains(UInt8(ascii: ".")) { return .host }
         if let af = resolvedActionFunctions[name] { return .action(isAsync: af.isAsync) }
-        if let op = EachOp.named(name), args.contains(where: { closure($0, in: scope) != nil }) || (Builtin.named(name) == nil && args.count == 2) { return .each(op) }
+        if let op = EachOp.named(name), args.contains(where: { closure($0, in: scope) != nil }) || (args.count == 2 && (Builtin.named(name) == nil || Codegen.readsField(op, args[1]))) { return .each(op) }
         return .builtin
+    }
+
+    private static func readsField(_ op: EachOp, _ argument: ExprAST) -> Bool {
+        guard op == .count || op == .find, case .literal(.string) = argument else { return false }
+        return true
     }
 
     private mutating func emitCubicBezier(_ args: [ExprAST], _ scope: Scope, _ code: inout [Instr], loc l: Location) throws {

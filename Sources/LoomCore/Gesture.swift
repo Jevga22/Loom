@@ -113,6 +113,7 @@ package extension LoomGestureHost {
 
     func gestureMagnify(at p: CGPoint, phase: LoomEventPhase, magnification: CGFloat) -> Bool {
         guard runtime.pinchHandlers else { return false }
+        gestures.pinchPoint = p
         let ended = phase == .ended || phase == .cancelled
         if !ended, phase == .began || !gestures.magnifyResolved {
             gestures.magnifyResolved = true
@@ -139,6 +140,7 @@ package extension LoomGestureHost {
 
     func gestureRotate(at p: CGPoint, phase: LoomEventPhase, degrees: CGFloat) -> Bool {
         guard runtime.pinchHandlers else { return false }
+        gestures.pinchPoint = p
         let ended = phase == .ended || phase == .cancelled
         if !ended, phase == .began || !gestures.rotateResolved {
             gestures.rotateResolved = true
@@ -237,6 +239,8 @@ package extension LoomGestureHost {
     }
 
     func cancelScrollGestures() {
+        _ = gestureMagnify(at: gestures.pinchPoint, phase: .cancelled, magnification: 0)
+        _ = gestureRotate(at: gestures.pinchPoint, phase: .cancelled, degrees: 0)
         let target = gestures.scrollTarget
         gestures.scrollTarget = nil
         gestures.scrollResolved = false

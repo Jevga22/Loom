@@ -135,6 +135,24 @@ final class SurfaceTests: XCTestCase {
         _ = window
     }
 
+    func testSpriteKitParticlesFollowTheForegroundColour() throws {
+        let (view, window) = try render("""
+        state blue = false
+        ZStack { Particles(engine: "spritekit", birthRate: 20).color(blue ? "#0000ff" : "#ff0000").frame(width: 80, height: 80) }
+        """)
+        func color() throws -> NSColor {
+            let sprite = try XCTUnwrap(view.spriteViews.values.first)
+            let emitter = try XCTUnwrap(sprite.scene?.children.compactMap { $0 as? SKEmitterNode }.first)
+            return try XCTUnwrap(emitter.particleColor.usingColorSpace(.sRGB))
+        }
+        XCTAssertGreaterThan(try color().redComponent, 0.9)
+        view.runtime.set("blue", .bool(true))
+        view.updateNow()
+        XCTAssertGreaterThan(try color().blueComponent, 0.9)
+        XCTAssertLessThan(try color().redComponent, 0.1)
+        _ = window
+    }
+
     func testReplicatorHostsTheChildrenAndCapsTheCount() throws {
         let (view, window) = try render("""
         state on = true

@@ -24,7 +24,7 @@ extension LoomView {
         let frame = unposedFrameInRoot(face.container)
         let box = face.state.box.map { $0.offsetBy(dx: frame.minX, dy: frame.minY) } ?? frame
         let state = face.state
-        let pose = { (progress: CGFloat) in self.nativeLayerTransform(state.transform(face: face.index, at: progress, in: box), view: view, layer: layer) }
+        let pose = { (progress: CGFloat) in CATransform3D(self.nativeLayerTransform(LoomTransform3D(state.transform(face: face.index, at: progress, in: box)), for: control)) }
         let transform = pose(state.progress)
         let opacity = state.faceOpacity(face.index, at: state.progress)
         CATransaction.begin()

@@ -76,6 +76,8 @@ public final class LoomMagnifyView: NSView {
 
     public func resetMagnify() {
         magnify = 1
+        lastMagnify = 1
+        lastSmart = contentSize
         contentView.setFrameSize(magnifiedSize)
         contentView.setFrameOrigin(centered(contentView.frame.size))
     }

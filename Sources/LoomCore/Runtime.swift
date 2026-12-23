@@ -974,6 +974,13 @@ public final class Element {
         return k
     }
 
+    package var isInRow: Bool {
+        switch layoutParent?.kind {
+        case .hstack, .button, .hlist, .hscroll: return true
+        default: return false
+        }
+    }
+
     @inline(__always)
     var alignCode: UInt8 {
         let c = storedStyle.alignCode

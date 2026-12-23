@@ -168,6 +168,18 @@ final class LanguageFeaturesTests: XCTestCase {
         }
     }
 
+    func testCountAndFirstReadTheFieldNamedByAString() throws {
+        let document = try compile(#"""
+        state rows = [["done": false, "name": "Ada"], ["done": true, "name": "Bo"]]
+        VStack {
+            Text(str(count(rows, "done")))
+            Text(first(rows, "done").name)
+            Text(str(rows.count("done")))
+        }
+        """#)
+        XCTAssertEqual(text(LoomRuntime(document: document)), ["1", "Bo", "1"])
+    }
+
     func testSortByFieldKeepsTiesStableAndUsesTheRequestedField() throws {
         let document = try compile("""
         state result = []
@@ -289,6 +301,18 @@ final class LanguageFeaturesTests: XCTestCase {
         runtime.set("rows", .list([.record(["id": .string("c"), "max": .int(2)])]))
         _ = runtime.flush()
         XCTAssertEqual(text(runtime), ["0,1", "c0"])
+    }
+
+    func testALetClosurePassedThroughAComponentParameterCanBeCalled() throws {
+        let document = try compile(#"""
+        state total = 2
+        component Tag(value, caption) { Text(caption(value)) }
+        VStack {
+            let label = n => "#" + str(n)
+            Tag(value: total, caption: label)
+        }
+        """#)
+        XCTAssertEqual(text(LoomRuntime(document: document)), ["#2"])
     }
 
     func testTypedRecordsAndEnumCases() throws {
@@ -964,6 +988,13 @@ final class LanguageFeaturesTests: XCTestCase {
         let module = browser.first { $0.title == "Imported Modules" }
         XCTAssertEqual(module?.items.map(\.qualifiedName), ["parts.Tile", "parts.title"])
         XCTAssertEqual(module?.items.last?.insertTemplate, "parts.title")
+    }
+
+    func testCompletionOffersEnumCasesAfterAnAssignment() {
+        let source = "enum Mode { idle, busy }\nstate mode: Mode = .idle\nButton(\"Go\") { mode = . }"
+        let cursor = (source as NSString).range(of: ". }").location + 1
+        let items = LoomCompletion.complete(source, cursor: cursor, data: LoomCompletionData()).items
+        XCTAssertEqual(items.map(\.label), ["idle", "busy"])
     }
 
     func testFormattingEncodingAndExtremeInputsAreBounded() throws {

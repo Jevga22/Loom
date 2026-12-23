@@ -1007,10 +1007,14 @@ final class LoomSingleLineEditor {
     }
 
     static func normalize(_ input: NSTextView) {
-        guard !input.hasMarkedText(), input.string.contains("\n") else { return }
+        guard !input.hasMarkedText(), input.string.utf16.contains(10) else { return }
+        let text = input.string as NSString
         let selection = input.selectedRange()
-        input.string = input.string.replacingOccurrences(of: "\n", with: " ")
-        input.setSelectedRange(selection)
+        func flat(_ string: String) -> String { string.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ") }
+        let start = flat(text.substring(to: selection.location)).utf16.count
+        let end = flat(text.substring(to: NSMaxRange(selection))).utf16.count
+        input.string = flat(input.string)
+        input.setSelectedRange(NSRange(location: start, length: end - start))
     }
 
     static func make() -> NSTextView {

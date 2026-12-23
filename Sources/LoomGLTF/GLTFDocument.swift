@@ -25,7 +25,7 @@ struct GLTFSkin {
 
 struct GLTFJointEntry {
     let node: Int
-    let inverseBind: GM4
+    var inverseBind: GM4
     let name: String
     let parent: Int32
 }
@@ -271,12 +271,23 @@ struct GLTFDocument {
             joints.append(GLTFJointEntry(node: n, inverseBind: GLTFMath.safeInverse(global[n]), name: nodes[n].name, parent: p))
             guard joints.count <= limits.maxJoints else { throw GLTFError.limitExceeded("more than \(limits.maxJoints) joints") }
         }
+        var claimed = Set<Int>()
+        for n in order where inScene[n] {
+            guard let mesh = nodes[n].mesh else { continue }
+            let primitives = try J.list(meshesJSON[mesh], "primitives", max: limits.maxMeshes, what: "primitives")
+            let isSkinned = nodes[n].skin != nil && primitives.allSatisfy {
+                let attributes = J.object($0["attributes"])
+                return attributes?["JOINTS_0"] != nil && attributes?["WEIGHTS_0"] != nil
+            }
+            if !isSkinned { claimed.insert(rigidJoint(for: n)) }
+        }
         skinJointMap = [[UInt16]](repeating: [], count: skins.count)
         for s in usedSkins.sorted() {
             var map = [UInt16](repeating: 0, count: skins[s].joints.count)
             for (k, node) in skins[s].joints.enumerated() {
                 let ibm = skins[s].inverseBind[k]
                 guard GLTFMath.isFinite(ibm) else { throw GLTFError.malformed("skin \(s) inverse bind matrix is not finite") }
+                if claimed.insert(canonical[node]).inserted { joints[canonical[node]].inverseBind = ibm }
                 if let found = nodeJoints[node].first(where: { GLTFMath.close(joints[$0].inverseBind, ibm) }) {
                     map[k] = UInt16(found)
                     continue

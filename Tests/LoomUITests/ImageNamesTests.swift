@@ -237,6 +237,17 @@ final class ImageNamesTests: XCTestCase {
         XCTAssertEqual(view.renderPasses, passes, "no render pass")
     }
 
+    func testArrivalRepaintsASymbolFallbackImage() throws {
+        let name = "dyn.\(UUID().uuidString).fallback"
+        watch(name)
+        let view = try makeView("VStack { Image(\"no.such.symbol\").symbol(fallback: \"\(name)\").frame(width: 40, height: 40).id(\"a\") }")
+        let a = try imageLayer(view, "a")
+        XCTAssertNil(a.contents)
+        published[name] = image(0.2)
+        LoomImageNames.invalidate([name])
+        XCTAssertNotNil(a.contents)
+    }
+
     func testAFullImageReplacesTheThumbnailWithoutABlankFrame() throws {
         let name = "dyn.\(UUID().uuidString).photo"
         watch(name)
@@ -325,6 +336,17 @@ final class ImageNamesTests: XCTestCase {
     func testWatchedImagesKeepListRowsUnflattened() throws {
         let name = "dyn.\(UUID().uuidString).row"
         let view = try makeView("List { for r in [1] key r { HStack { Image(\"\(name)\").frame(width: 20, height: 20) }.background(.card) } }")
+        var row: Element?
+        view.runtime.root.forEachDescendant { if $0.kind == .hstack { row = $0 } }
+        let hstack = try XCTUnwrap(row)
+        XCTAssertTrue(Flattener.isFlattenable(hstack))
+        watch(name)
+        XCTAssertFalse(Flattener.isFlattenable(hstack))
+    }
+
+    func testWatchedSymbolFallbacksKeepListRowsUnflattened() throws {
+        let name = "dyn.\(UUID().uuidString).row"
+        let view = try makeView("List { for r in [1] key r { HStack { Image(\"no.such.symbol\").symbol(fallback: \"\(name)\").frame(width: 20, height: 20) }.background(.card) } }")
         var row: Element?
         view.runtime.root.forEachDescendant { if $0.kind == .hstack { row = $0 } }
         let hstack = try XCTUnwrap(row)

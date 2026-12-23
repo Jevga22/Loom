@@ -412,12 +412,19 @@ struct DocumentSymbols {
                 continue
             }
 
-            if atTop, tok.kind == .ident("func"), i + 2 < tokens.count, case let .ident(name) = tokens[i + 1].kind, tokens[i + 2].kind == .symbol("(") {
+            var parameterList = i + 2
+            if atTop, tok.kind == .ident("func"), parameterList < tokens.count, tokens[parameterList].kind == .symbol("<") {
+                var close = parameterList + 1
+                while close + 1 < tokens.count, case .ident = tokens[close].kind, tokens[close + 1].kind == .symbol(",") { close += 2 }
+                if close + 2 < tokens.count, case .ident = tokens[close].kind, tokens[close + 1].kind == .symbol(">") { parameterList = close + 2 }
+            }
+
+            if atTop, tok.kind == .ident("func"), parameterList < tokens.count, case let .ident(name) = tokens[i + 1].kind, tokens[parameterList].kind == .symbol("(") {
                 let nameRange = tokenRange(tokens[i + 1])
                 let isAsync = i > 0 && tokens[i - 1].kind == .ident("async")
                 var params: [LoomParameterDoc] = []
                 var parameterLocals: [(String, String?, NSRange)] = []
-                var j = i + 3
+                var j = parameterList + 1
                 while j < tokens.count && tokens[j].kind != .symbol(")") {
                     if case let .ident(pname) = tokens[j].kind {
                         let parameterRange = tokenRange(tokens[j])
@@ -716,6 +723,17 @@ struct DocumentSymbols {
             if let colon = trimmed.firstIndex(of: ":"), let eq = trimmed.firstIndex(of: "="), colon < eq {
                 let candidate = trimmed[trimmed.index(after: colon)..<eq].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "?"))
                 if enums[candidate] != nil { return candidate }
+            }
+        }
+        if trimmed.hasSuffix("=") {
+            let target = trimmed.dropLast()
+            if let last = target.last, !"=!<>+-*/".contains(last) {
+                let lhs = target.trimmingCharacters(in: .whitespaces)
+                let ident = String(lhs.reversed().prefix { $0.isLetter || $0.isNumber || $0 == "_" }.reversed())
+                if !lhs.dropLast(ident.count).hasSuffix("."), let type = variableType(named: ident, at: dotPos) {
+                    let clean = type.hasSuffix("?") ? String(type.dropLast()) : type
+                    if enums[clean] != nil { return clean }
+                }
             }
         }
         for op in ["==", "!="] {

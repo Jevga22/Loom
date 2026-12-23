@@ -80,6 +80,22 @@ final class AudioLostSoundTests: XCTestCase {
         XCTAssertEqual(plugin.session.currentMusic, "")
     }
 
+    func testADeclaredLoopPlaysAgainWhenAudioIsAllowedAgain() throws {
+        try open("""
+        import audio
+        Text("Hum").sound("small", loop: true)
+        """)
+        view.updateNow()
+        plugin.didRender(view)
+        XCTAssertEqual(loops, ["small"])
+        (view.sounds as? BigSounds)?.audioAllowed = false
+        plugin.watch()
+        XCTAssertEqual(loops, [])
+        (view.sounds as? BigSounds)?.audioAllowed = true
+        plugin.didRender(view)
+        XCTAssertEqual(loops, ["small"])
+    }
+
     func testTheNewestStartOfAKeyWins() throws {
         try open()
         call("audio.start", .string("k"), .string("big"))

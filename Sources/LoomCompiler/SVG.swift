@@ -1215,8 +1215,8 @@ struct SVGBuilder {
         if g.offsets.isEmpty {
             result = .none
             gradientIndex[key] = -1
-        } else if g.offsets.count == 1 {
-            result = .color(g.colors[0])
+        } else if g.offsets.count == 1 || (g.radial ? g.coords[2] == 0 : g.coords[0] == g.coords[2] && g.coords[1] == g.coords[3]) {
+            result = .color(g.colors[g.colors.count - 1])
         } else {
             guard c.gradients.count < limits.maxGradients else { throw SVGError(message: "more than \(limits.maxGradients) gradients") }
             g.transform = addTransform(gt)

@@ -3,6 +3,7 @@ import Foundation
 public final class LoomDocumentValue<Result> {
     private enum Phase {
         case idle
+        case queued
         case running
         case done(Result)
     }
@@ -26,9 +27,20 @@ public final class LoomDocumentValue<Result> {
             condition.unlock()
             return
         }
+        phase = .queued
+        condition.unlock()
+        loomDocumentValueQueue.async { self.runIfQueued() }
+    }
+
+    private func runIfQueued() {
+        condition.lock()
+        guard case .queued = phase else {
+            condition.unlock()
+            return
+        }
         phase = .running
         condition.unlock()
-        loomDocumentValueQueue.async { self.land(self.make()) }
+        land(make())
     }
 
     public var isReady: Bool {
@@ -47,7 +59,7 @@ public final class LoomDocumentValue<Result> {
                 return result
             case .running:
                 condition.wait()
-            case .idle:
+            case .idle, .queued:
                 phase = .running
                 condition.unlock()
                 let result = make()

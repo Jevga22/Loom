@@ -91,6 +91,14 @@ extension ListTableTests {
 }
 
 extension ListTableTests {
+    func testARemovalDownToThePrefixRebuildsTheRowThatEntersIt() throws {
+        let change = try XCTUnwrap(LoomListChange(from: 3, to: 2, prefixLimit: 2, invalidated: [],
+            sameKey: { $0 + 1 == $1 }, unchanged: { _, _ in true }))
+        XCTAssertEqual(change.positions, [1])
+    }
+}
+
+extension ListTableTests {
     func testTableBuildsOnlyChangedAndInsertedRows() throws {
         var order = [1, 2, 3, 4]
         var positions = LoomReversedListIndex(order)

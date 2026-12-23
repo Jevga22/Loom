@@ -806,6 +806,12 @@ final class ChartMathTests: XCTestCase {
         XCTAssertEqual(ChartMath.formatUsd(1, currency: "XTR", rate: 1.01), "~$1.0")
     }
 
+    func testNegativeUsdAmountsKeepTheDecimalsOfPositiveOnes() {
+        XCTAssertEqual(ChartMath.formatUsd(-500, currency: "XTR", rate: 1.0), "~$-500.0")
+        XCTAssertEqual(ChartMath.formatUsd(-2_000_000_000, currency: "TON", rate: 5.2), "~$-10.4")
+        XCTAssertEqual(ChartMath.formatUsd(-0.5, currency: "XTR", rate: 1.0), "~$-0.500")
+    }
+
     func testVerticalTicksCoverSuffixesCurrenciesRatesAndEmptySpan() {
         let zeroSpanScale = ChartMath.verticalScale(range: 0...30, plotHeight: 175)
         XCTAssertTrue(ChartMath.verticalTicks(scale: zeroSpanScale, displayedRange: 5...5).isEmpty)

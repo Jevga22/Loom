@@ -394,6 +394,7 @@ public final class LoomAudioPlugin {
         guard let view else { return }
         if !allowed, session.hasActivity {
             session.stopAll(fade: 0.05)
+            for id in emitters.keys { emitters[id]?.looping = false }
             declaredMusic = ""
             session.stopMusic(fade: 0.05)
         }

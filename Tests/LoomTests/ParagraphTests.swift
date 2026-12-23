@@ -68,6 +68,10 @@ final class ParagraphTests: XCTestCase {
         XCTAssertEqual(breaks("a\u{A0}b c", width: 35), ["a\u{A0}b ", "c"])
     }
 
+    func testFigureSpaceKeepsANumberOnOneLine() {
+        XCTAssertEqual(breaks("a 1\u{2007}000", width: 55), ["a ", "1\u{2007}000"])
+    }
+
     func testLongWordsAndIdeographsBreakBetweenClusters() {
         XCTAssertEqual(breaks("abcdef", width: 25), ["ab", "cd", "ef"])
         XCTAssertEqual(breaks("👨‍👩‍👧‍👦👨‍👩‍👧‍👦", width: 5), ["👨‍👩‍👧‍👦", "👨‍👩‍👧‍👦"])

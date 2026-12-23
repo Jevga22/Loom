@@ -108,8 +108,9 @@ extension Parser {
         var ordered: [String] = []
         var payloads: [String: LoomType] = [:]
         while !isSymbol("}") {
+            let nameLocation = self.loc
             let name = try ident()
-            guard cases.insert(name).inserted else { throw error("duplicate \(isEnum ? "case" : "field") \(name)") }
+            guard cases.insert(name).inserted else { throw CompileError(message: "duplicate \(isEnum ? "case" : "field") \(name)", line: nameLocation.line, column: nameLocation.column) }
             ordered.append(name)
             if !isEnum {
                 try expect(":")
@@ -238,6 +239,23 @@ extension Codegen {
             for (name, expression) in fields {
                 try requireType(.literal(.string(name)), key, scope: scope, loc: loc, depth: depth + 1)
                 try requireType(expression, element, scope: scope, loc: loc, depth: depth + 1)
+            }
+            return
+        case let (.dictionary(key, element), .call(name, arguments, _)) where mergesRecords(name, scope):
+            let elements = [element, element.unwrapped]
+            for argument in arguments {
+                if case let .record(fields) = argument {
+                    for (_, value) in fields { try requireType(value, element, scope: scope, loc: loc, depth: depth + 1) }
+                    continue
+                }
+                let baseType = typeOf(argument, scope, depth: depth + 1).unwrapped
+                let matches: Bool
+                if case let .record(fields)? = declaration(baseType) {
+                    matches = fields.values.allSatisfy { field in elements.contains { compatible(field, with: $0) } }
+                } else {
+                    matches = elements.contains { compatible(baseType, with: .dictionary(key, $0)) } || [.null, .named("record"), .named("value"), .named("any")].contains(baseType)
+                }
+                guard matches else { throw error("expected \(expected), got \(baseType.description(beside: expected))", loc) }
             }
             return
         case (_, let .ternary(_, yes, no)):

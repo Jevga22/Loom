@@ -64,7 +64,10 @@ public final class LoomDocumentScope {
         }
         libraries.implementAction("journal.print") { [weak self] args, _ in
             guard let value = args.first, LoomRuntimeLimits.externalSize(value, byteLimit: 4_096) != nil else { return }
-            self?.append(String(decoding: value.text.utf8.prefix(2_048), as: UTF8.self))
+            let text = value.text
+            var end = text.utf8.index(text.utf8.startIndex, offsetBy: 2_048, limitedBy: text.utf8.endIndex) ?? text.utf8.endIndex
+            while end.samePosition(in: text.unicodeScalars) == nil { end = text.utf8.index(before: end) }
+            self?.append(String(text.unicodeScalars[..<end]))
         }
         return libraries
     }

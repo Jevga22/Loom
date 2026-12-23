@@ -42,13 +42,17 @@ extension Codegen {
         if fill && !instanced && info.kind != "fill" { throw error("MetalView needs a LOOM_FILL shader; \(n) is a \(info.kind) shader", loc) }
         if !fill && info.kind == "fill" { throw error("\(n) is a LOOM_FILL shader; use it with MetalView(\"\(n)\")", loc) }
         if let want = LoomShaderCode.modifierKinds[via], want != info.kind { throw error(".\(via) needs a \(want) shader; \(n) is a \(info.kind) shader", loc) }
+        try checkShaderArguments(n, positional, info, loc: loc)
+    }
+
+    func checkShaderArguments(_ n: String, _ positional: [ExprAST], _ info: LoomShaderInfo, zeroMeansNoColor: Bool = false, loc: Location) throws {
         if positional.count > info.argCount { throw error("shader \(n) reads \(info.argCount) argument\(info.argCount == 1 ? "" : "s") but gets \(positional.count)", loc) }
         for (i, a) in positional.enumerated() {
             guard case let .literal(v) = a else { continue }
             let isColor = info.colorArgs.contains(i)
             switch v {
             case .int, .double, .bool:
-                if isColor { throw error("argument \(i + 1) of shader \(n) is a colour (loom_color(u.args[\(i)])); got a number", loc) }
+                if isColor && !(zeroMeansNoColor && v.asDouble == 0) { throw error("argument \(i + 1) of shader \(n) is a colour (loom_color(u.args[\(i)])); got a number", loc) }
             case .string:
                 if !isColor { throw error("argument \(i + 1) of shader \(n) is a number; got a colour", loc) }
             default: break
@@ -112,6 +116,7 @@ extension Codegen {
             guard let shader else { continue }
             guard trust == .app else { throw error("custom shader passes need app trust; a \(trust.name) document may use blur passes only", loc) }
             guard case let .literal(.string(n)) = shader, let index = file.shaders.firstIndex(where: { $0.name == n }), let info = shaderInfo(at: index, named: n) else { continue }
+            if info.kind == "instance" || info.kind == "material" { throw error("\(n) is a LOOM_\(info.kind.uppercased()) shader; a shader pass takes a colour, distortion, layer or fill shader", loc) }
             let positional = args ?? []
             if positional.count > info.argCount { throw error("shader \(n) reads \(info.argCount) argument\(info.argCount == 1 ? "" : "s") but gets \(positional.count)", loc) }
         }

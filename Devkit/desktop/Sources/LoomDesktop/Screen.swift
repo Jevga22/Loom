@@ -2067,13 +2067,17 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return finishImeEdit(field, LoomFieldEditResult(selectionChanged: true))
         }
         func erase(_ before: Int, _ after: Int) -> Bool {
-            finishImeEdit(field, selection.isEmpty ? field.editor.deleteSurroundingText(beforeUTF16: before, afterUTF16: after, session: session)
+            finishImeEdit(field, selection.isEmpty ? field.editor.deleteSurroundingText(beforeUTF16: before, afterUTF16: after, keepingComposition: false, session: session)
                 : field.editor.commitText("", newCursorPosition: 1, session: session))
         }
         switch action {
         case 2, 3, 4, 6, 100:
-            if field.editor.finishComposingText(session: session).committed { save(field) }
-            if let tap = e.style.onTap {
+            let committed = field.editor.finishComposingText(session: session).committed
+            let entered = committed && e.kind == .codeField && field.edit.text != field.synced
+            if committed { save(field) }
+            if e.kind == .codeField || !e.style.secretField.isEmpty {
+                if !entered { submit(e, field.edit.text) }
+            } else if let tap = e.style.onTap {
                 if !isBusy(e) { runtime.perform(action: tap, on: e, arguments: [.string(field.edit.text)], directInput: true) }
                 takeBoundText(field)
             } else if action == 100, Field.multiline(e) {

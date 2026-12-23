@@ -14,6 +14,11 @@ final class NumericTextTests: XCTestCase {
         return runtime.value(of: "output")?.asList
     }
 
+    func testArabicNumberSeparatorsArePartOfANumericUpdate() {
+        XCTAssertTrue(LoomStreamedText.isNumericUpdate("الرصيد ٩٩٩", "الرصيد ١٬٠٠٠"))
+        XCTAssertTrue(LoomStreamedText.isNumericUpdate("۹", "۱۰٫۵"))
+    }
+
     func testNumericTextKeepsDecimalExponentsAndWhitespace() throws {
         let output = try parse(["12", " 12\t\n", "\u{a0}12\u{2003}", " +12 ", "12.5", "1.25e2", "1\u{2003}2", "１２", "", "NaN", "inf"])
         let expected: [Value] = [

@@ -74,8 +74,9 @@ fn measure(items: &[Record], range: Range<usize>, m: Transform) -> Rect {
             70 => {
                 let [dx, dy, blur] = floats(p, 0);
                 let content = measure(items, children, m);
-                let offset = point(Px(dx * m.sx), Px(dy * m.sy));
-                let shadow = (content + offset).dilate(Px(3. * blur * m.sx.max(m.sy)));
+                let offset = point(Px(m.sx * dx + m.kx * dy), Px(m.ky * dx + m.sy * dy));
+                let stretch = (m.sx.abs() + m.kx.abs()).max(m.ky.abs() + m.sy.abs());
+                let shadow = (content + offset).dilate(Px(3. * blur * stretch));
                 content.join(&shadow)
             }
             11 => measure(items, children, m.pre_concat(transform(p))),
@@ -98,6 +99,26 @@ fn measure(items: &[Record], range: Range<usize>, m: Transform) -> Rect {
         i = item.end + 1;
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turned_group_measures_its_shadow_where_it_is_cast() {
+        let shadow: Vec<u8> = [100f32.to_bits(), 0, 2f32.to_bits(), 0xff, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let mut quad = vec![0; 64];
+        for (i, v) in [0f32, 0., 10., 10.].iter().enumerate() {
+            quad[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut items = [Record::leaf(70, &shadow), Record::leaf(3, &quad), Record::leaf(71, &[])];
+        (items[0].end, items[1].end, items[2].end) = (2, 1, 2);
+        let quarter = measure(&items, 0..3, Transform::from_row(0., 1., -1., 0., 0., 0.));
+        assert!(quarter.bottom().0 >= 116., "{quarter:?}");
+        let half = measure(&items, 0..3, Transform::from_scale(-1., -1.));
+        assert!(half.left().0 <= -116., "{half:?}");
+    }
 }
 
 fn apply(m: Transform, x: f32, y: f32) -> [f32; 2] {

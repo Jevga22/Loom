@@ -286,7 +286,7 @@ public enum LoomTextMeasure {
         let version = revision
         lock.unlock()
         if let cached { return cached }
-        let size = containerSize(text, font: self.font(spec, fonts: fonts), width: key.width)
+        let size = LoomTypesetter.Text(text, font: self.font(spec, fonts: fonts), kern: spec.kern).containerSize(width: key.width)
         let value: Value = .list([.double(size.width), .double(size.height)])
         lock.lock()
         if version == revision, text.utf8.count <= 1024 {
@@ -458,6 +458,11 @@ public enum LoomTextMeasure {
         spanFontKey(span, base: base)
     }
 
+    static func spanRecord(_ item: Value) -> LoomRecord {
+        guard case let .record(record) = item else { return LoomRecord() }
+        return record
+    }
+
     static func spanFontKey(_ span: LoomRecord, base: Value) -> FontKey {
         var fields: [String: Value] = [:]
         switch base {
@@ -481,8 +486,9 @@ public enum LoomTextMeasure {
         var runs: [LoomTypesetter.Run] = []
         var length = 0
         for item in spans {
-            guard case let .record(span) = item, let text = span["text"]?.asString, !text.isEmpty else { continue }
-            let key = spanFontKey(span, base: base)
+            let text = LoomSpans.text(item)
+            guard !text.isEmpty else { continue }
+            let key = spanFontKey(spanRecord(item), base: base)
             runs.append(LoomTypesetter.Run(text, font: font(key, fonts: fonts), kern: key.kern))
             length += text.utf16.count
             guard length <= 65_536 else { return nil }
@@ -577,12 +583,12 @@ public enum LoomTextMeasure {
         public var lineDescent: CGFloat = 0
     }
 
-    public static func clusters(_ text: String, font: LoomFont, kern: CGFloat = 0, maxWidth: CGFloat, lineLimit: Int?) -> [Cluster] {
-        clusters(LoomTypesetter.Text(text, font: font, kern: kern), maxWidth: maxWidth, lineLimit: lineLimit)
+    public static func clusters(_ text: String, font: LoomFont, kern: CGFloat = 0, maxWidth: CGFloat, lineLimit: Int?, truncation: CTLineTruncationType = .end) -> [Cluster] {
+        clusters(LoomTypesetter.Text(text, font: font, kern: kern), maxWidth: maxWidth, lineLimit: lineLimit, truncation: truncation)
     }
 
-    public static func clusters(_ text: LoomTypesetter.Text, maxWidth: CGFloat, lineLimit: Int?) -> [Cluster] {
-        guard let shaped = shape(text, maxWidth: maxWidth, lineLimit: lineLimit) else { return [] }
+    public static func clusters(_ text: LoomTypesetter.Text, maxWidth: CGFloat, lineLimit: Int?, truncation: CTLineTruncationType = .end) -> [Cluster] {
+        guard let shaped = shape(text, maxWidth: maxWidth, lineLimit: lineLimit, truncation: truncation) else { return [] }
         let font = shaped.font
         let string = text.string as NSString
         var out: [Cluster] = []
@@ -657,12 +663,13 @@ public enum LoomTextMeasure {
 
     public static func clusterValues(_ source: Value, font: Value, maxWidth: Value?, lineLimit: Value?, fonts: LoomTextFontProvider? = nil) -> Value {
         let list: [Cluster]
+        let truncation = truncationType(fontKey(font).truncation)
         if case let .list(spans) = source {
             guard let string = attributed(spans, font: font, fonts: fonts) else { return .null }
-            list = clusters(string, maxWidth: width(maxWidth), lineLimit: self.lineLimit(lineLimit))
+            list = clusters(string, maxWidth: width(maxWidth), lineLimit: self.lineLimit(lineLimit), truncation: truncation)
         } else {
             let key = fontKey(font)
-            list = clusters(source.text, font: self.font(key, fonts: fonts), kern: key.kern, maxWidth: width(maxWidth), lineLimit: self.lineLimit(lineLimit))
+            list = clusters(source.text, font: self.font(key, fonts: fonts), kern: key.kern, maxWidth: width(maxWidth), lineLimit: self.lineLimit(lineLimit), truncation: truncation)
         }
         guard list.count <= 4096 else { return .null }
         return .list(list.map { c in
@@ -678,8 +685,7 @@ public enum LoomTextMeasure {
     static func spanStyleIdentity(_ spans: [Value], base: Value, fonts: LoomTextFontProvider?) -> StyleKey? {
         var names: [String] = []
         for item in spans.prefix(spanLimit) {
-            guard case let .record(span) = item else { continue }
-            let key = spanFontKey(span, base: base)
+            let key = spanFontKey(spanRecord(item), base: base)
             guard let style = styleKey(key, fonts: fonts) else { continue }
             names.append("\(style.name)@\(style.size)")
         }

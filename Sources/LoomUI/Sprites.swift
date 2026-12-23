@@ -56,7 +56,11 @@ final class LoomSpriteView: SKView {
 
     func configure(_ e: Element, theme: LoomTheme, limits: LoomLimits, scale: CGFloat) {
         let v = e.style.particles
-        let signature: Value = .list([LoomSurfaceValues.unplaced(v), .string(e.style.image), .bool(theme.isDark)])
+        let ramp = LoomSurfaceValues.field(v, "colors")?.asList ?? []
+        let tint = LoomSurfaceValues.field(v, "color").flatMap { ColorRef($0) } ?? e.style.foreground
+        let refs: [ColorRef?] = ramp.isEmpty ? [tint] : ramp.map { ColorRef($0) }
+        let colors = e.style.image.hasSuffix(".sks") ? "" : String(describing: refs.map { theme.color($0, default: "white").components ?? [] })
+        let signature: Value = .list([LoomSurfaceValues.unplaced(v), .string(e.style.image), .bool(theme.isDark), .string(colors)])
         if signature != self.signature {
             self.signature = signature
             build(e, theme: theme, limits: limits, scale: scale)

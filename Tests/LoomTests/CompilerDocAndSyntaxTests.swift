@@ -217,6 +217,23 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         }
     }
 
+    func testShaderPassRejectsInstanceAndMaterialShaders() {
+        for kind in ["INSTANCE", "MATERIAL"] {
+            let source = """
+            shader wash \"\"\"
+            LOOM_COLOR_EFFECT(wash) { return color; }
+            \"\"\"
+            shader other \"\"\"
+            LOOM_\(kind)(other) { return half4(1); }
+            \"\"\"
+            Text("hi").colorEffect("wash", passes: [["shader": "other"]])
+            """
+            XCTAssertThrowsError(try LoomCompiler.compile(source), kind) { error in
+                XCTAssertTrue("\(error)".contains("other is a LOOM_\(kind) shader"), "\(error)")
+            }
+        }
+    }
+
     func testRepeatedShaderCallsKeepTheirOwnDiagnosticsAndTrustChecks() throws {
         let block = """
         shader wash \"\"\"
@@ -243,6 +260,24 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         for trust in [LoomTrust.user, .untrusted] {
             XCTAssertThrowsError(try LoomCompiler.compile(source, trust: trust)) { error in
                 XCTAssertTrue("\(error)".contains("custom Metal needs app trust"), "\(error)")
+            }
+        }
+    }
+
+    func testShaderMaterialChecksArgumentCountAndTypes() {
+        let block = """
+        shader gem \"\"\"
+        LOOM_MATERIAL(gem) { return loom_color(u.args[0]); }
+        \"\"\"
+
+        """
+        for (args, expected) in [
+            (##"["#ff0000", 1]"##, "reads 1 argument but gets 2"),
+            ("[0.5]", "is a colour"),
+        ] {
+            let source = block + "Scene3D { Mesh(.box).material(.shader(\"gem\", args: \(args))) }"
+            XCTAssertThrowsError(try LoomCompiler.compile(source), args) { error in
+                XCTAssertTrue("\(error)".contains(expected), "\(error)")
             }
         }
     }

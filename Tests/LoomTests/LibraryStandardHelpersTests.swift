@@ -220,6 +220,11 @@ final class LibraryStandardHelpersTests: XCTestCase {
         XCTAssertEqual(libs.callPure("text.withoutEmoji", [.string("Привет 🌍")]), .string("Привет "))
     }
 
+    func testWithoutEmojiRemovesTonedEmojiThatDefaultToText() {
+        XCTAssertEqual(libs.callPure("text.withoutEmoji", [.string("A\u{261D}\u{1F3FD}B\u{270C}\u{1F3FB}C\u{270D}\u{1F3FF}D")]), .string("ABCD"))
+        XCTAssertEqual(libs.callPure("text.withoutEmoji", [.string("1\u{1F3FD}")]), .string("1\u{1F3FD}"))
+    }
+
     func testTimeAndDateFormattingHelpersAndThreadSafety() {
         let ts = 1_700_000_000.0
         let utcParts = libs.callPure("time.dateParts", [.double(ts), .bool(true)])

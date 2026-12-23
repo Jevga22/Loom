@@ -82,6 +82,15 @@ final class TextFontInkTests: XCTestCase {
         XCTAssertEqual(try run("text.ink(a, b, c)", ["1", value, 0]), .null)
     }
 
+    func testClustersHonorTheTruncationOfTheFont() throws {
+        for (truncation, first, last) in [("middle", "a", "z"), ("start", "\u{2026}", "z"), ("end", "a", "\u{2026}")] {
+            let font: Value = ["size": 13, "truncation": .string(truncation)]
+            let records = try XCTUnwrap(LoomTextMeasure.clusterValues(.string("abcdefghijklmnopqrstuvwxyz"), font: font, maxWidth: 80, lineLimit: 1).asList)
+            XCTAssertEqual(records.first?["text"]?.asString, first, truncation)
+            XCTAssertEqual(records.last?["text"]?.asString, last, truncation)
+        }
+    }
+
     func testClustersCountTheirGlyphsInVisualOrder() throws {
         let value: Value = ["size": 26, "weight": "medium"]
         for text in ["Zoe\u{308}", "x\u{308}\u{323}y", "office", "👨‍👩‍👧‍👦a", "مُحَمَّد", "ab مر cd", "one\ntwo"] {

@@ -382,11 +382,15 @@ fn adjust_composing_for_delete(shared: &mut ImeShared, del_start: usize, del_end
 }
 
 fn apply_shadow_delete(shared: &mut ImeShared, before: usize, after: usize, code_points: bool) {
+    let (lo, hi) = selected_range(shared);
+    let kept = composing_span(shared).filter(|&(start, end)| start <= lo && hi <= end).unwrap_or((lo, hi));
+    delete_around_shadow(shared, kept, before, after, code_points);
+}
+
+fn delete_around_shadow(shared: &mut ImeShared, (lo, hi): (usize, usize), before: usize, after: usize, code_points: bool) {
     if before == 0 && after == 0 {
         return;
     }
-    let lo = shared.sel_start.min(shared.sel_end);
-    let hi = shared.sel_start.max(shared.sel_end);
     let (lo_b, lo_u16) = snap_cluster_byte(&shared.text, lo, false);
     let (hi_b, hi_u16) = snap_cluster_byte(&shared.text, hi, true);
     let total_u16 = utf16_len(&shared.text);
@@ -454,8 +458,8 @@ fn perform_action_shadow(shared: &mut ImeShared, action: u32) {
     let (lo, hi) = selected_range(shared);
     match action {
         101 | 102 if lo < hi => replace_range_shadow(shared, lo, hi, "", 1, false),
-        101 => apply_shadow_delete(shared, 1, 0, false),
-        102 => apply_shadow_delete(shared, 0, 1, false),
+        101 => delete_around_shadow(shared, (lo, hi), 1, 0, false),
+        102 => delete_around_shadow(shared, (lo, hi), 0, 1, false),
         2..=4 | 6 | 100 => {
             finish_composing_shadow(shared);
             if action == 100 && (shared.flags & 1) != 0 && (shared.flags & 8) == 0 {
@@ -1197,6 +1201,18 @@ mod tests {
             replace_range_shadow(&mut shared, 2, 2, "zhong", 1, true);
             perform_action_shadow(&mut shared, action);
             assert_eq!(snapshot(&shared), ("abz", (3, 3), None), "action {action}");
+        }
+    }
+
+    #[test]
+    fn surrounding_deletion_keeps_the_composition() {
+        for code_points in [false, true] {
+            let mut shared = field("hello !", 6, 0);
+            replace_range_shadow(&mut shared, 6, 6, "wor", 1, true);
+            apply_shadow_delete(&mut shared, 1, 1, code_points);
+            assert_eq!(snapshot(&shared), ("hellowor", (8, 8), Some((5, 8))));
+            perform_action_shadow(&mut shared, 101);
+            assert_eq!(snapshot(&shared), ("hellowo", (7, 7), Some((5, 7))));
         }
     }
 

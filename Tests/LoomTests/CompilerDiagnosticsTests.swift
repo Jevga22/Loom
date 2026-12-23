@@ -87,6 +87,17 @@ final class CompilerDiagnosticsTests: XCTestCase {
         XCTAssertEqual(runtime.value(of: "count"), .int(8))
     }
 
+    func testDuplicateCasesAndFieldsAreReportedWhereTheNameIs() {
+        let repeatedCase = compileError("enum Tab {\n    all,\n    all\n}\nText(\"\")")
+        XCTAssertEqual(repeatedCase?.message, "duplicate case all")
+        XCTAssertEqual(repeatedCase?.line, 3)
+        XCTAssertEqual(repeatedCase?.column, 5)
+        let repeatedField = compileError("type Row {\n    id: int,\n    id: int\n}\nText(\"\")")
+        XCTAssertEqual(repeatedField?.message, "duplicate field id")
+        XCTAssertEqual(repeatedField?.line, 3)
+        XCTAssertEqual(repeatedField?.column, 5)
+    }
+
     func testEventNamesAndTitlesWithInterpolationsAreErrors() throws {
         for word in ["emit", "send"] {
             let error = compileError("state id = 1\nButton(\"Open\") { \(word)(\"open-\\(id)\", id) }")
@@ -128,6 +139,17 @@ final class CompilerDiagnosticsTests: XCTestCase {
         state u: User = [...["name": "Ada"], "age": 36]
         Text("\\(u.age)")
         """))
+    }
+
+    func testTypedDictionarySpreadChecksEntriesAndAcceptsALeadingLiteral() {
+        func source(_ value: String) -> String {
+            "state scores: [string: int] = [\"ann\": 1]\non add() { scores = \(value) }\nText(\"\")"
+        }
+        XCTAssertNil(compileError(source(#"["bob": 2, ...scores]"#)))
+        XCTAssertNil(compileError(source(#"[...scores, "bob": 2]"#)))
+        XCTAssertEqual(compileError(source(#"[...scores, "bob": "two"]"#))?.message, "expected int, got string")
+        let record = "type Pair { ann: int, bob: int }\nstate pair: Pair = [\"ann\": 1, \"bob\": 2]\n"
+        XCTAssertNil(compileError(record + source(#"[...pair, "cat": 3]"#)))
     }
 
     func testForwardingChainsResolvePureFunctionsWithoutPromotingActions() throws {

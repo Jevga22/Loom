@@ -291,16 +291,18 @@ final class LoomKeyEntryAccessibility: NSAccessibilityElement {
     }
 
     override func setAccessibilityValue(_ value: Any?) {
+        guard let entry, !entry.isBusy else { return }
         let string = (value as? String) ?? (value as? NSAttributedString)?.string ?? ""
-        entry?.setText(string)
+        entry.setText(string)
     }
 
     override func setAccessibilitySelectedTextRange(_ range: NSRange) {
-        entry?.select(range)
+        guard let entry, !entry.isBusy else { return }
+        entry.select(range)
     }
 
     override func accessibilityPerformConfirm() -> Bool {
-        guard let entry, !entry.locked else { return false }
+        guard let entry, !entry.locked, !entry.isBusy else { return false }
         entry.submit()
         return true
     }

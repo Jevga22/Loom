@@ -74,6 +74,18 @@ final class SpanTextMeasureTests: XCTestCase {
         return try XCTUnwrap(element.textLayout as? TextBox)
     }
 
+    func testShapedSpansKeepNumericAndPlainItems() throws {
+        let spans: [Value] = [.record(["text": .int(12)]), .string(" files")]
+        XCTAssertEqual(LoomTextMeasure.attributed(spans, font: .int(13))?.string, "12 files")
+        let small = try theme()
+        var large = small
+        large.nativeFonts["probe"] = try XCTUnwrap(NSFont(name: "Georgia", size: 28))
+        let widths = [small, large].map { theme in
+            LoomTextMeasure.measure(.list([.string("files")]), font: .record(["style": "probe"]), maxWidth: nil, lineLimit: nil, fonts: ContextEnvironmentFonts(theme: theme))[0]
+        }
+        XCTAssertGreaterThan(widths[1], widths[0] * 1.5)
+    }
+
     func testSpanMeasureEqualsTheRenderedBoxForEmojiItalicQuoteAndSpoiler() throws {
         let theme = try theme()
         for (name, spans) in cases {

@@ -599,12 +599,14 @@ public enum LoomStandardLibrary {
 
     static func isOnlyEmoji(_ character: Character) -> Bool {
         var needsVariationSelector = false
+        var takesSkinTone = false
         for scalar in character.unicodeScalars {
             if needsVariationSelector {
-                guard scalar.value == 0xFE0F else { return false }
+                guard scalar.value == 0xFE0F || takesSkinTone && scalar.properties.isEmojiModifier else { return false }
                 needsVariationSelector = false
                 continue
             }
+            takesSkinTone = scalar.properties.isEmojiModifierBase
             if !isEmojiScalar(scalar) && mayBeEmojiScalar(scalar) {
                 needsVariationSelector = true
             } else if !isEmojiScalar(scalar) && scalar.value != 0x200D {

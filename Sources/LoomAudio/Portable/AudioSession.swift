@@ -207,7 +207,7 @@ public final class LoomAudioSession {
                     same += 1
                     if oldestSame == nil || v.serial < oldestSame!.serial { oldestSame = v }
                 }
-                if !v.loop, v.spatial == spatial, oldestOneShot == nil || v.serial < oldestOneShot!.serial { oldestOneShot = v }
+                if !v.loop, oldestOneShot == nil || v.serial < oldestOneShot!.serial { oldestOneShot = v }
             } else if v.spatial == spatial, free == nil {
                 free = v
             }
@@ -223,7 +223,10 @@ public final class LoomAudioSession {
         if active < maxVoices { return free ?? makeVoice(spatial: spatial) }
         if let victim = oldestOneShot {
             stats.steals += 1
-            return victim
+            if victim.spatial == spatial { return victim }
+            victim.halt()
+            victim.active = false
+            return free ?? makeVoice(spatial: spatial)
         }
         stats.drops += 1
         return nil

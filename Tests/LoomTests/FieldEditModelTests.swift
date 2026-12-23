@@ -345,6 +345,24 @@ final class FieldEditModelTests: XCTestCase {
         XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 0, end: 0))
     }
 
+    func testSurroundingDeletionKeepsComposingText() {
+        var editor = LoomFieldEditor(text: "hello ", sessionID: 8)
+        _ = editor.setComposingText("wor", newCursorPosition: 1, session: 8)
+
+        _ = editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 8)
+        XCTAssertEqual(editor.text, "hellowor")
+        XCTAssertEqual(editor.markedText, "wor")
+
+        _ = editor.deleteSurroundingTextInCodePoints(beforeCodePoints: 1, afterCodePoints: 0, session: 8)
+        XCTAssertEqual(editor.text, "hellwor")
+        XCTAssertEqual(editor.markedText, "wor")
+
+        _ = editor.setSelection(utf16Start: 5, utf16End: 5, session: 8)
+        _ = editor.deleteSurroundingText(beforeUTF16: 1, afterUTF16: 0, session: 8)
+        XCTAssertEqual(editor.text, "helwor")
+        XCTAssertEqual(editor.markedText, "wor")
+    }
+
     func testReplacementLimitAndMultiline() {
         var single = LoomFieldEditor(text: "hello world", multiline: false, limit: 12, sessionID: 4)
         _ = single.replaceText(utf16Start: 6, utf16End: 11, text: "loom\nandroid", newCursorPosition: 1, session: 4)

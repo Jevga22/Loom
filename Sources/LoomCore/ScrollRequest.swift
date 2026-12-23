@@ -101,7 +101,8 @@ public enum LoomScrollTargeting {
         case "center": target = start - (visible - length) / 2
         case "bottom", "trailing", "end": target = mirrored ? start : start + length - visible
         default:
-            if start < current { target = start }
+            if mirrored && length > visible { target = start + length - visible }
+            else if start < current { target = start }
             else if start + length > current + visible { target = min(start, start + length - visible) }
             else { return nil }
         }

@@ -211,6 +211,25 @@ final class PhysicsTests: XCTestCase {
         }
     }
 
+    func testStaticSensorMovedOverASleepingBodyReportsItsArrivalAndDeparture() {
+        let w = P2World(P2WorldDef(gravity: .zero))
+        let ball = w.createBody(P2BodyDef(type: .dynamic, position: .zero))
+        w.addShape(ball, .circle(0.5))
+        let zone = w.createBody(P2BodyDef(type: .static, position: V2(10, 0)))
+        var shape = P2ShapeDef()
+        shape.sensor = true
+        w.addShape(zone, .circle(1), shape)
+        w.step(1 / 60)
+        w.sleep(ball)
+        w.setTransform(zone, position: .zero, angle: 0)
+        w.step(1 / 60)
+        XCTAssertEqual(w.sensorBeginEventsList.count, 1)
+        w.sleep(ball)
+        w.setTransform(zone, position: V2(10, 0), angle: 0)
+        w.step(1 / 60)
+        XCTAssertEqual(w.sensorEndEventsList.count, 1)
+    }
+
     func testSensorEvents() {
         let w = P2World()
         let s = w.createBody(P2BodyDef(type: .static, position: V2(0, 1)))

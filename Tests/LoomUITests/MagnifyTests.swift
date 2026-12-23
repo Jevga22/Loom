@@ -104,6 +104,23 @@ final class MagnifyTests: XCTestCase {
         XCTAssertEqual(content.frame, pinchedFrame)
     }
 
+    func testTheSameZoomIsReportedAgainAfterAReset() {
+        let (view, _, window) = make()
+        defer { window.close() }
+        var reported: [CGFloat] = []
+        view.onMagnify = { reported.append($0) }
+        func zoomInAndWait() {
+            view.zoomIn()
+            let settled = expectation(description: "zoom reported")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { settled.fulfill() }
+            wait(for: [settled], timeout: 2)
+        }
+        zoomInAndWait()
+        view.resetMagnify()
+        zoomInAndWait()
+        XCTAssertEqual(reported, [1.5, 1.5])
+    }
+
     func testViewIsFreedWithPendingCallbacks() {
         weak var weakView: LoomMagnifyView?
         autoreleasepool {

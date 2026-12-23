@@ -102,6 +102,13 @@ public final class LoomLoadMoreTracker {
         }
     }
 
+    private struct Group {
+        let id: String?
+        var pager: LoomLoadMore
+        var tokens: [Value]
+        var tokenChanged: Bool
+    }
+
     private var gates: [String: LoomLoadMoreGate] = [:]
     private var scrolls: [Scroll] = []
     private var targets: [Target] = []
@@ -121,24 +128,16 @@ public final class LoomLoadMoreTracker {
             let remaining = element.kind == .hscroll
                 ? element.contentSize.width - element.leadingScrollOffset(element.scrollOffset.x) - element.frame.width
                 : element.contentSize.height - element.contentInsetBottom - element.scrollOffset.y - element.frame.height
-            var shared: LoomLoadMore?
-            var tokens: [Value] = []
-            var sectionTokenChanged = false
+            var groups: [Group] = []
             for target in targets where target.scroll === scroll {
                 guard let e = target.element else { continue }
                 guard var pager = LoomLoadMore(e.style.loadMore, fallbackId: "list") else {
                     target.token = nil
                     continue
                 }
-                if case let .record(r) = e.style.loadMore, r["id"]?.asString != nil {
-                    target.token = nil
-                    if pager.hasMore, hidden(e) { pager.hasMore = false }
-                    var gate = gates[pager.id] ?? LoomLoadMoreGate()
-                    let fire = gate.fire(pager, remaining: remaining)
-                    gates[pager.id] = gate
-                    if fire { request(pager.id) }
-                    continue
-                }
+                var id: String?
+                if case let .record(r) = e.style.loadMore { id = r["id"]?.asString }
+                var tokenChanged = false
                 let isHidden = hidden(e)
                 if isHidden { pager.hasMore = false }
                 let token: Value
@@ -147,22 +146,30 @@ public final class LoomLoadMoreTracker {
                 } else {
                     token = pager.token
                     if target.token != token {
-                        sectionTokenChanged = sectionTokenChanged || target.token != nil
+                        tokenChanged = target.token != nil
                         target.token = token
                     }
                 }
-                tokens.append(token)
-                if let first = shared {
+                if let index = groups.firstIndex(where: { $0.id == id }) {
+                    let first = groups[index].pager
                     pager.threshold = max(first.hasMore ? first.threshold : 0, pager.hasMore ? pager.threshold : 0)
                     pager.hasMore = pager.hasMore || first.hasMore
                     pager.loading = pager.loading || first.loading
+                    groups[index].pager = pager
+                    groups[index].tokens.append(token)
+                    groups[index].tokenChanged = groups[index].tokenChanged || tokenChanged
+                } else {
+                    groups.append(Group(id: id, pager: pager, tokens: [token], tokenChanged: tokenChanged))
                 }
-                shared = pager
             }
-            guard var shared else { continue }
-            if tokens.count == 1 { tokens[0] = shared.token }
-            shared.token = .list(tokens)
-            if scroll.gate.fireShared(shared, remaining: remaining, sectionTokenChanged: sectionTokenChanged) { request(shared.id) }
+            for group in groups {
+                var pager = group.pager
+                pager.token = .list(group.tokens.count == 1 ? [pager.token] : group.tokens)
+                var gate = group.id.map { gates[$0] ?? LoomLoadMoreGate() } ?? scroll.gate
+                let fire = gate.fireShared(pager, remaining: remaining, sectionTokenChanged: group.tokenChanged)
+                if let id = group.id { gates[id] = gate } else { scroll.gate = gate }
+                if fire { request(pager.id) }
+            }
         }
     }
 
@@ -178,7 +185,7 @@ public final class LoomLoadMoreTracker {
             let vertical = e.kind == .scroll ? e : vertical
             let nearest = e.kind.isScroll && !e.isPager ? e : nearest
             let runsAlongX = e.kind == .hscroll || e.kind == .hlist || e.kind == .hstack
-            if let scroll = runsAlongX ? nearest : vertical, e.style.loadMore != .null {
+            if let scroll = runsAlongX ? nearest : vertical ?? nearest, e.style.loadMore != .null {
                 found.append((e, scroll))
                 if !used.contains(where: { $0 === scroll }) { used.append(scroll) }
             }

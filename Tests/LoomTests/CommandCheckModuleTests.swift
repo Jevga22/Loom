@@ -39,5 +39,19 @@ final class CommandCheckModuleTests: XCTestCase {
         XCTAssertFalse(broken.ok)
         XCTAssertTrue(broken.message.contains("Missing.loom"), broken.message)
     }
+
+    func testCheckPrintsErrorsBeforeManyWarnings() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("loom-check-order-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+
+        let warnings = Array(repeating: #"    Text("\q")"#, count: 12).joined(separator: "\n")
+        try "VStack {\n\(warnings)\n}".write(to: folder.appendingPathComponent("a.loom"), atomically: true, encoding: .utf8)
+        try #"Text(missing)"#.write(to: folder.appendingPathComponent("b.loom"), atomically: true, encoding: .utf8)
+
+        let result = LoomDeveloperCommand(currentDirectory: folder).run(["check", "."])
+        XCTAssertFalse(result.ok, result.message)
+        XCTAssertTrue(result.message.contains("b.loom"), result.message)
+    }
 }
 #endif

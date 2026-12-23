@@ -171,6 +171,7 @@ public enum LoomSyntax {
         let end = utf8.endIndex
         var result: [LoomComponentInfo] = []
         var i = utf8.startIndex
+        lazy var hidden = commentAndStringRanges(source)
         while i < end {
             if utf8[i] != 0x63 {
                 i = utf8.index(after: i)
@@ -178,6 +179,11 @@ public enum LoomSyntax {
             }
             guard let afterKeyword = matchASCII(utf8, at: i, literal: componentKeyword) else {
                 i = utf8.index(after: i)
+                continue
+            }
+            let offset = i.utf16Offset(in: source)
+            if hidden.contains(where: { $0.contains(offset) }) {
+                i = afterKeyword
                 continue
             }
             let nameStart = skipWhitespace(source, from: afterKeyword)
@@ -205,6 +211,15 @@ public enum LoomSyntax {
             i = afterNameSpaces
         }
         return result
+    }
+
+    private static func commentAndStringRanges(_ source: String) -> [Range<Int>] {
+        let (tokens, comments) = lexed(source)
+        let strings = tokens.compactMap { token -> Range<Int>? in
+            guard case .string = token.kind else { return nil }
+            return token.loc.offset..<token.end
+        }
+        return strings + comments.map { $0.0..<$0.1 }
     }
 
     public static func stateSlots(_ source: String) -> [String] {

@@ -88,7 +88,7 @@ extension Value {
         case let .double(d): return String(d)
         case let .string(s): return "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "\\n") + "\""
         case let .list(l): return "[" + l.map { $0.literal }.joined(separator: ", ") + "]"
-        case let .record(r): return r.isEmpty ? "[:]" : "[" + r.sorted(by: { $0.key < $1.key }).map { "\"\($0.key)\": \($0.value.literal)" }.joined(separator: ", ") + "]"
+        case let .record(r): return r.isEmpty ? "[:]" : "[" + r.sorted(by: { $0.key < $1.key }).map { "\(Value.string($0.key).literal): \($0.value.literal)" }.joined(separator: ", ") + "]"
         case let .spans(s): return s.asValueList().literal
         }
     }

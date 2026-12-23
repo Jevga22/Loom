@@ -50,12 +50,20 @@ extension ScenePhysics {
         guard !vehicles.isEmpty || !wheelNodes.isEmpty else { return }
         wheelNodes.removeAll { $0.seen != generation || $0.bodySpec == .null }
         for key in vehicles.keys {
-            vehicles[key]?.wheels.removeAll { w in w.node.map { $0.seen != generation || $0.bodySpec == .null } ?? true }
+            vehicles[key]?.wheels.removeAll { w in
+                guard let n = w.node, n.seen == generation, let id = n.bodySpec.asRecord?["vehicle"]?.asString else { return true }
+                return scene.node(id)?.body != key
+            }
         }
         for n in wheelNodes {
             guard let spec = n.bodySpec.asRecord, let id = spec["vehicle"]?.asString,
                   let chassis = scene.node(id), chassis.body >= 0, var v = vehicles[chassis.body] else { continue }
-            if v.wheels.contains(where: { $0.node === n }) { continue }
+            if let i = v.wheels.firstIndex(where: { $0.node === n }) {
+                v.wheels[i].drive = spec["drive"]?.isTruthy ?? true
+                v.wheels[i].steer = spec["steer"]?.isTruthy ?? (v.wheels[i].mount.z < 0)
+                vehicles[chassis.body] = v
+                continue
+            }
             guard v.wheels.count < ScenePhysics.maxWheels else { continue }
             let base = docPose(chassis), pose = docPose(n)
             let mount = simd_act(base.q.inverse, pose.p - base.p)

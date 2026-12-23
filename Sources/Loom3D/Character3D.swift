@@ -106,7 +106,8 @@ extension ScenePhysics {
             d = rest
         }
 
-        let dy = (c.vy + carry.y) * h
+        let lift = c.vy > 0 ? 0 : max(0, carry.y * h)
+        let dy = (c.vy + carry.y) * h - lift
         if dy > 0 {
             let up = F3(0, dy, 0)
             if let hit = cast(p, up) { advance(&p, up, hit); c.vy = 0 } else { p += up }
@@ -117,6 +118,10 @@ extension ScenePhysics {
             let down = F3(0, dy - snap - skin, 0)
             if let hit = cast(p, down), hit.normal.y >= c.slopeCos {
                 advance(&p, down, hit)
+                if hit.body == c.ground && lift > 0 {
+                    let rise = F3(0, lift, 0)
+                    if let roof = cast(p, rise) { advance(&p, rise, roof) } else { p += rise }
+                }
                 c.grounded = true
                 c.ground = hit.body
                 c.vy = 0

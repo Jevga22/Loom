@@ -237,7 +237,7 @@ extension LoomScenePlugin {
                   let ph = physics, let n = scene.node(id), n.body >= 0, ph.characters[n.body] != nil else { return true }
             let from = ph.world.transform(n.body).p
             guard let path = navPath(from, F3(x, y, z)) else {
-                ph.navAgents[n.body] = nil
+                if ph.navAgents.removeValue(forKey: n.body) != nil { ph.walkCharacter(n.body, .zero) }
                 return true
             }
             guard ph.navAgents[n.body] != nil || ph.navAgents.count < ScenePhysics.maxNavAgents else { return true }

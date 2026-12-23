@@ -290,6 +290,20 @@ final class AssignmentTargetTests: XCTestCase {
         }
     }
 
+    func testChangesToALoopValueCatchErrorOrFunctionParameterDoNotWriteTheSlot() {
+        for change in ["x = 1", "x += 1", "x.append(1)", "x[0] = 1", "x.f = 1"] {
+            for body in [
+                "Button(\"Go\") { for x in [1] { \(change) } }",
+                "Button(\"Go\") { for i, x in [1] { \(change) } }",
+                "Button(\"Go\") { try { await time.sleep(1) } catch x { \(change) } }",
+                "func apply(x) { \(change) }\nButton(\"Go\") { apply(1) }",
+            ] {
+                let error = compileError("import time\nstate x = []\n\(body)")
+                XCTAssertEqual(error?.message.contains("x is a let"), true, "\(body): \(error?.message ?? "compiled")")
+            }
+        }
+    }
+
     func testSwipeDragValuesCanBeStoredInSlotsOfTheSameName() throws {
         for tick in ["", "for i in [1] { ticks += i }\n    "] {
             let runtime = LoomRuntime(document: try LoomCompiler.compile("""

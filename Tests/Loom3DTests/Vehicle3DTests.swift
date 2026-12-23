@@ -68,6 +68,37 @@ final class Vehicle3DTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(p.scene.node("car")).bodyPos.y, 0.5, "still upright on its wheels")
     }
 
+    func testWheelFollowsChangesOfItsBody() throws {
+        let doc = try LoomCompiler.compile("""
+        import g3d
+        state changed = false
+        Scene3D(camera: .perspective(fov: 50, position: [0, 6, 10])) {
+            Mesh(.plane).size([200, 1, 200]).body3d(.static)
+            Mesh(.box).size([1.6, 0.5, 3]).position([0, 1, 0]).body3d(.vehicle).id("car")
+            Mesh(.box).size([1.6, 0.5, 3]).position([2, 1, 0]).body3d(.vehicle).id("trailer")
+            Mesh(.cylinder).size([0.7, 0.3, 0.7]).position([1, 0.75, 0]).body3d(.wheel, vehicle: changed ? "trailer" : "car").id("moved")
+            Mesh(.cylinder).size([0.7, 0.3, 0.7]).position([-0.9, 0.75, 0]).body3d(.wheel, vehicle: "car", drive: !changed, steer: changed).id("kept")
+        }.frame(height: 300)
+        """)
+        let v = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 400, height: 300), trust: .user)
+        v.startSources()
+        v.updateNow()
+        let p = try XCTUnwrap(v.plugin(LoomScenePlugin.self))
+        run(p, 0.1)
+        let car = try XCTUnwrap(p.scene.node("car")).body
+        let before = try XCTUnwrap(p.physics?.vehicles[car]?.wheels.first { $0.node?.id == "kept" })
+        XCTAssertTrue(before.drive)
+        XCTAssertFalse(before.steer)
+        v.runtime.set("changed", .bool(true))
+        v.updateNow()
+        XCTAssertEqual(p.query("g3d.vehicle", [.string("car")]).asRecord?["wheels"], .int(1))
+        XCTAssertEqual(p.query("g3d.vehicle", [.string("trailer")]).asRecord?["wheels"], .int(1))
+        let after = try XCTUnwrap(p.physics?.vehicles[car]?.wheels.first { $0.node?.id == "kept" })
+        XCTAssertFalse(after.drive)
+        XCTAssertTrue(after.steer)
+        XCTAssertEqual(after.mount, before.mount)
+    }
+
     func testGalleryVehicleAndRagdollsStayTogether() throws {
         let page = try XCTUnwrap(LoomGallery.page("physics-vehicle-ragdoll-3d"))
         let doc = try LoomCompiler.compile(page.source)

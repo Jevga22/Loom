@@ -42,6 +42,25 @@ final class BoxModelTests: XCTestCase {
         XCTAssertEqual(root.contentSize.width, 40)
     }
 
+    func testTallerScrollViewThatOnceRubberBandedStaysWithinItsContent() throws {
+        let document = try LoomCompiler.compile("""
+        ScrollView {
+            Rect().frame(height: 500)
+        }.id("scroll")
+        """)
+        let runtime = LoomRuntime(document: document)
+        let engine = LayoutEngine(measurer: FixedMeasurer())
+        engine.layout(runtime.root, in: CGSize(width: 100, height: 200))
+        let scroll = find(runtime.root, "scroll")
+        scroll.elasticOffsets = true
+        scroll.scrollOffset.y = 300
+        engine.layout(runtime.root, in: CGSize(width: 100, height: 300))
+        XCTAssertEqual(scroll.scrollOffset.y, 200)
+        scroll.scrollOffset.y = 220
+        engine.layout(runtime.root, in: CGSize(width: 100, height: 350))
+        XCTAssertEqual(scroll.scrollOffset.y, 170)
+    }
+
     func testNaturalScrollHeightIncludesBothContentInsets() throws {
         let root = try layout("""
         VStack(spacing: 0) {

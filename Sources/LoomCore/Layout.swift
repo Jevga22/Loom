@@ -572,6 +572,7 @@ public final class LayoutEngine {
             }
         }
         let previousWidth = e.frame.width
+        let previousHeight = e.frame.height
         e.frame = frame
         let padding = e.storedStyle.padding
         let inner = CGSize(width: max(0, frame.width - padding.horizontal), height: max(0, frame.height - padding.vertical))
@@ -584,7 +585,7 @@ public final class LayoutEngine {
         } else {
             storedArrangeCount &+= 1
             var range = MeasureWidthRange.exact
-            _ = arrange(e, inner, place: true, range: &range, previousWidth: previousWidth)
+            _ = arrange(e, inner, place: true, range: &range, previousWidth: previousWidth, previousHeight: previousHeight)
         }
         e.needsLayout = false
         e.subtreeNeedsLayout = false
@@ -818,7 +819,7 @@ public final class LayoutEngine {
         return mainAvail
     }
 
-    private func arrange(_ e: Element, _ inner: CGSize, place: Bool, range: inout MeasureWidthRange, previousWidth: CGFloat = 0) -> CGSize {
+    private func arrange(_ e: Element, _ inner: CGSize, place: Bool, range: inout MeasureWidthRange, previousWidth: CGFloat = 0, previousHeight: CGFloat = 0) -> CGSize {
         let padding = e.storedStyle.padding
         let origin = CGPoint(x: padding.leading, y: padding.top)
         switch e.kind {
@@ -917,7 +918,7 @@ public final class LayoutEngine {
             }
             let contentHeight = y + e.contentInsetBottom
             if place {
-                let oldMax = max(0, e.contentSize.height - e.frame.height)
+                let oldMax = max(0, e.contentSize.height - previousHeight)
                 let over = e.elasticOffsets ? (priorOffset < 0 ? priorOffset : max(0, priorOffset - oldMax)) : 0
                 e.contentSize = CGSize(width: w, height: contentHeight + padding.vertical)
                 let maxY = max(0, e.contentSize.height - e.frame.height)
@@ -991,8 +992,7 @@ public final class LayoutEngine {
         case .spacer, .svg:
             return .zero
         case .divider:
-            let horizontal = e.layoutParent?.kind != .hstack
-            return horizontal ? CGSize(width: inner.width.isFinite ? inner.width : 0, height: 1) : CGSize(width: 1, height: inner.height.isFinite ? inner.height : 16)
+            return e.isInRow ? CGSize(width: 1, height: inner.height.isFinite ? inner.height : 16) : CGSize(width: inner.width.isFinite ? inner.width : 0, height: 1)
         case .toggle:
             return CGSize(width: 44, height: 24)
         case .spinner:

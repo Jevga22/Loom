@@ -1,11 +1,12 @@
-import AppKit
+import Foundation
 import LoomCore
+import LoomGeometry
 
-final class LoomSearchFieldControl: LoomNativeTextInput, LoomHostFramedControl {
+final class LoomSearchFieldControl: LoomHostProvider, LoomFocusProvider, LoomHostFramedControl {
     private typealias Key = LoomSearchStyleKey<CGColor>
 
     let search: LoomSearchField
-    let view: NSView
+    let nativeHost: LoomHost
     private let changed: (Value) -> Void
     private var binding = LoomSearchFieldBinding()
     private var key: Key?
@@ -14,16 +15,16 @@ final class LoomSearchFieldControl: LoomNativeTextInput, LoomHostFramedControl {
     private var border: (width: CGFloat, color: CGColor?) = (0, nil)
     private var submits = false
 
-    var responder: NSResponder? { search.makeInput() }
+    var focusTarget: LoomFocusTarget? { search.makeInput() }
 
     init(_ element: Element, theme: LoomTheme, changed: @escaping (Value) -> Void) {
         self.changed = changed
         let key = LoomSearchFieldControl.key(element, theme)
         search = LoomSearchField(frame: .zero, style: LoomSearchFieldControl.style(key, theme))
-        search.bareInsets = LoomSearchFieldControl.bareInsets(element)
+        LoomSearchFieldControl.setBareInsets(LoomSearchFieldControl.bareInsets(element), of: search)
         _ = search.makeInput()
         guard let scroll = search.scroll else { preconditionFailure("search field has no text view") }
-        view = scroll
+        nativeHost = scroll
         self.key = key
         search.onText = { [weak self] text in self?.report(text) }
         search.onState = { [weak self] state, _, animated in
@@ -36,7 +37,7 @@ final class LoomSearchFieldControl: LoomNativeTextInput, LoomHostFramedControl {
             self.onFocus?(self.search.state == .focus, responder, true)
         }
         search.onCommand = { [weak self] selector in
-            guard let self, self.submits, selector == #selector(NSResponder.insertNewline(_:)), let onSubmit = self.onSubmit else { return false }
+            guard let self, self.submits, LoomFieldCommand(selector) == .submit, let onSubmit = self.onSubmit else { return false }
             onSubmit(self.search.query)
             return true
         }
@@ -55,7 +56,7 @@ final class LoomSearchFieldControl: LoomNativeTextInput, LoomHostFramedControl {
             search.style = LoomSearchFieldControl.style(key, theme)
         }
         let bare = LoomSearchFieldControl.bareInsets(element)
-        if bare?.left != search.bareInsets?.left || bare?.right != search.bareInsets?.right || (bare == nil) != (search.bareInsets == nil) { search.bareInsets = bare }
+        if bare?.left != search.bareInsets?.left || bare?.right != search.bareInsets?.right || (bare == nil) != (search.bareInsets == nil) { LoomSearchFieldControl.setBareInsets(bare, of: search) }
         let width = LoomSearchFieldGeometry.borderWidth(isBare: bare != nil, width: element.style.borderWidth)
         let color = width > 0 ? theme.colorOrNil(element.style.borderColor) : nil
         if width != border.width || color != border.color {
@@ -79,11 +80,13 @@ final class LoomSearchFieldControl: LoomNativeTextInput, LoomHostFramedControl {
 
     func shake() {}
 
-    static func bareInsets(_ e: Element) -> NSEdgeInsets? {
+    private static func setBareInsets(_ insets: LoomSearchFieldGeometry.BareInsets?, of search: LoomSearchField) {
+        search.bareInsets = insets.map { .init(top: $0.top, left: $0.left, bottom: $0.bottom, right: $0.right) }
+    }
+
+    static func bareInsets(_ e: Element) -> LoomSearchFieldGeometry.BareInsets? {
         let padding = e.style.padding
-        return LoomSearchFieldGeometry.bareInsets(stripWheel: e.style.stripWheel, leading: padding.leading, trailing: padding.trailing).map {
-            NSEdgeInsets(top: $0.top, left: $0.left, bottom: $0.bottom, right: $0.right)
-        }
+        return LoomSearchFieldGeometry.bareInsets(stripWheel: e.style.stripWheel, leading: padding.leading, trailing: padding.trailing)
     }
 
     private static func key(_ e: Element, _ theme: LoomTheme) -> Key {

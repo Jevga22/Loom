@@ -126,7 +126,7 @@ Gestures that start over no handler and their momentum scroll normally. Document
 During a view's `onDrag` or `onPress`, pinches or rotations anywhere in the window go to its own `onMagnify` or `onRotate`, so a lifted item can scale mid-drag.
 `onMagnify` gets `magnification` (change since the previous event, as `NSEvent.magnification`: scale by `1 + magnification`) and `ended`.
 `onRotate` gets `degrees` (change since the previous event, counterclockwise positive) and `ended`. `ended` is true on the final event.
-Both get `x`, `y` in view coordinates and `cancelled`, true on the final event if the system cancelled the gesture (`ended` is also true).
+Both get `x`, `y` in view coordinates and `cancelled`, true on the final event if the system cancelled it or the view left its window (`ended` is also true).
 Both are opt-in, run alongside `onDrag` on the same view, never tap and update without animation.
 `loomc test` cannot send these gestures. Put the work in a `func` or `on` handler and test it with `handle`.
 

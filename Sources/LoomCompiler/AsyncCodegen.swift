@@ -543,11 +543,11 @@ extension Codegen {
                 let idxSlot = loopScope.localCount
                 loopScope.bindLocal(idxName, mutable: true)
                 let itemSlot = loopScope.localCount
-                loopScope.bindLocal(item, mutable: false)
+                loopScope.bindLocal(item, mutable: false, isLet: true)
                 var idxVarSlot: Int32 = -1
                 if let indexName = indexName {
                     idxVarSlot = loopScope.localCount
-                    loopScope.bindLocal(indexName, mutable: false)
+                    loopScope.bindLocal(indexName, mutable: false, isLet: true)
                 }
                 let headerIdx = try reserveAction()
                 let incExpr = try exprRef(.binary(.add, .ident(idxName, loc), .literal(.int(1))), loopScope)
@@ -577,7 +577,7 @@ extension Codegen {
                 if let errName = errName {
                     guard catchScope.localCount < Self.maxLocals else { throw error("more than \(Self.maxLocals) locals in scope", loc) }
                     catchLocal = catchScope.localCount
-                    catchScope.bindLocal(errName, mutable: false)
+                    catchScope.bindLocal(errName, mutable: false, isLet: true)
                 }
                 var catchCtx = ctx
                 catchCtx.nextAction = afterIdx
@@ -641,7 +641,7 @@ extension Codegen {
             if let type = types[param] { try requireType(arg, type, scope: callerScope, loc: loc) }
             let pSlot = calleeScope.localCount
             ops.append(.setLocal(index: pSlot, expr: try exprRef(arg, callerScope)))
-            calleeScope.bindLocal(param, mutable: false)
+            calleeScope.bindLocal(param, mutable: false, isLet: true)
         }
         var calleeCtx = ctx
         calleeCtx.mutationChecked = false

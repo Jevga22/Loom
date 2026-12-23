@@ -23,6 +23,30 @@ final class FormatterTests: XCTestCase {
         XCTAssertEqual(LoomFormatter.format(source), expected)
     }
 
+    func testBracketsOpenedOnOneLineIndentOnce() {
+        let source = """
+        func rows() = groups([
+        [1, 2],
+        filter([
+        3
+        ], item => item != nil)
+        ], {
+        gap: 4
+        })
+        """
+        let expected = """
+        func rows() = groups([
+            [1, 2],
+            filter([
+                3
+            ], item => item != nil)
+        ], {
+            gap: 4
+        })
+        """
+        XCTAssertEqual(LoomFormatter.format(source), expected)
+    }
+
     func testFormattingPreservesOrdinaryMultilineStringValues() throws {
         let source = #"""
         VStack {

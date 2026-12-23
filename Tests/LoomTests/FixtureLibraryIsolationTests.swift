@@ -34,6 +34,18 @@ final class FixtureLibraryIsolationTests: XCTestCase {
         XCTAssertNil(registry.libraries["fixture"])
     }
 
+    func testCheckUsesEachScreensCompanionManifest() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("loom-fixture-check-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        try writeFixture("badge", method: "unread", label: "Unread", in: folder)
+        try writeFixture("chats", method: "list", label: "Chats", in: folder)
+
+        let checked = LoomDeveloperCommand(currentDirectory: folder).run(["check", "."])
+        XCTAssertTrue(checked.ok, checked.message)
+        XCTAssertEqual(checked.payload["checked"] as? Int, 6, checked.message)
+    }
+
     func testALibraryManifestKeepsItsBinding() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("loom-binding-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }

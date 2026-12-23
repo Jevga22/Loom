@@ -123,6 +123,22 @@ final class FieldTests: XCTestCase {
         XCTAssertNil(field.spot)
     }
 
+    func testTheKeyboardActionHandsASecretFieldToTheHost() throws {
+        let document = try LoomCompiler.compile(#"VStack { TextField("Password").secretField("password") }"#)
+        let size = CGSize(width: 300, height: 100)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        screen.frame(size, scale: 1, time: 0)
+        var focused: Field?
+        var submitted: [String] = []
+        screen.onFieldSync = { field, _ in focused = field }
+        screen.submitted = { submitted.append("\($0) \($1)") }
+        XCTAssertTrue(screen.focus(on: "password"))
+        screen.type("hunter")
+        let session = try XCTUnwrap(focused).session
+        XCTAssertTrue(screen.imePerformAction(4, session: UInt64(session)))
+        XCTAssertEqual(submitted, ["password hunter"])
+    }
+
     func testFieldRejectsTextItsAllowPatternDoesNotMatch() throws {
         let (session, field) = try open("""
         state amount = ""

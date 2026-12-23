@@ -1,5 +1,7 @@
-import AppKit
+import Foundation
 import LoomCore
+import LoomCoreAnimationCA
+import LoomGeometry
 
 extension LoomView {
     public func setPointerRoll(_ roll: Double, reference: String) {
@@ -30,15 +32,13 @@ extension LoomView {
         for handler in Array(pointerObservers.values) { handler() }
     }
 
-    func ancestorTransform(of e: Element) -> CATransform3D {
-        var total = CATransform3DIdentity
+    func ancestorTransform(of e: Element) -> LoomTransform3D {
+        var total = LoomTransform3D.identity
         var x: Element? = e
         while let element = x {
-            if let layer = element.renderObject as? LoomLayer, !CATransform3DIsIdentity(layer.transform) {
-                let frame = unposedFrameInRoot(element)
-                let anchor = CGPoint(x: frame.minX + layer.anchorPoint.x * frame.width, y: frame.minY + layer.anchorPoint.y * frame.height)
-                let local = CATransform3DConcat(CATransform3DConcat(CATransform3DMakeTranslation(-anchor.x, -anchor.y, 0), layer.transform), CATransform3DMakeTranslation(anchor.x, anchor.y, 0))
-                total = CATransform3DConcat(total, local)
+            if let layer = element.renderObject as? LoomLayer {
+                let own = LoomTransform3D(layer.transform)
+                if !own.isIdentity { total = total.concatenating(own.anchored(at: layer.anchorPoint, in: unposedFrameInRoot(element))) }
             }
             x = element.parent
         }
@@ -49,30 +49,15 @@ extension LoomView {
         let view = control.view
         if view.layer == nil { view.wantsLayer = true }
         guard let layer = view.layer else { return }
-        let transform = nativeLayerTransform(ancestorTransform(of: e), view: view, layer: layer)
-        guard !CATransform3DEqualToTransform(layer.transform, transform) else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.transform = transform
-        CATransaction.commit()
+        let transform = nativeLayerTransform(ancestorTransform(of: e), for: control)
+        guard LoomTransform3D(layer.transform) != transform else { return }
+        LoomLayerTransaction.still { layer.transform = .init(transform) }
     }
 
-    func nativeLayerTransform(_ total: CATransform3D, view: NSView, layer: CALayer) -> CATransform3D {
-        let bounds = view.bounds
-        let anchorLocal = CGPoint(x: bounds.minX + layer.anchorPoint.x * bounds.width, y: bounds.minY + (view.isFlipped ? layer.anchorPoint.y : 1 - layer.anchorPoint.y) * bounds.height)
-        let anchor = view.convert(anchorLocal, to: self)
-        var transform = CATransform3DIdentity
-        if !CATransform3DIsIdentity(total) {
-            transform = CATransform3DConcat(CATransform3DConcat(CATransform3DMakeTranslation(anchor.x, anchor.y, 0), total), CATransform3DMakeTranslation(-anchor.x, -anchor.y, 0))
-            if !isFlipped {
-                let flip = CATransform3DMakeScale(1, -1, 1)
-                transform = CATransform3DConcat(CATransform3DConcat(flip, transform), flip)
-            }
-            transform.m13 = 0
-            transform.m23 = 0
-            transform.m33 = 1
-            transform.m43 = 0
-        }
-        return transform
+    func nativeLayerTransform(_ total: LoomTransform3D, for control: LoomNativeControl) -> LoomTransform3D {
+        let view = control.view
+        guard !total.isIdentity, let layer = view.layer else { return .identity }
+        let anchor = CGPoint(x: layer.anchorPoint.x, y: view.isFlipped ? layer.anchorPoint.y : 1 - layer.anchorPoint.y)
+        return total.hostedViewPose(anchor: view.convert(LoomTransform3D.anchorPoint(anchor, in: view.bounds), to: self), isFlipped: isFlipped)
     }
 }

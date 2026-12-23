@@ -29,6 +29,7 @@ package struct LoomGestureState {
     package var scrollMomentumClaimed = false
     weak var scrollMomentumTarget: Element?
     var scrollPoint: CGPoint = .zero
+    var pinchPoint: CGPoint = .zero
 
     package init() {}
 

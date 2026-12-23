@@ -22,7 +22,8 @@ public enum LoomFormatter {
         }
         var verbatimIndex = 0
         var changeIndex = 0
-        var depth = 0
+        var bracketLevels: [Int] = []
+        var lineLevel = 0
 
         var out: [(text: String, ending: String)] = []
         var location = 0
@@ -55,11 +56,16 @@ public enum LoomFormatter {
             let leading = length - raw.drop { $0 == " " || $0 == "\t" }.utf16.count
             let firstChar = location + leading
             while changeIndex < changes.count, changes[changeIndex].offset < firstChar {
-                depth = max(0, depth + changes[changeIndex].delta)
+                if changes[changeIndex].delta > 0 {
+                    bracketLevels.append(min(bracketLevels.last ?? 0, lineLevel) + 1)
+                } else {
+                    _ = bracketLevels.popLast()
+                }
                 changeIndex += 1
             }
-            var level = depth
+            var level = bracketLevels.last ?? 0
             if let c = trimmed.first, c == "}" || c == ")" || c == "]" { level = max(0, level - 1) }
+            lineLevel = level
             if trimmed.hasPrefix("."), !trimmed.hasPrefix("...") { level += 1 }
             if trimmed.isEmpty {
                 blank += 1

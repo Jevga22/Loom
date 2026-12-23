@@ -141,6 +141,24 @@ final class PointerGestureTests: XCTestCase {
         XCTAssertEqual(host.monitors.count, 1)
     }
 
+    func testCancellingEndsAnUnfinishedPinchAndRotationOnce() throws {
+        let host = try surface("""
+        .onMagnify { log = log + [[magnification, ended, x, y, cancelled]] }
+        .onRotate { log = log + [[degrees, ended, x, y, cancelled]] }
+        """)
+        XCTAssertTrue(host.gestureMagnify(at: inside, phase: .began, magnification: 1))
+        XCTAssertTrue(host.gestureRotate(at: inside, phase: .began, degrees: 30))
+        host.cancelScrollGestures()
+        host.cancelScrollGestures()
+        XCTAssertEqual(host.list("log"), [
+            .list([.double(1), .bool(false), .double(30), .double(20), .bool(false)]),
+            .list([.double(30), .bool(false), .double(30), .double(20), .bool(false)]),
+            .list([.double(0), .bool(true), .double(30), .double(20), .bool(true)]),
+            .list([.double(0), .bool(true), .double(30), .double(20), .bool(true)]),
+        ])
+        XCTAssertFalse(host.gestures.isActive)
+    }
+
     func testPinchesAreNotMonitoredWithoutAWindow() throws {
         let host = try surface(".onDrag { }.onMagnify { scale = scale * (1.0 + magnification) }")
         host.isInWindow = false

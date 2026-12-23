@@ -72,6 +72,15 @@ final class DemoReplayPortableTests: XCTestCase {
         """# + "\n")
     }
 
+    func testExportedRecordKeysAreEscaped() throws {
+        var log = DemoReplayLog()
+        log.start(state: [:], scrollStarts: [:])
+        log.append(.set("votes", .record([#"say "yes""#: .int(1)])))
+        let code = try XCTUnwrap(log.steps.first?.code)
+        XCTAssertEqual(code, #"set(votes: ["say \"yes\"": 1])"#)
+        XCTAssertNoThrow(try LoomFixtureBlock.parse("test \"t\" { \(code) }", keyword: "test"))
+    }
+
     func testRuntimeSnapshotExcludesSecretTaintedSourceAndLargeSlots() throws {
         let feed = LoomLibrary(name: "feed", summary: "", functions: [
             LoomFunction("watch", ["query"], kind: .source, access: .public, summary: "")

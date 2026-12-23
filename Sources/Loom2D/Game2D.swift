@@ -309,6 +309,13 @@ extension LoomPhysicsPlugin {
         return CGPoint(x: game.cameraShown.x + (q.x - containerSize.width / 2) / z, y: game.cameraShown.y + (q.y - containerSize.height / 2) / z)
     }
 
+    func shownPoint(_ p: V2) -> V2 {
+        guard let cam = game.camera, !game.cameraShown.x.isNaN else { return p }
+        let camera = V2(Float(game.cameraShown.x), Float(game.cameraShown.y))
+        let half = V2(Float(containerSize.width), Float(containerSize.height)) / 2
+        return (p - camera) * cam.zoom + half
+    }
+
     func contentTransformHere(for element: Element) -> CGAffineTransform? {
         guard element === container, let cam = game.camera, !game.cameraShown.x.isNaN else { return nil }
         let z = CGFloat(cam.zoom)

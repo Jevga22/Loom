@@ -101,9 +101,10 @@ public enum LoomCounterText {
         var magnitude: Int64 = 0
         var remaining = 18
         var fractional = false, places = 0
-        digits: for segment in segments {
+        let point = decimalPoint(segments)
+        digits: for (index, segment) in segments.enumerated() {
             guard segment.numeric else {
-                if segment.decimalSeparator { fractional = true }
+                if segment.decimalSeparator || index == point { fractional = true }
                 continue
             }
             for ch in segment.text {
@@ -118,8 +119,20 @@ public enum LoomCounterText {
         let first = segments.firstIndex(where: \.numeric) ?? segments.endIndex
         var prefix = segments[..<first].map(\.text).joined()
         if segments[..<first].last?.decimalSeparator == true { prefix.removeLast() }
-        guard let sign = prefix.last, sign == "-" || sign == "\u{2212}" else { return (value, places) }
-        if let before = prefix.dropLast().last, before.isLetter || before.isNumber { return (value, places) }
+        let signed = prefix.reversed().drop(while: \.isCurrencySymbol)
+        guard let sign = signed.first, sign == "-" || sign == "\u{2212}" else { return (value, places) }
+        if let before = signed.dropFirst().first, before.isLetter || before.isNumber { return (value, places) }
         return (-value, places)
+    }
+
+    private static func decimalPoint(_ segments: [Segment]) -> Int? {
+        let separators = segments.indices.dropFirst().dropLast().filter {
+            (segments[$0].text == "." || segments[$0].text == ",") && segments[$0 - 1].numeric && segments[$0 + 1].numeric
+        }
+        guard let last = separators.last,
+              separators.filter({ segments[$0].text == segments[last].text }).count == 1 else { return nil }
+        let fractionDigits = segments[(last + 1)...].prefix(while: \.numeric).count
+        let zeroWhole = segments[last - 1].text.first.flatMap(decimal) == 0 && (last < 2 || !segments[last - 2].numeric)
+        return fractionDigits != 3 || zeroWhole ? last : nil
     }
 }

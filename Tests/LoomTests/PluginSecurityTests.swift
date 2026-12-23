@@ -34,6 +34,19 @@ final class PluginSecurityTests: XCTestCase {
         XCTAssertLessThanOrEqual(runtime.value(of: "text")?.asString?.utf8.count ?? 0, LoomRuntimeLimits.stringBytes)
     }
 
+    func testAShortenedJournalEntryKeepsWholeCharacters() throws {
+        let scope = LoomDocumentScope()
+        let libraries = scope.libraries()
+        let document = try LoomCompiler.compile("""
+        import journal
+        on log(value) { journal.print(value) }
+        Text("")
+        """, libraries: libraries, trust: .user)
+        let runtime = LoomRuntime(document: document, libraries: libraries, trust: .user)
+        runtime.handle("log", [.string(String(repeating: "\u{20AC}", count: 700))])
+        XCTAssertEqual(scope.journalEntries, [String(repeating: "\u{20AC}", count: 682)])
+    }
+
     func testTimerLimitStopsTheAction() throws {
         let runtime = try runtime("""
         state scheduled = 0

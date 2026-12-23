@@ -8,8 +8,8 @@ extension Codegen {
     }
 
     func closure(named name: String, in scope: Scope) -> (expression: ExprAST, scope: Scope)? {
-        guard let (body, caller) = scope.lookupParam(name), case .lambda = body else { return nil }
-        return (body, caller)
+        guard let (body, caller) = scope.lookupParam(name) else { return nil }
+        return closure(body, in: caller)
     }
 
     mutating func emitHigherOrder(_ name: String, _ args: [ExprAST], _ scope: Scope, _ code: inout [Instr], loc: Location) throws {

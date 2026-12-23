@@ -401,6 +401,17 @@ final class SearchTests: XCTestCase {
         w.close()
     }
 
+    func testWindowsLineBreaksBecomeSpaces() {
+        let (w, v) = make()
+        var texts: [String] = []
+        v.onText = { texts.append($0) }
+        v.change(state: .focus, animated: false)
+        v.setString("one\r\ntwo")
+        XCTAssertEqual(v.query, "one two")
+        XCTAssertEqual(texts.last, "one two")
+        w.close()
+    }
+
     func testTokensShiftTheTextAndKeepAnEmptyFieldOpen() throws {
         let (w, v) = make()
         v.change(state: .focus, animated: false)

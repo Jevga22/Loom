@@ -190,14 +190,14 @@ public struct LoomFieldEditor: Equatable, Sendable {
     }
 
     @discardableResult
-    public mutating func deleteSurroundingText(beforeUTF16: Int, afterUTF16: Int, session: UInt64? = nil) -> LoomFieldEditResult {
-        let selection = edit.selection
-        return delete(beforeUTF16, afterUTF16, session, from: unit(selection.lowerBound - max(0, beforeUTF16), .down), to: unit(selection.upperBound + max(0, min(edit.length, afterUTF16)), .up))
+    public mutating func deleteSurroundingText(beforeUTF16: Int, afterUTF16: Int, keepingComposition: Bool = true, session: UInt64? = nil) -> LoomFieldEditResult {
+        let kept = surrounded(keepingComposition)
+        return delete(beforeUTF16, afterUTF16, session, around: kept, from: unit(kept.lowerBound - max(0, beforeUTF16), .down), to: unit(kept.upperBound + max(0, min(edit.length, afterUTF16)), .up))
     }
 
     @discardableResult
     public mutating func deleteSurroundingTextInCodePoints(beforeCodePoints: Int, afterCodePoints: Int, session: UInt64? = nil) -> LoomFieldEditResult {
-        let selection = edit.selection
+        let kept = surrounded(true)
         func reach(_ characters: some Sequence<Character>, _ points: Int) -> Int {
             var left = points, units = 0
             for character in characters where left > 0 {
@@ -206,15 +206,20 @@ public struct LoomFieldEditor: Equatable, Sendable {
             }
             return units
         }
-        return delete(beforeCodePoints, afterCodePoints, session, from: selection.lowerBound - reach(edit[0..<selection.lowerBound].reversed(), beforeCodePoints),
-                      to: selection.upperBound + reach(edit[selection.upperBound..<edit.length], afterCodePoints))
+        return delete(beforeCodePoints, afterCodePoints, session, around: kept, from: kept.lowerBound - reach(edit[0..<kept.lowerBound].reversed(), beforeCodePoints),
+                      to: kept.upperBound + reach(edit[kept.upperBound..<edit.length], afterCodePoints))
     }
 
-    private mutating func delete(_ before: Int, _ after: Int, _ session: UInt64?, from: Int, to: Int) -> LoomFieldEditResult {
-        guard before >= 0, after >= 0 else { return LoomFieldEditResult(rejected: true) }
+    private func surrounded(_ keepingComposition: Bool) -> Range<Int> {
         let selection = edit.selection
-        let ranges = [(before > 0 ? min(from, selection.lowerBound) : selection.lowerBound)..<selection.lowerBound,
-                      selection.upperBound..<(after > 0 ? max(to, selection.upperBound) : selection.upperBound)]
+        guard keepingComposition, let marked = edit.marked, marked.lowerBound <= selection.lowerBound, selection.upperBound <= marked.upperBound else { return selection }
+        return marked
+    }
+
+    private mutating func delete(_ before: Int, _ after: Int, _ session: UInt64?, around kept: Range<Int>, from: Int, to: Int) -> LoomFieldEditResult {
+        guard before >= 0, after >= 0 else { return LoomFieldEditResult(rejected: true) }
+        let ranges = [(before > 0 ? min(from, kept.lowerBound) : kept.lowerBound)..<kept.lowerBound,
+                      kept.upperBound..<(after > 0 ? max(to, kept.upperBound) : kept.upperBound)]
         guard accept(session), ranges.contains(where: { !$0.isEmpty }) else { return LoomFieldEditResult(rejected: !accept(session)) }
         var changed = self
         changed.edit.delete(ranges)

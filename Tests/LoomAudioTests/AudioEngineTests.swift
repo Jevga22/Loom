@@ -302,6 +302,17 @@ final class AudioEngineTests: XCTestCase {
         XCTAssertEqual(session.stats.drops, 1)
     }
 
+    func testAOneShotOfTheOtherVoiceKindIsStolenAtTheVoiceLimit() {
+        var s = session.settings
+        s.maxVoices = 2
+        session.update(settings: s)
+        for i in 0..<2 { XCTAssertTrue(session.play(tone(1, freq: 200 + Double(i) * 50))) }
+        XCTAssertTrue(session.play(tone(1, freq: 400), pitch: 1.5))
+        XCTAssertEqual(session.activeVoices, 2)
+        XCTAssertEqual(session.stats.steals, 1)
+        XCTAssertEqual(session.stats.drops, 0)
+    }
+
     func testLoweringTheVoiceLimitAppliesToReusedVoices() {
         for i in 0..<4 { session.play(tone(1, freq: 200 + Double(i) * 50), loop: true) }
         XCTAssertEqual(session.voices.count, 4)

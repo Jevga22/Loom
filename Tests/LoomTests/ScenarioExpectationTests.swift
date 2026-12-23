@@ -46,6 +46,19 @@ final class ScenarioExpectationTests: XCTestCase {
         XCTAssertTrue(result.message.contains("unexpected token after test expression"), result.message)
     }
 
+    func testATapWithOneCoordinateFails() throws {
+        let folder = try makeFolder()
+        try #"test "half a point" { tap("title", x: 3) }"#.write(
+            to: folder.appendingPathComponent("status.test.loom"), atomically: true, encoding: .utf8
+        )
+        try #"Text("Ready").onTap { emit("tapped") }.id("title")"#.write(
+            to: folder.appendingPathComponent("status.loom"), atomically: true, encoding: .utf8
+        )
+        let result = LoomDeveloperCommand(currentDirectory: folder).run(["test", "status.loom"])
+        XCTAssertFalse(result.ok, result.message)
+        XCTAssertTrue(result.message.contains("x and y together"), result.message)
+    }
+
     private func makeFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("loom-scenario-expect-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -164,7 +164,7 @@ extension Value {
                 for (index, field) in record.sorted(by: { $0.key < $1.key }).enumerated() {
                     if index != 0 { append(", ") }
                     guard remaining > 0 else { return }
-                    append("\"\(field.key)\": ")
+                    append("\(Value.string(field.key).literal): ")
                     guard remaining > 0 else { return }
                     visit(field.value)
                 }

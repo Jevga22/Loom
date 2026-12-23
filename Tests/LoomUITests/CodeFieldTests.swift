@@ -255,6 +255,22 @@ final class CodeFieldTests: XCTestCase {
         w.close()
     }
 
+    func testPasteTakesTheCodeFromAMessageWithChineseNumerals() throws {
+        let (w, view) = try make(count: 5)
+        let f = try field(view)
+        let saved = NSPasteboard.general.string(forType: .string)
+        defer {
+            NSPasteboard.general.clearContents()
+            if let saved { NSPasteboard.general.setString(saved, forType: .string) }
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("验证码 12345，一分钟内有效", forType: .string)
+        f.focus(0)
+        f.paste()
+        XCTAssertEqual(f.code, "12345")
+        w.close()
+    }
+
     func testTheBindingClearsAndFillsTheCells() throws {
         let (w, view) = try make(count: 4, code: "1234")
         let f = try field(view)

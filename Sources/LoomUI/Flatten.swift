@@ -1,5 +1,7 @@
-import AppKit
+import Foundation
 import LoomCore
+import LoomCoreAnimationCA
+import LoomGeometry
 
 enum DrawOp {
     case fill(CGRect, CGColor, CGFloat, ellipse: Bool)
@@ -103,12 +105,11 @@ final class FlatLayer: LoomLayer {
 
     override func render(in context: CGContext) {
         guard let scene, let picture = scene.picture else { return super.render(in: context) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         super.contents = picture
         super.render(in: context)
         super.contents = nil
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
     }
     #else
     var isPainted: Bool { paintedContents != nil }
@@ -172,12 +173,12 @@ final class FlatLayer: LoomLayer {
         for o in removed { o?.removeFromSuperlayer() }
     }
 
-    func orderOverlays(above lifted: [CALayer?]) {
+    func orderOverlays(above lifted: [LoomHostLayer?]) {
         guard !overlays.isEmpty else { return }
-        var chain: [CALayer] = []
-        for (i, l) in lifted.enumerated() {
-            if let l, l.superlayer === self { chain.append(l) }
-            if i < overlays.count, let o = overlays[i] { chain.append(o) }
+        let chain = lifted.enumerated().flatMap { index, layer in
+            let mounted = layer?.appKitLayer.flatMap { $0.superlayer === self ? $0 : nil }
+            let overlay = index < overlays.count ? overlays[index] : nil
+            return [mounted, overlay].compactMap { $0 }
         }
         guard chain.count > 1, let subs = sublayers else { return }
         var last = subs.firstIndex(of: chain[0]) ?? 0
@@ -241,7 +242,7 @@ enum Flattener {
         if s.flipsForRightToLeft { return false }
         if e.kind == .text && (!s.secretText.isEmpty || s.selectable || TextSystem.hasSpoilers(s) || TextSystem.hasEmoji(s) || !s.counter.isEmpty || s.roll != .null || (e.textLayout as? TextBox).map({ $0.rastersOnMain || !$0.spoilers.isEmpty || !$0.emojis.isEmpty }) == true) { return false }
         if s.hasStateContent || s.crossfade > 0 || s.hardEdges || s.aboveNatives || s.belowNatives { return false }
-        if e.kind == .image && (!s.checkmark.isEmpty || LoomImageNames.isWatched(s.image)) { return false }
+        if e.kind == .image && (!s.checkmark.isEmpty || LoomImageNames.isWatched(LoomSymbolStyle.fallback(e, name: s.image) ?? s.image)) { return false }
         if scope != .child && !hasFlatKinds(e) { return false }
         for c in e.children {
             if !c.children.isEmpty && (c.style.opacity != 1 || c.style.clip) { return false }
@@ -291,7 +292,7 @@ enum Flattener {
             if let c = theme.colorOrNil(s.background ?? s.foreground) { out.append(.fill(r, color(c), s.cornerRadius, ellipse: false)) }
         case .divider:
             let slot = r.inset(by: s.padding)
-            let ink = grid.divider(slot, slot: slot.size, vertical: e.layoutParentKind == .hstack)
+            let ink = grid.divider(slot, slot: slot.size, vertical: e.isInRow)
             out.append(.fill(ink, color(theme.color(s.foreground ?? s.background, default: "separator")), 0, ellipse: false))
         default:
             if let c = theme.colorOrNil(s.background) {
