@@ -1,13 +1,11 @@
-import AppKit
+import LoomGeometry
 
 extension LoomView {
-    public func mountRenderedLayers(in host: CALayer?) {
+    public func mountRenderedLayers(in host: LoomHostLayer?) {
+        let host = host?.appKitLayer
         guard let destination = host ?? layer, content.superlayer !== destination else { return }
         cancelPressForReorder()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        destination.addSublayer(content)
-        CATransaction.commit()
+        LoomLayerTransaction.still { destination.addSublayer(content) }
         renderLayerHost = host
         refreshProjectedTooltips()
     }
