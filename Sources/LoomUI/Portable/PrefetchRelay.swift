@@ -1,63 +1,60 @@
 import Foundation
-import QuartzCore
 
-final class DrawableRelay3D {
-    enum Take {
-        case ready(CAMetalDrawable)
+public final class LoomPrefetchRelay<Item> {
+    public enum Take {
+        case ready(Item)
         case fetching
         case none
     }
 
-    static let patience: TimeInterval = 0.0015
-
     private let condition = NSCondition()
-    private var ready: CAMetalDrawable?
+    private let queue: DispatchQueue
+    private var ready: Item?
     private var fetching = false
     private var generation = 0
-    private let queue = DispatchQueue(label: "loom.3d.drawables", qos: .userInteractive)
 
-    var holdsDrawable: Bool {
+    public init(label: String) {
+        queue = DispatchQueue(label: label, qos: .userInteractive)
+    }
+
+    public var holdsItem: Bool {
         condition.lock()
         defer { condition.unlock() }
         return ready != nil
     }
 
-    func take(_ layer: CAMetalLayer, patience: TimeInterval) -> Take {
-        let width = Int(layer.drawableSize.width), height = Int(layer.drawableSize.height)
-        let framebufferOnly = layer.framebufferOnly
+    public func take(patience: TimeInterval, where accepts: (Item) -> Bool) -> Take {
         condition.lock()
         if fetching, ready == nil, patience > 0 {
             let deadline = Date(timeIntervalSinceNow: patience)
             while fetching, ready == nil, condition.wait(until: deadline) {}
         }
-        let drawable = ready
+        let item = ready
         ready = nil
         let busy = fetching
         condition.unlock()
-        if let drawable, drawable.texture.width == width, drawable.texture.height == height, drawable.texture.isFramebufferOnly == framebufferOnly {
-            return .ready(drawable)
-        }
+        if let item, accepts(item) { return .ready(item) }
         return busy ? .fetching : .none
     }
 
-    func prefetch(_ layer: CAMetalLayer) {
+    public func prefetch(_ make: @escaping () -> Item?) {
         condition.lock()
         guard !fetching, ready == nil else { condition.unlock(); return }
         fetching = true
         let issued = generation
         condition.unlock()
         queue.async { [weak self] in
-            let drawable = layer.nextDrawable()
+            let item = make()
             guard let self else { return }
             self.condition.lock()
             self.fetching = false
-            if issued == self.generation { self.ready = drawable }
+            if issued == self.generation { self.ready = item }
             self.condition.broadcast()
             self.condition.unlock()
         }
     }
 
-    func reset() {
+    public func reset() {
         condition.lock()
         ready = nil
         generation += 1

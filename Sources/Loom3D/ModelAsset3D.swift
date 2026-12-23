@@ -1,5 +1,4 @@
 import Foundation
-import Metal
 import LoomSIMD
 import LoomCore
 import LoomModelPayload
@@ -56,7 +55,7 @@ public final class ModelTexture3D {
     public let width: Int
     public let height: Int
     public private(set) var pixels: Data
-    var gpu: MTLTexture? {
+    var gpu: GPUModelTexture? {
         didSet { if gpu != nil { pixels = Data() } }
     }
 
