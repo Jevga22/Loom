@@ -38,9 +38,7 @@ extension LoomRasterSpace {
         bitmap.context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         return bitmap.makeImage() ?? image
     }
-}
 
-extension LoomRasterSpace {
     static func isDeep(_ contents: Any?) -> Bool {
         guard let c = contents, CFGetTypeID(c as CFTypeRef) == CGImage.typeID else { return false }
         return (c as! CGImage).bitsPerComponent > 8

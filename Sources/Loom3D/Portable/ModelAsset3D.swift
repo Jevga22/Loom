@@ -51,6 +51,8 @@ public struct ModelVertex3D {
     }
 }
 
+protocol ModelUpload3D: AnyObject {}
+
 public final class ModelTexture3D {
     public let width: Int
     public let height: Int
@@ -77,7 +79,7 @@ public struct ModelMaterial3D {
     public let glyphKey: String
 
     init(_ material: ModelPreviewPayload.Material) {
-        glyphKey = GlyphMaterial3D.materialKey(material.name)
+        glyphKey = Self.key(material.name)
         color = material.color
         let r = UInt32(max(0, min(255, Int((material.color.x * 255).rounded()))))
         let g = UInt32(max(0, min(255, Int((material.color.y * 255).rounded()))))
@@ -93,6 +95,15 @@ public struct ModelMaterial3D {
         }
         textureIndex = Int(material.texture)
         isDoubleSided = material.isDoubleSided
+    }
+
+    static func key(_ name: String) -> String {
+        var key = name.lowercased().trimmingCharacters(in: .whitespaces)
+        if let dot = key.lastIndex(of: "."), key.index(after: dot) < key.endIndex,
+           key[key.index(after: dot)...].allSatisfy({ $0.isASCII && $0.isNumber }) {
+            key = String(key[..<dot])
+        }
+        return key
     }
 
     static let fallback = ModelMaterial3D(ModelPreviewPayload.Material(
@@ -141,8 +152,8 @@ public final class ModelSubmesh3D {
     public let hi: F3
     let rankOffsets: [Int32]
     let rankBounds: [F3]
-    var gpu: GPUSkinnedMesh? {
-        didSet { if gpu != nil { vertices = []; indices = [] } }
+    var upload: ModelUpload3D? {
+        didSet { if upload != nil { vertices = []; indices = [] } }
     }
 
     init(_ mesh: ModelPreviewPayload.Mesh, ranks: [Int32] = []) {

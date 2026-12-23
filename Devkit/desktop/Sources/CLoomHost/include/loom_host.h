@@ -132,6 +132,7 @@ void loom_access_action(const char *_Nonnull name);
 void loom_host_redraw(void);
 bool loom_host_active(void);
 void loom_host_wake(double seconds);
+void loom_host_shield(bool wanted);
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 typedef struct { const float *_Nonnull data; size_t length; } LoomAudioSamples;
 bool loom_audio_start(void (*_Nonnull fill)(uint32_t frames), void (*_Nonnull lost)(void));

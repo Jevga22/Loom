@@ -30,6 +30,7 @@ struct LoomStepSliderGeometry: Equatable {
     static let thumbSize = CGSize(width: 32, height: 20)
     static let liftedThumbSize = CGSize(width: 46, height: 28)
     static let square: CGFloat = 10
+    static let dot: CGFloat = 4
 
     let size: CGSize
     let count: Int
@@ -82,7 +83,9 @@ struct LoomStepSliderGeometry: Equatable {
         return center(lower) + (center(upper) - center(lower)) * (clamped - CGFloat(lower))
     }
 
-    func centerXUnclamped(at position: CGFloat) -> CGFloat { minX + per * position }
+    static func isPassed(_ index: Int, at position: CGFloat) -> Bool { CGFloat(index) <= position + 0.001 }
+
+    func remainder(after position: CGFloat) -> CGFloat { max(0, lineEnd - (minX + per * position)) }
 
     func position(atX x: CGFloat) -> CGFloat {
         guard count > 1 else { return 0 }
@@ -90,7 +93,33 @@ struct LoomStepSliderGeometry: Equatable {
         return min(max((x - minX) / step, 0), CGFloat(count - 1))
     }
 
-    func squareX(_ index: Int) -> CGFloat { center(index) - (index > 0 ? Self.square / 2 : 0) }
+    var lineRect: CGRect { CGRect(x: minX, y: lineY, width: max(0, lineWidth), height: 2) }
+
+    func squareRect(_ index: Int) -> CGRect {
+        CGRect(x: center(index) - (index > 0 ? Self.square / 2 : 0), y: squareY, width: Self.square, height: Self.square)
+    }
+
+    func dotRect(_ index: Int) -> CGRect {
+        let inset = (Self.square - Self.dot) / 2
+        return squareRect(index).insetBy(dx: inset, dy: inset)
+    }
+
+    func markerRect(_ index: Int, size marker: CGSize) -> CGRect {
+        CGRect(x: index == 0 ? leading : size.width - trailing - marker.width, y: focusY(marker.height), width: marker.width, height: marker.height)
+    }
+
+    func captionRect(size caption: CGSize) -> CGRect {
+        CGRect(x: focusX(caption.width), y: top, width: caption.width, height: caption.height)
+    }
+
+    func titleRects(_ index: Int, title: CGSize, image: CGSize?) -> (title: CGRect, image: CGRect?) {
+        let square = squareRect(index)
+        var x = min(max(square.minX - title.width / 2 + 4, minX), size.width - title.width - minX)
+        if index == count - 1 { x = min(x, square.minX + 5 - title.width) }
+        let y = square.minY - 15 - title.height
+        let icon = image.map { CGRect(x: x - $0.width + 4, y: y, width: $0.width, height: $0.height) }
+        return (CGRect(x: icon == nil ? x : x + 6, y: y, width: title.width, height: title.height), icon)
+    }
 
     func thumbRect(at position: CGFloat) -> CGRect {
         let s = Self.thumbSize

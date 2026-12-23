@@ -123,10 +123,6 @@ public struct Ascii3DConfig: Equatable {
     }
 }
 
-extension Float {
-    func clamped(_ r: ClosedRange<Float>) -> Float { Swift.min(Swift.max(self, r.lowerBound), r.upperBound) }
-}
-
 public enum AsciiNodeStyle: UInt8, CaseIterable {
     case standard = 0, water = 1, grass = 2, glow = 3, plain = 4, hero = 5, heroDetail = 6, standardDetail = 7
 
@@ -154,6 +150,109 @@ struct AsciiGlyphSet: Equatable {
     var quietStart: Int { starStart + stars.count }
 }
 
+struct GlyphFace3D {
+    let font: CTFont
+
+    init(font: CTFont) { self.font = font }
+
+    init(size: CGFloat, weight: LoomFontWeight, legacyBold: Bool) {
+        if #available(macOS 10.15, *) {
+            font = LoomFont.monospacedSystemFont(ofSize: size, weight: weight)
+        } else {
+            font = CTFontCreateWithName((legacyBold ? "Menlo-Bold" : "Menlo-Regular") as CFString, size, nil)
+        }
+    }
+
+    private var lineHeight: CGFloat { CTFontGetAscent(font) + CTFontGetDescent(font) }
+
+    private func advance(_ glyph: CGGlyph) -> CGFloat {
+        var advance: [CGSize] = [.zero]
+        CTFontGetAdvancesForGlyphs(font, .horizontal, [glyph], &advance, 1)
+        return advance[0].width
+    }
+
+    private func glyph(_ units: [UInt16]) -> CGGlyph? {
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        guard CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count), glyphs[0] != 0 else { return nil }
+        return glyphs[0]
+    }
+
+    func size(fittingWidth width: CGFloat, height: CGFloat) -> CGFloat {
+        let size = CTFontGetSize(font)
+        var probe: [CGGlyph] = [0]
+        _ = CTFontGetGlyphsForCharacters(font, Array("M".utf16), &probe, 1)
+        return max(1, min(width / max(0.4, advance(probe[0]) / size), height / max(0.8, lineHeight / size)))
+    }
+
+    func baseline(height: CGFloat) -> CGFloat {
+        ((height - CTFontGetAscent(font) - CTFontGetDescent(font)) / 2 + CTFontGetDescent(font)).rounded()
+    }
+
+    func contains(_ character: Character) -> Bool {
+        let units = Array(String(character).utf16)
+        guard units.count == 1 else { return false }
+        return character == " " || glyph(units) != nil
+    }
+
+    private func fallback(for text: String) -> GlyphFace3D? {
+        let text = text as CFString
+        let font = CTFontCreateForString(self.font, text, CFRange(location: 0, length: CFStringGetLength(text)))
+        if CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs) { return nil }
+        let name = CTFontCopyPostScriptName(font) as String
+        return name.contains("Emoji") || name == "LastResort" ? nil : GlyphFace3D(font: font)
+    }
+
+    func draw(_ character: Character, in slot: CGRect, baseline: CGFloat, maxWidth: CGFloat? = nil, fallback usesFallback: Bool = false, context: CGContext) {
+        let text = String(character), units = Array(text.utf16)
+        var face = self, found = glyph(units)
+        if found == nil, usesFallback, let other = fallback(for: text) {
+            face = other
+            found = other.glyph(units)
+        }
+        guard let glyph = found else { return }
+        var width = face.advance(glyph)
+        if let maxWidth, width > maxWidth, width > 0 {
+            face = GlyphFace3D(font: CTFontCreateCopyWithAttributes(face.font, CTFontGetSize(face.font) * (maxWidth / width), nil, nil))
+            width = face.advance(glyph)
+        }
+        CTFontDrawGlyphs(face.font, [glyph], [CGPoint(x: slot.minX + (slot.width - width) / 2, y: baseline)], 1, context)
+    }
+}
+
+final class GlyphCanvas3D {
+    let width: Int
+    let height: Int
+    let context: CGContext
+
+    init?(width: Int, height: Int) {
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        context.setShouldAntialias(true)
+        context.setShouldSmoothFonts(false)
+        self.width = width
+        self.height = height
+        self.context = context
+    }
+
+    func clear() {
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(gray: 1, alpha: 1)
+    }
+
+    func pixels() -> [UInt8]? {
+        guard let image = context.makeImage(), let data = image.dataProvider?.data as Data?,
+              image.bytesPerRow >= width, data.count >= image.bytesPerRow * height else { return nil }
+        var pixels: [UInt8] = []
+        pixels.reserveCapacity(width * height)
+        for y in 0 ..< height {
+            let row = data.startIndex + y * image.bytesPerRow
+            pixels.append(contentsOf: data[row ..< row + width])
+        }
+        return pixels
+    }
+}
+
 final class AsciiGlyphAtlas {
     let texture: MTLTexture
     let glyphs: AsciiGlyphSet
@@ -166,39 +265,20 @@ final class AsciiGlyphAtlas {
         var fontName: String
     }
 
-    static func font(size: CGFloat, bold: Bool) -> CTFont {
-        let weight: LoomFontWeight = bold ? .semibold : .medium
-        if #available(macOS 10.15, *) {
-            return LoomFont.monospacedSystemFont(ofSize: size, weight: weight)
-        }
-        let name = bold ? "Menlo-Bold" : "Menlo-Regular"
-        return CTFontCreateWithName(name as CFString, size, nil)
+    static func face(size: CGFloat, bold: Bool) -> GlyphFace3D {
+        GlyphFace3D(size: size, weight: bold ? .semibold : .medium, legacyBold: bold)
     }
 
-    static func available(_ characters: [Character], in font: CTFont) -> [Bool] {
-        characters.map { c in
-            let units = Array(String(c).utf16)
-            guard units.count == 1 else { return false }
-            if c == " " { return true }
-            var glyphs: [CGGlyph] = [0]
-            return CTFontGetGlyphsForCharacters(font, units, &glyphs, 1) && glyphs[0] != 0
-        }
-    }
-
-    static func glyphSet(_ config: Ascii3DConfig, font: CTFont) -> AsciiGlyphSet {
+    static func glyphSet(_ config: Ascii3DConfig, face: GlyphFace3D) -> AsciiGlyphSet {
         func filtered(_ s: String, keepSpace: Bool) -> [Character] {
-            let chars = Array(s)
-            let ok = available(chars, in: font)
             var out: [Character] = []
-            for (c, has) in zip(chars, ok) where has && !out.contains(c) { out.append(c) }
+            for c in s where face.contains(c) && !out.contains(c) { out.append(c) }
             if out.isEmpty && keepSpace { out = [" "] }
             return out
         }
         var set = AsciiGlyphSet()
         set.ramp = Array(filtered(config.ramp, keepSpace: true).prefix(Ascii3DConfig.maxRamp))
-        let edgeChars = Array(config.edgeGlyphs)
-        let edgeOk = available(edgeChars, in: font)
-        set.edges = zip(edgeChars, edgeOk).map { $1 ? $0 : " " }
+        set.edges = config.edgeGlyphs.map { face.contains($0) ? $0 : " " }
         if set.edges.count != 4 { set.edges = Array(Ascii3DConfig.defaultEdges) }
         set.water = Array(filtered(config.water, keepSpace: true).prefix(Ascii3DConfig.maxSet))
         set.grass = Array(filtered(config.grass, keepSpace: true).prefix(Ascii3DConfig.maxSet))
@@ -206,50 +286,36 @@ final class AsciiGlyphAtlas {
         return set
     }
 
-    init?(device: MTLDevice, slot: SIMD2<Int>, config: Ascii3DConfig) {
+    static func draw(slot: SIMD2<Int>, config: Ascii3DConfig) -> (glyphs: AsciiGlyphSet, pixels: [UInt8])? {
         guard slot.x >= 2, slot.y >= 2, slot.x <= 256, slot.y <= 256 else { return nil }
-        let probe = AsciiGlyphAtlas.font(size: 10, bold: config.bold)
-        let set = AsciiGlyphAtlas.glyphSet(config, font: probe)
+        let probe = AsciiGlyphAtlas.face(size: 10, bold: config.bold)
+        let set = AsciiGlyphAtlas.glyphSet(config, face: probe)
         let characters = set.all
         guard !characters.isEmpty, characters.count <= 64 else { return nil }
-        let width = slot.x * characters.count, height = slot.y
-        var advanceGlyph: [CGGlyph] = [0]
-        var advances: [CGSize] = [.zero]
-        _ = CTFontGetGlyphsForCharacters(probe, Array("M".utf16), &advanceGlyph, 1)
-        CTFontGetAdvancesForGlyphs(probe, .horizontal, advanceGlyph, &advances, 1)
-        let advanceEm = max(0.4, advances[0].width / 10)
-        let lineEm = max(0.8, (CTFontGetAscent(probe) + CTFontGetDescent(probe)) / 10)
-        let size = max(1, min(CGFloat(slot.x) / advanceEm, CGFloat(slot.y) / lineEm))
-        let font = AsciiGlyphAtlas.font(size: size, bold: config.bold)
-        let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font)
-        let baseline = ((CGFloat(slot.y) - ascent - descent) / 2 + descent).rounded()
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
-        context.setFillColor(gray: 0, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.setFillColor(gray: 1, alpha: 1)
-        context.setShouldAntialias(true)
-        context.setShouldSmoothFonts(false)
+        let face = AsciiGlyphAtlas.face(size: probe.size(fittingWidth: CGFloat(slot.x), height: CGFloat(slot.y)), bold: config.bold)
+        let baseline = face.baseline(height: CGFloat(slot.y))
+        guard let canvas = GlyphCanvas3D(width: slot.x * characters.count, height: slot.y) else { return nil }
+        canvas.clear()
+        let context = canvas.context
         context.setAllowsFontSubpixelPositioning(true)
         for (i, c) in characters.enumerated() where c != " " {
-            let units = Array(String(c).utf16)
-            var glyph: [CGGlyph] = [0]
-            guard units.count == 1, CTFontGetGlyphsForCharacters(font, units, &glyph, 1) else { continue }
-            var advance: [CGSize] = [.zero]
-            CTFontGetAdvancesForGlyphs(font, .horizontal, glyph, &advance, 1)
-            let x = CGFloat(i * slot.x) + (CGFloat(slot.x) - advance[0].width) / 2
+            let cell = CGRect(x: i * slot.x, y: 0, width: slot.x, height: slot.y)
             context.saveGState()
-            context.clip(to: CGRect(x: i * slot.x, y: 0, width: slot.x, height: slot.y))
-            CTFontDrawGlyphs(font, glyph, [CGPoint(x: x, y: baseline)], 1, context)
+            context.clip(to: cell)
+            face.draw(c, in: cell, baseline: baseline, context: context)
             context.restoreGState()
         }
-        guard let image = context.makeImage(), let data = image.dataProvider?.data as Data?,
-              image.bytesPerRow >= width, data.count >= image.bytesPerRow * height else { return nil }
+        return canvas.pixels().map { (glyphs: set, pixels: $0) }
+    }
+
+    init?(device: MTLDevice, slot: SIMD2<Int>, config: Ascii3DConfig) {
+        guard let (set, pixels) = Self.draw(slot: slot, config: config) else { return nil }
+        let width = pixels.count / slot.y, height = slot.y
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: width, height: height, mipmapped: false)
         descriptor.usage = .shaderRead
         descriptor.storageMode = .managed
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
-        texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: [UInt8](data), bytesPerRow: image.bytesPerRow)
+        texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: pixels, bytesPerRow: width)
         self.texture = texture
         self.glyphs = set
         self.slot = slot

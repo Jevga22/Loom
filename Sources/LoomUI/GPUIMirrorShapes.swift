@@ -1,6 +1,32 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 import AppKit
 
+struct GPUIMirrorNode {
+    let state: GPUILayerState
+    var space: GPUIMirrorSpace
+    var layer: CALayer { state.layer }
+    var shown: CALayer { state.shown }
+    var kind: GPUIMirrorKind { state.kind }
+    var bounds: CGRect { state.geometry.bounds }
+    var rect: CGRect { space.rect(bounds) }
+    var radii: GPUIRadii {
+        if kind == .material, #available(macOS 26.0, *), let glass = layer.delegate as? NSGlassEffectView {
+            return space.radii(glass.cornerRadius, corners: .init(rawValue: 15), size: bounds.size)
+        }
+        return space.radii(state.cornerRadius, corners: state.maskedCorners, size: bounds.size,
+                           continuousExpansion: state.isContinuous ? CALayer.loomContinuousCornerExpansion : nil)
+    }
+}
+
+extension GPUIMirrorSpace {
+    func radii(_ radius: CGFloat, corners: CACornerMask, size: CGSize, continuousExpansion: CGFloat? = nil) -> GPUIRadii {
+        GPUIRadii(radius: radius, size: size, scale: scale, flipped: flipped,
+                  minY: (corners.contains(.layerMinXMinYCorner), corners.contains(.layerMaxXMinYCorner)),
+                  maxY: (corners.contains(.layerMinXMaxYCorner), corners.contains(.layerMaxXMaxYCorner)),
+                  continuousExpansion: continuousExpansion)
+    }
+}
+
 func gpuiRoundedPath(_ path: CGPath) -> (CGRect, CGFloat)? {
     let rect = path.boundingBoxOfPath
     guard !rect.isEmpty else { return nil }

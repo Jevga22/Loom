@@ -47,6 +47,7 @@ Model3DAsset (shared, cached in ModelLibrary) ──▶ AnimationPlayer3D (per n
 ```
 
 - For models, `Loom3D` depends only on the `LoomModelPayload` module, which decodes payloads through the bounds-checked byte readers of the dependency-free `LoomWireBytes` module. It never links SceneKit, ModelIO or `LoomGLTF`, so untrusted model files never reach a parser in the process that renders them.
+- `Sources/Loom3D/Portable` holds the model asset, clip playback, character rigs and mesh builders. It imports no Apple framework and also builds on Linux and Windows. The Metal renderer keeps its buffers and textures in the `upload` of a submesh or a texture, which releases the CPU copy.
 - Payloads contain only flat numeric geometry buffers, RGBA8 pixel arrays, joint matrices, TRS keyframe arrays and UTF-8 names. There is no executable content.
 - `LoomGLTF` is pure Swift and runs wherever the host puts it; a host should run it, and any USD/OBJ extraction, in a sandboxed process with no network or file access and send back only the payload.
 

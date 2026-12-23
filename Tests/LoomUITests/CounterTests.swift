@@ -67,7 +67,7 @@ final class CounterTests: XCTestCase {
             for ch in text { general.append(CounterBox.Segment(text: String(ch), numeric: ch.wholeNumberValue != nil)) }
             XCTAssertEqual(CounterBox.segments(text, count: text), general, text)
         }
-        let m = CounterBox.match(["1", "2", "3"], ["1", "3"])
+        let m = LoomCounterText.Match(["1", "2", "3"], ["1", "3"])
         XCTAssertEqual(m.kept, [0: 0, 1: 2])
         XCTAssertEqual(m.removed, [1])
         XCTAssertNil(m.replaced(0))
@@ -87,17 +87,17 @@ final class CounterTests: XCTestCase {
     }
 
     func testMatchKeepsPrefixAndSuffixAndAlignsTheRestRight() {
-        let grow = CounterBox.match(["9", "9"], ["1", "0", "0"])
+        let grow = LoomCounterText.Match(["9", "9"], ["1", "0", "0"])
         XCTAssertEqual(grow.replaced, [1: 0, 2: 1])
         XCTAssertTrue(grow.kept.isEmpty)
         XCTAssertTrue(grow.removed.isEmpty)
-        let tick = CounterBox.match(["1", ",", "2", "3", "4"], ["1", ",", "2", "3", "5"])
+        let tick = LoomCounterText.Match(["1", ",", "2", "3", "4"], ["1", ",", "2", "3", "5"])
         XCTAssertEqual(tick.kept, [0: 0, 1: 1, 2: 2, 3: 3])
         XCTAssertEqual(tick.replaced, [4: 4])
-        let shrink = CounterBox.match(["1", ",", "0", "0", "0"], ["9", "9", "9"])
+        let shrink = LoomCounterText.Match(["1", ",", "0", "0", "0"], ["9", "9", "9"])
         XCTAssertEqual(shrink.replaced, [0: 2, 1: 3, 2: 4])
         XCTAssertEqual(shrink.removed, [0, 1])
-        let comma = CounterBox.match(["1", ",", "9", "9", "9"], ["2", ",", "0", "0", "0"])
+        let comma = LoomCounterText.Match(["1", ",", "9", "9", "9"], ["2", ",", "0", "0", "0"])
         XCTAssertEqual(comma.kept, [1: 1])
         XCTAssertEqual(comma.replaced.count, 4)
     }
@@ -185,7 +185,7 @@ final class CounterTests: XCTestCase {
                             XCTAssertEqual(counterBox.boxes[i].origins[0].y, staticBox.origins[0].y, "\(label) segment \(seg.text) baseline")
                             let x = counterBox.offsets[i]
                             let frac = x - floor(x * scale) / scale
-                            let drawn = g.convert(CGPoint(x: CounterLayer.pad + frac + counterBox.boxes[i].origins[0].x, y: CounterLayer.pad + counterBox.boxes[i].origins[0].y), to: layer)
+                            let drawn = g.convert(CGPoint(x: CounterGlyphLayout.pad + frac + counterBox.boxes[i].origins[0].x, y: CounterGlyphLayout.pad + counterBox.boxes[i].origins[0].y), to: layer)
                             let expected = CGPoint(x: textOrigin.x + staticBox.origins[0].x + CGFloat(CTLineGetOffsetForStringIndex(line, u, nil)), y: textOrigin.y + staticBox.origins[0].y)
                             XCTAssertEqual(drawn.x, expected.x, accuracy: 0.001, "\(label) @\(scale)x glyph \(i) x")
                             XCTAssertEqual(drawn.y, expected.y, accuracy: 0.001, "\(label) @\(scale)x glyph \(i) baseline")
@@ -398,8 +398,6 @@ final class CounterTests: XCTestCase {
                 XCTAssertEqual(t.m42, p.transform.m42, accuracy: 0.1)
             }
         }
-        XCTAssertEqual(CounterLayer.progress(0), 0, accuracy: 1e-6)
-        XCTAssertEqual(CounterLayer.progress(1), 1, accuracy: 1e-6)
     }
 
     func testFirstValueAndRecolourDoNotAnimate() throws {

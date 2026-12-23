@@ -57,6 +57,38 @@ final class BaselineRelayoutTests: XCTestCase {
         XCTAssertEqual(incremental, expected)
     }
 
+    func testFillHeightChildrenOfABaselineRowUseTheHeightOfTheRow() throws {
+        for tall in ["Image(\"icon\").fillHeight()", "VStack { Rect().frame(width: 9).fillHeight() }", "Rect().frame(width: 9, height: \"50%\")"] {
+            let document = try LoomCompiler.compile("""
+            state label = "a"
+            VStack {
+                HStack(spacing: 0, align: .firstBaseline) {
+                    VStack(align: .trailing) {
+                        HStack(spacing: 120, align: .firstBaseline) { Text("two words"); \(tall) }
+                    }.frame(maxWidth: 8)
+                    Text(label)
+                }
+            }
+            """)
+            let size = CGSize(width: 320, height: 800)
+            let label = Value.string("one two three four five six seven eight nine ten")
+            func frames(_ edits: [Value]) -> [CGRect] {
+                let runtime = LoomRuntime(document: document)
+                let engine = LayoutEngine(measurer: RelayoutFuzzTests.Measurer())
+                for edit in edits {
+                    runtime.set("label", edit)
+                    _ = runtime.flush()
+                    engine.layout(runtime.root, in: size)
+                    Self.settle(runtime.root)
+                }
+                var out: [CGRect] = []
+                Self.frames(runtime.root, &out)
+                return out
+            }
+            XCTAssertEqual(frames([.string("a"), label]), frames([label]), tall)
+        }
+    }
+
     func testColumnsBelowABaselineAreNotMeasuredAgainAtTheSameSize() throws {
         func measurements(align: String) throws -> Int {
             let row = "HStack(align: .\(align)) { VStack { VStack { VStack { Text(\"one\"); Text(\"two\") }; Text(\"three\") }; Text(\"four\") }; Text(\"five\") }"

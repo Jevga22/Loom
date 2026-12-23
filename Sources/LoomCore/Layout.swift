@@ -329,6 +329,12 @@ public final class LayoutEngine {
         return measure(e, p)
     }
 
+    private func size(_ e: Element, height: CGFloat) -> CGSize {
+        let p = e.storedProposal
+        guard e.kind != .text, e.bit(Element.measuredBit), p.height != height else { return e.measured }
+        return size(e, CGSize(width: p.width, height: height))
+    }
+
     @inline(never)
     private func measure(_ e: Element, _ p: CGSize) -> CGSize {
         measureCount += 1
@@ -746,7 +752,8 @@ public final class LayoutEngine {
                         let width = e.kind == .hlist ? .infinity : percentMain(x, vertical: false, inner.width)
                         ascent = max(ascent, self.size(x, CGSize(width: width, height: inner.height)).height)
                     } else {
-                        ascent = max(ascent, firstBaseline(x, x.measured, depth: depth + 1) ?? x.measured.height)
+                        let size = self.size(x, height: inner.height)
+                        ascent = max(ascent, firstBaseline(x, size, depth: depth + 1) ?? size.height)
                     }
                 }
                 return top + ascent

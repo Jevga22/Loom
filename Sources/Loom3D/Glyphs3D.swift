@@ -1,5 +1,4 @@
 import Foundation
-import CoreText
 import LoomCore
 import Metal
 import LoomSIMD
@@ -34,14 +33,7 @@ struct GlyphMaterial3D: Hashable {
 
     static let maxVariants = 32
 
-    static func materialKey(_ name: String) -> String {
-        var key = name.lowercased().trimmingCharacters(in: .whitespaces)
-        if let dot = key.lastIndex(of: "."), key.index(after: dot) < key.endIndex,
-           key[key.index(after: dot)...].allSatisfy({ $0.isASCII && $0.isNumber }) {
-            key = String(key[..<dot])
-        }
-        return key
-    }
+    static func materialKey(_ name: String) -> String { ModelMaterial3D.key(name) }
 
     static let weights = ["regular": 0, "bold": 1, "heavy": 2]
 
@@ -230,26 +222,27 @@ final class GlyphAtlas3D {
         return total * glyphs * weights
     }
 
-    static func font(size: CGFloat, weight: Int) -> CTFont {
-        if #available(macOS 10.15, *) {
-            let w: LoomFontWeight = weight == 0 ? .medium : (weight == 1 ? .bold : .heavy)
-            return LoomFont.monospacedSystemFont(ofSize: size, weight: w)
-        }
-        return CTFontCreateWithName((weight == 0 ? "Menlo-Regular" : "Menlo-Bold") as CFString, size, nil)
+    static func face(size: CGFloat, weight: Int) -> GlyphFace3D {
+        GlyphFace3D(size: size, weight: weight == 0 ? .medium : (weight == 1 ? .bold : .heavy), legacyBold: weight != 0)
     }
 
-    static func face(for scalar: UInt32, base: CTFont) -> (CTFont, CGGlyph)? {
-        guard let unicode = UnicodeScalar(scalar) else { return nil }
-        let units = Array(String(Character(unicode)).utf16)
-        var glyphs = [CGGlyph](repeating: 0, count: units.count)
-        if CTFontGetGlyphsForCharacters(base, units, &glyphs, units.count), glyphs[0] != 0 { return (base, glyphs[0]) }
-        let text = String(Character(unicode)) as CFString
-        let fallback = CTFontCreateForString(base, text, CFRange(location: 0, length: CFStringGetLength(text)))
-        if CTFontGetSymbolicTraits(fallback).contains(.traitColorGlyphs) { return nil }
-        let name = CTFontCopyPostScriptName(fallback) as String
-        if name.contains("Emoji") || name == "LastResort" { return nil }
-        if CTFontGetGlyphsForCharacters(fallback, units, &glyphs, units.count), glyphs[0] != 0 { return (fallback, glyphs[0]) }
-        return nil
+    static func draw(_ scalars: [UInt32]) -> [[UInt8]]? {
+        guard let canvas = GlyphCanvas3D(width: slot.x, height: slot.y) else { return nil }
+        let cell = CGRect(x: 0, y: 0, width: slot.x, height: slot.y)
+        let size = Self.face(size: 10, weight: 0).size(fittingWidth: cell.width * 0.86, height: cell.height * 0.94)
+        var slices: [[UInt8]] = []
+        for weight in 0 ..< weights {
+            let face = Self.face(size: size, weight: weight), baseline = face.baseline(height: cell.height)
+            for scalar in scalars {
+                canvas.clear()
+                if let scalar = UnicodeScalar(scalar) {
+                    face.draw(Character(scalar), in: cell, baseline: baseline, maxWidth: cell.width * 0.96, fallback: true, context: canvas.context)
+                }
+                guard let pixels = canvas.pixels() else { return nil }
+                slices.append(pixels)
+            }
+        }
+        return slices
     }
 
     convenience init?(device: MTLDevice) {
@@ -280,45 +273,9 @@ final class GlyphAtlas3D {
         s.sAddressMode = .clampToEdge
         s.tAddressMode = .clampToEdge
         guard let sampler = device.makeSamplerState(descriptor: s) else { return nil }
-        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
-        let probe = Self.font(size: 10, weight: 0)
-        var probeGlyph: [CGGlyph] = [0]
-        var advances: [CGSize] = [.zero]
-        _ = CTFontGetGlyphsForCharacters(probe, Array("M".utf16), &probeGlyph, 1)
-        CTFontGetAdvancesForGlyphs(probe, .horizontal, probeGlyph, &advances, 1)
-        let advanceEm = max(0.4, advances[0].width / 10)
-        let lineEm = max(0.8, (CTFontGetAscent(probe) + CTFontGetDescent(probe)) / 10)
-        let size = max(1, min(CGFloat(w) * 0.86 / advanceEm, CGFloat(h) * 0.94 / lineEm))
-        context.setShouldAntialias(true)
-        context.setShouldSmoothFonts(false)
-        let fonts = (0..<Self.weights).map { Self.font(size: size, weight: $0) }
-        let baselines = fonts.map { ((CGFloat(h) - CTFontGetAscent($0) - CTFontGetDescent($0)) / 2 + CTFontGetDescent($0)).rounded() }
-        for slice in 0..<(glyphCount * Self.weights) {
-            let layer = slice % glyphCount
-            let base = fonts[slice / glyphCount], baseline = baselines[slice / glyphCount]
-            context.setFillColor(gray: 0, alpha: 1)
-            context.fill(CGRect(x: 0, y: 0, width: w, height: h))
-            context.setFillColor(gray: 1, alpha: 1)
-            if let found = Self.face(for: scalars[layer], base: base) {
-                let face = found.0, glyph = found.1
-                var advance: [CGSize] = [.zero]
-                CTFontGetAdvancesForGlyphs(face, .horizontal, [glyph], &advance, 1)
-                let room = CGFloat(w) * 0.96
-                if advance[0].width > room, advance[0].width > 0 {
-                    let shrink = room / advance[0].width
-                    let scaled = CTFontCreateCopyWithAttributes(face, CTFontGetSize(face) * shrink, nil, nil)
-                    CTFontGetAdvancesForGlyphs(scaled, .horizontal, [glyph], &advance, 1)
-                    CTFontDrawGlyphs(scaled, [glyph], [CGPoint(x: (CGFloat(w) - advance[0].width) / 2, y: baseline)], 1, context)
-                } else {
-                    CTFontDrawGlyphs(face, [glyph], [CGPoint(x: (CGFloat(w) - advance[0].width) / 2, y: baseline)], 1, context)
-                }
-            }
-            guard let image = context.makeImage(), let data = image.dataProvider?.data as Data?, image.bytesPerRow >= w, data.count >= image.bytesPerRow * h else { return nil }
-            var pixels = [UInt8](repeating: 0, count: w * h)
-            for y in 0..<h {
-                for x in 0..<w { pixels[y * w + x] = data[y * image.bytesPerRow + x] }
-            }
+        guard let slices = Self.draw(scalars) else { return nil }
+        for (slice, drawn) in slices.enumerated() {
+            var pixels = drawn
             var lw = w, lh = h
             for level in 0..<levels {
                 texture.replace(region: MTLRegionMake2D(0, 0, lw, lh), mipmapLevel: level, slice: slice, withBytes: pixels, bytesPerRow: lw, bytesPerImage: lw * lh)

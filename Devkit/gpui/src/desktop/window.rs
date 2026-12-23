@@ -1,4 +1,4 @@
-use super::{access, drops, field, glass, glide::Glide, media, stage, surface, text};
+use super::{access, drops, field, glass, glide::Glide, media, shield, stage, surface, text};
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
@@ -36,6 +36,7 @@ struct Pending {
     copy: Option<String>,
     selection: Option<String>,
     url: Option<String>,
+    shield: Option<bool>,
 }
 
 #[derive(Default)]
@@ -227,6 +228,9 @@ pub fn settle(window: &mut Window, cx: &mut App) {
     }
     if let Some(url) = pending.url {
         cx.open_url(&url);
+    }
+    if let Some(wanted) = pending.shield {
+        shield::settle(window, cx, wanted);
     }
     if pending.quit {
         cx.quit();
@@ -869,6 +873,11 @@ pub fn loom_host_open_url(url: char_p::Ref<'_>) {
     if url.starts_with("https://") || url.starts_with("http://") {
         PENDING.with_borrow_mut(|p| p.url = Some(url.to_owned()));
     }
+}
+
+#[ffi_export]
+pub fn loom_host_shield(wanted: bool) {
+    PENDING.with_borrow_mut(|p| p.shield = Some(wanted));
 }
 
 #[ffi_export]

@@ -1,3 +1,4 @@
+import Foundation
 import LoomSIMD
 
 public typealias F3 = SIMD3<Float>
@@ -108,4 +109,8 @@ enum M3D {
         }
         return tmin
     }
+}
+
+extension Float {
+    func clamped(_ r: ClosedRange<Float>) -> Float { Swift.min(Swift.max(self, r.lowerBound), r.upperBound) }
 }

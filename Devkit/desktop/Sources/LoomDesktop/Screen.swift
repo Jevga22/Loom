@@ -332,7 +332,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         if hoveredChild == nil, pointer != nil { cursor() }
         publish()
-        if parent == nil { describe() }
+        if parent == nil {
+            loom_host_shield(showsGuarded)
+            describe()
+        }
         #if os(Linux) || os(Windows)
         sound?.didRender()
         #endif
@@ -340,6 +343,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let due = clock.next.map { max(0, $0 - time) }
         if let next = [wake, due, swiping || scrolling ? 1.0 / 60 : nil].compactMap({ $0 }).min() { loom_host_wake(next) }
     }
+
+    var showsGuarded: Bool { painter.showsGuarded || nested.values.contains(where: \.showsGuarded) }
 
     private var keptElements: [Element] {
         [painter.field?.element, painter.selection?.element, painter.timeEntry?.element, painter.stepChoice?.element, pinched, painter.pressed, pressing, drag, gesture?.element, painter.reorder?.row, painter.bar.held, hoverTarget, scrubbed?.element, scrubHover?.element].compactMap { $0 } + dropTargets + painter.swipes.elements + scrollActions.keptTargets

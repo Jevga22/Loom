@@ -90,6 +90,10 @@ public struct simd_float4x4: Equatable, Sendable {
         self.columns = columns
     }
 
+    @inlinable public init(diagonal: SIMD4<Float>) {
+        columns = (SIMD4(diagonal.x, 0, 0, 0), SIMD4(0, diagonal.y, 0, 0), SIMD4(0, 0, diagonal.z, 0), SIMD4(0, 0, 0, diagonal.w))
+    }
+
     @inlinable public subscript(column: Int) -> SIMD4<Float> {
         switch column {
         case 0: return columns.0

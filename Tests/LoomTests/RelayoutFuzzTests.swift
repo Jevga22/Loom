@@ -94,6 +94,7 @@ final class RelayoutFuzzTests: XCTestCase {
 
     struct Source {
         var gen: Generator
+        var wide = false
         var nodes = 0
 
         mutating func number() -> String {
@@ -106,7 +107,7 @@ final class RelayoutFuzzTests: XCTestCase {
             var out: [String] = []
             var used = Set<Int>()
             for _ in 0..<gen.next(4) {
-                let roll = gen.next(17)
+                let roll = gen.next(wide ? 30 : 17)
                 let category = [0: 0, 1: 0, 12: 0, 2: 2, 14: 2, 4: 4, 13: 4][roll] ?? roll
                 guard used.insert(category).inserted else { continue }
                 switch roll {
@@ -126,6 +127,19 @@ final class RelayoutFuzzTests: XCTestCase {
                 case 13: out.append(".frame(maxWidth: .infinity)")
                 case 14: out.append(".frame(width: \(flag()) ? \"50%\" : \(number()))")
                 case 15: out.append(".margin(\(number()))")
+                case 17: out.append(".frame(minHeight: \(number()))")
+                case 18: out.append(".aspect(\(flag()) ? 1 : 2.5)")
+                case 19: out.append(".frame(height: \(flag()) ? \"50%\" : \(number()))")
+                case 20: out.append(".margin(top: \(number()), leading: -4)")
+                case 21: out.append(".alignsOverflow(\(flag()))")
+                case 22: out.append(".justify(\(flag()) ? \"\(gen.pick(["center", "end"]))\" : \"\(gen.pick(["spaceBetween", "start"]))\")")
+                case 23: out.append(".pixelCenter(\(gen.pick(["", "\"round\"", "\"shares\""])))")
+                case 24: out.append(".ceilShares()")
+                case 25: out.append(".grow(\(number()))")
+                case 26: out.append(".spacing(\(number()))")
+                case 27: out.append(".pixelSnap(false)")
+                case 28: out.append(".frame(maxWidth: \(number()))")
+                case 29: out.append(".fillHeight()")
                 default: out.append(".background(\(flag()) ? .red : .blue)")
                 }
             }
@@ -142,7 +156,10 @@ final class RelayoutFuzzTests: XCTestCase {
 
         mutating func leaf() -> FNode {
             nodes += 1
-            switch gen.next(9) {
+            switch gen.next(wide ? 14 : 9) {
+            case 9: return FNode(.leaf, "Toggle(isOn: $b0)", mods: modifiers("Toggle"))
+            case 10: return FNode(.leaf, "Image(\"icon\")", mods: modifiers("Image"))
+            case 11: return FNode(.leaf, "Progress(0.5)", mods: modifiers("ProgressView"))
             case 0: return FNode(.leaf, "Spacer()", mods: gen.next(3) == 0 ? [".frame(height: \(number()))"] : [])
             case 1: return FNode(.leaf, "Circle()", mods: modifiers("Circle"))
             case 2: return FNode(.leaf, "Divider()")
@@ -163,14 +180,26 @@ final class RelayoutFuzzTests: XCTestCase {
             guard depth < 6, nodes < 70, gen.next(10) >= 3 else { return leaf() }
             nodes += 1
             let spacing = gen.next(2) == 0 ? "" : "spacing: \(number())"
-            switch gen.next(12) {
+            switch gen.next(wide ? 19 : 12) {
+            case 12, 13:
+                let columns = gen.pick(["1", "2", "3", "c0 + 1", "b1 ? 2 : 3"])
+                return FNode(.block, "Grid(\(columns)\(spacing.isEmpty ? "" : ", " + spacing))", mods: modifiers("Grid"), kids: children(depth))
+            case 14, 15:
+                return FNode(.block, "Wrap(\(spacing))", mods: modifiers("Wrap"), kids: children(depth))
+            case 16:
+                return FNode(.block, "Group", mods: [], kids: children(depth))
+            case 17:
+                guard depth < 3 else { return leaf() }
+                return FNode(.block, "ScrollView(.horizontal)", mods: modifiers("ScrollView"), kids: [node(depth + 1)])
+            case 18:
+                return FNode(.block, "Button", mods: modifiers("Button"), kids: children(depth))
             case 0, 1, 2:
                 let align = gen.pick(["", "align: .leading", "align: .trailing"])
                 let args = [spacing, align].filter { !$0.isEmpty }.joined(separator: ", ")
                 let kids = children(depth)
                 return FNode(.block, "VStack(\(args))", mods: modifiers("VStack"), kids: kids)
             case 3, 4, 5:
-                let align = gen.pick(["", "", "align: .firstBaseline", "align: .top", "align: .bottom"])
+                let align = wide && gen.next(3) > 0 ? "align: .firstBaseline" : gen.pick(["", "", "align: .firstBaseline", "align: .top", "align: .bottom"])
                 let args = [spacing, align].filter { !$0.isEmpty }.joined(separator: ", ")
                 let kids = children(depth)
                 return FNode(.block, "HStack(\(args))", mods: modifiers("HStack"), kids: kids)
@@ -196,8 +225,8 @@ final class RelayoutFuzzTests: XCTestCase {
         }
     }
 
-    static func tree(seed: UInt64) -> FNode {
-        var s = Source(gen: Generator(state: 0x00f0_22e5_7a11_0000 &+ seed &* 0x9e37_79b9_7f4a_7c15))
+    static func tree(seed: UInt64, wide: Bool = false) -> FNode {
+        var s = Source(gen: Generator(state: 0x00f0_22e5_7a11_0000 &+ seed &* 0x9e37_79b9_7f4a_7c15), wide: wide)
         return FNode(.block, "VStack", kids: [s.node(0)])
     }
 
@@ -535,9 +564,17 @@ final class RelayoutFuzzTests: XCTestCase {
     }
 
     func testRandomTreesAndEditsLayOutLikeAFreshRuntime() {
+        fuzz(wide: false)
+    }
+
+    func testRandomGridsWrapsAndStripsLayOutLikeAFreshRuntime() {
+        fuzz(wide: true)
+    }
+
+    private func fuzz(wide: Bool) {
         let env = ProcessInfo.processInfo.environment
         if let m = env["RELAYOUT_FUZZ_MINIMIZE"], let seed = UInt64(m) {
-            var best = RelayoutFuzzTests.tree(seed: seed)
+            var best = RelayoutFuzzTests.tree(seed: seed, wide: wide)
             var outcome = RelayoutFuzzTests.run(seed: seed, steps: 120, tree: best)
             guard outcome.failure != nil else { return print("seed \(seed) passes") }
             var shrinking = true
@@ -559,12 +596,12 @@ final class RelayoutFuzzTests: XCTestCase {
             print(report.joined(separator: "\n"))
             return
         }
-        let seeds = Int(env["RELAYOUT_FUZZ_SEEDS"] ?? "") ?? 300
+        let seeds = Int(env["RELAYOUT_FUZZ_SEEDS"] ?? "") ?? (wide ? 100 : 300)
         let first = Int(env["RELAYOUT_FUZZ_FIRST"] ?? "") ?? 0
         let steps = Int(env["RELAYOUT_FUZZ_STEPS"] ?? "") ?? 120
         var compiled = 0, failures = 0, measures = 0
         for seed in first..<(first + seeds) {
-            let outcome = RelayoutFuzzTests.run(seed: UInt64(seed), steps: steps)
+            let outcome = RelayoutFuzzTests.run(seed: UInt64(seed), steps: steps, tree: RelayoutFuzzTests.tree(seed: UInt64(seed), wide: wide))
             guard outcome.compiled else { continue }
             compiled += 1
             measures += outcome.measures

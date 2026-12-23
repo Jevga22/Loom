@@ -49,7 +49,7 @@ final class GPUMesh {
     }
 }
 
-final class GPUSkinnedMesh {
+final class GPUSkinnedMesh: ModelUpload3D {
     let vertices: MTLBuffer
     let indices: MTLBuffer
     let indexCount: Int
@@ -85,6 +85,10 @@ final class ParticleHeightTexture3D {
         }
         return texture
     }
+}
+
+extension ModelSubmesh3D {
+    var gpu: GPUSkinnedMesh? { upload as? GPUSkinnedMesh }
 }
 
 struct Instance3D {
@@ -607,7 +611,7 @@ final class Metal3D {
     func gpu(_ s: ModelSubmesh3D) -> GPUSkinnedMesh? {
         if let g = s.gpu { return g }
         guard let g = GPUSkinnedMesh(s, device: device) else { return nil }
-        s.gpu = g
+        s.upload = g
         return g
     }
 

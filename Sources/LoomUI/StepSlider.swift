@@ -33,38 +33,11 @@ extension TextSystem {
     }
 }
 
-enum LoomStepSliderMotion {
-    static let settleDuration: CFTimeInterval = 0.35
-    static let applyDelay: TimeInterval = 0.42
-    static let commitHold: CFTimeInterval = 1
-    static let lensDuration: TimeInterval = 0.4
-    static let fadeDuration: CFTimeInterval = 0.2
-    static let controlY: Double = 1 + 0.4 / 3
-    static var timing: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.5, Float(controlY), 1, 1) }
+extension LoomStepSliderMotion {
     static var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-
-    static func progress(_ t: Double) -> Double {
-        let t = min(1, max(0, t))
-        func bezier(_ s: Double, _ p1: Double, _ p2: Double) -> Double {
-            let u = 1 - s
-            return 3 * u * u * s * p1 + 3 * u * s * s * p2 + s * s * s
-        }
-        var low = 0.0, high = 1.0
-        for _ in 0..<40 {
-            let mid = (low + high) / 2
-            if bezier(mid, 0.5, 1) < t { low = mid } else { high = mid }
-        }
-        return bezier((low + high) / 2, controlY, 1)
-    }
 }
 
 final class StepSliderLayer: LoomLayer {
-    private struct Settle {
-        let from: CGFloat
-        let to: CGFloat
-        let begin: CFTimeInterval
-    }
-
     let accentLine = CALayer()
     let grayLine = CALayer()
     let thumb = CALayer()
@@ -76,14 +49,8 @@ final class StepSliderLayer: LoomLayer {
     private(set) var imageLayers: [CALayer] = []
     private(set) var markerLayers: [CALayer] = []
     private(set) var geometry: LoomStepSliderGeometry?
-    private(set) var current = 0
-    private(set) var tracking = false
-    private(set) var lifted = false
-    private(set) var dragPosition: CGFloat?
-    private(set) var committed: (value: Int, until: CFTimeInterval)?
     private(set) var pendingSelect: DispatchWorkItem?
-    private var settle: Settle?
-    private var hostCurrent = 0
+    private var state = LoomStepSliderState()
     private var options: [LoomStepOption] = []
     private var titled = false
     private var insets = Insets()
@@ -91,7 +58,6 @@ final class StepSliderLayer: LoomLayer {
     private var colors: (accent: CGColor, gray: CGColor, text: CGColor, card: CGColor, border: CGColor)?
     private var images: ((String) -> CGImage?)?
     private var rendered: (serial: [UInt64], colors: [CGColor], scale: CGFloat, images: [String])?
-    private var configured = false
     private var mirrored = false
     private var textsMirrored = false
     var now: () -> CFTimeInterval = { CACurrentMediaTime() }
@@ -114,15 +80,10 @@ final class StepSliderLayer: LoomLayer {
         addSublayer(lensHost)
     }
 
-    var targetPosition: CGFloat { dragPosition ?? CGFloat(current) }
-
-    var renderedPosition: CGFloat {
-        guard let settle else { return targetPosition }
-        let t = (now() - settle.begin) / LoomStepSliderMotion.settleDuration
-        if t >= 1 { return settle.to }
-        return settle.from + (settle.to - settle.from) * CGFloat(LoomStepSliderMotion.progress(t))
-    }
-
+    var current: Int { state.current }
+    var tracking: Bool { state.tracking }
+    var lifted: Bool { state.lifted }
+    var dragPosition: CGFloat? { state.dragPosition }
     var stepRects: [CGRect] { geometry?.stepRects ?? [] }
 
     func accessibilityValue() -> String? {
@@ -146,30 +107,7 @@ final class StepSliderLayer: LoomLayer {
             cancelTracking()
             cancelPendingSelection()
         }
-        if !tracking {
-            dragPosition = nil
-            if lifted {
-                lifted = false
-                updateLens(from: nil, animation: .immediate)
-            }
-        }
-        let index = LoomStepSliderGeometry.index(of: e.style.value, count: options.count)
-        hostCurrent = index
-        var next = index
-        if let committed {
-            if index == committed.value || now() > committed.until || committed.value >= options.count {
-                self.committed = nil
-            } else {
-                next = committed.value
-            }
-        }
-        let first = !configured
-        configured = true
-        if changed || next != current || first {
-            current = next
-            if !tracking { settle = nil }
-            layoutContent()
-        }
+        if state.show(e.style.value, count: options.count, changed: changed, at: now()) { layoutContent() }
     }
 
     private func sameColors(_ c: (accent: CGColor, gray: CGColor, text: CGColor, card: CGColor, border: CGColor)) -> Bool {
@@ -200,22 +138,21 @@ final class StepSliderLayer: LoomLayer {
         }
         for l in [accentLine, grayLine, thumb] { l.isHidden = false }
         accentLine.backgroundColor = colors.accent
-        accentLine.frame = CGRect(x: g.minX, y: g.lineY, width: max(0, g.lineWidth), height: 2)
+        accentLine.frame = g.lineRect
         grayLine.backgroundColor = colors.gray
         grayLine.position = CGPoint(x: g.lineEnd, y: g.lineY)
         thumb.borderColor = colors.border
         sync(&squares, g.count)
         sync(&dots, g.count)
         for i in 0..<g.count {
-            let x = g.squareX(i)
             squares[i].backgroundColor = colors.card
-            squares[i].frame = CGRect(x: x, y: g.squareY, width: LoomStepSliderGeometry.square, height: LoomStepSliderGeometry.square)
-            dots[i].frame = CGRect(x: x + LoomStepSliderGeometry.square / 2 - 2, y: g.squareY + 3, width: 4, height: 4)
-            dots[i].cornerRadius = 2
+            squares[i].frame = g.squareRect(i)
+            dots[i].frame = g.dotRect(i)
+            dots[i].cornerRadius = LoomStepSliderGeometry.dot / 2
         }
         layoutTexts(g, colors: colors)
         counterMirrorTexts()
-        apply(position: renderedPosition, animatedFrom: nil)
+        showPosition()
         CATransaction.commit()
         updateLens(from: nil, animation: .immediate)
     }
@@ -247,32 +184,28 @@ final class StepSliderLayer: LoomLayer {
             for (i, b) in markers.enumerated() { paint(markerLayers[i], b, colors.text) }
             for (i, b) in titleBoxes.enumerated() { paint(titleLayers[i], b, colors.gray) }
         }
-        for (i, b) in markers.enumerated() {
-            let x = i == 0 ? g.leading : g.size.width - g.trailing - b.size.width
-            markerLayers[i].frame = CGRect(x: x, y: g.focusY(b.size.height), width: b.size.width, height: b.size.height)
-        }
+        for (i, b) in markers.enumerated() { markerLayers[i].frame = g.markerRect(i, size: b.size) }
         if let single {
-            titleLayers[0].frame = CGRect(x: g.focusX(single.size.width), y: g.top, width: single.size.width, height: single.size.height)
+            titleLayers[0].frame = g.captionRect(size: single.size)
             return
         }
         guard drawsTitles else { return }
         var imageIndex = 0
         for (i, b) in titles.enumerated() {
-            let point = CGPoint(x: g.squareX(i), y: g.squareY)
-            var rect = CGRect(x: min(max(point.x - b.size.width / 2 + 4, g.minX), g.size.width - b.size.width - g.minX), y: point.y - 15 - b.size.height, width: b.size.width, height: b.size.height)
-            if i == titles.count - 1 { rect.origin.x = min(rect.minX, point.x + 5 - b.size.width) }
-            if !options[i].image.isEmpty {
-                let layer = imageLayers[imageIndex]
-                imageIndex += 1
-                let image = images?(options[i].image)
-                let scale = max(1, contentsScale)
-                let size = image.map { CGSize(width: CGFloat($0.width) / scale, height: CGFloat($0.height) / scale) } ?? .zero
-                layer.contents = image
-                layer.contentsScale = scale
-                layer.frame = CGRect(x: rect.minX - size.width + 4, y: rect.minY, width: size.width, height: size.height)
-                rect.origin.x += 6
+            guard !options[i].image.isEmpty else {
+                titleLayers[i].frame = g.titleRects(i, title: b.size, image: nil).title
+                continue
             }
-            titleLayers[i].frame = rect
+            let layer = imageLayers[imageIndex]
+            imageIndex += 1
+            let image = images?(options[i].image)
+            let scale = max(1, contentsScale)
+            let size = image.map { CGSize(width: CGFloat($0.width) / scale, height: CGFloat($0.height) / scale) } ?? .zero
+            let rects = g.titleRects(i, title: b.size, image: size)
+            layer.contents = image
+            layer.contentsScale = scale
+            layer.frame = rects.image ?? .zero
+            titleLayers[i].frame = rects.title
         }
     }
 
@@ -290,86 +223,41 @@ final class StepSliderLayer: LoomLayer {
         layer.contents = TextRasterizer.draw(box, color: color, size: box.size, scale: contentsScale, inset: Insets(), align: .start, space: rasterSpace)
     }
 
-    private func dotColor(_ index: Int, at position: CGFloat) -> CGColor? {
-        guard let colors else { return nil }
-        return CGFloat(index) <= position + 0.001 ? colors.accent : colors.gray
-    }
-
-    private func apply(position: CGFloat, animatedFrom from: CGFloat?) {
-        guard let g = geometry, g.count > 0 else { return }
-        let rest = g.thumbRect(at: position)
-        thumb.frame = rest
-        grayLine.bounds = CGRect(x: 0, y: 0, width: max(0, g.lineEnd - g.centerXUnclamped(at: position)), height: 2)
-        for (i, dot) in dots.enumerated() { dot.backgroundColor = dotColor(i, at: position) }
-        guard let from, abs(from - position) > 0.001 else {
+    private func showPosition() {
+        guard let g = geometry, g.count > 0, let colors else { return }
+        let position = state.target
+        func color(_ passed: Bool) -> CGColor { passed ? colors.accent : colors.gray }
+        thumb.frame = g.thumbRect(at: position)
+        grayLine.bounds = CGRect(x: 0, y: 0, width: g.remainder(after: position), height: 2)
+        for (i, dot) in dots.enumerated() { dot.backgroundColor = color(LoomStepSliderGeometry.isPassed(i, at: position)) }
+        guard let settle = state.settle(at: now()) else {
             for l in [thumb, grayLine] + dots { l.removeAnimation(forKey: "stepSettle") }
             return
         }
-        let begin = convertTime(now(), from: nil)
-        let samples = 60
-        let move = CAKeyframeAnimation(keyPath: "position.x")
-        move.values = (0...samples).map { k in g.centerX(at: from + (position - from) * CGFloat(LoomStepSliderMotion.progress(Double(k) / Double(samples)))) }
-        move.calculationMode = .linear
-        let width = CABasicAnimation(keyPath: "bounds.size.width")
-        width.fromValue = max(0, g.lineEnd - g.centerXUnclamped(at: from))
-        width.toValue = grayLine.bounds.width
-        width.timingFunction = LoomStepSliderMotion.timing
-        for (layer, a) in [(thumb, move as CAAnimation), (grayLine, width as CAAnimation)] {
-            a.duration = LoomStepSliderMotion.settleDuration
+        let begin = convertTime(settle.begin, from: nil)
+        func play(_ a: CAAnimation, on layer: CALayer) {
+            a.duration = LoomStepSliderMotion.settle.duration
             a.beginTime = begin
             a.fillMode = .backwards
             layer.add(a, forKey: "stepSettle")
         }
+        let move = CAKeyframeAnimation(keyPath: "position.x")
+        move.values = settle.positions.map(g.centerX)
+        move.calculationMode = .linear
+        play(move, on: thumb)
+        play(LoomStepSliderMotion.settle.animation(keyPath: "bounds.size.width", from: g.remainder(after: settle.from), to: grayLine.bounds.width), on: grayLine)
         for (i, dot) in dots.enumerated() {
-            var values: [CGColor] = []
-            var times: [NSNumber] = [0]
-            for k in 0...samples {
-                let t = Double(k) / Double(samples)
-                let p = from + (position - from) * CGFloat(LoomStepSliderMotion.progress(t))
-                guard let c = dotColor(i, at: p) else { continue }
-                if values.last != c {
-                    if !values.isEmpty { times.append(NSNumber(value: t)) }
-                    values.append(c)
-                }
-            }
-            guard values.count > 1 else {
+            guard let track = settle.dotTrack(i) else {
                 dot.removeAnimation(forKey: "stepSettle")
                 continue
             }
-            times.append(1)
             let a = CAKeyframeAnimation(keyPath: "backgroundColor")
-            a.values = values
-            a.keyTimes = times
+            a.values = track.passed.map(color)
+            a.keyTimes = track.times.map { NSNumber(value: $0) }
             a.calculationMode = .discrete
-            a.duration = LoomStepSliderMotion.settleDuration
-            a.beginTime = begin
-            a.fillMode = .backwards
-            dot.add(a, forKey: "stepSettle")
+            play(a, on: dot)
         }
     }
-
-    private func animatePosition(from: CGFloat) {
-        let target = targetPosition
-        guard abs(from - target) > 0.001, !LoomStepSliderMotion.reduceMotion() else {
-            settle = nil
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            apply(position: target, animatedFrom: nil)
-            CATransaction.commit()
-            return
-        }
-        settle = Settle(from: from, to: target, begin: now())
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        apply(position: target, animatedFrom: from)
-        CATransaction.commit()
-    }
-
-    private func stopPositionAnimation() {
-        settle = nil
-    }
-
-    private var liftsOnPress: Bool { lensEnabled() && !LoomStepSliderMotion.reduceMotion() }
 
     private func updateLens(from previous: CGRect?, animation: LoomLensAnimation) {
         guard let g = geometry, g.count > 0, lensEnabled() else {
@@ -381,7 +269,7 @@ final class StepSliderLayer: LoomLayer {
             setThumbOpacity(1, animated: false)
             return
         }
-        let rest = g.thumbRect(at: targetPosition)
+        let rest = g.thumbRect(at: state.target)
         if lifted, lens == nil, let created = LoomLensLayers.make() {
             lens = created
             lensHost.addSublayer(created.root)
@@ -419,106 +307,60 @@ final class StepSliderLayer: LoomLayer {
     private func cancelPendingSelection() {
         pendingSelect?.cancel()
         pendingSelect = nil
-        committed = nil
+        state.dropCommit()
     }
 
     @discardableResult
     func press(at p: CGPoint) -> Bool {
-        guard let g = geometry, g.count > 0, g.pressArea.contains(p) else { return false }
-        let from = renderedPosition
-        let previous = g.thumbRect(at: from)
-        tracking = true
+        guard let g = geometry, let from = state.press(at: p, in: g, lifts: lensEnabled(), reduceMotion: LoomStepSliderMotion.reduceMotion(), time: now()) else { return false }
         cancelPendingSelection()
-        lifted = liftsOnPress
-        setDragPosition(atX: p.x, g)
-        animatePosition(from: from)
-        updateLens(from: previous, animation: .spring(duration: LoomStepSliderMotion.lensDuration))
+        LoomLayerTransaction.still { showPosition() }
+        updateLens(from: g.thumbRect(at: from), animation: .spring(duration: LoomStepSliderMotion.lensDuration))
         return true
     }
 
     func drag(to p: CGPoint) {
-        guard tracking, let g = geometry, g.count > 0 else { return }
-        stopPositionAnimation()
-        setDragPosition(atX: p.x, g)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        apply(position: targetPosition, animatedFrom: nil)
-        CATransaction.commit()
+        guard let g = geometry, state.drag(toX: p.x, in: g) else { return }
+        LoomLayerTransaction.still { showPosition() }
         updateLens(from: nil, animation: .immediate)
     }
 
     func release(commit: @escaping (Int) -> Void) {
-        guard tracking, options.count > 0 else { return }
-        let from = renderedPosition
-        let previous = geometry?.thumbRect(at: from)
-        tracking = false
-        lifted = false
-        let index = min(max(Int(targetPosition.rounded()), 0), options.count - 1)
-        dragPosition = nil
-        current = index
-        animatePosition(from: from)
-        updateLens(from: previous, animation: .spring(duration: LoomStepSliderMotion.lensDuration))
-        cancelPendingSelection()
-        guard hostCurrent != current else { return }
-        committed = (current, now() + LoomStepSliderMotion.applyDelay + LoomStepSliderMotion.commitHold)
+        guard let release = state.release(reduceMotion: LoomStepSliderMotion.reduceMotion(), time: now()) else { return }
+        LoomLayerTransaction.still { showPosition() }
+        updateLens(from: geometry?.thumbRect(at: release.from), animation: .spring(duration: LoomStepSliderMotion.lensDuration))
+        guard release.changes else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.pendingSelect = nil
-            commit(index)
+            commit(release.index)
         }
         pendingSelect = work
         schedule(LoomStepSliderMotion.applyDelay, work)
     }
 
     func cancelTracking() {
-        guard tracking || lifted else { return }
-        tracking = false
-        lifted = false
-        dragPosition = nil
-        current = hostCurrent
-        stopPositionAnimation()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        apply(position: targetPosition, animatedFrom: nil)
-        CATransaction.commit()
+        guard state.cancelPress() else { return }
+        LoomLayerTransaction.still { showPosition() }
         lens?.reset()
         setThumbOpacity(1, animated: false)
     }
 
     func step(_ delta: Int) -> Int? {
-        guard options.count > 0 else { return nil }
-        let next = min(options.count - 1, max(0, current + delta))
-        guard next != current else { return nil }
+        guard let next = state.step(delta) else { return nil }
         cancelPendingSelection()
-        current = next
-        stopPositionAnimation()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        apply(position: targetPosition, animatedFrom: nil)
-        CATransaction.commit()
+        LoomLayerTransaction.still { showPosition() }
         updateLens(from: nil, animation: .immediate)
         return next
     }
 
-    private func setDragPosition(atX x: CGFloat, _ g: LoomStepSliderGeometry) {
-        let position = g.position(atX: x)
-        dragPosition = position
-        current = Int(position.rounded())
-    }
-
     func reset() {
         cancelPendingSelection()
-        tracking = false
-        lifted = false
-        dragPosition = nil
-        settle = nil
-        configured = false
+        state = LoomStepSliderState()
         rendered = nil
         box = nil
         colors = nil
         geometry = nil
         options = []
-        current = 0
-        hostCurrent = 0
         lens?.reset()
         lens?.root.removeFromSuperlayer()
         lens = nil

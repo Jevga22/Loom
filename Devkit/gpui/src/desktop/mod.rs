@@ -34,6 +34,7 @@ mod player;
 #[cfg(target_os = "linux")]
 mod portal;
 mod scroll;
+mod shield;
 #[cfg(target_os = "windows")]
 mod sounds;
 mod stage;

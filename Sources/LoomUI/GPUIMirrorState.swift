@@ -1,47 +1,17 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 import AppKit
 
-struct GPUILayerGeometry {
-    private final class Matrix {
-        let value: CATransform3D
-        init(_ value: CATransform3D) { self.value = value }
-    }
-
-    var bounds = CGRect.zero
-    var anchor = CGPoint(x: 0.5, y: 0.5)
-    var anchorZ: CGFloat = 0
-    var position = CGPoint.zero
-    var zPosition: CGFloat = 0
-    var isFlipped = false
-    var isDoubleSided = true
-    var isTransformLayer = false
-    private var own: Matrix?
-    private var below: Matrix?
-
-    var transformIsIdentity: Bool { own == nil }
-    var sublayerTransformIsIdentity: Bool { below == nil }
-
-    var transform: CATransform3D {
-        get { own?.value ?? CATransform3DIdentity }
-        set { own = CATransform3DIsIdentity(newValue) ? nil : Matrix(newValue) }
-    }
-
-    var sublayerTransform: CATransform3D {
-        get { below?.value ?? CATransform3DIdentity }
-        set { below = CATransform3DIsIdentity(newValue) ? nil : Matrix(newValue) }
-    }
-
-    init() {}
-
+extension GPUILayerGeometry {
     init(_ layer: CALayer, isTransformLayer: Bool) {
+        self.init()
         bounds = layer.bounds
         anchor = layer.anchorPoint
         position = layer.position
         zPosition = layer.zPosition
         isFlipped = layer.isGeometryFlipped
         self.isTransformLayer = isTransformLayer
-        transform = layer.transform
-        sublayerTransform = layer.sublayerTransform
+        transform = LoomTransform3D(layer.transform)
+        sublayerTransform = LoomTransform3D(layer.sublayerTransform)
         let plain = transformIsIdentity && sublayerTransformIsIdentity && !isTransformLayer
         anchorZ = plain ? 0 : layer.anchorPointZ
         isDoubleSided = plain || layer.isDoubleSided
@@ -483,7 +453,7 @@ final class GPUILayerState {
         geometry.position = sample.position
         geometry.bounds = sample.bounds
         if sample.movesTransform || animatesTransform {
-            geometry.transform = sample.transform
+            geometry.transform = sample.matrix
         }
         animatesTransform = sample.movesTransform
         opacity = Float(sample.opacity)
@@ -500,8 +470,8 @@ final class GPUILayerState {
         guard !isHidden else { return true }
         return kind == other.kind && isAnimated == other.isAnimated && opacity == other.opacity && geometry.bounds == other.geometry.bounds
             && geometry.position == other.geometry.position && geometry.anchor == other.geometry.anchor && geometry.zPosition == other.geometry.zPosition
-            && geometry.isFlipped == other.geometry.isFlipped && CATransform3DEqualToTransform(geometry.transform, other.geometry.transform)
-            && CATransform3DEqualToTransform(geometry.sublayerTransform, other.geometry.sublayerTransform)
+            && geometry.isFlipped == other.geometry.isFlipped && geometry.transform == other.geometry.transform
+            && geometry.sublayerTransform == other.geometry.sublayerTransform
             && masksToBounds == other.masksToBounds && cornerRadius == other.cornerRadius && maskedCorners == other.maskedCorners && isContinuous == other.isContinuous
             && background == other.background && borderWidth == other.borderWidth && border == other.border
             && contents?.value === other.contents?.value && drawing?.value === other.drawing?.value

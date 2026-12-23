@@ -45,6 +45,7 @@ final class PortableSIMDTests: XCTestCase {
         XCTAssertEqual((translation * scale)[3], SIMD4(10, 20, 30, 1))
         XCTAssertEqual((scale * translation)[3], SIMD4(20, 60, 120, 1))
         XCTAssertNotEqual(translation * scale, scale * translation)
+        XCTAssertEqual(Matrix4(diagonal: SIMD4(2, 3, 4, 1)), scale)
 
         let small = Matrix3(SIMD3(1, 2, 3), SIMD3(4, 5, 6), SIMD3(7, 8, 9))
         XCTAssertEqual(small * SIMD3(1, 2, 3), SIMD3(30, 36, 42))
@@ -70,6 +71,35 @@ final class PortableSIMDTests: XCTestCase {
         let q = LoomPortableSIMD.simd_normalize(Quaternion(vector: (y * x).vector * 3))
         assertClose(scalars(q.vector), [0.5, 0.5, -0.5, 0.5])
         assertClose(scalars(Matrix3(q).columns), scalars((Matrix3(y) * Matrix3(x)).columns))
+    }
+
+    func testQuaternionInverseUndoesTheRotationAtAnyLength() {
+        for vector in [SIMD4<Float>(0.5, 0.5, -0.5, 0.5), SIMD4(1, -2, 3, 4), SIMD4(0.01, 0, 0.02, -0.03)] {
+            let q = Quaternion(vector: vector)
+            assertClose(scalars((q * q.inverse).vector), [0, 0, 0, 1])
+            #if canImport(simd)
+            assertClose(scalars(q.inverse.vector), scalars(simd.simd_quatf(vector: vector).inverse.vector), 4e-6 * largest(scalars(q.inverse.vector)))
+            #endif
+        }
+    }
+
+    func testRotationBetweenTwoDirections() {
+        let directions = [SIMD3<Float>(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1), SIMD3(-1, 0, 0), SIMD3(0.6, 0, -0.8), SIMD3(-0.48, 0.6, 0.64), SIMD3(-0.6, 0.0001, 0.8)]
+            .map { LoomPortableSIMD.simd_normalize($0) }
+        for from in directions {
+            for to in directions + [-from] {
+                let turn = Quaternion(from: from, to: to), turned = turn.act(from)
+                assertClose([turned.x, turned.y, turned.z], [to.x, to.y, to.z], 2e-6)
+                assertClose([LoomPortableSIMD.simd_length(turn.vector)], [1], 1e-6)
+                let expected = atan2f(LoomPortableSIMD.simd_length(LoomPortableSIMD.simd_cross(from, to)), LoomPortableSIMD.simd_dot(from, to))
+                assertClose([turn.angle], [expected], 2e-6)
+                #if canImport(simd)
+                let apple = simd.simd_quatf(from: from, to: to)
+                assertClose([turn.angle], [apple.angle], 2e-6)
+                if to != -from { assertClose(scalars(turn.vector), scalars(apple.vector), 2e-6) }
+                #endif
+            }
+        }
     }
 
     func testDeterminantsAndInverses() {

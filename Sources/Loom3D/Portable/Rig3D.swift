@@ -85,7 +85,7 @@ struct RigSpec: Equatable {
             ik.maxStep = float(f["maxStep"], 0.45, 0...5)
             if let a = f["align"] { ik.align = a.isTruthy }
             if let e = f["events"] { ik.events = e.isTruthy }
-            if let d = f["dust"], d != .null, d != .bool(false) { ik.dust = Scene3DModel.color(d, 0xFF8A_B4C9) }
+            if let d = f["dust"], d != .null, d != .bool(false) { ik.dust = SceneColor3D.packed(d, 0xFF8A_B4C9) }
             ik.tilt = float(f["tilt"], 35, 0...80)
             if !ik.feet.isEmpty { spec.footIK = ik }
         }
@@ -218,6 +218,12 @@ enum RigMath {
     static func approach(_ dt: Float, rate: Float) -> Float {
         dt > 0 ? 1 - exp(-dt * rate) : 0
     }
+}
+
+struct RigNode3D {
+    var instance: M4
+    var position: F3
+    var speed: Float?
 }
 
 final class CharacterRig3D {
@@ -404,7 +410,7 @@ final class CharacterRig3D {
         springClock = 0
     }
 
-    func step(node: Node3D, player: AnimationPlayer3D, dt: Float, docClip: String?) {
+    func step(node: RigNode3D, player: AnimationPlayer3D, dt: Float, docClip: String?) {
         bind(player.asset)
         instance = node.instance
         inverse = node.instance.inverse
@@ -412,17 +418,17 @@ final class CharacterRig3D {
         if let loco = spec.locomotion {
             stepLocomotion(loco, node: node, player: player, dt: dt, docClip: docClip)
         } else {
-            releaseLocomotion(node: node, player: player)
+            releaseLocomotion(speed: node.speed, player: player)
         }
         player.markPoseDirty()
         player.evaluatePose()
     }
 
-    func releaseLocomotion(node: Node3D, player: AnimationPlayer3D) {
+    func releaseLocomotion(speed: Float?, player: AnimationPlayer3D) {
         guard managing else { return }
         managing = false
         player.setLocomotionBlend(clip: -1, weight: 0)
-        player.setSpeed(node.speedSpec ?? 1)
+        player.setSpeed(speed ?? 1)
     }
 
     private func nodeYaw() -> Float {
@@ -430,8 +436,8 @@ final class CharacterRig3D {
         return atan2(f.x, f.z)
     }
 
-    private func stepLocomotion(_ loco: RigLocomotion, node: Node3D, player: AnimationPlayer3D, dt: Float, docClip: String?) {
-        let position = node.worldPosition
+    private func stepLocomotion(_ loco: RigLocomotion, node: RigNode3D, player: AnimationPlayer3D, dt: Float, docClip: String?) {
+        let position = node.position
         let yaw = nodeYaw()
         if dt > 0 {
             var measured = F3.zero
@@ -483,7 +489,7 @@ final class CharacterRig3D {
                 }
             }
         } else {
-            releaseLocomotion(node: node, player: player)
+            releaseLocomotion(speed: node.speed, player: player)
         }
         if !headingReady {
             heading = yaw

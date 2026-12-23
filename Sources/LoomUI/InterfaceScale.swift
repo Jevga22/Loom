@@ -5,6 +5,13 @@ extension NSWindow {
     var loomRasterScale: CGFloat { LoomWindowScale.shared.metrics(for: self).density }
 }
 
+extension LoomRasterSpace {
+    static func of(_ window: NSWindow?) -> CGColorSpace {
+        guard let window else { return sRGB }
+        return canonical(window.colorSpace?.cgColorSpace ?? (window.screen ?? NSScreen.main)?.colorSpace?.cgColorSpace)
+    }
+}
+
 public final class LoomWindowScale: NSObject {
     public static let shared = LoomWindowScale()
     public static let didChange = Notification.Name("LoomWindowScaleDidChange")

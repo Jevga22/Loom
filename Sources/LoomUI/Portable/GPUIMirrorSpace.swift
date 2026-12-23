@@ -1,30 +1,44 @@
-#if (DEBUG || LOOM_BENCH) && os(macOS)
-import AppKit
+import Foundation
+import LoomGeometry
 
-final class GPUIProjection {
-    let matrix: CATransform3D
-    let base: CGAffineTransform
+struct GPUILayerGeometry {
+    private final class Matrix {
+        let value: LoomTransform3D
+        init(_ value: LoomTransform3D) { self.value = value }
+    }
 
-    init(_ matrix: CATransform3D, base: CGAffineTransform) {
-        self.matrix = matrix
-        self.base = base
+    var bounds = CGRect.zero
+    var anchor = CGPoint(x: 0.5, y: 0.5)
+    var anchorZ: CGFloat = 0
+    var position = CGPoint.zero
+    var zPosition: CGFloat = 0
+    var isFlipped = false
+    var isDoubleSided = true
+    var isTransformLayer = false
+    private var own: Matrix?
+    private var below: Matrix?
+
+    var transformIsIdentity: Bool { own == nil }
+    var sublayerTransformIsIdentity: Bool { below == nil }
+
+    var transform: LoomTransform3D {
+        get { own?.value ?? .identity }
+        set { own = newValue.isIdentity ? nil : Matrix(newValue) }
+    }
+
+    var sublayerTransform: LoomTransform3D {
+        get { below?.value ?? .identity }
+        set { below = newValue.isIdentity ? nil : Matrix(newValue) }
     }
 }
 
-struct GPUIMirrorNode {
-    let state: GPUILayerState
-    var space: GPUIMirrorSpace
-    var layer: CALayer { state.layer }
-    var shown: CALayer { state.shown }
-    var kind: GPUIMirrorKind { state.kind }
-    var bounds: CGRect { state.geometry.bounds }
-    var rect: CGRect { space.rect(bounds) }
-    var radii: GPUIRadii {
-        if kind == .material, #available(macOS 26.0, *), let glass = layer.delegate as? NSGlassEffectView {
-            return space.radii(glass.cornerRadius, corners: .init(rawValue: 15), size: bounds.size)
-        }
-        return space.radii(state.cornerRadius, corners: state.maskedCorners, size: bounds.size,
-                           continuousExpansion: state.isContinuous ? CALayer.loomContinuousCornerExpansion : nil)
+final class GPUIProjection {
+    let matrix: LoomTransform3D
+    let base: CGAffineTransform
+
+    init(_ matrix: LoomTransform3D, base: CGAffineTransform) {
+        self.matrix = matrix
+        self.base = base
     }
 }
 
@@ -51,13 +65,6 @@ struct GPUIMirrorSpace {
         let width = value.size.width * local.a, height = value.size.height * local.d
         let x = value.origin.x * local.a + local.tx, y = value.origin.y * local.d + local.ty
         return CGRect(x: min(x, x + width), y: min(y, y + height), width: abs(width), height: abs(height))
-    }
-
-    func radii(_ radius: CGFloat, corners: CACornerMask, size: CGSize, continuousExpansion: CGFloat? = nil) -> GPUIRadii {
-        GPUIRadii(radius: radius, size: size, scale: scale, flipped: flipped,
-                  minY: (corners.contains(.layerMinXMinYCorner), corners.contains(.layerMaxXMinYCorner)),
-                  maxY: (corners.contains(.layerMinXMaxYCorner), corners.contains(.layerMaxXMaxYCorner)),
-                  continuousExpansion: continuousExpansion)
     }
 
     func pushed() -> (transform: CGAffineTransform, space: GPUIMirrorSpace)? {
@@ -96,7 +103,7 @@ struct GPUIMirrorSpace {
         }
         let transform = layer.transform
         let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 2 * bounds.origin.y + bounds.size.height)
-        if plain, CATransform3DIsAffine(transform) {
+        if plain, transform.isAffine {
             var matrix = CGAffineTransform(a: transform.m11, b: transform.m12, c: transform.m21, d: transform.m22, tx: transform.m41, ty: transform.m42)
             matrix = CGAffineTransform(translationX: -pivot.x, y: -pivot.y).concatenating(matrix)
                 .concatenating(CGAffineTransform(translationX: position.x, y: position.y))
@@ -104,17 +111,16 @@ struct GPUIMirrorSpace {
             next.local = matrix.concatenating(local)
             return (next, false)
         }
-        var full = CATransform3DConcat(CATransform3DMakeTranslation(-pivot.x, -pivot.y, -layer.anchorZ), transform)
-        full = CATransform3DConcat(full, CATransform3DMakeTranslation(position.x, position.y, layer.zPosition))
-        if flips { full = CATransform3DConcat(CATransform3DMakeAffineTransform(flip), full) }
+        var full = LoomTransform3D.translation(-pivot.x, -pivot.y, -layer.anchorZ).concatenating(transform)
+            .concatenating(.translation(position.x, position.y, layer.zPosition))
+        if flips { full = LoomTransform3D(affine: flip).concatenating(full) }
         if !sublayersIdentity {
             let area = parent.bounds
             let center = CGPoint(x: area.origin.x + parent.anchor.x * area.size.width, y: area.origin.y + parent.anchor.y * area.size.height)
-            full = CATransform3DConcat(full, CATransform3DMakeTranslation(-center.x, -center.y, -parent.anchorZ))
-            full = CATransform3DConcat(full, parent.sublayerTransform)
-            full = CATransform3DConcat(full, CATransform3DMakeTranslation(center.x, center.y, parent.anchorZ))
+            full = full.concatenating(.translation(-center.x, -center.y, -parent.anchorZ)).concatenating(parent.sublayerTransform)
+                .concatenating(.translation(center.x, center.y, parent.anchorZ))
         }
-        if let projection { full = CATransform3DConcat(full, projection.matrix) }
+        if let projection { full = full.concatenating(projection.matrix) }
         let base = projection?.base ?? local
         if transformLayer { next.projection = GPUIProjection(full, base: base) }
         next.local = Self.flattened(full, around: CGPoint(x: bounds.midX, y: bounds.midY)).concatenating(base)
@@ -122,7 +128,7 @@ struct GPUIMirrorSpace {
         return (next, facesAway)
     }
 
-    static func flattened(_ m: CATransform3D, around point: CGPoint) -> CGAffineTransform {
+    static func flattened(_ m: LoomTransform3D, around point: CGPoint) -> CGAffineTransform {
         let w = m.m14 * point.x + m.m24 * point.y + m.m44
         guard m.m14 != 0 || m.m24 != 0 || m.m44 != 1, abs(w) > 1e-9 else {
             return CGAffineTransform(a: m.m11, b: m.m12, c: m.m21, d: m.m22, tx: m.m41, ty: m.m42)
@@ -134,10 +140,19 @@ struct GPUIMirrorSpace {
         return CGAffineTransform(a: a, b: b, c: c, d: d, tx: x - a * point.x - c * point.y, ty: y - b * point.x - d * point.y)
     }
 
-    static func facesAway(_ m: CATransform3D) -> Bool {
+    static func facesAway(_ m: LoomTransform3D) -> Bool {
         let normal = m.m11 * m.m22 - m.m12 * m.m21
         let determinant = m.m11 * (m.m22 * m.m33 - m.m23 * m.m32) - m.m12 * (m.m21 * m.m33 - m.m23 * m.m31) + m.m13 * (m.m21 * m.m32 - m.m22 * m.m31)
         return normal * (determinant < 0 ? -1 : 1) < 0
     }
 }
-#endif
+
+private extension LoomTransform3D {
+    static func translation(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> LoomTransform3D {
+        LoomTransform3D.identity.translatedBy(x: x, y: y, z: z)
+    }
+
+    var isAffine: Bool {
+        m13 == 0 && m14 == 0 && m23 == 0 && m24 == 0 && m31 == 0 && m32 == 0 && m33 == 1 && m34 == 0 && m43 == 0 && m44 == 1
+    }
+}

@@ -93,6 +93,7 @@ public struct simd_quatf: Equatable, Sendable {
     @inlinable public var imag: SIMD3<Float> { SIMD3(vector.x, vector.y, vector.z) }
     @inlinable public var real: Float { vector.w }
     @inlinable public var conjugate: simd_quatf { simd_quatf(vector: SIMD4(-vector.x, -vector.y, -vector.z, vector.w)) }
+    @inlinable public var inverse: simd_quatf { simd_quatf(vector: conjugate.vector / simd_length_squared(vector)) }
 
     @inlinable public func act(_ v: SIMD3<Float>) -> SIMD3<Float> {
         let u = imag, s = real

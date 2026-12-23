@@ -57,6 +57,8 @@ final class Painter {
     var lenses: [ObjectIdentifier: LensGlass] = [:]
     var grouped: Set<ObjectIdentifier> = []
     var flatPanels = 0
+    private(set) var showsGuarded = false
+    private var isGuarded = false
 
     init(type: Typesetter, images: Images, clock: Clock = Clock(), document: Document) {
         swipes = RowSwipes(type: type, images: images, clock: clock)
@@ -70,6 +72,7 @@ final class Painter {
 
     func paint(_ root: Element, size: CGSize, background: Ink, on canvas: Canvas = Canvas()) -> Double? {
         wake = nil
+        (showsGuarded, isGuarded) = (false, false)
         presses.removeSettled(at: time)
         fades.update(pressed: pressLook, at: time)
         animations.begin(at: time, size: size)
@@ -217,6 +220,10 @@ final class Painter {
         let bounds = CGRect(origin: .zero, size: frame.size)
         let area = c.t.area(bounds), leaf = e.children.isEmpty
         if (look.clips || leaf) && !area.touches(visible, within: 60 + 3 * look.blur * c.t.magnitude) { return }
+        let wasGuarded = isGuarded
+        isGuarded = wasGuarded || look.guarded
+        defer { isGuarded = wasGuarded }
+        if isGuarded, !showsGuarded { showsGuarded = area.touches(visible) }
         let radii = e.kind == .circle ? look.radii(e, frame.size) : shown?.radii.clamped(frame.size) ?? look.radii(e, frame.size)
         if let color = tilt?.color { c.fill(bounds, radii, color) }
         let paintBorder: (() -> Void)?

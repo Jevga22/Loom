@@ -1,6 +1,26 @@
 import Foundation
 
 extension simd_quatf {
+    public var angle: Float { 2 * Foundation.atan2f(simd_length(imag), real) }
+
+    public init(from: SIMD3<Float>, to: SIMD3<Float>) {
+        let middle = from + to
+        if simd_dot(from, to) >= 0 {
+            self.init(half: simd_normalize(middle), of: from)
+        } else if simd_length_squared(middle) > 0 {
+            let half = simd_normalize(middle)
+            self = Self(half: simd_normalize(half + to), of: half) * Self(half: simd_normalize(from + half), of: from)
+        } else {
+            let size = simd_abs(from)
+            let axis: SIMD3<Float> = size.x <= size.y && size.x <= size.z ? SIMD3(1, 0, 0) : size.y <= size.z ? SIMD3(0, 1, 0) : SIMD3(0, 0, 1)
+            self.init(vector: SIMD4(simd_normalize(simd_cross(from, axis)), 0))
+        }
+    }
+
+    private init(half: SIMD3<Float>, of from: SIMD3<Float>) {
+        self.init(vector: SIMD4(simd_cross(from, half), simd_dot(from, half)))
+    }
+
     @inlinable public static func * (a: Self, b: Self) -> Self {
         let imaginary = a.real * b.imag + b.real * a.imag + simd_cross(a.imag, b.imag)
         let real = a.real * b.real - simd_dot(a.imag, b.imag)

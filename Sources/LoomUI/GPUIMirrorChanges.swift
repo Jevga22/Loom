@@ -573,7 +573,7 @@ extension CAReplicatorLayer {
 }
 
 private extension GPUILayerGeometry {
-    var trackTransform: LoomTransform3D? { transformIsIdentity ? nil : LoomTransform3D(transform) }
+    var trackTransform: LoomTransform3D? { transformIsIdentity ? nil : transform }
 }
 
 extension GPUIAnimated {

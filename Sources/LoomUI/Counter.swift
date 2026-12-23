@@ -9,7 +9,6 @@ final class CounterBox {
     }
 
     typealias Segment = LoomCounterText.Segment
-    typealias Match = LoomCounterText.Match
 
     let key: Key
     let segments: [Segment]
@@ -36,24 +35,13 @@ final class CounterBox {
     static func segments(_ text: String, count: String) -> [Segment] { LoomCounterText.segments(text, count: count) }
 
     static func digitSwap(_ previous: CounterBox, key: Key, segments: [Segment], box: (String) -> TextBox) -> CounterBox? {
-        let old = previous.segments
-        guard old.count == segments.count, previous.boxes.count == segments.count, previous.offsets.count == segments.count else { return nil }
+        guard previous.boxes.count == segments.count, previous.offsets.count == segments.count, let changed = CounterRollPlan.swappedDigits(from: previous.segments, to: segments) else { return nil }
         var boxes = previous.boxes
-        var changed = false
-        for j in 0..<segments.count {
-            let a = old[j], b = segments[j]
-            if a.text == b.text { continue }
-            guard a.numeric, b.numeric, a.text.utf8.count == 1, b.text.utf8.count == 1 else { return nil }
-            boxes[j] = box(b.text)
-            changed = true
-        }
-        guard changed else { return nil }
+        for i in changed { boxes[i] = box(segments[i].text) }
         return CounterBox(key: key, segments: segments, boxes: boxes, offsets: previous.offsets, advances: previous.advances, size: previous.size, baseline: previous.baseline, mid: previous.mid, morphHeight: previous.morphHeight)
     }
 
     static func numericValue(_ segments: [Segment]) -> Int { LoomCounterText.numericValue(segments) }
-
-    static func match(_ old: [String], _ new: [String]) -> Match { Match(old, new) }
 }
 
 extension TextSystem {
@@ -96,48 +84,11 @@ extension TextSystem {
     }
 }
 
-final class CounterSweeper {
-    static let shared = CounterSweeper()
-    private struct Entry { weak var layer: CounterLayer? }
-    private var entries: [Entry] = []
-    private var due = CFTimeInterval.infinity
-
-    func add(_ layer: CounterLayer, at: CFTimeInterval) {
-        entries.append(Entry(layer: layer))
-        arm(at)
-    }
-
-    var schedule: (TimeInterval, @escaping () -> Void) -> Void = { delay, block in
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block)
-    }
-
-    var isIdle: Bool { entries.isEmpty && due == .infinity }
-
-    private func arm(_ at: CFTimeInterval) {
-        guard at < due else { return }
-        due = at
-        schedule(max(0, at - CounterLayer.clock())) { [weak self] in
-            self?.fire()
-        }
-    }
-
-    private func fire() {
-        due = .infinity
-        let list = entries
-        entries = []
-        let now = CounterLayer.clock()
-        var next = CFTimeInterval.infinity
-        var seen = Set<ObjectIdentifier>()
-        for entry in list {
-            guard let layer = entry.layer, seen.insert(ObjectIdentifier(layer)).inserted, let at = layer.sweepIfDue(now) else { continue }
-            entries.append(entry)
-            next = min(next, at)
-        }
-        if next < .infinity { arm(next) }
-    }
+extension CounterSweeper {
+    static let shared = CounterSweeper(now: { CounterLayer.clock() })
 }
 
-final class CounterLayer: LoomLayer {
+final class CounterLayer: LoomLayer, CounterSweepTarget {
     final class Glyph: CALayer {
         var segment: CounterBox.Segment
         var rendered: (UInt64, CGColor, CGFloat)?
@@ -162,10 +113,8 @@ final class CounterLayer: LoomLayer {
         override func action(forKey event: String) -> CAAction? { NSNull() }
     }
 
-    static let duration: Double = 0.42
+    static let duration = LoomCounterRoll.timing.duration
     static let curve = CAMediaTimingFunction(controlPoints: 0.3, 0.0, 0.2, 1.0)
-    static let pad: CGFloat = 4
-    static let sweepSlack: CFTimeInterval = 1.0 / 30
     #if DEBUG
     static var clock: () -> CFTimeInterval = CACurrentMediaTime
     #else
@@ -188,7 +137,7 @@ final class CounterLayer: LoomLayer {
     private var placed: CGPoint?
     private weak var placedHost: CALayer?
     private var slides = 0
-    private var sweepAt: CFTimeInterval = 0
+    private var sweep = CounterSweep()
 
     var glyphCount: Int { current.count }
     var outgoingCount: Int { outgoing.filter { $0.superlayer != nil }.count }
@@ -207,7 +156,7 @@ final class CounterLayer: LoomLayer {
         box = nil
         color = nil
         placed = nil
-        sweepAt = 0
+        sweep = CounterSweep()
     }
 
     func rerasterize() {
@@ -218,40 +167,17 @@ final class CounterLayer: LoomLayer {
         }
     }
 
-    private static func left(_ g: Glyph, _ now: CFTimeInterval) -> Bool {
-        guard now >= g.leaveEnd else { return false }
-        guard let fade = g.animation(forKey: "opacity") else { return true }
-        return fade.beginTime > 0 && g.convertTime(now, from: nil) >= fade.beginTime + fade.duration
+    private static func departure(_ g: Glyph, _ now: CFTimeInterval) -> CounterDeparture {
+        CounterDeparture(end: g.leaveEnd, begin: g.animation(forKey: "opacity")?.beginTime, time: g.convertTime(now, from: nil))
     }
 
-    private func scheduleSweep(_ at: CFTimeInterval) {
-        guard sweepAt == 0 else { return }
-        sweepAt = at
-        CounterSweeper.shared.add(self, at: at)
+    private static func discard(_ g: Glyph) {
+        g.removeAllAnimations()
+        g.removeFromSuperlayer()
     }
 
     func sweepIfDue(_ now: CFTimeInterval) -> CFTimeInterval? {
-        guard sweepAt != 0 else { return nil }
-        guard sweepAt <= now + 0.001 else { return sweepAt }
-        sweepAt = 0
-        var last: CFTimeInterval = 0
-        outgoing.removeAll { g in
-            if CounterLayer.left(g, now) {
-                g.removeAllAnimations()
-                g.removeFromSuperlayer()
-                return true
-            }
-            last = max(last, CounterLayer.fadeEnd(g, now))
-            return false
-        }
-        guard !outgoing.isEmpty else { return nil }
-        sweepAt = max(last, now + CounterLayer.sweepSlack)
-        return sweepAt
-    }
-
-    private static func fadeEnd(_ g: Glyph, _ now: CFTimeInterval) -> CFTimeInterval {
-        guard let fade = g.animation(forKey: "opacity"), fade.beginTime > 0 else { return g.leaveEnd }
-        return now + fade.beginTime + fade.duration - g.convertTime(now, from: nil)
+        sweep.run(&outgoing, at: now, departure: { CounterLayer.departure($0, now) }, remove: CounterLayer.discard)
     }
 
     override func configure(_ e: Element, theme: LoomTheme) {
@@ -274,8 +200,7 @@ final class CounterLayer: LoomLayer {
         origin = place(next, in: inset, align: align)
         let absolute = CGPoint(x: frame.minX + origin.x, y: frame.minY + origin.y)
         if animated, curve == nil, let p = placed, placedHost === superlayer {
-            let dx = p.x - absolute.x
-            if dx != 0, abs(dx) <= max(previous?.size.width ?? 0, next.size.width) {
+            if let dx = CounterGlyphLayout.slide(from: p, to: absolute, widest: max(previous?.size.width ?? 0, next.size.width)) {
                 clip.add(CounterLayer.slide(CGPoint(x: dx, y: 0)), forKey: nextSlideKey())
             }
         }
@@ -284,9 +209,8 @@ final class CounterLayer: LoomLayer {
         clip.frame = CGRect(origin: origin, size: next.size)
         let now = animated ? CounterLayer.clock() : 0
         outgoing.removeAll { g in
-            guard !animated || CounterLayer.left(g, now) else { return false }
-            g.removeAllAnimations()
-            g.removeFromSuperlayer()
+            guard !animated || CounterLayer.departure(g, now).isOver(at: now) else { return false }
+            CounterLayer.discard(g)
             return true
         }
         if !animated {
@@ -298,7 +222,7 @@ final class CounterLayer: LoomLayer {
                 g.opacity = 1
             }
         }
-        update(next, from: previous, animated: animated, reversed: reversed, now: now)
+        update(next, animated: animated, reversed: reversed, now: now)
         box = next
     }
 
@@ -313,15 +237,7 @@ final class CounterLayer: LoomLayer {
     }
 
     private func place(_ box: CounterBox, in inset: Insets, align: Align) -> CGPoint {
-        let content = bounds.inset(by: inset)
-        let dx: CGFloat
-        switch align {
-        case .center: dx = ((content.width - box.size.width) / 2).rounded()
-        case .end: dx = content.width - box.size.width
-        default: dx = 0
-        }
-        let dy = max(0, ((content.height - box.size.height) / 2).rounded())
-        return CGPoint(x: content.minX + max(0, dx), y: content.minY + dy)
+        CounterGlyphLayout.origin(of: box.size, in: bounds.inset(by: inset), align: align)
     }
 
     private func nextSlideKey() -> String {
@@ -332,21 +248,16 @@ final class CounterLayer: LoomLayer {
     private func render(_ g: Glyph, _ box: CounterBox, _ i: Int) {
         guard let color = color else { return }
         let b = box.boxes[i]
-        let p = CounterLayer.pad
         let cs = contentsScale
-        let scale = max(1, cs)
-        let x = box.offsets[i]
-        let frac = x - floor(x * scale) / scale
-        let size = CGSize(width: b.size.width + p * 2 + 1, height: b.size.height + p * 2)
-        let anchor = CGPoint(x: (p + frac + box.advances[i] / 2) / size.width, y: (p + box.mid) / size.height)
+        let layout = CounterGlyphLayout(text: b.size, offset: box.offsets[i], advance: box.advances[i], mid: box.mid, scale: cs)
+        let size = layout.size, inset = layout.inset
         if g.bounds.size != size {
             g.bounds = CGRect(origin: .zero, size: size)
         }
-        if g.anchorPoint != anchor { g.anchorPoint = anchor }
+        if g.anchorPoint != layout.anchor { g.anchorPoint = layout.anchor }
         if g.contentsScale != cs { g.contentsScale = cs; g.rendered = nil }
-        if let r = g.rendered, r.0 == b.serial, r.1 == color, r.2 == frac { return }
-        g.rendered = (b.serial, color, frac)
-        let inset = Insets(top: p, leading: p + frac, bottom: p, trailing: p + 1 - frac)
+        if let r = g.rendered, r.0 == b.serial, r.1 == color, r.2 == layout.phase { return }
+        g.rendered = (b.serial, color, layout.phase)
         if let image = TextRasterizer.shared.cached(b, color: color, size: size, scale: cs, inset: inset, align: .start, space: rasterSpace) {
             g.contents = image
             return
@@ -365,63 +276,45 @@ final class CounterLayer: LoomLayer {
         TextRoll.morph(distance, height: height)
     }
 
-    private func update(_ next: CounterBox, from previous: CounterBox?, animated: Bool, reversed: Bool, now: CFTimeInterval) {
+    private func update(_ next: CounterBox, animated: Bool, reversed: Bool, now: CFTimeInterval) {
         let old = current
-        guard let previous = previous, !old.isEmpty else {
-            for g in old { g.removeFromSuperlayer() }
+        guard !old.isEmpty else {
             current = next.segments.indices.map { make(next, $0) }
             return
         }
-        let m = CounterBox.match(old.map { $0.segment.text }, next.segments.map { $0.text })
-        let up = LoomCounterText.isNondecreasing(from: previous.segments, to: next.segments)
-        let direction: CGFloat = up != reversed ? 1 : -1
         let height = next.morphHeight
-        for i in m.removed { leave(old[i], direction: direction, height: height, animated: animated, to: nil, now: now) }
-        var result: [Glyph] = []
-        result.reserveCapacity(next.segments.count)
-        for (j, seg) in next.segments.enumerated() {
-            let pos = CounterLayer.position(next, j)
-            if let i = m.kept(j) {
-                let g = old[i]
-                g.segment = seg
+        let places = next.segments.enumerated().map { CounterRollPlan.Glyph(segment: $1, position: CounterLayer.position(next, $0)) }
+        let plan = CounterRollPlan(from: old.map { .init(segment: $0.segment, position: $0.position, animates: $0.rollEnd > now) },
+                                   leaving: outgoing.map { .init(segment: $0.segment, position: $0.position, animates: $0.animation(forKey: "opacity") != nil) },
+                                   to: places, animated: animated, reversed: reversed)
+        func replace(_ i: Int?, at position: CGPoint) {
+            if let i { leave(old[i], direction: plan.direction, height: height, animated: animated, to: position, now: now) }
+        }
+        for i in plan.removed { leave(old[i], direction: plan.direction, height: height, animated: animated, to: nil, now: now) }
+        current = zip(plan.steps, places).enumerated().map { j, entry in
+            let (step, place) = entry
+            let g: Glyph
+            switch step {
+            case let .keep(i):
+                g = old[i]
+                g.segment = place.segment
                 render(g, next, j)
-                move(g, to: pos, animated: animated)
-                result.append(g)
-                continue
-            }
-            let revive = animated ? outgoing.firstIndex(where: { $0.segment == seg && $0.position == pos && $0.animation(forKey: "opacity") != nil }) : nil
-            if let i = m.replaced(j) {
-                let g = old[i]
-                if revive == nil, animated, g.rollEnd > now {
-                    g.segment = seg
-                    render(g, next, j)
-                    move(g, to: pos, animated: true)
-                    result.append(g)
-                    continue
-                }
-                leave(g, direction: direction, height: height, animated: animated, to: pos, now: now)
-            }
-            guard animated else {
-                result.append(make(next, j))
-                continue
-            }
-            if let k = revive {
-                let g = outgoing.remove(at: k)
+                move(g, to: place.position, animated: animated)
+                return g
+            case let .revive(i, replaced):
+                replace(replaced, at: place.position)
+                g = outgoing.remove(at: i)
                 render(g, next, j)
-                animate(g, to: CATransform3DIdentity, opacity: 1, now: now)
-                g.rollEnd = now + CounterLayer.duration
-                result.append(g)
-                continue
+            case let .enter(replaced):
+                replace(replaced, at: place.position)
+                g = make(next, j)
+                guard animated else { return g }
+                (g.transform, g.opacity) = CounterLayer.morph(plan.direction, height: height)
             }
-            let g = make(next, j)
-            let (t, o) = CounterLayer.morph(direction, height: height)
-            g.transform = t
-            g.opacity = o
             animate(g, to: CATransform3DIdentity, opacity: 1, now: now)
             g.rollEnd = now + CounterLayer.duration
-            result.append(g)
+            return g
         }
-        current = result
     }
 
     private func make(_ box: CounterBox, _ i: Int) -> Glyph {
@@ -453,7 +346,8 @@ final class CounterLayer: LoomLayer {
         let (t, _) = CounterLayer.morph(-direction, height: height)
         animate(g, to: t, opacity: 0, now: now)
         outgoing.append(g)
-        scheduleSweep(g.leaveEnd + CounterLayer.sweepSlack)
+        let time = g.leaveEnd + CounterSweep.slack
+        if sweep.plan(at: time) { CounterSweeper.shared.add(self, at: time) }
     }
 
     private func animate(_ g: Glyph, to transform: CATransform3D, opacity: Float, now: CFTimeInterval) {
@@ -474,9 +368,9 @@ final class CounterLayer: LoomLayer {
         }
         let to = g.morphTo
         guard begin > 0 else { return from }
-        let t = (g.convertTime(now, from: nil) - begin) / duration
-        guard t < 1 else { return to }
-        let p = t <= 0 ? 0 : CGFloat(progress(t))
+        let elapsed = g.convertTime(now, from: nil) - begin
+        guard elapsed < duration else { return to }
+        let p = CGFloat(LoomCounterRoll.timing.progress(at: elapsed))
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * p }
         var m = from.0
         m.m11 = mix(from.0.m11, to.0.m11)
@@ -484,30 +378,6 @@ final class CounterLayer: LoomLayer {
         m.m41 = mix(from.0.m41, to.0.m41)
         m.m42 = mix(from.0.m42, to.0.m42)
         return (m, from.1 + (to.1 - from.1) * Float(p))
-    }
-
-    static func progress(_ x: Double) -> Double {
-        let x1 = 0.3, y1 = 0.0, x2 = 0.2, y2 = 1.0
-        func bx(_ t: Double) -> Double { ((1 - 3 * x2 + 3 * x1) * t + (3 * x2 - 6 * x1)) * t * t + 3 * x1 * t }
-        func by(_ t: Double) -> Double { ((1 - 3 * y2 + 3 * y1) * t + (3 * y2 - 6 * y1)) * t * t + 3 * y1 * t }
-        func dx(_ t: Double) -> Double { (3 * (1 - 3 * x2 + 3 * x1) * t + 2 * (3 * x2 - 6 * x1)) * t + 3 * x1 }
-        var t = x
-        for _ in 0..<8 {
-            let e = bx(t) - x
-            if abs(e) < 1e-7 { return by(t) }
-            let d = dx(t)
-            if abs(d) < 1e-6 { break }
-            t -= e / d
-        }
-        var lo = 0.0, hi = 1.0
-        t = x
-        for _ in 0..<40 {
-            let v = bx(t)
-            if abs(v - x) < 1e-7 { break }
-            if v < x { lo = t } else { hi = t }
-            t = (lo + hi) / 2
-        }
-        return by(t)
     }
 
     private static let transformTemplate = template("transform")

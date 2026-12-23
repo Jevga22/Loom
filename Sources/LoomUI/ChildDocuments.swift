@@ -30,11 +30,8 @@ public final class LoomChildDocument {
     }
 
     func makeView(parentTrust: LoomTrust, theme: LoomTheme, state: Value) -> LoomView {
-        let trust = min(self.trust, parentTrust)
-        var initial = initialState
-        if case let .record(fields) = state {
-            for (name, value) in fields { initial[name] = value }
-        }
+        let trust = LoomChildDocumentPolicy.trust(self.trust, parent: parentTrust)
+        let initial = LoomChildDocumentPolicy.initialState(initialState, state: state)
         let view: LoomView
         if var context {
             context.theme = theme
@@ -75,10 +72,10 @@ final class LoomChildDocumentControl: LoomHostProvider {
     }
 
     func update(_ element: Element, theme: LoomTheme, animated: Bool) {
-        if themeIdentity != theme.identity {
-            if themeIdentity != nil { child.theme = theme }
-            themeIdentity = theme.identity
+        if LoomChildDocumentPolicy.shouldApplyTheme(previous: themeIdentity, next: theme.identity) {
+            child.theme = theme
         }
+        themeIdentity = theme.identity
         write(element.style.embedState)
     }
 
@@ -86,12 +83,8 @@ final class LoomChildDocumentControl: LoomHostProvider {
         guard next != state else { return }
         let previous = state
         state = next
-        guard case let .record(fields) = next else { return }
-        let old: LoomRecord? = { if case let .record(r) = previous { return r } else { return nil } }()
-        var changed = false
-        for (name, value) in fields where old?[name] != value {
+        let changed = LoomChildDocumentPolicy.writeChanges(from: previous, to: next) { name, value in
             child.runtime.set(name, value)
-            changed = true
         }
         if changed { child.updateNow() }
     }
@@ -104,7 +97,9 @@ extension LoomView {
     }
 
     func childDocumentsChanged(from old: [String: LoomChildDocument]) {
-        if !childDocuments.isEmpty { renderer.nativeKinds.insert(.media) } else if media == nil { renderer.nativeKinds.remove(.media) }
+        if let register = LoomChildDocumentPolicy.mediaRegistration(hasDocuments: !childDocuments.isEmpty, hasFactory: media != nil) {
+            if register { renderer.nativeKinds.insert(.media) } else { renderer.nativeKinds.remove(.media) }
+        }
         textSystem.measureChildDocument = childDocuments.isEmpty ? nil : { [weak self] element, maxWidth in self?.measureChildDocument(element, maxWidth: maxWidth) }
         let changes = LoomChildDocumentChanges.compare(old, childDocuments)
         guard !changes.isEmpty else { return }
@@ -145,7 +140,7 @@ extension LoomView {
         }
         control.write(e.style.embedState)
         let child = control.child
-        let width = maxWidth.isFinite ? maxWidth : 10_000
+        let width = LoomChildDocumentPolicy.measurementWidth(maxWidth)
         return child.layoutEngine.size(child.runtime.root, CGSize(width: width, height: .infinity))
     }
 }
