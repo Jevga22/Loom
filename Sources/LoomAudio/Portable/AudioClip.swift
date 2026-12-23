@@ -230,7 +230,7 @@ public enum LoomAudioLibrary {
         pending[key] = [completion]
         buildQueue.async {
             let clip = make()
-            DispatchQueue.main.async {
+            LoomAudioTimers.shared.main {
                 if let clip { store(key, clip) }
                 let waiting = pending.removeValue(forKey: key) ?? []
                 for w in waiting { w(clip) }

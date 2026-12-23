@@ -3,7 +3,6 @@
 // drawable queue, so waiting for a drawable never delays the main thread. Usage:
 //   LoomGPUIDemo [seconds] [stats.json] [recording.mov] [scene index or -1]
 import AppKit
-import QuartzCore
 
 let arguments = CommandLine.arguments
 let duration = arguments.count > 1 ? Double(arguments[1]) ?? 12 : 12

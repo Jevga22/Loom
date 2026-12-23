@@ -92,8 +92,7 @@ final class KeyEntryLayer: LoomLayer, LoomKeyFieldLayer {
     let responder = LoomKeyEntryResponder()
     private(set) lazy var accessibilityEntry = LoomKeyEntryAccessibility(entry: self)
 
-    private(set) var text = ""
-    private(set) var selection = 0..<0
+    private var entry = LoomKeyEntry()
     private(set) var label = ""
     private(set) var spoken = ""
     private(set) var locked = false
@@ -109,18 +108,14 @@ final class KeyEntryLayer: LoomLayer, LoomKeyFieldLayer {
 
     var acceptsFocus: Bool { true }
     var isFocused: Bool { view?.window?.firstResponder === responder }
-
-    static func selection(_ value: Value) -> Range<Int> {
-        guard case let .list(items) = value, let first = items.first?.asInt else { return 0..<0 }
-        let last = items.count > 1 ? items[1].asInt ?? first : first
-        return min(first, last)..<max(first, last)
-    }
+    var text: String { entry.text }
+    var selection: Range<Int> { entry.selection }
+    var selectedText: String { entry.selected }
 
     func reset() {
         if isFocused { view?.window?.makeFirstResponder(nil) }
         if view?.keyEntryTracking === self { view?.keyEntryTracking = nil }
-        text = ""
-        selection = 0..<0
+        entry = LoomKeyEntry()
         label = ""
         spoken = ""
         locked = false
@@ -128,27 +123,21 @@ final class KeyEntryLayer: LoomLayer, LoomKeyFieldLayer {
 
     override func configure(_ e: Element, theme: LoomTheme) {
         let style = e.style
-        configure(text: style.text, selection: KeyEntryLayer.selection(style.markers), label: style.accessibilityLabel, spoken: style.accessibilityValue.asString ?? "", locked: style.disabled)
-    }
-
-    func configure(text: String, selection: Range<Int>, label: String, spoken: String, locked: Bool) {
-        let count = text.count
-        let clamped = min(max(0, selection.lowerBound), count)..<min(max(0, selection.upperBound), count)
-        let textChanged = text != self.text
-        let selectionChanged = clamped != self.selection
-        self.text = text
-        self.selection = clamped
-        self.label = label
-        self.spoken = spoken
-        self.locked = locked
+        let next = LoomKeyEntry(text: style.text, markers: style.markers)
+        let textChanged = next.text != text
+        let selectionChanged = next.selection != selection
+        entry = next
+        label = style.accessibilityLabel
+        spoken = style.accessibilityValue.asString ?? ""
+        locked = style.disabled
         guard isFocused else { return }
         if textChanged { NSAccessibility.post(element: accessibilityEntry, notification: .valueChanged) }
         if textChanged || selectionChanged { NSAccessibility.post(element: accessibilityEntry, notification: .selectedTextChanged) }
     }
 
-    private func send(_ fields: [String: Value]) {
+    private func send(_ record: Value) {
         guard let view, let e = owner else { return }
-        view.nativeChanged(e, .record(fields))
+        view.nativeChanged(e, record)
     }
 
     func submit() {
@@ -157,24 +146,17 @@ final class KeyEntryLayer: LoomLayer, LoomKeyFieldLayer {
     }
 
     func becameFocused() -> Bool {
-        send(["kind": .string("focus"), "focused": .bool(true)])
+        send(LoomKeyEntry.focus(true))
         return true
     }
 
     func resignedFocus() {
-        send(["kind": .string("focus"), "focused": .bool(false)])
+        send(LoomKeyEntry.focus(false))
     }
 
     func pointer(_ kind: String, _ event: NSEvent, at point: CGPoint, wasFocused: Bool) {
         guard !locked else { return }
-        send([
-            "kind": .string(kind),
-            "x": .double(Double(point.x)),
-            "y": .double(Double(point.y)),
-            "clicks": .int(event.clickCount),
-            "shift": .bool(event.modifierFlags.contains(.shift)),
-            "wasFocused": .bool(wasFocused),
-        ])
+        send(LoomKeyEntry.pointer(kind, at: point, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift), wasFocused: wasFocused))
     }
 
     func keyDown(_ event: NSEvent) -> Bool {
@@ -184,7 +166,7 @@ final class KeyEntryLayer: LoomLayer, LoomKeyFieldLayer {
         }
         guard !locked, !isBusy else { return true }
         if event.keyCode == 115 || event.keyCode == 119 {
-            command(event.keyCode == 115 ? "home" : "end", shift: event.modifierFlags.contains(.shift))
+            send(LoomKeyEntry.command(event.keyCode == 115 ? "home" : "end", shift: event.modifierFlags.contains(.shift)))
             return true
         }
         responder.interpretKeyEvents([event])
@@ -194,81 +176,19 @@ final class KeyEntryLayer: LoomLayer, LoomKeyFieldLayer {
     func insert(_ insertString: Any) {
         let string = (insertString as? NSAttributedString)?.string ?? (insertString as? String) ?? ""
         guard !string.isEmpty, !locked else { return }
-        send(["kind": .string("insert"), "text": .string(string)])
+        send(LoomKeyEntry.text("insert", string))
     }
-
-    static let commands: [String: (name: String, shift: Bool)] = [
-        "deleteBackward:": ("deleteBackward", false),
-        "deleteBackwardByDecomposingPreviousCharacter:": ("deleteBackward", false),
-        "deleteForward:": ("deleteForward", false),
-        "deleteWordBackward:": ("deleteToStart", false),
-        "deleteToBeginningOfLine:": ("deleteToStart", false),
-        "deleteToBeginningOfParagraph:": ("deleteToStart", false),
-        "deleteWordForward:": ("deleteToEnd", false),
-        "deleteToEndOfLine:": ("deleteToEnd", false),
-        "deleteToEndOfParagraph:": ("deleteToEnd", false),
-        "moveLeft:": ("left", false),
-        "moveBackward:": ("left", false),
-        "moveRight:": ("right", false),
-        "moveForward:": ("right", false),
-        "moveLeftAndModifySelection:": ("left", true),
-        "moveBackwardAndModifySelection:": ("left", true),
-        "moveRightAndModifySelection:": ("right", true),
-        "moveForwardAndModifySelection:": ("right", true),
-        "moveUp:": ("home", false),
-        "moveWordLeft:": ("home", false),
-        "moveWordBackward:": ("home", false),
-        "moveToBeginningOfLine:": ("home", false),
-        "moveToLeftEndOfLine:": ("home", false),
-        "moveToBeginningOfParagraph:": ("home", false),
-        "moveToBeginningOfDocument:": ("home", false),
-        "scrollToBeginningOfDocument:": ("home", false),
-        "moveUpAndModifySelection:": ("home", true),
-        "moveWordLeftAndModifySelection:": ("home", true),
-        "moveWordBackwardAndModifySelection:": ("home", true),
-        "moveToBeginningOfLineAndModifySelection:": ("home", true),
-        "moveToLeftEndOfLineAndModifySelection:": ("home", true),
-        "moveParagraphBackwardAndModifySelection:": ("home", true),
-        "moveToBeginningOfDocumentAndModifySelection:": ("home", true),
-        "moveDown:": ("end", false),
-        "moveWordRight:": ("end", false),
-        "moveWordForward:": ("end", false),
-        "moveToEndOfLine:": ("end", false),
-        "moveToRightEndOfLine:": ("end", false),
-        "moveToEndOfParagraph:": ("end", false),
-        "moveToEndOfDocument:": ("end", false),
-        "scrollToEndOfDocument:": ("end", false),
-        "moveDownAndModifySelection:": ("end", true),
-        "moveWordRightAndModifySelection:": ("end", true),
-        "moveWordForwardAndModifySelection:": ("end", true),
-        "moveToEndOfLineAndModifySelection:": ("end", true),
-        "moveToRightEndOfLineAndModifySelection:": ("end", true),
-        "moveParagraphForwardAndModifySelection:": ("end", true),
-        "moveToEndOfDocumentAndModifySelection:": ("end", true),
-    ]
 
     func perform(_ selector: Selector) -> Bool {
-        let name = NSStringFromSelector(selector)
-        switch name {
-        case "insertNewline:", "insertLineBreak:", "insertNewlineIgnoringFieldEditor:":
-            submit()
-        case "insertTab:", "insertTabIgnoringFieldEditor:":
-            moveFocus(forward: true)
-        case "insertBacktab:":
-            moveFocus(forward: false)
-        case "selectAll:":
-            selectAll()
-        case "cancelOperation:":
-            return false
-        default:
-            guard let command = KeyEntryLayer.commands[name], !locked else { return true }
-            self.command(command.name, shift: command.shift)
+        switch LoomKeyEntry.action(for: NSStringFromSelector(selector)) {
+        case .submit: submit()
+        case let .moveFocus(forward): moveFocus(forward: forward)
+        case .selectAll: selectAll()
+        case .pass: return false
+        case let .command(name, shift): if !locked { send(LoomKeyEntry.command(name, shift: shift)) }
+        case .ignore: break
         }
         return true
-    }
-
-    private func command(_ name: String, shift: Bool) {
-        send(["kind": .string("command"), "name": .string(name), "shift": .bool(shift)])
     }
 
     private func moveFocus(forward: Bool) {
@@ -277,13 +197,7 @@ final class KeyEntryLayer: LoomLayer, LoomKeyFieldLayer {
 
     func selectAll() {
         guard !locked else { return }
-        command("selectAll", shift: false)
-    }
-
-    var selectedText: String {
-        let characters = Array(text)
-        guard selection.lowerBound < selection.upperBound, selection.upperBound <= characters.count else { return "" }
-        return String(characters[selection])
+        send(LoomKeyEntry.command("selectAll"))
     }
 
     func copySelection() {
@@ -296,12 +210,12 @@ final class KeyEntryLayer: LoomLayer, LoomKeyFieldLayer {
     func cutSelection() {
         guard !locked, !isBusy, !selectedText.isEmpty else { return }
         copySelection()
-        command("cut", shift: false)
+        send(LoomKeyEntry.command("cut"))
     }
 
     func pasteText() {
         guard !locked, !isBusy, let string = NSPasteboard.general.string(forType: .string) else { return }
-        send(["kind": .string("paste"), "text": .string(string)])
+        send(LoomKeyEntry.text("paste", string))
     }
 
     func validate(_ action: Selector?) -> Bool {
@@ -316,37 +230,19 @@ final class KeyEntryLayer: LoomLayer, LoomKeyFieldLayer {
 
     func setText(_ string: String) {
         guard !locked else { return }
-        send(["kind": .string("set"), "text": .string(string)])
+        send(LoomKeyEntry.text("set", string))
     }
 
     func select(_ range: NSRange) {
         guard !locked else { return }
-        let characters = characterRange(range)
-        send(["kind": .string("select"), "start": .int(characters.lowerBound), "end": .int(characters.upperBound)])
+        send(LoomKeyEntry.select(entry.characterRange(range)))
     }
 
     var screenFrame: CGRect {
         view?.screenRect(bounds, in: self) ?? .zero
     }
 
-    func utf16Range(_ range: Range<Int>) -> NSRange {
-        let characters = Array(text)
-        let start = String(characters[0..<min(range.lowerBound, characters.count)]).utf16.count
-        let length = String(characters[min(range.lowerBound, characters.count)..<min(range.upperBound, characters.count)]).utf16.count
-        return NSRange(location: start, length: length)
-    }
-
-    func characterRange(_ range: NSRange) -> Range<Int> {
-        let utf16 = text.utf16
-        let lower = min(max(0, range.location), utf16.count)
-        let upper = min(max(lower, range.location + range.length), utf16.count)
-        guard let start = utf16.index(utf16.startIndex, offsetBy: lower, limitedBy: utf16.endIndex),
-              let end = utf16.index(utf16.startIndex, offsetBy: upper, limitedBy: utf16.endIndex) else { return 0..<0 }
-        let from = text.distance(from: text.startIndex, to: start.samePosition(in: text) ?? text.startIndex)
-        let to = text.distance(from: text.startIndex, to: end.samePosition(in: text) ?? text.endIndex)
-        return from..<max(from, to)
-    }
-
+    var selectedRange: NSRange { entry.utf16Range(selection) }
 }
 
 final class LoomKeyEntryAccessibility: NSAccessibilityElement {
@@ -377,7 +273,7 @@ final class LoomKeyEntryAccessibility: NSAccessibilityElement {
     override func isAccessibilityFocused() -> Bool { entry?.isFocused ?? false }
     override func accessibilityNumberOfCharacters() -> Int { text.utf16.count }
     override func accessibilityInsertionPointLineNumber() -> Int { 0 }
-    override func accessibilitySelectedTextRange() -> NSRange { entry.map { $0.utf16Range($0.selection) } ?? NSRange(location: 0, length: 0) }
+    override func accessibilitySelectedTextRange() -> NSRange { entry?.selectedRange ?? NSRange(location: 0, length: 0) }
     override func accessibilitySelectedText() -> String? { entry?.selectedText }
     override func accessibilityVisibleCharacterRange() -> NSRange { NSRange(location: 0, length: text.utf16.count) }
     override func accessibilityString(for range: NSRange) -> String? { (text as NSString).substring(with: NSIntersectionRange(range, NSRange(location: 0, length: text.utf16.count))) }

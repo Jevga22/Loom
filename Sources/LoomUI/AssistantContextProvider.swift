@@ -1,5 +1,4 @@
 import AppKit
-import ObjectiveC
 
 public enum AssistantContextZone: String, Equatable, Hashable, CaseIterable {
     case editor

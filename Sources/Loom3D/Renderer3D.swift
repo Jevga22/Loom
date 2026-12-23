@@ -10,6 +10,13 @@ struct TerrainBaseVertices {
     let offset: UInt32
 }
 
+extension ModelTexture3D {
+    var gpu: MTLTexture? {
+        get { gpuStorage as? MTLTexture }
+        set { gpuStorage = newValue }
+    }
+}
+
 final class GPUMesh {
     let vertices: MTLBuffer
     let indices: MTLBuffer
@@ -56,12 +63,6 @@ final class GPUSkinnedMesh {
         indices = i
         indexCount = submesh.indices.count
     }
-}
-
-final class GPUModelTexture {
-    let texture: MTLTexture
-
-    init(_ texture: MTLTexture) { self.texture = texture }
 }
 
 final class DrawableRelay3D {
@@ -634,7 +635,7 @@ final class Metal3D {
     }
 
     func gpu(_ t: ModelTexture3D) -> MTLTexture? {
-        if let g = t.gpu { return g.texture }
+        if let g = t.gpu { return g }
         guard t.width > 0, t.height > 0, t.width <= Int.max / 4 / t.height,
               t.pixels.count == t.width * t.height * 4 else { return nil }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: t.width, height: t.height, mipmapped: false)
@@ -645,7 +646,7 @@ final class Metal3D {
             guard let ptr = raw.baseAddress else { return }
             tex.replace(region: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0, withBytes: ptr, bytesPerRow: t.width * 4)
         }
-        t.gpu = GPUModelTexture(tex)
+        t.gpu = tex
         return tex
     }
 

@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
-desktop = ["dep:clipboard-win", "dep:display-info", "dep:futures", "dep:gpui_platform", "dep:icu_segmenter", "dep:image", "dep:log", "dep:loom_media", "dep:serde", "dep:wayland-client", "dep:wayland-protocols", "dep:windows", "dep:winsafe", "dep:x11rb", "dep:zbus"]
+desktop = ["dep:clipboard-win", "dep:cpal", "dep:display-info", "dep:futures", "dep:gpui_platform", "dep:icu_segmenter", "dep:image", "dep:log", "dep:loom_media", "dep:serde", "dep:wayland-client", "dep:wayland-protocols", "dep:windows", "dep:winsafe", "dep:x11rb", "dep:zbus"]
 demo = []
 capture = ["desktop", "dep:image", "gpui/test-support", "gpui_platform/headless-renderer", "gpui_platform/test-support", "gpui_platform/text-system"]
 
@@ -17,6 +17,9 @@ icu_segmenter = { version = "2.3", default-features = false, features = ["compil
 image = { version = "0.25", default-features = false, features = ["ico", "png"], optional = true }
 loom_media = { path = "../media", optional = true }
 safer-ffi = { version = "0.1", default-features = false, features = ["std"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+cpal = { version = "0.16", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 serde = { version = "1", optional = true }

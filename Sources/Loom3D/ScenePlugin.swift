@@ -1284,7 +1284,7 @@ public final class LoomScenePlugin: LoomViewPlugin {
                 }
                 for t in a.textures {
                     textureCPU += t.pixels.count
-                    if let g = t.gpu?.texture { textureGPU += g.allocatedSize; bytes += g.allocatedSize }
+                    if let g = t.gpu { textureGPU += g.allocatedSize; bytes += g.allocatedSize }
                 }
                 modelGPU += bytes
                 perAsset.append((a.id, bytes))

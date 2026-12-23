@@ -1,4 +1,6 @@
 mod access;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod audio;
 #[cfg(target_os = "windows")]
 mod appearance;
 #[cfg(target_os = "windows")]

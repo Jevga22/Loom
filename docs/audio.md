@@ -5,7 +5,7 @@ Read it when a document plays sound, when you tune voices or spatial audio, or w
 
 Related pages: [Game core](game-core.md) (game loop and pause), [Loom3D](loom3d.md) (the camera as listener), [Security model](security.md) (trust levels).
 
-`LoomAudio` is a SwiftPM target in this package built on `AVAudioEngine`. The code in `Sources/LoomAudio/Portable` uses no Apple framework and is the whole target on Linux and Windows: clips and their cache, the built-in synthesiser, the pan and attenuation of positional voices, and the parsing of `.audio(...)` with its trust limits and volume overrides. `LoomAudioPayload` is the PCM payload format that untrusted audio is decoded into; it depends only on the bounds-checked byte readers of the dependency-free `LoomWireBytes` module. The host installs `LoomAudio` once with `LoomAudio.install()`, next to `Loom2D.install()` and `Loom3D.install()`.
+`LoomAudio` is a SwiftPM target in this package. It plays through `AVAudioEngine` on macOS and through its own mixer on Linux and Windows (see [Linux and Windows](#linux-and-windows)). The code in `Sources/LoomAudio/Portable` uses no Apple framework and is the whole target on Linux and Windows: sessions, voices, music and the mixer, clips and their cache, the built-in synthesiser, the pan and attenuation of positional voices, and the parsing of `.audio(...)` with its trust limits and volume overrides. `LoomAudioPayload` is the PCM payload format that untrusted audio is decoded into; it depends only on the bounds-checked byte readers of the dependency-free `LoomWireBytes` module. The host installs `LoomAudio` once with `LoomAudio.install()`, next to `Loom2D.install()` and `Loom3D.install()`.
 
 ## Syntax
 
@@ -41,6 +41,16 @@ on key(code, down) { if code == "space" && down { audio.play("builtin:jump", 0.8
 - Positional sound: in 2D views (`Physics`, ordinary views) the listener is the `listener:` element or the view's centre; a voice is panned by its horizontal offset and attenuated with a smoothstep curve to `range` (the view's larger side by default). In `Scene3D` the listener is the camera (its eye, forward and up), or the `listener:` node, and voices use the environment node's 3D position with inverse-distance rolloff (`spatial: .hrtf` switches to HRTF rendering).
 - Pause: `.audio(paused: true)`, `audio.pause()`, a paused `Physics` / `Scene3D`, and the view being hidden or off screen all pause the session's players; one-shot end times and fades are shifted so they resume where they were. The engine stops itself 4 s after no session needs it (idle, paused and closed sessions do not) and restarts on demand or after a configuration change (a device switch). Loops and music that cannot start yet, because the output does not render or the engine cannot run, stay wanted and are retried every second; one-shots are dropped after 2 s. `audio.stop`, `audio.stopAll`, `audio.set` and a newer `audio.start` of the same key also apply to a sound that is still loading.
 - `LoomAudio.muted` silences every session (the editor and screenshot tools set it).
+
+## Linux and Windows
+
+The portable build has the same session, voices, music, limits and plugin. `LoomAudioDriver`, `LoomAudioGraph` and `LoomAudioPlayer` are the boundary to the output: `AudioNodes.swift` implements them with `AVAudioEngine`, `AudioMixer.swift` in plain Swift.
+
+- `LoomAudioMixer` mixes every session into interleaved 48 kHz stereo Float32, resamples clips with cubic interpolation and ramps gains over 256 frames so that changes don't click.
+- A host sets `LoomAudioMixer.makeDevice` to a `LoomAudioDevice` and calls `render(into:)` from the device's own thread, not from a real-time callback, because the mixer takes a lock. It calls `deviceLost()` on the main thread when the output goes away.
+- `LoomAudioTimers.shared` supplies timers and main-thread calls. Replace it when the host does not run the main dispatch queue.
+- The view implements `LoomAudioHost`, owns a `LoomAudioPlugin` and calls `didRender()` after each layout. LoomDesktop does this in `DocumentAudio.swift` and plays through `cpal`.
+- Differences from macOS: `spatial: .hrtf` uses the same panning as `.panning`, and pitch is limited only by the session.
 
 ## Limits
 
@@ -85,7 +95,8 @@ At runtime the package's payloads are the view's `sounds` (`LoomAudioAssetSource
 
 - `swift test --filter LoomAudioPayloadTests`: portable WAVE import, format and sample validation, and budget boundaries.
 - `swift test --filter LoomTests.Audio`: the portable part on macOS, Linux and Windows: clip validation and reads, the cache (scopes, budgets, eviction order, shared loads), placement, configuration parsing and the built-in sounds.
-- `swift test --filter LoomAudioTests` at the repository root: payload format and fuzzing, the engine in offline manual rendering (voices, limits, stealing, pan, pitch, 3D attenuation, crossfades, pause and hide, allocation-free updates, sessions created while the engine runs), the plugin (emitters, triggers, trust, listener, pause with the game loop), the compiler and the gallery pages.
+- `swift test --filter LoomAudioMixerTests`: the portable mixer rendered offline.
+- `swift test --filter LoomAudioTests` at the repository root on macOS: payload format and fuzzing, the engine in offline manual rendering (voices, limits, stealing, pan, pitch, 3D attenuation, crossfades, pause and hide, allocation-free updates, sessions created while the engine runs), the plugin (emitters, triggers, trust, listener, pause with the game loop), the compiler and the gallery pages.
 - `swift run -c release loomaudiobench` at the repository root renders an offline engine with N voices and reports the per-frame `update()` cost, the render cost and steady-state allocations.
 - Demo gallery ([tools/demo.md](tools/demo.md)), Audio section: **Sound effects**, **Music and crossfades**, **Positional sound in 2D**, **Positional sound in 3D**, **Pause with the game**.
 

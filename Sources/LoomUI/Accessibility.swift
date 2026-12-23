@@ -506,30 +506,21 @@ extension LoomView {
             let i = LoomSegmentSelection.exactIndex(of: e.style.value, count: titles.count)
             return LoomAccessibilityInfo(role: role, label: explicitLabel, value: i.map { titles[$0] }, help: explicitHelp, enabled: enabled)
         case .chart:
-            let opts = ChartOptions.parse(e.style.chartOptions)
-            let label = !explicitLabel.isEmpty ? explicitLabel : (!opts.title.isEmpty ? opts.title : "Chart")
-            let value: String
-            if !opts.error.isEmpty {
-                value = opts.error
-            } else if opts.loading {
-                value = "Loading"
-            } else if let l = e.renderObject as? ChartLayer {
-                value = "\(l.effectiveType.rawValue), \(l.data.series.count) series"
-            } else {
-                value = ChartType.parse(e.style.chartType).rawValue
-            }
-            return LoomAccessibilityInfo(role: role, label: label, value: value, help: explicitHelp, enabled: enabled)
+            let layer = e.renderObject as? ChartLayer
+            let chart = ChartAccessibility(options: ChartOptions.parse(e.style.chartOptions), type: layer?.effectiveType ?? ChartType.parse(e.style.chartType),
+                                           seriesCount: layer?.data.series.count)
+            return LoomAccessibilityInfo(role: role, label: explicitLabel.isEmpty ? chart.label : explicitLabel, value: chart.value, help: explicitHelp, enabled: enabled)
         case .chartPreview:
-            let r = (e.renderObject as? ChartPreviewLayer)?.range ?? ChartRange.parse(e.style.chartRange)
-            let lo = Int((r.lowerBound * 100).rounded())
-            let hi = Int((r.upperBound * 100).rounded())
-            return LoomAccessibilityInfo(role: role, label: explicitLabel.isEmpty ? "Chart range" : explicitLabel, value: "\(lo)%–\(hi)%", help: explicitHelp, enabled: enabled)
+            let preview = ChartAccessibility(range: (e.renderObject as? ChartPreviewLayer)?.range ?? ChartRange.parse(e.style.chartRange))
+            return LoomAccessibilityInfo(role: role, label: explicitLabel.isEmpty ? preview.label : explicitLabel, value: preview.value, help: explicitHelp, enabled: enabled)
         case .chartLegend:
-            let l = e.renderObject as? ChartLegendLayer
-            let active = l.map { layer in
-                layer.series.enumerated().compactMap { i, s in (i < layer.visibleMask.count && layer.visibleMask[i]) ? s.name : nil }.joined(separator: ", ")
-            } ?? ChartLegendLayout.titles(from: e.style.series).joined(separator: ", ")
-            return LoomAccessibilityInfo(role: role, label: explicitLabel.isEmpty ? "Chart series" : explicitLabel, value: active, help: explicitHelp, enabled: enabled)
+            let legend: ChartAccessibility
+            if let layer = e.renderObject as? ChartLegendLayer {
+                legend = ChartAccessibility(series: layer.series, visible: layer.visibleMask)
+            } else {
+                legend = ChartAccessibility(names: ChartLegendLayout.titles(from: e.style.series))
+            }
+            return LoomAccessibilityInfo(role: role, label: explicitLabel.isEmpty ? legend.label : explicitLabel, value: legend.value, help: explicitHelp, enabled: enabled)
         default:
             break
         }
@@ -754,37 +745,15 @@ extension LoomView {
                     })
                 }
             }
-            return [
-                NSAccessibilityCustomAction(name: "Shorter Period", handler: { [weak self, weak e] in
+            return ChartAccessibility.Period.allCases.map { period in
+                NSAccessibilityCustomAction(name: period.name, handler: { [weak self, weak e] in
                     guard let self, let e, let l = e.renderObject as? ChartPreviewLayer else { return false }
-                    let r = l.range
-                    let span = max(l.options.minRange, (r.upperBound - r.lowerBound) * 0.7)
-                    let mid = (r.lowerBound + r.upperBound) * 0.5
-                    let lo = max(0, min(1 - span, mid - span * 0.5))
-                    let next = lo...(lo + span)
+                    let next = period.range(from: l.range, minRange: l.options.minRange)
                     l.setInteractiveRange(next)
                     self.applyChartRange(e, next)
                     return true
-                }),
-                NSAccessibilityCustomAction(name: "Longer Period", handler: { [weak self, weak e] in
-                    guard let self, let e, let l = e.renderObject as? ChartPreviewLayer else { return false }
-                    let r = l.range
-                    let span = min(1, (r.upperBound - r.lowerBound) / 0.7)
-                    let mid = (r.lowerBound + r.upperBound) * 0.5
-                    let lo = max(0, min(1 - span, mid - span * 0.5))
-                    let next = lo...(lo + span)
-                    l.setInteractiveRange(next)
-                    self.applyChartRange(e, next)
-                    return true
-                }),
-                NSAccessibilityCustomAction(name: "Reset Range", handler: { [weak self, weak e] in
-                    guard let self, let e, let l = e.renderObject as? ChartPreviewLayer else { return false }
-                    let next = 0.0...1.0
-                    l.setInteractiveRange(next)
-                    self.applyChartRange(e, next)
-                    return true
-                }),
-            ]
+                })
+            }
         }
         if e.kind == .chartLegend, let l = e.renderObject as? ChartLegendLayer {
             return l.series.enumerated().map { idx, s in

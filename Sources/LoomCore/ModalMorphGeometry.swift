@@ -36,6 +36,22 @@ public enum LoomModalMorphGeometry {
         return true
     }
 
+    public static func largestCornerRadius<Layer>(
+        in layer: Layer,
+        smallestSide: CGFloat,
+        cornerRadius: (Layer) -> CGFloat,
+        boundsSize: (Layer) -> CGSize,
+        sublayers: (Layer) -> [Layer]
+    ) -> CGFloat {
+        var radius = cornerRadius(layer)
+        for sub in sublayers(layer) {
+            let size = boundsSize(sub)
+            guard min(size.width, size.height) >= smallestSide else { continue }
+            radius = max(radius, largestCornerRadius(in: sub, smallestSide: smallestSide, cornerRadius: cornerRadius, boundsSize: boundsSize, sublayers: sublayers))
+        }
+        return radius
+    }
+
     public static func controlShape<Node, Corners>(
         root: Node,
         allCorners: Corners,

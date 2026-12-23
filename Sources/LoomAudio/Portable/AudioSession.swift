@@ -1,277 +1,7 @@
-import AVFoundation
+import Foundation
 import LoomCore
-import LoomUI
 import LoomSIMD
-
-struct LoomAudioInputs {
-    private var free: [AVAudioNodeBus]
-    private var count: Int
-
-    init(count: Int) {
-        free = Array(0..<count)
-        self.count = count
-    }
-
-    var isFull: Bool { free.isEmpty }
-
-    mutating func takeHighest() -> AVAudioNodeBus {
-        if free.isEmpty {
-            free = Array(count..<count * 2)
-            count *= 2
-        }
-        return free.removeLast()
-    }
-
-    mutating func giveBack(_ bus: AVAudioNodeBus) {
-        free.append(bus)
-    }
-}
-
-public final class LoomAudioEngine {
-    public static let sampleRate = LoomAudioClip.outputRate
-    static let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
-    static let monoFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
-
-    public static var shared = LoomAudioEngine(offline: false)
-
-    public let engine = AVAudioEngine()
-    public let offline: Bool
-    public private(set) var renderedFrames: Int = 0
-    public private(set) var starts = 0
-    public var idleStopSeconds = 4.0
-    private struct Member { weak var session: LoomAudioSession? }
-    private var members: [ObjectIdentifier: Member] = [:]
-    var sessionCount: Int { members.count }
-    private var idleTimer: DispatchSourceTimer?
-    private var observer: NSObjectProtocol?
-    private var renderBuffer: AVAudioPCMBuffer?
-    var failed = false
-    private var mainInputs = LoomAudioInputs(count: LoomAudioEngine.mainInputCount)
-    private var serviced: [ObjectIdentifier: () -> Void] = [:]
-    private var renderBaseline: UInt64?
-    private struct PendingStart {
-        let player: AVAudioPlayerNode
-        let persists: Bool
-        let began: Double
-        let wanted: () -> Bool
-    }
-    private var pendingStarts: [PendingStart] = []
-    private var startPoll: DispatchSourceTimer?
-    private var pollsSlowly = false
-    private var restarted = 0.0
-    public private(set) var droppedStarts = 0
-    static let mainInputCount = 32
-    static let offlineChunk = 1024
-    static let renderStallSeconds = 0.25
-    static let startWaitSeconds = 2.0
-    static let startRetrySeconds = 1.0
-
-    func join(_ session: LoomAudioSession) {
-        members[ObjectIdentifier(session)] = Member(session: session)
-    }
-
-    func leave(_ session: LoomAudioSession) {
-        members[ObjectIdentifier(session)] = nil
-        noteIdle()
-    }
-
-    private var isNeeded: Bool { members.values.contains { $0.session?.needsOutput == true } }
-
-    func addService(_ owner: AnyObject, _ service: @escaping () -> Void) {
-        guard offline else { return }
-        serviced[ObjectIdentifier(owner)] = service
-    }
-
-    func removeService(_ owner: AnyObject) {
-        serviced[ObjectIdentifier(owner)] = nil
-    }
-
-    private func serviceStreams() {
-        for service in serviced.values { service() }
-    }
-
-    func connectToMain(_ mixer: AVAudioMixerNode) -> AVAudioNodeBus {
-        let growsWhileRendering = mainInputs.isFull && !offline && engine.isRunning
-        if growsWhileRendering { engine.pause() }
-        let bus = mainInputs.takeHighest()
-        engine.connect(mixer, to: engine.mainMixerNode, fromBus: 0, toBus: bus, format: Self.stereoFormat)
-        if growsWhileRendering { ensureRunning() }
-        return bus
-    }
-
-    func releaseMainBus(_ bus: AVAudioNodeBus) {
-        mainInputs.giveBack(bus)
-    }
-
-    public init(offline: Bool) {
-        self.offline = offline
-        if offline {
-            do {
-                try engine.enableManualRenderingMode(.offline, format: Self.stereoFormat, maximumFrameCount: 4096)
-            } catch {
-                failed = true
-            }
-        }
-        _ = engine.mainMixerNode
-        if !offline {
-            observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-                self?.reconfigure()
-            }
-        }
-    }
-
-    deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        idleTimer?.cancel()
-        startPoll?.cancel()
-        engine.stop()
-    }
-
-    public var now: Double {
-        offline ? Double(renderedFrames) / Self.sampleRate : LoomTraceClock.uptime()
-    }
-
-    public var isRunning: Bool { engine.isRunning }
-
-    @discardableResult
-    func ensureRunning() -> Bool {
-        idleTimer?.cancel()
-        idleTimer = nil
-        if engine.isRunning { return true }
-        guard !failed else { return false }
-        engine.prepare()
-        do {
-            try engine.start()
-            starts += 1
-            renderBaseline = engine.outputNode.lastRenderTime.flatMap { $0.isHostTimeValid ? $0.hostTime : nil }
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    func outputIsRendering() -> Bool {
-        guard engine.isRunning, let time = engine.outputNode.lastRenderTime, time.isHostTimeValid, time.hostTime != renderBaseline else {
-            return false
-        }
-        renderBaseline = nil
-        return AVAudioTime.seconds(forHostTime: mach_absolute_time()) - AVAudioTime.seconds(forHostTime: time.hostTime) < Self.renderStallSeconds
-    }
-
-    func start(_ player: AVAudioPlayerNode, persists: Bool, wanted: @escaping () -> Bool) {
-        if offline || (pendingStarts.isEmpty && outputIsRendering()) {
-            player.play()
-            return
-        }
-        pendingStarts.append(PendingStart(player: player, persists: persists, began: LoomTraceClock.uptime(), wanted: wanted))
-        pollStarts(slowly: false)
-    }
-
-    private func pollStarts(slowly: Bool) {
-        guard startPoll == nil || pollsSlowly != slowly else { return }
-        startPoll?.cancel()
-        pollsSlowly = slowly
-        let interval = slowly ? Self.startRetrySeconds : 0.004
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + interval, repeating: interval)
-        timer.setEventHandler { [weak self] in self?.servicePendingStarts() }
-        startPoll = timer
-        timer.resume()
-    }
-
-    private func servicePendingStarts() {
-        pendingStarts.removeAll { $0.player.engine !== engine || !$0.wanted() }
-        if outputIsRendering() {
-            let ready = pendingStarts
-            pendingStarts.removeAll()
-            for start in ready where start.wanted() { start.player.play() }
-        }
-        let now = LoomTraceClock.uptime(), stopped = !engine.isRunning
-        let waiting = pendingStarts.count
-        pendingStarts.removeAll { !$0.persists && (stopped || now - $0.began > Self.startWaitSeconds) }
-        droppedStarts += waiting - pendingStarts.count
-        guard !pendingStarts.isEmpty else {
-            startPoll?.cancel()
-            startPoll = nil
-            return
-        }
-        if stopped, ensureRunning() { restarted = now }
-        let latest = pendingStarts.reduce(restarted) { max($0, $1.began) }
-        pollStarts(slowly: !engine.isRunning || now - latest > Self.startWaitSeconds)
-    }
-
-    func noteIdle() {
-        guard !offline, engine.isRunning, idleTimer == nil, !isNeeded else { return }
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + idleStopSeconds)
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.idleTimer = nil
-            if !self.isNeeded { self.engine.pause() }
-        }
-        idleTimer = timer
-        timer.resume()
-    }
-
-    func noteBusy() {
-        idleTimer?.cancel()
-        idleTimer = nil
-    }
-
-    func reconfigure() {
-        let current = engine.isRunning ? starts : .max
-        if isNeeded { ensureRunning() }
-        for member in members.values { member.session?.restartSounds(startedBefore: current) }
-    }
-
-    @discardableResult
-    public func pump(frames: Int) -> Bool {
-        guard offline, !failed else { return false }
-        if !engine.isRunning {
-            engine.prepare()
-            guard (try? engine.start()) != nil else { return false }
-        }
-        let chunk = renderBuffer ?? AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: engine.manualRenderingMaximumFrameCount)!
-        renderBuffer = chunk
-        var done = 0
-        while done < frames {
-            let n = min(Int(engine.manualRenderingMaximumFrameCount), Self.offlineChunk, frames - done)
-            guard (try? engine.renderOffline(AVAudioFrameCount(n), to: chunk)) == .success, chunk.frameLength > 0 else { return false }
-            done += Int(chunk.frameLength)
-            renderedFrames += Int(chunk.frameLength)
-            serviceStreams()
-        }
-        return true
-    }
-
-    public func render(frames: Int) -> AVAudioPCMBuffer? {
-        guard offline, !failed else { return nil }
-        if !engine.isRunning {
-            engine.prepare()
-            guard (try? engine.start()) != nil else { return nil }
-        }
-        let capacity = engine.manualRenderingMaximumFrameCount
-        let out = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: AVAudioFrameCount(frames))!
-        let chunk = renderBuffer ?? AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: capacity)!
-        renderBuffer = chunk
-        var done = 0
-        while done < frames {
-            let n = min(Int(capacity), Self.offlineChunk, frames - done)
-            guard (try? engine.renderOffline(AVAudioFrameCount(n), to: chunk)) == .success else { return nil }
-            let got = Int(chunk.frameLength)
-            for c in 0..<Int(out.format.channelCount) {
-                let src = chunk.floatChannelData![c], dst = out.floatChannelData![c]
-                for i in 0..<got { dst[done + i] = src[i] }
-            }
-            done += got
-            renderedFrames += got
-            serviceStreams()
-            if got == 0 { break }
-        }
-        out.frameLength = AVAudioFrameCount(done)
-        return out
-    }
-}
+import LoomUI
 
 public struct LoomAudioStats {
     public var plays = 0
@@ -286,8 +16,7 @@ public struct LoomAudioStats {
 }
 
 final class LoomAudioVoice {
-    let player = AVAudioPlayerNode()
-    let stream: LoomAudioStream
+    let player: LoomAudioPlayer
     let spatial: Bool
     var is3D = false
     var active = false
@@ -316,14 +45,14 @@ final class LoomAudioVoice {
     var startRequest = 0
     var engineStart = 0
 
-    init(spatial: Bool, format: AVAudioFormat, offline: Bool) {
+    init(spatial: Bool, player: LoomAudioPlayer) {
         self.spatial = spatial
-        stream = LoomAudioStream(player: player, format: format, offline: offline)
+        self.player = player
     }
 
     func halt() {
         startRequest += 1
-        stream.stop()
+        player.stop()
     }
 }
 
@@ -348,10 +77,7 @@ public final class LoomAudioSession {
     private(set) var userPaused = false
     private(set) var gamePaused = false
     private(set) var hidden = false
-    let mixer = AVAudioMixerNode()
-    let effects = AVAudioMixerNode()
-    let musicMixer = AVAudioMixerNode()
-    var environment: AVAudioEnvironmentNode?
+    let graph: LoomAudioGraph
     var voices: [LoomAudioVoice] = []
     var decks: [LoomAudioVoice] = []
     var deck = 0
@@ -364,16 +90,8 @@ public final class LoomAudioSession {
     var serial = 0
     var attached = false
     var closed = false
-    var mainBus: AVAudioNodeBus = 0
-    var mixerLinked = false
-    var effectsLinked = false
-    var musicLinked = false
     static let voiceLimit = 32
     static let deckCount = 2
-    private var mixerInputs = LoomAudioInputs(count: 2)
-    private var effectsInputs = LoomAudioInputs(count: LoomAudioSession.voiceLimit + 1)
-    private var musicInputs = LoomAudioInputs(count: LoomAudioSession.deckCount)
-    private var environmentInputs = LoomAudioInputs(count: LoomAudioSession.voiceLimit)
     var pausedAt = 0.0
     private var timelineNow: Double { paused ? pausedAt : engine.now }
     public var position: ((AnyObject) -> SIMD3<Float>?)?
@@ -381,13 +99,14 @@ public final class LoomAudioSession {
 
     public init(engine: LoomAudioEngine = .shared) {
         self.engine = engine
+        graph = engine.driver.makeGraph()
         engine.join(self)
         engine.addService(self) { [weak self] in self?.serviceStreams() }
     }
 
     private func load(_ v: LoomAudioVoice, _ clip: LoomAudioClip, loop: Bool, from offset: Double = 0) {
         v.engineStart = engine.starts
-        v.stream.start(clip, loop: loop, from: offset)
+        v.player.load(clip, loop: loop, from: offset)
     }
 
     private func startPlayer(_ v: LoomAudioVoice) {
@@ -400,12 +119,12 @@ public final class LoomAudioSession {
     }
 
     private func serviceStreams() {
-        for v in voices where v.active { v.stream.service() }
-        for d in decks where d.active { d.stream.service() }
+        for v in voices where v.active { v.player.service() }
+        for d in decks where d.active { d.player.service() }
     }
 
     public var streamBufferBytes: Int {
-        (voices + decks).reduce(0) { $0 + $1.stream.bufferBytes }
+        (voices + decks).reduce(0) { $0 + $1.player.bufferBytes }
     }
 
     deinit {
@@ -422,16 +141,8 @@ public final class LoomAudioSession {
         defer { engine.leave(self) }
         engine.removeService(self)
         guard attached else { return }
-        let e = engine.engine
-        for v in voices + decks {
-            v.halt()
-            e.detach(v.player)
-        }
-        if let environment { e.detach(environment) }
-        e.detach(effects)
-        e.detach(musicMixer)
-        e.detach(mixer)
-        if mixerLinked { engine.releaseMainBus(mainBus) }
+        for v in voices + decks { v.halt() }
+        graph.detach()
         voices.removeAll()
         decks.removeAll()
         attached = false
@@ -440,88 +151,34 @@ public final class LoomAudioSession {
     func attach() -> Bool {
         guard !closed else { return false }
         if !attached {
-            let e = engine.engine
-            e.attach(mixer)
-            e.attach(effects)
-            e.attach(musicMixer)
+            graph.attach()
             attached = true
             applyVolumes()
+            applyDistance()
         }
         return engine.ensureRunning()
     }
 
-    private func linkEffects() {
-        guard !effectsLinked else { return }
-        effectsLinked = true
-        engine.engine.connect(effects, to: mixer, fromBus: 0, toBus: mixerInputs.takeHighest(), format: LoomAudioEngine.stereoFormat)
-        linkMixer()
-    }
-
-    private func linkMusic() {
-        guard !musicLinked else { return }
-        musicLinked = true
-        engine.engine.connect(musicMixer, to: mixer, fromBus: 0, toBus: mixerInputs.takeHighest(), format: LoomAudioEngine.stereoFormat)
-        linkMixer()
-    }
-
-    private func linkMixer() {
-        guard !mixerLinked else { return }
-        mixerLinked = true
-        mainBus = engine.connectToMain(mixer)
-    }
-
     func applyVolumes() {
-        mixer.outputVolume = paused ? 0 : min(settings.master, settings.maxVolume)
-        effects.outputVolume = settings.effects
-        musicMixer.outputVolume = settings.music
+        graph.setVolumes(master: paused ? 0 : min(settings.master, settings.maxVolume), effects: settings.effects, music: settings.music)
     }
 
     public func update(settings new: Settings) {
         let old = settings
         settings = new
         if attached { applyVolumes() }
-        if let environment, old.range != new.range || old.rolloff != new.rolloff { configure(environment) }
+        if old.range != new.range || old.rolloff != new.rolloff { applyDistance() }
         if old.hrtf != new.hrtf {
-            for v in voices where v.spatial && v.is3D { v.player.renderingAlgorithm = new.hrtf ? .HRTFHQ : .equalPowerPanning }
+            for v in voices where v.spatial && v.is3D { v.player.usesHRTF = new.hrtf }
         }
     }
 
-    private func configure(_ env: AVAudioEnvironmentNode) {
-        let p = env.distanceAttenuationParameters
-        p.distanceAttenuationModel = .inverse
-        p.referenceDistance = 1
-        p.maximumDistance = settings.range > 0 ? settings.range : 60
-        p.rolloffFactor = max(0, settings.rolloff)
-        env.reverbParameters.enable = false
-    }
-
-    private func connectSpatial(_ player: AVAudioPlayerNode) {
-        let e = engine.engine
-        if let environment {
-            e.connect(player, to: environment, fromBus: 0, toBus: environmentInputs.takeHighest(), format: LoomAudioEngine.monoFormat)
-            return
-        }
-        let env = AVAudioEnvironmentNode()
-        e.attach(env)
-        e.connect(player, to: env, fromBus: 0, toBus: environmentInputs.takeHighest(), format: LoomAudioEngine.monoFormat)
-        e.connect(env, to: effects, fromBus: 0, toBus: effectsInputs.takeHighest(), format: LoomAudioEngine.stereoFormat)
-        linkEffects()
-        configure(env)
-        environment = env
-        applyListener()
+    private func applyDistance() {
+        graph.setDistance(maximum: settings.range > 0 ? settings.range : 60, rolloff: max(0, settings.rolloff))
     }
 
     private func makeVoice(spatial: Bool) -> LoomAudioVoice {
-        let v = LoomAudioVoice(spatial: spatial, format: spatial ? LoomAudioEngine.monoFormat : LoomAudioEngine.stereoFormat, offline: engine.offline)
-        let e = engine.engine
-        e.attach(v.player)
-        if spatial {
-            connectSpatial(v.player)
-            v.player.renderingAlgorithm = .equalPowerPanning
-        } else {
-            e.connect(v.player, to: effects, fromBus: 0, toBus: effectsInputs.takeHighest(), format: LoomAudioEngine.stereoFormat)
-            linkEffects()
-        }
+        let v = LoomAudioVoice(spatial: spatial, player: graph.makePlayer(spatial ? .spatial : .stereo))
         voices.append(v)
         stats.voicesCreated += 1
         return v
@@ -602,8 +259,7 @@ public final class LoomAudioSession {
         v.ends = loop ? .infinity : now + clip.duration / rate + 0.05
         v.remaining = v.ends - now
         if v.spatial {
-            let algorithm: AVAudio3DMixingRenderingAlgorithm = spatial3D && settings.hrtf ? .HRTFHQ : .equalPowerPanning
-            if v.is3D != spatial3D || v.player.renderingAlgorithm != algorithm { v.player.renderingAlgorithm = algorithm }
+            v.player.usesHRTF = spatial3D && settings.hrtf
             v.is3D = spatial3D
             v.player.rate = v.pitch
         } else {
@@ -705,12 +361,7 @@ public final class LoomAudioSession {
     }
 
     private func applyListener() {
-        guard let environment else { return }
-        let l = listener3D
-        environment.listenerPosition = AVAudio3DPoint(x: l.position.x, y: l.position.y, z: l.position.z)
-        environment.listenerVectorOrientation = AVAudio3DVectorOrientation(
-            forward: AVAudio3DVector(x: l.forward.x, y: l.forward.y, z: l.forward.z),
-            up: AVAudio3DVector(x: l.up.x, y: l.up.y, z: l.up.z))
+        graph.setListener(listener3D)
         for v in voices where v.active && v.spatial && !v.is3D { place(v) }
     }
 
@@ -744,7 +395,7 @@ public final class LoomAudioSession {
         let d = point - v.appliedPoint
         guard !(simd_length_squared(d) < 1e-8) else { return }
         v.appliedPoint = point
-        v.player.position = AVAudio3DPoint(x: point.x, y: point.y, z: point.z)
+        v.player.position = point
     }
 
     public func update() {
@@ -777,10 +428,7 @@ public final class LoomAudioSession {
     }
 
     private func makeDeck() -> LoomAudioVoice {
-        let v = LoomAudioVoice(spatial: true, format: LoomAudioEngine.stereoFormat, offline: engine.offline)
-        engine.engine.attach(v.player)
-        engine.engine.connect(v.player, to: musicMixer, fromBus: 0, toBus: musicInputs.takeHighest(), format: LoomAudioEngine.stereoFormat)
-        linkMusic()
+        let v = LoomAudioVoice(spatial: true, player: graph.makePlayer(.music))
         decks.append(v)
         return v
     }

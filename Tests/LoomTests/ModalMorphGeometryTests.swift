@@ -91,6 +91,19 @@ final class ModalMorphGeometryTests: XCTestCase {
         XCTAssertEqual(clampedProvider.corners, topOnly)
     }
 
+    func testLargestCornerRadiusSkipsLayersThatCoverTooLittle() {
+        let small = MockNode(size: CGSize(width: 60, height: 27), layerRadius: 13, children: [MockNode(size: CGSize(width: 40, height: 40), layerRadius: 20)])
+        let covering = MockNode(size: CGSize(width: 90, height: 28), layerRadius: 8, children: [MockNode(size: CGSize(width: 28, height: 90), layerRadius: 11)])
+        func radius(_ layerRadius: CGFloat, _ children: [MockNode]) -> CGFloat {
+            LoomModalMorphGeometry.largestCornerRadius(in: MockNode(size: .zero, layerRadius: layerRadius, children: children), smallestSide: 28,
+                                                       cornerRadius: { $0.layerRadius }, boundsSize: { $0.size }, sublayers: { $0.children })
+        }
+        XCTAssertEqual(radius(6, []), 6)
+        XCTAssertEqual(radius(6, [small]), 6)
+        XCTAssertEqual(radius(6, [small, covering]), 11)
+        XCTAssertEqual(radius(12, [covering]), 12)
+    }
+
     private func resolve(_ root: MockNode, all: UInt) -> (radius: CGFloat, corners: UInt) {
         LoomModalMorphGeometry.controlShape(
             root: root,

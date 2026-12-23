@@ -45,6 +45,8 @@ final class AudioEngineTests: XCTestCase {
         engine.engine.outputConnectionPoints(for: node, outputBus: 0).first?.bus
     }
 
+    func inputBus(_ player: LoomAudioPlayer) -> AVAudioNodeBus? { (player as? LoomAudioNodePlayer).flatMap { inputBus($0.node) } }
+
     func testAMixerInUseNeverGetsAHigherInputBus() {
         session.settings.maxVoices = 40
         let clip = tone(0.5)

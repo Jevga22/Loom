@@ -12,7 +12,9 @@ LoomDesktop runs Loom screens in a GPUI window on macOS, Linux and Windows. Loom
 
 Without arguments it opens a list of screens. Escape returns to the list unless the screen takes the key. `--help` prints every option.
 
-Video needs `ffmpeg` with libvpx beside the program or on PATH. The Windows package has it. Linux needs a Vulkan driver, Wayland or X11, fontconfig and libxkbcommon.
+Video needs `ffmpeg` with libvpx beside the program or on PATH. The Windows package has it. Linux needs a Vulkan driver, Wayland or X11, fontconfig, libxkbcommon and the ALSA library (libasound).
+
+On Linux and Windows `.sound`, `.audio` and `audio.*` play through the default output device, with the built-in sounds only. Sound pauses while another screen is shown. Without a device the screen runs silently and tries again, at first after a second and later every eight seconds. `--shot` and `--bench` make no sound. On macOS LoomDesktop has no sound yet.
 
 ## Liquid Glass
 

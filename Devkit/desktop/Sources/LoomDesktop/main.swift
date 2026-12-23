@@ -102,6 +102,9 @@ do {
         screen.type(text)
     }
     #endif
+    #if os(Linux) || os(Windows)
+    if options.shot == nil, options.bench == nil { HostAudio.install() }
+    #endif
     let screen: Screen
     if let name = options.bench {
         #if LOOM_CAPTURE

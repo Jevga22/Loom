@@ -98,18 +98,10 @@ extension LoomView {
 
     @discardableResult
     public func addScrollObserver(strips: Bool = false, _ observer: @escaping (Element) -> Void) -> Int {
-        nextScrollObserver += 1
-        var list: [(id: Int, strips: Bool, observer: (Element) -> Void)] = []
-        swap(&list, &scrollObservers)
-        list.append((nextScrollObserver, strips, observer))
-        swap(&list, &scrollObservers)
-        return nextScrollObserver
+        LoomScrollObserverRegistry.add(nextId: &nextScrollObserver, observers: &scrollObservers, strips: strips, observer: observer)
     }
 
     public func removeScrollObserver(_ id: Int) {
-        var list: [(id: Int, strips: Bool, observer: (Element) -> Void)] = []
-        swap(&list, &scrollObservers)
-        list.removeAll { $0.id == id }
-        swap(&list, &scrollObservers)
+        LoomScrollObserverRegistry.remove(id: id, from: &scrollObservers)
     }
 }

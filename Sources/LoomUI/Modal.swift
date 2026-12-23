@@ -477,27 +477,20 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
     }
 
     static func controlShape(_ view: NSView) -> (radius: CGFloat, corners: CACornerMask) {
-        let circle = min(view.bounds.width, view.bounds.height) / 2
-        guard circle > 0 else { return (0, LoomModalMorph.allCorners) }
-        let threshold = min(view.bounds.width, view.bounds.height) * 0.7
-        func scan(_ layer: CALayer) -> CGFloat {
-            var radius = layer.cornerRadius
-            for sub in layer.sublayers ?? [] where min(sub.bounds.width, sub.bounds.height) >= threshold {
-                radius = max(radius, scan(sub))
-            }
-            return radius
-        }
-        func scan(_ v: NSView) -> (CGFloat, CACornerMask) {
-            if let provider = v as? LoomMorphCornerProviding { return (provider.morphCornerRadius, provider.morphCorners) }
-            var best = (v.layer.map(scan) ?? 0, LoomModalMorph.allCorners)
-            for sub in v.subviews where min(sub.bounds.width, sub.bounds.height) >= threshold {
-                let hit = scan(sub)
-                if hit.0 > best.0 { best = hit }
-            }
-            return best
-        }
-        let hit = scan(view)
-        return (min(circle, hit.0), hit.1)
+        let smallestSide = min(view.bounds.width, view.bounds.height) * 0.7
+        return LoomModalMorphGeometry.controlShape(
+            root: view,
+            allCorners: LoomModalMorph.allCorners,
+            boundsSize: { $0.bounds.size },
+            overrideRadius: { _ in nil },
+            providedShape: { ($0 as? LoomMorphCornerProviding).map { ($0.morphCornerRadius, $0.morphCorners) } },
+            layerCornerRadius: { node in
+                guard let layer = node.layer else { return 0 }
+                return LoomModalMorphGeometry.largestCornerRadius(in: layer, smallestSide: smallestSide, cornerRadius: { $0.cornerRadius },
+                                                                  boundsSize: { $0.bounds.size }, sublayers: { $0.sublayers ?? [] })
+            },
+            children: { $0.subviews }
+        )
     }
 
     private func holdSource(_ view: NSView) {

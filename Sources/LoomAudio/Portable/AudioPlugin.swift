@@ -6,12 +6,6 @@ import LoomSIMD
 
 public enum LoomAudio {
     private static var installed = false
-    private static let memoryPressure: DispatchSourceMemoryPressure = {
-        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
-        source.setEventHandler { LoomAudioLibrary.clearCache() }
-        source.resume()
-        return source
-    }()
 
     public static var soundLoader: ((_ name: String, _ completion: @escaping (Data?) -> Void) -> Void)?
     public static var muted = false
@@ -24,25 +18,21 @@ public enum LoomAudio {
         Dictionary(uniqueKeysWithValues: LoomTrust.allCases.map { ($0, limit(LoomAudioTrustLimits($0))) })
     }
 
-    static func watchMemoryPressure() { _ = memoryPressure }
-
     public static func install() {
         guard !installed else { return }
         installed = true
-        LoomPlugins.register { view, document in
-            LoomAudioPlugin.applies(to: document) ? LoomAudioPlugin(view: view) : nil
-        }
+        registerViews()
         for f in LoomStandardLibrary.audio.functions {
             let name = f.name
             switch f.kind {
             case .action:
                 LoomStandardLibrary.pluginActions[name] = { args, call in
-                    guard let view = call.origin as? LoomView, let p = view.plugin(LoomAudioPlugin.self) else { return }
+                    guard let p = (call.origin as? LoomAudioHost)?.audioPlugin else { return }
                     p.perform(name, args)
                 }
             default:
                 LoomStandardLibrary.scopedPluginQueries[name] = { args, origin in
-                    (origin as? LoomView)?.plugin(LoomAudioPlugin.self)?.query(name, args) ?? .null
+                    (origin as? LoomAudioHost)?.audioPlugin?.query(name, args) ?? .null
                 }
             }
         }
@@ -61,7 +51,19 @@ public enum LoomAudio {
     }
 }
 
-public final class LoomAudioPlugin: LoomViewPlugin {
+public protocol LoomAudioHost: LoomFrameDriver {
+    var trust: LoomTrust { get }
+    var runtime: LoomRuntime { get }
+    var bounds: CGRect { get }
+    var sounds: LoomAudioAssetSource? { get }
+    var spatialAudioSources: [LoomSpatialAudioSource] { get }
+    var loomIsVisible: Bool { get }
+    var audioPlugin: LoomAudioPlugin? { get }
+    func absoluteFrame(_ element: Element) -> CGRect
+    func element(withId id: String) -> Element?
+}
+
+public final class LoomAudioPlugin {
     struct Emitter {
         weak var element: Element?
         var key: String
@@ -88,7 +90,7 @@ public final class LoomAudioPlugin: LoomViewPlugin {
         document.functions.contains { $0.hasPrefix("audio.") } || document.nodes.contains { n in n.props.contains { $0.key == .sound || $0.key == .audio } }
     }
 
-    weak var view: LoomView?
+    weak var view: LoomAudioHost?
     public let session: LoomAudioSession
     let trust: LoomTrust
     let limits: LoomAudioTrustLimits
@@ -104,7 +106,7 @@ public final class LoomAudioPlugin: LoomViewPlugin {
     weak var listenerElement: Element?
     weak var configElement: Element?
     var stopFrames: (() -> Void)?
-    var watchdog: DispatchSourceTimer?
+    var watchdog: (() -> Void)?
     var missing: Set<String> = []
     var nextEmitter = 0
     var declaredMusic = ""
@@ -112,7 +114,7 @@ public final class LoomAudioPlugin: LoomViewPlugin {
     var loading: [Int: Loading] = [:]
     var nextLoading = 0
 
-    init(view: LoomView, engine: LoomAudioEngine = .shared) {
+    public init(view: LoomAudioHost, engine: LoomAudioEngine = .shared) {
         self.view = view
         trust = view.trust
         limits = LoomAudioTrustLimits(trust)
@@ -133,22 +135,18 @@ public final class LoomAudioPlugin: LoomViewPlugin {
         }
     }
 
-    public static func attach(to view: LoomView, engine: LoomAudioEngine) -> LoomAudioPlugin {
-        LoomAudioPlugin(view: view, engine: engine)
-    }
-
     deinit {
         stopFrames?()
-        watchdog?.cancel()
+        watchdog?()
         if let scope = heldScope {
-            DispatchQueue.main.async { LoomAudioLibrary.release(scope: scope) }
+            LoomAudioTimers.shared.main { LoomAudioLibrary.release(scope: scope) }
         }
     }
 
-    public func detach(_ view: LoomView) {
+    public func detach() {
         stopFrames?()
         stopFrames = nil
-        watchdog?.cancel()
+        watchdog?()
         watchdog = nil
         loading.removeAll()
         session.close()
@@ -168,15 +166,14 @@ public final class LoomAudioPlugin: LoomViewPlugin {
         LoomAudioLibrary.release(scope: scope)
     }
 
-    public var renderOrder: Int { 1000 }
-
     var allowed: Bool {
         guard !LoomAudio.muted else { return false }
         if let source = view?.sounds { return source.audioAllowed }
         return true
     }
 
-    public func didRender(_ view: LoomView) {
+    public func didRender() {
+        guard let view else { return }
         spatial = view.spatialAudioSources
         spatial3D = spatial.first { $0.spatialIs3D }
         renderPass &+= 1
@@ -380,11 +377,7 @@ public final class LoomAudioPlugin: LoomViewPlugin {
             stopFrames = view.loomFrames(maxFps: 60) { [weak self] _ in self?.tick() }
         }
         if watchdog == nil, session.hasActivity, !session.engine.offline {
-            let timer = DispatchSource.makeTimerSource(queue: .main)
-            timer.schedule(deadline: .now() + 0.25, repeating: 0.25, leeway: .milliseconds(50))
-            timer.setEventHandler { [weak self] in self?.watch() }
-            watchdog = timer
-            timer.resume()
+            watchdog = LoomAudioTimers.shared.schedule(every: 0.25) { [weak self] in self?.watch() }
         }
     }
 
@@ -408,7 +401,7 @@ public final class LoomAudioPlugin: LoomViewPlugin {
         session.reapIdle()
         if !session.paused, session.needsUpdates, stopFrames == nil { schedule() }
         if !session.needsOutput, !session.paused {
-            watchdog?.cancel()
+            watchdog?()
             watchdog = nil
         }
     }
@@ -441,7 +434,7 @@ public final class LoomAudioPlugin: LoomViewPlugin {
         if let clip = LoomAudioLibrary.registeredClip(name) ?? LoomAudioLibrary.cached(scope: "app", name: name) { return done(clip) }
         guard let loader = LoomAudio.soundLoader else { return done(nil) }
         loader(name) { data in
-            DispatchQueue.main.async {
+            LoomAudioTimers.shared.main {
                 guard let data else { return done(nil) }
                 LoomAudioLibrary.load(scope: "app", name: name, data: data, limits: .standard, completion: done)
             }

@@ -2,12 +2,15 @@ import CLoomHost
 import Foundation
 import LoomCompiler
 import LoomCore
+#if os(Linux) || os(Windows)
+import LoomAudio
+#endif
 
 final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private lazy var session = open()
     private let scrollActions = ScrollActions()
     private lazy var focusedFieldSlot = document.slot(named: "$focusedField")
-    private let document: Document
+    let document: Document
     private let state: [String: Value]
     private let libraries: LoomLibraries
     private let rightToLeft: Bool
@@ -29,7 +32,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private let shade: String?
     private(set) var background = Ink.clear
     private var updates: [String: Value]
-    private var size: CGSize
+    private(set) var size: CGSize
     private var pointer: CGPoint?
     private var hoverTarget: Element?
     private var lastHoverPoint = CGPoint.zero
@@ -74,7 +77,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private let loadMore = LoomLoadMoreTracker()
     private var unrevealed: Element?
     var nested: [String: Screen] = [:]
-    private weak var parent: Screen?
+    private(set) weak var parent: Screen?
     private weak var hostElement: Element?
     private var layoutOriginAtPaint = CGPoint.zero
     private var hoveredChild: Screen?
@@ -89,6 +92,9 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var pressed: ((String, String, Range<Int>) -> Bool)?
     var submitted: ((String, String) -> Void)?
     var opened: ((String) -> Void)?
+    #if os(Linux) || os(Windows)
+    private(set) lazy var sound = LoomAudioPlugin.applies(to: document) ? LoomAudioPlugin(view: self) : nil
+    #endif
     var resized: ((CGSize) -> Void)?
     let title: String
     let initialSize: CGSize
@@ -319,6 +325,9 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if hoveredChild == nil, pointer != nil { cursor() }
         publish()
         if parent == nil { describe() }
+        #if os(Linux) || os(Windows)
+        sound?.didRender()
+        #endif
         loadMore.check(runtime) { _ = runtime.handle("loadMore", [.string($0)]) }
         let due = clock.next.map { max(0, $0 - time) }
         if let next = [wake, due, swiping || scrolling ? 1.0 / 60 : nil].compactMap({ $0 }).min() { loom_host_wake(next) }
@@ -2306,13 +2315,18 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             focus(e)
             if let field = painter.field { edited(field) { $0.select(0..<$0.length); $0.replace(with: value.isFinite ? String(value) : text) } }
         case .named:
-            let names = Access.names(e), swipes = Access.swipes(e)
-            guard let index = Int(exactly: value), node.names.indices.contains(index), names + swipes.map(\.title) == node.names else { return }
+            let names = Access.names(e), swipes = Access.swipes(e), charts = chartSteps(e)
+            guard let index = Int(exactly: value), node.names.indices.contains(index), names + swipes.map(\.title) + charts.map(\.name) == node.names else { return }
             if names.indices.contains(index) {
                 guard let named = s.onAccessibilityAction else { return }
                 runtime.perform(action: named, on: e, arguments: [.int(index)], directInput: true)
-            } else if let action = s.onReveal {
+            } else if swipes.indices.contains(index - names.count) {
+                guard let action = s.onReveal else { return }
                 runtime.perform(action: action, on: e, arguments: [.string(swipes[index - names.count].id)], directInput: true)
+            } else {
+                let step = charts[index - names.count - swipes.count].step
+                if case let .series(series) = step { return toggleSeries(e, series, alone: false) }
+                if let range = ChartState.of(e).range(after: step) { choose(range, in: e) }
             }
         case .reveal: break
         }

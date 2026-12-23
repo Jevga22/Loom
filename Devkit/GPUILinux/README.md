@@ -12,14 +12,14 @@ Display prerequisites:
 
 - An X server, or XWayland, with `DISPLAY` set to it, for example `DISPLAY=:0`.
 - X11 client libraries and the XCB libraries used by GPUI: `libx11-xcb-dev`, `libxcb-randr0-dev`, `libxcb-xfixes0-dev`.
-- `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libfontconfig-dev` and `pkg-config` to build.
+- `libasound2-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libfontconfig-dev` and `pkg-config` to build.
 - A Vulkan driver, such as `mesa-vulkan-drivers`, for GPUI's renderer.
 - `xvfb` to run the window without a physical display.
 
 On Debian or Ubuntu:
 
 ```sh
-sudo apt-get install -y libfontconfig-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb
+sudo apt-get install -y libasound2-dev libfontconfig-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb
 ```
 
 If `DISPLAY` is unset or empty, the example exits because GPUI would otherwise start in headless mode and would not open an X11 window. If `DISPLAY` is set to a display that cannot be reached, the X11 connection fails. Run the smoke command under `xvfb` when there is no physical X display.

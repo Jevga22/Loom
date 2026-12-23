@@ -114,7 +114,7 @@ struct Access {
             node.selected = s.accessibilitySelected
             node.focused = field?.element === e
             node.allowed.formUnion(allowed(e))
-            node.names = Self.names(e) + Self.swipes(e).map(\.title)
+            node.names = Self.names(e) + Self.swipes(e).map(\.title) + screen.chartSteps(e).map(\.name)
             node.link = single(e, rich)
             if node.link != nil, !s.disabled { node.allowed.insert(.press) }
             found.append(node)
@@ -145,7 +145,8 @@ struct Access {
         var allowed: Allowed = [.reveal]
         if s.onMenu != nil { allowed.insert(.menu) }
         if Field.takes(e) { return s.disabled ? allowed : allowed.union(Field.secret(e) ? .focus : [.focus, .edit]) }
-        if s.onAccessibilityPress != nil ? !s.disabled : Screen.interactive(e) && e.kind != .slider { allowed.insert(.press) }
+        let charts = e.kind == .chart || e.kind == .chartPreview || e.kind == .chartLegend
+        if s.onAccessibilityPress != nil ? !s.disabled : Screen.interactive(e) && e.kind != .slider && (!charts || s.onTap != nil) { allowed.insert(.press) }
         let slides = e.kind == .stepSlider || (e.kind == .slider && (s.binding != nil || s.onChange != nil))
         if !s.disabled, slides || s.onAccessibilityAdjust != nil { allowed.insert(.adjust) }
         if !s.disabled, slides { allowed.insert(.edit) }
@@ -169,6 +170,9 @@ struct Access {
         case .searchField: return .search
         case .tokenField, .codeField: return Field.secret(e) ? .secret : .field
         case .keyEntry: return .field
+        case .chart: return .image
+        case .chartPreview: return .slider
+        case .chartLegend: return .group
         default: return s.onTap != nil || s.onAccessibilityPress != nil ? .button : s.onAccessibilityAdjust != nil ? .slider : nil
         }
     }
@@ -229,6 +233,10 @@ struct Access {
         case .keyEntry:
             if !node.value.isEmpty { node.help = node.value }
             node.value = s.text
+        case .chart, .chartPreview, .chartLegend:
+            let chart = ChartState.of(e).accessibility(e.kind)
+            if node.label.isEmpty { node.label = chart.label }
+            if node.value.isEmpty { node.value = chart.value }
         default:
             gather(e, &node)
         }
