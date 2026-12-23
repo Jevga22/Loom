@@ -597,4 +597,160 @@ extension LoomGPUIOverlay {
         borderWidth = 2
     }
 }
+
+struct GPUIMirrorLayers {
+    let model: CALayer
+    var shown: CALayer
+
+    init(_ layer: CALayer) {
+        model = layer
+        shown = layer
+    }
+
+    var filterName: String? {
+        model.compositingFilter.map { ($0 as? String) ?? ($0 as? CIFilter)?.name ?? "" }
+    }
+
+    var motionReach: LoomMotionReach {
+        LoomMotionReach((model.animationKeys() ?? []).lazy.map { LoomMotionTrack(self.model.animation(forKey: $0)) })
+    }
+}
+
+struct GPUILayerCorners {
+    let radius: CGFloat
+    let mask: CACornerMask
+    let isContinuous: Bool
+
+    init(_ layer: CALayer, radius: CGFloat) {
+        self.radius = radius
+        mask = radius > 0 ? layer.maskedCorners : CACornerMask(rawValue: 15)
+        isContinuous = radius > 0 && layer.loomContinuousCorners
+    }
+}
+
+extension GPUILayerState {
+    convenience init(_ layer: CALayer, colors: GPUIColors) {
+        self.init(layers: GPUIMirrorLayers(layer), colors: colors)
+    }
+
+    var layer: CALayer { layers.model }
+    var shown: CALayer { layers.shown }
+    var maskedCorners: CACornerMask { corners.mask }
+}
+
+extension GPUILayerGeometry {
+    init(_ layer: CALayer, isTransformLayer: Bool) {
+        self.init()
+        bounds = layer.bounds
+        anchor = layer.anchorPoint
+        position = layer.position
+        zPosition = layer.zPosition
+        isFlipped = layer.isGeometryFlipped
+        self.isTransformLayer = isTransformLayer
+        transform = LoomTransform3D(layer.transform)
+        sublayerTransform = LoomTransform3D(layer.sublayerTransform)
+        let plain = transformIsIdentity && sublayerTransformIsIdentity && !isTransformLayer
+        anchorZ = plain ? 0 : layer.anchorPointZ
+        isDoubleSided = plain || layer.isDoubleSided
+    }
+}
+
+final class GPUILayerContents {
+    let value: AnyObject
+    let image: CGImage?
+    let isSurface: Bool
+    let rect: CGRect
+    let center: CGRect
+    let gravity: LoomGravity
+    let scale: CGFloat
+    var isPrepared = false
+    var isRastered = false
+
+    var fills: Bool { gravity == .resize }
+
+    struct Surface {
+        fileprivate let value: IOSurface
+        var generation: UInt64 { UInt64(value.seed) + 1 }
+        var pixels: CGSize { CGSize(width: value.width, height: value.height) }
+    }
+
+    var surface: Surface? {
+        guard isSurface, let surface = value as? IOSurface else { return nil }
+        return Surface(value: surface)
+    }
+
+    var imageSize: CGSize? { (value as? NSImage)?.size }
+
+    init?(_ shown: CALayer, model: CALayer) {
+        guard var value = shown.contents as AnyObject? else { return nil }
+        if shown !== model, CFGetTypeID(value) != CGImage.typeID, let own = model.contents as AnyObject? { value = own }
+        self.value = value
+        if CFGetTypeID(value) == CGImage.typeID {
+            image = (value as! CGImage)
+            isSurface = false
+        } else {
+            image = nil
+            isSurface = value is IOSurface
+        }
+        rect = shown.contentsRect
+        center = shown.contentsCenter
+        gravity = LoomGravity(shown.contentsGravity)
+        scale = shown.contentsScale
+    }
+
+    func render(in context: CGContext, size: CGSize) {
+        let canvas = CALayer()
+        canvas.bounds = CGRect(origin: .zero, size: size)
+        canvas.contents = value
+        canvas.render(in: context)
+    }
+}
+
+extension CALayer {
+    var mirrorSource: String {
+        let name = String(describing: type(of: self))
+        guard name == "CALayer" || name == "LoomLayer", let parent = superlayer else { return name }
+        return name + "<" + String(describing: type(of: parent))
+    }
+}
+
+extension GPUIMirrorResources {
+    func picture(_ image: CGImage, in layer: CALayer) -> Shown? { picture(image, from: layer.mirrorSource) }
+}
+
+extension LoomMotionTrack {
+    init(_ animation: CAAnimation?) {
+        guard let animation = animation as? CAPropertyAnimation, let path = animation.keyPath, animation.valueFunction == nil else {
+            self = .unknown
+            return
+        }
+        self.init(path: path,
+                  scales: { Self.values(animation, as: NSNumber.self)?.map { CGFloat($0.doubleValue) } },
+                  points: { Self.values(animation, as: CGPoint.self) })
+    }
+
+    private static func values<T>(_ animation: CAPropertyAnimation, as type: T.Type) -> [T]? {
+        guard !animation.isAdditive, !animation.isCumulative, staysBetween(animation.timingFunction) else { return nil }
+        let values: [Any?]
+        if let frames = animation as? CAKeyframeAnimation {
+            guard frames.path == nil, frames.calculationMode == .linear || frames.calculationMode == .discrete,
+                  let all = frames.values, !all.isEmpty, frames.timingFunctions?.allSatisfy(staysBetween) ?? true else { return nil }
+            values = all
+        } else if let basic = animation as? CABasicAnimation, !(basic is CASpringAnimation), basic.byValue == nil {
+            values = [basic.fromValue, basic.toValue]
+        } else {
+            return nil
+        }
+        let typed = values.compactMap { $0 as? T }
+        return typed.count == values.count ? typed : nil
+    }
+
+    private static func staysBetween(_ function: CAMediaTimingFunction?) -> Bool {
+        guard let function else { return true }
+        var first: [Float] = [0, 0], second: [Float] = [0, 0]
+        function.getControlPoint(at: 1, values: &first)
+        function.getControlPoint(at: 2, values: &second)
+        return curveStaysBetweenItsEnds(first[1], second[1])
+    }
+}
 #endif
