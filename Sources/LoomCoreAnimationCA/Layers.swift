@@ -249,3 +249,24 @@ extension LoomAnimationTransaction {
         }
     }
 }
+
+public struct LoomSnapshotLayer {
+    public let frame: CGRect
+    private let layer: CALayer
+
+    public init(_ layer: CALayer, frame: CGRect, presented: Bool = false) {
+        self.frame = frame
+        self.layer = presented ? layer.presentation() ?? layer : layer
+    }
+
+    public func draw(in ctx: CGContext, height: Int, union: CGRect, scale: CGFloat) {
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: scale, y: -scale)
+        ctx.translateBy(x: frame.minX - union.minX, y: frame.minY - union.minY)
+        ctx.scaleBy(x: frame.width / max(1, layer.bounds.width), y: frame.height / max(1, layer.bounds.height))
+        ctx.translateBy(x: -layer.bounds.minX, y: -layer.bounds.minY)
+        layer.render(in: ctx)
+        ctx.restoreGState()
+    }
+}

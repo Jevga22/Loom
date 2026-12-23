@@ -528,3 +528,54 @@ extension LoomTheme {
                        brightness: LoomThemeBackendPolicy.brightness(brightness, amount: amount), alpha: alpha).cgColor
     }
 }
+
+public extension NSView {
+    func snapshotBitmap(in region: CGRect) -> NSBitmapImageRep? {
+        guard let rep = bitmapImageRepForCachingDisplay(in: region) else { return nil }
+        cacheDisplay(in: region, to: rep)
+        return rep
+    }
+
+    func snapshot(in region: CGRect) -> NSImage? {
+        guard let rep = snapshotBitmap(in: region) else { return nil }
+        let image = NSImage(size: region.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
+    func snapshotLayers() -> CGImage? {
+        guard let layer else { return nil }
+        let scale = backingScaleFactor
+        let size = CGSize(width: (bounds.width * scale).rounded() / scale, height: (bounds.height * scale).rounded() / scale)
+        return LoomRaster.image(in: CGRect(origin: .zero, size: size), scale: scale) { context in
+            displayLayersForSnapshot()
+            layer.render(in: context)
+        }
+    }
+
+    private func displayLayersForSnapshot() {
+        layer?.setNeedsDisplay()
+        layer?.displayIfNeeded()
+        subviews.forEach { $0.displayLayersForSnapshot() }
+    }
+
+    var backingScaleFactor: CGFloat {
+        window == nil ? System.backingScale : convertToBacking(CGSize(width: 1, height: 1)).width
+    }
+
+    var background: CGColor {
+        get {
+            if let view = self as? LoomBackgroundColorView {
+                return view.backgroundColor
+            }
+            return layer?.backgroundColor ?? .white
+        }
+        set {
+            if let view = self as? LoomBackgroundColorView {
+                view.backgroundColor = newValue
+            } else {
+                layer?.backgroundColor = newValue
+            }
+        }
+    }
+}

@@ -129,7 +129,7 @@ extension LoomView {
         var image = snapshot
         let layer = (source.renderObject as? LoomHostLayer)?.appKitLayer
         if image == nil, let layer {
-            image = LoomView.renderSnapshot([(layer, local)], union: local, scale: max(1, renderer.scale))
+            image = LoomView.renderSnapshot([LoomSnapshotLayer(layer, frame: local)], union: local, scale: max(1, renderer.scale))
         }
         let launch = LoomFlightLaunch(id: id, frame: frame, cornerRadius: source.style.cornerRadius, snapshot: image,
                                       snapshotFrame: snapshotFrame.map { convert($0, to: nil) },

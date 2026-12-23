@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 public struct LoomElementSnapshot {
@@ -129,12 +129,12 @@ extension LoomView {
 
     private func captureNativeSnapshot(_ state: LoomNativeSnapshotState, consumer: LoomNativeSnapshotControl, media: Element, request: LoomSnapshotRequest) {
         let mediaRect = rect(of: media)
-        var sources: [(CALayer, CGRect)] = []
+        var sources: [LoomSnapshotLayer] = []
         var signature = Hasher()
         var active = false
         var playing = false
         for id in request.ids {
-            guard let element = element(id: id), let layer = element.renderObject as? CALayer,
+            guard let element = element(id: id), let layer = element.appKitLayer,
                   LoomView.capturable(element, media: media), LoomView.shown(element) else { continue }
             let frame = rect(of: element)
             guard frame.width > 0, frame.height > 0 else { continue }
@@ -143,7 +143,7 @@ extension LoomView {
             signature.combine(frame.minY)
             signature.combine(frame.width)
             signature.combine(frame.height)
-            sources.append((active ? (layer.presentation() ?? layer) : layer, frame))
+            sources.append(LoomSnapshotLayer(layer, frame: frame, presented: active))
         }
         let scale = max(1, renderer.scale)
         signature.combine(scale)
@@ -151,7 +151,7 @@ extension LoomView {
         signature.combine(mediaRect.minY)
         signature.combine(request.padding)
         let moving = active || playing
-        if moving { signature.combine(frameClock?.frameTarget ?? CACurrentMediaTime()) }
+        if moving { signature.combine(frameClock?.frameTarget ?? LoomHostClock.now) }
         if moving, state.cancelFrames == nil {
             state.cancelFrames = loomFrames(maxFps: 60) { [weak self, weak state, weak media] _ in
                 guard let self, let state, let media, let consumer = state.control as? LoomNativeSnapshotControl,
@@ -170,81 +170,21 @@ extension LoomView {
             consumer.snapshotChanged(nil)
             return
         }
-        let union = sources.reduce(CGRect.null) { $0.union($1.1) }.insetBy(dx: -request.padding, dy: -request.padding)
+        let union = sources.reduce(CGRect.null) { $0.union($1.frame) }.insetBy(dx: -request.padding, dy: -request.padding)
         let snapshot = LoomView.renderSnapshot(sources, union: union, scale: scale)
         state.delivered = true
         consumer.snapshotChanged(LoomElementSnapshot(image: snapshot, rect: union.offsetBy(dx: -mediaRect.minX, dy: -mediaRect.minY), scale: scale))
     }
 
-    static func renderSnapshot(_ sources: [(CALayer, CGRect)], union: CGRect, scale: CGFloat) -> CGImage? {
+    static func renderSnapshot(_ sources: [LoomSnapshotLayer], union: CGRect, scale: CGFloat) -> CGImage? {
         let w = ceil(union.width * scale), h = ceil(union.height * scale)
         guard let width = Int(exactly: w), let height = Int(exactly: h), LoomShaderTextureSpec.valid(width, height),
               let ctx = LoomShaderState.context(width, height) else { return nil }
-        for (layer, frame) in sources {
-            ctx.saveGState()
-            ctx.translateBy(x: 0, y: CGFloat(height))
-            ctx.scaleBy(x: scale, y: -scale)
-            ctx.translateBy(x: frame.minX - union.minX, y: frame.minY - union.minY)
-            ctx.scaleBy(x: frame.width / max(1, layer.bounds.width), y: frame.height / max(1, layer.bounds.height))
-            ctx.translateBy(x: -layer.bounds.minX, y: -layer.bounds.minY)
-            layer.render(in: ctx)
-            ctx.restoreGState()
-        }
+        for source in sources { source.draw(in: ctx, height: height, union: union, scale: scale) }
         return ctx.makeImage()
     }
 }
 
 public protocol LoomBackgroundColorView: AnyObject {
     var backgroundColor: CGColor { get set }
-}
-
-public extension NSView {
-    func snapshotBitmap(in region: CGRect) -> NSBitmapImageRep? {
-        guard let rep = bitmapImageRepForCachingDisplay(in: region) else { return nil }
-        cacheDisplay(in: region, to: rep)
-        return rep
-    }
-
-    func snapshot(in region: CGRect) -> NSImage? {
-        guard let rep = snapshotBitmap(in: region) else { return nil }
-        let image = NSImage(size: region.size)
-        image.addRepresentation(rep)
-        return image
-    }
-
-    func snapshotLayers() -> CGImage? {
-        guard let layer else { return nil }
-        let scale = backingScaleFactor
-        let size = CGSize(width: (bounds.width * scale).rounded() / scale, height: (bounds.height * scale).rounded() / scale)
-        return LoomRaster.image(in: CGRect(origin: .zero, size: size), scale: scale) { context in
-            displayLayersForSnapshot()
-            layer.render(in: context)
-        }
-    }
-
-    private func displayLayersForSnapshot() {
-        layer?.setNeedsDisplay()
-        layer?.displayIfNeeded()
-        subviews.forEach { $0.displayLayersForSnapshot() }
-    }
-
-    var backingScaleFactor: CGFloat {
-        window == nil ? System.backingScale : convertToBacking(CGSize(width: 1, height: 1)).width
-    }
-
-    var background: CGColor {
-        get {
-            if let view = self as? LoomBackgroundColorView {
-                return view.backgroundColor
-            }
-            return layer?.backgroundColor ?? .white
-        }
-        set {
-            if let view = self as? LoomBackgroundColorView {
-                view.backgroundColor = newValue
-            } else {
-                layer?.backgroundColor = newValue
-            }
-        }
-    }
 }
