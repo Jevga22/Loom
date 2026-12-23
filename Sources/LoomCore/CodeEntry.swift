@@ -33,7 +33,9 @@ public struct LoomCodeEntry: Equatable {
     public var firstEmpty: Int? { digits.firstIndex { $0 == nil } }
     public var restingFocus: Int { firstEmpty ?? max(0, digits.count - 1) }
 
-    public static func digits(in text: String) -> [Int] { text.compactMap { $0.wholeNumberValue } }
+    public static func digits(in text: String) -> [Int] {
+        text.compactMap { $0.unicodeScalars.first?.properties.generalCategory == .decimalNumber ? $0.wholeNumberValue : nil }
+    }
 
     public mutating func resize(to count: Int) {
         digits = Array(digits.prefix(count)) + Array(repeating: nil, count: max(0, count - digits.count))

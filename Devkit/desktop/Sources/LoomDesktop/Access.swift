@@ -187,7 +187,7 @@ struct Access {
     private static func linked(_ rich: LoomParsedSpans?) -> Bool { rich?.rich.runs.contains { $0.link != nil } ?? false }
 
     private func words(_ e: Element, _ rich: LoomParsedSpans?) -> String {
-        Self.bare(rich?.string ?? e.style.rawText)
+        e.style.secretText.isEmpty ? Self.bare(rich?.string ?? e.style.rawText) : ""
     }
 
     private static func bare(_ text: String) -> String {

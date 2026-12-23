@@ -159,16 +159,19 @@ final class LoomMetalGlassGroup {
     weak var owner: CALayer?
     let spacing: CGFloat
     private(set) var members: [LoomMetalGlassWeak] = []
-    var signature: Int?
-    var dirty = true
+    private var drawState = MetalGlassGroupDrawState()
+    var dirty: Bool {
+        get { drawState.dirty }
+        set { drawState.dirty = newValue }
+    }
     private var targets = LoomMetalGlassTargets()
-    private(set) var draws = 0
+    var draws: Int { drawState.draws }
     private(set) var contentKey: Int?
     private(set) var latest: (texture: MTLTexture, origin: [Int])?
     private(set) var lastCaptureSeconds = 0.0
     private(set) var lastGPUSeconds = 0.0
-    private(set) var lastActive = false
-    private(set) var inFlight = 0
+    var lastActive: Bool { drawState.lastActive }
+    var inFlight: Int { drawState.inFlight }
     private(set) var lastCopiedLayers = 0
     private(set) var usesField = false
     private(set) var onTop = false
@@ -217,8 +220,7 @@ final class LoomMetalGlassGroup {
         owner = nil
         targets.clear()
         latest = nil
-        signature = nil
-        dirty = true
+        drawState.invalidate()
     }
 
     static func rootFrame(_ layer: CALayer, in root: CALayer, live: Bool) -> CGRect {
@@ -490,16 +492,18 @@ final class LoomMetalGlassGroup {
         if let lensed = plan.lensed {
             active = LoomMetalGlassGroup.hashContent(lensed.layer, skipping: output, into: &h) || active
         }
-        lastActive = active || inFlight > 0
         h.combine(space.name)
         let key = h.finalize()
-        if !dirty, !active, signature == key, output.contents != nil, !still || !(output.contents is IOSurface) {
+        let outputLayer = output
+        switch drawState.step(signature: key, still: still, active: active,
+                              hasOutput: outputLayer.contents != nil, outputIsSurface: outputLayer.contents is IOSurface) {
+        case .reuse:
             place(plan, owner: owner, root: root, scale: scale, live: !still)
             return false
-        }
-        if !still, inFlight >= 2 {
-            dirty = true
+        case .wait:
             return false
+        case .draw:
+            break
         }
         let start = CACurrentMediaTime()
         let backdrop: MTLTexture
@@ -540,24 +544,23 @@ final class LoomMetalGlassGroup {
             }
             return true
         }
-        signature = key
-        dirty = false
+        drawState.begin(signature: key)
         if still {
             guard let composite = pipelines.render(plan, backdrop: backdrop, overlay: target, keepComposite: true, press: press, content: content, lensed: lensedContent) else { return false }
             lastGPUSeconds = CACurrentMediaTime() - gpu
             let image = LoomShaders.readBack(plan.lensed != nil ? target : composite)
             output.contents = space.name == LoomMetalGlassSpace.sRGB.name ? image : image?.copy(colorSpace: space.cgSpace)
-            draws += 1
+            drawState.finish()
             place(plan, owner: owner, root: root, scale: scale, live: false)
             return true
         }
         let before = (latest: latest, next: targets.next)
         let frame = targets.advance()
-        inFlight += 1
+        drawState.submit()
         latest = (target, plan.originPixels)
         guard pipelines.render(plan, backdrop: backdrop, overlay: target, keepComposite: false, press: press, content: content, lensed: lensedContent, batch: batch, completion: { [weak self, weak owner, weak root] ok, seconds in
             guard let self else { return }
-            self.inFlight -= 1
+            self.drawState.complete()
             self.lastGPUSeconds = seconds
             guard ok, let owner, let root, self.owner === owner else { return }
             CATransaction.begin()
@@ -566,13 +569,11 @@ final class LoomMetalGlassGroup {
             self.place(plan, owner: owner, root: root, scale: scale, live: true)
             CATransaction.commit()
         }) != nil else {
-            inFlight -= 1
+            drawState.rejectSubmission()
             (latest, targets.next) = before
-            signature = nil
-            dirty = true
             return false
         }
-        draws += 1
+        drawState.finish()
         return true
     }
 

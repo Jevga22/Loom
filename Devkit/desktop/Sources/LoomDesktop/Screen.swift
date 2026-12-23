@@ -170,6 +170,16 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         body(runtime)
     }
 
+    func setSecretText(_ text: String?, for name: String) {
+        guard !name.isEmpty, type.setSecret(text, for: name) else { return }
+        func relayout(_ e: Element) {
+            if e.kind == .text, e.style.secretText == name { e.invalidateLayout() }
+        }
+        relayout(runtime.root)
+        runtime.root.forEachDescendant(relayout)
+        loom_host_redraw()
+    }
+
     func count(_ slot: String) -> Int { runtime.value(of: slot)?.asList?.count ?? 0 }
 
     private static func palette(_ options: Options, mockTheme: String?) throws -> Palette {
@@ -1573,7 +1583,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return type.content(e).marks.contains { $0.link != nil } && Self.chain(e).contains { $0.style.onLink != nil }
     }
 
-    private func offersCopy(_ e: Element) -> Bool { e.kind == .text && (e.style.selectable || copiesAnywhere(e)) }
+    private func offersCopy(_ e: Element) -> Bool { e.kind == .text && e.style.secretText.isEmpty && (e.style.selectable || copiesAnywhere(e)) }
 
     private func openCopyMenu(_ e: Element, _ local: CGPoint, _ p: CGPoint) -> Bool {
         let placed = type.placed(e), marks = type.marks(e, at: local, slop: 1)

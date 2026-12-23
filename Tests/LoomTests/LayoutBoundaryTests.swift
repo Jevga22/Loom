@@ -1135,6 +1135,24 @@ final class LayoutBoundaryTests: XCTestCase {
         XCTAssertEqual(filled["label"], CGRect(x: 103, y: 53, width: 7, height: 17))
     }
 
+    func testAnImageThatFillsABoxSizedByAPercentOrAnAspectIsNotAskedForItsSize() throws {
+        let fill = "Image(\"a\").fillWidth().fillHeight().id(\"image\")"
+        let boxes: [(String, CGSize)] = [
+            (".frame(width: \"50%\", height: 80)", CGSize(width: 450, height: 80)),
+            (".frame(width: 120, height: \"50%\")", CGSize(width: 120, height: 450)),
+            (".frame(width: \"50%\").aspect(1.5)", CGSize(width: 450, height: 300)),
+            (".frame(width: 120).aspect(1.5)", CGSize(width: 120, height: 80)),
+            (".frame(width: 120, height: 80).margin(5)", CGSize(width: 120, height: 80))
+        ]
+        for (box, size) in boxes {
+            for content in [fill, "ZStack { Rect(); \(fill) }.fillWidth().fillHeight()", "ZStack { ZStack { \(fill) }.fillWidth().fillHeight() }.fillWidth().fillHeight()"] {
+                let frames = try imageFrames("ZStack { ZStack { \(content) }\(box).id(\"box\") }.fillWidth().fillHeight()", asked: [])
+                XCTAssertEqual(frames["box"]?.size, size, box)
+                XCTAssertEqual(frames["image"], CGRect(origin: .zero, size: size), box)
+            }
+        }
+    }
+
     func testAnImageIsStillAskedWhereItsSizeCounts() throws {
         let natural = try imageFrames("ZStack { Image(\"a\").id(\"image\") }.frame(width: 120, height: 80).id(\"box\")", asked: ["a"])
         XCTAssertEqual(natural["image"]?.size, CGSize(width: 500, height: 400))
@@ -1144,6 +1162,21 @@ final class LayoutBoundaryTests: XCTestCase {
         XCTAssertEqual(openBox["box"]?.size, CGSize(width: 120, height: 400))
         let margin = try imageFrames("ZStack { Image(\"a\").fillWidth().fillHeight().margin(5).id(\"image\") }.frame(width: 120, height: 80).id(\"box\")", asked: ["a"])
         XCTAssertEqual(margin["image"], CGRect(x: 5, y: 5, width: 110, height: 70))
+        let fill = "Image(\"a\").fillWidth().fillHeight().id(\"image\")"
+        let cases: [(String, CGSize)] = [
+            ("ZStack { ZStack { \(fill) } }.frame(width: 120, height: 80)", CGSize(width: 500, height: 400)),
+            ("ZStack { HStack { \(fill) }.fillWidth().fillHeight() }.frame(width: 120, height: 80)", CGSize(width: 500, height: 80)),
+            ("ScrollView { ZStack { \(fill) }.frame(width: 120, height: \"50%\") }", CGSize(width: 120, height: 400)),
+            ("ScrollView { ZStack { \(fill) }.frame(width: 120, height: .infinity).aspect(1) }", CGSize(width: 120, height: 400)),
+            ("ScrollView(.horizontal) { ZStack { \(fill) }.frame(width: \"50%\", height: 80) }", CGSize(width: 500, height: 80)),
+            ("ScrollView(.horizontal) { ZStack { \(fill) }.frame(width: \"50%\", height: 80).frame(maxWidth: 150) }", CGSize(width: 150, height: 80)),
+            ("ZStack { \(fill) }.frame(maxWidth: 120).aspect(1)", CGSize(width: 120, height: 400)),
+            ("ScrollView { ZStack { \(fill) }.frame(width: 120, height: \"50%\").frame(maxHeight: 450) }", CGSize(width: 120, height: 450)),
+            ("ZStack { \(fill) }.frame(width: 120).aspect(0)", CGSize(width: 120, height: 400))
+        ]
+        for (body, size) in cases {
+            XCTAssertEqual(try imageFrames(body, asked: ["a"])["image"]?.size, size, body)
+        }
     }
 
     func testAnImageIsAskedOnceItsBoxStopsBeingFixed() throws {
@@ -1163,5 +1196,31 @@ final class LayoutBoundaryTests: XCTestCase {
         engine.layout(runtime.root, in: CGSize(width: 900, height: 900))
         XCTAssertEqual(LayoutEngine.descendant(of: runtime.root, id: "image")?.frame.size, CGSize(width: 300, height: 200))
         XCTAssertFalse(measurer.asked.isEmpty)
+    }
+
+    func testAPhotoWhoseBoxLosesItsSizeTakesTheSizeOfItsImage() throws {
+        for box in [".frame(width: fixed ? 120 : null, height: 80)", ".frame(width: 120).aspect(fixed ? 1.5 : null)", ".frame(width: 120, height: fixed ? \"50%\" : null)"] {
+            func frames(_ states: [Bool]) throws -> [CGRect?] {
+                let measurer = ImageMeasurer()
+                let runtime = LoomRuntime(document: try LoomCompiler.compile("""
+                state fixed = \(states[0])
+                VStack(spacing: 0, alignment: .leading) {
+                    ZStack { ZStack { Image("a").fillWidth().fillHeight().id("image") }.fillWidth().fillHeight() }\(box).id("box")
+                }
+                """))
+                let engine = LayoutEngine(measurer: measurer)
+                engine.layout(runtime.root, in: CGSize(width: 900, height: 900))
+                XCTAssertEqual(measurer.asked.isEmpty, states[0], box)
+                for state in states.dropFirst() {
+                    runtime.set("fixed", .bool(state))
+                    _ = runtime.flush()
+                    engine.layout(runtime.root, in: CGSize(width: 900, height: 900))
+                }
+                return ["box", "image"].map { LayoutEngine.descendant(of: runtime.root, id: $0)?.frame }
+            }
+            XCTAssertEqual(try frames([true, false]), try frames([false]), box)
+            XCTAssertEqual(try frames([true, false, true]), try frames([true]), box)
+            XCTAssertNotEqual(try frames([true]), try frames([false]), box)
+        }
     }
 }

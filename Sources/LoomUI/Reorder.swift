@@ -21,7 +21,7 @@ final class LoomLift {
     }
 
     func move(to target: CGPoint, animation: CABasicAnimation?, key: String) {
-        let offset = CGPoint(x: plate.position.x - target.x, y: plate.position.y - target.y)
+        let offset = ReorderLiftMath.displacement(from: plate.position, to: target)
         guard offset != .zero else { return }
         plate.position = target
         if let animation {
@@ -31,7 +31,7 @@ final class LoomLift {
             plate.add(animation, forKey: key)
         }
         for view in host.subviews {
-            view.setFrameOrigin(CGPoint(x: view.frame.minX - offset.x, y: view.frame.minY - offset.y))
+            view.setFrameOrigin(ReorderLiftMath.shiftedOrigin(view.frame.origin, by: offset))
             if let animation {
                 if view.layer == nil { view.wantsLayer = true }
                 view.layer?.add(animation, forKey: key)
@@ -77,7 +77,7 @@ final class LoomReorder {
 
     var hole: Int { drag.hole }
     var landing: Bool { drag.isLanding }
-    var slide: LoomCurve { drag.hold ? LoomView.stripSlide : LoomView.reorderSlide }
+    var slide: LoomCurve { ReorderLiftMath.slideCurve(hold: drag.hold) == .strip ? LoomView.stripSlide : LoomView.reorderSlide }
 }
 
 extension LoomView {
@@ -90,7 +90,7 @@ extension LoomView {
 
     func reorderItem(at p: CGPoint) -> (forEach: Element, group: Element)? {
         guard let (e, _) = hit(runtime.root, p, { _ in true }) else { return nil }
-        if let (control, _) = hit(runtime.root, p, isInteractive), [.toggle, .slider, .stepSlider, .textField].contains(control.kind) { return nil }
+        if let (control, _) = hit(runtime.root, p, isInteractive), ReorderLiftMath.isNonReorderableControl(control.kind) { return nil }
         return reorderItem(containing: e)
     }
 
@@ -103,12 +103,7 @@ extension LoomView {
     func moveRange(_ fe: Element, around index: Int) -> ClosedRange<Int>? { fe.movableRange(around: index) }
 
     func slotRect(_ group: Element) -> CGRect? {
-        var r: CGRect?
-        for c in group.layoutChildren {
-            let f = frameInRoot(c)
-            r = r.map { $0.union(f) } ?? f
-        }
-        return r
+        ReorderLiftMath.unionSlotRect(group.layoutChildren.map(frameInRoot))
     }
 
     static func lineIsHorizontal(_ container: Element) -> Bool { container.rowLineIsHorizontal }
@@ -275,9 +270,10 @@ extension LoomView {
             guard let self = self, let r = r, self.reorder === r else { return }
             self.landReorder(r, emit: true)
         }
+        let curve = ReorderLiftMath.slideCurve(hold: r.drag.hold)
         let a = CABasicAnimation(keyPath: "position")
-        a.duration = r.drag.hold ? LoomView.stripSlide.duration : LoomView.reorderDrop
-        a.timingFunction = CAMediaTimingFunction(name: r.drag.hold ? .easeOut : .default)
+        a.duration = curve == .strip ? LoomView.stripSlide.duration : LoomView.reorderDrop
+        a.timingFunction = CAMediaTimingFunction(name: curve == .strip ? .easeOut : .default)
         lift.move(to: dest.origin, animation: a, key: "loom.reorder.drop")
         CATransaction.commit()
     }

@@ -5,6 +5,32 @@ import Foundation
 public typealias LoomShapedLine = CTLine
 public typealias LoomLineTruncation = CTLineTruncationType
 
+extension LoomFont {
+    package func glyph(for units: [UInt16]) -> CGGlyph? {
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        guard CTFontGetGlyphsForCharacters(self, units, &glyphs, units.count), let glyph = glyphs.first, glyph != 0 else { return nil }
+        return glyph
+    }
+
+    package func advance(of glyph: CGGlyph) -> CGFloat {
+        var advance = CGSize.zero
+        CTFontGetAdvancesForGlyphs(self, .horizontal, [glyph], &advance, 1)
+        return advance.width
+    }
+
+    package func substitute(for text: String) -> LoomFont {
+        CTFontCreateForString(self, text as CFString, CFRange(location: 0, length: text.utf16.count))
+    }
+
+    package func scaled(by factor: CGFloat) -> LoomFont {
+        CTFontCreateCopyWithAttributes(self, CTFontGetSize(self) * factor, nil, nil)
+    }
+
+    package func draw(_ glyph: CGGlyph, at point: CGPoint, in context: CGContext) {
+        CTFontDrawGlyphs(self, [glyph], [point], 1, context)
+    }
+}
+
 extension CTLine: LoomLineGeometry, LoomFlowLine {
     private var runs: [CTRun] { CTLineGetGlyphRuns(self) as! [CTRun] }
 

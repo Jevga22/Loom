@@ -164,8 +164,8 @@ final class RollTests: XCTestCase {
         for distance in distances {
             let roll = TextRoll.morph(distance, height: height)
             let counter = CounterLayer.morph(distance, height: height)
-            XCTAssertTrue(CATransform3DEqualToTransform(roll.0, counter.0))
-            XCTAssertEqual(roll.1, counter.1, accuracy: 1e-6)
+            XCTAssertTrue(CATransform3DEqualToTransform(roll.0, counter.transform))
+            XCTAssertEqual(roll.1, counter.opacity, accuracy: 1e-6)
         }
         let rest = TextRoll.morph(0, height: height)
         XCTAssertTrue(CATransform3DEqualToTransform(rest.0, CATransform3DIdentity))

@@ -183,6 +183,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         var base: Face?
         var editing = false
         var natural = false
+        var secret = false
     }
 
     struct Content {
@@ -192,6 +193,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         var tint: Ink?
         var lineHeight: Double?
         var base: Face?
+        var secret = false
     }
 
     var palette: Palette { didSet { generation += 1 } }
@@ -205,7 +207,8 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         let end = block.end(0)
         return bytes.map { $0 == end ? block.widths[0] : block.x(0, $0) }
     }
-    private var blocks: [Key: TextBlock] = [:]
+    private(set) var blocks: [Key: TextBlock] = [:]
+    private var secrets: [String: String] = [:]
     private var frame = 0
     private var waiting: [ObjectIdentifier: (element: Element, images: Set<String>)] = [:]
 
@@ -224,7 +227,21 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         blocks = blocks.filter { $0.value.stamp + 128 > frame }
     }
 
+    func setSecret(_ text: String?, for name: String) -> Bool {
+        guard secrets[name] != text else { return false }
+        secrets[name] = text
+        generation += 1
+        return true
+    }
+
+    private func secret(_ s: ElementStyle) -> String {
+        guard let text = secrets[s.secretText] else { return "" }
+        let format = s.secretFormat
+        return format.range(of: "%@").map { format.replacingCharacters(in: $0, with: text) } ?? text
+    }
+
     func block(_ key: Key) -> TextBlock {
+        if key.secret { return shaper.withoutRemembering { TextBlock(key, shaper: shaper) } }
         if let known = blocks[key] {
             known.stamp = frame
             return known
@@ -259,9 +276,10 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             rich.base = face
             return rich
         }
-        let text = parsed?.string ?? s.rawText
+        let secret = !s.secretText.isEmpty
+        let text = secret ? self.secret(s) : parsed?.string ?? s.rawText
         let span = Span(text: text.isEmpty ? "\u{200b}" : text, face: face, flags: flags, kern: Double(s.kerning))
-        return Content(spans: [span], marks: [], tint: base, lineHeight: lineHeight)
+        return Content(spans: [span], marks: [], tint: base, lineHeight: lineHeight, secret: secret)
     }
 
     func loomSpanTextSize(_ spans: Value, style s: Style, maxWidth: CGFloat, lineLimit: Int?) -> (size: CGSize, lines: Int)? {
@@ -322,7 +340,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     func block(_ e: Element, content: Content, width: CGFloat) -> TextBlock {
         let s = e.style
         return block(Key(spans: content.spans, width: width.isFinite ? Double(width) : .infinity, limit: s.lineLimit, truncation: Truncation(s.truncation),
-                         indent: Double(s.firstLineIndent), lineHeight: content.lineHeight, base: content.base, natural: s.naturalTextAlignment))
+                         indent: Double(s.firstLineIndent), lineHeight: content.lineHeight, base: content.base, natural: s.naturalTextAlignment, secret: content.secret))
     }
 
     func marks(_ e: Element, at local: CGPoint, slop: CGFloat = 0) -> [Mark] {

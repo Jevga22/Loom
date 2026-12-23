@@ -873,6 +873,7 @@ final class TextMorph {
     }
 
     func run() {
+        guard SnapshotReplay.time == nil else { return SnapshotReplay.queue.schedule(after: total) { [weak self] in self?.end() } }
         let clock = CABasicAnimation(keyPath: "opacity")
         clock.fromValue = 1
         clock.toValue = 1

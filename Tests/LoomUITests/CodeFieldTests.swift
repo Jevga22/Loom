@@ -77,6 +77,20 @@ final class CodeFieldTests: XCTestCase {
         w.close()
     }
 
+    func testABoundCodePutsOneDecimalDigitInEachCell() throws {
+        let (w, view) = try make(code: "十2345")
+        defer { w.close() }
+        let f = try field(view)
+        XCTAssertEqual(f.code, "2345")
+        XCTAssertEqual(f.digits, [2, 3, 4, 5, nil])
+        f.invoke()
+        XCTAssertEqual(submits(view), [])
+        f.focus(4)
+        digit(6, f)
+        XCTAssertEqual(slot(view, "code").text, "23456")
+        XCTAssertEqual(submits(view), ["23456"])
+    }
+
     func testFocusBordersTheFirstEmptyCellAndLockingClearsIt() throws {
         let (w, view) = try make(code: "12")
         let f = try field(view)

@@ -520,8 +520,10 @@ public final class LayoutEngine {
         }
     }
 
-    static func hasFixedSize(_ e: Element) -> Bool {
-        e.storedStyle.width?.isFinite == true && e.storedStyle.height?.isFinite == true && e.storedStyle.layoutBox == nil
+    static func hasFixedSize(_ e: Element, _ inner: CGSize) -> Bool {
+        let s = e.storedStyle
+        guard s.width?.isFinite ?? (s.widthPercent != nil && inner.width.isFinite && s.maxWidth?.isFinite != true) else { return false }
+        return s.height?.isFinite ?? (s.aspect ?? 0 > 0 || s.heightPercent != nil && inner.height.isFinite && s.maxHeight?.isFinite != true)
     }
 
     static func fillsBox(_ e: Element) -> Bool {
@@ -1072,11 +1074,11 @@ public final class LayoutEngine {
     private func overlay(_ e: Element, _ children: [Element], _ inner: CGSize, place: Bool, origin: CGPoint, range: inout MeasureWidthRange, sizes: inout [CGSize]) -> CGSize {
         var size = CGSize.zero
         var i = 0
-        let boxed = inner.width.isFinite && inner.height.isFinite && (place || LayoutEngine.hasFixedSize(e))
+        let boxed = place ? inner.width.isFinite && inner.height.isFinite : LayoutEngine.hasFixedSize(e, inner)
         Element.withEach(children) { c in
             defer { i += 1 }
             if c.storedStyle.maskContent { sizes[i] = .zero; return }
-            let cs = boxed && c.kind == .image && LayoutEngine.fillsBox(c) ? inner : self.size(c, inner)
+            let cs = boxed && (c.kind == .image || c.kind == .zstack) && LayoutEngine.fillsBox(c) ? inner : self.size(c, inner)
             sizes[i] = cs
             size.width = max(size.width, cs.width)
             size.height = max(size.height, cs.height)

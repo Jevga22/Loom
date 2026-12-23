@@ -46,7 +46,7 @@ final class PieChartLayer: LoomLayer {
             gradient.type = .radial
             gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
             gradient.endPoint = CGPoint(x: 1, y: 1)
-            gradient.locations = [0.5, 0.65, 0.75, 0.85, 1]
+            gradient.locations = PieChartSectionPlan.gradientLocations.map { NSNumber(value: Double($0)) }
             stroke.fillColor = nil
             stroke.lineCap = .round
             mask = shape
@@ -72,7 +72,7 @@ final class PieChartLayer: LoomLayer {
                 let device = normal.usingColorSpace(.deviceRGB) ?? normal
                 var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
                 device.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-                let darker = NSColor(hue: hue, saturation: saturation, brightness: max(0, min(1, brightness * 0.96)), alpha: alpha).cgColor
+                let darker = NSColor(hue: hue, saturation: saturation, brightness: PieChartSectionPlan.darkenedBrightness(brightness), alpha: alpha).cgColor
                 let n = device.cgColor
                 gradient.colors = [darker, n, n, n, darker]
             }
@@ -96,7 +96,7 @@ final class PieChartLayer: LoomLayer {
         }
 
         func updateParticles(_ image: CGImage?, imageScale: CGFloat, frozen: Bool) {
-            let factor = max(1, imageScale)
+            let factor = PieChartSectionPlan.particleScale(imageScale)
             guard image !== particleImage || particleScale != factor else {
                 if let box = particleBox { SpoilerDust.freeze(box, frozen) }
                 return
@@ -116,7 +116,7 @@ final class PieChartLayer: LoomLayer {
                 r.delegate = LoomActionlessDelegate.shared
                 r.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
                 r.instanceCount = PieChartParticles.instances
-                r.instanceTransform = CATransform3DMakeRotation(2 * .pi / CGFloat(PieChartParticles.instances), 0, 0, 1)
+                r.instanceTransform = CATransform3DMakeRotation(PieChartSectionPlan.replicatorAngle(instances: PieChartParticles.instances), 0, 0, 1)
                 r.instanceDelay = PieChartParticles.delay
                 insertSublayer(r, above: gradient)
                 particleBox = r
@@ -129,7 +129,7 @@ final class PieChartLayer: LoomLayer {
                     PieChartParticles.animate(p, track, begin: begin)
                 }
             }
-            let size = CGSize(width: CGFloat(image.width) / factor, height: CGFloat(image.height) / factor)
+            let size = PieChartSectionPlan.particleSize(pixelWidth: image.width, pixelHeight: image.height, imageScale: factor)
             for p in box.sublayers ?? [] {
                 p.contents = image
                 p.bounds = CGRect(origin: .zero, size: size)
@@ -408,7 +408,7 @@ final class PieChartLayer: LoomLayer {
         }
         let tint = model.tooltipTint ?? CGColor(gray: 1, alpha: 0.8)
         let line = PieChartText.badgeLine(badge)
-        let size = CGSize(width: line.labelSize.width + 16, height: line.labelSize.height + 10)
+        let metrics = PieChartSectionPlan.tooltipMetrics(labelSize: line.labelSize)
         if let k = current.key, k.0 == badge, k.1 == scale, k.2 == tint, k.3 == model.dark {
         } else {
             current.key = (badge, scale, tint, model.dark)
@@ -419,11 +419,11 @@ final class PieChartLayer: LoomLayer {
                 current.material.configure(key: LoomMaterialKey(material: material.rawValue, dark: model.dark), tint: tint)
             }
         }
-        current.bounds.size = size
+        current.bounds.size = metrics.size
         current.position = point
-        current.text.position = CGPoint(x: ((size.width - line.labelSize.width) / 2).rounded(), y: ((size.height - line.labelSize.height) / 2).rounded())
-        current.material.layout(size: CGSize(width: size.width + 20, height: size.height + 10), radius: 0, curve: nil)
-        if current.material.root.position != CGPoint(x: -10, y: -5) { current.material.root.position = CGPoint(x: -10, y: -5) }
+        current.text.position = metrics.textPosition
+        current.material.layout(size: metrics.materialSize, radius: 0, curve: nil)
+        if current.material.root.position != metrics.materialOrigin { current.material.root.position = metrics.materialOrigin }
     }
 
     private func hideTooltip() {
@@ -499,7 +499,7 @@ final class PieChartLayer: LoomLayer {
 
     private func layoutTotal(size: CGSize, scale: CGFloat) {
         let color = model.textColor ?? CGColor(gray: 0, alpha: 1)
-        let limit = min(size.width, size.height) / 2.5
+        let limit = PieChartSectionPlan.totalLimit(for: size)
         let counter: CounterBox
         if let k = totalKey, k.0 == model.text, k.1 == limit, let current = totalBox {
             counter = current
@@ -508,8 +508,7 @@ final class PieChartLayer: LoomLayer {
             totalKey = (model.text, limit)
             totalBox = counter
         }
-        let s = counter.size
-        let frame = CGRect(x: ((size.width - s.width) / 2).rounded(), y: ((size.height - s.height) / 2).rounded(), width: s.width, height: s.height)
+        let frame = PieChartSectionPlan.totalFrame(containerSize: size, counterSize: counter.size)
         if total.frame != frame { total.frame = frame }
         if total.contentsScale != scale { total.contentsScale = scale }
         if total.rasterSpace !== rasterSpace { total.rasterSpace = rasterSpace }
@@ -562,14 +561,14 @@ enum PieChartText {
         } else {
             f = LoomFont.named(".SFCompactRounded-Semibold", size: size) ?? .systemFont(ofSize: size, weight: .heavy)
         }
-        if fonts.count > 64 { fonts.removeAll() }
+        if fonts.count > PieChartSectionPlan.fontCacheLimit { fonts.removeAll() }
         fonts[size] = f
         return f
     }
 
     static func metrics(_ font: LoomFont) -> (lineHeight: CGFloat, spacing: CGFloat) {
         let lh = floor(CTFontGetAscent(font) + CTFontGetDescent(font))
-        return (lh, floor(lh * 0.12))
+        return (lh, PieChartSectionPlan.lineSpacing(lineHeight: lh))
     }
 
     static func box(_ text: String, size: CGFloat, align: Align, width: CGFloat = .greatestFiniteMagnitude) -> TextBox {
@@ -604,7 +603,7 @@ enum PieChartText {
     static func badgeLine(_ string: LoomCoreTextBackend.Label) -> Line {
         let font = string.firstFont ?? LoomFont.systemFont(ofSize: 13)
         let lh = floor(CTFontGetAscent(font) + CTFontGetDescent(font))
-        let spacing = floor(lh * 0.12)
+        let spacing = PieChartSectionPlan.lineSpacing(lineHeight: lh)
         let line = string.line
         let w = LoomTypesetter.lineWidth(line)
         var spec = baseFont
@@ -630,7 +629,7 @@ enum PieChartText {
             let line = LoomCoreTextBackend.line("\(digit)", font: font)
             width = max(width, ceil(LoomTypesetter.lineWidth(line)))
         }
-        if digitWidths.count > 64 { digitWidths.removeAll() }
+        if digitWidths.count > PieChartSectionPlan.fontCacheLimit { digitWidths.removeAll() }
         digitWidths[size] = width
         return width
     }
@@ -672,7 +671,7 @@ enum PieChartText {
         if let hit = labels[key] { return hit }
         let l = line(text, size: size)
         let made = (image(l, size: l.labelSize, color: color, scale: scale, space: space), l.labelSize)
-        if labels.count >= 256 { labels.removeAll(keepingCapacity: true) }
+        if labels.count >= PieChartSectionPlan.labelCacheLimit { labels.removeAll(keepingCapacity: true) }
         labels[key] = made
         return made
     }

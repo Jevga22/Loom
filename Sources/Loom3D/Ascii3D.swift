@@ -150,6 +150,59 @@ struct AsciiGlyphSet: Equatable {
     var quietStart: Int { starStart + stars.count }
 }
 
+struct GlyphFace3D {
+    let font: LoomFont
+
+    init(size: CGFloat, weight: LoomFontWeight, legacyBold: Bool) {
+        if #available(macOS 10.15, *) {
+            font = LoomFont.monospacedSystemFont(ofSize: size, weight: weight)
+        } else {
+            font = LoomFont.loomMonospaced(ofSize: size, weight: legacyBold ? .bold : .regular)
+        }
+    }
+
+    private var lineHeight: CGFloat { font.lineAscent + font.lineDescent }
+
+    func size(fittingWidth width: CGFloat, height: CGFloat) -> CGFloat {
+        let size = font.pointSize
+        let advance = font.advance(of: font.glyph(for: Array("M".utf16)) ?? 0)
+        return max(1, min(width / max(0.4, advance / size), height / max(0.8, lineHeight / size)))
+    }
+
+    func baseline(height: CGFloat) -> CGFloat {
+        ((height - font.lineAscent - font.lineDescent) / 2 + font.lineDescent).rounded()
+    }
+
+    func contains(_ character: Character) -> Bool {
+        let units = Array(String(character).utf16)
+        guard units.count == 1 else { return false }
+        return character == " " || font.glyph(for: units) != nil
+    }
+
+    private func fallback(for text: String) -> LoomFont? {
+        let font = font.substitute(for: text)
+        if font.hasColorGlyphs { return nil }
+        let name = font.fontName
+        return name.contains("Emoji") || name == "LastResort" ? nil : font
+    }
+
+    func draw(_ character: Character, in slot: CGRect, baseline: CGFloat, maxWidth: CGFloat? = nil, fallback usesFallback: Bool = false, context: CGContext) {
+        let text = String(character), units = Array(text.utf16)
+        var face = font, found = font.glyph(for: units)
+        if found == nil, usesFallback, let other = fallback(for: text) {
+            face = other
+            found = other.glyph(for: units)
+        }
+        guard let glyph = found else { return }
+        var width = face.advance(of: glyph)
+        if let maxWidth, width > maxWidth, width > 0 {
+            face = face.scaled(by: maxWidth / width)
+            width = face.advance(of: glyph)
+        }
+        face.draw(glyph, at: CGPoint(x: slot.minX + (slot.width - width) / 2, y: baseline), in: context)
+    }
+}
+
 final class GlyphCanvas3D {
     let width: Int
     let height: Int

@@ -281,17 +281,13 @@ public final class LoomSearchField: LoomSearchEditor {
     static func placeholderImage(_ string: String, font: LoomFont, color: CGColor, scale: CGFloat) -> (image: CGImage?, size: CGSize) {
         let line = LoomCoreTextBackend.line(string, font: font, ink: color)
         let lineHeight = LoomTextBaseline.lineHeight(font)
-        let spacing = floor(lineHeight * 0.12)
-        let originY = floor(lineHeight - spacing * 2) + LoomTextBaseline.lift(font, lineHeight: lineHeight, spacing: spacing)
-        let width = ceil(LoomTypesetter.lineWidth(line))
-        let text = CGSize(width: width, height: ceil(lineHeight))
-        let size = CGSize(width: text.width + 4, height: text.height)
-        let pw = Int((size.width * scale).rounded()), ph = Int((size.height * scale).rounded())
-        guard pw > 0, ph > 0, let ctx = LoomRasterSpace.context(width: pw, height: ph) else { return (nil, size) }
-        let x = ((size.width - text.width) / 2).rounded()
-        let y = ((size.height - text.height) / 2).rounded()
-        ctx.drawPlaceholder(line, at: CGPoint(x: x, y: y + originY), height: ph, scale: scale)
-        return (ctx.makeImage(), size)
+        let spacing = LoomTextBaseline.spacing(lineHeight: lineHeight)
+        let lift = LoomTextBaseline.lift(font, lineHeight: lineHeight, spacing: spacing)
+        let raster = LoomSearchPlaceholderRasterPlan(lineWidth: LoomTypesetter.lineWidth(line), lineHeight: lineHeight, baselineLift: lift)
+        guard let pixels = raster.pixelSize(scale: scale),
+              let ctx = LoomRasterSpace.context(width: pixels.width, height: pixels.height) else { return (nil, raster.size) }
+        ctx.drawPlaceholder(line, at: raster.textOrigin, height: pixels.height, scale: scale)
+        return (ctx.makeImage(), raster.size)
     }
 
     private func imageSize(_ image: CGImage) -> CGSize {

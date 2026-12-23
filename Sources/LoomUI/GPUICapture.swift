@@ -35,7 +35,7 @@ public enum LoomHeadless {
     private static func composed(_ window: NSWindow, below: CGImage?, layers: CGImage?) -> CGImage? {
         guard let content = window.contentView, let layers else { return nil }
         let bounds = CGRect(origin: .zero, size: content.bounds.size)
-        let frame = CGRect(x: 0, y: 0, width: window.frame.width, height: max(window.frame.height, bounds.height))
+        let frame = GPUICapturePlan.compositionFrame(windowSize: window.frame.size, boundsSize: bounds.size)
         return LoomRaster.image(in: frame, scale: scale, flipped: false, space: LoomRasterSpace.sRGB) { context in
             context.setFillColor(window.backgroundColor.cgColor)
             context.fill(frame)
@@ -45,7 +45,8 @@ public enum LoomHeadless {
     }
 
     private static func pixels(_ size: CGSize) -> (width: Int, height: Int) {
-        (Int((size.width * scale).rounded()), Int((size.height * scale).rounded()))
+        let sized = GPUICapturePlan.pixelSize(for: size, scale: scale)
+        return (sized.width, sized.height)
     }
 
     private static func layers(_ root: CALayer, masked: Bool) -> CGImage? {
@@ -104,7 +105,8 @@ public enum LoomHeadless {
         mirror.resources.asynchronousPixels = .max
         let frame = mirror.frame(root: root, size: root.bounds.size, scale: scale, time: CACurrentMediaTime())
         guard let data = LoomGPUIRenderer.call(["render", side.width, side.height, Double(scale), frame.data]) as? Data,
-              data.count == side.width * side.height * 4, let provider = CGDataProvider(data: data as CFData) else {
+              GPUICapturePlan.isValidMirrorPayload(byteCount: data.count, width: side.width, height: side.height),
+              let provider = CGDataProvider(data: data as CFData) else {
             NSLog("Loom GPUI capture: the renderer refused %d bytes", frame.byteCount)
             return nil
         }
@@ -124,16 +126,25 @@ public enum LoomHeadless {
     }
 
     private static func describe(_ layer: CALayer, depth: Int, kinds: GPUIMirror, into lines: inout [String]) {
-        guard !layer.isHidden, layer.opacity > 0.001, depth < 60 else { return }
-        let owner = layer.delegate.map { " @\(type(of: $0))" } ?? ""
-        let contents = layer.contents.map { " contents=\(CFCopyTypeIDDescription(CFGetTypeID($0 as AnyObject)) as String? ?? "?")" } ?? ""
-        var marks = (layer.masksToBounds ? " clips" : "") + (layer.mask.map { " mask=\(type(of: $0))" } ?? "") + (layer.isGeometryFlipped ? " flipped" : "")
-        marks += (layer.filters?.isEmpty == false ? " filters=\(layer.filters ?? [])" : "") + (layer.compositingFilter.map { " blend=\($0)" } ?? "")
-        marks += (layer.cornerRadius > 0 ? " r=\(layer.cornerRadius)" : "") + (layer.opacity < 1 ? " a=\(layer.opacity)" : "") + (layer.zPosition != 0 ? " z=\(layer.zPosition)" : "")
-        let animations = layer.animationKeys().map { " anim=\($0.joined(separator: ","))" } ?? ""
-        let fill = layer.backgroundColor.map { " bg=\(String(kinds.color($0), radix: 16))" } ?? ""
-        let frame = layer.frame
-        lines.append(String(repeating: " ", count: depth) + "\(type(of: layer))\(owner) [\(frame.minX),\(frame.minY) \(frame.width)x\(frame.height)] \(kinds.classify(layer).kind)\(fill)\(contents)\(marks)\(animations)")
+        guard GPUICapturePlan.shouldDescribe(isHidden: layer.isHidden, opacity: layer.opacity, depth: depth) else { return }
+        lines.append(GPUICapturePlan.formatDescriptionLine(.init(
+            depth: depth,
+            typeName: "\(type(of: layer))",
+            ownerName: layer.delegate.map { "\(type(of: $0))" },
+            frame: layer.frame,
+            kind: "\(kinds.classify(layer).kind)",
+            backgroundHex: layer.backgroundColor.map { kinds.color($0) },
+            contentsDescription: layer.contents.map { CFCopyTypeIDDescription(CFGetTypeID($0 as AnyObject)) as String? ?? "?" },
+            clips: layer.masksToBounds,
+            maskTypeName: layer.mask.map { "\(type(of: $0))" },
+            flipped: layer.isGeometryFlipped,
+            filtersText: layer.filters?.isEmpty == false ? "\(layer.filters ?? [])" : nil,
+            blendText: layer.compositingFilter.map { "\($0)" },
+            cornerRadius: layer.cornerRadius,
+            opacity: layer.opacity,
+            zPosition: layer.zPosition,
+            animationKeys: layer.animationKeys()
+        )))
         for child in layer.sublayers ?? [] { describe(child, depth: depth + 1, kinds: kinds, into: &lines) }
     }
 }

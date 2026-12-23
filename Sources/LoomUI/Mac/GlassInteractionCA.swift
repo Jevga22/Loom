@@ -27,12 +27,7 @@ struct LoomGlassPlacementMotion {
     }
 
     static func hasUnitLayerSpeed(from layer: CALayer) -> Bool {
-        var current: CALayer? = layer
-        while let layer = current {
-            guard layer.speed == 1 else { return false }
-            current = layer.superlayer
-        }
-        return true
+        GlassInteractionPlan.hasUnitLayerSpeed(from: layer, speed: { $0.speed }, superlayer: { $0.superlayer })
     }
 
     static func installationTime(of animation: CAAnimation) -> CFTimeInterval? {
@@ -134,7 +129,7 @@ extension Renderer {
                 case let .evaluate(justInstalled): fresh = justInstalled
                 }
                 guard let motion = LoomGlassPlacementMotion(outer, geometry: geometry, on: layer, now: now, justInstalled: fresh) else { continue }
-                if motion.interval.endsAfter(best?.motion.interval) {
+                if GlassInteractionPlan.picksLongestEnding(currentEnd: best.map { $0.motion.interval.start + $0.motion.interval.duration }, candidateStart: motion.interval.start, candidateDuration: motion.interval.duration) {
                     best = (motion, layer, key)
                 }
                 if joining {
@@ -213,12 +208,10 @@ extension LoomView {
     }
 
     func pressedGlass(over e: Element) -> LoomPressedGlass? {
-        var p: Element? = e.parent
-        while let x = p {
-            if let entry = pressedGlass[ObjectIdentifier(x)], entry.element === x, entry.layer != nil { return entry }
-            p = x.parent
+        GlassInteractionPlan.pressedAncestor(over: e, parent: { $0.parent }) { x in
+            guard let entry = pressedGlass[ObjectIdentifier(x)], entry.element === x, entry.layer != nil else { return nil }
+            return entry
         }
-        return nil
     }
 
     func unpressedFrame(_ r: CGRect, by glass: LoomPressedGlass, in content: CALayer?) -> CGRect {
@@ -233,7 +226,7 @@ extension LoomView {
         let c = space.convert(l.position, from: parent)
         let o = space.convert(CGPoint.zero, from: parent)
         let m = space.convert(CGPoint(x: p.m41, y: p.m42), from: parent)
-        return (c, CGPoint(x: m.x - o.x, y: m.y - o.y))
+        return (c, GlassInteractionPlan.pressOffset(origin: o, moved: m))
     }
 
     func followPress(_ view: NSView, _ glass: LoomPressedGlass?, spring: LoomSpring?) {
@@ -277,8 +270,8 @@ extension LoomSpring {
         spring.mass = 5
         spring.stiffness = 900
         spring.damping = 88
-        let rate = spring.settlingDuration / 0.3
-        return LoomSpring(mass: 5, stiffness: 900 * rate * rate, damping: 88 * rate)
+        let scaled = GlassInteractionPlan.scaledPressSpring(mass: 5, stiffness: 900, damping: 88, settlingDuration: spring.settlingDuration)
+        return LoomSpring(mass: scaled.mass, stiffness: scaled.stiffness, damping: scaled.damping)
     }()
 }
 

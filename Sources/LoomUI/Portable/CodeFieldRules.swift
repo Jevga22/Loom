@@ -57,8 +57,6 @@ extension LoomCodeEntry {
     func outlined(isFocused: Bool, locked: Bool) -> Int? { isFocused && !locked ? focused : nil }
 
     static func pasted(_ texts: [String]) -> [Int]? {
-        texts.lazy.map { text in
-            text.compactMap { $0.unicodeScalars.first?.properties.generalCategory == .decimalNumber ? $0.wholeNumberValue : nil }
-        }.first { !$0.isEmpty }
+        texts.lazy.map(digits(in:)).first { !$0.isEmpty }
     }
 }

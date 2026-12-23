@@ -293,8 +293,7 @@ open class ScrollView: NSScrollView {
     open override func updateLayer() {}
 
     open override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let target = super.hitTest(point) else { return nil }
-        return hitTestRedirect?(target, point) ?? target
+        LoomMediaScrollInputPolicy.hitTarget(super.hitTest(point)) { hitTestRedirect?($0, point) }
     }
 
     open override func reflectScrolledClipView(_ clip: NSClipView) {
@@ -303,7 +302,11 @@ open class ScrollView: NSScrollView {
     }
 
     open override func scrollWheel(with event: NSEvent) {
-        if let window, applyExternalScroll?(event) == true || LoomView.isWindowLiveSwiping(window) { return }
+        guard LoomMediaScrollInputPolicy.forwardsWheel(
+            in: window,
+            applyExternalScroll: { applyExternalScroll?(event) == true },
+            isLiveSwiping: { LoomView.isWindowLiveSwiping($0) }
+        ) else { return }
         super.scrollWheel(with: event)
     }
 

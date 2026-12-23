@@ -14,7 +14,7 @@ final class HostTextShaper: LoomTextShaper {
         let font: LoomFont
     }
 
-    private struct Paragraph: Hashable {
+    struct Paragraph: Hashable {
         let text: String
         let face: Int
         let kern: Double
@@ -27,9 +27,17 @@ final class HostTextShaper: LoomTextShaper {
     private var cuts: [Cut] = []
     private var metrics: [Metrics] = []
     private var indices: [Cut: Int] = [:]
-    private var known: [Paragraph: [LoomGlyphCluster]] = [:]
+    private(set) var known: [Paragraph: [LoomGlyphCluster]] = [:]
     private var kept: [Paragraph: [LoomGlyphCluster]] = [:]
+    private var remembers = true
     static let capacity = 1024
+
+    func withoutRemembering<T>(_ body: () -> T) -> T {
+        let before = remembers
+        remembers = false
+        defer { remembers = before }
+        return body()
+    }
 
     func index(_ cut: Cut) -> Int {
         if let index = indices[cut] { return index }
@@ -83,6 +91,7 @@ final class HostTextShaper: LoomTextShaper {
         guard !key.text.isEmpty else { return [] }
         if let made = known[key] { return made }
         let made = kept[key] ?? shape(key)
+        guard remembers else { return made }
         if known.count >= Self.capacity {
             kept = known
             known = [:]

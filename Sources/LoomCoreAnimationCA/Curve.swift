@@ -293,6 +293,10 @@ public typealias LoomPluginTransform = CATransform3D
 public enum LoomPluginLayerPose {
     public static let identity: CATransform3D = CATransform3DIdentity
 
+    public static func scale(x: CGFloat, y: CGFloat, movedBy offset: CGPoint = .zero) -> CATransform3D {
+        CATransform3DConcat(CATransform3DMakeScale(x, y, 1), CATransform3DMakeTranslation(offset.x, offset.y, 0))
+    }
+
     public static func isIdentity(_ transform: CATransform3D) -> Bool {
         CATransform3DIsIdentity(transform)
     }

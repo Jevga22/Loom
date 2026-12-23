@@ -95,6 +95,7 @@ public final class TextSystem: TextMeasurer {
         var older: Int32
         var newer: Int32
         var units: Int = 0
+        var spans = false
     }
     private struct BoxCache {
         var index = TextBoxIndex()
@@ -150,6 +151,7 @@ public final class TextSystem: TextMeasurer {
     private var cacheCount = 0
     var cacheLimit = 4000
     private var cacheUnits = 0
+    private var cacheSpanUnits = 0
     var cacheUnitLimit = 300_000
     private var evictionCount = 0
     private var generation = 0
@@ -268,6 +270,7 @@ public final class TextSystem: TextMeasurer {
         swap(&fresh, &boxCache)
         cacheCount = 0
         cacheUnits = 0
+        cacheSpanUnits = 0
         imageSizes.removeAll(keepingCapacity: true)
         generation += 1
         learned.removeAll()
@@ -314,8 +317,7 @@ public final class TextSystem: TextMeasurer {
             let boxes = c.entries[i].boxes
             let kept = boxes.filter { $0.width == .greatestFiniteMagnitude }
             guard kept.count != boxes.count else { continue }
-            cacheCount -= boxes.count - kept.count
-            cacheUnits -= (boxes.count - kept.count) * c.entries[i].units
+            tally(kept.count - boxes.count, c.entries[i])
             if kept.isEmpty {
                 c.remove(Int32(i))
             } else {
@@ -832,8 +834,7 @@ public final class TextSystem: TextMeasurer {
             } else {
                 c.entries[Int(i)].boxes.remove(at: j)
             }
-            cacheCount -= 1
-            cacheUnits -= c.entries[Int(i)].units
+            tally(-1, c.entries[Int(i)])
             return nil
         }
         c.touch(i)
@@ -904,44 +905,57 @@ public final class TextSystem: TextMeasurer {
                 }
                 while finiteCount >= finiteLimit, oldestFinite >= 0 {
                     c.entries[Int(i)].boxes.remove(at: oldestFinite)
-                    cacheCount -= 1
-                    cacheUnits -= c.entries[Int(i)].units
+                    tally(-1, c.entries[Int(i)])
                     finiteCount -= 1
                     oldestFinite = c.entries[Int(i)].boxes.firstIndex(where: { $0.width < .greatestFiniteMagnitude }) ?? -1
                 }
             }
             c.entries[Int(i)].boxes.append(b)
             c.touch(i)
-            cacheUnits += c.entries[Int(i)].units
+            tally(1, c.entries[Int(i)])
         } else {
             let i: Int32
             let units = TextSystem.cacheUnits(b.key)
+            let spans = !b.key.spans.isNull
             if let slot = c.freeSlots.popLast() {
                 i = slot
                 c.entries[Int(i)].boxes = [b]
                 c.entries[Int(i)].units = units
+                c.entries[Int(i)].spans = spans
             } else {
                 i = Int32(c.entries.count)
-                c.entries.append(Entry(boxes: [b], older: -1, newer: -1, units: units))
+                c.entries.append(Entry(boxes: [b], older: -1, newer: -1, units: units, spans: spans))
             }
             c.index.insert(i, hash: b.key.hashValue)
             c.linkNewest(i)
-            cacheUnits += units
+            tally(1, c.entries[Int(i)])
         }
-        cacheCount += 1
         while c.oldest >= 0 && (cacheCount > cacheLimit || (cacheUnits > cacheUnitLimit && c.oldest != c.newest)) {
-            let i = c.oldest
-            cacheCount -= c.entries[Int(i)].boxes.count
-            cacheUnits -= c.entries[Int(i)].boxes.count * c.entries[Int(i)].units
-            c.remove(i)
-            evictionCount += 1
+            evictLocked(c.oldest, from: &c)
         }
+        var i = c.oldest
+        while cacheSpanUnits > cacheUnitLimit && i != c.newest {
+            let newer = c.entries[Int(i)].newer
+            if c.entries[Int(i)].spans { evictLocked(i, from: &c) }
+            i = newer
+        }
+    }
+
+    private func evictLocked(_ i: Int32, from c: inout BoxCache) {
+        tally(-c.entries[Int(i)].boxes.count, c.entries[Int(i)])
+        c.remove(i)
+        evictionCount += 1
+    }
+
+    private func tally(_ boxes: Int, _ entry: Entry) {
+        cacheCount += boxes
+        if entry.spans { cacheSpanUnits += boxes * entry.units } else { cacheUnits += boxes * entry.units }
     }
 
     static func ink(_ text: String, _ e: Element) -> ColorRef? { ink(text, e, e.style) }
 
     static func cacheUnits(_ key: TextKey) -> Int {
-        max(1, key.text.utf16.count + key.markdown.utf16.count)
+        max(1, key.text.utf16.count + LoomSpans.plainText(key.spans).utf16.count + key.markdown.utf16.count)
     }
 
     static func ink(_ text: String, _ e: Element, _ s: ElementStyle) -> ColorRef? {

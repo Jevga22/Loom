@@ -1354,4 +1354,201 @@ final class GPUIMirror {
         }
     }
 }
+
+final class LoomGPUISurfaceLayer: CAMetalLayer {
+    override func action(forKey event: String) -> CAAction? { NSNull() }
+
+    override func nextDrawable() -> CAMetalDrawable? {
+        let drawable = super.nextDrawable()
+        if #available(macOS 10.15.4, *), let onPresent = LoomBenchDriver.onPresent { drawable?.addPresentedHandler { onPresent($0.presentedTime) } }
+        return drawable
+    }
+}
+
+final class LoomGPUIPlainLayer: CALayer {
+    override func action(forKey event: String) -> CAAction? { NSNull() }
+}
+
+final class LoomGPUINativeMask {
+    private let layer = LoomGPUIPlainLayer()
+    private var shown: [CGRect]?
+
+    func apply(_ natives: [CGRect], to root: CALayer) {
+        if layer.frame != root.bounds {
+            layer.bounds = root.bounds
+            layer.position = CGPoint(x: root.bounds.midX, y: root.bounds.midY)
+        }
+        if shown != natives {
+            shown = natives
+            var holes = layer.sublayers ?? []
+            while holes.count > natives.count { holes.removeLast().removeFromSuperlayer() }
+            while holes.count < natives.count {
+                let hole = LoomGPUIPlainLayer()
+                hole.backgroundColor = CGColor(gray: 0, alpha: 1)
+                layer.addSublayer(hole)
+                holes.append(hole)
+            }
+            for (hole, frame) in zip(holes, natives) { hole.frame = frame }
+        }
+        if root.mask !== layer { root.mask = layer }
+    }
+
+    func remove() {
+        guard let superlayer = layer.superlayer, superlayer.mask === layer else { return }
+        superlayer.mask = nil
+    }
+}
+
+final class GPUIWindowMirror: GPUIWindowBackend {
+    struct Target {
+        let window: NSWindow
+        let root: CALayer
+        let frame: CALayer
+    }
+
+    private let surfaceLayer = GPUIWindowMirror.makeSurfaceLayer()
+    private let mask = LoomGPUINativeMask()
+    let mirror = GPUIMirror()
+    private weak var root: CALayer?
+    private var clock: LoomFrameClock?
+    private(set) var handle: NSNumber?
+    private var geometry: GPUIWindowGeometry?
+    private var isShown = false
+    private var log = GPUIFrameLog()
+    var submitSeconds = 0.0
+    var showsFrames: Bool { handle != nil }
+
+    static func visibleTarget(for window: NSWindow) -> Target? {
+        guard window.isVisible, !window.isMiniaturized, LoomFrameClock.assumeVisible || window.occlusionState.contains(.visible),
+              let content = window.contentView, let root = content.layer else { return nil }
+        if root.superlayer == nil { content.superview?.wantsLayer = true }
+        guard let frame = root.superlayer else { return nil }
+        return Target(window: window, root: root, frame: frame)
+    }
+
+    private static func makeSurfaceLayer() -> LoomGPUISurfaceLayer {
+        let layer = LoomGPUISurfaceLayer()
+        layer.isOpaque = false
+        layer.anchorPoint = .zero
+        layer.colorspace = LoomRasterSpace.sRGB
+        return layer
+    }
+
+    func release() {
+        clock = nil
+        mask.remove()
+        surfaceLayer.removeFromSuperlayer()
+        if let handle { _ = LoomGPUIRenderer.call(["destroy", handle]) }
+        handle = nil
+        surfaceLayer.drawableSize = CGSize(width: 1, height: 1)
+    }
+
+    func startClock(_ tick: @escaping () -> Void) -> (() -> Void)? {
+        clock?.add(maxFps: 0) { _ in tick() }
+    }
+
+    func present(_ target: Target, at driven: Double?, ticking: Bool, stop: () -> Void) -> GPUIWindowFrame {
+        let root = target.root
+        let changedRoot = self.root !== root
+        if changedRoot {
+            guard let content = target.window.contentView else { return .unavailable }
+            mask.remove()
+            self.root = root
+            stop()
+            clock = LoomFrameClock(view: content)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if let status = place(target) { return status }
+        guard let handle, let geometry, LoomGPUIRenderer.isReady(handle) else { return .waiting }
+        let time = driven ?? (ticking && !changedRoot ? clock?.frameTarget ?? CACurrentMediaTime() : CACurrentMediaTime())
+        if !isShown { mirror.encodeAgain() }
+        let frame = mirror.frame(root: root, size: root.bounds.size, scale: geometry.scale, time: time)
+        let changed = !isShown || !frame.isUnchanged
+        if changed {
+            let started = CACurrentMediaTime()
+            let accepted = LoomGPUIRenderer.succeeds(["submit", handle, frame.parts])
+            submitSeconds = CACurrentMediaTime() - started
+            guard accepted else {
+                NSLog("Loom GPUI: the renderer refused a frame of %d bytes", frame.byteCount)
+                _ = LoomGPUIRenderer.call(["destroy", handle])
+                self.handle = nil
+                isShown = false
+                mirror.reset()
+                return .refused
+            }
+            isShown = true
+        }
+        if GPUIFrameLog.enabled { log.add(mirror.statistics, mirror.resources, submit: submitSeconds, bytes: frame.byteCount, surface: handle) }
+        mask.apply(frame.natives, to: root)
+        return .presented(changed: changed, animates: frame.animates)
+    }
+
+    private func place(_ target: Target) -> GPUIWindowFrame? {
+        let root = target.root
+        let frameLayer = target.frame
+        let scale = target.window.backingScaleFactor
+        let siblings = frameLayer.sublayers ?? []
+        let index = siblings.firstIndex { $0 === root } ?? 0
+        if index == 0 || siblings[index - 1] !== surfaceLayer { frameLayer.insertSublayer(surfaceLayer, below: root) }
+        if surfaceLayer.frame != root.frame { surfaceLayer.frame = root.frame }
+        guard let next = GPUIWindowGeometry(size: root.bounds.size, scale: scale) else { return .unavailable }
+        if handle != nil, geometry == next { return nil }
+        surfaceLayer.contentsScale = scale
+        let arguments: [Any] = [next.width, next.height, Double(scale)]
+        if let handle {
+            guard LoomGPUIRenderer.succeeds(["resize", handle] + arguments) else { return .unavailable }
+        } else {
+            let made = LoomGPUIRenderer.call(["create", surfaceLayer] + arguments) as? NSNumber
+            guard let made, made.uint64Value != 0 else {
+                NSLog("Loom GPUI: no surface for a window, it stays on Core Animation")
+                if let content = target.window.contentView { DispatchQueue.main.async { LoomGPUIHost.returnToPictures(content) } }
+                return .failed
+            }
+            handle = made
+        }
+        geometry = next
+        isShown = false
+        return nil
+    }
+}
+
+extension LoomGPUIHost {
+    private static let afterCommit = 2_000_001
+    private static var observer: CFRunLoopObserver?
+    private static var closing: NSObjectProtocol?
+
+    static func attach(_ window: NSWindow) {
+        guard enabled, surfaces[ObjectIdentifier(window)]?.window !== window else { return }
+        guard LoomGPUIRenderer.shared != nil else {
+            if LoomGPUIOverlay.enabled, let content = window.contentView { DispatchQueue.main.async { returnToPictures(content) } }
+            return
+        }
+        surfaces[ObjectIdentifier(window)] = LoomGPUIWindowSurface(window: window)
+        guard observer == nil else { return }
+        observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, afterCommit) { _, _ in pass() }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: nil) { note in
+            guard let window = note.object as? NSWindow else { return }
+            surfaces[ObjectIdentifier(window)]?.release()
+        }
+    }
+
+    static func returnToPictures(_ content: NSView) {
+        GPUIText.enabled = false
+        GPUIFlatScene.enabled = false
+        LoomGPUIOverlay.enabled = false
+        func visit(_ view: NSView) {
+            if let view = view as? LoomView {
+                view.renderer.rescale(view.runtime.root)
+                view.update(force: true)
+            }
+            view.subviews.forEach(visit)
+        }
+        visit(content)
+    }
+
+    static func surface(for window: NSWindow) -> LoomGPUIWindowSurface? { surfaces[ObjectIdentifier(window)] }
+}
 #endif

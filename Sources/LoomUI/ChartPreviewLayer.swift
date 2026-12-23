@@ -27,16 +27,8 @@ final class ChartPreviewLayer: LoomLayer {
     private let rightHandleLayer = LoomActionlessDelegate.layer()
 
     private var lastMiniKey: ChartPreviewPlotKey<CGColorSpace>?
-    private var lastHandleKey: HandleKey?
+    private var lastHandleKey: ChartPreviewHandleKey<CGColorSpace>?
     private(set) var miniRedraws = 0
-
-    private struct HandleKey: Equatable {
-        let size: CGSize
-        let style: ChartVisualStyle
-        let theme: Int
-        let scale: CGFloat
-        let space: CGColorSpace
-    }
 
     override func commonInit() {
         super.commonInit()
@@ -164,29 +156,22 @@ final class ChartPreviewLayer: LoomLayer {
     }
 
     private func updateHandleImage(size: CGSize) {
-        let scale = max(1, contentsScale)
-        let key = HandleKey(size: size, style: options.style, theme: theme.identity, scale: scale, space: rasterSpace)
-        guard key != lastHandleKey else { return }
-        lastHandleKey = key
-
-        let padding = ChartPreviewLayout.handlePadding
-        let bitmapSize = ChartPreviewChrome.handleBitmapSize(handleSize: size, padding: padding, scale: scale)
-        let width = bitmapSize.pixelWidth
-        let height = bitmapSize.pixelHeight
-        guard let bitmap = LoomBitmap(width: width, height: height, space: rasterSpace) else { return }
+        let space = rasterSpace
+        guard let plan = ChartPreviewHandlePlan(replacing: &lastHandleKey, size: size, style: options.style,
+                                                themeIdentity: theme.identity, isDark: palette.isDark, contentsScale: contentsScale, space: space),
+              let bitmap = LoomBitmap(width: plan.pixelWidth, height: plan.pixelHeight, space: space) else { return }
         let context = bitmap.context
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: scale, y: -scale)
+        context.translateBy(x: 0, y: CGFloat(plan.pixelHeight))
+        context.scaleBy(x: plan.scale, y: -plan.scale)
 
-        let isGlass = options.style.isGlass
-        let appearance = ChartPreviewChrome.handleAppearance(isGlass: isGlass, isDark: palette.isDark)
+        let appearance = plan.appearance
         let canvas = LoomActionlessDelegate.layer()
-        canvas.frame = CGRect(x: 0, y: 0, width: bitmapSize.logicalWidth, height: bitmapSize.logicalHeight)
+        canvas.frame = plan.canvasFrame
         let shape = LoomActionlessDelegate.layer()
-        shape.frame = CGRect(origin: CGPoint(x: padding, y: padding), size: size)
-        shape.contentsScale = scale
+        shape.frame = plan.shapeFrame
+        shape.contentsScale = plan.scale
         shape.cornerRadius = appearance.cornerRadius
-        shape.backgroundColor = isGlass ? palette.previewHandle : LoomTheme.rgb(0xFFFFFF)
+        shape.backgroundColor = plan.usesPaletteFill ? palette.previewHandle : LoomTheme.rgb(0xFFFFFF)
         shape.borderColor = appearance.usesLightBorder ? LoomTheme.rgb(0xFFFFFF, appearance.borderAlpha) : LoomTheme.rgb(0x000000, appearance.borderAlpha)
         shape.borderWidth = appearance.borderWidth
         shape.shadowColor = LoomTheme.rgb(0x000000)
@@ -199,7 +184,7 @@ final class ChartPreviewLayer: LoomLayer {
         let image = bitmap.makeImage()
         for handle in [leftHandleLayer, rightHandleLayer] {
             handle.contents = image
-            handle.contentsScale = scale
+            handle.contentsScale = plan.scale
         }
     }
 
