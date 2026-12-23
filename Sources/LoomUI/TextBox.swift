@@ -163,6 +163,7 @@ final class TextBox {
         if width == w { return true }
         if size.width <= w && w <= width && (lines.count <= 1 || !truncated || keepsTruncationWhenNarrowed) { return true }
         if w > width, !truncated, quotes.isEmpty, key.firstLineIndent == 0, key.truncation != TextKey.balance, size.width <= w {
+            guard size.width < width || !lines.contains(where: { $0.flowWidth > width }) else { return false }
             return w < maxServingWidth()
         }
         return false

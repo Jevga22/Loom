@@ -32,8 +32,8 @@ enum LoomShimmerLayout {
 
     static func nineSlice(radius: CGFloat, scale: CGFloat) -> NineSlice? {
         let r = radius * scale
+        guard r > 0, r <= CGFloat(maxCornerPixels) else { return nil }
         let c = Int(r.rounded(.up))
-        guard c > 0, c <= maxCornerPixels else { return nil }
         return NineSlice(radius: r, inset: c, side: 2 * c + 1)
     }
 
@@ -44,10 +44,10 @@ enum LoomShimmerLayout {
     }
 
     static func bandBitmap(band: CGFloat, vertical: Bool) -> BandBitmap? {
+        guard band > 0, band <= CGFloat(LoomRuntimeLimits.bitmapPixels) / bandThickness else { return nil }
         let size = vertical ? CGSize(width: bandThickness, height: band) : CGSize(width: band, height: bandThickness)
         let w = Int(size.width.rounded(.up))
         let h = Int(size.height.rounded(.up))
-        guard w > 0, h > 0 else { return nil }
         let end = vertical ? CGPoint(x: 0, y: size.height) : CGPoint(x: size.width, y: 0)
         return BandBitmap(size: size, width: w, height: h, end: end)
     }

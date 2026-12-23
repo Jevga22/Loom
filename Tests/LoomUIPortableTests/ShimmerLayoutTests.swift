@@ -1,3 +1,5 @@
+import LoomCompiler
+import LoomCore
 import XCTest
 @testable import LoomUI
 
@@ -19,6 +21,10 @@ final class ShimmerLayoutTests: XCTestCase {
         XCTAssertNil(LoomShimmerLayout.nineSlice(radius: -3, scale: 2))
         XCTAssertNotNil(LoomShimmerLayout.nineSlice(radius: 256, scale: 2))
         XCTAssertNil(LoomShimmerLayout.nineSlice(radius: 256.5, scale: 2))
+        for value: CGFloat in [.nan, .infinity, .greatestFiniteMagnitude] {
+            XCTAssertNil(LoomShimmerLayout.nineSlice(radius: value, scale: 1))
+            XCTAssertNil(LoomShimmerLayout.nineSlice(radius: 2, scale: value))
+        }
     }
 
     func testBandBitmapDimensionsAndDirection() throws {
@@ -37,6 +43,31 @@ final class ShimmerLayoutTests: XCTestCase {
         XCTAssertNil(LoomShimmerLayout.bandBitmap(band: 0, vertical: false))
         XCTAssertNil(LoomShimmerLayout.bandBitmap(band: -10, vertical: true))
         XCTAssertEqual(LoomShimmerLayout.gradientLocations, [0, 0.5, 1])
+    }
+
+    func testBandBitmapChecksThePixelBudgetBeforeRoundingToIntegers() {
+        let limit = CGFloat(LoomRuntimeLimits.bitmapPixels) / LoomShimmerLayout.bandThickness
+        for vertical in [false, true] {
+            XCTAssertNotNil(LoomShimmerLayout.bandBitmap(band: limit, vertical: vertical))
+            for value: CGFloat in [limit.nextUp, .nan, .infinity, .greatestFiniteMagnitude] {
+                XCTAssertNil(LoomShimmerLayout.bandBitmap(band: value, vertical: vertical))
+            }
+        }
+    }
+
+    func testFiniteBandFromDocumentStateCanExceedTheIntegerRange() throws {
+        let document = try LoomCompiler.compile("""
+        state stripe = 40
+        Rect().gradient(type: "shimmer", colors: ["black", "white"], band: stripe, vertical: true)
+        """)
+        let runtime = LoomRuntime(document: document, initialState: ["stripe": .double(1e20)])
+        _ = runtime.flush()
+        guard case let .record(fields) = runtime.root.style.gradient else { return XCTFail("Missing gradient") }
+        let sweep = LoomShimmerSweep(fields, size: CGSize(width: 80, height: 12))
+        XCTAssertEqual(sweep.band, 1e20)
+        XCTAssertTrue(sweep.vertical)
+        XCTAssertNil(Int(exactly: sweep.band.rounded(.up)))
+        XCTAssertNil(LoomShimmerLayout.bandBitmap(band: sweep.band, vertical: sweep.vertical))
     }
 
     func testScaleAndStaticPeriodFloors() {

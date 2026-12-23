@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
-@testable import LoomUI
+@_spi(LoomTools) @testable import LoomUI
 
 final class WindowFollowingBackdropTests: XCTestCase {
     private var windows: [NSWindow] = []
@@ -148,6 +148,61 @@ final class WindowFollowingBackdropTests: XCTestCase {
             NotificationCenter.default.post(name: name, object: object)
             XCTAssertTrue(view.renderer.windowInactive, name.rawValue)
             XCTAssertEqual(try material(view).key?.inactive, true)
+        }
+    }
+
+    func testGlassFollowsTheCurrentWindowAndStopsWatchingThePreviousOne() throws {
+        let (view, window) = try makeView("")
+        let control = LoomGlassSegmentedControl(labels: ["One", "Two"], size: .extraLarge, selected: 0)
+        let owner = CALayer()
+        let renderer = view.renderer
+        renderer.metalGlass.register(control: control, owner: owner)
+        renderer.scheduleMetalGlass()
+        defer { renderer.metalGlass.drop(control: owner) }
+
+        let center = NotificationCenter.default
+        for change in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                       NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
+            control.key = true
+            control.dirty = false
+            center.post(name: change, object: window)
+            XCTAssertFalse(control.key)
+            XCTAssertTrue(control.dirty)
+        }
+
+        window.contentView = nil
+        XCTAssertTrue(control.key)
+        control.dirty = false
+        center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertFalse(control.dirty)
+
+        let next = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        next.isReleasedWhenClosed = false
+        windows.append(next)
+        next.contentView = view
+        XCTAssertFalse(control.key)
+        control.key = true
+        center.post(name: NSWindow.didResignMainNotification, object: window)
+        XCTAssertTrue(control.key)
+        center.post(name: NSWindow.didResignMainNotification, object: next)
+        XCTAssertFalse(control.key)
+    }
+
+    func testGlassKeepsTheSnapshotKeyWhenTheHostDetaches() throws {
+        let (view, window) = try makeView("")
+        let control = LoomGlassSegmentedControl(labels: ["One", "Two"], size: .extraLarge, selected: 0)
+        let owner = CALayer()
+        view.renderer.metalGlass.register(control: control, owner: owner)
+        defer { view.renderer.metalGlass.drop(control: owner) }
+        let saved = LoomMetalGlass.stillKey
+        LoomMetalGlass.stillKey = false
+        defer { LoomMetalGlass.stillKey = saved }
+        control.key = false
+        control.dirty = false
+        LoomView.withSoftwareSnapshot {
+            window.contentView = nil
+            XCTAssertFalse(control.key)
+            XCTAssertFalse(control.dirty)
         }
     }
 

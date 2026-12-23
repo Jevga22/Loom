@@ -545,30 +545,33 @@ extension Renderer {
 
     private func pressPlacedGlassMembers(of layer: CALayer, in tier: LoomGlassTier, group: CALayer, scale: CGFloat) {
         for member in tier.members {
-            guard let owner = member.owner, owner === layer || owner.isDescendant(of: layer),
-                  member.placementPressScale != scale else { continue }
-            let previous = member.placedLayers.map { ($0, ($0.presentation() ?? $0).bounds, ($0.presentation() ?? $0).position) }
+            guard let owner = member.owner, LoomGlassMemberPress.changes(from: member.placementPressScale, to: scale, holds: owner === layer || owner.isDescendant(of: layer)) else { continue }
+            let previous = member.placedLayers.map { layer in
+                let shown = layer.presentation() ?? layer
+                return (layer: layer, frame: LoomGlassPlacementFrame(position: shown.position, bounds: shown.bounds, anchor: shown.anchorPoint))
+            }
             member.placementPressAnchor = layer.convert(CGPoint(x: layer.bounds.midX, y: layer.bounds.midY), to: group)
             member.placementPressScale = scale
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             placeGlassMember(member, in: tier)
             CATransaction.commit()
-            for (ghost, bounds, position) in previous where member.placedLayers.contains(where: { $0 === ghost }) {
-                Self.springGlassPlacement(ghost, "bounds", from: NSValue(rect: bounds), to: NSValue(rect: ghost.bounds))
-                Self.springGlassPlacement(ghost, "position", from: NSValue(point: position), to: NSValue(point: ghost.position))
+            for (ghost, from) in LoomGlassMemberPress.kept(previous, in: member.placedLayers) {
+                Self.springGlassPlacement(ghost, "bounds", from: NSValue(rect: from.bounds), to: NSValue(rect: ghost.bounds))
+                Self.springGlassPlacement(ghost, "position", from: NSValue(point: from.position), to: NSValue(point: ghost.position))
             }
         }
     }
 
     private static func springGlassPlacement(_ layer: CALayer, _ keyPath: String, from: NSValue, to: NSValue) {
         let animation = CASpringAnimation(keyPath: keyPath)
-        animation.mass = 5
-        animation.stiffness = 900
-        animation.damping = 88
+        let spring = LoomGlassMemberPress.Spring.placement
+        animation.mass = spring.mass
+        animation.stiffness = spring.stiffness
+        animation.damping = spring.damping
         animation.duration = animation.settlingDuration
         animation.timingFunction = CAMediaTimingFunction(name: .linear)
-        animation.speed = Float(animation.duration / 0.3)
+        animation.speed = spring.speed(settling: animation.duration)
         animation.fromValue = from
         animation.toValue = to
         layer.add(animation, forKey: glassPressKey + "." + keyPath)

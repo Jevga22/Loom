@@ -599,6 +599,7 @@ final class LoomShaderState {
     private var texture: MTLTexture?
     private var signature: Int?
     private var drawnSize = CGSize.zero
+    private var drawnScale: CGFloat = 0
     private var needsDraw = true
     private var dynamic = false
     private var needsCapture = false
@@ -889,7 +890,7 @@ final class LoomShaderState {
         refreshes += 1
         mirror(owner)
         if fill {
-            if owner.bounds.size != drawnSize { needsDraw = true }
+            if owner.bounds.size != drawnSize || owner.contentsScale != drawnScale { needsDraw = true }
             if needsDraw { draw() }
             return
         }
@@ -1035,10 +1036,7 @@ final class LoomShaderState {
 
     private func capture() {
         guard let renderer = renderer, let texture = texture, texture.width == Int(renderer.bounds.width), texture.height == Int(renderer.bounds.height) else { return }
-        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
-        renderer.addUpdate(renderer.bounds)
-        renderer.render()
-        renderer.endFrame()
+        renderer.renderCaptureFrame()
         self.renderer = nil
         captures += 1
         if LoomShaderState.keepsCaptures { lastCapture = LoomShaders.readBack(texture) }
@@ -1212,6 +1210,7 @@ final class LoomShaderState {
             showFrame(frame.surface, owner: owner, scale: scale, visible: CGRect(x: 0, y: 0, width: CGFloat(pw) / CGFloat(frame.texture.width), height: CGFloat(ph) / CGFloat(frame.texture.height)))
         }
         drawnSize = size
+        drawnScale = scale
         needsDraw = false
         draws += 1
         LoomShaders.drawCount += 1
@@ -1239,6 +1238,7 @@ final class LoomShaderState {
         if LoomShaderState.keepsCaptures { lastCapture = captured }
         captures += 1
         drawnSize = size
+        drawnScale = scale
         needsDraw = false
         draws += 1
         LoomShaders.drawCount += 1

@@ -1,4 +1,5 @@
 import XCTest
+import LoomCore
 import LoomGeometry
 @testable import LoomUI
 
@@ -12,5 +13,14 @@ final class ChartPreviewLayerPlanTests: XCTestCase {
         XCTAssertFalse(LoomChartPreviewLayerPlan.canRender(size: CGSize(width: CGFloat.infinity, height: 2)))
         XCTAssertEqual(LoomChartPreviewLayerPlan.clipCornerRadius, 9)
         XCTAssertEqual(LoomChartPreviewLayerPlan.frameBorderWidth, 1.5)
+    }
+
+    func testOnlyGlassReplacesTheAlphaOfTheTint() {
+        let glass = LoomChartPreviewChromePlan(style: .glass), classic = LoomChartPreviewChromePlan(style: .classic)
+        XCTAssertEqual(glass.tint(0.4) { $1 }, 0.64)
+        XCTAssertNil(glass.tint(0.4) { _, _ in nil })
+        XCTAssertEqual(classic.tint(0.4) { _, _ in XCTFail(); return nil }, 0.4)
+        XCTAssertEqual(glass.cornerRadius, ChartPreviewLayout.cornerRadius(style: .glass))
+        XCTAssertEqual(classic.cornerRadius, ChartPreviewLayout.cornerRadius(style: .classic))
     }
 }

@@ -2,6 +2,7 @@ import Foundation
 
 package enum ModalMorphSource {
     package static let snapshotMaxAge: TimeInterval = 0.4
+    static let snapshotExpiry = snapshotMaxAge + 0.05
     package static let ownerMaxAge: TimeInterval = 60
 
     static func usable(_ rect: CGRect) -> Bool {

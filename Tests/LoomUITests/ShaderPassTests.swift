@@ -93,6 +93,11 @@ final class ShaderPassTests: XCTestCase {
         let identity = try XCTUnwrap(shaders.pipeline("identity"))
         let target = try XCTUnwrap(shaders.makeTexture(width: width, height: height, renderTarget: true))
         let buffer = try XCTUnwrap(LoomShaderChain.encode(queue: queue, pipeline: identity, builtins: builtins, target: target, size: CGSize(width: width, height: height), scale: 1, time: 0, args: Array(repeating: 0, count: 32), texture: content, inputs: [], steps: steps, pool: pool))
+        return readback(target, buffer: buffer)
+    }
+
+    private func readback(_ target: MTLTexture, buffer: MTLCommandBuffer) -> [UInt8] {
+        let width = target.width, height = target.height
         if target.storageMode == .managed, let blit = buffer.makeBlitCommandEncoder() {
             blit.synchronize(resource: target)
             blit.endEncoding()
@@ -103,6 +108,43 @@ final class ShaderPassTests: XCTestCase {
         var out = [UInt8](repeating: 0, count: width * height * 4)
         target.getBytes(&out, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
         return out
+    }
+
+    func testFailedBlurDoesNotCacheAnUnsubmittedSource() throws {
+        let shaders = LoomShaders.shared
+        guard LoomShaders.isAvailable, let builtins = shaders.passBuiltins else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        let queue = try XCTUnwrap(shaders.queue)
+        let identity = try XCTUnwrap(shaders.pipeline("identity"))
+        let side = 8
+        let size = CGSize(width: side, height: side)
+        let pool = LoomPassTexturePool(byteLimit: 2 * LoomTexturePoolModel<MTLTexture>.cost(width: side, height: side))
+        let cache = LoomPassSource(pool: pool)
+        let target = try XCTUnwrap(shaders.makeTexture(width: side, height: side, renderTarget: true))
+        let empty = try upload({ _, _ in 0 }, width: side, height: side)
+        let white = try upload({ _, _ in 255 }, width: side, height: side)
+        let blur = LoomShaderChain.Step(pipeline: nil, pass: LoomShaderPass(name: nil, radius: 1, args: [], scale: 1, extendsEdges: true))
+        let uniforms = LoomShaderChain.uniforms(size: size, scale: 1, time: 0, args: Array(repeating: 0, count: 32), contentScale: 1, sourceScale: 1, target: target)
+        func encode(_ content: MTLTexture, key: Int) -> MTLCommandBuffer? {
+            LoomShaderChain.encode(queue: queue, builtins: builtins, target: target, size: size, inputs: [], steps: [blur], pool: pool, cachedSource: (cache, key)) { buffer, output in
+                LoomShaderChain.draw(buffer, identity, into: output, uniforms: uniforms, content: content, source: content, inputs: [])
+            }
+        }
+
+        let initial = try XCTUnwrap(encode(empty, key: 1))
+        XCTAssertEqual(readback(target, buffer: initial)[3], 0)
+        let held = try XCTUnwrap(pool.acquire(width: side, height: side, device: queue.device))
+        XCTAssertNil(encode(white, key: 2))
+        XCTAssertEqual(cache.draws, 1)
+        pool.release([held])
+
+        let retry = try XCTUnwrap(encode(white, key: 2))
+        XCTAssertGreaterThanOrEqual(readback(target, buffer: retry)[3], 254)
+        XCTAssertEqual(cache.draws, 2)
+        XCTAssertEqual(cache.reuses, 0)
+        let hit = try XCTUnwrap(encode(white, key: 2))
+        XCTAssertGreaterThanOrEqual(readback(target, buffer: hit)[3], 254)
+        XCTAssertEqual(cache.draws, 2)
+        XCTAssertEqual(cache.reuses, 1)
     }
 
     func testSeparableBlurMatchesReference() throws {

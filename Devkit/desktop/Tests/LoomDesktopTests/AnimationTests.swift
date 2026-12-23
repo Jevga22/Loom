@@ -439,7 +439,7 @@ final class AnimationTests: XCTestCase {
     func testAFrameThatFollowsThePointerStillFadesTheHoverColor() throws {
         let stage = try box(".offset(x: x).hoverColor(\"#0000ff\").animation(duration: 1, curve: \"linear\")", state: "state x = 0")
         try stage.paint(0)
-        stage.painter.hovered = stage.find("box")
+        stage.painter.hoverColored = stage.find("box")
         stage.painter.followsPointer = true
         let moved = try stage.paint(1, ["x": .int(100)]).look
         XCTAssertEqual(moved.turn.x, 100)

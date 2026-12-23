@@ -47,6 +47,10 @@ final class Painter {
     }
     var closingMenu: EditMenu?
     weak var leftPress: Element?
+    var hoverColored: Element?
+    var hoverContent: Element?
+    let hoverColors: Bool
+    let stateContent: Bool
     var fades = PressFades()
     var hostMenu: HostMenu?
     var segmentStrips: [ObjectIdentifier: SegmentStrip] = [:]
@@ -83,6 +87,9 @@ final class Painter {
     init(type: Typesetter, images: Images, clock: Clock = Clock(), document: Document) {
         self.document = document
         self.clock = clock
+        func uses(_ keys: Set<PropKey>) -> Bool { document.nodes.contains { $0.props.contains { keys.contains($0.key) } } }
+        hoverColors = uses([.hoverColor])
+        stateContent = uses([.hoverImage, .pressImage, .hoverTint, .pressTint])
         swipes = RowSwipes(type: type, images: images, clock: clock)
         self.type = type
         self.images = images
@@ -107,7 +114,7 @@ final class Painter {
         turn &+= 1
         fireTimers.removeAll(keepingCapacity: true)
         let bounds = CGRect(origin: .zero, size: size)
-        window = canvas.t.bounds(bounds)
+        window = canvas.place.bounds(bounds)
         screen = size
         canvas.fill(bounds, background)
         beginGlass()
@@ -210,7 +217,7 @@ final class Painter {
     private func drawRows(_ reorder: Reorder, _ canvas: Canvas, _ visible: Area) {
         forEachShown(reorder.loop) { row, look in
             if row === reorder.row {
-                liftedCanvas = canvas
+                liftedCanvas = canvas.unturned
             } else {
                 var slid = canvas
                 let shift = reorder.slide(of: row, at: time)
@@ -263,7 +270,7 @@ final class Painter {
             if press.isMoving { again(1.0 / 60) }
         }
         if let matrix = tilt?.matrix { c.t = matrix.then(c.t) }
-        let resting = c.t
+        let resting = c.place
         if !swells.isEmpty, let press = pressState(e) { c.t = Self.swell(press.scale, frame.size).then(c.t) }
         let bounds = CGRect(origin: .zero, size: frame.size)
         let area = c.t.area(bounds), leaf = e.children.isEmpty
@@ -290,6 +297,14 @@ final class Painter {
                 blurDepth -= 1
             }
         }
+        let (seen, scrolled) = (showsGuarded, strips.count)
+        if c.turned(visible, { compose(e, look, shown, $0, bounds, radii, resting: resting, $1) }) { return }
+        (showsGuarded, strips) = (seen, Array(strips.prefix(scrolled)))
+        compose(e, look, shown, c, bounds, radii, resting: resting, visible)
+    }
+
+    private func compose(_ e: Element, _ look: Look, _ shown: Shown?, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, resting: Affine, _ visible: Area) {
+        let area = c.t.area(bounds)
         if e.style.mask != .null, let strips = maskStrips(e, c, bounds) {
             if area.touches(visible) { again(1.0 / 60) }
             for strip in strips {
@@ -309,7 +324,7 @@ final class Painter {
         let area = c.t.area(bounds), leaf = e.children.isEmpty
         let paintBorder: (() -> Void)?
         var surface = c
-        surface.blend = look.blend
+        surface.blend = c.frame == nil ? look.blend : nil
         switch look.surface {
         case _ where shown != nil: paintBorder = box(e, surface, bounds, radii, shown, resting: resting, in: visible)
         case .none: paintBorder = nil
@@ -522,7 +537,7 @@ final class Painter {
     private func fill(_ e: Element) -> Tone {
         let s = e.style
         if s.pathData.isEmpty, pressLook === e, let press = s.pressColor { return Tone(color: press, ink: palette.ink(press, "highlight"), state: true) }
-        if s.pathData.isEmpty, let hovered, let hover = s.hoverColor, !s.disabled, below(e, hovered), let ink = palette.ink(hover) { return Tone(color: hover, ink: ink, state: true) }
+        if s.pathData.isEmpty, hoverColored === e, !s.disabled, let hover = s.hoverColor, let ink = palette.ink(hover) { return Tone(color: hover, ink: ink, state: true) }
         switch e.kind {
         case .circle, .rect: return Tone(color: s.background ?? s.foreground, ink: palette.ink(s.background ?? s.foreground))
         case .textField: return Tone(color: s.background, ink: nativeControls.contains(.textField) ? palette.ink(s.background) : palette.ink(s.background, "surface"))
@@ -851,7 +866,7 @@ final class Painter {
     }
 
     private func text(_ e: Element, _ look: Look, _ c: Canvas, _ inner: CGRect) {
-        let s = e.style, text = look.text(e, type, width: inner.width), content = text.content, block = text.block
+        let s = e.style, text = look.text(e, type, width: inner.width, ink: s.counter.isEmpty ? state(of: e)?.tint : nil), content = text.content, block = text.block
         let dy = max(0, Double((inner.height - block.size.height) / 2).rounded())
         let y = Double(inner.minY) + dy, x = Double(inner.minX)
         if let selection, selection.element === e {
@@ -942,16 +957,9 @@ final class Painter {
 
     func face(_ e: Element, _ name: String) -> ShownContent.Face {
         let s = e.style
-        var name = name, tint = palette.ink(s.tint)
-        if s.hasStateContent {
-            if pressLook != nil, below(pressLook, e) {
-                if !s.pressImage.isEmpty { name = s.pressImage }
-                tint = palette.ink(s.pressTint) ?? tint
-            } else if let target = target(e), let hovered, below(target, hovered) {
-                if !s.hoverImage.isEmpty { name = s.hoverImage }
-                tint = palette.ink(s.hoverTint) ?? tint
-            }
-        }
+        let state = state(of: e)
+        var name = name, tint = state?.tint ?? palette.ink(s.tint)
+        if let image = state?.image, !image.isEmpty { name = image }
         if case let .record(symbol) = s.symbol, Images.isSymbol(name), images.art(name) == nil {
             name = symbol["fallback"]?.asString ?? ""
             tint = tint ?? palette.ink(e.effectiveForeground, "accent")
@@ -1004,13 +1012,29 @@ final class Painter {
         }
     }
 
-    private func target(_ e: Element) -> Element? {
-        var p: Element? = e
-        while let x = p {
-            if x.kind == .button || x.style.onTap != nil { return x }
-            p = x.parent
+    func state(of e: Element) -> (image: String, tint: Ink?)? {
+        let s = e.style
+        guard s.hasStateContent, let target = Self.stateTarget(e), !target.style.disabled else { return nil }
+        if pressLook === target { return (s.pressImage, s.pressImage.isEmpty ? palette.ink(s.pressTint) : nil) }
+        guard hoverContent === target else { return nil }
+        return (s.hoverImage, s.hoverImage.isEmpty ? palette.ink(s.hoverTint) : nil)
+    }
+
+    private static func takesState(_ e: Element) -> Bool { e.kind == .button || e.style.onTap != nil }
+
+    private static func stateTarget(_ e: Element) -> Element? { sequence(first: e, next: \.parent).first(where: takesState) }
+
+    func changesContent(_ e: Element) -> Bool {
+        func holds(_ e: Element) -> Bool {
+            if e.style.hasStateContent { return true }
+            var found = false
+            forEachShown(e) { child, _ in
+                found = !Self.takesState(child) && holds(child)
+                return !found
+            }
+            return found
         }
-        return nil
+        return Self.takesState(e) && holds(e)
     }
 
     private static func placed(_ size: CGSize, in rect: CGRect, mode: String) -> CGRect {
@@ -1077,8 +1101,10 @@ final class Painter {
             let round = abs(rect.width - rect.height) < 1 && radii.isZero ? Radii(Double(rect.width) / 2) : radii
             c.fill(rect, round, nil, gradient: gradient)
             guard !initials.isEmpty else { return }
-            let block = type.line(initials, Face(family: Palette.rounded, size: (Double(rect.height) * 0.42).rounded(), weight: 600), Ink(1, 1, 1))
-            c.text(block, x: Double(rect.minX), y: Double(rect.midY) - Double(block.size.height) / 2, width: Double(rect.width), align: .center)
+            let face = Face(family: Palette.rounded, size: (Double(rect.height) * 0.42).rounded(), weight: 600)
+            let block = type.line(initials, face, Ink(1, 1, 1))
+            let top = Double(rect.midY) + face.size * Self.capHeight / 2 - (block.baselines.first ?? 0)
+            c.text(block, x: Double(rect.minX), y: top, width: Double(rect.width), align: .center)
         }
     }
 

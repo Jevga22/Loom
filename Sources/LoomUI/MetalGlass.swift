@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 typealias LoomGlassSurface = IOSurface
@@ -1777,15 +1777,6 @@ extension Renderer {
     }
 
     private func watchMetalGlass() {
-        if metalGlass.observers.isEmpty {
-            let center = NotificationCenter.default
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
-                metalGlass.observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                    guard let self, let w = note.object as? NSWindow, w === self.hostView?.owningWindow else { return }
-                    self.refreshMetalGlassKeyState()
-                })
-            }
-        }
         guard metalGlass.stopFrames == nil, !LoomMetalGlass.stills, let view = hostView as? LoomView else { return }
         metalGlass.stopFrames = view.loomFrames(maxFps: 60) { [weak self] _ in
             guard let self else { return }
@@ -1806,12 +1797,8 @@ extension Renderer {
         metalGlass.stopFrames = nil
     }
 
-    var metalGlassKeyWindow: Bool {
-        guard let w = hostView?.appKitView?.window else { return true }
-        return w.isKeyWindow || w.isMainWindow
-    }
-
-    private func refreshMetalGlassKeyState() {
+    func refreshMetalGlassKeyState() {
+        guard !metalGlass.isEmpty, !LoomMetalGlass.stills else { return }
         metalGlass.follow(keyWindow: metalGlassKeyWindow)
         scheduleMetalGlass()
     }
@@ -1832,7 +1819,7 @@ extension Renderer {
     }
 
     func metalGlassSpace(still: Bool) -> LoomMetalGlassSpace {
-        LoomMetalGlassSpace.of(LoomMetalGlass.workingSpace ?? (still ? nil : hostView?.appKitView?.window?.colorSpace?.cgColorSpace))
+        LoomMetalGlassSpace.of(LoomMetalGlass.workingSpace ?? (still ? nil : windowColorSpace))
     }
 
     func drawMetalControl(_ c: LoomGlassSegmentedControl?) {

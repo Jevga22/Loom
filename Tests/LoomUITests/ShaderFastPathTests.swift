@@ -8,7 +8,7 @@ import XCTest
 final class ShaderFastPathTests: XCTestCase {
     @MainActor private func host(_ source: String, trust: LoomTrust = .user, width: CGFloat = 64, height: CGFloat = 32) throws -> (LoomView, NSWindow) {
         let document = try LoomCompiler.compile(source, trust: trust)
-        let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: width, height: height), trust: trust)
+        let view = LoomView(document: document, frame: CGRect(x: 0, y: 0, width: width, height: height), trust: trust, rendersInitially: false)
         let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = view
@@ -74,6 +74,27 @@ final class ShaderFastPathTests: XCTestCase {
         let deadline = Date().addingTimeInterval(1)
         while source.draws < 2, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         XCTAssertEqual(source.draws, 2, "a changed argument draws the source again")
+    }
+
+    @MainActor func testChangingOnlyTheBackingScaleRedrawsTheFillAndItsPassSource() throws {
+        guard LoomShaders.isAvailable, LoomShaders.shared.pipeline("gradient") != nil else { throw XCTSkip("Metal device and LoomUI shader library required") }
+        let (view, window) = try host(##"""
+        MetalView("gradient", "#FF0000", "#0000FF", passes: [["blur": 2]]).frame(width: 32, height: 32).id("metal")
+        """##, trust: .app)
+        defer { window.close() }
+        let state = try shader(view, "metal")
+        let owner = try XCTUnwrap(state.owner)
+        let source = try XCTUnwrap(state.passSource)
+        let draws = state.draws
+        let scale: CGFloat = owner.contentsScale == 1 ? 2 : 1
+        owner.contentsScale = scale
+        state.refresh()
+        XCTAssertEqual(state.draws, draws + 1)
+        XCTAssertEqual(source.draws, 2)
+        XCTAssertEqual(state.frameLayer.contentsScale, scale)
+        state.refresh()
+        XCTAssertEqual(state.draws, draws + 1)
+        XCTAssertEqual(source.draws, 2)
     }
 
     @MainActor func testMotionBesideAMetalViewTakesTheMotionPath() throws {

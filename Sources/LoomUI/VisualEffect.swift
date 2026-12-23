@@ -33,6 +33,115 @@ extension LoomRasterSpace {
     }
 }
 
+extension LoomGlassTemplates {
+    static var available: Bool = {
+        #if arch(x86_64)
+        return false
+        #else
+        return NSClassFromString("NSGlassEffectView") != nil
+        #endif
+    }()
+
+    static func capture(_ key: LoomGlassKey) -> Data? {
+        guard let cls = NSClassFromString("NSGlassEffectView") as? NSView.Type else { return nil }
+        let rect = LoomGlassTemplatePlan.templateBounds
+        let origin = (NSApp?.keyWindow?.screen ?? NSScreen.main)?.frame.origin ?? .zero
+        let window = NSWindow(contentRect: rect.offsetBy(dx: origin.x, dy: origin.y), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.colorSpace = .sRGB
+        let glass = cls.init(frame: rect)
+        glass.setValue(LoomGlassTemplatePlan.templateCornerRadius, forKey: "cornerRadius")
+        if #available(macOS 10.14, *) {
+            glass.appearance = NSAppearance(named: key.dark ? .darkAqua : .aqua)
+        }
+        let adaptive = Selector(("set_adaptiveAppearance:"))
+        if glass.responds(to: adaptive) {
+            glass.setValue(LoomGlassTemplatePlan.adaptiveAppearanceValue(dark: key.dark), forKey: "_adaptiveAppearance")
+        }
+        if key.tint.count == 4 {
+            glass.setValue(NSColor(srgbRed: key.tint[0], green: key.tint[1], blue: key.tint[2], alpha: key.tint[3]), forKey: "tintColor")
+        }
+        window.contentView = glass
+        glass.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        defer { window.contentView = nil }
+        guard let layer = glass.layer, let sdf = find(layer), let parts = sdf.sublayers, !parts.isEmpty else { return nil }
+        strip(sdf)
+        return try? NSKeyedArchiver.archivedData(withRootObject: Array(sdf.sublayers ?? []), requiringSecureCoding: false)
+    }
+
+    private static func find(_ l: CALayer) -> CALayer? {
+        let name = NSStringFromClass(type(of: l))
+        if LoomGlassTemplatePlan.isCustomSDFLayer(className: name) { return l }
+        for s in l.sublayers ?? [] { if let f = find(s) { return f } }
+        return nil
+    }
+
+    private static func strip(_ l: CALayer) {
+        for s in l.sublayers ?? [] {
+            if LoomGlassTemplatePlan.isPortalLayer(className: NSStringFromClass(type(of: s))) { s.removeFromSuperlayer() } else { strip(s) }
+        }
+    }
+}
+
+final class LoomGlassHostView: NSView {
+    override var isFlipped: Bool { true }
+    override func makeBackingLayer() -> CALayer { LoomGlassHostLayer() }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {}
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { nil }
+}
+
+extension NSView: GlassMountView {
+    func prepareGlassLayer() -> CALayer? {
+        if #available(macOS 14.0, *) { clipsToBounds = false }
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layerContentsRedrawPolicy = .never
+        autoresizesSubviews = false
+        return layer
+    }
+}
+
+final class LoomHostedGlassSlot: GlassHostMount<NSView> {
+    let glass: LoomHostedGlass
+    let poolKey: String
+    var spec: LoomGlassSpec?
+    var backdrop = Value.null
+    var cornerRadius: CGFloat = 0
+    var size: CGSize = .zero
+    var generation = -1
+    weak var group: LoomGlassTier?
+    weak var owner: CALayer?
+    var placed: CGRect = .null
+    var placedLayers: [CALayer] = []
+    var pendingPlacement: (work: DispatchWorkItem, heldFrame: CGRect, pressAnchors: [ObjectIdentifier: CGPoint])?
+    var refreshPlacement = false
+    var pressTransform: CATransform3D?
+    var placementPressScale: CGFloat = 1
+    var placementPressAnchor: CGPoint = .zero
+    var heldSize: CGSize?
+    var settleGeneration = 0
+
+    init(_ glass: LoomHostedGlass, poolKey: String) {
+        self.glass = glass
+        self.poolKey = poolKey
+    }
+
+    func mount(in renderer: Renderer, owner: LoomLayer) -> CALayer? {
+        guard let view = renderer.hostView?.appKitView, let root = view.layer as? LoomRootLayer else { return nil }
+        return mount(surface: glass.view, providesHost: glass.providesHost, wrapper: { LoomGlassHostView(frame: .zero) },
+                     in: view, owner: owner) { root.pinned.insert(ObjectIdentifier($0)) }
+    }
+
+    func unmount(from root: LoomRootLayer?) {
+        unmount { root?.pinned.remove(ObjectIdentifier($0)) }
+    }
+}
+
 struct LoomMaterialKey: Hashable {
     let material: Int
     let dark: Bool
@@ -48,7 +157,7 @@ struct LoomMaterialKey: Hashable {
         self.behindWindow = behindWindow
     }
 
-    var keepsWholeView: Bool { inactive || behindWindow || LoomMaterialTemplates.isFull(material) }
+    var keepsWholeView: Bool { LoomMaterialTemplatePlan.keepsWholeView(inactive: inactive, behindWindow: behindWindow, isFull: LoomMaterialTemplates.isFull(material)) }
 
     var blendingMode: NSVisualEffectView.BlendingMode { behindWindow ? .behindWindow : .withinWindow }
 
@@ -62,38 +171,34 @@ struct LoomMaterialKey: Hashable {
 }
 
 enum LoomMaterialTemplates {
-    static let side: CGFloat = 64
-    static let kept: Set<String> = ["gaussianBlur", "colorSaturate"]
+    static let side: CGFloat = LoomMaterialTemplatePlan.side
+    static let kept: Set<String> = LoomMaterialTemplatePlan.keptFilters
     static var cache: [LoomMaterialKey: Data] = [:]
     static var fills: [LoomMaterialKey: CGColor] = [:]
     static var missing: Set<LoomMaterialKey> = []
     static var reduceTransparency: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
 
-    static let appearanceBasedRaw = 0
-    static let lightRaw = 1
-    static let darkRaw = 2
-    static let ultraDarkRaw = 9
+    static let appearanceBasedRaw = LoomMaterialTemplatePlan.appearanceBasedRaw
+    static let lightRaw = LoomMaterialTemplatePlan.lightRaw
+    static let darkRaw = LoomMaterialTemplatePlan.darkRaw
+    static let ultraDarkRaw = LoomMaterialTemplatePlan.ultraDarkRaw
     static let menuRaw = NSVisualEffectView.Material.menu.rawValue
     static let selectionRaw = NSVisualEffectView.Material.selection.rawValue
 
     static func material(_ name: String) -> NSVisualEffectView.Material? {
-        switch name {
-        case "window": return NSVisualEffectView.Material(rawValue: appearanceBasedRaw)
-        case "light": return NSVisualEffectView.Material(rawValue: lightRaw)
-        case "ultraDark": return NSVisualEffectView.Material(rawValue: ultraDarkRaw)
-        case "dark": return NSVisualEffectView.Material(rawValue: darkRaw)
-        case "hudWindow":
-            if #available(macOS 10.14, *) { return .hudWindow }
-            return nil
-        case "titlebar": return .titlebar
-        case "menu": return .menu
-        case "popover": return .popover
-        case "selection": return .selection
-        default: return nil
-        }
+        let hudRaw: Int?
+        if #available(macOS 10.14, *) { hudRaw = NSVisualEffectView.Material.hudWindow.rawValue } else { hudRaw = nil }
+        return LoomMaterialTemplatePlan.materialRawValue(
+            named: name,
+            hudWindowRaw: hudRaw,
+            titlebarRaw: NSVisualEffectView.Material.titlebar.rawValue,
+            menuRaw: menuRaw,
+            popoverRaw: NSVisualEffectView.Material.popover.rawValue,
+            selectionRaw: selectionRaw
+        ).flatMap(NSVisualEffectView.Material.init(rawValue:))
     }
 
-    static func isFull(_ material: Int) -> Bool { material == lightRaw || material == ultraDarkRaw || material == darkRaw || material == menuRaw || material == selectionRaw }
+    static func isFull(_ material: Int) -> Bool { LoomMaterialTemplatePlan.isFull(material: material, menuRaw: menuRaw, selectionRaw: selectionRaw) }
 
     static func data(_ key: LoomMaterialKey) -> Data? {
         if let d = cache[key] { return d }
@@ -128,9 +233,8 @@ enum LoomMaterialTemplates {
         guard let ctx = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.translateBy(x: -side / 2, y: -side / 2)
         layer.render(in: ctx)
-        let alpha = CGFloat(pixel[3]) / 255
-        guard alpha > 0 else { return nil }
-        let color = CGColor(colorSpace: space, components: [CGFloat(pixel[0]) / 255 / alpha, CGFloat(pixel[1]) / 255 / alpha, CGFloat(pixel[2]) / 255 / alpha, 1])
+        guard let srgb = LoomMaterialTemplatePlan.unpremultipliedOpaqueSRGB(r: pixel[0], g: pixel[1], b: pixel[2], a: pixel[3]) else { return nil }
+        let color = CGColor(colorSpace: space, components: [srgb.red, srgb.green, srgb.blue, srgb.alpha])
         if let color {
             if fills.count >= 16 { fills.removeAll() }
             fills[key] = color
@@ -205,9 +309,17 @@ enum LoomMaterialTemplates {
     }
 
     static func clone(_ key: LoomMaterialKey) -> CALayer? {
-        if let layer = cloneExact(key) { return layer }
-        if key.inactive, let layer = cloneExact(key.with(inactive: false)) { return layer }
-        return key.behindWindow ? clone(key.withinWindow) : nil
+        for attempt in LoomMaterialTemplatePlan.cloneAttempts(inactive: key.inactive, behindWindow: key.behindWindow) {
+            switch attempt {
+            case .exact:
+                if let layer = cloneExact(key) { return layer }
+            case .activeVariant:
+                if let layer = cloneExact(key.with(inactive: false)) { return layer }
+            case .withinWindowVariant:
+                return clone(key.withinWindow)
+            }
+        }
+        return nil
     }
 
     private static func cloneExact(_ key: LoomMaterialKey) -> CALayer? {
@@ -436,6 +548,13 @@ extension Renderer {
         }
     }
 
+    var metalGlassKeyWindow: Bool {
+        guard let window = hostView?.appKitView?.window else { return true }
+        return window.isKeyWindow || window.isMainWindow
+    }
+
+    var windowColorSpace: CGColorSpace? { hostView?.appKitView?.window?.colorSpace?.cgColorSpace }
+
     func setWindowInactive(_ inactive: Bool) {
         guard inactive != windowInactive else { return }
         windowInactive = inactive
@@ -462,8 +581,9 @@ extension LoomView {
 
 enum LoomWindowActivity {
     static func follow(_ window: LoomHostWindow?, insteadOf previous: LoomHostWindow?, for view: LoomView) {
-        if let previous = previous as? NSWindow, previous !== window { shared.detach(view, from: previous) }
-        if let window = window as? NSWindow { shared.attach(view, to: window) }
+        if shared.follow(window as? NSWindow, insteadOf: previous as? NSWindow, for: view) {
+            view.renderer.refreshMetalGlassKeyState()
+        }
     }
 
     static let shared = LoomWindowActivityObserver<NSWindow, LoomView>(
@@ -478,6 +598,7 @@ enum LoomWindowActivity {
             NSWindow.didChangeOcclusionStateNotification: .occlusion
         ]
     ) { view, change in
+        if change.affectsGlass { view.renderer.refreshMetalGlassKeyState() }
         switch change {
         case .key:
             view.windowKeyChanged()
@@ -772,3 +893,315 @@ extension LoomMotionTrack {
     }
 }
 #endif
+
+extension LoomView {
+    @_spi(LoomTools) public func snapshotPNG(scale: CGFloat, drawsNativeControls: Bool = false) -> Data? {
+        snapshotImage(scale: scale, drawsNativeControls: drawsNativeControls).flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+    }
+
+    @_spi(LoomTools) public func snapshotImage(scale: CGFloat, drawsNativeControls: Bool = false, space: CGColorSpace = LoomRasterSpace.sRGB) -> CGImage? {
+        let size = bounds.size
+        guard let (w, h, scale) = AutomationSnapshotPlan.viewPixels(size: size, scale: scale) else { return nil }
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.setFillColor(theme.color(nil, default: "background"))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.scaleBy(x: scale, y: scale)
+        if content.isGeometryFlipped == false && isFlipped {
+            ctx.translateBy(x: 0, y: size.height)
+            ctx.scaleBy(x: 1, y: -1)
+        }
+        CATransaction.flush()
+        if !renderer.metalGlass.isEmpty {
+            renderer.drawMetalGlass(still: true)
+            CATransaction.flush()
+        }
+        if LoomMetalGlass.enabled {
+            LoomMetalLens.drawAll()
+            CATransaction.flush()
+        }
+        belowView?.content.render(in: ctx)
+        let reordered = LoomView.orderSublayersByZPosition(content)
+        content.render(in: ctx)
+        if !reordered.isEmpty {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (layer, sublayers) in reordered { layer.sublayers = sublayers }
+            CATransaction.commit()
+        }
+        var raisedViews: [NSView] = []
+        if let raisedView { raisedViews.append(raisedView) }
+        for container in mediaContainers.values where container.superview === self {
+            if let raised = container.document.raised, raised.superview === container.document { raisedViews.append(raised) }
+        }
+        for v in scrollRaisedViews.values {
+            if let container = v.superview?.superview, container.superview === self { raisedViews.append(v) }
+        }
+        if drawsNativeControls { drawNativeControls(in: ctx, scale: scale) { view in !raisedViews.contains { view.isDescendant(of: $0) } } }
+        if let raisedView {
+            raisedView.content.render(in: ctx)
+            if drawsNativeControls { drawNativeControls(in: ctx, scale: scale) { $0.isDescendant(of: raisedView) } }
+        }
+        for container in mediaContainers.values where container.superview === self {
+            guard let raised = container.document.raised, raised.superview === container.document else { continue }
+            let origin = CGPoint(x: container.frame.minX + container.document.frame.minX, y: container.frame.minY + container.document.frame.minY)
+            ctx.saveGState()
+            ctx.clip(to: container.frame)
+            ctx.translateBy(x: origin.x, y: origin.y)
+            raised.content.render(in: ctx)
+            ctx.restoreGState()
+            if drawsNativeControls { drawNativeControls(in: ctx, scale: scale) { $0.isDescendant(of: raised) } }
+        }
+        for v in scrollRaisedViews.values {
+            guard let container = v.superview?.superview, container.superview === self else { continue }
+            let origin = v.convert(CGPoint.zero, to: self)
+            ctx.saveGState()
+            ctx.clip(to: container.frame)
+            ctx.translateBy(x: origin.x, y: origin.y)
+            v.content.render(in: ctx)
+            ctx.restoreGState()
+            if drawsNativeControls { drawNativeControls(in: ctx, scale: scale) { $0.isDescendant(of: v) } }
+        }
+        return ctx.makeImage()
+    }
+
+    private func drawNativeControls(in ctx: CGContext, scale: CGFloat, where included: (NSView) -> Bool) {
+        let flippedSpace = content.isGeometryFlipped == false && isFlipped
+        var seen = Set<ObjectIdentifier>()
+        let views = natives.values.map(\.view) + fields.values.map { $0 as NSView }
+        for view in views where included(view) && seen.insert(ObjectIdentifier(view)).inserted {
+            guard !view.isHiddenOrHasHiddenAncestor, view.alphaValue > 0, view.isDescendant(of: self), view.bounds.width > 0, view.bounds.height > 0 else { continue }
+            let visible = view.visibleRect
+            guard !visible.isEmpty, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int((view.bounds.width * scale).rounded(.up)),
+                                                               pixelsHigh: Int((view.bounds.height * scale).rounded(.up)), bitsPerSample: 8, samplesPerPixel: 4,
+                                                               hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            else { continue }
+            rep.size = view.bounds.size
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let image = rep.cgImage else { continue }
+            let frame = view.convert(view.bounds, to: self)
+            let clip = view.convert(visible, to: self)
+            ctx.saveGState()
+            ctx.clip(to: clip)
+            ctx.setAlpha(view.alphaValue)
+            if flippedSpace == view.isFlipped {
+                ctx.translateBy(x: frame.minX, y: frame.maxY)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.draw(image, in: CGRect(origin: .zero, size: frame.size))
+            } else {
+                ctx.draw(image, in: frame)
+            }
+            ctx.restoreGState()
+        }
+    }
+    @_spi(LoomTools) public func automationKey(_ name: String) -> Bool {
+        guard let chord = LoomKeyChord(name) else { return false }
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: chord.modifiers.rawValue), timestamp: 0,
+                                          windowNumber: window?.windowNumber ?? 0, context: nil, characters: chord.characters,
+                                          charactersIgnoringModifiers: chord.characters, isARepeat: false, keyCode: chord.keyCode) else { return false }
+        keyDown(with: event)
+        return true
+    }
+}
+
+public struct AssistantDropTarget {
+    public let id: String
+    public let zone: AssistantContextZone
+    public let chipLabel: String
+    public let title: String
+    public let symbol: String
+    public let highlightRectInWindow: NSRect
+    public let cornerRadius: CGFloat
+    public weak var view: NSView?
+    public weak var window: NSWindow?
+    public let conversationKey: String?
+    public let contextSummary: () -> String?
+    public let metadata: [String: String]
+
+    public var chipTitle: String {
+        AssistantContextPolicy.chipTitle(chipLabel)
+    }
+
+    public var highlightRectInScreen: NSRect? {
+        guard let window, !highlightRectInWindow.isEmpty else { return nil }
+        return window.convertToScreen(highlightRectInWindow)
+    }
+
+    public init(
+        id: String,
+        zone: AssistantContextZone,
+        chipLabel: String,
+        title: String,
+        symbol: String? = nil,
+        highlightRectInWindow: NSRect,
+        cornerRadius: CGFloat = 10,
+        view: NSView?,
+        window: NSWindow? = nil,
+        conversationKey: String? = nil,
+        metadata: [String: String] = [:],
+        contextSummary: @escaping () -> String?
+    ) {
+        self.id = id
+        self.zone = zone
+        self.chipLabel = chipLabel
+        self.title = title
+        self.symbol = AssistantContextPolicy.defaultSymbol(symbol, for: zone)
+        self.highlightRectInWindow = highlightRectInWindow
+        self.cornerRadius = cornerRadius
+        self.view = view
+        self.window = window ?? view?.window
+        self.conversationKey = conversationKey
+        self.metadata = metadata
+        self.contextSummary = contextSummary
+    }
+}
+
+public protocol AssistantContextProviding: AnyObject {
+    func assistantContextTarget(atWindowPoint point: NSPoint) -> AssistantDropTarget?
+    func assistantDefaultContextTarget() -> AssistantDropTarget?
+}
+
+public extension AssistantContextProviding {
+    func assistantDefaultContextTarget() -> AssistantDropTarget? {
+        nil
+    }
+}
+
+public final class AssistantContextAttachmentBox: NSObject {
+    weak var provider: (any AssistantContextProviding)?
+
+    init(_ provider: any AssistantContextProviding) {
+        self.provider = provider
+    }
+}
+
+private var assistantContextProviderAssociationKey: UInt8 = 0
+
+public extension NSView {
+    var assistantContextProvider: (any AssistantContextProviding)? {
+        get {
+            (objc_getAssociatedObject(self, &assistantContextProviderAssociationKey) as? AssistantContextAttachmentBox)?.provider
+        }
+        set {
+            objc_setAssociatedObject(
+                self,
+                &assistantContextProviderAssociationKey,
+                newValue.map(AssistantContextAttachmentBox.init),
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+        }
+    }
+}
+
+public enum AssistantContextResolver {
+    public static var windowProviders: [(NSWindow, NSPoint) -> AssistantDropTarget?] = []
+
+    public static func resolve(in window: NSWindow, atWindowPoint point: NSPoint) -> AssistantDropTarget? {
+        if let content = window.contentView {
+            let hitPoint = content.superview.map { $0.convert(point, from: nil) } ?? content.convert(point, from: nil)
+            var current = content.hitTest(hitPoint)
+            while let view = current {
+                if let provider = view as? AssistantContextProviding,
+                   let target = provider.assistantContextTarget(atWindowPoint: point) {
+                    return target
+                }
+                if let attached = view.assistantContextProvider,
+                   let target = attached.assistantContextTarget(atWindowPoint: point) {
+                    return target
+                }
+                if let responder = view.nextResponder as? AssistantContextProviding,
+                   let target = responder.assistantContextTarget(atWindowPoint: point) {
+                    return target
+                }
+                current = view.superview
+            }
+            if let target = resolveInSubtree(content, atWindowPoint: point) {
+                return target
+            }
+        }
+        if let provider = window as? AssistantContextProviding,
+           let target = provider.assistantContextTarget(atWindowPoint: point) {
+            return target
+        }
+        if let provider = window.windowController as? AssistantContextProviding,
+           let target = provider.assistantContextTarget(atWindowPoint: point) {
+            return target
+        }
+        if let provider = window.contentViewController as? AssistantContextProviding,
+           let target = provider.assistantContextTarget(atWindowPoint: point) {
+            return target
+        }
+        if let content = window.contentView, let provider = content as? AssistantContextProviding,
+           let target = provider.assistantContextTarget(atWindowPoint: point) {
+            return target
+        }
+        for provider in windowProviders {
+            if let target = provider(window, point) {
+                return target
+            }
+        }
+        return nil
+    }
+
+    private static func resolveInSubtree(_ view: NSView, atWindowPoint point: NSPoint) -> AssistantDropTarget? {
+        guard !view.isHidden, AssistantContextPolicy.isVisibleAlpha(view.alphaValue) else { return nil }
+        let local = view.convert(point, from: nil)
+        guard view.bounds.contains(local) else { return nil }
+        for child in view.subviews.reversed() {
+            if let found = resolveInSubtree(child, atWindowPoint: point) {
+                return found
+            }
+        }
+        if let provider = view as? AssistantContextProviding,
+           let target = provider.assistantContextTarget(atWindowPoint: point) {
+            return target
+        }
+        if let attached = view.assistantContextProvider,
+           let target = attached.assistantContextTarget(atWindowPoint: point) {
+            return target
+        }
+        return nil
+    }
+}
+
+extension LoomScreenReport {
+    static func isSecureInput(_ view: NSView) -> Bool {
+        if view is NSSecureTextField {
+            return true
+        }
+        if let field = view as? NSTextField, field.cell is NSSecureTextFieldCell {
+            return true
+        }
+        if let input = view as? NSTextView, let owner = input.delegate as? NSView, owner !== input, isSecureInput(owner) {
+            return true
+        }
+        return view.accessibilitySubrole() == .secureTextField
+    }
+
+    public static func visibleTexts(in root: NSView, skipping: [NSView] = [], limit: Int = 120) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        func walk(_ view: NSView) {
+            guard result.count < limit, !view.isHidden, AssistantContextPolicy.isVisibleAlpha(view.alphaValue), !skipping.contains(where: { $0 === view }), view.convert(view.bounds, to: root).intersects(root.bounds) else {
+                return
+            }
+            guard !isSecureInput(view) else {
+                return
+            }
+            var text: String?
+            if let label = view as? LoomAttributedText {
+                text = label.displayedText
+            } else if let loom = view as? LoomView, loom.trust == .app,
+                      let state = loom.runtime.document.meta["agentVisibleTextState"]?.asString {
+                text = loom.runtime.value(of: state)?.asString
+            } else if let field = view as? NSTextField {
+                text = field.stringValue
+            } else if let input = view as? NSTextView {
+                text = input.string
+            }
+            AssistantContextPolicy.appendVisibleText(text, into: &result, seen: &seen, limit: limit)
+            view.subviews.forEach(walk)
+        }
+        walk(root)
+        return result
+    }
+}

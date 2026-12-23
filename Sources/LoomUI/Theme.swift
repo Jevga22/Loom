@@ -192,43 +192,17 @@ public struct LoomTheme {
     }
 
     static func identity(_ colors: [String: CGColor], _ fonts: [String: (CGFloat, String)], _ nativeFonts: [String: LoomFont], _ dark: Bool, _ filter: LoomColorFilter?, _ family: LoomFontFamily?) -> Int {
-        var colorHash = 0
-        for (k, c) in colors {
-            var h = Hasher()
-            h.combine(k)
-            h.combine(c.numberOfComponents)
-            if let comps = c.components { for v in comps { h.combine(v) } }
-            colorHash = colorHash &+ h.finalize()
-        }
-        var fontHash = 0
-        for (k, f) in fonts {
-            var h = Hasher()
-            h.combine(k)
-            h.combine(f.0)
-            h.combine(f.1)
-            fontHash = fontHash &+ h.finalize()
-        }
-        var h = Hasher()
-        h.combine(colorHash)
-        h.combine(fontHash)
-        h.combine(nativeFonts)
-        h.combine(dark)
-        h.combine(filter)
-        h.combine(family)
-        return h.finalize()
+        LoomThemeIdentity.hash(colors: colors, fontSizes: fonts, nativeFonts: nativeFonts, isDark: dark, filter: filter, family: family) { ($0.numberOfComponents, $0.components ?? []) }
     }
 
-    public func samePalette(_ other: LoomTheme) -> Bool {
-        identity == other.identity && colorFilter == other.colorFilter && symbolsOnly == other.symbolsOnly && isDark == other.isDark && imageScale == other.imageScale && icons === other.icons
-            && compactSegmentStyle == other.compactSegmentStyle && colors == other.colors && sameFonts(other)
-    }
+    public func samePalette(_ other: LoomTheme) -> Bool { looksLike(other) }
 
     func resolvedImageScale(fallback: CGFloat) -> CGFloat {
         max(1, imageScale ?? fallback)
     }
 
     public func sameFonts(_ other: LoomTheme) -> Bool {
-        nativeFonts == other.nativeFonts && fontFamily == other.fontFamily && fontSizes.count == other.fontSizes.count && fontSizes.allSatisfy { k, v in other.fontSizes[k].map { $0.0 == v.0 && $0.1 == v.1 } ?? false }
+        nativeFonts == other.nativeFonts && fontFamily == other.fontFamily && LoomThemeIdentity.sameSizes(fontSizes, other.fontSizes)
     }
 
     public static func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
@@ -469,71 +443,28 @@ final class ContextEnvironment: LoomEnvironment, LoomTextFontProvider, LoomSpanT
     }
 }
 
+extension LoomTheme: LoomThemePalette {}
+
 public final class LoomThemeStyle {
-    private struct Applied {
-        let baseIdentity: Int
-        let baseColors: [String: CGColor]
-        let baseFontSizes: [String: (CGFloat, String)]
-        let baseNativeFonts: [String: LoomFont]
-        let isDark: Bool
-        let colorFilter: LoomColorFilter?
-        let fontFamily: LoomFontFamily?
-        let colors: [String: CGColor]
-        let fontSizes: [String: (CGFloat, String)]
-        let nativeFonts: [String: LoomFont]
-        let identity: Int
+    private typealias Plan = LoomThemeStylePlan<CGColor, LoomFont, LoomFontFamily>
+    private let plan: Plan
 
-        func matches(_ theme: LoomTheme) -> Bool {
-            baseIdentity == theme.identity && isDark == theme.isDark && colorFilter == theme.colorFilter && fontFamily == theme.fontFamily && baseColors == theme.colors &&
-                baseNativeFonts == theme.nativeFonts && baseFontSizes.count == theme.fontSizes.count &&
-                baseFontSizes.allSatisfy { key, value in theme.fontSizes[key].map { $0.0 == value.0 && $0.1 == value.1 } ?? false }
-        }
-    }
-
-    public let colors: [String: CGColor]
-    public let fontSizes: [String: CGFloat]
-    private let lock = NSLock()
-    private var applied: Applied?
-    private var computeCount = 0
+    public var colors: [String: CGColor] { plan.colors }
+    public var fontSizes: [String: CGFloat] { plan.fontSizes }
 
     public init(colors: [String: CGColor] = [:], fontSizes: [String: CGFloat] = [:]) {
-        self.colors = colors
-        self.fontSizes = fontSizes
+        plan = Plan(colors: colors, fontSizes: fontSizes)
     }
 
-    public var isEmpty: Bool { colors.isEmpty && fontSizes.isEmpty }
-
-    var computations: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return computeCount
-    }
+    public var isEmpty: Bool { plan.isEmpty }
+    var computations: Int { plan.computations }
 
     public func apply(to theme: inout LoomTheme) {
         guard !isEmpty else { return }
-        lock.lock()
-        let known = applied
-        lock.unlock()
-        if let known, known.matches(theme) {
-            theme.restyle(colors: known.colors, fontSizes: known.fontSizes, nativeFonts: known.nativeFonts, identity: known.identity)
-            return
-        }
-        var colors = theme.colors
-        for (key, color) in self.colors { colors[key] = color }
-        var fonts = theme.fontSizes
-        var native = theme.nativeFonts
-        for (key, size) in fontSizes {
-            fonts[key] = (size, theme.fontSizes[key]?.1 ?? "regular")
-            native[key] = nil
-        }
-        let identity = LoomTheme.identity(colors, fonts, native, theme.isDark, theme.colorFilter, theme.fontFamily)
-        let made = Applied(baseIdentity: theme.identity, baseColors: theme.colors, baseFontSizes: theme.fontSizes, baseNativeFonts: theme.nativeFonts,
-                           isDark: theme.isDark, colorFilter: theme.colorFilter, fontFamily: theme.fontFamily, colors: colors, fontSizes: fonts, nativeFonts: native, identity: identity)
-        lock.lock()
-        applied = made
-        computeCount += 1
-        lock.unlock()
-        theme.restyle(colors: colors, fontSizes: fonts, nativeFonts: native, identity: identity)
+        let base = Plan.Base(colors: theme.colors, fontSizes: theme.fontSizes, nativeFonts: theme.nativeFonts, identity: theme.identity,
+                             isDark: theme.isDark, colorFilter: theme.colorFilter, fontFamily: theme.fontFamily)
+        let result = plan.resolve(base, identity: LoomTheme.identity)
+        theme.restyle(colors: result.colors, fontSizes: result.fontSizes, nativeFonts: result.nativeFonts, identity: result.identity)
     }
 }
 

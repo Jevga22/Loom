@@ -86,6 +86,11 @@ enum LoomShimmer {
     }
 
     static func layout(_ band: LoomShimmerBandLayer, _ sweep: LoomShimmerSweep) {
+        guard band.contents != nil else {
+            band.sweep = nil
+            band.removeAnimation(forKey: animationKey)
+            return
+        }
         let frame = sweep.frame
         if band.frame != frame { band.frame = frame }
         guard band.sweep != sweep || band.animation(forKey: animationKey) == nil else { return }
