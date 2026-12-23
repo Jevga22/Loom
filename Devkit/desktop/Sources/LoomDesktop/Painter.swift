@@ -494,9 +494,9 @@ final class Painter {
         let stationary = fields["stationary"]?.isTruthy == true
         let holes = stationary ? [] : dustHoles(e)
         let ink = Ink(1, 1, 1).faded(opacity)
-        dust.draw(bounds, stationary: stationary, time: dustTime, limit: dustLimit, holes: holes) { rect, alpha in
-            c.fill(rect, ink.faded(alpha))
-        }
+        var specks = Specks(c, ink, within: Area(MediaDust.area(bounds, stationary: stationary)))
+        dust.draw(bounds, stationary: stationary, time: dustTime, limit: dustLimit, holes: holes) { specks.add(x: $0, y: $1, side: $2, $3) }
+        specks.paint()
         if active { again(Dust.frame) }
     }
 
