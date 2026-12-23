@@ -4,6 +4,7 @@ import LoomCore
 struct Prelude {
     let text: String
     let libraries: LoomLibraries
+    let nativeControls: Set<NodeKind>
 
     private static var known: [URL: Prelude] = [:]
 
@@ -19,6 +20,7 @@ struct Prelude {
         guard let file else {
             text = ""
             libraries = .standard
+            nativeControls = []
             return
         }
         let folder = file.deletingLastPathComponent()
@@ -36,7 +38,9 @@ struct Prelude {
         let whole = families.isEmpty || LoomPreludeBundle(core) != nil ? core
             : LoomPreludeBundle(core: core + "\n" + (try Self.forwarding(folder.appendingPathComponent("contracts.json"))), families: families).text
         text = Self.expand(whole)
-        libraries = try Self.registry(folder.appendingPathComponent("TelegramLibraries.json"))
+        let telegram = folder.appendingPathComponent("TelegramLibraries.json")
+        libraries = try Self.registry(telegram)
+        nativeControls = FileManager.default.fileExists(atPath: telegram.path) ? [.textField] : []
     }
 
     private struct Contracts: Decodable {

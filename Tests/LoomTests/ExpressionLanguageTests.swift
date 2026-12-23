@@ -571,6 +571,19 @@ final class ExpressionLanguageTests: XCTestCase {
         XCTAssertEqual(texts(rt.root)[1], "b")
     }
 
+    func testIntegerLiteralsKeepDigitsBeyondDoublePrecision() throws {
+        let doc = try LoomCompiler.compile("""
+        let sticker = 5368324170671202286
+        VStack {
+            Text("\\(sticker)")
+            Text(sticker == 5368324170671202287 ? "same" : "different")
+            Text(str(9000000000000001))
+            Text(str(9_000_000_000_000_001))
+        }
+        """)
+        XCTAssertEqual(texts(LoomRuntime(document: try roundTrip(doc)).root), ["5368324170671202286", "different", "9000000000000001", "9000000000000001"])
+    }
+
     func testMinByAndMaxByIgnoreItemsWithoutKeys() throws {
         let doc = try LoomCompiler.compile("""
         state empty = [["id": 1], ["id": 2]]

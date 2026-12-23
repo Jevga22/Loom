@@ -14,7 +14,7 @@ VStack(spacing: 14, alignment: .leading) {
     }
     HStack(spacing: 10) {
         Text("Pressed \(count)").color(.accentText).padding(h: 14, v: 8).background(.accent).cornerRadius(10).onTap { count = count + 1 }
-        TextField(text: $name, placeholder: "Type here").frame(width: 200)
+        TextField(text: $name, placeholder: "Type here").frame(width: 200).background("surface")
     }
     Text(name == "" ? "Nothing typed yet" : "Hello, \(name)")
     ScrollView {

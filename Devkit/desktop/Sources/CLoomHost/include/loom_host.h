@@ -90,6 +90,7 @@ uint32_t loom_image_width(uint32_t id);
 uint32_t loom_image_height(uint32_t id);
 double loom_image_duration(uint32_t id);
 bool loom_image_paint(uint32_t id, double time, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, uint32_t tint, float opacity);
+bool loom_image_blur(uint32_t id, double time, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float vx, float vy, float vw, float vh, float tl, float tr, float br, float bl, float sigma, uint32_t tint, float opacity);
 
 bool loom_host_run(const char *_Nonnull title, float width, float height,
                    void (*_Nonnull frame)(float width, float height, float scale, double time),

@@ -39,6 +39,7 @@ final class Look {
     let bounded: Bool
     let opacity: Double
     let padding: Insets
+    let blur: Double
     let surface: Surface
     private let posed: Bool
     private let rounded: Bool
@@ -61,6 +62,7 @@ final class Look {
         bounded = s.clip || scrolls
         opacity = Double(s.opacity)
         padding = s.padding
+        blur = e.kind == .image ? min(200, max(0, Double(s.blur))) : 0
         surface = Self.surface(e, palette)
         posed = s.scale != 1 || s.scaleX != 1 || s.scaleY != 1 || s.rotation != 0 || s.offsetX != 0 || s.offsetY != 0
         rounded = s.cornerRadius != 0 || s.corners != .null

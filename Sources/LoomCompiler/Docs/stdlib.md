@@ -138,7 +138,7 @@ The system clock functions `format.time` and `format.dateTime` use the machineâ€
 - `formatCompactNumber(value, locale?)` abbreviates a count as Telegram counters do: `999`, `1.2K`, `15.3K`, `1M`, with the locale's decimal separator, and nil from 10^15.
 - `formatUnits(value, decimals, maxDigits?, minDigits?, decimalSeparator?, groupingSeparator?)` writes an integer, or a string of up to 80 digits, as a decimal number by moving the point `decimals` places, without going through a `double`:
   `formatUnits(amount, 9, 2)` shows 1234567890123456789 as `1,234,567,890.12`. Extra fraction digits are cut, not rounded; trailing zeros are dropped down to `minDigits`; the integer part is grouped in threes; the separators default to the locale's.
-  Runtime integers are exact in 64 bits (`+`, `-`, `*` and `%` stay integer until they overflow, `parseInt` reads a digit string and a host passes an `int`), but `/` is a real division and a literal above 9e15 in the source is a `double`, so show a
+  Runtime integers are exact in 64 bits (`+`, `-`, `*` and `%` stay integer until they overflow, integer literals in range keep every digit, `parseInt` reads a digit string and a host passes an `int`), but `/` is a real division, so show a
   nanogram amount with `formatUnits`, not with a division.
 
 `join`, `plural` and formatted `l10n` accept output up to 1 MiB in UTF-8.

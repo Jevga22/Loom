@@ -4371,6 +4371,7 @@ final class WaveformPlayedLayer: CALayer {
     private(set) var draws = 0
     var drawing = WaveformLayer.Drawing()
     var inside: CGPath?
+    var coverage: CGImage?
 
     override init() {
         super.init()
@@ -4393,7 +4394,7 @@ final class WaveformPlayedLayer: CALayer {
         draws += 1
         guard let inside, bounds.width > 0, bounds.height > 0 else { return }
         orientWaveform(ctx)
-        WaveformLayer.fill(ctx, inside, drawing.played)
+        WaveformLayer.fill(ctx, inside, drawing.played, coverage: coverage, in: bounds)
     }
 }
 

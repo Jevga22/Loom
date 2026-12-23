@@ -326,6 +326,29 @@ pub fn loom_media_frame_at(id: u64, seconds: f64, mut rgba: slice::Mut<'_, u8>) 
         .is_ok_and(|result| result.is_some())
 }
 
+pub fn loom_media_take_still(id: u64) -> Option<(u32, u32, Vec<u8>)> {
+    let mut registry = REGISTRY.lock().ok()?;
+    let still = registry
+        .items
+        .get(&id)
+        .is_some_and(|m| m.duration == 0 && matches!(m.source, Source::Pixels(_)));
+    if !still {
+        return None;
+    }
+    let media = registry.items.remove(&id)?;
+    drop(registry);
+    let Size { width, height, .. } = media.size;
+    let pixels = match Arc::try_unwrap(media) {
+        Ok(Media { source: Source::Pixels(pixels), .. }) => pixels,
+        Ok(_) => return None,
+        Err(shared) => match &shared.source {
+            Source::Pixels(pixels) => pixels.clone(),
+            Source::Sticker(_) => return None,
+        },
+    };
+    Some((width, height, pixels))
+}
+
 #[ffi_export(rename = "loom_media_open_path")]
 fn open_path(utf8: Option<slice::Ref<'_, u8>>) -> u64 {
     utf8.map_or(0, loom_media_open_path)

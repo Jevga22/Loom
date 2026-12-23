@@ -27,6 +27,7 @@ struct Token {
     var end: Int = 0
     var contentLine: Int = 0
     var interpolations: [Location] = []
+    var integer: Int? = nil
 }
 
 struct Lexer {
@@ -327,7 +328,7 @@ struct Lexer {
         return false
     }
 
-    private mutating func shortInteger() -> Double? {
+    private mutating func shortInteger() -> Int? {
         var end = i
         var value = 0
         while end < chars.codes.count {
@@ -336,15 +337,17 @@ struct Lexer {
                 if byte >= 128 || byte == UInt8(ascii: ".") || byte == UInt8(ascii: "_") || byte == UInt8(ascii: "%") { return nil }
                 break
             }
-            guard end - i < 15 else { return nil }
-            value = value * 10 + Int(byte - UInt8(ascii: "0"))
+            let (times, multiplyOverflow) = value.multipliedReportingOverflow(by: 10)
+            let (sum, addOverflow) = times.addingReportingOverflow(Int(byte - UInt8(ascii: "0")))
+            guard !multiplyOverflow, !addOverflow else { return nil }
+            value = sum
             end += 1
         }
         guard end > i else { return nil }
         col += end - i
         u16 += end - i
         i = end
-        return Double(value)
+        return value
     }
 
     private mutating func identifier() -> String {
@@ -396,7 +399,7 @@ struct Lexer {
                 produced.append(Token(kind: .ident(s), loc: loc, end: u16))
             } else if byte.map(Lexer.isDigit) ?? chars[i].isNumber {
                 if let value = shortInteger() {
-                    produced.append(Token(kind: .number(value, isInt: true), loc: loc, end: u16))
+                    produced.append(Token(kind: .number(Double(value), isInt: true), loc: loc, end: u16, integer: value))
                     continue
                 }
                 var s = ""
@@ -415,7 +418,7 @@ struct Lexer {
                     produced.append(Token(kind: .string(s + "%"), loc: loc, end: u16))
                     continue
                 }
-                produced.append(Token(kind: .number(v, isInt: isInt), loc: loc, end: u16))
+                produced.append(Token(kind: .number(v, isInt: isInt), loc: loc, end: u16, integer: isInt ? Int(s) : nil))
             } else if byte == UInt8(ascii: "\""), atRawQuote {
                 advance(); advance(); advance()
                 if i < chars.count, chars[i] == "\n" || chars[i] == "\r\n" { advance() }

@@ -136,6 +136,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         title = options.title ?? (document.title.isEmpty ? screenURL.deletingPathExtension().lastPathComponent : document.title)
         initialSize = options.size ?? CGSize(width: scenario.width ?? 420, height: scenario.height ?? 700)
         size = initialSize
+        painter.nativeControls = prelude.nativeControls
         painter.changingNodes = document.contentTransitionNodes
         dress(nil)
     }

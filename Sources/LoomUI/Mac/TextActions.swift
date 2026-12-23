@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 struct LoomTextActionHit {
@@ -52,12 +52,6 @@ extension LoomView {
         return LoomTextActionHit(element: e, index: index, action: box.actions[index], rect: elementRect(rect, box: box, in: e))
     }
 
-    public func textAction(at point: CGPoint) -> (id: String, payload: Value, frame: CGRect, cursor: NSCursor)? {
-        guard let hit = textActionHit(at: point), let e = hit.element else { return nil }
-        let origin = rect(of: e).origin
-        return (hit.action.id, hit.action.payload, hit.rect.offsetBy(dx: origin.x, dy: origin.y), LoomView.cursor(named: hit.action.cursor) ?? .pointingHand)
-    }
-
     func textActionRect(_ e: Element, index: Int) -> CGRect? {
         guard let box = textBox(e) else { return nil }
         let rects = box.actionRects(index)
@@ -79,11 +73,6 @@ extension LoomView {
             .double(Double(r.minX)), .double(Double(r.minY)), .double(Double(r.width)), .double(Double(r.height))
         ])
         return true
-    }
-
-    func textActionCursor(at p: CGPoint) -> NSCursor? {
-        guard let hit = textActionHit(at: p) else { return nil }
-        return LoomView.cursor(named: hit.action.cursor) ?? .pointingHand
     }
 
     func updateTextActionHover(_ p: CGPoint?) {

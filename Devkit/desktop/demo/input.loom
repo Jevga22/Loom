@@ -9,8 +9,8 @@ VStack(spacing: 14, alignment: .leading) {
     Text("Text input").font(size: 24).weight(.bold)
     Text("Compose with an input method, move between the fields and undo.").color(.secondary)
     SearchField(text: $query, placeholder: "Search").fillWidth().onChange { edits = edits + 1 }.onTap { sent = query }
-    TextField(text: $note, placeholder: "Several lines").lineLimit(6).fillWidth().onChange { edits = edits + 1 }
-    TextField("Password", text: $secret).secure().fillWidth()
+    TextField(text: $note, placeholder: "Several lines").lineLimit(6).fillWidth().background("surface").onChange { edits = edits + 1 }
+    TextField("Password", text: $secret).secure().fillWidth().background("surface")
     Divider()
     Text("Search: \(query)")
     Text("Note: \(note)")

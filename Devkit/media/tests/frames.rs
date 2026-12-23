@@ -218,3 +218,73 @@ fn mirrors_jpeg_frame_without_swapping_display_size() {
     assert_eq!(image.dimensions(), (64, 48));
     assert!(image == image::imageops::flip_horizontal(&jpeg_frame(None)));
 }
+
+fn opened(name: &str) -> u64 {
+    let bytes = fs::read(format!("fixtures/{name}")).unwrap();
+    let id = loom_media_open_bytes(bytes.as_slice().into());
+    assert_ne!(id, 0, "{name}");
+    id
+}
+
+#[test]
+fn a_still_hands_its_pixels_over_once() {
+    for name in ["sample.png", "sample.jpg", "sample.webp"] {
+        let (kept, taken) = (opened(name), opened(name));
+        let expected = (loom_media_width(kept), loom_media_height(kept), frame(kept, 0.0));
+        assert_eq!(loom_media_take_still(taken), Some(expected), "{name}");
+        assert_eq!(loom_media_take_still(taken), None, "{name}");
+        assert_eq!(loom_media_width(taken), 0, "{name}");
+        loom_media_close(taken);
+        loom_media_close(kept);
+    }
+    assert_eq!(loom_media_take_still(0), None);
+}
+
+#[test]
+fn an_animation_keeps_its_frames() {
+    for name in ["sample.gif", "plane.tgs"] {
+        let id = opened(name);
+        let first = frame(id, 0.0);
+        assert_eq!(loom_media_take_still(id), None, "{name}");
+        assert_eq!(frame(id, 0.0), first, "{name}");
+        assert_ne!(frame(id, 0.4), first, "{name}");
+        loom_media_close(id);
+    }
+}
+
+#[test]
+fn a_still_taken_while_others_read_it_stays_whole() {
+    let reference = opened("sample.png");
+    let expected = frame(reference, 0.0);
+    for round in 0..200 {
+        let id = opened("sample.png");
+        let start = std::sync::Barrier::new(6);
+        let (start, expected) = (&start, &expected);
+        let taken: usize = std::thread::scope(|scope| {
+            let takers: Vec<_> = (0..3)
+                .map(|_| {
+                    scope.spawn(move || {
+                        start.wait();
+                        let taken = loom_media_take_still(id);
+                        taken.is_some_and(|(_, _, pixels)| {
+                            assert!(pixels == *expected);
+                            true
+                        })
+                    })
+                })
+                .collect();
+            for _ in 0..3 {
+                scope.spawn(move || {
+                    let mut buffer = vec![0; expected.len()];
+                    start.wait();
+                    while loom_media_frame_at(id, 0.0, buffer.as_mut_slice().into()) {
+                        assert!(buffer == *expected);
+                    }
+                });
+            }
+            takers.into_iter().map(|t| usize::from(t.join().unwrap())).sum()
+        });
+        assert_eq!(taken, 1, "round {round}");
+    }
+    loom_media_close(reference);
+}

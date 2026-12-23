@@ -1,7 +1,7 @@
 use super::stage::{self, corners, rect};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, BgraImage, Bounds, Corners, ImageFrame, Pixels, RenderImage, Window};
-use loom_media::{loom_media_close, loom_media_duration, loom_media_frame_at, loom_media_height, loom_media_open_path, loom_media_width};
+use loom_media::{loom_media_close, loom_media_duration, loom_media_frame_at, loom_media_height, loom_media_open_path, loom_media_take_still, loom_media_width};
 use safer_ffi::prelude::*;
 use std::{
     cell::RefCell,
@@ -13,6 +13,9 @@ use std::{
     },
     time::Duration,
 };
+
+mod soft;
+use soft::{Soft, decoded, reduced};
 
 const WORKERS: usize = 4;
 const TICK: f64 = 1. / 60.;
@@ -55,14 +58,21 @@ impl Pixmap {
     }
 }
 
+struct Decoded {
+    pixels: Pixmap,
+    reduced: Option<Pixmap>,
+}
+
 enum Job {
     Open(u64, u32, String),
-    Frame(u64, u32, u64, i64),
+    Frame(u64, u32, u64, i64, bool),
+    Reduce(u64, u32, i64, Arc<RenderImage>, (u32, u32), bool),
 }
 
 enum Done {
     Opened(u64, u32, u64),
-    Frame(u64, u32, i64, Option<Pixmap>),
+    Frame(u64, u32, i64, Option<Decoded>),
+    Reduced(u64, u32, i64, Option<Pixmap>),
 }
 
 struct Pool {
@@ -91,8 +101,10 @@ fn work(jobs: &Mutex<Receiver<Job>>) {
         let mut done = match job {
             Job::Open(generation, id, path) => (generation == GENERATION.load(Ordering::Acquire))
                 .then(|| Done::Opened(generation, id, loom_media_open_path(path.as_bytes().into()))),
-            Job::Frame(generation, id, media, tick) => (generation == GENERATION.load(Ordering::Acquire))
-                .then(|| Done::Frame(generation, id, tick, frame(media, tick as f64 * TICK))),
+            Job::Frame(generation, id, media, tick, softens) => (generation == GENERATION.load(Ordering::Acquire))
+                .then(|| Done::Frame(generation, id, tick, decoded(media, tick as f64 * TICK, softens))),
+            Job::Reduce(generation, id, tick, image, size, translucent) => (generation == GENERATION.load(Ordering::Acquire))
+                .then(|| Done::Reduced(generation, id, tick, reduced(&image, size, translucent))),
         };
         let mut stale_handle = 0;
         if let Ok(mut state) = POOL.done.lock() {
@@ -101,7 +113,7 @@ fn work(jobs: &Mutex<Receiver<Job>>) {
                 let current = GENERATION.load(Ordering::Acquire);
                 match result {
                     Done::Opened(generation, _, handle) if generation != current => stale_handle = handle,
-                    Done::Frame(generation, _, _, _) if generation != current => {}
+                    Done::Frame(generation, ..) | Done::Reduced(generation, ..) if generation != current => {}
                     result => state.1.push(result),
                 }
             }
@@ -119,6 +131,9 @@ fn work(jobs: &Mutex<Receiver<Job>>) {
 }
 
 fn frame(media: u64, seconds: f64) -> Option<Pixmap> {
+    if let Some((width, height, bytes)) = loom_media_take_still(media) {
+        return Some(Pixmap::from_rgba(width, height, bytes));
+    }
     let (width, height) = (loom_media_width(media), loom_media_height(media));
     let mut data = vec![0; width as usize * height as usize * 4];
     if !loom_media_frame_at(media, seconds, data.as_mut_slice().into()) {
@@ -167,6 +182,10 @@ struct Media {
     used: HashSet<(u32, u8)>,
     painted: bool,
     idle: u32,
+    softens: bool,
+    reducing: bool,
+    reduced: Option<Pixmap>,
+    soft: Vec<Soft>,
 }
 
 #[derive(Default)]
@@ -266,15 +285,27 @@ fn apply(done: Vec<Done>) -> Vec<Arc<RenderImage>> {
                     media.duration = loom_media_duration(handle);
                     media.size = (loom_media_width(handle), loom_media_height(handle));
                 }
-                Done::Frame(generation, id, tick, pixels) => {
+                Done::Reduced(generation, id, tick, reduced) => {
+                    if generation == s.generation
+                        && let Some(media) = s.items.get_mut(id as usize)
+                        && media.tick == tick
+                        && media.reducing
+                    {
+                        media.reduced = reduced;
+                        media.reducing = false;
+                    }
+                }
+                Done::Frame(generation, id, tick, decoded) => {
                     if generation != s.generation {
                         continue;
                     }
                     let Some(media) = s.items.get_mut(id as usize) else { continue };
                     media.wanted = None;
                     media.tick = tick;
-                    if pixels.is_some() {
-                        media.pixels = pixels;
+                    if let Some(Decoded { pixels, reduced }) = decoded {
+                        media.pixels = Some(pixels);
+                        media.reduced = reduced;
+                        media.reducing = false;
                         s.retired.extend(media.prepared.drain().map(|(_, image)| image));
                         media.used.clear();
                     } else {
@@ -307,6 +338,7 @@ fn retire_idle(store: &mut Store) {
         }
         media.used.clear();
         media.painted = false;
+        media.retire_soft(&mut store.retired);
     }
 }
 
@@ -447,7 +479,7 @@ pub fn loom_image_paint(
         let tick = playback_tick(time, media.duration);
         if media.wanted.is_none() && !media.failed && (media.pixels.is_none() || media.tick != tick) {
             media.wanted = Some(tick);
-            submit(Job::Frame(s.generation, index, media.handle, tick));
+            submit(Job::Frame(s.generation, index, media.handle, tick, media.softens));
         }
         media.painted = true;
         media.idle = 0;
@@ -505,7 +537,7 @@ pub mod tests {
         let _ = apply(done);
     }
 
-    fn wait_until(mut ready: impl FnMut() -> bool) {
+    pub fn wait_until(mut ready: impl FnMut() -> bool) {
         for _ in 0..200 {
             drain();
             if ready() {
@@ -575,7 +607,7 @@ pub mod tests {
                 old_generation,
                 0,
                 99,
-                Some(Pixmap::from_rgba(1, 1, vec![255; 4])),
+                Some(Decoded { pixels: Pixmap::from_rgba(1, 1, vec![255; 4]), reduced: None }),
             ),
         ]);
         assert_eq!(loom_media_width(stale_handle), 0);
@@ -641,7 +673,7 @@ pub mod tests {
         wait_until(|| loom_image_state(id) == 1);
         STORE.with_borrow_mut(|s| {
             let media = &s.items[0];
-            submit(Job::Frame(s.generation, 0, media.handle, 0));
+            submit(Job::Frame(s.generation, 0, media.handle, 0, false));
         });
         wait_until(|| STORE.with_borrow(|s| s.items[0].pixels.is_some()));
         let decoded = cpu_bytes();
@@ -657,6 +689,45 @@ pub mod tests {
         assert_eq!(count(), 0);
         assert_eq!(cpu_bytes(), 0);
         assert_eq!(loom_image_state(id), 0);
+    }
+
+    fn paint_at(id: u32, time: f64) -> bool {
+        loom_image_paint(id, time, 0., 0., 64., 48., 0., 0., 64., 48., 0., 0., 0., 0., 0, 1.)
+    }
+
+    #[test]
+    fn a_painted_still_is_held_once_and_never_decoded_again() {
+        let _guard = exclusive();
+        reset();
+        let id = open_path(&fixture("sample.png"));
+        wait_until(|| paint_at(id, 0.));
+        let handle = STORE.with_borrow(|s| s.items[0].handle);
+        assert_eq!(loom_media_width(handle), 0);
+        for step in 0..500 {
+            assert!(paint_at(id, step as f64 * 0.7), "step {step}");
+            for _ in 0..step % 4 {
+                STORE.with_borrow_mut(retire_idle);
+            }
+            assert!(STORE.with_borrow(|s| s.items[0].wanted.is_none()));
+            assert_eq!(cpu_bytes(), crate::budget::pixmap_bytes(64, 48));
+        }
+        assert_eq!((loom_image_state(id), loom_image_width(id), loom_image_height(id)), (1, 64, 48));
+        reset();
+        assert_eq!((count(), cpu_bytes()), (0, 0));
+    }
+
+    #[test]
+    fn a_painted_animation_keeps_its_decoder() {
+        let _guard = exclusive();
+        reset();
+        let id = open_path(&fixture("sample.gif"));
+        wait_until(|| paint_at(id, 0.));
+        let shown = || STORE.with_borrow(|s| s.items[0].tick);
+        wait_until(|| paint_at(id, 0.5) && shown() == playback_tick(0.5, 1.));
+        let handle = STORE.with_borrow(|s| s.items[0].handle);
+        assert_ne!(loom_media_width(handle), 0);
+        reset();
+        assert_eq!(loom_media_width(handle), 0);
     }
 
     #[test]

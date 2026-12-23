@@ -1,6 +1,5 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 import AppKit
-import ObjectiveC
 
 public final class CommitMeter {
     public static let shared = CommitMeter()

@@ -17,10 +17,12 @@ final class WaveformLayer: LoomLayer {
     private(set) var drawing = Drawing()
     private var peaksSource: Value = .null
     private(set) var draws = 0
+    private(set) var sharedDraws = 0
     private let playedClip = LoomPlainLayer.make()
     private let playedContent = WaveformPlayedLayer()
     private var playedDirty = true
     private var paths: (outside: CGPath, inside: CGPath)?
+    private var coverage: CGImage?
 
     override func commonInit() {
         super.commonInit()
@@ -89,12 +91,19 @@ final class WaveformLayer: LoomLayer {
             playedContent.inside = currentPaths().inside
             playedContent.contentsScale = contentsScale
             playedContent.setNeedsDisplay()
+            if needsDisplay() {
+                coverage = WaveformLayer.coverage(currentPaths().inside, size: bounds.size, scale: contentsScale)
+                playedContent.coverage = coverage
+                if coverage != nil { sharedDraws += 1 }
+            }
         }
         let lo = drawing.trim.lowerBound.isFinite ? drawing.trim.lowerBound : 0
         playedClip.frame = CGRect(x: lo, y: 0, width: width, height: bounds.height)
         playedContent.frame = CGRect(x: -lo, y: 0, width: bounds.width, height: bounds.height)
         displayIfNeeded()
         if width > 0 { playedContent.displayIfNeeded() }
+        coverage = nil
+        playedContent.coverage = nil
         LoomLayerTransaction.commit()
     }
 
@@ -117,11 +126,32 @@ final class WaveformLayer: LoomLayer {
         return (outside, inside)
     }
 
-    static func fill(_ ctx: CGContext, _ path: CGPath, _ color: CGColor?) {
-        guard let color, !path.isEmpty else { return }
-        ctx.setFillColor(color)
+    static func coverage(_ path: CGPath, size: CGSize, scale: CGFloat) -> CGImage? {
+        guard !path.isEmpty, let (w, h) = LoomRuntimeLimits.bitmap(width: size.width, height: size.height, scale: scale),
+              CGFloat(w) == size.width * scale, CGFloat(h) == size.height * scale,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: scale, y: -scale)
+        ctx.setFillColor(gray: 1, alpha: 1)
         ctx.addPath(path)
         ctx.fillPath()
+        return ctx.makeImage()
+    }
+
+    static func fill(_ ctx: CGContext, _ path: CGPath, _ color: CGColor?, coverage: CGImage? = nil, in rect: CGRect = .zero) {
+        guard let color, !path.isEmpty else { return }
+        ctx.setFillColor(color)
+        guard let coverage else {
+            ctx.addPath(path)
+            ctx.fillPath()
+            return
+        }
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: rect.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.clip(to: rect, mask: coverage)
+        ctx.fill(rect)
+        ctx.restoreGState()
     }
 
     private func currentPaths() -> (outside: CGPath, inside: CGPath) {
@@ -137,6 +167,6 @@ final class WaveformLayer: LoomLayer {
         orientWaveform(ctx)
         let paths = currentPaths()
         WaveformLayer.fill(ctx, paths.outside, drawing.outside)
-        WaveformLayer.fill(ctx, paths.inside, drawing.unplayed)
+        WaveformLayer.fill(ctx, paths.inside, drawing.unplayed, coverage: coverage, in: bounds)
     }
 }

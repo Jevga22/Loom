@@ -501,6 +501,17 @@ extension LoomView {
         return NSCursor.perform(sel)?.takeUnretainedValue() as? NSCursor
     }
 
+    public func textAction(at point: CGPoint) -> (id: String, payload: Value, frame: CGRect, cursor: NSCursor)? {
+        guard let hit = textActionHit(at: point), let e = hit.element else { return nil }
+        let origin = rect(of: e).origin
+        return (hit.action.id, hit.action.payload, hit.rect.offsetBy(dx: origin.x, dy: origin.y), LoomView.cursor(named: hit.action.cursor) ?? .pointingHand)
+    }
+
+    func textActionCursor(at p: CGPoint) -> NSCursor? {
+        guard let hit = textActionHit(at: p) else { return nil }
+        return LoomView.cursor(named: hit.action.cursor) ?? .pointingHand
+    }
+
     func elementCursor(at p: CGPoint) -> NSCursor? {
         guard Self.buttonPointer || pointerCensus.contains(.cursor), let (e, local) = hit(runtime.root, p, {
             !$0.style.cursor.isEmpty || ($0.kind == .stepSlider && isInteractive($0)) ||

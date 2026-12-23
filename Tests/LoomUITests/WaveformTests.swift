@@ -20,8 +20,10 @@ final class WaveformTests: XCTestCase {
         state hi = 0
         state progress = 0
         state alignment = "center"
+        state width = 2
+        state radius = 1
         ZStack(alignment: .topLeading) {
-            Waveform(peaks, \(range) progress: progress, color: "#0000ffff", outside: "#ff0000ff", played: "#00ff00ff", bars: ["alignment": alignment]).frame(width: 30, height: 20).id("wave")
+            Waveform(peaks, \(range) progress: progress, color: "#0000ffff", outside: "#ff0000ff", played: "#00ff00ff", bars: ["alignment": alignment, "width": width, "radius": radius]).frame(width: 30, height: 20).id("wave")
         }
         """)
         let view = LoomView(document: try Document(data: doc.encoded()), frame: NSRect(x: 0, y: 0, width: 30, height: 20))
@@ -85,6 +87,39 @@ final class WaveformTests: XCTestCase {
                 XCTAssertEqual(pixel(layer, x, 3), [0, 0, 0])
                 XCTAssertNotEqual(pixel(layer, x, 18), [0, 0, 0])
             }
+        }
+    }
+
+    private func bitmap(_ layer: CALayer) throws -> Data {
+        let w = Int(layer.bounds.width * 2), h = Int(layer.bounds.height * 2)
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.scaleBy(x: 2, y: 2)
+        layer.render(in: ctx)
+        return try XCTUnwrap(ctx.makeImage()?.dataProvider?.data as Data?)
+    }
+
+    func testBarsDrawnTogetherMatchBarsDrawnAlone() throws {
+        let (view, layer) = try makeView()
+        let played = try XCTUnwrap(layer.sublayers?.first?.sublayers?.first as? WaveformPlayedLayer)
+        view.runtime.set("progress", .double(24))
+        view.updateNow()
+        for (alignment, width, radius) in [("bottom", 2.0, 1.0), ("center", 2.0, 1.0), ("center", 2.3, 1.0), ("center", 2.5, 0.4), ("bottom", 3.0, 0.0), ("center", 3.0, 1.5)] {
+            let draws = (layer.draws, played.draws, layer.sharedDraws)
+            view.runtime.set("alignment", .string(alignment))
+            view.runtime.set("width", .double(width))
+            view.runtime.set("radius", .double(radius))
+            view.runtime.set("peaks", .list((0 ..< 10).map { .double(Double($0 * 37 % 100) / 100) }))
+            view.updateNow()
+            XCTAssertEqual(layer.draws, draws.0 + 1)
+            XCTAssertEqual(played.draws, draws.1 + 1)
+            XCTAssertEqual(layer.sharedDraws, draws.2 + 1)
+            let together = try (bitmap(layer), bitmap(played))
+            layer.setNeedsDisplay()
+            layer.displayIfNeeded()
+            played.setNeedsDisplay()
+            played.displayIfNeeded()
+            XCTAssertEqual(try bitmap(layer), together.0, "\(alignment) \(width)")
+            XCTAssertEqual(try bitmap(played), together.1, "\(alignment) \(width)")
         }
     }
 

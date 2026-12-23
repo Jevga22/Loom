@@ -985,7 +985,9 @@ struct Parser {
         let (form, l) = primaryForm()
         switch form {
         case let .number(v, isInt):
+            let exact = tok.integer
             next()
+            if isInt, let exact { return .literal(.int(exact)) }
             return .literal(isInt && v < 9e15 ? .int(Int(v)) : .double(v))
         case let .string(s): return try stringLiteral(s, l)
         case .qualifiedCall: return try qualifiedCallExpression(l)

@@ -30,7 +30,7 @@ Not drawn: `contentLensing` (the children are drawn as they are), and the rounde
 python3 sync-fixtures.py <telegram checkout>
 ```
 
-This fills `assets`. To see the Telegram screens in a downloaded package, copy `assets` next to the program.
+This fills `assets`. With Telegram's `TelegramLibraries.json` beside the prelude, a `TextField` without a background has no plate, like in Telegram (`nativeControls`). To see the Telegram screens in a downloaded package, copy `assets` next to the program.
 
 ## Build
 

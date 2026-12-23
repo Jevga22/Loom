@@ -279,6 +279,15 @@ struct Canvas {
                                 Float(c.tl), Float(c.tr), Float(c.br), Float(c.bl), tint?.packed ?? 0, Float(alpha))
     }
 
+    func blurred(_ id: UInt32, _ rect: CGRect, picture: CGRect, radius: Double, time: Double, tint: Ink?) -> Bool {
+        let whole = t.area(picture), r = t.area(rect), reach = CGFloat(-3 * radius)
+        let (seen, c) = shaped(rect.insetBy(dx: reach, dy: reach), Radii())
+        guard seen.width > 0, seen.height > 0 else { return true }
+        return loom_image_blur(id, time, Float(r.left), Float(r.top), Float(r.width), Float(r.height), Float(whole.left), Float(whole.top), Float(whole.width), Float(whole.height),
+                               Float(seen.left), Float(seen.top), Float(seen.width), Float(seen.height), Float(c.tl), Float(c.tr), Float(c.br), Float(c.bl),
+                               Float(radius * t.magnitude), tint?.packed ?? 0, Float(alpha))
+    }
+
     func clipping(_ rect: CGRect, _ radii: Radii, _ body: (Canvas) -> Void) {
         let area = t.area(rect)
         loom_clip_push(Float(area.left), Float(area.top), Float(area.width), Float(area.height))

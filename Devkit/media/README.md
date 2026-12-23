@@ -8,7 +8,8 @@ The desktop adapter can link the Rust library, static library or dynamic library
 2. Query width, height, frame count and duration in seconds. Allocate a writable buffer of at least `width * height * 4` bytes. Use size_t arithmetic.
 3. Pass monotonic elapsed seconds to `loom_media_clock` with the repeat flag to wrap or clamp playback. The caller controls pause and speed through elapsed time. Still images have duration zero.
 4. Pass the result to `loom_media_frame_at`. Finite times outside the timeline select the first or last frame. The output is tightly packed, top to bottom, premultiplied RGBA8. False means no valid frame was delivered. A null or short output buffer, a nonfinite time or a stale handle fails.
-5. Call `loom_media_close` when the resource retires. Handles can be used across threads. A render that acquired the resource before close may finish. Each simultaneous render needs its own buffer.
+5. A Rust host that keeps the pixels of a still image can call `loom_media_take_still` instead of step 4. It returns the width, the height and the decoded pixels, without a copy unless another render still holds them, and closes the handle, so the image is not held twice. For animations it returns nothing and leaves the handle open.
+6. Call `loom_media_close` when the resource retires. Handles can be used across threads. A render that acquired the resource before close may finish. Each simultaneous render needs its own buffer.
 
 PNG, JPEG and WebP produce still frames. GIF playback uses composited frames and authored delays, with a 10 ms minimum for zero delays. Gzip stickers use Telegram's pinned tlottie CPU renderer on demand. For video, FFmpeg reads a temporary seekable copy and returns raw RGBA and frame timestamps in one invocation. WebM uses libvpx VP9 for the alpha plane. MP4 uses H.264. Only the first video stream is decoded for display.
 
