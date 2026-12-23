@@ -28,7 +28,7 @@ struct Options {
     var prelude: URL?
     var scenario: String?
     var theme: URL?
-    private var defaultThemeName = "Day"
+    private var screenThemeName: String?
     private var explicitThemeName: String?
     var icons: URL?
     var strings: URL?
@@ -61,9 +61,11 @@ struct Options {
         return try JSONDecoder().decode([String: Defaults].self, from: Data(contentsOf: file))
     }
 
-    func resolvedTheme(mockTheme: String?) -> String {
-        explicitThemeName ?? (mockTheme == "dark" ? "Night" : defaultThemeName)
+    func resolvedTheme(mockTheme: String?, systemIsDark: Bool = false) -> String {
+        explicitThemeName ?? (mockTheme == "dark" ? "Night" : screenThemeName ?? (mockTheme == nil && systemIsDark ? "Night" : "Day"))
     }
+
+    var followsSystem: Bool { shot == nil && bench == nil }
 
     struct Defaults: Decodable {
         let title: String?
@@ -182,7 +184,7 @@ struct Options {
                 scenario = scenario ?? own.scenario
             }
             background = own.background
-            if theme == nil, explicitThemeName == nil, let name = own.theme { defaultThemeName = name }
+            if theme == nil, explicitThemeName == nil, let name = own.theme { screenThemeName = name }
             if size == nil, let width = own.width, let height = own.height { size = CGSize(width: width, height: height) }
         }
         if mock == nil, FileManager.default.fileExists(atPath: beside.path) { mock = beside }

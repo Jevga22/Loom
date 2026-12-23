@@ -5,9 +5,7 @@ import PlatformServices
 import PlatformWindows
 
 final class HostNetwork: WindowsNetworkSource {
-    private static let lock = NSLock()
-    private static var lastID = 0
-    private static var handlers: [Int: () -> Void] = [:]
+    private static let observers = HostObservers()
 
     func currentNetworkState() -> WindowsNetworkState? {
         defer { loom_host_signal() }
@@ -17,18 +15,14 @@ final class HostNetwork: WindowsNetworkSource {
     }
 
     func observeNetworkChanges(_ handler: @escaping () -> Void) -> PlatformObservation {
-        let id = Self.lock.withLock { () -> Int in
-            Self.lastID += 1
-            Self.handlers[Self.lastID] = handler
-            return Self.lastID
-        }
+        let observation = Self.observers.add(handler)
         loom_network_observe { HostNetwork.changed() }
         loom_host_signal()
-        return PlatformBlockObservation { Self.lock.withLock { Self.handlers[id] = nil } }
+        return observation
     }
 
     static func changed() {
-        for handler in lock.withLock({ Array(handlers.values) }) { handler() }
+        observers.notify()
         loom_host_signal()
     }
 }

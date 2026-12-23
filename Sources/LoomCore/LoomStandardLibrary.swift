@@ -240,7 +240,7 @@ public enum LoomStandardLibrary {
 
     public static var reduceMotionOverride: Bool?
 
-    package static var reduceMotionSource: (current: () -> Bool, observe: (@escaping () -> Void) -> () -> Void)?
+    public static var reduceMotionSource: (current: () -> Bool, observe: (@escaping () -> Void) -> () -> Void)?
 
     public static var reduceMotion: Bool { reduceMotionOverride ?? reduceMotionSource?.current() ?? false }
 

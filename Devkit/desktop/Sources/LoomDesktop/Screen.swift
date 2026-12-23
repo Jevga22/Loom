@@ -23,6 +23,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var stepping: Element?
     weak var hoveredSegments: Element?
     private var theme: Palette
+    private var chosenTheme: (() throws -> Palette)?
     private var tokenState: Value?
     private let shade: String?
     private(set) var background = Ink.clear
@@ -94,7 +95,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         guard let screenURL = options.screen else { throw Failure(Options.usage) }
         let prelude = try Prelude.cached(options.prelude)
         let scenario = try Scenario(options.mock, name: options.scenario)
-        theme = try Palette(file: options.theme, name: options.resolvedTheme(mockTheme: scenario.theme))
+        chosenTheme = { try Self.palette(options, mockTheme: scenario.theme) }
+        theme = try Self.palette(options, mockTheme: scenario.theme)
         images = try Images(icons: options.icons, media: options.media)
         environment = try Environment(options.strings)
         for (key, value) in scenario.strings { environment.strings[key] = value.text }
@@ -148,6 +150,18 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     func count(_ slot: String) -> Int { runtime.value(of: slot)?.asList?.count ?? 0 }
+
+    private static func palette(_ options: Options, mockTheme: String?) throws -> Palette {
+        if SystemTheme.isDark, let dark = try? Palette(file: options.theme, name: options.resolvedTheme(mockTheme: mockTheme, systemIsDark: true)) { return dark }
+        return try Palette(file: options.theme, name: options.resolvedTheme(mockTheme: mockTheme))
+    }
+
+    func followSystemTheme() {
+        guard let palette = try? chosenTheme?(), palette.isDark != theme.isDark else { return }
+        theme = palette
+        dress(tokenState)
+        loom_host_redraw()
+    }
 
     func repaint(dark: Bool) {
         guard let palette = try? Palette(file: nil, name: dark ? "Night" : "Day") else { return }

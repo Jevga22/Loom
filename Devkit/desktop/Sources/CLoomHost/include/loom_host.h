@@ -139,6 +139,7 @@ typedef struct {
     bool next, previous;
 } LoomTransport;
 typedef struct { uint32_t connectivity, cost; bool known; } LoomNetwork;
+typedef struct { uint32_t accent; bool dark, animations, transparency, known; } LoomAppearance;
 bool loom_notify_icon_connect(void (*_Nonnull event)(uint32_t kind, uint32_t id, uint32_t code));
 void loom_notify_icon_icon(const char *_Nonnull name);
 void loom_notify_icon_tooltip(const char *_Nonnull text);
@@ -166,6 +167,8 @@ bool loom_transport_show(LoomTransport state, uint32_t changes, const char *_Non
 void loom_transport_clear(void);
 LoomNetwork loom_network_state(void);
 void loom_network_observe(void (*_Nonnull changed)(void));
+LoomAppearance loom_appearance_state(void);
+void loom_appearance_observe(void (*_Nonnull changed)(void));
 bool loom_sound_audible(void);
 void loom_sound_beep(void);
 uint32_t loom_sound_play(LoomClipboardBytes bytes, float volume);

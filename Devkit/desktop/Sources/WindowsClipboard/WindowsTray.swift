@@ -123,13 +123,15 @@ final class WindowsTray: WindowsTrayTransport {
     }
 }
 
-final class WindowsStatusApplication: PlatformApplication {
+final class WindowsHostApplication: PlatformApplication {
     private let base: PlatformApplication
     private let make: () -> PlatformStatusItem?
+    private let appearance: WindowsAppearanceCenter?
 
-    init(base: PlatformApplication, makeStatusItem: @escaping () -> PlatformStatusItem?) {
+    init(base: PlatformApplication, makeStatusItem: (() -> PlatformStatusItem?)?, appearance: WindowsAppearanceCenter?) {
         self.base = base
-        make = makeStatusItem
+        self.appearance = appearance
+        make = makeStatusItem ?? base.makeStatusItem
     }
 
     func makeStatusItem() -> PlatformStatusItem? { make() }
@@ -153,7 +155,7 @@ final class WindowsStatusApplication: PlatformApplication {
     func setActivationPolicy(_ policy: PlatformActivationPolicy) { base.setActivationPolicy(policy) }
     func run() { base.run() }
     func notification(_ event: PlatformApplicationEvent) -> Notification.Name { base.notification(event) }
-    func observeAppearance(_ handler: @escaping () -> Void) -> PlatformObservation { base.observeAppearance(handler) }
+    func observeAppearance(_ handler: @escaping () -> Void) -> PlatformObservation { appearance?.observeAppearance(handler) ?? base.observeAppearance(handler) }
     func windowState(_ window: AnyObject) -> PlatformWindowState { base.windowState(window) }
     func windowHit(at screenPoint: CGPoint) -> PlatformWindowHit? { base.windowHit(at: screenPoint) }
     func observeWindow(_ window: AnyObject, _ events: [PlatformWindowEvent], _ handler: @escaping (PlatformWindowEvent) -> Void) -> PlatformObservation {
@@ -173,8 +175,8 @@ final class WindowsStatusApplication: PlatformApplication {
         set { base.dockBadgeLabel = newValue }
     }
     @discardableResult func requestUserAttention(_ request: PlatformAttentionRequest) -> Int { base.requestUserAttention(request) }
-    var effectiveAppearance: PlatformAppearance { base.effectiveAppearance }
-    var accentColor: PlatformDeviceRGBA? { base.accentColor }
+    var effectiveAppearance: PlatformAppearance { appearance?.effectiveAppearance ?? base.effectiveAppearance }
+    var accentColor: PlatformDeviceRGBA? { appearance.map(\.accentColor) ?? base.accentColor }
     func keepDisplayAwake(reason: String) -> PlatformObservation? { base.keepDisplayAwake(reason: reason) }
     func systemColor(_ color: PlatformSystemColor, appearance: PlatformAppearance?) -> PlatformColor { base.systemColor(color, appearance: appearance) }
     func hasWindow(named name: String) -> Bool { base.hasWindow(named: name) }

@@ -57,6 +57,10 @@ struct Face: Hashable {
     var tabular = false
 }
 
+enum SystemTheme {
+    static var isDark = false
+}
+
 struct Palette {
     private struct Entry: Decodable {
         struct Font: Decodable {

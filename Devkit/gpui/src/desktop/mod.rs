@@ -1,5 +1,7 @@
 mod access;
 #[cfg(target_os = "windows")]
+mod appearance;
+#[cfg(target_os = "windows")]
 mod clipboard;
 #[cfg(target_os = "windows")]
 mod dialogs;

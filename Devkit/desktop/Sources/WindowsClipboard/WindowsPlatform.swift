@@ -4,9 +4,9 @@ import Foundation
 import HostInput
 #if os(Windows)
 import IsolatedProcess
-import PlatformWindows
 #endif
 import PlatformServices
+import PlatformWindows
 
 public final class WindowsPlatform: PlatformServicing {
     #if os(Windows)
@@ -22,7 +22,7 @@ public final class WindowsPlatform: PlatformServicing {
     public let network: PlatformNetwork
     public let application: PlatformApplication
     public let sounds: PlatformSounds
-    public var accessibility: PlatformAccessibility { base.accessibility }
+    public let accessibility: PlatformAccessibility
     public var cursor: PlatformCursor { base.cursor }
     public var haptics: PlatformHaptics { base.haptics }
     public var notifications: PlatformNotifications { base.notifications }
@@ -39,12 +39,13 @@ public final class WindowsPlatform: PlatformServicing {
     public var biometricsAvailable: Bool { base.biometricsAvailable }
     public var passkeys: PlatformPasskeys { base.passkeys }
 
-    init(_ owner: ClipboardOwner, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil) {
+    init(_ owner: ClipboardOwner, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil, appearance: WindowsAppearanceCenter? = nil) {
         base = Platform.current
         input = idle.map { [base] in HostInput(base: base.input, idle: $0) } ?? base.input
-        application = tray.map { [base] in
-            WindowsStatusApplication(base: base.application, makeStatusItem: StatusItems(owner: $0, title: ProcessInfo.processInfo.processName).make)
-        } ?? base.application
+        let items = tray.map { StatusItems(owner: $0, title: ProcessInfo.processInfo.processName) }
+        application = items == nil && appearance == nil ? base.application
+            : WindowsHostApplication(base: base.application, makeStatusItem: items?.make, appearance: appearance)
+        accessibility = appearance.map { WindowsAccessibility(appearance: $0, assistive: UnwatchedAssistiveTechnology()) } ?? base.accessibility
         pasteboard = WindowsPasteboard(Clipboard(owner))
         #if os(Windows)
         workspace = WindowsWorkspace(shell: HostShell(), events: WindowsSessionEvents(bus: HostSessionEvents(), deliver: Self.onMain),
@@ -100,7 +101,8 @@ public final class WindowsPlatform: PlatformServicing {
         let idle = systemIdleTime()
         WindowsPlatform.idle = idle
         loom_input_observe { WindowsPlatform.idle?.inputReceived() }
-        let platform = WindowsPlatform(NativeOwner(), idle: { idle.current }, tray: NativeTray.shared)
+        let platform = WindowsPlatform(NativeOwner(), idle: { idle.current }, tray: NativeTray.shared,
+                                       appearance: WindowsAppearanceCenter(source: HostAppearance(), deliver: onMain))
         Platform.install(platform)
         (platform.screens as? WindowsScreens)?.follow()
     }
