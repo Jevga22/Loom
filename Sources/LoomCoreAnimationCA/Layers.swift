@@ -17,6 +17,93 @@ public enum LoomColorPickerPart {
     }
 }
 
+open class LoomActionlessLayer: CALayer {
+    public override func action(forKey event: String) -> CAAction? { NSNull() }
+}
+
+private final class StoryRingImageLayer: LoomActionlessLayer {
+    override init() {
+        super.init()
+        anchorPoint = .zero
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+public final class LoomStoryRingLayers {
+    public let ring: CALayer = StoryRingImageLayer()
+    public var progress: CALayer?
+
+    public init() {}
+
+    public func reset() {
+        ring.contents = nil
+        ring.opacity = 1
+        ring.removeAllAnimations()
+        progress?.removeFromSuperlayer()
+        progress = nil
+    }
+}
+
+open class LoomShimmerSliceLayer: LoomActionlessLayer {
+    public override init() {
+        super.init()
+        magnificationFilter = .nearest
+        minificationFilter = .nearest
+    }
+
+    public override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    public required init?(coder: NSCoder) { fatalError() }
+
+    public func stretch(_ image: CGImage, scale: CGFloat) {
+        let n = CGFloat(image.width)
+        let c = (n - 1) / 2
+        contents = image
+        contentsScale = scale
+        contentsCenter = CGRect(x: c / n, y: c / n, width: 1 / n, height: 1 / n)
+    }
+}
+
+public final class LoomShimmerAnimations<Key: Hashable> {
+    private var motions: [Key: CAAnimation] = [:]
+
+    public init() {}
+
+    public func animation(for key: Key, vertical: Bool, travel: Double, duration: Double, staticPeriod: Double?) -> CAAnimation {
+        if let hit = motions[key] { return hit }
+        let a = CABasicAnimation(keyPath: vertical ? "position.y" : "position.x")
+        a.fromValue = 0
+        a.toValue = travel
+        a.duration = duration
+        a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        a.isAdditive = true
+        let made: CAAnimation
+        if let staticPeriod {
+            let g = CAAnimationGroup()
+            g.animations = [a]
+            g.duration = max(staticPeriod, duration)
+            g.repeatCount = .infinity
+            made = g
+        } else {
+            a.fillMode = .forwards
+            a.repeatCount = .infinity
+            a.beginTime = 1
+            made = a
+        }
+        made.isRemovedOnCompletion = false
+        if motions.count >= 64 { motions.removeAll() }
+        motions[key] = made
+        return made
+    }
+}
+
 public struct LoomWallpaperPatternArgs {
     public var size: CGSize?
     public var tiled: Bool

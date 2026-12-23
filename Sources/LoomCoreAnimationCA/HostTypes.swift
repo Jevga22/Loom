@@ -35,6 +35,12 @@ public enum LoomColorPickerPalette {
     public static var clear: CGColor { NSColor.clear.cgColor }
 }
 
+public enum LoomMotionPreferences {
+    public static var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+}
+
 public extension LoomHost {
     var appKitView: NSView? { self as? NSView }
 }
