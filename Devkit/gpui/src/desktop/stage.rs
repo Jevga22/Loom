@@ -1,3 +1,5 @@
+mod conic;
+
 use super::{glass::Glass, media, text};
 use gpui::{
     Background, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, CursorStyle, Edges, FillOptions,
@@ -90,6 +92,8 @@ struct Frame {
 
 #[derive(Default)]
 struct Stage {
+    conics: conic::Cache,
+    scale: f32,
     frame: Frame,
     spares: Vec<Frame>,
     oversized_cap: usize,
@@ -148,8 +152,9 @@ fn oversized_stops(capacity: usize) -> bool {
     capacity * size_of::<Stop>() > SHRINK_ITEM_BYTES
 }
 
-pub fn begin(viewport: Bounds<Pixels>) {
+pub fn begin(viewport: Bounds<Pixels>, scale: f32) {
     STAGE.with_borrow_mut(|s| {
+        s.scale = scale;
         s.frame.items.clear();
         s.frame.stops.clear();
         if s.frame.items.capacity() == 0
@@ -219,6 +224,10 @@ pub fn end() -> Scene {
 
 pub fn reset() {
     STAGE.with_borrow_mut(|s| *s = Stage::default());
+}
+
+pub fn sweep(cx: &mut gpui::App, window: &mut Window) {
+    stage(|s| s.conics.sweep(|data| cx.drop_image(data, Some(window))));
 }
 
 impl Scene {
@@ -1065,7 +1074,7 @@ mod tests {
     }
 
     fn stage_sample_frame(viewport: Bounds<Pixels>, quads: u32, gradients: u32) -> Scene {
-        begin(viewport);
+        begin(viewport, 1.);
         for i in 0..quads {
             let y = (i % 600) as f32;
             loom_quad(4., y, 120., 18., 4., 4., 4., 4., 0x242f3dff, 0., 0);
@@ -1174,7 +1183,7 @@ mod tests {
     fn gradient_stop_scratch_reuses_small_capacity_and_shrinks_after_large_gradients() {
         reset();
         let viewport = rect(0., 0., 400., 300.);
-        begin(viewport);
+        begin(viewport, 1.);
         loom_gradient(90.);
         loom_gradient_stop(0., 0xff0000ff);
         loom_gradient_stop(1., 0x0000ffff);
@@ -1246,7 +1255,7 @@ mod tests {
 
         reset();
         let viewport = rect(0., 0., 400., 300.);
-        begin(viewport);
+        begin(viewport, 1.);
         loom_gradient(135.);
         loom_gradient_stop(0., 0x3390ecff);
         loom_gradient_stop(1., 0x2b5278ff);

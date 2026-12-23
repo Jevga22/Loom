@@ -89,7 +89,7 @@ public enum LoomKeyframeMirroring {
         if k.values.keys.contains(where: LoomKeyframes.maskTracks.contains) {
             let down = layer.superlayer.map { layer.convert(CGPoint(x: 0, y: 1), to: $0).y - layer.convert(CGPoint.zero, to: $0).y } ?? (flipped == flippedSuperview ? 1 : -1)
             let maskYSign = LoomKeyframeMirrorSampling.maskYSign(flippedSuperview: flippedSuperview, down: Double(down))
-            LoomKeyframeMask.apply(k, to: layer, name: maskName, ySign: maskYSign) { path, values, additive, track in
+            LoomKeyframeMaskPlan(k, bounds: layer.bounds, ySign: maskYSign).apply(to: layer, name: maskName) { path, values, additive, track in
                 make(path, values, additive: additive, track: track, times: k.times)
             }
             if let mask = layer.mask, mask.name == maskName {
@@ -103,6 +103,27 @@ public enum LoomKeyframeMirroring {
         }
         if let end {
             DispatchQueue.main.async { end.animationDidStop(CAAnimation(), finished: true) }
+        }
+    }
+}
+
+public extension LoomKeyframeMaskPlan {
+    func apply(to layer: CALayer, name: String = name, make: (String, [Any], Bool, String) -> CAAnimation) {
+        guard layer.mask == nil || layer.mask?.name == name else { return }
+        let mask = layer.mask ?? CALayer()
+        let black = CGColor(gray: 0, alpha: 1)
+        mask.name = name
+        mask.actions = ["position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull(), "cornerRadius": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
+        if #available(macOS 10.15, *) { mask.cornerCurve = corner == .continuous ? .continuous : corner == .circular ? .circular : layer.cornerCurve }
+        mask.backgroundColor = inverted ? nil : black
+        mask.borderColor = inverted ? black : nil
+        mask.borderWidth = CGFloat(ring)
+        mask.bounds = bounds
+        mask.position = position
+        mask.cornerRadius = CGFloat(radius)
+        if layer.mask !== mask { layer.mask = mask }
+        for track in tracks {
+            mask.add(make(track.path, track.values.map { NSNumber(value: $0) }, track.additive, track.name), forKey: "loom.kf." + track.name)
         }
     }
 }

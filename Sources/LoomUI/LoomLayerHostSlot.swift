@@ -1,6 +1,7 @@
 import LoomCore
+import LoomGeometry
 
-public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape {
+public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape, LoomLayerProvider {
     public enum Plane {
         case content
         case foreground
@@ -9,7 +10,7 @@ public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape 
 
     public let plane: Plane
     public let name: String
-    public let layer = LoomPlainLayer.make(still: ["bounds", "position", "sublayers"])
+    public let nativeContent: LoomHostLayer = LoomPlaneLayer.make()
     public var probe: String?
     public var onChange: (() -> Void)?
     public private(set) var isShown = false
@@ -67,7 +68,7 @@ public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape 
     @discardableResult
     public func deliver(_ handler: String, at point: CGPoint, _ arguments: [Value] = []) -> Bool {
         guard let host, let local = hostPoint(point) else { return false }
-        return host.handle(handler, [.string(name), .double(Double(local.x)), .double(Double(local.y))] + arguments + [.double(LoomHostClock.eventTime)])
+        return host.handle(handler, [.string(name), .double(Double(local.x)), .double(Double(local.y))] + arguments + [.double(LoomView.input.eventTime)])
     }
 
     func align() {
@@ -82,10 +83,10 @@ public final class LoomLayerHostSlot: LoomHostedMotionLayer, LoomHostedHitShape 
         switch plane {
         case .content:
             let frame = hostFrame ?? CGRect(origin: .zero, size: layer.bounds.size)
-            LoomLayerTransaction.begin(animated: false)
-            if host.layer.superlayer !== layer { layer.addSublayer(host.layer) }
-            if host.layer.position != frame.origin { host.layer.position = frame.origin }
-            LoomLayerTransaction.commit()
+            LoomLayerTransaction.still {
+                if host.layer.superlayer !== layer { layer.addSublayer(host.layer) }
+                if host.layer.position != frame.origin { host.layer.position = frame.origin }
+            }
             host.size = frame.size
             host.foregroundSlot?.align()
         case .foreground:

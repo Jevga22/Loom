@@ -86,7 +86,7 @@ fn stage_frame(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Opt
     media::sweep(cx, window);
     text::install(window.text_system().clone());
     glass::set_window_effects(window.supports_backdrop_effects());
-    stage::begin(bounds);
+    stage::begin(bounds, window.scale_factor());
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     surface::set_visible(window.is_visible());
     ACTIVE.set(window.is_window_active());
@@ -94,6 +94,7 @@ fn stage_frame(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Opt
     if drawn {
         access::begin(window);
         hooks(|hooks| (hooks.frame)(w, h, window.scale_factor(), now()));
+        stage::sweep(cx, window);
     }
     let scene = stage::end();
     drawn.then_some(scene)

@@ -203,6 +203,10 @@ LoomDesktop also shows the current track to the desktop and receives media keys 
 
 `Platform.current.location` uses the Location portal over the connection of the file panels. A request opens a session, waits for permission, takes the first place and closes the session. The host drops a place whose latitude, longitude or accuracy is missing, not finite or out of range. An altitude, speed, heading or time that is unknown or broken is left out. The permission dialog has no parent window yet.
 
+## Linux camera
+
+`Platform.current.capturePermissions` asks for the camera through the Camera portal over the same connection. Until the portal answers, the status is undetermined. Desktop apps on Linux need no permission for the microphone. The host only asks for access and doesn't open the camera.
+
 ## Linux tray icon
 
 `Platform.current.application.makeStatusItem()` returns a StatusNotifierItem with a `com.canonical.dbusmenu` menu. The Rust host owns its bus name and registers it whenever a panel appears, so the icon returns after the panel restarts.

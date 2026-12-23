@@ -53,7 +53,7 @@ struct SVGStyleSheet {
         "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "opacity", "display", "visibility", "stop-color",
         "stop-opacity", "filter", "mask", "marker", "marker-start", "marker-mid", "marker-end",
     ]
-    private static let paints: Set<String> = ["color", "fill", "stroke", "stop-color"]
+    static let paints: Set<String> = ["color", "fill", "stroke", "stop-color"]
     private static let maximumCompounds = 16
     private static let maximumNesting = 8
 
@@ -330,7 +330,7 @@ struct SVGStyleSheet {
         return isName(name) && !value.contains("\\") ? (name, value) : nil
     }
 
-    private static func isPaint(_ value: String) -> Bool {
+    static func isPaint(_ value: String) -> Bool {
         let lower = value.lowercased()
         return ["none", "inherit"].contains(lower) || ["url(", "var(", "context-"].contains(where: lower.hasPrefix) || SVGBuilder.color(value, current: 0) != nil
     }

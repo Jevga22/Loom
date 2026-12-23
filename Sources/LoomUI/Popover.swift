@@ -1,3 +1,4 @@
+import Foundation
 import LoomCore
 import LoomLayoutPlans
 
@@ -32,7 +33,7 @@ final class LoomPopoverAnchor {
     let arrow: Bool
     let transient: Bool
     private var scroll: Int?
-    private(set) var dismissal: LoomPopoverDismissal?
+    private var resign: LoomEventMonitor?
     private(set) var pointer: LoomLayerHost?
 
     init(source: LoomView, id: String, edge: LoomPopoverEdge, arrow: Bool, transient: Bool) {
@@ -43,15 +44,23 @@ final class LoomPopoverAnchor {
         self.transient = transient
     }
 
+    private(set) var exitArea: LoomEventMonitor?
+
     func observe(_ modal: LoomModalView, closeOnMouseExit: Bool) {
-        dismissal = LoomPopoverDismissal(modal, onMouseExit: closeOnMouseExit, onResignKey: transient)
+        if closeOnMouseExit { exitArea = modal.trackExit(of: modal.containerView) }
         scroll = source?.addScrollObserver(strips: true) { [weak modal] _ in modal?.refreshAnchor() }
+        if transient, let window = modal.window {
+            resign = LoomView.input.onKeyLoss(of: window) { [weak modal] in modal?.close(.noneDelayed(0)) }
+        }
     }
 
     func detach() {
         if let scroll { source?.removeScrollObserver(scroll) }
+        resign?.cancel()
+        exitArea?.cancel()
+        exitArea = nil
         scroll = nil
-        dismissal = nil
+        resign = nil
     }
 
     deinit { detach() }
@@ -70,12 +79,12 @@ final class LoomPopoverAnchor {
                 pointer = host
             }
             if let pointer {
-                LoomLayerTransaction.begin(animated: false)
-                pointer.layer.position = placement.arrowOrigin
-                pointer.size = placement.arrow.size
-                pointer.set("edge", .string(placement.side))
-                pointer.updateNow()
-                LoomLayerTransaction.commit()
+                LoomLayerTransaction.still {
+                    pointer.layer.position = placement.arrowOrigin
+                    pointer.size = placement.arrow.size
+                    pointer.set("edge", .string(placement.side))
+                    pointer.updateNow()
+                }
             }
         }
         return placement.body

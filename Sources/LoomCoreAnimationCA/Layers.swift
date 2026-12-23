@@ -3,9 +3,13 @@ import LoomCoreAnimation
 import QuartzCore
 
 public enum LoomPlainLayer {
-    public static func make(still keys: [String] = []) -> CALayer {
+    public static func make() -> CALayer { CALayer() }
+}
+
+public enum LoomPlaneLayer {
+    public static func make() -> CALayer {
         let layer = CALayer()
-        if !keys.isEmpty { layer.actions = Dictionary(uniqueKeysWithValues: keys.map { ($0, NSNull()) }) }
+        layer.actions = ["bounds": NSNull(), "position": NSNull(), "sublayers": NSNull()]
         return layer
     }
 }
@@ -146,43 +150,6 @@ private final class Stroke: CAShapeLayer {
 
 private final class Replicas: CAReplicatorLayer {
     override func action(forKey event: String) -> CAAction? { NSNull() }
-}
-
-public final class LoomSampledTextLayers {
-    public let head: CALayer
-    public let copies: [CALayer]
-
-    public init(source: CALayer, count: Int) {
-        func layer() -> CALayer {
-            let c = CALayer()
-            c.anchorPoint = .zero
-            c.frame = source.bounds
-            c.contentsGravity = .center
-            c.contentsScale = source.contentsScale
-            c.opacity = 0
-            return c
-        }
-        head = layer()
-        copies = (1 ..< count).map { _ in layer() }
-    }
-
-    public func install(on source: CALayer) {
-        LoomLayerTransaction.begin(animated: false)
-        source.addSublayer(head)
-        copies.forEach { source.addSublayer($0) }
-        source.opacity = 1
-        LoomLayerTransaction.commit()
-    }
-
-    public func remove() {
-        head.removeFromSuperlayer()
-        copies.forEach { $0.removeFromSuperlayer() }
-    }
-
-    public func display(_ frame: Any, copy: Any) {
-        head.contents = frame is NSNull ? nil : frame
-        for layer in copies { layer.contents = copy is NSNull ? nil : copy }
-    }
 }
 
 public final class LoomCAGradient: CAGradientLayer {

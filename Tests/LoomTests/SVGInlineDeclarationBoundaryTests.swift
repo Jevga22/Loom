@@ -51,4 +51,25 @@ final class SVGInlineDeclarationBoundaryTests: XCTestCase {
         let styledNode = try XCTUnwrap(LoomSVG.compile(styledMalformed).vector.content.nodes.first)
         XCTAssertEqual(styledNode.fill, .color(0x0000_ffff))
     }
+
+    func testUnsupportedInlinePaintsKeepTheEarlierPaint() throws {
+        let svg = """
+        <svg viewBox="0 0 10 10">
+          <defs><linearGradient id="g">
+            <stop stop-color="red" style="stop-color:red;stop-color:color(display-p3 1 0 0);stop-opacity:1"/>
+            <stop offset="1" stop-color="blue" style="stop-color:color(display-p3 0 0 1)"/>
+          </linearGradient></defs>
+          <rect width="1" height="1" fill="green" style="fill:red;fill:color(display-p3 1 0 0);fill-opacity:1"/>
+          <rect width="1" height="1" fill="green" style="fill:color(display-p3 1 0 0)"/>
+          <rect width="1" height="1" fill="none" stroke="green" style="stroke:blue;stroke:color(display-p3 0 0 1)"/>
+          <rect width="1" height="1" fill="url(#g)"/>
+        </svg>
+        """
+        let result = try LoomSVG.compile(svg)
+        let content = result.vector.content
+        XCTAssertEqual(content.nodes.map(\.fill), [.color(0xff00_00ff), .color(0x0080_00ff), .none, .gradient(0)])
+        XCTAssertEqual(content.nodes.map(\.stroke), [.none, .none, .color(0x0000_ffff), .none])
+        XCTAssertEqual(content.gradients.first?.colors, [0xff00_00ff, 0x0000_ffff])
+        XCTAssertEqual(result.warnings, ["unknown paint color(display-p3 1 0 0)", "unknown paint color(display-p3 0 0 1)"])
+    }
 }

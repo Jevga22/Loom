@@ -111,4 +111,21 @@ final class LoomLayerHostPlaneTests: XCTestCase {
         foreground.host = nil
         XCTAssertNil(host.foreground.superlayer)
     }
+
+    func testASlotDeliversTheEventTimeLastAndKeepsItsLayerStill() throws {
+        let host = LoomLayerHost(document: try document("""
+        state time = 0
+        state label = ""
+        on touch(plane, x, y, phase, t) { time = t; label = phase }
+        Rect().frame(width: 10, height: 10)
+        """), size: CGSize(width: 100, height: 100), scale: 2)
+        let page = CALayer(), slot = LoomLayerHostSlot(plane: .content, name: "back")
+        page.addSublayer(slot.layer)
+        slot.host = host
+        XCTAssertTrue(slot.deliver("touch", at: .zero, [.string("press")]))
+        XCTAssertEqual(host.value(of: "label"), .string("press"))
+        let time = try XCTUnwrap(host.value(of: "time")?.asDouble)
+        XCTAssertEqual(time, NSApp?.currentEvent?.timestamp ?? CACurrentMediaTime(), accuracy: 5)
+        XCTAssertEqual(slot.layer.actions.map { Set($0.keys) }, ["bounds", "position", "sublayers"])
+    }
 }

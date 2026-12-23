@@ -47,6 +47,7 @@ struct Gradient {
     var stops: [(at: Double, ink: Ink)]
     var angle: Double
     var radial: (center: CGPoint, radius: CGSize)?
+    var conic: CGPoint?
 }
 
 struct Canvas {
@@ -131,6 +132,26 @@ struct Canvas {
 
     func fill(_ rect: CGRect, _ radii: Radii, _ ink: Ink?, gradient g: Gradient? = nil, border: Double = 0, borderInk: Ink = .clear, dash: [Double] = []) {
         guard rect.width > 0, rect.height > 0, alpha > 0, ink != nil || g != nil || border > 0 else { return }
+        #if !os(Android)
+        if let g, let center = g.conic {
+            guard let inverse = t.inverse else { return }
+            let (area, corners) = shaped(rect, t.isStraight ? radii : Radii())
+            guard area.width > 0, area.height > 0 else { return }
+            let r = t.isStraight ? Radii() : radii
+            let w = Double(rect.width), h = Double(rect.height)
+            let local = Affine.scale(area.width, area.height).then(.translation(area.left, area.top)).then(inverse)
+                .then(.translation(-Double(rect.minX), -Double(rect.minY))).then(.scale(1 / w, 1 / h))
+            let shape = LoomConic(cx: Float(center.x), cy: Float(center.y),
+                                  a: Float(local.a), b: Float(local.b), c: Float(local.c), d: Float(local.d), tx: Float(local.tx), ty: Float(local.ty),
+                                  width: Float(w), height: Float(h), tl: Float(r.tl), tr: Float(r.tr), br: Float(r.br), bl: Float(r.bl),
+                                  clip_tl: Float(corners.tl), clip_tr: Float(corners.tr), clip_br: Float(corners.br), clip_bl: Float(corners.bl),
+                                  transformed: !t.isStraight)
+            gradient(g)
+            let drawn = loom_conic(Float(area.left), Float(area.top), Float(area.width), Float(area.height), shape)
+            if !drawn || border > 0 { fill(rect, radii, drawn ? nil : g.stops.last?.ink, border: border, borderInk: borderInk, dash: dash) }
+            return
+        }
+        #endif
         if let g, let radial = g.radial {
             rings(rect, radii, g, radial)
             if border > 0 { fill(rect, radii, nil, border: border, borderInk: borderInk, dash: dash) }

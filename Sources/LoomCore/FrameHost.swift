@@ -41,3 +41,9 @@ public protocol LoomAnimatedLayer: LoomHostLayer {
     func holdAnimations(at time: Double)
     func timingTracks(for keys: [String]) -> [LoomAnimationTimingTrack]
 }
+
+public protocol LoomSampledLayer: LoomHostLayer {
+    var opacity: Float { get set }
+    var contents: Any? { get set }
+    func setTranslation(_ value: Double, vertical: Bool)
+}

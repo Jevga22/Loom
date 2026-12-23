@@ -8,7 +8,6 @@ public enum LoomLayerTransaction {
 
     public static func commit() { CATransaction.commit() }
     public static func flush() { CATransaction.flush() }
-    public static var mediaTime: Double { CACurrentMediaTime() }
     public static var actionsDisabled: Bool { CATransaction.disableActions() }
     public static func disableActions() { CATransaction.setDisableActions(true) }
     public static func joinRunLoopCommit() { CATransaction.setValue(true, forKey: "loom.frame") }

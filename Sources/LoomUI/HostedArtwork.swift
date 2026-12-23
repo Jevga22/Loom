@@ -1,16 +1,16 @@
-import AppKit
 import LoomCore
+import LoomGeometry
 
-open class LoomHostedArtwork: LoomInlineMedia, LoomHostedLayer {
-    public let layer: CALayer
+open class LoomHostedArtwork: LoomInlineMedia, LoomLayerProvider {
+    public let nativeContent: LoomHostLayer
     public let playsMedia: Bool
     public let playbackVisibleAncestorID: String?
-    public private(set) weak var host: NSView?
+    public private(set) weak var attachedHost: LoomHost?
     public private(set) var isPlayable = false
     public private(set) var colorSpace = CGColorSpaceCreateDeviceRGB()
 
-    public init(_ layer: CALayer = SimpleLayer(), playsMedia: Bool = true, visibleAncestor: String? = nil) {
-        (self.layer, self.playsMedia, playbackVisibleAncestorID) = (layer, playsMedia, visibleAncestor)
+    public init(_ layer: LoomHostLayer = SimpleLayer(), playsMedia: Bool = true, visibleAncestor: String? = nil) {
+        (nativeContent, self.playsMedia, playbackVisibleAncestorID) = (layer, playsMedia, visibleAncestor)
     }
 
     open func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {}
@@ -22,8 +22,8 @@ open class LoomHostedArtwork: LoomInlineMedia, LoomHostedLayer {
         arrange(element, size: size, scale: scale, theme: theme)
     }
 
-    public func hosted(in view: NSView?) {
-        host = view
+    public func attached(to host: LoomHost?) {
+        attachedHost = host
         hostChanged()
     }
 
@@ -41,21 +41,21 @@ open class LoomHostedArtwork: LoomInlineMedia, LoomHostedLayer {
 }
 
 public extension Element {
-    var isMounted: Bool { (renderObject as? CALayer)?.superlayer != nil }
+    var isMounted: Bool { (renderObject as? LoomHostLayer)?.appKitLayer?.superlayer != nil }
 }
 
-open class LoomHostedControl: LoomNativeControl {
-    public var view: NSView
+open class LoomHostedControl: LoomHostProvider {
+    public var nativeHost: LoomHost
     public let followsAncestorOpacity: Bool, followsAncestorMotion: Bool, followsAncestorTransforms: Bool
     private let keepsSize: Bool
     private let apply: ((Element) -> Void)?
 
     public init(_ view: LoomHost, opacity: Bool = false, motion: Bool = false, transforms: Bool = false, keepsSize: Bool = false, apply: ((Element) -> Void)? = nil) {
-        (self.view, followsAncestorOpacity, followsAncestorMotion, followsAncestorTransforms) = (view as! NSView, opacity, motion, transforms)
+        (nativeHost, followsAncestorOpacity, followsAncestorMotion, followsAncestorTransforms) = (view, opacity, motion, transforms)
         (self.keepsSize, self.apply) = (keepsSize, apply)
     }
 
     open var hitPolicy: LoomNativeHitPolicy { .view }
-    open func frame(for rect: CGRect) -> CGRect { keepsSize ? CGRect(origin: rect.origin, size: view.frame.size) : rect }
+    open func frame(for rect: CGRect) -> CGRect { keepsSize ? CGRect(origin: rect.origin, size: nativeHost.frame.size) : rect }
     open func update(_ element: Element, theme: LoomTheme, animated: Bool) { apply?(element) }
 }

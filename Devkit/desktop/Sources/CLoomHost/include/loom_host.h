@@ -54,6 +54,17 @@ void loom_clip_push(float x, float y, float w, float h);
 void loom_clip_pop(void);
 void loom_gradient(float angle);
 void loom_gradient_stop(float at, uint32_t color);
+#ifndef __ANDROID__
+typedef struct {
+    float cx, cy;
+    float a, b, c, d, tx, ty;
+    float width, height;
+    float tl, tr, br, bl;
+    float clip_tl, clip_tr, clip_br, clip_bl;
+    bool transformed;
+} LoomConic;
+bool loom_conic(float x, float y, float w, float h, LoomConic fill);
+#endif
 void loom_quad(float x, float y, float w, float h, float tl, float tr, float br, float bl, uint32_t color, float border, uint32_t border_color);
 void loom_shadow(float x, float y, float w, float h, float radius, float dx, float dy, float blur, float spread, bool inset, uint32_t color);
 void loom_path_begin(void);
@@ -218,6 +229,7 @@ void loom_portal_send(uint32_t id, const char *_Nonnull member, const char *_Non
 void loom_portal_create_session(uint32_t id, const char *_Nonnull token, uint32_t accuracy);
 void loom_portal_start_session(uint32_t id, const char *_Nonnull session, const char *_Nonnull token);
 void loom_portal_inhibit(uint32_t id, const char *_Nonnull token, const char *_Nonnull reason);
+void loom_portal_access_camera(uint32_t id, const char *_Nonnull token);
 void loom_portal_close(const char *_Nonnull handle);
 void loom_portal_close_session(const char *_Nonnull session);
 bool loom_portal_open_uri(const char *_Nonnull uri);

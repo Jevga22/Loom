@@ -1,3 +1,4 @@
+use crate::gradient::{Stop, interpolate};
 use std::f32::consts::TAU;
 
 pub(crate) struct Packet<'a>(pub &'a [u8]);
@@ -15,24 +16,10 @@ impl Packet<'_> {
     }
 }
 
-struct Stop {
-    location: f32,
-    color: [f32; 4],
-}
-
 fn sample(stops: &[Stop], t: f32) -> [u8; 4] {
-    let upper = stops.partition_point(|s| s.location <= t);
-    let lo = &stops[upper.saturating_sub(1)];
-    let hi = &stops[upper.min(stops.len() - 1)];
-    let f = if hi.location > lo.location {
-        (t - lo.location) / (hi.location - lo.location)
-    } else {
-        0.
-    };
-    let channel = |i: usize| lo.color[i] + f * (hi.color[i] - lo.color[i]);
-    let a = channel(3);
-    let premul = |i| (channel(i) * (a / 255.)).round() as u8;
-    [premul(0), premul(1), premul(2), a.round() as u8]
+    let [r, g, b, a] = interpolate(stops, t);
+    let premul = |channel: f32| (channel * (a / 255.)).round() as u8;
+    [premul(r), premul(g), premul(b), a.round() as u8]
 }
 
 pub(crate) const MAX_PIXELS: usize = 16_777_216;

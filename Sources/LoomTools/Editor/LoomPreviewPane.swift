@@ -238,18 +238,11 @@ public final class LoomPreviewPane: NSView, LoomConsentSubject {
 
     public var treeRows: [LoomPreviewTreeRow] {
         guard let preview, let root = preview.runtime.root else { return [] }
-        var rows: [LoomPreviewTreeRow] = []
-        func visit(_ element: Element, depth: Int) {
-            guard rows.count < maxTreeRows else { return }
-            var flags: [String] = []
-            if element.style.hidden { flags.append("hidden") } else if !element.rendered { flags.append("culled") }
-            if element.isLazy { flags.append("lazy \(element.rowCount)") }
-            rows.append(LoomPreviewTreeRow(index: rows.count, depth: depth, kind: "\(element.kind)", identifier: element.style.id,
-                                           frame: preview.renderedFrame(element), layers: EditorTree.layerCount(element), flags: flags.joined(separator: " ")))
-            for child in element.children { visit(child, depth: depth + 1) }
+        return EditorTreeModel.rows(root: root, limit: maxTreeRows) { element, index, depth in
+            LoomPreviewTreeRow(index: index, depth: depth, kind: "\(element.kind)", identifier: element.style.id,
+                               frame: preview.renderedFrame(element), layers: EditorTree.layerCount(element),
+                               flags: EditorTreeModel.flags(element))
         }
-        visit(root, depth: 0)
-        return rows
     }
 
     private func stopPreview() {
@@ -279,5 +272,167 @@ public final class LoomPreviewPane: NSView, LoomConsentSubject {
 extension LoomEditorView {
     static func recheckPreviewPanes() {
         for pane in LoomPreviewPane.livePanes.allObjects { pane.recheckConsent() }
+    }
+}
+
+final class EditorTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTabViewDelegate {
+    let scroll = NSScrollView()
+    let outline = NSOutlineView()
+    weak var preview: LoomView? {
+        didSet { if preview !== oldValue { selected = nil; reload() } }
+    }
+    var onSelect: ((Element?) -> Void)?
+    private(set) var selected: Element?
+    private var model = EditorTreeModel()
+    private var visible = false
+    private var pending = false
+    private var revealing = false
+
+    override init() {
+        super.init()
+        let columns: [(String, String, CGFloat)] = [("element", "Element", 240), ("frame", "Frame", 160), ("layers", "Layers", 58), ("flags", "Flags", 110)]
+        for (id, title, width) in columns {
+            let c = NSTableColumn(identifier: .init(id))
+            c.title = title
+            c.width = width
+            outline.addTableColumn(c)
+            if id == "element" { outline.outlineTableColumn = c }
+        }
+        outline.dataSource = self
+        outline.delegate = self
+        outline.rowHeight = 22
+        outline.usesAlternatingRowBackgroundColors = false
+        outline.autoresizesOutlineColumn = false
+        outline.indentationPerLevel = 14
+        if #available(macOS 11.0, *) { outline.style = .plain }
+        outline.setAccessibilityLabel("Element tree")
+        outline.setAccessibilityIdentifier("editor.tree")
+        scroll.documentView = outline
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+    }
+
+    func setVisible(_ isVisible: Bool) {
+        visible = isVisible
+        if visible { reload() }
+    }
+
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        visible = (tabViewItem?.identifier as? String) == "tree"
+        if visible { reload() }
+    }
+
+    func setNeedsReload() {
+        guard visible, !pending else { return }
+        pending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self = self else { return }
+            self.pending = false
+            self.reload()
+        }
+    }
+
+    func reload() {
+        guard visible else { return }
+        let keep = selected
+        let runtime = preview?.runtime
+        switch model.reload(root: runtime?.root, generation: runtime?.hierarchyGeneration,
+                            hasOffscreenRows: outline.numberOfRows > outline.rows(in: outline.visibleRect).length) {
+        case .cells:
+            let rows = IndexSet(integersIn: 0..<outline.numberOfRows)
+            let columns = IndexSet(integersIn: 0..<outline.numberOfColumns)
+            outline.reloadData(forRowIndexes: rows, columnIndexes: columns)
+        case .hierarchy:
+            outline.reloadData()
+            if let root = model.initialExpansion(for: runtime?.root) {
+                outline.expandItem(root)
+                for child in root.children { outline.expandItem(child) }
+            }
+        }
+        if let keep = EditorTreeModel.retainedSelection(keep, root: preview?.runtime.root) {
+            reveal(keep)
+        } else {
+            selected = nil
+        }
+    }
+
+    func reveal(_ e: Element) {
+        for ancestor in EditorTreeModel.ancestors(of: e) { outline.expandItem(ancestor) }
+        let row = outline.row(forItem: e)
+        selected = e
+        guard row >= 0 else { return }
+        revealing = true
+        outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        outline.scrollRowToVisible(row)
+        revealing = false
+    }
+
+    var rows: [String] {
+        (0..<outline.numberOfRows).compactMap { row in (outline.item(atRow: row) as? Element).map { String(repeating: "  ", count: outline.level(forRow: row)) + label($0) } }
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        if let e = item as? Element { return e.children.count }
+        return preview == nil ? 0 : 1
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        guard let e = item as? Element else { return preview!.runtime.root! }
+        return e.children[index]
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        (item as? Element).map { !$0.children.isEmpty } ?? false
+    }
+
+    func label(_ e: Element) -> String { EditorTreeModel.label(e) }
+
+    static func layerCount(_ layer: CALayer) -> Int {
+        1 + (layer.sublayers ?? []).reduce(0) { $0 + layerCount($1) }
+    }
+
+    static func layerCount(_ e: Element) -> Int {
+        if let layer = e.renderObject as? CALayer { return layerCount(layer) }
+        return e.children.reduce(0) { $0 + layerCount($1) }
+    }
+
+    func flags(_ e: Element) -> String { EditorTreeModel.flags(e) }
+
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let e = item as? Element else { return nil }
+        let text: String
+        switch tableColumn?.identifier.rawValue {
+        case "frame":
+            let f = preview?.renderedFrame(e) ?? e.frame
+            text = String(format: "%.0f, %.0f  %.0f×%.0f", f.minX, f.minY, f.width, f.height)
+        case "layers":
+            text = "\(EditorTree.layerCount(e))"
+        case "flags":
+            text = flags(e)
+        default:
+            text = label(e)
+        }
+        let identifier = tableColumn?.identifier ?? NSUserInterfaceItemIdentifier("element")
+        let field: NSTextField
+        if let reused = outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTextField {
+            field = reused
+        } else {
+            field = NSTextField(labelWithString: "")
+            field.identifier = identifier
+            field.font = (LoomFont.loomMonospaced(ofSize: 11, weight: identifier.rawValue == "element" ? .medium : .regular) as NSFont)
+            field.lineBreakMode = .byTruncatingTail
+        }
+        field.stringValue = text
+        field.textColor = identifier.rawValue == "flags" || e.style.hidden || !e.rendered ? .secondaryLabelColor : .labelColor
+        return field
+    }
+
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        guard !revealing else { return }
+        let row = outline.selectedRow
+        selected = row >= 0 ? outline.item(atRow: row) as? Element : nil
+        onSelect?(selected)
     }
 }

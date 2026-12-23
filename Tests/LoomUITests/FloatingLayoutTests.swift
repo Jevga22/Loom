@@ -309,10 +309,12 @@ final class FloatingLayoutTests: XCTestCase {
             let modal = try XCTUnwrap(source.presentPopover(try page(), at: "target", size: CGSize(width: 112, height: 80),
                                                            transient: false, closeOnMouseExit: closes, animated: false))
             defer { modal.close(.noneDelayed(0)) }
-            XCTAssertEqual(modal.containerView.trackingAreas.contains { $0 === modal.style.anchor?.exitArea }, closes)
+            XCTAssertEqual(modal.containerView.trackingAreas.filter { $0.owner === modal.view }.map(\.options),
+                           closes ? [[.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow]] : [])
             modal.view.mouseExited(with: event)
             XCTAssertEqual(modal.isClosing, closes)
             XCTAssertNil(modal.style.anchor?.exitArea)
+            XCTAssertFalse(modal.containerView.trackingAreas.contains { $0.owner === modal.view })
         }
     }
 

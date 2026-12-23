@@ -33,6 +33,7 @@ private final class PoseInput: LoomInputHost {
     func hasModal(over window: LoomHostWindow) -> Bool { false }
     func capturePointer(in window: LoomHostWindow, lost: @escaping () -> Void) -> LoomEventMonitor { Monitor() }
     func onDeactivation(_ action: @escaping () -> Void) -> LoomEventMonitor { Monitor() }
+    func onKeyLoss(of window: LoomHostWindow, _ action: @escaping () -> Void) -> LoomEventMonitor { Monitor() }
     func monitor(_ kinds: Set<LoomEventKind>, _ consumes: @escaping (LoomInputEvent) -> Bool) -> LoomEventMonitor { Monitor() }
 }
 

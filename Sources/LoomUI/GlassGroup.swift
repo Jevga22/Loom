@@ -54,7 +54,7 @@ final class LoomBlendingGlassContext {
 }
 
 extension Renderer {
-    static let glassTierLimit = 3
+    static let glassTierLimit = LoomGlassTierLayoutPlan.tierLimit
     private static let glassPressKey = "loom.glassGroupPress"
 
     func applyGlassGroup(_ l: LoomLayer, _ e: Element) {
@@ -96,12 +96,15 @@ extension Renderer {
         if tier.host.superview !== view { view.addSubview(tier.host) }
         let subs = l.sublayers ?? []
         if tier.owner?.blends == true {
-            let expected = subs.firstIndex {
-                $0 !== hl && !Renderer.isUnderlay($0) && !($0 is LoomBorderLayer) &&
-                    !($0 is LoomShimmerLayer) && !($0 is LoomShimmerBandLayer) && !($0 is LoomShimmerOutsideLayer)
-            } ?? subs.count
+            let expected = LoomGlassTierLayoutPlan.blendingInsertIndex(
+                sublayerCount: subs.count,
+                firstContentIndex: subs.firstIndex {
+                    $0 !== hl && !Renderer.isUnderlay($0) && !($0 is LoomBorderLayer) &&
+                        !($0 is LoomShimmerLayer) && !($0 is LoomShimmerBandLayer) && !($0 is LoomShimmerOutsideLayer)
+                }
+            )
             let current = subs.firstIndex { $0 === hl }
-            if current.map({ $0 + 1 }) != expected {
+            if LoomGlassTierLayoutPlan.needsBlendingReorder(currentIndex: current, expectedIndex: expected) {
                 if expected < subs.count { l.insertSublayer(hl, below: subs[expected]) } else { l.addSublayer(hl) }
             }
         } else if hl.superlayer !== l || index >= subs.count || subs[index] !== hl {
@@ -112,7 +115,7 @@ extension Renderer {
             tier.pendingSize = nil
             return
         }
-        if tier.owner?.blends == true, tier.size.height == size.height, tier.size.width > 0, size.width > 0 {
+        if LoomGlassTierLayoutPlan.shouldDeferResize(blends: tier.owner?.blends == true, currentSize: tier.size, nextSize: size) {
             tier.pendingSize = size
         } else {
             layoutGlassTier(tier, size: size)
@@ -128,16 +131,13 @@ extension Renderer {
 
     private func settleGlassTierSize(_ tier: LoomGlassTier) {
         guard let size = tier.pendingSize else { return }
-        let kept = CGRect(x: 0, y: 0, width: min(tier.size.width, size.width), height: size.height)
-        func fits(_ frame: CGRect) -> Bool { frame.isNull || kept.contains(frame) }
-        let membersFit = (tier.members + tier.retiring).allSatisfy { member in
-            fits(member.placed) && fits(member.pendingPlacement?.heldFrame ?? .null)
-        }
-        if !membersFit { layoutGlassTier(tier, size: size) }
+        let kept = LoomGlassTierLayoutPlan.keptBounds(currentWidth: tier.size.width, nextWidth: size.width, height: size.height)
+        let frames = (tier.members + tier.retiring).flatMap { [$0.placed, $0.pendingPlacement?.heldFrame ?? .null] }
+        if !LoomGlassTierLayoutPlan.allMembersFit(kept: kept, frames: frames) { layoutGlassTier(tier, size: size) }
     }
 
     private func makeGlassTier(_ g: LoomHostedGlassGroupSlot) -> LoomGlassTier? {
-        guard g.tiers.count < Renderer.glassTierLimit, let l = g.layer else { return nil }
+        guard LoomGlassTierLayoutPlan.canAllocateTier(existingCount: g.tiers.count), let l = g.layer else { return nil }
         let tier: LoomGlassTier
         if let i = glassTierPool.lastIndex(where: { $0.spacing == g.spacing }) {
             tier = glassTierPool.remove(at: i)
@@ -174,7 +174,7 @@ extension Renderer {
             tier.owner = nil
             tier.size = .zero
             tier.pendingSize = nil
-            if glassTierPool.count < 16 { glassTierPool.append(tier) }
+            if LoomGlassTierLayoutPlan.shouldPoolTier(poolCount: glassTierPool.count) { glassTierPool.append(tier) }
         }
         g.layer = nil
         liveGlassGroups[ObjectIdentifier(g)] = nil

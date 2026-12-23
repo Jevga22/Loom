@@ -659,7 +659,6 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         let window = self.window
         let wasDimOwner = LoomModalView.stack.dimOwner(in: window) === self
         isClosing = true
-        if let area = style.anchor?.exitArea { containerView.removeTrackingArea(area) }
         style.anchor?.detach()
         if let source = style.anchor?.source, source.anchoredPopover === self { source.anchoredPopover = nil }
         removeEventHandlers()
@@ -856,36 +855,6 @@ private struct ModalLayer: ModalMotionLayer {
         case let .height(from, to): LoomModalView.add(layer, path, from: from, to: to, duration: duration)
         }
     }
-}
-
-final class LoomPopoverDismissal {
-    let exitArea: NSTrackingArea?
-    private let resign: NSObjectProtocol?
-
-    init(_ modal: LoomModalView, onMouseExit: Bool, onResignKey: Bool) {
-        if onMouseExit {
-            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow], owner: modal.view, userInfo: nil)
-            modal.containerView.addTrackingArea(area)
-            exitArea = area
-        } else {
-            exitArea = nil
-        }
-        if onResignKey, let window = modal.window {
-            resign = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak modal] _ in
-                modal?.close(.noneDelayed(0))
-            }
-        } else {
-            resign = nil
-        }
-    }
-
-    deinit {
-        if let resign { NotificationCenter.default.removeObserver(resign) }
-    }
-}
-
-extension LoomPopoverAnchor {
-    var exitArea: NSTrackingArea? { dismissal?.exitArea }
 }
 
 extension NSWindow {

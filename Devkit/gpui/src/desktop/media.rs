@@ -214,6 +214,15 @@ impl PartialEq for Draw {
 }
 
 impl Draw {
+    pub fn fitted(bounds: Bounds<Pixels>, radii: Corners<Pixels>, data: Arc<RenderImage>) -> Self {
+        Self {
+            bounds,
+            image: bounds,
+            radii,
+            data,
+        }
+    }
+
     pub fn paint(&self, window: &mut Window) {
         if let Err(e) = window.paint_image(self.bounds, self.image, self.radii, self.data.clone(), 0, false) {
             eprintln!("Loom image: {e}");

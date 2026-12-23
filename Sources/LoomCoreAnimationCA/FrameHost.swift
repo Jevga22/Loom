@@ -139,4 +139,10 @@ extension CALayer: LoomAnimatedLayer {
     }
 }
 
+extension CALayer: LoomSampledLayer {
+    public func setTranslation(_ value: Double, vertical: Bool) {
+        setValue(value, forKeyPath: vertical ? "transform.translation.y" : "transform.translation.x")
+    }
+}
+
 public typealias LoomLayerPlaybackTarget = LoomKeyframePlaybackTarget<CALayer>

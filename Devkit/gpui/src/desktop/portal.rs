@@ -20,6 +20,7 @@ const PATH: &str = "/org/freedesktop/portal/desktop";
 const CHOOSER: &str = "org.freedesktop.portal.FileChooser";
 const OPEN: &str = "org.freedesktop.portal.OpenURI";
 const INHIBIT: &str = "org.freedesktop.portal.Inhibit";
+const CAMERA: &str = "org.freedesktop.portal.Camera";
 const IDLE: u32 = 8;
 const MANAGER: &str = "org.freedesktop.FileManager1";
 const REQUEST: &str = "org.freedesktop.portal.Request";
@@ -273,6 +274,12 @@ pub fn loom_portal_start_session(id: u32, session: char_p::Ref<'_>, token: char_
 pub fn loom_portal_inhibit(id: u32, token: char_p::Ref<'_>, reason: char_p::Ref<'_>) {
     let options = HashMap::from([("handle_token", Value::from(token.to_str())), ("reason", Value::from(reason.to_str()))]);
     call(id, INHIBIT, "Inhibit", &("", IDLE, options));
+}
+
+#[ffi_export]
+pub fn loom_portal_access_camera(id: u32, token: char_p::Ref<'_>) {
+    let options = HashMap::from([("handle_token", Value::from(token.to_str()))]);
+    call(id, CAMERA, "AccessCamera", &(options,));
 }
 
 fn close(handle: &str, interface: &str) {

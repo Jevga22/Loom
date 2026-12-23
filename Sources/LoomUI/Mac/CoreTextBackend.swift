@@ -355,6 +355,18 @@ public final class LoomCoreTextBackend: LoomTextBackend {
 }
 
 extension TextSystem {
+    static func prepareGlyphDrawing(emphasized: Bool) {
+        guard let context = LoomRasterSpace.context(width: 16, height: 16) else { return }
+        context.setAllowsFontSmoothing(false)
+        func draw(_ weight: LoomFontWeight) {
+            let font = LoomFont.systemFont(ofSize: LoomFont.systemFontSize, weight: weight)
+            context.textPosition = CGPoint(x: 0, y: 3)
+            CTLineDraw(LoomCoreTextBackend.line("…", font: font), context)
+        }
+        draw(.regular)
+        if emphasized { draw(.semibold) }
+    }
+
     public static func prepareSingleLine(_ text: NSAttributedString, maxWidth: CGFloat) -> LoomHostTextLayout? {
         prepareSingleLine(text, maxWidth: maxWidth, centered: true)
     }
@@ -1297,5 +1309,19 @@ extension TextBox {
             out.addAttribute(.link, value: link.target, range: NSRange(location: lo - range.location, length: hi - lo))
         }
         return out
+    }
+}
+
+extension LoomShapedLine {
+    var inkBounds: CGRect { CTLineGetBoundsWithOptions(self, .useGlyphPathBounds) }
+
+    func draw(in context: CGContext) { CTLineDraw(self, context) }
+
+    func draw(in context: CGContext, at baseline: CGPoint) {
+        context.saveGState()
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        context.textPosition = baseline
+        CTLineDraw(self, context)
+        context.restoreGState()
     }
 }

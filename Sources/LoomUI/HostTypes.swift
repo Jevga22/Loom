@@ -140,3 +140,14 @@ public extension LoomInlineMedia where Self: LoomLayerProvider {
 extension LoomSpinnerBinding {
     public static var presentToast: ((NSWindow, Bool, @escaping () -> Void) -> (() -> Void)?)?
 }
+
+public extension LoomHostedArtwork {
+    var host: NSView? { attachedHost?.appKitView }
+}
+
+public extension LoomHostedControl {
+    var view: NSView {
+        get { nativeHost as! NSView }
+        set { nativeHost = newValue }
+    }
+}

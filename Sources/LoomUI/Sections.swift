@@ -20,7 +20,7 @@ public final class LoomSections {
     public static let settleDuration: CFTimeInterval = LoomPaging.settleDuration
 
     public let view: LoomView
-    public private(set) var selectedIndex: Int
+    public var selectedIndex: Int { pages.selected }
     public var onSelect: ((Int) -> Void)?
     public var onPosition: ((CGFloat, Bool) -> Void)?
     public var canPage: ((NSPoint) -> Bool)?
@@ -30,14 +30,9 @@ public final class LoomSections {
     public var onPageDetach: ((Int) -> Void)?
 
     private var contents: [NSView?]
-    private var stamps: [Int]
+    private var pages: SectionPages
     private let hostsContent: Bool
-    private var attached: Set<Int> = []
-    private var order: [Int] = []
     private var renderedSlots: [String] = []
-    private var parkedIndex: Int?
-    private var offset: CGFloat = 0
-    private var generation = 0
     private var paging = LoomPaging()
     private var monitor: Any?
     private var explicitLayoutDirection: NSUserInterfaceLayoutDirection?
@@ -54,9 +49,8 @@ public final class LoomSections {
 
     private init(frame: NSRect, contents: [NSView?], selected: Int, hostsContent: Bool) {
         self.contents = contents
-        self.stamps = Array(repeating: 0, count: contents.count)
+        pages = SectionPages(count: contents.count, selected: selected)
         self.hostsContent = hostsContent
-        self.selectedIndex = max(0, min(selected, contents.count - 1))
         let source = LoomSectionSlotSource()
         view = LoomView(document: LoomPlans.sections, frame: frame, media: { element, _ in source.sections?.slot(element.style.image) }, trust: .app)
         source.sections = self
@@ -76,7 +70,7 @@ public final class LoomSections {
         view.hostAccessibilityChildren = { [weak self] fallback in self?.accessibilityChildren() ?? fallback() }
         if hostsContent {
             view.hostAccessibilityHitTest = { [weak self] point, fallback in
-                guard let self, self.view.window != nil, self.attached.count > 1 else { return fallback() }
+                guard let self, self.view.window != nil, self.pages.order.count > 1 else { return fallback() }
                 guard let selected = self.contents[self.selectedIndex], selected.superview === self.view,
                       selected.accessibilityFrame().contains(point) else {
                     return self.view.accessibilityHitFallback?(point) ?? self.view
@@ -115,7 +109,7 @@ public final class LoomSections {
         guard laidOutRightToLeft != rightToLeft else { return }
         laidOutRightToLeft = rightToLeft
         paging.reset()
-        for i in attached { contents[i]?.layer?.removeAnimation(forKey: "position") }
+        for i in pages.order { contents[i]?.layer?.removeAnimation(forKey: "position") }
         settle(to: selectedIndex, animated: false)
     }
 
@@ -129,40 +123,36 @@ public final class LoomSections {
         let previous = contents[index]
         guard previous !== content else { return }
         contents[index] = content
-        stamps[index] += 1
+        pages.replaceContent(at: index)
         if let content {
             content.removeFromSuperview()
-            let isAttached = attached.contains(index)
-            let parked = parkedIndex == index
-            content.frame = isAttached && !parked ? pageFrame(index) : NSRect(origin: .zero, size: bounds.size)
-            content.alphaValue = isAttached && parked ? 0 : 1
-            if isAttached, let running = previous?.layer?.animation(forKey: "position"), let layer = content.layer {
+            let placement = pages.placement(of: index)
+            content.frame = placement == .page ? pageFrame(index) : NSRect(origin: .zero, size: bounds.size)
+            content.alphaValue = placement == .parked ? 0 : 1
+            if placement != .detached, let running = previous?.layer?.animation(forKey: "position"), let layer = content.layer {
                 layer.add(running, forKey: "position")
             }
         }
-        if attached.contains(index) { render() }
+        if pages.isAttached(index) { render() }
     }
 
-    public func isAttached(_ index: Int) -> Bool { attached.contains(index) }
-
-    private func slotName(_ index: Int) -> String { "page:\(index):\(stamps[index])" }
+    public func isAttached(_ index: Int) -> Bool { pages.isAttached(index) }
 
     private func slot(_ name: String) -> LoomNativeControl? {
-        guard let index = order.first(where: { slotName($0) == name }), let content = contents[index] else { return nil }
+        guard let index = pages.index(ofSlot: name), let content = contents[index] else { return nil }
         return LoomSectionSlot(content)
     }
 
     private func render() {
-        let slots = order.compactMap { contents[$0] == nil ? nil : slotName($0) }
+        let slots = pages.order.compactMap { contents[$0] == nil ? nil : pages.slot($0) }
         guard slots != renderedSlots else { return }
         renderedSlots = slots
         let mounted = Set(view.subviews.map(ObjectIdentifier.init))
         view.runtime.set("view", .record(["pages": .list(slots.map { .record(["slot": .string($0)]) })]))
         view.updateNow()
-        let stack = order.compactMap { contents[$0] }.filter { $0.superview === view }
-        for (position, content) in stack.enumerated() where !mounted.contains(ObjectIdentifier(content)) {
-            guard let above = stack[(position + 1)...].first(where: { mounted.contains(ObjectIdentifier($0)) }) else { continue }
-            view.addSubview(content, positioned: .below, relativeTo: above)
+        let stack = pages.order.compactMap { contents[$0] }.filter { $0.superview === view }
+        for mount in SectionPages.mounts(stack.map { mounted.contains(ObjectIdentifier($0)) }) {
+            view.addSubview(stack[mount.page], positioned: .below, relativeTo: stack[mount.above])
         }
     }
 
@@ -177,14 +167,14 @@ public final class LoomSections {
     private func page(containing hit: NSView) -> Int? {
         var current: NSView? = hit
         while let candidate = current, candidate !== view {
-            if candidate.superview === view { return order.first { contents[$0] === candidate } }
+            if candidate.superview === view { return pages.order.first { contents[$0] === candidate } }
             current = candidate.superview
         }
         return nil
     }
 
     private func accessibilityChildren() -> [Any] {
-        let shown = order.compactMap { index -> NSView? in
+        let shown = pages.order.compactMap { index -> NSView? in
             guard let content = contents[index], content.superview === view, !hostsContent || index == selectedIndex else { return nil }
             return content
         }
@@ -210,13 +200,11 @@ public final class LoomSections {
     }
 
     private func pageFrame(_ index: Int) -> NSRect {
-        let position = CGFloat(max(-1, min(1, index - selectedIndex)))
-        let x = position * bounds.width + offset
-        return NSRect(x: rightToLeft ? -x : x, y: 0, width: bounds.width, height: bounds.height)
+        pages.frame(of: index, size: bounds.size, rightToLeft: rightToLeft)
     }
 
     private func layoutPages() {
-        for index in attached where index != parkedIndex {
+        for index in pages.order where pages.placement(of: index) == .page {
             guard let content = contents[index] else { continue }
             content.alphaValue = 1
             let frame = pageFrame(index)
@@ -231,38 +219,29 @@ public final class LoomSections {
     }
 
     public func reset(count: Int, selected: Int) {
-        generation += 1
+        pages.interrupt()
         paging.reset()
-        offset = 0
-        for i in attached { detach(i) }
-        contents = Array(repeating: nil, count: max(1, count))
-        stamps = Array(repeating: 0, count: contents.count)
-        selectedIndex = max(0, min(selected, contents.count - 1))
+        pages.center()
+        for i in pages.order { detach(i) }
+        pages.restart(count: count, selected: selected)
+        contents = Array(repeating: nil, count: pages.count)
         attach(selectedIndex)
     }
 
     private func attach(_ index: Int, parked: Bool = false) {
-        guard !attached.contains(index) else { return }
+        guard !pages.isAttached(index) else { return }
         preparePage?(index)
         if let content = contents[index] {
             content.frame = parked ? bounds : pageFrame(index)
             content.alphaValue = parked ? 0 : 1
         }
-        attached.insert(index)
-        if parked { parkedIndex = index }
-        if index != selectedIndex, let selected = order.firstIndex(of: selectedIndex) {
-            order.insert(index, at: selected)
-        } else {
-            order.append(index)
-        }
+        pages.attach(index, parked: parked)
         render()
     }
 
     private func detach(_ index: Int) {
-        guard attached.contains(index) else { return }
-        attached.remove(index)
-        order.removeAll { $0 == index }
-        if parkedIndex == index { parkedIndex = nil }
+        guard pages.isAttached(index) else { return }
+        pages.detach(index)
         contents[index]?.layer?.removeAnimation(forKey: "position")
         render()
         onPageDetach?(index)
@@ -272,19 +251,16 @@ public final class LoomSections {
         guard contents.indices.contains(index), index != selectedIndex else { return }
         paging.reset()
         catchSettle()
-        for i in attached where i != selectedIndex && i != index { detach(i) }
+        for i in pages.others where i != index { detach(i) }
         attach(index)
         settle(to: index, animated: animated)
     }
 
     private func catchSettle() {
-        generation += 1
-        parkedIndex = nil
-        if let layer = contents[selectedIndex]?.layer, layer.animation(forKey: "position") != nil, let p = layer.presentation() {
-            offset = rightToLeft ? -p.frame.minX : p.frame.minX
-        }
-        for i in attached { contents[i]?.layer?.removeAnimation(forKey: "position") }
-        for i in attached where abs(i - selectedIndex) > 1 { detach(i) }
+        let settling = contents[selectedIndex]?.layer.flatMap { $0.animation(forKey: "position") == nil ? nil : $0.presentation() }
+        pages.catchSettle(at: settling?.frame.minX, rightToLeft: rightToLeft)
+        for i in pages.order { contents[i]?.layer?.removeAnimation(forKey: "position") }
+        for i in pages.distant { detach(i) }
         layoutPages()
     }
 
@@ -318,16 +294,13 @@ public final class LoomSections {
     }
 
     private func settle(to target: Int, animated: Bool) {
-        generation += 1
-        let current = generation
-        parkedIndex = nil
+        let current = pages.beginSettle()
         layoutPages()
-        if target != selectedIndex {
-            selectedIndex = target
+        if pages.select(target) {
             attach(target)
             onSelect?(target)
         }
-        offset = 0
+        pages.center()
         onPosition?(CGFloat(target), animated)
         guard animated else {
             layoutPages()
@@ -335,24 +308,22 @@ public final class LoomSections {
             return
         }
         let finish: (Bool) -> Void = { [weak self] _ in
-            guard let self, self.generation == current else { return }
+            guard let self, self.pages.generation == current else { return }
             self.finishSettle()
         }
         CATransaction.begin()
         if contents[target] == nil { CATransaction.setCompletionBlock { finish(true) } }
-        for i in attached where i != target { move(i) }
+        for i in pages.order where i != target { move(i) }
         move(target, completion: finish)
         CATransaction.commit()
     }
 
     private func finishSettle() {
-        for i in attached where i != selectedIndex { detach(i) }
+        for i in pages.others { detach(i) }
     }
 
     private func canBeginPaging(towards delta: CGFloat, at point: NSPoint) -> Bool {
-        guard let window = view.window else { return false }
-        let neighbor = delta > 0 ? selectedIndex - 1 : selectedIndex + 1
-        guard contents.indices.contains(neighbor) else { return false }
+        guard let window = view.window, pages.neighbor(towards: delta) != nil else { return false }
         let p = view.convert(routesWheelExternally ? point : window.mouseLocationOutsideOfEventStream, from: nil)
         guard bounds.contains(p) else { return false }
         return canPage?(p) ?? true
@@ -370,7 +341,7 @@ public final class LoomSections {
         case let .track(delta): track(delta * sign)
         case .cancel: settle(to: selectedIndex, animated: true)
         case let .release(velocity):
-            let target = LoomPaging.target(selected: selectedIndex, offset: offset, width: bounds.width, velocity: velocity * sign)
+            let target = pages.target(width: bounds.width, velocity: velocity * sign)
             if target != selectedIndex, let requestSelection {
                 requestSelection(target)
             } else {
@@ -383,16 +354,14 @@ public final class LoomSections {
     private func track(_ delta: CGFloat) {
         let width = bounds.width
         guard width > 0 else { return }
-        offset = LoomPaging.offset(offset, adding: delta, selected: selectedIndex, count: contents.count, width: width)
-        if let neighbor = LoomPaging.neighbor(of: selectedIndex, offset: offset), !attached.contains(neighbor) {
+        if let neighbor = pages.track(delta, width: width) {
             attach(neighbor, parked: true)
             return
         }
-        parkedIndex = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layoutPages()
         CATransaction.commit()
-        onPosition?(CGFloat(selectedIndex) - offset / width, false)
+        onPosition?(pages.position(width: width), false)
     }
 }

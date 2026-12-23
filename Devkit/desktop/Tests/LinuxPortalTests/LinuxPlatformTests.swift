@@ -35,7 +35,7 @@ final class LinuxPlatformTests: XCTestCase {
     }
 
     func testDisplayStaysAwakeThroughThePortal() throws {
-        let bus = InhibitBus(), base = Platform.current.application
+        let bus = DesktopPortal(), base = Platform.current.application
         let application = LinuxPlatform(portal: bus, notifications: nil, monitors: nil, idle: idle()).application
         XCTAssertEqual(application.isRunning, base.isRunning)
         XCTAssertEqual(application.makeStatusItem() == nil, base.makeStatusItem() == nil)
@@ -47,6 +47,24 @@ final class LinuxPlatformTests: XCTestCase {
         request.cancel()
         request.cancel()
         XCTAssertEqual(bus.closed, ["/request/2"])
+    }
+
+    func testTheCameraIsAskedForThroughThePortal() {
+        let bus = DesktopPortal()
+        let permissions = LinuxPlatform(portal: bus, notifications: nil, monitors: nil, idle: idle()).capturePermissions
+        XCTAssertEqual(permissions.status(of: .video), .undetermined)
+        XCTAssertEqual(permissions.status(of: .audio), .granted)
+        for (index, code) in [UInt32(1), 0].enumerated() {
+            let answered = expectation(description: "answer \(code)")
+            permissions.request(.video) {
+                XCTAssertEqual($0, code == 0)
+                answered.fulfill()
+            }
+            bus.answer("/camera/\(index + 1)", code)
+            wait(for: [answered], timeout: 5)
+            XCTAssertEqual(permissions.status(of: .video), code == 0 ? .granted : .denied)
+        }
+        XCTAssertEqual(Set(bus.cameraTokens).count, 2)
     }
 
     func testWithoutAPortalTheInstalledPlatformKeepsTheDisplayAwake() {
@@ -79,9 +97,11 @@ final class LinuxPlatformTests: XCTestCase {
         func observe(_ handler: @escaping (StatusNotifierEvent) -> Void) -> PlatformObservation { PlatformBlockObservation {} }
     }
 
-    private final class InhibitBus: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus {
+    private final class DesktopPortal: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus, PortalCameraBus {
         var reasons: [String] = []
         var closed: [String] = []
+        var cameraTokens: [String] = []
+        private var answers: [String: (UInt32) -> Void] = [:]
         var uniqueName: String { ":1.1" }
         private var losses: [() -> Void] = []
 
@@ -90,13 +110,21 @@ final class LinuxPlatformTests: XCTestCase {
             reasons.append(reason)
             reply("/request/\(reasons.count)")
         }
+        func accessCamera(token: String, reply: @escaping (String?) -> Void) {
+            cameraTokens.append(token)
+            reply("/camera/\(cameraTokens.count)")
+        }
+        func answer(_ handle: String, _ code: UInt32) { answers[handle]?(code) }
         func close(handle: String) { closed.append(handle) }
         func onServiceLoss(_ handler: @escaping () -> Void) -> PlatformObservation {
             losses.append(handler)
             return PlatformBlockObservation {}
         }
         func onResponse(handle: String, _ handler: @escaping (PortalFileChooserResponse) -> Void) -> PlatformObservation { PlatformBlockObservation {} }
-        func onResponse(handle: String, _ handler: @escaping (UInt32) -> Void) -> PlatformObservation { PlatformBlockObservation {} }
+        func onResponse(handle: String, _ handler: @escaping (UInt32) -> Void) -> PlatformObservation {
+            answers[handle] = handler
+            return PlatformBlockObservation { [weak self] in self?.answers[handle] = nil }
+        }
         func onLocation(session: String, _ handler: @escaping (PortalLocationUpdate) -> Void) -> PlatformObservation { PlatformBlockObservation {} }
         func onSessionClosed(session: String, _ handler: @escaping () -> Void) -> PlatformObservation { PlatformBlockObservation {} }
         func createSession(token: String, accuracy: UInt32, reply: @escaping (String?) -> Void) { reply(nil) }

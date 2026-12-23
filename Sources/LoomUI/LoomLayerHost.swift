@@ -173,9 +173,8 @@ public final class LoomLayerHost: LoomRuntimeDelegate {
 
     public var foreground: CALayer {
         if let foregroundLayer { return foregroundLayer }
-        let plane = CALayer()
+        let plane = LoomPlaneLayer.make()
         plane.anchorPoint = .zero
-        plane.actions = ["bounds": NSNull(), "position": NSNull(), "sublayers": NSNull()]
         foregroundLayer = plane
         renderer.raisedClipsToRoot = false
         renderer.raisedHost = { [weak plane] in plane }

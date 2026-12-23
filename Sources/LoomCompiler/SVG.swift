@@ -423,7 +423,7 @@ struct SVGBuilder {
         try element(root, isRoot: true, style: SVGStyle(), pending: .identity)
     }
 
-    func rootLength(_ root: XMLElement, _ name: String) -> Double? {
+    mutating func rootLength(_ root: XMLElement, _ name: String) -> Double? {
         let styled = props(root)[name].flatMap { SVGBuilder.absoluteLength($0) }
         return styled ?? root.attrs[name].flatMap { SVGBuilder.absoluteLength($0) }
     }
@@ -432,7 +432,7 @@ struct SVGBuilder {
         for k in attrs.keys where k.lowercased().hasPrefix("on") { warn("event attributes are ignored") }
     }
 
-    func props(_ e: XMLElement) -> [String: String] {
+    mutating func props(_ e: XMLElement) -> [String: String] {
         guard let style = e.attrs["style"], !style.isEmpty else { return e.attrs }
         var out = e.attrs
         var important: Set<String> = []
@@ -442,6 +442,10 @@ struct SVGBuilder {
             let key = decl[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !key.isEmpty else { continue }
             let (value, isImportant) = SVGStyleSheet.stripImportant(decl[decl.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines))
+            guard !SVGStyleSheet.paints.contains(key) || SVGStyleSheet.isPaint(value) else {
+                warn("unknown paint \(value.prefix(32))")
+                continue
+            }
             if isImportant { important.insert(key) } else if important.contains(key) { continue }
             out[key] = value
         }

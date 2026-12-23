@@ -518,12 +518,30 @@ final class Painter {
         guard case let .record(g) = value, case let .list(items)? = g["colors"], !items.isEmpty else { return nil }
         var inks = items.map { palette.ink(ColorRef($0), "clear") }
         if inks.count == 1 { inks.append(inks[0]) }
+        var places = (g["stops"] ?? g["locations"])?.asList?.compactMap(\.asDouble) ?? []
+        if places.count != inks.count { places = inks.indices.map { Double($0) / Double(inks.count - 1) } }
+        #if !os(Android)
+        if g["type"]?.asString == "conic" {
+            func unit(_ name: String) -> CGPoint? {
+                guard let xy = g[name]?.asList, xy.count == 2, let x = xy[0].asDouble, let y = xy[1].asDouble,
+                      Float(x).isFinite, Float(y).isFinite else { return nil }
+                return CGPoint(x: x, y: y)
+            }
+            let center = unit("center") ?? unit("start") ?? CGPoint(x: 0.5, y: 0.5)
+            let angle: Double
+            if g["startAngle"] == nil, let end = unit("end") {
+                angle = atan2(Double(end.y - center.y), Double(end.x - center.x))
+            } else {
+                let a = g["startAngle"]?.asDouble ?? 0
+                angle = a.isFinite && a.truncatingRemainder(dividingBy: 2 * .pi) != 0 ? atan2(sin(a), cos(a)) : 0
+            }
+            return Gradient(stops: zip(places, inks).map { ($0, $1) }, angle: angle, conic: center)
+        }
+        #endif
         for i in inks.indices where inks[i].a == 0 {
             let near = inks.indices.contains(i - 1) && inks[i - 1].a > 0 ? inks[i - 1] : inks.indices.contains(i + 1) ? inks[i + 1] : inks[i]
             inks[i] = near.opaque(0)
         }
-        var places = (g["stops"] ?? g["locations"])?.asList?.compactMap(\.asDouble) ?? []
-        if places.count != inks.count { places = inks.indices.map { Double($0) / Double(inks.count - 1) } }
         func point(_ name: String) -> CGPoint? {
             guard let xy = g[name]?.asList, xy.count == 2, let x = xy[0].asDouble, let y = xy[1].asDouble else { return nil }
             return CGPoint(x: x * Double(bounds.width), y: y * Double(bounds.height))

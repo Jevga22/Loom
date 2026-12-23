@@ -3,7 +3,7 @@ import Foundation
 import PlatformLinux
 import PlatformServices
 
-public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus {
+public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationBus, PortalInhibitBus, PortalCameraBus {
     private typealias Listeners<Value> = [UInt32: (handle: String, handler: (Value) -> Void)]
 
     private static let lock = NSLock()
@@ -98,6 +98,11 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
     public func inhibitIdle(token: String, reason: String, reply: @escaping (String?) -> Void) {
         guard let id = expect(reply) else { return reply(nil) }
         loom_portal_inhibit(id, token, reason)
+    }
+
+    public func accessCamera(token: String, reply: @escaping (String?) -> Void) {
+        guard let id = expect(reply) else { return reply(nil) }
+        loom_portal_access_camera(id, token)
     }
 
     public func close(handle: String) { loom_portal_close(handle) }

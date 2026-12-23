@@ -14,6 +14,11 @@ private final class RecordingArtwork: LoomHostedArtwork {
     override func playbackChanged() { playback.append(isPlayable) }
 }
 
+private final class PointerWindow: NSWindow {
+    var pointer = NSPoint.zero
+    override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
+}
+
 final class HostedArtworkTests: XCTestCase {
     func testArtworkFollowsItsElementHostAndPlayback() throws {
         let artwork = RecordingArtwork()
@@ -36,6 +41,31 @@ final class HostedArtworkTests: XCTestCase {
         view.updateNow()
         XCTAssertNil(artwork.layer.superlayer)
         XCTAssertFalse(artwork.containsPointer())
+    }
+
+    func testArtworkKnowsWhetherThePointerIsOverIt() throws {
+        let artwork = RecordingArtwork()
+        let doc = try Document(data: LoomCompiler.compile("VStack(spacing: 0) { Media(\"art\").frame(width: 24, height: 16) }").encoded())
+        let view = LoomView(document: doc, frame: CGRect(x: 0, y: 0, width: 100, height: 60), layers: { _ in artwork })
+        let window = PointerWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.updateNow()
+        let frame = artwork.layer.convert(artwork.layer.bounds, to: view.layer)
+        window.pointer = view.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil)
+        XCTAssertTrue(artwork.containsPointer())
+        let cover = NSView(frame: view.bounds)
+        view.addSubview(cover)
+        XCTAssertTrue(artwork.containsPointer(), "a view inside the host does not cover it")
+        window.pointer = view.convert(CGPoint(x: frame.maxX + 5, y: frame.midY), to: nil)
+        XCTAssertFalse(artwork.containsPointer())
+        XCTAssertFalse(artwork.containsPointer(exposed: false))
+    }
+
+    func testControlFollowsAReplacedView() {
+        let control = LoomHostedControl(NSView()), next = NSView(frame: CGRect(x: 0, y: 0, width: 12, height: 8))
+        control.view = next
+        XCTAssertTrue((control as LoomNativeControl).view === next)
     }
 
     func testControlKeepsItsViewAndDefaults() {

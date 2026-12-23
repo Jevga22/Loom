@@ -6,7 +6,7 @@ public struct LoomIconBitmap {
     public let color: CGColor?
 
     public var isMask: Bool { color != nil }
-    public var bytes: Int { image.bytesPerRow * image.height }
+    public var bytes: Int { LoomIconImagePlan.bitmapBytes(bytesPerRow: image.bytesPerRow, height: image.height) }
 
     public func colored(tint: CGColor? = nil) -> CGImage? {
         guard let fill = tint ?? color else { return image }
@@ -217,7 +217,7 @@ final class LoomIconImage: NSImage, @unchecked Sendable {
     public var scaling: LoomVectorTable.Scaling { state.scaling }
 
     public static func make(_ vector: LoomVector, scaling: LoomVectorTable.Scaling, raster: LoomIconRaster = .shared) -> LoomIconImage? {
-        guard vector.size.width > 0, vector.size.height > 0 else { return nil }
+        guard LoomIconImagePlan.acceptsVectorSize(vector.size) else { return nil }
         let image = LoomIconImage(size: vector.size)
         image.state.vector = vector
         image.state.scaling = scaling
@@ -235,7 +235,7 @@ final class LoomIconImage: NSImage, @unchecked Sendable {
     public func prepare(scale: Int) {
         state.lock.lock()
         defer { state.lock.unlock() }
-        guard scale == 1 || scale == 2, let vector = state.vector, let raster = state.raster, !state.rastered.contains(scale), let bitmap = raster.bitmap(vector, size: vector.size, scale: CGFloat(scale)) else { return }
+        guard LoomIconImagePlan.shouldPrepare(scale: scale, rastered: state.rastered), let vector = state.vector, let raster = state.raster, let bitmap = raster.bitmap(vector, size: vector.size, scale: CGFloat(scale)) else { return }
         if bitmap.isMask {
             let rep = LoomIconMaskRep(bitmap, size: vector.size)
             state.masks.append(rep)
@@ -254,7 +254,12 @@ final class LoomIconImage: NSImage, @unchecked Sendable {
         for scale in LoomIconRasterPolicy.scales(density: LoomIconImage.density(rect: rect, size: size, context: context, hints: hints)) { prepare(scale: scale) }
         let best = super.bestRepresentation(for: rect, context: context, hints: hints)
         guard let best, best.pixelsWide > 0 else { return best }
-        let mask = (best as? LoomIconMaskRep) ?? state.masks.first { $0.pixelsWide == best.pixelsWide && $0.pixelsHigh == best.pixelsHigh }
+        let maskIndex = LoomIconImagePlan.matchingMaskIndex(
+            pixelsWide: best.pixelsWide,
+            pixelsHigh: best.pixelsHigh,
+            maskSizes: state.masks.map { (width: $0.pixelsWide, height: $0.pixelsHigh) }
+        )
+        let mask = (best as? LoomIconMaskRep) ?? maskIndex.map { state.masks[$0] }
         return mask?.bitmapRep() ?? best
     }
 
