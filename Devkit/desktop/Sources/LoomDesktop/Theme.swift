@@ -171,7 +171,7 @@ struct Palette {
         var hasher = Hasher()
         hasher.combine(isDark)
         hasher.combine(colors)
-        hasher.combine(fonts.mapValues { "\($0.size) \($0.weight)" })
+        hasher.combine(fonts.mapValues { "\($0.0) \($0.1)" })
         return hasher.finalize()
     }
 
