@@ -127,6 +127,8 @@ final class GlyphRangeTests: XCTestCase {
         XCTAssertEqual(try shot(linked + ".glyphRange(0, 0)").picture, try shot("Text(\" \")").picture)
         let background = "Text { Span(\"accent\").background(.red) }"
         XCTAssertEqual(try shot(background + ".glyphRange(0, 0)").picture, try shot(background).picture)
+        let quote = "Text(spans: [[\"text\": \"one\", \"quote\": [\"id\": \"q\", \"color\": \"#2481cc\"]]])"
+        XCTAssertEqual(try shot(quote + ".glyphRange(0, 0)").picture, try shot(quote).picture)
     }
 
     func testWrappedPiecesKeepLineBreaks() throws {

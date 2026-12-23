@@ -300,7 +300,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         guard case let .list(bounds) = value, bounds.count == 2,
               let from = bounds[0].asInt, let to = bounds[1].asInt,
               (-1_048_576...1_048_576).contains(from), (-1_048_576...1_048_576).contains(to),
-              placed.content.backgrounds.isEmpty,
+              placed.content.backgrounds.isEmpty, placed.content.quotes.isEmpty,
               !placed.content.marks.contains(where: { $0.spoiler || $0.image != nil }),
               !placed.content.spans.contains(where: { $0.attachment != nil }) else { return nil }
         guard from < to else { return LoomTextPiece(id: 0, count: 0) }
