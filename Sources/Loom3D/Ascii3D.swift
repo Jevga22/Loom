@@ -1,5 +1,6 @@
 import Foundation
 import LoomCore
+import LoomGeometry
 import Metal
 import LoomSIMD
 
