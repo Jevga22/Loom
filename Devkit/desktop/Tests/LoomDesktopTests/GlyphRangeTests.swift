@@ -4,11 +4,11 @@ import LoomCore
 import XCTest
 
 final class GlyphRangeTests: XCTestCase {
-    private func shot(_ body: String) throws -> (picture: Data, texts: [Typesetter.Placed]) {
+    private func shot(_ body: String, scale: Double = 2) throws -> (picture: Data, texts: [Typesetter.Placed]) {
         let screen = try Screen(document: LoomCompiler.compile("ZStack(alignment: .topLeading) { \(body) }.font(size: 14).padding(20)"), title: "", size: CGSize(width: 320, height: 160), state: [:])
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: file) }
-        XCTAssertTrue(try Desktop.run(screen, Options(["pieces.loom", "--scale", "2", "--shot", file.path])))
+        XCTAssertTrue(try Desktop.run(screen, Options(["pieces.loom", "--scale", "\(scale)", "--shot", file.path])))
         var texts: [Typesetter.Placed] = []
         screen.change(0) { $0.root.forEachDescendant { if $0.kind == .text { texts.append(screen.type.placed($0)) } } }
         return (try Data(contentsOf: file), texts)
@@ -33,16 +33,18 @@ final class GlyphRangeTests: XCTestCase {
         }
     }
 
-    func testStackedClustersMatchWholeText() throws {
+    func testStackedClustersMatchWholeTextAtEveryScale() throws {
         for value in ["AVATAR office fi", "مرحبا بالعالم", "AB שלום 12 مرحبا XY"] {
-            let whole = try shot("Text(\"\(value)\")")
-            let pieces = try shot("""
-                for c in text.clusters("\(value)", 14, 260, 1) key c.index {
-                    Text("\(value)").glyphRange(c.index, c.index + c.length)
-                }
-                """)
-            XCTAssertGreaterThan(pieces.texts.count, 1, value)
-            XCTAssertEqual(pieces.picture, whole.picture, value)
+            let string = value as NSString
+            var clusters: [NSRange] = [], next = 0
+            while next < string.length {
+                clusters.append(string.rangeOfComposedCharacterSequence(at: next))
+                next = NSMaxRange(clusters[clusters.count - 1])
+            }
+            let body = clusters.map { "Text(\"\(value)\").glyphRange(\($0.location), \(NSMaxRange($0)))" }.joined(separator: "\n")
+            for scale in [1, 1.25, 1.5, 2, 3] {
+                XCTAssertEqual(try shot(body, scale: scale).picture, try shot("Text(\"\(value)\")", scale: scale).picture, "\(value) \(scale)")
+            }
         }
     }
 

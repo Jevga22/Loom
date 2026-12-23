@@ -430,11 +430,19 @@ struct Canvas {
             }
             if pass.left < pass.right {
                 let rect = CGRect(x: x + Double(pass.left), y: y - 100_000, width: Double(pass.right - pass.left), height: 200_000)
-                clipping(rect, Radii(), paint)
+                column(rect, paint)
             } else {
                 paint(self)
             }
         }
+    }
+
+    private func column(_ rect: CGRect, _ body: (Canvas) -> Void) {
+        let area = t.area(rect), left = (area.left * scale).rounded(), right = (area.right * scale).rounded()
+        guard left < right else { return }
+        loom_clip_push(Float((left + 0.25) / scale), Float(area.top), Float((right - left - 0.5) / scale), Float(area.height))
+        body(self)
+        loom_clip_pop()
     }
 
     func image(_ id: UInt32, _ rect: CGRect, picture: CGRect, _ radii: Radii, time: Double, tint: Ink?) -> Bool {
