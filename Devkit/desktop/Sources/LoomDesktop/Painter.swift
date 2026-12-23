@@ -289,15 +289,36 @@ final class Painter {
             let scrolls = e.kind.isScroll
             if e.isPager, e.pagerOffset == 0 { e.pagerKeep = -1 }
             if look.clips || scrolls {
-                func descend(_ clipped: Canvas, _ area: Area) {
+                func descend(_ clipped: Canvas, _ area: Area, source: Bool = false) {
                     var inner = clipped
                     if scrolls { inner.t = clipped.t.moved(-e.scrollOffset.x.native, -e.scrollOffset.y.native) }
                     let carried = animations.carried
                     if scrolls { animations.carried = animations.scrolled(e) }
-                    drawChildren(e, inner, visible.shared(area))
+                    drawChildren(e, inner, source ? area : visible.shared(area))
                     animations.carried = carried
                 }
-                if look.clips {
+                if e.kind == .scroll, e.style.bendsBottom, !e.isPager,
+                   let bend = ScrollBend(bounds.size, c.t, look.clips ? radii : nil) {
+                    func bent(_ clipped: Canvas) {
+                        if !bend.head.isEmpty, bend.head.touches(visible) {
+                            clipped.clipped(to: bend.head) { descend($0, bend.head) }
+                        }
+                        if !bend.edge.shared(visible).isEmpty {
+                            clipped.clipped(to: bend.edge) { edge in
+                                loom_bend_begin()
+                                c.clipped(to: bend.source) { descend($0, bend.source, source: true) }
+                                if !bend.finish(), bend.rounded {
+                                    descend(edge, bend.edge)
+                                }
+                            }
+                        }
+                    }
+                    if look.clips {
+                        c.clipping(bounds, radii) { bent($0) }
+                    } else {
+                        bent(c)
+                    }
+                } else if look.clips {
                     c.clipping(bounds, radii) { descend($0, area) }
                 } else {
                     descend(c, visible)

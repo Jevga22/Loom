@@ -36,6 +36,12 @@ The moving `mask("shimmer")`, `mask("pending")` and `mask("thinking")` fade a vi
 
 `.blur(radius)` softens text, icons, shapes, paths and stacks. The host draws the view into a small bitmap, blurs it and keeps it while nothing in it changes. A view that contains a shadow, an emoji, glass, a `.blend(...)`, or a picture that is not the blurred view itself is drawn sharp, and a changed radius is not animated.
 
+## Bent edge
+
+`.bendsBottom()` curves the last 21 points of a vertical `ScrollView` away from the viewer and fades the rows at the bottom. Scrolling, layout and hit testing stay the same.
+
+Horizontal scroll views, pagers, small views and views that are rotated, mirrored or skewed keep a flat edge. The edge also stays flat if its contents cannot be drawn into a bitmap. Use `.bendsBottom(false)` to turn the effect off.
+
 ## Telegram screens
 
 `fixtures` has the screens and mock data. The prelude, contracts, icons, theme and strings are private, so they are not in this repository and public packages don't have them. Make them from a Telegram for macOS checkout:
