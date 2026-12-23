@@ -53,10 +53,11 @@ final class TextBlock {
         let width = CGFloat(key.width), shortens = key.truncation == .middle || key.truncation == .start
         let limit = key.limit > 0 ? key.limit : shortens ? 1 : Int.max
         let breaker = text.breaker()
-        var flow = LoomTextFlow<LoomClusterLine>(grid: grid, width: width)
-        flow.wrap(breaker, breakWidth: key.truncation == .balance && limit == .max ? breaker.balancedWidth(width) : width,
+        let measurer = LoomClusterBreaker.Measurer(breaker)
+        var flow = LoomTextFlow<LoomClusterBreaker.Measurer.Line>(grid: grid, width: width)
+        flow.wrap(measurer, breakWidth: key.truncation == .balance && limit == .max ? measurer.balancedWidth(width) : width,
                   indent: CGFloat(indent), limit: limit, clips: key.truncation == .clip) { start, count, room in
-            breaker.lastLine(at: start, count: count, width: room, truncation: key.truncation.cut) {
+            measurer.lastLine(at: start, count: count, width: room, truncation: key.truncation.cut) {
                 LoomClusterText([.init("\u{2026}", style: shaper.style(face))], shaper: shaper).breaker().rest(at: 0)
             }
         }
@@ -64,7 +65,7 @@ final class TextBlock {
         let string = text.string, isHardEnd = string.utf8.last == 0x0A
         let units = string.utf16
         func byte(_ offset: Int) -> Int { string.utf8.distance(from: string.startIndex, to: units.index(string.startIndex, offsetBy: offset)) }
-        func end(_ line: LoomClusterLine) -> Int {
+        func end(_ line: LoomClusterBreaker.Measurer.Line) -> Int {
             let end = byte(NSMaxRange(line.characterRange))
             return end > 0 && line.characterRange.length > 0 && string.utf8[string.utf8.index(string.startIndex, offsetBy: end - 1)] == 0x0A ? end - 1 : end
         }
@@ -300,11 +301,24 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     }
 
     private func content(_ rich: LoomRichText, _ spec: FontSpec, _ base: Ink, _ flags: UInt32, kern: Double, link: ColorRef?, shown: Double, for element: Element? = nil) -> Content {
-        let source = Array(rich.string.utf16)
+        let length = rich.string.utf16.count
+        let bytes = rich.string.utf8
+        let ascii = bytes.count == length
+        var source: [UInt16] = []
         var spans: [Span] = [], marks: [Mark] = [], backgrounds: [LoomSpanBackground<Ink>] = []
         var offset = 0
-        for run in rich.runs where run.location >= 0 && run.length >= 0 && run.location + run.length <= source.count {
-            let piece = String(decoding: source[run.location..<(run.location + run.length)], as: UTF16.self)
+        for run in rich.runs where run.location >= 0 && run.length >= 0 && run.location + run.length <= length {
+            let piece: String
+            if run.location == 0 && run.length == length {
+                piece = rich.string
+            } else if ascii {
+                let start = bytes.index(bytes.startIndex, offsetBy: run.location)
+                let end = bytes.index(start, offsetBy: run.length)
+                piece = String(decoding: bytes[start..<end], as: UTF8.self)
+            } else {
+                if source.isEmpty { source = Array(rich.string.utf16) }
+                piece = String(decoding: source[run.location..<(run.location + run.length)], as: UTF16.self)
+            }
             var font = spec
             if let style = run.style, palette.fonts[style] != nil { font.style = style; font.size = nil; font.weight = nil }
             if let size = run.size { font.size = CGFloat(size) }

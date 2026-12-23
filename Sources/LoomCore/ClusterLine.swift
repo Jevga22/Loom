@@ -86,7 +86,11 @@ public final class LoomClusterLine: LoomLineGeometry {
     private let logical: [Int]
     private let isRightToLeft: Bool
 
-    init(_ clusters: [Cluster], range: NSRange, isRightToLeft: Bool, cut: Range<Int>? = nil) {
+    convenience init(_ clusters: [Cluster], range: NSRange, isRightToLeft: Bool, cut: Range<Int>? = nil) {
+        self.init(clusters, range: range, isRightToLeft: isRightToLeft, cut: cut, measuring: false)
+    }
+
+    fileprivate init(_ clusters: [Cluster], range: NSRange, isRightToLeft: Bool, cut: Range<Int>?, measuring: Bool) {
         self.clusters = clusters
         self.isRightToLeft = isRightToLeft
         self.cut = cut
@@ -103,11 +107,15 @@ public final class LoomClusterLine: LoomLineGeometry {
         let trailing = clusters.reversed().prefix { $0.isWhitespace }.reduce(0) { $0 + $1.advance }
         let start = isRightToLeft ? -trailing : 0
         var x = start
+        let placementCount = measuring && simple ? 0 : clusters.count
+        if placementCount == 0 {
+            for index in clusters.indices { x += clusters[index].advance }
+        }
         var placed: [Glyphs] = []
-        var positions = [Int](repeating: -1, count: clusters.count)
+        var positions = [Int](repeating: -1, count: placementCount)
         var hasToken = false
-        placed.reserveCapacity(clusters.count)
-        for position in clusters.indices {
+        placed.reserveCapacity(placementCount)
+        for position in 0..<placementCount {
             let index = simple ? position : order[position]
             let cluster = clusters[index]
             let rtl = !simple && levels[index] % 2 == 1
@@ -201,6 +209,10 @@ public final class LoomClusterLine: LoomLineGeometry {
     }
 
     func cut(to width: CGFloat, truncation: LoomTextTruncation, mark: LoomClusterLine) -> LoomClusterLine {
+        cut(to: width, truncation: truncation, mark: mark, measuring: false)
+    }
+
+    fileprivate func cut(to width: CGFloat, truncation: LoomTextTruncation, mark: LoomClusterLine, measuring: Bool) -> LoomClusterLine {
         let token = mark.clusters.map { cluster -> Cluster in
             var cluster = cluster
             cluster.isToken = true
@@ -213,7 +225,7 @@ public final class LoomClusterLine: LoomLineGeometry {
         let tail = clusters.dropFirst(head.count).suffix(truncation == .end ? 0 : Self.count(clusters.reversed(), fitting: share)).drop { truncation == .start && $0.isWhitespace }
         let start = head.last.map { NSMaxRange($0.range) } ?? characterRange.location
         let end = max(start, tail.first?.range.location ?? NSMaxRange(characterRange))
-        return LoomClusterLine(head + token + tail, range: characterRange, isRightToLeft: isRightToLeft, cut: start..<end)
+        return LoomClusterLine(head + token + tail, range: characterRange, isRightToLeft: isRightToLeft, cut: start..<end, measuring: measuring)
     }
 
     static func isRightToLeft(_ clusters: [Cluster]) -> Bool {
@@ -296,7 +308,53 @@ public struct LoomClusterBreaker {
     private let breaks: [Bool]
     private let isHardBreak: [Bool]
     private let paragraphs: [(end: Int, isRightToLeft: Bool)]
+    private var measuring = false
     public let length: Int
+
+    public struct Measurer: LoomFlowBreaking {
+        public struct Line: LoomFlowLine {
+            public let characterRange: NSRange
+            public let metrics: LoomLineMetrics
+            public let cut: Range<Int>?
+            public let flowsRightToLeft: Bool
+            public var flowWidth: CGFloat { metrics.inkWidth }
+
+            fileprivate init(_ line: LoomClusterLine) {
+                characterRange = line.characterRange
+                metrics = line.metrics
+                cut = line.cut
+                flowsRightToLeft = line.containsRightToLeft
+            }
+        }
+
+        private let breaker: LoomClusterBreaker
+
+        public init(_ source: LoomClusterBreaker) {
+            var copy = source
+            copy.measuring = true
+            breaker = copy
+        }
+
+        public var length: Int { breaker.length }
+
+        public func count(at start: Int, width: CGFloat) -> Int {
+            breaker.count(at: start, width: width)
+        }
+
+        public func line(at start: Int, count: Int) -> Line {
+            Line(breaker.line(at: start, count: count, offset: nil))
+        }
+
+        public func rest(at start: Int) -> Line {
+            Line(breaker.rest(at: start, offset: nil))
+        }
+
+        public func lastLine(at start: Int, count: Int, width: CGFloat, truncation: LoomTextTruncation,
+                             token: () -> LoomClusterLine) -> (line: Line, source: Line) {
+            let result = breaker.lastLine(at: start, count: count, width: width, truncation: truncation, token: token)
+            return (Line(result.line), Line(result.source))
+        }
+    }
 
     fileprivate init(_ text: LoomClusterText, lineBreaks: [Int]?) {
         self.text = text
@@ -388,7 +446,7 @@ public struct LoomClusterBreaker {
         let first = index(at: start), end = index(at: NSMaxRange(range))
         let part = splitsRun(at: first) || splitsRun(at: end) ? text.clusters(in: range, source: source)
             : first == 0 && end == clusters.count ? clusters : Array(clusters[first..<end])
-        return LoomClusterLine(part, range: range, isRightToLeft: isRightToLeft(atCluster: first))
+        return LoomClusterLine(part, range: range, isRightToLeft: isRightToLeft(atCluster: first), cut: nil, measuring: measuring)
     }
 
     public func rest(at start: Int, offset: Double? = nil) -> LoomClusterLine {
@@ -410,11 +468,11 @@ public struct LoomClusterBreaker {
         let end = first < clusters.count ? isHardBreak[first...].firstIndex(of: true) : nil
         if truncation == .end, let end, NSMaxRange(clusters[end].range) < length {
             let paragraph = line(at: start, count: clusters[end].range.location - start), mark = token()
-            return (paragraph.cut(to: min(width, ceil(paragraph.metrics.width + mark.metrics.width)), truncation: .end, mark: mark), source)
+            return (paragraph.cut(to: min(width, ceil(paragraph.metrics.width + mark.metrics.width)), truncation: .end, mark: mark, measuring: measuring), source)
         }
         guard source.metrics.inkWidth >= width else { return (source, source) }
         let mark = token()
-        return (mark.metrics.width > width ? line(at: start, count: count) : source.cut(to: width, truncation: truncation, mark: mark), source)
+        return (mark.metrics.width > width ? line(at: start, count: count) : source.cut(to: width, truncation: truncation, mark: mark, measuring: measuring), source)
     }
 
     private static func isHardBreak(_ scalar: UInt32) -> Bool {
@@ -470,7 +528,7 @@ public struct LoomClusterText {
 
     public init(_ runs: [Run], shaper: LoomTextShaper) {
         self.shaper = shaper
-        string = runs.map(\.text).joined()
+        string = runs.count == 1 ? runs[0].text : runs.map(\.text).joined()
         var location = 0
         self.runs = runs.compactMap { run in
             let range = NSRange(location: location, length: run.text.utf16.count)
