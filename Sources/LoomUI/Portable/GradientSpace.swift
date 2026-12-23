@@ -125,6 +125,6 @@ enum LoomGradientSampling {
 
     static func samples(_ g: LoomRecord) -> Int {
         guard let n = g["samples"]?.asDouble, n.isFinite else { return defaultSamples }
-        return max(2, min(maxSamples, Int(n)))
+        return Int(max(2, min(Double(maxSamples), n)))
     }
 }

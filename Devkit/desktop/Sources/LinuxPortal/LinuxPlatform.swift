@@ -17,10 +17,10 @@ public final class LinuxPlatform: PlatformServicing {
     public let application: PlatformApplication
     public let capturePermissions: PlatformCapturePermissions
     public let accessibility: PlatformAccessibility
+    public let sounds: PlatformSounds
     public var pasteboard: PlatformPasteboard { base.pasteboard }
     public let cursor: PlatformCursor
     public var haptics: PlatformHaptics { base.haptics }
-    public var sounds: PlatformSounds { base.sounds }
     public var sharing: PlatformSharing { base.sharing }
     public var glass: PlatformGlassFactory { base.glass }
     public var mapSnapshots: PlatformMapSnapshots { base.mapSnapshots }
@@ -32,7 +32,7 @@ public final class LinuxPlatform: PlatformServicing {
     public var biometricsAvailable: Bool { base.biometricsAvailable }
     public var passkeys: PlatformPasskeys { base.passkeys }
 
-    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus & PortalAppearanceBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil) {
+    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus & PortalAppearanceBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil, sounds: HostSounds? = nil) {
         base = Platform.current
         cursor = HostCursor(over: base.cursor)
         workspace = portal.map { [base] in PortalWorkspace(bus: $0, base: base.workspace) } ?? base.workspace
@@ -45,6 +45,7 @@ public final class LinuxPlatform: PlatformServicing {
         mediaControls = media?.makeControls() ?? base.mediaControls
         let appearance = portal.map { PortalAppearance(bus: $0) }
         accessibility = appearance.map { LinuxAccessibility(source: PortalAccessibilitySource(appearance: $0), deliver: { $0() }) } ?? base.accessibility
+        self.sounds = sounds.map { LinuxFeedback(cursorHost: $0, soundHost: $0) } ?? base.sounds
         application = portal == nil && status == nil && launcher == nil ? base.application
             : HostApplication(base: base.application, status: status, portal: portal, launcher: launcher, appearance: appearance)
     }
@@ -71,7 +72,7 @@ public final class LinuxPlatform: PlatformServicing {
         let idle = systemIdleTime()
         LinuxPlatform.idle = idle
         loom_input_observe { LinuxPlatform.idle?.inputReceived() }
-        Platform.install(LinuxPlatform(portal: portal, notifications: notifications, monitors: monitors, idle: idle, media: media, status: status, launcher: launcher))
+        Platform.install(LinuxPlatform(portal: portal, notifications: notifications, monitors: monitors, idle: idle, media: media, status: status, launcher: launcher, sounds: HostSounds()))
         return portal != nil || notifications != nil || monitors != nil || media != nil || status != nil || launcher != nil
     }
 }

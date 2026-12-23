@@ -97,7 +97,7 @@ final class WaveformLayer: LoomLayer {
                 if coverage != nil { sharedDraws += 1 }
             }
         }
-        let lo = drawing.trim.lowerBound.isFinite ? drawing.trim.lowerBound : 0
+        let lo = drawing.trim.lowerBound
         playedClip.frame = CGRect(x: lo, y: 0, width: width, height: bounds.height)
         playedContent.frame = CGRect(x: -lo, y: 0, width: bounds.width, height: bounds.height)
         displayIfNeeded()

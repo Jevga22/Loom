@@ -30,6 +30,10 @@ Not drawn: `contentLensing` (the children are drawn as they are), and the rounde
 
 `gradient(type: "wallpaper", …)` is drawn from the pixels LoomUI uses, with its phases, `rotation` and `canvas`. A `pattern` is mixed with the colors, or drawn over them in a dark theme, with `invert` and over one color. A vector pattern is not mixed, and on a renderer without effects no pattern is. Not drawn: a wallpaper from the host theme. Without `colors` it is the `card` color.
 
+## SVG
+
+Shapes, strokes and linear gradients are painted directly. A drawing with a radial, mirrored or repeated gradient, with a clip path that isn't a rectangle, with overlapping shapes that fade together, or with a stroke stretched more one way than the other becomes a picture first, once per size, colors and tint. Android has no such pictures: there a clip path mostly cuts by its bounds, and a gradient is one color.
+
 ## Shimmer
 
 `gradient(type: "shimmer", …)` sweeps on the same clock in every view, with all the options of LoomUI.
@@ -237,6 +241,12 @@ A click and the Enter or Space key activate the icon, the middle button is the s
 `Platform.current.sounds` plays files, data and the sounds in `Windows\Media` by name through `MediaPlayer`, each up to 16 MiB. A sound plays to its end even if the caller releases it. Windows has no decoder for `.caf`, so those stay silent. The Mac name `Glass` maps to the default Windows notification sound. `isAudible` is false when there is no output device, when it is muted or when its volume is zero, and Windows has one such device for both kinds of output.
 
 `cargo test --features capture -- --ignored a_sound_ends` in `Devkit/gpui` plays a silent sound on the default audio device.
+
+## Linux sounds
+
+`Platform.current.sounds` plays files, data and named sounds through the default output device, each up to 16 MiB and three minutes. The host reads plain WAV itself and needs `ffmpeg` for Ogg, Opus, MP3, AAC, FLAC, CAF and AIFF. Up to 32 sounds play at once, and a sound plays to its end even if the caller releases it. Names and the beep come from the `freedesktop` sound theme in the XDG data folders, other themes are not read. Without the theme the beep is silent. The Mac name `Glass` maps to `complete`. `isAudible` is false when there is no output device. A muted device counts as audible.
+
+`LOOM_SOUND_SMOKE=1` makes `swift test --filter SoundTests` play the beep and `Glass` on the default audio device. It needs `ffmpeg` and the theme.
 
 ## Windows links, files and sleep
 

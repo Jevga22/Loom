@@ -40,6 +40,30 @@ struct LoomBitmapPlan {
     }
 }
 
+struct LoomLineExtent: Equatable {
+    var width: CGFloat
+    var ascent: CGFloat
+    var descent: CGFloat
+
+    var height: CGFloat { ascent + descent }
+}
+
+struct LoomLineBitmapPlan: Equatable {
+    let scale: CGFloat
+    let width: Int
+    let height: Int
+
+    init(_ line: LoomLineExtent, scale: CGFloat) {
+        let scale = max(1, scale)
+        func side(_ points: CGFloat) -> Int { max(1, Int((points * scale).rounded(.up))) }
+        self.scale = scale
+        width = side(line.width)
+        height = side(line.height)
+    }
+
+    var size: CGSize { CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale) }
+}
+
 final class LoomBitmapPool<Key: Hashable, Surface> {
     final class Slot {
         let key: Key

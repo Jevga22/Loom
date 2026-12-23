@@ -43,6 +43,19 @@ final class MotionParsingTests: XCTestCase {
         XCTAssertNil(LoomTiming.parse(.list([.double(0), .string("x"), .double(1), .double(1)])))
     }
 
+    func testASpringOfAnyMassOrResponseSettles() throws {
+        let far = Value.double(1e300), records: [LoomRecord] = [
+            ["stiffness": 100, "mass": far], ["stiffness": 0, "mass": .double(.infinity)], ["stiffness": 100, "mass": .double(.nan)],
+            ["response": far], ["spring": .double(.infinity), "bounce": .double(.nan)], ["curve": "spring", "bounce": far]
+        ]
+        for record in records {
+            let (duration, curve) = LoomCurve.parse(.record(record))
+            guard case let .spring(mass, stiffness, _, _) = try XCTUnwrap(curve).kind else { return XCTFail("\(record)") }
+            XCTAssertGreaterThan((stiffness / mass).squareRoot(), 0.0009, "\(record)")
+            XCTAssertLessThanOrEqual(duration, 4, "\(record)")
+        }
+    }
+
     func testCurveParsePresetsRecordsAndFallbacks() {
         let (listDur, listCurve) = LoomCurve.parse(.list([.double(0.1), .double(0.2), .double(0.3), .double(0.4)]))
         XCTAssertEqual(listDur, 0.25)

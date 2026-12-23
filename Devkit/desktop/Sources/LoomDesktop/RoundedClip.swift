@@ -1,6 +1,8 @@
 import Foundation
 
 struct RoundedClip {
+    private static let maximumRows: CGFloat = 16_384
+
     let rect: CGRect
     let radii: Radii
 
@@ -51,7 +53,8 @@ struct RoundedClip {
                 return right ? -r.maxX + inset : r.minX + inset
             }
             var from = max(y0, view.minY), isOwn = false
-            for y in stride(from: from, to: min(y1, view.maxY), by: 1) {
+            let end = min(y1, view.maxY), step = max(1, ((end - from) / Self.maximumRows).rounded(.up))
+            for y in stride(from: from, to: end, by: step) {
                 let next = edge(view, own, y + 0.5) >= edge(rect, radii, y + 0.5)
                 guard next != isOwn else { continue }
                 add(x0, from, x1, y, isOwn)

@@ -13,20 +13,20 @@ struct WaveformMetrics: Equatable {
 
     init(_ v: Value) {
         guard case let .record(r) = v else { return }
-        if let x = r["width"]?.asDouble { bar = max(0.5, CGFloat(x)) }
-        if let x = r["gap"]?.asDouble { gap = max(0, CGFloat(x)) }
-        if let x = r["min"]?.asDouble { minHeight = max(0, CGFloat(x)) }
-        if let x = r["max"]?.asDouble { maxHeight = max(0, CGFloat(x)) }
-        if let x = r["radius"]?.asDouble { radius = max(0, CGFloat(x)) }
+        if let x = r["width"]?.asCoordinate { bar = max(0.5, x) }
+        if let x = r["gap"]?.asCoordinate { gap = max(0, x) }
+        if let x = r["min"]?.asCoordinate { minHeight = max(0, x) }
+        if let x = r["max"]?.asCoordinate { maxHeight = max(0, x) }
+        if let x = r["radius"]?.asCoordinate { radius = max(0, x) }
         alignsToBottom = r["alignment"]?.asString == "bottom"
     }
 }
 
 enum WaveformProgress {
     static func trim(min lower: Double, max upper: Double) -> Range<CGFloat> {
-        let from = CGFloat(lower)
-        if upper > lower { return from ..< CGFloat(upper) }
-        return lower == 0 && upper == 0 ? 0 ..< .greatestFiniteMagnitude : from ..< from
+        let from = lower.isFinite ? CGFloat(lower) : 0, to = min(CGFloat(upper), .greatestFiniteMagnitude)
+        if to > from { return from ..< to }
+        return from == 0 && upper == 0 ? 0 ..< .greatestFiniteMagnitude : from ..< from
     }
 
     static func playedWidth(progress: CGFloat, trim: Range<CGFloat>) -> CGFloat {

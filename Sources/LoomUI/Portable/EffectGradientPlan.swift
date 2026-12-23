@@ -45,7 +45,7 @@ struct LoomGradientPlan: Equatable {
     }
 
     static func number(_ value: Value?) -> CGFloat? {
-        value?.asDouble.map { CGFloat($0) }
+        value?.asCoordinate
     }
 
     static func unitPoint(_ value: Value?) -> CGPoint? {

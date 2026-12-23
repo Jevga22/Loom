@@ -782,6 +782,36 @@ extension LoomCoreTextBackend {
     }
 }
 
+struct LoomDrawnLine {
+    private let line: CTLine
+
+    init(_ line: CTLine) { self.line = line }
+
+    static func capHeight(of font: CTFont) -> CGFloat { CTFontGetCapHeight(font) }
+    static func height(of font: CTFont) -> CGFloat { CTFontGetAscent(font) + CTFontGetDescent(font) }
+
+    var extent: LoomLineExtent {
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        return LoomLineExtent(width: CGFloat(width), ascent: ascent, descent: descent)
+    }
+
+    func draw(in context: CGContext) { CTLineDraw(line, context) }
+
+    func image(scale: CGFloat) -> (CGImage?, CGSize) {
+        let extent = extent, plan = LoomLineBitmapPlan(extent, scale: scale)
+        guard let context = LoomRasterSpace.context(width: plan.width, height: plan.height, space: CGColorSpaceCreateDeviceRGB()) else { return (nil, plan.size) }
+        context.setAllowsAntialiasing(true)
+        context.setShouldAntialias(true)
+        context.setAllowsFontSmoothing(false)
+        context.setShouldSmoothFonts(false)
+        context.scaleBy(x: plan.scale, y: plan.scale)
+        context.textPosition = CGPoint(x: 0, y: extent.descent)
+        draw(in: context)
+        return (context.makeImage(), plan.size)
+    }
+}
+
 extension LoomCoreTextBackend.Label {
     public struct Span {
         public var text: String

@@ -1,5 +1,5 @@
 use cpal::{
-    FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
+    FromSample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use safer_ffi::prelude::*;
@@ -13,10 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RATE: u32 = 48_000;
-const BLOCK: usize = 480;
+pub(super) const RATE: u32 = 48_000;
+pub(super) const BLOCK: usize = 480;
 const QUEUED: usize = BLOCK * 4;
 const STALLED: Duration = Duration::from_millis(250);
+#[cfg(target_os = "linux")]
+const TAIL: usize = RATE as usize;
+#[cfg(target_os = "linux")]
+const LOST: Duration = Duration::from_secs(2);
 const LONGEST_RETRY: u64 = 8;
 
 type Fill = extern "C" fn(u32);
@@ -27,13 +31,23 @@ struct Queue {
     samples: VecDeque<f32>,
     fraction: f64,
     consumed: Option<Instant>,
+    asked: usize,
     running: bool,
     failed: bool,
 }
 
 impl Queue {
+    fn wanted(&self) -> usize {
+        QUEUED.max(self.asked * 2) * 2
+    }
+
+    fn is_full(&self) -> bool {
+        self.samples.len() >= self.wanted()
+    }
+
     fn write<T: SizedSample + FromSample<f32>>(&mut self, output: &mut [T], channels: usize, step: f64) {
         self.consumed = Some(Instant::now());
+        self.asked = ((output.len() / channels) as f64 * step).ceil() as usize;
         for frame in output.chunks_mut(channels) {
             let mut sides = [0.; 2];
             if self.running && self.samples.len() >= 4 {
@@ -56,11 +70,11 @@ impl Queue {
         }
     }
     fn needs_wake(&self) -> bool {
-        self.failed || (self.running && self.samples.len() < QUEUED * 2)
+        self.failed || (self.running && !self.is_full())
     }
 }
 
-struct Output {
+pub(super) struct Output {
     queue: Mutex<Queue>,
     changed: Condvar,
 }
@@ -80,11 +94,15 @@ fn wait_before_retry(played: bool, failures: &AtomicU32) -> Duration {
     retry_delay(failures.fetch_add(1, Ordering::Relaxed))
 }
 
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Output {
+    fn running() -> Arc<Self> {
+        Arc::new(Self { queue: Mutex::new(Queue { running: true, ..Default::default() }), changed: Condvar::new() })
+    }
+
     fn change(&self, body: impl FnOnce(&mut Queue)) {
         let mut queue = lock(&self.queue);
         body(&mut queue);
@@ -104,7 +122,7 @@ impl Output {
 }
 
 fn push_samples(queue: &mut Queue, samples: &[f32]) -> bool {
-    if queue.running && samples.len() <= (QUEUED * 4).saturating_sub(queue.samples.len()) {
+    if queue.running && samples.len() <= (queue.wanted() * 2).saturating_sub(queue.samples.len()) {
         queue.samples.extend(samples.iter());
         true
     } else {
@@ -126,9 +144,19 @@ fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &Strea
     device.build_output_stream(config, write, lost, None).ok()
 }
 
-fn open(output: &Arc<Output>) -> Option<Stream> {
+fn device() -> Option<(cpal::Device, SupportedStreamConfig)> {
     let device = cpal::default_host().default_output_device()?;
     let supported = device.default_output_config().ok()?;
+    Some((device, supported))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn has_device() -> bool {
+    device().is_some()
+}
+
+fn open(output: &Arc<Output>) -> Option<Stream> {
+    let (device, supported) = device()?;
     let (format, config) = (supported.sample_format(), supported.config());
     let stream = match format {
         SampleFormat::F32 => build::<f32>(&device, &config, output),
@@ -142,12 +170,37 @@ fn open(output: &Arc<Output>) -> Option<Stream> {
     Some(stream)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn play_until_done(mut fill: impl FnMut(&mut [f32]) -> bool) -> bool {
+    let output = Output::running();
+    let Some(stream) = open(&output) else { return false };
+    let mut block = [0.; BLOCK * 2];
+    let mut left = TAIL;
+    while left > 0 {
+        let mut queue = lock(&output.queue);
+        while !queue.failed && (queue.consumed.is_none() || queue.is_full()) {
+            let (next, wait) = output.changed.wait_timeout(queue, LOST).unwrap_or_else(PoisonError::into_inner);
+            queue = next;
+            queue.failed |= wait.timed_out();
+        }
+        if queue.failed {
+            return false;
+        }
+        drop(queue);
+        block.fill(0.);
+        left = if fill(&mut block) { TAIL } else { left.saturating_sub(BLOCK) };
+        output.change(|queue| queue.samples.extend(block));
+    }
+    drop(stream);
+    true
+}
+
 fn play(output: &Arc<Output>, fill: Fill, lost: Lost) {
     let stream = open(output);
     let mut paused = false;
     while let Some(stream) = &stream {
         let mut queue = lock(&output.queue);
-        while !queue.failed && (if queue.running { queue.samples.len() >= QUEUED * 2 } else { paused }) {
+        while !queue.failed && (if queue.running { queue.is_full() } else { paused }) {
             queue = output.changed.wait(queue).unwrap_or_else(PoisonError::into_inner);
         }
         let (failed, running) = (queue.failed, queue.running);
@@ -184,7 +237,7 @@ pub fn loom_audio_start(fill: Fill, lost: Lost) -> bool {
         output.change(|queue| queue.running = true);
         return true;
     }
-    let output = Arc::new(Output { queue: Mutex::new(Queue { running: true, ..Default::default() }), changed: Condvar::new() });
+    let output = Output::running();
     let shared = output.clone();
     let started = thread::Builder::new().name("loom-audio".into()).spawn(move || play(&shared, fill, lost)).is_ok();
     if started {
@@ -244,6 +297,18 @@ mod tests {
         let mut output = [9f32; 6];
         queue([0., 0., 1., 1., 2., 2.]).write(&mut output, 2, 0.5);
         assert_eq!(output, [0., 0., 0.5, 0.5, 1., 1.]);
+    }
+
+    #[test]
+    fn a_device_that_asks_for_much_gets_a_longer_queue() {
+        let mut queue = queue(vec![0.; QUEUED * 2]);
+        assert!(queue.is_full());
+        queue.write(&mut vec![0f32; QUEUED * 2], 2, 2.);
+        assert_eq!(queue.asked, QUEUED * 2);
+        queue.samples.resize(QUEUED * 8 - 2, 0.);
+        assert!(!queue.is_full() && queue.needs_wake());
+        assert!(push_samples(&mut queue, &[0.; 2]));
+        assert!(queue.is_full() && !queue.needs_wake());
     }
 
     #[test]

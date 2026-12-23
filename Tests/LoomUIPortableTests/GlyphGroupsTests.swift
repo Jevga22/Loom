@@ -55,9 +55,8 @@ final class GlyphGroupsTests: XCTestCase {
     }
 
     func testExtentCoversGlyphsInAnyOrder() {
-        let positions = [CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 0), CGPoint(x: 12, y: 0)]
-        let advances = [CGSize(width: 12, height: 0), CGSize(width: 5, height: 0), CGSize(width: 8, height: 0)]
-        XCTAssertEqual(LoomLineExtent(of: 1 ..< 3, positions: positions, advances: advances), LoomLineExtent(minX: 12, maxX: 25))
-        XCTAssertEqual(LoomLineExtent(of: 0 ..< 1, positions: positions, advances: advances), LoomLineExtent(minX: 0, maxX: 12))
+        let glyphs = [LoomRunGlyph(index: 0, x: 0, advance: 12), LoomRunGlyph(index: 2, x: 20, advance: 5), LoomRunGlyph(index: 1, x: 12, advance: 8)]
+        XCTAssertEqual(LoomLineExtent(of: glyphs[1 ..< 3]), LoomLineExtent(minX: 12, maxX: 25))
+        XCTAssertEqual(LoomLineExtent(of: glyphs[0 ..< 1]), LoomLineExtent(minX: 0, maxX: 12))
     }
 }

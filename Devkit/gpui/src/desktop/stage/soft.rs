@@ -111,9 +111,36 @@ fn channels(color: Hsla) -> [f32; 4] {
     [color.r, color.g, color.b, color.a].map(|v| v.clamp(0., 1.))
 }
 
-fn skia(color: Hsla) -> Color {
+pub(super) fn skia(color: Hsla) -> Color {
     let [r, g, b, a] = channels(color);
     Color::from_rgba(r, g, b, a).unwrap_or(Color::TRANSPARENT)
+}
+
+pub(super) fn rule(even_odd: bool) -> FillRule {
+    if even_odd { FillRule::EvenOdd } else { FillRule::Winding }
+}
+
+pub(super) fn outline(steps: &[Step]) -> Option<tiny_skia::Path> {
+    let mut path = PathBuilder::new();
+    for step in steps {
+        match *step {
+            Step::Move(x, y) => path.move_to(x, y),
+            Step::Line(x, y) => path.line_to(x, y),
+            Step::Cubic([ax, ay, bx, by, x, y]) => path.cubic_to(ax, ay, bx, by, x, y),
+            Step::Close => path.close(),
+        }
+    }
+    path.finish()
+}
+
+pub(super) fn stroke(width: f32, cap: u32, join: u32, dash: &[f32], offset: f32) -> Stroke {
+    Stroke {
+        width,
+        miter_limit: super::MITER_LIMIT,
+        line_cap: [LineCap::Butt, LineCap::Round, LineCap::Square][cap.min(2) as usize],
+        line_join: [LineJoin::Miter, LineJoin::Round, LineJoin::Bevel][join.min(2) as usize],
+        dash: StrokeDash::new(if dash.len() % 2 == 0 { dash.to_vec() } else { dash.repeat(2) }, offset),
+    }
 }
 
 fn edges(b: &Bounds<Pixels>) -> [f32; 4] {
@@ -386,30 +413,11 @@ impl Group {
                 }
                 Part::Path(index, bounds, ink) => {
                     let drawn = &drawn[*index];
-                    let mut path = PathBuilder::new();
-                    for step in &drawn.steps {
-                        match *step {
-                            Step::Move(x, y) => path.move_to(x, y),
-                            Step::Line(x, y) => path.line_to(x, y),
-                            Step::Cubic([ax, ay, bx, by, x, y]) => path.cubic_to(ax, ay, bx, by, x, y),
-                            Step::Close => path.close(),
-                        }
-                    }
-                    let (Some(path), Some(paint)) = (path.finish(), ink.paint(bounds)) else { continue };
+                    let (Some(path), Some(paint)) = (outline(&drawn.steps), ink.paint(bounds)) else { continue };
                     match drawn.style {
-                        PathStyleKey::Fill(even_odd) => {
-                            map.fill_path(&path, &paint, if even_odd { FillRule::EvenOdd } else { FillRule::Winding }, view, mask);
-                        }
+                        PathStyleKey::Fill(even_odd) => map.fill_path(&path, &paint, rule(even_odd), view, mask),
                         PathStyleKey::Stroke { width, cap, join } => {
-                            let dash = if drawn.dash.len() % 2 == 0 { drawn.dash.clone() } else { drawn.dash.repeat(2) };
-                            let stroke = Stroke {
-                                width: f32::from_bits(width),
-                                miter_limit: super::MITER_LIMIT,
-                                line_cap: [LineCap::Butt, LineCap::Round, LineCap::Square][cap.min(2) as usize],
-                                line_join: [LineJoin::Miter, LineJoin::Round, LineJoin::Bevel][join.min(2) as usize],
-                                dash: StrokeDash::new(dash, 0.),
-                            };
-                            map.stroke_path(&path, &paint, &stroke, view, mask);
+                            map.stroke_path(&path, &paint, &stroke(f32::from_bits(width), cap, join, &drawn.dash, 0.), view, mask);
                         }
                     }
                 }
@@ -539,7 +547,7 @@ fn cover(map: &mut Pixmap, [x, y]: [i32; 2], width: i32, coverage: &[u8], [r, g,
     }
 }
 
-fn bitmap(width: u32, height: u32, mut pixels: Vec<u8>) -> Option<Arc<RenderImage>> {
+pub(super) fn bitmap(width: u32, height: u32, mut pixels: Vec<u8>) -> Option<Arc<RenderImage>> {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }

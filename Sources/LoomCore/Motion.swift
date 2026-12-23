@@ -154,7 +154,7 @@ extension LoomCurve {
                 return (c.duration, c)
             }
             if let stiffness = r["stiffness"]?.asDouble {
-                let mass = max(0.01, r["mass"]?.asDouble ?? 1)
+                let mass = min(maximumMass, max(0.01, r["mass"]?.asDouble ?? 1))
                 let k = max(0.01, stiffness)
                 let damping = max(0, r["damping"]?.asDouble ?? 2 * sqrt(k * mass))
                 if let springDuration = r["springDuration"]?.asDouble, let duration = r["duration"]?.asDouble {

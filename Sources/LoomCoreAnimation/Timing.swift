@@ -18,8 +18,11 @@ public struct LoomAnimationTiming: Hashable {
         self.delay = delay
     }
 
+    public static let maximumResponse = 3600.0
+    public static let maximumMass = 10_000.0
+
     public static func spring(response: Double, bounce: Double, delay: Double = 0) -> LoomAnimationTiming {
-        let r = max(0.05, response)
+        let r = min(maximumResponse, max(0.05, response))
         let stiffness = pow(2 * Double.pi / r, 2)
         let ratio = 1 - min(0.95, max(-1, bounce))
         let damping = 2 * ratio * sqrt(stiffness)

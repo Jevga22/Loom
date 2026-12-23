@@ -104,6 +104,17 @@ final class LimitsTests: XCTestCase {
         XCTAssertEqual(Value.double(42.9).asInt, 42)
     }
 
+    func testCoordinatesOfADocumentAreNumbersInsideTheLimit() {
+        XCTAssertNil(Value.double(.nan).asCoordinate)
+        XCTAssertNil(Value.string("nan").asCoordinate)
+        XCTAssertNil(Value.null.asCoordinate)
+        XCTAssertEqual(Value.double(.infinity).asCoordinate, 1e7)
+        XCTAssertEqual(Value.string("-infinity").asCoordinate, -1e7)
+        XCTAssertEqual(Value.double(1e300).asCoordinate, 1e7)
+        XCTAssertEqual(Value.string("-3.5").asCoordinate, -3.5)
+        XCTAssertEqual(Value.int(12).asCoordinate, 12)
+    }
+
     func testNestedEagerForEachStopsAtTheElementBudget() throws {
         let source = "VStack { for i in range(2000) { VStack { for j in range(2000) { Text(\"x\") } } } }"
         var r: LoomRuntime!

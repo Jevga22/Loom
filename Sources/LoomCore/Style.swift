@@ -2950,6 +2950,11 @@ public struct Style: Hashable {
         return d == .infinity ? .infinity : CGFloat(max(-LoomRuntimeLimits.coordinate, min(LoomRuntimeLimits.coordinate, d)))
     }
 
+    static func number(_ v: Value) -> Double? {
+        guard let d = v.asDouble, !d.isNaN else { return nil }
+        return d
+    }
+
     static func finite(_ v: Value) -> CGFloat? {
         guard let d = v.asDouble, d.isFinite else { return nil }
         return CGFloat(max(-LoomRuntimeLimits.coordinate, min(LoomRuntimeLimits.coordinate, d)))
@@ -2998,9 +3003,9 @@ public struct Style: Hashable {
             textAlign = Align(v, default: .start)
             naturalTextAlignment = v.text == "natural"
         case .image: image = v.text
-        case .value: value = v.asDouble ?? 0
-        case .minValue: minValue = v.asDouble ?? 0
-        case .maxValue: maxValue = v.asDouble ?? 1
+        case .value: value = Style.number(v) ?? 0
+        case .minValue: minValue = Style.number(v) ?? 0
+        case .maxValue: maxValue = Style.number(v) ?? 1
         case .placeholder: placeholder = v.text
         case .columns:
             columns = max(1, min(64, v.asInt ?? 2))
@@ -3144,10 +3149,10 @@ public struct Style: Hashable {
         case .pager: pager = v.isTruthy
         case .elastic: elastic = LoomElastic(v)
         case .position: position = v == .null ? nil : v.asDouble.flatMap { $0.isFinite ? $0 : nil }
-        case .lineWidth: lineWidth = v == .null ? nil : v.asDouble.map { CGFloat($0) }
+        case .lineWidth: lineWidth = v.asCoordinate
         case .knob: knob = Style.finite(v).flatMap { $0 > 0 ? CGFloat($0) : nil }
         case .origin: origin = Style.finite(v).map { Double($0) }
-        case .step: step = v == .null ? nil : v.asDouble
+        case .step: step = Style.number(v)
         case .accessibilityAction:
             if let names = v.asList {
                 accessibilityActions = names.map { $0.text }
@@ -3162,14 +3167,14 @@ public struct Style: Hashable {
         case .cancelIcon: cancelIcon = v.asString ?? ""
         case .iconOffset:
             let l = v.asList ?? []
-            iconOffset = CGPoint(x: CGFloat(l.first?.asDouble ?? 0), y: CGFloat(l.dropFirst().first?.asDouble ?? 0))
-        case .inset: inset = CGFloat(v.asDouble ?? 0)
+            iconOffset = CGPoint(x: l.first?.asCoordinate ?? 0, y: l.dropFirst().first?.asCoordinate ?? 0)
+        case .inset: inset = v.asCoordinate ?? 0
         case .cutout: cutout = v.isTruthy
         case .animated: animated = v.isTruthy
         case .force: force = v.isTruthy
         case .loading: loading = v.isTruthy
         case .badge:
-            let l = (v.asList ?? []).map { CGFloat($0.asDouble ?? 0) }
+            let l = (v.asList ?? []).map { $0.asCoordinate ?? 0 }
             badge = l.count == 4 ? CGRect(x: l[0], y: l[1], width: l[2], height: l[3]) : nil
         case .ceilShares: ceilShares = v.isTruthy
         case .aboveNatives:

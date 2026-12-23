@@ -16,7 +16,7 @@ enum LoomSurfaceValues {
 
     static func number(_ v: Value, _ names: String..., default d: CGFloat) -> CGFloat {
         guard case let .record(r) = v else { return d }
-        for n in names { if let x = r[n]?.asDouble { return CGFloat(x) } }
+        for n in names { if let x = r[n]?.asCoordinate { return x } }
         return d
     }
 }

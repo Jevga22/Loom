@@ -99,6 +99,41 @@ extension VectorContent {
         }
     }
 
+    func cutout(_ clip: VectorClip, _ area: CGRect, _ index: Int, at t: Affine, tinted: Bool) -> (shape: VectorNode, opacity: Double)? {
+        guard clip.end - clip.start == 1 else { return nil }
+        let outline = clipNodes[Int(clip.start)]
+        guard outline.verbCount > 5 else { return nil }
+        let n = nodes[index]
+        var opacity = 1.0, painted: VectorNode?
+        var stack: [(end: Int, at: Affine, opacity: Double)] = []
+        var hidden = index
+        for i in index..<(n.group ? Int(n.end) : index + 1) {
+            let node = nodes[i]
+            if clipsAll(node) { hidden = max(hidden, node.group ? Int(node.end) : i + 1) }
+            while let last = stack.last, last.end <= i { stack.removeLast() }
+            let at = i == index ? t : affine(node.transform).then(stack.last?.at ?? t)
+            if i != index, i >= hidden, !clipContains(area, for: i, at: at) { return nil }
+            let fade = i == index ? 1 : (stack.last?.opacity ?? 1) * Double(node.opacity)
+            if node.group {
+                stack.append((Int(node.end), at, fade))
+                continue
+            }
+            guard painted == nil, i >= hidden, node.stroke.isNone, !node.fill.isNone else { return nil }
+            if clip.userSpace {
+                guard let box = box(node), at.bounds(box).insetBy(dx: -1, dy: -1).contains(area) else { return nil }
+            } else if !coversClip(node, at: at, area: area) {
+                return nil
+            }
+            painted = node
+            opacity = fade
+        }
+        guard var painted else { return nil }
+        if case .gradient = painted.fill, !tinted { return nil }
+        (painted.verbStart, painted.verbCount, painted.pointStart, painted.evenOdd) = (outline.verbStart, outline.verbCount, outline.pointStart, outline.evenOdd)
+        painted.transform = outline.transform
+        return (painted, opacity)
+    }
+
     private func objectBounds(_ index: Int, at transform: Affine = Affine()) -> CGRect {
         let n = nodes[index]
         if !n.group { return pathBounds(n, at: transform) }

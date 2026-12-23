@@ -58,6 +58,12 @@ final class ClipTests: XCTestCase {
         }
     }
 
+    func testACornerLargerThanAnyScreenIsCutInFewSteps() {
+        let rect = CGRect(x: 0, y: 0, width: 1e12, height: 1e12)
+        let areas = RoundedClip(rect: rect, radii: Radii(4e11)).pieces(rect, Radii()).map(\.area)
+        XCTAssertEqual(areas.reduce(0) { $0 + $1.width * $1.height } / 1e24, 1, accuracy: 1e-9)
+    }
+
     func testTheShownPartOfAViewIsItsShapeInsideTheRoundedClip() {
         func contains(_ p: CGPoint, _ r: CGRect, _ radii: Radii, _ margin: Double) -> Bool {
             let x = min(Double(p.x - r.minX), Double(r.maxX - p.x)), y = min(Double(p.y - r.minY), Double(r.maxY - p.y))

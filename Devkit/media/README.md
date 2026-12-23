@@ -13,6 +13,10 @@ The desktop adapter can link the Rust library, static library or dynamic library
 
 PNG, JPEG and WebP produce still frames. GIF playback uses composited frames and authored delays, with a 10 ms minimum for zero delays. Gzip stickers use Telegram's pinned tlottie CPU renderer on demand. For video, FFmpeg reads a temporary seekable copy and returns raw RGBA and frame timestamps in one invocation. WebM uses libvpx VP9 for the alpha plane. MP4 uses H.264. Only the first video stream is decoded for display.
 
+## Sounds
+
+`decode_sound` returns a sound as interleaved stereo samples at 48 kHz. It is a Rust function without a C interface. The format comes from the bytes: WAV, Ogg with Vorbis, Opus or FLAC, MP3, AAC or ALAC in MP4, FLAC, CAF and AIFF. Plain WAV with one or two channels is read without FFmpeg. The limit is three minutes.
+
 ## Limits
 
 Each input can occupy up to 32 MiB. The canvas allows up to 8192 pixels per edge and 16,777,216 pixels total. The animation limits are 600 frames and 300 seconds. GIF and video decode at open and must fit in 256 MiB of RGBA per handle. This targets short clips and stickers. Hosts should limit simultaneous opens and release cached handles. TGS allows 4 MiB of decompressed JSON, a 1024-pixel edge and 1–240 fps, with tlottie's parser and renderer budgets.

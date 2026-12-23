@@ -42,11 +42,11 @@ package struct LoomGlyphGroups: Sequence, IteratorProtocol {
 }
 
 extension LoomLineExtent {
-    package init(of glyphs: Range<Int>, positions: [CGPoint], advances: [CGSize]) {
+    package init(of glyphs: ArraySlice<LoomRunGlyph>) {
         var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
         for glyph in glyphs {
-            minX = min(minX, positions[glyph].x)
-            maxX = max(maxX, positions[glyph].x + advances[glyph].width)
+            minX = min(minX, glyph.x)
+            maxX = max(maxX, glyph.x + glyph.advance)
         }
         self.init(minX: minX, maxX: maxX)
     }

@@ -49,6 +49,11 @@ public enum Value: Hashable {
         return value
     }
 
+    public var asCoordinate: CGFloat? {
+        guard let value = asDouble, !value.isNaN else { return nil }
+        return CGFloat(max(-LoomRuntimeLimits.coordinate, min(LoomRuntimeLimits.coordinate, value)))
+    }
+
     @inlinable
     public var asFiniteFloat: Float? {
         guard let value = asFiniteDouble else { return nil }

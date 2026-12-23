@@ -103,6 +103,12 @@ final class TextMeasureTests: XCTestCase {
         XCTAssertEqual(texts["empty"], "0")
     }
 
+    func testClustersNameTheFontThatDrawsThem() {
+        let font = LoomFont.systemFont(ofSize: 15), names = LoomTextMeasure.clusters("a漢", font: font, maxWidth: .greatestFiniteMagnitude, lineLimit: nil).map(\.fontName)
+        XCTAssertEqual(names.first, CTFontCopyPostScriptName(font) as String)
+        XCTAssertEqual(Set(names).count, 2)
+    }
+
     func testClustersCoverLigaturesEmojiArabicAndTheTruncationToken() {
         let font = LoomTextMeasure.font(.record(["size": .int(15), "weight": .string("semibold")]))
         let family = LoomTextMeasure.clusters("Hi 👨‍👩‍👧‍👦 🇺🇸", font: font, maxWidth: .greatestFiniteMagnitude, lineLimit: nil)

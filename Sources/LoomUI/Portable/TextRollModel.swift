@@ -15,7 +15,7 @@ public struct TextRollSpec: Equatable, Sendable {
         if let a = r["at"]?.asDouble, a.isFinite, a > 0 { at = a }
         if let d = r["duration"]?.asDouble, d.isFinite { duration = max(0, min(10, d)) }
         if let d = r["delay"]?.asDouble, d.isFinite { delay = max(0, min(10, d)) }
-        if let t = r["turns"]?.asDouble, t.isFinite { turns = max(0, min(5, Int(t))) }
+        if let t = r["turns"]?.asDouble, t.isFinite { turns = Int(max(0, min(5, t))) }
         if let c = LoomTiming.parse(r["curve"]) { curve = c }
     }
 }

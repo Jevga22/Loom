@@ -220,21 +220,27 @@ extension CTLine {
     }
 
     package var typographicBounds: CGRect { CTLineGetBoundsWithOptions(self, []) }
+    package var glyphPathBounds: CGRect { CTLineGetBoundsWithOptions(self, .useGlyphPathBounds) }
+    package var imageBounds: CGRect { CTLineGetImageBounds(self, nil) }
+
+    package func outlines(_ visit: (_ glyph: CGPath, _ position: CGPoint) -> Void) {
+        for run in runs {
+            guard let font = run.font else { continue }
+            var glyphs = [CGGlyph](repeating: 0, count: run.glyphCount)
+            var positions = [CGPoint](repeating: .zero, count: run.glyphCount)
+            run.read(&glyphs, &positions)
+            for (glyph, position) in zip(glyphs, positions) {
+                if let path = CTFontCreatePathForGlyph(font, glyph, nil) { visit(path, position) }
+            }
+        }
+    }
 
     package func clusters(in text: NSString) -> [LoomLineCluster] {
         var result: [LoomLineCluster] = []
         for run in runs {
-            let count = CTRunGetGlyphCount(run)
-            guard count > 0 else { continue }
-            let glyphs = CFRange(location: 0, length: 0)
-            var indices = [CFIndex](repeating: 0, count: count)
-            var positions = [CGPoint](repeating: .zero, count: count)
-            var advances = [CGSize](repeating: .zero, count: count)
-            CTRunGetStringIndices(run, glyphs, &indices)
-            CTRunGetPositions(run, glyphs, &positions)
-            CTRunGetAdvances(run, glyphs, &advances)
-            for cluster in LoomGlyphGroups(indices, in: text) {
-                result.append(LoomLineCluster(location: cluster.location, extent: LoomLineExtent(of: cluster.glyphs, positions: positions, advances: advances)))
+            let glyphs = run.glyphs
+            for cluster in LoomGlyphGroups(glyphs.map(\.index), in: text) {
+                result.append(LoomLineCluster(location: cluster.location, extent: LoomLineExtent(of: glyphs[cluster.glyphs])))
             }
         }
         return result
@@ -257,6 +263,7 @@ extension CTLine {
 
 extension CTFont {
     package var hasColorGlyphs: Bool { CTFontGetSymbolicTraits(self).contains(.traitColorGlyphs) }
+    package var postScriptName: String { CTFontCopyPostScriptName(self) as String }
 
     package func bounds(of glyph: CGGlyph) -> CGRect {
         var glyph = glyph
@@ -267,6 +274,11 @@ extension CTFont {
 }
 
 extension CTRun: LoomGlyphRun {
+    package var characterRange: NSRange {
+        let range = CTRunGetStringRange(self)
+        return NSRange(location: range.location, length: range.length)
+    }
+
     package var glyphCount: Int { CTRunGetGlyphCount(self) }
     package var isRightToLeft: Bool { CTRunGetStatus(self).contains(.rightToLeft) }
     package var isToken: Bool { attributes[CTLine.tokenKey.rawValue as NSString] != nil }

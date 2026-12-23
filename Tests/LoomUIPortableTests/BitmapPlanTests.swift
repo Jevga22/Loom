@@ -36,6 +36,18 @@ final class BitmapPlanTests: XCTestCase {
         XCTAssertNil(LoomBitmapPlan(width: widest / 8 + 1, height: 1, bitsPerComponent: 16))
     }
 
+    func testALineOfTextFillsWholePixelsAndIsNeverEmpty() {
+        let line = LoomLineExtent(width: 20.2, ascent: 9.5, descent: 2.6)
+        let sharp = LoomLineBitmapPlan(line, scale: 2)
+        XCTAssertEqual([sharp.width, sharp.height], [41, 25])
+        XCTAssertEqual(sharp.size, CGSize(width: 20.5, height: 12.5))
+        let plain = LoomLineBitmapPlan(line, scale: 0.5)
+        XCTAssertEqual(plain.scale, 1)
+        XCTAssertEqual(plain.size, CGSize(width: 21, height: 13))
+        let empty = LoomLineBitmapPlan(LoomLineExtent(width: 0, ascent: 0, descent: 0), scale: 2)
+        XCTAssertEqual(empty.size, CGSize(width: 0.5, height: 0.5))
+    }
+
     func testOnlySmallSurfacesAreReused() throws {
         let small = try XCTUnwrap(LoomBitmapPlan(width: 64, height: 127))
         XCTAssertEqual(small.bytesPerRow, 256)

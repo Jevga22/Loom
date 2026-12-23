@@ -27,6 +27,16 @@ bool loom_turn_end(float a, float b, float c, float d, float tx, float ty) { ret
 void loom_bend_begin(void) { }
 bool loom_bend_end(float height, float fade, float above, LoomBendValues geometry, LoomBendValues alphas) { return 0; }
 bool loom_pixels_paint(LoomPixels bgra, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity) { return 0; }
+bool loom_drawing_begin(uint32_t width, uint32_t height) { return 0; }
+void loom_drawing_place(LoomMatrix matrix) { }
+void loom_drawing_shade(LoomShade shade) { }
+void loom_drawing_clip(bool even_odd) { }
+void loom_drawing_open_group(float opacity, bool clipped) { }
+void loom_drawing_close_group(void) { }
+void loom_drawing_fill(uint32_t color, bool even_odd) { }
+void loom_drawing_stroke(uint32_t color, LoomStroke stroke) { }
+bool loom_drawing_end(uint64_t key, uint32_t tint) { return 0; }
+bool loom_drawing_paint(uint64_t key, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity) { return 0; }
 void loom_host_field(uint32_t session, const char *_Nonnull text, bool secure, uint32_t anchor, uint32_t caret, uint32_t marked_start, uint32_t marked_end, float x, float y, float w, float h) { }
 void loom_host_copy(const char *_Nonnull text) { }
 void loom_host_open_url(const char *_Nonnull url) { }

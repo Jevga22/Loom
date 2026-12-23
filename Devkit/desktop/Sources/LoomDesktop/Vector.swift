@@ -46,6 +46,7 @@ extension Canvas {
         let c = v.content
         var inner = self
         inner.t = Affine(c.fit(rect.size)).then(.translation(Double(rect.minX), Double(rect.minY))).then(t)
+        if c.needsPicture(at: inner.t, tinted: tint != nil), picture(v, rect, at: inner.t, current: current, tint: tint) { return }
         inner.nodes(c, 0, c.nodes.count, current, tint)
     }
 
@@ -67,53 +68,20 @@ extension Canvas {
                 draw(inner)
             } else {
                 let clip = c.clips[Int(n.clip)]
-                if let (area, placement) = c.placedClip(clip, for: i, at: inner.t),
-                   !inner.cutout(c, clip, placement, area, i, current, tint) {
-                    loom_clip_push(Float(area.minX), Float(area.minY), Float(area.width), Float(area.height))
-                    draw(inner)
-                    loom_clip_pop()
+                if let (area, placement) = c.placedClip(clip, for: i, at: inner.t) {
+                    if let (shape, opacity) = c.cutout(clip, area, i, at: inner.t, tinted: tint != nil) {
+                        inner.t = c.affine(shape.transform).then(placement)
+                        inner.alpha *= opacity
+                        inner.shape(c, shape, current, tint)
+                    } else {
+                        loom_clip_push(Float(area.minX), Float(area.minY), Float(area.width), Float(area.height))
+                        draw(inner)
+                        loom_clip_pop()
+                    }
                 }
             }
             i = n.group ? Int(n.end) : i + 1
         }
-    }
-
-    private func cutout(_ c: VectorContent, _ clip: VectorClip, _ placement: Affine, _ area: CGRect, _ index: Int, _ current: Ink, _ tint: Ink?) -> Bool {
-        guard clip.end - clip.start == 1 else { return false }
-        let outline = c.clipNodes[Int(clip.start)]
-        guard outline.verbCount > 5 else { return false }
-        let n = c.nodes[index]
-        var opacity = 1.0, painted: VectorNode?
-        var stack: [(end: Int, at: Affine, opacity: Double)] = []
-        var hidden = index
-        for i in index..<(n.group ? Int(n.end) : index + 1) {
-            let node = c.nodes[i]
-            if c.clipsAll(node) { hidden = max(hidden, node.group ? Int(node.end) : i + 1) }
-            while let last = stack.last, last.end <= i { stack.removeLast() }
-            let at = i == index ? t : c.affine(node.transform).then(stack.last?.at ?? t)
-            if i != index, i >= hidden, !c.clipContains(area, for: i, at: at) { return false }
-            let fade = i == index ? 1 : (stack.last?.opacity ?? 1) * Double(node.opacity)
-            if node.group {
-                stack.append((Int(node.end), at, fade))
-                continue
-            }
-            guard painted == nil, i >= hidden, node.stroke.isNone, !node.fill.isNone else { return false }
-            if clip.userSpace {
-                guard let box = c.box(node), at.bounds(box).insetBy(dx: -1, dy: -1).contains(area) else { return false }
-            } else if !c.coversClip(node, at: at, area: area) {
-                return false
-            }
-            painted = node
-            opacity = fade
-        }
-        guard var painted else { return false }
-        if case .gradient = painted.fill, tint == nil { return false }
-        (painted.verbStart, painted.verbCount, painted.pointStart, painted.evenOdd) = (outline.verbStart, outline.verbCount, outline.pointStart, outline.evenOdd)
-        var inner = self
-        inner.t = c.affine(outline.transform).then(placement)
-        inner.alpha *= opacity
-        inner.shape(c, painted, current, tint)
-        return true
     }
 
     private func shape(_ c: VectorContent, _ n: VectorNode, _ current: Ink, _ tint: Ink?) {
@@ -124,25 +92,23 @@ extension Canvas {
             case let .color(v): return ((tint.map { $0.faded(Double(v & 0xff) / 255) } ?? Ink(rgba: v)).faded(k), false)
             case .current: return ((tint ?? current).faded(k), false)
             case let .gradient(index):
-                if let tint { return (tint.faded(k), false) }
                 let g = c.gradients[Int(index)]
-                guard let first = g.colors.first else { return nil }
+                guard let last = g.colors.last, let place = c.placement(g, on: n)?.then(t) else { return nil }
+                if let tint { return (tint.faded(k), false) }
                 guard !g.radial, g.coords.count >= 4, let box = c.box(n) else {
                     return (Ink(rgba: g.colors[g.colors.count / 2]).faded(k), false)
                 }
-                let unit = g.userSpace ? Affine() : Affine.scale(Double(box.width), Double(box.height)).then(.translation(Double(box.minX), Double(box.minY)))
-                let place = c.affine(g.transform).then(unit).then(t)
                 let from = place.apply(Double(g.coords[0]), Double(g.coords[1])), to = place.apply(Double(g.coords[2]), Double(g.coords[3]))
                 let area = t.bounds(box)
                 let dx = to.x - from.x, dy = to.y - from.y, length = hypot(dx, dy)
-                guard length > 0 else { return (Ink(rgba: first).faded(k), false) }
+                guard length > 0 else { return (Ink(rgba: last).faded(k), false) }
                 let ux = dx / length, uy = dy / length
                 let span = abs(ux) * Double(area.width) + abs(uy) * Double(area.height)
                 let start = Double(area.midX) * ux + Double(area.midY) * uy - span / 2
                 let offset = from.x * ux + from.y * uy - start
                 loom_gradient(Float(atan2(dy, dx) * 180 / .pi + 90))
                 for (at, color) in zip(g.offsets, g.colors) { loom_gradient_stop(Float((offset + Double(at) * length) / max(span, 0.001)), Ink(rgba: color).faded(k).packed) }
-                return (Ink(rgba: first).faded(k), true)
+                return (Ink(rgba: last).faded(k), true)
             }
         }
         if !n.fill.isNone {
@@ -150,7 +116,7 @@ extension Canvas {
             trace(c, n)
             if let fill = paint(n.fill, n.fillOpacity) { loom_path_fill(fill.ink.packed, n.evenOdd) }
         }
-        if !n.stroke.isNone, n.strokeWidth > 0 {
+        if n.isStroked {
             loom_path_begin()
             trace(c, n)
             if n.dashCount > 0 {

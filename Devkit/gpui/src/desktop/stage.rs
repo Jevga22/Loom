@@ -1,4 +1,5 @@
 mod conic;
+mod drawing;
 pub(super) mod soft;
 
 use super::{
@@ -104,6 +105,7 @@ struct Frame {
 #[derive(Default)]
 struct Stage {
     conics: conic::Cache,
+    drawings: drawing::Drawings,
     layers: soft::Layers,
     scale: f32,
     frame: Frame,
@@ -245,6 +247,7 @@ pub fn reset() {
 pub fn sweep(cx: &mut gpui::App, window: &mut Window) {
     stage(|s| {
         s.conics.sweep(|data| cx.drop_image(data, Some(window)));
+        s.drawings.sweep(|data| cx.drop_image(data, Some(window)));
         s.layers.sweep(|data| cx.drop_image(data, Some(window)));
     });
 }

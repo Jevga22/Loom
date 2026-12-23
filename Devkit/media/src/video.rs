@@ -1,20 +1,12 @@
-use super::{MAX_FRAMES, MAX_OUTPUT, MAX_PIXELS, Media, SECOND, Size, read_bounded};
-use ffmpeg_sidecar::command::FfmpegCommand;
-use std::{
-    io::Write,
-    thread,
-    time::{Duration, Instant},
-};
+use super::{MAX_FRAMES, MAX_OUTPUT, MAX_PIXELS, Media, SECOND, Size, process};
+use std::io::Write;
 
 pub(super) fn decode(data: &[u8], demuxer: &str, decoder: &str) -> Option<Media> {
     let mut input = tempfile::NamedTempFile::new().ok()?;
     input.write_all(data).ok()?;
-    let mut command = FfmpegCommand::new();
+    let mut command = process::command();
     command
-        .hide_banner()
-        .args(["-loglevel", "quiet", "-nostdin", "-nostats", "-xerror"])
-        .args(["-max_alloc", "134217728", "-protocol_whitelist", "file"])
-        .args(["-max_streams", "8", "-max_pixels", &MAX_PIXELS.to_string()])
+        .args(["-max_pixels", &MAX_PIXELS.to_string()])
         .args(["-codec_whitelist", decoder, "-threads", "1"])
         .args(["-f", demuxer, "-c:v", decoder])
         .arg("-i")
@@ -25,31 +17,8 @@ pub(super) fn decode(data: &[u8], demuxer: &str, decoder: &str) -> Option<Media>
         .args(["-fps_mode", "passthrough", "-enc_time_base", "1:1000000"])
         .args(["-pix_fmt", "rgba", "-c:v", "rawvideo"])
         .args(["-f", "tee", "[f=rawvideo]pipe:1|[f=framecrc]pipe:2"]);
-    let mut child = command.spawn().ok()?;
-    let stdout = child.take_stdout()?;
-    let stderr = child.take_stderr()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let output = thread::Builder::new().spawn(move || read_bounded(stdout, MAX_OUTPUT));
-    let metadata = thread::Builder::new().spawn(move || read_bounded(stderr, 128 << 10));
-    let success = loop {
-        match child.as_inner_mut().try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if output.is_ok() && metadata.is_ok() && Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(2));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-        }
-    };
-    let pixels = output.ok()?.join().ok()?;
-    let info = metadata.ok()?.join().ok()?;
-    if !success {
-        return None;
-    }
-    from_streams(std::str::from_utf8(&info?).ok()?, pixels?)
+    let (pixels, info) = process::run(command, MAX_OUTPUT)?;
+    from_streams(std::str::from_utf8(&info).ok()?, pixels)
 }
 
 fn from_streams(info: &str, pixels: Vec<u8>) -> Option<Media> {

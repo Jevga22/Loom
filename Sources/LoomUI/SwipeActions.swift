@@ -150,7 +150,7 @@ final class LoomSwipeButton {
     }
 
     static func titleImage(_ text: String, font: LoomFont, color: CGColor, scale: CGFloat) -> (CGImage?, CGSize) {
-        LoomLineRaster.image(LoomCoreTextBackend.line(text, font: font, ink: color), scale: scale) { LoomBitmap.rowBytes($0) }
+        LoomDrawnLine(LoomCoreTextBackend.line(text, font: font, ink: color)).image(scale: scale)
     }
 }
 

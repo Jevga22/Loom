@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod process;
+mod sound;
 mod video;
+
+pub use sound::{SOUND_RATE, decode_sound};
 
 use flate2::read::GzDecoder;
 use image::{

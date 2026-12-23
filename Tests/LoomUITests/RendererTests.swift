@@ -803,3 +803,44 @@ final class DrawnTextBoxTests: XCTestCase {
         }
     }
 }
+
+final class ExtremeNumberTests: XCTestCase {
+    private static let fields = """
+    alpha amount angle at begin birthRate blur bounce brightness cap clearance cornerRadius damping delay duration edge end enter first from gap grow head height hold \
+    intensity keep length lifetime limit line lineWidth margin mass max maxAngle min mode offset opacity origin overlap padding peak period perspective phase progress \
+    radius reach repeat response rotation sampleAt samples saturation scale seenWidth size spacing speed spring springDuration start stiffness step strength stroke \
+    target threshold tick tintAlpha to top travel turns unseen upload value velocity width x xAcceleration y yAcceleration z
+    """.split(separator: " ").map(String.init)
+
+    private static let words: [String: Value] = [
+        "axis": "x", "color": "accent", "colors": ["accent", "red"], "curve": "linear", "fill": "accent", "image": "plus", "shape": "circle", "text": "abc", "type": "linear"
+    ]
+
+    func testNoNumberInAnyPropertyStopsTheRenderer() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let handled: Set<PropKey> = [.onTap, .onChange, .binding, .condition, .items, .key, .onMenu, .onLink, .onDrag, .onMove, .onLongPress, .onAccessibilityAction, .onReveal, .onSwipe, .onHover, .onRemove, .onScrub, .onDrop, .onDropHover, .onPage]
+        let numbers: [Double] = [.nan, .infinity, -1e300, 1e300]
+        for key in PropKey.allCases where !handled.contains(key) {
+            for kind in [NodeKind.vstack, .text, .rect, .slider, .waveform] {
+                autoreleasepool {
+                    let fixed: [Prop] = [Prop(.width, .constant(80)), Prop(.height, .constant(40)), Prop(.background, .constant("accent")), Prop(.text, .constant("abc")), Prop(.peaks, .constant([0.2, 1, 0.5]))]
+                    let node = Node(kind: kind, props: fixed.filter { $0.key != key } + [Prop(key, .expr(0))], children: [1])
+                    let child = Node(kind: .rect, props: [Prop(.background, .constant("red"))])
+                    let document = Document(state: [StateSlot(name: "v", initial: .null)], exprs: [Expr(code: [.slot(0)])], nodes: [node, child])
+                    let view = LoomView(document: document, frame: NSRect(x: 0, y: 0, width: 200, height: 120))
+                    window.contentView = view
+                    for number in numbers {
+                        let record = Value.record(LoomRecord(Dictionary(uniqueKeysWithValues: Self.fields.map { ($0, Value.double(number)) }).merging(Self.words) { $1 }))
+                        for value in [Value.double(number), [.double(number), .double(number), .double(number), .double(number)], record] {
+                            view.runtime.set("v", value)
+                            view.updateNow()
+                            CATransaction.flush()
+                        }
+                    }
+                }
+            }
+        }
+        window.contentView = nil
+    }
+}

@@ -49,6 +49,8 @@ mod protection;
 mod scroll;
 mod shader;
 mod shield;
+#[cfg(target_os = "linux")]
+mod sound_player;
 #[cfg(target_os = "windows")]
 mod sounds;
 mod stage;

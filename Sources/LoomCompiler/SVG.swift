@@ -376,6 +376,8 @@ struct SVGBuilder {
 
     var gradientIndex: [PaintKey: Int32] = [:]
     var clipIndex: [PaintKey: Int32] = [:]
+    var outerClips: [Int32: [Int32]] = [:]
+    var innerClips: [(reference: String, transform: CGAffineTransform)] = []
     var expanding: Set<ObjectIdentifier> = []
     var useDepth = 0
     var boxClipDepth = 0
@@ -1006,41 +1008,54 @@ struct SVGBuilder {
         if SVGBuilder.ignoredSilently.contains(e.name) { return }
         if let message = SVGBuilder.unsupported[e.name] { warn(message); return }
         try spendVisit()
-        let p = props(e)
+        var p = props(e)
         scanUnsafe(e.attrs)
         if p["display"]?.trimmingCharacters(in: .whitespaces).lowercased() == "none" { return }
         let style = inherit(parentStyle, p)
-        let local = transform(p).concatenating(extra)
+        var local = transform(p).concatenating(extra), pending = pending
         let opacity = SVGBuilder.fraction(p["opacity"] ?? "1") ?? 1
-        let clip = try clipReference(p["clip-path"])
-        let clipsToBox = clip >= 0 && !c.clips[Int(clip)].userSpace
+        let clip = try clipReference(p["clip-path"]), outer = outerClips[clip] ?? []
+        let clipsToBox = (outer + [clip]).contains { $0 >= 0 && !c.clips[Int($0)].userSpace }
         if clipsToBox { boxClipDepth += 1 }
         defer { if clipsToBox { boxClipDepth -= 1 } }
+        let parentViewport = viewport
+        defer { viewport = parentViewport }
+        if e.name == "svg", !isRoot {
+            guard let fit = nestedViewport(e, p) else { return }
+            local = fit.concatenating(local)
+        } else if e.name == "use", !outer.isEmpty {
+            local = usePlacement(p).concatenating(local)
+            (p["x"], p["y"]) = (nil, nil)
+        }
+        var groups: [Int] = []
+        defer { groups.reversed().forEach { closeGroup($0) } }
+        for clip in outer {
+            try spend()
+            var n = VectorNode()
+            n.group = true
+            n.transform = addTransform(local.concatenating(pending))
+            n.clip = clip
+            groups.append(c.nodes.count)
+            c.nodes.append(n)
+            (local, pending) = (.identity, .identity)
+        }
         switch e.name {
         case "g", "svg", "a", "switch":
             if e.name == "a" { warn("links are not followed; <a> draws as a group") }
-            let outer = viewport
-            defer { viewport = outer }
-            var inner = local
-            if e.name == "svg", !isRoot {
-                guard let fit = nestedViewport(e, p) else { return }
-                inner = fit.concatenating(local)
-            }
             let children = e.name == "switch" ? SVGBuilder.switchChoice(e) : e.children
             if opacity < 1 || clip >= 0 {
                 try spend()
                 let index = c.nodes.count
                 var n = VectorNode()
                 n.group = true
-                n.transform = addTransform(inner.concatenating(pending))
+                n.transform = addTransform(local.concatenating(pending))
                 n.opacity = opacity
                 n.clip = clip
                 c.nodes.append(n)
                 for child in children { try element(child, style: style, pending: .identity) }
-                c.nodes[index].end = Int32(c.nodes.count)
-                if c.nodes.count == index + 1 { c.nodes.removeLast() }
+                closeGroup(index)
             } else {
-                let t = inner.concatenating(pending)
+                let t = local.concatenating(pending)
                 for child in children { try element(child, style: style, pending: t) }
             }
         case "use":
@@ -1087,6 +1102,11 @@ struct SVGBuilder {
         default:
             if !e.name.contains(":") { warn("<\(e.name)> is not supported and is ignored") }
         }
+    }
+
+    mutating func closeGroup(_ index: Int) {
+        c.nodes[index].end = Int32(c.nodes.count)
+        if c.nodes.count == index + 1 { c.nodes.removeLast() }
     }
 
     mutating func appendStrokeFirst(_ shape: VectorNode) throws {
@@ -1160,9 +1180,7 @@ struct SVGBuilder {
         expanding.insert(id)
         useDepth += 1
         defer { expanding.remove(id); useDepth -= 1 }
-        let x = p["x"].flatMap { length($0, axis: 0) } ?? 0
-        let y = p["y"].flatMap { length($0, axis: 1) } ?? 0
-        let placement = CGAffineTransform(translationX: CGFloat(x), y: CGFloat(y)).concatenating(local)
+        let placement = usePlacement(p).concatenating(local)
         var content = CGAffineTransform.identity
         let g = XMLElement(name: "g", attrs: [:])
         let outer = viewport
@@ -1204,6 +1222,10 @@ struct SVGBuilder {
         } else {
             try element(shown, style: style, pending: pending, extra: content.concatenating(placement))
         }
+    }
+
+    func usePlacement(_ p: [String: String]) -> CGAffineTransform {
+        CGAffineTransform(translationX: CGFloat(p["x"].flatMap { length($0, axis: 0) } ?? 0), y: CGFloat(p["y"].flatMap { length($0, axis: 1) } ?? 0))
     }
 
     mutating func resolve(_ paint: SVGPaint, current: UInt32?) throws -> VectorPaint {
@@ -1310,12 +1332,18 @@ struct SVGBuilder {
         guard ref.hasPrefix("#") else { warn("external references are ignored"); return -1 }
         guard let target = ids[String(ref.dropFirst())], target.name == "clipPath" else { return -1 }
         let userSpace = target.attrs["clipPathUnits"] != "objectBoundingBox"
-        let key = paintKey(target, userSpace: userSpace)
+        let key = paintKey(target, userSpace: userSpace), id = ObjectIdentifier(target)
         if let i = clipIndex[key] { return i }
-        guard c.clips.count < limits.maxClips else { throw SVGError(message: "more than \(limits.maxClips) clip paths") }
+        guard !expanding.contains(id) else { warn("a clip-path cycle is ignored"); return -1 }
+        expanding.insert(id)
+        let siblings = innerClips
+        innerClips = []
+        defer { expanding.remove(id); innerClips = siblings }
+        let own = transform(target.attrs)
+        var around = try clips(props(target)["clip-path"], moved: own)
         var k = VectorClip()
         k.userSpace = userSpace
-        k.transform = addTransform(transform(target.attrs))
+        k.transform = addTransform(own)
         k.start = Int32(c.clipNodes.count)
         let base = inheritedStyle(target)
         let outer = viewport
@@ -1323,10 +1351,33 @@ struct SVGBuilder {
         if !userSpace { viewport = CGSize(width: 1, height: 1) }
         try clipShapes(target.children, style: base, pending: .identity, depth: 0)
         k.end = Int32(c.clipNodes.count)
-        c.clips.append(k)
-        let index = Int32(c.clips.count - 1)
+        if k.end - k.start == 1 {
+            for inner in innerClips { around += try clips(inner.reference, moved: inner.transform.concatenating(own), userSpace: userSpace) }
+        } else if !innerClips.isEmpty {
+            warn("clip-path on one of several shapes in a clipPath is ignored")
+        }
+        let index = try addClip(k)
         clipIndex[key] = index
+        outerClips[index] = around
         return index
+    }
+
+    mutating func addClip(_ clip: VectorClip) throws -> Int32 {
+        guard c.clips.count < limits.maxClips else { throw SVGError(message: "more than \(limits.maxClips) clip paths") }
+        c.clips.append(clip)
+        return Int32(c.clips.count - 1)
+    }
+
+    mutating func clips(_ reference: String?, moved transform: CGAffineTransform, userSpace: Bool = true) throws -> [Int32] {
+        let index = try clipReference(reference)
+        guard index >= 0 else { return [] }
+        return try ((outerClips[index] ?? []) + [index]).map { index in
+            var clip = c.clips[Int(index)]
+            guard clip.userSpace, !transform.isIdentity || !userSpace else { return index }
+            clip.userSpace = userSpace
+            clip.transform = addTransform(c.transform(clip.transform).concatenating(transform))
+            return try addClip(clip)
+        }
     }
 
     mutating func clipShapes(_ list: [XMLElement], style: SVGStyle, pending: CGAffineTransform, depth: Int) throws {
@@ -1353,6 +1404,7 @@ struct SVGBuilder {
                 n.evenOdd = s.clipEvenOdd
                 n.stroke = .none
                 c.clipNodes.append(n)
+                if let reference = p["clip-path"], reference.lowercased().contains("url(") { innerClips.append((reference, t)) }
             case "use":
                 guard let href = e.attrs["href"] ?? e.attrs["xlink:href"], href.hasPrefix("#"), let target = ids[String(href.dropFirst())] else { continue }
                 let id = ObjectIdentifier(target)
@@ -1361,8 +1413,9 @@ struct SVGBuilder {
                 expanding.insert(id)
                 useDepth += 1
                 defer { expanding.remove(id); useDepth -= 1 }
-                let x = p["x"].flatMap { length($0, axis: 0) } ?? 0, y = p["y"].flatMap { length($0, axis: 1) } ?? 0
-                try clipShapes([target], style: s, pending: CGAffineTransform(translationX: CGFloat(x), y: CGFloat(y)).concatenating(t), depth: depth + 1)
+                let placed = usePlacement(p).concatenating(t)
+                if let reference = p["clip-path"], reference.lowercased().contains("url(") { innerClips.append((reference, placed)) }
+                try clipShapes([target], style: s, pending: placed, depth: depth + 1)
             case "g":
                 try clipShapes(e.children, style: s, pending: t, depth: depth + 1)
             case "text":
