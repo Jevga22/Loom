@@ -411,11 +411,6 @@ fn rasterize(system: &WindowTextSystem, label: Label, scratch: &mut LabelScratch
     mask
 }
 
-pub fn reset() {
-    MASK.set(Vec::new());
-    crate::glass::reset();
-}
-
 #[ffi_export]
 pub fn loom_label_mask(
     text: char_p::Ref<'_>,
@@ -536,7 +531,7 @@ mod tests {
         surface::opened();
         surface::opened();
         let image = Rc::downgrade(&crate::glass::tests::cached_image());
-        MASK.set(vec![7, 9]);
+        SCRATCH.with_borrow_mut(|scratch| scratch.mask = vec![7, 9]);
         let mut pixels = [0; 2];
         surface::closed();
         assert!(image.upgrade().is_some());

@@ -248,6 +248,12 @@ public extension WindowColorSpace {
 
 public typealias UIImage = NSImage
 
+public extension LoomImageTransform {
+    static func undoOrientation(_ orientation: CGImagePropertyOrientation, of image: CGImage) -> CGImage? {
+        undoOrientation(rawValue: orientation.rawValue, of: image)
+    }
+}
+
 public extension NSImage {
     var _cgImage: CGImage? {
         cgImage(forProposedRect: nil, context: nil, hints: nil)

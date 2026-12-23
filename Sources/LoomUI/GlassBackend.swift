@@ -3,6 +3,8 @@ import Metal
 import LoomCore
 import LoomGeometry
 
+typealias LoomGlassSurface = IOSurface
+
 public enum LoomGlassSetup {
     public static var isEnabled: Bool {
         get { LoomMetalGlass.enabled }

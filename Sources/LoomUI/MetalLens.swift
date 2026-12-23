@@ -11,7 +11,7 @@ final class LoomMetalLens {
     let pill = LoomLensLayers.plain()
     let output = LoomMetalGlassLayer()
     private var link: LoomFrameLink?
-    private var surfaces: [IOSurface] = []
+    private var surfaces: [LoomGlassSurface] = []
     private var next = 0
     private(set) var inFlight = 0
     private var x = MetalGlassSpringValue(0), y = MetalGlassSpringValue(0), w = MetalGlassSpringValue(0), h = MetalGlassSpringValue(0)

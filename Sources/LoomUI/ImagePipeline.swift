@@ -355,8 +355,8 @@ public final class LoomImagePipeline: LoomImageSource {
 }
 
 extension LoomImageTransform {
-    public static func undoOrientation(_ orientation: CGImagePropertyOrientation, of image: CGImage) -> CGImage? {
-        let t = inverseOrientationTransform(rawValue: orientation.rawValue, width: Double(image.width), height: Double(image.height))
+    public static func undoOrientation(rawValue: UInt32, of image: CGImage) -> CGImage? {
+        let t = inverseOrientationTransform(rawValue: rawValue, width: Double(image.width), height: Double(image.height))
         let transform = CGAffineTransform(
             a: CGFloat(t.a), b: CGFloat(t.b),
             c: CGFloat(t.c), d: CGFloat(t.d),
