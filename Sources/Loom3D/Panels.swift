@@ -283,3 +283,72 @@ extension LoomScenePlugin {
         return out
     }
 }
+
+struct GlyphFace3D {
+    let font: CTFont
+
+    init(font: CTFont) { self.font = font }
+
+    init(size: CGFloat, weight: LoomFontWeight, legacyBold: Bool) {
+        if #available(macOS 10.15, *) {
+            font = LoomFont.monospacedSystemFont(ofSize: size, weight: weight)
+        } else {
+            font = CTFontCreateWithName((legacyBold ? "Menlo-Bold" : "Menlo-Regular") as CFString, size, nil)
+        }
+    }
+
+    private var lineHeight: CGFloat { CTFontGetAscent(font) + CTFontGetDescent(font) }
+
+    private func advance(_ glyph: CGGlyph) -> CGFloat {
+        var advance: [CGSize] = [.zero]
+        CTFontGetAdvancesForGlyphs(font, .horizontal, [glyph], &advance, 1)
+        return advance[0].width
+    }
+
+    private func glyph(_ units: [UInt16]) -> CGGlyph? {
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        guard CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count), glyphs[0] != 0 else { return nil }
+        return glyphs[0]
+    }
+
+    func size(fittingWidth width: CGFloat, height: CGFloat) -> CGFloat {
+        let size = CTFontGetSize(font)
+        var probe: [CGGlyph] = [0]
+        _ = CTFontGetGlyphsForCharacters(font, Array("M".utf16), &probe, 1)
+        return max(1, min(width / max(0.4, advance(probe[0]) / size), height / max(0.8, lineHeight / size)))
+    }
+
+    func baseline(height: CGFloat) -> CGFloat {
+        ((height - CTFontGetAscent(font) - CTFontGetDescent(font)) / 2 + CTFontGetDescent(font)).rounded()
+    }
+
+    func contains(_ character: Character) -> Bool {
+        let units = Array(String(character).utf16)
+        guard units.count == 1 else { return false }
+        return character == " " || glyph(units) != nil
+    }
+
+    private func fallback(for text: String) -> GlyphFace3D? {
+        let text = text as CFString
+        let font = CTFontCreateForString(self.font, text, CFRange(location: 0, length: CFStringGetLength(text)))
+        if CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs) { return nil }
+        let name = CTFontCopyPostScriptName(font) as String
+        return name.contains("Emoji") || name == "LastResort" ? nil : GlyphFace3D(font: font)
+    }
+
+    func draw(_ character: Character, in slot: CGRect, baseline: CGFloat, maxWidth: CGFloat? = nil, fallback usesFallback: Bool = false, context: CGContext) {
+        let text = String(character), units = Array(text.utf16)
+        var face = self, found = glyph(units)
+        if found == nil, usesFallback, let other = fallback(for: text) {
+            face = other
+            found = other.glyph(units)
+        }
+        guard let glyph = found else { return }
+        var width = face.advance(glyph)
+        if let maxWidth, width > maxWidth, width > 0 {
+            face = GlyphFace3D(font: CTFontCreateCopyWithAttributes(face.font, CTFontGetSize(face.font) * (maxWidth / width), nil, nil))
+            width = face.advance(glyph)
+        }
+        CTFontDrawGlyphs(face.font, [glyph], [CGPoint(x: slot.minX + (slot.width - width) / 2, y: baseline)], 1, context)
+    }
+}
