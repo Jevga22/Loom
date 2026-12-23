@@ -227,7 +227,7 @@ struct Access {
             if !node.value.isEmpty { node.help = node.value }
             node.value = s.text
         case .chart, .chartPreview, .chartLegend:
-            let chart = ChartState.of(e).accessibility(e.kind)
+            let chart = ChartAccessibility(e)
             if node.label.isEmpty { node.label = chart.label }
             if node.value.isEmpty { node.value = chart.value }
         default:

@@ -1,10 +1,10 @@
 import LoomCore
 
 extension Element {
-    var defaultHoverFeedback: Bool { LoomView.buttonHoverFallback && defaultFeedback }
+    var defaultHoverFeedback: Bool { LoomButtonStatePlan.defaultHoverFeedback(hoverFallback: LoomView.buttonHoverFallback, defaultFeedback: defaultFeedback) }
 
     var defaultFeedback: Bool {
-        LoomView.buttonFeedback && !style.disabled && (kind == .button || (style.onTap != nil && style.accessibilityRole == "button"))
+        LoomButtonStatePlan.defaultFeedback(enabled: LoomView.buttonFeedback, disabled: style.disabled, isButton: kind == .button, hasOnTap: style.onTap != nil, role: style.accessibilityRole)
     }
 }
 
@@ -12,14 +12,14 @@ extension Renderer {
     func stateBackground(_ e: Element, pressed on: Bool, hovered: Bool) -> CGColor? {
         if on, let press = e.style.pressColor { return theme.color(press, default: "highlight") }
         if hovered, !e.style.disabled, let hover = e.style.hoverColor ?? (e.defaultHoverFeedback && e.style.pressColor == nil ? .token("highlight") : nil), let c = theme.colorOrNil(hover) { return c }
-        if e.kind == .slider || e.kind == .progress || e.kind == .stepSlider { return nil }
+        if LoomButtonStatePlan.skipsBackgroundForControl(isSlider: e.kind == .slider, isProgress: e.kind == .progress, isStepSlider: e.kind == .stepSlider) { return nil }
         return theme.colorOrNil(e.style.background) ?? (e.renderObject as? LoomLayer)?.groupBackground
     }
 
     static func stateTarget(_ e: Element) -> Element? {
         var p: Element? = e
         while let x = p {
-            if x.kind == .button || x.style.onTap != nil { return x }
+            if LoomButtonStatePlan.isInteractiveTarget(isButton: x.kind == .button, hasOnTap: x.style.onTap != nil) { return x }
             p = x.parent
         }
         return nil
@@ -42,7 +42,7 @@ extension Renderer {
     }
 
     func prepareState(_ l: LoomLayer, _ e: Element) {
-        guard e.style.hasStateContent || l.hasState else { return }
+        guard LoomButtonStatePlan.shouldPrepareState(hasStateContent: e.style.hasStateContent, layerHasState: l.hasState) else { return }
         let state = stateContent(e)
         if let i = l as? ImageLayer {
             i.stateImage = state.image

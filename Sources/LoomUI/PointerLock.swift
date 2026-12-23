@@ -58,8 +58,11 @@ extension LoomView {
         captureHintPill = pill
         let ink = theme.color(nil, default: "background"), fill = theme.color(nil, default: "text")
         let caption = LoomCoreTextBackend.Label(text, font: LoomFont.systemFont(ofSize: 12, weight: .medium), color: ink)
-        pill.show(text, ink: ink, size: caption.size, in: root, placedIn: content, width: bounds.width, top: max(0, visibleRect.minY),
-                  scale: window?.backingScaleFactor ?? 2, fill: fill.copy(alpha: 0.86) ?? fill) { caption.draw(at: .zero) }
+        let plan = LoomCaptureHintPlan(text: caption.size, width: bounds.width, top: max(0, visibleRect.minY))
+        pill.show(text, ink: ink, frame: plan.frame, label: plan.label, in: root, placedIn: content,
+                  scale: window?.backingScaleFactor ?? 2, fill: fill.copy(alpha: 0.86) ?? fill) { context in
+            _ = LoomContextInk.drawing(in: context, flipped: false) { caption.draw(at: .zero) }
+        }
     }
 
     public var inputCaptureHintShown: Bool { captureHintPill?.isShown == true }

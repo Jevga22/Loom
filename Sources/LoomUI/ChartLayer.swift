@@ -419,7 +419,7 @@ final class ChartLayer: LoomLayer {
     }
 
     private func renderNow() {
-        guard bounds.width > 1 && bounds.height > 1 else { return }
+        guard ChartPresentationLayout.canRender(bounds: bounds) else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -443,16 +443,16 @@ final class ChartLayer: LoomLayer {
         overlayLayer?.isHidden = false
 
         let pr = plotRect()
-        if axisScaleHeight != pr.height { syncTargets(animate: false) }
-        headerLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: ChartHeaderLayout.height)
+        if ChartPresentationLayout.needsAxisResync(axisScaleHeight: axisScaleHeight, plotHeight: pr.height) { syncTargets(animate: false) }
+        headerLayer.frame = ChartPresentationLayout.headerFrame(bounds: bounds, headerHeight: ChartHeaderLayout.height)
         axesLayer.frame = bounds
-        let plotClip = pr.insetBy(dx: -ChartHoverState.sideInset, dy: -1)
-        plotLayer.frame = plotClip
-        plotLayer.bounds.origin = CGPoint(x: -ChartHoverState.sideInset, y: -1)
+        let plotClip = ChartPresentationLayout.plotClip(plotRect: pr, sideInset: ChartHoverState.sideInset)
+        plotLayer.frame = plotClip.frame
+        plotLayer.bounds.origin = plotClip.boundsOrigin
         overlayLayer?.frame = pr
 
         renderPlot(plotRect: pr)
-        if !plotState.isRenderingCurrentEpoch {
+        if ChartPresentationLayout.shouldRenderChrome(isRenderingCurrentEpoch: plotState.isRenderingCurrentEpoch) {
             renderChrome(plotRect: pr, viewport: viewport)
         }
         hasRenderedOnce = true
@@ -481,9 +481,7 @@ final class ChartLayer: LoomLayer {
         if let rendered = ChartTextCache.label(options.error, size: 13, weight: .regular, color: palette.secondary, scale: scale, space: rasterSpace) {
             layer.contents = rendered.image
             layer.contentsScale = scale
-            let w = min(bounds.width - 32, rendered.size.width)
-            let h = rendered.size.height
-            layer.frame = CGRect(x: floor((bounds.width - w) * 0.5), y: floor((bounds.height - h) * 0.5), width: w, height: h)
+            layer.frame = ChartPresentationLayout.errorLabelFrame(bounds: bounds, labelSize: rendered.size)
         }
     }
 
@@ -505,7 +503,8 @@ final class ChartLayer: LoomLayer {
         skel.isHidden = false
         skel.frame = bounds
         skel.contentsScale = max(1, contentsScale)
-        skel.configure(seriesCount: max(1, options.skeletonSeries), palette: palette, animated: options.animated && !ChartLayer.reduceMotion())
+        skel.configure(seriesCount: ChartPresentationLayout.skeletonSeriesCount(options.skeletonSeries), palette: palette,
+                       animated: ChartPresentationLayout.skeletonAnimated(optionsAnimated: options.animated, reduceMotion: ChartLayer.reduceMotion()))
     }
 
     private func renderHeaderTitle(range: ClosedRange<Double>, scale: CGFloat) {
@@ -1095,22 +1094,22 @@ final class ChartSkeletonLayer: CALayer {
             path.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
         }
         maskShape.path = path
-        maskShape.fillColor = LoomTheme.rgb(0xFFFFFF)
+        maskShape.fillColor = LoomTheme.rgb(ChartSkeletonShimmerSpec.maskFillRGB)
 
-        shimmer.removeAnimation(forKey: "chartShimmer")
+        shimmer.removeAnimation(forKey: ChartSkeletonShimmerSpec.animationKey)
         if animated {
             let anim = CABasicAnimation(keyPath: "locations")
-            anim.fromValue = [-1.0, -0.5, 0.0]
-            anim.toValue = [1.0, 1.5, 2.0]
-            anim.duration = 1.35
+            anim.fromValue = ChartSkeletonShimmerSpec.fromLocations
+            anim.toValue = ChartSkeletonShimmerSpec.toLocations
+            anim.duration = ChartSkeletonShimmerSpec.duration
             anim.repeatCount = .infinity
-            shimmer.add(anim, forKey: "chartShimmer")
+            shimmer.add(anim, forKey: ChartSkeletonShimmerSpec.animationKey)
         }
     }
 
     func stop() {
         lastKey = nil
-        shimmer.removeAnimation(forKey: "chartShimmer")
+        shimmer.removeAnimation(forKey: ChartSkeletonShimmerSpec.animationKey)
     }
 }
 

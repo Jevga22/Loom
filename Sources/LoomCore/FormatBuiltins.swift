@@ -197,7 +197,7 @@ public enum LoomLocaleFormatters {
     }
 
     static func compactNumber(_ value: Int64, locale: Locale) -> String? {
-        if value < 1000 { return "\(value)" }
+        if value.magnitude < 1000 { return "\(value)" }
         return compactNumber(value, iteration: 0).map { $0.replacingOccurrences(of: ".", with: locale.decimalSeparator ?? ".") }
     }
 
@@ -205,7 +205,7 @@ public enum LoomLocaleFormatters {
         let suffixes = ["K", "M", "B", "T"]
         guard iteration < suffixes.count else { return nil }
         let scaled = Double(value / 100) / 10.0
-        guard scaled < 1000 else { return compactNumber(Int64(scaled), iteration: iteration + 1) }
+        guard scaled.magnitude < 1000 else { return compactNumber(Int64(scaled), iteration: iteration + 1) }
         if scaled == 1 { return "\(Int(scaled))\(suffixes[iteration])" }
         var result = "\(scaled * 10 / 10)"
         if result.hasSuffix(".0") { result = String(result.prefix(result.count - 2)) }

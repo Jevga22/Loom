@@ -44,14 +44,18 @@ final class LoomViewPointerHost: LoomPointerTransformHost {
     func apply(_ binding: LoomPointerBinding, throttled: Bool) {
         guard let layer = binding.layer, let element = layer.owner else { return }
         view?.renderer.applyTransform(element, layer, element.style)
-        if binding.spec.hidesWithoutShift {
-            let opacity: Float = binding.shiftVisible ? Float(element.style.opacity) : 0
-            if layer.opacity != opacity { layer.opacity = opacity }
+        if let opacity = LoomPointerTransformsPlan.targetOpacity(
+            hidesWithoutShift: binding.spec.hidesWithoutShift,
+            shiftVisible: binding.shiftVisible,
+            styleOpacity: Float(element.style.opacity),
+            currentOpacity: layer.opacity
+        ) {
+            layer.opacity = opacity
         }
         if let index = binding.shaderArgument, let shader = layer.shader, binding.shaderDue(throttled: throttled) {
             shader.setPointerArgument(index, binding.argument)
         }
-        if let color = binding.color, layer.shader == nil, layer.backgroundColor != color {
+        if let color = binding.color, LoomPointerTransformsPlan.shouldReplaceBackgroundColor(hasColor: true, hasShader: layer.shader != nil, colorsEqual: layer.backgroundColor == color) {
             layer.backgroundColor = color
         }
     }
@@ -77,11 +81,11 @@ extension Renderer {
         let previous = layer.surface?.pointer
         guard let reference = LoomPointerTransformSpec.reference(in: spec, from: element) else {
             unbindPointer(layer)
-            if previous?.hasColors == true { layer.backgroundColor = theme.colorOrNil(element.style.background) }
+            if LoomPointerTransformsPlan.shouldRestoreBackground(hadColors: previous?.hasColors == true) { layer.backgroundColor = theme.colorOrNil(element.style.background) }
             applyTransform(element, layer, element.style)
             return
         }
-        if let binding = previous, binding.specification == spec, binding.reference === reference {
+        if let binding = previous, LoomPointerTransformsPlan.shouldReuseBinding(sameSpecification: binding.specification == spec, sameReference: binding.reference === reference) {
             pointerTransforms?.update(binding, controls)
             return
         }
@@ -101,7 +105,7 @@ extension Renderer {
     }
 
     private func pointerColors(_ spec: Value) -> [LoomColor] {
-        guard case let .list(items)? = LoomSurfaceValues.field(spec, "colors"), !items.isEmpty, items.count <= 4096 else { return [] }
+        guard case let .list(items)? = LoomSurfaceValues.field(spec, "colors"), LoomPointerTransformsPlan.validColorListCount(items.count) else { return [] }
         var colors: [LoomColor] = []
         colors.reserveCapacity(items.count)
         for item in items {

@@ -7,15 +7,21 @@ enum ChartStep {
     case series(Int)
 }
 
-extension ChartState {
-    func accessibility(_ kind: NodeKind) -> ChartAccessibility {
-        switch kind {
-        case .chartPreview: return ChartAccessibility(range: range)
-        case .chartLegend: return ChartAccessibility(series: data.series, visible: mask)
-        default: return ChartAccessibility(options: options, type: shownType, seriesCount: data.series.count)
+extension ChartAccessibility {
+    init(_ e: Element) {
+        switch e.kind {
+        case .chartPreview: self.init(range: ChartState.of(e).range)
+        case .chartLegend:
+            let legend = ChartLegend.of(e).state
+            self.init(series: legend.series, visible: legend.visibleMask)
+        default:
+            let chart = ChartState.of(e)
+            self.init(options: chart.options, type: chart.shownType, seriesCount: chart.data.series.count)
         }
     }
+}
 
+extension ChartState {
     func range(after step: ChartStep) -> ClosedRange<Double>? {
         switch step {
         case let .period(period): return period.range(from: range, minRange: options.minRange)
@@ -38,7 +44,7 @@ extension Screen {
         case .chartPreview where ChartState.of(e).zoom != nil:
             return [(localized("VoiceOver.Common.Previous", "Previous"), .page(-1)), (localized("VoiceOver.Common.Next", "Next"), .page(1))]
         case .chartPreview: return ChartAccessibility.Period.allCases.map { ($0.name, .period($0)) }
-        case .chartLegend: return ChartState.of(e).data.series.enumerated().map { ($0.element.name, .series($0.offset)) }
+        case .chartLegend: return ChartLegend.of(e).state.series.enumerated().map { ($0.element.name, .series($0.offset)) }
         default: return []
         }
     }

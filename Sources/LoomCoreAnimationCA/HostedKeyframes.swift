@@ -1,5 +1,6 @@
 import AppKit
 import LoomCore
+import LoomCoreAnimation
 
 public enum LoomHostedKeyframes {
     public static let tracks: [String] = ["x", "y", "width", "height", "cornerRadius", "opacity", "strokeEnd"]
@@ -181,5 +182,195 @@ public extension LoomHostedKeyframes {
         }
         if let offset = spec["offset"]?.asDouble, offset.isFinite { animation.timeOffset = offset }
         layer.add(animation, forKey: key)
+    }
+}
+
+public extension LoomModifierFlags {
+    init(_ flags: NSEvent.ModifierFlags) { self.init(rawValue: flags.rawValue) }
+}
+
+public extension LoomEventPhase {
+    init(_ phase: NSEvent.Phase) { self.init(rawValue: phase.rawValue) }
+}
+
+public extension LoomEventKind {
+    private var policyCode: Int {
+        switch self {
+        case .primaryDown: return 0
+        case .primaryDragged: return 1
+        case .primaryUp: return 2
+        case .secondaryDown: return 3
+        case .secondaryDragged: return 4
+        case .secondaryUp: return 5
+        case .otherDown: return 6
+        case .otherDragged: return 7
+        case .otherUp: return 8
+        case .moved: return 9
+        case .entered: return 10
+        case .exited: return 11
+        case .scroll: return 12
+        case .magnify: return 13
+        case .smartMagnify: return 14
+        case .rotate: return 15
+        case .swipe: return 16
+        case .keyDown: return 17
+        case .keyUp: return 18
+        case .modifiersChanged: return 19
+        case .other: return 20
+        }
+    }
+
+    init(_ type: NSEvent.EventType) {
+        switch LoomInputEventsPolicy.kindCode(rawValue: Int(type.rawValue)) {
+        case 0: self = .primaryDown
+        case 1: self = .primaryDragged
+        case 2: self = .primaryUp
+        case 3: self = .secondaryDown
+        case 4: self = .secondaryDragged
+        case 5: self = .secondaryUp
+        case 6: self = .otherDown
+        case 7: self = .otherDragged
+        case 8: self = .otherUp
+        case 9: self = .moved
+        case 10: self = .entered
+        case 11: self = .exited
+        case 12: self = .scroll
+        case 13: self = .magnify
+        case 14: self = .smartMagnify
+        case 15: self = .rotate
+        case 16: self = .swipe
+        case 17: self = .keyDown
+        case 18: self = .keyUp
+        case 19: self = .modifiersChanged
+        default: self = .other
+        }
+    }
+
+    static func mask(_ wanted: Set<LoomEventKind>) -> NSEvent.EventTypeMask {
+        let codes = Set(wanted.map(\.policyCode))
+        return LoomInputEventsPolicy.eventTypes(for: codes).reduce(into: NSEvent.EventTypeMask()) {
+            if let type = NSEvent.EventType(rawValue: UInt($1)) { $0.insert(NSEvent.EventTypeMask(type: type)) }
+        }
+    }
+}
+
+extension NSEvent: LoomInputEvent {
+    public var eventKind: LoomEventKind { LoomEventKind(type) }
+    public var eventWindow: LoomHostWindow? { window }
+    public var eventPhase: LoomEventPhase { LoomEventPhase(phase) }
+    public var eventMomentum: LoomEventPhase { LoomEventPhase(momentumPhase) }
+    public var eventModifiers: LoomModifierFlags { LoomModifierFlags(modifierFlags) }
+
+    public var rawScrollDelta: (x: Double, y: Double, count: Int) {
+        guard let source = cgEvent else { return (Double(scrollingDeltaX), Double(scrollingDeltaY), 0) }
+        return LoomInputEventsPolicy.rawScrollDelta(axis2: source.getIntegerValueField(.scrollWheelEventPointDeltaAxis2), axis1: source.getIntegerValueField(.scrollWheelEventPointDeltaAxis1), count: source.getIntegerValueField(.scrollWheelEventScrollCount), fallbackX: Double(scrollingDeltaX), fallbackY: Double(scrollingDeltaY))
+    }
+}
+
+private final class EventMonitor: LoomEventMonitor {
+    private var token: Any?
+
+    init(_ token: Any?) { self.token = token }
+
+    func cancel() {
+        guard let token else { return }
+        self.token = nil
+        NSEvent.removeMonitor(token)
+    }
+
+    deinit { cancel() }
+}
+
+private final class NotificationMonitor: LoomEventMonitor {
+    private let center: NotificationCenter
+    private var tokens: [NSObjectProtocol] = []
+    private var restore: (() -> Void)?
+
+    init(_ center: NotificationCenter = .default, restore: (() -> Void)? = nil) { (self.center, self.restore) = (center, restore) }
+
+    func observe(_ names: [Notification.Name], of object: AnyObject? = nil, on queue: OperationQueue? = nil, _ action: @escaping (Notification) -> Void) {
+        tokens += names.map { center.addObserver(forName: $0, object: object, queue: queue, using: action) }
+    }
+
+    func cancel() {
+        tokens.forEach(center.removeObserver)
+        tokens = []
+        restore?()
+        restore = nil
+    }
+
+    deinit { cancel() }
+}
+
+public extension LoomPointerCapture {
+    static let system = LoomPointerCapture(lock: {
+        NSCursor.hide()
+        _ = CGAssociateMouseAndMouseCursorPosition(0)
+    }, unlock: {
+        _ = CGAssociateMouseAndMouseCursorPosition(1)
+        NSCursor.unhide()
+    })
+}
+
+public struct LoomAppKitInput: LoomInputHost {
+    public init() {}
+
+    public var modifiers: LoomModifierFlags { LoomModifierFlags(NSEvent.modifierFlags) }
+
+    public var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    public var reducesTransparency: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
+
+    public func onAccessibilityChange(_ action: @escaping () -> Void) -> LoomEventMonitor {
+        let monitor = NotificationMonitor(NSWorkspace.shared.notificationCenter)
+        monitor.observe([NSWorkspace.accessibilityDisplayOptionsDidChangeNotification], on: .main) { _ in action() }
+        return monitor
+    }
+
+    public var isActive: Bool { NSApp?.isActive == true }
+    public var eventTime: TimeInterval { NSApp?.currentEvent?.timestamp ?? LoomHostClock.now }
+
+    public func hasModal(over window: LoomHostWindow) -> Bool {
+        (window as? NSWindow)?.attachedSheet != nil || NSApp?.modalWindow != nil
+    }
+
+    public func capturePointer(in window: LoomHostWindow, lost: @escaping () -> Void) -> LoomEventMonitor {
+        let window = window as? NSWindow, enablesMoves = window?.acceptsMouseMovedEvents == false
+        if enablesMoves { window?.acceptsMouseMovedEvents = true }
+        let monitor = NotificationMonitor { [weak window] in if LoomInputEventsPolicy.restoresMouseMovedEvents(wasDisabled: enablesMoves) { window?.acceptsMouseMovedEvents = false } }
+        monitor.observe([NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification, NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification],
+                        of: window, on: .main) { notification in
+            if LoomInputEventsPolicy.losesCapture(windowResignedKey: notification.name == NSWindow.didResignKeyNotification,
+                                                  sheetWillBegin: notification.name == NSWindow.willBeginSheetNotification,
+                                                  windowWillClose: notification.name == NSWindow.willCloseNotification,
+                                                  windowMiniaturized: notification.name == NSWindow.didMiniaturizeNotification,
+                                                  windowVisible: true, applicationResigned: false, applicationWillTerminate: false) { lost() }
+        }
+        monitor.observe([NSWindow.didChangeOcclusionStateNotification], of: window, on: .main) { [weak window] _ in
+            if LoomInputEventsPolicy.losesCapture(windowResignedKey: false, sheetWillBegin: false, windowWillClose: false,
+                                                  windowMiniaturized: false, windowVisible: window?.occlusionState.contains(.visible) == true,
+                                                  applicationResigned: false, applicationWillTerminate: false) { lost() }
+        }
+        monitor.observe([NSApplication.willResignActiveNotification, NSApplication.didResignActiveNotification, NSApplication.willTerminateNotification], on: .main) { notification in
+            if LoomInputEventsPolicy.losesCapture(windowResignedKey: false, sheetWillBegin: false, windowWillClose: false, windowMiniaturized: false,
+                                                  windowVisible: true, applicationResigned: notification.name == NSApplication.willResignActiveNotification || notification.name == NSApplication.didResignActiveNotification,
+                                                  applicationWillTerminate: notification.name == NSApplication.willTerminateNotification) { lost() }
+        }
+        return monitor
+    }
+
+    public func onDeactivation(_ action: @escaping () -> Void) -> LoomEventMonitor {
+        let monitor = NotificationMonitor()
+        monitor.observe([NSApplication.didResignActiveNotification]) { _ in action() }
+        return monitor
+    }
+
+    public func onKeyLoss(of window: LoomHostWindow, _ action: @escaping () -> Void) -> LoomEventMonitor {
+        let monitor = NotificationMonitor()
+        monitor.observe([NSWindow.didResignKeyNotification], of: window, on: .main) { _ in action() }
+        return monitor
+    }
+
+    public func monitor(_ kinds: Set<LoomEventKind>, _ consumes: @escaping (LoomInputEvent) -> Bool) -> LoomEventMonitor {
+        EventMonitor(NSEvent.addLocalMonitorForEvents(matching: LoomEventKind.mask(kinds)) { consumes($0) ? nil : $0 })
     }
 }

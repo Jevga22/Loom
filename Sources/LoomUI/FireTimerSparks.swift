@@ -18,8 +18,7 @@ final class FireTimerSparks {
         }
 
         func opacity(at time: CFTimeInterval) -> CGFloat {
-            let remaining = max(0, 1 - (time - birth) / lifetime)
-            return remaining * remaining
+            LoomFireTimerSparksPlan.opacity(at: time, birth: birth, lifetime: lifetime)
         }
     }
 
@@ -32,7 +31,7 @@ final class FireTimerSparks {
     }
 
     func draw(time: CFTimeInterval, head: CGPoint, angle: CGFloat, lineWidth: CGFloat, color: CGColor, size: CGSize, scale: CGFloat, space: CGColorSpace, atStartupClamp: Bool, isBlank: Bool) -> CGContext? {
-        guard !atStartupClamp || !self.atStartupClamp || isBlank else { return nil }
+        guard LoomFireTimerSparksPlan.shouldDraw(atStartupClamp: atStartupClamp, wasAtStartupClamp: self.atStartupClamp, isBlank: isBlank) else { return nil }
         self.atStartupClamp = atStartupClamp
         advance(time: time, head: head, angle: angle)
         guard let (width, height) = LoomRuntimeLimits.bitmap(width: size.width, height: size.height, scale: scale),
@@ -45,7 +44,7 @@ final class FireTimerSparks {
         let radius = diameter / 2
         for particle in particles {
             context.setAlpha(particle.opacity(at: time))
-            context.fillEllipse(in: CGRect(x: particle.position.x - radius, y: particle.position.y - radius, width: diameter, height: diameter))
+            context.fillEllipse(in: CGRect(x: LoomFireTimerSparksPlan.particleOrigin(position: particle.position.x, radius: radius), y: LoomFireTimerSparksPlan.particleOrigin(position: particle.position.y, radius: radius), width: diameter, height: diameter))
         }
         return context
     }

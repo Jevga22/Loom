@@ -76,34 +76,33 @@ extension Painter {
             return put(text, c, centered: bounds)
         }
         if options.loading { return skeleton(options, c, bounds) }
-        let plot = state.plot(bounds.size), area = plot.area
+        state.reducesMotion = reducesMotion
+        let plot = state.frame(bounds.size, at: time), area = plot.area
         let target = hovered === e ? plot.target(at: chartPointer) : nil
+        state.hover(target)
+        if state.isMoving { again(1.0 / 60) }
         c.clipping(area.insetBy(dx: -16, dy: -1), Radii()) { c in
             var c = c
             c.t = Affine.translation(Double(area.minX), Double(area.minY)).then(c.t)
             let highlighting = target != nil && (plot.plane.type == .bars || plot.plane.type == .stackedBars)
             for shape in plot.shapes(hovered: target) { self.paint(shape, plot.plane, c, highlighting: highlighting) }
-            if plot.plane.type == .pie { self.pie(plot, state, c, hovered: target) }
+            if plot.plane.type == .pie { self.pie(plot, state, c) }
         }
         if plot.plane.type != .pie { axes(plot, state, c) }
         if options.header { header(plot, state, c, bounds) }
         guard let target else { return }
         if plot.plane.type == .pie {
             tooltip(plot, state, target, at: area.width / 4, c, bounds)
-        } else {
-            let plane = plot.plane
-            let viewport = ChartPlotViewport(range: plane.range, left: plane.left, right: plane.right, leftTicks: plot.leftTicks, rightTicks: plot.rightTicks)
-            guard let overlay = ChartPlotOverlay(data: state.data, type: plane.type, dualAxis: options.dualAxis, visibleMask: state.mask,
-                                                 hoveredIndex: target, plotRect: area, viewport: viewport) else { return }
+        } else if let overlay = plot.overlay(state, at: target) {
             marks(overlay, state, area, c)
             tooltip(plot, state, target, at: area.minX + overlay.x, c, bounds)
         }
     }
 
-    private func pie(_ plot: ChartPlot, _ state: ChartState, _ c: Canvas, hovered: Int?) {
-        let layout = ChartPieLayout(size: plot.area.size), reach = Double(layout.sliceRadius)
+    private func pie(_ plot: ChartPlot, _ state: ChartState, _ c: Canvas) {
+        let pops = state.motion.piePop, layout = ChartPieLayout(size: plot.area.size), reach = Double(layout.sliceRadius)
         for (i, slice) in plot.slices.enumerated() {
-            let sector = layout.sector(slice, sliceCount: plot.slices.count, pop: i == hovered ? 1 : 0)
+            let sector = layout.sector(slice, sliceCount: plot.slices.count, pop: i < pops.count ? pops[i] : 0)
             let x = Double(sector.center.x), y = Double(sector.center.y)
             let count = max(1, Int(((slice.endAngle - slice.startAngle) / (.pi / 4)).rounded(.up))), turn = (slice.endAngle - slice.startAngle) / Double(count), k = 4 / 3 * tan(turn / 4) * reach
             loom_path_begin()
@@ -278,24 +277,25 @@ extension Painter {
     }
 
     func chartLegend(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
-        let state = ChartState.of(e), series = state.data.series
-        let chips = ChartLegendChip.all(for: series, visible: state.mask, width: bounds.width, glass: state.options.style.isGlass, dark: palette.isDark) {
+        let legend = ChartLegend.of(e), state = legend.state
+        let chips = ChartLegendChip.all(for: state.series, visible: state.visibleMask, width: bounds.width, glass: state.options.style.isGlass, dark: palette.isDark) {
             type.line($0, Typesetter.chip, Ink(0, 0, 0)).size.width
         }
         for (i, chip) in chips.enumerated() {
-            let ink = ink(series[i], i)
+            let ink = ink(state.series[i], i), frame = chip.frame.offsetBy(dx: legend.shift(i, at: time), dy: 0)
             func shade(_ role: ChartLegendChip.Ink) -> Ink {
                 switch role {
                 case let .white(alpha): return Ink(1, 1, 1, alpha)
                 case let .series(alpha): return ink.faded(alpha)
                 }
             }
-            c.fill(chip.frame, Radii(Double(chip.cornerRadius)), chip.isFilled ? ink : nil, border: Double(chip.borderWidth), borderInk: shade(chip.border))
+            c.fill(frame, Radii(Double(chip.cornerRadius)), chip.isFilled ? ink : nil, border: Double(chip.borderWidth), borderInk: shade(chip.border))
             if let sheen = chip.sheen {
                 let gradient = Gradient(stops: [(0, Ink(1, 1, 1, 0.24)), (0.6, Ink(1, 1, 1, 0)), (1, Ink(1, 1, 1, 0))], angle: 180)
-                c.fill(sheen.frame.offsetBy(dx: chip.frame.minX, dy: chip.frame.minY), Radii(Double(sheen.cornerRadius)), nil, gradient: gradient)
+                c.fill(sheen.frame.offsetBy(dx: frame.minX, dy: frame.minY), Radii(Double(sheen.cornerRadius)), nil, gradient: gradient)
             }
-            put(type.line(chip.title, Typesetter.chip, shade(chip.text)), c, centered: chip.frame)
+            put(type.line(chip.title, Typesetter.chip, shade(chip.text)), c, centered: frame)
         }
+        if legend.isShaking { again(1.0 / 60) }
     }
 }

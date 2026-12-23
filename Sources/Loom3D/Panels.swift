@@ -3,38 +3,19 @@ import LoomSIMD
 import LoomCore
 import LoomUI
 
-struct PanelPlacement {
-    var transform: CATransform3D
-    var visible: Bool
-    var depth: Float
-    var behind: Bool
-    var hittable: Bool
-    var texture: Bool
-
+extension PanelPlacement {
     static let unreachable = CATransform3D(m11: 0, m12: 0, m13: 0, m14: 0, m21: 0, m22: 0, m23: 0, m24: 0, m31: 0, m32: 0, m33: 1, m34: 0, m41: 0, m42: 0, m43: 0, m44: 1)
-}
-
-extension LoomScenePlugin {
-    static let defaultPointsPerUnit: Float = 100
-
-    func panelMatrix(_ n: Node3D, frame f: CGRect) -> M4 {
-        let w = Float(max(1, size.width)), h = Float(max(1, size.height))
-        let units = n.panelWidth > 0 ? n.panelWidth / Float(max(1, f.width)) : 1 / LoomScenePlugin.defaultPointsPerUnit
-        let local = M4(diagonal: F4(units, -units, units, 1))
-        let px = Float(f.midX), py = Float(f.midY)
-        let viewport = M4(columns: (F4(w / 2, 0, 0, 0), F4(0, -h / 2, 0, 0), F4(0, 0, 0.001, 0), F4(w / 2 - px, h / 2 - py, 0, 1)))
-        return viewport * viewProj * n.world * local
-    }
-
-    static func caTransform(_ m: M4) -> CATransform3D {
-        let c = m.columns
+    var transform: CATransform3D {
+        let c = matrix.columns
         return CATransform3D(
             m11: CGFloat(c.0.x), m12: CGFloat(c.0.y), m13: CGFloat(c.0.z), m14: CGFloat(c.0.w),
             m21: CGFloat(c.1.x), m22: CGFloat(c.1.y), m23: CGFloat(c.1.z), m24: CGFloat(c.1.w),
             m31: CGFloat(c.2.x), m32: CGFloat(c.2.y), m33: CGFloat(c.2.z), m34: CGFloat(c.2.w),
             m41: CGFloat(c.3.x), m42: CGFloat(c.3.y), m43: CGFloat(c.3.z), m44: CGFloat(c.3.w))
     }
+}
 
+extension LoomScenePlugin {
     func panelOccluded(_ centre: F3, distance: Float) -> Bool {
         let d = centre - eye
         let l = simd_length(d)
@@ -47,47 +28,28 @@ extension LoomScenePlugin {
         guard let view, !scene.panels.isEmpty || !placements.isEmpty else { return }
         var next: [ObjectIdentifier: PanelPlacement] = [:]
         next.reserveCapacity(scene.panels.count)
-        var order: [(Float, Element, PanelPlacement)] = []
+        var order: [(Element, PanelPlacement)] = []
         var anyBehind = false
         for n in scene.panels {
             guard let e = n.element else { continue }
             let f = e.frame
             guard f.width > 0, f.height > 0 else { continue }
-            let units = n.panelWidth > 0 ? n.panelWidth / Float(f.width) : 1 / LoomScenePlugin.defaultPointsPerUnit
-            let corners = viewProj * n.world
-            var visible = n.shown && size.width > 0 && size.height > 0
-            let hw = Float(f.width) / 2 * units, hh = Float(f.height) / 2 * units
-            for (x, y) in [(-hw, -hh), (hw, -hh), (-hw, hh), (hw, hh)] where (corners * F4(x, y, 0, 1)).w <= 1e-3 { visible = false }
-            let centre = n.worldPosition
-            let depth = simd_length(centre - eye)
-            let behind: Bool
-            switch n.panelDepth {
-            case 1: behind = false
-            case 2: behind = true
-            default: behind = visible && panelOccluded(centre, distance: depth)
-            }
-            if behind && visible && n.panelMode == 0 { anyBehind = true }
-            let t = LoomScenePlugin.caTransform(panelMatrix(n, frame: f))
-            let p = PanelPlacement(transform: t, visible: visible, depth: depth, behind: behind, hittable: visible && !behind, texture: n.panelMode == 1)
+            let p = PanelPlacement(size: size, panelWidth: n.panelWidth, frame: f, viewProj: viewProj, world: n.world,
+                                   centre: n.worldPosition, eye: eye, shown: n.shown, panelDepth: n.panelDepth,
+                                   panelMode: n.panelMode, occluded: panelOccluded)
+            if p.behind && p.visible && n.panelMode == 0 { anyBehind = true }
             next[ObjectIdentifier(e)] = p
-            order.append((depth, e, p))
+            order.append((e, p))
         }
         placements = next
-        order.sort { $0.0 > $1.0 }
+        PanelPlacement.sortByDepth(&order)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        var front: CGFloat = 1, back: CGFloat = -1000
+        var slots = PanelPlacement.Slots()
         var moved = false
-        for (_, e, p) in order {
+        for (e, p) in order {
             guard let l = e.renderObject as? CALayer else { continue }
-            let z: CGFloat
-            if p.behind {
-                z = back
-                back += 1
-            } else {
-                z = front
-                front += 1
-            }
+            let z = slots.next(behind: p.behind)
             if l.zPosition != z { l.zPosition = z }
             let hidden = !p.visible
             if l.isHidden != hidden { l.isHidden = hidden }
@@ -271,7 +233,7 @@ extension LoomScenePlugin {
         }
         for (n, e, _, t) in ready {
             guard t.current >= 0 else { continue }
-            let units = n.panelWidth > 0 ? n.panelWidth / Float(e.frame.width) : 1 / LoomScenePlugin.defaultPointsPerUnit
+            let units = PanelPlacement.units(panelWidth: n.panelWidth, width: e.frame.width)
             var m = n.world
             m.columns.0 *= Float(e.frame.width) * units
             m.columns.1 *= Float(e.frame.height) * units

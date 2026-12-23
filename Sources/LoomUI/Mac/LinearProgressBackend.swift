@@ -1,12 +1,5 @@
-import AppKit
 import LoomCore
-
-final class LoomLinearLayer: CALayer {
-    var appliedFrame = CGRect(x: 0, y: 0, width: -1, height: -1)
-    var appliedRadius: CGFloat = 0
-
-    override func setNeedsLayout() {}
-}
+import LoomCoreAnimationCA
 
 final class LoomLinearBar {
     static let widthKey = "trackWidth" as NSString as String
@@ -21,30 +14,15 @@ final class LoomLinearBar {
     private var hasScrubber = false
     private var geometry = LoomLinearGeometry()
     private var optionsSource: Value = .null
-    private var playback: LoomLinearOptions.Playback?
     private var progress: CGFloat = 0
     private var containerWidth: CGFloat = -1
     var scrubbing: CGFloat?
-    var now: () -> CFTimeInterval = { CACurrentMediaTime() }
+    var now: () -> Double = { LoomLinearLayer.time() }
 
     private var run = LoomLinearPlayback()
 
-    static func plain() -> LoomLinearLayer {
-        let l = LoomLinearLayer()
-        l.anchorPoint = .zero
-        l.delegate = LoomActionlessDelegate.shared
-        l.appliedFrame = CGRect(origin: l.position, size: l.bounds.size)
-        return l
-    }
-
-    static func track() -> LoomLinearLayer {
-        let l = plain()
-        l.edgeAntialiasingMask = []
-        l.masksToBounds = true
-        l.isOpaque = true
-        l.loomContinuousCorners = true
-        return l
-    }
+    static func plain() -> LoomLinearLayer { .plain(delegate: LoomActionlessDelegate.shared) }
+    static func track() -> LoomLinearLayer { .track(delegate: LoomActionlessDelegate.shared) }
 
     init() {
         container.masksToBounds = true
@@ -57,7 +35,7 @@ final class LoomLinearBar {
 
     var current: CGFloat { scrubbing ?? progress }
 
-    func attach(to host: CALayer) {
+    func attach(to host: LoomLayer) {
         guard container.superlayer !== host else { return }
         host.addSublayer(container)
         host.addSublayer(scrubber)
@@ -75,8 +53,7 @@ final class LoomLinearBar {
         scrubbing = nil
         containerWidth = -1
         optionsSource = .null
-        playback = nil
-        laidOut = false
+        state = LoomLinearLayout()
         painted = Paint()
         paintedValid = false
         widthAnimated = false
@@ -107,55 +84,26 @@ final class LoomLinearBar {
     private var widthAnimated = false
     private var positionAnimated = false
     private var scrubberName = ""
-    private var laidOut = false
-    private var laidBounds = CGRect.zero
-    private var laidScale: CGFloat = 0
-    private var laidValue: CGFloat = 0
-    private var laidHeight: CGFloat = 0
-    private var laidInsets = Insets()
-    private var laidPlayback = false
+    private var state = LoomLinearLayout()
     private var laidContainer = CGRect.zero
-    private var playbackPending = false
-
-    private static func set(_ l: LoomLinearLayer, _ frame: CGRect) {
-        let old = l.appliedFrame
-        if old == frame { return }
-        l.appliedFrame = frame
-        if old.origin != frame.origin { l.position = frame.origin }
-        if old.size != frame.size { l.bounds = CGRect(origin: .zero, size: frame.size) }
-    }
-
-    private static func set(_ l: LoomLinearLayer, radius: CGFloat) {
-        if l.appliedRadius != radius {
-            l.appliedRadius = radius
-            l.cornerRadius = radius
-        }
-    }
 
     func acceptsMotion(linear: Value) -> Bool { paintedValid && linear == optionsSource }
 
     func motion(playback v: Value, fraction: CGFloat, lineWidth: CGFloat, bounds: CGRect, scale: CGFloat, curve: LoomCurve?) {
-        updatePlayback(v)
+        state.play(LoomLinearOptions.playback(v))
         geometry.height = lineWidth
         let previous = progress
         progress = fraction.isNaN ? 1 : fraction
-        layout(bounds: bounds, scale: scale, animateFrom: curve != nil && playback == nil && scrubbing == nil ? previous : nil, curve: curve)
-    }
-
-    private func updatePlayback(_ v: Value) {
-        let next = LoomLinearOptions.playback(v)
-        guard next != playback else { return }
-        if (next == nil) != (playback == nil) { laidOut = false } else { playbackPending = true }
-        playback = next
+        layout(bounds: bounds, scale: scale, animateFrom: curve != nil && state.playback == nil && scrubbing == nil ? previous : nil, curve: curve)
     }
 
     func configure(_ s: Style, theme: LoomTheme, fraction: CGFloat, lineWidth: CGFloat, bounds: CGRect, scale: CGFloat, curve: LoomCurve?, images: ((String) -> CGImage?)?) {
         if s.linear != optionsSource {
             geometry.options = LoomLinearOptions(s.linear)
             optionsSource = s.linear
-            laidOut = false
+            state.invalidate()
         }
-        updatePlayback(s.playback)
+        state.play(LoomLinearOptions.playback(s.playback))
         geometry.height = lineWidth
         if geometry.insets != s.padding { geometry.insets = s.padding }
         let previous = progress
@@ -177,42 +125,29 @@ final class LoomLinearBar {
         }
         if geometry.options.scrubber != scrubberName || (hasScrubber && scrubber.contentsScale != scale) {
             scrubberName = geometry.options.scrubber
-            laidOut = false
+            state.invalidate()
             if !geometry.options.scrubber.isEmpty, let image = images?(geometry.options.scrubber) {
                 hasScrubber = true
                 scrubber.isHidden = false
-                scrubber.contents = image
-                scrubber.contentsScale = scale
-                scrubber.bounds = CGRect(x: 0, y: 0, width: CGFloat(image.width) / max(1, scale), height: CGFloat(image.height) / max(1, scale))
-                scrubber.appliedFrame.size = scrubber.bounds.size
+                scrubber.show(image, scale: scale)
             } else {
                 hasScrubber = false
                 scrubber.isHidden = true
                 scrubber.contents = nil
             }
         }
-        layout(bounds: bounds, scale: scale, animateFrom: curve != nil && playback == nil && scrubbing == nil ? previous : nil, curve: curve)
+        layout(bounds: bounds, scale: scale, animateFrom: curve != nil && state.playback == nil && scrubbing == nil ? previous : nil, curve: curve)
     }
 
     func layout(bounds: CGRect, scale: CGFloat, animateFrom: CGFloat? = nil, curve: LoomCurve? = nil) {
         let value = current
-        if animateFrom == nil, laidOut, laidBounds == bounds, laidScale == scale, laidHeight == geometry.height, laidInsets == geometry.insets {
-            if laidValue == value, !playbackPending { return }
-            if laidPlayback, let playback, scrubbing == nil, geometry.keepsPlaybackLayout(from: laidValue, to: value) {
-                laidValue = value
-                playbackPending = false
-                applyPlayback(playback, container: laidContainer)
-                return
-            }
+        switch state.step(to: value, geometry: geometry, bounds: bounds, scale: scale, scrubbing: scrubbing != nil, animated: animateFrom != nil) {
+        case .keep: return
+        case .follow:
+            if let playback = state.playback { applyPlayback(playback, container: laidContainer) }
+            return
+        case .place: break
         }
-        playbackPending = false
-        laidPlayback = false
-        laidOut = true
-        laidBounds = bounds
-        laidScale = scale
-        laidValue = value
-        laidHeight = geometry.height
-        laidInsets = geometry.insets
         let c = geometry.container(in: bounds, scale: scale)
         if c.width != containerWidth {
             run = LoomLinearPlayback()
@@ -220,10 +155,10 @@ final class LoomLinearBar {
             scrubber.removeAnimation(forKey: LoomLinearBar.positionKey)
             containerWidth = c.width
         }
-        LoomLinearBar.set(container, c)
-        LoomLinearBar.set(container, radius: geometry.radius)
-        LoomLinearBar.set(fetchingLayer, geometry.fetching(in: c, scale: scale))
-        LoomLinearBar.set(fetchingLayer, radius: geometry.radius)
+        container.place(c)
+        container.round(geometry.radius)
+        fetchingLayer.place(geometry.fetching(in: c, scale: scale))
+        fetchingLayer.round(geometry.radius)
         if !geometry.options.ranges.isEmpty || !rangeLayers.isEmpty {
             let visible = geometry.visibleRanges(at: value)
             while rangeLayers.count > visible.count { rangeLayers.removeLast().removeFromSuperlayer() }
@@ -234,25 +169,24 @@ final class LoomLinearBar {
                 rangeLayers.append(l)
             }
             for (l, r) in zip(rangeLayers, visible) {
-                LoomLinearBar.set(l, geometry.frame(of: r, in: c, scale: scale))
-                LoomLinearBar.set(l, radius: geometry.radius)
+                l.place(geometry.frame(of: r, in: c, scale: scale))
+                l.round(geometry.radius)
             }
         }
         if let preview = geometry.preview(at: value, in: c, scale: scale) {
-            LoomLinearBar.set(previewLayer, preview.frame)
+            previewLayer.place(preview.frame)
             if previewLayer.isHidden != preview.hidden { previewLayer.isHidden = preview.hidden }
         } else if !previewLayer.isHidden {
             previewLayer.isHidden = true
         }
-        LoomLinearBar.set(progressLayer, radius: geometry.progressRadius)
+        progressLayer.round(geometry.progressRadius)
         let progressFrame = geometry.progress(at: value, in: c, scale: scale)
         let width = progressFrame.width
         let scrubberFrame = geometry.scrubber(size: scrubber.bounds.size, progressWidth: width, in: c, bounds: bounds, scale: scale)
-        if let playback, scrubbing == nil {
-            laidPlayback = true
+        if let playback = state.playback, scrubbing == nil {
             laidContainer = c
-            LoomLinearBar.set(progressLayer, CGRect(x: 0, y: 0, width: c.width, height: geometry.height))
-            if hasScrubber { LoomLinearBar.set(scrubber, CGRect(origin: CGPoint(x: c.maxX - scrubber.bounds.width / 2, y: scrubberFrame.minY), size: scrubber.bounds.size)) }
+            progressLayer.place(CGRect(x: 0, y: 0, width: c.width, height: geometry.height))
+            if hasScrubber { scrubber.place(CGRect(origin: CGPoint(x: c.maxX - scrubber.bounds.width / 2, y: scrubberFrame.minY), size: scrubber.bounds.size)) }
             applyPlayback(playback, container: c)
             return
         }
@@ -264,7 +198,7 @@ final class LoomLinearBar {
         let animating = widthAnimated && progressLayer.animation(forKey: LoomLinearBar.widthKey) != nil
         if !animating { widthAnimated = false }
         let fromWidth = animating ? (progressLayer.presentation()?.bounds.width ?? progressLayer.bounds.width) : progressLayer.bounds.width
-        LoomLinearBar.set(progressLayer, progressFrame)
+        progressLayer.place(progressFrame)
         if let curve, animateFrom != nil, abs(fromWidth - width) > CGFloat.ulpOfOne {
             progressLayer.add(curve.animation(keyPath: "bounds.size.width", from: NSNumber(value: Double(fromWidth)), to: NSNumber(value: Double(width))), forKey: LoomLinearBar.widthKey)
             widthAnimated = true
@@ -275,14 +209,9 @@ final class LoomLinearBar {
         let moving = positionAnimated && scrubber.animation(forKey: LoomLinearBar.positionKey) != nil
         if !moving { positionAnimated = false }
         let fromOrigin = moving ? (scrubber.presentation()?.position ?? scrubber.position) : scrubber.position
-        LoomLinearBar.set(scrubber, scrubberFrame)
+        scrubber.place(scrubberFrame)
         if let curve, animateFrom != nil, fromOrigin != scrubber.position {
-            let a = CABasicAnimation(keyPath: "position")
-            a.fromValue = NSValue(point: fromOrigin)
-            a.toValue = NSValue(point: scrubber.position)
-            a.duration = 0.2
-            a.timingFunction = curve.timingFunctionOrLinear
-            scrubber.add(a, forKey: LoomLinearBar.positionKey)
+            scrubber.slide(from: fromOrigin, curve: curve, key: LoomLinearBar.positionKey)
             positionAnimated = true
         } else if animateFrom == nil, moving {
             scrubber.removeAnimation(forKey: LoomLinearBar.positionKey)
@@ -309,12 +238,12 @@ final class LoomLinearBar {
                 positionAnimated = false
             }
         case let .start(p):
-            progressLayer.add(LoomLinearBar.playback("bounds.size.width", from: NSNumber(value: 0), to: NSNumber(value: Double(c.width)), p), forKey: LoomLinearBar.widthKey)
+            play(p, on: progressLayer, "bounds.size.width", from: NSNumber(value: 0), to: NSNumber(value: Double(c.width)), key: LoomLinearBar.widthKey)
             widthAnimated = true
             if hasScrubber {
                 let y = scrubber.frame.minY
                 positionAnimated = true
-                scrubber.add(LoomLinearBar.playback("position", from: NSValue(point: CGPoint(x: c.minX - scrubber.bounds.width / 2, y: y)), to: NSValue(point: CGPoint(x: c.maxX - scrubber.bounds.width / 2, y: y)), p), forKey: LoomLinearBar.positionKey)
+                play(p, on: scrubber, "position", from: NSValue(point: CGPoint(x: c.minX - scrubber.bounds.width / 2, y: y)), to: NSValue(point: CGPoint(x: c.maxX - scrubber.bounds.width / 2, y: y)), key: LoomLinearBar.positionKey)
             }
         }
     }
@@ -324,17 +253,8 @@ final class LoomLinearBar {
         applyPlayback(source, container: laidContainer)
     }
 
-    static func playback(_ keyPath: String, from: Any, to: Any, _ p: LoomLinearOptions.Playback) -> CABasicAnimation {
-        let a = CABasicAnimation(keyPath: keyPath)
-        a.fromValue = from
-        a.toValue = to
-        a.duration = p.duration
-        a.fillMode = .both
-        a.speed = p.speed
-        a.timeOffset = p.offset
-        a.isAdditive = false
-        if let begin = p.begin { a.beginTime = begin }
-        return a
+    private func play(_ p: LoomLinearOptions.Playback, on layer: LoomLinearLayer, _ keyPath: String, from: Any, to: Any, key: String) {
+        layer.play(keyPath, from: from, to: to, duration: p.duration, begin: p.begin, offset: p.offset, speed: p.speed, key: key)
     }
 
     var isPlaying: Bool { run.isPlaying }
@@ -342,18 +262,10 @@ final class LoomLinearBar {
 
     func scrub(_ f: CGFloat?, bounds: CGRect, scale: CGFloat) {
         scrubbing = f
-        laidOut = false
+        state.invalidate()
         progressLayer.removeAllAnimations()
         scrubber.removeAllAnimations()
         run = LoomLinearPlayback()
         layout(bounds: bounds, scale: scale)
-    }
-}
-
-extension LoomCurve {
-    var timingFunctionOrLinear: CAMediaTimingFunction {
-        if case let .timing(name) = kind { return timingFunction(name) }
-        if case let .bezier(x1, y1, x2, y2) = kind { return CAMediaTimingFunction(controlPoints: Float(x1), Float(y1), Float(x2), Float(y2)) }
-        return CAMediaTimingFunction(name: .linear)
     }
 }

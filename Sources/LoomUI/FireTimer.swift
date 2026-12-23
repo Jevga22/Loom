@@ -286,21 +286,8 @@ final class FireTimerLayer: LoomLayer {
         if em.animationKeys() != nil { em.removeAllAnimations() }
         let from = FireTimerTiming.angle(FireTimerTiming.share(left, timeout: k.timeout))
         em.emitterPosition = g.head(from)
-        if paused {
-            if em.speed != 0 {
-                em.timeOffset = em.convertTime(CACurrentMediaTime(), from: nil)
-                em.speed = 0
-            }
-            return
-        }
-        if em.speed == 0 {
-            let frozen = em.timeOffset
-            em.speed = 1
-            em.timeOffset = 0
-            em.beginTime = 0
-            em.beginTime = em.convertTime(CACurrentMediaTime(), from: nil) - frozen
-        }
-        guard live else { return }
+        SpoilerDust.freeze(em, paused)
+        guard !paused, live else { return }
         let begin = em.convertTime(CACurrentMediaTime(), from: nil)
         let to = FireTimerTiming.angle(0)
         let path = CGMutablePath()
@@ -377,7 +364,7 @@ final class FireTimerLayer: LoomLayer {
 
     var holding: Bool {
         guard running, let k = key else { return false }
-        return remaining(at: clock()) - 0.99 * k.timeout > 0.01
+        return FireTimerTiming.holds(remaining(at: clock()), timeout: k.timeout)
     }
 
     func arm() {
@@ -443,6 +430,8 @@ final class FireTimerPainter {
 
         func left(at elapsed: Double) -> Double { max(0, remaining - elapsed) }
 
+        func share(at elapsed: Double) -> CGFloat { FireTimerTiming.share(left(at: elapsed), timeout: timeout) }
+
         func color(at elapsed: Double) -> CGColor {
             FireTimerLayer.color(key, palette, wall: wall + elapsed)
         }
@@ -483,27 +472,22 @@ final class FireTimerPainter {
     private var disc: CALayer?
     private weak var emitter: CAEmitterLayer?
     private weak var clock: CALayer?
-    private var generation = 0
+    private var state = FireTimerPaintState<CGColor>(same: FireTimerPainter.same)
     private var plan: Plan?
     private var source: DispatchSourceTimer?
-    private var armed = false
-    private var armedAt: CFTimeInterval = .infinity
     private var now: () -> CFTimeInterval = CACurrentMediaTime
     var onMove: (() -> Void)?
-    private var drawn: CGFloat?
-    private var tinted: CGColor?
-    private var drawCount = 0
 
     var isRunning: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return armed
+        return state.isArmed
     }
 
     var scheduled: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return armed || source != nil || FireTimerPainter.queued(self)
+        return state.isArmed || source != nil || FireTimerPainter.queued(self)
     }
 
     static var idle: Bool {
@@ -519,13 +503,13 @@ final class FireTimerPainter {
     var drawnShare: CGFloat? {
         lock.lock()
         defer { lock.unlock() }
-        return drawn
+        return state.share
     }
 
     var draws: Int {
         lock.lock()
         defer { lock.unlock() }
-        return drawCount
+        return state.draws
     }
 
     func attach(stroke: CALayer, arc: CALayer, disc: CALayer?, emitter: CAEmitterLayer?, clock: CALayer) {
@@ -540,12 +524,10 @@ final class FireTimerPainter {
 
     func stop() {
         lock.lock()
-        generation += 1
+        state.stop()
         disarm()
         FireTimerPainter.cancel(self)
         plan = nil
-        drawn = nil
-        tinted = nil
         let stroke = self.stroke
         lock.unlock()
         stroke?.contents = nil
@@ -553,27 +535,19 @@ final class FireTimerPainter {
 
     func run(_ next: Plan, running: Bool, live: Bool) {
         lock.lock()
-        generation += 1
-        let current = generation
-        if let old = plan, !old.sameShape(next) { drawn = nil }
-        if plan.map({ $0.space !== next.space }) ?? false { tinted = nil }
+        let old = plan
+        let step = state.run(share: next.share(at: 0), color: next.color(at: 0), keepsShape: old?.sameShape(next) ?? true, keepsSpace: old.map { $0.space === next.space } ?? true, running: running, live: live)
+        let current = state.generation
         plan = next
-        let shown = drawn != nil
-        let stale = drawn != FireTimerTiming.share(next.left(at: 0), timeout: next.timeout) || !FireTimerPainter.same(tinted, next.color(at: 0))
         if running, let delay = next.delay(at: 0) {
             arm(after: delay)
         } else {
             disarm()
         }
         if !live { FireTimerPainter.cancel(self) }
-        let queued = live && shown && stale
-        if queued { FireTimerPainter.enqueue(Request(painter: self, plan: next, elapsed: 0, generation: current)) }
+        if step == .queue { FireTimerPainter.enqueue(Request(painter: self, plan: next, elapsed: 0, generation: current)) }
         lock.unlock()
-        if !shown {
-            paint(next, elapsed: 0, generation: current, shared: !running)
-        } else if stale && !queued {
-            paint(next, elapsed: 0, generation: current)
-        }
+        if case let .draw(shared) = step { paint(next, elapsed: 0, generation: current, shared: shared) }
     }
 
     func retime(remaining: Double, begin: CFTimeInterval, wall: Double, key: FireTimerLayer.Key) {
@@ -582,15 +556,14 @@ final class FireTimerPainter {
             lock.unlock()
             return
         }
-        generation += 1
-        let current = generation
         next.remaining = remaining
         next.begin = begin
         next.wall = wall
         next.key = key
         plan = next
+        let repaints = state.retime(color: next.color(at: 0))
         if let delay = next.delay(at: 0) { arm(after: delay) } else { disarm() }
-        if !FireTimerPainter.same(tinted, next.color(at: 0)) { FireTimerPainter.enqueue(Request(painter: self, plan: next, elapsed: 0, generation: current)) }
+        if repaints { FireTimerPainter.enqueue(Request(painter: self, plan: next, elapsed: 0, generation: state.generation)) }
         lock.unlock()
     }
 
@@ -601,9 +574,7 @@ final class FireTimerPainter {
     }
 
     private func arm(after delay: Double) {
-        let at = now() + delay
-        if armed, armedAt <= at { return }
-        armedAt = at
+        guard state.arm(at: now() + delay) else { return }
         let timer = source ?? {
             let made = DispatchSource.makeTimerSource(queue: FireTimerPainter.queue)
             made.setEventHandler { [weak self] in self?.tick() }
@@ -611,13 +582,11 @@ final class FireTimerPainter {
             source = made
             return made
         }()
-        armed = true
         timer.schedule(deadline: .now() + delay, leeway: .milliseconds(2))
     }
 
     private func disarm() {
-        armed = false
-        armedAt = .infinity
+        state.disarm()
         source?.cancel()
         source = nil
     }
@@ -628,32 +597,27 @@ final class FireTimerPainter {
 
     private func tick() {
         lock.lock()
-        guard armed, let plan, let clock else {
+        guard let plan, let clock, let current = state.fire() else {
             lock.unlock()
             return
         }
-        let current = generation
         let clockNow = now
-        armed = false
-        armedAt = .infinity
         lock.unlock()
         let elapsed = max(0, clock.convertTime(clockNow(), from: nil) - plan.begin)
-        let left = plan.left(at: elapsed)
         lock.lock()
         defer { lock.unlock() }
-        guard generation == current else { return }
+        guard state.generation == current else { return }
         FireTimerPainter.enqueue(Request(painter: self, plan: plan, elapsed: elapsed, generation: current))
         if let d = plan.delay(at: elapsed) { arm(after: d) }
-        if plan.remaining - 0.99 * plan.timeout > 0.01, left - 0.99 * plan.timeout <= 0.01, let onMove {
+        if FireTimerTiming.holdEnds(from: plan.remaining, to: plan.left(at: elapsed), timeout: plan.timeout), let onMove {
             DispatchQueue.main.async(execute: onMove)
         }
     }
 
-    static func same(_ a: CGColor?, _ b: CGColor) -> Bool {
-        guard let a else { return false }
+    static func same(_ a: CGColor, _ b: CGColor) -> Bool {
         guard a !== b else { return true }
         guard a.colorSpace == b.colorSpace, let x = a.components, let y = b.components, x.count == y.count else { return a == b }
-        return zip(x, y).allSatisfy { ($0 * 255).rounded() == ($1 * 255).rounded() }
+        return FireTimerTiming.sameShade(x, y)
     }
 
     private static func enqueue(_ request: Request) {
@@ -700,29 +664,19 @@ final class FireTimerPainter {
     }
 
     private func paint(_ plan: Plan, elapsed: Double, generation current: Int, shared: Bool = false) {
-        let share = FireTimerTiming.share(plan.left(at: elapsed), timeout: plan.timeout)
+        let share = plan.share(at: elapsed)
         let color = plan.color(at: elapsed)
         lock.lock()
-        guard generation == current else {
-            lock.unlock()
-            return
-        }
-        let reshape = drawn != share
-        let recolor = !FireTimerPainter.same(tinted, color)
+        let change = state.change(share: share, color: color, generation: current)
         lock.unlock()
-        guard reshape || recolor else { return }
-        let image = reshape && share > 0 ? (shared ? FireTimerPainter.shared(plan, share: share) : FireTimerPainter.mask(plan, fraction: 1 - share)) : nil
-        let fill = recolor ? color.converted(to: plan.space, intent: .defaultIntent, options: nil) ?? color : nil
+        guard let change else { return }
+        let image = change.shape && share > 0 ? (shared ? FireTimerPainter.shared(plan, share: share) : FireTimerPainter.mask(plan, fraction: 1 - share)) : nil
+        let fill = change.color ? color.converted(to: plan.space, intent: .defaultIntent, options: nil) ?? color : nil
         lock.lock()
         defer { lock.unlock() }
-        guard generation == current, let stroke else { return }
-        if reshape {
-            drawn = share
-            drawCount += 1
-            stroke.contents = image
-        }
+        guard let stroke, state.commit(change, share: share, color: color, generation: current) else { return }
+        if change.shape { stroke.contents = image }
         if let fill {
-            tinted = color
             arc?.backgroundColor = fill
             disc?.backgroundColor = color
             emitter?.setValue(color, forKeyPath: "emitterCells.spark.color")

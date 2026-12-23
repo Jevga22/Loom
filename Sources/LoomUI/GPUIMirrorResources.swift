@@ -47,7 +47,7 @@ final class GPUIMirrorResources {
         var named = false
         var animates = false
         var looped = false
-        var pixels: Data?
+        var pixels: NSData?
         var preparedAs: Key?
         weak var waveform: AnyObject?
         var draws: Int?
@@ -458,8 +458,8 @@ final class GPUIMirrorResources {
         }
         guard let context = Self.context(width, height) else { return nil }
         contents.render(in: context, size: size)
-        guard let data = context.makeImage()?.dataProvider?.data as Data? else { return nil }
-        work.readbacks.add(data.count, since: started)
+        guard let data = context.makeImage()?.dataProvider?.data as NSData? else { return nil }
+        work.readbacks.add(data.length, since: started)
         let entry = known ?? Entry(owner: object, size: size, opaque: false)
         if known == nil {
             install(entry)
@@ -481,12 +481,12 @@ final class GPUIMirrorResources {
                   bitmapInfo: LoomBitmap.bgra)
     }
 
-    private static func stored(_ image: CGImage) -> Data? {
+    private static func stored(_ image: CGImage) -> NSData? {
         guard image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.bitmapInfo.rawValue == LoomBitmap.bgra,
               image.decode == nil, !image.isMask, image.colorSpace == sRGB,
               max(image.width, image.height) <= maximumSide, image.width * image.height <= maximumPixels,
-              let data = image.dataProvider?.data as Data?, data.count == image.bytesPerRow * image.height else { return nil }
-        return data
+              let data = image.dataProvider?.data as NSData?, data.length == image.bytesPerRow * image.height else { return nil }
+        return data.mutableCopy() as? NSData
     }
 
     private static func convert(_ image: CGImage, resource: GPUIResource) -> GPUIImageUpload? {
@@ -499,8 +499,10 @@ final class GPUIMirrorResources {
         context.interpolationQuality = raster.fit < 1 ? .high : .none
         context.setBlendMode(.copy)
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let data = context.makeImage()?.dataProvider?.data as Data?, data.count >= width * height * 4 else { return nil }
-        return GPUIImageUpload(resource: resource, width: width, height: height, bytesPerRow: width * 4, bgra: data.prefix(width * height * 4))
+        let length = width * height * 4
+        guard let data = context.makeImage()?.dataProvider?.data as NSData?, data.length >= length else { return nil }
+        let pixels = data.length == length ? data : data.subdata(with: NSRange(location: 0, length: length)) as NSData
+        return GPUIImageUpload(resource: resource, width: width, height: height, bytesPerRow: width * 4, bgra: pixels)
     }
 
     private func convertLater(_ entry: Entry, _ image: CGImage, as key: Key) {
@@ -535,7 +537,7 @@ final class GPUIMirrorResources {
             var converted = 0
             for job in conversions {
                 guard let upload = job.finish() else { continue }
-                converted += upload.bgra.count
+                converted += upload.bgra.length
                 ready.append((job.entry, upload))
             }
             work.conversions.count += conversions.count - 1

@@ -77,26 +77,10 @@ public final class LoomOverrideWatcher {
         return watcher
     }
 
-    public static func isTemplate(_ name: String) -> Bool {
-        name.hasSuffix(".default.loom") || name.hasSuffix(".default.loom.sig")
-    }
-
-    public static func screenId(ofFile name: String) -> String? {
-        guard !name.hasPrefix("."), !isTemplate(name) else { return nil }
-        var base = name
-        if base.hasSuffix(".sig") { base.removeLast(4) }
-        let record = ".loom." + LoomOverrideRecord.fileExtension
-        if base.hasSuffix(record) { base.removeLast(record.count - ".loom".count) }
-        for ext in [".loom", ".loomb"] where base.hasSuffix(ext) {
-            return String(base.dropLast(ext.count))
-        }
-        return nil
-    }
-
     public let directory: URL
     public let cache = LoomOverrideCompileCache()
     public let userPrelude = LoomUserPrelude()
-    public var coalescing: TimeInterval = 0.15
+    public var coalescing: TimeInterval = LoomOverrideFileRules.defaultCoalescing
 
     private let queue = DispatchQueue(label: "loom.overrides", qos: .utility)
     private let lock = NSLock()
@@ -305,4 +289,9 @@ public final class LoomOverrideWatcher {
         }
         for target in targets { target.handler() }
     }
+}
+
+extension LoomOverrideWatcher {
+    public static func isTemplate(_ name: String) -> Bool { LoomOverrideFileRules.isTemplate(name) }
+    public static func screenId(ofFile name: String) -> String? { LoomOverrideFileRules.screenId(ofFile: name) }
 }

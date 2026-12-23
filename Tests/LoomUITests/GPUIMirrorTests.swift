@@ -6,6 +6,10 @@ import XCTest
 @testable import LoomCore
 @testable import LoomUI
 
+extension GPUIImageUpload {
+    var pixels: Data { bgra as Data }
+}
+
 final class GPUIRecordingSink: GPUIDisplaySink {
     var items: [GPUIItem] = []
     var uploads: [GPUIImageUpload] = []
@@ -468,9 +472,9 @@ final class GPUIMirrorTests: XCTestCase {
         record()
         XCTAssertEqual(sink.uploads.count, 1)
         let first = try XCTUnwrap(sink.uploads.first)
-        XCTAssertEqual([first.width, first.height, first.bytesPerRow, first.bgra.count], [4, 4, 16, 64])
-        XCTAssertEqual(Array(first.bgra.prefix(4)), [0, 0, 255, 255])
-        XCTAssertEqual(Array(first.bgra.suffix(4)), [0, 0, 0, 0])
+        XCTAssertEqual([first.width, first.height, first.bytesPerRow, first.pixels.count], [4, 4, 16, 64])
+        XCTAssertEqual(Array(first.pixels.prefix(4)), [0, 0, 255, 255])
+        XCTAssertEqual(Array(first.pixels.suffix(4)), [0, 0, 0, 0])
         XCTAssertFalse(record().animates)
         XCTAssertEqual(sink.uploads.count, 0)
         XCTAssertEqual(sink.images.map(\.resource), [first.resource])
@@ -478,7 +482,7 @@ final class GPUIMirrorTests: XCTestCase {
         XCTAssertTrue(record().animates)
         let second = try XCTUnwrap(sink.uploads.first)
         XCTAssertNotEqual(second.resource, first.resource)
-        XCTAssertEqual(Array(second.bgra.prefix(4)), [0, 0, 128, 128])
+        XCTAssertEqual(Array(second.pixels.prefix(4)), [0, 0, 128, 128])
         XCTAssertEqual(sink.released, [])
         XCTAssertFalse(record().animates)
         XCTAssertEqual(sink.released, [first.resource])
@@ -771,16 +775,30 @@ final class GPUIMirrorTests: XCTestCase {
             record()
             let upload = try XCTUnwrap(sink.uploads.first)
             XCTAssertEqual([upload.width, upload.height], [source.width, source.height])
-            XCTAssertEqual(upload.bgra.count, upload.bytesPerRow * upload.height)
+            XCTAssertEqual(upload.pixels.count, upload.bytesPerRow * upload.height)
             let drawn = try XCTUnwrap(CGContext(data: nil, width: source.width, height: source.height, bitsPerComponent: 8, bytesPerRow: source.width * 4,
                                                 space: LoomRasterSpace.sRGB, bitmapInfo: LoomBitmap.bgra))
             drawn.interpolationQuality = .none
             drawn.setBlendMode(.copy)
             drawn.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
             let expected = [UInt8](try XCTUnwrap(drawn.makeImage()?.dataProvider?.data as Data?))
-            let pixels = [UInt8](upload.bgra)
+            let pixels = [UInt8](upload.pixels)
             let rows = (0 ..< upload.height).flatMap { pixels[($0 * upload.bytesPerRow) ..< ($0 * upload.bytesPerRow + upload.width * 4)] }
             XCTAssertEqual(rows, expected)
+        }
+    }
+
+    func testUploadKeepsThePixelsOfAPictureWhoseBufferChanges() throws {
+        for info in [LoomBitmap.bgra, CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue] {
+            let buffer = NSMutableData(data: Data(repeating: 255, count: 16 * 8 * 4))
+            let image = try XCTUnwrap(CGImage(width: 16, height: 8, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 64, space: LoomRasterSpace.sRGB,
+                                              bitmapInfo: CGBitmapInfo(rawValue: info), provider: XCTUnwrap(CGDataProvider(data: buffer)),
+                                              decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+            box(0, 0, 40, 40).contents = image
+            record()
+            let upload = try XCTUnwrap(sink.uploads.first)
+            buffer.resetBytes(in: NSRange(location: 0, length: buffer.length))
+            XCTAssertEqual(upload.pixels, Data(repeating: 255, count: 16 * 8 * 4))
         }
     }
 
@@ -842,14 +860,14 @@ final class GPUIMirrorTests: XCTestCase {
         record()
         let upload = try XCTUnwrap(sink.uploads.first)
         XCTAssertEqual([upload.width, upload.height], [20, 20])
-        XCTAssertEqual(Array(upload.bgra.prefix(4)), [0, 0, 255, 255])
+        XCTAssertEqual(Array(upload.pixels.prefix(4)), [0, 0, 255, 255])
         record()
         XCTAssertEqual(sink.uploads.count, 0)
         layer.fill = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
         layer.setNeedsDisplay()
         layer.displayIfNeeded()
         record()
-        XCTAssertEqual(sink.uploads.first.map { Array($0.bgra.prefix(4)) }, [255, 0, 0, 255])
+        XCTAssertEqual(sink.uploads.first.map { Array($0.pixels.prefix(4)) }, [255, 0, 0, 255])
     }
 
     func testTypedTextIsNotStretchedWhenItsLayerGrows() throws {
@@ -883,7 +901,7 @@ final class GPUIMirrorTests: XCTestCase {
                 let picture = try XCTUnwrap(pictures[image.resource])
                 let x = image.rect.width / CGFloat(picture.width), y = image.rect.height / CGFloat(picture.height)
                 for row in 0 ..< picture.height {
-                    for column in 0 ..< picture.width where picture.bgra[picture.bgra.startIndex + row * picture.bytesPerRow + column * 4 + 3] > 40 {
+                    for column in 0 ..< picture.width where picture.pixels[picture.pixels.startIndex + row * picture.bytesPerRow + column * 4 + 3] > 40 {
                         ink = ink.union(CGRect(x: image.rect.minX + CGFloat(column) * x, y: image.rect.minY + CGFloat(row) * y, width: x, height: y))
                     }
                 }
@@ -1588,8 +1606,8 @@ final class GPUIMirrorTests: XCTestCase {
         for bytesPerRow in [8, 9] {
             let first = Data((0 ..< bytesPerRow * 2).map { UInt8($0) })
             encoder.begin(sequence: 1, time: 2)
-            encoder.register(GPUIImageUpload(resource: .init(handle: 1), width: 2, height: 2, bytesPerRow: bytesPerRow, bgra: first))
-            encoder.register(GPUIImageUpload(resource: .init(handle: 2), width: 2, height: 1, bytesPerRow: 8, bgra: second))
+            encoder.register(GPUIImageUpload(resource: .init(handle: 1), width: 2, height: 2, bytesPerRow: bytesPerRow, bgra: first as NSData))
+            encoder.register(GPUIImageUpload(resource: .init(handle: 2), width: 2, height: 1, bytesPerRow: 8, bgra: second as NSData))
             encoder.draw(.popClip)
             encoder.end()
             let data = whole(encoder.take())
@@ -1604,17 +1622,17 @@ final class GPUIMirrorTests: XCTestCase {
 
     func testPicturesTravelInTheirOwnBuffers() {
         let encoder = GPUIDisplayEncoder()
-        let pixels = Data(repeating: 9, count: 16)
+        let pixels = NSData(data: Data(repeating: 9, count: 16))
         encoder.begin(sequence: 1, time: 2)
         encoder.register(GPUIImageUpload(resource: .init(handle: 1), width: 2, height: 2, bytesPerRow: 8, bgra: pixels))
         encoder.draw(.popClip)
         encoder.end()
         let parts = encoder.take()
-        XCTAssertEqual(parts.map(\.count), [68, 16, 16])
-        XCTAssertEqual(parts[1], pixels)
+        XCTAssertEqual(parts.map(\.length), [68, 16, 16])
+        XCTAssertTrue(parts[1] === pixels)
     }
 
-    private func whole(_ parts: [Data]) -> Data { parts.reduce(into: Data()) { $0.append($1) } }
+    private func whole(_ parts: [NSData]) -> Data { parts.reduce(into: Data()) { $0.append($1 as Data) } }
 
     private func encodedSizes(continuous: Bool) -> [Int] {
         let radii = GPUIRadii(topLeft: 4, continuous: continuous)

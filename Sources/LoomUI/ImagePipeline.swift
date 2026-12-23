@@ -6,21 +6,8 @@ public final class LoomImagePipeline: LoomImageSource {
     public typealias Loader = (_ name: String, _ size: CGSize, _ scale: CGFloat, _ deliver: @escaping Deliver) -> (() -> Void)?
     public typealias BakingLoader = (_ name: String, _ size: CGSize, _ scale: CGFloat, _ options: LoomImageOptions, _ deliver: @escaping Deliver) -> (() -> Void)?
 
-    private enum Entry {
-        case raw(Loader)
-        case baked(BakingLoader)
-    }
-
-    struct Key: Hashable {
-        let name: String
-        let width: CGFloat
-        let height: CGFloat
-        let scale: CGFloat
-        let options: LoomImageOptions
-    }
-
-    static let cache = LoomImageCache<Key>(byteLimit: 64 << 20, countLimit: 4096)
-    static let partial = LoomImageCache<Key>(byteLimit: 16 << 20, countLimit: 1024)
+    static let cache = LoomImageCache<LoomImageKey>(byteLimit: 64 << 20, countLimit: 4096)
+    static let partial = LoomImageCache<LoomImageKey>(byteLimit: 16 << 20, countLimit: 1024)
     private static let work: OperationQueue = {
         let q = OperationQueue()
         q.name = "loom.images"
@@ -28,128 +15,37 @@ public final class LoomImagePipeline: LoomImageSource {
         q.qualityOfService = .userInitiated
         return q
     }()
+    private static let deliveries = LoomImageDeliveries(commit: { LoomFrameCommit.deliver($0) })
+    private static let actions = LoomActionBatch(commit: { LoomFrameCommit.deliver($0) })
 
-    public static func background(_ block: @escaping () -> Void) {
-        work.addOperation(block)
-    }
+    private let requests = LoomImageLoads(stores: .init(ready: LoomImagePipeline.cache, partial: LoomImagePipeline.partial),
+                                          queue: LoomImagePipeline.work, deliveries: LoomImagePipeline.deliveries)
 
-    private final class Subscriber {
-        let update: (CGImage?, Bool) -> Void
-        var shown: Bool
-        var visible = true
-        init(update: @escaping (CGImage?, Bool) -> Void, shown: Bool) {
-            self.update = update
-            self.shown = shown
-        }
-    }
-
-    private final class Job {
-        let key: LoomImagePipeline.Key
-        var subscribers: [ObjectIdentifier: Subscriber] = [:]
-        var cancelLoad: (() -> Void)?
-        private let lock = NSLock()
-        private var input: (() -> Void)?
-        private var worker: Operation?
-        private var stopped = false
-        private var receivedFinal = false
-        private var visible = true
-
-        init(key: LoomImagePipeline.Key) { self.key = key }
-
-        var isVisible: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return visible
-        }
-
-        func updatePriority() {
-            let visible = subscribers.values.contains { $0.visible }
-            lock.lock()
-            if self.visible != visible {
-                self.visible = visible
-                worker?.queuePriority = visible ? .veryHigh : .low
-            }
-            lock.unlock()
-        }
-
-        var cancelled: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return stopped
-        }
-
-        func cancel() {
-            lock.lock()
-            stopped = true
-            input = nil
-            worker?.cancel()
-            worker = nil
-            lock.unlock()
-            LoomImagePipeline.removeDelivery(for: self)
-        }
-
-        func submit(final: Bool, _ transform: @escaping () -> Void) {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !stopped, !receivedFinal else { return }
-            receivedFinal = final
-            input = transform
-            if worker == nil { scheduleWorker() }
-        }
-
-        private func scheduleWorker() {
-            let operation = BlockOperation { [weak self] in self?.runWorker() }
-            operation.queuePriority = visible ? .veryHigh : .low
-            worker = operation
-            LoomImagePipeline.work.addOperation(operation)
-        }
-
-        private func runWorker() {
-            lock.lock()
-            let transform = input
-            input = nil
-            lock.unlock()
-            transform?()
-            lock.lock()
-            if input != nil {
-                scheduleWorker()
-            } else {
-                worker = nil
-            }
-            lock.unlock()
-        }
-    }
-
-    private var loaders: [(prefix: String, loader: Entry)] = []
-    private var jobs: [Key: Job] = [:]
-    private var pending: [(Job, () -> (() -> Void)?)] = []
-
-    public private(set) var loads = 0
+    public var loads: Int { requests.started }
     public var inlineMediaFactory: ((_ id: String, _ size: CGSize, _ tint: CGColor) -> LoomInlineMedia?)?
-    public var activeLoads: Int { jobs.count }
+    public var activeLoads: Int { requests.active }
 
     public init() {
         LoomCaches.watchMemoryPressure()
     }
 
-    deinit {
-        for job in jobs.values {
-            job.cancel()
-            job.cancelLoad?()
-        }
+    public static func background(_ block: @escaping () -> Void) {
+        work.addOperation(block)
     }
 
+    public static func onMain(_ action: @escaping () -> Void) { actions.add(action) }
+
     public func register(_ prefix: String, loader: @escaping Loader) {
-        loaders.append((prefix, .raw(loader)))
+        requests.register(.init(prefix: prefix, start: { key, deliver in loader(key.name, key.size, key.scale, deliver) },
+                                render: { image, key in LoomImageTransform.apply(image, size: key.size, scale: key.scale, options: key.options) }))
     }
 
     public func register(_ prefix: String, baking loader: @escaping BakingLoader) {
-        loaders.append((prefix, .baked(loader)))
+        requests.register(.init(prefix: prefix, start: { key, deliver in loader(key.name, key.size, key.scale, key.options, deliver) },
+                                render: { image, _ in LoomImagePipeline.raster(image) ?? image }))
     }
 
-    public func handles(_ name: String) -> Bool {
-        loaders.contains { name.hasPrefix($0.prefix) }
-    }
+    public func handles(_ name: String) -> Bool { requests.handles(name) }
 
     public func appliesTransforms(_ name: String) -> Bool { handles(name) }
 
@@ -175,77 +71,7 @@ public final class LoomImagePipeline: LoomImageSource {
     }
 
     public func loadImage(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest? {
-        let key = Key(name: name, width: size.width, height: size.height, scale: scale, options: options)
-        if let done = LoomImagePipeline.cache.get(key) {
-            update(done, false)
-            return nil
-        }
-        guard let loader = loaders.first(where: { name.hasPrefix($0.prefix) })?.loader else { return nil }
-        var shown = false
-        if let stage = LoomImagePipeline.partial.get(key), let image = stage {
-            update(image, false)
-            shown = true
-        }
-        let job: Job
-        if let existing = jobs[key] {
-            job = existing
-        } else {
-            job = Job(key: key)
-            jobs[key] = job
-            loads += 1
-            pending.append((job, { [weak self, weak job] in
-                guard let job, !job.cancelled else { return nil }
-                let receive: (CGImage?, Bool, Bool) -> Void = { [weak self, weak job] image, final, baked in
-                    guard let job, final || image != nil else { return }
-                    job.submit(final: final) { [weak self, weak job] in
-                        guard let job, !job.cancelled else { return }
-                        let ready: CGImage?
-                        if baked {
-                            ready = image.flatMap(LoomImagePipeline.raster) ?? image
-                        } else {
-                            ready = image.flatMap { LoomImageTransform.apply($0, size: size, scale: scale, options: options) }
-                        }
-                        guard final || ready != nil else { return }
-                        LoomImagePipeline.enqueueDelivery(for: job) { [weak self, weak job] in
-                            guard let job else { return }
-                            self?.deliver(job, ready, final: final)
-                        }
-                    }
-                }
-                switch loader {
-                case let .raw(loader):
-                    return loader(name, size, scale) { image, final in receive(image, final, false) }
-                case let .baked(loader):
-                    return loader(name, size, scale, options) { image, final in receive(image, final, true) }
-                }
-            }))
-            if pending.count == 1 {
-                DispatchQueue.main.async { [weak self] in self?.startPending() }
-            }
-        }
-        let subscriber = Subscriber(update: update, shown: shown)
-        let id = ObjectIdentifier(subscriber)
-        job.subscribers[id] = subscriber
-        job.updatePriority()
-        return LoomImageRequest(priority: { [weak self, weak job] visible in
-            guard let self, let job, self.jobs[job.key] === job, let subscriber = job.subscribers[id] else { return false }
-            if subscriber.visible != visible {
-                subscriber.visible = visible
-                job.updatePriority()
-            }
-            return true
-        }, cancel: { [weak self, weak job] in
-            guard let self, let job, self.jobs[job.key] === job else { return }
-            job.subscribers[id] = nil
-            if job.subscribers.isEmpty {
-                self.jobs[job.key] = nil
-                job.cancel()
-                job.cancelLoad?()
-                job.cancelLoad = nil
-            } else {
-                job.updatePriority()
-            }
-        })
+        requests.load(LoomImageKey(name: name, size: size, scale: scale, options: options), update: update)
     }
 
     static func raster(_ image: CGImage) -> CGImage? {
@@ -253,104 +79,6 @@ public final class LoomImagePipeline: LoomImageSource {
         bitmap.context.setBlendMode(.copy)
         bitmap.context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         return bitmap.makeImage()
-    }
-
-    private static let deliveryLock = NSLock()
-    private static var deliveries: [() -> Void] = []
-
-    public static func onMain(_ action: @escaping () -> Void) {
-        deliveryLock.lock()
-        deliveries.append(action)
-        let first = deliveries.count == 1
-        deliveryLock.unlock()
-        if first { DispatchQueue.main.async { drainMain() } }
-    }
-
-    private static func drainMain() {
-        deliveryLock.lock()
-        let batch = deliveries
-        deliveries.removeAll(keepingCapacity: true)
-        deliveryLock.unlock()
-        LoomFrameCommit.deliver {
-            for action in batch { action() }
-        }
-    }
-
-    private struct Delivery {
-        let job: Job
-        let action: () -> Void
-    }
-
-    private static var imageDeliveries: [ObjectIdentifier: Delivery] = [:]
-    private static var deliveryScheduled = false
-
-    private static func enqueueDelivery(for job: Job, _ action: @escaping () -> Void) {
-        deliveryLock.lock()
-        defer { deliveryLock.unlock() }
-        guard !job.cancelled else { return }
-        imageDeliveries[ObjectIdentifier(job)] = Delivery(job: job, action: action)
-        if !deliveryScheduled {
-            deliveryScheduled = true
-            DispatchQueue.main.async { drainImages() }
-        }
-    }
-
-    private static func removeDelivery(for job: Job) {
-        deliveryLock.lock()
-        imageDeliveries[ObjectIdentifier(job)] = nil
-        deliveryLock.unlock()
-    }
-
-    private static func drainImages() {
-        deliveryLock.lock()
-        var visible: [ObjectIdentifier] = []
-        var speculative: [ObjectIdentifier] = []
-        let limit = 12
-        for (id, delivery) in imageDeliveries {
-            if delivery.job.isVisible {
-                visible.append(id)
-                if visible.count == limit { break }
-            } else if speculative.count < limit {
-                speculative.append(id)
-            }
-        }
-        visible += speculative.prefix(limit - visible.count)
-        let batch = visible.compactMap { imageDeliveries.removeValue(forKey: $0) }
-        deliveryScheduled = !imageDeliveries.isEmpty
-        if deliveryScheduled { DispatchQueue.main.async { drainImages() } }
-        deliveryLock.unlock()
-
-        LoomFrameCommit.deliver {
-            for delivery in batch { delivery.action() }
-        }
-    }
-
-    private func startPending() {
-        let batch = pending
-        pending.removeAll()
-        let (visible, speculative) = (batch.filter { $0.0.isVisible }, batch.filter { !$0.0.isVisible })
-        for (job, start) in visible + speculative where !job.cancelled {
-            let cancel = start()
-            if job.cancelled { cancel?() } else { job.cancelLoad = cancel }
-        }
-    }
-
-    private func deliver(_ job: Job, _ image: CGImage?, final: Bool) {
-        guard jobs[job.key] === job else { return }
-        if final {
-            if image != nil { LoomImagePipeline.cache.set(job.key, image) }
-            LoomImagePipeline.partial.set(job.key, nil)
-            jobs[job.key] = nil
-            job.cancelLoad = nil
-        } else if image != nil {
-            LoomImagePipeline.partial.set(job.key, image)
-        }
-        guard image != nil || final else { return }
-        for s in job.subscribers.values {
-            s.update(image, s.shown)
-            if image != nil { s.shown = true }
-        }
-        if final { job.subscribers.removeAll() }
     }
 }
 
@@ -447,83 +175,25 @@ extension LoomImageTransform {
         return output
     }
 
-    private struct MaskKey: Hashable { let kind: Int; let radius: Int }
-    private static let maskLock = NSLock()
-    private static var masks: [MaskKey: (bytes: [UInt8], side: Int, rowBytes: Int)] = [:]
+    private static let masks = LoomImageCornerMasks()
 
-    private static func mask(kind: Int, radius: Int) -> (bytes: [UInt8], side: Int, rowBytes: Int)? {
-        let key = MaskKey(kind: kind, radius: radius)
-        maskLock.lock()
-        if let m = masks[key] { maskLock.unlock(); return m }
-        maskLock.unlock()
-        guard let (side, _) = LoomRuntimeLimits.bitmap(width: CGFloat(radius), height: CGFloat(radius), scale: 1),
-              let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: LoomRasterSpace.sRGB, bitmapInfo: LoomBitmap.bgra) else { return nil }
-        ctx.setBlendMode(.copy)
-        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
-        let r = CGFloat(radius), d = r * 2
-        let rect: CGRect
-        switch kind {
-        case 0: rect = CGRect(x: 0, y: -r, width: d, height: d)
-        case 1: rect = CGRect(x: -r, y: -r, width: d, height: d)
-        case 2: rect = CGRect(x: 0, y: 0, width: d, height: d)
-        default: rect = CGRect(x: -r, y: 0, width: d, height: d)
+    private static func mask(_ corner: LoomImageCorner, radius: Int) -> LoomImageCornerMask? {
+        masks.mask(corner, radius: radius) { disc in
+            guard let (side, _) = LoomRuntimeLimits.bitmap(width: CGFloat(radius), height: CGFloat(radius), scale: 1),
+                  let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: LoomRasterSpace.sRGB, bitmapInfo: LoomBitmap.bgra) else { return nil }
+            ctx.setBlendMode(.copy)
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            ctx.fillEllipse(in: disc)
+            guard let image = ctx.makeImage(), let data = image.dataProvider?.data else { return nil }
+            return LoomImageCornerMask(bytes: Array(data as Data), side: side, rowBytes: image.bytesPerRow)
         }
-        ctx.fillEllipse(in: rect)
-        guard let image = ctx.makeImage(), let data = image.dataProvider?.data else { return nil }
-        let m = (Array(data as Data), side, image.bytesPerRow)
-        maskLock.lock()
-        if masks.count >= 64 { masks.removeAll() }
-        masks[key] = m
-        maskLock.unlock()
-        return m
     }
 
     private static func addCorners(_ image: CGContext, scale: CGFloat, options: LoomImageOptions) -> CGImage? {
-        let corners = [options.topLeft, options.topRight, options.bottomLeft, options.bottomRight]
         let width = image.width, height = image.height, rowBytes = image.bytesPerRow
         guard let source = image.data else { return nil }
         var pixels = withExtendedLifetime(image) { Data(bytes: source, count: rowBytes * height) }
-
-        @inline(__always) func apply(_ shade: (Int, UInt8) -> Void) {
-            for (kind, radius) in corners.enumerated() where radius > .ulpOfOne {
-                guard let r = Int(exactly: (radius * scale).rounded(.towardZero)), r > 0,
-                      let m = mask(kind: kind, radius: r) else { continue }
-                let x = kind == 1 || kind == 3 ? width - m.side : 0
-                let y = kind >= 2 ? height - m.side : 0
-                let columns = max(0, -x)..<min(width - x, m.side)
-                for row in max(0, -y)..<min(height - y, m.side) {
-                    let dst = (y + row) * rowBytes + x * 4
-                    let src = row * m.rowBytes
-                    for col in columns {
-                        shade(dst + col * 4, m.bytes[src + col * 4 + 3])
-                    }
-                }
-            }
-        }
-
-        if #available(macOS 10.14.4, *) {
-            var bytes = pixels.mutableSpan
-            apply { i, a in
-                if a == 255 { return }
-                if a == 0 {
-                    bytes[i] = 0
-                    bytes[i + 1] = 0
-                    bytes[i + 2] = 0
-                    bytes[i + 3] = 0
-                    return
-                }
-                bytes[i] = UInt8(UInt16(bytes[i]) * UInt16(a) / 255)
-                bytes[i + 1] = UInt8(UInt16(bytes[i + 1]) * UInt16(a) / 255)
-                bytes[i + 2] = UInt8(UInt16(bytes[i + 2]) * UInt16(a) / 255)
-                bytes[i + 3] = UInt8(UInt16(bytes[i + 3]) * UInt16(a) / 255)
-            }
-        } else {
-            apply { i, a in
-                for c in i..<(i + 4) {
-                    pixels[c] = UInt8(UInt16(pixels[c]) * UInt16(a) / 255)
-                }
-            }
-        }
+        LoomImageCorners.round(&pixels, width: width, height: height, rowBytes: rowBytes, options: options, scale: scale) { mask($0, radius: $1) }
         guard let provider = CGDataProvider(data: pixels as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
                        space: LoomRasterSpace.sRGB, bitmapInfo: CGBitmapInfo(rawValue: LoomBitmap.bgra), provider: provider, decode: nil,

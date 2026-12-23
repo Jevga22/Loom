@@ -1,29 +1,15 @@
 import Foundation
-import LoomCore
 
-struct TooltipKey: Equatable {
-    let index: Int
-    let pieSum: Double
-    let type: ChartType
-    let zoomable: Bool
-    let zoomed: Bool
-    let currency: String
-    let rate: Double
-    let visibleMask: [Bool]
-    let themeIdentity: Int
-    let scale: CGFloat
-}
+public struct ChartInteractiveModel {
+    public let changedData: Bool
+    public let reveal: Bool
+    public let animate: Bool
 
-struct ChartInteractiveModel {
-    let changedData: Bool
-    let reveal: Bool
-    let animate: Bool
-
-    static func animates(_ options: ChartOptions, rendered: Bool, reduceMotion: @autoclosure () -> Bool) -> Bool {
+    public static func animates(_ options: ChartOptions, rendered: Bool, reduceMotion: @autoclosure () -> Bool) -> Bool {
         rendered && options.animated && !reduceMotion()
     }
 
-    init(data: ChartData, type: ChartType, options: ChartOptions, nextData: ChartData, nextType: ChartType,
+    public init(data: ChartData, type: ChartType, options: ChartOptions, nextData: ChartData, nextType: ChartType,
          nextOptions: ChartOptions, rendered: Bool, reduceMotion: @autoclosure () -> Bool, overrideIDs: inout [String]?) {
         changedData = nextData != data || nextType != type
         reveal = options.loading && !nextOptions.loading && nextOptions.error.isEmpty
@@ -33,7 +19,7 @@ struct ChartInteractiveModel {
         }
     }
 
-    func configureMotion(_ motion: inout ChartMotion, previous: ClosedRange<Double>, target: ClosedRange<Double>, pie: Bool) {
+    public func configureMotion(_ motion: inout ChartMotion, previous: ClosedRange<Double>, target: ClosedRange<Double>, pie: Bool) {
         if animate && !changedData && !pie && previous != target {
             motion.startRange(from: previous)
         } else if changedData || !animate {
@@ -41,7 +27,7 @@ struct ChartInteractiveModel {
         }
     }
 
-    static func updateRange(_ value: Value, configured: inout Value, previous: ClosedRange<Double>, selection: inout ChartRangeSelection,
+    public static func updateRange(_ value: Value, configured: inout Value, previous: ClosedRange<Double>, selection: inout ChartRangeSelection,
                             options: ChartOptions, pie: Bool) -> Bool {
         guard value != configured else { return false }
         configured = value
@@ -49,13 +35,13 @@ struct ChartInteractiveModel {
         return !pie && previous != selection.range
     }
 
-    struct RangeChange {
-        let clearHover: Bool
-        let dragPlot: Bool
-        let animate: Bool
+    public struct RangeChange {
+        public let clearHover: Bool
+        public let dragPlot: Bool
+        public let animate: Bool
     }
 
-    static func applyInteractiveRange(_ range: ClosedRange<Double>, target: ClosedRange<Double>, motion: inout ChartMotion,
+    public static func applyInteractiveRange(_ range: ClosedRange<Double>, target: ClosedRange<Double>, motion: inout ChartMotion,
                                       pieZoom: inout ChartPieZoom?, selection: inout ChartRangeSelection, dragging: Bool,
                                       type: ChartType, rendered: Bool, options: ChartOptions, reduceMotion: @autoclosure () -> Bool) -> RangeChange? {
         guard range != target || motion.range != nil else { return nil }
@@ -69,12 +55,12 @@ struct ChartInteractiveModel {
         return RangeChange(clearHover: pieZoom != nil, dragPlot: dragPlot, animate: !dragPlot && animates(options, rendered: rendered, reduceMotion: reduceMotion()))
     }
 
-    static func applyInteractiveVisible(_ ids: [String], overrideIDs: inout [String]?, series: [ChartSeries]) -> [Bool] {
+    public static func applyInteractiveVisible(_ ids: [String], overrideIDs: inout [String]?, series: [ChartSeries]) -> [Bool] {
         overrideIDs = ids
         return visibility(.null, overrideIDs: ids, series: series)
     }
 
-    static func visibility(_ value: Value, overrideIDs: [String]?, series: [ChartSeries]) -> [Bool] {
+    public static func visibility(_ value: Value, overrideIDs: [String]?, series: [ChartSeries]) -> [Bool] {
         if let overrideIDs, value == .null {
             return ChartVisibility.parse(.list(overrideIDs.map { .string($0) }), series: series)
         }
@@ -82,8 +68,8 @@ struct ChartInteractiveModel {
     }
 }
 
-enum ChartSiblings {
-    static func find<C, P, L>(from element: Element, chartLayer: (Element) -> C?, previewLayer: (Element) -> P?,
+public enum ChartSiblings {
+    public static func find<C, P, L>(from element: Element, chartLayer: (Element) -> C?, previewLayer: (Element) -> P?,
                               legendLayer: (Element) -> L?) -> (chart: C?, preview: P?, legend: L?) {
         guard let parent = element.layoutParent else { return (nil, nil, nil) }
         var chart: C?

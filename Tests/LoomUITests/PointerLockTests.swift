@@ -156,6 +156,31 @@ final class PointerLockTests: XCTestCase {
         XCTAssertFalse(view.routeCapturedPointer(try move(5, 5)))
     }
 
+    func testTheCaptureHintDrawsItsTextUprightInTheMiddle() throws {
+        let (view, _) = try lockedView()
+        let pill = try XCTUnwrap(view.captureHintPill?.layer), label = try XCTUnwrap(pill.sublayers?.first)
+        let ink = view.theme.color(nil, default: "background"), scale = label.contentsScale
+        let caption = LoomCoreTextBackend.Label(try XCTUnwrap(view.inputCaptureHint), font: LoomFont.systemFont(ofSize: 12, weight: .medium), color: ink)
+        let plan = LoomCaptureHintPlan(text: caption.size, width: view.bounds.width, top: 0)
+        XCTAssertEqual(pill.bounds.size, plan.frame.size)
+        XCTAssertEqual(pill.cornerRadius, plan.frame.height / 2)
+        XCTAssertEqual(label.frame, plan.label)
+        let drawn = NSBitmapImageRep(cgImage: label.contents as! CGImage)
+        let width = Int(plan.label.width * scale), height = Int(plan.label.height * scale)
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        caption.draw(at: .zero)
+        NSGraphicsContext.restoreGraphicsState()
+        let expected = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        XCTAssertEqual(drawn.pixelsWide, width)
+        XCTAssertEqual(drawn.pixelsHigh, height)
+        XCTAssertEqual(drawn.tiffRepresentation, expected.tiffRepresentation)
+        XCTAssertTrue((0..<height).contains { y in (0..<width).contains { x in (drawn.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 } })
+    }
+
     func testThePointerIsNeverLockedWithoutAUserClickInAKeyActiveWindow() throws {
         let (view, window) = try makeView()
         _ = view.handle("poke")

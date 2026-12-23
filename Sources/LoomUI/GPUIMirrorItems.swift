@@ -162,7 +162,7 @@ struct GPUIImageUpload {
     var width: Int
     var height: Int
     var bytesPerRow: Int
-    var bgra: Data
+    var bgra: NSData
 }
 
 protocol GPUIDisplaySink: AnyObject {
@@ -209,7 +209,7 @@ enum GPUIColor {
 
 final class GPUIDisplayEncoder: GPUIDisplaySink {
     private var writer = GPUIDisplayListWriter()
-    private var pixels: [(wordOffset: Int, data: Data)] = []
+    private var pixels: [(wordOffset: Int, data: NSData)] = []
     private var sequence: UInt64 = 0
     private var base: UInt64 = 0
     private var count = 0
@@ -242,7 +242,7 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
     func register(glyph: GPUIGlyph) {
         changes = true
         writer.register(glyph: glyph)
-        pixels.append((writer.count, Data(glyph.pixels)))
+        pixels.append((writer.count, Data(glyph.pixels) as NSData))
     }
 
     func register(text: GPUIText, as resource: GPUIResource) {
@@ -294,16 +294,16 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
         writer.end()
     }
 
-    func take() -> [Data] {
-        var parts: [Data] = []
+    func take() -> [NSData] {
+        var parts: [NSData] = []
         parts.reserveCapacity(pixels.count * 2 + 1)
         var start = 0
         for (offset, data) in pixels {
-            parts.append(writer.bytes(start ..< offset))
-            if !data.isEmpty { parts.append(data) }
+            parts.append(writer.bytes(start ..< offset) as NSData)
+            if data.length > 0 { parts.append(data) }
             start = offset
         }
-        parts.append(writer.bytes(start ..< writer.count))
+        parts.append(writer.bytes(start ..< writer.count) as NSData)
         pixels.removeAll()
         return parts
     }
@@ -385,7 +385,7 @@ private struct GPUIDisplayListWriter {
     mutating func extendKeep(to count: Int) { words[words.count - 1] = UInt32(count) }
 
     mutating func register(_ image: GPUIImageUpload) {
-        record(.registerImage, 28 + image.bgra.count)
+        record(.registerImage, 28 + image.bgra.length)
         resource(image.resource)
         word(UInt32(image.width))
         word(UInt32(image.height))

@@ -372,6 +372,7 @@ final class FormatBuiltinTests: XCTestCase {
 
     func testFormatCompactNumberMatchesTelegramCounters() throws {
         let cases: [(Int64, String, String)] = [
+            (-1_000_000, "-1M", "-1M"), (-15_300, "-15.3K", "-15,3K"), (-1234, "-1.2K", "-1,2K"), (-999, "-999", "-999"),
             (-12, "-12", "-12"), (0, "0", "0"), (999, "999", "999"), (1000, "1K", "1K"), (1049, "1K", "1K"), (1099, "1K", "1K"),
             (1100, "1.1K", "1,1K"), (1234, "1.2K", "1,2K"), (9999, "9.9K", "9,9K"), (10_000, "10K", "10K"), (15_300, "15.3K", "15,3K"),
             (99_999, "99.9K", "99,9K"), (100_000, "100K", "100K"), (999_999, "999.9K", "999,9K"), (1_000_000, "1M", "1M"),
@@ -385,6 +386,7 @@ final class FormatBuiltinTests: XCTestCase {
         XCTAssertEqual(try eval("formatCompactNumber(1234, \"de_DE\")"), .string("1,2K"))
         XCTAssertEqual(try eval("formatCompactNumber(1250.0)"), .string("1.2K"))
         XCTAssertEqual(try eval("formatCompactNumber(1000000000000000)"), .null)
+        XCTAssertEqual(try eval("formatCompactNumber(-1000000000000000)"), .null)
         XCTAssertEqual(try eval("formatCompactNumber(1.5)"), .null)
         XCTAssertEqual(try eval("formatCompactNumber(\"12\")"), .null)
         XCTAssertThrowsError(try LoomCompiler.compile("Text(str(formatCompactNumber()))"))

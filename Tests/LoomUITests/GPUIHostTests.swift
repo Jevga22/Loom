@@ -28,9 +28,9 @@ private final class FrameWatcher: ValueTransformer {
     override func transformedValue(_ value: Any?) -> Any? {
         guard let call = value as? [Any], let name = call.first as? String else { return nil }
         if name == "submit" {
-            let parts = call[2] as? [Data] ?? []
-            frame = parts.max { $0.count < $1.count }.map { $0 as NSData }
-            sizes.append(parts.reduce(0) { $0 + $1.count })
+            let parts = call[2] as? [NSData] ?? []
+            frame = parts.max { $0.length < $1.length }
+            sizes.append(parts.reduce(0) { $0 + $1.length })
         }
         if name == "ready" { return NSNumber(value: ready) }
         return name == "create" ? NSNumber(value: UInt64(7)) : NSNumber(value: true)

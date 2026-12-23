@@ -1,6 +1,5 @@
 #if DEBUG
 import Foundation
-import Darwin
 
 public final class DevInspectorServer {
     public typealias Handler = (DevInspectorRequest, @escaping (Data) -> Void) -> Void

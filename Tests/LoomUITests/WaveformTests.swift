@@ -221,7 +221,7 @@ final class WaveformTests: XCTestCase {
         record()
         XCTAssertEqual(sink.uploads.count, 2)
         for upload in sink.uploads {
-            XCTAssertTrue(upload.bgra.allSatisfy { $0 == 0 })
+            XCTAssertTrue(upload.pixels.allSatisfy { $0 == 0 })
         }
     }
     #endif

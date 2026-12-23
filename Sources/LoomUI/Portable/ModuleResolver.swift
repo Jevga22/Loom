@@ -1,0 +1,46 @@
+import Foundation
+import LoomCore
+
+public enum LoomModules {
+    public static func fileResolver(root: URL, fallback: LoomModuleResolver? = nil, validate: ((URL, Data) throws -> Void)? = nil) -> LoomModuleResolver {
+        fileResolver(root: root, fallback: fallback, useLocal: { _ in true }, validate: validate)
+    }
+
+    static func fileResolver(root: URL, fallback: LoomModuleResolver?, useLocal: @escaping (String) -> Bool, validate: ((URL, Data) throws -> Void)?) -> LoomModuleResolver {
+        let root = root.standardizedFileURL.resolvingSymlinksInPath()
+        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        return { path, importer in
+            let base: URL
+            if let importer {
+                guard importer.hasPrefix(prefix) else { throw LoomOverrideError("module importer leaves the source directory") }
+                base = root.appendingPathComponent(String(importer.dropFirst(prefix.count))).deletingLastPathComponent()
+            } else {
+                base = root
+            }
+            let file = base.appendingPathComponent(path).standardizedFileURL.resolvingSymlinksInPath()
+            guard file.path.hasPrefix(prefix) else { throw LoomOverrideError("module path leaves the source directory") }
+            let info: URLResourceValues
+            do {
+                info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                guard let fallback, file.pathExtension.lowercased() == "loom" else { throw error }
+                let relative = String(file.path.dropFirst(prefix.count))
+                return LoomModuleSource(id: file.path, text: try fallback(relative, nil).text)
+            }
+            guard info.isRegularFile == true, let size = info.fileSize, size <= 1_048_576 else {
+                throw LoomOverrideError("module must be a regular file of at most 1 MiB")
+            }
+            let bytes = try Data(contentsOf: file)
+            guard bytes.count <= 1_048_576, let text = String(data: bytes, encoding: .utf8) else {
+                throw LoomOverrideError("module must be UTF-8 and at most 1 MiB")
+            }
+            try validate?(file, bytes)
+            let relative = String(file.path.dropFirst(prefix.count))
+            if !useLocal(relative) {
+                guard let fallback else { throw LoomOverrideError("no baseline module for \(relative)") }
+                return LoomModuleSource(id: file.path, text: try fallback(relative, nil).text)
+            }
+            return LoomModuleSource(id: file.path, text: text)
+        }
+    }
+}

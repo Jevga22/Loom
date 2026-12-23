@@ -1,5 +1,19 @@
 import Foundation
 import LoomCore
+@_exported import enum LoomCore.ChartLegendChipLayout
+
+struct TooltipKey: Equatable {
+    let index: Int
+    let pieSum: Double
+    let type: ChartType
+    let zoomable: Bool
+    let zoomed: Bool
+    let currency: String
+    let rate: Double
+    let visibleMask: [Bool]
+    let themeIdentity: Int
+    let scale: CGFloat
+}
 
 struct ChartPlotKey: Equatable {
     let size: CGSize

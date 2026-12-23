@@ -13,15 +13,15 @@ extension LoomView {
     }
 
     func deferTooltipSync() {
-        tooltipSyncDue = ProcessInfo.processInfo.systemUptime + 0.15
+        tooltipSyncDue = ProcessInfo.processInfo.systemUptime + LoomTooltipSyncPlan.debounceInterval
         guard !tooltipSyncScheduled else { return }
         tooltipSyncScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.fireDeferredTooltipSync() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + LoomTooltipSyncPlan.debounceInterval) { [weak self] in self?.fireDeferredTooltipSync() }
     }
 
     private func fireDeferredTooltipSync() {
         let wait = tooltipSyncDue - ProcessInfo.processInfo.systemUptime
-        if wait > 0.005 {
+        if LoomTooltipSyncPlan.shouldReschedule(wait: wait) {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.fireDeferredTooltipSync() }
             return
         }
@@ -30,9 +30,9 @@ extension LoomView {
     }
 
     func syncTooltips(includingProjection: Bool = false) {
-        guard includingProjection || (renderLayerHost == nil && !tooltipSyncScheduled) else { return }
+        guard LoomTooltipSyncPlan.shouldSync(includingProjection: includingProjection, hasRenderLayerHost: renderLayerHost != nil, syncScheduled: tooltipSyncScheduled) else { return }
         guard runtime.realizedTooltipCount > 0 else {
-            if !tooltipTags.isEmpty { setTooltips([]) }
+            if LoomTooltipSyncPlan.shouldClearTags(realizedTooltipCount: runtime.realizedTooltipCount, hasExistingTags: !tooltipTags.isEmpty) { setTooltips([]) }
             return
         }
         var found: [(CGRect, String)] = []
@@ -64,7 +64,7 @@ extension LoomView {
         let shown = LoomView.pose(e).map { $0.concatenating(toRoot) } ?? toRoot
         let frame = e.frame.applying(shown)
         let visible = frame.intersection(clip)
-        let onScreen = !visible.isNull && visible.width > 0 && visible.height > 0
+        let onScreen = LoomTooltipSyncPlan.isVisibleOnScreen(isNull: visible.isNull, width: visible.width, height: visible.height)
         guard onScreen || LoomView.escapesFrame(e) else { return }
         let text = e.style.tooltip
         if onScreen, !text.isEmpty { found.append((visible, text)) }
@@ -90,7 +90,7 @@ extension LoomView {
             }
             prefix += 1
         }
-        guard prefix != found.count || prefix != tooltipRects.count else { return }
+        guard LoomTooltipSyncPlan.hasChanges(prefix: prefix, foundCount: found.count, existingCount: tooltipRects.count) else { return }
         for tag in tooltipTags[prefix...] {
             removeToolTip(tag)
             tooltipOwners.removeValue(forKey: tag)

@@ -1,6 +1,5 @@
 import Foundation
 @testable import LoomCore
-@testable import LoomUI
 import XCTest
 
 final class ChartInteractiveModelTests: XCTestCase {

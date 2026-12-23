@@ -184,19 +184,17 @@ public final class LoomMediaDustLayer: LoomEmitterLayer {
     }
 
     public static let outset: CGFloat = 20
-    static let revealDuration: Double = 0.3
-    static let hideDuration: Double = 0.4
 
     private let cell = CAEmitterCell()
     private let holes = LoomMediaDustMask()
-    public private(set) var revealed = false
-    private var fadedOut = false
-    private var generation: UInt64 = 0
+    private var playback = MediaDustPlayback()
+    public var revealed: Bool { playback.revealed }
     private var animatedFor: CGSize?
     private var holeSignature: [CGFloat] = [0]
     public let mode: Mode
-    public var windowFrozen = false {
-        didSet { if windowFrozen != oldValue { updatePlayback() } }
+    public var windowFrozen: Bool {
+        get { playback.windowFrozen }
+        set { if playback.freezeWindow(newValue) { updatePlayback() } }
     }
 
     public init(mode: Mode) {
@@ -305,28 +303,24 @@ public final class LoomMediaDustLayer: LoomEmitterLayer {
     }
 
     public func setRevealed(_ revealed: Bool, animated: Bool) {
-        guard self.revealed != revealed else { return }
-        self.revealed = revealed
-        generation &+= 1
-        let current = generation
-        removeAnimation(forKey: "opacity")
-        if !animated {
-            opacity = revealed ? 0 : 1
-            fadedOut = revealed
+        let change = playback.setRevealed(revealed, animated: animated)
+        if change != .none { removeAnimation(forKey: "opacity") }
+        switch change {
+        case .none:
+            break
+        case let .cut(opacity):
+            self.opacity = opacity
             updatePlayback()
-            return
-        }
-        if revealed {
-            SpoilerDust.fade(self, from: (presentation() ?? self).opacity, to: 0, duration: LoomMediaDustLayer.revealDuration, curve: .linear)
-            LoomMediaDustLayer.scheduleRevealFreeze(LoomMediaDustLayer.revealDuration + 0.05) { [weak self] in
-                guard let self, self.revealed, self.generation == current else { return }
-                self.fadedOut = true
+        case let .fadeOut(duration, stopsAfter):
+            let generation = playback.generation
+            SpoilerDust.fade(self, from: (presentation() ?? self).opacity, to: 0, duration: duration, curve: .linear)
+            LoomMediaDustLayer.scheduleRevealFreeze(stopsAfter) { [weak self] in
+                guard let self, self.playback.fadeEnded(generation) else { return }
                 self.updatePlayback()
             }
-        } else {
-            fadedOut = false
+        case let .fadeIn(duration):
             updatePlayback()
-            SpoilerDust.fade(self, from: (presentation() ?? self).opacity, to: 1, duration: LoomMediaDustLayer.hideDuration, curve: .linear)
+            SpoilerDust.fade(self, from: (presentation() ?? self).opacity, to: 1, duration: duration, curve: .linear)
         }
     }
 
@@ -335,11 +329,12 @@ public final class LoomMediaDustLayer: LoomEmitterLayer {
     }
 
     private func updatePlayback() {
-        SpoilerDust.freeze(self, fadedOut || windowFrozen)
+        SpoilerDust.freeze(self, playback.frozen)
     }
 
     private func wander(_ size: CGSize) {
         animatedFor = size
+        var random = SystemRandomNumberGenerator()
         for (index, share) in [(0, 0.2), (1, 0.1)] as [(Int, CGFloat)] {
             let key = "emitterBehaviors.randomAttractor\(index)"
             let falloff = CABasicAnimation(keyPath: "\(key).falloff")
@@ -361,12 +356,7 @@ public final class LoomMediaDustLayer: LoomEmitterLayer {
             position.repeatCount = .infinity
             position.duration = 3
             position.calculationMode = .discrete
-            let dx = size.width * share
-            let dy = size.height * share
-            position.values = (0..<35).map { _ in
-                NSValue(point: CGPoint(x: dx < size.width - dx ? CGFloat.random(in: dx..<(size.width - dx)) : size.width / 2,
-                                       y: dy < size.height - dy ? CGFloat.random(in: dy..<(size.height - dy)) : size.height / 2))
-            }
+            position.values = MediaDustWander.positions(in: size, share: share, using: &random).map { NSValue(point: $0) }
             add(position, forKey: "\(key).position")
         }
     }

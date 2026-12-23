@@ -274,4 +274,11 @@ final class ModuleOverrideTests: XCTestCase {
         XCTAssertFalse(merged.contains("AVATAR"))
         XCTAssertTrue(merged.contains("PostFooter"))
     }
+
+    func testLockReasonKnowsLockedScreens() throws {
+        let host = try makeHost()
+        let catalog = try XCTUnwrap(LoomScreenResolver.sources)
+        XCTAssertNotNil(catalog.lockReason(of: "locked.parts"))
+        XCTAssertNotNil(host.resolver.moduleLock("locked.parts"))
+    }
 }

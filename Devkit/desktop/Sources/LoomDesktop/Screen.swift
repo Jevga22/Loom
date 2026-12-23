@@ -1271,34 +1271,34 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func chip(_ e: Element, _ p: CGPoint) -> Int? {
-        ChartLegendLayout.hit(at: p, frames: type.chips(ChartState.of(e).data.series.map(\.name), width: e.frame.width).frames)
+        ChartLegendLayout.hit(at: p, frames: ChartLegend.of(e).frames(type, width: e.frame.width))
     }
 
     private func toggleSeries(_ e: Element, _ index: Int, alone: Bool) {
-        guard let ids = ChartState.of(e).toggled(index, alone: alone) else { return }
-        ChartState.of(e).select(ids)
-        for kind in [NodeKind.chart, .chartPreview] where e.style.chartVisibleBinding == nil {
-            if let other = ChartState.neighbour(e, kind) { ChartState.of(other).select(ids) }
+        let legend = ChartLegend.of(e)
+        guard let ids = legend.state.change(index, solo: alone, display: legend) else { return }
+        if e.style.chartVisibleBinding == nil {
+            let near = ChartState.neighbours(e)
+            for other in [near.chart, near.preview] { other.map(ChartState.of)?.select(ids) }
         }
         runtime.writeChartVisible(e, ids)
-        loom_host_redraw()
     }
 
     private func slideChart(_ e: Element, _ p: CGPoint) {
         guard !e.style.disabled, let local = window(e).inverse?.apply(p), let range = ChartState.of(e).drag(to: local, in: e.frame.size) else { return }
-        choose(range, in: e)
+        choose(range, in: e, dragging: true)
     }
 
-    private func choose(_ range: ClosedRange<Double>, in e: Element) {
-        let state = ChartState.of(e), chart = ChartState.neighbour(e, .chart)
+    private func choose(_ range: ClosedRange<Double>, in e: Element, dragging: Bool = false) {
+        let state = ChartState.of(e), chart = ChartState.neighbours(e).chart
         state.select(range)
-        if let chart, state.zoom != nil || chart.style.chartRangeBinding == e.style.chartRangeBinding { ChartState.of(chart).select(range) }
+        if let chart, state.zoom != nil || chart.style.chartRangeBinding == e.style.chartRangeBinding { ChartState.of(chart).select(range, dragging: dragging) }
         if state.zoom == nil { runtime.writeChartRange(e, range) }
         loom_host_redraw()
     }
 
     private func zoomChart(_ e: Element, _ p: CGPoint) -> Bool {
-        let state = ChartState.of(e), options = state.options, preview = ChartState.neighbour(e, .chartPreview).map(ChartState.of)
+        let state = ChartState.of(e), options = state.options, preview = ChartState.neighbours(e).preview.map(ChartState.of)
         guard !options.loading, options.error.isEmpty, !state.data.isEmpty else { return false }
         var click = ChartClick.onZoomOutButton(at: p, button: state.zoomOut, options: options, showsPie: state.zoom != nil)
         if click == .none {

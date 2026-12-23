@@ -1,19 +1,20 @@
 import Foundation
-import LoomCore
 
-protocol ChartLegendDisplaying: AnyObject {
+public protocol ChartLegendDisplaying: AnyObject {
     func shakeChip(at index: Int)
     func renderLegend()
 }
 
-final class ChartLegendState {
+public final class ChartLegendState {
     private let dataCache = ChartDataCache(includeValues: false)
     private var interactiveVisibleOverride: [String]?
-    private(set) var series: [ChartSeries] = []
-    private(set) var visibleMask: [Bool] = []
-    private(set) var options = ChartOptions()
+    public private(set) var series: [ChartSeries] = []
+    public private(set) var visibleMask: [Bool] = []
+    public private(set) var options = ChartOptions()
 
-    func reset() {
+    public init() {}
+
+    public func reset() {
         dataCache.clear()
         series = []
         visibleMask = []
@@ -21,7 +22,7 @@ final class ChartLegendState {
         interactiveVisibleOverride = nil
     }
 
-    func configure(series value: Value, visible: Value, options: Value) {
+    public func configure(series value: Value, visible: Value, options: Value) {
         let parsed = dataCache.resolve(x: .null, series: value)
         if parsed.series.map(\.id) != series.map(\.id) { interactiveVisibleOverride = nil }
         series = parsed.series
@@ -33,7 +34,7 @@ final class ChartLegendState {
         }
     }
 
-    func change(_ index: Int, solo: Bool, display: ChartLegendDisplaying) -> [String]? {
+    public func change(_ index: Int, solo: Bool, display: ChartLegendDisplaying) -> [String]? {
         switch ChartVisibility.legendChange(index: index, solo: solo, series: series, mask: visibleMask) {
         case .invalidIndex:
             return nil
@@ -48,13 +49,13 @@ final class ChartLegendState {
         }
     }
 
-    static func measure(series: Value, maxWidth: CGFloat, textWidth: (String) -> CGFloat) -> CGSize {
+    public static func measure(series: Value, maxWidth: CGFloat, textWidth: (String) -> CGFloat) -> CGSize {
         let width = maxWidth.isFinite ? maxWidth : 320
         let layout = ChartLegendLayout.frames(width: width, titles: ChartLegendLayout.titles(from: series), measureTextWidth: textWidth)
         return CGSize(width: width, height: layout.height)
     }
 
-    static func measureChart(options: Value, maxWidth: CGFloat, textWidth: (String) -> CGFloat) -> CGSize? {
+    public static func measureChart(options: Value, maxWidth: CGFloat, textWidth: (String) -> CGFloat) -> CGSize? {
         guard options != .null else { return nil }
         let style = ChartOptions.parse(options), width = maxWidth.isFinite ? maxWidth : 320
         if !style.error.isEmpty { return CGSize(width: width, height: 338) }
