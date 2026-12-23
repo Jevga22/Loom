@@ -28,7 +28,7 @@ final class ChartLayer: LoomLayer {
     private var visibleMask: [Bool] = []
     private var interactiveVisibleOverride: [String]?
 
-    private var pieZoom: PieZoomState?
+    private var pieZoom: ChartPieZoom?
 
     private(set) var hoveredIndex: Int?
     private(set) var hoveredPieSlice: Int?
@@ -361,19 +361,21 @@ final class ChartLayer: LoomLayer {
 
     func click(at point: CGPoint) -> ClickAction {
         guard !options.loading, options.error.isEmpty, !data.isEmpty else { return .none }
-        if isEffectivelyZoomed && zoomOutButtonFrame.insetBy(dx: -6, dy: -6).contains(point) {
-            if pieZoom != nil {
-                animateTransition()
-                clearHover()
-                pieZoom = nil
-                if let e = owner {
-                    ChartSiblings.find(from: e).preview?.endPieZoom()
-                }
-                syncTargets(animate: options.animated && !ChartLayer.reduceMotion())
-                renderNow()
-                return .internalHandled
+        switch ChartClick.onZoomOutButton(at: point, button: zoomOutButtonFrame, options: options, showsPie: pieZoom != nil) {
+        case .closePie:
+            animateTransition()
+            clearHover()
+            pieZoom = nil
+            if let e = owner {
+                ChartSiblings.find(from: e).preview?.endPieZoom()
             }
+            syncTargets(animate: options.animated && !ChartLayer.reduceMotion())
+            renderNow()
+            return .internalHandled
+        case .zoomOut:
             return .zoomOut
+        case .none, .openPie, .zoom:
+            break
         }
 
         let overTooltip = tooltipLayer.map { !$0.isHidden && $0.frame.contains(point) } ?? false
@@ -381,28 +383,23 @@ final class ChartLayer: LoomLayer {
             hover(at: point)
         }
 
-        if effectiveType == .percent && options.zoomToPie, let idx = hoveredIndex, idx < data.count {
-            let window = ChartMath.pieZoomWindow(around: idx, count: data.count)
-            let zoomData = ChartData(x: Array(data.x[window]), series: data.series.map { series in
-                ChartSeries(id: series.id, name: series.name, color: series.color, darkColor: series.darkColor, values: Array(series.values[window]))
-            })
-            let newRange = ChartMath.pagedRange(index: idx - window.lowerBound, count: zoomData.count)
+        switch ChartClick.onPlot(index: hoveredIndex, data: data, type: effectiveType, options: options) {
+        case let .openPie(zoom):
             animateTransition()
             motion.clearRange()
-            pieZoom = PieZoomState(data: zoomData, range: newRange)
+            pieZoom = zoom
             hoveredIndex = nil
             if let e = owner {
-                ChartSiblings.find(from: e).preview?.beginPieZoom(data: zoomData, range: newRange)
+                ChartSiblings.find(from: e).preview?.beginPieZoom(data: zoom.data, range: zoom.range)
             }
             syncTargets(animate: options.animated && !ChartLayer.reduceMotion())
             renderNow()
             return .internalHandled
+        case let .zoom(x, index):
+            return .zoom(x: x, index: index)
+        case .none, .closePie, .zoomOut:
+            return .none
         }
-
-        if options.zoomable && !isEffectivelyZoomed, let idx = hoveredIndex, idx < data.count {
-            return .zoom(x: data.x[idx], index: idx)
-        }
-        return .none
     }
 
     func plotRect() -> CGRect {

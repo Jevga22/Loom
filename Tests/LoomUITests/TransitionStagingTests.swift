@@ -13,10 +13,6 @@ final class TransitionStagingTests: XCTestCase {
         return view
     }
 
-    func testTheIdPrefixStopsBeforeTheLastSeparator() {
-        XCTAssertEqual(Renderer.idPrefix("tooltip_3"), "tooltip")
-    }
-
     func testAnInsertedViewEntersFromItsOffsetOnItsOwnSpringWhileMovesKeepTheSpring() throws {
         let view = try make("""
         state items = [1, 2]

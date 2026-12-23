@@ -4522,12 +4522,18 @@ public final class LoomRuntime {
             pass += 1
             var batch: [ValueChange] = []
             swap(&batch, &valueChanges)
-            for change in batch where change.element.parent != nil || change.element === root {
+            for change in batch where isInTree(change.element) {
                 perform(action: change.action, on: change.element, arguments: [change.new, change.old])
             }
             applyChangedSlots()
         }
         valueChanges.removeAll()
+    }
+
+    private func isInTree(_ e: Element) -> Bool {
+        var top = e
+        while let parent = top.parent { top = parent }
+        return top === root
     }
 
     public var hasPendingChanges: Bool { !changedSlots.isEmpty || pending.needsLayout || !pending.changed.isEmpty || !valueChanges.isEmpty }
@@ -4559,8 +4565,8 @@ public final class LoomRuntime {
             let outerChanges = activeSlotChanges
             activeSlotChanges.formUnion(changed)
             lazyRowRetirementChanges?.slots.formUnion(changed)
-            runSelectors(changed)
             update(root, changed: changed, localsChanged: false)
+            runSelectors(changed)
             activeSlotChanges = outerChanges
             discardParkedLazyRows(reading: changed)
             if hasFlushListOps {
@@ -5420,10 +5426,7 @@ public final class LoomRuntime {
                 let x = d.source
                 let ex = exprs[Int(x)]
                 guard refreshing || (localsChanged && localAffected(ex, x)) || affected(ex, x, changed) else { continue }
-                if localsChanged, let sel = ex.selector, ex.deps.isOnly(sel.slot) {
-                    unregister(e, slot: sel.slot)
-                    register(e, slot: sel.slot, key: sel.key.value(slots, e.locals))
-                }
+                if localsChanged, let sel = ex.selector, ex.deps.isOnly(sel.slot) { refreshSelectors(e, slot: sel.slot) }
                 v = eval(x, e.locals)
             }
             var step = Dirty(rawValue: 0)
@@ -5549,10 +5552,7 @@ public final class LoomRuntime {
                 if p.key == .rowHeight { continue }
                 let ex = exprs[Int(x)]
                 guard initial || refreshing || (localsChanged && localAffected(ex, x)) || affected(ex, x, changed) else { continue }
-                if !initial, localsChanged, let sel = ex.selector, ex.deps.isOnly(sel.slot) {
-                    unregister(e, slot: sel.slot)
-                    register(e, slot: sel.slot, key: sel.key.value(slots, e.locals))
-                }
+                if !initial, localsChanged, let sel = ex.selector, ex.deps.isOnly(sel.slot) { refreshSelectors(e, slot: sel.slot) }
                 v = eval(x, e.locals)
             case let .binding(s):
                 slot += 1
@@ -5754,6 +5754,13 @@ public final class LoomRuntime {
         swap(&keys, &e.selectorKeys)
     }
 
+    private func refreshSelectors(_ e: Element, slot: Int) {
+        unregister(e, slot: slot)
+        for selector in propPlan(Int(e.node)).selectors where selector.slot == slot {
+            register(e, slot: slot, key: selector.key.value(slots, e.locals))
+        }
+    }
+
     private func unregisterSubtree(_ e: Element) -> Int {
         if realizedTooltipCount > 0 && !e.storedStyle.tooltip.isEmpty { realizedTooltipCount -= 1 }
         countPointerCensus(from: PointerCensus(of: e), to: [])
@@ -5919,10 +5926,9 @@ public final class LoomRuntime {
     private func updateElement(_ e: Element, changed: SlotSet, localsChanged: Bool, force: Bool) {
         let own = refreshing || force || e.deps.intersects(changed) || (localsChanged && e.usesLocals)
         if e.kind == .bind {
-            let activePatch = localPatchLocal >= 0
-            let savedWhole = activePatch ? localPatchWhole : SlotSet()
+            let savedWhole = localPatchWhole
             let savedRecords = localPatchRecords
-            let fresh = !activePatch && own && !localsChanged && !refreshing && !force
+            let fresh = localPatchLocal < 0 && own && !localsChanged && !refreshing && !force
             if fresh {
                 localPatchLocal = LoomRuntime.bindLocalsPatch
                 localPatchWhole = SlotSet()
@@ -5932,12 +5938,9 @@ public final class LoomRuntime {
             Element.withEach(e.children) { c in
                 update(c, changed: changed, localsChanged: childLocals)
             }
-            if activePatch { localPatchWhole = savedWhole }
+            localPatchWhole = savedWhole
             localPatchRecords = savedRecords
-            if fresh {
-                localPatchLocal = -1
-                localPatchWhole = SlotSet()
-            }
+            if fresh { localPatchLocal = -1 }
             return
         }
         let binding = hasFlushListOps && e.kind == .forEach ? forEachBinding(e.node) : nil

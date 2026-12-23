@@ -28,7 +28,7 @@ final class Field {
         }
     }
     private(set) var spot: FieldSpot?
-    private var synced: String
+    private(set) var synced: String
     var shift = 0.0
     var scroll = 0.0
     var since: Double
@@ -79,7 +79,7 @@ final class Field {
         edit.limit = Self.limit(element)
         edit.multiline = Self.multiline(element)
         edit.allow = element.style.allow
-        guard element.style.binding != nil || FieldTexts.key(element) != nil else { return false }
+        guard FieldTexts.key(element) != nil || element.style.binding != nil && edit.marked == nil else { return false }
         return sync(text: texts.text(element))
     }
 
@@ -174,7 +174,7 @@ struct FieldLayout {
     }
 
     func spot(_ p: CGPoint) -> FieldSpot {
-        guard cells.isEmpty else { return FieldSpot(offset: edit.length, line: 0) }
+        guard cells.isEmpty else { return FieldSpot(offset: min(edit.length, cells.lastIndex { $0.minX <= p.x } ?? 0), line: 0) }
         return spot(max(0, min(block.lines - 1, Int((Double(p.y) - top) / max(1, block.height)))), x: Double(p.x))
     }
 

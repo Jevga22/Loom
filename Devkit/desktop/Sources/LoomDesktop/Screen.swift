@@ -55,6 +55,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private var pressing: Element?
     private var passed = false
     private var selecting = false
+    private var pressedWord: Range<Int>?
     private var pressClicks = 1
     private var hoveredRows = 0
     private var composed: (text: String, session: UInt64)?
@@ -116,7 +117,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let folder = file.deletingLastPathComponent()
         do {
             document = try LoomCompiler.compile(source, prelude: prelude.text.isEmpty ? nil : prelude.text, libraries: prelude.libraries,
-                                                resources: LoomSVG.fileResolver(base: folder), modules: LoomScreenBuild.moduleFiles(root: folder), sourceID: file.path)
+                                                resources: LoomSVG.fileResolver(base: folder), modules: LoomScreenBuild.moduleFiles(root: LoomScreenBuild.moduleRoot(from: folder)), sourceID: file.path)
         } catch let error as CompileError {
             throw Failure("\(error.file ?? file.path):\(error.line):\(error.column): \(error.message)")
         }
@@ -640,7 +641,12 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if KeyEntry.holds(e) {
                 if let local = window(e).inverse?.apply(p) { point("drag", e, at: local, modifiers: modifiers, wasFocused: true) }
             } else {
-                field.place(spot(e, field, p), extending: true)
+                if let word = pressedWord {
+                    let reached = field.edit.word(at: character(e, field, under: p))
+                    field.edit.select(min(word.lowerBound, reached.lowerBound)..<max(word.upperBound, reached.upperBound), reversed: reached.lowerBound < word.lowerBound)
+                } else {
+                    field.place(spot(e, field, p), extending: true)
+                }
                 reveal(field)
             }
         }
@@ -956,16 +962,17 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             focus(e, notify: false)
             if let field = painter.field {
                 settle(field)
-                let spot = spot(e, field, p), at = spot.offset
-                if clicks == 2 {
-                    let under = window(e).inverse.map { FieldLayout(e, type, field: field, texts: painter.texts).character(under: $0.apply(p)) } ?? 0
-                    field.edit.select(field.edit.word(at: under))
+                pressedWord = clicks == 2 ? field.edit.word(at: character(e, field, under: p)) : nil
+                selecting = clicks < 3 && e.kind != .codeField
+                if e.kind == .codeField {
+                    field.place(spot(e, field, p))
+                } else if let pressedWord {
+                    field.edit.select(pressedWord)
                 } else if clicks > 2 {
                     field.edit.select(0..<field.edit.length)
                 } else {
-                    field.place(spot, extending: modifiers & 1 != 0)
+                    field.place(spot(e, field, p), extending: modifiers & 1 != 0)
                     field.since = clock.now
-                    selecting = true
                 }
                 publish()
                 onFieldSync?(field, true)
@@ -1233,28 +1240,24 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func zoomChart(_ e: Element, _ p: CGPoint) -> Bool {
         let state = ChartState.of(e), options = state.options, preview = ChartState.neighbour(e, .chartPreview).map(ChartState.of)
         guard !options.loading, options.error.isEmpty, !state.data.isEmpty else { return false }
-        if state.isZoomed, state.zoomOut.insetBy(dx: -6, dy: -6).contains(p) {
-            guard state.zoom != nil else {
-                runtime.performChartZoomOut(e)
-                return true
-            }
-            state.zoom(nil)
-            preview?.zoom(nil)
-            return true
+        var click = ChartClick.onZoomOutButton(at: p, button: state.zoomOut, options: options, showsPie: state.zoom != nil)
+        if click == .none {
+            click = ChartClick.onPlot(index: state.plot(e.frame.size).target(at: p), data: state.data, type: state.shownType, options: options)
         }
-        guard !state.isZoomed, let index = state.plot(e.frame.size).target(at: p) else { return false }
-        if state.shownType == .percent, options.zoomToPie {
-            let days = ChartMath.pieZoomWindow(around: index, count: state.data.count)
-            let data = ChartData(x: Array(state.data.x[days]), series: state.data.series.map {
-                ChartSeries(id: $0.id, name: $0.name, color: $0.color, darkColor: $0.darkColor, values: Array($0.values[days]))
-            })
-            let range = ChartMath.pagedRange(index: index - days.lowerBound, count: data.count)
-            state.zoom(data, range)
-            preview?.zoom(data, range)
-            return true
+        switch click {
+        case .none:
+            return false
+        case .closePie:
+            state.show(nil)
+            preview?.show(nil)
+        case .zoomOut:
+            runtime.performChartZoomOut(e)
+        case let .openPie(zoom):
+            state.show(zoom)
+            preview?.show(zoom)
+        case let .zoom(x, index):
+            runtime.performChartZoom(e, x: x, index: index)
         }
-        guard options.zoomable else { return false }
-        runtime.performChartZoom(e, x: state.data.x[index], index: index)
         return true
     }
 
@@ -1471,8 +1474,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         focus(e, notify: false)
         guard let field = painter.field else { return }
         settle(field)
-        let at = spot(e, field, p)
-        if !field.edit.selection.contains(at.offset) { field.place(at) }
+        if !field.edit.selection.contains(character(e, field, under: p)) { field.place(spot(e, field, p)) }
         onFieldSync?(field, true)
         let edit = field.edit
         var enabled: Set<EditMenu.Command> = [.paste]
@@ -1847,6 +1849,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         window(e).inverse.map { FieldLayout(e, type, field: field, texts: painter.texts).spot($0.apply(p)) } ?? FieldSpot(offset: 0, line: 0)
     }
 
+    private func character(_ e: Element, _ field: Field, under p: CGPoint) -> Int {
+        window(e).inverse.map { FieldLayout(e, type, field: field, texts: painter.texts).character(under: $0.apply(p)) } ?? 0
+    }
+
     private func clears(_ e: Element, at local: CGPoint) -> Bool {
         let field = painter.field.flatMap { $0.element === e ? $0 : nil }
         return e.kind == .searchField && FieldLayout(e, type, field: field, texts: painter.texts).search?.cancels(at: local, scale: painter.scale) == true
@@ -1892,9 +1898,13 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func save(_ field: Field) {
-        let before = field.element.map { painter.texts.text($0).count } ?? 0
+        let before = field.synced.count
         guard let e = field.element, let text = field.unsaved() else { return }
-        if e.kind == .codeField || !e.style.secretField.isEmpty { return keep(e, text, kind: text.count < before ? "delete" : "type") }
+        if e.kind == .codeField || !e.style.secretField.isEmpty {
+            keep(e, text, kind: text.count < before ? "delete" : "type")
+            if e.kind == .codeField, text.count >= before { submit(e, text) }
+            return
+        }
         if let key = FieldTexts.key(e) {
             painter.texts[key] = text
             typed?(key, text, field.edit.caret)
@@ -1903,10 +1913,13 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if let slot = e.style.binding { runtime.set(slot: Int(slot), .string(text)) }
         if let action = e.style.onChange {
             runtime.perform(action: action, on: e, arguments: [.string(text)], directInput: true)
-            if let slot = e.style.binding, field.edit.marked == nil, field.editor.batchDepth == 0 {
-                _ = field.sync(text: runtime.slots[Int(slot)].text)
-            }
+            takeBoundText(field)
         }
+    }
+
+    private func takeBoundText(_ field: Field) {
+        guard let e = field.element, FieldTexts.key(e) == nil, let slot = e.style.binding, field.edit.marked == nil, field.editor.batchDepth == 0 else { return }
+        _ = field.sync(text: runtime.slots[Int(slot)].text)
     }
 
     private func keep(_ e: Element, _ text: String, kind: String) {
@@ -1916,13 +1929,19 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             let change: [String: Value] = e.style.secretField.isEmpty ? ["code": .string(text), "kind": .string(kind)] : ["kind": .string(kind), "length": .int(text.utf16.count)]
             runtime.perform(action: action, on: e, arguments: [.record(LoomRecord(change))])
         }
-        if e.kind == .codeField, kind != "delete", text.count >= Field.limit(e) { submit(e, text) }
     }
 
     private func submit(_ e: Element, _ text: String) {
         guard !e.style.disabled, !isBusy(e), e.kind != .codeField || text.count >= Field.limit(e) else { return }
         if !e.style.secretField.isEmpty { submitted?(e.style.secretField, text) }
         if let action = e.style.onTap { runtime.perform(action: action, on: e, arguments: e.style.secretField.isEmpty ? [.string(text)] : [], directInput: true) }
+    }
+
+    private func removes(_ e: Element, before edit: LoomTextEdit) -> Bool {
+        guard let action = e.style.onRemove, edit.selection == 0..<0,
+              e.kind == .textField ? edit.length == 0 : e.kind == .tokenField && e.style.stepCount == 0 else { return false }
+        runtime.perform(action: action, on: e, arguments: [.null])
+        return true
     }
 
     private func input(_ key: String) -> Element? {
@@ -2051,13 +2070,17 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if field.editor.finishComposingText(session: session).committed { save(field) }
             if let tap = e.style.onTap {
                 if !isBusy(e) { runtime.perform(action: tap, on: e, arguments: [.string(field.edit.text)], directInput: true) }
+                takeBoundText(field)
             } else if action == 100, Field.multiline(e) {
                 return finishImeEdit(field, field.editor.commitText("\n", newCursorPosition: 1, session: session))
             }
             if action == 6 { focus(nil) } else { return finishImeEdit(field, LoomFieldEditResult()) }
         case 5, 107: tab(back: false, selectAll: false)
         case 7, 108: tab(back: true, selectAll: false)
-        case 101: return erase(1, 0)
+        case 101:
+            guard removes(e, before: edit) else { return erase(1, 0) }
+            takeBoundText(field)
+            return finishImeEdit(field, LoomFieldEditResult())
         case 102: return erase(0, 1)
         case 103: return move(selection.isEmpty ? edit.before(edit.caret) : selection.lowerBound)
         case 104: return move(selection.isEmpty ? edit.after(edit.caret) : selection.upperBound)
@@ -2119,6 +2142,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return
         }
         if kind == 4, e.kind == .codeField { return pasteCode(text, into: field, element: e) }
+        takeBoundText(field)
+        if kind == 0, e.kind == .codeField, range == nil, field.edit.marked == nil, !text.isEmpty { return typeCode(text, into: field, element: e) }
         edited(field) { edit in
             switch kind {
             case 0, 4:
@@ -2155,7 +2180,9 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return
         }
         if painter.field == nil, let child = nested.values.first(where: \.editing) { return child.type(text) }
-        guard let field = painter.field, !refuses(text, in: field) else { return }
+        guard let field = painter.field else { return }
+        takeBoundText(field)
+        guard !refuses(text, in: field) else { return }
         if let e = field.element, KeyEntry.holds(e) { return enter(e, KeyEntry.text("paste", text)) }
         if let e = field.element, e.kind == .codeField { return pasteCode(text, into: field, element: e) }
         edited(field) { $0.replace(with: text) }
@@ -2174,8 +2201,37 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         field.edit.replace(0..<field.edit.length, with: code)
         _ = field.unsaved()
         keep(e, code, kind: "paste")
+        submit(e, code)
         refresh(field)
         onFieldSync?(field, false)
+    }
+
+    private func typeCode(_ text: String, into field: Field, element e: Element) {
+        guard !e.style.disabled, !isBusy(e) else { return }
+        for digit in text.compactMap(\.wholeNumberValue) where (0...9).contains(digit) {
+            let filled = field.edit.selection, cell = min(filled.lowerBound, Field.limit(e) - 1)
+            field.edit.replace(cell..<max(filled.upperBound, min(cell + 1, field.edit.length)), with: String(digit))
+            _ = field.unsaved()
+            keep(e, field.edit.text, kind: "type")
+            if cell == Field.limit(e) - 1 { submit(e, field.edit.text) }
+        }
+        refresh(field)
+        onFieldSync?(field, false)
+    }
+
+    private func moveInCode(_ name: String, _ field: Field, _ e: Element) -> Bool {
+        let edit = field.edit, cell = min(edit.caret, Field.limit(e) - 1)
+        switch name {
+        case "left": edited(field) { $0.place(edit.before(cell)) }
+        case "right": edited(field) { $0.place(edit.after(cell)) }
+        case "backspace" where edit.selection.isEmpty && cell < edit.length:
+            edited(field) {
+                $0.replace(cell..<cell + 1, with: "")
+                if cell < $0.length { $0.place($0.before(cell)) }
+            }
+        default: return false
+        }
+        return true
     }
 
     static var copy: (String) -> Bool = { text in
@@ -2254,11 +2310,13 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if name == "tab" { return tab(back: extending) }
         guard let field = painter.field, let e = field.element else { return page(name) }
         if KeyEntry.holds(e) { return entryKey(name, e, modifiers: modifiers) }
+        takeBoundText(field)
         let far = command && modifiers & 8 != 0
         if field.edit.marked != nil, name != "z" {
             edited(field) { if ["backspace", "escape"].contains(name) { $0.cancel() } else { $0.unmark() } }
             if ["backspace", "escape"].contains(name) { return }
         }
+        if e.kind == .codeField, moveInCode(name, field, e) { return }
         let edit = field.edit, selection = edit.selection
         let layout = FieldLayout(e, type, field: field, texts: painter.texts)
         func left() -> Int { far ? layout.edge(edit.caret, end: false).offset : word ? edit.word(from: edit.caret, forward: false) : edit.before(edit.caret) }
@@ -2281,9 +2339,9 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                 return
             }
             if Field.multiline(e) { edited(field) { $0.replace(with: "\n") } }
-        case "backspace" where edit.length == 0 && e.kind == .textField && e.style.onRemove != nil:
-            if let action = e.style.onRemove { runtime.perform(action: action, on: e, arguments: [.null]) }
-        case "backspace": edited(field) { $0.replace(selection.isEmpty ? left()..<edit.caret : selection, with: "") }
+        case "backspace":
+            if removes(e, before: edit) { return }
+            edited(field) { $0.replace(selection.isEmpty ? left()..<edit.caret : selection, with: "") }
         case "delete": edited(field) { $0.replace(selection.isEmpty ? edit.caret..<right() : selection, with: "") }
         case "left": move(steps ? left() : selection.lowerBound)
         case "right": move(steps ? right() : selection.upperBound)

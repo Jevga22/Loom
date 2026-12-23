@@ -6,7 +6,7 @@ import XCTest
 final class ChartInteractiveModelTests: XCTestCase {
     func testDragAndPieZoomUseDifferentRanges() throws {
         var selection = ChartRangeSelection(), motion = ChartMotion()
-        var pie: PieZoomState?
+        var pie: ChartPieZoom?
         func drag(_ range: ClosedRange<Double>) -> ChartInteractiveModel.RangeChange? {
             let type: ChartType = pie == nil ? .line : .pie
             return ChartInteractiveModel.applyInteractiveRange(range, target: pie?.range ?? selection.range, motion: &motion,
@@ -20,7 +20,7 @@ final class ChartInteractiveModelTests: XCTestCase {
         motion.startRange(from: 0...1)
         XCTAssertNotNil(drag(0.1...0.4))
         XCTAssertNil(motion.range)
-        pie = PieZoomState(data: ChartData(x: [1, 2, 3, 4], series: []), range: 0...1)
+        pie = ChartPieZoom(data: ChartData(x: [1, 2, 3, 4], series: []), range: 0...1)
         let second = try XCTUnwrap(drag(0.75...1))
         XCTAssertTrue(second.clearHover)
         XCTAssertFalse(second.dragPlot)

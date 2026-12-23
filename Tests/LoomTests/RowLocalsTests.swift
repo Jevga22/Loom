@@ -426,6 +426,32 @@ final class RowLocalsTests: XCTestCase {
         }
     }
 
+    func testViewsAfterALoopFollowTheirLetWhenRowsHaveOneToo() throws {
+        let document = try LoomCompiler.compile("""
+        state tasks = [["id": 1, "title": "Milk", "done": false], ["id": 2, "title": "Bread", "done": false]]
+        VStack {
+            let open = filter(tasks, t => !t.done)
+            for task in open key task.id {
+                let total = count(tasks)
+                Text("\\(task.title) of \\(total)")
+            }
+            Text("\\(count(open)) open")
+        }
+        """)
+        func task(_ id: Int, _ title: String, done: Bool = false) -> Value {
+            .record(["id": .int(id), "title": .string(title), "done": .bool(done)])
+        }
+        let runtime = LoomRuntime(document: document, trust: .app)
+        _ = runtime.flush()
+        XCTAssertEqual(texts(runtime.root), ["Milk of 2", "Bread of 2", "2 open"])
+        runtime.set("tasks", .list([task(1, "Milk"), task(2, "Bread"), task(3, "Eggs")]))
+        _ = runtime.flush()
+        XCTAssertEqual(texts(runtime.root), ["Milk of 3", "Bread of 3", "Eggs of 3", "3 open"])
+        runtime.set("tasks", .list([task(1, "Milk"), task(2, "Bread", done: true), task(3, "Eggs")]))
+        _ = runtime.flush()
+        XCTAssertEqual(texts(runtime.root), ["Milk of 3", "Eggs of 3", "2 open"])
+    }
+
     func testNestedForInsideForSeesItsOuterRow() throws {
         let doc = try LoomCompiler.compile("""
         state groups = []

@@ -260,12 +260,7 @@ public struct LoomCommandLine {
             let source = try String(contentsOfFile: args[1], encoding: .utf8)
             let input = URL(fileURLWithPath: args[1]).standardizedFileURL.resolvingSymlinksInPath()
             let base = input.deletingLastPathComponent()
-            var moduleRoot = base
-            while moduleRoot.path != "/", moduleRoot.lastPathComponent != "Loom" {
-                moduleRoot.deleteLastPathComponent()
-            }
-            if moduleRoot.path == "/" { moduleRoot = base }
-            let modules = LoomModules.fileResolver(root: moduleRoot)
+            let modules = LoomModules.fileResolver(root: LoomScreenBuild.moduleRoot(from: base))
             var doc: Document
             do {
                 let theme = repositoryRoot() == nil && host.profile.name == LoomHostProfile.engine.name ? LoomDeveloperTools.standaloneTheme : nil

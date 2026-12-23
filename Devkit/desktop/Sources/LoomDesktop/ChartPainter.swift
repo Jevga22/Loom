@@ -257,7 +257,7 @@ extension Painter {
     }
 
     func chartPreview(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
-        let state = ChartState.of(e), data = state.zoom ?? state.data, glass = state.options.style.isGlass
+        let state = ChartState.of(e), data = state.zoom?.data ?? state.data, glass = state.options.style.isGlass
         let kind: ChartType = state.zoom != nil || state.type == .bars ? .stackedBars : state.type == .pie ? .percent : state.type
         let area = ChartState.preview(bounds.size), radii = Radii(glass ? 9 : 6)
         guard bounds.width > 1, bounds.height > 1 else { return }

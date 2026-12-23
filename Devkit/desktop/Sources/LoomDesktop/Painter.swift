@@ -227,7 +227,7 @@ final class Painter {
             paintBorder = border > 0 ? { c.fill(bounds, radii, nil, border: border, borderInk: line) } : nil
         case .custom: paintBorder = box(e, c, bounds, radii, resting: resting, in: visible)
         }
-        if look.draws { content(e, look, c, shown == nil ? bounds : contentBounds(e, bounds), radii, visible) }
+        if look.draws { content(e, look, c, shown == nil ? bounds : contentBounds(e, bounds), shown.flatMap { Self.stretches(e) ? $0.padding : nil } ?? look.padding, radii, visible) }
         if look.hasParticleOverlay {
             if look.bounded {
                 c.clipping(bounds, radii) { particleOverlay(e, $0, bounds) }
@@ -238,6 +238,7 @@ final class Painter {
         if !leaf {
             if look.groups, glass.enabled { group(e, c) }
             let scrolls = e.kind.isScroll
+            if e.isPager, e.pagerOffset == 0 { e.pagerKeep = -1 }
             if look.clips || scrolls {
                 func descend(_ clipped: Canvas, _ area: Area) {
                     var inner = clipped
@@ -368,14 +369,21 @@ final class Painter {
     }
 
     func shown(_ e: Element) -> (look: Shown, running: Bool) {
-        let s = e.style, endless = CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-        return animations.shown(e, Shown(frame: e.frame, opacity: Double(s.opacity), turn: Turn(s), radii: Radii(s, endless), fill: fill(e), border: Double(s.borderWidth),
+        let s = e.style
+        return animations.shown(e, Shown(frame: e.frame, padding: Self.stretches(e) ? s.padding : Insets(), opacity: Double(s.opacity), turn: Turn(s), radii: Radii(s, e.frame.size), fill: fill(e), border: Double(s.borderWidth),
                                          edge: Tone(color: s.borderColor, ink: s.borderWidth > 0 ? palette.ink(s.borderColor, "separator") : nil)))
     }
 
-    private func contentBounds(_ e: Element, _ bounds: CGRect) -> CGRect {
+    private static func stretches(_ e: Element) -> Bool {
         switch e.kind {
-        case .image, .svg, .media, .divider, .progress: return bounds
+        case .image, .svg, .media, .divider, .progress: return true
+        default: return false
+        }
+    }
+
+    private func contentBounds(_ e: Element, _ bounds: CGRect) -> CGRect {
+        if Self.stretches(e) { return bounds }
+        switch e.kind {
         case .text:
             let x = e.style.textAlign == .center ? (bounds.width - e.frame.width) / 2 : e.style.textAlign == .end ? bounds.width - e.frame.width : 0
             return CGRect(x: x, y: (bounds.height - e.frame.height) / 2, width: e.frame.width, height: e.frame.height)
@@ -568,8 +576,8 @@ final class Painter {
         loom_path_stroke((shown?.edge.ink ?? palette.ink(s.borderColor, "separator")).faded(c.alpha).packed, Float(border * c.t.magnitude), UInt32(caps[s.lineCap] ?? 0), UInt32(joins[s.lineJoin] ?? 0))
     }
 
-    private func content(_ e: Element, _ look: Look, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, _ visible: Area) {
-        let s = e.style, padding = look.padding
+    private func content(_ e: Element, _ look: Look, _ c: Canvas, _ bounds: CGRect, _ padding: Insets, _ radii: Radii, _ visible: Area) {
+        let s = e.style
         let inner = CGRect(x: padding.leading, y: padding.top, width: max(0, bounds.width - padding.horizontal), height: max(0, bounds.height - padding.top - padding.bottom))
         switch e.kind {
         case .text: text(e, look, c, inner)
@@ -1138,7 +1146,7 @@ final class Painter {
         let face = Face(family: Palette.monospaced, size: 24, weight: Palette.weight("medium"))
         let ink = palette.ink(.token(e.style.disabled ? "secondary" : "text"), "text")
         for (index, cell) in FieldLayout(e, type, field: active, texts: texts).cells.enumerated() {
-            let current = active != nil && !e.style.disabled && index == min(digits.count, max(1, e.style.columns) - 1)
+            let current = !e.style.disabled && index == active.map { min($0.edit.caret, Field.limit(e) - 1) }
             c.fill(cell, Radii(10), palette.ink(.token("surface"), "surface"), border: current ? 1 : 0, borderInk: palette.ink(.token("accent"), "accent"))
             guard digits.indices.contains(index) else { continue }
             let block = type.line(String(digits[index]), face, ink)

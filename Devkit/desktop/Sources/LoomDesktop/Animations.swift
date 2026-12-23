@@ -19,6 +19,13 @@ extension CGSize: Blended {
     }
 }
 
+extension Insets: Blended {
+    func blended(_ to: Insets, _ t: Double) -> Insets {
+        func side(_ from: CGFloat, _ to: CGFloat) -> CGFloat { max(0, CGFloat(Double(from).blended(Double(to), t))) }
+        return Insets(top: side(top, to.top), leading: side(leading, to.leading), bottom: side(bottom, to.bottom), trailing: side(trailing, to.trailing))
+    }
+}
+
 extension Radii: Blended {
     func blended(_ to: Radii, _ t: Double) -> Radii {
         var out = Radii()
@@ -110,6 +117,7 @@ extension Track where Value == CGPoint {
 
 struct Shown {
     var frame: CGRect
+    var padding: Insets
     var opacity: Double
     var turn: Turn
     var radii: Radii
@@ -124,7 +132,7 @@ final class Animations {
         let link: ElementLink
         let host: ObjectIdentifier?
         var paint = 0
-        var center: Track<CGPoint>, size: Track<CGSize>, opacity: Track<Double>, turn: Track<Turn>
+        var center: Track<CGPoint>, size: Track<CGSize>, padding: Track<Insets>, opacity: Track<Double>, turn: Track<Turn>
         var radii: Track<Radii>, fill: Track<Tone>, border: Track<Double>, edge: Track<Tone>
 
         init(_ e: Element, _ look: Shown) {
@@ -133,6 +141,7 @@ final class Animations {
             host = e.layoutParent.map(ObjectIdentifier.init)
             center = Track(CGPoint(x: look.frame.midX, y: look.frame.midY))
             size = Track(look.frame.size)
+            padding = Track(look.padding)
             opacity = Track(look.opacity)
             turn = Track(look.turn)
             radii = Track(look.radii)
@@ -142,7 +151,7 @@ final class Animations {
         }
 
         var running: Bool {
-            center.running || size.running || opacity.running || turn.running || radii.running || fill.running || border.running || edge.running
+            center.running || size.running || padding.running || opacity.running || turn.running || radii.running || fill.running || border.running || edge.running
         }
     }
 
@@ -205,6 +214,7 @@ final class Animations {
         if motion.size.running || motion.center.running {
             out.frame = CGRect(x: middle.x - size.width / 2, y: middle.y - size.height / 2, width: size.width, height: size.height)
         }
+        out.padding = motion.padding.aim(look.padding, curve, at: time)
         out.opacity = max(0, min(1, motion.opacity.aim(look.opacity, curve, at: time)))
         out.turn = motion.turn.aim(look.turn, curve, at: time)
         out.radii = motion.radii.aim(look.radii, curve, at: time)

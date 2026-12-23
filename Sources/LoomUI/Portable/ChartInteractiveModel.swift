@@ -1,13 +1,6 @@
 import Foundation
 import LoomCore
 
-struct PieZoomState {
-    let data: ChartData
-    var range: ClosedRange<Double>
-
-    var selectedIndex: Int { ChartMath.pagedIndex(center: (range.lowerBound + range.upperBound) / 2, count: data.count) }
-}
-
 struct TooltipKey: Equatable {
     let index: Int
     let pieSum: Double
@@ -63,7 +56,7 @@ struct ChartInteractiveModel {
     }
 
     static func applyInteractiveRange(_ range: ClosedRange<Double>, target: ClosedRange<Double>, motion: inout ChartMotion,
-                                      pieZoom: inout PieZoomState?, selection: inout ChartRangeSelection, dragging: Bool,
+                                      pieZoom: inout ChartPieZoom?, selection: inout ChartRangeSelection, dragging: Bool,
                                       type: ChartType, rendered: Bool, options: ChartOptions, reduceMotion: @autoclosure () -> Bool) -> RangeChange? {
         guard range != target || motion.range != nil else { return nil }
         motion.clearRange()

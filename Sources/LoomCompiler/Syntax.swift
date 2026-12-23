@@ -648,6 +648,7 @@ struct FileAST {
     var components: [String: ComponentAST] = [:]
     var functions: [PureFunction] = []
     var actionFunctions: [String: ActionFuncAST] = [:]
+    var actionReadings: [String: ActionFuncAST] = [:]
     var voxels: [(name: String, args: [(String?, ExprAST)], loc: Location)] = []
     var gameAssets: [(keyword: String, name: String, args: [(String?, ExprAST)], loc: Location)] = []
     var roots: [ViewAST] = []

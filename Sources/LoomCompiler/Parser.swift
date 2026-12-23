@@ -289,6 +289,9 @@ struct Parser {
                 let pureBlock = try parsePureFunctionBlock()
                 if !pureBlock.bindings.isEmpty { f.funcBindings[name] = pureBlock.bindings }
                 f.functions.append((name, params, pureBlock.body, l))
+                if !pureBlock.bindings.isEmpty, generics.isEmpty, let stmts = actionReading(endingIn: pureBlock.body, from: savedP) {
+                    f.actionReadings[name] = ActionFuncAST(name: name, params: params, body: stmts, isAsync: false, loc: l)
+                }
                 return
             } catch let failure as CompileError {
                 if returnChainTooLong { throw failure }
@@ -331,6 +334,18 @@ struct Parser {
         }
         try expect("=")
         f.functions.append((name, params, try expr(), l))
+    }
+
+    private mutating func actionReading(endingIn result: ExprAST, from start: Int) -> [StmtAST]? {
+        guard case let .call(callee, _, _) = result, Builtin.named(callee) == nil, EachOp.named(callee) == nil else { return nil }
+        let end = p, savedDepth = depth, savedWarningCount = warnings.count
+        defer {
+            p = end
+            depth = savedDepth
+            warnings.removeLast(warnings.count - savedWarningCount)
+        }
+        p = start
+        return try? actionBlock()
     }
 
     static func furthest(_ failures: [CompileError]) -> CompileError {

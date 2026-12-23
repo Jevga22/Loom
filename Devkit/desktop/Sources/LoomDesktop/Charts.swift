@@ -81,11 +81,11 @@ struct ChartPlot {
         let top: CGFloat = options.header ? 40 : 12
         area = CGRect(x: 16, y: top, width: max(1, size.width - 32), height: max(1, size.height - top - 35))
         guard type != .pie else {
-            let selected = state.zoom.map { ChartMath.pagedIndex(center: (range.lowerBound + range.upperBound) / 2, count: $0.count) }
-            slices = ChartMath.pieSlices(data: state.zoom ?? data, visible: mask, range: range, selectedIndex: selected)
+            let selected = state.zoom?.selectedIndex
+            slices = ChartMath.pieSlices(data: state.zoom?.data ?? data, visible: mask, range: range, selectedIndex: selected)
             plane = ChartPlane(data, type, size: area.size, range: range, left: 0...1, right: nil, mask: mask)
             shapes = []
-            title = options.title.isEmpty ? selected.flatMap { index in state.zoom.map { ChartMath.formatDayTitle($0.x[index]) } } ?? Self.title(state) : options.title
+            title = options.title.isEmpty ? selected.flatMap { index in state.zoom.map { ChartMath.formatDayTitle($0.data.x[index]) } } ?? Self.title(state) : options.title
             return
         }
         let scales = ChartScales(data: data, type: type, options: options, visible: mask, range: range, plotHeight: area.height)
@@ -125,7 +125,7 @@ final class ChartState {
     private(set) var options = ChartOptions()
     private(set) var range = 0.0...1.0
     private(set) var mask: [Bool] = []
-    private(set) var zoom: ChartData?
+    private(set) var zoom: ChartPieZoom?
     var zoomOut = CGRect.zero
     private let cache: ChartDataCache
     private var givenRange = Value.null
@@ -133,7 +133,6 @@ final class ChartState {
     private var pickedRange: ClosedRange<Double>?
     private var pickedSeries: [String]?
     private var overview: ClosedRange<Double>?
-    private var zoomRange = 0.0...1.0
     private var drag: ChartPreviewInteraction.Drag?
     private var drawn: (key: ChartPlot.Key, plot: ChartPlot)?
     private var small: (plane: ChartPlane, shapes: [ChartShape])?
@@ -182,12 +181,12 @@ final class ChartState {
     }
 
     private func update() {
-        range = zoom != nil ? zoomRange : pickedRange ?? ChartRange.parse(givenRange, minRange: options.minRange)
+        range = zoom?.range ?? pickedRange ?? ChartRange.parse(givenRange, minRange: options.minRange)
         mask = ChartVisibility.parse(pickedSeries.map { .list($0.map { .string($0) }) } ?? givenSeries, series: data.series)
     }
 
     func select(_ range: ClosedRange<Double>) {
-        if zoom != nil { zoomRange = range } else { pickedRange = range }
+        if zoom != nil { zoom?.range = range } else { pickedRange = range }
         update()
     }
 
@@ -196,9 +195,8 @@ final class ChartState {
         update()
     }
 
-    func zoom(_ data: ChartData?, _ range: ClosedRange<Double> = 0...1) {
-        zoom = data
-        zoomRange = range
+    func show(_ zoom: ChartPieZoom?) {
+        self.zoom = zoom
         drawn = nil
         small = nil
         update()
@@ -236,14 +234,14 @@ final class ChartState {
 
     func press(at p: CGPoint, in size: CGSize, clicks: Int) -> ClosedRange<Double>? {
         drag = nil
-        guard let start = ChartPreviewInteraction.begin(at: p.x, in: Self.preview(size), range: range, clicks: clicks, paged: zoom != nil || options.paged, pageCount: zoom?.count) else { return nil }
+        guard let start = ChartPreviewInteraction.begin(at: p.x, in: Self.preview(size), range: range, clicks: clicks, paged: zoom != nil || options.paged, pageCount: zoom?.data.count) else { return nil }
         drag = start.drag
         return start.range
     }
 
     func drag(to p: CGPoint, in size: CGSize) -> ClosedRange<Double>? {
         guard let drag else { return nil }
-        return ChartPreviewInteraction.continueDrag(drag, to: p.x, in: Self.preview(size), range: range, minRange: options.minRange, pageCount: zoom?.count)
+        return ChartPreviewInteraction.continueDrag(drag, to: p.x, in: Self.preview(size), range: range, minRange: options.minRange, pageCount: zoom?.data.count)
     }
 }
 

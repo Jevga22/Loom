@@ -25,6 +25,16 @@ public enum LoomScreenBuild {
         public var header: LoomScreenHeader?
     }
 
+    public static func moduleRoot(from folder: URL) -> URL {
+        var root = folder
+        while root.lastPathComponent != "Loom" {
+            let parent = root.deletingLastPathComponent()
+            guard !parent.path.isEmpty, parent.pathComponents.count < root.pathComponents.count else { return folder }
+            root = parent
+        }
+        return root
+    }
+
     public static func moduleFiles(root: URL) -> LoomModuleResolver {
         let root = root.standardizedFileURL.resolvingSymlinksInPath()
         let components = root.pathComponents
@@ -90,16 +100,7 @@ public enum LoomScreenBuild {
         }
         let input = file.standardizedFileURL.resolvingSymlinksInPath()
         let base = input.deletingLastPathComponent()
-        var moduleRoot = base
-        while moduleRoot.lastPathComponent != "Loom" {
-            let parent = moduleRoot.deletingLastPathComponent()
-            guard !parent.path.isEmpty, parent.pathComponents.count < moduleRoot.pathComponents.count else {
-                moduleRoot = base
-                break
-            }
-            moduleRoot = parent
-        }
-        let files = moduleFiles(root: moduleRoot)
+        let files = moduleFiles(root: moduleRoot(from: base))
         let svg = LoomSVG.fileResolver(base: base)
         var inputs = [Input(path: input.path, text: source)]
         var texts = [source]

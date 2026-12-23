@@ -111,9 +111,9 @@ public enum LoomCompiler {
         try compileDocument(source, preparePrelude: { prelude }, libraries: libraries, trust: .app, resources: resources, modules: modules, sourceID: sourceID, warnings: nil, includesSourceMap: false, moduleParseCache: moduleParseCache).document
     }
 
-    package static func compile(_ source: String, prelude: PreparedPrelude, libraries: LoomLibraries, trust: LoomTrust, resources: ((String) -> String?)?, modules: LoomModuleResolver?, theme: LoomThemeVocabulary?, warnings: ((CompileError) -> Void)?, localizationReferences: (([(key: String, line: Int)]) -> Void)?) throws -> Document {
+    package static func compile(_ source: String, prelude: PreparedPrelude, libraries: LoomLibraries, trust: LoomTrust, resources: ((String) -> String?)?, modules: LoomModuleResolver?, sourceID: String? = nil, theme: LoomThemeVocabulary?, warnings: ((CompileError) -> Void)?, localizationReferences: (([(key: String, line: Int)]) -> Void)?) throws -> Document {
         try compileDocument(source, preparePrelude: { prelude }, libraries: libraries, trust: trust,
-                            resources: resources, modules: modules, theme: theme, warnings: warnings,
+                            resources: resources, modules: modules, sourceID: sourceID, theme: theme, warnings: warnings,
                             includesSourceMap: false, localizationReferences: localizationReferences).document
     }
 
@@ -627,6 +627,8 @@ struct Codegen {
     mutating func compileFunctions() throws {
         var pureFunctions = file.functions
         resolvedActionFunctions = file.actionFunctions
+        for (name, action) in file.actionReadings where callsAction(name) { resolvedActionFunctions[name] = action }
+        pureFunctions.removeAll { resolvedActionFunctions[$0.name] != nil }
         if !resolvedActionFunctions.isEmpty {
             let knownPure = Set(pureFunctions.map(\.name))
             var waiting: [String: [String]] = [:]
@@ -692,6 +694,22 @@ struct Codegen {
             }
         }
         recorder.function = nil
+    }
+
+    private func callsAction(_ name: String, visited: Set<String> = []) -> Bool {
+        guard !visited.contains(name), let function = file.actionReadings[name] ?? file.actionFunctions[name] else { return false }
+        guard file.actionReadings[name] != nil || function.isSingleCall else { return true }
+        switch function.body.last {
+        case let .host(callee, _, _):
+            return libraries.function(callee, kind: .action) != nil
+        case let .callAction(callee, _, _):
+            return !function.params.contains(callee) && callsAction(callee, visited: visited.union([name]))
+        case .emit, .append, .remove, .toggle, .cancelTimer:
+            guard case let .call(callee, _, _)? = pureDeclaration(name)?.body else { return true }
+            return pureDeclaration(modules?.symbol(callee, module: 0) ?? callee) == nil && enumConstructor(callee, Scope(parent: nil)) == nil
+        default:
+            return false
+        }
     }
 
     mutating func functionCode(_ f: (name: String, params: [String], body: ExprAST, loc: Location)) throws -> [Instr] {

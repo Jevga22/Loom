@@ -291,12 +291,14 @@ public final class LoomDeveloperTools {
     func compile(_ file: URL, source: String? = nil, registry: LoomLibraries? = nil, localizationReferences: (([(key: String, line: Int)]) -> Void)? = nil,
                  warnings: ((CompileError) -> Void)? = nil) throws -> Document {
         let text = try source ?? String(contentsOf: file, encoding: .utf8)
-        let document = try LoomCompiler.compile(text, prelude: prelude.get(), libraries: registry ?? self.registry, trust: trust,
-                                                resources: LoomSVG.fileResolver(base: file.deletingLastPathComponent()),
-                                                modules: LoomModules.fileResolver(root: file.deletingLastPathComponent()),
-                                                theme: themeVocabulary, warnings: warnings, localizationReferences: localizationReferences)
         let folder = file.deletingLastPathComponent()
-        document.symbols?.assignRootFile(file.lastPathComponent, directories: [folder.path, folder.resolvingSymlinksInPath().path])
+        let resolvedFolder = folder.standardizedFileURL.resolvingSymlinksInPath()
+        let document = try LoomCompiler.compile(text, prelude: prelude.get(), libraries: registry ?? self.registry, trust: trust,
+                                                resources: LoomSVG.fileResolver(base: folder),
+                                                modules: LoomModules.fileResolver(root: LoomScreenBuild.moduleRoot(from: resolvedFolder)),
+                                                sourceID: resolvedFolder.appendingPathComponent(file.lastPathComponent).path,
+                                                theme: themeVocabulary, warnings: warnings, localizationReferences: localizationReferences)
+        document.symbols?.assignRootFile(file.lastPathComponent, directories: [folder.path, resolvedFolder.path])
         return document
     }
 

@@ -71,6 +71,8 @@ final class Clock {
         }
     }
 
+    private static let longestFrame = 0.1
+
     var uptime: () -> Double = { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
     private var advanced = 0.0
     var frameTime: Double { advanced }
@@ -102,13 +104,16 @@ final class Clock {
 
     func timer(_ kind: LoomTimerKind, _ seconds: Double, _ fire: @escaping () -> Void) -> () -> Void {
         guard kind == .every else { return schedule(seconds, fire) }
+        let interval = max(0.01, seconds)
+        var due = now + interval
         var cancel: () -> Void = {}
         var stopped = false
         func arm() {
-            cancel = schedule(max(0.01, seconds)) {
-                guard !stopped else { return }
+            cancel = schedule(due - now) { [self] in
+                let late = now - due, passed = Int(late / interval) + 1
+                due += Double(passed) * interval
                 arm()
-                fire()
+                for _ in 0..<(late > Self.longestFrame ? 1 : passed) where !stopped { fire() }
             }
         }
         arm()

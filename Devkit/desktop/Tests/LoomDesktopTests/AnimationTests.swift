@@ -122,6 +122,33 @@ final class AnimationTests: XCTestCase {
         XCTAssertEqual(look.fill.ink, Ink(0.5, 0, 0.5))
     }
 
+    func testThePaddingOfAPictureMovesWithTheAnimation() throws {
+        let stage = try Stage("""
+        state on = false
+        ZStack(alignment: .topLeading) { Image("face").frame(width: 100, height: 60).padding(on ? 20 : 0).animation(duration: 1, curve: "linear") }.fillWidth().fillHeight()
+        """)
+        var drawn = CGRect.null
+        stage.painter.art = { _, canvas, rect in
+            drawn = canvas.t.bounds(rect)
+            return true
+        }
+        stage.draw(0)
+        XCTAssertNotNil(stage.draw(1, ["on": .bool(true)]))
+        XCTAssertEqual(drawn, CGRect(x: 0, y: 0, width: 100, height: 60))
+        stage.draw(1.5)
+        XCTAssertEqual(drawn, CGRect(x: 10, y: 10, width: 80, height: 40))
+        XCTAssertNil(stage.draw(2))
+        XCTAssertEqual(drawn, CGRect(x: 20, y: 20, width: 60, height: 20))
+    }
+
+    func testAPillChangesItsCornersDuringTheWholeAnimation() throws {
+        let stage = try box(".cornerRadius(on ? 8 : 999).animation(duration: 1, curve: \"linear\")")
+        try stage.paint(0)
+        XCTAssertEqual(try stage.paint(1, ["on": .bool(true)]).look.radii, Radii(20))
+        XCTAssertEqual(try stage.paint(1.5).look.radii, Radii(14))
+        XCTAssertEqual(try stage.paint(2).look.radii, Radii(8))
+    }
+
     func testNewAndReturningViewsStartInPlace() throws {
         let stage = try box(".opacity(on ? 1 : 0.5).hidden(gone).animation(duration: 1, curve: \"linear\")", state: "state on = false\nstate gone = false")
         try stage.paint(0)

@@ -117,6 +117,66 @@ final class ValueChangeTests: XCTestCase {
         XCTAssertEqual(rt.value(of: "log")?.asList?.count, 1)
     }
 
+    private func member(_ id: Int, user: Int) -> Value { .record(["id": .int(id), "user": .int(user)]) }
+
+    func testAWatcherOfARowThatIsRemovedInTheSameUpdateDoesNotRun() throws {
+        let rt = try runtime("""
+        state selected = 1
+        state members = [["id": 1, "user": 1], ["id": 2, "user": 2]]
+        state log = []
+        VStack {
+            for member in members key member.id {
+                HStack { Text("\\(member.user)") }.onChange(of: selected == member.id) { log.append([member.id, newValue]) }
+            }
+        }
+        """)
+        rt.set("members", .list([member(2, user: 2)]))
+        rt.set("selected", .int(2))
+        _ = rt.flush()
+        XCTAssertEqual(rt.value(of: "log"), .list([.list([.int(2), .bool(true)])]))
+    }
+
+    func testAComparisonWhoseSidesChangeTogetherDoesNotRun() throws {
+        let rt = try runtime("""
+        state selected = 1
+        state members = [["id": 1, "user": 1], ["id": 2, "user": 2]]
+        state log = []
+        VStack {
+            for member in members key member.id {
+                Text("\\(member.user)").onChange(of: selected == member.user) { log.append([member.id, newValue]) }
+            }
+        }
+        """)
+        rt.set("members", .list([member(1, user: 5), member(2, user: 2)]))
+        rt.set("selected", .int(5))
+        _ = rt.flush()
+        XCTAssertEqual(rt.value(of: "log"), .list([]))
+        set(rt, "selected", .int(2))
+        XCTAssertEqual(rt.value(of: "log"), .list([.list([.int(1), .bool(false)]), .list([.int(2), .bool(true)])]))
+    }
+
+    func testViewsBehindASelectionRunOnlyWhileTheyAreShown() throws {
+        let rt = try runtime("""
+        state selected = 1
+        state members = [["id": 1, "user": 1], ["id": 2, "user": 2]]
+        state log = []
+        VStack {
+            for member in members key member.id {
+                if selected == member.id {
+                    HStack { Text("\\(member.user)").onChange(of: member.user) { log.append(["user", member.id]) } }
+                    HStack { Text("detail").onChange(of: selected) { log.append(["selected", member.id]) } }
+                }
+            }
+        }
+        """)
+        rt.set("members", .list([member(1, user: 1), member(2, user: 7)]))
+        rt.set("selected", .int(2))
+        _ = rt.flush()
+        XCTAssertEqual(rt.value(of: "log"), .list([]))
+        set(rt, "members", .list([member(1, user: 1), member(2, user: 8)]))
+        XCTAssertEqual(rt.value(of: "log"), .list([.list([.string("user"), .int(2)])]))
+    }
+
     func testAValueThatChangesWithTheEnvironmentAsksForAnUpdate() throws {
         final class Delegate: LoomRuntimeDelegate {
             var flushes = 0
