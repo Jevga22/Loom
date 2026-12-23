@@ -127,11 +127,14 @@ final class WindowsHostApplication: PlatformApplication {
     private let base: PlatformApplication
     private let make: () -> PlatformStatusItem?
     private let appearance: WindowsAppearanceCenter?
+    private let taskbar: Taskbar?
 
-    init(base: PlatformApplication, makeStatusItem: (() -> PlatformStatusItem?)?, appearance: WindowsAppearanceCenter?) {
+    init(base: PlatformApplication, makeStatusItem: (() -> PlatformStatusItem?)?, appearance: WindowsAppearanceCenter?, taskbar: Taskbar?) {
         self.base = base
         self.appearance = appearance
+        self.taskbar = taskbar
         make = makeStatusItem ?? base.makeStatusItem
+        taskbar?.badge.update(base.dockBadgeLabel)
     }
 
     func makeStatusItem() -> PlatformStatusItem? { make() }
@@ -172,9 +175,15 @@ final class WindowsHostApplication: PlatformApplication {
     var deviceModelName: String { base.deviceModelName }
     var dockBadgeLabel: String? {
         get { base.dockBadgeLabel }
-        set { base.dockBadgeLabel = newValue }
+        set {
+            base.dockBadgeLabel = newValue
+            taskbar?.badge.update(newValue)
+        }
     }
-    @discardableResult func requestUserAttention(_ request: PlatformAttentionRequest) -> Int { base.requestUserAttention(request) }
+    @discardableResult func requestUserAttention(_ request: PlatformAttentionRequest) -> Int {
+        taskbar?.flash(request == .critical ? .untilForeground : .times(3))
+        return base.requestUserAttention(request)
+    }
     var effectiveAppearance: PlatformAppearance { appearance?.effectiveAppearance ?? base.effectiveAppearance }
     var accentColor: PlatformDeviceRGBA? { appearance.map(\.accentColor) ?? base.accentColor }
     func keepDisplayAwake(reason: String) -> PlatformObservation? { base.keepDisplayAwake(reason: reason) }

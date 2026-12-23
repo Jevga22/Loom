@@ -610,3 +610,154 @@ final class LoomTimeTextLayer: CALayer {
         CTLineDraw(m.line, ctx)
     }
 }
+
+final class LoomCodeCell {
+    private static let font: LoomFont = {
+        if #available(macOS 10.15, *) { return .monospacedSystemFont(ofSize: 24, weight: .medium) }
+        return LoomFont.named("Menlo-Regular", size: 24) ?? .systemFont(ofSize: 24)
+    }()
+
+    let layer = CALayer()
+    private var text: LoomTimeTextLayer?
+
+    init() {
+        layer.anchorPoint = .zero
+        layer.cornerRadius = 10
+        if #available(macOS 10.15, *) { layer.cornerCurve = .continuous }
+        layer.masksToBounds = true
+        layer.borderWidth = 1
+        layer.delegate = LoomActionlessDelegate.shared
+    }
+
+    func place(in frame: CGRect, scale: CGFloat) {
+        layer.bounds = CGRect(origin: .zero, size: frame.size)
+        layer.position = frame.origin
+        if let text { place(text, in: LoomCodeDigitMotion(size: text.measure(), scale: scale).frame) }
+    }
+
+    private func place(_ text: LoomTimeTextLayer, in frame: CGRect) {
+        text.bounds = CGRect(origin: .zero, size: frame.size)
+        text.position = frame.origin
+    }
+
+    func paint(_ digit: Int?, fill: CGColor, border: CGColor, color: CGColor, scale: CGFloat) {
+        layer.backgroundColor = fill
+        layer.borderColor = border
+        if let text, let digit { text.configure(string: "\(digit)", color: color, fill: nil, scale: scale) }
+    }
+
+    func show(_ digit: Int?, color: CGColor, scale: CGFloat, animated: Bool) {
+        if let old = text {
+            text = nil
+            if animated { leave(old, scale: scale) } else { old.removeFromSuperlayer() }
+        }
+        guard let digit else { return }
+        let next = LoomTimeTextLayer()
+        next.font = Self.font
+        next.anchorPoint = .zero
+        next.configure(string: "\(digit)", color: color, fill: nil, scale: scale)
+        let motion = LoomCodeDigitMotion(size: next.measure(), scale: scale)
+        place(next, in: motion.frame)
+        layer.addSublayer(next)
+        text = next
+        if animated { appear(next, motion) }
+    }
+
+    private func appear(_ text: LoomTimeTextLayer, _ motion: LoomCodeDigitMotion) {
+        let ease = LoomCodeDigitMotion.ease
+        text.add(ease.animation(keyPath: "opacity", from: 0, to: 1), forKey: "opacity")
+        text.add(ease.animation(keyPath: "position", from: NSValue(point: motion.start), to: NSValue(point: motion.frame.origin)), forKey: "position")
+        let spring = LoomCodeDigitMotion.spring.animation(keyPath: "transform", from: NSValue(caTransform3D: CATransform3D(motion.small)), to: NSValue(caTransform3D: CATransform3D(motion.full)))
+        spring.speed = LoomCodeDigitMotion.springSpeed(settling: spring.duration)
+        text.add(spring, forKey: "transform")
+    }
+
+    private func leave(_ text: LoomTimeTextLayer, scale: CGFloat) {
+        let ease = LoomCodeDigitMotion.ease, motion = LoomCodeDigitMotion(size: text.bounds.size, scale: scale)
+        let fade = ease.animation(keyPath: "opacity", from: text.presentation()?.opacity ?? text.opacity, to: 0)
+        fade.delegate = LoomAnimationCompletion { [weak text] _ in text?.removeFromSuperlayer() }
+        let shrink = ease.animation(keyPath: "transform", from: NSValue(caTransform3D: CATransform3D(motion.full)), to: NSValue(caTransform3D: CATransform3D(motion.gone)))
+        for (key, animation) in [("opacity", fade), ("transform", shrink)] {
+            animation.isRemovedOnCompletion = false
+            animation.fillMode = .forwards
+            text.add(animation, forKey: key)
+        }
+    }
+}
+
+final class LoomCodeFieldResponder: LoomKeyFieldResponder {
+    @objc func paste(_ sender: Any?) {
+        (field as? CodeFieldLayer)?.paste()
+    }
+}
+
+extension CodeFieldLayer: LoomKeyFieldLayer {
+    var cellLayers: [CALayer] { cells.map(\.layer) }
+
+    func keyDown(_ event: NSEvent) -> Bool {
+        switch LoomCodeFieldKey(event, locked: locked, busy: isBusy) {
+        case let .digit(digit): type(digit)
+        case .delete: delete()
+        case let .move(right): move(right: right, wrap: true)
+        case .submit: invoke()
+        case let .leave(forward): view?.moveFocus(from: self, forward: forward)
+        case .refuse:
+            if let i = focusedCell, i < cells.count { shake(i) }
+            NSSound.beep()
+        case .ignore: break
+        case .pass: return false
+        }
+        return true
+    }
+
+    func paste() {
+        guard !locked, !isBusy, let items = NSPasteboard.general.pasteboardItems,
+              let digits = LoomCodeEntry.pasted(items.map { $0.string(forType: .string) ?? "" }) else { return }
+        insert(digits)
+    }
+}
+
+final class LoomCodeFieldAccessibility: NSAccessibilityElement {
+    weak var field: CodeFieldLayer?
+
+    init(field: CodeFieldLayer) {
+        self.field = field
+        super.init()
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? {
+        guard let label = field?.label, !label.isEmpty else { return nil }
+        return label
+    }
+    override func accessibilityValue() -> Any? { field?.code }
+    override func accessibilityChildren() -> [Any]? { field?.accessibilityCells }
+    override func accessibilityFrame() -> NSRect { field?.screenFrame ?? .zero }
+    override func accessibilityParent() -> Any? { field?.view }
+}
+
+final class LoomCodeCellElement: NSAccessibilityElement {
+    weak var field: CodeFieldLayer?
+    let index: Int
+
+    init(field: CodeFieldLayer, index: Int) {
+        self.field = field
+        self.index = index
+        super.init()
+    }
+
+    func announceFocus() { NSAccessibility.post(element: self, notification: .focusedUIElementChanged) }
+
+    override func accessibilityParent() -> Any? { field?.accessibilityGroup }
+    override func accessibilityRole() -> NSAccessibility.Role? { .textField }
+    override func accessibilityLabel() -> String? {
+        field?.cellName(index)
+    }
+    override func accessibilityValue() -> Any? { field?.cellValue(index) }
+    override func accessibilityFrame() -> NSRect { field?.screenFrame(index) ?? .zero }
+    override func isAccessibilityFocused() -> Bool { field?.isCellFocused(index) ?? false }
+    override func setAccessibilityFocused(_ focused: Bool) {
+        if focused { field?.focus(index) }
+    }
+}

@@ -145,14 +145,13 @@ private extension CTRun {
 
     var kernsLastGlyph: Bool {
         let attributes = CTRunGetAttributes(self) as NSDictionary
-        guard attributes[kCTKernAttributeName] == nil, attributes[kCTTrackingAttributeName] == nil,
-              let value = attributes[kCTFontAttributeName], CFGetTypeID(value as CFTypeRef) == CTFontGetTypeID() else { return true }
+        guard attributes[kCTKernAttributeName] == nil, attributes[kCTTrackingAttributeName] == nil, let font else { return true }
         let last = CFRange(location: CTRunGetGlyphCount(self) - 1, length: 1)
         var glyph = CGGlyph()
         var advance = CGSize.zero, nominal = CGSize.zero
         CTRunGetGlyphs(self, last, &glyph)
         CTRunGetAdvances(self, last, &advance)
-        CTFontGetAdvancesForGlyphs(value as! CTFont, .horizontal, &glyph, &nominal, 1)
+        CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, &nominal, 1)
         return abs(advance.width - nominal.width) > 0.0001
     }
 }
@@ -172,6 +171,29 @@ extension CTLine {
         GlyphCarets(self, text: text).offsets(from: range.location, to: NSMaxRange(range), onlyLeftToRight: true)
             .map { min($0.start, $0.end)...max($0.start, $0.end) }
     }
+
+    package func draw(in context: CGContext, at origin: CGPoint, ink: (NSDictionary) -> CGColor) {
+        var glyphs: [CGGlyph] = []
+        var positions: [CGPoint] = []
+        for run in runs {
+            guard let font = run.font else {
+                run.draw(in: context, at: origin)
+                continue
+            }
+            let count = run.glyphCount, fill = ink(run.attributes)
+            guard count > 0, fill.alpha > 0 else { continue }
+            if glyphs.count < count {
+                glyphs = [CGGlyph](repeating: 0, count: count)
+                positions = [CGPoint](repeating: .zero, count: count)
+            }
+            run.read(&glyphs, &positions)
+            context.textPosition = origin
+            context.setFillColor(fill)
+            CTFontDrawGlyphs(font, glyphs, positions, count, context)
+        }
+    }
+
+    package var typographicBounds: CGRect { CTLineGetBoundsWithOptions(self, []) }
 
     package func clusters(in text: NSString) -> [LoomLineCluster] {
         var result: [LoomLineCluster] = []
@@ -216,10 +238,54 @@ extension CTLine {
     package var glyphRuns: [CTRun] { runs }
 }
 
+extension CTFont {
+    package var hasColorGlyphs: Bool { CTFontGetSymbolicTraits(self).contains(.traitColorGlyphs) }
+
+    package func bounds(of glyph: CGGlyph) -> CGRect {
+        var glyph = glyph
+        var bounds = CGRect.zero
+        CTFontGetBoundingRectsForGlyphs(self, .default, &glyph, &bounds, 1)
+        return bounds
+    }
+}
+
 extension CTRun: LoomGlyphRun {
+    package var glyphCount: Int { CTRunGetGlyphCount(self) }
     package var isRightToLeft: Bool { CTRunGetStatus(self).contains(.rightToLeft) }
     package var isToken: Bool { attributes[CTLine.tokenKey.rawValue as NSString] != nil }
     package var attributes: NSDictionary { CTRunGetAttributes(self) as NSDictionary }
+    package var imageBounds: CGRect { CTRunGetImageBounds(self, nil, CFRange(location: 0, length: 0)) }
+    package var hasColorGlyphs: Bool { font?.hasColorGlyphs ?? false }
+
+    package var font: CTFont? {
+        guard let font = attributes[kCTFontAttributeName], CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID() else { return nil }
+        return (font as! CTFont)
+    }
+
+    package func read(_ glyphs: inout [CGGlyph], _ positions: inout [CGPoint]) {
+        let all = CFRange(location: 0, length: 0)
+        CTRunGetGlyphs(self, all, &glyphs)
+        CTRunGetPositions(self, all, &positions)
+    }
+
+    package func ink(of parts: [Range<Int>]) -> CGRect {
+        var glyphs = [CGGlyph](repeating: 0, count: glyphCount)
+        var positions = [CGPoint](repeating: .zero, count: glyphCount)
+        read(&glyphs, &positions)
+        let font = font
+        return parts.joined().reduce(.null) { ink, glyph in
+            let bounds = font.map { $0.bounds(of: glyphs[glyph]).offsetBy(dx: positions[glyph].x, dy: positions[glyph].y) }
+                ?? CTRunGetImageBounds(self, nil, CFRange(location: glyph, length: 1))
+            return bounds.isEmpty ? ink : ink.union(bounds)
+        }
+    }
+
+    package var drifts: Bool {
+        var advances = [CGSize](repeating: .zero, count: glyphCount)
+        guard !advances.isEmpty else { return false }
+        CTRunGetAdvances(self, CFRange(location: 0, length: 0), &advances)
+        return abs(advances.reduce(0) { $0 + $1.height }) > 0.001
+    }
 
     package var glyphs: [LoomRunGlyph] {
         let count = CTRunGetGlyphCount(self)

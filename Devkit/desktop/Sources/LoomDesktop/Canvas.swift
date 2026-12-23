@@ -85,6 +85,8 @@ struct Canvas {
         return (Area(shape.rect), shape.radii)
     }
 
+    private static let arc = 0.5522847498
+
     func surround(_ rect: CGRect, _ radii: Radii, _ ink: Ink) {
         guard rect.width > 0, rect.height > 0, alpha > 0, ink.a > 0 else { return }
         loom_path_begin()
@@ -100,7 +102,7 @@ struct Canvas {
 
     private func contour(_ r: CGRect, _ radii: Radii) {
         let x0 = Double(r.minX), y0 = Double(r.minY), x1 = Double(r.maxX), y1 = Double(r.maxY)
-        let k = 0.5522847498
+        let k = Self.arc
         move(x0 + radii.tl, y0)
         line(x1 - radii.tr, y0)
         if radii.tr > 0 { cubic(x1 - radii.tr * (1 - k), y0, x1, y0 + radii.tr * (1 - k), x1, y0 + radii.tr) }
@@ -220,6 +222,44 @@ struct Canvas {
             masked(area) { quad(round, clip.radii, ink, g?.moved(from: view, to: clip.rect)) }
             for edge in edges { masked(edge.intersection(area)) { quad(round, clip.radii, borderInk) } }
         }
+    }
+
+    func backgrounds(of placed: Typesetter.Placed) {
+        let canvas = moved(Double(placed.origin.x), Double(placed.origin.y), opacity: 1)
+        for (figure, ink) in placed.backgrounds {
+            switch figure {
+            case let .rounded(rect, radius): canvas.fill(rect, Radii(Double(radius)), ink)
+            case let .pill(rect): canvas.fill(rect, Radii(Double(rect.height / 2)), ink)
+            case let .block(rects): canvas.fill(block: rects, ink)
+            }
+        }
+    }
+
+    private func fill(block rects: [CGRect], _ ink: Ink) {
+        guard rects.count > 1 else { return rects.forEach { fill($0, Radii(Double($0.height / 2)), ink) } }
+        guard ink.a * alpha > 0 else { return }
+        let corners = LoomBlockCorner.all(rects, outerRadius: LoomBackgroundFigure.blockOuterRadius(rects), innerRadius: LoomBackgroundFigure.blockInnerRadius)
+        let bounds = rects.dropFirst().reduce(rects[0]) { $0.union($1) }
+        var radii = [Radii](repeating: Radii(), count: rects.count)
+        loom_path_begin()
+        for corner in corners {
+            let radius = Double(corner.radius)
+            guard corner.isInner else {
+                let edge: WritableKeyPath<Radii, Double> = corner.isTop ? corner.isLeft ? \.tl : \.tr : corner.isLeft ? \.bl : \.br
+                radii[corner.line][keyPath: edge] = radius
+                continue
+            }
+            guard corner.center.x >= bounds.minX, corner.center.x <= bounds.maxX else { continue }
+            let px = Double(corner.point.x), py = Double(corner.point.y), cx = Double(corner.center.x), cy = Double(corner.center.y)
+            var bend = [(px, cy), (px, cy + (py - cy) * Self.arc), (cx + (px - cx) * Self.arc, py), (cx, py)]
+            if corner.isLeft != corner.isTop { bend.reverse() }
+            move(px, py)
+            line(bend[0].0, bend[0].1)
+            cubic(bend[1].0, bend[1].1, bend[2].0, bend[2].1, bend[3].0, bend[3].1)
+            loom_path_close()
+        }
+        for (rect, radii) in zip(rects, radii) { contour(rect, radii) }
+        loom_path_fill(ink.faded(alpha).packed, false)
     }
 
     enum Rings {

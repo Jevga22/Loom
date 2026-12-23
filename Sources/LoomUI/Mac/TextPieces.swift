@@ -71,7 +71,7 @@ extension TextBox {
                 let slabs = run.isRightToLeft ? range.slabs(of: run) : nil
                 let parts = slabs == nil ? range.parts(of: run) : [run.glyphs.indices]
                 guard !(slabs?.isEmpty ?? parts.isEmpty) else { continue }
-                let ink = loomGlyphInk(run, parts)
+                let ink = run.ink(of: parts)
                 guard !ink.isNull else { continue }
                 if let slabs {
                     for slab in slabs {

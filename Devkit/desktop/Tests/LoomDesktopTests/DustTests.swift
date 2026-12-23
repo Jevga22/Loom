@@ -214,10 +214,10 @@ final class DustTests: XCTestCase {
         let label = try XCTUnwrap(text)
         let type = try Typesetter(palette: Palette(file: nil, name: "Day"), images: Images(icons: nil, media: nil))
         XCTAssertEqual(type.content(label).spans.map(\.ink.a), [1, 0])
-        XCTAssertEqual(type.content(label).spans.map(\.background.a), [0, 0])
+        XCTAssertEqual(type.content(label).backgrounds.map(\.color.a), [0])
         type.spoilers.reveal(label)
         type.spoilers.time = Spoilers.duration
         XCTAssertEqual(type.content(label).spans.map(\.ink.a), [1, 1])
-        XCTAssertEqual(type.content(label).spans.map(\.background.a), [0, 1])
+        XCTAssertEqual(type.content(label).backgrounds.map(\.color.a), [1])
     }
 }

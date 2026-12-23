@@ -8,7 +8,7 @@ public enum LoomTiming: Hashable {
     public static func parse(_ v: Value?) -> LoomTiming? {
         switch v {
         case let .string(name)?:
-            if LoomCurve.timings.contains(name) { return .named(name) }
+            if LoomCurve.Preset(rawValue: name) != nil { return .named(name) }
             return parseCubicBezier(name)
         case let .list(l)?:
             guard l.count == 4,
@@ -113,8 +113,6 @@ public enum LoomTiming: Hashable {
 public typealias LoomCurve = LoomAnimationTiming
 
 extension LoomCurve {
-    static let timings: Set<String> = ["linear", "easeIn", "easeOut", "easeInOut", "default"]
-
     public static func timed(_ timing: LoomTiming, duration: Double, delay: Double) -> LoomCurve {
         switch timing {
         case let .named(n): return LoomCurve(kind: .timing(n), duration: duration, delay: delay)
@@ -144,7 +142,7 @@ extension LoomCurve {
             case "snappy": let c = spring(response: 0.3, bounce: 0.15); return (c.duration, c)
             case "interactive": let c = spring(response: 0.15, bounce: 0); return (c.duration, c)
             default:
-                if timings.contains(name) { return (0.25, LoomCurve(kind: .timing(name), duration: 0.25, delay: 0)) }
+                if Preset(rawValue: name) != nil { return (0.25, LoomCurve(kind: .timing(name), duration: 0.25, delay: 0)) }
                 if let t = LoomTiming.parseCubicBezier(name) { return (0.25, timed(t, duration: 0.25, delay: 0)) }
                 return (Double(name) ?? 0, nil)
             }
@@ -518,47 +516,14 @@ public struct LoomTimingCurve {
     public init(_ timing: LoomTiming) {
         switch timing {
         case let .bezier(a, b, c, d): (x1, y1, x2, y2) = (a, b, c, d)
-        case let .named(name):
-            switch name {
-            case "easeIn": (x1, y1, x2, y2) = (0.42, 0, 1, 1)
-            case "easeOut": (x1, y1, x2, y2) = (0, 0, 0.58, 1)
-            case "easeInOut": (x1, y1, x2, y2) = (0.42, 0, 0.58, 1)
-            case "default": (x1, y1, x2, y2) = (0.25, 0.1, 0.25, 1)
-            default: (x1, y1, x2, y2) = (0, 0, 1, 1)
-            }
+        case let .named(name): (x1, y1, x2, y2) = (LoomCurve.Preset(rawValue: name) ?? .linear).controlPoints
         }
-    }
-
-    private func bezier(_ t: Double, _ p1: Double, _ p2: Double) -> Double {
-        let u = 1 - t
-        return 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t
-    }
-
-    private func slope(_ t: Double, _ p1: Double, _ p2: Double) -> Double {
-        let u = 1 - t
-        return 3 * u * u * p1 + 6 * u * t * (p2 - p1) + 3 * t * t * (1 - p2)
     }
 
     public func value(at progress: Double) -> Double {
         let x = min(1, max(0, progress))
-        if x == 0 || x == 1 { return x }
-        var t = x
-        for _ in 0..<8 {
-            let error = bezier(t, x1, x2) - x
-            if abs(error) < 1e-7 { return bezier(t, y1, y2) }
-            let d = slope(t, x1, x2)
-            if abs(d) < 1e-6 { break }
-            t = min(1, max(0, t - error / d))
-        }
-        var low = 0.0, high = 1.0
-        t = x
-        for _ in 0..<40 {
-            let value = bezier(t, x1, x2)
-            if abs(value - x) < 1e-7 { break }
-            if value < x { low = t } else { high = t }
-            t = (low + high) / 2
-        }
-        return bezier(t, y1, y2)
+        if x == 0 || x == 1 || (x1 == y1 && x2 == y2) { return x }
+        return LoomCurve.bezier(x1, y1, x2, y2, x)
     }
 }
 

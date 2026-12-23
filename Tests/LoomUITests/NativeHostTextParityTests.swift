@@ -111,7 +111,7 @@ final class NativeHostTextParityTests: XCTestCase {
             let lineWidth = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line))
             let shapedWidth = ceil(lineWidth)
             XCTAssertEqual(box.backgrounds.count, 1)
-            let rect = try XCTUnwrap(box.pillRects(NSRange(location: 0, length: (title as NSString).length), pad: TextBox.pillPad).first)
+            guard case let .pill(rect)? = box.backgroundFigures().first?.figure else { return XCTFail(title) }
             let origin = try XCTUnwrap(box.origins.first)
             XCTAssertEqual(rect.width, shapedWidth + 20, accuracy: 0.001, title)
             XCTAssertEqual(rect.height, lineHeight + 5, title)
@@ -135,7 +135,7 @@ final class NativeHostTextParityTests: XCTestCase {
         """, state: [:])
         let box = try XCTUnwrap(view.element(id: "pill")?.textLayout as? TextBox)
         XCTAssertEqual(box.backgrounds.count, 1)
-        XCTAssertEqual(box.backgrounds.first?.pill, true)
-        XCTAssertEqual(box.backgrounds.first?.pad, 6)
+        XCTAssertEqual(box.backgrounds.first?.shape, .pill)
+        XCTAssertEqual(box.backgrounds.first?.padding, 6)
     }
 }

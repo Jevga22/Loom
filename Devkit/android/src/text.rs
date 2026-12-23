@@ -126,7 +126,7 @@ pub fn loom_text_span(
     weight: f32,
     flags: u32,
     color: u32,
-    _background: u32,
+    _gap: f32,
     kern: f32,
 ) {
     TEXT.with_borrow_mut(|t| {
@@ -148,8 +148,8 @@ pub fn loom_text_span(
     });
 }
 #[ffi_export]
-pub fn loom_text_attachment(text: char_p::Ref<'_>, size: f32, width: f32) {
-    loom_text_span(text, text, size, 400., 0, 0, 0, width - size);
+pub fn loom_text_attachment(text: char_p::Ref<'_>, size: f32, width: f32, _gap: f32) {
+    loom_text_span(text, text, size, 400., 0, 0, 0., width - size);
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn loom_text_end(width: f32, limit: u32, truncation: u32, _: f32) -> u32 {

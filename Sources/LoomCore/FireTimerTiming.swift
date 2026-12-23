@@ -146,8 +146,17 @@ public struct FireTimerState {
 
 public struct FireTimerBlend {
     public let components: [SIMD4<Double>?]
+    public let perSecondStep: Double
 
-    public init(_ components: [SIMD4<Double>?]) { self.components = components }
+    public init(_ components: [SIMD4<Double>?]) {
+        self.components = components
+        var delta = 0.0
+        for (from, to) in zip(components, components.dropFirst()) {
+            guard let from, let to else { continue }
+            delta = max(delta, abs(from.x - to.x), abs(from.y - to.y), abs(from.z - to.z))
+        }
+        perSecondStep = delta * Double(max(1, components.count - 1))
+    }
 
     public static func progress(deadline: Double, timeout: Double, wall: Double) -> Double? {
         guard deadline.isFinite, deadline > 0, timeout > 0 else { return nil }
@@ -161,15 +170,6 @@ public struct FireTimerBlend {
         guard let from = components[index], let to = components[index + 1] else { return (index, nil) }
         let t = place - Double(index)
         return (index, (1 - t) * from + t * to)
-    }
-
-    public var perSecondStep: Double {
-        var delta = 0.0
-        for (from, to) in zip(components, components.dropFirst()) {
-            guard let from, let to else { continue }
-            delta = max(delta, abs(from.x - to.x), abs(from.y - to.y), abs(from.z - to.z))
-        }
-        return delta * Double(max(1, components.count - 1))
     }
 }
 

@@ -209,13 +209,13 @@ final class RichSpanTests: XCTestCase {
             let box = TextBox(key: source.key, width: source.width, lines: order.map { source.lines[$0] },
                               origins: Array(source.origins.prefix(order.count)), size: source.size)
             box.backgrounds = [
-                (NSRange(location: 6, length: 4), red, 10, 4, true, false, 0, false),
-                (NSRange(location: 0, length: 6), blue, 10, 4, false, false, 0, false),
-                (NSRange(location: 2, length: 12), red, 10, 4, false, false, 2, false),
-                (NSRange(location: 17, length: 5), blue, 10, 4, false, false, 0, false),
-                (NSRange(location: 22, length: 3), red, 10, 4, false, false, 0, false),
-                (NSRange(location: 6, length: 0), red, 10, 4, false, false, 0, false),
-                (NSRange(location: 6, length: 16), blue, 10, 4, false, true, 0, false)
+                LoomSpanBackground(.badge, range: NSRange(location: 6, length: 4), color: red, padding: 0, ascent: 10, descent: 4),
+                LoomSpanBackground(.plain, range: NSRange(location: 0, length: 6), color: blue, padding: 0, ascent: 10, descent: 4),
+                LoomSpanBackground(.plain, range: NSRange(location: 2, length: 12), color: red, padding: 2, ascent: 10, descent: 4),
+                LoomSpanBackground(.plain, range: NSRange(location: 17, length: 5), color: blue, padding: 0, ascent: 10, descent: 4),
+                LoomSpanBackground(.plain, range: NSRange(location: 22, length: 3), color: red, padding: 0, ascent: 10, descent: 4),
+                LoomSpanBackground(.plain, range: NSRange(location: 6, length: 0), color: red, padding: 0, ascent: 10, descent: 4),
+                LoomSpanBackground(.block, range: NSRange(location: 6, length: 16), color: blue, padding: 0, ascent: 10, descent: 4)
             ]
             try assertBackgroundPixels(box, context: "\(order)")
         }
@@ -298,7 +298,7 @@ final class RichSpanTests: XCTestCase {
         let badge = try XCTUnwrap(t[0].textLayout as? TextBox)
         XCTAssertEqual(badge.backgrounds.count, 1)
         XCTAssertEqual(badge.backgrounds.first?.range, NSRange(location: 9, length: 7))
-        XCTAssertEqual(badge.backgrounds.first?.badge, true)
+        XCTAssertEqual(badge.backgrounds.first?.shape, .badge)
         XCTAssertEqual(t[0].frame.width, t[1].frame.width, "a badge does not kern the run")
         XCTAssertGreaterThan(t[2].frame.width, t[1].frame.width, "a background pads the run")
         _ = window

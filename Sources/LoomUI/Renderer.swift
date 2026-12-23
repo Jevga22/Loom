@@ -1364,8 +1364,7 @@ final class Renderer {
     }
 
     private func ghostRowKey(_ e: Element) -> Value {
-        var row = e
-        while let parent = row.parent, !parent.isLazy { row = parent }
+        let row = e.enclosingRow
         return row.parent?.isLazy == true ? row.key : .null
     }
 
@@ -2538,17 +2537,16 @@ final class Renderer {
             let animate = s.animation > 0 && (!created || promotedFrom != nil) && !tracking && !suppressesLayoutAnimations && !rehosted
             let structural = !animate && !created && !tracking && animation > 0 && moved && !still && !holdsRowContent && !(holdsRowPlacement && rowLevel)
             let slide = structural && slideCurve != nil
-            let compensating = compensateShifts && !suppressesLayoutAnimations && animation == 0 && rowLevel && moved && !created && !(pinning && navigating) && (shift != 0 || contentMoving || Renderer.moving(l))
-            let rowMotion = structural && !slide && rowLevel && !animatesEverything
-            let implicit = rowMotion && shift == 0 && !compensating && !walkingPin && l.modelZPosition == 0 && !Renderer.moving(l)
-            let additive = (rowMotion && !implicit) || compensating
-            if implicit { l.mayMove = true } else if !animate && l.mayMove { Renderer.convertImplicit(l) }
-            l.curve = animate ? (s.animationCurve ?? LoomCurve(kind: .timing("default"), duration: min(s.animation, limits.duration), delay: 0)) : (structural && !slide && !additive && !implicit ? structuralCurve : nil)
+            let compensates = compensateShifts && !suppressesLayoutAnimations && animation == 0 && rowLevel && moved && !created && !(pinning && navigating)
+            let move = LoomLayoutMove.next(structural: structural, compensates: compensates, slides: slide, isRow: rowLevel && !animatesEverything, shift: shift, contentMoves: contentMoving,
+                                           isFree: !walkingPin && l.modelZPosition == 0, isMoving: Renderer.moving(l))
+            if move == .implicit { l.mayMove = true } else if !animate && l.mayMove { Renderer.convertImplicit(l) }
+            l.curve = animate ? (s.animationCurve ?? LoomCurve(kind: .timing("default"), duration: min(s.animation, limits.duration), delay: 0)) : (move == .curve ? structuralCurve : nil)
             l.geometryOnly = structural && !animatesEverything
             LoomLayer.actionShift = animate && moved ? shift : 0
             let recolor = !created && !tracking && !suppressesLayoutAnimations ? s.colorCurve : nil
             l.colorCurve = recolor
-            l.animating = animate || (structural && !slide && !additive && !implicit) || recolor != nil
+            l.animating = animate || move == .curve || recolor != nil
             let steps = animate && l.modelOpacity == 0 && e.style.opacity > 0 && e.style.animationAppear == "pixelSteps"
             if l.pixelSteps != steps { l.pixelSteps = steps }
             if animate || recolor != nil {
@@ -2572,7 +2570,7 @@ final class Renderer {
             let oldVisualRoot = grouped || (zoomCandidate && !still) ? visualFrameInRoot(l) : nil
             let zooming = zoomCandidate && oldVisualRoot.map { zoomEligible(l, oldVisual: $0, newSize: box.size) } == true
             let settleGeometry = grouped || zooming || (zoomCandidate && still)
-            let recordsGlassMotion = l.curve != nil && !rowMotion && blendingGlassGroupCount > 0
+            let recordsGlassMotion = l.curve != nil && !move.movesRow && blendingGlassGroupCount > 0
             let previousGlassMotionRecording = recordsGlassMotion ? Renderer.glassMotionRecording : nil
             if recordsGlassMotion { Renderer.glassMotionRecording = (ObjectIdentifier(l), glassPlacementClock) }
             if sizeChanged {
@@ -2591,22 +2589,7 @@ final class Renderer {
                 l.position = CGPoint(x: l.position.x, y: l.position.y + shift)
                 CATransaction.commit()
             }
-            if rowLevel, animation > 0, !rowMotionOrigins.isEmpty, let block = rowBlockShift(e) {
-                addResidual(l, from: CGPoint(x: center.x, y: center.y + block), to: center, oldSize: box.size, newSize: box.size, curve: structuralCurve)
-                noteMotionReference(l, shift: block)
-            } else {
-                if additive { addResidual(l, from: CGPoint(x: l.position.x, y: l.position.y + shift), to: center, oldSize: oldSize, newSize: box.size, curve: compensating ? Renderer.compensationCurve : structuralCurve) }
-                if implicit { addImplicit(l, from: l.position, to: center, oldSize: oldSize, newSize: box.size) }
-                if created, rowLevel, animation > 0, !rowMotionOrigins.isEmpty, let origin = rowMotionOrigin(e, center: center, size: box.size) {
-                    let from = CGPoint(x: origin.center.x, y: origin.center.y + shift)
-                    addResidual(l, from: from, to: center, oldSize: origin.size, newSize: box.size, curve: structuralCurve)
-                    if !pendingGhosts.isEmpty, let ghost = pendingGhosts.removeValue(forKey: ghostRowKey(e)) {
-                        morphGhost(ghost, into: l, from: from, oldSize: origin.size, to: center, size: box.size)
-                    }
-                } else if created, rowLevel, !suppressesLayoutAnimations, rowMotionOrigins.isEmpty, !lingeringMotions.isEmpty, let late = lingeringShift(e) {
-                    addLateResidual(l, dy: late.shift, linger: late.linger)
-                }
-            }
+            if rowLevel { moveRowPart(l, e, move, to: center, oldSize: oldSize, size: box.size, shift: shift, created: created) }
             if l.position != center {
                 counters.moved &+= 1
                 noteHostGeometry(e, l, fresh: created && !promoted)
@@ -3010,33 +2993,18 @@ final class Renderer {
             host.addSublayer(l)
         }
         let structural = moved && animation > 0 && !tracking && !still && !holdsRowContent
-        let compensating = compensateShifts && !suppressesLayoutAnimations && animation == 0 && rowLevel && moved && !(pinning && navigating) && (shift != 0 || contentMoving || Renderer.moving(l))
-        let implicit = structural && rowLevel && shift == 0 && !compensating && !walkingPin && l.modelZPosition == 0 && !Renderer.moving(l)
-        let additive = (structural && rowLevel && !implicit) || compensating
-        if implicit { l.mayMove = true } else if l.mayMove { Renderer.convertImplicit(l) }
-        l.curve = structural && !additive && !implicit ? structuralCurve : nil
+        let compensates = compensateShifts && !suppressesLayoutAnimations && animation == 0 && rowLevel && moved && !(pinning && navigating)
+        let move = LoomLayoutMove.next(structural: structural, compensates: compensates, slides: false, isRow: rowLevel, shift: shift, contentMoves: contentMoving,
+                                       isFree: !walkingPin && l.modelZPosition == 0, isMoving: Renderer.moving(l))
+        if move == .implicit { l.mayMove = true } else if l.mayMove { Renderer.convertImplicit(l) }
+        l.curve = move == .curve ? structuralCurve : nil
         l.geometryOnly = true
-        l.animating = structural && !additive && !implicit
+        l.animating = move == .curve
         let oldSize = l.bounds.size
         let sizeChanged = oldSize != frame.size
         if sizeChanged { l.bounds = CGRect(origin: .zero, size: frame.size) }
         let center = CGPoint(x: frame.midX, y: frame.midY)
-        if rowLevel, animation > 0, !rowMotionOrigins.isEmpty, let block = rowBlockShift(e) {
-            addResidual(l, from: CGPoint(x: center.x, y: center.y + block), to: center, oldSize: frame.size, newSize: frame.size, curve: structuralCurve)
-            noteMotionReference(l, shift: block)
-        } else {
-            if additive { addResidual(l, from: CGPoint(x: l.position.x, y: l.position.y + shift), to: center, oldSize: oldSize, newSize: frame.size, curve: compensating ? Renderer.compensationCurve : structuralCurve) }
-            if implicit { addImplicit(l, from: l.position, to: center, oldSize: oldSize, newSize: frame.size) }
-            if created, rowLevel, animation > 0, !rowMotionOrigins.isEmpty, let origin = rowMotionOrigin(e, center: center, size: frame.size) {
-                let from = CGPoint(x: origin.center.x, y: origin.center.y + shift)
-                addResidual(l, from: from, to: center, oldSize: origin.size, newSize: frame.size, curve: structuralCurve)
-                if !pendingGhosts.isEmpty, let ghost = pendingGhosts.removeValue(forKey: ghostRowKey(e)) {
-                    morphGhost(ghost, into: l, from: from, oldSize: origin.size, to: center, size: frame.size)
-                }
-            } else if created, rowLevel, !suppressesLayoutAnimations, rowMotionOrigins.isEmpty, !lingeringMotions.isEmpty, let late = lingeringShift(e) {
-                addLateResidual(l, dy: late.shift, linger: late.linger)
-            }
-        }
+        if rowLevel { moveRowPart(l, e, move, to: center, oldSize: oldSize, size: frame.size, shift: shift, created: created) }
         if l.position != center {
             counters.moved &+= 1
             l.position = center
@@ -3083,19 +3051,26 @@ final class Renderer {
         clearSubtree(e)
     }
 
-    private func rowBlockShift(_ e: Element) -> CGFloat? {
-        var row = e
-        while let parent = row.parent, !parent.isLazy { row = parent }
-        guard let list = row.parent, let origin = rowMotionOrigins[ObjectIdentifier(list)], let i = row.locals.last?.asInt else { return nil }
-        return origin.shift(of: i, count: list.rowCount)
-    }
-
-    private func lingeringShift(_ e: Element) -> (shift: CGFloat, linger: LoomRowMotionLinger)? {
-        var row = e
-        while let parent = row.parent, !parent.isLazy { row = parent }
-        guard let list = row.parent, let linger = lingeringMotions[ObjectIdentifier(list)], CACurrentMediaTime() < linger.end,
-              let i = row.locals.last?.asInt, let shift = linger.origin.shift(of: i, count: list.rowCount) else { return nil }
-        return (shift, linger)
+    private func moveRowPart(_ l: LoomLayer, _ e: Element, _ move: LoomLayoutMove, to center: CGPoint, oldSize: CGSize, size: CGSize, shift: CGFloat, created: Bool) {
+        let rowsMove = animation > 0 && !rowMotionOrigins.isEmpty
+        if rowsMove, let block = LoomRowMotionOrigin.blockShift(of: e, in: rowMotionOrigins) {
+            addResidual(l, from: CGPoint(x: center.x, y: center.y + block), to: center, oldSize: size, newSize: size, curve: structuralCurve)
+            noteMotionReference(l, shift: block)
+            return
+        }
+        if move.addsResidual { addResidual(l, from: CGPoint(x: l.position.x, y: l.position.y + shift), to: center, oldSize: oldSize, newSize: size, curve: move == .compensation ? Renderer.compensationCurve : structuralCurve) }
+        if move == .implicit { addImplicit(l, from: l.position, to: center, oldSize: oldSize, newSize: size) }
+        guard created else { return }
+        if rowsMove, let origin = LoomRowMotionOrigin.entrance(of: e, in: rowMotionOrigins, center: center, size: size) {
+            let from = CGPoint(x: origin.center.x, y: origin.center.y + shift)
+            addResidual(l, from: from, to: center, oldSize: origin.size, newSize: size, curve: structuralCurve)
+            if !pendingGhosts.isEmpty, let ghost = pendingGhosts.removeValue(forKey: ghostRowKey(e)) {
+                morphGhost(ghost, into: l, from: from, oldSize: origin.size, to: center, size: size)
+            }
+        } else if !suppressesLayoutAnimations, rowMotionOrigins.isEmpty, !lingeringMotions.isEmpty,
+                  let late = LoomRowMotionLinger.shift(of: e, in: lingeringMotions, now: CACurrentMediaTime()) {
+            addLateResidual(l, dy: late.shift, linger: late.linger)
+        }
     }
 
     private final class MotionReference {
@@ -3132,14 +3107,6 @@ final class Renderer {
         }
         slideSerial &+= 1
         l.add(animation, forKey: Renderer.residualPrefix + String(slideSerial))
-    }
-
-    private func rowMotionOrigin(_ e: Element, center: CGPoint, size: CGSize) -> (center: CGPoint, size: CGSize)? {
-        var row = e
-        while let parent = row.parent, !parent.isLazy { row = parent }
-        guard let list = row.parent, let origin = rowMotionOrigins[ObjectIdentifier(list)], let i = row.locals.last?.asInt,
-              list.rowCount == origin.offsets.count else { return nil }
-        return origin.place(of: i, offsets: list.rowOffsets, heights: list.rowHeightList, partHeight: row === e ? nil : e.frame.height, center: center, size: size)
     }
 
     private func nestedWindowMoves(_ e: Element, _ visible: CGRect?) -> Bool {

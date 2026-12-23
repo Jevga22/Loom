@@ -1,3 +1,4 @@
+import LoomCore
 import LoomGeometry
 import Foundation
 
@@ -45,30 +46,16 @@ public enum LoomSelectionShape {
         context.setFillColor(color)
         for rect in rects { context.fill(rect) }
         let clear = CGColor(gray: 0, alpha: 0)
-        for (index, rect) in rects.enumerated() {
-            let before = index > 0 ? rects[index - 1] : nil
-            let after = index + 1 < rects.count ? rects[index + 1] : nil
-            let gap = if let before, let after { min(innerRadius, floor((after.minY - before.maxY) / 2)) } else { innerRadius }
-            for corner in 0..<4 {
-                let left = corner.isMultiple(of: 2), top = corner < 2
-                let x = left ? rect.minX : rect.maxX, y = top ? rect.minY : rect.maxY
-                let dy: CGFloat = top ? 1 : -1
-                let dx: CGFloat = left ? 1 : -1
-                if let neighbor = top ? before : after, neighbor.contains(CGPoint(x: left ? x : x - 1, y: y)) {
-                    let difference = left && top ? rect.minX - neighbor.minX : rect.maxX - neighbor.maxX
-                    guard abs(difference) >= innerRadius, gap > 0 else { continue }
-                    let center = CGPoint(x: x - dx * gap, y: (top ? neighbor.maxY : neighbor.minY) + dy * gap)
-                    context.setFillColor(color)
-                    context.fill(CGRect(x: center.x, y: center.y, width: dx * gap, height: -dy * gap).standardized)
-                    context.setFillColor(clear)
-                    context.fillEllipse(in: CGRect(origin: center, size: .zero).insetBy(dx: -gap, dy: -gap))
-                } else if outerRadius > 0 {
-                    let center = CGPoint(x: x + dx * outerRadius, y: y + dy * outerRadius)
-                    context.clear(CGRect(x: x, y: y, width: dx * outerRadius, height: dy * outerRadius).standardized)
-                    context.setFillColor(color)
-                    context.fillEllipse(in: CGRect(origin: center, size: .zero).insetBy(dx: -outerRadius, dy: -outerRadius))
-                }
+        for corner in LoomBlockCorner.all(rects, outerRadius: outerRadius, innerRadius: innerRadius) {
+            if corner.isInner {
+                context.setFillColor(color)
+                context.fill(corner.square)
+                context.setFillColor(clear)
+            } else {
+                context.clear(corner.square)
+                context.setFillColor(color)
             }
+            context.fillEllipse(in: CGRect(origin: corner.center, size: .zero).insetBy(dx: -corner.radius, dy: -corner.radius))
         }
         context.endTransparencyLayer()
         context.restoreGState()

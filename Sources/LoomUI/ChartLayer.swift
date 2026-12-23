@@ -100,12 +100,10 @@ final class ChartLayer: LoomLayer {
 
     var isAnimating: Bool { stopFrames != nil }
 
-    var isEffectivelyZoomed: Bool { options.zoomed || pieZoom != nil }
+    var isEffectivelyZoomed: Bool { LoomChartLayerPlan.isEffectivelyZoomed(optionsZoomed: options.zoomed, hasPieZoom: pieZoom != nil) }
 
     var effectiveType: ChartType {
-        if pieZoom != nil { return .pie }
-        if options.style == .glassFill && chartType == .line { return .area }
-        return chartType
+        LoomChartLayerPlan.effectiveType(hasPieZoom: pieZoom != nil, isGlassFill: options.style == .glassFill, chartType: chartType)
     }
 
     var effectiveRange: ClosedRange<Double> {
@@ -116,7 +114,7 @@ final class ChartLayer: LoomLayer {
     private var pieHover: ChartMotion.PieHover? {
         effectiveType == .pie ? ChartMotion.PieHover(sliceCount: cachedPieSlices.count, slice: hoveredPieSlice) : nil
     }
-    private var leadingInterval: Double { effectiveType.usesTrailingBuckets ? data.stepInterval : 0 }
+    private var leadingInterval: Double { LoomChartLayerPlan.leadingInterval(usesTrailingBuckets: effectiveType.usesTrailingBuckets, stepInterval: data.stepInterval) }
     private var plotXMin: Double { data.xMin - leadingInterval }
 
     func reset() {

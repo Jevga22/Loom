@@ -1,5 +1,6 @@
-import AppKit
 import LoomCore
+import LoomCoreAnimationCA
+import LoomGeometry
 
 final class TextPathLetters {
     struct Cluster {

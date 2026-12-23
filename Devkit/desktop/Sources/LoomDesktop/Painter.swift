@@ -253,7 +253,8 @@ final class Painter {
         if isGuarded, !showsGuarded { showsGuarded = area.touches(visible) }
         let radii = e.kind == .circle ? look.radii(e, frame.size) : shown?.radii.clamped(frame.size) ?? look.radii(e, frame.size)
         if let color = tilt?.color { c.fill(bounds, radii, color) }
-        if look.blur > 0 {
+        let blurs = look.blur > 0 && !blursItself(e)
+        if blurs {
             if bendCapture != .idle, area.touches(visible, within: 3 * look.blur * c.t.magnitude) {
                 bendCapture = .cancelled
                 return
@@ -262,7 +263,7 @@ final class Painter {
             loom_blur_begin()
         }
         defer {
-            if look.blur > 0 {
+            if blurs {
                 _ = loom_blur_end(Float(look.blur * c.t.magnitude))
                 blurDepth -= 1
             }
@@ -783,6 +784,7 @@ final class Painter {
         guard let shown = look.changes else { return draw(placed, e, c) }
         if shown.show(placed, e, type, turn: turn, reducesMotion: reducesMotion, moves: animations.moves(e), at: time) { contentSteps += 1 }
         if let roll = shown.roll {
+            c.backgrounds(of: placed)
             for glyph in roll.glyphs(at: time) where glyph.pose.opacity > 0 { draw(glyph, of: placed, c) }
         } else if let swap = shown.swap {
             for (old, pose) in swap.leaving(at: time) {
@@ -812,6 +814,7 @@ final class Painter {
 
     func draw(_ placed: Typesetter.Placed, _ e: Element, _ c: Canvas) {
         let block = placed.block, x = placed.origin.x, y = placed.origin.y
+        c.backgrounds(of: placed)
         c.text(block, x: Double(x), y: Double(y), width: placed.width, align: placed.align, tint: placed.content.tint)
         dust(e, c, placed.content, block, placed.origin, placed.width)
         block.forEachImageRect(placed.content.marks, origin: { line in
@@ -832,6 +835,11 @@ final class Painter {
         }
         Dust(rects, on: c, in: window).paint(c, palette.ink(e.effectiveForeground, "text").faded(1 - shown), time: dustTime)
         if shown > 0 { again(1.0 / 60) } else if active { again(Dust.frame) }
+    }
+
+    private func blursItself(_ e: Element) -> Bool {
+        guard e.kind == .image, case .bitmap = images.art(e.style.image) else { return false }
+        return !e.style.contentMode.hasPrefix("slice") && !e.style.contentMode.hasPrefix("nine")
     }
 
     private func picture(_ e: Element, _ look: Look, _ c: Canvas, _ rect: CGRect, _ radii: Radii) {

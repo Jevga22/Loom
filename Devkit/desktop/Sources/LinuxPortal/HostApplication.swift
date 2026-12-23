@@ -5,12 +5,15 @@ import PlatformServices
 final class HostApplication: PlatformApplication {
     private let base: PlatformApplication
     private let status: StatusNotifierBus?
+    private let launcher: LinuxLauncherBadge?
     private let displayAwake: PortalDisplayAwake?
 
-    init(base: PlatformApplication, status: StatusNotifierBus?, portal: PortalInhibitBus?) {
+    init(base: PlatformApplication, status: StatusNotifierBus?, portal: PortalInhibitBus?, launcher: LinuxLauncherBadge?) {
         self.base = base
         self.status = status
+        self.launcher = launcher
         displayAwake = portal.map { PortalDisplayAwake(bus: $0) }
+        launcher?.update(base.dockBadgeLabel)
     }
 
     func makeStatusItem() -> PlatformStatusItem? {
@@ -42,7 +45,10 @@ final class HostApplication: PlatformApplication {
     }
     var dockBadgeLabel: String? {
         get { base.dockBadgeLabel }
-        set { base.dockBadgeLabel = newValue }
+        set {
+            base.dockBadgeLabel = newValue
+            launcher?.update(newValue)
+        }
     }
 
     func restrictImageFormats(to types: [String]) -> Bool { base.restrictImageFormats(to: types) }

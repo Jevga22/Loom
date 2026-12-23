@@ -32,7 +32,7 @@ public final class LinuxPlatform: PlatformServicing {
     public var biometricsAvailable: Bool { base.biometricsAvailable }
     public var passkeys: PlatformPasskeys { base.passkeys }
 
-    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil) {
+    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil) {
         base = Platform.current
         workspace = portal.map { [base] in PortalWorkspace(bus: $0, base: base.workspace) } ?? base.workspace
         filePanels = portal.map { PortalFilePanels(bus: $0) } ?? base.filePanels
@@ -42,7 +42,8 @@ public final class LinuxPlatform: PlatformServicing {
         screens = monitors.map { LinuxScreens(source: $0) } ?? base.screens
         input = HostInput(base: base.input) { idle.current }
         mediaControls = media?.makeControls() ?? base.mediaControls
-        application = portal == nil && status == nil ? base.application : HostApplication(base: base.application, status: status, portal: portal)
+        application = portal == nil && status == nil && launcher == nil ? base.application
+            : HostApplication(base: base.application, status: status, portal: portal, launcher: launcher)
     }
 
     public func pasteboard(named name: String) -> PlatformPasteboard { base.pasteboard(named: name) }
@@ -63,10 +64,11 @@ public final class LinuxPlatform: PlatformServicing {
         let monitors = HostMonitors.connect()
         let media = HostMediaBus.connect()
         let status = HostStatusBus.connect()
+        let launcher = HostLauncher.connect()
         let idle = systemIdleTime()
         LinuxPlatform.idle = idle
         loom_input_observe { LinuxPlatform.idle?.inputReceived() }
-        Platform.install(LinuxPlatform(portal: portal, notifications: notifications, monitors: monitors, idle: idle, media: media, status: status))
-        return portal != nil || notifications != nil || monitors != nil || media != nil || status != nil
+        Platform.install(LinuxPlatform(portal: portal, notifications: notifications, monitors: monitors, idle: idle, media: media, status: status, launcher: launcher))
+        return portal != nil || notifications != nil || monitors != nil || media != nil || status != nil || launcher != nil
     }
 }

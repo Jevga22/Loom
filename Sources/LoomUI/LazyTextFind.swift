@@ -55,7 +55,7 @@ public final class LoomLazyTextSearch {
 
     public func location(of match: LoomLazyTextMatch) -> LoomTextFindLocation? {
         precondition(Thread.isMainThread)
-        guard match.search == id, let result = buffer.record(at: match.index), let list else { return nil }
+        guard LoomLazyTextFindPlan.matchesSearch(searchID: match.search, requestedID: id), let result = buffer.record(at: match.index), let list else { return nil }
         return LoomTextFindLocation(list: ObjectIdentifier(list), key: result.key, path: result.path, range: NSRange(location: result.location, length: result.length), text: result.text)
     }
 
@@ -73,19 +73,19 @@ public final class LoomLazyTextSearch {
         matches.removeAll()
     }
 
-    public func advance(maximumRows: Int = 8) {
+    public func advance(maximumRows: Int = LoomLazyTextFindPlan.defaultBatchRows) {
         precondition(Thread.isMainThread)
         guard status == .searching, validate(), let view, let list, let runtime else { return }
         let end = buffer.batchEnd(maximumRows: maximumRows)
         let first = processedRows
-        let deadline = LoomHostClock.now + 0.008
+        let deadline = LoomHostClock.now + LoomLazyTextFindPlan.rowBudgetSeconds
         let batch = LoomRuntime.TextProjectionBatch(runtime)
         while processedRows < end {
-            if processedRows > first, LoomHostClock.now >= deadline { return }
+            if LoomLazyTextFindPlan.shouldStopForDeadline(processed: processedRows, first: first, now: LoomHostClock.now, deadline: deadline) { return }
             let index = buffer.advanceRow()
             guard buffer.canScanNextRow else { buffer.markOmittedAndIncomplete(); return }
             let environment = LoomFindProjectionEnvironment(functions: runtime.document.functions, projection: projection, live: runtime.environment)
-            guard let projected = runtime.projectLazyRow(list, index: index, environment: environment, maximumElements: 2048, batch: batch), !environment.unsupported else {
+            guard let projected = runtime.projectLazyRow(list, index: index, environment: environment, maximumElements: LoomLazyTextFindPlan.maxProjectedElements, batch: batch), !environment.unsupported else {
                 buffer.markOmitted()
                 continue
             }

@@ -64,12 +64,12 @@ final class LoomLensRuntime {
     }
 
     static func hasSetter(_ object: NSObject, key: String) -> Bool {
-        object.responds(to: NSSelectorFromString("set" + key.prefix(1).uppercased() + key.dropFirst() + ":"))
+        object.responds(to: NSSelectorFromString(LoomLensLayoutPlan.setterSelectorName(for: key)))
     }
 
     private static func supports(_ type: AnyClass, setters: [String: String]) -> Bool {
         for (key, argument) in setters {
-            let selector = NSSelectorFromString("set" + key.prefix(1).uppercased() + key.dropFirst() + ":")
+            let selector = NSSelectorFromString(LoomLensLayoutPlan.setterSelectorName(for: key))
             guard let method = class_getInstanceMethod(type, selector), matches(method, result: "v", arguments: [argument]) else { return false }
         }
         return true
@@ -162,9 +162,9 @@ final class LoomLensRestingBackdrop {
     }
 
     func update(frame: CGRect, opacity: CGFloat, blurRadius: CGFloat, tintColor: CGColor?, scale: CGFloat, animation: LoomLensAnimation) {
-        let bounds = CGRect(origin: .zero, size: frame.size)
+        let bounds = LoomLensLayoutPlan.restingChildBounds(for: frame)
         animation.frame(layer, frame)
-        animation.update(layer, key: "cornerRadius", value: frame.height / 2)
+        animation.update(layer, key: "cornerRadius", value: LoomLensLayoutPlan.restingCornerRadius(for: frame))
         animation.update(layer, key: "opacity", value: Float(opacity))
         for child in [backdrop, tint] {
             animation.frame(child, bounds)
@@ -197,12 +197,7 @@ final class LoomLensSurface {
     var portalCount: Int { portals.count }
 
     private static func highlightMatrixValue() -> NSValue {
-        let matrix: [Float] = [
-            1.1201999, -0.1894, -0.019, 0, 0.1471,
-            -0.0563, 0.98709995, -0.0191, 0, 0.1471,
-            -0.0563, -0.1893, 1.1574, 0, 0.1471,
-            0, 0, 0, 1, 0,
-        ]
+        let matrix = LoomLensLayoutPlan.highlightMatrix
         return NSValue(bytes: matrix, objCType: "{CAColorMatrix=ffffffffffffffffffff}")
     }
 
@@ -228,7 +223,7 @@ final class LoomLensSurface {
 
     private func updatePortals(sources: [LoomLensSource], frame: CGRect, progress: CGFloat, scale: CGFloat, animation: LoomLensAnimation) {
         let identifiers = Set(sources.map { ObjectIdentifier($0.layer) })
-        for identifier in Array(portals.keys) where !identifiers.contains(identifier) {
+        for identifier in LoomLensLayoutPlan.stalePortalIDs(existing: Array(portals.keys), active: identifiers) {
             portals.removeValue(forKey: identifier)?.remove()
             unlensedPortals.removeValue(forKey: identifier)?.remove()
         }
@@ -242,8 +237,9 @@ final class LoomLensSurface {
                 portals[identifier] = portal
                 unlensedPortals[identifier] = LoomLensPortal(source: source.layer, runtime: runtime)
             }
-            if layers.content.sublayers?.indices.contains(index + 1) != true || layers.content.sublayers?[index + 1] !== portal.layer {
-                layers.content.insertSublayer(portal.layer, at: UInt32(index + 1))
+            let portalIndex = LoomLensLayoutPlan.contentPortalIndex(sourceIndex: index)
+            if layers.content.sublayers?.indices.contains(portalIndex) != true || layers.content.sublayers?[portalIndex] !== portal.layer {
+                layers.content.insertSublayer(portal.layer, at: UInt32(portalIndex))
             }
             portal.layer.contentsScale = scale
             if let original = unlensedPortals[identifier] {
@@ -316,7 +312,7 @@ final class LoomLensLayers {
         metal?.remove()
     }
 
-    var hasSurface: Bool { surface != nil || (metal != nil && (stage.state?.progress ?? 0) > 0) }
+    var hasSurface: Bool { LoomLensLayoutPlan.hasSurface(hasSurfaceObject: surface != nil, hasMetal: metal != nil, progress: stage.state?.progress ?? 0) }
     var currentFrame: CGRect? { stage.state?.frame }
     var currentProgress: CGFloat? { stage.state?.progress }
 

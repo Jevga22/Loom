@@ -99,7 +99,7 @@ final class GPUIGlyph {
             context.translateBy(x: CGFloat(-left), y: CGFloat(tall + top))
             if let visible = figure.visible { context.clip(to: CGRect(x: visible.minX, y: -visible.maxY, width: visible.width, height: visible.height)) }
             context.scaleBy(x: figure.scale, y: -figure.scale)
-            let shape: TextBox.BackgroundFigure = figure.radius.map { .rounded(figure.rects[0], radius: $0) } ?? .block(figure.rects)
+            let shape: LoomBackgroundFigure = figure.radius.map { .rounded(figure.rects[0], radius: $0) } ?? .block(figure.rects)
             shape.fill(CGColor.loomSRGB(red: 1, green: 1, blue: 1, alpha: 1), fills: LoomTextFills(onEmptyCanvas: true), in: context)
         }
     }
@@ -112,7 +112,7 @@ struct GPUIFigureKey: Hashable {
     let visible: CGRect?
     private static var masks: [GPUIFigureKey: GPUIGlyph?] = [:]
 
-    static func spot(_ figure: TextBox.BackgroundFigure, at offset: CGPoint, in canvas: CGSize, scale: CGFloat, color: UInt32) -> GPUIText.Spot? {
+    static func spot(_ figure: LoomBackgroundFigure, at offset: CGPoint, in canvas: CGSize, scale: CGFloat, color: UInt32) -> GPUIText.Spot? {
         let rects: [CGRect]
         var radius: CGFloat?
         switch figure {

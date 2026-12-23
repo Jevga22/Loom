@@ -794,11 +794,7 @@ public struct LoomHostTextContentFilter {
     }
 
     public func draw(_ run: CTRun, in ctx: CGContext, range: CFRange) {
-        let attributes = CTRunGetAttributes(run) as NSDictionary
-        if let value = attributes[kCTFontAttributeName], CFGetTypeID(value as CFTypeRef) == CTFontGetTypeID(),
-           CTFontGetSymbolicTraits(value as! CTFont).contains(.traitColorGlyphs), drawColorGlyphs(run, in: ctx, range: range) {
-            return
-        }
+        if run.hasColorGlyphs, drawColorGlyphs(run, in: ctx, range: range) { return }
         CTRunDraw(run, ctx, range)
     }
 
@@ -840,5 +836,17 @@ public struct LoomHostTextContentFilter {
         ctx.draw(image, in: bounds)
         ctx.restoreGState()
         return true
+    }
+}
+
+extension TextBox {
+    func drawHostRun(_ run: CTRun, at origin: CGPoint, range: CFRange? = nil, in ctx: CGContext) {
+        let range = range ?? CFRange(location: 0, length: CTRunGetGlyphCount(run))
+        ctx.textPosition = origin
+        if let filter = hostContentFilter {
+            filter.draw(run, in: ctx, range: range)
+        } else {
+            CTRunDraw(run, ctx, range)
+        }
     }
 }

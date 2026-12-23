@@ -8,18 +8,6 @@ public extension LoomSplitSidebarSide {
     }
 }
 
-public struct LoomSplitProportion: Equatable {
-    public var min: CGFloat
-    public var max: CGFloat
-
-    public init(min: CGFloat, max: CGFloat) {
-        self.min = min
-        self.max = max
-    }
-
-    var accepts: Bool { min != 0 || max != 0 }
-}
-
 public protocol LoomSplitPane: AnyObject {
     var splitPaneSlot: LoomSplitSlot { get }
     var splitPaneIsLoaded: Bool { get }
@@ -295,8 +283,7 @@ public final class LoomSplit {
     private var slotCount = 0
     private var fixedPanes: [WeakPane] = []
     private var sidebarAccessory: SidebarAccessory?
-    private var dualProportion: LoomSplitProportion?
-    private var tripleProportion: LoomSplitProportion?
+    private var modes = LoomSplitModes()
     private var forceNotice = false
     private var handleActive = false
     private(set) var handleFrame: NSRect = .zero
@@ -541,39 +528,21 @@ public final class LoomSplit {
         needsLayout = true
     }
 
-    private func fixedWidth(collapsed: Bool) -> CGFloat {
-        var width: CGFloat = 0
-        for entry in entries {
-            if let pane = entry.pane, isFixed(pane) {
-                if collapsed, let accessory = sidebarAccessory, accessory.pane === pane {
-                    width += accessory.collapsedWidth
-                } else {
-                    width += entry.proportion.min
-                }
-            }
-        }
-        return width
+    private var panePlan: LoomSplitPanes {
+        LoomSplitPanes(panes: entries.map { entry in
+            guard let pane = entry.pane else { return nil }
+            return LoomSplitPaneSize(proportion: entry.proportion, isFixed: isFixed(pane), collapsedWidth: sidebarAccessory.flatMap { $0.pane === pane ? $0.collapsedWidth : nil })
+        })
     }
 
-    private func accessoryWidth(collapsed: Bool) -> CGFloat {
-        guard let accessory = sidebarAccessory, let pane = accessory.pane,
-              let entry = entries.first(where: { $0.pane === pane }) else { return 0 }
-        return collapsed ? accessory.collapsedWidth : entry.proportion.min
-    }
+    private func fixedWidth(collapsed: Bool) -> CGFloat { panePlan.fixedWidth(collapsed: collapsed) }
 
-    public var fixedPaneCount: Int {
-        entries.reduce(0) { count, entry in
-            guard let pane = entry.pane, isFixed(pane) else { return count }
-            return count + 1
-        }
-    }
+    private func accessoryWidth(collapsed: Bool) -> CGFloat { panePlan.accessoryWidth(collapsed: collapsed) }
+
+    public var fixedPaneCount: Int { panePlan.fixedCount }
 
     public func setProportion(_ proportion: LoomSplitProportion, state: LoomSplitState) {
-        switch state {
-        case .dual: dualProportion = proportion
-        case .triple: tripleProportion = proportion
-        default: break
-        }
+        modes.set(proportion, for: state)
     }
 
     public func updateStartSize(size: NSSize, pane: LoomSplitPane) {
@@ -594,26 +563,22 @@ public final class LoomSplit {
     public var layoutTokens: [String: Int] = [:] {
         didSet {
             guard layoutTokens != oldValue else { return }
-            planner = LoomLayoutPlan(document: LoomPlans.split, tokens: .record(layoutTokens.mapValues(Value.int)), reusesResults: true)
+            planner = LoomSplitPanes.planner(tokens: layoutTokens)
             metrics = planner.evaluate("style", [])
             trailingContainer.layer?.cornerRadius = metrics.dimension("corner")
             needsLayout = true
         }
     }
 
-    private var planner = LoomLayoutPlan(document: LoomPlans.split, reusesResults: true)
+    private var planner = LoomSplitPanes.planner()
     private lazy var metrics = planner.evaluate("style", [])
     private var trailingLayoutWidth: CGFloat = 0
 
-    private var mode: LoomRecord {
-        let dual = dualProportion.flatMap { $0.accepts ? Value.list([.double($0.min), .double($0.max)]) : nil }
-        return planner.evaluate("mode", [.double(frame.width - fixedWidth(collapsed: false)), .int(state.rawValue),
-            .bool(canChangeState), .bool(mustMinimisize), .bool(collapseToSingle), dual ?? .null, .bool(tripleProportion?.accepts == true)])
+    private var mode: (state: LoomSplitState, collapsedByWidth: Bool?) {
+        modes.next(width: frame.width - fixedWidth(collapsed: false), state: state, canChange: canChangeState, collapses: mustMinimisize, single: collapseToSingle, planner: planner)
     }
 
-    public var nextLayout: LoomSplitState {
-        LoomSplitState(rawValue: mode["mode"]!.asInt!)!
-    }
+    public var nextLayout: LoomSplitState { mode.state }
 
     public func needFullsize() {
         mustMinimisize = false
@@ -678,31 +643,21 @@ public final class LoomSplit {
 
     public func layout() {
         let next = mode
-        if let value = next["auto"], !value.isNull { isAutoMinimisize = value.isTruthy }
-        if let raw = next["mode"]?.asInt, let newState = LoomSplitState(rawValue: raw), state != newState { state = newState }
+        if let collapsed = next.collapsedByWidth { isAutoMinimisize = collapsed }
+        if state != next.state { state = next.state }
         if forceNotice {
             forceNotice = false
             delegate?.splitViewDidNeedSwapToLayout(state: state)
         }
 
-        let sidebar = handleActive ? entries.dropLast().firstIndex { entry in
-            guard let pane = entry.pane else { return false }
-            return !isFixed(pane)
-        } : nil
         let accessory = sidebarAccessory?.pane
         let panes = entries.map { $0.pane }
-        let facts = zip(entries, panes).map { entry, pane -> Value in
-            guard let pane else { return .null }
-            let inset = pane.splitPaneInsets
-            return .record(["min": .double(entry.proportion.min), "flex": .bool(entry.proportion.max == .greatestFiniteMagnitude),
-                "accessory": .bool(pane === accessory), "t": .double(inset.top), "b": .double(inset.bottom),
-                "l": .double(inset.left), "r": .double(inset.right)])
+        let insets = panes.map { pane -> Insets in
+            guard let inset = pane?.splitPaneInsets else { return Insets() }
+            return Insets(top: inset.top, leading: inset.left, bottom: inset.bottom, trailing: inset.right)
         }
-        let collapsed = state == .minimisize
-        let layout = planner.evaluate("columns", [.double(frame.width), .double(frame.height), .list(facts),
-            sidebar.map(Value.int) ?? .null, .bool(sidebarOnRightSide), accessory == nil ? .null : .double(accessoryWidth(collapsed: collapsed)),
-            .bool(sidebarAccessory?.side.isRight(in: userInterfaceLayoutDirection) == true), .bool(collapsed)])
-        guard let frames = layout["frames"]?.asList, frames.count == panes.count else { return }
+        guard let layout = LoomSplitColumns(panePlan, insets: insets, size: frame.size, collapsed: state == .minimisize, resizes: handleActive,
+            sidebarOnRight: sidebarOnRightSide, accessoryOnRight: sidebarAccessory?.side.isRight(in: userInterfaceLayoutDirection) == true, planner: planner) else { return }
         inLayout = true
         lastLayoutPane = nil
         defer { inLayout = false }
@@ -711,9 +666,9 @@ public final class LoomSplit {
         for (index, pane) in panes.enumerated() {
             guard let pane, pane !== accessory else { continue }
             let paneView = pane.splitPaneView
-            let rect = LoomRecord(["rect": frames[index]]).frame("rect")
+            let rect = layout.frames[index]
             if index == panes.count - 1 {
-                lastPaneAvailableWidth = layout.dimension("available")
+                lastPaneAvailableWidth = layout.available
                 let trailing = planner.evaluate("trailing", [.double(lastPaneAvailableWidth), .double(trailingWidth),
                     .double(trailingMinimumLeadingWidth), .bool(trailingOverlayWhenNarrow), .bool(!trailingSuspended && trailingPane != nil),
                     .bool(!trailingSuspended && trailingHiding != nil)])
@@ -721,25 +676,20 @@ public final class LoomSplit {
                 trailingLayoutWidth = trailing.dimension("width")
                 updateTrailingShown(target: trailing.dimension("target"))
                 reserved = trailingShown
-                lastTrailingOccupied = layout.dimension("occupied")
+                lastTrailingOccupied = layout.occupied
                 lastLayoutPane = pane
-                lastLayoutLeading = layout.dimension("x")
+                lastLayoutLeading = layout.leading
                 lastLayoutOverlay = overlay
-                lastPaneMaxX = layout.dimension("end")
+                lastPaneMaxX = layout.end
                 applySlots(pane, reserved: reserved, overlay: overlay, relayout: paneView.frame.size == rect.size)
             } else {
                 pane.splitPaneSetSlot(leading: 0, trailing: 0, relayout: paneView.frame.size == rect.size)
             }
             entries[index].rect = rect
         }
-        if let accessory, let entry = entries.first(where: { $0.pane === accessory }) {
-            let i = accessory.splitPaneInsets
-            let plan = planner.evaluate("accessory", [layout["ax"]!, layout["accessoryWidth"]!, .double(frame.height),
-                .double(i.left), .double(i.top), .double(i.right), .double(i.bottom)])
-            entry.rect = plan.frame("rect")
-        }
+        if let accessory, let index = panes.firstIndex(where: { $0 === accessory }) { entries[index].rect = layout.frames[index] }
         layoutBackdrop(overlay: overlay, shown: reserved)
-        handleFrame = layout.frame("handle")
+        handleFrame = layout.handle
         let fused = reserved > 0 && trailingOwner == nil && trailingSlot != nil && trailingContainer.superview?.isDescendant(of: view) == true
             && trailingOutgoing == nil && replacementTween == nil && !trailingSuspended
         rendersDeferred = fused

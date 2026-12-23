@@ -11,9 +11,7 @@ enum LoomCheckboxMotionPlan {
     static let maxCachedPivots = 16
 
     static func hiddenTransform(pivot: CGPoint) -> LoomTransform3D {
-        var transform = LoomTransform3D.identity.translatedBy(x: pivot.x, y: pivot.y, z: 0)
-        transform = transform.scaledBy(x: hiddenScale, y: hiddenScale, z: 1)
-        return transform.translatedBy(x: -pivot.x, y: -pivot.y, z: 0)
+        .scale(hiddenScale, about: pivot)
     }
 
     static func pivot(imageSize: CGSize, scale: CGFloat) -> CGPoint {

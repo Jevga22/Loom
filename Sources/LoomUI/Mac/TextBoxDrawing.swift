@@ -1,52 +1,11 @@
-import AppKit
+import Foundation
 import LoomCore
 
-func loomRunFont(_ run: CTRun) -> CTFont? {
-    guard let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName],
-          CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID() else { return nil }
-    return (font as! CTFont)
-}
-
-func loomGlyphInk(_ run: CTRun, _ parts: [Range<Int>]) -> CGRect {
-    let n = CTRunGetGlyphCount(run)
-    var glyphs = [CGGlyph](repeating: 0, count: n)
-    var positions = [CGPoint](repeating: .zero, count: n)
-    CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
-    CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
-    let font = loomRunFont(run)
-    var ink = CGRect.null
-    for g in parts.joined() {
-        var bounds = CGRect.zero
-        if let font {
-            CTFontGetBoundingRectsForGlyphs(font, .default, &glyphs[g], &bounds, 1)
-            bounds = bounds.offsetBy(dx: positions[g].x, dy: positions[g].y)
-        } else {
-            bounds = CTRunGetImageBounds(run, nil, CFRange(location: g, length: 1))
-        }
-        guard !bounds.isEmpty, !bounds.isNull else { continue }
-        ink = ink.union(bounds)
-    }
-    return ink
-}
-
 extension LoomGlyphInk {
-    func bounds(_ line: CTLine, into b: inout Bounds) -> Bool {
-        let runs = CTLineGetGlyphRuns(line) as NSArray
-        for r in 0..<runs.count {
-            let run = runs[r] as! CTRun
-            let count = CTRunGetGlyphCount(run)
-            guard count > 0 else { continue }
-            guard let font = loomRunFont(run), !CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs) else { return false }
-            include(font: font, count: count, into: &b, read: { glyphs, positions in
-                let range = CFRange(location: 0, length: count)
-                CTRunGetGlyphs(run, range, &glyphs)
-                CTRunGetPositions(run, range, &positions)
-            }, boundsOf: { glyph in
-                var g = glyph
-                var rect = CGRect.zero
-                CTFontGetBoundingRectsForGlyphs(font, .default, &g, &rect, 1)
-                return rect
-            })
+    func bounds(_ line: LoomShapedLine, into b: inout Bounds) -> Bool {
+        for run in line.glyphRuns where run.glyphCount > 0 {
+            guard let font = run.font, !font.hasColorGlyphs else { return false }
+            include(font: font, count: run.glyphCount, into: &b, read: run.read, boundsOf: font.bounds)
         }
         return true
     }
@@ -62,11 +21,10 @@ extension TextBox {
         return LoomCoreTextBackend.foregroundColor(attributes)
     }
 
-    static func inkBounds(lines: [CTLine], origins: [CGPoint]) -> CGRect {
+    static func inkBounds(lines: [LoomShapedLine], origins: [CGPoint]) -> CGRect {
         var out = CGRect.null
         for (line, origin) in zip(lines, origins) {
-            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-                let bounds = CTRunGetImageBounds(run, nil, CFRange(location: 0, length: 0))
+            for bounds in line.glyphRuns.map(\.imageBounds) {
                 if !bounds.isEmpty {
                     out = out.union(CGRect(x: origin.x + bounds.minX, y: origin.y - bounds.maxY, width: bounds.width, height: bounds.height))
                 }
@@ -108,7 +66,7 @@ extension TextBox {
             var b = (minX: CGFloat.infinity, minY: CGFloat.infinity, maxX: -CGFloat.infinity, maxY: -CGFloat.infinity)
             guard LoomGlyphInk.shared.bounds(line, into: &b) else { return nil }
             if decorated {
-                let t = CTLineGetBoundsWithOptions(line, [])
+                let t = line.typographicBounds
                 b = (min(b.minX, t.minX), min(b.minY, t.minY), max(b.maxX, t.maxX), max(b.maxY, t.maxY))
             }
             guard b.maxX > b.minX, b.maxY > b.minY else { continue }
@@ -124,16 +82,14 @@ extension TextBox {
         return glyphInk
     }
 
-    private func singleInk(_ lines: [CTLine]) -> CGColor?? {
-        let fontKey = kCTFontAttributeName as NSString
+    private func singleInk(_ lines: [LoomShapedLine]) -> CGColor?? {
         var first: CGColor?
         var seen = false
         for line in lines {
-            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-                let attributes = CTRunGetAttributes(run) as NSDictionary
-                let color = runInk(attributes)
+            for run in line.glyphRuns {
+                let color = runInk(run.attributes)
                 if let color, color.alpha == 0 { continue }
-                if let font = attributes[fontKey], CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID(), CTFontGetSymbolicTraits(font as! CTFont).contains(.traitColorGlyphs) { return .none }
+                if run.hasColorGlyphs { return .none }
                 if !seen {
                     first = color
                     seen = true
@@ -181,16 +137,13 @@ extension TextBox {
         let spans = visible != nil ? inkSpans() : []
         for (i, (line, o)) in zip(lines, origins).enumerated() {
             if let visible, i < spans.count, spans[i].bottom < visible.lowerBound || spans[i].top > visible.upperBound { continue }
-            ctx.textPosition = o
             if recolored {
-                drawRuns(line, at: o, color: color, in: ctx)
+                line.draw(in: ctx, at: o) { runInk($0) ?? color }
+                ctx.setFillColor(color)
             } else if usesNativeFont && !inks.isEmpty || TextBox.drifts(line) {
-                for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-                    ctx.textPosition = o
-                    CTRunDraw(run, ctx, CFRange(location: 0, length: 0))
-                }
+                for run in line.glyphRuns { run.draw(in: ctx, at: o) }
             } else {
-                CTLineDraw(line, ctx)
+                line.draw(in: ctx, at: o)
             }
         }
         if !legacyStrikes.isEmpty { drawLegacyStrikes(color: color, in: ctx) }
@@ -199,13 +152,13 @@ extension TextBox {
         if !images.isEmpty { drawImages(in: ctx, spoiler: spoiler) }
     }
 
-    func inkSpan(_ line: CTLine, at origin: CGPoint) -> (top: CGFloat, bottom: CGFloat) {
+    func inkSpan(_ line: LoomShapedLine, at origin: CGPoint) -> (top: CGFloat, bottom: CGFloat) {
         var ink = (minX: CGFloat.infinity, minY: CGFloat.infinity, maxX: -CGFloat.infinity, maxY: -CGFloat.infinity)
         guard LoomGlyphInk.shared.bounds(line, into: &ink) else {
             let bounds = TextBox.inkBounds(lines: [line], origins: [origin])
             return bounds.isNull ? (origin.y, origin.y) : (bounds.minY - CGFloat(TextBox.inkPad), bounds.maxY + CGFloat(TextBox.inkPad))
         }
-        let typographic = CTLineGetBoundsWithOptions(line, [])
+        let typographic = line.typographicBounds
         return (origin.y - max(ink.maxY, typographic.maxY) - CGFloat(TextBox.inkPad), origin.y - min(ink.minY, typographic.minY) + CGFloat(TextBox.inkPad))
     }
 
@@ -248,9 +201,7 @@ extension TextBox {
         ctx.setFillColor(color)
         ctx.setStrokeColor(color)
         for (index, (line, origin)) in zip(lines, origins).enumerated() {
-            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-                drawHostRun(run, at: origin, range: CFRange(location: 0, length: CTRunGetGlyphCount(run)), in: ctx)
-            }
+            for run in line.glyphRuns { drawHostRun(run, at: origin, in: ctx) }
             if hostLineFills.indices.contains(index), !hostLineFills[index].isEmpty {
                 drawFills(hostLineFills[index], in: ctx)
                 ctx.setFillColor(color)
@@ -260,15 +211,7 @@ extension TextBox {
         ctx.restoreGState()
     }
 
-    static func drifts(_ line: CTLine) -> Bool {
-        for run in CTLineGetGlyphRuns(line) as! [CTRun] where CTRunGetStatus(run).contains(.rightToLeft) {
-            var advances = [CGSize](repeating: .zero, count: CTRunGetGlyphCount(run))
-            guard !advances.isEmpty else { continue }
-            CTRunGetAdvances(run, CFRange(location: 0, length: 0), &advances)
-            if abs(advances.reduce(0) { $0 + $1.height }) > 0.001 { return true }
-        }
-        return false
-    }
+    static func drifts(_ line: LoomShapedLine) -> Bool { line.glyphRuns.contains { $0.isRightToLeft && $0.drifts } }
 
     static func configureGlyphDrawing(in ctx: CGContext, smooth: Bool) {
         ctx.setAllowsAntialiasing(true)
@@ -293,15 +236,6 @@ extension TextBox {
         ctx.fillPath()
     }
 
-    func drawHostRun(_ run: CTRun, at origin: CGPoint, range: CFRange, in ctx: CGContext) {
-        ctx.textPosition = origin
-        if let filter = hostContentFilter {
-            filter.draw(run, in: ctx, range: range)
-        } else {
-            CTRunDraw(run, ctx, range)
-        }
-    }
-
     private func drawFills(_ fills: [(rect: CGRect, color: CGColor)], in ctx: CGContext) {
         for fill in fills {
             ctx.setFillColor(fill.color)
@@ -309,36 +243,9 @@ extension TextBox {
         }
     }
 
-    private func drawRuns(_ line: CTLine, at origin: CGPoint, color: CGColor, in ctx: CGContext) {
-        let fontKey = kCTFontAttributeName as NSString
-        var glyphs: [CGGlyph] = []
-        var positions: [CGPoint] = []
-        for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
-            let count = CTRunGetGlyphCount(run)
-            guard count > 0 else { continue }
-            let attributes = CTRunGetAttributes(run) as NSDictionary
-            guard let font = attributes[fontKey], CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID() else {
-                CTRunDraw(run, ctx, CFRange(location: 0, length: 0))
-                continue
-            }
-            let fill = runInk(attributes) ?? color
-            if fill.alpha == 0 { continue }
-            if glyphs.count < count {
-                glyphs = [CGGlyph](repeating: 0, count: count)
-                positions = [CGPoint](repeating: .zero, count: count)
-            }
-            CTRunGetGlyphs(run, CFRange(location: 0, length: count), &glyphs)
-            CTRunGetPositions(run, CFRange(location: 0, length: count), &positions)
-            ctx.textPosition = origin
-            ctx.setFillColor(fill)
-            CTFontDrawGlyphs(font as! CTFont, glyphs, positions, count, ctx)
-        }
-        ctx.setFillColor(color)
-    }
-
-    func underlines(_ line: CTLine) -> [(minX: CGFloat, maxX: CGFloat, attributes: NSDictionary, slabs: [TextPieceSlab]?)] {
-        zip(CTLineGetGlyphRuns(line) as! [CTRun], line.directionRuns).compactMap { run, place in
-            let attributes = CTRunGetAttributes(run) as NSDictionary
+    func underlines(_ line: LoomShapedLine) -> [(minX: CGFloat, maxX: CGFloat, attributes: NSDictionary, slabs: [TextPieceSlab]?)] {
+        zip(line.glyphRuns, line.directionRuns).compactMap { run, place in
+            let attributes = run.attributes
             guard attributes[LoomCoreTextBackend.underlineKey.rawValue as NSString] != nil, let extent = place.extent else { return nil }
             let slabs = piece.map { piece -> [TextPieceSlab] in
                 if attributes[LoomCoreTextBackend.truncationTokenKey.rawValue as NSString] != nil {
@@ -398,13 +305,11 @@ extension TextBox {
     }
 
     static func fillBlock(_ rects: [CGRect], color: CGColor, in ctx: CGContext) {
-        guard !rects.isEmpty else { return }
-        let outer = rects.count == 1 ? rects[0].height / 2 : 10
-        LoomSelectionShape.fillBlock(rects, color: color, outerRadius: outer, innerRadius: blockInnerRadius, in: ctx)
+        LoomSelectionShape.fillBlock(rects, color: color, outerRadius: LoomBackgroundFigure.blockOuterRadius(rects), innerRadius: LoomBackgroundFigure.blockInnerRadius, in: ctx)
     }
 }
 
-extension TextBox.BackgroundFigure {
+extension LoomBackgroundFigure {
     func fill(_ color: CGColor, fills: LoomTextFills, in ctx: CGContext) {
         switch self {
         case let .rounded(rect, radius):

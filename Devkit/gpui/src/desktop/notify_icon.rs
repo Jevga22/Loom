@@ -238,7 +238,7 @@ impl Debounce {
     }
 }
 
-fn icon_side(dpi: u32) -> u32 {
+pub(super) fn icon_side(dpi: u32) -> u32 {
     let side = (BASE_ICON as u32 * dpi.max(BASE_DPI)).div_ceil(BASE_DPI).max(BASE_ICON as u32);
     let from_system = GetSystemMetricsForDpi(co::SM::CXSMICON, dpi.max(BASE_DPI)).ok().and_then(|side| u32::try_from(side).ok()).filter(|side| *side > 0);
     from_system.unwrap_or(side)
@@ -282,7 +282,7 @@ fn fit(width: u32, height: u32, side: u32) -> Option<(u32, u32, u32, u32)> {
     Some((w, h, (side - w) / 2, (side - h) / 2))
 }
 
-fn pixels(image: &RgbaImage, side: u32) -> Option<Vec<u8>> {
+pub(super) fn pixels(image: &RgbaImage, side: u32) -> Option<Vec<u8>> {
     let (w, h, left, top) = fit(image.width(), image.height(), side)?;
     let resized = if (w, h) == (image.width(), image.height()) {
         Cow::Borrowed(image)
@@ -297,7 +297,7 @@ fn pixels(image: &RgbaImage, side: u32) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn icon_from(mut bytes: Vec<u8>, side: u32) -> Option<DestroyIconGuard> {
+pub(super) fn icon_from(mut bytes: Vec<u8>, side: u32) -> Option<DestroyIconGuard> {
     if bytes.len() != side as usize * side as usize * 4 {
         return None;
     }

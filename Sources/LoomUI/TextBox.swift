@@ -23,7 +23,7 @@ final class TextBox {
     let size: CGSize
     var links: [(range: NSRange, target: String)] = []
     var actions: [LoomHostTextAction] = []
-    var backgrounds: [(range: NSRange, color: CGColor, ascent: CGFloat, descent: CGFloat, badge: Bool, block: Bool, pad: CGFloat, pill: Bool)] = []
+    var backgrounds: [LoomSpanBackground<CGColor>] = []
     var string: NSString = ""
     var lineHeight: CGFloat = 0
     var spoilers: [NSRange] = []
@@ -227,11 +227,11 @@ final class TextBox {
 
     private var drawsLineByLine: Bool {
         key.host == nil && piece == nil && inkColors == nil && spoilers.isEmpty && images.isEmpty && quotes.isEmpty && legacyStrikes.isEmpty
-            && !underlined && !backgrounds.contains { $0.badge }
+            && !underlined && !backgrounds.contains { $0.shape == .badge }
     }
 
     var drawsInBands: Bool {
-        drawsLineByLine && !backgrounds.contains { $0.pill || $0.block }
+        drawsLineByLine && !backgrounds.contains { $0.shape == .pill || $0.shape == .block }
     }
 
     func inkSpans(reusing known: ArraySlice<(top: CGFloat, bottom: CGFloat)> = []) -> [(top: CGFloat, bottom: CGFloat)] {
@@ -239,12 +239,6 @@ final class TextBox {
         let spans = Array(known) + zip(lines, origins).dropFirst(known.count).map { inkSpan($0, at: $1) }
         Self.inkLock.withLock { lineInk = spans }
         return spans
-    }
-
-    private typealias Background = (range: NSRange, color: CGColor, ascent: CGFloat, descent: CGFloat, badge: Bool, block: Bool, pad: CGFloat, pill: Bool)
-
-    private func sameBackground(_ a: Background, _ b: Background) -> Bool {
-        a.range == b.range && a.color == b.color && a.ascent == b.ascent && a.descent == b.descent && a.block == b.block && a.pad == b.pad && a.pill == b.pill
     }
 
     func continues(_ old: TextBox) -> Bool {
@@ -259,7 +253,7 @@ final class TextBox {
         guard kept > 1, kept < lines.count else { return nil }
         let oldSpans = old.inkSpans(), spans = inkSpans(reusing: oldSpans[..<kept])
         var same = 0
-        while same < min(backgrounds.count, old.backgrounds.count), sameBackground(backgrounds[same], old.backgrounds[same]) { same += 1 }
+        while same < min(backgrounds.count, old.backgrounds.count), backgrounds[same] == old.backgrounds[same] { same += 1 }
         let changed = backgrounds[same...] + old.backgrounds[same...]
         let earliest = changed.map(\.range.location).min() ?? .max
         func end(_ line: Int) -> Int {
@@ -273,7 +267,7 @@ final class TextBox {
         }
         guard kept > 1 else { return nil }
         let top = origins[kept - 1].y - lineHeight
-        guard (spans[kept...] + oldSpans[kept...]).allSatisfy({ $0.top > top }), changed.allSatisfy({ $0.ascent + TextBox.blockPad * 2 < lineHeight * 2 }) else { return nil }
+        guard (spans[kept...] + oldSpans[kept...]).allSatisfy({ $0.top > top }), changed.allSatisfy({ $0.ascent + LoomBackgroundFigure.blockPadding * 2 < lineHeight * 2 }) else { return nil }
         return top
     }
 
@@ -281,11 +275,6 @@ final class TextBox {
         if key.underline { return true }
         return !key.spans.isNull && LoomSpans.hasUnderline(key.spans)
     }
-
-    static let codePad: CGFloat = 4
-    static let pillPad: CGFloat = 10
-    static let badgeTrail: CGFloat = 3
-    static let badgeGrow: CGFloat = 2
 
     func isSpoiler(_ range: NSRange) -> Bool {
         spoilers.contains { NSIntersectionRange($0, range).length > 0 }
@@ -371,147 +360,10 @@ final class TextBox {
         spoilerRects().contains { $0.contains(p) }
     }
 
-    private func backgroundLineEnds() -> [Int]? {
-        guard lines.count > 1, backgrounds.count > 1 else { return nil }
-        var ends: [Int] = []
-        ends.reserveCapacity(lines.count)
-        for line in lines {
-            let range = line.characterRange
-            guard range.location >= (ends.last ?? 0), range.length >= 0, range.length <= Int.max - range.location else { return nil }
-            ends.append(range.location + range.length)
-        }
-        return ends
-    }
-
-    private func backgroundLines(for range: NSRange, ends: [Int]?) -> Range<Int> {
-        guard let ends else { return lines.indices }
-        var low = 0, high = ends.count
-        while low < high {
-            let mid = low + (high - low) / 2
-            if ends[mid] <= range.location { low = mid + 1 } else { high = mid }
-        }
-        var upper = low
-        while upper < ends.count {
-            upper += 1
-            if ends[upper - 1] >= NSMaxRange(range) { break }
-        }
-        return low..<upper
-    }
-
-    enum BackgroundFigure {
-        case rounded(CGRect, radius: CGFloat)
-        case pill(CGRect)
-        case block([CGRect])
-    }
-
-    func backgroundFigures(within visible: ClosedRange<CGFloat>? = nil) -> [(figure: BackgroundFigure, color: CGColor)] {
-        guard !backgrounds.isEmpty else { return [] }
-        var figures: [(figure: BackgroundFigure, color: CGColor)] = []
-        let ends = backgroundLineEnds()
-        var blocks: [(range: NSRange, color: CGColor, ascent: CGFloat, descent: CGFloat)] = []
-        for bg in backgrounds {
-            if bg.pill {
-                figures += pillRects(bg.range, pad: bg.pad, ends: ends).map { (.pill($0), bg.color) }
-                continue
-            }
-            if bg.block {
-                if let i = blocks.firstIndex(where: { $0.color == bg.color && NSMaxRange($0.range) == bg.range.location }) {
-                    blocks[i].range.length += bg.range.length
-                    blocks[i].ascent = max(blocks[i].ascent, bg.ascent)
-                    blocks[i].descent = max(blocks[i].descent, bg.descent)
-                } else {
-                    blocks.append((bg.range, bg.color, bg.ascent, bg.descent))
-                }
-                continue
-            }
-            for i in backgroundLines(for: bg.range, ends: ends) {
-                let line = lines[i]
-                let r = line.characterRange
-                let lo = max(bg.range.location, r.location), hi = min(bg.range.location + bg.range.length, r.location + r.length)
-                guard lo < hi else { continue }
-                let o = origins[i]
-                if bg.badge {
-                    let metrics = line.metrics
-                    let spans = visualSpans(NSRange(location: lo, length: hi - lo), in: line)
-                    let x0 = o.x + spans[0].lowerBound
-                    let x1 = o.x + spans[spans.count - 1].upperBound + (hi == NSMaxRange(bg.range) ? TextBox.badgeTrail : 0)
-                    let lineHeight = metrics.ascent + metrics.descent + metrics.leading + TextBox.badgeGrow
-                    let glyphCenter = o.y - (bg.ascent - bg.descent) / 2
-                    let rect = CGRect(x: x0, y: glyphCenter - lineHeight / 2, width: x1 - x0, height: lineHeight)
-                    figures.append((.rounded(rect, radius: rect.height / 2), bg.color))
-                    continue
-                }
-                if let visible, o.y + bg.descent + 1 < visible.lowerBound || o.y - bg.ascent - 1 > visible.upperBound { continue }
-                let part = NSRange(location: lo, length: hi - lo)
-                let spans = bg.pad == 0 ? highlightSpans(part, in: line) : visualSpans(part, in: line)
-                let x0 = o.x + spans[0].lowerBound - (lo == bg.range.location ? bg.pad : 0)
-                let x1 = o.x + spans[spans.count - 1].upperBound
-                let rect = CGRect(x: max(0, x0), y: o.y - bg.ascent - 1, width: x1 - max(0, x0), height: bg.ascent + bg.descent + 2)
-                figures.append((.rounded(rect, radius: min(4, rect.height / 2)), bg.color))
-            }
-        }
-        for block in blocks {
-            figures.append((.block(blockRects(block.range, ascent: block.ascent, descent: block.descent, ends: ends)), block.color))
-        }
-        return figures
-    }
-
-    static let blockPad: CGFloat = 5
-    static let blockMerge: CGFloat = 40
-    static let blockInnerRadius: CGFloat = 5
-
-    func pillRects(_ range: NSRange, pad: CGFloat, ends: [Int]? = nil) -> [CGRect] {
-        let glyphHeight = floor(lineHeight)
-        let spacing = floor(glyphHeight * 0.12)
-        var rects: [CGRect] = []
-        for i in backgroundLines(for: range, ends: ends ?? backgroundLineEnds()) {
-            let line = lines[i]
-            let r = line.characterRange
-            let lo = max(range.location, r.location), hi = min(NSMaxRange(range), r.location + r.length)
-            guard lo < hi else { continue }
-            let o = origins[i]
-            let (x0, x1) = horizontalSpan(of: line, at: o, from: lo, to: hi)
-            let w = ceil(max(0, x1 - x0)) + pad * 2
-            let top = o.y - (glyphHeight - spacing * 2) - 2
-            rects.append(CGRect(x: (x0 + x1) / 2 - w / 2, y: top, width: w, height: glyphHeight + 5))
-        }
-        return rects
-    }
-
-    private func horizontalSpan(of line: LoomShapedLine, at origin: CGPoint, from lo: Int, to hi: Int) -> (CGFloat, CGFloat) {
-        let spans = visualSpans(NSRange(location: lo, length: hi - lo), in: line)
-        return (origin.x + max(0, spans[0].lowerBound), origin.x + min(line.metrics.inkWidth, spans[spans.count - 1].upperBound))
-    }
-
-    private func blockRects(_ range: NSRange, ascent: CGFloat, descent: CGFloat, ends: [Int]?) -> [CGRect] {
-        let height = floor(ascent + descent)
-        let top = floor(ascent) - 2
-        var rects: [CGRect] = []
-        for i in backgroundLines(for: range, ends: ends) {
-            let line = lines[i]
-            let r = line.characterRange
-            let lo = max(range.location, r.location), hi = min(NSMaxRange(range), r.location + r.length)
-            guard lo < hi else { continue }
-            let o = origins[i]
-            let (x0, x1) = horizontalSpan(of: line, at: o, from: lo, to: hi)
-            rects.append(CGRect(x: x0, y: o.y - top, width: max(0, x1 - x0), height: height))
-        }
-        return TextBox.blockShape(rects)
-    }
-
-    static func blockShape(_ lines: [CGRect]) -> [CGRect] {
-        var rects = lines
-        guard !rects.isEmpty else { return [] }
-        let order = rects.indices.sorted { rects[$0].width > rects[$1].width }
-        for index in order {
-            for j in [index - 1, index + 1] where j >= 0 && j < rects.count {
-                if abs(rects[j].width - rects[index].width) < blockMerge {
-                    rects[j].size.width = max(rects[j].width, rects[index].width)
-                }
-            }
-        }
-        return rects.map { rect in
-            CGRect(x: rect.minX - blockPad, y: rect.minY + floor((rect.height - (rect.height + blockPad)) / 2), width: rect.width + blockPad * 2, height: rect.height + blockPad)
+    func backgroundFigures(within visible: ClosedRange<CGFloat>? = nil) -> [(figure: LoomBackgroundFigure, color: CGColor)] {
+        LoomSpanBackground.figures(backgrounds, lines: zip(lines, origins).map { ($0.characterRange, $1) }, lineHeight: lineHeight, within: visible, metrics: { lines[$0].metrics }) { line, range, isHighlight in
+            let spans = isHighlight ? highlightSpans(range, in: lines[line]) : visualSpans(range, in: lines[line])
+            return (spans[0].lowerBound, spans[spans.count - 1].upperBound, 0)
         }
     }
 

@@ -211,6 +211,33 @@ final class CodeFieldTests: XCTestCase {
         w.close()
     }
 
+    func testATypedDigitRisesAndGrowsAndADeletedDigitShrinksAway() throws {
+        let (w, view) = try make(count: 4)
+        defer { w.close() }
+        let f = try field(view)
+        f.focus(0)
+        digit(7, f)
+        let text = try XCTUnwrap(cells(f)[0].sublayers?.first)
+        let fade = try XCTUnwrap(text.animation(forKey: "opacity") as? CABasicAnimation)
+        XCTAssertEqual(fade.duration, 0.2)
+        XCTAssertEqual(fade.timingFunction, CAMediaTimingFunction(name: .easeOut))
+        let rise = try XCTUnwrap(text.animation(forKey: "position") as? CABasicAnimation)
+        XCTAssertEqual((rise.fromValue as? NSValue)?.pointValue, CGPoint(x: text.position.x, y: text.position.y + 5))
+        XCTAssertEqual((rise.toValue as? NSValue)?.pointValue, text.position)
+        let grow = try XCTUnwrap(text.animation(forKey: "transform") as? CASpringAnimation)
+        XCTAssertEqual([grow.mass, grow.stiffness, grow.damping], [5, 900, 88])
+        XCTAssertEqual(grow.duration / Double(grow.speed), 0.2, accuracy: 1e-6)
+        XCTAssertEqual(grow.settlingDuration, 0.2, accuracy: 1e-6)
+        XCTAssertEqual((grow.fromValue as? NSValue)?.caTransform3DValue.m11 ?? 0, 0.1, accuracy: 1e-9)
+        f.focus(0)
+        key(51, f)
+        let shrink = try XCTUnwrap(text.animation(forKey: "transform") as? CABasicAnimation)
+        XCTAssertEqual((shrink.toValue as? NSValue)?.caTransform3DValue.m11 ?? 0, 0.01, accuracy: 1e-9)
+        XCTAssertEqual(shrink.duration, 0.2)
+        XCTAssertFalse(shrink.isRemovedOnCompletion)
+        XCTAssertTrue(text.superlayer === cells(f)[0], "a deleted digit stays until it has faded")
+    }
+
     func testLockedIgnoresKeys() throws {
         let (w, view) = try make(locked: true)
         let f = try field(view)

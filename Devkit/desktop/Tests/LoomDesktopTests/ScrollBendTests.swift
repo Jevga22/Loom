@@ -69,8 +69,14 @@ final class ScrollBendTests: XCTestCase {
         XCTAssertEqual(try shot(".bendsBottom()", cover: cover, shadow: true), background)
     }
 
-    func testAnUnsupportedBandStaysFlat() throws {
-        XCTAssertEqual(try shot("", shadow: true), try shot(".bendsBottom()", shadow: true))
+    func testABlurredRowInTheBandKeepsTheEdgeFlat() throws {
+        let marked = { try self.picture(self.scroll(self.rows(20, marked: 7, ".blur(2)"), $0)) }
+        XCTAssertEqual(try marked(""), try marked(".bendsBottom()"))
+        XCTAssertNotEqual(try marked(""), try shot(""))
+    }
+
+    func testAShadowBendsWithItsRows() throws {
+        XCTAssertNotEqual(try shot("", shadow: true), try shot(".bendsBottom()", shadow: true))
     }
 
     private func rows(_ count: Int, marked: Int? = nil, _ mark: String = "") -> String {
@@ -105,7 +111,7 @@ final class ScrollBendTests: XCTestCase {
     }
 
     func testARowBelowTheBandDoesNotTurnTheBendOff() throws {
-        let marked = { try self.picture(self.scroll(self.rows(20, marked: 12, ".shadow(radius: 1)"), $0)) }
+        let marked = { try self.picture(self.scroll(self.rows(20, marked: 11, ".blur(1)"), $0)) }
         XCTAssertEqual(try marked(""), try shot(""))
         XCTAssertEqual(try marked(".bendsBottom()"), try shot(".bendsBottom()"))
     }

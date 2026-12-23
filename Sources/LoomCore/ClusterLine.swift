@@ -30,6 +30,7 @@ public struct LoomClusterStyle {
     public var underline: Bool
     public var face = 0
     public var attachment: CGFloat?
+    public var gap: CGFloat = 0
 
     public init(font: LoomFont, color: LoomColor? = nil, kern: CGFloat = 0, strikethrough: Bool = false, underline: Bool = false) {
         self.font = font
@@ -482,7 +483,7 @@ public struct LoomClusterText {
             let style = runs[first].style
             var last = first
             if let width = style.attachment {
-                append(NSIntersectionRange(selection, runs[first].range), advance: width, isRightToLeft: false, style: style)
+                append(NSIntersectionRange(selection, runs[first].range), advance: width + style.gap, isRightToLeft: false, style: style)
                 first += 1
                 continue
             }
@@ -491,7 +492,9 @@ public struct LoomClusterText {
             for cluster in shaper.clusters(of: source.substring(with: range), style: style) {
                 let location = range.location + cluster.range.location
                 while first < last, NSMaxRange(runs[first].range) <= location { first += 1 }
-                append(NSRange(location: location, length: cluster.range.length), advance: cluster.advance, isRightToLeft: cluster.rightToLeft, style: runs[first].style)
+                let part = NSRange(location: location, length: cluster.range.length), run = runs[first]
+                let gap = NSMaxRange(part) >= NSMaxRange(run.range) ? run.style.gap : 0
+                append(part, advance: cluster.advance + gap, isRightToLeft: cluster.rightToLeft, style: run.style)
             }
             first = last + 1
         }

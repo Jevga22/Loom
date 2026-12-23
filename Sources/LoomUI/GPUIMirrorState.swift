@@ -1,92 +1,13 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
-import AppKit
-
-extension GPUILayerGeometry {
-    init(_ layer: CALayer, isTransformLayer: Bool) {
-        self.init()
-        bounds = layer.bounds
-        anchor = layer.anchorPoint
-        position = layer.position
-        zPosition = layer.zPosition
-        isFlipped = layer.isGeometryFlipped
-        self.isTransformLayer = isTransformLayer
-        transform = LoomTransform3D(layer.transform)
-        sublayerTransform = LoomTransform3D(layer.sublayerTransform)
-        let plain = transformIsIdentity && sublayerTransformIsIdentity && !isTransformLayer
-        anchorZ = plain ? 0 : layer.anchorPointZ
-        isDoubleSided = plain || layer.isDoubleSided
-    }
-}
-
-final class GPUILayerContents {
-    let value: AnyObject
-    let image: CGImage?
-    let isSurface: Bool
-    let rect: CGRect
-    let center: CGRect
-    let gravity: LoomGravity
-    let scale: CGFloat
-    var isPrepared = false
-    var isRastered = false
-
-    var fills: Bool { gravity == .resize }
-
-    struct Surface {
-        fileprivate let value: IOSurface
-        var generation: UInt64 { UInt64(value.seed) + 1 }
-        var pixels: CGSize { CGSize(width: value.width, height: value.height) }
-    }
-
-    var surface: Surface? {
-        guard isSurface, let surface = value as? IOSurface else { return nil }
-        return Surface(value: surface)
-    }
-
-    var imageSize: CGSize? { (value as? NSImage)?.size }
-
-    init?(_ shown: CALayer, model: CALayer) {
-        guard var value = shown.contents as AnyObject? else { return nil }
-        if shown !== model, CFGetTypeID(value) != CGImage.typeID, let own = model.contents as AnyObject? { value = own }
-        self.value = value
-        if CFGetTypeID(value) == CGImage.typeID {
-            image = (value as! CGImage)
-            isSurface = false
-        } else {
-            image = nil
-            isSurface = value is IOSurface
-        }
-        rect = shown.contentsRect
-        center = shown.contentsCenter
-        gravity = LoomGravity(shown.contentsGravity)
-        scale = shown.contentsScale
-    }
-
-    func render(in context: CGContext, size: CGSize) {
-        let canvas = CALayer()
-        canvas.bounds = CGRect(origin: .zero, size: size)
-        canvas.contents = value
-        canvas.render(in: context)
-    }
-}
-
-extension CALayer {
-    var mirrorSource: String {
-        let name = String(describing: type(of: self))
-        guard name == "CALayer" || name == "LoomLayer", let parent = superlayer else { return name }
-        return name + "<" + String(describing: type(of: parent))
-    }
-}
-
-extension GPUIMirrorResources {
-    func picture(_ image: CGImage, in layer: CALayer) -> Shown? { picture(image, from: layer.mirrorSource) }
-}
+import LoomCore
 
 struct GPUILayerDrawing {
     let value: GPUIDrawing
     let size: CGSize
     let gravity: LoomGravity
 
-    init?(_ layer: CALayer, shown: CALayer) {
+    init?(_ layers: GPUIMirrorLayers) {
+        let layer = layers.model, shown = layers.shown
         let kind = type(of: layer), drawing: GPUIDrawing?
         if kind == TextLayer.self || kind == FlatLayer.self { drawing = (layer as? LoomLayer)?.gpuiDrawing }
         else if kind == LoomGPUIOverlay.self { drawing = (layer as? LoomGPUIOverlay)?.drawing }
@@ -129,20 +50,15 @@ final class GPUIColors {
 }
 
 final class GPUILayerStyle {
-    var cornerRadius: CGFloat = 0
-    var maskedCorners = CACornerMask(rawValue: 15)
-    var isContinuous = false
+    var corners: GPUILayerCorners
     var background: UInt32 = 0
     var borderWidth: CGFloat = 0
     var border: UInt32 = 0
     var shadow: GPUILayerShadow?
 
-    init(_ shown: CALayer, casts: Bool, colors: GPUIColors) {
-        cornerRadius = shown.cornerRadius
-        if cornerRadius > 0 {
-            maskedCorners = shown.maskedCorners
-            isContinuous = shown.loomContinuousCorners
-        }
+    init(_ layers: GPUIMirrorLayers, casts: Bool, colors: GPUIColors) {
+        let shown = layers.shown
+        corners = GPUILayerCorners(shown, radius: shown.cornerRadius)
         background = colors.color(shown.backgroundColor)
         borderWidth = shown.borderWidth
         if borderWidth > 0 { border = colors.color(shown.borderColor) }
@@ -235,7 +151,7 @@ final class GPUILayerState {
         var rate: Double
     }
 
-    let layer: CALayer
+    private(set) var layers: GPUIMirrorLayers
     var parent: GPUILayerState?
     var index = 0
     var children: [GPUILayerState] = []
@@ -254,7 +170,6 @@ final class GPUILayerState {
     var pendingImage: GPUIResource?
     var preparedImage: GPUIResource?
 
-    private(set) var shown: CALayer
     private(set) var kind = GPUIMirrorKind.plain
     private(set) var isGlassContainer = false
     private(set) var isHostedGlass = false
@@ -281,9 +196,9 @@ final class GPUILayerState {
     var knownArea: CGRect??
     var spill: GPUILayerSpill?
 
-    var cornerRadius: CGFloat { style.cornerRadius }
-    var maskedCorners: CACornerMask { style.maskedCorners }
-    var isContinuous: Bool { style.isContinuous }
+    var corners: GPUILayerCorners { style.corners }
+    var cornerRadius: CGFloat { corners.radius }
+    var isContinuous: Bool { corners.isContinuous }
     var background: UInt32 { style.background }
     var borderWidth: CGFloat { style.borderWidth }
     var border: UInt32 { style.border }
@@ -293,7 +208,7 @@ final class GPUILayerState {
     var filter: String? {
         if readFilter { return knownFilter }
         readFilter = true
-        knownFilter = layer.compositingFilter.map { ($0 as? String) ?? ($0 as? CIFilter)?.name ?? "" }
+        knownFilter = layers.filterName
         return knownFilter
     }
 
@@ -304,22 +219,21 @@ final class GPUILayerState {
 
     var reach: LoomMotionReach {
         if let knownReach { return knownReach }
-        let reach = LoomMotionReach((layer.animationKeys() ?? []).lazy.map { LoomMotionTrack(self.layer.animation(forKey: $0)) })
+        let reach = layers.motionReach
         knownReach = reach
         return reach
     }
 
     private var style: GPUILayerStyle {
         if let readStyle { return readStyle }
-        let style = GPUILayerStyle(shown, casts: shadowOpacity > 0, colors: colors)
+        let style = GPUILayerStyle(layers, casts: shadowOpacity > 0, colors: colors)
         readStyle = style
         return style
     }
 
-    init(_ layer: CALayer, colors: GPUIColors) {
-        self.layer = layer
+    init(layers: GPUIMirrorLayers, colors: GPUIColors) {
+        self.layers = layers
         self.colors = colors
-        shown = layer
         geometry = GPUILayerGeometry()
     }
 
@@ -358,7 +272,7 @@ final class GPUILayerState {
                 isUnusual = !GPUILayerTracks.isPending(layer)
             }
         }
-        shown = isAnimated && tracks == nil ? mirror.presented(layer, delay: delay) : layer
+        layers.shown = isAnimated && tracks == nil ? mirror.presented(layer, delay: delay) : layer
         opacity = shown.opacity
         let depth = geometry.zPosition
         geometry = GPUILayerGeometry(shown, isTransformLayer: kind == .transform)
@@ -366,7 +280,7 @@ final class GPUILayerState {
         masksToBounds = shown.masksToBounds
         let old = contents
         contents = kind == .native ? nil : GPUILayerContents(shown, model: layer)
-        drawing = GPUILayerDrawing(layer, shown: shown)
+        drawing = GPUILayerDrawing(layers)
         if !redraws, let old, let contents, old.value === contents.value {
             contents.isPrepared = old.isPrepared
             contents.isRastered = old.isRastered
@@ -411,7 +325,7 @@ final class GPUILayerState {
         }
         if stale.contains(.contents), kind != .native {
             contents = GPUILayerContents(layer, model: layer)
-            drawing = GPUILayerDrawing(layer, shown: layer)
+            drawing = GPUILayerDrawing(layers)
             spill = nil
         }
         if tracks != nil, !animate(in: mirror) { return false }
@@ -454,7 +368,7 @@ final class GPUILayerState {
         }
         isAnimated = animates
         isRedrawn = true
-        if let readStyle, readStyle.cornerRadius != layer.cornerRadius { self.readStyle = nil }
+        if let readStyle, readStyle.corners.radius != layer.cornerRadius { self.readStyle = nil }
         return true
     }
 
@@ -479,9 +393,7 @@ final class GPUILayerState {
         animatesTransform = sample.movesTransform
         opacity = Float(sample.opacity)
         if sample.cornerRadius != Double(cornerRadius) {
-            readStyle?.cornerRadius = CGFloat(sample.cornerRadius)
-            readStyle?.maskedCorners = sample.cornerRadius > 0 ? layer.maskedCorners : CACornerMask(rawValue: 15)
-            readStyle?.isContinuous = sample.cornerRadius > 0 && layer.loomContinuousCorners
+            readStyle?.corners = GPUILayerCorners(layer, radius: CGFloat(sample.cornerRadius))
         }
         return true
     }
@@ -536,42 +448,6 @@ final class GPUILayerState {
             current.isDirty = true
             state = current.parent
         }
-    }
-}
-
-extension LoomMotionTrack {
-    init(_ animation: CAAnimation?) {
-        guard let animation = animation as? CAPropertyAnimation, let path = animation.keyPath, animation.valueFunction == nil else {
-            self = .unknown
-            return
-        }
-        self.init(path: path,
-                  scales: { Self.values(animation, as: NSNumber.self)?.map { CGFloat($0.doubleValue) } },
-                  points: { Self.values(animation, as: CGPoint.self) })
-    }
-
-    private static func values<T>(_ animation: CAPropertyAnimation, as type: T.Type) -> [T]? {
-        guard !animation.isAdditive, !animation.isCumulative, staysBetween(animation.timingFunction) else { return nil }
-        let values: [Any?]
-        if let frames = animation as? CAKeyframeAnimation {
-            guard frames.path == nil, frames.calculationMode == .linear || frames.calculationMode == .discrete,
-                  let all = frames.values, !all.isEmpty, frames.timingFunctions?.allSatisfy(staysBetween) ?? true else { return nil }
-            values = all
-        } else if let basic = animation as? CABasicAnimation, !(basic is CASpringAnimation), basic.byValue == nil {
-            values = [basic.fromValue, basic.toValue]
-        } else {
-            return nil
-        }
-        let typed = values.compactMap { $0 as? T }
-        return typed.count == values.count ? typed : nil
-    }
-
-    private static func staysBetween(_ function: CAMediaTimingFunction?) -> Bool {
-        guard let function else { return true }
-        var first: [Float] = [0, 0], second: [Float] = [0, 0]
-        function.getControlPoint(at: 1, values: &first)
-        function.getControlPoint(at: 2, values: &second)
-        return curveStaysBetweenItsEnds(first[1], second[1])
     }
 }
 #endif

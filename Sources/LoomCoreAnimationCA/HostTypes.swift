@@ -1,5 +1,6 @@
 import AppKit
 import LoomCore
+@_exported import QuartzCore
 
 extension NSResponder: LoomFocusTarget {}
 extension NSView: LoomHost {

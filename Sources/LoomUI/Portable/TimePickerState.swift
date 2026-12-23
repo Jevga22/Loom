@@ -58,7 +58,6 @@ struct LoomTimePickerState {
     }
 
     private static let tab: UInt16 = 48, escape: UInt16 = 53
-    private static let digits: [UInt16: Int] = [29: 0, 18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9, 82: 0, 83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9]
 
     private(set) var time = LoomTimeValue(hours: 0, minutes: 0)
     private(set) var focusedField: Int?
@@ -66,7 +65,7 @@ struct LoomTimePickerState {
 
     static func key(_ code: UInt16, shift: Bool, busy: Bool) -> Key {
         if busy, code != tab, code != escape { return .ignored }
-        if let digit = digits[code] { return .digit(digit) }
+        if let digit = LoomKeyNames.digit(code) { return .digit(digit) }
         switch code {
         case tab: return .move(right: !shift)
         case 124: return .move(right: true)

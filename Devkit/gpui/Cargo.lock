@@ -3137,6 +3137,7 @@ dependencies = [
  "wayland-protocols",
  "windows 0.62.2",
  "windows-future",
+ "windows-registry",
  "winsafe",
  "x11rb",
  "zbus 5.19.0",

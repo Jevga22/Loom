@@ -29,16 +29,16 @@ final class LoomSearchFieldControl: LoomFocusProvider, LoomHostProvider, LoomHos
         search.onText = { [weak self] text in self?.report(text) }
         search.onState = { [weak self] state, _, animated in
             guard let self else { return }
-            if state == .none { self.report("") }
-            self.onFocus?(state == .focus, self.search.isResponder, animated)
+            if LoomSearchFieldControlPlan.shouldClearQueryOnStateChange(isNone: state == .none) { self.report("") }
+            self.onFocus?(LoomSearchFieldControlPlan.shouldReportFocus(isFocusState: state == .focus), self.search.isResponder, animated)
         }
         search.onResponder = { [weak self] responder in
             guard let self else { return }
-            self.onFocus?(self.search.state == .focus, responder, true)
+            self.onFocus?(LoomSearchFieldControlPlan.shouldReportFocus(isFocusState: self.search.state == .focus), responder, true)
         }
         search.onCommand = { [weak self] selector in
             if self?.onCommand?(selector) == true { return true }
-            guard let self, self.submits, LoomFieldCommand(selector) == .submit, let onSubmit = self.onSubmit else { return false }
+            guard let self, LoomSearchFieldControlPlan.shouldSubmit(submits: self.submits, isSubmitCommand: LoomFieldCommand(selector) == .submit, hasHandler: self.onSubmit != nil), let onSubmit = self.onSubmit else { return false }
             onSubmit(self.search.query)
             return true
         }
@@ -63,7 +63,7 @@ final class LoomSearchFieldControl: LoomFocusProvider, LoomHostProvider, LoomHos
         let color = width > 0 ? theme.colorOrNil(element.style.borderColor) : nil
         if width != border.width || color != border.color {
             border = (width, color)
-            search.layer.borderWidth = color == nil ? 0 : width
+            search.layer.borderWidth = LoomSearchFieldControlPlan.displayedBorderWidth(width: width, hasColor: color != nil)
             search.layer.borderColor = color
         }
         let text = element.style.text
@@ -84,7 +84,7 @@ final class LoomSearchFieldControl: LoomFocusProvider, LoomHostProvider, LoomHos
 
     static func bareInsets(_ e: Element) -> LoomSearchFieldLayout.BareInsets? {
         let padding = e.style.padding
-        return e.style.stripWheel ? .init(left: padding.leading, right: padding.trailing) : nil
+        return LoomSearchFieldControlPlan.bareInsets(stripWheel: e.style.stripWheel, leading: padding.leading, trailing: padding.trailing)
     }
 
     private static func key(_ e: Element, _ theme: LoomTheme) -> Key {
@@ -94,7 +94,7 @@ final class LoomSearchFieldControl: LoomFocusProvider, LoomHostProvider, LoomHos
 
     private static func style(_ key: Key, _ theme: LoomTheme) -> LoomSearchField.Style {
         let iconColor = key.icon ?? key.placeholder
-        let imageScale = theme.resolvedImageScale(fallback: 2)
+        let imageScale = theme.resolvedImageScale(fallback: LoomSearchFieldControlPlan.defaultImageScale)
         let themeImage = theme.images?("icon.searchField")
         let searchImage = key.tint.map { tint in themeImage.flatMap { recolor($0, tint) } ?? glyph(.magnifier, color: tint, scale: imageScale) } ?? themeImage ?? glyph(.magnifier, color: iconColor, scale: imageScale)
         let clearImage = theme.images?("icon.searchClear") ?? glyph(.clear, color: iconColor, scale: imageScale)

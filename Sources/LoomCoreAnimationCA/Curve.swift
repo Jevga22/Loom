@@ -1,4 +1,5 @@
 import LoomCore
+import LoomCoreAnimation
 import LoomGeometry
 import QuartzCore
 
@@ -14,15 +15,26 @@ public final class LoomAnimationCompletion: NSObject, CAAnimationDelegate {
     }
 }
 
+private extension LoomAnimationTiming.Preset {
+    var mediaName: CAMediaTimingFunctionName {
+        switch self {
+        case .linear: return .linear
+        case .easeIn: return .easeIn
+        case .easeOut: return .easeOut
+        case .easeInOut: return .easeInEaseOut
+        case .default: return .default
+        }
+    }
+}
+
 public extension LoomTiming {
     var function: CAMediaTimingFunction {
         switch self {
-        case .named("linear"): return CAMediaTimingFunction(name: .linear)
-        case .named("easeIn"): return CAMediaTimingFunction(name: .easeIn)
-        case .named("easeOut"): return CAMediaTimingFunction(name: .easeOut)
-        case .named("easeInOut"): return CAMediaTimingFunction(name: .easeInEaseOut)
-        case .named: return CAMediaTimingFunction(name: .default)
-        case let .bezier(a, b, c, d): return CAMediaTimingFunction(controlPoints: Float(a), Float(b), Float(c), Float(d))
+        case let .named(name):
+            let preset = LoomAnimationTiming.Preset(rawValue: name) ?? .default
+            return CAMediaTimingFunction(name: preset.mediaName)
+        case let .bezier(a, b, c, d):
+            return CAMediaTimingFunction(controlPoints: Float(a), Float(b), Float(c), Float(d))
         }
     }
 }
@@ -83,7 +95,7 @@ extension LoomCurve {
         case let .bezier(x1, y1, x2, y2):
             a = CABasicAnimation(keyPath: keyPath)
             a.duration = duration
-            a.timingFunction = CAMediaTimingFunction(controlPoints: Float(x1), Float(y1), Float(x2), Float(y2))
+            a.timingFunction = LoomTiming.bezier(x1, y1, x2, y2).function
         }
         a.fromValue = from
         if let to = to { a.toValue = to }
@@ -203,6 +215,75 @@ public enum LoomBlobLayers {
         a.fillMode = .forwards
         a.speed = Float(a.duration / playback)
         layer.add(a, forKey: "transform")
+    }
+}
+
+package enum LoomFireTimerLayers {
+    package typealias Emitter = CAEmitterLayer
+
+    package static let noActions: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "transform": NSNull(), "backgroundColor": NSNull(), "cornerRadius": NSNull(), "hidden": NSNull(), "frame": NSNull(), "anchorPoint": NSNull(), "emitterPosition": NSNull(), "emitterCells": NSNull(), "birthRate": NSNull(), "contents": NSNull(), "contentsScale": NSNull(), "sublayers": NSNull(), "speed": NSNull(), "timeOffset": NSNull(), "beginTime": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
+
+    package static func makeEmitter() -> Emitter {
+        let emitter = CAEmitterLayer()
+        emitter.actions = noActions
+        emitter.emitterShape = .point
+        emitter.emitterSize = .zero
+        emitter.renderMode = .unordered
+        emitter.birthRate = 0
+        return emitter
+    }
+
+    package static func configure(_ emitter: Emitter, spark: CGImage?, color: CGColor, scale: CGFloat) {
+        let cell = CAEmitterCell()
+        cell.name = "spark"
+        cell.birthRate = Float(FireTimerEmitter.rate)
+        cell.lifetime = Float(FireTimerEmitter.lifetime)
+        cell.lifetimeRange = Float(FireTimerEmitter.lifetimeRange)
+        cell.velocity = FireTimerEmitter.velocity
+        cell.velocityRange = FireTimerEmitter.velocityRange
+        cell.emissionRange = FireTimerEmitter.spread
+        cell.alphaSpeed = Float(-FireTimerEmitter.fade)
+        cell.contents = spark
+        cell.color = color
+        cell.scale = scale
+        emitter.emitterCells = [cell]
+    }
+
+    package static func follow(_ em: Emitter, geometry g: FireTimerGeometry, from: CGFloat, duration: Double) {
+        let begin = em.convertTime(CACurrentMediaTime(), from: nil)
+        let to = FireTimerTiming.angle(0)
+        let path = CGMutablePath()
+        path.addArc(center: g.center, radius: g.radius, startAngle: from, endAngle: to, clockwise: false)
+        let follow = CAKeyframeAnimation(keyPath: "emitterPosition")
+        follow.path = path
+        follow.calculationMode = .paced
+        let turn = CABasicAnimation(keyPath: "emitterCells.spark.emissionLongitude")
+        turn.fromValue = FireTimerTiming.longitude(from)
+        turn.toValue = FireTimerTiming.longitude(to)
+        let births = CABasicAnimation(keyPath: "birthRate")
+        births.fromValue = 1
+        births.toValue = 1
+        for a in [follow, turn, births] as [CAPropertyAnimation] {
+            a.beginTime = begin
+            a.duration = duration
+            a.fillMode = a === births ? .removed : .both
+            a.isRemovedOnCompletion = a === births
+            em.add(a, forKey: a.keyPath)
+        }
+    }
+
+    package static func stop(_ emitter: Emitter?) {
+        guard let em = emitter else { return }
+        em.removeAllAnimations()
+        em.birthRate = 0
+        em.speed = 1
+        em.timeOffset = 0
+        em.beginTime = 0
+        em.isHidden = true
+    }
+
+    package static func tint(_ emitter: Emitter?, color: CGColor) {
+        emitter?.setValue(color, forKeyPath: "emitterCells.spark.color")
     }
 }
 

@@ -7,12 +7,12 @@ struct Span: Hashable {
     var face: Face
     var flags: UInt32 = 0
     var ink = Ink(0, 0, 0)
-    var background = Ink.clear
+    var gap = 0.0
     var kern = 0.0
     var attachment: Double?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.face == rhs.face && lhs.flags == rhs.flags && lhs.ink == rhs.ink && lhs.background == rhs.background
+        lhs.face == rhs.face && lhs.flags == rhs.flags && lhs.ink == rhs.ink && lhs.gap == rhs.gap
             && lhs.kern == rhs.kern && lhs.attachment == rhs.attachment && lhs.text.utf8.elementsEqual(rhs.text.utf8)
     }
 }
@@ -27,6 +27,7 @@ final class TextBlock {
     let height: Double
     let ascent: Double
     let descent: Double
+    let lineMetrics: [LoomLineMetrics]
     private let indent: Double
     private let bounds: [Range<Int>]
     private let rightToLeft: [Bool]
@@ -34,7 +35,7 @@ final class TextBlock {
 
     fileprivate init(_ key: Typesetter.Key, shaper: HostTextShaper) {
         let text = LoomClusterText(key.spans.map { span in
-            .init(span.text, style: shaper.style(span.face, italic: span.flags & 1 != 0, kern: span.kern, attachment: span.attachment))
+            .init(span.text, style: shaper.style(span.face, italic: span.flags & 1 != 0, kern: span.kern, attachment: span.attachment, gap: span.gap))
         }, shaper: shaper)
         let face = key.base ?? key.spans.first?.face ?? Face(family: "", size: 13, weight: 400)
         let metrics = shaper.metrics(face)
@@ -70,10 +71,10 @@ final class TextBlock {
         loom_text_begin()
         for span in key.spans {
             if let width = span.attachment {
-                loom_text_attachment(HostTextShaper.plain(span.text), Float(span.face.size), Float(width))
+                loom_text_attachment(HostTextShaper.plain(span.text), Float(span.face.size), Float(width), Float(span.gap))
             } else {
                 loom_text_span(HostTextShaper.plain(span.text), span.face.family, Float(span.face.size), Float(span.face.weight), span.flags | (span.face.tabular ? 8 : 0),
-                               span.ink.packed, span.background.packed, Float(span.kern))
+                               span.ink.packed, Float(span.gap), Float(span.kern))
             }
         }
         var ink = key.spans.first?.ink ?? Ink(0, 0, 0)
@@ -105,6 +106,7 @@ final class TextBlock {
         rightToLeft = key.natural ? flow.lines.map(\.flowsRightToLeft) : []
         self.size = size
         lines = bounds.count
+        lineMetrics = flow.lines.map(\.metrics)
         baselines = bounds.indices.map { Double(grid.baseline($0)) }
         let id = id
         widths = bounds.indices.map { Double(loom_text_line_width(id, UInt32($0))) }
@@ -138,9 +140,15 @@ final class TextBlock {
     }
 
     func forEachImageRect(_ marks: [Mark], origin: (Int) -> CGPoint, draw: (String, CGRect, Double) -> Void) {
-        Mark.imageFragments(marks, lines: lines, bounds: { start($0)..<end($0) }) { name, line, bytes, last, shown in
-            draw(name, rect(line, bytes, lineEnd: last, at: origin(line)), shown)
+        Mark.imageFragments(marks, lines: lines, bounds: { start($0)..<end($0) }) { name, line, bytes, _, shown in
+            let extent = extent(line, bytes), at = origin(line)
+            draw(name, CGRect(x: Double(at.x) + extent.left, y: Double(at.y) + baselines[line] - ascent, width: extent.right - extent.left, height: ascent + descent), shown)
         }
+    }
+
+    func extent(_ line: Int, _ bytes: Range<Int>) -> (left: Double, right: Double, gap: Double) {
+        let extent = loom_text_extent(id, UInt32(line), UInt32(bytes.lowerBound), UInt32(bytes.upperBound))
+        return (Double(extent.left), Double(extent.right), Double(extent.gap))
     }
 
     private func rect(_ line: Int, _ bytes: Range<Int>, lineEnd: Int, at: CGPoint) -> CGRect {
@@ -180,6 +188,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     struct Content {
         var spans: [Span]
         var marks: [Mark]
+        var backgrounds: [LoomSpanBackground<Ink>] = []
         var tint: Ink?
         var lineHeight: Double?
         var base: Face?
@@ -274,7 +283,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
 
     private func content(_ rich: LoomRichText, _ spec: FontSpec, _ base: Ink, _ flags: UInt32, kern: Double, link: ColorRef?, shown: Double, for element: Element? = nil) -> Content {
         let source = Array(rich.string.utf16)
-        var spans: [Span] = [], marks: [Mark] = []
+        var spans: [Span] = [], marks: [Mark] = [], backgrounds: [LoomSpanBackground<Ink>] = []
         var offset = 0
         for run in rich.runs where run.location >= 0 && run.length >= 0 && run.location + run.length <= source.count {
             let piece = String(decoding: source[run.location..<(run.location + run.length)], as: UTF16.self)
@@ -290,21 +299,24 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             if run.underline { span.flags |= 2 }
             if run.strike { span.flags |= 4 }
             if let color = run.color { span.ink = palette.ink(color, "text") } else if run.link != nil { span.ink = palette.ink(link ?? .token("link"), "accent") }
-            if let background = run.background { span.background = palette.ink(background, "surface") }
             var mark = Mark(start: offset, end: offset + piece.utf8.count, link: run.link, spoiler: run.spoiler, shown: run.spoiler ? shown * shown * (3 - 2 * shown) : 1)
             if let image = run.image ?? run.emoji {
                 mark.image = image
                 span.attachment = run.image.flatMap { size($0, for: element) }.map { Double($0.width) } ?? (face.size * 1.25).rounded(.up)
             }
-            if run.spoiler {
-                span.background = span.background.faded(mark.shown)
-                span.ink = span.ink.faded(mark.shown)
+            if run.spoiler { span.ink = span.ink.faded(mark.shown) }
+            if let ink = run.background.map({ palette.ink($0, "surface") }), ink.a > 0 {
+                let metrics = shaper.metrics(face), range = NSRange(location: offset, length: piece.utf8.count)
+                let background = LoomSpanBackground(run, range: range, color: ink.faded(mark.shown), ascent: CGFloat(metrics.ascent), descent: CGFloat(metrics.descent))
+                if !spans.isEmpty { spans[spans.count - 1].gap += Double(background.textGap) }
+                span.gap = Double(background.textGap)
+                backgrounds.append(background)
             }
             if mark.link != nil || mark.image != nil || mark.spoiler { marks.append(mark) }
             offset += piece.utf8.count
             spans.append(span)
         }
-        return Content(spans: spans, marks: marks)
+        return Content(spans: spans, marks: marks, backgrounds: backgrounds)
     }
 
     func block(_ e: Element, content: Content, width: CGFloat) -> TextBlock {
