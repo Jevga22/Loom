@@ -580,6 +580,12 @@ public extension NSView {
     }
 }
 
+enum VoiceBlobFrame {
+    static func scheduleStart(_ flush: @escaping () -> Void) {
+        if !LoomFrameCommit.inNextFrame(flush) { DispatchQueue.main.async(execute: flush) }
+    }
+}
+
 extension StoryRingLayer {
     var ringLayer: CALayer { layers.ring }
 }
