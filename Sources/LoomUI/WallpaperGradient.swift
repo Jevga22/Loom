@@ -1,74 +1,27 @@
-import AppKit
 import LoomCore
 @_exported import enum LoomCore.LoomWallpaperGradient
 
-struct LoomWallpaperPatternArgs {
-    var size: CGSize?
-    var tiled: Bool
-    var blend: Bool
-    var opacity: Float
-    var fromBottom: Bool
-}
-
-final class LoomWallpaperLayer: CALayer {
-    var colors: [[Float]] = []
-    var phase: Int?
-    var pixelSize: CGSize = .zero
-    private(set) var patternName = ""
-    private(set) var patternImage: CGImage?
-    private var patternRequest: LoomImageRequest?
-    private var patternGeneration = 0
-    var patternArgs: LoomWallpaperPatternArgs?
-
-    override init() {
-        super.init()
-        contentsGravity = .resize
-    }
-
-    override init(layer: Any) {
-        super.init(layer: layer)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    deinit {
-        patternRequest?.cancel()
-    }
-
-    override func action(forKey event: String) -> CAAction? { NSNull() }
-
+extension LoomWallpaperLayer {
     func sourcePattern(_ name: String, source: LoomImageSource, size: CGSize, scale: CGFloat) -> CGImage? {
         if name == patternName { return patternImage }
-        dropPattern()
-        patternName = name
-        let generation = patternGeneration
+        let generation = beginPattern(name)
         var synchronous = true
         let request = source.loadImage(name, size: size, scale: scale) { [weak self] image, _ in
-            guard let self, self.patternGeneration == generation else { return }
-            self.patternImage = image
+            guard let self, self.setPatternImage(image, generation: generation) else { return }
             if !synchronous { self.redrawPattern() }
         }
         synchronous = false
-        if patternGeneration == generation { patternRequest = request } else { request?.cancel() }
+        if let request {
+            trackPatternRequest(generation: generation) { request.cancel() }
+        }
         return patternImage
-    }
-
-    func dropPattern() {
-        guard !patternName.isEmpty || patternRequest != nil else { return }
-        patternRequest?.cancel()
-        patternRequest = nil
-        patternName = ""
-        patternImage = nil
-        patternArgs = nil
-        patternGeneration += 1
     }
 
     private func redrawPattern() {
         guard let args = patternArgs else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        LoomWallpaperBackground.applyPattern(self, image: patternImage, size: args.size ?? LoomWallpaperBackground.pointSize(patternImage, scale: contentsScale), tiled: args.tiled, blend: args.blend, opacity: args.opacity, fromBottom: args.fromBottom)
-        CATransaction.commit()
+        LoomLayerTransaction.still {
+            LoomWallpaperBackground.applyPattern(self, image: patternImage, size: args.size ?? LoomWallpaperBackground.pointSize(patternImage, scale: contentsScale), tiled: args.tiled, blend: args.blend, opacity: args.opacity, fromBottom: args.fromBottom)
+        }
     }
 }
 
@@ -174,15 +127,7 @@ extension LoomWallpaperGradient {
         if let previous = layer.phase, sameColors, sameSize, duration > 0.001 {
             let images = morph(size: size, colors: rgb, from: previous, to: phase, duration: duration)
             layer.phase = phase
-            guard let last = images.last else { return }
-            layer.contents = last
-            let a = CAKeyframeAnimation(keyPath: "contents")
-            a.values = images
-            a.duration = duration
-            a.calculationMode = .linear
-            a.isRemovedOnCompletion = true
-            layer.removeAnimation(forKey: "contents")
-            layer.add(a, forKey: "contents")
+            layer.animateContents(images, duration: duration)
             return
         }
         layer.colors = rgb
@@ -192,34 +137,7 @@ extension LoomWallpaperGradient {
     }
 }
 
-final class LoomWallpaperPart: CALayer {
-    override func action(forKey event: String) -> CAAction? { NSNull() }
-}
-
-final class LoomWallpaperLinear: CAGradientLayer {
-    var key: [CGFloat] = []
-    override func action(forKey event: String) -> CAAction? { NSNull() }
-}
-
-extension LoomWallpaperLayer {
-    var linear: LoomWallpaperLinear? { sublayers?.first(where: { $0 is LoomWallpaperLinear }) as? LoomWallpaperLinear }
-    var tiles: [LoomWallpaperPart] { (sublayers ?? []).compactMap { $0 as? LoomWallpaperPart } }
-}
-
 extension LoomWallpaperBackground {
-    static func setFrame(_ layer: CALayer, _ frame: CGRect, curve: LoomCurve?) {
-        guard layer.frame != frame else { return }
-        guard let curve, layer.bounds.width > 0, layer.bounds.height > 0 else {
-            layer.frame = frame
-            return
-        }
-        let presented = layer.animation(forKey: "position") != nil || layer.animation(forKey: "bounds") != nil ? (layer.presentation() ?? layer) : layer
-        let position = presented.position
-        let bounds = presented.bounds
-        layer.frame = frame
-        if position != layer.position { layer.add(curve.animation(keyPath: "position", from: NSValue(point: position)), forKey: "position") }
-        if bounds.size != layer.bounds.size { layer.add(curve.animation(keyPath: "bounds", from: NSValue(rect: bounds)), forKey: "bounds") }
-    }
     static let device = CGColorSpaceCreateDeviceRGB()
 
     static func linearColors(top: CGColor, bottom: CGColor) -> ([CGColor], [NSNumber]?) {
@@ -241,7 +159,7 @@ extension LoomWallpaperBackground {
             g = LoomWallpaperLinear()
             layer.insertSublayer(g, at: 0)
         }
-        setFrame(g, layer.bounds, curve: curve)
+        LoomWallpaperFrame.set(g, layer.bounds, curve: curve)
         let key = (top.components ?? []) + (bottom.components ?? []) + [rotation, layer.bounds.width, layer.bounds.height]
         guard key != g.key, layer.bounds.width > 0, layer.bounds.height > 0 else { return }
         g.key = key
@@ -272,7 +190,7 @@ extension LoomWallpaperBackground {
         }
         let filter: Any? = blend ? "softLightBlendMode" : nil
         for (p, r) in zip(parts, rects) {
-            setFrame(p, r, curve: curve)
+            LoomWallpaperFrame.set(p, r, curve: curve)
             if (p.contents as AnyObject?) !== image { p.contents = image }
             if (p.compositingFilter as? String) != (filter as? String) { p.compositingFilter = filter }
             if p.opacity != opacity { p.opacity = opacity }

@@ -27,6 +27,22 @@ public extension LoomTiming {
     }
 }
 
+public enum LoomWallpaperFrame {
+    public static func set(_ layer: CALayer, _ frame: CGRect, curve: LoomCurve?) {
+        guard layer.frame != frame else { return }
+        guard let curve, layer.bounds.width > 0, layer.bounds.height > 0 else {
+            layer.frame = frame
+            return
+        }
+        let presented = layer.animation(forKey: "position") != nil || layer.animation(forKey: "bounds") != nil ? (layer.presentation() ?? layer) : layer
+        let position = presented.position
+        let bounds = presented.bounds
+        layer.frame = frame
+        if position != layer.position { layer.add(curve.animation(keyPath: "position", from: NSValue(point: position)), forKey: "position") }
+        if bounds.size != layer.bounds.size { layer.add(curve.animation(keyPath: "bounds", from: NSValue(rect: bounds)), forKey: "bounds") }
+    }
+}
+
 public struct LoomKeyframeTiming {
     private let plan: LoomSegmentCurves<CAMediaTimingFunction>
 

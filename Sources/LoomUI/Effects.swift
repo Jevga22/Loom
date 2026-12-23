@@ -475,7 +475,7 @@ extension Renderer {
         if canvas == Renderer.screenCanvas { screenWallpapers.add(e) }
         let frame = canvas.map { CGRect(origin: .zero, size: $0 == Renderer.screenCanvas ? (hostView?.bounds.size ?? root.bounds.size) : $0) } ?? l.bounds
         let curve = l.animating ? l.curve : nil
-        LoomWallpaperBackground.setFrame(layer, frame, curve: curve)
+        LoomWallpaperFrame.set(layer, frame, curve: curve)
         layer.contentsScale = l.contentsScale
         if canvas != nil {
             if layer.cornerRadius != 0 { layer.cornerRadius = 0 }
