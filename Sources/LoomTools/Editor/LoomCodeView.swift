@@ -1094,6 +1094,8 @@ final class LoomCodeTextView: NSTextView {
         super.doCommand(by: selector)
     }
 
+    func pressReturn() { doCommand(by: #selector(insertNewline(_:))) }
+
     override func complete(_ sender: Any?) {
         refreshCompletion(force: true)
     }
