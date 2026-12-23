@@ -836,7 +836,7 @@ final class Painter {
         let placed = Typesetter.Placed(content: content, block: block, align: s.textAlign, width: Double(inner.width), origin: CGPoint(x: x, y: y))
         guard let shown = look.changes else { return draw(placed, e, c) }
         if shown.show(placed, e, type, turn: turn, reducesMotion: reducesMotion, moves: animations.moves(e), at: time) { contentSteps += 1 }
-        if let roll = shown.roll {
+        if let roll = shown.roll, s.glyphRange.isNull {
             c.backgrounds(of: placed)
             for glyph in roll.glyphs(at: time) where glyph.pose.opacity > 0 { draw(glyph, of: placed, c) }
         } else if let swap = shown.swap {

@@ -283,20 +283,23 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
             pieces[key]?.stamp = frame
             return known.piece
         }
-        let text = placed.text
-        var cursor = text.startIndex, units = 0
+        let bytes = Self.bytes(of: placed.text, from: from, to: to)
+        let piece = loom_text_piece(placed.block.id, bytes.lowerBound, bytes.upperBound, from <= -1 && to > -1)
+        if piece.id != 0 { pieces[key] = (piece, frame) }
+        return piece
+    }
+
+    static func bytes(of text: String, from: Int, to: Int) -> Range<UInt32> {
+        let scalars = text.unicodeScalars
+        var cursor = scalars.startIndex, units = 0
         func byte(_ bound: Int) -> UInt32 {
-            while units < bound, cursor < text.endIndex {
-                let next = text.index(after: cursor)
-                units += text[cursor..<next].utf16.count
-                cursor = next
+            while units < bound, cursor < scalars.endIndex {
+                units += scalars[cursor].value > 0xffff ? 2 : 1
+                scalars.formIndex(after: &cursor)
             }
             return UInt32(clamping: text.utf8.distance(from: text.startIndex, to: cursor))
         }
-        let start = byte(from), end = byte(to)
-        let piece = loom_text_piece(placed.block.id, start, end, from <= -1 && to > -1)
-        if piece.id != 0 { pieces[key] = (piece, frame) }
-        return piece
+        return byte(from)..<byte(to)
     }
 
     func line(_ text: String, _ face: Face, _ ink: Ink, width: Double = .infinity) -> TextBlock {

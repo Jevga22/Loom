@@ -45,7 +45,21 @@ final class GlyphRangeTests: XCTestCase {
             for scale in [1, 1.25, 1.5, 2, 3] {
                 XCTAssertEqual(try shot(body, scale: scale).picture, try shot("Text(\"\(value)\")", scale: scale).picture, "\(value) \(scale)")
             }
+            let text = "Text(\"\(value)\")", underlined = text + ".underline().offset(x: 0.3)"
+            XCTAssertEqual(try shot(body.replacingOccurrences(of: text, with: underlined), scale: 1.5).picture, try shot(underlined, scale: 1.5).picture, value)
         }
+    }
+
+    func testBoundsFallOnScalarsInsideOneCharacter() {
+        let text = "A\n👩\u{200d}👧e\u{301}B"
+        XCTAssertEqual(Typesetter.bytes(of: text, from: 1, to: 2), 1..<2)
+        XCTAssertEqual(Typesetter.bytes(of: text, from: 2, to: 3), 2..<6)
+        XCTAssertEqual(Typesetter.bytes(of: text, from: 3, to: 4), 6..<6)
+        XCTAssertEqual(Typesetter.bytes(of: text, from: 4, to: 5), 6..<9)
+        XCTAssertEqual(Typesetter.bytes(of: text, from: 5, to: 7), 9..<13)
+        XCTAssertEqual(Typesetter.bytes(of: text, from: 7, to: 8), 13..<14)
+        XCTAssertEqual(Typesetter.bytes(of: text, from: 8, to: 9), 14..<16)
+        XCTAssertEqual(Typesetter.bytes(of: text, from: -1, to: 100), 0..<17)
     }
 
     func testEmptyAndReversedRangesDrawNothing() throws {

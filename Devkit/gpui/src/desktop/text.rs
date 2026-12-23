@@ -760,7 +760,7 @@ impl Block {
                 let Some(layout) = &s.layout else { continue };
                 let mut add = |part, clip| passes.push(Pass { line, segment, part, clip });
                 if s.len == 0 {
-                    if token {
+                    if token && !s.text.is_empty() {
                         add(Part::Whole, None);
                     }
                     continue;
@@ -1369,6 +1369,33 @@ mod tests {
             assert!(visible.iter().all(|pass| block.lines[0].segments[pass.segment].len > 0));
             assert!(block.passes(cut, false).is_empty());
             assert_eq!(block.passes(0..text.len(), true).len(), visible.len() + 1);
+        }
+    }
+
+    #[test]
+    fn piece_distinguishes_empty_segments_from_tokens() {
+        let system = system();
+        let text = "x\n\none two three\nz";
+        let spans = [Span { range: 0..text.len(), style: style(400., 0.) }];
+        let shaper = Shaper { system: &system, text, spans: &spans };
+        let empty = Row { range: 2..2, cut: None };
+        let block = shaper.block(&[empty], &spans[0].style, None);
+        assert!(block.passes(0..0, true).is_empty());
+        for cut in [3..11, 6..11, 6..16] {
+            let row = Row { range: 3..16, cut: Some(cut.clone()) };
+            let block = shaper.block(&[row], &spans[0].style, None);
+            let tokens = block.passes(0..0, true);
+            assert_eq!(tokens.len(), 1);
+            let token = &block.lines[0].segments[tokens[0].segment];
+            assert_eq!(&*token.text, ELLIPSIS);
+            assert!(block.passes(cut.clone(), false).is_empty());
+            let suffix = block.passes(11..12, false);
+            if cut.end == 16 {
+                assert!(suffix.is_empty());
+            } else {
+                assert!(!suffix.is_empty());
+                assert!(suffix.iter().all(|pass| block.lines[0].segments[pass.segment].start == 11));
+            }
         }
     }
 
