@@ -1372,11 +1372,12 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func toggleSeries(_ e: Element, _ index: Int, alone: Bool) {
         let legend = ChartLegend.of(e)
         guard let ids = legend.state.change(index, solo: alone, display: legend) else { return }
-        if e.style.chartVisibleBinding == nil {
+        let choice = ChartChoice.series(in: e)
+        if choice.movesSiblings {
             let near = ChartState.neighbours(e)
             for other in [near.chart, near.preview] { other.map(ChartState.of)?.select(ids) }
         }
-        runtime.writeChartVisible(e, ids)
+        if choice.isReported { runtime.writeChartVisible(e, ids) }
     }
 
     private func slideChart(_ e: Element, _ p: CGPoint) {
@@ -1386,9 +1387,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func choose(_ range: ClosedRange<Double>, in e: Element, dragging: Bool = false) {
         let state = ChartState.of(e), chart = ChartState.neighbours(e).chart
+        let choice = ChartChoice.range(in: e, chart: chart, showsPie: state.zoom != nil)
         state.select(range)
-        if let chart, state.zoom != nil || chart.style.chartRangeBinding == e.style.chartRangeBinding { ChartState.of(chart).select(range, dragging: dragging) }
-        if state.zoom == nil { runtime.writeChartRange(e, range) }
+        if choice.movesSiblings { chart.map(ChartState.of)?.select(range, dragging: dragging) }
+        if choice.isReported { runtime.writeChartRange(e, range) }
         loom_host_redraw()
     }
 
@@ -2851,7 +2853,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func adjust(_ e: Element, _ index: Int, _ action: Access.Action, to value: Double) {
-        guard TimeParts(e.style.markers).values.indices.contains(index) else { return }
+        guard LoomTimeValue(e.style.markers).fields.indices.contains(index) else { return }
         if action == .focus { return focus(e, field: index) }
         let entry = [painter.timeEntry, adjusted].compactMap { $0 }.first { $0.element === e } ?? TimeEntry(e, index: index, session: 0)
         adjusted = entry
