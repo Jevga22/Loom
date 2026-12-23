@@ -102,4 +102,16 @@ final class LongPressDelayTests: XCTestCase {
         XCTAssertEqual(scheduled.map(\.delay), [0.5])
         view.mouseUp(with: event(view, .leftMouseUp, CGPoint(x: 50, y: 50)))
     }
+
+    func testAViewDisabledOrBusyDuringTheHoldRunsNoLongPress() throws {
+        for state in ["disabled", "busy"] {
+            let view = try makeView(".onLongPress(delay: 0.25) { holds += 1 }.\(state)(taps < 0)")
+            view.mouseDown(with: event(view, .leftMouseDown, CGPoint(x: 50, y: 50)))
+            view.runtime.set("taps", .int(-1))
+            view.updateNow()
+            scheduled.last?.item.perform()
+            view.updateNow()
+            XCTAssertEqual(int(view, "holds"), 0, state)
+        }
+    }
 }

@@ -159,9 +159,9 @@ struct LoomSegmentsState {
         choice.followedPosition = nil
     }
 
-    mutating func apply(index: Int?, position next: Double?, count: Int, resets: Bool) -> Change {
+    mutating func apply(index: Int?, position next: Double?, count: Int, resets: Bool, clears: Bool = false) -> Change {
         guard tracking == nil else { return .layout(.immediate) }
-        switch choice.update(to: index, position: next, shown: position, count: count, overlapping: layout.overlapping, contentChanged: resets) {
+        switch choice.update(to: index, position: next, shown: position, count: count, overlapping: layout.overlapping || clears, contentChanged: resets) {
         case .keep:
             return .layout(.immediate)
         case .clear:
@@ -278,10 +278,7 @@ struct LoomSegmentsState {
         lifted = false
         guard let index = Int(exactly: t.position.rounded()), t.slots.indices.contains(index) else { return (nil, .none) }
         let accepts = layout.compactStyle != nil ? reaches(p) : layout.overlapping || t.moved || layout.bounds.contains(p)
-        guard accepts else {
-            if let selectedIndex { return (nil, .selection(CGFloat(selectedIndex), animated: true)) }
-            return (nil, .layout(.spring(layout.springDuration)))
-        }
+        guard accepts else { return (nil, restore()) }
         let changed = index != selectedIndex
         if !layout.overlapping { selectedIndex = index }
         if layout.labelSizes.indices.contains(index) { reveal(at: CGFloat(index)) }
@@ -293,7 +290,13 @@ struct LoomSegmentsState {
         guard tracking != nil else { return .none }
         tracking = nil
         lifted = false
-        return selectedIndex.map { .selection(CGFloat($0), animated: true) } ?? .none
+        return restore()
+    }
+
+    private mutating func restore() -> Change {
+        if let selectedIndex { return .selection(CGFloat(selectedIndex), animated: true) }
+        position = nil
+        return .layout(.immediate)
     }
 
     private func reaches(_ p: CGPoint) -> Bool {

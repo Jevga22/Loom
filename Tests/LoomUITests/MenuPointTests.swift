@@ -55,4 +55,29 @@ final class MenuPointTests: XCTestCase {
         XCTAssertFalse(plain.nodes.contains { $0.prop(.menuPoint) != nil })
         XCTAssertTrue(pointer.nodes.contains { $0.prop(.menuPoint) != nil })
     }
+
+    func testADisabledViewOpensNoMenu() throws {
+        let view = try make("""
+        state log = []
+        state off = true
+        VStack {
+            Rect().frame(width: 100, height: 40).onMenu { log = log + ["row"] }.disabled(off).id("row")
+        }.onMenu { log = log + ["page"] }
+        """)
+        let row = try XCTUnwrap(view.element(id: "row"))
+        let frame = view.rect(of: row)
+        func rightClick() throws {
+            let point = view.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil)
+            view.rightMouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            view.updateNow()
+        }
+        try rightClick()
+        XCTAssertEqual(slot(view, "log"), .list([.string("page")]))
+        XCTAssertFalse(view.menuTarget(row) === row)
+        view.runtime.set("off", .bool(false))
+        view.updateNow()
+        try rightClick()
+        XCTAssertEqual(slot(view, "log"), .list([.string("page"), .string("row")]))
+        XCTAssertTrue(view.menuTarget(row) === row)
+    }
 }

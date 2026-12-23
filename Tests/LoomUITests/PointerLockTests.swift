@@ -233,6 +233,8 @@ final class PointerLockTests: XCTestCase {
         XCTAssertFalse(view.pointerLocked)
 
         try click(view)
+        view.pointerLockMonitor(try mouse(.leftMouseDown, view, CGPoint(x: 150, y: 120)))
+        XCTAssertTrue(view.pointerLocked)
         view.pointerLockMonitor(try mouse(.rightMouseDown, view, CGPoint(x: 150, y: 120)))
         XCTAssertFalse(view.pointerLocked)
 

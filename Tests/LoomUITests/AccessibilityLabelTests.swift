@@ -100,4 +100,74 @@ final class AccessibilityLabelTests: XCTestCase {
         XCTAssertEqual(row.accessibilityValue() as? String, "Done")
         XCTAssertNil(row.accessibilityChildren())
     }
+
+    private func elements(_ source: String) throws -> (LoomView, [LoomAccessibilityElement]) {
+        _ = NSApplication.shared
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 200)
+        let view = LoomView(document: try LoomCompiler.compile(source), frame: frame, trust: .app)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        addTeardownBlock { window.close() }
+        window.contentView = view
+        view.updateNow()
+        return (view, (view.accessibilityChildren() ?? []).compactMap { $0 as? LoomAccessibilityElement })
+    }
+
+    func testVoiceOverOffersTheSwipeActionsOfARow() throws {
+        for (row, names) in [("", ["Pin", "Mute", "Delete"]), (".onTap { }.accessibilityAction(\"Mute\") { log = log + [\"own\"] }", ["Pin", "Delete", "Mute"])] {
+            let (view, items) = try elements("""
+            state log = []
+            HStack { Text("Anna"); Spacer() }.fillWidth()\(row)
+                .reveal(leading: [["id": "pin", "title": "Pin"]], trailing: [["id": "mute", "title": "Mute"], ["id": "delete", "title": "Delete"]]) { log = log + [action] }
+            """)
+            let actions = items.first?.accessibilityCustomActions() ?? []
+            XCTAssertEqual(actions.map(\.name), names, row)
+            XCTAssertEqual(actions.first?.handler?(), true, row)
+            view.updateNow()
+            XCTAssertEqual(view.runtime.value(of: "log"), .list([.string("pin")]), row)
+        }
+    }
+
+    func testAViewWithOnlyALabelIsReadUnlessItHoldsReadableViews() throws {
+        let (_, items) = try elements("""
+        VStack(spacing: 12) {
+            ZStack(alignment: .leading) {
+                Rect().fill(.track).fillWidth().frame(height: 8)
+                Rect().fill(.accent).frame(width: "50%", height: 8)
+            }.fillWidth().accessibilityLabel("Progress").accessibilityValue("Step 2 of 4")
+            Rect().frame(width: 20, height: 20).onDrag { }.accessibilityLabel("Handle").accessibilityAction("Move up") { }
+            VStack { Text("Anna") }.accessibilityLabel("Contact")
+            VStack { TimePicker(time: ["hours": 9, "minutes": 30]) }.accessibilityLabel("Alarm")
+            \(String(repeating: "VStack { ", count: 30))Text("Deep")\(String(repeating: " }.accessibilityLabel(\"Group\")", count: 30))
+        }
+        """)
+        XCTAssertEqual(items.map { $0.accessibilityLabel() }, ["Progress", "Handle", "Anna", "Deep"])
+        XCTAssertEqual(items.first?.accessibilityValue() as? String, "Step 2 of 4")
+        XCTAssertEqual(items.dropFirst().first?.accessibilityCustomActions()?.map(\.name), ["Move up"])
+    }
+
+    func testAnExplicitValueOfATextAndAStepSliderIsRead() throws {
+        let (_, items) = try elements("""
+        state size = 1
+        VStack {
+            Text("5").accessibility("Unread", value: "5 messages")
+            Text("Agree").accessibility(role: "checkBox", value: true)
+            StepSlider(value: size, steps: ["S", "M"]).onChange { size = newValue }.accessibility("Size", value: "13 points")
+            Text("Plain")
+        }
+        """)
+        XCTAssertEqual(items.first?.accessibilityLabel(), "Unread")
+        XCTAssertEqual(items.first?.accessibilityValue() as? String, "5 messages")
+        XCTAssertEqual(items.dropFirst().first?.accessibilityValue() as? Int, 1)
+        XCTAssertEqual(items.dropFirst(2).first?.accessibilityValue() as? String, "13 points")
+        XCTAssertEqual(items.last?.accessibilityValue() as? String, "Plain")
+    }
+
+    func testASwitchWithATitleIsNamedByIt() throws {
+        let (_, items) = try elements("""
+        state on = true
+        VStack { Toggle("Wi-Fi", isOn: $on); Toggle("Wi-Fi", isOn: $on).accessibilityLabel("Wireless") }
+        """)
+        XCTAssertEqual(items.map { $0.accessibilityLabel() }, ["Wi-Fi", "Wireless"])
+    }
 }

@@ -243,6 +243,50 @@ final class ToggleLensTests: XCTestCase {
         }
     }
 
+    func testFlippingASwitchBackBeforeTheHostAnswersAsksForTheShownSide() throws {
+        let source = "state on = false\nstate asked = []\nVStack { Toggle(value: on).onChange { asked = asked + [newValue] } }"
+        for input in ["click", "drag", "space"] {
+            let (view, toggle, layer) = try hostedView(source)
+            view.activate(toggle, flipping: toggle)
+            XCTAssertTrue(layer.isOn, input)
+            switch input {
+            case "click":
+                view.mouseDown(with: mouse(.leftMouseDown, at: toggle, in: view))
+                view.mouseUp(with: mouse(.leftMouseUp, at: toggle, in: view))
+            case "drag":
+                view.mouseDown(with: mouse(.leftMouseDown, at: toggle, dx: 10, in: view))
+                view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, dx: -10, in: view))
+                view.mouseUp(with: mouse(.leftMouseUp, at: toggle, dx: -10, in: view))
+            default:
+                view.activate(toggle, flipping: toggle)
+            }
+            view.updateNow()
+            XCTAssertFalse(layer.isOn, input)
+            XCTAssertEqual(view.runtime.value(of: "asked"), .list([.bool(true), .bool(false)]), input)
+        }
+    }
+
+    func testADragThatEndsOnTheSideAlreadyAskedForRunsNothing() throws {
+        let source = "state on = false\nstate taps = 0\nVStack { Toggle(value: on).onTap { taps += 1 } }"
+        let (waiting, toggle, layer) = try hostedView(source)
+        waiting.activate(toggle, flipping: toggle)
+        waiting.mouseDown(with: mouse(.leftMouseDown, at: toggle, dx: 10, in: waiting))
+        waiting.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, dx: 14, in: waiting))
+        waiting.mouseUp(with: mouse(.leftMouseUp, at: toggle, dx: 14, in: waiting))
+        waiting.updateNow()
+        XCTAssertTrue(layer.isOn)
+        XCTAssertEqual(waiting.runtime.value(of: "taps"), .int(1))
+        let (answered, other, shown) = try hostedView(source)
+        answered.mouseDown(with: mouse(.leftMouseDown, at: other, dx: -10, in: answered))
+        answered.mouseDragged(with: mouse(.leftMouseDragged, at: other, dx: 10, in: answered))
+        answered.runtime.set("on", .bool(true))
+        answered.updateNow()
+        answered.mouseUp(with: mouse(.leftMouseUp, at: other, dx: 10, in: answered))
+        answered.updateNow()
+        XCTAssertTrue(shown.isOn)
+        XCTAssertEqual(answered.runtime.value(of: "taps"), .int(0))
+    }
+
     func testAClickOnASwitchWithItsOwnStateFlipsItOnce() throws {
         for body in ["Toggle(value: on).onTap { on = !on }", "Toggle(isOn: $on)", "HStack { Toggle(value: on) }.frame(width: 180, height: 44).onTap { on = !on }"] {
             let (view, toggle, layer) = try hostedView("state on = false\nVStack { \(body) }")

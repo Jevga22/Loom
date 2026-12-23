@@ -268,7 +268,7 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
     }
 
     override func resize(from oldSize: CGSize) {
-        center()
+        if style.anchor == nil { center() } else { refreshAnchor(settled: false) }
         if bounds.size != oldSize { onParentResize?(bounds.size) }
     }
 
@@ -591,9 +591,13 @@ public final class LoomModalView: LoomPresentationSlot, ModalStackMember {
         layer.add(animation, forKey: "backgroundColor")
     }
 
-    func refreshAnchor() {
-        guard isPresented, style.anchor != nil else { return }
-        resize(contentSize, animated: false)
+    func refreshAnchor(settled: Bool = true) {
+        guard isPresented, let anchor = style.anchor else { return }
+        if settled || anchor.frame(in: self, size: ModalContainerLayout.containerSize(contentSize, bordered: container.border != nil)) != nil {
+            resize(contentSize, animated: false)
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.refreshAnchor() }
+        }
     }
 
     public func setFooter(_ view: LoomView?, height: CGFloat = 0) {

@@ -16,7 +16,7 @@ extension LoomView {
     }
 
     func clearFocusOutsideSelection() {
-        if let focused, !LoomFocusTraversal.isSelected(focused) { focus(nil) }
+        if let focused, !LoomFocusTraversal.isVisible(focused, in: runtime, forTab: false) { focus(nil) }
     }
 
     public func absoluteFrame(_ e: Element) -> CGRect {

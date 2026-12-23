@@ -2765,7 +2765,7 @@ final class Renderer {
                 CATransaction.setAnimationDuration(animate ? s.animation : recolor?.duration ?? 0)
             }
             l.declaresMove = animate
-            let insetsLayer = e.kind == .divider || e.kind == .image || e.kind == .spinner || e.kind == .svg || e.kind == .media || e.kind == .segments
+            let insetsLayer = e.insetsLayer
             var box = insetsLayer ? frame.inset(by: s.padding) : frame
             if insetsLayer && !preservesFractionalFrame { box = snap(box) }
             if e.kind == .divider {

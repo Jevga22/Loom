@@ -53,10 +53,9 @@ extension LoomView {
     }
 
     func contextMenuElement(at point: CGPoint) -> Element? {
-        let explicitMenu: (Element) -> Bool = { $0.style.onMenu != nil }
-        guard let found = hitTextInteraction(at: point, matching: { explicitMenu($0) || (self.textMenu != nil && self.textMenuKind($0) != nil) },
-                                             whenOccluded: explicitMenu)?.0 else { return nil }
-        if found.style.onMenu != nil, found.style.yieldsToControls, controlAbove(found, at: point, scrollOnly: false) { return nil }
+        guard let found = hitTextInteraction(at: point, matching: { self.opensMenu($0) || (self.textMenu != nil && self.textMenuKind($0) != nil) },
+                                             whenOccluded: opensMenu)?.0 else { return nil }
+        if opensMenu(found), found.style.yieldsToControls, controlAbove(found, at: point, scrollOnly: false) { return nil }
         return found
     }
 
@@ -80,7 +79,7 @@ extension LoomView {
             return performTextAction("menu", hit)
         }
         guard let e = contextMenuElement(at: p) else { return false }
-        if e.style.onMenu != nil { return openMenu(e, event: event) }
+        if opensMenu(e) { return openMenu(e, event: event) }
         if openTextMenu(e, event: event, at: p) { return true }
         guard let target = menuTarget(e) else { return false }
         return openMenu(target, event: event)

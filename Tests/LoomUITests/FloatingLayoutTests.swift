@@ -326,4 +326,31 @@ final class FloatingLayoutTests: XCTestCase {
         XCTAssertTrue(modal.routeKey(53))
         XCTAssertTrue(modal.isClosing)
     }
+
+    func testAPopoverStaysAtItsAnchorWhenTheWindowIsResizedInOneStep() throws {
+        for fillsWindow in [true, false] {
+            for width in [160, 600] as [CGFloat] {
+                let source = try page("""
+                HStack { Spacer(); Rect().frame(width: 40, height: 20).id("target") }.fillWidth()
+                """)
+                let window = host(source)
+                if !fillsWindow {
+                    let root = NSView(frame: source.bounds)
+                    window.contentView = root
+                    source.autoresizingMask = [.width, .height]
+                    root.addSubview(source)
+                    source.updateNow()
+                }
+                let modal = try XCTUnwrap(source.presentPopover(try page(), at: "target", size: CGSize(width: 80, height: 40), transient: false, animated: false))
+                defer { modal.close(.noneDelayed(0)) }
+                window.setContentSize(NSSize(width: width, height: 240))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                XCTAssertTrue(modal.isPresented, "fills the window \(fillsWindow), width \(width)")
+                XCTAssertEqual(modal.containerFrame.maxX, width, "fills the window \(fillsWindow)")
+                source.setFrameOrigin(NSPoint(x: 2000, y: 0))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                XCTAssertFalse(modal.isPresented, "the anchor left the window")
+            }
+        }
+    }
 }

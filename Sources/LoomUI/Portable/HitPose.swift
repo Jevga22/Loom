@@ -8,6 +8,16 @@ extension CGRect {
     }
 }
 
+extension Element {
+    var insetsLayer: Bool {
+        switch kind {
+        case .divider, .image, .spinner, .svg, .media, .segments, .toggle, .progress, .colorPicker: return true
+        case .slider: return !style.vertical && (style.lineWidth == nil || style.linear == .null)
+        default: return false
+        }
+    }
+}
+
 protocol LoomHitPoseHost: AnyObject {
     static func localPose(_ e: Element) -> LoomTransform3D?
 }
@@ -24,11 +34,7 @@ extension LoomHitPoseHost {
     }
 
     static func poseCenter(_ e: Element) -> CGPoint {
-        var box = e.frame
-        switch e.kind {
-        case .divider, .image, .spinner, .svg, .media, .segments: box = box.inset(by: e.style.padding)
-        default: break
-        }
+        let box = e.insetsLayer && !e.style.flipsForRightToLeft ? e.frame.inset(by: e.style.padding) : e.frame
         let anchor = e.style.transformAnchor
         return CGPoint(x: box.minX + box.width * anchor.x, y: box.minY + box.height * anchor.y)
     }

@@ -174,6 +174,23 @@ final class KeyRoutingTests: XCTestCase {
         view.updateNow()
         XCTAssertEqual(slot(view, "log"), .list([.string("dismiss"), .string("return"), .string("next")]))
     }
+
+    func testHidingTheFocusedButtonReleasesFocus() throws {
+        for hidden in ["Button(\"Send\") { sent += 1; done = true }.hidden(done)", "HStack { Button(\"Send\") { sent += 1; done = true } }.hidden(done)"] {
+            let view = try make("""
+            state sent = 0
+            state done = false
+            VStack { \(hidden); Button("Next") { } }
+            """)
+            XCTAssertTrue(view.automationKey("tab"))
+            XCTAssertTrue(view.automationKey("space"))
+            view.updateNow()
+            XCTAssertNil(view.focused, hidden)
+            XCTAssertTrue(view.automationKey("space"))
+            view.updateNow()
+            XCTAssertEqual(slot(view, "sent"), .int(1), hidden)
+        }
+    }
 }
 
 final class ShortcutKeyRoutingTests: XCTestCase {

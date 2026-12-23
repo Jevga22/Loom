@@ -401,7 +401,8 @@ final class SegmentsLayer: LoomLayer {
         let nextTitles = box?.key.titles ?? options.map(\.title)
         let optionIcons = box?.key.icons ?? options.map(\.icons)
         let nextIcons = optionIcons.contains { !$0.isEmpty } ? optionIcons : []
-        let index = s.overlapping ? LoomSegmentSelection.exactIndex(of: s.value, count: nextTitles.count)
+        let allowsNoSelection = s.overlapping || s.value == -1
+        let index = allowsNoSelection ? LoomSegmentSelection.exactIndex(of: s.value, count: nextTitles.count)
             : LoomSegmentSelection.nearestIndex(of: s.value, count: nextTitles.count)
         dark = LoomSurfaceValues.field(s.backdrop, "appearance")?.text == "dark"
         let tinted = LoomSegmentsGeometry.isTinted(s.backdrop)
@@ -486,7 +487,7 @@ final class SegmentsLayer: LoomLayer {
         }
         let disabledOpacity = s.disabled ? Float(0.45 * s.opacity) : Float(s.opacity)
         if opacity != disabledOpacity { opacity = disabledOpacity }
-        perform(state.apply(index: index, position: s.position, count: titles.count, resets: s.overlapping && (optionsChanged || layoutChanged)))
+        perform(state.apply(index: index, position: s.position, count: titles.count, resets: s.overlapping && (optionsChanged || layoutChanged), clears: allowsNoSelection))
     }
 
     private func perform(_ change: LoomSegmentsState.Change) {

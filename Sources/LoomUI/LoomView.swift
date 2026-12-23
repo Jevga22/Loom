@@ -1754,7 +1754,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     public override func setFrameOrigin(_ newOrigin: NSPoint) {
         super.setFrameOrigin(newOrigin)
-        anchoredPopover?.refreshAnchor()
+        anchoredPopover?.refreshAnchor(settled: false)
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
@@ -2280,7 +2280,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         committed = true
         if first, scheduled { scheduleFlush() }
         guard finishLazyRowRemovals(removed) else { return }
-        anchoredPopover?.refreshAnchor()
+        anchoredPopover?.refreshAnchor(settled: !contentResized)
         onUpdate?(metrics)
         checkLoadMore()
     }
@@ -3705,6 +3705,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         weak var element: Element?
         let start: CGPoint
         let initial: Bool
+        let asked: Bool?
         var dragged = false
     }
 
@@ -3712,7 +3713,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         guard let (t, _) = hit(runtime.root, p, { $0.kind == .toggle && !$0.style.disabled }), let l = t.renderObject as? ToggleLayer else { return }
         l.setLifted(true)
         liftedToggle = l
-        toggleDrag = ToggleDrag(element: t, start: p, initial: l.isOn)
+        toggleDrag = ToggleDrag(element: t, start: p, initial: l.isOn, asked: l.isOn == (t.style.value != 0) ? nil : l.isOn)
         installToggleEscape()
     }
 
@@ -3950,7 +3951,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         pointer = p
         let windowPress = windowPointerPress
         let item = DispatchWorkItem { [weak self, weak e, weak windowPress] in
-            guard let self, let e, self.pressed === e, let action = e.style.onLongPress,
+            guard let self, let e, self.pressed === e, let action = e.style.onLongPress, !e.style.disabled, !self.isBusy(e),
                   let windowPress, self.windowPointerPress === windowPress, !windowPress.hasDragged else { return }
             if windowPress.checksWindowHit {
                 guard let hit = self.windowPointerHit(e, in: windowPress) else { return }
@@ -4049,10 +4050,12 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     private var toggleEscape: Any?
     private var toggleResign: [NSObjectProtocol] = []
 
+    func opensMenu(_ e: Element) -> Bool { e.style.onMenu != nil && !e.style.disabled }
+
     func menuTarget(_ e: Element) -> Element? {
         var p: Element? = e
         while let x = p {
-            if x.style.onMenu != nil { return x }
+            if opensMenu(x) { return x }
             p = x.parent
         }
         return nil
@@ -4253,6 +4256,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         takeFocus(at: p)
         if e.kind == .slider {
+            let local = sliderLocal(e, p) ?? local
             sliderScrub = nil
             if e.style.knob != nil, e.style.lineWidth == nil, !e.style.vertical {
                 if event.clickCount == 2 {
@@ -4548,6 +4552,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         dragging = nil
         sliderTrack = nil
         let toggleDragged = toggleDrag?.dragged == true ? liftedToggle : nil
+        let askedSide = toggleDrag?.asked
         let draggedToggle = toggleDragged == nil ? nil : toggleDrag?.element
         let clickedToggle = toggleDragged == nil ? toggleDrag?.element : nil
         dropToggle()
@@ -4607,8 +4612,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         guard activatesOnRelease else { return }
         let disabledButton = e.kind == .button && e.style.disabled
         if let l = toggleDragged, let t = draggedToggle, t.renderObject === l, e === t || t.isDescendant(of: e) {
-            if !disabledButton, l.isOn != (t.style.value != 0) {
-                activate(e, directInput: true)
+            if !disabledButton, l.isOn != askedSide ?? (t.style.value != 0) {
+                activate(e, directInput: true, turning: l.isOn)
                 updateNow()
             }
             if e.style.disabled || t.style.disabled || t.style.controlled, l.isOn != (t.style.value != 0) { l.move(to: t.style.value != 0, animated: true) }
@@ -4644,7 +4649,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             return
         }
         let before = l.isOn
-        activate(e, directInput: directInput, at: local)
+        activate(e, directInput: directInput, at: local, turning: !before)
         updateNow()
         if t.renderObject === l, l.isOn == before { l.move(to: !before, animated: true) }
     }
@@ -4675,11 +4680,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         return (e.renderObject as? SegmentsLayer)?.slotFrames ?? []
     }
 
-    func activate(_ e: Element, directInput: Bool = false, action: Int32? = nil, at local: CGPoint? = nil) {
+    func activate(_ e: Element, directInput: Bool = false, action: Int32? = nil, at local: CGPoint? = nil, turning side: Bool? = nil) {
         if e.kind == .button && e.style.disabled || runtime.hasBusy && e.isInBusySubtree { return }
         activeElement = e
         if e.kind == .toggle, !e.style.disabled {
-            let newValue = Value.bool(e.style.value == 0)
+            let newValue = Value.bool(side ?? (e.style.value == 0))
             if e.style.binding != nil {
                 runtime.writeBinding(e, newValue)
             } else if action == nil, let a = e.style.onChange {
@@ -4713,11 +4718,15 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
     }
 
+    private func sliderLocal(_ e: Element, _ p: CGPoint) -> CGPoint? {
+        e.insetsLayer ? (e.renderObject as? BarLayer)?.convert(projectedPoint(fromView: p), from: content) : nil
+    }
+
     private func scrubValue(_ e: Element, _ local: CGPoint) -> Double {
         let fraction: Double
         if let l = e.renderObject as? BarLayer, let bar = l.linear {
             fraction = bar.scrubFraction(atX: local.x, bounds: l.bounds, scale: l.contentsScale)
-        } else if let l = e.renderObject as? BarLayer, l.knobSize != nil {
+        } else if let l = e.renderObject as? BarLayer {
             fraction = Double(Float(l.knobFraction(atX: local.x)))
         } else {
             fraction = Double(Float(max(0, min(1, local.x / max(1, e.frame.width)))))
@@ -4732,8 +4741,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             scrubHoverValue = nil
             scrub(old, "hover", nil)
         }
-        guard let (e, local) = target else { return }
-        let v = scrubValue(e, local)
+        guard let p, let (e, local) = target else { return }
+        let v = scrubValue(e, sliderLocal(e, p) ?? local)
         if scrubHover === e, scrubHoverValue == v { return }
         scrubHover = e
         scrubHoverValue = v
@@ -4762,7 +4771,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             setSlider(e, e.style.minValue + Double(l.knobFraction(atX: local.x)) * (e.style.maxValue - e.style.minValue))
             return
         }
-        let w = max(1, e.frame.width)
+        let w = max(1, (e.renderObject as? CALayer)?.bounds.width ?? e.frame.width)
         var f = Double(max(0, min(1, local.x / w)))
         if e.style.lineWidth != nil { f = Double(Float(f)) }
         setSlider(e, e.style.minValue + f * (e.style.maxValue - e.style.minValue))

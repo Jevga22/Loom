@@ -153,4 +153,32 @@ final class SegmentsWidthTests: XCTestCase {
         view.updateNow()
         XCTAssertTrue(view.automationSelect(try XCTUnwrap(view.element(id: "plain")), index: 0))
     }
+
+    func testANegativeSelectionShowsNoPillAndEverySegmentCanBePicked() throws {
+        let source = """
+        state tab = -1
+        VStack { Segments(titles: ["All", "Missed", "Out"], selected: tab).onChange { tab = newValue }.id("tabs") }
+        """
+        let view = LoomView(document: try LoomCompiler.compile(source), frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+        view.updateNow()
+        let segments = try XCTUnwrap(view.element(id: "tabs")?.renderObject as? SegmentsLayer)
+        XCTAssertNil(segments.selectedIndex)
+        XCTAssertTrue(segments.selectionLayer.isHidden)
+        let first = CGPoint(x: segments.slotFrames[0].midX, y: 20)
+        segments.press(at: first)
+        XCTAssertNil(segments.release(at: CGPoint(x: first.x, y: 90)))
+        XCTAssertTrue(segments.selectionLayer.isHidden)
+        segments.press(at: first)
+        let pick = try XCTUnwrap(segments.release(at: first))
+        XCTAssertEqual(pick.index, 0)
+        XCTAssertTrue(pick.changed)
+        view.runtime.set("tab", .int(2))
+        view.updateNow()
+        XCTAssertEqual(segments.selectedIndex, 2)
+        XCTAssertFalse(segments.selectionLayer.isHidden)
+        view.runtime.set("tab", .int(-1))
+        view.updateNow()
+        XCTAssertNil(segments.selectedIndex)
+        XCTAssertTrue(segments.selectionLayer.isHidden)
+    }
 }

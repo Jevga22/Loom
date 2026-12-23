@@ -85,7 +85,20 @@ final class GlassSegmentsStateTests: XCTestCase {
 
         var empty = self.state()
         _ = empty.press(at: CGPoint(x: 250, y: 20))
-        XCTAssertEqual(empty.release(at: CGPoint(x: 250, y: 90)).change, .layout(.spring(0.4)))
+        XCTAssertEqual(empty.release(at: CGPoint(x: 250, y: 90)).change, .layout(.immediate))
+        XCTAssertNil(empty.position)
+    }
+
+    func testARequestedEmptySelectionHidesThePill() {
+        var state = state()
+        _ = state.apply(index: 1, position: nil, count: 3, resets: false)
+        _ = state.apply(index: nil, position: nil, count: 3, resets: false)
+        XCTAssertEqual(state.selectedIndex, 1)
+        XCTAssertEqual(state.apply(index: nil, position: nil, count: 3, resets: false, clears: true), .layout(.immediate))
+        XCTAssertNil(state.selectedIndex)
+        XCTAssertNil(state.position)
+        _ = state.press(at: CGPoint(x: 20, y: 20))
+        XCTAssertEqual(state.release(at: CGPoint(x: 20, y: 20)).pick, LoomSegmentsState.Pick(index: 0, changed: true))
     }
 
     func testWideStripScrollsInsteadOfMovingThePill() {
