@@ -1,4 +1,5 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
+import AppKit
 import LoomCore
 
 final class GPUIGlyph {
@@ -49,7 +50,7 @@ final class GPUIGlyph {
         self.pixels = pixels
     }
 
-    convenience init?(_ glyph: CGGlyph, box: CGRect, font: GPUIRasterFont, scale: CGFloat, origin: CGPoint, ink: CGColor, smooth: Bool, colored: Bool) {
+    convenience init?(_ glyph: CGGlyph, box: CGRect, font: CTFont, scale: CGFloat, origin: CGPoint, ink: CGColor, smooth: Bool, colored: Bool) {
         guard !box.isEmpty, !box.isInfinite, max(box.width, box.height) * scale <= CGFloat(GPUIText.maximumGlyph) else { return nil }
         let pad = 3
         let left = Int((box.minX * scale + origin.x).rounded(.down)) - pad, bottom = Int((box.minY * scale + origin.y).rounded(.down)) - pad
@@ -60,11 +61,13 @@ final class GPUIGlyph {
             TextBox.configureGlyphDrawing(in: context, smooth: smooth)
             context.textPosition = CGPoint(x: (CGFloat(-left) + origin.x) / scale, y: (CGFloat(tall + bottom) - origin.y) / scale)
             context.setFillColor(ink)
-            font.draw(glyph, in: context)
+            var glyph = glyph
+            var origin = CGPoint.zero
+            CTFontDrawGlyphs(font, &glyph, &origin, 1, context)
         }
     }
 
-    convenience init?(run glyphs: [CGGlyph], positions: [CGPoint], font: GPUIRasterFont, at origin: CGPoint, covering spots: ArraySlice<GPUIText.Spot>, scale: CGFloat, ink: CGColor, smooth: Bool) {
+    convenience init?(run glyphs: [CGGlyph], positions: [CGPoint], font: CTFont, at origin: CGPoint, covering spots: ArraySlice<GPUIText.Spot>, scale: CGFloat, ink: CGColor, smooth: Bool) {
         let left = spots.map(\.x).min() ?? 0, top = spots.map(\.y).min() ?? 0
         let right = spots.map { $0.x + $0.glyph.width }.max() ?? 0, bottom = spots.map { $0.y + $0.glyph.height }.max() ?? 0
         guard let first = spots.first else { return nil }
@@ -74,7 +77,7 @@ final class GPUIGlyph {
             TextBox.configureGlyphDrawing(in: context, smooth: smooth)
             context.textPosition = origin
             context.setFillColor(ink)
-            font.draw(glyphs, positions: positions, in: context)
+            CTFontDrawGlyphs(font, glyphs, positions, glyphs.count, context)
         }
     }
 
@@ -138,13 +141,13 @@ struct GPUIFigureKey: Hashable {
 
 final class GPUIGlyphFace {
     struct Key: Hashable {
-        let font: GPUIRasterFont.Identity
+        let font: NSFont
         let scale: CGFloat
         let ink: UInt32
     }
 
     let steps: CGFloat
-    private let font: GPUIRasterFont
+    private let font: CTFont
     private let scale: CGFloat
     let ink: CGColor
     let smooth: Bool
@@ -154,18 +157,18 @@ final class GPUIGlyphFace {
     private static var drawn = 0
     static let limit = 8192
 
-    private init(_ font: GPUIRasterFont, scale: CGFloat, ink: CGColor?) {
+    private init(_ font: CTFont, scale: CGFloat, ink: CGColor?) {
         self.font = font
         self.scale = scale
         self.ink = ink ?? CGColor.loomSRGB(red: 1, green: 1, blue: 1, alpha: 1)
         smooth = ink != nil
-        colored = font.hasColorGlyphs
-        let size = font.size * scale
+        colored = CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
+        let size = CTFontGetSize(font) * scale
         steps = min(5, (100 / 3 / max(1, size)).rounded(.down) + 1)
     }
 
-    static func face(_ font: GPUIRasterFont, scale: CGFloat, color: UInt32, smooth: Bool) -> GPUIGlyphFace {
-        let key = Key(font: font.identity, scale: scale, ink: smooth ? color | 0xFF : 0)
+    static func face(_ font: CTFont, scale: CGFloat, color: UInt32, smooth: Bool) -> GPUIGlyphFace {
+        let key = Key(font: font as NSFont, scale: scale, ink: smooth ? color | 0xFF : 0)
         if let face = faces[key] { return face }
         let face = GPUIGlyphFace(font, scale: scale, ink: smooth ? GPUIColor.unpacked(key.ink) : nil)
         if drawn > limit {
@@ -177,12 +180,14 @@ final class GPUIGlyphFace {
     }
 
     func spot(_ glyph: CGGlyph, x: CGFloat, y: CGFloat, height: Int, color: UInt32) -> GPUIText.Spot? {
+        var glyph = glyph
         guard !colored else {
             let up = ((CGFloat(height) - y) * Self.rows).rounded() / Self.rows
             let row = up.rounded(.down)
             let key = UInt32(glyph) | UInt32((up - row) * Self.rows) << 16
             guard let known = glyphs[key] ?? make(glyph, key: key, rise: up - row) else { return nil }
-            let box = font.bounds(of: glyph)
+            var box = CGRect.zero
+            CTFontGetBoundingRectsForGlyphs(font, .horizontal, &glyph, &box, 1)
             let column = Int((x + box.minX * scale + 0.5).rounded(.down))
             return GPUIText.Spot(glyph: known, x: column + known.left, y: height - Int(row) + known.top, color: color)
         }
@@ -204,7 +209,9 @@ final class GPUIGlyphFace {
     }
 
     private func make(_ glyph: CGGlyph, key: UInt32, fraction: CGFloat = 0, rise: CGFloat = 0) -> GPUIGlyph? {
-        let box = font.bounds(of: glyph)
+        var glyph = glyph
+        var box = CGRect.zero
+        CTFontGetBoundingRectsForGlyphs(font, .horizontal, &glyph, &box, 1)
         let origin = CGPoint(x: colored ? -box.minX * scale : fraction, y: rise)
         let made = GPUIGlyph(glyph, box: box, font: font, scale: scale, origin: origin, ink: ink, smooth: smooth, colored: colored)
         glyphs[key] = .some(made)
@@ -256,6 +263,7 @@ final class GPUIText: GPUIDrawing {
     #endif
     private static var serial: UInt64 = 0
     private(set) static var refused: [Refusal: Int] = [:]
+    private static let plainAttributes = [NSAttributedString.Key.underlineStyle, .strokeWidth, .backgroundColor, .baselineOffset, .superscript].map { $0.rawValue as NSString }
 
     let width: Int
     let height: Int
@@ -467,6 +475,8 @@ final class GPUIText: GPUIDrawing {
                               into spots: inout [Spot], placement: LinePlacement? = nil, reusing previous: GPUIText? = nil) -> Refusal? {
         let smooth = box.smoothFonts(at: scale)
         let base = GPUIColor.packed(color)
+        let fontKey = kCTFontAttributeName as NSString, delegateKey = kCTRunDelegateAttributeName as NSString
+        let contextKey = kCTForegroundColorFromContextAttributeName as NSString
         for (figure, tint) in box.backgroundFigures() {
             guard let spot = GPUIFigureKey.spot(figure, at: CGPoint(x: left, y: top), in: CGSize(width: width, height: height), scale: scale, color: GPUIColor.packed(tint)) else { return .background }
             spots.append(spot)
@@ -476,16 +486,19 @@ final class GPUIText: GPUIDrawing {
         var positions: [CGPoint] = []
         for index in reused ..< min(box.lines.count, box.origins.count) {
             let line = box.lines[index], origin = box.origins[index]
-            for run in GPUIGlyphRun.runs(in: line) {
-                let count = run.count
-                if run.hasDelegate { continue }
-                if run.hasUnsupportedAttributes { return .attribute }
-                guard let font = run.font else { return .attribute }
-                guard run.hasIdentityMatrix else { return .matrix }
+            for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
+                let count = CTRunGetGlyphCount(run)
+                guard count > 0 else { continue }
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                if attributes[delegateKey] != nil { continue }
+                if plainAttributes.contains(where: { attributes[$0] != nil }) { return .attribute }
+                guard let value = attributes[fontKey], CFGetTypeID(value as CFTypeRef) == CTFontGetTypeID() else { return .attribute }
+                let font = value as! CTFont
+                guard CTRunGetTextMatrix(run).isIdentity else { return .matrix }
                 let ink: UInt32
-                if box.inkColors == nil, run.usesContextColor {
+                if box.inkColors == nil, (attributes[contextKey] as? Bool) == true {
                     ink = base
-                } else if let own = box.runInk(run.attributes) {
+                } else if let own = box.runInk(attributes) {
                     ink = GPUIColor.packed(own)
                 } else {
                     ink = box.inkColors == nil ? 0xFF : base
@@ -495,9 +508,10 @@ final class GPUIText: GPUIDrawing {
                     glyphs = [CGGlyph](repeating: 0, count: count)
                     positions = [CGPoint](repeating: .zero, count: count)
                 }
-                run.copy(glyphs: &glyphs, positions: &positions)
+                CTRunGetGlyphs(run, CFRange(location: 0, length: count), &glyphs)
+                CTRunGetPositions(run, CFRange(location: 0, length: count), &positions)
                 let face = GPUIGlyphFace.face(font, scale: scale, color: ink, smooth: smooth)
-                if font.size * scale > CGFloat(maximumGlyph) / 2 { return .size }
+                if CTFontGetSize(font) * scale > CGFloat(maximumGlyph) / 2 { return .size }
                 let first = spots.count
                 var indices: [Int] = []
                 for index in 0 ..< count {
