@@ -6,10 +6,7 @@ extension LoomLayerScrollMotion {
         if let now = glide.now { return now() }
         let now = LoomHostClock.now
         guard let clock = view?.frameClock, clock.frameTarget > 0 else { return now }
-        let period = clock.framePeriod > 0 ? clock.framePeriod : 1.0 / 60
-        var t = clock.frameTarget
-        if t < now { t += ceil((now - t) / period) * period }
-        return t
+        return LoomScrollGlideTimingPlan.advancedFrameTarget(target: clock.frameTarget, now: now, period: clock.framePeriod)
     }
 
     func reportGlidePath(of layer: ScrollLayer, _ e: Element) {
@@ -21,16 +18,20 @@ extension LoomLayerScrollMotion {
     }
 
     func blendPacedStep(_ e: Element, from before: CGFloat, by dy: CGFloat?) {
-        guard !glide.owned, let view, let clock = view.frameClock, clock.rateDivisor > 1, clock.framePeriod > 0,
-              let layer = e.renderObject as? ScrollLayer, layer.glideTrack == nil, e.overscrollY == 0 else { return }
+        guard let view, let clock = view.frameClock, let layer = e.renderObject as? ScrollLayer,
+              LoomScrollGlideTimingPlan.shouldBlendPacedStep(
+                glideOwned: glide.owned,
+                rateDivisor: clock.rateDivisor,
+                framePeriod: clock.framePeriod,
+                hasGlideTrack: layer.glideTrack != nil,
+                overscrollY: e.overscrollY
+              ) else { return }
         let moved = e.scrollOffset.y - before
-        guard abs(moved) > 0.5, dy.map({ abs(moved - $0) < 0.5 }) ?? true else { return }
-        let native = clock.framePeriod / Double(clock.rateDivisor)
+        guard LoomScrollGlideTimingPlan.matchesPacedDelta(moved: moved, requested: dy) else { return }
         let now = LoomHostClock.now
-        var target = clock.frameTarget
-        if target < now { target += ceil((now - target) / clock.framePeriod) * clock.framePeriod }
+        let target = LoomScrollGlideTimingPlan.advancedFrameTarget(target: clock.frameTarget, now: now, period: clock.framePeriod)
         reportGlidePath(of: layer, e)
-        layer.blendTracking(by: moved, from: max(target - native, now), duration: clock.framePeriod)
+        layer.blendTracking(by: moved, from: LoomScrollGlideTimingPlan.pacedBlendStart(target: target, framePeriod: clock.framePeriod, rateDivisor: clock.rateDivisor, now: now), duration: clock.framePeriod)
     }
 
     func glidePlan(_ e: Element, _ layer: ScrollLayer, at t: TimeInterval, from y: CGFloat, velocity v: CGFloat) -> LoomGlidePlan {
@@ -68,7 +69,8 @@ extension LoomLayerScrollMotion {
             stopGlide(touching: false, reason: "edge-moved-during-impact")
             return true
         }
-        if let until = glide.projectedUntil, layer.glideTrack != nil, t + LoomLayerScrolling.projectionInterval * glide.reachFraction / 2 >= until {
+        if let until = glide.projectedUntil, layer.glideTrack != nil,
+           LoomScrollGlideTimingPlan.shouldRefreshLookahead(now: t, projectionInterval: LoomLayerScrolling.projectionInterval, reachFraction: glide.reachFraction, projectedUntil: until) {
             glide.issued = false
             glide.reason = "lookahead"
         }
@@ -146,8 +148,13 @@ extension LoomLayerScrollMotion {
     private func updateLookahead(_ layer: ScrollLayer, _ plan: LoomGlidePlan, at t: TimeInterval, model y: CGFloat) {
         let interval = LoomLayerScrolling.projectionInterval * glide.reachFraction
         let travel = abs(plan.offset(at: t + interval) - y)
-        let reach = min(max(travel, plan.speed(at: t) * interval), abs(plan.rest - y))
-        layer.glideReach = reach > 1 ? reach * (plan.rest >= y ? 1 : -1) : 0
+        layer.glideReach = LoomScrollGlideTimingPlan.lookaheadReach(
+            travel: travel,
+            speed: plan.speed(at: t),
+            interval: interval,
+            remainingDistance: abs(plan.rest - y),
+            forward: plan.rest >= y
+        )
         let now = min(t, glide.now?() ?? LoomHostClock.now)
         layer.glideBehind = plan.offset(at: now) - y
     }
@@ -156,7 +163,7 @@ extension LoomLayerScrollMotion {
         guard glide.owned, glide.element === e, !glide.settingModel else { return }
         let moved = delta ?? (e.scrollOffset.y - glide.lastModel)
         let maxY = e.maxScrollOffset
-        guard abs(moved) > 0.000001 || maxY != glide.lastMaxY else { return }
+        guard LoomScrollGlideTimingPlan.needsRebase(delta: moved, maxY: maxY, lastMaxY: glide.lastMaxY) else { return }
         glide.base += moved
         glide.lastModel = e.scrollOffset.y
         glide.lastMaxY = maxY
@@ -168,20 +175,28 @@ extension LoomLayerScrollMotion {
             layer.glideTrack?.translation += moved
             layer.glideTrack?.position -= moved
             let now = glide.now?() ?? LoomHostClock.now
-            let bounceMoved = (shifted.bounceTime == nil) != (plan.bounceTime == nil) || abs((shifted.bounceTime ?? 0) - (plan.bounceTime ?? 0)) > 1e-9
-            if bounceMoved || abs(shifted.rest - (plan.rest + moved)) > 0.001 {
-                if plan.isBouncing(at: now) {
-                    glide.releaseAfterImpact = true
-                } else if let hit = shifted.bounceTime, hit < (plan.bounceTime ?? .infinity) {
-                    glide.reason = "edge"
-                    issueGlide(shifted, on: e, layer, at: now)
-                } else {
-                    glide.reason = "edge"
-                    glide.issued = false
-                }
-            } else if !glide.projectsLazyRows, moved != moved.rounded(), !plan.isBouncing(at: now) {
+            switch LoomScrollGlideTimingPlan.rebaseAction(
+                oldBounceTime: plan.bounceTime,
+                newBounceTime: shifted.bounceTime,
+                oldRest: plan.rest,
+                newRest: shifted.rest,
+                moved: moved,
+                isBouncing: plan.isBouncing(at: now),
+                projectsLazyRows: glide.projectsLazyRows
+            ) {
+            case .releaseAfterImpact:
+                glide.releaseAfterImpact = true
+            case .reissueAtEdge:
+                glide.reason = "edge"
+                issueGlide(shifted, on: e, layer, at: now)
+            case .invalidateEdge:
+                glide.reason = "edge"
+                glide.issued = false
+            case .invalidateRebase:
                 glide.reason = "rebase"
                 glide.issued = false
+            case .none:
+                break
             }
         }
     }

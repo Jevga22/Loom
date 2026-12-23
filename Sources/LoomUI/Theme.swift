@@ -192,43 +192,17 @@ public struct LoomTheme {
     }
 
     static func identity(_ colors: [String: CGColor], _ fonts: [String: (CGFloat, String)], _ nativeFonts: [String: LoomFont], _ dark: Bool, _ filter: LoomColorFilter?, _ family: LoomFontFamily?) -> Int {
-        var colorHash = 0
-        for (k, c) in colors {
-            var h = Hasher()
-            h.combine(k)
-            h.combine(c.numberOfComponents)
-            if let comps = c.components { for v in comps { h.combine(v) } }
-            colorHash = colorHash &+ h.finalize()
-        }
-        var fontHash = 0
-        for (k, f) in fonts {
-            var h = Hasher()
-            h.combine(k)
-            h.combine(f.0)
-            h.combine(f.1)
-            fontHash = fontHash &+ h.finalize()
-        }
-        var h = Hasher()
-        h.combine(colorHash)
-        h.combine(fontHash)
-        h.combine(nativeFonts)
-        h.combine(dark)
-        h.combine(filter)
-        h.combine(family)
-        return h.finalize()
+        LoomThemeIdentity.hash(colors: colors, fontSizes: fonts, nativeFonts: nativeFonts, isDark: dark, filter: filter, family: family) { ($0.numberOfComponents, $0.components ?? []) }
     }
 
-    public func samePalette(_ other: LoomTheme) -> Bool {
-        identity == other.identity && colorFilter == other.colorFilter && symbolsOnly == other.symbolsOnly && isDark == other.isDark && imageScale == other.imageScale && icons === other.icons
-            && compactSegmentStyle == other.compactSegmentStyle && colors == other.colors && sameFonts(other)
-    }
+    public func samePalette(_ other: LoomTheme) -> Bool { looksLike(other) }
 
     func resolvedImageScale(fallback: CGFloat) -> CGFloat {
         max(1, imageScale ?? fallback)
     }
 
     public func sameFonts(_ other: LoomTheme) -> Bool {
-        nativeFonts == other.nativeFonts && fontFamily == other.fontFamily && fontSizes.count == other.fontSizes.count && fontSizes.allSatisfy { k, v in other.fontSizes[k].map { $0.0 == v.0 && $0.1 == v.1 } ?? false }
+        nativeFonts == other.nativeFonts && fontFamily == other.fontFamily && LoomThemeIdentity.sameSizes(fontSizes, other.fontSizes)
     }
 
     public static func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
@@ -468,6 +442,8 @@ final class ContextEnvironment: LoomEnvironment, LoomTextFontProvider, LoomSpanT
         return detached.spanSize(spans, style: style, maxWidth: maxWidth, lineLimit: lineLimit)
     }
 }
+
+extension LoomTheme: LoomThemePalette {}
 
 public final class LoomThemeStyle {
     private typealias Plan = LoomThemeStylePlan<CGColor, LoomFont, LoomFontFamily>

@@ -338,11 +338,11 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         block(Key(spans: [Span(text: text.isEmpty ? "\u{200b}" : text, face: face, ink: ink)], width: width, limit: 1))
     }
 
-    func content(_ e: Element, drawing: Bool = false) -> Content {
+    func content(_ e: Element, drawing: Bool = false, ink: Ink? = nil) -> Content {
         let s = e.style
         var spec = e.effectiveFont
         if !s.counter.isEmpty, spec.monospaced != true { spec.digits = true }
-        let base = palette.ink(e.effectiveForeground, "text")
+        let base = ink ?? palette.ink(e.effectiveForeground, "text")
         var flags: UInt32 = 0
         if s.underline { flags |= 2 }
         if s.strikethrough { flags |= 4 }

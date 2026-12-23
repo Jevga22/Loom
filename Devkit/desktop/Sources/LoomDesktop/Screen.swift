@@ -591,6 +591,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         painter.hovered = top?.element
         if let top, [.chart, .pieChart].contains(top.element.kind) { painter.chartPointer = top.local }
         let found = hoverHit.flatMap { !isBusy($0.element) ? $0 : nil }
+        hoverLooks(at: p)
         hoverHandler.update(found, cause: cause, leavingAt: { old in
             guard let point = p ?? leavingAt, LoomLazyAnchor.isAttached(old, in: runtime) else { return nil }
             return window(old).inverse?.apply(point)
@@ -770,6 +771,22 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             painter.leftPress = hit(p) { $0 === e } == nil ? e : nil
         }
         hover(p, cause: .move)
+    }
+
+    var highlighted: Element? { painter.hoverColored }
+
+    private func hoverLooks(at p: CGPoint?) {
+        var colored: Element?, content: Element?
+        if let p, painter.hoverColors || painter.stateContent {
+            _ = hit(runtime.root, p) { e, _ in
+                guard !e.style.disabled else { return false }
+                if colored == nil, painter.hoverColors, e.style.hoverColor != nil { colored = e }
+                if content == nil, painter.stateContent, painter.changesContent(e) { content = e }
+                return (colored != nil || !painter.hoverColors) && (content != nil || !painter.stateContent)
+            }
+        }
+        painter.hoverColored = colored.flatMap { isBusy($0) ? nil : $0 }
+        painter.hoverContent = content.flatMap { isBusy($0) ? nil : $0 }
     }
 
     var reorder: Reorder? { painter.reorder }

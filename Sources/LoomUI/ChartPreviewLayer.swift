@@ -118,8 +118,6 @@ final class ChartPreviewLayer: LoomLayer {
 
         let pr = previewRect()
         clipLayer.frame = pr
-        clipLayer.cornerRadius = ChartPreviewLayout.cornerRadius(style: options.style)
-        frameLayer.cornerRadius = clipLayer.cornerRadius
         renderMiniPlot(rect: pr)
         updateChromeStyle()
         layoutSelectionChrome()
@@ -142,12 +140,10 @@ final class ChartPreviewLayer: LoomLayer {
     }
 
     private func updateChromeStyle() {
-        let isGlass = options.style.isGlass
-        let tint = isGlass ? palette.previewTint.copy(alpha: ChartPreviewChrome.glassTintAlpha) : palette.previewTint
-        leftTintLayer.backgroundColor = tint
-        rightTintLayer.backgroundColor = tint
-        leftTintLayer.cornerRadius = clipLayer.cornerRadius
-        rightTintLayer.cornerRadius = clipLayer.cornerRadius
+        let chrome = LoomChartPreviewChromePlan(style: options.style)
+        let tint = chrome.tint(palette.previewTint) { $0.copy(alpha: $1) }
+        for layer in [leftTintLayer, rightTintLayer] { layer.backgroundColor = tint }
+        for layer in [clipLayer, frameLayer, leftTintLayer, rightTintLayer] { layer.cornerRadius = chrome.cornerRadius }
         frameLayer.borderColor = palette.previewFrame
     }
 

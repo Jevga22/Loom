@@ -60,7 +60,7 @@ public final class LoomImagePipeline: LoomImageSource {
     }
 
     public static func key(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions) -> String {
-        "\(name)|\(size.width)x\(size.height)@\(scale)|\(options.key)"
+        LoomImageTransformOptionsPlan.cacheKey(name: name, size: size, scale: scale, optionsKey: options.key)
     }
 
     public static var cachedBytes: Int { cache.bytes + partial.bytes }
@@ -116,10 +116,10 @@ extension LoomImageTransform {
     public static func copied(_ image: CGImage, flippingRows: Bool = false) -> CGImage? {
         guard let data = image.dataProvider?.data as Data?, let space = image.colorSpace else { return nil }
         let row = image.bytesPerRow, height = image.height
-        guard row > 0, data.count / row >= height else { return nil }
+        guard LoomImageTransformOptionsPlan.hasValidPixelBuffer(bytesPerRow: row, dataCount: data.count, height: height) else { return nil }
         var bytes = Data(capacity: row * height)
         for y in 0 ..< height {
-            let start = data.startIndex + (flippingRows ? height - 1 - y : y) * row
+            let start = data.startIndex + LoomImageTransformOptionsPlan.copiedRowIndex(y: y, height: height, flippingRows: flippingRows) * row
             bytes.append(data[start ..< start + row])
         }
         guard let provider = CGDataProvider(data: bytes as CFData) else { return nil }
@@ -286,7 +286,7 @@ public struct TransformImageArguments: Hashable {
     }
 
     public var drawingSize: CGSize {
-        CGSize(width: max(boundingSize.width, 1), height: max(boundingSize.height, 1))
+        LoomImageTransformOptionsPlan.drawingSize(boundingSize: boundingSize)
     }
 
     public var drawingRect: CGRect {
@@ -295,9 +295,8 @@ public struct TransformImageArguments: Hashable {
 
     public init(corners: LoomImageOptions, imageSize: NSSize, boundingSize: NSSize, resizeMode: TransformImageResizeMode = .none, emptyColor: TransformImageEmptyColor? = nil, scale: CGFloat = System.backingScale, someObject: Int = 0, mirror: Bool = false) {
         self.corners = corners
-        let minSide = corners.topLeft + corners.topRight
-        self.imageSize = NSMakeSize(max(imageSize.width, minSide), max(imageSize.height, minSide))
-        self.boundingSize = NSMakeSize(max(boundingSize.width, minSide), max(boundingSize.height, minSide))
+        self.imageSize = LoomImageTransformOptionsPlan.clampedSize(imageSize, topLeft: corners.topLeft, topRight: corners.topRight)
+        self.boundingSize = LoomImageTransformOptionsPlan.clampedSize(boundingSize, topLeft: corners.topLeft, topRight: corners.topRight)
         self.resizeMode = resizeMode
         self.emptyColor = emptyColor
         self.scale = scale

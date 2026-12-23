@@ -62,4 +62,26 @@ final class GlassMemberMotionTests: XCTestCase {
         let pressable = LoomGlassMemberPress.anchors(path) { layer in layer === inner ? (ObjectIdentifier(layer), .zero) : nil }
         XCTAssertEqual(Array(pressable.keys), [ObjectIdentifier(inner)])
     }
+
+    func testAPressMovesOnlyMembersInsideItWhoseScaleChanges() {
+        XCTAssertTrue(LoomGlassMemberPress.changes(from: 1, to: 1.1, holds: true))
+        XCTAssertFalse(LoomGlassMemberPress.changes(from: 1, to: 1.1, holds: false))
+        XCTAssertFalse(LoomGlassMemberPress.changes(from: 1.1, to: 1.1, holds: { XCTFail(); return true }()))
+    }
+
+    func testOnlyLayersThatAreStillPlacedSpringFromWhereTheyWereShown() {
+        final class Layer {}
+        let first = Layer(), second = Layer(), added = Layer()
+        let kept = LoomGlassMemberPress.kept([(first, 1), (second, 2)], in: [added, second])
+        XCTAssertEqual(kept.map(\.frame), [2])
+        XCTAssertTrue(kept.first?.layer === second)
+        XCTAssertTrue(LoomGlassMemberPress.kept([(first, 1)], in: []).isEmpty)
+    }
+
+    func testThePlacementSpringPlaysInItsDurationWhateverItTakesToSettle() {
+        let spring = LoomGlassMemberPress.Spring.placement
+        XCTAssertEqual(spring, .init(mass: 5, stiffness: 900, damping: 88, duration: 0.3))
+        XCTAssertEqual(spring.speed(settling: 0.3), 1)
+        XCTAssertEqual(spring.speed(settling: 1.2), 4, accuracy: 0.0001)
+    }
 }

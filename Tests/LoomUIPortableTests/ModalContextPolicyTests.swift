@@ -36,4 +36,15 @@ final class ModalContextPolicyTests: XCTestCase {
         XCTAssertEqual(Anchor.resolve(in: 1, rect: rect) { _, r in r }, rect)
         XCTAssertNil(Anchor.frame(in: 1) { _ in .zero })
     }
+
+    func testAnyObjectCanBeASource() {
+        final class View {}
+        let context = ModalContextPolicy<AnyObject>()
+        let view = View()
+        context.withSource(host: view) {
+            XCTAssertTrue(context.current?() === view)
+            context.withSource(host: nil) { XCTAssertTrue(context.current?() === view) }
+        }
+        XCTAssertNil(context.current)
+    }
 }

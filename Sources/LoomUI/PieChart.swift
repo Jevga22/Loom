@@ -464,7 +464,7 @@ final class PieChartLayer: LoomLayer {
         let color = model.textColor ?? CGColor(gray: 0, alpha: 1)
         let limit = PieChartSectionPlan.totalLimit(for: size)
         let counter: CounterBox
-        if let k = totalKey, k.0 == model.text, k.1 == limit, let current = totalBox {
+        if !LoomPieChartLabelPlan.shouldRebuildTotal(currentText: totalKey?.0, currentLimit: totalKey?.1, nextText: model.text, nextLimit: limit, hasBox: totalBox != nil), let current = totalBox {
             counter = current
         } else {
             counter = PieChartText.counterBox(model.text, limit: limit)
@@ -551,12 +551,11 @@ enum PieChartText {
             w = min(width, LoomTypesetter.lineWidth(line))
             truncated = true
         }
-        let free = ceil(w) - w
-        let x = align == .center ? free / 2 : 0
+        let x = LoomPieChartLabelPlan.alignedOriginX(lineWidth: w, centered: align == .center)
         var spec = baseFont
         spec.size = size
         let key = TextKey(text: text, font: spec, lineLimit: 1, align: align, strike: false, underline: false)
-        let b = TextBox(key: key, width: width, lines: [line], origins: [CGPoint(x: x, y: floor(lh - spacing * 2))], size: CGSize(width: ceil(w), height: lh))
+        let b = TextBox(key: key, width: width, lines: [line], origins: [CGPoint(x: x, y: LoomPieChartLabelPlan.baselineY(lineHeight: lh, spacing: spacing))], size: CGSize(width: ceil(w), height: lh))
         b.string = text as NSString
         b.lineHeight = lh
         b.truncated = truncated
@@ -576,7 +575,7 @@ enum PieChartText {
         var spec = baseFont
         spec.size = font.pointSize
         let key = TextKey(text: string.string, font: spec, lineLimit: 0, align: .start, strike: false, underline: false)
-        let b = TextBox(key: key, width: .greatestFiniteMagnitude, lines: [line], origins: [CGPoint(x: 0, y: floor(lh - spacing * 2))], size: CGSize(width: ceil(w), height: lh))
+        let b = TextBox(key: key, width: .greatestFiniteMagnitude, lines: [line], origins: [CGPoint(x: 0, y: LoomPieChartLabelPlan.baselineY(lineHeight: lh, spacing: spacing))], size: CGSize(width: ceil(w), height: lh))
         b.string = string.string as NSString
         b.lineHeight = lh
         return Line(box: b, labelSize: CGSize(width: ceil(w), height: lh + spacing))
@@ -650,10 +649,10 @@ enum PieChartText {
     }
 
     private static func render(size: CGSize, scale: CGFloat, space: CGColorSpace, _ draw: (CGContext) -> Void) -> CGImage? {
-        let w = Int(ceil(size.width * scale)), h = Int(ceil(size.height * scale))
-        guard w > 0, h > 0, w <= LoomRuntimeLimits.bitmapSide, h <= LoomRuntimeLimits.bitmapSide, let bitmap = LoomBitmap(width: w, height: h, space: space) else { return nil }
+        guard let pixels = LoomPieChartLabelPlan.pixelSize(pointSize: size, scale: scale, sideLimit: LoomRuntimeLimits.bitmapSide),
+              let bitmap = LoomBitmap(width: pixels.width, height: pixels.height, space: space) else { return nil }
         let ctx = bitmap.context
-        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.translateBy(x: 0, y: CGFloat(pixels.height))
         ctx.scaleBy(x: scale, y: -scale)
         draw(ctx)
         return bitmap.makeImage()
