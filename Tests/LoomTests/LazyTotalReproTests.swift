@@ -51,6 +51,12 @@ final class LazyTotalReproTests: XCTestCase {
             _ = runtime.flush()
             layout(runtime, engine, CGSize(width: 320, height: 800))
             layout(runtime, engine, CGSize(width: 90, height: 800))
+            let resized = try XCTUnwrap(lazyList(runtime))
+            let header = try XCTUnwrap(resized.layoutParent?.children.first)
+            let firstRowY = header.frame.maxY + 4
+            let firstRow = try XCTUnwrap(resized.children.first?.layoutChildren.first)
+            XCTAssertEqual(firstRow.frame.minY, firstRowY)
+            XCTAssertEqual(resized.totalHeight, firstRowY + firstRow.frame.height)
             runtime.set("c0", .int(2))
             _ = runtime.flush()
             layout(runtime, engine, CGSize(width: 90, height: 800))
@@ -63,6 +69,7 @@ final class LazyTotalReproTests: XCTestCase {
 
             let actual = try XCTUnwrap(lazyList(runtime))
             let fresh = try XCTUnwrap(lazyList(freshRuntime))
+            XCTAssertEqual(actual.rowOffsets, [firstRowY, firstRowY + firstRow.frame.height + 4])
             XCTAssertEqual(actual.rowOffsets, fresh.rowOffsets)
             XCTAssertEqual(actual.rowHeights, fresh.rowHeights)
             XCTAssertEqual(actual.totalHeight, fresh.totalHeight)

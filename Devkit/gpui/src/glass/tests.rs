@@ -414,6 +414,35 @@ fn images_are_reused_until_the_definition_changes() {
     }
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn cached_image() -> Rc<EffectImage> {
+    image(&super::decode(&program().0).unwrap())
+}
+
+#[test]
+fn pixel_cache_reuses_the_upload_without_copying_its_bytes_into_the_key() {
+    let program = |width, height, value, padding| {
+        header(1, 1, 2)
+            .words(&[16, 16, 0, 2])
+            .words(&[8, 0, width, height, 3, 1, 0, 6])
+            .add(&Words(vec![1, 2, 3, 4, 5, value, 0, padding]))
+            .add(&capture([1, 0, 0], &[0]))
+            .add(&body(Some([1., 2., 30., 40.])))
+    };
+    let mut cache = Cache::default();
+    let mut read = |words: Words| image(&decode(&words.0, &mut cache).unwrap());
+    let first = read(program(2, 3, 6, 0));
+    assert!(Rc::ptr_eq(&first, &read(program(2, 3, 6, 0))));
+    let changed = read(program(2, 3, 7, 0));
+    assert!(!Rc::ptr_eq(&first, &changed));
+    let resized = read(program(3, 2, 7, 0));
+    assert!(!Rc::ptr_eq(&changed, &resized));
+    let repadded = read(program(3, 2, 7, 1));
+    assert!(!Rc::ptr_eq(&resized, &repadded));
+    assert_eq!(cache.totals(), (1, 38));
+    assert_eq!(cache.definition_bytes(8), 2);
+}
+
 #[test]
 fn image_using_a_changed_image_is_rebuilt() {
     let mask = |value| {

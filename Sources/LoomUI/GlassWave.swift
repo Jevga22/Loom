@@ -1,7 +1,5 @@
 import AppKit
-import IOSurface
 import LoomCore
-import Metal
 
 public enum LoomGlassWaves {
     public static var enabled: () -> Bool = { LoomControlLens.enabled() }

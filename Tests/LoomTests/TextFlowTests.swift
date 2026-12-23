@@ -10,15 +10,18 @@ final class TextFlowTests: XCTestCase {
     private final class FixedShaper: LoomTextShaper {
         var shaped: [String] = []
         var breaks: [Int]?
+        var finalAdvance: CGFloat = 10
 
         func clusters(of text: String, style: LoomClusterStyle) -> [LoomGlyphCluster] {
             shaped.append(text)
+            let end = text.utf16.count
             var location = 0
             return text.map { character in
                 let length = character.utf16.count
                 defer { location += length }
                 let isRightToLeft = character.unicodeScalars.contains { (0x0590...0x08FF).contains($0.value) }
-                return LoomGlyphCluster(range: NSRange(location: location, length: length), advance: 10, rightToLeft: isRightToLeft)
+                let advance = location + length == end ? finalAdvance : 10
+                return LoomGlyphCluster(range: NSRange(location: location, length: length), advance: advance, rightToLeft: isRightToLeft)
             }
         }
 
@@ -82,6 +85,15 @@ final class TextFlowTests: XCTestCase {
         XCTAssertEqual(last("abc", width: 5, .end).shown, "a")
     }
 
+    func testBreakingInsideAWordFitsTheFinalFormOfTheLastGlyph() {
+        shaper.finalAdvance = 18
+        let text = breaker("abcdef")
+        var flow = LoomTextFlow<LoomClusterLine>(grid: LoomLineGrid(height: 15, spacing: 1), width: 30)
+        flow.wrap(text, breakWidth: 30) { _, _, _ in fatalError() }
+        XCTAssertEqual(flow.lines.map { $0.characterRange.length }, [2, 2, 2])
+        XCTAssertEqual(flow.lines.map(\.flowWidth), [28, 28, 28])
+    }
+
     func testRunsThatOnlyDifferInInkAreShapedTogether() {
         var struck = LoomClusterStyle(font: font), wide = LoomClusterStyle(font: font), image = LoomClusterStyle(font: font), other = LoomClusterStyle(font: font)
         struck.strikethrough = true
@@ -110,11 +122,22 @@ final class TextFlowTests: XCTestCase {
         XCTAssertEqual(flow.origins, [CGPoint(x: 30, y: 13), CGPoint(x: 0, y: 29)])
     }
 
+    func testAForcedBreakAdvancesByAWholeClusterEvenWithoutRoom() {
+        let text = "A👨🏽‍💻e\u{301}🇬🇧B"
+        let breaker = breaker(text)
+        for width: CGFloat in [-1, 0, 1] {
+            var flow = LoomTextFlow<LoomClusterLine>(grid: LoomLineGrid(height: 15, spacing: 1), width: width)
+            flow.wrap(breaker, breakWidth: width) { _, _, _ in fatalError() }
+            XCTAssertEqual(flow.lines.map { $0.characterRange.length }, text.map { $0.utf16.count })
+        }
+    }
+
     func testTheShaperCanChooseTheBreaks() {
         shaper.breaks = [3, 6]
         let breaker = breaker("abcdef")
         XCTAssertEqual(breaker.count(at: 0, width: 45), 3)
         XCTAssertEqual(breaker.count(at: 3, width: 45), 3)
+        XCTAssertEqual(shaper.shaped, ["abcdef"])
         XCTAssertEqual(breaker.balancedWidth(45), 30)
     }
 

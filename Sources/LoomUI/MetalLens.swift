@@ -1,5 +1,4 @@
 import Foundation
-import IOSurface
 import LoomCore
 
 final class LoomMetalLens {

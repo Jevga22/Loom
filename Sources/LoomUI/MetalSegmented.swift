@@ -1,7 +1,5 @@
 import AppKit
-import IOSurface
 import LoomCore
-import Metal
 
 enum LoomGlassSegmentedText {
     static let font = NSFont.systemFont(ofSize: CGFloat(MetalGlassSegmentedLayout.fontSize))

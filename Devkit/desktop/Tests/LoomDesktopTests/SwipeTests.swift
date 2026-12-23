@@ -163,10 +163,13 @@ final class SwipeTests: XCTestCase {
         swipe(screen, by: 260)
         XCTAssertEqual(events, ["swipe 0 archive", "swipe 0 read"])
         pass(screen, 3)
-        swipe(screen, by: -260, lift: false)
-        screen.exit()
-        pass(screen, 3)
-        XCTAssertEqual(events.count, 2)
+        for cancel in [{ screen.exit() }, screen.cancelScroll] {
+            swipe(screen, by: -260, lift: false)
+            cancel()
+            XCTAssertFalse(screen.lift())
+            pass(screen, 3)
+            XCTAssertEqual(events.count, 2)
+        }
     }
 
     func testAFillingOptionSlidesTheRowOutAndBringsItBack() throws {
@@ -285,6 +288,66 @@ final class SwipeTests: XCTestCase {
             swipe(screen, by: -60)
             XCTAssertEqual(events, ["page \(first)", "page \(-first)"])
         }
+    }
+
+    func testACancelledSwipeLetsTheNextGestureScrollImmediately() throws {
+        let screen = try open("""
+        ScrollView { Rect().frame(width: 300, height: 600).onSwipe { emit("page", direction) } }
+        """)
+        let p = CGPoint(x: 150, y: 25)
+        screen.scroll(p, dx: 60, dy: 0, precise: true)
+        screen.cancelScroll()
+        screen.scroll(p, dx: 0, dy: -30, precise: true)
+        _ = screen.lift()
+        XCTAssertEqual(scrolled(screen), 30)
+        XCTAssertEqual(events, [])
+        now += 1
+        swipe(screen, by: -60)
+        XCTAssertEqual(events, ["page 1"])
+    }
+
+    func testACancelledPageTurnCannotSettleLater() throws {
+        let screen = try open("""
+        state page = 0
+        Pager(selection: $page) { Rect()\nRect() }.frame(width: 300, height: 200).onChange { emit("page", newValue) }
+        """)
+        let p = CGPoint(x: 150, y: 25)
+        let pager = try XCTUnwrap(screen.hit(p) { $0.isPager }?.element)
+        screen.scroll(p, dx: -180, dy: 0, precise: true)
+        XCTAssertEqual(pager.scrollOffset.x, 180)
+        screen.cancelScroll()
+        XCTAssertEqual(pager.scrollOffset.x, 0)
+        XCTAssertEqual(pager.pagerKeep, -1)
+        pass(screen, 1)
+        XCTAssertEqual(events, [])
+        screen.scroll(p, dx: -180, dy: 0, precise: true)
+        XCTAssertTrue(screen.lift())
+        XCTAssertEqual(events, ["page 1"])
+    }
+
+    func testACancelledScrollHasNoGlideOwner() throws {
+        let screen = try list()
+        let p = CGPoint(x: 150, y: 25)
+        screen.scroll(p, dx: 0, dy: -30, precise: true)
+        screen.cancelScroll()
+        XCTAssertFalse(screen.glide(p, dx: 0, dy: -10))
+        XCTAssertEqual(scrolled(screen), 30)
+    }
+
+    func testAnEmbeddedSwipeDragIsCancelledOnlyOnce() throws {
+        let window = try open("Media(\"screen:child\").fillWidth().fillHeight()")
+        let child = try open("""
+        Rect().fillWidth().fillHeight().onSwipeDrag(leading: true) { emit("drag", phase, translation) }
+        """)
+        window.embedded = { $0 == "screen:child" ? child : nil }
+        pass(window, 0)
+        let p = CGPoint(x: 150, y: 25)
+        window.scroll(p, dx: 60, dy: 0, precise: true)
+        window.cancelScroll()
+        window.cancelScroll()
+        window.scroll(p, dx: 30, dy: 0, precise: true)
+        XCTAssertTrue(window.lift())
+        XCTAssertEqual(events, ["drag began 0", "drag changed 60", "drag cancelled 60", "drag began 0", "drag changed 30", "drag ended 30"])
     }
 
     func testOnSwipeDragReportsItsPhases() throws {

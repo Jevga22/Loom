@@ -373,7 +373,7 @@ public final class LayoutEngine {
         if let memo = e.measureMemo {
             memo.textFloor = .nan
             if e.storedStyle.maxWidth == .infinity, r.width < maxWidth, !e.textMeasureWidth.isNaN,
-               e.storedStyle.counter.isEmpty, measurer.textBrokeLines(e) == false {
+               LayoutEngine.canReuseTextWidth(e), measurer.textBrokeLines(e) == false {
                 memo.textFloor = LayoutEngine.textWidthKey(r.width)
             }
         }
@@ -499,7 +499,7 @@ public final class LayoutEngine {
         guard w == nil, h == nil, e.storedStyle.maxWidth == nil, e.storedStyle.maxHeight == nil, plain || e.storedStyle.layoutBox == nil else { return false }
         switch e.kind {
         case .text:
-            return plain || e.storedStyle.counter.isEmpty
+            return plain || canReuseTextWidth(e)
         case .image, .toggle, .spinner, .radialProgress, .infiniteProgress, .voiceBlob, .fireTimer, .timePicker, .codeField:
             return true
         case .zstack:
@@ -524,7 +524,11 @@ public final class LayoutEngine {
     }
 
     static func naturalText(_ e: Element) -> Bool {
-        e.storedStyle.width == nil && e.storedStyle.maxWidth == nil && e.storedStyle.layoutBox == nil && e.storedStyle.counter.isEmpty
+        e.storedStyle.width == nil && e.storedStyle.maxWidth == nil && e.storedStyle.layoutBox == nil && canReuseTextWidth(e)
+    }
+
+    private static func canReuseTextWidth(_ e: Element) -> Bool {
+        e.storedStyle.counter.isEmpty && e.storedStyle.firstLineIndent == 0
     }
 
     @inline(__always)
@@ -973,7 +977,7 @@ public final class LayoutEngine {
         case .text:
             let r = measureText(e, inner.width)
             if r.width < inner.width, !e.textMeasureWidth.isNaN,
-               LayoutEngine.acceptsRange(e), e.storedStyle.counter.isEmpty, measurer.textBrokeLines(e) == false {
+               LayoutEngine.acceptsRange(e), LayoutEngine.canReuseTextWidth(e), measurer.textBrokeLines(e) == false {
                 if inner.width.isFinite { range = .narrower }
                 if e.parent != nil, !e.textMeasureWidth.isNaN { e.textMeasureWidth = LayoutEngine.textWidthKey(r.width) }
             }
@@ -1845,6 +1849,8 @@ public final class LayoutEngine {
                     c.reflowFrom = Int.max
                     c.reflowThrough = -1
                     c.totalHeight = n > 0 ? y : base
+                } else if !single {
+                    c.offsetsValid = false
                 }
             } else if c.kind.isTransparent {
                 for cc in c.children { visit(cc) }

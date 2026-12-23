@@ -104,8 +104,8 @@ extension Renderer {
         layer.convert(layer.bounds, to: root)
     }
 
-    func zoomPreEligible(_ e: Element, layer l: LoomLayer, animated: Bool, created: Bool, still: Bool) -> Bool {
-        guard animated, !created, !still, zoomGroup == nil, e.layoutParent?.isLazyGrid == true,
+    func zoomPreEligible(_ e: Element, layer l: LoomLayer, animated: Bool, created: Bool) -> Bool {
+        guard animated, !created, zoomGroup == nil, e.isLazyGridCell,
               !e.children.isEmpty || l.sublayers?.isEmpty == false, l.pressTransform == nil, l.keyframes == nil else { return false }
         let style = e.style
         guard case .null = style.rotation3D, case .null = style.transform else { return false }

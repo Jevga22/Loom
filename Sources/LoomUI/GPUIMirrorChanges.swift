@@ -2,7 +2,6 @@
 import AppKit
 import LoomCoreAnimationCA
 import LoomGeometry
-import ObjectiveC
 
 struct GPUILayerParts: OptionSet {
     let rawValue: UInt8

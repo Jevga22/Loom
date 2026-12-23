@@ -1,6 +1,5 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 import AppKit
-import Metal
 
 public enum LoomHeadless {
     public static let enabled = ProcessInfo.processInfo.environment["LOOM_HEADLESS"] == "1"

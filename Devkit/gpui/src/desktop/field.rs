@@ -10,6 +10,7 @@ use std::{
 };
 
 const NONE: u32 = u32::MAX;
+const MAX_IDLE_FIELD_TEXT: usize = 4096;
 
 #[derive_ReprC]
 #[repr(C)]
@@ -29,7 +30,7 @@ struct Hooks {
     index: extern "C" fn(u32, f32, f32) -> u32,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 struct Field {
     session: u32,
     text: String,
@@ -38,6 +39,35 @@ struct Field {
     caret: usize,
     marked: Option<Range<usize>>,
     rect: Bounds<Pixels>,
+}
+
+impl Field {
+    fn sync_from(&mut self, other: &Self) -> bool {
+        let text_changed = self.text != other.text;
+        if text_changed {
+            self.text.clone_from(&other.text);
+        }
+        if other.text.is_empty() && self.text.capacity() > MAX_IDLE_FIELD_TEXT {
+            self.text.shrink_to_fit();
+        }
+        self.session = other.session;
+        self.secure = other.secure;
+        self.anchor = other.anchor;
+        self.caret = other.caret;
+        self.marked.clone_from(&other.marked);
+        self.rect = other.rect;
+        text_changed
+    }
+}
+
+enum Attend {
+    None,
+    Session {
+        active: bool,
+        root: Option<FocusHandle>,
+    },
+    TextChanged(FocusHandle),
+    SelectionChanged(FocusHandle),
 }
 
 #[derive(Default)]
@@ -119,21 +149,42 @@ pub fn paste(text: &str) {
 }
 
 pub fn attend(window: &mut Window, cx: &mut App) {
-    let now = FIELD.with_borrow(Field::clone);
-    let (seen, focus, root) = NATIVE.with_borrow_mut(|n| (std::mem::replace(&mut n.seen, now.clone()), n.focus.clone(), n.root.clone()));
-    if seen.session != now.session {
-        let focus = (now.session != 0).then(|| cx.focus_handle());
-        NATIVE.with_borrow_mut(|n| n.focus = focus.clone());
-        if let Some(target) = focus.or(root) {
-            window.focus(&target, cx);
+    let action = FIELD.with_borrow(|now| {
+        NATIVE.with_borrow_mut(|n| {
+            let session_changed = n.seen.session != now.session;
+            let selection_changed = (n.seen.anchor, n.seen.caret, &n.seen.marked)
+                != (now.anchor, now.caret, &now.marked);
+            let text_changed = n.seen.sync_from(now);
+            if session_changed {
+                Attend::Session {
+                    active: now.session != 0,
+                    root: n.root.clone(),
+                }
+            } else if let Some(focus) = &n.focus {
+                if text_changed {
+                    Attend::TextChanged(focus.clone())
+                } else if selection_changed {
+                    Attend::SelectionChanged(focus.clone())
+                } else {
+                    Attend::None
+                }
+            } else {
+                Attend::None
+            }
+        })
+    });
+    match action {
+        Attend::None => {}
+        Attend::Session { active, root } => {
+            let focus = active.then(|| cx.focus_handle());
+            NATIVE.with_borrow_mut(|n| n.focus = focus.clone());
+            if let Some(target) = focus.or(root) {
+                window.focus(&target, cx);
+            }
+            window.refresh();
         }
-        window.refresh();
-    } else if let Some(focus) = focus {
-        if seen.text != now.text {
-            window.notify_text_input_changed(&focus);
-        } else if (seen.anchor, seen.caret, &seen.marked) != (now.anchor, now.caret, &now.marked) {
-            window.notify_text_selection_changed(&focus);
-        }
+        Attend::TextChanged(focus) => window.notify_text_input_changed(&focus),
+        Attend::SelectionChanged(focus) => window.notify_text_selection_changed(&focus),
     }
 }
 
@@ -176,13 +227,15 @@ impl Session {
             return;
         }
         edit(kind, self.0, range, text, selected);
-        if let Some(now) = self.read(Field::clone) {
-            NATIVE.with_borrow_mut(|n| {
-                if n.seen.session == self.0 {
-                    n.seen = now;
-                }
-            });
-        }
+        FIELD.with_borrow(|now| {
+            if now.session == self.0 {
+                NATIVE.with_borrow_mut(|n| {
+                    if n.seen.session == self.0 {
+                        let _ = n.seen.sync_from(now);
+                    }
+                });
+            }
+        });
         settle(window, cx);
     }
 }
@@ -277,8 +330,22 @@ pub fn loom_host_field(
 ) {
     let rect = bounds(point(px(x), px(y)), size(px(w), px(h)));
     let marked = range(marked_start, marked_end);
-    let text = text.to_str().to_owned();
-    FIELD.set(Field { session, text, secure, anchor: anchor as usize, caret: caret as usize, marked, rect });
+    let text = text.to_str();
+    FIELD.with_borrow_mut(|f| {
+        if f.text != text {
+            f.text.clear();
+            f.text.push_str(text);
+        }
+        if text.is_empty() && f.text.capacity() > MAX_IDLE_FIELD_TEXT {
+            f.text.shrink_to_fit();
+        }
+        f.session = session;
+        f.secure = secure;
+        f.anchor = anchor as usize;
+        f.caret = caret as usize;
+        f.marked = marked;
+        f.rect = rect;
+    });
 }
 
 #[cfg(test)]
@@ -375,6 +442,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::reversed_empty_ranges)]
     fn empty_ranges_stay_empty_and_align_to_character_boundaries() {
         let text = "a😀e\u{301}日";
         assert_eq!(slice(text, 0..0), (0..0, String::new()));
@@ -394,5 +462,54 @@ mod tests {
         assert_eq!(range(2, 5), Some(2..5));
         assert_eq!(ends(Some(2..5)), (2, 5));
         assert_eq!(ends(Some(0..usize::MAX)), (0, NONE - 1));
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn unchanged_redraws_reuse_seen_text_and_clearing_shrinks_oversized_buffers() {
+        use gpui::{AppContext, TestAppContext, TestDispatcher};
+        use std::ffi::CString;
+
+        let _guard = super::super::media::tests::exclusive();
+        reset();
+        let mut cx = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            gpui_platform::current_text_system(),
+        );
+        let handle = cx.open_window(size(px(420.), px(560.)), super::super::window::screen_view);
+        let draft = CString::new("Draft line with UTF-8 content. ".repeat(200)).unwrap();
+        assert!(draft.as_bytes().len() > MAX_IDLE_FIELD_TEXT);
+        loom_host_field(1, draft.as_c_str().into(), false, 10, 10, NONE, NONE, 0., 0., 200., 24.);
+        cx.update_window(handle.into(), |_, window, cx| attend(window, cx)).unwrap();
+
+        let (field_ptr, field_cap) = FIELD.with_borrow(|f| (f.text.as_ptr(), f.text.capacity()));
+        let (seen_ptr, seen_cap) = NATIVE.with_borrow(|n| (n.seen.text.as_ptr(), n.seen.text.capacity()));
+        assert!(field_cap > MAX_IDLE_FIELD_TEXT && seen_cap > MAX_IDLE_FIELD_TEXT);
+
+        for caret in [10_u32, 24, 24, 40] {
+            loom_host_field(1, draft.as_c_str().into(), false, 8, caret, 8, caret, 0., 0., 200., 24.);
+            cx.update_window(handle.into(), |_, window, cx| attend(window, cx)).unwrap();
+            assert_eq!(FIELD.with_borrow(|f| f.text.as_ptr()), field_ptr);
+            assert_eq!(NATIVE.with_borrow(|n| n.seen.text.as_ptr()), seen_ptr);
+            assert_eq!(NATIVE.with_borrow(|n| (n.seen.anchor, n.seen.caret, n.seen.marked.clone())), (8, caret as usize, Some(8..caret as usize)));
+        }
+
+        loom_host_field(1, c"short reply".into(), false, 5, 5, NONE, NONE, 0., 0., 200., 24.);
+        cx.update_window(handle.into(), |_, window, cx| attend(window, cx)).unwrap();
+        assert_eq!(FIELD.with_borrow(|f| f.text.as_ptr()), field_ptr);
+        assert_eq!(NATIVE.with_borrow(|n| n.seen.text.as_ptr()), seen_ptr);
+        assert!(NATIVE.with_borrow(|n| n.seen.text == "short reply"));
+
+        loom_host_field(1, c"".into(), false, 0, 0, NONE, NONE, 0., 0., 200., 24.);
+        cx.update_window(handle.into(), |_, window, cx| attend(window, cx)).unwrap();
+        assert!(FIELD.with_borrow(|f| f.text.capacity()) <= MAX_IDLE_FIELD_TEXT);
+        assert!(NATIVE.with_borrow(|n| n.seen.text.capacity()) <= MAX_IDLE_FIELD_TEXT);
+
+        loom_host_field(0, c"".into(), false, 0, 0, NONE, NONE, 0., 0., 0., 0.);
+        cx.update_window(handle.into(), |_, window, cx| attend(window, cx)).unwrap();
+        assert!(NATIVE.with_borrow(|n| n.focus.is_none()));
+        drop(cx);
+        super::super::surface::recycle();
     }
 }

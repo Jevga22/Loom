@@ -1,7 +1,5 @@
 import AppKit
-import IOSurface
 import LoomCore
-import Metal
 
 final class LoomMetalGlassLayer: CALayer {
     override func action(forKey event: String) -> CAAction? { NSNull() }

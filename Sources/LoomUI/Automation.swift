@@ -1,6 +1,8 @@
 import AppKit
 import LoomCore
 
+extension CALayer: InspectionOutlineLayer {}
+
 extension LoomView {
     @_spi(LoomTools) public func tap(_ element: Element, at local: CGPoint? = nil) {
         activate(element, at: local)
@@ -235,6 +237,24 @@ extension LoomView {
             if drawsNativeControls { drawNativeControls(in: ctx, scale: scale) { $0.isDescendant(of: v) } }
         }
         return ctx.makeImage()
+    }
+
+    func drawInspectionOutlines(_ groups: [RenderedInspection.Group]) {
+        let host = content.sublayers?.first { $0.name == "loom.inspect" } ?? CALayer()
+        if host.superlayer == nil {
+            host.name = "loom.inspect"
+            host.zPosition = 2000
+            content.addSublayer(host)
+        }
+        LoomLayerTransaction.still {
+            host.frame = content.bounds
+            RenderedInspection.outline(groups, layers: host.sublayers ?? [], frame: renderedFrame) {
+                let layer = CALayer()
+                layer.borderWidth = 1
+                host.addSublayer(layer)
+                return layer
+            }
+        }
     }
 
     static func orderSublayersByZPosition(_ root: CALayer) -> [(CALayer, [CALayer])] {

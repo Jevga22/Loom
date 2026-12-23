@@ -1,5 +1,4 @@
 import AppKit
-import Metal
 import LoomCore
 
 struct LoomShaderTextureSpec: Equatable {

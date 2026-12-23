@@ -1,8 +1,6 @@
 import Foundation
 import LoomGeometry
-import IOSurface
 import LoomCore
-import Metal
 import QuartzCore
 
 final class LoomLayerCopyLimit {

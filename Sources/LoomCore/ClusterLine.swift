@@ -276,13 +276,18 @@ public final class LoomClusterLine: LoomLineGeometry {
 
 public struct LoomClusterBreaker {
     private let clusters: [LoomClusterLine.Cluster]
+    private let text: LoomClusterText
+    private let source: NSString
     private let breaks: [Bool]
     private let isHardBreak: [Bool]
     private let paragraphs: [(end: Int, isRightToLeft: Bool)]
     public let length: Int
 
-    init(_ clusters: [LoomClusterLine.Cluster], text: String, lineBreaks: [Int]? = nil) {
-        let source = text as NSString
+    fileprivate init(_ text: LoomClusterText, lineBreaks: [Int]?) {
+        self.text = text
+        let source = text.string as NSString
+        self.source = source
+        let clusters = text.clusters(in: NSRange(location: 0, length: source.length), source: source)
         self.clusters = clusters
         length = source.length
         let scalars = clusters.map { Self.scalar(in: source, at: NSMaxRange($0.range) - 1) }
@@ -322,16 +327,29 @@ public struct LoomClusterBreaker {
         let first = index(at: start)
         var used: CGFloat = 0
         var lastBreak = first
+        var end = clusters.count
         for index in first..<clusters.count {
-            if isHardBreak[index] { return NSMaxRange(clusters[index].range) - start }
+            if isHardBreak[index] { end = index + 1; break }
             used += clusters[index].advance
             if used > width, !clusters[index].isWhitespace {
-                let end = lastBreak > first ? lastBreak : max(index, first + 1)
-                return NSMaxRange(clusters[end - 1].range) - start
+                end = lastBreak > first ? lastBreak : max(index, first + 1)
+                break
             }
             if breaks[index] { lastBreak = index + 1 }
         }
-        return length - start
+        guard end > first else { return length - start }
+        func count() -> Int { NSMaxRange(clusters[end - 1].range) - start }
+        while end > first + 1, splitsRun(at: first) || splitsRun(at: end) {
+            if line(at: start, count: count()).metrics.inkWidth <= width { break }
+            end = breaks[first..<(end - 1)].lastIndex(of: true).map { $0 + 1 } ?? end - 1
+        }
+        return count()
+    }
+
+    private func splitsRun(at index: Int) -> Bool {
+        guard index > 0, index < clusters.count, !breaks[index - 1] else { return false }
+        let before = clusters[index - 1], after = clusters[index]
+        return !before.isWhitespace && !after.isWhitespace && before.style.shapes(like: after.style)
     }
 
     public func clusterEnd(at start: Int, width: CGFloat) -> Int {
@@ -349,7 +367,8 @@ public struct LoomClusterBreaker {
 
     public func line(at start: Int, count: Int, offset: Double? = nil) -> LoomClusterLine {
         let range = NSRange(location: start, length: max(0, min(count, length - start)))
-        let part = Array(clusters[index(at: start)..<index(at: NSMaxRange(range))])
+        let first = index(at: start), end = index(at: NSMaxRange(range))
+        let part = splitsRun(at: first) || splitsRun(at: end) ? text.clusters(in: range, source: source) : Array(clusters[first..<end])
         return LoomClusterLine(part, range: range, isRightToLeft: isRightToLeft(at: start))
     }
 
@@ -446,25 +465,29 @@ public struct LoomClusterText {
     public var firstFont: LoomFont? { runs.first?.style.font }
 
     public func breaker() -> LoomClusterBreaker {
-        let source = string as NSString
-        let units = Array(string.utf16)
+        LoomClusterBreaker(self, lineBreaks: shaper.lineBreaks(in: string))
+    }
+
+    fileprivate func clusters(in selection: NSRange, source: NSString) -> [LoomClusterLine.Cluster] {
+        let units = Array((selection.length == length ? string : source.substring(with: selection)).utf16)
         var clusters: [LoomClusterLine.Cluster] = []
-        clusters.reserveCapacity(units.count)
+        clusters.reserveCapacity(selection.length)
         func append(_ range: NSRange, advance: CGFloat, isRightToLeft: Bool, style: LoomClusterStyle) {
-            let kind = Self.kind(units[range.location..<NSMaxRange(range)], isRightToLeft: isRightToLeft)
+            let start = range.location - selection.location
+            let kind = Self.kind(units[start..<(start + range.length)], isRightToLeft: isRightToLeft)
             clusters.append(.init(range: range, advance: advance, direction: kind.direction, isWhitespace: kind.isWhitespace, style: style))
         }
-        var first = 0
-        while first < runs.count {
+        var first = selection.location == 0 ? 0 : runs.orderedFirstIndex { NSMaxRange($0.range) > selection.location }
+        while first < runs.count, runs[first].range.location < NSMaxRange(selection) {
             let style = runs[first].style
             var last = first
             if let width = style.attachment {
-                append(runs[first].range, advance: width, isRightToLeft: false, style: style)
+                append(NSIntersectionRange(selection, runs[first].range), advance: width, isRightToLeft: false, style: style)
                 first += 1
                 continue
             }
-            while last + 1 < runs.count, runs[last + 1].style.shapes(like: style) { last += 1 }
-            let range = NSUnionRange(runs[first].range, runs[last].range)
+            while last + 1 < runs.count, runs[last + 1].range.location < NSMaxRange(selection), runs[last + 1].style.shapes(like: style) { last += 1 }
+            let range = NSIntersectionRange(selection, NSUnionRange(runs[first].range, runs[last].range))
             for cluster in shaper.clusters(of: source.substring(with: range), style: style) {
                 let location = range.location + cluster.range.location
                 while first < last, NSMaxRange(runs[first].range) <= location { first += 1 }
@@ -472,7 +495,7 @@ public struct LoomClusterText {
             }
             first = last + 1
         }
-        return LoomClusterBreaker(clusters, text: string, lineBreaks: shaper.lineBreaks(in: string))
+        return clusters
     }
 
     private static func kind(_ units: ArraySlice<UInt16>, isRightToLeft: Bool) -> (isWhitespace: Bool, direction: LoomClusterLine.Direction) {

@@ -175,7 +175,7 @@ public final class LoomDocumentModal: NSObject {
     private var morphOrigin = ModalMorphOrigin<CGImage, CACornerMask, (layer: CALayer, host: NSView)>()
     private var contentSize: NSSize
     private var layerMotion: Double?
-    private var cancelReady: (() -> Void)?
+    private let readiness = DocumentModalReadiness()
 
     public var containerView: NSView { rootView.containerHost }
     public var size: NSSize { contentSize }
@@ -216,12 +216,13 @@ public final class LoomDocumentModal: NSObject {
         } else {
             content.modalLoad()
         }
-        func handler(_ event: String, _ fallback: KeyResult = .invokeNext) -> (() -> KeyResult)? {
-            guard bindings[event] == .bool(true) else { return nil }
-            return { [weak self] in self?.route(event) ?? fallback }
+        let bindingConfig = LoomDocumentModalBindingConfig(bindings)
+        func handler(_ event: String) -> (() -> KeyResult)? {
+            guard bindingConfig.enabled(event) else { return nil }
+            return { [weak self] in self?.route(event) ?? bindingConfig.fallback(for: event) }
         }
-        var keys = Bindings(any: handler("any", .rejected), escape: handler("escape"), enter: handler("enter"), pointer: handler("pointer", .rejected))
-        if bindings["responder"] == .bool(true) {
+        var keys = Bindings(any: handler("any"), escape: handler("escape"), enter: handler("enter"), pointer: handler("pointer"))
+        if bindingConfig.responder {
             keys.responder = { [weak content] in content?.modalFirstResponder() as? NSResponder }
         }
         Self.host.bind(window, self, keys, content)
@@ -231,7 +232,7 @@ public final class LoomDocumentModal: NSObject {
 
     deinit {
         releaseSource()
-        cancelReady?()
+        readiness.cancel()
         if !isClosing { unregister(animated: false) }
     }
 
@@ -305,7 +306,7 @@ public final class LoomDocumentModal: NSObject {
 
     public func show() {
         guard let content else { return }
-        cancelReady = content.modalWhenReady { [weak self] in
+        readiness.start(content.modalWhenReady) { [weak self] in
             guard let self, let content = self.content else { return }
             if !self.rootView.isPassivePreview { Self.host.arrowCursor() }
             self.present(content)
@@ -315,8 +316,7 @@ public final class LoomDocumentModal: NSObject {
     public func dismiss(_ dismissal: Dismissal = .common, before: (() -> Void)? = nil) {
         if isClosing { return }
         isClosing = true
-        cancelReady?()
-        cancelReady = nil
+        readiness.cancel()
         Self.host.unbind(presentingWindow, self)
         if let content, !rootView.isPassivePreview {
             Self.host.bind(presentingWindow, self, Bindings(closingPress: { [weak self] in self?.finishClosing() }), content)
@@ -368,35 +368,54 @@ public final class LoomDocumentModal: NSObject {
             }
             return
         }
-        if heldSource is LoomMorphLiveLandingSource || heldRegionLands {
+        let dismissKind: LoomDocumentModalDismissKind
+        switch dismissal {
+        case .common: dismissKind = .common
+        case .noMorph: dismissKind = .noMorph
+        case let .noneDelayed(duration): dismissKind = .noneDelayed(duration)
+        case .animateBackground: dismissKind = .animateBackground
+        case .scaleToRect: dismissKind = .scaleToRect
+        case .scaleLayerToRect: dismissKind = .scaleLayerToRect
+        }
+        let action = LoomDocumentModalDismissAction.decide(isLiveLandingSource: heldSource is LoomMorphLiveLandingSource, heldRegionLands: heldRegionLands, dismissal: dismissKind, layerMotion: layerMotion)
+        let backgroundAction: LoomDocumentModalDismissAction.Background
+        let flight: LoomDocumentModalDismissAction.Flight
+        switch action {
+        case let .cancelLiveMorph(background, selectedFlight):
             morph?.cancel()
             morph = nil
+            backgroundAction = background
+            flight = selectedFlight
+        case let .animate(background, selectedFlight):
+            backgroundAction = background
+            flight = selectedFlight
         }
         releaseSource()
-        if case let .noneDelayed(duration) = dismissal {
+        switch backgroundAction {
+        case let .delayed(duration):
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(duration)) { [weak self, weak background] in
                 background?.view.removeFromSuperview()
                 self?.detach()
             }
-        } else {
-            background.play("dismiss", [.string("common"), layerMotion.map(Value.double) ?? .null], moving: [.chrome, .box], holdsLastFrame: true) { [weak self, weak background] in
+        case let .common(motion):
+            background.play("dismiss", [.string("common"), motion.map(Value.double) ?? .null], moving: [.chrome, .box], holdsLastFrame: true) { [weak self, weak background] in
                 background?.view.removeFromSuperview()
                 self?.detach()
             }
         }
-        switch dismissal {
-        case .common, .noMorph, .noneDelayed, .animateBackground:
-            break
-        case let .scaleToRect(newRect, contentView):
+        switch flight {
+        case .none: break
+        case .scaleView:
+            guard case let .scaleToRect(newRect, contentView) = dismissal else { break }
             let oldRect = contentView.convert(contentView.bounds, to: background.view)
             background.view.addSubview(contentView)
             contentView.frame = oldRect
             background.play("fly", Self.flight(background.view.convertToLayer(oldRect), background.view.convertToLayer(newRect)), moving: [.flight], flight: contentView.layer, holdsLastFrame: true)
-        case let .scaleLayerToRect(destination, layer, source, sourceRect):
-            guard let backgroundLayer = background.layer else { break }
+        case .scaleLayer:
+            guard case let .scaleLayerToRect(destination, layer, source, sourceRect) = dismissal, let backgroundLayer = background.layer else { break }
             let oldRect = background.view.convertToLayer(source.convert(sourceRect, to: background.view))
             let newRect = background.view.convertToLayer(destination)
-            guard !oldRect.isEmpty else { break }
+            guard LoomDocumentModalDismissAction.shouldFlyLayer(oldRect: oldRect) else { break }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.removeFromSuperlayer()
@@ -489,11 +508,11 @@ public final class LoomDocumentModal: NSObject {
     }
 
     private func applySize(_ mode: String, _ size: NSSize) {
-        switch mode {
-        case "measure": content?.modalMeasure(size)
-        case "window": resize(to: size, animated: false)
-        case "clip": resize(to: rootView.clipFrame.size, animated: false)
-        default: break
+        switch LoomDocumentModalSizeMode(mode) {
+        case .measure: content?.modalMeasure(size)
+        case .window: resize(to: size, animated: false)
+        case .clip: resize(to: rootView.clipFrame.size, animated: false)
+        case .none: break
         }
     }
 
@@ -630,11 +649,17 @@ public final class LoomDocumentModal: NSObject {
     private static func hideSource(_ view: NSView) -> () -> Void {
         let hidden = view.isHidden
         let opacity = view.layer?.opacity
-        let hide = hostsVisualEffect(view)
-        if hide { view.isHidden = true } else { view.layer?.opacity = 0 }
+        let visibility = LoomDocumentModalHoldVisibility.decide(hostsVisualEffect: hostsVisualEffect(view), hidden: hidden, opacity: opacity)
+        switch visibility {
+        case .hideView: view.isHidden = true
+        case .zeroOpacity: view.layer?.opacity = 0
+        }
         (view as? LoomMorphHoldObserving)?.morphHoldDidChange(true)
         return { [weak view] in
-            if hide { view?.isHidden = hidden } else if let opacity { view?.layer?.opacity = opacity }
+            switch visibility {
+            case let .hideView(restoreHidden): view?.isHidden = restoreHidden
+            case let .zeroOpacity(restoreOpacity): if let restoreOpacity { view?.layer?.opacity = restoreOpacity }
+            }
             (view as? LoomMorphHoldObserving)?.morphHoldDidChange(false)
         }
     }

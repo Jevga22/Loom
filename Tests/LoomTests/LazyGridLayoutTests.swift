@@ -39,6 +39,27 @@ final class LazyGridLayoutTests: XCTestCase {
         .record(["id": .int(id), "h": .double(h), "head": .bool(head)])
     }
 
+    func testOnlyGridCellRootsThroughTransparentRowsAreZoomCandidates() throws {
+        for (container, isGrid) in [("LazyGrid(columns: 3)", true), ("List()", false)] {
+            let (rt, _) = try runtime("""
+            state items = []
+            ScrollView {
+                \(container) {
+                    for item in items key item.id {
+                        if item.id == 0 {
+                            ZStack { Rect().fillWidth().fillHeight() }.frame(height: 60)
+                        }
+                    }
+                }
+            }
+            """, items: [cell(0)])
+            let rows = try forEach(rt)
+            let tile = try XCTUnwrap(rows.layoutChildren.first)
+            XCTAssertEqual(tile.isLazyGridCell, isGrid)
+            XCTAssertFalse(try XCTUnwrap(tile.children.first).isLazyGridCell)
+        }
+    }
+
     func testSingleHeaderKindEvaluatesTheConditionOncePerItem() throws {
         for modifier in ["sticky", "section"] {
             let libraries = LoomLibraries([LoomLibrary(name: "probe", summary: "Header scan", functions: [

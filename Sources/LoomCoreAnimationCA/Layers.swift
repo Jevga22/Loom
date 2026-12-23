@@ -109,41 +109,6 @@ public final class LoomVariableBlur {
     }
 }
 
-extension CALayer {
-    public func updateInspectionOutline(_ makeFrames: () -> [(CGRect, CGColor, CGColor?)]) {
-        let host: CALayer
-        if let existing = sublayers?.first(where: { $0.name == "loom.inspect" }) {
-            host = existing
-        } else {
-            host = CALayer()
-            host.name = "loom.inspect"
-            host.zPosition = 2000
-            addSublayer(host)
-        }
-        LoomLayerTransaction.begin(animated: false)
-        host.frame = bounds
-        let frames = makeFrames()
-        var layers = host.sublayers ?? []
-        while layers.count < frames.count {
-            let l = CALayer()
-            l.borderWidth = 1
-            host.addSublayer(l)
-            layers.append(l)
-        }
-        for (i, l) in layers.enumerated() {
-            if i < frames.count {
-                l.isHidden = false
-                l.frame = frames[i].0.integral
-                l.borderColor = frames[i].1
-                l.backgroundColor = frames[i].2
-            } else {
-                l.isHidden = true
-            }
-        }
-        LoomLayerTransaction.commit()
-    }
-}
-
 private final class Stroke: CAShapeLayer {
     override func action(forKey event: String) -> CAAction? { NSNull() }
 }

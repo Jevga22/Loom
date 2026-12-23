@@ -380,7 +380,7 @@ impl Images<'_> {
         let start = reader.at;
         let (description, texture_bytes) = texture(reader, budget)?;
         let mut dependencies: Vec<Rc<EffectImage>> = Vec::new();
-        let contents = match reader.word()? {
+        let (contents, definition) = match reader.word()? {
             0 => {
                 let length = reader.word()? as usize;
                 let expected = u64::from(description.size[0])
@@ -390,8 +390,8 @@ impl Images<'_> {
                     return None;
                 }
                 let pixels = reader.take(length)?;
-                reader.take(length.next_multiple_of(4) - length)?;
-                Err(pixels)
+                let padding = reader.take(length.next_multiple_of(4) - length)?;
+                (Err(pixels), padding)
             }
             1 => {
                 let count = reader.count(MAX_TEXTURES, TEXTURE_BYTES)?;
@@ -413,32 +413,32 @@ impl Images<'_> {
                         dependencies.push(image.clone());
                     }
                 }
-                Ok((textures, steps))
+                (Ok((textures, steps)), &reader.bytes[start..reader.at])
             }
             _ => return None,
         };
-        let definition = &reader.bytes[start..reader.at];
-        let image = self
-            .cache
-            .find(id, definition, &dependencies)
-            .unwrap_or_else(|| {
-                let contents = match contents {
-                    Err(pixels) => EffectContents::Pixels(pixels.to_vec()),
-                    Ok((textures, steps)) => EffectContents::Steps { textures, steps },
-                };
-                let image = Rc::new(EffectImage {
-                    texture: description,
-                    contents,
-                });
-                self.fresh.push(Fresh {
-                    id,
-                    definition: definition.into(),
-                    dependencies,
-                    cost: definition.len() as u64 + texture_bytes,
-                    image: image.clone(),
-                });
-                image
+        let cached = match &contents {
+            Err(pixels) => self.cache.find_pixels(id, description, pixels, definition),
+            Ok(_) => self.cache.find_steps(id, definition, &dependencies),
+        };
+        let image = cached.unwrap_or_else(|| {
+            let contents = match contents {
+                Err(pixels) => EffectContents::Pixels(pixels.to_vec()),
+                Ok((textures, steps)) => EffectContents::Steps { textures, steps },
+            };
+            let image = Rc::new(EffectImage {
+                texture: description,
+                contents,
             });
+            self.fresh.push(Fresh {
+                id,
+                definition: definition.into(),
+                dependencies,
+                cost: (reader.at - start) as u64 + texture_bytes,
+                image: image.clone(),
+            });
+            image
+        });
         self.ids.push(id);
         self.decoded.push(image);
         Some(())

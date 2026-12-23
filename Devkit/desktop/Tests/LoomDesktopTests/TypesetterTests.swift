@@ -44,6 +44,16 @@ final class TypesetterTests: XCTestCase {
         }
     }
 
+    func testBreakingInsideAWordFitsTheGlyphsOnEachLine() {
+        let face = Face(family: Palette.system, size: 28, weight: 400)
+        for (text, width) in [("المحادثات", 78.0), ("التحديثات", 76.0), ("ToToToTo", 56.0)] {
+            let made = type.block(.init(spans: [Span(text: text, face: face)], width: width))
+            XCTAssertEqual(lines(made, text).joined(), text)
+            XCTAssertLessThanOrEqual(made.widths.max()!, width + 0.5, text)
+            XCTAssertEqual(made.widths.max()!, Double(made.size.width), accuracy: 1, text)
+        }
+    }
+
     func testLinesEndBeforeTheNewlineAndOnlyFieldsKeepAnEmptyLastOne() {
         let text = "é one\n\ntwo\n"
         XCTAssertEqual(lines(block(text), text), ["é one", "", "two"])
@@ -51,6 +61,15 @@ final class TypesetterTests: XCTestCase {
         XCTAssertEqual(block(text, editing: true).size.height, block(text).size.height / 3 * 4)
         XCTAssertEqual(lines(block("\n", editing: true), "\n"), ["", ""])
         XCTAssertEqual(block("a\0b").end(0), 3)
+    }
+
+    func testAZeroWidthLabelDoesNotSplitComposedCharacters() {
+        let text = "A👨🏽‍💻e\u{301}🇬🇧B"
+        let collapsed = block(text, width: 0)
+        XCTAssertEqual(lines(collapsed, text), text.map(String.init))
+        XCTAssertEqual(collapsed.size.height, block(text, width: 1).size.height)
+        let clipped = block(text, width: 0, limit: 2, .clip)
+        XCTAssertEqual(clipped.end(1), "A👨🏽‍💻".utf8.count)
     }
 
     func testALimitedTextIsShortenedWhereItsStyleAsks() {

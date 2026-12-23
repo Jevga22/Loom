@@ -3,7 +3,6 @@ import LoomBenchSupport
 import LoomCompiler
 @_spi(LoomTools) import LoomCore
 @_spi(LoomTools) import LoomUI
-import UniformTypeIdentifiers
 
 extension LoomEditorView {
     public func showTool(_ selected: LoomDemoTool) {

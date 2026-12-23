@@ -1,12 +1,4 @@
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#elseif canImport(Musl)
-import Musl
-#else
 import Foundation
-#endif
 
 public struct StrokeSpring: Equatable, Sendable {
     public enum Regime: String, Equatable, Sendable {

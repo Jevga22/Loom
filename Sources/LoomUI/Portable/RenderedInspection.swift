@@ -1,0 +1,83 @@
+import Foundation
+import LoomCore
+
+protocol InspectionOutlineLayer: LoomHostLayer {
+    var borderColor: LoomColor? { get set }
+    var backgroundColor: LoomColor? { get set }
+}
+
+enum RenderedInspection {
+    typealias Group = (elements: [Element], border: LoomColor, fill: LoomColor?)
+
+    static func elements(in root: Element, limit: Int, where match: (Element) -> Bool) -> [Element] {
+        guard limit > 0 else { return [] }
+        var out: [Element] = []
+        func visit(_ element: Element) -> Bool {
+            guard !element.style.hidden else { return false }
+            if match(element) {
+                out.append(element)
+                if out.count == limit { return true }
+            }
+            for child in element.children where element.hostsChosenAlternative(child) {
+                if visit(child) { return true }
+            }
+            return false
+        }
+        _ = visit(root)
+        return out
+    }
+
+    static func hit(in root: Element, at point: CGPoint, frame: (Element) -> CGRect, where match: (Element) -> Bool) -> Element? {
+        func visit(_ element: Element) -> Element? {
+            if element.style.hidden { return nil }
+            for child in element.children.reversed() {
+                if let hit = visit(child) { return hit }
+            }
+            guard !element.kind.isTransparent, element.rendered || element === root, match(element) else { return nil }
+            return frame(element).contains(point) ? element : nil
+        }
+        return visit(root)
+    }
+
+    static func frame(_ element: Element, presentation: (LoomHostLayer) -> CGRect?) -> CGRect {
+        if element.kind.isTransparent {
+            let drawn = element.layoutChildren.reduce(CGRect.null) { union, child in
+                let rect = frame(child, presentation: presentation)
+                return rect.isEmpty ? union : union.union(rect)
+            }
+            if !drawn.isNull { return drawn }
+        }
+        if let layer = element.renderObject as? LoomHostLayer, let rect = presentation(layer),
+           rect.width.isFinite, rect.height.isFinite, rect.minX.isFinite, rect.minY.isFinite {
+            return rect
+        }
+        let laid = LoomFocusTraversal.absoluteFrame(element)
+        var parent = element.parent
+        while let ancestor = parent {
+            if ancestor.renderObject is LoomHostLayer {
+                let moved = frame(ancestor, presentation: presentation)
+                let base = LoomFocusTraversal.absoluteFrame(ancestor)
+                return laid.offsetBy(dx: moved.minX - base.minX, dy: moved.minY - base.minY)
+            }
+            parent = ancestor.parent
+        }
+        return laid
+    }
+
+    static func outline<Layer: InspectionOutlineLayer>(_ groups: [Group], layers: [Layer], frame: (Element) -> CGRect, makeLayer: () -> Layer) {
+        var index = 0
+        for group in groups {
+            for element in group.elements {
+                let rect = frame(element)
+                guard rect.width > 0, rect.height > 0 else { continue }
+                let layer = index < layers.count ? layers[index] : makeLayer()
+                layer.isHidden = false
+                layer.frame = rect.integral
+                layer.borderColor = group.border
+                layer.backgroundColor = group.fill
+                index += 1
+            }
+        }
+        for layer in layers.dropFirst(index) { layer.isHidden = true }
+    }
+}

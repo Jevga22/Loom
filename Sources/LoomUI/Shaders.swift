@@ -1,6 +1,4 @@
 import AppKit
-import IOSurface
-import Metal
 import LoomCore
 
 public final class LoomShaders {

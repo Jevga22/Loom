@@ -55,6 +55,7 @@ enum GlideFrame {
 thread_local! {
     static ATTEND: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
     static PASTE: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
+    static SCROLL_CANCEL: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
     static LIFT: Cell<Option<extern "C" fn() -> bool>> = const { Cell::new(None) };
     static STEP: Cell<Option<extern "C" fn(f32, f32, f32, f32) -> bool>> = const { Cell::new(None) };
     static HOOKS: Cell<Option<Hooks>> = const { Cell::new(None) };
@@ -414,6 +415,15 @@ fn listen(window: &mut Window) {
     });
     window.on_mouse_event(|e: &ScrollEvent, phase, window, cx| {
         if phase.bubble() {
+            if e.touch_phase == gpui::TouchPhase::Cancelled {
+                GLIDE.with_borrow_mut(Glide::stop);
+                GLIDE_FRAME.update(|frame| frame.map(|_| GlideFrame::Cancelled));
+                if let Some(cancel) = SCROLL_CANCEL.get() {
+                    cancel();
+                    settle(window, cx);
+                }
+                return;
+            }
             let unit = match e.delta {
                 ScrollDelta::Pixels(d) => super::scroll::ScrollUnit::Pixels { dx: d.x.into(), dy: d.y.into() },
                 ScrollDelta::Lines(d) => super::scroll::ScrollUnit::Lines { dx: d.x, dy: d.y },
@@ -829,6 +839,11 @@ pub fn loom_host_on_lift(lift: extern "C" fn() -> bool) {
 }
 
 #[ffi_export]
+pub fn loom_host_on_scroll_cancel(cancel: extern "C" fn()) {
+    SCROLL_CANCEL.set(Some(cancel));
+}
+
+#[ffi_export]
 pub fn loom_host_paste() {
     PENDING.with_borrow_mut(|p| p.paste = true);
 }
@@ -1171,6 +1186,44 @@ mod tests {
         }
         LIFT.set(None);
         GLIDE.with_borrow_mut(Glide::stop);
+    }
+
+    #[test]
+    fn a_cancelled_scroll_reports_neither_a_delta_nor_a_lift() {
+        use gpui::TouchPhase::{Cancelled, Ended, Moved};
+        thread_local! {
+            static EVENTS: RefCell<Vec<gpui::TouchPhase>> = RefCell::default();
+        }
+        extern "C" fn moved(_: f32, _: f32, _: f32, _: f32, _: bool) {
+            EVENTS.with_borrow_mut(|events| events.push(Moved));
+        }
+        extern "C" fn cancelled() {
+            EVENTS.with_borrow_mut(|events| events.push(Cancelled));
+        }
+        extern "C" fn lifted() -> bool {
+            EVENTS.with_borrow_mut(|events| events.push(Ended));
+            true
+        }
+        let _guard = media::tests::exclusive();
+        install_hooks(frame, mouse, moved, key);
+        loom_host_on_lift(lifted);
+        loom_host_on_scroll_cancel(cancelled);
+        let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, gpui_platform::current_text_system());
+        let handle = cx.open_window(size(px(480.), px(320.)), screen_view);
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        cx.run_until_parked();
+        for (dx, touch_phase) in [(60., Moved), (0., Cancelled), (30., Moved), (5., Cancelled), (-60., Moved), (0., Ended)] {
+            let event = ScrollEvent {
+                position: gpui::point(px(50.), px(50.)),
+                delta: ScrollDelta::Pixels(gpui::point(px(dx), px(0.))),
+                touch_phase,
+                ..Default::default()
+            };
+            cx.update_window(handle.into(), |_, window, cx| window.dispatch_event(gpui::PlatformInput::Scroll(event), cx)).unwrap();
+        }
+        LIFT.set(None);
+        SCROLL_CANCEL.set(None);
+        assert_eq!(EVENTS.take(), [Moved, Cancelled, Moved, Cancelled, Moved, Ended]);
     }
 
     #[test]

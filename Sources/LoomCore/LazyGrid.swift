@@ -56,6 +56,11 @@ extension Element {
     @inline(__always)
     public var isLazyGrid: Bool { gridGeometry != nil && isLazy }
 
+    package var isLazyGridCell: Bool {
+        guard let list = layoutParent, list.kind == .list else { return false }
+        return list.children.first?.isLazyGrid == true
+    }
+
     public func gridSectionStart(_ i: Int) -> (start: Int, header: Bool) {
         guard let s = sectionRows, !s.isEmpty else { return (0, false) }
         let a = s.upperBound(of: i)

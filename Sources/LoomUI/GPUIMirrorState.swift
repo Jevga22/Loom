@@ -1,6 +1,5 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 import AppKit
-import IOSurface
 
 struct GPUILayerGeometry {
     private final class Matrix {

@@ -1,7 +1,6 @@
 import Foundation
 import LoomCore
 import LoomUI
-import Metal
 import QuartzCore
 import LoomSIMD
 

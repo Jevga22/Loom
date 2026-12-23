@@ -1,4 +1,4 @@
-use gpui::EffectImage;
+use gpui::{EffectContents, EffectImage, EffectTexture};
 use std::{collections::HashMap, rc::Rc};
 
 pub const MAX_ENTRIES: usize = 128;
@@ -25,7 +25,22 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub fn find(
+    pub fn find_pixels(
+        &self,
+        id: u64,
+        texture: EffectTexture,
+        pixels: &[u8],
+        padding: &[u8],
+    ) -> Option<Rc<EffectImage>> {
+        let kept = &self.entries.get(&id)?.fresh;
+        let EffectContents::Pixels(bytes) = &kept.image.contents else {
+            return None;
+        };
+        (kept.image.texture == texture && *kept.definition == *padding && bytes == pixels)
+            .then(|| kept.image.clone())
+    }
+
+    pub fn find_steps(
         &self,
         id: u64,
         definition: &[u8],
@@ -79,6 +94,11 @@ impl Cache {
         if let Some(kept) = self.entries.remove(&id) {
             self.cost -= kept.fresh.cost;
         }
+    }
+
+    #[cfg(test)]
+    pub fn definition_bytes(&self, id: u64) -> usize {
+        self.entries[&id].fresh.definition.len()
     }
 
     #[cfg(test)]

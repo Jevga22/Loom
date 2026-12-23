@@ -1,6 +1,5 @@
 import AppKit
 import LoomCore
-import Metal
 #if canImport(WebKit)
 import WebKit
 #endif
