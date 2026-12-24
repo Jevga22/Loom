@@ -32,6 +32,7 @@ use text::finite;
 
 const MAX_ITEMS: usize = 200_000;
 const PATH_CACHE_SETS: usize = 128;
+const PIXEL_TOLERANCE: f32 = 1. / 1024.;
 const PATH_CACHE_STEPS: usize = 12;
 const MAX_STEPS: usize = 1 << 20;
 const MITER_LIMIT: f32 = 10.;
@@ -818,7 +819,7 @@ impl Shape {
                 }
             }
             Shape::Quad(bounds, radii, fill, edges, border) => {
-                let bounds = &keep_thin(*bounds, window.scale_factor());
+                let bounds = &settled(keep_thin(*bounds, window.scale_factor()), window.scale_factor());
                 let radii = radii.clamp_radii_for_quad_size(bounds.size);
                 fill.paint(
                     stops,
@@ -842,13 +843,13 @@ impl Shape {
             Shape::Specks(specks) => window.paint_layer(|window| {
                 let scale = window.scale_factor();
                 for speck in specks {
-                    window.paint_quad(fill(keep_thin(speck.bounds(), scale), rgba(speck.color)));
+                    window.paint_quad(fill(settled(keep_thin(speck.bounds(), scale), scale), rgba(speck.color)));
                 }
             }),
             Shape::Shadow(bounds, radii, shadow) => {
                 let radii = radii.clamp_radii_for_quad_size(bounds.size);
                 if shadow.inset {
-                    window.paint_inset_shadows(*bounds, radii, std::slice::from_ref(shadow));
+                    window.paint_inset_shadows(settled(*bounds, window.scale_factor()), radii, std::slice::from_ref(shadow));
                 } else {
                     window.paint_drop_shadows(*bounds, radii, std::slice::from_ref(shadow));
                 }
@@ -887,8 +888,25 @@ impl Shape {
     }
 }
 
+pub fn settled(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let axis = |start: Pixels, length: Pixels| {
+        let end = start + length;
+        let (from, to) = (settled_edge(start, scale), settled_edge(end, scale));
+        if (from, to) == (start, end) { (start, length) } else { (from, to - from) }
+    };
+    let (x, width) = axis(bounds.origin.x, bounds.size.width);
+    let (y, height) = axis(bounds.origin.y, bounds.size.height);
+    Bounds::new(point(x, y), size(width, height))
+}
+
+pub fn settled_edge(edge: Pixels, scale: f32) -> Pixels {
+    let at = f32::from(edge) * scale;
+    let tie = at.floor() + 0.5;
+    if (at - tie).abs() < PIXEL_TOLERANCE { px((tie - PIXEL_TOLERANCE) / scale) } else { edge }
+}
+
 pub fn snapped(edge: Pixels, scale: f32) -> f32 {
-    let edge = f32::from(edge) * scale;
+    let edge = f32::from(settled_edge(edge, scale)) * scale;
     (edge.abs() - 0.5).ceil().copysign(edge)
 }
 
@@ -898,7 +916,7 @@ fn keep_thin(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
         if !thin || snapped(start, scale) != snapped(start + length, scale) {
             return (start, length);
         }
-        (px((f32::from(start) * scale).floor() / scale), px(1. / scale))
+        (px((f32::from(start) * scale + PIXEL_TOLERANCE).floor() / scale), px(1. / scale))
     };
     let (x, width) = axis(bounds.origin.x, bounds.size.width);
     let (y, height) = axis(bounds.origin.y, bounds.size.height);
@@ -1820,6 +1838,25 @@ mod tests {
                 assert_eq!(snapped(line.bottom(), scale) - snapped(line.top(), scale), 1., "at {at}, scale {scale}");
                 assert_eq!((line.left(), line.right()), (px(at), px(at + 100.)));
                 assert!((f32::from(line.top()) - at).abs() * scale < 1.01, "moved from {at} at scale {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shape_moves_by_whole_pixels_with_its_list() {
+        for scale in SCALES {
+            for (step, height) in (0..400).flat_map(|step| [0.5, 1., 21., 24.5].map(|height| (step, height))) {
+                let places = |scrolled: f32| {
+                    let shape = settled(keep_thin(rect(8., step as f32 * 0.5 - scrolled / scale, 40., height), scale), scale);
+                    [shape.top(), shape.bottom()].map(|edge| {
+                        let edge = f32::from(edge) * scale;
+                        (edge.abs() - 0.5).ceil().copysign(edge) + scrolled
+                    })
+                };
+                let still = places(0.);
+                for scrolled in [1., 7., 58., 333., 1001.] {
+                    assert_eq!(places(scrolled), still, "{height} high at step {step}, scrolled {scrolled}, scale {scale}");
+                }
             }
         }
     }

@@ -190,13 +190,13 @@ final class RowReplayTests: XCTestCase {
         }
     }
 
-    private func overflowing(_ row: String, reuses: Bool) throws -> (picture: Data, replayed: Int) {
+    private func scrolled(_ row: String, height: Int = 30, by dy: Double = -2, scale: Float = 1, reuses: Bool) throws -> (picture: Data, replayed: Int) {
         let size = CGSize(width: 120, height: 200)
-        let document = try LoomCompiler.compile("ScrollView { for n in \(Array(0..<20)) key n { VStack(alignment: \"leading\") { \(row) }.frame(width: 80, height: 30) } }.fillWidth().fillHeight()")
+        let document = try LoomCompiler.compile("ScrollView { for n in \(Array(0..<20)) key n { VStack(alignment: \"leading\") { \(row) }.frame(width: 80, height: \(height)) } }.fillWidth().fillHeight()")
         let screen = try Screen(document: document, title: "", size: size, state: [:])
         screen.painter.reusesRows = reuses
-        let picture = try picture(Film(size: size, scale: 1, frame: { screen.frame(size, scale: $0, time: 1) }, step: { step in
-            screen.scroll(CGPoint(x: 60, y: 60), dx: 0, dy: -2, precise: true)
+        let picture = try picture(Film(size: size, scale: scale, frame: { screen.frame(size, scale: $0, time: 1) }, step: { step in
+            screen.scroll(CGPoint(x: 60, y: 60), dx: 0, dy: dy, precise: true)
             return step < 16
         }))
         return (picture, screen.painter.replayed)
@@ -205,9 +205,21 @@ final class RowReplayTests: XCTestCase {
     func testAChildPastTheWindowComesBackWithItsRow() throws {
         let spacer = "Spacer().frame(width: 10, height: 34)"
         for child in ["Rect().fill(\"red\").frame(width: 30, height: 12)", "Rect().fill(\"linear 0 #ff0000 #0000ff\").frame(width: 30, height: 12)", "Circle().fill(\"accent\").frame(width: 12, height: 12)", "Text(\"below\")"] {
-            let row = spacer + " " + child, painted = try overflowing(row, reuses: false), replayed = try overflowing(row, reuses: true)
+            let row = spacer + " " + child, painted = try scrolled(row, reuses: false), replayed = try scrolled(row, reuses: true)
             XCTAssertGreaterThan(replayed.replayed, 0, child)
             XCTAssertEqual(replayed.picture, painted.picture, child)
+        }
+    }
+
+    func testRowsOnHalfPixelsStayInPlaceWhenTheyScroll() throws {
+        for scale in [Float(1.25), 1.5, 1.75] {
+            for row in ["Rect().fill(\"red\").frame(width: 30, height: 12)", "Text(\"boxed\").background(\"accent\")", "Divider()", "Text(\"line\").underline()"] {
+                for dy in [-2.0, -7, -11.3] {
+                    let painted = try scrolled(row, height: 21, by: dy, scale: scale, reuses: false), replayed = try scrolled(row, height: 21, by: dy, scale: scale, reuses: true)
+                    XCTAssertGreaterThan(replayed.replayed, 0, row)
+                    XCTAssertEqual(replayed.picture, painted.picture, "\(row) by \(dy) at \(scale)x")
+                }
+            }
         }
     }
 }

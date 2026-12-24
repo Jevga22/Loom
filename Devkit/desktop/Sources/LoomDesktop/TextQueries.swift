@@ -70,12 +70,12 @@ struct TextQueries {
     private static let inkLimit = 1024
     private static let padding = 5.0
 
-    let lay: (Value, Style, CGFloat, Int?) -> LaidText?
+    let lay: (Value, Style, FontSpec, CGFloat, Int?) -> LaidText?
 
-    init(lay: @escaping (Value, Style, CGFloat, Int?) -> LaidText?) { self.lay = lay }
+    init(lay: @escaping (Value, Style, FontSpec, CGFloat, Int?) -> LaidText?) { self.lay = lay }
 
     init(_ type: Typesetter) {
-        self.init(lay: { type.laid($0, style: $1, maxWidth: $2, lineLimit: $3) })
+        self.init(lay: { type.laid($0, style: $1, lineFont: $2, maxWidth: $3, lineLimit: $4) })
     }
 
     static let install: Void = {
@@ -127,11 +127,13 @@ struct TextQueries {
         return .list([.double(name == "text.measure" ? width.rounded(.up) : width), .double(height), .int(laid.block.lines)])
     }
 
-    private func laid(_ args: [Value], width: Value, lineLimit: Value? = nil, natural: Bool = false) -> LaidText? {
-        guard var style = LoomTextMeasure.rendererStyle(Self.plain(Self.argument(args, 1))) else { return nil }
+    func laid(_ args: [Value], width: Value, lineLimit: Value? = nil, natural: Bool = false) -> LaidText? {
+        let source = Self.argument(args, 0), font = Self.plain(Self.argument(args, 1))
+        guard var style = LoomTextMeasure.rendererStyle(font) else { return nil }
+        let line = LoomTextMeasure.lineFont(source, font: font).flatMap { LoomTextMeasure.rendererStyle(Self.plain($0)) } ?? style
         if lineLimit == nil { style.truncation = 0 }
         style.naturalTextAlignment = natural
-        return lay(Self.flat(Self.argument(args, 0)), style, LoomTextMeasure.width(width), LoomTextMeasure.lineLimit(lineLimit))
+        return lay(Self.flat(source), style, line.font, LoomTextMeasure.width(width), LoomTextMeasure.lineLimit(lineLimit))
     }
 
     private func pieces(_ laid: LaidText) -> [Piece] {

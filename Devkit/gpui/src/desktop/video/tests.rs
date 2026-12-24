@@ -425,3 +425,42 @@ fn a_format_that_windows_cannot_encode_leaves_no_file() {
     assert_eq!(run.event(), Event::Finished(false));
     assert!(!run.path.exists());
 }
+
+#[test]
+fn nv12_matches_bt709_for_each_pixel_and_complete_block() {
+    assert_eq!(nv12(&[0; 16], 2), [16, 16, 16, 16, 128, 128]);
+    assert_eq!(nv12(&[255; 16], 2), [235, 235, 235, 235, 128, 128]);
+    let mut seed = 17u32;
+    for height in [2, 7, 8] {
+        for width in [1, 2, 3, 6, 15, 16, 17, 63, 64, 65, 642] {
+            let pixels: Vec<_> = (0..width * height)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    seed.to_le_bytes()
+                })
+                .collect();
+            let mut expected = Vec::new();
+            for &[r, g, b, _] in &pixels {
+                let [r, g, b] = [r, g, b].map(i32::from);
+                expected.push((16 + ((11_966 * r + 40_254 * g + 4_064 * b + 32_768) >> 16)) as u8);
+            }
+            for rows in pixels.chunks_exact(2 * width) {
+                for x in (0..width - 1).step_by(2) {
+                    let [r, g, b] = [0, 1, 2].map(|channel| {
+                        [x, x + 1, x + width, x + width + 1]
+                            .map(|i| i32::from(rows[i][channel]))
+                            .into_iter()
+                            .sum::<i32>()
+                    });
+                    expected.push(
+                        (128 + ((-6_596 * r - 22_189 * g + 28_785 * b + 131_072) >> 18)) as u8,
+                    );
+                    expected.push(
+                        (128 + ((28_784 * r - 26_145 * g - 2_639 * b + 131_072) >> 18)) as u8,
+                    );
+                }
+            }
+            assert_eq!(nv12(pixels.as_flattened(), width), expected);
+        }
+    }
+}

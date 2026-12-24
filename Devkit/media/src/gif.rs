@@ -109,6 +109,9 @@ pub(super) fn decode(data: &[u8]) -> Option<Media> {
     let size = Size::new(gif.width().into(), gif.height().into())?;
     let across = size.width as usize;
     let mut frames = Frames::new(size);
+    let height = size.height as usize;
+    let mut blank = true;
+    let mut disposed: Option<std::ops::Range<usize>> = None;
     let mut canvas = vec![0; size.bytes];
     let (mut shown, mut indexes) = (Vec::new(), Vec::new());
     let (mut starts, mut duration) = (Vec::new(), 0);
@@ -121,10 +124,33 @@ pub(super) fn decode(data: &[u8]) -> Option<Media> {
         };
         let keeps = matches!(patch.dispose, DisposalMethod::Any | DisposalMethod::Keep);
         if keeps {
+            blank = false;
             patch.draw(&indexes, &mut canvas, across);
         }
-        shown.clear();
-        shown.extend_from_slice(&canvas);
+        let area = patch.top.min(height)..(patch.top + patch.height).min(height);
+        let rows = match disposed.take() {
+            Some(old) => old.start.min(area.start)..old.end.max(area.end),
+            None => area.clone(),
+        };
+        if !keeps {
+            disposed = Some(area);
+        }
+        let first = (rows.start * across).saturating_sub(2);
+        let end = (rows.end * across + 2).min(size.bytes / 4);
+        let partial = rows.len() <= height / 4
+            && shown.len() == size.bytes
+            && !rows.is_empty()
+            && frames.can_push_band(end - first);
+        let bytes = first * 4..end * 4;
+        if partial {
+            shown[bytes.clone()].copy_from_slice(&canvas[bytes.clone()]);
+        } else if blank {
+            shown.clear();
+            shown.resize(size.bytes, 0);
+        } else {
+            shown.clear();
+            shown.extend_from_slice(&canvas);
+        }
         if !keeps {
             patch.draw(&indexes, &mut shown, across);
         }
@@ -137,6 +163,13 @@ pub(super) fn decode(data: &[u8]) -> Option<Media> {
         duration += patch.delay;
         if duration > MAX_DURATION {
             return None;
+        }
+        if partial {
+            if frames.push_band(&shown, first..end) {
+                continue;
+            }
+            shown[..bytes.start].copy_from_slice(&canvas[..bytes.start]);
+            shown[bytes.end..].copy_from_slice(&canvas[bytes.end..]);
         }
         shown = frames.push_premultiplied(shown)?;
     }
@@ -241,6 +274,36 @@ mod tests {
         }
         assert_eq!(media.duration, start);
         true
+    }
+
+    #[test]
+    fn small_updates_restore_previous_and_clear_background_before_the_next_frame() {
+        let mut data = Vec::new();
+        let mut encoder = Encoder::new(&mut data, 32, 48, &[0, 0, 0, 255, 128, 0]).unwrap();
+        for (top, height, dispose) in [
+            (0, 48, DisposalMethod::Keep),
+            (2, 2, DisposalMethod::Keep),
+            (5, 2, DisposalMethod::Previous),
+            (9, 2, DisposalMethod::Background),
+            (12, 1, DisposalMethod::Keep),
+            (0, 1, DisposalMethod::Previous),
+            (47, 2, DisposalMethod::Background),
+            (46, 2, DisposalMethod::Keep),
+        ] {
+            let frame = Frame {
+                width: 32,
+                height,
+                top,
+                dispose,
+                buffer: (0..32 * height)
+                    .map(|i| if height == 48 { (i / 4 % 2) as u8 } else { 1 })
+                    .collect(),
+                ..Frame::default()
+            };
+            encoder.write_frame(&frame).unwrap();
+        }
+        drop(encoder);
+        assert!(check(&data));
     }
 
     #[test]

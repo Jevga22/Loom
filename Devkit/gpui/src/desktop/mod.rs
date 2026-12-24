@@ -79,6 +79,8 @@ mod power;
 #[cfg(target_os = "linux")]
 mod previewer;
 #[cfg(target_os = "windows")]
+mod preview;
+#[cfg(target_os = "windows")]
 mod processes;
 #[cfg(target_os = "windows")]
 mod protection;

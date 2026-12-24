@@ -1050,7 +1050,7 @@ extension Screen {
     static func implementMenu(in registry: LoomLibraries) {
         if registry.function("ui.menu", kind: .action) != nil {
             registry.implementAction("ui.menu") { arguments, call in
-                guard let screen = call.origin as? Screen, arguments.count > 1, let items = arguments[1].asList else { return }
+                guard let screen = call.renderer as? Screen, arguments.count > 1, let items = arguments[1].asList else { return }
                 let hoverName = arguments.count > 2 ? arguments[2].text : ""
                 let options = arguments.count > 3 ? arguments[3].fields : nil
                 let slideName = options?["slide"]?.asString.flatMap { $0.isEmpty ? nil : $0 }
@@ -1074,7 +1074,7 @@ extension Screen {
         if registry.function("ui.menu", kind: .async) != nil {
             registry.implementAsync("ui.menu") { arguments, call in
                 call.waiveTimeout()
-                guard let screen = call.origin as? Screen, let items = arguments.first?.asList else { return call.reply(.null) }
+                guard let screen = call.renderer as? Screen, let items = arguments.first?.asList else { return call.reply(.null) }
                 let slide: (HostMenu.Item, HostMenu.Slider, Double, Bool) -> Void = { _, slider, value, final in
                     if let event = slider.onChange { call.send(event, [.double(value), .bool(final)]) }
                 }
@@ -1083,7 +1083,7 @@ extension Screen {
         }
         if registry.function("ui.menuUpdate", kind: .action) != nil {
             registry.implementAction("ui.menuUpdate") { arguments, call in
-                if let items = arguments.first?.asList { (call.origin as? Screen)?.updateMenu(items) }
+                if let items = arguments.first?.asList { (call.renderer as? Screen)?.updateMenu(items) }
             }
         }
     }

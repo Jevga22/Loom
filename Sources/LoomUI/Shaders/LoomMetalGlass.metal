@@ -1276,6 +1276,7 @@ static half4 gc_vibrant_src_p(half srcA, float4 dstf, constant float* M, float c
     half4 v = x.r * c0 + x.g * c1 + x.b * c2 + c3 * dst.a + bb;
     half a = saturate(v.a);
     half4 c = half4(v.rgb * a, a) * srcA;
+    if (M[74] > 0.5) c.rgb = max(c.rgb, 0.0h);
     if (clampv > 0.0) {
         half3 u = c.rgb / max(c.a, half(0.00010001659393310547));
         u = clamp(u, half3(-0.75h), half3(half(clampv)));
@@ -1299,6 +1300,7 @@ static half4 gc_vibrant_src_h(half srcA, float4 dstf, constant float* M, float c
     v = gc_q16(v + bb);
     float a = saturate(v.a);
     float4 c = gc_q16(float4(gc_q16(float4(v.rgb * a, 0.0)).xyz, a) * float(srcA));
+    if (M[74] > 0.5) c.rgb = max(c.rgb, 0.0);
     if (clampv > 0.0) {
         float3 u = gc_q16(float4(c.rgb / max(c.a, 0.00010001659393310547), 0.0)).xyz;
         u = clamp(u, float3(-0.75), float3(float(half(clampv))));
@@ -1507,6 +1509,9 @@ fragment float4 gc_mix_frag(GCOut in [[stage_in]], float4 cur [[color(0)]], text
     float4 b = before.read(uint2(in.position.xy));
     return mix(b, cur, X[0]);
 }
+fragment float4 gc_most_frag(GCOut in [[stage_in]], float4 cur [[color(0)]], texture2d<float> other [[texture(0)]]) {
+    return max(cur, other.read(uint2(in.position.xy)));
+}
 fragment float4 gc_lift_frag(GCOut in [[stage_in]], float4 cur [[color(0)]], texture2d<float> shown [[texture(0)]],
                              texture2d<float> under [[texture(1)]]) {
     uint2 at = uint2(in.position.xy);
@@ -1566,6 +1571,10 @@ fragment float4 gc_mix_frag_tex(GCOut in [[stage_in]], texture2d<float> fbIn [[t
     float4 cur = fbIn.read(uint2(in.position.xy));
     float4 b = before.read(uint2(in.position.xy));
     return mix(b, cur, X[0]);
+}
+fragment float4 gc_most_frag_tex(GCOut in [[stage_in]], texture2d<float> fbIn [[texture(6)]], texture2d<float> other [[texture(0)]]) {
+    uint2 at = uint2(in.position.xy);
+    return max(fbIn.read(at), other.read(at));
 }
 fragment float4 gc_lift_frag_tex(GCOut in [[stage_in]], texture2d<float> fbIn [[texture(6)]], texture2d<float> shown [[texture(0)]],
                              texture2d<float> under [[texture(1)]]) {

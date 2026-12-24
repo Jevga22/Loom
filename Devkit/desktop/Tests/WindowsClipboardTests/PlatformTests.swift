@@ -50,9 +50,11 @@ final class PlatformTests: XCTestCase {
         #if os(Windows)
         XCTAssertTrue(platform.userVerification is WindowsUserVerification)
         XCTAssertEqual(platform.biometricsAvailable, platform.userVerification.biometry.isAvailable)
+        XCTAssertTrue(platform.filePreviews is WindowsFilePreviews)
         #else
         XCTAssertTrue(platform.userVerification === base.userVerification)
         XCTAssertEqual(platform.biometricsAvailable, base.biometricsAvailable)
+        XCTAssertTrue(platform.filePreviews === base.filePreviews)
         #endif
         XCTAssertTrue(platform.mapSnapshots === base.mapSnapshots)
         XCTAssertTrue(platform.formulaFonts === base.formulaFonts)

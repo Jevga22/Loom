@@ -1001,7 +1001,7 @@ final class Painter {
     private func model(_ e: Element) -> Shown {
         let s = e.style
         return Shown(frame: e.frame, padding: Self.stretches(e) ? s.padding : Insets(), opacity: Look.opacity(e), turn: Turn(e), radii: Radii(s, e.frame.size), fill: fill(e), border: Double(s.borderWidth),
-                     edge: Tone(color: s.borderColor, ink: s.borderWidth > 0 ? palette.ink(s.borderColor, "separator") : nil), sides: Self.sides(s), shadow: LoomShadowPlan(s))
+                     edge: Tone(color: s.borderColor, ink: s.borderWidth > 0 ? palette.ink(s.borderColor, "separator") : nil), shadow: LoomShadowPlan(s))
     }
 
     func follow(_ session: LoomLayoutSession) {
@@ -1154,12 +1154,6 @@ final class Painter {
             finishGlass?()
             edge.paint(c, bounds, radii, line)
         }
-    }
-
-    static func sides(_ s: ElementStyle) -> Insets {
-        guard let sides = s.borderSides.fields else { return Insets() }
-        func side(_ name: String) -> CGFloat { max(0, sides[name]?.asCoordinate ?? 0) }
-        return Insets(top: side("top"), leading: side("leading"), bottom: side("bottom"), trailing: side("trailing"))
     }
 
     static func borderIntervals(_ pattern: [Double]) -> [Double]? {

@@ -1387,6 +1387,12 @@ extension LoomCompletionData {
 }
 
 extension LoomCompletion {
+    package static func imports(_ library: String, in source: String) -> Bool {
+        guard source.contains("import") else { return false }
+        let tokens = LoomSyntax.lexed(source).tokens
+        return DocumentSymbols.scan(source, tokens: tokens).importedLibraries.contains(library)
+    }
+
     public static func isInString(_ source: String, at cursor: Int) -> Bool {
         let ns = source as NSString
         return isInsideString(ns, max(0, min(cursor, ns.length)))

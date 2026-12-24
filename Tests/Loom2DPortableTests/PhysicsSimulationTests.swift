@@ -46,7 +46,7 @@ final class PhysicsSimulationTests: XCTestCase {
         func run(_ seconds: Double, fps: Double = 60) {
             for _ in 0..<Int((seconds * fps).rounded()) {
                 now += 1 / fps
-                physics.tick(1 / fps)
+                physics.worlds.forEach { $0.tick(1 / fps) }
                 update()
             }
         }
@@ -426,6 +426,103 @@ final class PhysicsSimulationTests: XCTestCase {
         let host = try Host("VStack { for i in range(3) key i { Physics { Rect().frame(width: 9, height: 9).body(.dynamic) Rect().frame(width: 9, height: 9).body(.dynamic) }.frame(width: 90, height: 90) } }", budget: budget)
         XCTAssertEqual(host.physics.worlds.map(\.bodies.count), [2, 1])
         XCTAssertEqual(host.physics.worlds[1].stats.refusedBodies, 1)
+    }
+
+    private struct Answer: Equatable {
+        var pose: LoomBodyPose?
+        var broken = false
+        var soft = false
+    }
+
+    private func answer(_ world: LoomPhysicsSimulation, _ e: Element) -> Answer {
+        Answer(pose: world.pose(of: e), broken: world.isBroken(e), soft: world.deformable(for: e) != nil)
+    }
+
+    private func checkAnswers(_ physics: LoomPhysicsSimulation, _ elements: [Element], line: UInt = #line) {
+        let followers = physics.followers
+        physics.followers = []
+        let own = elements.map { answer(physics, $0) }
+        physics.followers = followers
+        for (e, mine) in zip(elements, own) {
+            let known = ([mine] + followers.map { answer($0, e) }).filter { $0 != Answer() }
+            XCTAssertLessThanOrEqual(known.count, 1, e.style.id, line: line)
+            let asked = Answer(pose: physics.pose(of: e), broken: physics.isBroken(e), soft: physics.deformableLook(of: e)?.element === e)
+            XCTAssertEqual(asked, known.first ?? Answer(), e.style.id, line: line)
+        }
+    }
+
+    func testABrokenBodyIsWholeAgainInAnotherWorld() throws {
+        var budget = LoomEffectBudget.plugin
+        budget.containers = 2
+        let host = try Host("""
+        state front = false
+        state first = true
+        VStack {
+            if front { Physics { Rect().frame(width: 9, height: 9).body(.dynamic).id("new") }.frame(width: 90, height: 90) }
+            if first { Physics { Rect().frame(width: 9, height: 9).body(.dynamic).id("old") }.frame(width: 90, height: 90) }
+            Physics {
+                Rect().frame(width: 9, height: 9).body(.breakable, breakImpulse: 0.00001).id("cup")
+                Rect().frame(width: 9, height: 9).offset(x: 40).body(.dynamic).id("lid")
+            }.frame(width: 90, height: 90)
+        }
+        """, budget: budget)
+        let cup = try XCTUnwrap(host.element(withId: "cup")), lid = try XCTUnwrap(host.element(withId: "lid")), physics = host.physics
+        XCTAssertNotNil(physics.pose(of: cup))
+        host.run(1)
+        XCTAssertTrue(physics.isBroken(cup))
+        XCTAssertNil(physics.pose(of: cup))
+        XCTAssertTrue(physics.followers[0].isBroken(cup))
+        host.set("front", .bool(true))
+        XCTAssertFalse(physics.isBroken(cup))
+        XCTAssertNil(physics.pose(of: cup))
+        checkAnswers(physics, [cup, lid, try XCTUnwrap(host.element(withId: "new")), try XCTUnwrap(host.element(withId: "old"))])
+        host.set("first", .bool(false))
+        XCTAssertTrue(host.element(withId: "cup") === cup)
+        XCTAssertTrue(physics.bodies.contains { $0.element === cup })
+        XCTAssertFalse(physics.isBroken(cup))
+        XCTAssertNotNil(physics.pose(of: cup))
+        checkAnswers(physics, [try XCTUnwrap(host.element(withId: "new")), cup, lid])
+    }
+
+    func testEveryBodyIsFoundInItsOwnWorldAmongMany() throws {
+        let host = try Host("""
+        state shown = range(20)
+        VStack {
+            for w in shown key w {
+                Physics(gravity: [0, 100 + w * 40]) {
+                    Rect().frame(width: 8, height: 8).offset(x: w).body(.dynamic, velocity: [w * 3, 0]).id("box\\(w)")
+                    Rect().frame(width: 8, height: 8).offset(x: 20).body(.breakable, breakImpulse: 0.00001).id("cup\\(w)")
+                    Circle().frame(width: 20, height: 20).offset(x: 40).body(.soft, particles: 8).id("soft\\(w)")
+                    Rect().frame(width: 8, height: 8).id("plain\\(w)")
+                }.frame(width: 90, height: 60)
+            }
+        }
+        """)
+        let physics = host.physics
+        func shownElements() -> [Element] {
+            var found: [Element] = []
+            host.runtime.root.forEachDescendant { if !$0.style.id.isEmpty { found.append($0) } }
+            return found
+        }
+        var elements = shownElements()
+        XCTAssertEqual(elements.count, 80)
+        XCTAssertEqual(physics.stats.worlds, 16)
+        for shown in [Array(0..<20), Array(3..<20), [19, 0, 5, 18, 7], [7], Array((0..<20).reversed())] {
+            host.set("shown", .list(shown.map { .int($0) }))
+            elements += shownElements()
+            for _ in 0..<4 {
+                host.run(1.0 / 12)
+                checkAnswers(physics, elements)
+                checkAnswers(physics, elements.reversed())
+            }
+        }
+        var poses = 0, broken = 0
+        for e in shownElements() {
+            poses += physics.pose(of: e) == nil ? 0 : 1
+            broken += physics.isBroken(e) ? 1 : 0
+        }
+        XCTAssertEqual(poses + broken, 48)
+        XCTAssertGreaterThan(broken, 0)
     }
 
     func testTheSameStepsGiveTheSamePlaces() throws {

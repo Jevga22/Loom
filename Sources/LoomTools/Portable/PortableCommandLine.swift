@@ -50,9 +50,9 @@ public struct LoomPortableCommandLine {
           \(command) tools [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]...
           \(command) tool <name> ['<json args>'] [--repo <dir>] [--overrides <dir>] [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]...
           \(command) fuzz [--seconds N] [--seed S] [--targets decoder,compiler,vm,runtime,json,regex,date,modelPayload,audioPayload,gltf,shader,spelling] [--out dir] [--repo <dir>]
-          \(command) new <screen|component|plugin> [path]
+          \(command) new <screen|component|plugin> [path] [--json]
           \(command) export-profile <dir> \(flags) [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]...
-          \(command) docs [topic|Name|search text|grep text|id] [--repo <dir>] [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]...
+          \(command) docs [topic|Name|search text|grep text|id] [--repo <dir>] [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]... [--json]
 
         """
     }
@@ -134,7 +134,7 @@ public struct LoomPortableCommandLine {
         }
     }
 
-    public static func lookupDocs(topic: String?, profile: LoomHostProfile, repositoryRoot: URL?, components: String? = nil, vocabulary: LoomDocs.HostVocabulary = LoomDocs.HostVocabulary(), libraries: LoomLibraries? = nil) -> Result {
+    public static func lookupDocs(topic: String?, profile: LoomHostProfile, repositoryRoot: URL?, components: String? = nil, vocabulary: LoomDocs.HostVocabulary = LoomDocs.HostVocabulary(), libraries: LoomLibraries? = nil, wantsJSON: Bool = false) -> Result {
         let previousProfile = LoomHostProfile.current
         let previousRoot = LoomDocs.repositoryRoot
         LoomHostProfile.current = profile
@@ -144,6 +144,7 @@ public struct LoomPortableCommandLine {
             LoomDocs.repositoryRoot = previousRoot
         }
         guard let topic, !topic.isEmpty else {
+            if wantsJSON { return Result(exitCode: 0, stdout: jsonString(["ok": true, "topics": LoomDocs.topics]) + "\n") }
             return Result(exitCode: 0, stdout: "topics: \(LoomDocs.topics.joined(separator: ", "))\n")
         }
         let activeLibraries = libraries ?? profile.libraries()
@@ -153,8 +154,9 @@ public struct LoomPortableCommandLine {
         let whole = topicText(topic) ?? (topic == "prelude" ? noPreludeText : nil)
         let resolved = whole.map { LoomDocs.bounded(topic, $0) } ?? LoomDocs.lookup(topic, generatedTopic: topicText)
         guard let text = resolved else {
-            return Result(exitCode: 1, stderr: "nothing named \(topic) in the docs; \"search \(topic)\" finds lines that mention it. Topics: \(LoomDocs.topics.joined(separator: ", ")); also a view, modifier or function name, \"<topic> <heading>\" or \"search <words>\"\n")
+            return failureResult(LoomToolError("nothing named \(topic) in the docs; \"search \(topic)\" finds lines that mention it. Topics: \(LoomDocs.topics.joined(separator: ", ")); also a view, modifier or function name, \"<topic> <heading>\" or \"search <words>\""), wantsJSON: wantsJSON)
         }
+        if wantsJSON { return Result(exitCode: 0, stdout: jsonString(["ok": true, "topic": topic, "text": text]) + "\n") }
         let formatted = text.hasSuffix("\n") ? text : text + "\n"
         return Result(exitCode: 0, stdout: formatted)
     }
@@ -243,15 +245,7 @@ public struct LoomPortableCommandLine {
         case "tools", "tool":
             return runTool(arguments[1], Array(arguments.dropFirst(2)), host: host, command: command, preludeFlags: preludeFlags, currentDirectory: currentDirectory)
         case "new":
-            guard (3...4).contains(arguments.count) else {
-                return Result(exitCode: 2, stderr: "Usage: \(command) new <screen|component|plugin> [path]\n")
-            }
-            do {
-                let paths = try LoomScaffold.create(kind: arguments[2], path: arguments.count == 4 ? arguments[3] : nil, in: currentDirectory)
-                return Result(exitCode: 0, stdout: "Created \(paths.map(\.path).joined(separator: ", "))\n")
-            } catch {
-                return Result(exitCode: 1, stderr: "\(error)\n")
-            }
+            return runNew(Array(arguments.dropFirst(2)), command: command, currentDirectory: currentDirectory)
         case "export-profile":
             guard arguments.count >= 3, !arguments[2].hasPrefix("-") else {
                 return Result(exitCode: 2, stderr: usage(command: command, preludeFlags: preludeFlags))
@@ -263,15 +257,16 @@ public struct LoomPortableCommandLine {
                 return Result(exitCode: 1, stderr: "\(error)\n")
             }
         case "docs":
+            let wantsJSON = arguments.contains("--json")
             do {
                 let selection = try applyProfileOptions(args: arguments, base: host, preludeFlags: preludeFlags, currentDirectory: currentDirectory)
                 let root = option("--repo", in: arguments).map { resolvePath($0, relativeTo: currentDirectory) }
                     ?? selection.profile.tooling.repositoryRoot(from: currentDirectory, levels: 8)
                 let words = docsWords(in: arguments)
                 let topic = words.isEmpty ? nil : words.joined(separator: " ")
-                return lookupDocs(topic: topic, profile: selection.profile, repositoryRoot: root)
+                return lookupDocs(topic: topic, profile: selection.profile, repositoryRoot: root, wantsJSON: wantsJSON)
             } catch {
-                return Result(exitCode: 1, stderr: "\(error)\n")
+                return failureResult(error, wantsJSON: wantsJSON)
             }
         default:
             do {
@@ -380,6 +375,24 @@ public struct LoomPortableCommandLine {
             return Result(exitCode: 1, stdout: jsonString(["ok": false, "error": message]) + "\n")
         }
         return Result(exitCode: 1, stderr: message + "\n")
+    }
+
+    private static func runNew(_ arguments: [String], command: String, currentDirectory: URL) -> Result {
+        let wantsJSON = arguments.contains("--json")
+        do {
+            let parsed = try parseSubcommand("new", arguments: arguments, allowed: ["--repo"], command: command)
+            guard (1...2).contains(parsed.positionals.count) else {
+                if wantsJSON { throw LoomToolError("wrong number of arguments for \(command) new. Run \(command) help.") }
+                return Result(exitCode: 2, stderr: "Usage: \(command) new <screen|component|plugin> [path] [--json]\n")
+            }
+            let paths = try LoomScaffold.create(kind: parsed.positionals[0], path: parsed.positionals.dropFirst().first, in: currentDirectory).map(\.path)
+            if wantsJSON {
+                return Result(exitCode: 0, stdout: jsonString(["ok": true, "files": paths]) + "\n")
+            }
+            return Result(exitCode: 0, stdout: "Created \(paths.joined(separator: ", "))\n")
+        } catch {
+            return failureResult(error, wantsJSON: wantsJSON)
+        }
     }
 
     private static func runCheck(_ arguments: [String], host: LoomHostProfile, command: String, currentDirectory: URL) -> Result {

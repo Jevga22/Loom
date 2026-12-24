@@ -191,7 +191,7 @@ final class Scenes {
                 scene.rest()
                 continue
             }
-            let rate = Self.frameRate(drawMs: scene.driver.drawMs)
+            let rate = GlassHost.capturing ? Self.frameRates[0] : Self.frameRate(drawMs: scene.driver.drawMs)
             guard rate != scene.rate else { continue }
             scene.rest()
             scene.rate = rate

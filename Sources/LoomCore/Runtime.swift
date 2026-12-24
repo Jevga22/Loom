@@ -1140,7 +1140,12 @@ public final class Element {
     }
 }
 
+public extension LoomRuntimeDelegate {
+    var loomCallOrigin: AnyObject { self }
+}
+
 public protocol LoomRuntimeDelegate: AnyObject {
+    var loomCallOrigin: AnyObject { get }
     func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value])
     func loomRuntimeNeedsFlush(_ runtime: LoomRuntime)
     func loomRuntimeWillScheduleActions(_ runtime: LoomRuntime)
