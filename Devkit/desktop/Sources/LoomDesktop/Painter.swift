@@ -538,8 +538,7 @@ final class Painter {
         if look.holdsBody, isUnseen(e) { return }
         if let flights, flights.holdsBack(e) { return }
         if !concealed.isEmpty, concealed.contains(where: { $0.element === e }) { return }
-        let canvas = shaken(e, canvas)
-        var c = canvas
+        var canvas = shaken(e, canvas), c = canvas
         if isCalm, look.isPlain, look.children == nil, !isGuarded, swells.isEmpty, !e.rightToLeft, canvas.t.isEven, animations.leaves(e) {
             let frame = e.frame, leaf = !e.hasChildren
             c.t = canvas.t.moved(frame.origin.x.native, frame.origin.y.native)
@@ -549,9 +548,11 @@ final class Painter {
             return paint(e, look, nil, c, bounds, look.radii(e, frame.size), resting: c.place, visible)
         }
         if !raised, let tabs, tabs.pickup === e { return }
+        arrive(e, in: canvas.place)
+        let moving = transitions.pose(e)
+        if let offset = moving?.offset { canvas.t = canvas.t.moved(Double(offset.x), Double(offset.y)) }
         if let tabs, e === tabs.container, e !== tabs.group { drawMarker(tabs, canvas.moved(Double(e.frame.minX), Double(e.frame.minY), opacity: 1)) }
         let leaf = !e.hasChildren
-        arrive(e, in: canvas.place)
         let (shown, wakesUnlessCulled) = animated(e, deferringWake: leaf)
         var culled = false
         defer { if wakesUnlessCulled, !culled { again(1.0 / 60) } }
@@ -565,7 +566,6 @@ final class Painter {
         }
         c.alpha *= side?.face.opacity ?? shown?.opacity ?? look.opacity
         if let entering, entering.children.contains(where: { $0 === e }) { c.alpha *= entering.opacity }
-        let moving = transitions.pose(e)
         if let moving { c.alpha *= moving.opacity }
         let tilt = tilts.tilt(e, palette, type.generation)
         if let tilt {

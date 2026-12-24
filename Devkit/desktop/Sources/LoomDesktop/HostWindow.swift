@@ -103,6 +103,7 @@ extension Desktop {
             guard let closed = Desktop.windows[id] else { return }
             closed.ended()
             if id != 0 { Desktop.windows[id] = nil }
+            Desktop.stopLeftTimers()
         })
     }
 }

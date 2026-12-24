@@ -7,6 +7,7 @@ public protocol LoomViewSurface: AnyObject {
     var session: LoomLayoutSession { get }
     var measuresText: Bool { get }
     var inputCaptureHint: String? { get set }
+    var textFieldInset: CGFloat { get set }
     func wear(_ theme: LoomTheme)
     func report(to view: LoomRuntimeDelegate)
     func focusInput(_ element: Element) -> Bool
@@ -17,6 +18,7 @@ public protocol LoomViewSurface: AnyObject {
     func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool
     func snapshot(scale: CGFloat) -> LoomPixelImage?
     func reveal(_ element: Element, animated: Bool) -> Bool
+    func wantShake(_ id: String, silent: Bool)
     func pointerMoved(_ event: LoomInputEvent?)
     func secretField(_ name: String) -> LoomSecretField
 }
@@ -31,9 +33,14 @@ public extension LoomViewSurface {
         get { nil }
         set {}
     }
+    var textFieldInset: CGFloat {
+        get { 8 }
+        set {}
+    }
     func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool { false }
     func snapshot(scale: CGFloat) -> LoomPixelImage? { nil }
     func reveal(_ element: Element, animated: Bool) -> Bool { false }
+    func wantShake(_ id: String, silent: Bool) {}
     func pointerMoved(_ event: LoomInputEvent?) {}
     func secretField(_ name: String) -> LoomSecretField { LoomSecretField() }
     func report(to view: LoomRuntimeDelegate) { session.runtime.delegate = view }
@@ -193,8 +200,12 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         }
     }
     public var inputCaptureHint: String? { didSet { surface.inputCaptureHint = inputCaptureHint } }
+    public var textFieldInset: CGFloat = 8 { didSet { surface.textFieldInset = textFieldInset } }
     public private(set) var playbackActive = true
     var eventPassed = false
+    var pendingReveal: LoomPendingReveal? { didSet { oldValue?.leave(for: pendingReveal) } }
+    var pendingRevealScheduled = false
+    var isPlacingMinimalReveal = false
     private var changesPresentation = false
     private var changedPresentation = false
     private(set) var committed = false
@@ -307,6 +318,8 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         onHostLayout?()
         plugins.forEach { $0.didRender(self) }
         onUpdate?(metrics)
+        recheckPendingMinimalReveal()
+        schedulePendingReveal()
         if runtime.hasPendingChanges { enqueue() }
     }
 
@@ -367,6 +380,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         dropScrolling()
         adoptHostSettings()
         surface.inputCaptureHint = inputCaptureHint
+        surface.textFieldInset = textFieldInset
         attachPlugins()
         rebuildSlots()
         rebuildHostedLayers()

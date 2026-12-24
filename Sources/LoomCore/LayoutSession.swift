@@ -164,6 +164,8 @@ public final class LoomLayoutSession {
     }
 
     private func settleVisibleRows(in viewport: CGSize, holding held: [RowAnchor]) {
+        engine.settlesRows = true
+        defer { engine.settlesRows = false }
         guard !runtime.lazyForEaches.isEmpty else { return }
         let released = releaseDistantRows(in: viewport)
         var changed = released

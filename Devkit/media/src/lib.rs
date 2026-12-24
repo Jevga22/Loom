@@ -86,20 +86,28 @@ enum Source {
     Clip(video::Clip),
 }
 
-fn premultiply(pixels: &mut [u8]) {
-    let opaque = |pixels: &[[u8; 4]]| {
-        let all = |all, &pixel| all & u32::from_ne_bytes(pixel);
-        pixels.iter().fold(u32::MAX, all).to_ne_bytes()[3] == 255
+fn premultiplied(pixel: [u8; 4]) -> [u8; 4] {
+    const LOW: u32 = 0x00ff_00ff;
+    let word = u32::from_le_bytes(pixel);
+    let alpha = word >> 24;
+    let scaled = |pair: u32| {
+        let pair = pair * alpha + 0x007f_007f;
+        (pair + 0x0001_0001 + (pair >> 8 & LOW)) >> 8 & LOW
     };
+    let (red_blue, green) = (scaled(word & LOW), scaled(word >> 8 & 0xff));
+    (red_blue | green << 8 | alpha << 24).to_le_bytes()
+}
+
+fn premultiply(pixels: &mut [u8]) {
     for block in pixels.as_chunks_mut::<4>().0.chunks_mut(32) {
-        if opaque(block) {
-            continue;
-        }
-        for pixel in block {
-            let alpha = u16::from(pixel[3]);
-            for c in &mut pixel[..3] {
-                *c = ((u16::from(*c) * alpha + 127) / 255) as u8;
-            }
+        let (all, any) = block.iter().fold((u32::MAX, 0), |(all, any), &pixel| {
+            let word = u32::from_ne_bytes(pixel);
+            (all & word, any | word)
+        });
+        match [all, any].map(|word| word.to_ne_bytes()[3]) {
+            [255, _] => {}
+            [_, 0] => block.fill([0; 4]),
+            _ => block.iter_mut().for_each(|pixel| *pixel = premultiplied(*pixel)),
         }
     }
 }
@@ -261,12 +269,14 @@ impl Media {
     fn take(&self, seconds: f64, edge: u32) -> Option<(u32, u32, Vec<u8>)> {
         let index = self.index(seconds)?;
         let size = self.scaled(edge)?;
-        let pixels = if let Source::Clip(clip) = &self.source {
-            clip.take(index, &self.starts, size.bytes)?
-        } else {
-            let mut pixels = vec![0; size.bytes];
-            self.draw(index, size, &mut pixels)?;
-            pixels
+        let pixels = match &self.source {
+            Source::Clip(clip) => clip.take(index, &self.starts, size.bytes)?,
+            Source::Frames(frames) => frames.take(index),
+            Source::Pixels(_) | Source::Sticker(_) => {
+                let mut pixels = vec![0; size.bytes];
+                self.draw(index, size, &mut pixels)?;
+                pixels
+            }
         };
         Some((size.width, size.height, pixels))
     }

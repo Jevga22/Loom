@@ -453,11 +453,35 @@ final class SegmentsTests: XCTestCase {
         XCTAssertEqual(try shown("One", ".glass(tint: .accent).color(.red)"), try shown("One", ".glass(tint: .accent)"))
     }
 
+    private func effects() -> () -> Void {
+        let requested = GlassSetting.requested, supported = GlassSetting.supported, reduced = GlassSetting.reducesTransparency
+        GlassSetting.requested = .gpui
+        GlassSetting.supported = { true }
+        GlassSetting.reducesTransparency = false
+        return {
+            GlassSetting.requested = requested
+            GlassSetting.supported = supported
+            GlassSetting.reducesTransparency = reduced
+        }
+    }
+
+    func testARotatedControlWithAPathKeepsItsPlate() throws {
+        let restore = effects()
+        defer { restore() }
+        let source = #"ZStack { Segments(titles: ["One", "Two"], selected: 0).pathData("M0 0 L200 0 L200 40 Z").rotation(10) }"#
+        let shown = try shot(source)
+        GlassSetting.requested = .flat
+        XCTAssertEqual(shown, try shot(source))
+    }
+
     func testAGlassControlIsACapsule() throws {
+        let restore = effects()
+        defer { restore() }
         let (screen, segments) = try open("ZStack { Segments(titles: [\"One\", \"Two\"], selected: 0).glass(appearance: \"dark\") }")
         XCTAssertEqual(try XCTUnwrap(GlassLook.of(segments, screen.type.palette, keyWindow: true, pressed: false)).radius, 999)
         XCTAssertEqual(segments.glassBackdrop.fields?["appearance"]?.text, "dark")
-        XCTAssertEqual(try open("ZStack { Segments(titles: [\"One\"], selected: 0) }").segments.glassBackdrop, .null)
+        let plain = try open("ZStack { Segments(titles: [\"One\"], selected: 0) }")
+        XCTAssertEqual(try XCTUnwrap(GlassLook.of(plain.segments, plain.screen.type.palette, keyWindow: true, pressed: false)).radius, 999)
     }
 
     func testVariableBlurUsesTheTintOnlyWithGlass() throws {

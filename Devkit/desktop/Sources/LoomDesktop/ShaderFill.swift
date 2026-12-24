@@ -305,7 +305,8 @@ extension Painter {
     func fillInstances(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, in visible: Area) -> Bool {
         guard case let .record(fields) = e.style.shader else { return false }
         let name = fields["value"]?.text ?? ""
-        guard LoomShaderCode.instanced.contains(name), fields["fill"]?.isTruthy == true, fields["instances"]?.asList != nil,
+        guard fields["instances"]?.asList != nil, fields["place"]?.asString?.isEmpty != false, fields["fill"]?.isTruthy == true,
+              LoomShaderCode.instanced.contains(name) || portableFills.instances(name),
               e.style.mask.fields?["image"] == nil else {
             if fields["fill"]?.isTruthy == true, fields["instances"] ?? .null == .null, e.style.mask.fields?["image"] == nil, portableFills.draws(name) {
                 return portable(name, fields, e, c, bounds, radii, in: visible)

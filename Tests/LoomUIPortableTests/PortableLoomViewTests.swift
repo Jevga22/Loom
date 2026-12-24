@@ -15,6 +15,7 @@ final class PortableLoomViewTests: XCTestCase {
     private final class Surface: LoomViewSurface {
         let session: LoomLayoutSession
         var inputCaptureHint: String?
+        var textFieldInset: CGFloat = 8
         var events: [String] = []
 
         init(_ request: LoomViewSurfaceRequest) {
@@ -225,6 +226,16 @@ final class PortableLoomViewTests: XCTestCase {
         XCTAssertTrue(LoomHostMotion.isRunning)
         stop()
         XCTAssertFalse(LoomHostMotion.isRunning)
+    }
+
+    func testTheInsetOfTextFieldsReachesEverySurface() throws {
+        XCTAssertEqual(view.textFieldInset, 8)
+        view.textFieldInset = 0
+        XCTAssertEqual(surface.textFieldInset, 0)
+        let first = surface
+        view.update(context: LoomUIContext(theme: .light, localize: { $0 }), document: try LoomCompiler.compile("Rect()"))
+        XCTAssertFalse(surface === first)
+        XCTAssertEqual(surface.textFieldInset, 0)
     }
 
     func testPlaybackAndTheCaptureHintReachTheSurface() {

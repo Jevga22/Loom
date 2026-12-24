@@ -5,7 +5,7 @@ type Word = [u8; 4];
 const KEEP: u32 = 0;
 const FILL: u32 = 1;
 const COPY: u32 = 2;
-const CLEAR: [Word; 16] = [[0; 4]; 16];
+const CLEAR: [Word; 64] = [[0; 4]; 64];
 const PLACES: [u32; 16] = {
     let mut places = [1; 16];
     let mut at = 1;
@@ -20,7 +20,7 @@ fn head(kind: u32, count: usize) -> Word {
     ((count as u32) << 2 | kind).to_le_bytes()
 }
 
-fn mark(left: &[Word; 16], right: &[Word; 16]) -> u64 {
+fn mark(left: &[Word], right: &[Word]) -> u64 {
     let mut marks = 0;
     for ((&left, &right), place) in left.iter().zip(right).zip(PLACES) {
         let same = u32::from_ne_bytes(left) == u32::from_ne_bytes(right);
@@ -29,17 +29,23 @@ fn mark(left: &[Word; 16], right: &[Word; 16]) -> u64 {
     marks.into()
 }
 
+fn block_marks(left: &[Word; 64], right: &[Word; 64]) -> u64 {
+    if left == right {
+        return u64::MAX;
+    }
+    let parts = left.as_chunks::<16>().0.iter().zip(right.as_chunks::<16>().0);
+    parts.rev().fold(0, |marks, (left, right)| marks << 16 | mark(left, right))
+}
+
 fn equal(left: &[Word], right: Option<&[Word]>) -> Vec<u64> {
     let mut marks = vec![0; left.len() / 64 + 2];
     let ends = right.map_or(left.len(), |right| right.len().min(left.len()));
-    for (at, block) in left[..ends].as_chunks().0.iter().enumerate() {
-        let other = match right {
-            Some(right) => right[at * 16..].first_chunk().unwrap_or(&CLEAR),
-            None => &CLEAR,
-        };
-        marks[at / 4] |= mark(block, other) << (at % 4 * 16);
+    let (blocks, rest) = left[..ends].as_chunks();
+    for (at, (marks, block)) in marks.iter_mut().zip(blocks).enumerate() {
+        let other = right.and_then(|right| right[at * 64..].first_chunk());
+        *marks = block_marks(block, other.unwrap_or(&CLEAR));
     }
-    for at in ends / 16 * 16..ends {
+    for at in ends - rest.len()..ends {
         let same = left[at] == right.map_or([0; 4], |right| right[at]);
         marks[at / 64] |= u64::from(same) << (at % 64);
     }
@@ -311,11 +317,20 @@ impl Frames {
     }
 
     pub(super) fn render(&self, index: usize, out: &mut [u8]) {
-        let frames = &self.packed[usize::from(self.packed[index].key)..=index];
-        if frames[0].needs_clear {
+        if self.packed[usize::from(self.packed[index].key)].needs_clear {
             out.fill(0);
         }
-        for packed in frames {
+        self.replay(index, out);
+    }
+
+    pub(super) fn take(&self, index: usize) -> Vec<u8> {
+        let mut out = vec![0; self.size.bytes];
+        self.replay(index, &mut out);
+        out
+    }
+
+    fn replay(&self, index: usize, out: &mut [u8]) {
+        for packed in &self.packed[usize::from(self.packed[index].key)..=index] {
             unpack(&packed.words, out.as_chunks_mut().0);
         }
     }
@@ -479,6 +494,7 @@ mod tests {
                         for index in (0..48).map(|turn| turn * step % 24) {
                             frames.render(index, &mut out);
                             assert!(out == raw[index], "frame {index}");
+                            assert!(frames.take(index) == raw[index], "frame {index}");
                         }
                     });
                 }

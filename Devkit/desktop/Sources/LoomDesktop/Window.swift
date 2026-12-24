@@ -97,6 +97,7 @@ func frame(_ width: Float, _ height: Float, _ scale: Float, _ time: Double) {
     screen.frame(size, scale: Double(scale), time: now)
     _ = PointerLock.active
     if Desktop.screen === screen { Desktop.followPopoverAnchors(in: size, at: now) }
+    Desktop.stopLeftTimers()
 }
 
 func mouse(_ kind: UInt32, _ x: Float, _ y: Float, _ button: UInt32, _ clicks: UInt32, _ modifiers: UInt32) {
