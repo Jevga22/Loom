@@ -552,6 +552,18 @@ bool loom_video_start(uint32_t id, const char *_Nonnull path, LoomVideoFormat fo
 void loom_video_frame(uint32_t id, LoomVideoPixels rgba, int64_t time, int64_t duration);
 void loom_video_end(uint32_t id);
 void loom_video_cancel(uint32_t id);
+typedef struct { uint32_t width, height; int64_t duration; } LoomVideoInfo;
+typedef struct { float left, top, width, height; uint32_t turns; bool mirrored; uint32_t out_width, out_height; } LoomVideoView;
+typedef struct { int64_t start, end, max_bytes; } LoomVideoRange;
+typedef struct { uint8_t *_Nonnull ptr; size_t len; } LoomVideoPicture;
+LoomVideoInfo loom_video_info(const char *_Nonnull path);
+bool loom_video_still(const char *_Nonnull path, int64_t time, LoomVideoView view, LoomVideoPicture rgba);
+bool loom_video_cut(uint32_t id, const char *_Nonnull source, const char *_Nonnull output, LoomVideoView view, LoomVideoRange range, void (*_Nonnull finished)(uint32_t id, bool done));
+double loom_video_cut_progress(uint32_t id);
+void loom_video_cut_stop(uint32_t id);
+static inline bool loom_video_still_pixels(const char *_Nonnull path, int64_t time, LoomVideoView view, uint8_t *_Nonnull data, size_t length) {
+    return length > 0 && loom_video_still(path, time, view, (LoomVideoPicture){data, length});
+}
 static inline void loom_video_pixels(uint32_t id, const uint8_t *_Nonnull data, size_t length, int64_t time, int64_t duration) {
     if (length > 0) { loom_video_frame(id, (LoomVideoPixels){data, length}, time, duration); }
 }
