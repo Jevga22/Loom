@@ -76,7 +76,7 @@ final class EncoderTests: XCTestCase {
             for part in 0 ..< 10 {
                 let samples = Array(tone[part * tone.count / 10 ..< (part + 1) * tone.count / 10])
                 let time = try XCTUnwrap(PlatformVideoTime(ticks: Int64(part), timescale: 10))
-                packets += try XCTUnwrap(encoder.encode(try XCTUnwrap(encoder.prepareBuffer(from: WindowsAudioSample(samples: samples, channels: channels, sampleRate: rate, time: time)))))
+                packets += try XCTUnwrap(encoder.encode(try XCTUnwrap(encoder.prepareBuffer(from: PlatformAudioSample(samples: samples, channels: channels, sampleRate: rate, time: time)))))
             }
             packets += try XCTUnwrap(encoder.finish())
             let frames = packets.count * 1024 - Int(encoder.primingFrames)

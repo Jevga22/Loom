@@ -447,7 +447,7 @@ impl Stage {
     }
 
     fn blend(&mut self, blend: Blend, bounds: Bounds<Pixels>, radii: Corners<Pixels>, fill: Fill, clip: Bounds<Pixels>, curve: CornerCurve) -> bool {
-        if loom_glass_supported() {
+        if loom_glass_supported() || self.layers.is_open() {
             self.frame.items.push(Item { clip, shape: Shape::Blend(blend, bounds, radii, fill), curve });
             return true;
         }

@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 LIBRARY = "libloom_gpui.dylib" if sys.platform == "darwin" else "libloom_gpui.so"
+WEBKIT = sys.platform == "linux" and shutil.which("pkg-config") is not None and subprocess.run(["pkg-config", "--atleast-version=2.40", "webkit2gtk-4.1"]).returncode == 0
 
 
 def check(root: Path, env: dict[str, str], release: Path) -> None:
@@ -17,6 +18,8 @@ def check(root: Path, env: dict[str, str], release: Path) -> None:
     packaged = desktop / "dist" / "LoomDesktop" / LIBRARY
     if packaged.read_bytes() != (release / LIBRARY).read_bytes():
         raise AssertionError(packaged)
+    if packaged.with_name("loom-webkit").exists() != WEBKIT:
+        raise AssertionError("loom-webkit")
 
 
 def main() -> None:
@@ -35,7 +38,7 @@ def main() -> None:
             env.pop(key, None)
         env["CARGO_HOME"] = str(root / "cargo-home")
         env["CDPATH"] = "."
-        for folder in ("desktop/demo", "desktop/fixtures", "gpui/src", "gpui/fonts"):
+        for folder in ("desktop/demo", "desktop/fixtures", "gpui/src", "gpui/fonts", "webkit/src"):
             (root / folder).mkdir(parents=True)
         for name in ("package.sh", "package-library.py"):
             shutil.copy(Path(__file__).resolve().parents[2] / name, root / "desktop")
@@ -46,12 +49,17 @@ def main() -> None:
             '[package]\nname = "loom-gpui"\nversion = "0.1.0"\nedition = "2024"\n'
             "[features]\ncapture = []\ndesktop = []\n"
         )
-        subprocess.run(
-            ["cargo", "generate-lockfile", "--offline"],
-            cwd=root / "gpui",
-            env=env,
-            check=True,
+        (root / "webkit/src/main.rs").write_text("fn main() {}\n")
+        (root / "webkit/Cargo.toml").write_text(
+            '[package]\nname = "loom-webkit"\nversion = "0.1.0"\nedition = "2024"\n'
         )
+        for crate in ("gpui", "webkit"):
+            subprocess.run(
+                ["cargo", "generate-lockfile", "--offline"],
+                cwd=root / crate,
+                env=env,
+                check=True,
+            )
         swift = root / "swift"
         swift.write_text(
             "#!/bin/sh\nset -eu\n"

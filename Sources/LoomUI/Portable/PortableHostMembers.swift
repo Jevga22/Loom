@@ -133,19 +133,28 @@ public enum SpoilerDust {
         if layer.frame != rect { layer.frame = rect }
         guard resized || layer.contentsTint != color || layer.contents == nil else { return }
         layer.contentsTint = color
-        if resized || layer.contents == nil { layer.contents = speckles(rect.size, scale: layer.contentsScale) }
+        if resized || layer.contents == nil { layer.contents = speckles([SpoilerDustPlan.wordUpdate(for: CGRect(origin: .zero, size: rect.size)).wordRect], in: rect.size, scale: layer.contentsScale) }
+    }
+
+    public static func update(_ layer: SimpleLayer, rect: CGRect, color: LoomColor, wordRects: [CGRect], birthRate: Float) {
+        if layer.frame != rect { layer.frame = rect }
+        layer.contentsTint = color
+        layer.contents = birthRate > 0 ? speckles(wordRects, in: rect.size, scale: layer.contentsScale) : nil
     }
 
     public static func freeze(_ layer: SimpleLayer, _ frozen: Bool) {}
 
-    private static func speckles(_ size: CGSize, scale: CGFloat) -> LoomPixelImage? {
+    private static func speckles(_ words: [CGRect], in size: CGSize, scale: CGFloat) -> LoomPixelImage? {
         guard let pixels = LoomRuntimeLimits.bitmap(width: size.width, height: size.height, scale: scale) else { return nil }
-        let word = SpoilerDustPlan.wordUpdate(for: CGRect(origin: .zero, size: size)).wordRect
-        guard word.width > 1, word.height > 1 else { return nil }
+        let words = words.map { $0.intersection(CGRect(origin: .zero, size: size)) }.filter { $0.width > 1 && $0.height > 1 }
+        guard !words.isEmpty else { return nil }
+        let kept = min(1, CGFloat(limit) / (words.reduce(0) { $0 + $1.width * $1.height } * share))
         var drawing = LoomPictureDrawing(size: CGSize(width: pixels.width, height: pixels.height)), noise = LoomSpeckleNoise(seed: UInt64(pixels.width) << 32 | UInt64(pixels.height))
-        for _ in 0 ..< min(limit, Int(word.width * word.height * share)) {
-            let x = word.minX + noise.next() * (word.width - 1), y = word.minY + noise.next() * (word.height - 1)
-            drawing.fill(CGRect(x: x * scale, y: y * scale, width: scale, height: scale), LoomColor(red: 1, green: 1, blue: 1, alpha: 0.35 + 0.65 * noise.next()))
+        for word in words {
+            for _ in 0 ..< Int(word.width * word.height * share * kept) {
+                let x = word.minX + noise.next() * (word.width - 1), y = word.minY + noise.next() * (word.height - 1)
+                drawing.fill(CGRect(x: x * scale, y: y * scale, width: scale, height: scale), LoomColor(red: 1, green: 1, blue: 1, alpha: 0.35 + 0.65 * noise.next()))
+            }
         }
         return drawing.image()
     }

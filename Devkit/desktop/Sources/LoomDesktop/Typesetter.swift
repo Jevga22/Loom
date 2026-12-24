@@ -524,7 +524,7 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         return true
     }
 
-    private func secret(_ s: ElementStyle) -> String {
+    func secret(_ s: ElementStyle) -> String {
         guard let text = secrets[s.secretText] else { return "" }
         let format = s.secretFormat
         return format.range(of: "%@").map { format.replacingCharacters(in: $0, with: text) } ?? text
@@ -733,23 +733,16 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     }
 
     private func content(_ rich: LoomRichText, _ spec: FontSpec, _ base: Ink, _ flags: UInt32, kern: Double, link: ColorRef?, shown: Double, for element: Element? = nil) -> Content {
-        let length = rich.string.utf16.count
-        let bytes = rich.string.utf8
-        let ascii = bytes.count == length
-        var source: [UInt16] = []
+        let units = rich.string.utf16, length = units.count
         var spans: [Span] = [], marks: [Mark] = [], backgrounds: [LoomSpanBackground<Ink>] = [], pictures: [(name: String, size: CGSize?)] = []
         var offset = 0
         for run in rich.runs where run.location >= 0 && run.length >= 0 && run.location + run.length <= length {
             let piece: String
             if run.location == 0 && run.length == length {
                 piece = rich.string
-            } else if ascii {
-                let start = bytes.index(bytes.startIndex, offsetBy: run.location)
-                let end = bytes.index(start, offsetBy: run.length)
-                piece = String(decoding: bytes[start..<end], as: UTF8.self)
             } else {
-                if source.isEmpty { source = Array(rich.string.utf16) }
-                piece = String(decoding: source[run.location..<(run.location + run.length)], as: UTF16.self)
+                let start = units.index(units.startIndex, offsetBy: run.location), part = units[start..<units.index(start, offsetBy: run.length)]
+                piece = String(part) ?? String(decoding: part, as: UTF16.self)
             }
             var font = spec
             if let style = run.style, palette.fonts[style] != nil { font.style = style; font.size = nil; font.weight = nil }

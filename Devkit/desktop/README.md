@@ -91,7 +91,7 @@ A view with an `opacity` below 1 fades as one picture when its parts overlap: ch
 
 ## Shadows
 
-A shadow has the shape of the view's box. With `path: false`, and for a `Path`, it has the shape of what the view draws, with its children. That shadow is blurred once and kept while the view moves. Content with an inner shadow, glass, a backdrop or a `.blend(...)` casts no such shadow.
+A shadow has the shape of the view's box. With `path: false`, and for a `Path`, it has the shape of what the view draws, with its children. That shadow is blurred once and kept while the view moves. Content with glass or a backdrop casts no such shadow.
 
 ## Physics
 
@@ -113,7 +113,7 @@ A `clip()` also cuts the view's own drawing or text. The cut follows the corner 
 
 ## Blur
 
-`.blur(radius)` softens text, icons, shapes, paths, pictures and stacks. The host draws the view into a small bitmap, blurs it and keeps it while nothing in it changes. A view that contains an inner shadow, glass or a `.blend(...)` is drawn sharp. A changed radius follows `.animation(...)`.
+`.blur(radius)` softens text, icons, shapes, paths, pictures and stacks. The host draws the view into a small bitmap, blurs it and keeps it while nothing in it changes. A view that contains glass or a backdrop is drawn sharp. A `.blend(...)` inside it mixes with what the view itself draws. A changed radius follows `.animation(...)`.
 
 ## Shaders
 
@@ -256,7 +256,7 @@ Image(photo).flightSource("photo").onTap { emit("launchFlight", "photo", ["parks
 
 `parks`, `timeout` and `conceals` are optional. Launch before the change that shows the target and before `emit("open", …)`, because the opened document covers the one with the source. Launch before `emit("close")` too, a closed document starts no flight. Swift code calls `launchFlight` and `cancelFlight` on the `Screen` that has the source. There `drop`, `anchors` and `snapshotFrame` can be given too. All of them mean the same as in LoomUI, and `onFlight` gets the same `landing`.
 
-- The snapshot is a picture of the source at the launch, with the documents inside it. Glass and backdrops are drawn as a panel in it, and `.blend(...)` is not mixed.
+- The snapshot is a picture of the source at the launch, with the documents inside it. Glass and backdrops are drawn as a panel in it, and a `.blend(...)` mixes with what the source draws.
 - Some sources fly without a snapshot: one with an inner shadow, a wallpaper pattern or more than 4096 parts, and one with a path, text or shadow that the rounded corner of a `clip()` cuts. A view with `preventsCapture`, around the source or inside it, also means no snapshot. Then `landing.ghost` is null and nothing is parked.
 - The picture is released when the flight is over. After that `Image(landing.ghost)` draws nothing.
 - A view in the air is drawn above every document, but a click goes to what lies at its place without the flight.
@@ -272,11 +272,13 @@ A view with `.matchedGeometry("id")` moves out of the view with the same id that
 
 ## Blending
 
-`.blend(...)` mixes a view with what is drawn below it. A box with a color or a linear gradient of up to 16 stops is mixed directly. A view with text, a picture, a path or children is mixed as one picture. On Linux and Windows this includes nested blends. Children mix with what has already been drawn inside the view, then the whole result mixes with what is behind the view.
+`.blend(...)` mixes a view with what is drawn below it. A box with a color or a linear gradient of up to 16 stops is mixed directly. A box with another gradient, and a view with text, a picture, a path, a shader or children is mixed as one picture. A turned or blurred view is turned and blurred first. On Linux and Windows this includes nested blends. Children mix with what has already been drawn inside the view, then the whole result mixes with what is behind the view.
 
 `plusL`, `plusD` and names ending in `BlendMode` use display colors. The other color blends use linear light. `destinationOut`, `sourceOut` and `copy` cut into the group they are drawn in, as in LoomUI.
 
-Radial and conic gradients of a box are drawn as usual. If a view contains glass or a backdrop, only its fill is mixed. A turned view isn't mixed. A renderer without effects mixes boxes, views and wallpaper patterns on the CPU, up to 4,194,304 pixels for each.
+Radial and conic gradients are mixed as the view's picture. If a view contains glass or a backdrop, only its fill is mixed. A renderer without effects mixes boxes, views and wallpaper patterns on the CPU, up to 4,194,304 pixels for each.
+
+Inside a view that is drawn into a picture first (a blur, a layer effect, a flight), blends are mixed in software by the same formulas, only with what that view draws, and kept while nothing in it changes. A picture with more than 2 million mixed pixels isn't made: the view stays as it is without the effect. For `hue`, `saturation`, `color`, `luminosity` and gradients the limit is an eighth of that.
 
 ## Build
 
@@ -411,6 +413,10 @@ While assistive technology is connected, every frame describes the screen to it:
 
 The text of a `TextField`, `SearchField` and `TokenField` can be read by characters, words and lines. The field that has the focus also gives its caret, its selection and the places of its visible lines, and a screen reader can set the caret and the selection. A secure or secret field gives none of this. A view that is `busy` is announced with `Loading` after 0.25 s and with `Done` at the end, as in LoomUI.
 
+A text with `accessibility(role: "sensitive")` and the text of `secretText` are in the tree only while the system says that a screen reader runs: `ScreenReaderEnabled` of `org.a11y.Status` on Linux, the screen reader flag of the system on Windows and VoiceOver on macOS. Another program that reads the tree doesn't get them, and they leave the tree when the screen reader stops, also in a window that is out of sight. NVDA and JAWS set the flag on Windows, but Narrator doesn't, so it doesn't read these texts.
+
+The frame of a view is cut by the window, by the scroll views around it and by clips. A view that is out of sight stays in the tree with an empty frame, so a screen reader can still press it or scroll to it. In an app document `accessibilityUnclippedFrame` gives the whole frame of a view that is partly visible, and the buttons of `Segments` always have their whole frames, as in LoomUI.
+
 The Linux check reads and operates a screen through AT-SPI in its own headless sway. Install `sway at-spi2-core gir1.2-atspi-2.0 python3-gi`:
 
 ```sh
@@ -427,7 +433,7 @@ powershell -ExecutionPolicy Bypass -File Tests\access\windows.ps1 -App dist\Loom
 
 With the portable PlatformServices package beside Loom in a Telegram checkout, LoomDesktop installs the Windows general pasteboard at startup. For separate checkouts set `LOOM_PLATFORM_SERVICES` to the absolute path of that package. The package must build on Windows. The standalone demo without this dependency retains GPUI's text clipboard. The provider delegates named boards and other services to the installed platform.
 
-Windows publishes Unicode text, UniformResourceLocatorW with a plain text fallback, ordered wide CF_HDROP paths and the registered PNG format. The limits are 4 MiB each for text and file lists, 4,096 paths, 128 KiB for URLs and 16 MiB for PNG. Readers choose the first usable type in their own preference order. A sequence change invalidates an in-progress read or incremental write. Each copy starts a new offer. Use `setData(_:forType: .png)` for encoded bytes. The host cannot render clipboard images without an isolated decoder.
+Windows publishes Unicode text, UniformResourceLocatorW with a plain text fallback, ordered wide CF_HDROP paths and the registered PNG format. The limits are 4 MiB each for text and file lists, 4,096 paths, 128 KiB for URLs and 16 MiB for PNG. Readers choose the first usable type in their own preference order. A sequence change invalidates an in-progress read or incremental write. Each copy starts a new offer. Use `setData(_:forType: .png)` for encoded bytes. A picture that another program offers only as a bitmap (CF_DIB) is read as PNG. The host cannot render clipboard images without an isolated decoder.
 
 Run `swift test` here with the desktop GPUI library on the library search path. On Windows put its directory on PATH as well. The default tests use a fake owner. Set `LOOM_CLIPBOARD_SMOKE=1` for native round trips, fixture comparison and the handle check. Set `LOOM_CLIPBOARD_INTEROP=1` in an unlocked, disposable Windows desktop to also exercise Notepad and Explorer. These tests replace the clipboard and the interactive test sends keyboard input. Keep the desktop idle until it finishes.
 
@@ -543,13 +549,13 @@ Run `/usr/bin/python3 Tests/session/linux.py swift test --filter SessionTests` i
 
 ## Linux sounds
 
-`Platform.current.sounds` plays files, data and named sounds through the default output device, each up to 16 MiB and three minutes. The host reads plain WAV itself and needs `ffmpeg` for Ogg, Opus, MP3, AAC, FLAC, CAF and AIFF. Up to 32 sounds play at once, and a sound plays to its end even if the caller releases it. Names and the beep come from the `freedesktop` sound theme in the XDG data folders, other themes are not read. Without the theme the beep is silent. The Mac name `Glass` maps to `complete`. `isAudible` is false when there is no output device. A muted device counts as audible.
+`Platform.current.sounds` plays files, data and named sounds through the default output device, each up to 16 MiB and three minutes. WAV and the formats that [`LoomAudioPayload.decodeFile`](../../docs/audio.md) reads, such as MP3, FLAC, M4A, AAC and CAF, are decoded in Swift and need no other program. Everything else, such as Ogg, Opus, AIFF and HE-AAC, needs `ffmpeg`. Up to 32 sounds play at once, and a sound plays to its end even if the caller releases it. The host keeps the last sounds it decoded, up to 3.84 MB, so one that plays again starts without `ffmpeg`. Names and the beep come from the `freedesktop` sound theme in the XDG data folders, other themes are not read. Without the theme the beep is silent. The Mac name `Glass` maps to `complete`. `isAudible` is false when there is no output device. A muted device counts as audible.
 
 `LOOM_SOUND_SMOKE=1` makes `swift test --filter SoundTests` play the beep and `Glass` on the default audio device. It needs `ffmpeg` and the theme.
 
 ## Windows links, files and sleep
 
-`Platform.current.workspace` opens links and files with the program Windows has for them, shows files in Explorer and names the default browser. Links open only for `http`, `https`, `mailto` and `tel`. If no app is set for a link, Windows asks for one. A file that Windows can't open or that lies on a network share returns false. After a second without an answer from Windows the call returns true. `recycle` only moves files to the Recycle Bin. A file that is too big for it or lies on a network drive stays where it is and the call reports an error, while the other files of the same call still move. `willSleep` and `didWake` come from the power events of Windows. `willSleep` may arrive only after the computer is back on, but always before `didWake`. Locking the session and turning the display off are not reported.
+`Platform.current.workspace` opens links and files with the program Windows has for them, shows files in Explorer and names the default browser. Links open only for `http`, `https`, `mailto` and `tel`. If no app is set for a link, Windows asks for one. A file that Windows can't open or that lies on a network share returns false. After a second without an answer from Windows the call returns true. `recycle` only moves files to the Recycle Bin. A file that is too big for it or lies on a network drive stays where it is and the call reports an error, while the other files of the same call still move. `willSleep` and `didWake` come from the power events of Windows. `willSleep` may arrive only after the computer is back on, but always before `didWake`. Locking the session and turning the display off are not reported. `WindowsPlatform.install(program:)` with the path of the program lets `becomeDefaultApplication(toOpenURLsWithScheme:)` register it for a link scheme. A packaged program is registered by its manifest instead.
 
 `frontmostApplication` and `runningApplication(processIdentifier:)` find the program in front and a program by its process ID, with the name from its version information. `activate()` restores a minimized window and brings it to the front. Windows allows that only while LoomDesktop is in front itself. A program that has ended stays ended, even if its ID is used again. `bundleIdentifier` is the app user model ID of a packaged program or of the window in front. Other programs have none.
 
@@ -587,9 +593,32 @@ The page is a child window, so it lies above everything Loom draws in its place,
 
 `WebViewTests` run the control with local pages from an own scheme and need no network.
 
+On Linux the pages come from WebKitGTK in a program of its own, `loom-webkit` from `Devkit/webkit`. LoomDesktop starts it on the first use of `webViews` and talks to it over a socket pair, so it doesn't link GTK. The program lies next to `LoomDesktop`, or `LOOM_WEBKIT` names it. Without it, or without WebKitGTK 4.1, `webViews` is `nil`. `package.sh` adds it when the WebKitGTK headers are there.
+
+```sh
+sudo apt-get install libwebkit2gtk-4.1-dev
+cd Devkit/webkit && cargo build --release
+```
+
+The program draws a page off screen and sends the changed pixels. `gpui/src/desktop/webkit.rs` keeps the picture of each page, and `DesktopStage` draws it in the place of the `WebPane`, so Loom can draw over a page and clip it. The pointer, the wheel and the keys go back as events. When the program ends, its pages fail with an error, and the next page starts it again. A page keeps its data in `web` in the data folder of the app.
+
+Pages run only in the sandbox of WebKit, which needs `bwrap` and `xdg-dbus-proxy` and a system that lets `bwrap` make user namespaces. Without them `loom-webkit` says so on standard error and ends, `webViews` is `nil`, and everything else works. Ubuntu 24.04 forbids user namespaces for programs without an AppArmor profile. To allow them for the pages, put this into `/etc/apparmor.d/loom-webkit`, with the path of your copy, and run `sudo apparmor_parser -r /etc/apparmor.d/loom-webkit`:
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+profile loom-webkit /opt/LoomDesktop/loom-webkit flags=(unconfined) {
+  userns,
+}
+```
+
+Not there yet: Tab leaving the page after its last field, input methods and dead keys, touch, the popup of a `<select>`, files and pictures from the clipboard. A navigation in a frame is reported as one of the page. A page made with `enableLockdown` loads nothing, because WebKitGTK can't hold it to those rules.
+
+`WebViewTests` in `LinuxPortalTests` need `LOOM_WEBKIT`, a display and the sandbox, `cargo test` in `Devkit/webkit` needs a display and the sandbox.
+
 ## Windows video and sound encoders
 
-`Platform.current.makeH264Encoder` and `makeAACEncoder` use the encoders that are part of Windows. The Rust host loads Media Foundation from the system folder on first use, so the program also starts on an edition of Windows without it, where both encoders are not available. Frames are I420 pictures in a `WindowsVideoSample`, sound is float samples in a `WindowsAudioSample`. Nothing is written to disk.
+`Platform.current.makeH264Encoder` and `makeAACEncoder` use the encoders that are part of Windows. The Rust host loads Media Foundation from the system folder on first use, so the program also starts on an edition of Windows without it, where both encoders are not available. Frames are I420 pictures in a `WindowsVideoSample`, sound is float samples in a `PlatformAudioSample`. Nothing is written to disk.
 
 Video is H.264 High without reordered frames, from 48 to 4096 pixels a side, with even sizes. It always runs on the processor. Windows does not write the color matrix into the stream, so `WindowsH264Stream` adds it to the decoder configuration. All frames of one encoder need the same colors. Sound comes out at 32, 44.1 or 48 kHz with one or two channels, from any rate between 8 and 192 kHz. It is always AAC-LC with 1024 frames in a packet. The lowest bit rate is 64 kbit/s, or 96 kbit/s for two channels at 44.1 and 48 kHz, where Windows would change to HE-AAC below that. Windows damages the first packet of a recording, so 1024 silent frames go before the sound and `primingFrames` tells the player to skip them.
 

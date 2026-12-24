@@ -3072,7 +3072,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return focus(e, selectAll: selectAll)
     }
 
-    private func blurAll() {
+    func blurAll() {
         var top = self
         while let next = top.parent { top = next }
         top.blur()
@@ -3830,11 +3830,11 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private var openPanel: AnyObject? { top.menuScreen.flatMap { $0.painter.hostMenu ?? $0.painter.menu?.panel } }
 
-    func accessNodes() -> [Access.Node] {
+    func accessNodes(readsSensitive: Bool = loom_access_screen_reader(), in area: CGRect? = nil) -> [Access.Node] {
         if let screen = menuScreen, let nodes = screen.painter.hostMenu?.accessNodes(for: screen) ?? screen.painter.menu?.accessNodes(for: screen) { return nodes }
-        let current = focused ?? painter.field?.element ?? painter.timeEntry?.element
-        var nodes = Access(screen: self, type: type, field: painter.field, timeEntry: painter.timeEntry, focus: current, texts: painter.texts, strings: environment.strings, place: { self.window($0).then(self.placement) },
-                           embedded: { $0.kind == .media ? self.nested[Painter.source($0)].flatMap { $0.isAccessibilityHidden ? nil : $0 } : nil }).nodes(runtime.root)
+        let current = focused ?? painter.field?.element ?? painter.timeEntry?.element, shown = placement.bounds(CGRect(origin: .zero, size: size))
+        var nodes = Access(screen: self, type: type, field: painter.field, timeEntry: painter.timeEntry, focus: current, texts: painter.texts, strings: environment.strings, readsSensitive: readsSensitive, place: { self.window($0).then(self.placement) },
+                           embedded: { $0.kind == .media ? self.nested[Painter.source($0)].flatMap { $0.isAccessibilityHidden ? nil : $0 } : nil }).nodes(runtime.root, in: area?.intersection(shown) ?? shown)
         if !nodes.contains(where: \.focused), let current {
             for e in sequence(first: current, next: \.parent) {
                 let own = nodes.indices.filter { nodes[$0].element === e && nodes[$0].link == nil }
@@ -3889,10 +3889,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             guard Self.interactive(e) else { return }
             if e.kind == .searchField { return focus(e) }
             if e.kind == .tokenField, node.part > 0 { return token(node).map { choose($0, of: e) } ?? () }
-            let center = CGPoint(x: node.frame.midX, y: node.frame.midY), middle = placement.inverse?.apply(center) ?? center
+            let middle = window(e).apply(CGPoint(x: e.frame.width / 2, y: e.frame.height / 2))
             if e.kind == .segments {
-                guard node.role == .radioButton, segmentFrames(of: e).indices.contains(Int(node.part)) else { return }
-                menuPoint = middle
+                guard node.role == .radioButton, let segment = segmentFrames(of: e).dropFirst(Int(node.part)).first else { return }
+                menuPoint = window(e).apply(CGPoint(x: segment.midX, y: segment.midY))
                 return pick(e, Int(node.part))
             }
             activate(e, window(e).inverse?.apply(middle) ?? .zero, middle, 0, flipping: e.kind == .toggle ? e : nil)

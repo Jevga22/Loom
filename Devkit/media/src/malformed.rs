@@ -84,6 +84,28 @@ fn bounded_read_distinguishes_exact_fit_from_overflow() {
 }
 
 #[test]
+fn the_size_hint_never_decides_how_many_bytes_to_read() {
+    for hint in [0, 2, 4, 7, usize::MAX] {
+        let read = |data: &[u8]| read_bounded_with_hint(data, 4, hint);
+        assert_eq!(read(b"ab").unwrap(), b"ab");
+        assert_eq!(read(b"abcd").unwrap(), b"abcd");
+        assert!(read(b"abcde").is_none());
+    }
+}
+
+#[test]
+fn an_error_checking_for_more_bytes_fails_the_read() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::Other.into())
+        }
+    }
+    let input = b"abcd".as_slice().chain(Broken);
+    assert!(read_bounded_with_hint(input, 4, 4).is_none());
+}
+
+#[test]
 fn registered_lottie_json_uses_the_same_limits_and_pixels_as_a_sticker() {
     let sticker = include_bytes!("../fixtures/plane.tgs");
     let json = read_bounded(GzDecoder::new(sticker.as_slice()), MAX_LOTTIE_JSON_BYTES).unwrap();

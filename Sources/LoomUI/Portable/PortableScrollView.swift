@@ -1,0 +1,106 @@
+#if LOOM_PORTABLE
+import Foundation
+import LoomCore
+import LoomNavigation
+
+open class ScrollView: LoomHostView {
+    public enum Elasticity { case automatic, none, allowed }
+
+    public final class ClipView: LoomHostView {
+        fileprivate let plane = LoomHostView()
+
+        fileprivate var document: LoomHostView? {
+            didSet {
+                guard document !== oldValue else { return }
+                oldValue?.removeFromSuperview()
+                if let document { plane.addSubview(document) }
+            }
+        }
+
+        public var documentRect: CGRect { bounds.union(document?.frame ?? .zero) }
+
+        public var offset: CGPoint { CGPoint(x: -plane.frame.minX, y: -plane.frame.minY) }
+
+        public func scroll(to point: CGPoint) {
+            let area = documentRect
+            func kept(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat { value.isFinite ? max(low, min(value, max(low, high))) : low }
+            plane.setFrameOrigin(CGPoint(x: -kept(point.x, area.minX, area.maxX - bounds.width), y: -kept(point.y, area.minY, area.maxY - bounds.height)))
+        }
+    }
+
+    public let contentView = ClipView()
+    public var applyExternalScroll: ((LoomInputEvent) -> Bool)?
+    public var onScroll: (() -> Void)?
+    public var hitTestRedirect: ((LoomHostView, CGPoint) -> LoomHostView?)?
+    public var verticalScrollElasticity = Elasticity.automatic
+    public var clips = true { didSet { (masksToBounds, contentView.masksToBounds) = (clips, clips) } }
+    private var resizing: NSObjectProtocol?
+
+    required public init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.frame = bounds
+        (contentView.plane.masksToBounds, contentView.plane.isEventLess) = (false, true)
+        contentView.addSubview(contentView.plane)
+        addSubview(contentView)
+    }
+
+    deinit { resizing.map(NotificationCenter.default.removeObserver) }
+
+    public var documentView: LoomHostView? {
+        get { contentView.document }
+        set {
+            guard contentView.document !== newValue else { return }
+            contentView.document = newValue
+            resizing.map(NotificationCenter.default.removeObserver)
+            resizing = newValue.map { view in
+                NotificationCenter.default.addObserver(forName: Self.frameDidChangeNotification, object: view, queue: nil) { [weak self] _ in self.map { $0.offset = $0.offset } }
+            }
+            offset = .zero
+        }
+    }
+
+    public var documentVisibleRect: CGRect {
+        guard let documentView else { return .zero }
+        return CGRect(origin: offset, size: contentView.frame.size).offsetBy(dx: -documentView.frame.minX, dy: -documentView.frame.minY)
+    }
+
+    public var offset: CGPoint {
+        get { contentView.offset }
+        set {
+            let old = contentView.offset
+            contentView.scroll(to: newValue)
+            if contentView.offset != old { onScroll?() }
+        }
+    }
+
+    open override func frameSizeDidChange(from previous: CGSize) {
+        super.frameSizeDidChange(from: previous)
+        contentView.frame = bounds
+        offset = contentView.offset
+    }
+
+    open override func hitTest(_ point: CGPoint) -> LoomHostView? {
+        LoomMediaScrollInputPolicy.hitTarget(super.hitTest(point)) { hitTestRedirect?($0, point) }
+    }
+
+    open override func viewWillMove(toWindow next: LoomViewWindow?) {
+        super.viewWillMove(toWindow: next)
+        window?.router.removeAll(of: self)
+        next?.router.setPointer(.scroll, with: self, priority: .low) { [weak self] event in self?.takesWheel(event) == true ? .invoked : .rejected }
+    }
+
+    public func scrollWheel(with event: LoomInputEvent) { _ = scrolls(event) }
+
+    private func scrolls(_ event: LoomInputEvent) -> Bool {
+        guard applyExternalScroll?(event) != true else { return true }
+        let before = offset
+        offset = CGPoint(x: before.x - event.scrollingDeltaX, y: before.y - event.scrollingDeltaY)
+        return offset != before
+    }
+
+    private func takesWheel(_ event: LoomInputEvent) -> Bool {
+        guard let superview, !isHiddenOrHasHiddenAncestor, let hit = superview.hitTest(superview.convert(event.locationInWindow, from: nil)), hit.isDescendant(of: self) else { return false }
+        return scrolls(event)
+    }
+}
+#endif

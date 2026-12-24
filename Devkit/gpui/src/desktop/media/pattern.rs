@@ -1,6 +1,7 @@
 use super::super::{
     blend::{Blend, Pattern},
     stage::{self, corners, rect},
+    turn::next_id,
 };
 use super::{Media, Pixmap, STORE, swap_red_blue};
 use gpui::{EffectContents, EffectFormat, EffectImage, EffectTexture};
@@ -12,6 +13,7 @@ const MAX_COLUMNS: u32 = 256;
 
 pub(super) struct Texture {
     tick: i64,
+    id: u64,
     image: Rc<EffectImage>,
     painted: bool,
 }
@@ -30,7 +32,7 @@ impl Media {
         let tick = self.tick;
         if self.texture.as_ref().is_none_or(|texture| texture.tick != tick) {
             let image = upload(self.pixels.as_ref()?)?;
-            self.texture = Some(Texture { tick, image, painted: false });
+            self.texture = Some(Texture { tick, id: next_id(), image, painted: false });
         }
         let texture = self.texture.as_mut()?;
         texture.painted = true;
@@ -82,9 +84,10 @@ pub fn loom_pattern_paint(
         media.read_larger(s.generation, index, u32::MAX);
         media.painted = true;
         media.idle = 0;
-        media.texture()
+        let picture = media.texture()?;
+        Some((media.texture.as_ref()?.id, picture))
     });
-    let Some(picture) = picture else { return false };
+    let Some((id, picture)) = picture else { return false };
     stage::pattern(Pattern {
         blend,
         bounds: rect(x, y, w, h),
@@ -92,6 +95,7 @@ pub fn loom_pattern_paint(
         tile: rect(tx, ty, tw, th),
         columns: columns.clamp(1, MAX_COLUMNS),
         opacity: if opacity.is_finite() { opacity.clamp(0., 1.) } else { 0. },
+        id,
         picture,
     })
 }

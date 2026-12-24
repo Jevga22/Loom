@@ -1475,6 +1475,64 @@ fn a_group_that_grows_and_shrinks_keeps_its_textures() {
 }
 
 #[test]
+fn a_changing_group_is_drawn_into_the_texture_it_replaces() {
+    let mut warm = surface(2800, 700);
+    for step in 0..12 {
+        let frame = large_group(2310., 600., step);
+        let pixels = warm.read(&frame).unwrap();
+        assert!(pixels == surface(2800, 700).read(&frame).unwrap(), "step {step}");
+        let (layers, pool) = warm.cache.target_bytes();
+        assert!(layers + pool <= WHOLE_WINDOW, "{layers} and {pool} bytes in step {step}");
+    }
+    assert_eq!(warm.cache.targets, 1);
+}
+
+#[test]
+fn a_group_drawn_twice_is_not_drawn_over() {
+    let frame = |step: u32| {
+        let mut list = List::new();
+        list.quad([0., 0., 2800., 1400.], WHITE);
+        for (y, moved) in [(0., step), (700., step / 2)] {
+            list.push(11, &[F(1.), 0, 0, F(1.), 0, F(y)]);
+            list.push(9, &[F(0.5)]);
+            list.quad([0., 0., 2310., 600.], RED);
+            list.quad([10. + moved as f32, 10., 40., 40.], BLUE);
+            list.push(10, &[]);
+            list.push(12, &[]);
+        }
+        list.finish()
+    };
+    let mut warm = surface(2800, 1400);
+    for step in 0..12 {
+        let pixels = warm.read(&frame(step)).unwrap();
+        assert!(pixels == surface(2800, 1400).read(&frame(step)).unwrap(), "step {step}");
+    }
+}
+
+#[test]
+fn a_large_texture_takes_the_place_of_spare_pages() {
+    let mut warm = surface(2800, 1700);
+    for step in 0..4 {
+        warm.read(&page_sized_group(1930., 600., step)).unwrap();
+    }
+    let mut list = List::new();
+    list.quad([0., 0., 2800., 1700.], WHITE);
+    for step in 0..2 {
+        list.push(9, &[F(0.5)]);
+        list.quad([step as f32, 0., 1900., 1500.], RED);
+        list.quad([step as f32, 0., 30., 30.], BLUE);
+        list.push(10, &[]);
+    }
+    warm.read(&list.finish()).unwrap();
+    let before = warm.cache.target_bytes().1;
+    let frame = large_group(2310., 600., 0);
+    let pixels = warm.read(&frame).unwrap();
+    assert!(pixels == surface(2800, 1700).read(&frame).unwrap());
+    let after = warm.cache.target_bytes().1;
+    assert!(before > 0 && after + 2312 * 604 * 4 <= before, "{before} then {after} bytes");
+}
+
+#[test]
 fn a_masked_group_that_changes_size_matches_a_new_one() {
     let mut warm = surface(2800, 700);
     for step in 0..12 {
@@ -1531,8 +1589,8 @@ fn targets_needed_every_frame_are_kept_over_the_budget() {
         list.quad([0., 0., 2040., 2040.], WHITE);
         for (i, color) in [RED, GREEN, BLUE, RED].into_iter().enumerate() {
             list.push(9, &[F(0.5)]);
-            list.quad([0., 300. * i as f32, 2000., 1100.], color);
-            list.quad([step as f32, 300. * i as f32, 30., 30.], WHITE);
+            list.quad([0., 200. * i as f32, 2000., 1300.], color);
+            list.quad([step as f32, 200. * i as f32, 30., 30.], WHITE);
             list.push(10, &[]);
         }
         let frame = list.finish();
@@ -1602,10 +1660,10 @@ fn a_group_that_opens_to_the_whole_window_needs_few_textures() {
 #[test]
 fn a_steady_group_leaves_the_scratch_pages_alone() {
     let mut warm = surface(2100, 1700);
-    for step in 0..20 {
+    for step in 0..60 {
         warm.read(&page_sized_group(1930., 600., step)).unwrap();
     }
-    assert!(warm.cache.targets <= 5, "{} textures", warm.cache.targets);
+    assert!(warm.cache.targets <= 6, "{} textures", warm.cache.targets);
 }
 
 #[test]
@@ -1744,7 +1802,7 @@ fn a_group_that_stops_growing_frees_its_rounded_textures() {
         let (layers, pool) = warm.cache.target_bytes();
         assert!(layers + pool <= 2 * WHOLE_WINDOW, "step {step}: {layers} and {pool}");
     }
-    assert_eq!(warm.cache.target_bytes(), (2309 * 604 * 4, 2309 * 604 * 4));
+    assert_eq!(warm.cache.target_bytes(), (2309 * 604 * 4, 0));
 }
 
 #[test]
@@ -1831,7 +1889,7 @@ fn a_large_group_of_one_size_keeps_an_exact_texture() {
         warm.read(&large_group(2300., 600., step)).unwrap();
         assert_eq!(warm.cache.target_bytes().0, 2304 * 604 * 4);
     }
-    assert_eq!(warm.cache.targets, 2);
+    assert_eq!(warm.cache.targets, 1);
 }
 
 #[test]

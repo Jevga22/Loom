@@ -251,14 +251,31 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         return makeSurface.flatMap { $0(request) } ?? LoomPlainSurface(request)
     }
 
+    let themeListeners = LoomThemeListeners()
+    var observedThemeScale: CGFloat = 1
+    var themeScale: CGFloat { documentLayer?.contentsScale ?? backingScaleFactor }
+    private var themeScaleChanged: Bool { !themeListeners.isEmpty && observedThemeScale != themeScale }
+
     public var theme: LoomTheme {
         get { context.theme }
         set {
+            let previous = context.theme
             context.theme = newValue
-            surface.wear(newValue)
-            LoomHostMotion.requestFrame()
-            if committed { updateNow() }
+            applyTheme(previous: previous)
         }
+    }
+
+    private func applyTheme(previous: LoomTheme) {
+        surface.wear(theme)
+        syncThemeSources(themeChanged: previous.identity != theme.identity || previous.isDark != theme.isDark)
+        LoomHostMotion.requestFrame()
+        if committed { updateNow() }
+    }
+
+    private func syncThemeSources(themeChanged: Bool = false) {
+        guard !themeListeners.isEmpty, themeChanged || observedThemeScale != themeScale else { return }
+        observedThemeScale = themeScale
+        notifyThemeListeners()
     }
 
     public func setPlaybackActive(_ active: Bool) {
@@ -288,13 +305,14 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     private var imageSourceChanged = false
     private var measuredImageScale: CGFloat?
     private var imageScale: CGFloat? { images == nil ? nil : theme.imageScale ?? window?.backingScaleFactor }
-    public var hasPendingUpdate: Bool { runtime.hasPendingChanges || !committed || needsLayout || measuredImageScale != imageScale }
+    public var hasPendingUpdate: Bool { runtime.hasPendingChanges || !committed || needsLayout || measuredImageScale != imageScale || themeScaleChanged }
 
     public func updateNow() {
         guard !changesPresentation else { return changedPresentation = true }
         guard !updating, surface.measuresText else { return }
         updating = true
         needsLayout = false
+        syncThemeSources()
         if imageSourceChanged || measuredImageScale != imageScale {
             imageSourceChanged = false
             measuredImageScale = imageScale
@@ -362,10 +380,11 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     public func update(context: LoomUIContext, document: Document? = nil) {
         let next = document ?? runtime.document
+        let previous = theme
         self.context = context
         guard next != runtime.document else {
             (runtime.environment as? ContextEnvironment)?.theme = context.theme
-            theme = context.theme
+            applyTheme(previous: previous)
             return
         }
         let retired = runtime, secrets = retired.secretSlotNames
@@ -528,6 +547,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        syncThemeSources()
         if window != nil { updateIfPending() }
         syncHostedLayers()
         followsKeyWindow()

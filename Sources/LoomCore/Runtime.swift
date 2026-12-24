@@ -1433,7 +1433,7 @@ public final class LoomRuntime {
                 self?.publishOffMain(slot: slot, value, notifyChange: true, token: token)
             }
         }
-        if generation == sourceGeneration {
+        if generation == sourceGeneration, subscriptions[i].token === token {
             subscriptions[i].cancel = {
                 token.live = false
                 cancel()
@@ -1456,6 +1456,7 @@ public final class LoomRuntime {
         let generation = sourceGeneration
         var restarted = false
         for (i, source) in document.sources.enumerated() where i < subscriptions.count {
+            guard !subscriptions[i].args.isEmpty else { continue }
             guard source.args.contains(where: { Int($0) < exprs.count && exprs[Int($0)].deps.intersects(changed) }) else { continue }
             let args = source.args.map { eval($0, []) }
             guard generation == sourceGeneration else { return true }

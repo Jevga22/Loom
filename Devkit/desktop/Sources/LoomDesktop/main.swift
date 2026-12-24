@@ -129,15 +129,16 @@ do {
     #endif
     #if os(macOS)
     ReducedMotion.install()
+    ReducedMotion.followVoiceOver()
     if options.followsSystem { ReducedMotion.followTransparency() }
     #endif
     GlassSetting.requested = options.glass
     #if LOOM_PLATFORM_SERVICES && (os(Linux) || os(Windows))
+    HostWebViews.makePane = { WebPane() }
     #if os(Linux)
     LinuxPlatform.install()
     Desktop.running = LinuxPlatform.run
     #else
-    HostWebViews.makePane = { WebPane() }
     WindowsPlatform.makeCameraLayer = { CameraLayer() }
     WindowsPlatform.install()
     Desktop.running = WindowsPlatform.run

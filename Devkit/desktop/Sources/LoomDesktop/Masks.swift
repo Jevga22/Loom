@@ -68,22 +68,28 @@ extension Painter {
             }
             return .path(content, node, box: box, strokes: Self.strokes(fields, frame), evenOdd: fields["fillRule"]?.asString == "evenOdd")
         }
-        if let fields, let name = fields["image"]?.asString {
-            if let id = images.picture(name) {
-                let scale = max(1, fields["assetScale"]?.asDouble ?? 1)
-                return .image(id, CGSize(width: Double(loom_image_width(id)) / scale, height: Double(loom_image_height(id)) / scale), mode: fields["slice"]?.asString ?? "")
-            }
-            if fields["slice"] == nil, case let .vector(vector, icon)? = images.art(name),
-               icon.base == nil, icon.flip != true, icon.mirror != true, icon.tint == nil {
-                return .vectorImage(vector)
-            }
-        }
+        if let image = imageMask(fields) { return image }
         switch value.asString ?? fields?["value"]?.asString {
         case "circle":
             let side = min(bounds.width, bounds.height)
             return .shape(CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side), radius: Double(side) / 2)
         case "capsule": return .shape(bounds, radius: Double(min(bounds.width, bounds.height)) / 2)
         default: return nil
+        }
+    }
+
+    func imageMask(_ fields: [String: Value]?) -> ElementMask? {
+        guard let fields, let name = fields["image"]?.asString else { return nil }
+        let art = images.picture(name).map { Images.Art.bitmap($0, scale: 1) } ?? images.art(name)
+        switch art {
+        case let .bitmap(id, scale)?:
+            let assetScale = max(1, fields["assetScale"]?.asDouble ?? scale)
+            let size = CGSize(width: Double(loom_image_width(id)) / assetScale, height: Double(loom_image_height(id)) / assetScale)
+            return .image(id, size, mode: fields["slice"]?.asString ?? "")
+        case let .vector(vector, icon)? where fields["slice"] == nil && icon.base == nil && icon.flip != true && icon.mirror != true && icon.tint == nil:
+            return .vectorImage(vector)
+        default:
+            return nil
         }
     }
 
