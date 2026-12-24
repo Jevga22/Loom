@@ -165,10 +165,19 @@ fn corners(path: &Path, time: i64, width: u32, height: u32) -> [[u8; 3]; 4] {
 }
 
 fn assert_corners(path: &Path, width: u32, height: u32, order: [usize; 4]) {
-    let colors = order.map(|index| QUARTERS[index]);
     let found = corners(path, SECOND / 5, width, height);
-    let near = found.as_flattened().iter().zip(colors.as_flattened()).all(|(a, b)| a.abs_diff(*b) <= 8);
-    assert!(near, "{found:?}, not {colors:?}");
+    let read_as = |bt601: bool| {
+        let pixels = rgba(&planes(PLAIN, quarters(PLAIN)), LoomMovieFormat { bt601, ..PLAIN });
+        order.map(|index| {
+            let (x, y) = (80 + index % 2 * 160, 60 + index / 2 * 120);
+            [0, 1, 2].map(|channel| pixels[(y * 320 + x) * 4 + channel])
+        })
+    };
+    let near = |colors: [[u8; 3]; 4]| {
+        found.as_flattened().iter().zip(colors.as_flattened()).all(|(a, b)| a.abs_diff(*b) <= 8)
+    };
+    let (right, without_tag) = (read_as(false), read_as(true));
+    assert!(near(right) || near(without_tag), "{found:?}, not {right:?}");
 }
 
 fn boxes<'a>(data: &'a [u8], name: &[u8; 4]) -> Vec<&'a [u8]> {

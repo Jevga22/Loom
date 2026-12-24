@@ -10,6 +10,7 @@ final class WebViewTests: XCTestCase {
         "one": "<title>One</title><body style='margin:0'><a id=link href=two style='position:absolute;left:0;top:0;width:100px;height:50px'>a</a><script>webkit.messageHandlers.app.postMessage({event: 'ready', raw: typeof window.chrome, count: 1})</script>",
         "two": "<title>Two</title><body style='margin:0'><input id=field oninput='webkit.messageHandlers.app.postMessage({typed: value})' style='position:absolute;left:0;top:0;width:150px;height:40px'>two words",
         "fields": "<title>Fields</title><input id=first><input id=second>",
+        "form": "<title>Form</title><body style='margin:0'><input id=field oninput='webkit.messageHandlers.app.postMessage({typed: value})' style='position:absolute;left:0;top:0;width:150px;height:40px'>",
         "frame": "<title>Frame</title><iframe src=one></iframe>",
         "box": "<title>Box</title><script>webkit.messageHandlers.app.postMessage({event: 'boxed'})</script>",
         "ask": "<title>Ask</title><script>webkit.messageHandlers.app.postMessage({event: String(confirm('Sure?')) + typeof prompt('Name')})</script>",
@@ -178,6 +179,35 @@ final class WebViewTests: XCTestCase {
             browser.view.page?.unfocus()
             browser.wait { browser.ask("return document.hasFocus()") as? Bool == false }
         }
+    }
+
+    func testComposedTextReachesTheFieldOfThePage() throws {
+        let browser = try Browser()
+        defer { browser.view.close() }
+        let page = try XCTUnwrap(browser.view.page)
+        page.send("size", ["width": 400, "height": 200, "scale": 2])
+        browser.load("form")
+        browser.wait()
+        XCTAssertNil(page.field)
+        page.focus()
+        browser.click(75, 20)
+        browser.wait { page.field != nil }
+        let start = try XCTUnwrap(page.field?.caret.minX)
+        XCTAssertLessThan(start, 10)
+        page.compose("に")
+        XCTAssertEqual(page.composed, "に")
+        page.commit("日本")
+        browser.wait { browser.messages.last?.fields["typed"] == "日本" }
+        browser.wait { (page.field?.caret.minX ?? 0) > start + 10 }
+        XCTAssertEqual(page.composed, "")
+        page.compose("´")
+        page.key("'", text: "", flags: 16)
+        XCTAssertEqual(page.composed, "´")
+        page.key("e", text: "é", flags: 16)
+        browser.wait { browser.messages.last?.fields["typed"] == "日本é" }
+        XCTAssertEqual(page.composed, "")
+        browser.view.run("document.activeElement.blur()", completion: nil)
+        browser.wait { page.field == nil }
     }
 
     func testAFrameAndASandboxedPageHaveNoOrigin() throws {

@@ -2,7 +2,7 @@ use gdk::{Event, EventType, ModifierType, prelude::*};
 use glib::translate::{IntoGlib, ToGlibPtr};
 use gtk::prelude::*;
 use serde_json::Value;
-use webkit2gtk::WebView;
+use webkit2gtk::{WebView, WebViewExt};
 
 pub fn number(value: &Value, name: &str) -> f64 {
     value[name].as_f64().filter(|number| number.is_finite()).unwrap_or(0.0)
@@ -125,6 +125,12 @@ pub fn key(view: &WebView, value: &Value) {
         (raw.keyval, raw.state, raw.time) = (*pressed, state.into_glib(), now());
         raw.hardware_keycode = codes.first().map_or(0, |code| code.keycode() as u16);
         send(view, (*event).clone(), true);
+    }
+}
+
+pub fn commit(view: &WebView, text: &str) {
+    if let Some(context) = view.input_method_context() {
+        context.emit_by_name::<()>("committed", &[&text]);
     }
 }
 

@@ -15,11 +15,13 @@ protocol GPUIMirrorHook: AnyObject {
     func paint(_ node: GPUIMirrorNode, in mirror: GPUIMirror) -> GPUIMirrorPainted
     func clip(_ mask: GPUILayerState, of owner: GPUIMirrorNode, in mirror: GPUIMirror) -> (rect: CGRect, radii: GPUIRadii)?
     func shown(_ layer: CALayer, delay: Double, in mirror: GPUIMirror) -> CALayer?
+    func advance(_ shown: CALayer, delay: Double, in mirror: GPUIMirror) -> Bool
 }
 
 extension GPUIMirrorHook {
     func clip(_ mask: GPUILayerState, of owner: GPUIMirrorNode, in mirror: GPUIMirror) -> (rect: CGRect, radii: GPUIRadii)? { nil }
     func shown(_ layer: CALayer, delay: Double, in mirror: GPUIMirror) -> CALayer? { nil }
+    func advance(_ shown: CALayer, delay: Double, in mirror: GPUIMirror) -> Bool { false }
 }
 
 extension GPUIMirrorSpace: GPUIDrawnSpace {}
@@ -90,7 +92,7 @@ final class GPUIMirror {
         (NSClassFromString("LoomGPUIMirrorShapes") as? NSObject.Type)?.init() as? GPUIMirrorHook
     }
 
-    private static let backdropClass: AnyClass? = NSClassFromString("CABackdropLayer")
+    static var classes = GPUIMirrorClasses<AnyClass>(ownMaterials: [LoomGlassLayer.self], find: NSClassFromString)
 
     let resources = GPUIMirrorResources()
     private let videoFrames = GPUIVideoFrames()
@@ -389,7 +391,7 @@ final class GPUIMirror {
             if let cached = glassContainers[key] {
                 isContainer = cached
             } else {
-                isContainer = Self.isGlassContainer(delegate)
+                isContainer = Self.classes.isGlassContainer { delegate.isKind(of: $0) }
                 glassContainers[key] = isContainer
             }
         }
@@ -404,16 +406,7 @@ final class GPUIMirror {
     private func classified(_ type: AnyClass) -> GPUIMirrorKind {
         let key = ObjectIdentifier(type)
         if let kind = kinds[key] { return kind }
-        let kind: GPUIMirrorKind
-        if let backdrop = Self.backdropClass, type.isSubclass(of: backdrop) { kind = .backdrop }
-        else if Self.nativeClasses.contains(where: { type.isSubclass(of: $0) }) { kind = .native }
-        else if Self.materialClasses.contains(where: { type.isSubclass(of: $0) }) { kind = .material }
-        else if type.isSubclass(of: CAShapeLayer.self) { kind = .shape }
-        else if type.isSubclass(of: CAGradientLayer.self) { kind = .gradient }
-        else if type.isSubclass(of: CAReplicatorLayer.self) { kind = .replicator }
-        else if type.isSubclass(of: CAEmitterLayer.self) { kind = .emitter }
-        else if type.isSubclass(of: CATransformLayer.self) { kind = .transform }
-        else { kind = .plain }
+        let kind = Self.classes.kind { type.isSubclass(of: $0) }
         kinds[key] = kind
         return kind
     }
@@ -425,6 +418,10 @@ final class GPUIMirror {
         resources.edit.open()
         if delay != 0 || layer is CAShapeLayer, let delayed = hook?.shown(layer, delay: delay, in: self) { return delayed }
         return layer.presentation() ?? layer
+    }
+
+    func advance(_ shown: CALayer, delay: Double) -> Bool {
+        hook?.advance(shown, delay: delay, in: self) ?? false
     }
 
     func color(_ color: CGColor?) -> UInt32 { colors.color(color) }
@@ -903,7 +900,7 @@ final class GPUIMirror {
     }
 
     private func glass(_ node: GPUIMirrorNode) -> UInt32 {
-        guard let (content, tint) = Self.glassContent(of: node.layer) else { return 0 }
+        guard let (content, tint) = node.layer.hostGlass else { return 0 }
         var path: [(CALayer, CALayer)] = []
         var child = content
         while let current = child, current !== node.layer, let parent = current.superlayer {
@@ -1141,7 +1138,7 @@ final class GPUIMirror {
     private func draw(_ drawing: GPUILayerDrawing, in node: GPUIMirrorNode) {
         let target = node.space.rect(overflow(of: node.state, in: node.bounds) ?? Self.placed(drawing.size, drawing.gravity, in: node.bounds))
         if let text = drawing.value as? GPUIText {
-            emit(text, in: target, node.space.clip)
+            emit(text, in: target, of: node)
         } else if let scene = drawing.value as? GPUIFlatScene {
             let clip = node.space.clip.intersection(target)
             guard !clip.isEmpty else { return include(target) }
@@ -1155,11 +1152,37 @@ final class GPUIMirror {
         }
     }
 
-    private func emit(_ text: GPUIText, in target: CGRect, _ clip: CGRect) {
-        guard !text.spots.isEmpty, target.width > 0, target.height > 0 else { return }
+    private func emit(_ text: GPUIText, in target: CGRect, of node: GPUIMirrorNode) {
+        guard !text.spots.isEmpty || text.hasFigures, target.width > 0, target.height > 0 else { return }
         include(target)
-        guard target.intersects(clip) else { return }
+        guard target.intersects(node.space.clip) else { return }
+        var figures: GPUIText.Figures?
+        if text.hasFigures {
+            figures = isWhole(target, of: text, in: node.space) ? text.flat : text.whole
+            isSnapped = isSnapped || text.hasQuotes || figures?.quads.isEmpty == false
+            if figures == nil {
+                if let picture = text.picture {
+                    if let shown = resources.picture(picture, in: node.layer) { return items.append(.image(GPUIImage(resource: shown.resource, rect: target))) }
+                    volatile += 1
+                }
+                figures = text.flat
+            }
+        }
+        for var quad in figures?.quads ?? [] {
+            quad.rect = CGRect(x: target.minX + quad.rect.minX / scale, y: target.minY + quad.rect.minY / scale, width: quad.rect.width / scale, height: quad.rect.height / scale)
+            if quad.rect.intersects(node.space.clip) { items.append(.quad(quad)) }
+        }
+        for layer in figures?.layers ?? [] { append(layer, in: target) }
+        if !text.spots.isEmpty { append(text, in: target) }
+    }
+
+    private func append(_ text: GPUIText, in target: CGRect) {
         items.append(.text(GPUITextRun(resource: resources.text(text), rect: target, size: CGSize(width: text.width, height: text.height), layered: text.layered)))
+    }
+
+    private func isWhole(_ target: CGRect, of text: GPUIText, in space: GPUIMirrorSpace) -> Bool {
+        space.surface.isIdentity && LoomGPUIFlatScenePlan.isWhole(minX: target.minX, minY: target.minY, width: target.width, height: target.height, scale: scale)
+            && (target.width * scale).rounded() == CGFloat(text.width) && (target.height * scale).rounded() == CGFloat(text.height)
     }
 
     private func emit(_ part: GPUIFlatScene.Part, of node: GPUIMirrorNode, at origin: CGPoint) {
@@ -1185,7 +1208,7 @@ final class GPUIMirror {
             }
             items.append(.image(GPUIImage(resource: shown.resource, rect: target, radii: GPUIRadii(all: radius * Float(ratio)), source: source, opacity: opacity)))
         case let .text(text, rect):
-            emit(text, in: placed(rect), clip)
+            emit(text, in: placed(rect), of: node)
         case let .group(opacity, parts):
             grouped(opacity) { for part in parts { emit(part, of: node, at: origin) } }
         }

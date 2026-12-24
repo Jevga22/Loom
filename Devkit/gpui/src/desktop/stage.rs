@@ -759,6 +759,14 @@ fn on_pixels(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
 }
 
 impl Item {
+    fn is_outside(&self) -> bool {
+        match &self.shape {
+            Shape::Quad(bounds, ..) => !bounds.intersects(&self.clip),
+            Shape::Image(draw) => !draw.bounds.intersects(&self.clip),
+            _ => false,
+        }
+    }
+
     fn covers(&self, background: &Item) -> bool {
         let Shape::Quad(base, _, Fill::Solid(_), _, _) = &background.shape else { return false };
         let Shape::Quad(bounds, radii, Fill::Solid(color), edges, _) = &self.shape else { return false };
@@ -793,7 +801,7 @@ impl Scene {
             let clip = items[i].clip;
             let run = &items[i..end];
             window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                for (at, item) in (i..).zip(run) {
+                for (at, item) in (i..).zip(run).filter(|(_, item)| !item.is_outside()) {
                     let mut paint = |window: &mut Window| match item.curve {
                         CornerCurve::Circular => item.shape.paint(stops, window, cx, &mut last_text),
                         curve => window.with_corner_curve(curve, |window| item.shape.paint(stops, window, cx, &mut last_text)),
@@ -908,6 +916,12 @@ pub fn settled_edge(edge: Pixels, scale: f32) -> Pixels {
 pub fn snapped(edge: Pixels, scale: f32) -> f32 {
     let edge = f32::from(settled_edge(edge, scale)) * scale;
     (edge.abs() - 0.5).ceil().copysign(edge)
+}
+
+fn as_painted(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let bounds = keep_thin(bounds, scale);
+    let whole = |edge: Pixels| px(snapped(edge, scale) / scale);
+    Bounds::from_corners(bounds.origin.map(whole), bounds.bottom_right().map(whole))
 }
 
 fn keep_thin(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {

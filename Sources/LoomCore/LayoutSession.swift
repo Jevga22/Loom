@@ -10,6 +10,7 @@ public final class LoomLayoutSession {
     public var flushed: ((_ result: UpdateResult, _ animation: Double) -> Void)?
     public var structuralAnimation: Double
     private var asked: LoomCurve?
+    public var nextCurve: LoomCurve?
     private let visibleRowsOnly: Bool
     private let margins: LoomRowMargins
     private lazy var appearances = runtime.document.hasAppearanceHandlers ? LoomAppearanceTracker() : nil
@@ -59,7 +60,7 @@ public final class LoomLayoutSession {
 
     public func layout(in viewport: CGSize) -> Element {
         prepareLayout()
-        asked = nil
+        (asked, nextCurve) = (nextCurve, nil)
         let result = update()
         let visible = visibleRowsByScroll()
         if result.needsLayout, asked != nil || structuralAnimation > 0 { (engine.leftPlaces, engine.rowsResized) = ([], false) }
@@ -563,13 +564,13 @@ private extension Element {
     }
 
     func orderRealizedRows() {
-        let count = storedChildren.count
+        let rows = storedChildren, count = rows.count
         guard count > 1 else { return }
-        var previous = storedChildren[0].locals.last?.asInt ?? 0
+        var previous = rows[0].locals.last?.asInt ?? 0
         var sorted = true
         var i = 1
         while i < count {
-            let current = storedChildren[i].locals.last?.asInt ?? 0
+            let current = rows[i].locals.last?.asInt ?? 0
             if previous > current {
                 sorted = false
                 break
@@ -579,6 +580,7 @@ private extension Element {
         }
         guard !sorted else { return }
         revise()
-        storedChildren = storedChildren.sorted { ($0.locals.last?.asInt ?? 0) < ($1.locals.last?.asInt ?? 0) }
+        storedChildren = rows.sorted { ($0.locals.last?.asInt ?? 0) < ($1.locals.last?.asInt ?? 0) }
+        forgetLayoutChildren()
     }
 }

@@ -158,9 +158,7 @@ extension VM {
             guard let template = first.asString, let result = fill(template, args.dropFirst().map(\.text)) else { return .null }
             return .string(result)
         case .clamp:
-            guard args.count == 3, let low = compare(first, second), let high = compare(first, args[2]),
-                  let bounds = compare(second, args[2]), bounds <= 0 else { return .null }
-            return low < 0 ? second : high > 0 ? args[2] : first
+            return args.count == 3 ? clamp(first, second, args[2]) : .null
         case .regexMatches:
             guard let text = first.asString, let pattern = second.asString,
                   let result = LoomRegex.matches(text, pattern: pattern, cache: (env as? HostEnvironment)?.regexPrograms) else { return .null }
@@ -465,13 +463,12 @@ extension VM {
             if LoomText.isPlain(needle), LoomText.isPlain(bytes) {
                 return LoomText.find(bytes, needle, from: start) ?? -1
             }
-            if start == 0, LoomText.hasOneSpelling(needle) {
-                guard let offset = LoomText.find(bytes, needle) else { return -1 }
-                if LoomText.isBoundary(bytes, before: offset), LoomText.isBoundary(bytes, after: offset + needle.count) {
-                    let at = text.utf8.index(text.utf8.startIndex, offsetBy: offset)
-                    if LoomText.wholeMatch(in: text, at: at, length: needle.count) {
-                        return text.distance(from: text.startIndex, to: at)
-                    }
+            let offset = start == 0 ? LoomText.find(bytes, needle) : nil
+            if start == 0, LoomText.hasOneSpelling(needle) || LoomText.areComposed(part, text, before: offset) {
+                guard let offset else { return -1 }
+                let at = text.utf8.index(text.utf8.startIndex, offsetBy: offset)
+                if LoomText.wholeMatch(in: text, at: at, length: needle.count) {
+                    return text.distance(from: text.startIndex, to: at)
                 }
             }
         } else {

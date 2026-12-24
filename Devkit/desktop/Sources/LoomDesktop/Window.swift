@@ -166,9 +166,10 @@ private func cancelHostScroll() {
 func listen() {
     Desktop.followWindows()
     loom_host_text_input({ kind, session, start, end, text, from, to in
+        if Desktop.stage?.takesText(kind, session: session, text: String(cString: text)) == true { return }
         Desktop.screen?.edit(kind, session: session, range: span(start, end), text: String(cString: text), selected: span(from, to))
     }, { session, start, end in
-        let rect = span(start, end).flatMap { Desktop.screen?.caret(session, $0) }
+        let rect = Desktop.stage?.caret(session) ?? span(start, end).flatMap { Desktop.screen?.caret(session, $0) }
         return LoomHostRect(x: Float(rect?.minX ?? 0), y: Float(rect?.minY ?? 0), w: Float(rect?.width ?? 0), h: Float(rect?.height ?? 0), found: rect != nil)
     }, { session, x, y in
         Desktop.screen?.index(session, CGPoint(x: Double(x), y: Double(y))).map(UInt32.init) ?? .max
@@ -203,7 +204,8 @@ private func deliverReplies() {
 
 func saveTree() {
     guard let file = Desktop.tree, let screen = Desktop.layers.last?.document ?? Desktop.screen else { return }
-    do { try screen.elementTree().write(to: file) } catch { Desktop.problem = Desktop.problem ?? error }
+    let hosted = Desktop.stage?.screen === screen ? Desktop.stage?.embeddedScreens ?? [] : []
+    do { try screen.elementTree(with: hosted).write(to: file) } catch { Desktop.problem = Desktop.problem ?? error }
 }
 
 func cutPicture() {

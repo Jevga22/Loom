@@ -29,6 +29,8 @@ mod encoders;
 mod badge;
 mod blur;
 mod field;
+#[cfg(any(target_os = "windows", test))]
+mod file_name;
 #[cfg(target_os = "linux")]
 mod files;
 #[cfg(target_os = "linux")]
@@ -113,6 +115,7 @@ mod sounds;
 #[cfg(target_os = "windows")]
 mod speech;
 mod stage;
+mod stages;
 mod surface;
 #[cfg(target_os = "windows")]
 mod taskbar;

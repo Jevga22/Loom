@@ -4,6 +4,7 @@ pub const WORLD: &str = "loom";
 pub const SELECTED: &str = "(() => { const field = document.activeElement; if (field && typeof field.value === 'string' && 'selectionStart' in field) \
     return field.type === 'password' || field.selectionStart === null ? '' : field.value.slice(field.selectionStart, field.selectionEnd); \
     return getSelection().toString(); })()";
+pub const CARET: &str = "loom-caret";
 const EVENT: &str = "loom-message";
 
 pub fn page_side(name: &str) -> String {
@@ -23,6 +24,10 @@ pub fn engine_side(name: &str) -> String {
          window.webkit.messageHandlers[{name}].postMessage(JSON.stringify({{ body: event.detail, main: window === window.top, \
          origin: self.origin === 'null' ? null : self.origin }})); }}, true)"
     )
+}
+
+pub fn caret_side() -> String {
+    include_str!("caret.js").replace("NAME", &json!(CARET).to_string())
 }
 
 pub fn called(function: &str, arguments: &Value) -> String {

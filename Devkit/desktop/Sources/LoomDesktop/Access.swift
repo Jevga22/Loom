@@ -140,7 +140,7 @@ struct Access {
 
     private func isWithheld(_ e: Element) -> Bool { e.style.accessibilityRole == "sensitive" && !readsSensitive }
 
-    private func bounds(_ e: Element) -> CGRect { place(e).bounds(CGRect(origin: .zero, size: e.frame.size)) }
+    private func bounds(_ e: Element) -> CGRect { place(e).bounds(CGRect(origin: .zero, size: e.layerFrame.size)) }
 
     private func cut(_ node: inout Node, to area: CGRect) {
         let isTrusted = screen.runtime.trust == .app
@@ -282,7 +282,7 @@ struct Access {
                  on: index == picked, allowed: s.disabled ? [.reveal] : [.press, menu, .reveal])
         }
         guard !s.accessibilityLabel.isEmpty else { return buttons }
-        return [Node(element: e, screen: screen, part: UInt32(options.count), role: .radioGroup, frame: pose.bounds(CGRect(origin: .zero, size: e.frame.size)), label: s.accessibilityLabel,
+        return [Node(element: e, screen: screen, part: UInt32(options.count), role: .radioGroup, frame: pose.bounds(CGRect(origin: .zero, size: e.layerFrame.size)), label: s.accessibilityLabel,
                      value: picked.map { options[$0].title } ?? "", help: s.accessibilityHelp, enabled: !s.disabled, allowed: .reveal)] + buttons
     }
 

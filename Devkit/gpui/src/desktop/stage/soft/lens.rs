@@ -269,7 +269,7 @@ mod tests {
             image(media::Draw { bounds, image: bounds, radii: Corners::default(), opacity: 1., data });
         }
         assert!(!loom_glass_content_end(0., 0., 64, 64));
-        assert_eq!(stage(|s| (s.frame.items.len(), s.layers.sources.len())), (4, 0));
+        assert_eq!(stage(|s| (s.frame.items.len(), s.layers.sources.pictures.len())), (4, 0));
         reset();
     }
 
