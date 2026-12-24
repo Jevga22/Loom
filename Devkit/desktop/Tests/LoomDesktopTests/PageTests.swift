@@ -22,9 +22,6 @@ final class PageTests: XCTestCase {
         Screen.reportsLift = true
         addTeardownBlock { (Desktop.retitle, Screen.reportsLift) = (retitle, lift) }
         LoomStandardLibrary.reduceMotionOverride = false
-        let lift = Screen.reportsLift
-        Screen.reportsLift = true
-        addTeardownBlock { Screen.reportsLift = lift }
         try write("page", """
         title "Chats"
         state clicks = 0
