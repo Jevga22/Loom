@@ -8,29 +8,31 @@ use std::{
 };
 use tiny_skia::{Color, FilterQuality, IntSize, Pixmap, PixmapMut, PixmapPaint, Transform};
 use windows::{
-    Foundation::{PropertyValue, Rect, Size, TimeSpan},
-    Graphics::Imaging::{
-        BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
-        ExifOrientationMode,
-    },
+    Foundation::{IPropertyValue, PropertyValue, Rect, Size, TimeSpan},
     Media::{
-        Editing::{MediaClip, MediaComposition, VideoFramePrecision},
+        Editing::MediaClip,
         Effects::VideoTransformEffectDefinition,
-        MediaProperties::{MediaMirroringOptions, MediaRotation},
+        MediaProperties::{
+            ContainerEncodingProperties, MediaEncodingProfile, MediaEncodingSubtypes, MediaMirroringOptions,
+            MediaPropertySet, MediaRotation, VideoEncodingProperties,
+        },
         Transcoding::{MediaTranscoder, PrepareTranscodeResult},
     },
     Storage::{
         FileAccessMode, StorageFile,
-        Streams::{FileRandomAccessStream, IRandomAccessStream},
+        FileProperties::VideoOrientation,
+        Streams::{DataReader, FileRandomAccessStream, IRandomAccessStream, InMemoryRandomAccessStream},
     },
     Win32::{
         Foundation::{E_ABORT, E_FAIL, E_INVALIDARG},
         Media::MediaFoundation::{
-            CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonRateControlMode,
-            eAVEncCommonRateControlMode_PeakConstrainedVBR,
+            MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+            MFNominalRange_0_255, MFNominalRange_16_235, MFVideoPrimaries_BT709, MFVideoPrimaries_SMPTE170M,
+            MFVideoTransFunc_709, MFVideoTransferMatrix, MFVideoTransferMatrix_BT601,
+            MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10, MFVideoTransferMatrix_BT2020_12,
         },
     },
-    core::{HSTRING, Ref, Result},
+    core::{GUID, HSTRING, Interface, Ref, Result},
 };
 use windows_future::{AsyncActionProgressHandler, IAsyncActionWithProgress};
 
@@ -41,6 +43,14 @@ const MIN_BIT_RATE: f64 = 64_000.;
 const ROOM: f64 = 0.9;
 const TRIES: usize = 3;
 const SLACK: f32 = 0.01;
+const SHOTS: [i64; 4] = [SECOND / 100, SECOND / 10, SECOND / 2, 3 * SECOND];
+const TALLEST_BT601: u32 = 576;
+const COLORS: [(GUID, i32, i32); 4] = [
+    (MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0, MFVideoPrimaries_SMPTE170M.0),
+    (MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0, MFVideoTransFunc_709.0),
+    (MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0, MFVideoTransferMatrix_BT601.0),
+    (MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0, MFNominalRange_16_235.0),
+];
 
 #[derive_ReprC]
 #[repr(C)]
@@ -53,7 +63,7 @@ pub struct LoomVideoInfo {
 
 #[derive_ReprC]
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct LoomVideoView {
     left: f32,
     top: f32,
@@ -82,17 +92,40 @@ struct Cut {
 }
 
 struct Movie {
-    clip: MediaClip,
     width: f32,
     height: f32,
     rate: [u32; 2],
     duration: i64,
+    colors: [u32; 4],
+    is_sideways: bool,
 }
 
 static CUTS: LazyLock<Mutex<HashMap<u32, Cut>>> = LazyLock::new(Mutex::default);
 
 fn cuts() -> MutexGuard<'static, HashMap<u32, Cut>> {
     CUTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Movie {
+    fn frame_start(&self, time: i64) -> i64 {
+        let [rate, base] = self.rate.map(i64::from);
+        if rate <= 0 || base <= 0 {
+            return time;
+        }
+        let index = (time.saturating_mul(rate) + rate - 1) / (SECOND * base);
+        (index * SECOND * base + rate - 1) / rate
+    }
+
+    fn asked(&self, width: u32, height: u32) -> (u32, u32) {
+        if self.is_sideways { (height, width) } else { (width, height) }
+    }
+
+    fn color(&self, properties: &MediaPropertySet) -> Result<()> {
+        for ((key, ..), value) in COLORS.into_iter().zip(self.colors) {
+            properties.Insert(key, &PropertyValue::CreateUInt32(value)?)?;
+        }
+        Ok(())
+    }
 }
 
 impl LoomVideoView {
@@ -149,15 +182,113 @@ fn movie(path: &str) -> Result<Movie> {
     let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
     let clip = MediaClip::CreateFromFileAsync(&file)?.join()?;
     let video = clip.GetVideoEncodingProperties()?;
-    let rate = video.FrameRate()?;
+    let (rate, tags) = (video.FrameRate()?, video.Properties()?);
+    let is_small = video.Height()? <= TALLEST_BT601;
+    let orientation = file.Properties()?.GetVideoPropertiesAsync()?.join()?.Orientation()?;
     let movie = Movie {
         width: video.Width()? as f32,
         height: video.Height()? as f32,
         rate: [rate.Numerator()?, rate.Denominator()?],
         duration: clip.OriginalDuration()?.Duration,
-        clip,
+        colors: COLORS.map(|(key, large, small)| {
+            let tag = tags.Lookup(key).and_then(|tag| tag.cast::<IPropertyValue>()?.GetUInt32());
+            tag.ok().filter(|tag| *tag > 0).unwrap_or(if is_small { small } else { large }.cast_unsigned())
+        }),
+        is_sideways: matches!(orientation, VideoOrientation::Rotate90 | VideoOrientation::Rotate270),
     };
     if movie.width > 0. && movie.height > 0. && movie.duration > 0 { Ok(movie) } else { Err(E_FAIL.into()) }
+}
+
+fn picture(film: &[u8]) -> Option<&[u8]> {
+    let mut rest = film.get(12..)?;
+    loop {
+        let size = u32::from_le_bytes(rest.get(4..8)?.try_into().ok()?) as usize;
+        let body = rest.get(8..8 + size)?;
+        rest = match &rest[..4] {
+            b"LIST" if body.starts_with(b"movi") => &body[4..],
+            [_, _, b'd', _] if size > 0 => return Some(body),
+            _ => rest.get(8 + size.next_multiple_of(2)..)?,
+        };
+    }
+}
+
+fn rgba(nv12: &[u8], (width, height): (usize, usize), step: usize, colors: [u32; 4]) -> Option<Vec<u8>> {
+    let stride = nv12.len() / (height / 2 * 3);
+    let matrix = MFVideoTransferMatrix(colors[2].cast_signed());
+    let (red, blue) = if matrix == MFVideoTransferMatrix_BT601 {
+        (0.299, 0.114)
+    } else if matrix == MFVideoTransferMatrix_BT2020_10 || matrix == MFVideoTransferMatrix_BT2020_12 {
+        (0.2627, 0.0593)
+    } else {
+        (0.2126, 0.0722)
+    };
+    let is_full = colors[3] == MFNominalRange_0_255.0.cast_unsigned();
+    let (black, luma, chroma) = if is_full { (0., 1., 1.) } else { (16., 255. / 219., 255. / 224.) };
+    let (from_red, from_blue) = ((2. - 2. * red) * chroma, (2. - 2. * blue) * chroma);
+    let pairs = nv12.get(stride * height..)?;
+    let columns = width.div_ceil(step);
+    let mut sums = vec![[0u32; 4]; columns];
+    let mut pixels = Vec::with_capacity(columns * height.div_ceil(step) * 4);
+    for (row, line) in nv12.chunks_exact(stride).take(height).enumerate() {
+        let tones = pairs.get(row / 2 * stride..)?.get(..width)?.as_chunks::<2>().0;
+        for (values, tone) in line.get(..width)?.chunks(step).zip(&mut sums) {
+            tone[0] += values.iter().copied().map(u32::from).sum::<u32>();
+            tone[3] += values.len() as u32;
+        }
+        for (x, [u, v]) in tones.iter().enumerate() {
+            for place in [2 * x, 2 * x + 1] {
+                let sum = &mut sums[place / step];
+                sum[1] += u32::from(*u);
+                sum[2] += u32::from(*v);
+            }
+        }
+        if (row + 1) % step == 0 || row + 1 == height {
+            for sum in &mut sums {
+                let [y, u, v, count] = std::mem::take(sum).map(|value| value as f32);
+                let light = (y / count - black) * luma;
+                let (r, b) = (from_red * (v / count - 128.), from_blue * (u / count - 128.));
+                let g = -(red * r + blue * b) / (1. - red - blue);
+                pixels.extend([r, g, b].map(|tint| (light + tint).round() as u8));
+                pixels.push(255);
+            }
+        }
+    }
+    Some(pixels)
+}
+
+fn film(movie: &Movie, source: &str, (start, end): (i64, i64), profile: &MediaEncodingProfile) -> Result<Vec<u8>> {
+    let film: IRandomAccessStream = InMemoryRandomAccessStream::new()?.cast()?;
+    let transcoder = transcoder(start, end.min(movie.duration))?;
+    ready(&transcoder, source, &film, profile)?.TranscodeAsync()?.join()?;
+    let size = u32::try_from(film.Size()?).map_err(|_| E_FAIL)?;
+    let reader = DataReader::CreateDataReader(&film.GetInputStreamAt(0)?)?;
+    reader.LoadAsync(size)?.join()?;
+    let mut data = vec![0; size as usize];
+    reader.ReadBytes(&mut data)?;
+    Ok(data)
+}
+
+fn shot(movie: &Movie, source: &str, time: i64, step: usize) -> Result<Pixmap> {
+    let (width, height) = ((movie.width as u32).next_multiple_of(2), (movie.height as u32).next_multiple_of(2));
+    let asked = movie.asked(width, height);
+    let container = ContainerEncodingProperties::new()?;
+    container.SetSubtype(&HSTRING::from("AVI"))?;
+    let video = VideoEncodingProperties::CreateUncompressed(&MediaEncodingSubtypes::Nv12()?, asked.0, asked.1)?;
+    video.FrameRate()?.SetNumerator(movie.rate[0])?;
+    video.FrameRate()?.SetDenominator(movie.rate[1])?;
+    movie.color(&video.Properties()?)?;
+    let profile = MediaEncodingProfile::new()?;
+    profile.SetContainer(&container)?;
+    profile.SetVideo(&video)?;
+    let start = movie.frame_start(time.min(movie.duration - SHOTS[0]).max(0));
+    for length in SHOTS {
+        let data = film(movie, source, (start, start + length), &profile)?;
+        let (width, height) = (width as usize, height as usize);
+        let Some(pixels) = picture(&data).and_then(|nv12| rgba(nv12, (width, height), step, movie.colors)) else { continue };
+        let size = IntSize::from_wh(width.div_ceil(step) as u32, height.div_ceil(step) as u32);
+        return size.and_then(|size| Pixmap::from_vec(pixels, size)).ok_or_else(|| E_FAIL.into());
+    }
+    Err(E_FAIL.into())
 }
 
 fn still(path: &str, time: i64, view: LoomVideoView, rgba: &mut [u8]) -> Result<()> {
@@ -166,55 +297,38 @@ fn still(path: &str, time: i64, view: LoomVideoView, rgba: &mut [u8]) -> Result<
     if !view.is_valid(&movie) {
         return Err(E_INVALIDARG.into());
     }
-    let composition = MediaComposition::new()?;
-    composition.Clips()?.Append(&movie.clip)?;
-    let zoom = view.zoom().into_iter().fold(0f32, f32::max).min(1.);
-    let [width, height] = [movie.width, movie.height].map(|side| (side * zoom).ceil() as i32);
-    let time = TimeSpan { Duration: time.clamp(0, movie.duration - 1) };
-    let picture = composition.GetThumbnailAsync(time, width, height, VideoFramePrecision::NearestFrame)?.join()?;
-    let decoder = BitmapDecoder::CreateAsync(&picture)?.join()?;
-    let size = IntSize::from_wh(decoder.PixelWidth()?, decoder.PixelHeight()?).ok_or(E_FAIL)?;
-    let mut pixels = decoder
-        .GetPixelDataTransformedAsync(
-            BitmapPixelFormat::Rgba8,
-            BitmapAlphaMode::Ignore,
-            &BitmapTransform::new()?,
-            ExifOrientationMode::IgnoreExifOrientation,
-            ColorManagementMode::DoNotColorManage,
-        )?
-        .join()?
-        .DetachPixelData()?
-        .to_vec();
-    pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
-    let source = Pixmap::from_vec(pixels, size).ok_or(E_FAIL)?;
-    let placed = view.transform().pre_scale(movie.width / size.width() as f32, movie.height / size.height() as f32);
+    let step = (1. / view.zoom().into_iter().fold(0f32, f32::max)).max(1.) as usize;
+    let source = shot(&movie, path, time, step)?;
+    let placed = view.transform().pre_scale(step as f32, step as f32);
     let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
     target.fill(Color::BLACK);
     target.draw_pixmap(0, 0, source.as_ref(), &paint, placed, None);
     Ok(())
 }
 
-fn prepare(movie: &Movie, source: &str, output: &IRandomAccessStream, format: LoomVideoFormat, view: LoomVideoView, range: LoomVideoRange, hardware: bool) -> Result<PrepareTranscodeResult> {
-    let source = FileRandomAccessStream::OpenAsync(&HSTRING::from(source), FileAccessMode::Read)?.join()?;
+fn transcoder(start: i64, end: i64) -> Result<MediaTranscoder> {
     let transcoder = MediaTranscoder::new()?;
-    transcoder.SetHardwareAccelerationEnabled(hardware)?;
+    transcoder.SetHardwareAccelerationEnabled(false)?;
     transcoder.SetAlwaysReencode(true)?;
-    transcoder.SetTrimStartTime(TimeSpan { Duration: range.start })?;
-    transcoder.SetTrimStopTime(TimeSpan { Duration: range.end })?;
+    transcoder.SetTrimStartTime(TimeSpan { Duration: start })?;
+    transcoder.SetTrimStopTime(TimeSpan { Duration: end })?;
+    Ok(transcoder)
+}
+
+fn ready(transcoder: &MediaTranscoder, source: &str, output: &IRandomAccessStream, profile: &MediaEncodingProfile) -> Result<PrepareTranscodeResult> {
+    let source = FileRandomAccessStream::OpenAsync(&HSTRING::from(source), FileAccessMode::Read)?.join()?;
+    let prepared = transcoder.PrepareStreamTranscodeAsync(&source, output, profile)?.join()?;
+    if prepared.CanTranscode()? { Ok(prepared) } else { Err(E_FAIL.into()) }
+}
+
+fn prepare(movie: &Movie, source: &str, output: &IRandomAccessStream, format: LoomVideoFormat, view: LoomVideoView, range: LoomVideoRange) -> Result<PrepareTranscodeResult> {
+    let transcoder = transcoder(range.start, range.end)?;
     let effect = view.effect(movie)?;
     transcoder.AddVideoEffectWithSettings(&effect.ActivatableClassId()?, true, &effect.Properties()?)?;
-    let profile = profile(format)?;
-    if hardware {
-        let properties = profile.Video()?.Properties()?;
-        for (key, value) in [
-            (CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR.0.cast_unsigned()),
-            (CODECAPI_AVEncCommonMaxBitRate, format.bit_rate.saturating_add(format.bit_rate / 2)),
-        ] {
-            properties.Insert(key, &PropertyValue::CreateUInt32(value)?)?;
-        }
-    }
-    let prepared = transcoder.PrepareStreamTranscodeAsync(&source, output, &profile)?.join()?;
-    if prepared.CanTranscode()? { Ok(prepared) } else { Err(E_FAIL.into()) }
+    let (width, height) = movie.asked(format.width, format.height);
+    let profile = profile(LoomVideoFormat { width, height, ..format })?;
+    movie.color(&profile.Video()?.Properties()?)?;
+    ready(&transcoder, source, output, &profile)
 }
 
 fn is_stopped(id: u32) -> bool {
@@ -254,14 +368,7 @@ fn cut(id: u32, source: &str, output: &IRandomAccessStream, view: LoomVideoView,
     let mut bit_rate = wanted.min(limit * ROOM).max(MIN_BIT_RATE);
     for _ in 0..TRIES {
         let format = LoomVideoFormat { width: view.out_width, height: view.out_height, rate, rate_base, bit_rate: bit_rate as u32, key_interval: (rate / rate_base).max(1), hevc: false };
-        let encode = |hardware| run(id, &prepare(&movie, source, output, format, view, range, hardware)?);
-        if let Err(error) = encode(true) {
-            if is_stopped(id) {
-                return Err(error);
-            }
-            rewind(output)?;
-            encode(false)?;
-        }
+        run(id, &prepare(&movie, source, output, format, view, range)?)?;
         let size = output.Size()?;
         if size <= range.max_bytes.cast_unsigned() {
             return Ok(());

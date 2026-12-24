@@ -26,11 +26,15 @@ struct Film {
 
 impl Film {
     fn new(name: &str, picture: impl Fn(usize) -> Vec<u8>) -> Option<Self> {
+        Self::sized(name, WIDTH, HEIGHT, picture)
+    }
+
+    fn sized(name: &str, width: u32, height: u32, picture: impl Fn(usize) -> Vec<u8>) -> Option<Self> {
         if !has_encoder(CodecSubtypes::VideoFormatH264()) {
             return None;
         }
         let mut format = format(10, 1, 3);
-        (format.width, format.height) = (WIDTH, HEIGHT);
+        (format.width, format.height) = (width, height);
         let run = Run::new(name, format);
         let times: Vec<i64> = (0..20).map(|index| index * SECOND / 10).collect();
         run.frames(&times, 2 * SECOND, picture);
@@ -140,7 +144,9 @@ fn a_cut_keeps_only_its_time() {
     let Some(film) = Film::new("time", gray) else { return };
     let at = |path: &Path, time: i64| shown(path, time, whole()).unwrap()[((HEIGHT / 2 * WIDTH + WIDTH / 2) * 4) as usize];
     for index in [0, 5, 19] {
-        assert!(at(film.path(), index * SECOND / 10 + SECOND / 20).abs_diff(index as u8 * 12) <= 4, "{index}");
+        for shift in [0, 1, SECOND / 20, SECOND / 10 - 1] {
+            assert!(at(film.path(), index * SECOND / 10 + shift).abs_diff(index as u8 * 12) <= 4, "{index} {shift}");
+        }
     }
     let piece = film.cut("time", whole(), range(SECOND / 2, SECOND * 3 / 2));
     assert!(piece.is_done());
@@ -190,20 +196,62 @@ fn a_stopped_or_refused_cut_leaves_no_file() {
 }
 
 #[test]
-fn a_video_that_says_it_is_turned_is_shown_upright() {
+fn a_video_that_says_it_is_turned_is_shown_and_cut_upright() {
     let Some(film) = Film::quarters("turned") else { return };
-    let mut data = fs::read(film.path()).unwrap();
-    let upright: Vec<u8> = [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000].into_iter().flat_map(u32::to_be_bytes).collect();
-    let turned: Vec<u8> = [0, 0x10000u32, 0, 0x10000u32.wrapping_neg(), 0, 0, HEIGHT << 16, 0, 0x4000_0000].into_iter().flat_map(u32::to_be_bytes).collect();
+    let data = fs::read(film.path()).unwrap();
+    let matrix = |parts: [i32; 8]| parts.into_iter().chain([0x4000_0000]).flat_map(i32::to_be_bytes).collect::<Vec<u8>>();
+    let (one, width, height) = (0x10000, WIDTH.cast_signed() << 16, HEIGHT.cast_signed() << 16);
     let header = data.windows(4).position(|part| part == b"tkhd").unwrap();
-    let matrix = header + data[header..].windows(36).position(|part| part == upright).unwrap();
-    data[matrix..matrix + 36].copy_from_slice(&turned);
-    let path = std::env::temp_dir().join(format!("loom-cut-{}-turned-source.mp4", std::process::id()));
-    fs::write(&path, data).unwrap();
-    let info = loom_video_info(text(&path).as_ref());
-    let view = LoomVideoView { width: HEIGHT as f32, height: WIDTH as f32, out_width: HEIGHT, out_height: WIDTH, ..whole() };
-    let still = shown(&path, SECOND, view).map(|rgba| corners(&rgba, HEIGHT, WIDTH));
-    let _ = fs::remove_file(&path);
-    assert_eq!([info.width, info.height], [HEIGHT, WIDTH]);
-    assert_eq!(still, Some([2, 0, 3, 1]));
+    let place = header + data[header..].windows(36).position(|part| part == matrix([one, 0, 0, 0, one, 0, 0, 0])).unwrap();
+    for (name, parts, seen) in [
+        ("90", [0, one, 0, -one, 0, 0, height, 0], [2, 0, 3, 1]),
+        ("180", [-one, 0, 0, 0, -one, 0, width, height], [3, 2, 1, 0]),
+        ("270", [0, -one, 0, one, 0, 0, 0, width], [1, 3, 0, 2]),
+    ] {
+        let mut data = data.clone();
+        data[place..place + 36].copy_from_slice(&matrix(parts));
+        fs::write(film.path(), data).unwrap();
+        let sides = if name == "180" { [WIDTH, HEIGHT] } else { [HEIGHT, WIDTH] };
+        let info = loom_video_info(text(film.path()).as_ref());
+        assert_eq!([info.width, info.height], sides, "{name}");
+        for (turns, mirrored) in (0..8).map(|index| (index / 2, index % 2 == 1)) {
+            let turned = [[0, 1, 2, 3], [2, 0, 3, 1], [3, 2, 1, 0], [1, 3, 0, 2]][turns];
+            let wanted = turned.map(|corner| seen[if mirrored { corner ^ 1 } else { corner }]);
+            let out = if turns % 2 == 0 { sides } else { [sides[1], sides[0]] }.map(|side| side / 2);
+            let view = LoomVideoView { left: 0., top: 0., width: sides[0] as f32, height: sides[1] as f32, turns: turns as u32, mirrored, out_width: out[0], out_height: out[1] };
+            let still = shown(film.path(), SECOND, view).unwrap();
+            assert_eq!(corners(&still, out[0], out[1]), wanted, "still {name} {turns} {mirrored}");
+            let piece = film.cut(&format!("turned-{name}-{turns}-{mirrored}"), view, range(0, SECOND));
+            assert!(piece.is_done(), "{name} {turns} {mirrored}");
+            let info = loom_video_info(text(&piece.path).as_ref());
+            assert_eq!([info.width, info.height], out, "cut {name} {turns} {mirrored}");
+            let plain = LoomVideoView { width: out[0] as f32, height: out[1] as f32, turns: 0, mirrored: false, ..view };
+            assert_eq!(corners(&shown(&piece.path, SECOND / 2, plain).unwrap(), out[0], out[1]), wanted, "cut {name} {turns} {mirrored}");
+        }
+    }
+}
+
+#[test]
+fn colors_stay_the_same_at_every_size() {
+    for (width, height, parts) in [(480, 640, [1, 2]), (322, 186, [1, 3])] {
+        let picture = quarters_of(width, height, 0);
+        let Some(film) = Film::sized(&format!("colors-{width}"), width, height, |_| picture.clone()) else { return };
+        let near = |path: &Path, view: LoomVideoView, name: &str| {
+            let rgba = shown(path, SECOND / 2, view).unwrap_or_else(|| panic!("{name} {width}x{height} {view:?}"));
+            for (index, color) in COLORS.iter().enumerate() {
+                let (x, y) = (index as u32 % 2 * 2 + 1, index as u32 / 2 * 2 + 1);
+                let start = ((view.out_height * y / 4 * view.out_width + view.out_width * x / 4) * 4) as usize;
+                let found = &rgba[start..start + 3];
+                assert!(found.iter().zip(color).all(|(a, b)| a.abs_diff(*b) <= 5), "{name} {width}x{height} {view:?}: {found:?}, not {color:?}");
+            }
+        };
+        for part in parts {
+            let sides = [width, height].map(|side| (side / part).next_multiple_of(2));
+            let view = LoomVideoView { left: 0., top: 0., width: width as f32, height: height as f32, turns: 0, mirrored: false, out_width: sides[0], out_height: sides[1] };
+            near(film.path(), view, "still");
+            let piece = film.cut(&format!("colors-{width}-{part}"), view, range(0, SECOND));
+            assert!(piece.is_done());
+            near(&piece.path, LoomVideoView { width: sides[0] as f32, height: sides[1] as f32, ..view }, "cut");
+        }
+    }
 }
