@@ -39,7 +39,7 @@ final class TextQueriesTests: XCTestCase {
     private var asked: [(source: Value, width: CGFloat, limit: Int?)] = []
 
     private func queries(_ grid: Grid) -> TextQueries {
-        TextQueries(lay: { source, style, width, limit in
+        TextQueries(lay: { source, style, _, width, limit in
             self.asked.append((source, width, limit))
             let face = Face(family: "Sans", size: Double(style.font.size ?? 13), weight: 400), text = source.asString ?? LoomSpans.plainText(source)
             return text.isEmpty ? nil : LaidText(block: grid, spans: [Span(text: text, face: face)], base: face)
@@ -218,6 +218,56 @@ final class TextQueriesTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(shown["middle"]), widest, accuracy: 1e-4)
         XCTAssertEqual(shown["narrow"], 5)
         XCTAssertEqual(shown["narrower"], 8)
+    }
+
+    func testTheFirstSpanSetsTheLineHeightOfMeasuredSpans() throws {
+        prepareDesktopText()
+        let mixed = "[[\"text\": \"\", \"size\": 40], [\"text\": \"ab \", \"size\": 24, \"weight\": \"medium\"], [\"text\": \"cd\", \"size\": 14]]"
+        let document = try LoomCompiler.compile("""
+        import text
+        let mixed = \(mixed)
+        func show(v) = join(map(v, n => str(n)), " ")
+        VStack {
+            Text(show(text.measure(mixed, 13, 40))).id("measure")
+            Text(show(text.size(mixed, 13, 40))).id("size")
+            Text(show(text.measure(mixed, ["name": "Menlo", "size": 13], 40))).id("named")
+            Text(show(text.measure(mixed, 13, 40, 1))).id("limited")
+            Text(show(text.measure(mixed, ["size": 13, "rendered": true], 40))).id("rendered")
+            Text(show(text.measure(["ab", ["text": "cd", "size": 30]], 13))).id("plainFirst")
+            Text(show(text.measure([["text": "ab", "font": ["size": 24]]], 13))).id("record")
+            Text(show(text.measure([["text": "ab", "size": 24]], ["weight": "medium"]))).id("weight")
+            Text(show(map(text.clusters(mixed, 13, 40), c => c.top))).id("tops")
+            Text(show(map(text.clusters(mixed, 13, 40), c => c.baseline))).id("baselines")
+            Text(show(map(text.clusters(mixed, 13, 40, 1), c => c.size))).id("sizes")
+            Text(show(map(text.lines(mixed, 13, 40), l => l.baseline))).id("lines")
+            Text(show(map(text.frames(mixed, 13, 40), f => f.y))).id("frames")
+        }
+        """, libraries: .standard)
+        let size = CGSize(width: 400, height: 400), screen = try Screen(document: document, title: "", size: size, state: [:])
+        screen.frame(size, scale: 1, time: 0)
+        var shown: [String: [Double]] = [:]
+        screen.runtime.root.forEachDescendant { if !$0.style.id.isEmpty { shown[$0.style.id] = $0.style.text.split(separator: " ").compactMap { Double($0) } } }
+        func line(_ size: CGFloat, _ weight: String? = nil, monospaced: Bool? = nil) -> TextBlock {
+            screen.type.block(.init(spans: [Span(text: "ab", face: screen.type.palette.face(FontSpec(size: size, weight: weight, monospaced: monospaced)))], width: .infinity))
+        }
+        let small = line(13), large = line(24, "medium"), height = large.height
+        XCTAssertGreaterThan(height, small.height + 10)
+        for (id, line) in [("measure", large), ("size", large), ("named", line(24, "medium", monospaced: true))] {
+            XCTAssertEqual(shown[id]?.dropFirst().map { $0 }, [line.height * 2, 2], id)
+        }
+        XCTAssertEqual(shown["limited"]?.dropFirst().map { $0 }, [height, 1])
+        XCTAssertEqual(shown["rendered"]?.dropFirst().map { $0 }, [small.height * 2, 2])
+        XCTAssertEqual(shown["plainFirst"]?.dropFirst().map { $0 }, [small.height, 1])
+        XCTAssertEqual(shown["record"], [line(24).widths[0].rounded(.up), line(24).height, 1])
+        XCTAssertEqual(shown["weight"], [large.widths[0].rounded(.up), height, 1])
+        XCTAssertEqual(shown["tops"], [0, 0, 0, height, height])
+        XCTAssertEqual(shown["sizes"]?.last, 24)
+        let first = large.baselines[0]
+        for (id, expected) in [("baselines", [first, first, first, first + height, first + height]), ("lines", [first, first]), ("frames", [first, first + height])] {
+            let values = try XCTUnwrap(shown[id])
+            XCTAssertEqual(values.count, expected.count, id)
+            for (value, wanted) in zip(values, expected) { XCTAssertEqual(value, wanted, accuracy: 1e-4, id) }
+        }
     }
 
     func testEmptyTextHasNoSize() {

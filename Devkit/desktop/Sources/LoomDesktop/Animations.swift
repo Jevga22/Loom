@@ -20,13 +20,15 @@ extension CGSize: Blended {
     }
 }
 
+extension Array: Blended where Element: Blended {
+    func blended(_ to: [Element], _ t: Double) -> [Element] { zip(self, to).map { $0.blended($1, t) } }
+}
+
 extension Insets: Blended {
     func blended(_ to: Insets, _ t: Double) -> Insets {
         func side(_ from: CGFloat, _ to: CGFloat) -> CGFloat { max(0, CGFloat(Double(from).blended(Double(to), t))) }
         return Insets(top: side(top, to.top), leading: side(leading, to.leading), bottom: side(bottom, to.bottom), trailing: side(trailing, to.trailing))
     }
-
-    fileprivate var shownSides: [Bool] { [top > 0, leading > 0, bottom > 0, trailing > 0] }
 }
 
 extension Radii: Blended {
@@ -213,7 +215,7 @@ struct Shown {
     var fill: Tone
     var border: Double
     var edge: Tone
-    var sides: Insets
+    var sides: [CGRect]?
     var shadow: LoomShadowPlan?
     var dividerInk: Ink?
     var gradientColors: [Ink]?
@@ -661,8 +663,7 @@ private final class DesktopKeyframes {
         let isBorder = BoxEdge.hasStrokeBorder(e)
         if isPath || isSvg || isBorder {
             if let value = sample("lineWidth") {
-                if isPath || isBorder { look.border = max(0, value) }
-                if isSvg { look.strokeWidth = max(0, value) }
+                if isPath { look.border = max(0, value) } else { look.strokeWidth = max(0, value) }
             }
             look.dashPhase = sample("lineDashPhase")
             let start = sample("strokeStart"), end = sample("strokeEnd")
@@ -723,7 +724,7 @@ final class Animations {
         var arrival: Int?
         var center: Track<CGPoint>, size: Track<CGSize>, padding: Track<Insets>, opacity: Track<Double>, turn: Track<Turn>
         var radii: Track<Radii>, fill: Track<Tone>, border: Track<Double>, edge: Track<Tone>, blur: Track<Double>
-        var path: MorphingPath, stroke: Track<StrokeTrim>, sides: Track<Insets>, shadow: MovingShadow
+        var path: MorphingPath, stroke: Track<StrokeTrim>, sides: Track<[CGRect]>, shadow: MovingShadow
 
         init(_ e: Element, _ look: Shown) {
             link = e.link
@@ -740,7 +741,7 @@ final class Animations {
             blur = Track(Look.blur(e))
             path = MorphingPath(e.style.pathData)
             stroke = Track(StrokeTrim(e.style.stroke))
-            sides = Track(look.sides)
+            sides = Track(Insets(borderSides: e.style.borderSides).borderRects(in: look.frame.size))
             shadow = MovingShadow(look.shadow)
         }
 
@@ -761,7 +762,7 @@ final class Animations {
             out.edge = edge.value(at: time)
             if blur.running { out.blur = max(0, blur.value(at: time)) }
             out.pathFrame = path.value(at: time)
-            out.sides = sides.value(at: time)
+            if sides.running { out.sides = sides.value(at: time) }
             out.shadow = shadow.value(at: time)
             if stroke.running { out.pathStroke = stroke.value(at: time) }
             return out
@@ -1119,8 +1120,12 @@ final class Animations {
         let blur = motion.blur.aim(Look.blur(e), dress, at: time, keeps: keeps, tail: tail)
         if motion.blur.running { out.blur = max(0, blur) }
         out.pathFrame = motion.path.aim(s.pathData, fits: s.contentMode != "original", in: out.frame.size, dress, at: time, keeps: keeps, tail: tail)
-        let grows = LoomPathMorph.start(from: motion.sides.target, to: look.sides, commands: \.shownSides) != nil
-        out.sides = motion.sides.aim(look.sides, grows ? dress : nil, at: time, keeps: keeps && grows, tail: tail)
+        if s.borderSides != .null || !motion.sides.target.isEmpty {
+            let sides = Insets(borderSides: s.borderSides).borderRects(in: look.frame.size)
+            let morphs = LoomPathMorph.start(from: motion.sides.target, to: sides, commands: \.count) != nil
+            let moved = motion.sides.aim(sides, morphs ? dress : nil, at: time, keeps: keeps && morphs, tail: tail)
+            if motion.sides.running { out.sides = moved }
+        }
         out.shadow = motion.shadow.aim(look.shadow, dress, fading: recolor, at: time, keeps: keeps, tail: tail)
         if e.kind == .svg || !s.pathData.isEmpty {
             let trim = motion.stroke.aim(StrokeTrim(s.stroke), dress, at: time, keeps: keeps, tail: tail)

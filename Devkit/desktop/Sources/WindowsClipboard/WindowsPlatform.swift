@@ -20,6 +20,7 @@ public final class WindowsPlatform: PlatformServicing {
     public let captureProtection: PlatformCaptureProtection
     public let workspace: PlatformWorkspace
     public let filePanels: PlatformFilePanels
+    public let filePreviews: PlatformFilePreviews?
     public let sharing: PlatformSharing
     public let mediaControls: PlatformMediaControls
     public let input: PlatformInput
@@ -62,7 +63,7 @@ public final class WindowsPlatform: PlatformServicing {
     public var passkeys: PlatformPasskeys { base.passkeys }
 
     init(_ owner: ClipboardOwner, notifications: PlatformNotifications? = nil, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil, appearance: WindowsAppearanceCenter? = nil, taskbar: Taskbar? = nil,
-         secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: WindowsKeyboardLanguages? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil) {
+         secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: WindowsKeyboardLanguages? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil, filePreviews: WindowsFilePreviewBus? = nil) {
         base = Platform.current
         self.secrets = secrets ?? base.secrets
         self.webViews = webViews ?? base.webViews
@@ -92,6 +93,8 @@ public final class WindowsPlatform: PlatformServicing {
         screens = WindowsScreens()
         captureProtection = WindowsCaptureProtection(build: ProcessInfo.processInfo.operatingSystemVersion.patchVersion) { loom_shield_window(UInt64($0), $1) }
         filePanels = WindowsFilePanels(driver: HostFileDialogs(), deliver: Self.onMain)
+        let previewBus = filePreviews ?? HostFilePreviews(window: { [weak appHost] in appHost?.activeWindowHandle ?? 0 })
+        self.filePreviews = WindowsFilePreviews(bus: previewBus, workspace: workspace, deliver: Self.onMain)
         sharing = WindowsSharing(transport: HostShare())
         mediaControls = WindowsMediaControls(host: HostMediaControls())
         network = WindowsNetwork(source: HostNetwork())
@@ -110,6 +113,7 @@ public final class WindowsPlatform: PlatformServicing {
         screens = base.screens
         captureProtection = base.captureProtection
         filePanels = base.filePanels
+        self.filePreviews = filePreviews.map { [workspace] in WindowsFilePreviews(bus: $0, workspace: workspace) } ?? base.filePreviews
         sharing = base.sharing
         mediaControls = base.mediaControls
         network = base.network

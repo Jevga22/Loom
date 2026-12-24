@@ -76,7 +76,13 @@ final class LoomImageCornerMasks {
 }
 
 enum LoomImageCorners {
-    static func round(_ pixels: inout Data, width: Int, height: Int, rowBytes: Int, options: LoomImageOptions, scale: CGFloat,
+    #if LOOM_PORTABLE
+    typealias Pixels = [UInt8]
+    #else
+    typealias Pixels = Data
+    #endif
+
+    static func round(_ pixels: inout Pixels, width: Int, height: Int, rowBytes: Int, options: LoomImageOptions, scale: CGFloat,
                       mask: (LoomImageCorner, Int) -> LoomImageCornerMask?) {
         guard width > 0, height > 0, rowBytes >= width * 4, pixels.count / rowBytes >= height else { return }
         let shades = LoomImageCorner.allCases.compactMap { corner -> (LoomImageCorner, LoomImageCornerMask)? in

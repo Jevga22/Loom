@@ -122,6 +122,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var inputCaptureHint: String?
     var captureHintStart: Double?
     weak var host: AnyObject?
+    var loomCallOrigin: AnyObject { host ?? self }
     var hostedTexts: [String: HostedText] = [:]
     static let hostedTextLimit = 512
     var hostFocus: ((Element?) -> Void)?
@@ -171,6 +172,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var keyScreen: (() -> Screen?)?
     var hasKeyboard = { true }
     var paintsBackground = true
+    var startsSourcesOnOpen = true
     private let children = ChildScreens()
     private weak var sizedBy: Screen?
     private var isOpen = false
@@ -270,8 +272,16 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         images = try Images(icons: options.icons, media: options.media)
         environment = try Environment(options.strings)
         for (key, value) in scenario.strings { environment.strings[key] = value.text }
+        var registry = fixture?.registry ?? prelude.libraries
         do {
-            document = try fixture?.document ?? Self.compile(screenURL, prelude: prelude, cache: cache)
+            var document = try fixture?.document ?? Self.compile(screenURL, prelude: prelude, cache: cache)
+            #if os(Linux) || os(Windows)
+            if fixture == nil, let folder = options.overrides {
+                let served = UserScreens.serve(screenURL.deletingPathExtension().lastPathComponent, bundled: document, from: screenURL, prelude: prelude, in: folder)
+                (document, registry) = (served.document, served.libraries)
+            }
+            #endif
+            self.document = document
         } catch let error as CompileError {
             throw Failure("\(error.file ?? screenURL.standardizedFileURL.resolvingSymlinksInPath().path):\(error.line):\(error.column): \(error.message)")
         }
@@ -286,7 +296,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         environment.symbols = { images.drawsSymbol($0) }
         images.prepare(document.constantImageNames)
         state = scenario.state.merging(extra) { $1 }
-        let registry = clock.install(in: fixture?.registry ?? prelude.libraries, for: document)
+        registry = clock.install(in: registry, for: document)
         libraries = fixture == nil ? (host ?? mock).libraries(registry, for: document) : registry
         rightToLeft = scenario.rightToLeft
         updates = options.isFixture ? [:] : scenario.update
@@ -434,7 +444,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         made.engine.rightToLeft = rightToLeft
         made.engine.holdsHiddenPages = made.runtime.hasPagers && !made.runtime.hasGeometryBindings
         made.runtime.profiler = fixture?.profiler
-        made.runtime.actionTimerClock = { kind, seconds, fire in clock.timer(kind, seconds, fire) }
+        made.runtime.actionTimerClock = { [weak self] in self?.timer($0, $1, $2) }
         fixture?.prepare(made.runtime)
         made.runtime.delegate = self
         made.flushed = { [transitions = painter.transitions] in transitions.flushed($0, animation: $1) }
@@ -446,7 +456,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         painter.swipes.reducesMotion = { [weak self] in self?.reducesMotion ?? false }
         painter.follow(made)
         openedSession = made
-        made.runtime.activateSources()
+        if startsSourcesOnOpen { made.runtime.activateSources() }
         isOpen = true
         return made
     }
@@ -467,7 +477,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return { [weak clock] in clock?.frames.remove(id) }
     }
 
-    func loomRuntimeWillScheduleActions(_ runtime: LoomRuntime) {}
+    func loomRuntimeWillScheduleActions(_ runtime: LoomRuntime) { Desktop.followTimers(of: self) }
 
     func frame(_ size: CGSize, scale: Double, time: Double, on canvas: Canvas = Canvas()) {
         placement = Affine()
@@ -1076,7 +1086,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func screen(in e: Element, takes p: CGPoint, under passed: [Screen] = []) -> Bool {
         guard e.kind == .media, let child = nested[Painter.source(e)], !passed.contains(where: { $0 === child }) else { return false }
-        return !child.passesThroughNonInteractive || child.painter.menu != nil || child.hit(child.local(p), Self.interactive) != nil
+        return !child.passesThroughNonInteractive || child.painter.menu != nil || child.hit(child.local(p), Self.interactive) != nil || child.child(child.local(p)) != nil
     }
 
     func local(_ p: CGPoint) -> CGPoint {
@@ -3547,6 +3557,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func send(_ name: String, _ arguments: [Value] = []) -> Bool { runtime.handle(name, arguments) }
 
     func meta(_ key: String) -> Value? { openingMeta[key] ?? document.meta[key] }
+
+    var playsFixture: Bool { fixture != nil || painter.isFixture }
 
     func localized(_ key: String) -> String { environment.localized(key) }
 

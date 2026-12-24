@@ -687,20 +687,29 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         return Content(spans: [span], marks: [], tint: base, lineHeight: lineHeight, secret: secret)
     }
 
-    func laid(_ source: Value, style s: Style, maxWidth: CGFloat, lineLimit: Int?) -> LaidText? {
+    func laid(_ source: Value, style s: Style, lineFont: FontSpec? = nil, maxWidth: CGFloat, lineLimit: Int?) -> LaidText? {
         let spans: Value
         if case let .string(text) = source { spans = .spans(LoomParsedSpans(plain: text)) } else { spans = source }
         let rich = s.markdown.isEmpty ? LoomSpans.parse(spans) : LoomSpans.parse(spans, markdown: s.markdown, boldInk: s.markdownInk, linkWeight: s.markdownLink)
         guard !rich.string.isEmpty else { return nil }
         let content = content(rich, s.font, Ink(0, 0, 0), 0, kern: Double(s.kerning), link: nil, shown: 1)
         guard !content.spans.isEmpty else { return nil }
+        let base = palette.face(lineFont ?? s.font)
         let made = block(Key(spans: content.spans, quotes: content.quotes, width: maxWidth < .greatestFiniteMagnitude ? Double(maxWidth) : .infinity, limit: lineLimit ?? 0,
-                             truncation: Truncation(s.truncation), base: palette.face(s.font), natural: s.naturalTextAlignment))
-        return LaidText(block: made, spans: content.spans, base: palette.face(s.font))
+                             truncation: Truncation(s.truncation), base: base, natural: s.naturalTextAlignment))
+        return LaidText(block: made, spans: content.spans, base: base)
     }
 
     func loomSpanTextSize(_ spans: Value, style s: Style, maxWidth: CGFloat, lineLimit: Int?) -> (size: CGSize, lines: Int)? {
-        guard let laid = laid(spans, style: s, maxWidth: maxWidth, lineLimit: lineLimit) else { return (.zero, 0) }
+        Self.size(laid(spans, style: s, maxWidth: maxWidth, lineLimit: lineLimit), maxWidth: maxWidth)
+    }
+
+    func loomShapedSpanSize(_ spans: Value, font: Value, maxWidth: CGFloat, lineLimit: Int?) -> (size: CGSize, lines: Int)? {
+        Self.size(TextQueries(self).laid([spans, font], width: .double(Double(maxWidth)), lineLimit: lineLimit.map { .int($0) } ?? .null), maxWidth: maxWidth)
+    }
+
+    private static func size(_ laid: LaidText?, maxWidth: CGFloat) -> (size: CGSize, lines: Int) {
+        guard let laid else { return (.zero, 0) }
         guard let block = laid.block as? TextBlock, block.quotes.isEmpty, let width = block.widths.max() else { return (laid.block.size, laid.block.lines) }
         return (CGSize(width: min(width, Double(maxWidth)), height: block.size.height), block.lines)
     }

@@ -195,6 +195,14 @@ struct Canvas {
 
     func fill(_ rect: CGRect, _ ink: Ink?) { fill(rect, Radii(), ink) }
 
+    func fill(_ rects: [CGRect], _ ink: Ink) {
+        guard rects.count > 1, clips.isEmpty, blend == nil else { return rects.forEach { fill($0, ink) } }
+        guard alpha > 0, ink.a > 0 else { return }
+        loom_path_begin()
+        for rect in rects where !rect.isEmpty { contour(rect, Radii()) }
+        loom_path_fill(ink.faded(alpha).packed, false)
+    }
+
     func fill(_ polygon: [CGPoint], _ ink: Ink) {
         guard let first = polygon.first, alpha > 0, ink.a > 0 else { return }
         loom_path_begin()

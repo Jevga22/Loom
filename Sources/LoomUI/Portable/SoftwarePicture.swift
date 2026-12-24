@@ -261,6 +261,18 @@ struct LoomShapeCoverage {
 
     private func part(x: Int, y: Int) -> Float {
         let left = CGFloat(x), top = CGFloat(y)
+        if case let .ellipse(rect) = shape {
+            let a = CGPoint(x: left, y: top).applying(place)
+            let b = CGPoint(x: left + 1, y: top).applying(place)
+            let c = CGPoint(x: left, y: top + 1).applying(place)
+            let d = CGPoint(x: left + 1, y: top + 1).applying(place)
+            func nearest(_ center: CGFloat, _ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat) -> CGFloat {
+                let low = min(min(a, b), min(c, d)), high = max(max(a, b), max(c, d))
+                return min(high, max(low, center))
+            }
+            let closest = CGPoint(x: nearest(rect.midX, a.x, b.x, c.x, d.x), y: nearest(rect.midY, a.y, b.y, c.y, d.y))
+            if !shape.contains(closest) { return 0 }
+        }
         func holds(_ dx: CGFloat, _ dy: CGFloat) -> Bool { shape.contains(CGPoint(x: left + dx, y: top + dy).applying(place)) }
         var hits = 0
         let side = CGFloat(Self.grid)

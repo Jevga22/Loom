@@ -232,31 +232,28 @@ fn weighed(color: [i32; 3], weights: [i32; 3], base: i32, shift: u32) -> u8 {
 }
 
 fn nv12(rgba: &[u8], width: usize) -> Vec<u8> {
-    let mut planes = Vec::with_capacity(rgba.len() / 8 * 3);
-    for pixel in rgba.as_chunks::<4>().0 {
-        planes.push(weighed(
-            [0, 1, 2].map(|channel| i32::from(pixel[channel])),
-            LUMA,
-            16,
-            16,
-        ));
+    let pixels = rgba.as_chunks::<4>().0;
+    let pairs = rgba.chunks_exact(width * 8);
+    let stride = width / 2 * 2;
+    let mut planes = vec![0; pixels.len() + pairs.len() * stride];
+    let (luma, mut chroma) = planes.split_at_mut(pixels.len());
+    for (dest, pixel) in luma.iter_mut().zip(pixels) {
+        let color = [0, 1, 2].map(|channel| i32::from(pixel[channel]));
+        *dest = weighed(color, LUMA, 16, 16);
     }
-    for rows in rgba.chunks_exact(width * 8) {
+    for rows in pairs {
         let (top, bottom) = rows.split_at(width * 4);
-        for (top, bottom) in top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0) {
+        let (row, rest) = chroma.split_at_mut(stride);
+        chroma = rest;
+        let blocks = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        for (dest, (top, bottom)) in row.as_chunks_mut::<2>().0.iter_mut().zip(blocks) {
             let color = [0, 1, 2].map(|channel| {
-                [
-                    top[channel],
-                    top[channel + 4],
-                    bottom[channel],
-                    bottom[channel + 4],
-                ]
-                .into_iter()
-                .map(i32::from)
-                .sum()
+                i32::from(top[channel])
+                    + i32::from(top[channel + 4])
+                    + i32::from(bottom[channel])
+                    + i32::from(bottom[channel + 4])
             });
-            planes.push(weighed(color, BLUE, 128, 18));
-            planes.push(weighed(color, RED, 128, 18));
+            *dest = [weighed(color, BLUE, 128, 18), weighed(color, RED, 128, 18)];
         }
     }
     planes

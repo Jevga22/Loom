@@ -1,4 +1,5 @@
 import Foundation
+import LoomGeometry
 import XCTest
 @testable import LoomUI
 
@@ -27,6 +28,40 @@ final class SoftwarePictureRowTests: XCTestCase {
                 for part in 0..<64 where holds((Double(part % 8) + 0.5) / 8, (Double(part / 8) + 0.5) / 8) { hits += 1 }
                 let isInside = holds(0, 0) && holds(1, 0) && holds(0, 1) && holds(1, 1)
                 XCTAssertEqual(row.values[index], isInside ? 1 : Float(hits) / 64, "\(x) \(y)")
+            }
+        }
+    }
+
+    func testSmallAndReflectedEllipsesMatchTheSampleGrid() throws {
+        let transforms = [
+            CGAffineTransform.identity,
+            CGAffineTransform(a: -1.5, b: 0, c: 0, d: 0.75, tx: 10.25, ty: 0.5),
+            CGAffineTransform(a: 0.5, b: 0, c: 0, d: -2, tx: 0.25, ty: 8.75),
+            CGAffineTransform(a: 1, b: 0.25, c: -0.5, d: 1, tx: 1.5, ty: 0)
+        ]
+        let rects = [
+            CGRect(x: 0.2, y: 0.3, width: 0.6, height: 0.4),
+            CGRect(x: -1.25, y: 1.3, width: 9.75, height: 0.25),
+            CGRect(x: 0.75, y: -0.5, width: 7.5, height: 6.25)
+        ]
+        for transform in transforms {
+            let inverse = transform.inverted()
+            for rect in rects {
+                let shape = LoomShapeCoverage.Shape.ellipse(rect)
+                let coverage = try XCTUnwrap(LoomShapeCoverage(shape, transform: transform))
+                let columns = coverage.columns(in: 12)
+                var row = coverage.row(over: columns)
+                for y in coverage.rows(in: 10) {
+                    coverage.fill(&row, columns: columns, y: y)
+                    for (index, x) in columns.enumerated() {
+                        var hits = 0
+                        for sample in 0..<64 {
+                            let dx = (CGFloat(sample % 8) + 0.5) / 8, dy = (CGFloat(sample / 8) + 0.5) / 8
+                            if shape.contains(CGPoint(x: CGFloat(x) + dx, y: CGFloat(y) + dy).applying(inverse)) { hits += 1 }
+                        }
+                        XCTAssertEqual(row.values[index], Float(hits) / 64, "\(rect) \(transform) \(x) \(y)")
+                    }
+                }
             }
         }
     }

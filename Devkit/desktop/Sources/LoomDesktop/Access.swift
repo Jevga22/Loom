@@ -270,7 +270,7 @@ struct Access {
 
     private func prefix(_ nodes: inout [Node]) {
         let controls = nodes.indices.filter { ![.text, .link, .group].contains(nodes[$0].role) && nodes[$0].part == 0 }
-        let headings = LoomSpokenHeadings.find(for: controls, isText: { nodes[$0].role == .text }, label: { nodes[$0].label }, text: { nodes[$0].label })
+        let headings = LoomSpokenHeadings.find(for: controls, isText: { nodes[$0].role == .text && nodes[$0].screen === nodes[$0 + 1].screen }, label: { nodes[$0].label }, text: { nodes[$0].label })
         for (index, heading) in headings { nodes[index].label = "\(heading), \(nodes[index].label)" }
     }
 }

@@ -693,6 +693,14 @@ final class MetalTabBarTests: XCTestCase {
         }
     }
 
+    func testIconColorsStopAtBlackBeforeTheyMix() {
+        let ink = MetalGlassVibrant(matrix: GlassTabInk.neutral(dark: false), clamp: 0)
+        XCTAssertEqual(ink.parameters(canvas: CGSize(width: 10, height: 10), scale: 2, gamma: 2.2)[74], 0)
+        var floored = ink
+        floored.floors = true
+        XCTAssertEqual(floored.parameters(canvas: CGSize(width: 10, height: 10), scale: 2, gamma: 2.2)[74], 1)
+    }
+
     func testTheLensBendsOnlyWholePixelsInsideItself() {
         let tabs = GlassTabLens(rect: CGRect(x: 10, y: 4, width: 90, height: 60), size: CGSize(width: 90, height: 60), optics: 1, progress: 1)
         XCTAssertEqual(tabs.backdrop(canvas: [400, 80], scale: 2)?.parameters(scale: 2).last, 1)

@@ -3,6 +3,7 @@
 mod pictures;
 pub mod assistive;
 pub mod hello;
+pub mod preview;
 pub mod raw_input;
 pub mod resources;
 pub mod speech;

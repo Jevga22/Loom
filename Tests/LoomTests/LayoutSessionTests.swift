@@ -197,6 +197,40 @@ final class LayoutSessionTests: XCTestCase {
         XCTAssertEqual(root.layoutChildren.map { $0.style.text }, ["16", "15.5", "0"])
     }
 
+    func testAHostShapesSpansUnlessTheRenderedBoxIsAsked() throws {
+        final class Host: TextMeasurer, LoomSpanTextLayout {
+            var shapes = true
+            func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
+            func imageSize(_ element: Element) -> CGSize { .zero }
+            func loomSpanTextSize(_ spans: Value, style: Style, maxWidth: CGFloat, lineLimit: Int?) -> (size: CGSize, lines: Int)? {
+                (CGSize(width: 15.5, height: 16), 1)
+            }
+            func loomShapedSpanSize(_ spans: Value, font: Value, maxWidth: CGFloat, lineLimit: Int?) -> (size: CGSize, lines: Int)? {
+                XCTAssertEqual(LoomSpans.plainText(spans), "ab")
+                XCTAssertEqual(maxWidth, 81)
+                XCTAssertEqual(lineLimit, 2)
+                return shapes ? (CGSize(width: 15.5, height: 31), 1) : nil
+            }
+        }
+        let doc = try LoomCompiler.compile("""
+        import text
+        let spans = [["text": "ab", "size": 24]]
+        VStack {
+            Text(str(text.measure(spans, 13, 81, 2)[1]))
+            Text(str(text.size(spans, ["size": 13, "rendered": true], 81, 2)[1]))
+            Text(str(text.measure(spans, ["size": 13, "rendered": true], 81, 2)[1]))
+            Text(str(text.measure("ab", 13, 81, 2)[1]))
+            Text(str(text.measure([["text": "", "size": 24]], 13, 81, 2)[1]))
+        }
+        """, libraries: .standard)
+        for (shapes, heights) in [(true, ["31", "31", "16", "16", "0"]), (false, ["16", "16", "16", "16", "0"])] {
+            let host = Host()
+            host.shapes = shapes
+            let root = LoomLayoutSession(document: doc, measurer: host).layout(in: CGSize(width: 200, height: 80))
+            XCTAssertEqual(root.layoutChildren.map { $0.style.text }, heights)
+        }
+    }
+
     private static let chat = """
     state messages = []
     ScrollView { List(spacing: 2) { for m in messages key m.id { Text(m.text).id(str(m.id)) } } }.id("chat")

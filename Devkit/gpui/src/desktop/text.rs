@@ -1680,7 +1680,7 @@ impl Segment {
             }
             let color = ink.unwrap_or(style.color).opacity(opacity);
             for bar in self.bars(line, start..*end, style, window.text_system()) {
-                window.paint_quad(fill(placed_bar(bar, x, baseline, scale), color));
+                window.paint_quad(fill(super::stage::settled(placed_bar(bar, x, baseline, scale), window.scale_factor()), color));
             }
         }
     }
@@ -1692,27 +1692,29 @@ fn raster_size(size: f32, zooms: bool, steps: f32, device: f32) -> Pixels {
 }
 
 #[cfg(target_os = "macos")]
+const BIAS: f32 = 1. / 1024.;
+
+#[cfg(target_os = "macos")]
 fn spot(origin: Point<Pixels>, size: Pixels, device: f32) -> Point<Pixels> {
-    const BIAS: f32 = 1. / 1024.;
     let steps = (100. / 3. / (f32::from(size) * device).max(1.)).floor().min(4.) + 1.;
     let x = ((f32::from(origin.x) * device + BIAS) * steps).floor() / steps;
     point(px(x / device), px((f32::from(origin.y) * device - BIAS).ceil() / device))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn spot(origin: Point<Pixels>, _: Pixels, _: f32) -> Point<Pixels> {
-    origin
+fn spot(origin: Point<Pixels>, _: Pixels, device: f32) -> Point<Pixels> {
+    point(origin.x, super::stage::settled_edge(origin.y, device))
 }
 
 #[cfg(target_os = "macos")]
 fn emoji_spot(origin: Point<Pixels>, device: f32) -> Point<Pixels> {
-    let whole = |v: Pixels| px((f32::from(v) * device + 0.5).floor() / device);
+    let whole = |v: Pixels| px((f32::from(v) * device + 0.5 + BIAS).floor() / device);
     point(whole(origin.x), whole(origin.y))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn emoji_spot(origin: Point<Pixels>, _: f32) -> Point<Pixels> {
-    origin
+fn emoji_spot(origin: Point<Pixels>, device: f32) -> Point<Pixels> {
+    origin.map(|edge| super::stage::settled_edge(edge, device))
 }
 
 #[ffi_export]

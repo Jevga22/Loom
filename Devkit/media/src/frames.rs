@@ -98,11 +98,12 @@ impl Runs<'_> {
     }
 }
 
-fn pack(
+fn pack<const BAND: bool>(
     frame: &[Word],
     filled: &[u64],
     before: Option<&[Word]>,
     limit: usize,
+    [prefix, mut suffix]: [usize; 2],
 ) -> Option<(Box<[Word]>, bool)> {
     let runs = Runs {
         kept: equal(frame, before),
@@ -111,6 +112,9 @@ fn pack(
     let mut packed = Vec::new();
     let mut has_keep = false;
     let mut copied = 0;
+    if BAND && prefix != 0 && runs.kept[0].trailing_ones() < 2 {
+        return None;
+    }
     loop {
         let end = frame.len().min(copied + limit.saturating_sub(packed.len()));
         let Some((kind, at, count)) = runs.next(copied, end) else {
@@ -121,11 +125,24 @@ fn pack(
             packed.push(head(COPY, at - copied));
             packed.extend_from_slice(&frame[copied..at]);
         }
-        packed.push(head(kind, count));
+        copied = at + count;
+        let mut emit = count;
+        if BAND && kind == KEEP {
+            if at == 0 {
+                emit += prefix;
+            }
+            if copied == frame.len() {
+                emit += suffix;
+                suffix = 0;
+            }
+        }
+        packed.push(head(kind, emit));
         if kind == FILL {
             packed.push(frame[at]);
         }
-        copied = at + count;
+    }
+    if BAND && suffix != 0 {
+        return None;
     }
     let tail = frame.len() - copied;
     if packed.len() + tail + tail.min(1) > limit {
@@ -206,6 +223,41 @@ impl Frames {
         self.push_frame(frame, |_| {})
     }
 
+    pub(super) fn can_push_band(&self, count: usize) -> bool {
+        let pixels = self.size.bytes / 4;
+        count < pixels
+            && count > 0
+            && count <= self.spare
+            && !self.full()
+            && self.packed.last().is_some_and(|p| p.words.len() <= pixels)
+    }
+
+    pub(super) fn push_band(&mut self, frame: &[u8], band: std::ops::Range<usize>) -> bool {
+        let Some(last) = self.packed.last() else {
+            return false;
+        };
+        let pixels = self.size.bytes / 4;
+        if !self.can_push_band(band.len()) || frame.len() != self.size.bytes || band.end > pixels {
+            return false;
+        }
+        let padding = [band.start, pixels - band.end];
+        let words = &frame.as_chunks::<4>().0[band.clone()];
+        let before = &mut self.last.as_chunks_mut::<4>().0[band];
+        let Some((packed, _)) =
+            pack::<true>(words, &repeats(words), Some(before), self.spare, padding)
+        else {
+            return false;
+        };
+        self.spare -= packed.len();
+        self.packed.push(Packed {
+            key: last.key,
+            needs_clear: false,
+            words: packed,
+        });
+        before.copy_from_slice(words);
+        true
+    }
+
     fn push_frame(
         &mut self,
         mut frame: Vec<u8>,
@@ -225,7 +277,8 @@ impl Frames {
             } else {
                 self.last.as_chunks().0
             };
-            let (words, has_keep) = pack(words, &filled, Some(before), self.spare)?;
+            let (words, has_keep) =
+                pack::<false>(words, &filled, Some(before), self.spare, [0; 2])?;
             Some(Packed {
                 key: if has_keep { last.key } else { index },
                 needs_clear: false,
@@ -236,7 +289,7 @@ impl Frames {
             self.spare -= change.words.len();
             change
         } else {
-            let (words, needs_clear) = pack(words, &filled, None, words.len())?;
+            let (words, needs_clear) = pack::<false>(words, &filled, None, words.len(), [0; 2])?;
             self.spare = words.len();
             Packed {
                 key: index,
@@ -315,6 +368,60 @@ mod tests {
     fn moving_part(frame: usize, at: usize) -> Word {
         let inside = (frame..frame + 6).contains(&(at % EDGE)) && at / EDGE < 6;
         noise(if inside { at + frame * EDGE * EDGE } else { at })
+    }
+
+    #[test]
+    fn a_band_preserves_the_packed_stream_and_the_replay_budget() {
+        let size = Size::new(EDGE as u32, EDGE as u32).unwrap();
+        let mut actual = Frames::new(size);
+        let mut expected = Frames::new(size);
+        let mut pixels: Vec<_> = (0..EDGE * EDGE).map(|at| noise(at / 4)).collect();
+        let mut partial = 0;
+        for index in 0..80 {
+            let row = [0, 12, EDGE - 1, 27][index % 4];
+            let start = row * EDGE;
+            let end = start + EDGE;
+            pixels[start..end].fill(noise(index));
+            let band = start.saturating_sub(2)..(end + 2).min(pixels.len());
+            let mut scratch = vec![[0xa5; 4]; pixels.len()];
+            scratch[band.clone()].copy_from_slice(&pixels[band.clone()]);
+            if actual.push_band(scratch.as_flattened(), band) {
+                partial += 1;
+            } else {
+                actual
+                    .push_premultiplied(pixels.as_flattened().to_vec())
+                    .unwrap();
+            }
+            expected
+                .push_premultiplied(pixels.as_flattened().to_vec())
+                .unwrap();
+            assert_eq!(actual.spare, expected.spare);
+            assert_eq!(actual.packed[index].key, expected.packed[index].key);
+            assert_eq!(actual.packed[index].words, expected.packed[index].words);
+        }
+        assert!(partial > 40);
+    }
+
+    #[test]
+    fn a_fill_across_the_band_end_falls_back_without_spending_the_budget() {
+        let mut frames = Frames::new(Size::new(32, 16).unwrap());
+        let mut pixels: Vec<_> = (0..512).map(|at| noise(at / 4)).collect();
+        frames
+            .push_premultiplied(pixels.as_flattened().to_vec())
+            .unwrap();
+        let spare = frames.spare;
+        let color = pixels[96];
+        pixels[64..96].fill(color);
+        assert!(spare > 36);
+        assert!(!frames.push_band(pixels.as_flattened(), 62..98));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames.spare, spare);
+        frames
+            .push_premultiplied(pixels.as_flattened().to_vec())
+            .unwrap();
+        let mut out = vec![0xa5; pixels.len() * 4];
+        frames.render(1, &mut out);
+        assert_eq!(out, pixels.as_flattened());
     }
 
     #[test]
