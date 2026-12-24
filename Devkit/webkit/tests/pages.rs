@@ -24,6 +24,14 @@ const PAGE: &str = "<title>First</title><body style='margin:0;background:#fff'><
 <div style='position:absolute;top:1000px'>low</div>\
 <iframe sandbox='allow-scripts' style='display:none' src='app://site/frame'></iframe>";
 
+const FORM: &str = "<body style='margin:0;font:16px monospace;background:#123'>\
+<select style='position:absolute;left:10px;top:5px;width:100px;height:30px' onchange=\"window.webkit.messageHandlers.app.postMessage({chosen:this.value})\"><option>One<optgroup label=More><option disabled>Two<option value=3>Three</optgroup></select>\
+<input id=line style='position:absolute;left:10px;top:50px;width:150px;height:30px;padding:0 4px;border:1px solid;font:inherit;background:#fff;color:#f00' oninput=\"window.webkit.messageHandlers.app.postMessage({typed:this.value,kind:event.inputType})\">\
+<textarea id=text style='position:absolute;left:10px;top:90px;width:100px;height:60px;padding:0;border:0;font:inherit;line-height:20px'>one two three four</textarea>\
+<div id=rich contenteditable style='position:absolute;left:120px;top:90px;width:70px;line-height:20px'>ab</div>\
+<input id=pass type=password style='position:absolute;left:0;top:200px'>\
+<iframe id=inner src='app://site/form-frame' style='position:absolute;left:30px;top:300px;border:0'></iframe>";
+
 impl Engine {
     fn start(mut open: Value) -> Self {
         let (stream, other) = UnixStream::pair().unwrap();
@@ -82,6 +90,8 @@ impl Engine {
             if event["event"] == "resource" {
                 let body = match event["url"].as_str().unwrap() {
                     "app://site/first" => PAGE,
+                    "app://site/form" => FORM,
+                    "app://site/form-frame" => "<body style='margin:0'><input style='position:absolute;left:20px;top:10px;width:80px;height:20px;padding:0;border:0'>",
                     "app://site/second" => "<title>Second</title>two",
                     "app://site/frame" => "<script>window.webkit.messageHandlers.app.postMessage({from:'frame'})</script>",
                     _ => "",
@@ -116,6 +126,11 @@ impl Engine {
     fn call(&mut self, function: &str, arguments: Value, isolated: bool) -> Value {
         self.send(json!({"do": "call", "function": function, "arguments": arguments, "isolated": isolated, "call": 7}));
         self.wait(|event| event["event"] == "answer" && event["call"] == 7)
+    }
+
+    fn field(&mut self, focus: &str) -> Value {
+        self.send(json!({"do": "run", "script": focus, "call": 8}));
+        self.wait(|event| event["event"] == "field" && event["field"].is_object())["field"].clone()
     }
 
     fn color(&mut self, x: usize, y: usize, wanted: [u8; 3]) {
@@ -327,4 +342,45 @@ fn without_the_sandbox_no_page_opens() {
         assert!(told.is_empty(), "{name}");
         assert!(!child.wait().unwrap().success(), "{name}");
     }
+}
+
+#[test]
+fn a_list_offers_its_entries_and_takes_a_choice() {
+    let mut engine = Engine::start(json!({}));
+    engine.load("app://site/form");
+    engine.send(json!({"do": "focus", "value": true}));
+    for index in [json!(null), json!(3)] {
+        engine.click(50, 20);
+        let offered = engine.wait(|event| event["event"] == "options" && event["entries"] != json!([]));
+        let entry = |title: &str, enabled: bool, header: bool, checked: bool| json!({"title": title, "enabled": enabled, "header": header, "checked": checked});
+        assert_eq!(offered["entries"], json!([entry("One", true, false, true), entry("More", false, true, false), entry("Two", false, false, false), entry("Three", true, false, false)]));
+        assert_eq!([&offered["x"], &offered["y"], &offered["width"], &offered["height"]], [10, 5, 100, 30]);
+        engine.send(json!({"do": "choose", "index": index}));
+    }
+    engine.wait(|event| event["body"]["chosen"] == "3");
+    assert!(!engine.seen.iter().any(|event| event["body"]["chosen"] == "One"));
+}
+
+#[test]
+fn a_page_tells_where_text_is_typed_and_takes_composed_text() {
+    let mut engine = Engine::start(json!({}));
+    engine.load("app://site/form");
+    engine.send(json!({"do": "focus", "value": true}));
+    let near = |field: &Value, x: f64, y: f64| (field["x"].as_f64().unwrap() - x).abs() < 2.0 && (field["y"].as_f64().unwrap() - y).abs() < 6.0;
+    let empty = engine.field("line.focus()");
+    assert!(near(&empty, 15.0, 56.0), "{empty}");
+    assert_eq!((&empty["color"], &empty["fill"], &empty["size"], &empty["secret"]), (&json!("rgb(255, 0, 0)"), &json!("rgb(255, 255, 255)"), &json!(16), &json!(false)));
+    engine.send(json!({"do": "commit", "text": "日本"}));
+    engine.wait(|event| event["body"]["typed"] == "日本");
+    let after = engine.wait(|event| event["event"] == "field" && event["field"]["x"].as_f64().is_some_and(|x| x > 30.0))["field"].clone();
+    assert!(near(&after, 47.0, 56.0), "{after}");
+    let wrapped = engine.field("text.focus(); text.setSelectionRange(8, 8)");
+    assert!(near(&wrapped, 10.0, 110.0), "{wrapped}");
+    let rich = engine.field("rich.focus(); getSelection().collapse(rich.firstChild, 2)");
+    assert!(rich["x"].as_f64().unwrap() > 130.0 && near(&rich, rich["x"].as_f64().unwrap(), 90.0), "{rich}");
+    assert_eq!(engine.field("pass.focus()")["secret"], true);
+    let inner = engine.field("inner.focus(); inner.contentDocument.querySelector('input').focus()");
+    assert!(near(&inner, 50.0, 310.0), "{inner}");
+    engine.send(json!({"do": "run", "script": "document.activeElement.blur()", "call": 9}));
+    engine.wait(|event| event["event"] == "field" && event["field"].is_null());
 }

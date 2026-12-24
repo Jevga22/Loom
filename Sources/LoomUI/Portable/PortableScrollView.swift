@@ -19,6 +19,11 @@ open class ScrollView: LoomHostView {
 
         public var documentRect: CGRect { bounds.union(document?.frame ?? .zero) }
 
+        public var documentVisibleRect: CGRect {
+            guard let document else { return .zero }
+            return CGRect(origin: offset, size: frame.size).offsetBy(dx: -document.frame.minX, dy: -document.frame.minY)
+        }
+
         public var offset: CGPoint { CGPoint(x: -plane.frame.minX, y: -plane.frame.minY) }
 
         public func scroll(to point: CGPoint) {
@@ -59,10 +64,7 @@ open class ScrollView: LoomHostView {
         }
     }
 
-    public var documentVisibleRect: CGRect {
-        guard let documentView else { return .zero }
-        return CGRect(origin: offset, size: contentView.frame.size).offsetBy(dx: -documentView.frame.minX, dy: -documentView.frame.minY)
-    }
+    public var documentVisibleRect: CGRect { contentView.documentVisibleRect }
 
     public var offset: CGPoint {
         get { contentView.offset }
@@ -89,7 +91,9 @@ open class ScrollView: LoomHostView {
         next?.router.setPointer(.scroll, with: self, priority: .low) { [weak self] event in self?.takesWheel(event) == true ? .invoked : .rejected }
     }
 
-    public func scrollWheel(with event: LoomInputEvent) { _ = scrolls(event) }
+    open override func scrollWheel(with event: LoomInputEvent) {
+        if !scrolls(event) { super.scrollWheel(with: event) }
+    }
 
     private func scrolls(_ event: LoomInputEvent) -> Bool {
         guard applyExternalScroll?(event) != true else { return true }

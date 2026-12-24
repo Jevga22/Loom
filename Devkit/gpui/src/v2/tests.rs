@@ -99,6 +99,10 @@ fn surface(w: u32, h: u32) -> Surface {
     .unwrap()
 }
 
+fn page_bytes(window: u32, height: u32) -> usize {
+    crate::budget::scratch_page_length(window) as usize * height as usize * 4
+}
+
 fn check(pixels: &[u8], width: usize, x: usize, y: usize, rgba: [u8; 4]) {
     let i = (y * width + x) * 4;
     let actual = [pixels[i + 2], pixels[i + 1], pixels[i], pixels[i + 3]];
@@ -1426,7 +1430,7 @@ fn nested_changing_groups_share_leveled_scratch_pages() {
         check(&pixels, 96, 48, 48, [64, 255, 64, 255]);
         assert_eq!(warm.cache.layer_count(), 0);
         assert_eq!(warm.cache.pooled_pages(256), 2);
-        assert_eq!(warm.cache.target_bytes().1, 4 * 1024 * 1024);
+        assert_eq!(warm.cache.target_bytes().1, 2 * page_bytes(96, 256));
     }
 }
 
@@ -1472,6 +1476,28 @@ fn a_group_that_grows_and_shrinks_keeps_its_textures() {
         warm.read(&list.finish()).unwrap();
     }
     assert_eq!(warm.cache.target_bytes(), (0, 0));
+}
+
+#[test]
+fn a_large_texture_takes_the_place_of_spare_pages_as_long_as_the_window() {
+    let mut warm = surface(1700, 2800);
+    let mut list = List::new();
+    list.quad([0., 0., 1700., 2800.], WHITE);
+    for step in 0..2 {
+        list.push(9, &[F(0.5)]);
+        list.quad([step as f32, 0., 1600., 1100.], RED);
+        list.quad([step as f32, 0., 30., 30.], BLUE);
+        list.push(10, &[]);
+    }
+    warm.read(&list.finish()).unwrap();
+    let page = page_bytes(1700, 1280);
+    let before = warm.cache.target_bytes().1;
+    assert!(before >= 2 * page, "{before} bytes");
+    let frame = large_group(600., 2310., 0);
+    let pixels = warm.read(&frame).unwrap();
+    assert!(pixels == surface(1700, 2800).read(&frame).unwrap());
+    let after = warm.cache.target_bytes().1;
+    assert!(after + page <= before, "{before} then {after} bytes");
 }
 
 #[test]
@@ -2155,22 +2181,22 @@ fn short_groups_release_tall_scratch_pages_after_resize() {
     for step in 0..3 {
         let pixels = warm.read(&tall(step)).unwrap();
         assert!(pixels == surface(128, 1200).read(&tall(step)).unwrap());
-        assert_eq!(warm.cache.pooled_pages(2048), 1);
+        assert_eq!(warm.cache.pooled_pages(crate::budget::scratch_page_length(1200)), 1);
         assert_eq!(
             warm.cache.target_bytes().1,
-            crate::budget::scratch_page_bytes(256)
+            page_bytes(1200, 256)
         );
     }
     warm.resize(128, 200, 1.).unwrap();
     for step in 3..7 {
         let pixels = warm.read(&short(step)).unwrap();
         assert!(pixels == surface(128, 200).read(&short(step)).unwrap());
-        assert_eq!(warm.cache.pooled_pages(2048), 0);
+        assert_eq!(warm.cache.pooled_pages(crate::budget::scratch_page_length(1200)), 0);
         if step > 3 {
             assert_eq!(warm.cache.pooled_pages(256), 1);
             assert_eq!(
                 warm.cache.target_bytes().1,
-                crate::budget::scratch_page_bytes(256)
+                page_bytes(128, 256)
             );
         }
     }
@@ -2248,13 +2274,13 @@ fn tall_group_after_short_group_keeps_its_bottom_edge() {
     assert_eq!(surface.cache.pooled_pages(256), 1);
     assert_eq!(
         surface.cache.target_bytes().1,
-        crate::budget::scratch_page_bytes(256) + crate::budget::scratch_page_bytes(1024) * 2
+        page_bytes(128, 256) + page_bytes(128, 1024) * 2
     );
 }
 
 #[test]
 fn scratch_page_height_includes_both_gutters() {
-    for (height, page) in [(1020, 1024), (1021, 2048)] {
+    for (height, page) in [(1020, 1024), (1021, crate::budget::scratch_page_length(1040))] {
         let mut surface = surface(64, 1040);
         let mut list = List::new();
         list.quad([0., 0., 64., 1040.], WHITE);
@@ -2342,7 +2368,7 @@ fn unchanged_frames_retire_only_targets_from_older_paints() -> Result<()> {
         list.finish()
     };
     let mut s = surface(1200, 420);
-    let bytes = crate::budget::scratch_page_bytes(crate::budget::SHORT_PAGE_HEIGHT);
+    let bytes = page_bytes(1200, crate::budget::SHORT_PAGE_HEIGHT);
     let both = frame(2);
     let before = s.read(&both)?;
     assert_eq!(s.cache.target_bytes().1, 2 * bytes);

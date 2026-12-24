@@ -100,7 +100,7 @@ pub(super) fn picture(s: &mut Stage, group: &Group, place: Bounds<Pixels>, turn:
         let paint = Paint { shader: Pattern::new(map.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1., t), anti_alias: true, ..Paint::default() };
         let path = PathBuilder::from_rect(Rect::from_xywh(0., 0., map.width() as f32, map.height() as f32)?).transform(t)?;
         turned.fill_path(&path, &paint, FillRule::Winding, view, mask.as_ref());
-        let canvas = Canvas { map, resolution: scale, sigma: 0., used: true };
+        let canvas = Canvas { map, resolution: scale, sigma: 0., used: true, marks: Vec::new(), is_patched: false };
         s.layers.canvases.insert(key[..content].to_vec(), canvas);
         bitmap(width, height, turned.take())
     });
@@ -139,6 +139,7 @@ pub(in crate::desktop::stage) fn flatten(s: &mut Stage, start: usize, turn: Opti
             }
             None => place,
         };
+        group.is_sharp = true;
         if !is_drawable(&place, scale) {
             return false;
         }
@@ -176,6 +177,7 @@ pub(in crate::desktop::stage) fn cut_corners(s: &mut Stage, start: usize, clip: 
             continue;
         }
         group.bounds = place;
+        group.is_sharp = true;
         let Some(data) = picture(s, &group, place, None, &[(clip, radii)]) else { return };
         drawn.push((place, data));
     }

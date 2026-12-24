@@ -255,4 +255,47 @@ final class RowReplayTests: XCTestCase {
         XCTAssertNotEqual(try icon(reusing: false, replacing: false), updated)
         XCTAssertEqual(try icon(reusing: true, replacing: true), updated)
     }
+
+    func testAGrowingTextShowsItsNewestLettersBetweenReplayedRows() throws {
+        let words = ["The answer ", "begins", " with a plain sentence", ", goes on in a caf", "e", "\u{301}", " and ", "ends", " \u{1F469}", "\u{200D}", "\u{1F469}", "."]
+        func feed(steps: Int, reuses: Bool, from first: Int = 1) throws -> (picture: Data, replayed: Int) {
+            func rows(_ count: Int) -> Value {
+                .list((0..<8).map { i in
+                    .record(["id": .int(i), "spans": .list(words.prefix(i == 1 ? count : 2).enumerated().map { index, word in
+                        .record(index % 2 == 1 ? ["text": .string(word), "weight": .string("bold")] : ["text": .string(word)])
+                    })])
+                })
+            }
+            let size = CGSize(width: 260, height: 300)
+            let screen = try Screen(document: LoomCompiler.compile("""
+            state rows = []
+            ScrollView {
+                VStack(spacing: 6) {
+                    for row in rows key row.id { HStack(spacing: 8) { Circle().fill("accent").frame(width: 28, height: 28) Text(spans: row.spans).font(size: 13) }.padding(4) }
+                }
+            }
+            .fillWidth().fillHeight()
+            """), title: "", size: size, state: ["rows": rows(first)])
+            var time = 0.0
+            screen.painter.reusesRows = reuses
+            screen.clock.uptime = { time }
+            let picture = try picture(Film(size: size, scale: 2, frame: { screen.frame(size, scale: $0, time: time) }, step: { step in
+                guard step < steps else { return false }
+                time = Double(step + 1) / 60
+                if step % 3 == 0 { screen.change(0) { $0.set("rows", rows(max(first, 2 + step / 3))) } }
+                return true
+            }))
+            return (picture, screen.painter.replayed)
+        }
+        var pictures: Set<Data> = []
+        for steps in stride(from: 4, through: 32, by: 4) {
+            let painted = try feed(steps: steps, reuses: false), replayed = try feed(steps: steps, reuses: true)
+            XCTAssertEqual(painted.replayed, 0)
+            XCTAssertGreaterThan(replayed.replayed, 0)
+            XCTAssertEqual(replayed.picture, painted.picture, "step \(steps)")
+            XCTAssertEqual(replayed.picture, try feed(steps: steps, reuses: true, from: 2 + (steps - 1) / 3).picture, "step \(steps)")
+            pictures.insert(replayed.picture)
+        }
+        XCTAssertEqual(pictures.count, 8)
+    }
 }

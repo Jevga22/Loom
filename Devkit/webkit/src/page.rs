@@ -15,9 +15,9 @@ use std::{
     thread,
 };
 use webkit2gtk::{
-    BackForwardListItem, FileChooserRequest, FindOptions, LoadEvent, NavigationPolicyDecision, NavigationType, NetworkError, PermissionRequest, PolicyDecision, PolicyDecisionType, PolicyError,
+    BackForwardListItem, FileChooserRequest, FindOptions, LoadEvent, NavigationPolicyDecision, NavigationType, NetworkError, OptionMenu, PermissionRequest, PolicyDecision, PolicyDecisionType, PolicyError,
     ResponsePolicyDecision, ScriptDialog, ScriptDialogType, URIRequest, URISchemeRequest, URISchemeResponse, UserContentInjectedFrames, UserContentManager, UserMediaPermissionRequest,
-    UserScript, UserScriptInjectionTime, WebContext, WebView, WebsiteDataManager, WebsiteDataTypes, AuthenticationRequestExt, BackForwardListExt, HitTestResultExt, CookieManagerExt, DownloadExt, FileChooserRequestExt, FindControllerExt, NavigationPolicyDecisionExt, PermissionRequestExt, PolicyDecisionExt, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, URISchemeRequestExt, URISchemeResponseExt, UserContentManagerExt, UserMediaPermissionRequestExt, WebContextExt, WebViewExt, WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebViewExtManual,
+    UserScript, UserScriptInjectionTime, WebContext, WebView, WebsiteDataManager, WebsiteDataTypes, AuthenticationRequestExt, BackForwardListExt, HitTestResultExt, CookieManagerExt, DownloadExt, FileChooserRequestExt, FindControllerExt, NavigationPolicyDecisionExt, OptionMenuExt, PermissionRequestExt, PolicyDecisionExt, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, URISchemeRequestExt, URISchemeResponseExt, UserContentManagerExt, UserMediaPermissionRequestExt, WebContextExt, WebViewExt, WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebViewExtManual,
 };
 
 const MAX_SIDE: f64 = 8192.0;
@@ -42,6 +42,8 @@ struct Page {
     numbered: Cell<u64>,
     failed: Cell<bool>,
     searching: Cell<Option<u64>>,
+    options: RefCell<Option<OptionMenu>>,
+    inner: Cell<Option<(f64, f64)>>,
 }
 
 #[derive(Default)]
@@ -167,7 +169,9 @@ impl Page {
         let content = UserContentManager::new();
         let name = text(command, "message");
         content.register_script_message_handler_in_world(name, scripts::WORLD);
+        content.register_script_message_handler_in_world(scripts::CARET, scripts::WORLD);
         let everywhere = UserContentInjectedFrames::AllFrames;
+        content.add_script(&UserScript::for_world(&scripts::caret_side(), everywhere, UserScriptInjectionTime::Start, scripts::WORLD, &[], &[]));
         content.add_script(&UserScript::for_world(&scripts::engine_side(name), everywhere, UserScriptInjectionTime::Start, scripts::WORLD, &[], &[]));
         content.add_script(&UserScript::new(&scripts::page_side(name), everywhere, UserScriptInjectionTime::Start, &[], &[]));
         for script in command["scripts"].as_array().into_iter().flatten() {
@@ -204,6 +208,8 @@ impl Page {
             numbered: Cell::new(0),
             failed: Cell::new(false),
             searching: Cell::new(None),
+            options: RefCell::default(),
+            inner: Cell::new(None),
         });
         page.listen(&context, &content, name, command);
         page
@@ -225,6 +231,15 @@ impl Page {
                 let Some(sent) = sent else { return };
                 let body = serde_json::from_str::<Value>(text(&sent, "body")).unwrap_or(Value::Null);
                 with(&|page| page.tell("message", json!({"body": body, "main": sent["main"], "origin": sent["origin"]})));
+            }
+        });
+        content.connect_script_message_received(Some(scripts::CARET), {
+            let with = with.clone();
+            move |_, result| {
+                let sent = result.js_value().and_then(|value| serde_json::from_str::<Value>(&value.to_str()).ok());
+                if let Some(sent) = sent {
+                    with(&|page| page.focused(&sent));
+                }
             }
         });
         for scheme in command["schemes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -387,7 +402,13 @@ impl Page {
             }
         });
         view.connect_context_menu(|_, _, _, _| true);
-        view.connect_show_option_menu(|_, _, _, _| true);
+        view.connect_show_option_menu({
+            let with = with.clone();
+            move |_, menu, _, area| {
+                with(&|page| page.offer(menu, area));
+                true
+            }
+        });
         view.connect_show_notification(|_, _| true);
         view.connect_enter_fullscreen(|_| true);
         view.connect_authenticate(|_, request| {
@@ -419,6 +440,51 @@ impl Page {
         self.questions.borrow_mut().insert(number, question);
         value["question"] = number.into();
         self.tell(event, value);
+    }
+
+    fn focused(&self, sent: &Value) {
+        let mut field = sent["field"].clone();
+        if sent["main"] == true {
+            self.inner.set(field["frame"].as_array().map(|corner| {
+                let side = |at: usize| corner.get(at).and_then(Value::as_f64).unwrap_or(0.0);
+                (side(0), side(1))
+            }));
+            if self.inner.get().is_some() {
+                return;
+            }
+        } else {
+            let Some((left, top)) = self.inner.get().filter(|_| field["frame"].is_null()) else { return };
+            if field.is_object() {
+                field["x"] = (input::number(&field, "x") + left).into();
+                field["y"] = (input::number(&field, "y") + top).into();
+            }
+        }
+        self.tell("field", json!({"field": field}));
+    }
+
+    fn offer(self: &Rc<Self>, menu: &OptionMenu, area: &gdk::Rectangle) {
+        self.choose(None);
+        let entries: Vec<Value> = (0..menu.n_items())
+            .filter_map(|at| menu.item(at))
+            .map(|mut item| json!({"title": item.label().unwrap_or_default().as_str(), "enabled": item.is_enabled(), "header": item.is_group_label(), "checked": item.is_selected()}))
+            .collect();
+        self.options.replace(Some(menu.clone()));
+        let (page, offered) = (Rc::downgrade(self), menu.clone());
+        menu.connect_close(move |_| {
+            let Some(page) = page.upgrade() else { return };
+            if page.options.borrow_mut().take_if(|shown| *shown == offered).is_some() {
+                page.tell("options", json!({"entries": []}));
+            }
+        });
+        self.tell("options", json!({"entries": entries, "x": area.x(), "y": area.y(), "width": area.width(), "height": area.height()}));
+    }
+
+    fn choose(&self, index: Option<u32>) {
+        let Some(menu) = self.options.take() else { return };
+        if let Some(index) = index.filter(|index| *index < menu.n_items()) {
+            menu.activate_item(index);
+        }
+        menu.close();
     }
 
     fn address(&self) {
@@ -552,6 +618,8 @@ impl Page {
                 find.search(text(command, "text"), options.bits(), u32::MAX);
             }
             "insert" => view.execute_editing_command_with_argument("InsertText", text(command, "text")),
+            "commit" => input::commit(view, text(command, "text")),
+            "choose" => self.choose(command["index"].as_u64().and_then(|index| u32::try_from(index).ok())),
             "copy" => {
                 let (page, cuts) = (Rc::downgrade(self), command["cuts"] == true);
                 view.evaluate_javascript(scripts::SELECTED, Some(scripts::WORLD), None, gio::Cancellable::NONE, move |result| {
@@ -590,6 +658,7 @@ impl Page {
     }
 
     fn end(&self) {
+        self.choose(None);
         self.view.stop_loading();
         for question in self.questions.take().into_values() {
             match question {

@@ -110,7 +110,7 @@ final class Look {
         holdsBody = s.body != .null
         oneSided = s.hidesBackface
         opacity = Self.opacity(e)
-        padding = s.padding
+        padding = e.contentPadding
         blur = Self.blur(e)
         shadow = BoxShadow(LoomShadowPlan(s), palette)
         surface = Self.surface(e, shadow, palette)

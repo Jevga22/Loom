@@ -2,7 +2,7 @@ use super::{Group, Held, STILL_AREA, bitmap, edges, flat::{is_drawable, picture}
 use crate::desktop::{
     blend::{Blend, area, soft::Mixed},
     media,
-    stage::{Item, Shape, Stage, hidden},
+    stage::{Item, Shape, Stage, hidden, layer::is_on_grid},
 };
 use gpui::{Bounds, CornerCurve, Corners, Pixels, RenderImage, px};
 use std::sync::Arc;
@@ -55,7 +55,7 @@ fn read(s: &mut Stage, area: Bounds<Pixels>, step: f32, look: &impl Look) -> Opt
     let items = s.frame.items.get(first..s.frame.items.len() - usize::from(casts_shadow(s, look)))?;
     let mut group = Group::collect(&area, items, first, &s.frame.stops, &s.layers.drawn, true)?;
     s.layers.is_moving |= group.lacks_steps && !s.layers.read_areas[1].iter().any(|read| area.intersect(read) == area);
-    (group.bounds, group.fit_pixels) = (area, true);
+    (group.bounds, group.fit_pixels, group.is_sharp) = (area, true, step == 1.);
     if group.is_partial && look.step(s.scale).is_none() {
         return None;
     }
@@ -143,7 +143,7 @@ pub(in crate::desktop::stage) fn mix_below(s: &mut Stage, start: usize, bounds: 
     if !is_drawable(&bounds, s.scale) {
         return false;
     }
-    group.bounds = bounds;
+    (group.bounds, group.is_sharp) = (bounds, is_on_grid(&bounds, s.scale));
     let Some(drawn) = picture(s, &group, bounds, None, &[]) else { return false };
     s.frame.items.truncate(start);
     s.layers.forget(start);

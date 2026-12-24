@@ -910,6 +910,12 @@ pub fn snapped(edge: Pixels, scale: f32) -> f32 {
     (edge.abs() - 0.5).ceil().copysign(edge)
 }
 
+fn as_painted(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let bounds = keep_thin(bounds, scale);
+    let whole = |edge: Pixels| px(snapped(edge, scale) / scale);
+    Bounds::from_corners(bounds.origin.map(whole), bounds.bottom_right().map(whole))
+}
+
 fn keep_thin(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
     let axis = |start: Pixels, length: Pixels| {
         let thin = (0.49..1.).contains(&(f32::from(length) * scale));

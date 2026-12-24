@@ -4,12 +4,25 @@ import LoomCore
 #if LOOM_PORTABLE
 public typealias LoomSlotViewProvider = AnyObject
 public typealias LoomSlotHostProvider = AnyObject
+public typealias LoomSlotResponderProvider = AnyObject
 #endif
 
 public protocol LoomNativeControl: LoomControlPlacement, LoomSlotViewProvider {
     var mountHost: LoomHost { get }
     func update(_ element: Element, theme: LoomTheme, animated: Bool)
 }
+
+public protocol LoomNativeTextInput: LoomNativeControl, LoomSlotResponderProvider {
+    var onSubmit: ((String) -> Void)? { get set }
+    func shake()
+    func shake(silent: Bool)
+}
+
+public extension LoomNativeTextInput {
+    func shake(silent: Bool) { shake() }
+}
+
+public protocol LoomSecretInput: LoomNativeTextInput, LoomSecretHolder {}
 
 public protocol LoomHostProvider: LoomNativeControl, LoomSlotHostProvider {
     var nativeHost: LoomHost { get }

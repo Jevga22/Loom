@@ -413,6 +413,67 @@ fn gif_keeps_transparency_and_delays_when_seeking_backwards() {
     loom_media_close(id);
 }
 
+fn pixel(data: &[u8]) -> [u8; 4] {
+    let id = loom_media_open_bytes(data.into());
+    assert_ne!(id, 0);
+    let pixel = *frame(id, 0.).first_chunk().unwrap();
+    loom_media_close(id);
+    pixel
+}
+
+fn near(left: [u8; 4], right: [u8; 4], most: u8) -> bool {
+    left.iter().zip(right).all(|(left, right)| left.abs_diff(right) <= most)
+}
+
+#[test]
+fn a_video_shows_the_colour_it_was_made_from() {
+    for name in ["hd", "hd-709", "hd-601", "sd-709"] {
+        let shown = pixel(&fs::read(format!("fixtures/{name}.mp4")).unwrap());
+        assert!(near(shown, [32, 128, 64, 255], 4), "{name}: {shown:?}");
+    }
+}
+
+#[test]
+fn a_colour_tag_inside_of_the_video_stream_is_enough() {
+    for name in ["hd-709", "hd-601"] {
+        let mut data = fs::read(format!("fixtures/{name}.mp4")).unwrap();
+        let tag = data.windows(4).position(|kind| kind == b"colr").unwrap();
+        data[tag..tag + 4].copy_from_slice(b"free");
+        let shown = pixel(&data);
+        assert!(near(shown, [32, 128, 64, 255], 4), "{name}: {shown:?}");
+    }
+}
+
+#[test]
+fn only_a_large_video_without_a_colour_tag_is_read_as_bt709() {
+    let data = include_bytes!("../fixtures/sample.mp4");
+    let place = data.windows(4).rposition(|name| name == b"avc1").unwrap() + 4;
+    let shown = |width: u16, height: u16, detail: &[u8]| {
+        let mut data = data.to_vec();
+        data[place + 24..place + 26].copy_from_slice(&width.to_be_bytes());
+        data[place + 26..place + 28].copy_from_slice(&height.to_be_bytes());
+        let last = data.windows(4).position(|name| name == b"btrt").unwrap();
+        data[last..last + detail.len()].copy_from_slice(detail);
+        let id = loom_media_open_bytes(data.as_slice().into());
+        assert_ne!(id, 0);
+        let pixels = frame(id, 0.);
+        loom_media_close(id);
+        pixels
+    };
+    let small = shown(64, 48, b"btrt");
+    let large = shown(1280, 48, b"btrt");
+    assert!(small != large);
+    assert!(shown(1279, 576, b"btrt") == small);
+    assert!(shown(64, 577, b"btrt") == large);
+    assert!(shown(1920, 1080, b"btrt") == large);
+    for kind in [b"nclx", b"nclc"] {
+        let tag = |matrix: u8| [b"colr", &kind[..], &[0, 2, 0, 2, 0, matrix]].concat();
+        assert!(shown(1920, 1080, &tag(6)) == small);
+        assert!(shown(1920, 1080, &tag(2)) == large);
+    }
+    assert!(shown(1920, 1080, b"colrprof") == large);
+}
+
 fn lottie(width: &str, height: &str, rate: &str, first: &str, last: &str) -> String {
     let rect = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[16,16]},"r":{"k":0}},{"ty":"fl","c":{"k":[1,0,0]},"o":{"k":100}},{"ty":"tr"}"#;
     let turn = r#"{"a":1,"k":[{"t":0,"s":[0],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},{"t":9,"s":[90]}]}"#;

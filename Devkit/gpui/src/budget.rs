@@ -5,6 +5,7 @@ use std::collections::BinaryHeap;
 
 pub const PAGE: u32 = 2048;
 pub const SHORT_PAGE_HEIGHT: u32 = 256;
+const SHORT_PAGE_LENGTH: u32 = 512;
 pub const GUTTER: u32 = 2;
 pub const PREPARED_IDLE_SWEEPS: u32 = 1;
 pub const PREPARED_COPY_CAP: usize = 32;
@@ -55,7 +56,7 @@ impl ScratchLevel {
     }
 
     pub fn remember(&mut self, index: usize, height: u32, shelf: &ScratchShelf) {
-        let width = PAGE - shelf.x;
+        let width = shelf.length - shelf.x;
         let remaining = height - shelf.y;
         if width > 2 * GUTTER && remaining >= SHORT_PAGE_HEIGHT {
             self.gaps[Self::bucket(remaining)].push((width, index));
@@ -117,21 +118,31 @@ pub fn take_target<T>(entries: &mut Vec<(Option<T>, u64)>, defer: bool) -> Optio
     Some(texture)
 }
 
-#[derive(Default)]
 pub struct ScratchShelf {
+    length: u32,
     pub needed: u32,
     x: u32,
     y: u32,
     row_height: u32,
 }
 
+impl Default for ScratchShelf {
+    fn default() -> Self {
+        Self::new(PAGE)
+    }
+}
+
 impl ScratchShelf {
+    pub fn new(length: u32) -> Self {
+        Self { length, needed: 0, x: 0, y: 0, row_height: 0 }
+    }
+
     pub fn alloc(&mut self, height: u32, w: u32, h: u32) -> Option<(u32, u32)> {
         let (w, h) = (padded(w), padded(h));
-        if w > PAGE || h > height {
+        if w > self.length || h > height {
             return None;
         }
-        let wrap = self.x + w > PAGE;
+        let wrap = self.x + w > self.length;
         let y = if wrap { self.y + self.row_height } else { self.y };
         if y + h > height {
             return None;
@@ -147,6 +158,16 @@ impl ScratchShelf {
         self.needed = self.needed.max(self.y + self.row_height);
         Some(at)
     }
+}
+
+pub fn scratch_page_length(window: u32) -> u32 {
+    if window == 0 {
+        return PAGE;
+    }
+    padded(window)
+        .min(PAGE)
+        .next_multiple_of(SHORT_PAGE_HEIGHT)
+        .max(SHORT_PAGE_LENGTH)
 }
 
 pub fn scratch_page_height(padded_height: u32) -> u32 {

@@ -152,10 +152,20 @@ extension Painter {
                 c.trace(vector, node)
                 return loom_path_fill(ink.faded(c.alpha).packed, evenOdd)
             }
-            for stroke in strokes {
+            func paint(_ stroke: ElementMask.Stroke) {
                 loom_path_begin()
                 c.trace(vector, node, stroke: stroke.trim)
                 loom_path_stroke(ink.faded(c.alpha).packed, Float(stroke.width * c.t.magnitude), stroke.cap, stroke.join)
+            }
+            guard evenOdd else { return strokes.forEach(paint) }
+            let rings = strokes.sorted { $0.width > $1.width }.reduce(into: [ElementMask.Stroke]()) { rings, stroke in
+                if rings.last?.width == stroke.width { rings.removeLast() } else { rings.append(stroke) }
+            }
+            for (index, stroke) in rings.enumerated() {
+                let erases = index % 2 == 1
+                if erases { loom_group_next() }
+                paint(stroke)
+                if erases { _ = c.finish(.erase) }
             }
         }
     }
@@ -163,7 +173,7 @@ extension Painter {
     func cut(_ e: Element, _ look: Look, _ canvas: Canvas, _ visible: Area) {
         var solid = canvas
         solid.alpha = 1
-        let name = e.style.blend, area = pose(e).then(canvas.t).area(CGRect(origin: .zero, size: e.frame.size))
+        let name = e.style.blend, area = layer(e).then(canvas.t).area(CGRect(origin: .zero, size: e.layerFrame.size))
         let grouped = canvas.grouped(area, clears: true) {
             draw(e, look, name == "destinationOut" ? canvas : solid, visible)
             return canvas.finish(name == "sourceOut" ? .outside : .erase)

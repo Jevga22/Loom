@@ -45,6 +45,24 @@ final class PortableLayerTests: XCTestCase {
         return view
     }
 
+    func testALayerAddedToTheLayerOfAViewLivesInTheWindowOfThatView() throws {
+        let view = LoomHostView(frame: CGRect(x: 0, y: 0, width: 40, height: 40)), overlay = SimpleLayer(frame: view.bounds)
+        var log: [String] = []
+        overlay.didEnterHierarchy = { log.append("in") }
+        overlay.didExitHierarchy = { log.append("out") }
+        try XCTUnwrap(view.layer).addSublayer(overlay)
+        XCTAssertTrue(view.paintedOverlays.first === overlay)
+        XCTAssertTrue(log.isEmpty)
+        window.root.addSubview(view)
+        XCTAssertTrue(overlay.isInHierarchy)
+        view.removeFromSuperview()
+        XCTAssertFalse(overlay.isInHierarchy)
+        window.root.addSubview(view)
+        overlay.removeFromSuperlayer()
+        XCTAssertEqual(log, ["in", "out", "in", "out"])
+        XCTAssertTrue(view.paintedOverlays.isEmpty)
+    }
+
     func testFrameFollowsPositionAndAnchor() {
         let layer = SimpleLayer(frame: CGRect(x: 10, y: 20, width: 40, height: 20))
         XCTAssertEqual(layer.position, CGPoint(x: 30, y: 30))

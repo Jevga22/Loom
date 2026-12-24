@@ -60,11 +60,6 @@ public extension LoomView {
         return handleTaking("fieldKey", [.string(name), .string(id), .bool(send)])
     }
 
-    func textInputResponder(id: String) -> LoomFocusTarget? {
-        updateIfPending()
-        return element(id: id).flatMap(LoomInputLookup.input).map { LoomViewInput($0, in: self) }
-    }
-
     func deepestRenderedElement(at point: CGPoint, where match: (Element) -> Bool) -> Element? {
         RenderedInspection.hit(in: runtime.root, at: point, frame: renderedFrame, where: match)
     }
@@ -86,6 +81,16 @@ extension LoomView: LoomFrameDriver {
         LoomHostMotion.play(frames)
         return { LoomHostMotion.stop(frames) }
     }
+}
+
+extension LoomView: LoomControlTimelineHost {
+    var reducesControlMotion: Bool { LoomPortableInput.shared.reducesMotion }
+    var animationLocalTime: Double { LoomHostMotion.now() }
+    func animationLocalTime(at hostTime: Double) -> Double { hostTime }
+}
+
+public enum LoomShaders {
+    public static var isAvailable: Bool { LoomView.makeSurface != nil }
 }
 
 private final class LoomViewFrames: LoomHostMotionPlayer {
@@ -152,11 +157,18 @@ public extension LoomView {
 
     func hideFromAccessibility() { isAccessibilityHidden = true }
 
-    func scrollWheel(with event: LoomInputEvent) { _ = surface.scroll(event, at: convert(event.locationInWindow, from: nil)) }
 
     func snapshotImage(scale: CGFloat) -> LoomPixelImage? {
         updateIfPending()
-        return surface.snapshot(scale: scale)
+        guard let pixels = AutomationSnapshotPlan.viewPixels(size: bounds.size, scale: scale) else { return nil }
+        return surface.snapshot(scale: pixels.scale)
+    }
+
+    func snapshotPicture(in region: CGRect) -> LoomPixelImage? {
+        let scale = window?.backingScaleFactor ?? SimpleLayer.screenScale
+        guard let whole = snapshotImage(scale: scale) else { return nil }
+        guard region != bounds else { return whole }
+        return whole.cropping(to: CGRect(x: region.minX * scale, y: region.minY * scale, width: region.width * scale, height: region.height * scale).integral)
     }
 
     @_spi(LoomTools) func automationVisible(_ element: Element) -> Bool {

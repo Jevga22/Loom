@@ -1,6 +1,6 @@
 use gpui::{
     App, Bounds, DecorationRun, Font, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Hsla, LineLayout, Pixels, PlatformTextSystem, Point, ShapedGlyph, ShapedRun, SharedString,
-    TextAlign, TextRun, Window, WindowTextSystem, fill, font, point, px, rgba, size,
+    SUBPIXEL_VARIANTS_X, TextAlign, TextRun, Window, WindowTextSystem, fill, font, point, px, rgba, size,
 };
 use icu_properties::{CodePointMapData, props::BidiMirroringGlyph};
 use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter};
@@ -271,7 +271,8 @@ struct State {
     base: Option<Style>,
     rows: Vec<Row>,
     clusters: Vec<LoomTextCluster>,
-    breaks: Vec<u32>,
+    broken: String,
+    breaks: Vec<(usize, u32)>,
     features: HashMap<u32, Vec<String>>,
     blocks: HashMap<u32, Rc<Block>>,
     sources: HashMap<u64, Vec<u32>>,
@@ -1686,6 +1687,18 @@ impl Segment {
     }
 }
 
+pub fn device_spot([x, y]: [f32; 2], size: Pixels, is_emoji: bool, device: f32) -> ([i32; 2], u8) {
+    let origin = point(px(x), px(y));
+    let at = if is_emoji { emoji_spot(origin, device) } else { spot(origin, size, device) };
+    let [x, y] = [at.x, at.y].map(|v| f32::from(v) * device);
+    let whole = |v: f32| (v.abs() - 0.5).ceil().copysign(v) as i32;
+    if is_emoji {
+        return ([whole(x), whole(y)], 0);
+    }
+    let steps = whole(x * f32::from(SUBPIXEL_VARIANTS_X));
+    ([steps.div_euclid(i32::from(SUBPIXEL_VARIANTS_X)), whole(y)], steps.rem_euclid(i32::from(SUBPIXEL_VARIANTS_X)) as u8)
+}
+
 fn raster_size(size: f32, zooms: bool, steps: f32, device: f32) -> Pixels {
     let steps = device * steps;
     px(if zooms { (size * steps).round().max(1.) / steps } else { size })
@@ -1984,21 +1997,26 @@ pub fn loom_text_cluster(index: u32) -> LoomTextCluster {
 pub fn loom_text_breaks(text: char_p::Ref<'_>) -> u32 {
     let text = text.to_str();
     STATE.with_borrow_mut(|s| {
-        s.breaks.clear();
-        let (mut from, mut units) = (0, 0);
-        for index in LineSegmenter::new_for_non_complex_scripts(Default::default()).segment_str(text) {
-            units += text[std::mem::replace(&mut from, index)..index].encode_utf16().count() as u32;
-            if units > 0 {
-                s.breaks.push(units);
+        let same = text.bytes().zip(s.broken.bytes()).take_while(|(a, b)| a == b).count();
+        s.breaks.truncate(s.breaks.partition_point(|(end, _)| *end < same).saturating_sub(2));
+        let (start, mut units) = s.breaks.last().copied().unwrap_or_default();
+        let mut from = start;
+        for index in LineSegmenter::new_for_non_complex_scripts(Default::default()).segment_str(&text[start..]) {
+            let end = start + index;
+            units += text[std::mem::replace(&mut from, end)..end].encode_utf16().count() as u32;
+            if index > 0 {
+                s.breaks.push((end, units));
             }
         }
+        s.broken.clear();
+        s.broken.push_str(text);
         s.breaks.len() as u32
     })
 }
 
 #[ffi_export]
 pub fn loom_text_break(index: u32) -> u32 {
-    STATE.with_borrow(|s| s.breaks.get(index as usize).copied().unwrap_or_default())
+    STATE.with_borrow(|s| s.breaks.get(index as usize).map_or(0, |(_, units)| *units))
 }
 
 #[ffi_export]
@@ -3396,6 +3414,46 @@ pub mod tests {
             loom_text_free(id);
         }
         assert!(STATE.with_borrow(|s| s.blocks.is_empty() && s.sources.is_empty() && s.texts.is_empty()));
+        reset();
+    }
+
+    #[test]
+    fn the_line_breaks_of_a_text_that_changes_match_a_new_search() {
+        reset();
+        let check = |shown: &str| {
+            let breaks: Vec<usize> = (0..loom_text_breaks(std::ffi::CString::new(shown).unwrap().as_c_str().into())).map(|i| loom_text_break(i) as usize).collect();
+            let expected: Vec<usize> = LineSegmenter::new_for_non_complex_scripts(Default::default())
+                .segment_str(shown)
+                .skip(1)
+                .map(|end| shown[..end].encode_utf16().count())
+                .collect();
+            assert_eq!(breaks, expected, "{shown:?}");
+        };
+        for shown in ["one two three four", "ones two three four", "one two three four"] {
+            check(shown);
+        }
+        let letters: Vec<char> = concat!(
+            "ab \u{439}\u{5d0}\u{5b0}\u{661}12-.,!/([{}])\"'%$\u{ab}\u{bb}\n\r\t\u{85}\u{a0}\u{ad}\u{200b}\u{200d}\u{2060}\u{301}\u{fffc}\u{2026}\u{2014}",
+            "\u{e01}\u{e32}\u{e34}\u{1000}\u{102c}\u{65e5}\u{3002}\u{3041}\u{ac00}\u{1100}\u{1161}\u{11a8}\u{1f1fa}\u{1f1e6}\u{1f469}\u{1f3fd}\u{2764}\u{fe0f}"
+        ).chars().collect();
+        let mut seed = 5u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let mut text = Vec::<char>::new();
+        for _ in 0..20000 {
+            match next(24) {
+                0 => text.clear(),
+                1 => text.truncate(text.len() - next(text.len() + 1)),
+                2 | 3 => {
+                    let at = next(text.len() + 1);
+                    text.insert(at, letters[next(letters.len())]);
+                }
+                _ => text.extend((0..1 + next(3)).map(|_| letters[next(letters.len())])),
+            }
+            check(&text.iter().collect::<String>());
+        }
         reset();
     }
 

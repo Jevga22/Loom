@@ -507,7 +507,7 @@ final class FieldTests: XCTestCase {
                 screen.runtime.root.forEachDescendant { if $0.kind == .textField { found = $0 } }
                 let field = try XCTUnwrap(found), layout = FieldLayout(field, screen.type, field: nil, texts: screen.painter.texts)
                 XCTAssertEqual(layout.overflow, 0, "\(width) \(padding)")
-                XCTAssertEqual(Double(field.frame.height), max(28, Double(layout.block.lines) * layout.block.height + Field.margin * 2), "\(width) \(padding)")
+                XCTAssertEqual(Double(field.frame.height), max(28, Double(layout.block.lines) * layout.block.height + 12), "\(width) \(padding)")
             }
         }
     }

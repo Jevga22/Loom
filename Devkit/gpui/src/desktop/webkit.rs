@@ -47,6 +47,7 @@ static SHEETS: Mutex<Option<HashMap<u32, Sheet>>> = Mutex::new(None);
 thread_local! {
     static TYPE: Cell<Option<Type>> = const { Cell::new(None) };
     static FOCUS: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
+    static HELD: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -153,6 +154,9 @@ fn start(path: &str, event: Tell) -> io::Result<()> {
 
 pub fn takes(key: &Keystroke, down: bool, held: bool, cx: &App) -> bool {
     let Some((_, page)) = FOCUS.get().filter(|(window, _)| *window == panes::current()) else { return false };
+    if HELD.get() == Some(page) {
+        return false;
+    }
     let Some(send) = TYPE.get() else { return false };
     let Modifiers { shift, control, alt, platform, .. } = key.modifiers;
     let flags = [shift, control, alt, platform, down, held].iter().enumerate().fold(0, |flags, (bit, on)| flags | u32::from(*on) << bit);
@@ -189,6 +193,7 @@ pub fn loom_webkit_close(page: u32) {
     if FOCUS.get().is_some_and(|(_, focused)| focused == page) {
         FOCUS.set(None);
     }
+    loom_webkit_hold(page, false);
 }
 
 #[ffi_export]
@@ -196,6 +201,15 @@ pub fn loom_webkit_show(page: u32, image: u32) -> bool {
     let sheets = lock(&SHEETS);
     let Some(sheet) = sheets.as_ref().and_then(|sheets| sheets.get(&page)).filter(|sheet| !sheet.bgra.is_empty()) else { return false };
     show_page(image, sheet.size, sheet.bgra.clone())
+}
+
+#[ffi_export]
+pub fn loom_webkit_hold(page: u32, held: bool) {
+    if held {
+        HELD.set(Some(page));
+    } else if HELD.get() == Some(page) {
+        HELD.set(None);
+    }
 }
 
 #[ffi_export]

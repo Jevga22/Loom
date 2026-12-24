@@ -297,6 +297,8 @@ static inline bool loom_backdrop_paint(float x, float y, float w, float h, float
 }
 void loom_blur_begin(void);
 bool loom_blur_end(float sigma);
+bool loom_still_begin(float sigma, float w, float h, float scale, float x, float y);
+bool loom_still_end(float sigma, float scale, float x, float y, float opacity);
 void loom_round_begin(void);
 void loom_round_end(float x, float y, float w, float h, float tl, float tr, float br, float bl, bool smooth);
 bool loom_fade_begin(void);
@@ -433,6 +435,10 @@ static inline void loom_start_bytes(uint32_t id, const uint8_t *_Nonnull data, s
 
 void loom_host_attend(void (*_Nonnull work)(void));
 void loom_host_signal(void);
+#if defined(__linux__) && !defined(__ANDROID__)
+bool loom_host_watch_main_queue(void);
+bool loom_host_main_queue_waits(void);
+#endif
 #ifdef _WIN32
 #include <stddef.h>
 typedef struct { uint8_t *_Nonnull data; size_t length; } LoomClipboardBuffer;
@@ -507,7 +513,10 @@ void loom_dialog_cancel(uint32_t id);
 bool loom_share_show(uint32_t id, uint64_t window, const char *_Nonnull title, const char *_Nonnull text, const char *_Nonnull link, const char *_Nonnull files,
                      void (*_Nonnull reply)(uint32_t id, bool shared));
 void loom_transport_observe(void (*_Nonnull event)(uint32_t kind, int64_t value));
-bool loom_transport_show(LoomTransport state, uint32_t changes, const char *_Nonnull title, const char *_Nonnull artist);
+bool loom_transport_show(LoomTransport state, uint32_t changes, const char *_Nonnull title, const char *_Nonnull artist, LoomClipboardBytes artwork);
+static inline bool loom_show_transport(LoomTransport state, uint32_t changes, const char *_Nonnull title, const char *_Nonnull artist, const uint8_t *_Nonnull artwork, size_t length) {
+    return loom_transport_show(state, changes, title, artist, (LoomClipboardBytes){artwork, length});
+}
 void loom_transport_clear(void);
 LoomNetwork loom_network_state(void);
 void loom_network_observe(void (*_Nonnull changed)(void));
@@ -673,6 +682,7 @@ bool loom_webkit_send(const char *_Nonnull command);
 void loom_webkit_open(uint32_t page);
 void loom_webkit_close(uint32_t page);
 bool loom_webkit_show(uint32_t page, uint32_t image);
+void loom_webkit_hold(uint32_t page, bool held);
 void loom_webkit_focus(uint32_t page, void (*_Nullable typed)(uint32_t page, uint32_t flags, const char *_Nonnull name, const char *_Nonnull text));
 typedef struct { double value; bool known; } LoomReading;
 typedef struct {
