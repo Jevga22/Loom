@@ -13,7 +13,10 @@ final class EncoderTests: XCTestCase {
     }
 
     private func sample(_ index: Int, look: PlatformVideoFrame.Look = .init()) throws -> WindowsVideoSample {
-        let luma = (0 ..< 240).flatMap { y in (0 ..< 320).map { UInt8(40 + ($0 + y / 2 + index * 4) % 160) } }
+        let luma = (0 ..< 240).flatMap { y in (0 ..< 320).map { x in
+            let shade = x + y / 2 + index * 4
+            return UInt8(40 + shade % 160)
+        } }
         let frame = try XCTUnwrap(PlatformVideoFrame(width: 320, height: 240, look: look, planes: luma + [UInt8](repeating: 128, count: 320 * 120)))
         return WindowsVideoSample(frame: frame, time: try XCTUnwrap(PlatformVideoTime(ticks: Int64(index) * 1001, timescale: 30_000)))
     }

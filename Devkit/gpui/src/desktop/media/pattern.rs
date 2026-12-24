@@ -69,6 +69,7 @@ pub fn loom_pattern_paint(
         let index = id.wrapping_sub(1);
         let media = s.items.get_mut(index as usize)?;
         if media.handle == 0 {
+            media.expects = [f32::INFINITY; 2];
             return None;
         }
         media.extent.whole = true;
@@ -77,6 +78,8 @@ pub fn loom_pattern_paint(
             s.ask(index, tick);
         }
         let media = &mut s.items[index as usize];
+        media.ask(u32::MAX);
+        media.read_larger(s.generation, index, u32::MAX);
         media.painted = true;
         media.idle = 0;
         media.texture()
