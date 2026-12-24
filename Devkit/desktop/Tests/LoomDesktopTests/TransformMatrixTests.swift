@@ -335,7 +335,7 @@ final class TransformMatrixTests: XCTestCase {
     func testThePointerMovesThePictureBeforeTheMatrixAndLeavesTheClicks() throws {
         let (screen, pose) = try pointed(".pointerTransform(parallaxX: 40, raw: true).transform(matrix: [2, 0, 0, 1, 0, 0])")
         point(pose.apply(.zero), 120, 90)
-        XCTAssertEqual(captured, loom_glass_supported())
+        XCTAssertTrue(captured)
         point(try XCTUnwrap(screen.hit(CGPoint(x: 100, y: 100), Screen.interactive)).local, 10, 10)
         XCTAssertNil(screen.hit(CGPoint(x: 180, y: 100), Screen.interactive))
     }

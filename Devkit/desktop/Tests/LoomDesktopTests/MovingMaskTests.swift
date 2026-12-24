@@ -64,7 +64,7 @@ final class MovingMaskTests: XCTestCase {
         for mask in ["shimmer", "pending", "thinking"] { XCTAssertNotNil(try next(".mask(\"\(mask)\")"), mask) }
         XCTAssertNil(try next(""))
         XCTAssertNil(try next(".mask(\"circle\")"))
-        XCTAssertEqual(try next(".mask(\"shimmer\").rotation(20)") != nil, loom_glass_supported())
+        XCTAssertNotNil(try next(".mask(\"shimmer\").rotation(20)"))
         XCTAssertNil(try next(".mask(\"shimmer\").offset(x: 400)"))
     }
 

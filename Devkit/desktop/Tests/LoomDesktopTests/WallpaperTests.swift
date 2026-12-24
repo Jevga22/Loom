@@ -1,4 +1,5 @@
 @testable import LoomDesktop
+import CLoomHost
 import LoomCompiler
 import LoomCore
 import XCTest
@@ -239,6 +240,7 @@ final class WallpaperTests: XCTestCase {
     }
 
     func testThePatternFollowsItsOptions() throws {
+        try XCTSkipUnless(loom_glass_supported())
         let plain = try patterned(""), mixed = try patterned(", pattern: \"stars\"")
         XCTAssertNotEqual(plain, mixed)
         XCTAssertEqual(plain, try patterned(", pattern: \"stars\", intensity: 0"))

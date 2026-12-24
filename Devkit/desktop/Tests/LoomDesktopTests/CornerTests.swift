@@ -17,7 +17,6 @@ final class CornerTests: XCTestCase {
     }
 
     func testARoundedClipCutsEveryKindOfContent() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let contents = [
             "Path(\"M0 0 L80 0 L80 40 L0 40 Z\").fill(\"#2060c0\").frame(width: 80, height: 40)",
             "Rect().gradient(type: \"radial\", colors: [\"#ffff00\", \"#c03020\"]).frame(width: 80, height: 40)",

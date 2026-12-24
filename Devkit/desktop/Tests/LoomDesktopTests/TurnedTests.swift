@@ -113,7 +113,6 @@ final class TurnedTests: XCTestCase {
     }
 
     func testASqueezedViewKeepsItsDetailInFewSizes() {
-        guard loom_glass_supported() else { return }
         func size(_ t: Affine) -> Double {
             var canvas = Canvas(), size = 0.0
             canvas.t = t
@@ -147,7 +146,7 @@ final class TurnedTests: XCTestCase {
             XCTAssertEqual(point.x, window.x, accuracy: 1e-6)
             XCTAssertEqual(point.y, window.y, accuracy: 1e-6)
         }
-        XCTAssertEqual(seen.count, loom_glass_supported() ? 3 : 0)
+        XCTAssertEqual(seen.count, 3)
         XCTAssertFalse(Canvas().turned(Area(left: 0, top: 0, right: 1, bottom: 1)) { _, _ in XCTFail() })
     }
 }

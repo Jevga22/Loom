@@ -76,7 +76,6 @@ final class ReplicateTests: XCTestCase {
     }
 
     func testAGradientRunsAcrossTheMarksOfARing() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let marks = "ZStack { Rect().fill(\"#000000\").frame(width: 4, height: 14).cornerRadius(2).offset(y: -40) }.frame(width: 120, height: 120).replicate(count: 12, rotation: 30, opacity: -0.05)"
         func ring(_ colors: String) -> String {
             "ZStack { Rect().gradient(colors: [\(colors)], angle: 90).frame(width: 120, height: 120).mask { \(marks) } }.frame(width: 200, height: 160)"

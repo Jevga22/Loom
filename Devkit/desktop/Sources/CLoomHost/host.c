@@ -16,7 +16,7 @@ void loom_pointer_unlock(void) { }
 void loom_smooth_corners(bool on) { }
 bool loom_group_begin(float x, float y, float w, float h, bool clears) { return false; }
 void loom_group_next(void) { }
-void loom_group_end(uint32_t kind, float opacity) { }
+bool loom_group_end(uint32_t kind, float opacity) { return false; }
 void loom_blend(uint32_t mode, bool linear) { }
 bool loom_glass_supported(void) { return 0; }
 bool loom_glass(LoomGlassProgram program) { return 0; }

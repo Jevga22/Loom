@@ -1,4 +1,5 @@
 @testable import LoomDesktop
+import CLoomHost
 import XCTest
 
 final class ImageShotTests: XCTestCase {
@@ -177,6 +178,7 @@ final class ImageShotTests: XCTestCase {
     }
 
     func testSpriteAdditiveBlendsEachParticleAgainstThePreviousOne() throws {
+        try XCTSkipUnless(loom_glass_supported())
         func dots(_ mode: String, count: Int) throws -> Data {
             try shot("""
             Rect().fill("#101010").frame(width: 60, height: 60)

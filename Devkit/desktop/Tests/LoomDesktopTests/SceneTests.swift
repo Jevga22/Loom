@@ -73,7 +73,7 @@ final class SceneTests: XCTestCase {
 
     func testTheSceneKeepsToItsClipAndOpacity() throws {
         let red = scene("Mesh(.box).size([20, 20, 1]).material(.unlit(\"#ff0000\"))") + ".frame(width: 100, height: 100)"
-        for look in ["", ".cornerRadius(50).clip()", ".opacity(0.5)"] {
+        for look in ["", ".cornerRadius(50).clip()", ".opacity(0.8)"] {
             XCTAssertEqual(try shot(rect("#ffffff", 200) + "; " + red + look), try shot(rect("#ffffff", 200) + "; " + rect("#ff0000", 100) + look), look)
         }
     }

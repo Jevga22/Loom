@@ -1,7 +1,9 @@
+mod flat;
 mod lens;
 mod stretch;
 
-use super::{Group as Layer, Fill, PathStyleKey, Shape, Step, Stop, corners, loom_glass_supported, media, rect, stage};
+pub(super) use flat::{cut_corners, flatten};
+use super::{Group as Layer, Fill, PathStyleKey, Shape, Step, Stop, corners, layer, loom_glass_supported, media, rect, stage};
 use crate::desktop::{
     blur::{self, blur, blur_last},
     passes,
@@ -163,8 +165,8 @@ impl Layers {
         self.clips.clear();
     }
 
-    pub(super) fn record(&mut self, item: usize, style: PathStyleKey, steps: &[Step], dash: &[Pixels]) {
-        if !self.open.is_empty() {
+    pub(super) fn record(&mut self, holds: bool, item: usize, style: PathStyleKey, steps: &[Step], dash: &[Pixels]) {
+        if holds || !self.open.is_empty() {
             self.drawn.push(Drawn { item, style, steps: steps.to_vec(), dash: dash.iter().map(|d| f32::from(*d)).collect() });
         }
     }
@@ -238,7 +240,7 @@ fn rounded(path: &mut PathBuilder, [l, t, r, b]: [f32; 4], radii: [f32; 4]) {
     path.close();
 }
 
-fn sides(radii: &Corners<Pixels>) -> [f32; 4] {
+pub(super) fn sides(radii: &Corners<Pixels>) -> [f32; 4] {
     [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left].map(f32::from)
 }
 
@@ -294,9 +296,17 @@ fn grid(v: f32) -> u32 {
 
 impl Group {
     fn gather(items: &[super::Item], start: usize, stops: &[Stop], drawn: &[Drawn]) -> Option<Self> {
+        Self::gather_within(&boundless(), items, start, stops, drawn)
+    }
+
+    fn gather_within(area: &Bounds<Pixels>, items: &[super::Item], start: usize, stops: &[Stop], drawn: &[Drawn]) -> Option<Self> {
         let mut group = Self { fit_pixels: false, parts: Vec::new(), bounds: Bounds::default() };
         let mut cursor: Option<usize> = None;
         for (index, item) in items.iter().enumerate() {
+            let is_seen = item.clip.intersects(area) && layer::drawn(item).is_none_or(|drawn| drawn.intersects(area));
+            if !is_seen && !matches!(item.shape, Shape::Group(..)) {
+                continue;
+            }
             match &item.shape {
                 Shape::Quad(bounds, radii, fill, border, color) => {
                     let part = Part::Quad(*bounds, *radii, Ink::new(*fill, stops), f32::from(border.top), *color);
@@ -483,10 +493,13 @@ impl Group {
         }
     }
 
-    fn draw(&self, resolution: f32, drawn: &[Drawn], sources: &mut Sources, glyphs: &mut Glyphs, detailed: bool) -> Option<Pixmap> {
+    fn size(&self, resolution: f32) -> [u32; 2] {
         let [left, top, right, bottom] = edges(&self.bounds);
-        let size = [right - left, bottom - top].map(|side| (side * resolution).ceil().max(1.) as u32);
-        self.draw_sized(size, resolution, drawn, sources, glyphs, detailed)
+        [right - left, bottom - top].map(|side| (side * resolution).ceil().max(1.) as u32)
+    }
+
+    fn draw(&self, resolution: f32, drawn: &[Drawn], sources: &mut Sources, glyphs: &mut Glyphs, detailed: bool) -> Option<Pixmap> {
+        self.draw_sized(self.size(resolution), resolution, drawn, sources, glyphs, detailed)
     }
 
     fn draw_sized(&self, size: [u32; 2], resolution: f32, drawn: &[Drawn], sources: &mut Sources, glyphs: &mut Glyphs, detailed: bool) -> Option<Pixmap> {
@@ -1281,10 +1294,13 @@ pub fn loom_shade_end(dx: f32, dy: f32, sigma: f32, color: u32) -> bool {
     })
 }
 
-fn turn_layer(s: &mut super::Stage, start: usize, t: Transform, clips: Vec<(Bounds<Pixels>, [f32; 4])>, opacity: f32) -> bool {
+fn turn_layer(s: &mut super::Stage, start: usize, t: Transform, clips: Vec<flat::RoundedArea>, opacity: f32) -> bool {
     let Some(mut group) = Group::gather(&s.frame.items[start..], start, &s.frame.stops, &s.layers.drawn) else { return false };
     if group.draws_exactly(t, &s.conics, &s.layers.drawn) {
         return false;
+    }
+    if !loom_glass_supported() {
+        return flat::flatten(s, start, Some(t), &clips, opacity);
     }
     let scale = s.scale;
     let fits = |b: &Bounds<Pixels>| {
@@ -1330,9 +1346,6 @@ fn turn_layer(s: &mut super::Stage, start: usize, t: Transform, clips: Vec<(Boun
 
 #[ffi_export]
 pub fn loom_turn_begin() -> bool {
-    if !loom_glass_supported() {
-        return false;
-    }
     begin_layer(true);
     stage(|s| s.clips.push(boundless()));
     true
@@ -1555,7 +1568,7 @@ mod tests {
         loom_path_stroke, loom_quad, loom_shadow, replay::{loom_record_begin, loom_record_end}, reset,
     };
     use super::*;
-    use crate::desktop::media::tests::exclusive;
+    use crate::desktop::{glass::set_window_effects, media::tests::exclusive};
 
     #[test]
     fn channel_rounding_matches_at_every_half_boundary() {
@@ -1573,6 +1586,7 @@ mod tests {
 
     fn start() {
         begin(rect(0., 0., 400., 400.), 1.);
+        set_window_effects(true);
     }
 
     fn square(x: f32, y: f32) {
@@ -2253,6 +2267,7 @@ mod tests {
         let _guard = exclusive();
         reset();
         begin(rect(0., 0., 2000., 2000.), 1.);
+        set_window_effects(true);
         let fine = painted(1600, 1000, [0, 0, 200, 255]);
         assert!(loom_turn_begin());
         super::super::image(media::Draw::whole(rect(0., 0., 1600., 1000.), Arc::clone(&fine)));
@@ -2644,6 +2659,7 @@ mod tests {
         reset();
         media::reset();
         begin(rect(0., 0., 400., 400.), 2.);
+        set_window_effects(true);
         assert_eq!(snapshot_of([0., 0., 4096., 8.], || square(0., 0.)).unwrap().0, [2048, 4]);
         assert!(snapshot_of([0., 0., 2., 2.], || {}).unwrap().1.iter().all(|pixel| *pixel == [0; 4]));
         assert!(snapshot_of([0., 0., 0., 8.], || square(0., 0.)).is_none());

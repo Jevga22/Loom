@@ -64,7 +64,7 @@ final class GameTests: XCTestCase {
         }
         XCTAssertEqual(try shot("Sprite(\"hero\", scale: 24, flip: true).offset(x: 20, y: 10)"), try shot(rect("#0000ff", 20, 10, 24, 48) + rect("#ff0000", 44, 10, 24, 48)))
         XCTAssertEqual(try shot(world("Sprite(\"hero\", scale: 24, clip: \"hop\").offset(x: 20, y: 10).body(.static)")), try shot(rect("#00ff00", 20, 10, 48, 48)))
-        XCTAssertEqual(try shot("Sprite(\"hero\", scale: 24).opacity(0.5).offset(x: 20, y: 10)"), try shot("ZStack(align: .topLeading) { \(red + blue) }.opacity(0.5)"))
+        XCTAssertEqual(try shot("Sprite(\"hero\", scale: 24).opacity(0.8).offset(x: 20, y: 10)"), try shot("ZStack(align: .topLeading) { \(red + blue) }.opacity(0.8)"))
     }
 
     func testASpriteInAListKeepsPlaying() throws {

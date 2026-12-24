@@ -45,14 +45,13 @@ enum GroupMix: UInt32 {
 }
 
 extension Canvas {
-    func grouped(_ area: Area, clears: Bool, _ body: () -> Void) -> Bool {
+    func grouped(_ area: Area, clears: Bool, _ body: () -> Bool) -> Bool {
         let whole = pixels(area).insetBy(dx: -1, dy: -1), side = scale
         guard loom_group_begin(Float(Double(whole.minX) / side), Float(Double(whole.minY) / side), Float(Double(whole.width) / side), Float(Double(whole.height) / side), clears) else { return false }
-        body()
-        return true
+        return body()
     }
 
-    func finish(_ mix: GroupMix, opacity: Double = 1) { loom_group_end(mix.rawValue, Float(opacity)) }
+    func finish(_ mix: GroupMix, opacity: Double = 1) -> Bool { loom_group_end(mix.rawValue, Float(opacity)) }
 }
 
 extension Painter {
@@ -115,10 +114,10 @@ extension Painter {
         return true
     }
 
-    func masked(_ e: Element, _ mask: ElementMask, _ c: Canvas, _ bounds: CGRect, _ visible: Area, _ body: () -> Void) {
+    func masked(_ e: Element, _ mask: ElementMask, _ c: Canvas, _ bounds: CGRect, _ visible: Area, _ body: () -> Void) -> Bool {
         let area = mask.extent(bounds, in: c.t)
-        guard !area.isEmpty, area.touches(visible) else { return }
-        let grouped = c.grouped(area, clears: false) {
+        guard !area.isEmpty, area.touches(visible) else { return true }
+        return c.grouped(area, clears: false) {
             body()
             loom_group_next()
             var stencil = c
@@ -128,9 +127,8 @@ extension Painter {
             } else {
                 draw(mask, bounds, Ink(0, 0, 0), stencil)
             }
-            c.finish(.mask)
+            return c.finish(.mask)
         }
-        if !grouped { body() }
     }
 
     private func draw(_ mask: ElementMask, _ bounds: CGRect, _ ink: Ink, _ c: Canvas) {
@@ -162,7 +160,7 @@ extension Painter {
         let name = e.style.blend, area = pose(e).then(canvas.t).area(CGRect(origin: .zero, size: e.frame.size))
         let grouped = canvas.grouped(area, clears: true) {
             draw(e, look, name == "destinationOut" ? canvas : solid, visible)
-            canvas.finish(name == "sourceOut" ? .outside : .erase)
+            return canvas.finish(name == "sourceOut" ? .outside : .erase)
         }
         if grouped, name == "copy" { draw(e, look, canvas, visible) }
     }

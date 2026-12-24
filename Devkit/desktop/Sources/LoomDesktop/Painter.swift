@@ -457,11 +457,14 @@ final class Painter {
                 if look.cuts { cut(child, look, canvas, visible) } else { draw(child, look, canvas, visible) }
             }
         }
+        let (seen, scrolled) = (showsGuarded, strips.count)
         let grouped = canvas.grouped(area, clears: true) {
             paint(cutting: true)
-            canvas.finish(.over)
+            return canvas.finish(.over)
         }
-        if !grouped { paint(cutting: false) }
+        guard !grouped else { return }
+        rewind(seen, scrolled)
+        paint(cutting: false)
     }
 
     private func drawLeaving(_ elements: [Element], of host: @autoclosure () -> Element?, _ canvas: Canvas, _ visible: Area) {
@@ -695,12 +698,13 @@ final class Painter {
             return
         }
         if look.holdsBody, let mask = bodyMask(e, bounds) {
-            guard loom_glass_supported() else {
-                if look.draws { content(e, look, c, bounds, look.padding, radii, visible, shown, blurred: false) }
-                if e.hasChildren { drawChildren(e, look, c, bounds, radii, visible) }
-                return
-            }
-            return masked(e, mask, c, bounds, visible) { paint(e, look, shown, c, bounds, radii, resting: resting, visible) }
+            let (seen, scrolled) = (showsGuarded, strips.count)
+            let isMasked = masked(e, mask, c, bounds, visible) { paint(e, look, shown, c, bounds, radii, resting: resting, visible) }
+            guard !isMasked else { return }
+            rewind(seen, scrolled)
+            if look.draws { content(e, look, c, bounds, look.padding, radii, visible, shown, blurred: false) }
+            if e.hasChildren { drawChildren(e, look, c, bounds, radii, visible) }
+            return
         }
         let hasMask = usesMask && look.hasMask
         if hasMask, let strips = maskStrips(e, c, bounds) {
@@ -718,12 +722,16 @@ final class Painter {
         if hasMask, let mask = mask(e, bounds, shown?.pathMask) {
             if shown == nil, fills(mask, e, look, c, bounds, radii), !mask.isImage { return }
             if !(mask.isImage && fills(mask, e, look, c, bounds, radii)) {
-                return masked(e, mask, c, bounds, visible) {
+                func body() {
                     let outer = maskOwner
                     maskOwner = e
                     paint(e, look, shown, c, bounds, radii, resting: resting, visible)
                     maskOwner = outer
                 }
+                let (seen, scrolled) = (showsGuarded, strips.count)
+                guard !masked(e, mask, c, bounds, visible, body) else { return }
+                rewind(seen, scrolled)
+                return body()
             }
         }
         paint(e, look, shown, c, bounds, radii, resting: resting, visible)

@@ -15,7 +15,6 @@ final class OpacityTests: XCTestCase {
     private func square(_ color: String, _ side: Int = 40) -> String { "Rect().fill(\"\(color)\").frame(width: \(side), height: \(side))" }
 
     func testACoveredChildDoesNotShowThrough() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let top = square("#0000ff"), covered = "\(square("#ff0000")) \(top)", same = "\(top) \(top)"
         XCTAssertEqual(try shot("ZStack { \(covered) }.opacity(0.5)"), try shot("ZStack { \(same) }.opacity(0.5)"))
         XCTAssertEqual(try shot("ZStack { \(covered) }.offset(x: 5, y: 3).opacity(0.5)"), try shot("ZStack { \(same) }.offset(x: 5, y: 3).opacity(0.5)"))

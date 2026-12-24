@@ -107,6 +107,7 @@ final class BlendTests: XCTestCase {
     }
 
     func testAViewIsMixedWithWhatIsBehindIt() throws {
+        try XCTSkipUnless(loom_glass_supported())
         let half = "Rect().fill(\"#ff0000\").frame(width: 30, height: 20)"
         let expected = try shot(over("#0000ff", "Rect().fill(\"#ff00ff\").frame(width: 30, height: 20)"))
         XCTAssertEqual(try shot(over("#0000ff", half + ".blend(\"plusL\")")), expected)
@@ -219,6 +220,7 @@ final class BlendTests: XCTestCase {
     }
 
     func testAMixedViewIsCutByTheCornersOfItsParent() throws {
+        try XCTSkipUnless(loom_glass_supported())
         func rows(_ heights: [Int], _ blend: String) -> String {
             let rows = heights.map { "Rect().fill(\"#ff0000\").frame(width: 40, height: \($0))\(blend)" }.joined(separator: "\n")
             return over("#0000ff", "VStack(spacing: 0) { \(rows) }.frame(width: 40, height: 30).cornerRadius(15).clip()")
@@ -248,6 +250,7 @@ final class BlendTests: XCTestCase {
     }
 
     func testAGradientIsMixed() throws {
+        try XCTSkipUnless(loom_glass_supported())
         let gradient = "Rect().frame(width: 60, height: 40).gradient(colors: [\"#000000\", \"#ff0000\"], angle: 90)"
         let mixed = try shot(over("#0000ff", gradient + ".blend(\"plusL\")"))
         XCTAssertNotEqual(mixed, try shot(over("#0000ff", gradient)))

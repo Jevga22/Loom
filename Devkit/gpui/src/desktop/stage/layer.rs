@@ -1,4 +1,4 @@
-use super::{Fill, Group, Item, LoomSpeck, Shape, Stage, corners, group::MAX_DEPTH, loom_glass_supported, on_pixels, rect, stage, text};
+use super::{Fill, Group, Item, LoomSpeck, Shape, Stage, corners, group::MAX_DEPTH, loom_glass_supported, on_pixels, rect, soft, stage, text};
 use crate::desktop::{blend::Blend, blur::REACH};
 use gpui::{Bounds, CornerCurve, Corners, Edges, Hsla, Pixels, Point, point, px, size};
 use safer_ffi::prelude::*;
@@ -26,6 +26,10 @@ impl Open {
 struct Reach {
     drawn: Bounds<Pixels>,
     ink: Bounds<Pixels>,
+}
+
+pub(super) fn drawn(item: &Item) -> Option<Bounds<Pixels>> {
+    reach(item).map(|reach| reach.drawn)
 }
 
 fn reach(item: &Item) -> Option<Reach> {
@@ -124,11 +128,11 @@ fn sticks_out(item: &Item, clip: &Bounds<Pixels>, radii: &Corners<Pixels>, curve
     })
 }
 
-fn touches(item: &Item, area: &Bounds<Pixels>) -> bool {
+pub(super) fn touches(item: &Item, area: &Bounds<Pixels>) -> bool {
     reach(item).map_or(item.clip, |reach| reach.drawn).intersects(area)
 }
 
-fn whole_pixels(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+pub(super) fn whole_pixels(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
     let start = bounds.origin.map(|v| px((f32::from(v) * scale + 0.001).floor() / scale));
     let end = bounds.bottom_right().map(|v| px((f32::from(v) * scale - 0.001).ceil() / scale));
     Bounds::from_corners(start, end)
@@ -140,7 +144,7 @@ fn plain_color(item: &Item, area: &Bounds<Pixels>) -> Option<Hsla> {
     (holds && color.a >= 1. && *radii == Corners::default() && *border == Edges::default()).then_some(*color)
 }
 
-fn is_on_grid(bounds: &Bounds<Pixels>, scale: f32) -> bool {
+pub(super) fn is_on_grid(bounds: &Bounds<Pixels>, scale: f32) -> bool {
     [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()].into_iter().map(|edge| f32::from(edge) * scale).all(|edge| (edge - edge.round()).abs() < OFF_GRID)
 }
 
@@ -191,6 +195,14 @@ impl Stage {
             self.frame.items.push(Item { clip: area, shape, curve: CornerCurve::Circular });
             return true;
         }
+        if !loom_glass_supported() {
+            let is_done = matches!(group, Group::Over(_)) && soft::flatten(self, start, None, &[], opacity);
+            if !is_done {
+                self.frame.items.truncate(start);
+                self.layers.forget(start);
+            }
+            return is_done;
+        }
         self.keep(start, true, region);
         self.frame.items.push(placed(group, region));
         true
@@ -220,7 +232,7 @@ impl Stage {
 #[ffi_export]
 pub fn loom_fade_begin() -> bool {
     stage(|s| {
-        let opens = loom_glass_supported() && s.depth() < MAX_DEPTH;
+        let opens = s.depth() < MAX_DEPTH;
         if opens {
             s.layering.fades.push(s.frame.items.len());
         }
@@ -258,8 +270,11 @@ pub fn loom_round_end(x: f32, y: f32, w: f32, h: f32, a: f32, b: f32, c: f32, d:
         let (clip, radii) = (rect(x, y, w, h), corners(a, b, c, d));
         let curve = if smooth { CornerCurve::Continuous } else { CornerCurve::Circular };
         let edge = EDGE_PIXELS / s.scale.max(1.);
-        if !loom_glass_supported() || s.depth() >= MAX_DEPTH || !s.frame.items[start.min(s.frame.items.len())..].iter().any(|item| sticks_out(item, &clip, &radii, curve, edge)) {
+        if s.depth() >= MAX_DEPTH || !s.frame.items[start.min(s.frame.items.len())..].iter().any(|item| sticks_out(item, &clip, &radii, curve, edge)) {
             return;
+        }
+        if !loom_glass_supported() {
+            return soft::cut_corners(s, start, clip, soft::sides(&radii));
         }
         let bands = if s.layers.start().is_some() { vec![clip] } else { bands(clip, &radii, curve, s.scale) };
         let black = Fill::Solid(Hsla { h: 0., s: 0., l: 0., a: 1. });
@@ -277,10 +292,11 @@ mod tests {
     use super::*;
     use super::super::{STAGE, begin, loom_blend, loom_clip_pop, loom_clip_push, loom_gradient, loom_gradient_stop, loom_group_begin, loom_group_end, loom_path_begin, loom_path_close, loom_path_fill, loom_path_line, loom_path_move, loom_quad, loom_specks, reset};
     use super::super::soft::{loom_blur_begin, loom_blur_end};
-    use crate::desktop::media::tests::exclusive;
+    use crate::desktop::{glass::set_window_effects, media::tests::exclusive};
 
     fn start() {
         begin(rect(0., 0., 400., 400.), 1.);
+        set_window_effects(true);
     }
 
     fn square(x: f32, y: f32) {
@@ -306,6 +322,7 @@ mod tests {
     fn is_cut(scale: f32, radii: [f32; 4], smooth: bool, (x, y): (f32, f32), side: f32) -> bool {
         reset();
         begin(rect(0., 0., 400., 400.), scale);
+        set_window_effects(true);
         loom_clip_push(100., 100., 100., 80.);
         loom_round_begin();
         block_of(x, y, side);
@@ -576,6 +593,7 @@ mod tests {
     fn cut_bands(clip: [f32; 4], radii: [f32; 4], smooth: bool, scale: f32, captured: bool) -> Vec<Bounds<Pixels>> {
         reset();
         begin(rect(0., 0., 400., 400.), scale);
+        set_window_effects(true);
         if captured {
             loom_blur_begin();
         }

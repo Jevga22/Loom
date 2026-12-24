@@ -103,7 +103,7 @@ final class ShaderEffectTests: XCTestCase {
             for effect in [".colorEffect(\"tint\", \"#0000FF\")", ".layerEffect(\"pixellate\", 8)", ".alphaMorphology(radius: 2, color: \"#0000FF\")"] {
                 let shown = try shot(label + effect + turn)
                 XCTAssertNotEqual(shown, try shot(label + effect), effect + turn)
-                XCTAssertEqual(shown != plain, loom_glass_supported(), effect + turn)
+                XCTAssertNotEqual(shown, plain, effect + turn)
             }
         }
     }
