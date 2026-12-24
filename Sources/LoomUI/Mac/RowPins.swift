@@ -17,8 +17,8 @@ final class LoomRowPins: LoomViewPlugin {
     private weak var view: LoomView?
     private var elements: [(element: Element, spec: LoomRowPinSpec, top: CGFloat)] = []
     private var placed: [ObjectIdentifier: Placed] = [:]
-    private var keys: (list: ObjectIdentifier, generation: Int, indices: [Value: Int])?
-    private var keysGeneration = 0
+    private var keys: (list: ObjectIdentifier, rows: LoomRuntime.RowKeyIndices)?
+    private var keysAreStale = false
     private var held = false
     private var before: (pins: [ObjectIdentifier: Placed], rows: LoomPinRows?, offset: CGFloat, viewport: CGFloat)?
     private var motionSerial = 0
@@ -67,7 +67,7 @@ final class LoomRowPins: LoomViewPlugin {
     }
 
     func rowsChanged() {
-        keysGeneration &+= 1
+        keysAreStale = true
         place()
     }
 
@@ -175,11 +175,11 @@ final class LoomRowPins: LoomViewPlugin {
             let offsets = list.rowOffsets, heights = list.rowHeightList
             guard offsets.count == list.rowCount, heights.count == list.rowCount else { return nil }
             let id = ObjectIdentifier(list)
-            if keys?.list != id || keys?.generation != keysGeneration || keys?.indices.count != list.rowCount {
-                let indices = Dictionary(source.runtime.rowKeys(list).enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-                keys = (id, keysGeneration, indices)
+            if keysAreStale || keys?.list != id || keys?.rows.indices.count != list.rowCount {
+                keys = (id, source.runtime.rowKeyIndices(list, reusing: keys?.list == id ? keys?.rows : nil))
+                keysAreStale = false
             }
-            return LoomPinRows(offsets: offsets, heights: heights, origin: origin, indices: keys?.indices ?? [:])
+            return LoomPinRows(offsets: offsets, heights: heights, origin: origin, indices: keys?.rows.indices ?? [:])
         }
         return nil
     }

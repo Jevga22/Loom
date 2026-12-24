@@ -5193,6 +5193,33 @@ public final class LoomRuntime {
         }
     }
 
+    public struct RowKeyIndices {
+        private let items: [Value]
+        private let order: [Int]?
+        public let indices: [Value: Int]
+
+        fileprivate init(items: [Value], order: [Int]?, indices: [Value: Int]) {
+            self.items = items
+            self.order = order
+            self.indices = indices
+        }
+
+        fileprivate func covers(_ items: [Value], order: [Int]?) -> Bool { self.order == order && self.items == items }
+    }
+
+    public func rowKeyIndices(_ fe: Element, reusing known: RowKeyIndices? = nil) -> RowKeyIndices {
+        guard fe.isLazy else { return RowKeyIndices(items: [], order: nil, indices: [:]) }
+        let node = nodes[Int(fe.node)], items = rawItems(fe, node: node), order = displayOrder(fe, count: items.count)
+        if let known, known.covers(items, order: order), rowKeyReadsOnlyItem(node, items.first) { return known }
+        let indices = Dictionary(rowKeys(fe).enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return RowKeyIndices(items: items, order: order, indices: indices)
+    }
+
+    private func rowKeyReadsOnlyItem(_ node: Node, _ item: Value?) -> Bool {
+        guard case let .expr(x)? = node.prop(.key), let item else { return true }
+        return plainRowKey(node, x, item) != nil || (node.locals == 0 && exprs[Int(x)].deps.isEmpty)
+    }
+
     public func rowKey(of row: Element) -> Value? {
         guard let fe = row.parent, fe.isLazy, row.scope.count >= 2 else { return nil }
         return rowKey(nodes[Int(fe.node)], scope: row.scope, item: row.scope[row.scope.count - 2])
