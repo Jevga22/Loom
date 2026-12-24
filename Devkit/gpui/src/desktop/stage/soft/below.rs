@@ -170,9 +170,9 @@ mod tests {
         glass::set_window_effects,
         media::tests::exclusive,
         stage::{
-            STAGE, begin, end,
+            STAGE, begin, end, expect_single_frame,
             layer::{loom_fade_begin, loom_fade_end, loom_mix_end, loom_round_begin, loom_round_end},
-            loom_blend, loom_clip_pop, loom_clip_push, loom_group_begin, loom_group_end, loom_group_next, loom_path_again, loom_path_begin, loom_path_close, loom_path_fill, loom_path_line, loom_path_move, loom_quad, loom_shadow, rect, reset,
+            loom_blend, loom_clip_pop, loom_clip_push, loom_group_begin, loom_group_end, loom_group_next, loom_path_again, loom_path_begin, loom_path_close, loom_path_fill, loom_path_kept, loom_path_line, loom_path_move, loom_path_name, loom_quad, loom_shadow, rect, reset,
         },
     };
 
@@ -192,6 +192,10 @@ mod tests {
 
     fn triangle(x: f32) {
         loom_path_begin();
+        corners(x);
+    }
+
+    fn corners(x: f32) {
         loom_path_move(x, 0.);
         loom_path_line(x + 90., 0.);
         loom_path_line(x, 90.);
@@ -325,6 +329,37 @@ mod tests {
         let mixed = last();
         assert_eq!(at(&mixed, 15., 30.), [0, 0, 188, 255]);
         assert_eq!(at(&mixed, 10.5, 10.5)[3], 0);
+    }
+
+    #[test]
+    fn a_kept_path_is_read_without_sending_its_steps_again() {
+        let _guard = exclusive();
+        for single in [false, true] {
+            start();
+            if single {
+                expect_single_frame();
+            }
+            let mut greens = Vec::new();
+            for index in 0..3 {
+                quad(0., 0., 200., 200., 0xffffffff);
+                if index == 0 {
+                    loom_path_begin();
+                    loom_path_name(7);
+                    corners(0.);
+                    assert_eq!(loom_path_kept(), 7);
+                } else {
+                    assert!(loom_path_again(7, 0x00ff00ff));
+                }
+                assert!(drop(0., 0., 60., 60.));
+                greens.push(at(&last(), 20., 20.)[0]);
+                if !single {
+                    let _ = end();
+                    frame();
+                }
+            }
+            assert_eq!([greens[0] < 30, greens[1] < 30, greens[2] < 30], [single, true, true], "{greens:?}");
+        }
+        reset();
     }
 
     #[test]

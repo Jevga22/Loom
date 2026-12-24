@@ -468,11 +468,11 @@ impl Stage {
     }
 
     fn draws_in_software(&self) -> bool {
-        !loom_glass_supported() && (self.depth() > 0 || self.is_single)
+        !loom_glass_supported() && self.depth() > 0
     }
 
     fn keeps_steps(&self, area: &Bounds<Pixels>) -> bool {
-        self.draws_in_software() || self.layers.reads(area)
+        self.draws_in_software() || !loom_glass_supported() && self.is_single || self.layers.reads(area)
     }
 
     fn zooms(&mut self, scale: f32) -> bool {
@@ -1469,8 +1469,8 @@ pub fn loom_path_again(kept: u64, color: u32) -> bool {
         }
         let Some(cached) = s.long_paths.get_mut(&kept).filter(|c| !c.needs_cut(&clip)) else { return false };
         let outline = cached.shown(Some(&clip), || None);
-        if s.layers.reads(&outline.area) {
-            return false;
+        if s.keeps_steps(&outline.area) && let Some(cached) = s.long_paths.get(&kept) {
+            s.layers.record(true, s.frame.items.len(), cached.style, &cached.steps, &[]);
         }
         let fill = s.fill(color);
         s.push(None, Shape::Path(outline, fill));
