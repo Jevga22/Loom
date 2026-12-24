@@ -33,9 +33,7 @@ extension LoomSplit {
         static func position(_ view: LoomHostView) -> CGPoint? { view.frame.origin }
         static func movingPosition(_ view: LoomHostView) -> CGPoint? { view.isSliding ? view.shownFrame.origin : nil }
 
-        static func layout(_ view: LoomHostView) {
-            if let view = view as? LoomView { view.layoutSubtreeIfNeeded() } else { view.subviews.forEach(layout) }
-        }
+        static func layout(_ view: LoomHostView) { view.layoutSubtreeIfNeeded() }
 
         func roundTrailing(_ radius: CGFloat) { trailingContainer.cornerRadius = radius }
 

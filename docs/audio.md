@@ -98,7 +98,7 @@ The file must have one `fmt ` chunk before a single nonempty, frame-aligned `dat
 
 This is an explicit import API, not fallback detection in `decode` or `LoomAudioClip(name:data:limits:)`. Keep plugin file decoding in the sandbox; only validated TGA1 crosses into playback.
 
-## Importing M4A, AAC, CAF, FLAC and MP3
+## Importing M4A, AAC, CAF, FLAC, MP3 and AIFF
 
 `LoomAudioPayload.decodeFile(_:limits:)` recognises the container by its bytes and decodes a complete file to planar Float32 in Swift, on every platform. `LoomAudioClip(name:file:limits:)` makes a clip of it. WAVE files go through `decodeWave`.
 
@@ -109,6 +109,7 @@ This is an explicit import API, not fallback detection in `decode` or `LoomAudio
 | CAF | AAC-LC, Apple Lossless, signed 8/16/24/32-bit PCM and Float32/64 in either byte order |
 | FLAC (`.flac`) | 4 to 24 bits per sample, with an ID3v2 tag in front of it or without |
 | MP3 | Layer III of MPEG-1, MPEG-2 and MPEG-2.5 at 8 to 48 kHz, with a constant, variable or free bit rate and every stereo mode |
+| AIFF and AIFF-C (`.aiff`, `.aif`, `.aifc`) | signed PCM of 1 to 32 bits in either byte order, unsigned 8-bit PCM, Float32/64, A-law and µ-law |
 
 - Mono and stereo only, at the rate of the file. There is no resampling or downmixing, so a rate or channel count outside the limits is refused.
 - The silence that an encoder adds before and after the sound is cut as the edit list, `iTunSMPB`, the CAF packet table or the `Info`/`Xing` frame of an MP3 says. ADTS and an MP3 without that frame keep it.
@@ -118,6 +119,7 @@ This is an explicit import API, not fallback detection in `decode` or `LoomAudio
 - One damaged packet refuses the whole file, unless it comes after the end of the sound. AAC and MP3 samples past ±4 are cut there.
 - An MP3 begins with an ID3v2 tag or a frame, zero bytes before it are skipped. One valid frame at the start is enough, so other data that begins with the same bytes can give a short noise. Layers I and II are refused, with `badMagic` or, behind an ID3 tag, with `badFormat`. ID3 and APE tags are skipped, checksums are not compared.
 - Damage does not refuse an MP3: bytes between frames are skipped, the part of a frame that needs data from before a gap or before the start is silent, and a damaged frame plays what its bits say. A file cut out of a longer one therefore starts with silence. When mono and stereo frames follow each other, the mono ones play on both sides.
+- AIFF: a rate that isn't a whole number, such as the 22254.5 Hz of old Mac sounds, is rounded. If the file ends early, the whole frames that are there are kept, and a damaged chunk behind the sound is ignored. Refused with `badFormat`: IMA 4:1, MACE, QDesign and other compressed types.
 
 Decoding stops at the end that the container names. The limits also apply to the silence before the sound, so at most twice the allowed length is decoded and only the sound is kept. This is still a parser of foreign bytes: decode the files of plugins in the sandbox, as below.
 
@@ -131,7 +133,7 @@ At runtime the package's payloads are the view's `sounds` (`LoomAudioAssetSource
 
 ## Tests and benchmark
 
-- `swift test --filter LoomAudioPayloadTests`: portable import of WAVE, M4A, AAC, CAF, FLAC and MP3, format and sample validation, damaged files, and budget boundaries.
+- `swift test --filter LoomAudioPayloadTests`: portable import of WAVE, M4A, AAC, CAF, FLAC, MP3 and AIFF, format and sample validation, damaged files, and budget boundaries.
 - `swift test --filter LoomTests.Audio`: the portable part on macOS, Linux and Windows: clip validation and reads, the cache (scopes, budgets, eviction order, shared loads), placement, configuration parsing and the built-in sounds.
 - `swift test --filter LoomAudioMixerTests`: the portable mixer rendered offline, and binaural voices against the exact solution for a plane wave around a rigid sphere (from 250 Hz to 2 kHz within 4.2 dB and 50 µs up to 60° to the side, looser straight beside the head and at 4 kHz, where the simple filter is too dark at the far ear).
 - `swift test --filter LoomAudioTests` at the repository root on macOS: payload format and fuzzing, the engine in offline manual rendering (voices, limits, stealing, pan, pitch, 3D attenuation, crossfades, pause and hide, allocation-free updates, sessions created while the engine runs), the plugin (emitters, triggers, trust, listener, pause with the game loop), the compiler and the gallery pages.

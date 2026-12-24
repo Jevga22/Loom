@@ -62,6 +62,12 @@ A host calls `Desktop.openWindow(screen)`. Work that changes a screen of another
 
 `emit("fullScreen", true)` and `emit("fullScreen", false)` turn full screen on and off for the window of the document, and `emit("fullScreen")` toggles it. It needs `app` trust. A host calls `window.setFullScreen(_:)` on an open window, or opens it with a `fullScreen` place. `--min-size WxH` limits the first window, and `--place file.json` opens it where it was and keeps its place in the file when LoomDesktop ends. `demo/fullscreen.loom` shows both.
 
+## Dragging selected text
+
+A press on selected text in a text field and a pull of 3 points takes the text along, by the rules of LoomUI's editor on the Mac. A caret shows the place, and Escape cancels. Within its field the text moves as one undo step, and Ctrl (Option on macOS) copies it instead. Another field always gets a copy. A field scrolls while the text is held at its edge.
+
+Secure, secret and disabled fields, `CodeField` and `KeyEntry` neither give nor take text. Text doesn't go to other programs, and not between a document and one embedded in it.
+
 ## Dragging files out
 
 `emit("dragFiles", paths)` in `onDrag` lets the pointer take files out of the window, to a folder or another program. `paths` is one path or a list. Missing files are left out, and only a document with `app` trust may do it. The press ends without a tap, and a picture of the pressed view follows the pointer until it leaves the window. A view that prevents capture has no picture. Letting go inside the window drops nothing. `demo/shelf.loom` shows it.
@@ -109,15 +115,13 @@ A shadow has the shape of the view's box. With `path: false`, and for a `Path`, 
 
 ## Physics
 
-On Linux and Windows a `Physics` container runs its rigid bodies and joints, with the solver and the rules of [Loom2D](../../docs/loom2d.md): `.body(...)`, `.joint(...)`, force fields, dragging and throwing, the events, `p2d` actions, queries and sources, and `.body(.platformer)` driven by `p2d.input`. Children are drawn and hit where their bodies are. A paused world asks for no frames, neither does a world at rest unless the document has `.platformer`, `on tick` or `on fixedTick`, and a document without `Physics` has no world.
+A `Physics` container runs its rigid bodies and joints, with the solver and the rules of [Loom2D](../../docs/loom2d.md): `.body(...)`, `.joint(...)`, force fields, dragging and throwing, the events, `p2d` actions, queries and sources, and `.body(.platformer)` driven by `p2d.input`. Children are drawn and hit where their bodies are. A paused world asks for no frames, neither does a world at rest unless the document has `.platformer`, `on tick` or `on fixedTick`, and a document without `Physics` has no world.
 
-`.body(.soft)`, `.rope`, `.chain`, `.cloth`, `.fluid` and `.particles` run there too, by the same rules as in LoomUI. A soft body cuts its view to its outline. Without window effects the outline is filled with the background color, and the content is drawn over it uncut. The others are drawn instead of their view, in its background color, behind the other children of the container.
+`.body(.soft)`, `.rope`, `.chain`, `.cloth`, `.fluid` and `.particles` run too, by the same rules as in LoomUI. A soft body cuts its view to its outline. Without window effects the outline is filled with the background color, and the content is drawn over it uncut. The others are drawn instead of their view, in its background color, behind the other children of the container.
 
 [2D games](../../docs/game-core.md) run too: the `camera:` of a container moves and zooms its views, and presses land where the views are shown. `Sprite` plays its sheet with its events, on its own or on a body. `Tilemap` shows its layers, collides, reports triggers and follows `p2d.setTile`. Pixels are enlarged to whole device pixels without smoothing. While a zoom moves, the last picture of a map is stretched, and the sharp one follows when the zoom rests. Pictures that left the screen are kept up to 32 MB, and a game that is no longer shown gives all of them back.
 
 `p2d.burst` and `p2d.confetti` throw the same pieces as LoomUI, and `p2d.jump`, `push`, `velocity`, `spin` and `toss` move the letters of a `Text` with `.letters()`. The letters are cut from the text as it was laid out, so ligatures and joined forms stay whole, and the plain text returns when they are back.
-
-On macOS LoomDesktop has no physics yet.
 
 ## Rounded clips
 
@@ -143,7 +147,7 @@ All other particles use the emitter, as in LoomUI, also `.particles(engine: "spr
 
 ## 3D scenes
 
-`Scene3D` is drawn on the CPU on Linux and Windows, with four samples per pixel and the camera, light and fog formulas of the Metal renderer. `Mesh`, `Voxels`, `Model` and `Terrain` cast and receive [directional shadows](../../docs/loom3d.md#loomdesktop). Skinned models also cast contact shadows under ambient and point lights. Moving `cloudShadows` shade the sunlit parts of the scene and `mist` blends low surfaces toward the fog colour. The renderer skips `Particles3D`, tilt-shift and `Panel3D(.layers)`. Shader materials draw as `lambert`, `idleFps` is ignored, and a picture is at most 2048 px on its longest side. Ordinary non-linear scenes support `vignette`: a corner-darkening multiply that preserves alpha and does not request frames at rest. A scene at rest asks for no frames, a removed or hidden one gives back its buffers, and a scene that takes long to draw runs at 30, 20, 10 or fewer frames a second.
+`Scene3D` is drawn on the CPU on every system, with four samples per pixel and the camera, light and fog formulas of the Metal renderer. `Mesh`, `Voxels`, `Model` and `Terrain` cast and receive [directional shadows](../../docs/loom3d.md#loomdesktop). Skinned models also cast contact shadows under ambient and point lights. Moving `cloudShadows` shade the sunlit parts of the scene and `mist` blends low surfaces toward the fog colour. The renderer skips `Particles3D`, tilt-shift and `Panel3D(.layers)`. Shader materials draw as `lambert`, `idleFps` is ignored, and a picture is at most 2048 px on its longest side. Ordinary non-linear scenes support `vignette`: a corner-darkening multiply that preserves alpha and does not request frames at rest. A scene at rest asks for no frames, a removed or hidden one gives back its buffers, and a scene that takes long to draw runs at 30, 20, 10 or fewer frames a second.
 
 For `.ascii`, LoomDesktop renders a grid of cells with its monospaced font. See the [ASCII farm](../../Sources/LoomGalleryDemos/GalleryAscii.swift) for sky, water, grass and daylight controls. Font metrics and glyph coverage depend on the platform.
 
@@ -155,7 +159,7 @@ For `Model("hero.glb")`, pass `--models models.json` with `{"hero.glb":"hero.tgm
 
 `Scene3D(linear: true)` lights `.gloss(...)` and every other surface in linear light. For `Emitter3D` and the pictures of `.gloss` in an app document, supply the image through the host or map its name to a local file in the `--media` file. A paused scene redraws when the host supplies a new image. Reusing the same image leaves the scene idle. [Image and draw limits](../../docs/loom3d.md) apply per scene.
 
-`Scene3D` runs rigid bodies, joints and motors on the same fixed steps as on macOS. In [Pebble Mill](../../Tests/Fixtures/demos/games/pebblemill.loom), press Space to throw the ball and R to reset the bodies. The options of the follow camera, `g3d.setCamera`, `g3d.cameraShake` and navigation with `on arrive3d` work as well. See [Loom3D](../../docs/loom3d.md#loomdesktop) for the available events and `g3d` operations.
+`Scene3D` runs rigid bodies, joints and motors on the same fixed steps as in LoomUI. In [Pebble Mill](../../Tests/Fixtures/demos/games/pebblemill.loom), press Space to throw the ball and R to reset the bodies. The options of the follow camera, `g3d.setCamera`, `g3d.cameraShake` and navigation with `on arrive3d` work as well. See [Loom3D](../../docs/loom3d.md#loomdesktop) for the available events and `g3d` operations.
 
 ## Mouse look
 
@@ -404,7 +408,7 @@ python3 -B Tests/parity/check.py ../telegram-macos --cli loomc-telegram --deskto
 
 ## Spelling
 
-On Linux and Windows a `TextField` with several lines puts red dots under misspelled words, by the rules of LoomUI's text editor. The word that you type gets its dots when the caret leaves it. The menu of a marked word offers up to eight corrections, Ignore Spelling and Learn Spelling. The corrections are found in the background, and the menu appears when they are ready. A correction is one undo step. Learned words are kept in `LoomDesktop/spelling.txt` in the data folder of the user, ignored ones until the program ends. Only the words around an edit are checked again, and a long pasted text is checked over several frames.
+On Linux and Windows a `TextField` with several lines puts red dots under misspelled words, by the rules of LoomUI's text editor. The word that you type gets its dots when the caret leaves it. The menu of a marked word offers up to eight corrections, Ignore Spelling and Learn Spelling. The corrections are found in the background, and the menu appears when they are ready. A correction is one undo step. Learned words are kept in `LoomDesktop/spelling.txt` in the data folder of the user, ignored ones until the program ends. Only the words around an edit are checked again, and only the lines that can be seen: the others wait until they are scrolled into view.
 
 `--spell` checks a text without a window and prints every misspelled word with its corrections. The exit status is 1 if it found one, and 2 without a dictionary that it can read:
 
@@ -553,9 +557,11 @@ A click and the Enter or Space key activate the icon, the middle button is the s
 
 ## Windows sounds
 
-`Platform.current.sounds` plays files, data and the sounds in `Windows\Media` by name through `MediaPlayer`, each up to 16 MiB. A sound plays to its end even if the caller releases it. Windows has no decoder for `.caf`, so those stay silent. The Mac name `Glass` maps to the default Windows notification sound. `isAudible` is false when there is no output device, when it is muted or when its volume is zero, and Windows has one such device for both kinds of output.
+`Platform.current.sounds` plays files, data and the sounds in `Windows\Media` by name, each up to 16 MiB. A sound of up to ten seconds that [`LoomAudioPayload.decodeFile`](../../docs/audio.md) reads, such as WAV, MP3, FLAC, M4A and AAC, is decoded in the background and mixed into one output stream, at the sample rate of the device. The last sounds stay decoded, 3.84 MB in all, so a sound that plays again starts at once. At most 32 sounds and 96 MB of samples are decoded here at a time: `play()` returns false for one more sound, and one that would exceed the 96 MB stays silent. When another device becomes the default, the sounds go on there where they were. The stream closes one to two seconds after the last sound. `MediaPlayer` plays everything else: longer files, compressed files over 512 KiB, WAV over 4 MiB, more than two channels and formats that only Windows reads. CAF stays silent in `MediaPlayer`, so it is always decoded here, up to three minutes. A repeating sound, such as the tone of a call, goes on without a gap. It is always decoded here too, up to three minutes long, and stays silent if it can't be.
 
-`cargo test --features capture -- --ignored a_sound_ends` in `Devkit/gpui` plays a silent sound on the default audio device.
+A sound plays to its end even if the caller releases it. The Mac name `Glass` maps to the default Windows notification sound. `isAudible` is false when there is no output device, when it is muted or when its volume is zero, and Windows has one such device for both kinds of output.
+
+`cargo test --features capture --lib sound -- --ignored` in `Devkit/gpui` plays silent sounds on the default audio device.
 
 ## Windows battery, memory and display
 
@@ -662,6 +668,12 @@ Video is H.264 High without reordered frames, from 48 to 4096 pixels a side, wit
 
 `cargo test -p loom_win32_shell encoders` in `Devkit/gpui` encodes generated pictures and tones and decodes them with the decoders of Windows. `EncoderTests` go the same way through the whole platform.
 
+## Text in pictures on Windows
+
+`HostTextReader` reads text with the recognition that is part of Windows (`Windows.Media.Ocr`), for the `WindowsTextReader` of `PlatformWindows`. It gets grey pixels that are already decoded and never opens a file. It knows only the languages whose recognition is installed in the settings of Windows, the one of the user first, and reads nothing without one. Windows sometimes takes a small l for a capital I, or misses a picture with a single word. The picture stays on the computer.
+
+`cargo test -p loom_win32_shell text` in `Devkit/gpui` draws words and reads them. `TextReaderTests` go the same way through `WindowsTextReader`. A language that is not installed is skipped.
+
 ## Windows Hello
 
 `Platform.current.userVerification` installs `WindowsUserVerification`, and `Platform.current.biometricsAvailable` reads its current biometry availability. The Rust host reads availability from WinRT `UserConsentVerifier` and reads installed and enrolled biometric factors from the Windows Biometric Framework (`winbio.dll`). Verification prompts attach to the app's own foreground window through `IUserConsentVerifierInterop`, cancel through the underlying `IAsyncOperation`, and refuse to show over another program's window. All callbacks arrive on the main thread.
@@ -735,6 +747,12 @@ LoomDesktop also shows the current track to the desktop and receives media keys 
 `Platform.current.capturePermissions` asks for the camera through the Camera portal over the file panel connection. A session from `Platform.current.makeCameraSession(uniqueID:)` waits for permission before resolving the selected camera. A denial or a failed portal request stops the session. Desktop apps on Linux need no permission for the microphone.
 
 `package.sh` enables the PipeWire reader when pkg-config finds PipeWire 1.0 or later. On Ubuntu 24.04 install `libpipewire-0.3-dev` and `libclang-dev`. For a manual Cargo build add `pipewire-camera` to the host features. The host opens the portal's remote on the connection that requested access and selects the video source whose V4L2 path matches the device. It accepts mapped I420, NV12 and YUY2 buffers. A build without PipeWire or a host without a portal can read V4L2 directly only after the installed permission service grants access.
+
+## Linux microphone
+
+`Platform.current.captureDevices.startMicrophone` records 16-bit mono sound at 48 kHz through the PulseAudio protocol, which PipeWire answers too (`pipewire-pulse`). Only without such a server is the ALSA device opened directly. A server that refuses the program counts as a denial. The monitor of the speakers is never taken for a microphone, and a recording ends when its device goes away or the server moves it to another one. `PULSE_SERVER` may name local sockets, other addresses are skipped.
+
+With `LOOM_MICROPHONE_SMOKE=/tmp/recording.raw` `MicrophoneTests` records ten seconds from the default microphone into that file.
 
 ## Windows camera
 

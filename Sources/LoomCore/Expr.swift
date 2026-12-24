@@ -640,7 +640,8 @@ public enum LoomEnvironmentDefaults {
 
     static var overrides = Overrides()
 
-    public static var locale: Locale { overrides.locale ?? .current }
+    public static var locale: Locale { overrides.locale ?? SystemLocale.dates }
+    static var numberLocale: Locale { overrides.locale ?? SystemLocale.numbers }
     public static var timeZone: TimeZone { overrides.timeZone ?? .current }
 }
 
@@ -998,6 +999,30 @@ public enum VM {
                 }
             case let .call(fn, argc):
                 let n = min(Int(argc), stack.count - bottom)
+                if n == 1, fn == .lower, pc + 2 < end,
+                   case let .string(text) = stack[stack.count - 1], text.utf8.count <= stringLimit,
+                   case let .call(nextFn, 2) = code[pc + 2], nextFn == .contains || nextFn == .indexOf {
+                    let part: Value?
+                    switch code[pc + 1] {
+                    case let .local(l): part = locals.at(Int(l), stack) ?? .null
+                    case let .slot(s): part = s >= 0 && Int(s) < slots.count ? slots[Int(s)] : .null
+                    case let .push(v): part = v
+                    default: part = nil
+                    }
+                    if let part, case let .string(needle) = part {
+                        _ = stack.removeLast()
+                        steps += 2 + (text.utf8.count >> 5) + (text.utf8.count >> 5) + (needle.utf8.count >> 5)
+                        if steps > stepLimit {
+                            stack.append(.null)
+                        } else if nextFn == .contains {
+                            stack.append(.bool(LoomText.containsLower(text, needle)))
+                        } else {
+                            stack.append(needle.utf8.count <= stringLimit ? .int(LoomText.indexOfLower(text, needle)) : .null)
+                        }
+                        pc += 2
+                        break
+                    }
+                }
                 if n == 1, fn == .lower || fn == .upper {
                     let value = stack.removeLast()
                     steps += size(value)

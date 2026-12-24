@@ -88,15 +88,28 @@ open class LoomHostView: NSObject, LoomFocusHost {
             if fitted != frame { frame = fitted }
             guard frame != oldValue else { return }
             LoomHostMotion.requestFrame()
-            if frame.size != oldValue.size { frameSizeDidChange(from: oldValue.size) }
+            if frame.size != oldValue.size { return frameSizeDidChange(from: oldValue.size) }
+            NotificationCenter.default.post(name: Self.frameDidChangeNotification, object: self)
         }
     }
 
     public var bounds: CGRect { CGRect(origin: .zero, size: frame.size) }
 
     public var isHidden = false {
-        didSet { if isHidden != oldValue { LoomHostMotion.requestFrame() } }
+        didSet {
+            guard isHidden != oldValue else { return }
+            LoomHostMotion.requestFrame()
+            if superview?.isHiddenOrHasHiddenAncestor != true { report(isHidden) }
+        }
     }
+
+    private func report(_ hidden: Bool) {
+        if hidden { viewDidHide() } else { viewDidUnhide() }
+        for view in subviews where !view.isHidden { view.report(hidden) }
+    }
+
+    open func viewDidHide() {}
+    open func viewDidUnhide() {}
 
     public var alphaValue: CGFloat = 1 {
         didSet {

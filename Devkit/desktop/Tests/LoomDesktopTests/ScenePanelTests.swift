@@ -1,4 +1,3 @@
-#if os(Linux) || os(Windows)
 @testable import LoomDesktop
 import LoomCompiler
 import LoomCore
@@ -380,4 +379,3 @@ final class ScenePanelTests: XCTestCase {
         XCTAssertEqual(try pixel(screen, 100, 100), [0, 0, 0, 255])
     }
 }
-#endif

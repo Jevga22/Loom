@@ -2308,7 +2308,7 @@ public final class LoomRuntime {
         }
     }
 
-    private func rowTemplateHasConditionals(_ nodeId: Int32) -> Bool {
+    public func rowTemplateHasConditionals(_ nodeId: Int32) -> Bool {
         if let cached = lazyRowHasConditionals[nodeId] { return cached }
         var found = false
         func walk(_ id: Int32) {
@@ -5340,6 +5340,21 @@ public final class LoomRuntime {
 
     public func spansExpr(of e: Element) -> Expr? { contentExpr(.spans, of: e) }
 
+    public func warmTextConditions(of e: Element, in row: Element) -> [(condition: PropValue, expected: Bool)]? {
+        var current = e.parent
+        var conditions: [(condition: PropValue, expected: Bool)] = []
+        while let ancestor = current, ancestor !== row {
+            if ancestor.kind == .conditional {
+                guard ancestor.locals.count == row.locals.count,
+                      let condition = nodes[Int(ancestor.node)].prop(.condition) else { return nil }
+                conditions.append((condition, ancestor.key == .bool(true)))
+            }
+            current = ancestor.parent
+        }
+        guard current === row else { return nil }
+        return conditions
+    }
+
     private func contentExpr(_ key: PropKey, of e: Element) -> Expr? {
         guard e.kind == .text, let p = nodes[Int(e.node)].prop(key), case let .expr(x) = p else { return nil }
         return exprs[Int(x)]
@@ -5432,6 +5447,23 @@ public final class LoomRuntime {
 
     private func forEachItems(_ e: Element, node: Node) -> [Value] {
         itemsInDisplayOrder(e, rawItems(e, node: node))
+    }
+
+    package func holdDisplayOrder(of e: Element) {
+        let node = nodes[Int(e.node)]
+        heldOrder = HeldOrder(loop: e, keys: rowKeys(e, node: node, items: rawItems(e, node: node)))
+    }
+
+    package func releaseDisplayOrder() { heldOrder = nil }
+
+    private func rowKeys(_ e: Element, node: Node, items: [Value]) -> [Value] {
+        items.enumerated().map { index, item in rowKey(node, locals: rowLocals(e, node: node, item: item, index: index), item: item) }
+    }
+
+    private func resetDisplayOrder(_ e: Element, node: Node, items: [Value]? = nil) {
+        guard e.displayOrder != nil else { return }
+        if let heldOrder, heldOrder.loop === e, rowKeys(e, node: node, items: items ?? rawItems(e, node: node)) == heldOrder.keys { return }
+        e.displayOrder = nil
     }
 
     private func recordListReconciliation(_ e: Element, items: [Value]) {
@@ -5569,6 +5601,13 @@ public final class LoomRuntime {
         recomputeSubtree(row)
         return row
     }
+
+    private struct HeldOrder {
+        weak var loop: Element?
+        let keys: [Value]
+    }
+
+    private var heldOrder: HeldOrder?
 
     public private(set) var geometryTargets: [LoomGeometryTarget] = []
 
@@ -6299,11 +6338,11 @@ public final class LoomRuntime {
                 ? applied == 0 && applyLazyOps(e, node: node, batch: batch, changed: changed, localsChanged: localsChanged)
                 : applied == 0 && applyEagerOps(e, node: node, batch: batch, changed: changed, localsChanged: localsChanged)
             if handled { return }
-            e.displayOrder = nil
+            let updatedItems = applied > 0 ? batch.activeItems : nil
+            resetDisplayOrder(e, node: node, items: updatedItems)
             let savedLocal = localPatchLocal
             localPatchLocal = -1
-            let updatedItems = applied > 0 ? batch.activeItems : nil
-            reconcile(e, node: node, changed: changed, localsChanged: localsChanged, updatedItems: updatedItems)
+            reconcile(e, node: node, changed: changed, localsChanged: localsChanged, updatedItems: updatedItems.map { itemsInDisplayOrder(e, $0) })
             localPatchLocal = savedLocal
             recomputeUp(e)
             return
@@ -6376,7 +6415,7 @@ public final class LoomRuntime {
             if e.isLazyGrid { e.captureGridAnchor(editing: true) }
             let node = nodes[Int(e.node)]
             let ordered = e.displayOrder == nil
-            e.displayOrder = nil
+            resetDisplayOrder(e, node: node)
             let savedLocal = localPatchLocal
             localPatchLocal = -1
             reconcile(e, node: node, changed: changed, localsChanged: localsChanged, previous: ordered && !wholeList ? previousItems : nil, edit: ordered ? precomputedEdit : nil)

@@ -11,6 +11,7 @@ public final class LoomLayoutSession {
     public var structuralAnimation: Double
     private var asked: LoomCurve?
     public var nextCurve: LoomCurve?
+    public weak var freeScroll: Element?
     private let visibleRowsOnly: Bool
     private let margins: LoomRowMargins
     private lazy var appearances = runtime.document.hasAppearanceHandlers ? LoomAppearanceTracker() : nil
@@ -62,7 +63,8 @@ public final class LoomLayoutSession {
         prepareLayout()
         (asked, nextCurve) = (nextCurve, nil)
         let result = update()
-        let visible = visibleRowsByScroll()
+        let visible = visibleRowsByScroll().filter { $0.scroll !== freeScroll }
+        freeScroll = nil
         if result.needsLayout, asked != nil || structuralAnimation > 0 { (engine.leftPlaces, engine.rowsResized) = ([], false) }
         let before = engine.leftPlaces == nil ? [] : placedGroups
         engine.layout(runtime.root, in: viewport)

@@ -18,6 +18,7 @@ final class PortableLoomViewTests: XCTestCase {
         var textFieldInset: CGFloat = 8
         var events: [String] = []
         var takesPinch = false
+        var secretTexts: [String: String] = [:]
 
         init(_ request: LoomViewSurfaceRequest) {
             session = LoomLayoutSession(document: request.document, state: request.state, measurer: Measurer(), environment: request.environment,
@@ -25,6 +26,7 @@ final class PortableLoomViewTests: XCTestCase {
         }
 
         func wear(_ theme: LoomTheme) {}
+        func setSecretText(_ text: String?, for name: String) { secretTexts[name] = text; events.append("secret \(name)") }
         func focusInput(_ element: Element) -> Bool { events.append("focus \(element.style.id)"); return true }
         func showInputCaptureHint() { events.append("hint") }
         func releasePointerLock() { events.append("release") }
@@ -136,6 +138,12 @@ final class PortableLoomViewTests: XCTestCase {
         view.layoutSubtreeIfNeeded()
         XCTAssertEqual(updates, 2)
         XCTAssertFalse(view.needsLayout)
+        let root = LoomHostView(frame: view.bounds), middle = LoomHostView(frame: view.bounds)
+        root.addSubview(middle)
+        middle.addSubview(view)
+        view.needsLayout = true
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(updates, 3)
     }
 
     func testTextInputResponderFollowsTheMountedControl() throws {
@@ -419,6 +427,22 @@ final class PortableLoomViewTests: XCTestCase {
         view.update(context: LoomUIContext(theme: .light, localize: { $0 }), document: try LoomCompiler.compile("Rect()"))
         XCTAssertFalse(surface === first)
         XCTAssertEqual(surface.textFieldInset, 0)
+    }
+
+    func testASecretTextStaysWithTheSurfaceAndOutOfTheDocument() throws {
+        view.updateNow()
+        view.setSecretText("abandon", for: "phrase.0")
+        view.setSecretText("abandon", for: "phrase.0")
+        view.setSecretText("lost", for: "")
+        XCTAssertEqual(surface.events, ["secret phrase.0"])
+        XCTAssertTrue(view.hasPendingUpdate)
+        let first = surface
+        view.update(context: view.context, document: try LoomCompiler.compile("state word = \"\"\nText(word).secretText(\"phrase.0\")"))
+        XCTAssertFalse(surface === first)
+        XCTAssertEqual(surface.secretTexts, ["phrase.0": "abandon"])
+        XCTAssertEqual(view.runtime.value(of: "word"), "")
+        view.setSecretText(nil, for: "phrase.0")
+        XCTAssertEqual(surface.secretTexts, [:])
     }
 
     func testPlaybackAndTheCaptureHintReachTheSurface() {
