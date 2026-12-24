@@ -236,6 +236,48 @@ final class RowPinsTests: XCTestCase {
         XCTAssertLessThanOrEqual(built, 7)
     }
 
+    func testPinsReuseTheRowKeysUntilTheRowsChange() throws {
+        let list = LoomView(document: try LoomCompiler.compile("""
+        state rows = map(range(400), i => ["key": i, "title": "\\(i)"])
+        state salt = 0
+        ScrollView {
+            List(spacing: 0) {
+                for row in rows key (row.key ?? row % 4294967296) { Text(row.title).frame(height: 50) }.rowHeight(50)
+            }
+            List(spacing: 0) {
+                for row in rows key row.key + salt { Text(row.title).frame(height: 50) }.rowHeight(50)
+            }
+        }.fillWidth().fillHeight()
+        """), frame: NSRect(x: 0, y: 0, width: 200, height: 300), trust: .app)
+        list.updateNow()
+        let runtime = list.runtime
+        func rows(_ index: Int) throws -> Element { try XCTUnwrap(runtime.lazyForEaches.dropFirst(index).first) }
+        let first = runtime.rowKeyIndices(try rows(0))
+        XCTAssertEqual(first.indices[.int(399)], 399)
+
+        let clock = LoomHostClock.now
+        for _ in 0 ..< 2_000 { XCTAssertEqual(runtime.rowKeyIndices(try rows(0), reusing: first).indices.count, 400) }
+        let reused = LoomHostClock.now - clock
+        let again = LoomHostClock.now
+        for _ in 0 ..< 20 { XCTAssertEqual(runtime.rowKeyIndices(try rows(0)).indices.count, 400) }
+        let built = (LoomHostClock.now - again) * 100
+        XCTAssertLessThan(reused * 5, built)
+
+        let salted = runtime.rowKeyIndices(try rows(1))
+        runtime.set("salt", .int(1000))
+        list.updateNow()
+        XCTAssertEqual(runtime.rowKeyIndices(try rows(1), reusing: salted).indices[.int(1000)], 0)
+
+        guard case let .list(items)? = runtime.value(of: "rows") else { return XCTFail("no rows") }
+        runtime.set("rows", .list([items[5]] + items.filter { $0 != items[5] }))
+        list.updateNow()
+        let moved = runtime.rowKeyIndices(try rows(0), reusing: first)
+        XCTAssertEqual(moved.indices[.int(5)], 0)
+        XCTAssertEqual(moved.indices[.int(0)], 1)
+        XCTAssertTrue(runtime.moveRow(try rows(0), from: 0, to: 3))
+        XCTAssertEqual(runtime.rowKeyIndices(try rows(0), reusing: moved).indices[.int(5)], 3)
+    }
+
     func testPinsKeepTheListOnItsFastScrollPath() throws {
         let (list, pins, scroll) = try pair(headers)
         list.coalescesListScrollUpdates = true
