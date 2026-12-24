@@ -65,7 +65,7 @@ impl LoomSpeck {
 #[derive_ReprC]
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct LoomPlace {
+pub struct LoomPathPlace {
     pub a: f64,
     pub b: f64,
     pub c: f64,
@@ -74,7 +74,7 @@ pub struct LoomPlace {
     pub ty: f64,
 }
 
-impl LoomPlace {
+impl LoomPathPlace {
     fn at(&self, [x, y]: [f64; 2]) -> [f32; 2] {
         [self.a * x + self.c * y + self.tx, self.b * x + self.d * y + self.ty].map(|v| finite(v as f32))
     }
@@ -1043,7 +1043,7 @@ pub fn loom_path_dash(length: f32) {
 }
 
 #[ffi_export]
-pub fn loom_path_trace(verbs: c_slice::Ref<'_, u8>, points: c_slice::Ref<'_, f32>, place: LoomPlace) {
+pub fn loom_path_trace(verbs: c_slice::Ref<'_, u8>, points: c_slice::Ref<'_, f32>, place: LoomPathPlace) {
     let mut points = points.chunks_exact(2).map(|p| [f64::from(p[0]), f64::from(p[1])]);
     let (mut start, mut last) = ([0.; 2], [0.; 2]);
     stage(|s| {
@@ -1464,7 +1464,7 @@ mod tests {
 
     #[test]
     fn a_drawing_sent_at_once_has_the_steps_of_its_calls() {
-        let place = LoomPlace { a: 0.3881, b: 1.2067, c: -1.2067, d: 0.3881, tx: 17.13, ty: -4.9 };
+        let place = LoomPathPlace { a: 0.3881, b: 1.2067, c: -1.2067, d: 0.3881, tx: 17.13, ty: -4.9 };
         let verbs = [0u8, 1, 2, 3, 4, 2, 0, 3, 4, 1];
         let points: Vec<f32> = (0..28).map(|i| (i * i % 37) as f32 * 1.7 - 20.3).collect();
         let traced = |verbs: &[u8], points: &[f32]| {

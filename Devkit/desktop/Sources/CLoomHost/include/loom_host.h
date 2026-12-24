@@ -115,11 +115,11 @@ void loom_path_move(float x, float y);
 void loom_path_line(float x, float y);
 void loom_path_cubic(float ax, float ay, float bx, float by, float x, float y);
 void loom_path_close(void);
-typedef struct { double a, b, c, d, tx, ty; } LoomPlace;
+typedef struct { double a, b, c, d, tx, ty; } LoomPathPlace;
 typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomVerbs;
 typedef struct { const float *_Nonnull data; size_t length; } LoomPoints;
-void loom_path_trace(LoomVerbs verbs, LoomPoints points, LoomPlace place);
-static inline void loom_path_trace_part(const uint8_t *_Nonnull verbs, size_t verb, size_t verb_count, const float *_Nonnull points, size_t point, size_t point_count, LoomPlace place) {
+void loom_path_trace(LoomVerbs verbs, LoomPoints points, LoomPathPlace place);
+static inline void loom_path_trace_part(const uint8_t *_Nonnull verbs, size_t verb, size_t verb_count, const float *_Nonnull points, size_t point, size_t point_count, LoomPathPlace place) {
     loom_path_trace((LoomVerbs){verbs + verb, verb_count}, (LoomPoints){points + point, point_count}, place);
 }
 void loom_path_dash(float length);
