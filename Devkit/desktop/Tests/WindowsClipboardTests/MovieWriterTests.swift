@@ -134,6 +134,62 @@ final class MovieWriterTests: XCTestCase {
         XCTAssertNil(HostMovieWriter(URL(string: "https://example.com/a.mp4")!, PlatformMovieFormat(frame)))
     }
 
+    func testARoundVideoMessageIsRecordedPausedJoinedAndTrimmed() throws {
+        let microphone = Microphone(), session = try XCTUnwrap(HeadlessCameraSession(width: 640, height: 480, permissions: permissions))
+        let movies = PortableVideoMessageMovies(makeLayer: { HiddenPreview() }, devices: WindowsCaptureDevices(source: Source(), microphone: microphone), permissions: permissions,
+                                                makeSession: { _ in session }, makeWriter: HostMovieWriter.init, join: HostMovieJoin.start)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("loom-round-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let files = ["first", "second", "whole", "part"].map { folder.appendingPathComponent("\($0).mp4") }
+        var events: [PlatformVideoMessageEvent] = []
+        let capture = movies.capture(videoKilobits: 1000, audioKilobits: 64, on: queue, decoration: { nil }, notify: { events.append($0) })
+        XCTAssertEqual(capture.side, 300)
+        var time: Int64 = 0
+        func run(_ seconds: Double) {
+            let end = Date(timeIntervalSinceNow: seconds)
+            repeat {
+                time += 33_333_333
+                session.tick(timestampNanoseconds: time)
+                Thread.sleep(forTimeInterval: 0.03)
+                queue.sync(execute: microphone.hear)
+            } while Date() < end
+        }
+        queue.sync(execute: capture.start)
+        while !queue.sync(execute: { events.contains(.ready) }), time < 1_000_000_000 { run(0) }
+        XCTAssertEqual(queue.sync { events }, [.ready])
+        for file in files.prefix(2) {
+            queue.sync { capture.begin(file.path) }
+            run(0.8)
+            queue.sync(execute: capture.end)
+            let deadline = Date(timeIntervalSinceNow: 60)
+            while !queue.sync(execute: { if case .ended? = events.last { true } else { false } }), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        queue.sync(execute: capture.stop)
+        XCTAssertFalse(microphone.isOpen)
+        let lengths = events.compactMap { event -> Double? in if case let .ended(seconds) = event { seconds } else { nil } }
+        XCTAssertEqual(lengths.count, 2, "\(events)")
+        XCTAssertGreaterThan(try XCTUnwrap(lengths.min()), 0.5)
+        XCTAssertEqual(events.filter { if case let .thumbnail(image) = $0 { image.width == 300 && image.height == 300 } else { false } }.count, 1)
+        func join(_ paths: [URL], _ range: Range<Double>?, _ output: URL) -> Double? {
+            let done = expectation(description: output.lastPathComponent)
+            var seconds: Double?
+            let joining = movies.join(paths.map(\.path), range: range, to: output.path) {
+                seconds = $0
+                done.fulfill()
+            }
+            wait(for: [done], timeout: 60)
+            joining.cancel()
+            return seconds
+        }
+        XCTAssertEqual(try XCTUnwrap(join(Array(files.prefix(2)), nil, files[2])), lengths.reduce(0, +), accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(join([files[2]], 0.2 ..< 0.7, files[3])), 0.5, accuracy: 0.1)
+        for file in files { XCTAssertTrue(try contains("avc1", file) && contains("mp4a", file), file.lastPathComponent) }
+        XCTAssertNil(join([folder.appendingPathComponent("missing.mp4")], nil, folder.appendingPathComponent("none.mp4")))
+        XCTAssertNil(join(["a\nb", "a\0b"].map(folder.appendingPathComponent), nil, folder.appendingPathComponent("none.mp4")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("none.mp4").path))
+    }
+
     func testAPhotoIsAnUprightJPEG() throws {
         let still = try XCTUnwrap(CameraStill(try frame(width: 64, height: 32, look: .init(matrix: .bt601, isFullRange: true, turn: .quarter))))
         XCTAssertEqual([still.width, still.height], [32, 64])
@@ -150,6 +206,8 @@ final class MovieWriterTests: XCTestCase {
         XCTAssertFalse(first.isRunning)
         let recorder = try XCTUnwrap(platform.cameraVideoRecorder(queue: queue))
         XCTAssertFalse(recorder.hasVideoConnection)
+        let round = try XCTUnwrap(platform.videoMessageMovies).capture(videoKilobits: 1000, audioKilobits: 64, on: queue, decoration: { nil }, notify: { _ in })
+        XCTAssertFalse(round.preview === first.previewLayer)
         XCTAssertFalse(microphone.isOpen)
     }
 }

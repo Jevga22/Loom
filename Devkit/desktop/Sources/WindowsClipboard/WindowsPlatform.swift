@@ -56,6 +56,11 @@ public final class WindowsPlatform: PlatformServicing {
         PortableCameraRecorder(queue: queue, makeWriter: HostMovieWriter.init)
     }
 
+    public var videoMessageMovies: PlatformVideoMessageMovies? {
+        PortableVideoMessageMovies(makeLayer: Self.makeCameraLayer, devices: devices, permissions: capturePermissions, makeSession: makeCameraSession,
+                                   makeWriter: HostMovieWriter.init, join: HostMovieJoin.start)
+    }
+
     public func makeVideoEncoder(_ configuration: PlatformVideoEncoderConfiguration) -> PlatformVideoEncoder? { HostVideoEncoder(configuration) }
     #endif
     public let location: PlatformLocation

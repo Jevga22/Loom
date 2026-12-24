@@ -4,9 +4,10 @@ import Foundation
 import PlatformServices
 
 private extension LoomMovieFormat {
-    init?(width: Int, height: Int, look: PlatformVideoFrame.Look, soundRate: Int = 0) {
-        guard let width = UInt32(exactly: width), let height = UInt32(exactly: height), let soundRate = UInt32(exactly: soundRate) else { return nil }
-        self.init(width: width, height: height, turn: look.turn.rawValue, sound_rate: soundRate, bt601: look.matrix == .bt601, full_range: look.isFullRange)
+    init?(width: Int, height: Int, look: PlatformVideoFrame.Look, soundRate: Int = 0, kilobits: Int = 0) {
+        guard let width = UInt32(exactly: width), let height = UInt32(exactly: height), let soundRate = UInt32(exactly: soundRate),
+              let bitRate = UInt32(exactly: kilobits * 1000) else { return nil }
+        self.init(width: width, height: height, turn: look.turn.rawValue, sound_rate: soundRate, bit_rate: bitRate, bt601: look.matrix == .bt601, full_range: look.isFullRange)
     }
 }
 
@@ -39,7 +40,7 @@ final class HostMovieWriter: PlatformMovieWriter {
     init?(_ url: URL, _ format: PlatformMovieFormat) {
         let path = url.path.replacingOccurrences(of: "/", with: "\\", options: .literal), ending = Ending()
         guard url.isFileURL, !path.utf8.contains(0),
-              let host = LoomMovieFormat(width: format.width, height: format.height, look: format.look, soundRate: format.soundRate ?? 0) else { return nil }
+              let host = LoomMovieFormat(width: format.width, height: format.height, look: format.look, soundRate: format.soundRate ?? 0, kilobits: format.videoKilobits ?? 0) else { return nil }
         id = Self.running.add(ending.reach)
         self.ending = ending
         guard loom_movie_start(id, path, host, { HostMovieWriter.running.answer($0, $1) }) else {
