@@ -413,6 +413,10 @@ While assistive technology is connected, every frame describes the screen to it:
 
 The text of a `TextField`, `SearchField` and `TokenField` can be read by characters, words and lines. The field that has the focus also gives its caret, its selection and the places of its visible lines, and a screen reader can set the caret and the selection. A secure or secret field gives none of this. A view that is `busy` is announced with `Loading` after 0.25 s and with `Done` at the end, as in LoomUI.
 
+A text with `accessibility(role: "sensitive")` and the text of `secretText` are in the tree only while the system says that a screen reader runs: `ScreenReaderEnabled` of `org.a11y.Status` on Linux, the screen reader flag of the system on Windows and VoiceOver on macOS. Another program that reads the tree doesn't get them, and they leave the tree when the screen reader stops, also in a window that is out of sight. NVDA and JAWS set the flag on Windows, but Narrator doesn't, so it doesn't read these texts.
+
+The frame of a view is cut by the window, by the scroll views around it and by clips. A view that is out of sight stays in the tree with an empty frame, so a screen reader can still press it or scroll to it. In an app document `accessibilityUnclippedFrame` gives the whole frame of a view that is partly visible, and the buttons of `Segments` always have their whole frames, as in LoomUI.
+
 The Linux check reads and operates a screen through AT-SPI in its own headless sway. Install `sway at-spi2-core gir1.2-atspi-2.0 python3-gi`:
 
 ```sh
@@ -588,6 +592,29 @@ A click or Tab gives the keys to the page. Tab goes into the page when nothing i
 The page is a child window, so it lies above everything Loom draws in its place, menus too. It has square corners. A page in a frame inside another frame can't send messages.
 
 `WebViewTests` run the control with local pages from an own scheme and need no network.
+
+On Linux the pages come from WebKitGTK in a program of its own, `loom-webkit` from `Devkit/webkit`. LoomDesktop starts it on the first use of `webViews` and talks to it over a socket pair, so it doesn't link GTK. The program lies next to `LoomDesktop`, or `LOOM_WEBKIT` names it. Without it, or without WebKitGTK 4.1, `webViews` is `nil`. `package.sh` adds it when the WebKitGTK headers are there.
+
+```sh
+sudo apt-get install libwebkit2gtk-4.1-dev
+cd Devkit/webkit && cargo build --release
+```
+
+The program draws a page off screen and sends the changed pixels. `gpui/src/desktop/webkit.rs` keeps the picture of each page, and `DesktopStage` draws it in the place of the `WebPane`, so Loom can draw over a page and clip it. The pointer, the wheel and the keys go back as events. When the program ends, its pages fail with an error, and the next page starts it again. A page keeps its data in `web` in the data folder of the app.
+
+Pages run only in the sandbox of WebKit, which needs `bwrap` and `xdg-dbus-proxy` and a system that lets `bwrap` make user namespaces. Without them `loom-webkit` says so on standard error and ends, `webViews` is `nil`, and everything else works. Ubuntu 24.04 forbids user namespaces for programs without an AppArmor profile. To allow them for the pages, put this into `/etc/apparmor.d/loom-webkit`, with the path of your copy, and run `sudo apparmor_parser -r /etc/apparmor.d/loom-webkit`:
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+profile loom-webkit /opt/LoomDesktop/loom-webkit flags=(unconfined) {
+  userns,
+}
+```
+
+Not there yet: Tab leaving the page after its last field, input methods and dead keys, touch, the popup of a `<select>`, files and pictures from the clipboard. A navigation in a frame is reported as one of the page. A page made with `enableLockdown` loads nothing, because WebKitGTK can't hold it to those rules.
+
+`WebViewTests` in `LinuxPortalTests` need `LOOM_WEBKIT`, a display and the sandbox, `cargo test` in `Devkit/webkit` needs a display and the sandbox.
 
 ## Windows video and sound encoders
 

@@ -117,6 +117,44 @@ final class DesktopStageTests: XCTestCase {
         XCTAssertNil(Desktop.stage)
     }
 
+    private final class Sheet: LoomHostView, PaintedPane {
+        var picture: UInt32?
+        let cursor: UInt32 = 2
+        var log: [String] = []
+        func place(_: CGRect, clip _: CGRect, in _: UInt32) {}
+        func unplace() {}
+        func takeFocus(step: Int32) { log.append("take \(step)") }
+        func focusChanged(_ focused: Bool) { log.append(focused ? "focus" : "blur") }
+        func mouse(_ kind: UInt32, at p: CGPoint, button: UInt32, clicks: UInt32, modifiers: UInt32) { log.append("mouse \(kind) \(Int(p.x)),\(Int(p.y))") }
+        func scroll(at p: CGPoint, dx: Double, dy: Double, modifiers: UInt32) { log.append("scroll \(Int(p.x)),\(Int(p.y)) \(Int(dy))") }
+    }
+
+    func testAPaintedPaneTakesThePointerTheWheelAndTheFocus() throws {
+        let window = LoomViewWindow(size: CGSize(width: 200, height: 100)), sheet = Sheet(frame: CGRect(x: 10, y: 20, width: 100, height: 50))
+        let cover = LoomHostView(frame: CGRect(x: 60, y: 20, width: 50, height: 50))
+        window.root.addSubview(sheet)
+        window.root.addSubview(cover)
+        let stage = try DesktopStage(window, title: "Sheet")
+        stage.show()
+        sheet.picture = loom_image_create()
+        defer { sheet.picture.map(loom_image_close) }
+        stage.arrange(in: CGSize(width: 200, height: 100), scale: 1, time: 0)
+        for kind: UInt32 in 0...2 { mouse(kind, 15, 30, 0, 1, 0) }
+        scroll(15, 30, 0, -40, false)
+        XCTAssertEqual(sheet.log, ["mouse 0 5,10", "focus", "mouse 1 5,10", "mouse 2 5,10", "scroll 5,10 -40"])
+        XCTAssertTrue(window.focusTarget === sheet)
+        sheet.log = []
+        mouse(1, 15, 30, 0, 1, 0)
+        mouse(0, 80, 30, 1, 0, 0)
+        mouse(2, 80, 30, 0, 1, 0)
+        XCTAssertEqual(sheet.log, ["mouse 1 5,10", "mouse 0 70,10", "mouse 2 70,10"])
+        sheet.log = []
+        mouse(1, 80, 30, 0, 1, 0)
+        scroll(80, 30, 0, -40, false)
+        XCTAssertEqual(sheet.log, ["mouse 3 70,10", "blur"])
+        XCTAssertNil(window.focusTarget)
+    }
+
     private static let bar = """
     state bar = nil
     state center = 0

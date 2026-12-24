@@ -219,6 +219,9 @@ final class DesktopStage {
     private var pictures: [String: Picture] = [:]
     private var loaded: [Asked: Loaded] = [:]
     private var turn = 0
+    private var painted: [String: UInt32] = [:]
+    private weak var hoveredPane: PaintedPane?
+    private weak var pressedPane: PaintedPane?
     private var order: [LoomView] = []
     private var shown: Value?
     private var scrolling = false
@@ -231,7 +234,7 @@ final class DesktopStage {
         screen = try Screen(document: Self.chrome.get(), title: title, size: window.root.frame.size, state: [:])
         screen.embedded = { [weak self] in self?.hosted[$0] }
         screen.keyScreen = { [weak self] in self?.keyScreen }
-        screen.images.host = { [weak self] name, _ in self?.pictures[name].map { HostPicture(id: $0.id) } }
+        screen.images.host = { [weak self] name, _ in (self?.pictures[name]?.id ?? self?.painted[name]).map { HostPicture(id: $0) } }
     }
 
     deinit { panes.values.forEach { $0.unplace() } }
@@ -301,6 +304,7 @@ final class DesktopStage {
         hosted = [:]
         order = []
         var drawn: [String: Picture] = [:]
+        painted = [:]
         let views = placed.map { item -> Value in
             let id = item.id
             var hosts = false, pictureFrame = CGRect.zero
@@ -309,6 +313,10 @@ final class DesktopStage {
                 picture.show(image)
                 drawn[id] = picture
                 pictureFrame = frame
+            }
+            if let picture = (item.pane as? PaintedPane)?.picture {
+                painted[id] = picture
+                pictureFrame = CGRect(origin: .zero, size: item.frame.size)
             }
             if let view = item.document {
                 view.updateIfPending()
@@ -327,7 +335,7 @@ final class DesktopStage {
             return .record([
                 "id": .string(id), "hosts": .bool(hosts), "fill": .string(ink.a > 0 ? ink.text : ""), "opacity": .double(item.opacity), "radius": number(item.radius),
                 "x": number(item.clip.minX), "y": number(item.clip.minY), "clipWidth": number(item.clip.width), "clipHeight": number(item.clip.height),
-                "picture": .string(drawn[id] == nil ? "" : id), "tint": item.picture?.contentsTint.flatMap(Ink.init).map { .string($0.text) } ?? .null,
+                "picture": .string(drawn[id] == nil && painted[id] == nil ? "" : id), "tint": item.picture?.contentsTint.flatMap(Ink.init).map { .string($0.text) } ?? .null,
                 "pictureX": number(pictureFrame.minX), "pictureY": number(pictureFrame.minY), "pictureWidth": number(pictureFrame.width), "pictureHeight": number(pictureFrame.height),
                 "left": number(item.frame.minX - item.clip.minX), "top": number(item.frame.minY - item.clip.minY), "width": number(item.frame.width), "height": number(item.frame.height),
             ])
@@ -445,7 +453,42 @@ final class DesktopStage {
         return result
     }
 
-    func takesMouse(_ kind: UInt32, _ p: CGPoint, button: UInt32) -> Bool {
+    private func pane(at p: CGPoint) -> PaintedPane? {
+        guard !panes.isEmpty, Desktop.screen === screen, screen.painter.menu == nil, screen.painter.hostMenu == nil else { return nil }
+        return window.root.hitTest(p) as? PaintedPane
+    }
+
+    private func paneTakesMouse(_ kind: UInt32, _ p: CGPoint, button: UInt32, clicks: UInt32, modifiers: UInt32) -> Bool {
+        let hit = kind < 3 ? pressedPane ?? pane(at: p) : nil
+        if let left = hoveredPane, left !== hit { left.mouse(3, at: left.convert(p, from: nil), button: 0, clicks: 0, modifiers: modifiers) }
+        if kind == 1, let focused = window.focusTarget as? PaintedPane, focused !== hit { window.makeFirstResponder(nil) }
+        guard let hit else {
+            hoveredPane = nil
+            return false
+        }
+        if hoveredPane !== hit { screen.exit() }
+        hoveredPane = hit
+        if kind == 1 {
+            pressedPane = hit
+            screen.blurAll()
+            window.makeFirstResponder(hit)
+        } else if kind == 2 {
+            pressedPane = nil
+        }
+        window.mouseLocationOutsideOfEventStream = p
+        hit.mouse(kind, at: hit.convert(p, from: nil), button: button, clicks: clicks, modifiers: modifiers)
+        loom_cursor(hit.cursor)
+        return true
+    }
+
+    func scrollsPane(at p: CGPoint, dx: Double, dy: Double, modifiers: UInt32) -> Bool {
+        guard !scrolling, let pane = pane(at: p) else { return false }
+        pane.scroll(at: pane.convert(p, from: nil), dx: dx, dy: dy, modifiers: modifiers)
+        return true
+    }
+
+    func takesMouse(_ kind: UInt32, _ p: CGPoint, button: UInt32, clicks: UInt32 = 1, modifiers: UInt32 = 0) -> Bool {
+        if paneTakesMouse(kind, p, button: button, clicks: clicks, modifiers: modifiers) { return true }
         guard kind < 3 else { return false }
         if kind == 1, window.focusTarget is PlacedPane { window.makeFirstResponder(nil) }
         let kinds: [LoomEventKind] = button == 1 && kind > 0 ? [.moved, .secondaryDown, .secondaryUp] : [.moved, .primaryDown, .primaryUp]
@@ -480,7 +523,8 @@ final class DesktopStage {
 final class DesktopStage {
     func arrange(in _: CGSize, scale _: Double, time _: Double) {}
     func takesKey(_: String, modifiers _: UInt32) -> Bool { false }
-    func takesMouse(_: UInt32, _: CGPoint, button _: UInt32) -> Bool { false }
+    func takesMouse(_: UInt32, _: CGPoint, button _: UInt32, clicks _: UInt32, modifiers _: UInt32) -> Bool { false }
+    func scrollsPane(at _: CGPoint, dx _: Double, dy _: Double, modifiers _: UInt32) -> Bool { false }
     func takesScroll(_: CGPoint, dx _: Double, dy _: Double) -> Bool { false }
     func endScroll(_: LoomEventPhase) -> Bool { false }
 }

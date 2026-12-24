@@ -375,6 +375,10 @@ bool loom_host_send_key_up(const char *_Nonnull text);
 void loom_host_access(void (*_Nonnull perform)(uint64_t id, uint32_t part, uint32_t action, double value, const char *_Nonnull text));
 bool loom_access_active(void);
 uint32_t loom_access_frame(void);
+bool loom_access_screen_reader(void);
+#ifdef __APPLE__
+void loom_screen_reader_changed(bool running);
+#endif
 void loom_access_node(uint64_t id, uint32_t part, LoomAccessNode node, const char *_Nonnull label, const char *_Nonnull value, const char *_Nonnull help);
 void loom_access_action(const char *_Nonnull name);
 void loom_access_run(LoomAccessRun run);
@@ -664,6 +668,12 @@ static inline bool loom_write_bytes(uint32_t kind, const uint8_t *_Nonnull data,
 }
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
+bool loom_webkit_start(const char *_Nonnull path, void (*_Nonnull event)(uint32_t kind, uint32_t page, const char *_Nonnull text));
+bool loom_webkit_send(const char *_Nonnull command);
+void loom_webkit_open(uint32_t page);
+void loom_webkit_close(uint32_t page);
+bool loom_webkit_show(uint32_t page, uint32_t image);
+void loom_webkit_focus(uint32_t page, void (*_Nullable typed)(uint32_t page, uint32_t flags, const char *_Nonnull name, const char *_Nonnull text));
 typedef struct { double value; bool known; } LoomReading;
 typedef struct {
     double latitude, longitude, accuracy;

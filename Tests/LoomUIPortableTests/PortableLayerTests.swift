@@ -61,6 +61,32 @@ final class PortableLayerTests: XCTestCase {
         XCTAssertEqual(SimpleLayer(layer: layer).frame, layer.frame)
     }
 
+    func testASlotHoldsTheLayersOfAnotherDocument() throws {
+        let host = LoomLayerHost(document: try LoomCompiler.compile("Rect()"), trust: .app)
+        let content = LoomLayerHostSlot(plane: .content, name: "row"), front = LoomLayerHostSlot(plane: .foreground, name: "row")
+        var changes = 0
+        content.onChange = { changes += 1 }
+        content.host = host
+        front.host = host
+        content.hostFrame = CGRect(x: 4, y: 6, width: 30, height: 10)
+        content.resize(to: CGSize(width: 60, height: 20), curve: nil)
+        XCTAssertTrue(host.layer.superlayer === content.layer)
+        XCTAssertTrue(host.foreground.superlayer === front.layer)
+        XCTAssertEqual(host.layer.frame, CGRect(x: 4, y: 6, width: 30, height: 10))
+        XCTAssertNil(content.hostPoint(CGPoint(x: 6, y: 7)))
+        let page = SimpleLayer()
+        page.addSublayer(content.layer)
+        XCTAssertEqual(content.hostPoint(CGPoint(x: 6, y: 7)), CGPoint(x: 2, y: 1))
+        content.probe = "at"
+        XCTAssertFalse(content.takesPointer(at: CGPoint(x: 6, y: 7)))
+        XCTAssertEqual(changes, 1)
+        content.host = nil
+        XCTAssertNil(host.layer.superlayer)
+        front.host = nil
+        XCTAssertNil(host.foreground.superlayer)
+        XCTAssertNil(host.foregroundSlot)
+    }
+
     func testPicturesKeepTheirShape() {
         let bounds = CGSize(width: 40, height: 20), picture = CGSize(width: 10, height: 10)
         XCTAssertEqual(LoomLayerGravity.resize.frame(of: picture, in: bounds), CGRect(x: 0, y: 0, width: 40, height: 20))

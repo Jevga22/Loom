@@ -36,8 +36,13 @@ const MAX_FRAMES: usize = 600;
 const SECOND: u64 = 1_000_000;
 const MAX_DURATION: u64 = 300 * SECOND;
 
-fn read_bounded(mut input: impl Read, limit: usize) -> Option<Vec<u8>> {
+fn read_bounded(input: impl Read, limit: usize) -> Option<Vec<u8>> {
+    read_bounded_with_hint(input, limit, 0)
+}
+
+fn read_bounded_with_hint(mut input: impl Read, limit: usize, hint: usize) -> Option<Vec<u8>> {
     let mut data = Vec::new();
+    data.try_reserve_exact(hint.min(limit)).ok()?;
     input
         .by_ref()
         .take(limit as u64)
@@ -357,7 +362,8 @@ pub fn loom_media_open_path(utf8: slice::Ref<'_, u8>) -> u64 {
         if !meta.is_file() || meta.len() > MAX_INPUT as u64 {
             return None;
         }
-        Media::open(&read_bounded(file, MAX_INPUT)?)
+        let data = read_bounded_with_hint(file, MAX_INPUT, meta.len() as usize)?;
+        Media::open(&data)
     })
 }
 

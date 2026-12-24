@@ -1,4 +1,6 @@
 use super::{access, drag_out, drops, field, glass, glide::{Glide, Momentum}, held_keys, media, panes, place, shield, stage, surface, text};
+#[cfg(target_os = "linux")]
+use super::webkit;
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
@@ -501,6 +503,11 @@ impl Render for Screen {
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 panes::enter(window);
                 GLIDE.with_borrow_mut(Glide::stop);
+                #[cfg(target_os = "linux")]
+                if webkit::takes(&event.keystroke, true, event.is_held, cx) {
+                    cx.stop_propagation();
+                    return settle(window, cx);
+                }
                 let (key, modifiers) = canonical(&event.keystroke);
                 let is_character = event.prefer_character_input;
                 if !is_character && key == "v" && letter_shortcut(modifiers) {
@@ -522,6 +529,8 @@ impl Render for Screen {
                 if held_keys::release(&event.keystroke.key) {
                     settle(window, cx);
                 }
+                #[cfg(target_os = "linux")]
+                webkit::takes(&event.keystroke, false, false, cx);
             }))
             .child(
                 access::Described(field::track(div().size_full()).child(
@@ -937,12 +946,19 @@ pub fn loom_host_run(
                     if signalled {
                         attend();
                     }
+                    let switched = signalled && super::screen_reader::changed();
                     cx.update(|cx| {
                         panes::close_asked(cx);
                         open_asked(cx);
                         for handle in panes::windows() {
                             let _ = handle.update(cx, |_, window, cx| {
                                 panes::enter(window);
+                                if switched {
+                                    if !super::screen_reader::is_running() {
+                                        access::withdraw(window, cx);
+                                    }
+                                    window.refresh();
+                                }
                                 if signalled {
                                     settle(window, cx);
                                 } else if surface::request_redraw() {
