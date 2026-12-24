@@ -609,6 +609,17 @@ static inline uint32_t loom_movie_add_sound(uint32_t id, const uint8_t *_Nonnull
 static inline bool loom_movie_still(const uint8_t *_Nonnull planes, size_t count, LoomMovieFormat format, uint8_t *_Nonnull rgba, size_t length) {
     return count > 0 && length > 0 && loom_movie_pixels((LoomVideoPixels){planes, count}, format, (LoomMaskBuffer){rgba, length});
 }
+bool loom_film_open(uint32_t id, const char *_Nonnull path, void (*_Nonnull picture)(uint32_t id, uint32_t width, uint32_t height), void (*_Nonnull event)(uint32_t id, uint32_t kind, int64_t value));
+void loom_film_play(uint32_t id);
+void loom_film_pause(uint32_t id);
+void loom_film_seek(uint32_t id, int64_t time);
+void loom_film_volume(uint32_t id, float volume);
+int64_t loom_film_time(uint32_t id);
+bool loom_film_read(uint32_t id, LoomMaskBuffer planes);
+void loom_film_close(uint32_t id);
+static inline bool loom_film_copy(uint32_t id, uint8_t *_Nonnull planes, size_t length) {
+    return length > 0 && loom_film_read(id, (LoomMaskBuffer){planes, length});
+}
 static inline void loom_video_pixels(uint32_t id, const uint8_t *_Nonnull data, size_t length, int64_t time, int64_t duration) {
     if (length > 0) { loom_video_frame(id, (LoomVideoPixels){data, length}, time, duration); }
 }
