@@ -1,3 +1,5 @@
+pub mod soft;
+
 use gpui::{
     BackdropEffect, Bounds, Corners, EffectBinding, EffectBlend, EffectImage, EffectShader,
     EffectStep, EffectTarget, Hsla, Pixels, Rgba, ScaledPixels, Window,

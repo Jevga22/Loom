@@ -1,6 +1,5 @@
 use super::super::{
     blend::{Blend, Pattern},
-    glass::loom_glass_supported,
     stage::{self, corners, rect},
 };
 use super::{Media, Pixmap, STORE, swap_red_blue};
@@ -65,7 +64,7 @@ pub fn loom_pattern_paint(
     d: f32,
     opacity: f32,
 ) -> bool {
-    let Some(blend) = Blend::new(mode, linear).filter(|_| loom_glass_supported() && tw > 0. && th > 0.) else { return false };
+    let Some(blend) = Blend::new(mode, linear).filter(|_| tw > 0. && th > 0.) else { return false };
     let picture = STORE.with_borrow_mut(|s| {
         let index = id.wrapping_sub(1);
         let media = s.items.get_mut(index as usize)?;
@@ -91,8 +90,7 @@ pub fn loom_pattern_paint(
         columns: columns.clamp(1, MAX_COLUMNS),
         opacity: if opacity.is_finite() { opacity.clamp(0., 1.) } else { 0. },
         picture,
-    });
-    true
+    })
 }
 
 #[cfg(test)]

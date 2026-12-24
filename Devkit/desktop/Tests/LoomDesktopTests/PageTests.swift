@@ -20,6 +20,9 @@ final class PageTests: XCTestCase {
         Desktop.retitle = { self.titles.append($0) }
         addTeardownBlock { Desktop.retitle = retitle }
         LoomStandardLibrary.reduceMotionOverride = false
+        let lift = Screen.reportsLift
+        Screen.reportsLift = true
+        addTeardownBlock { Screen.reportsLift = lift }
         try write("page", """
         title "Chats"
         state clicks = 0

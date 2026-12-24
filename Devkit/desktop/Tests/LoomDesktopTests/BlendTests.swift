@@ -30,7 +30,6 @@ final class BlendTests: XCTestCase {
     }
 
     func testUnsupportedBlendSkipsTheCanvasCaptureBody() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let root = try XCTUnwrap(LoomRuntime(document: LoomCompiler.compile("Rect()")).root)
         let blend = try XCTUnwrap(Blend("multiply"))
         let size = CGSize(width: 40, height: 40)
@@ -54,7 +53,6 @@ final class BlendTests: XCTestCase {
     }
 
     func testNestedBlendPaintsThePlacedAndClippedContentOnceWithOrWithoutCapture() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let size = CGSize(width: 60, height: 40)
 
         func paint(blend: String, opacity: Double, clip: String = ".clip()", x: Int = 5, captureBlend: Bool = false) throws -> Data {
@@ -107,7 +105,6 @@ final class BlendTests: XCTestCase {
     }
 
     func testAViewIsMixedWithWhatIsBehindIt() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let half = "Rect().fill(\"#ff0000\").frame(width: 30, height: 20)"
         let expected = try shot(over("#0000ff", "Rect().fill(\"#ff00ff\").frame(width: 30, height: 20)"))
         XCTAssertEqual(try shot(over("#0000ff", half + ".blend(\"plusL\")")), expected)
@@ -117,7 +114,6 @@ final class BlendTests: XCTestCase {
     }
 
     func testAViewIsMixedWithItsContent() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let views = ["Text(\"Mix\").font(20).color(\"#ff0000\")", "Path(\"M0 0 L30 0 L15 20 Z\").fill(\"#ff0000\").frame(width: 30, height: 20)",
                      "ZStack { Circle().fill(\"#ff0000\").frame(width: 20, height: 20) }.frame(width: 30, height: 20)"]
         for view in views {
@@ -129,7 +125,6 @@ final class BlendTests: XCTestCase {
     }
 
     func testAViewMixesItsFillAndItsBlendedChildrenTogether() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let child = "Rect().fill(\"#00ff00\").frame(width: 10, height: 10) Circle().fill(\"#00ff00\").frame(width: 4, height: 4).blend(\"multiply\")"
         let mixed = "ZStack { \(child) }.frame(width: 30, height: 20).background(\"#ff0000\").blend(\"plusL\")"
         let plain = "ZStack { Rect().fill(\"#00ffff\").frame(width: 10, height: 10) }.frame(width: 30, height: 20).background(\"#ff00ff\")"
@@ -137,7 +132,6 @@ final class BlendTests: XCTestCase {
     }
 
     func testNestedBlendsWithoutFillsReadTheNearestBackdrop() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let nested = """
         ZStack {
             Rect().fill("#ffff00").frame(width: 30, height: 20)
@@ -156,8 +150,14 @@ final class BlendTests: XCTestCase {
         XCTAssertEqual(try shot(over("#0000ff", nested)), try shot(over("#0000ff", flat)))
     }
 
+    private func assertSameClip(_ picture: Data, _ expected: Data, _ message: String) throws {
+        guard !loom_glass_supported() else { return XCTAssertEqual(picture, expected, message) }
+        let (picture, expected) = (try XCTUnwrap(TestPNG.decode(picture)).rgba, try XCTUnwrap(TestPNG.decode(expected)).rgba)
+        XCTAssertEqual(picture.count, expected.count, message)
+        XCTAssertLessThanOrEqual(zip(picture, expected).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }, 20, message)
+    }
+
     func testRoundedClipsApplyOnceInsideAndAroundABlend() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let layers = """
         ZStack {
             Rect().fill("#ff0000").frame(width: 60, height: 40)
@@ -171,25 +171,23 @@ final class BlendTests: XCTestCase {
         for scale in [1, 2] {
             let expected = try shot(over("#0000ff", flat), scale: scale)
             for view in [inside, outside] {
-                XCTAssertEqual(try shot(over("#0000ff", view), scale: scale), expected, "\(scale)× \(view)")
+                try assertSameClip(try shot(over("#0000ff", view), scale: scale), expected, "\(scale)× \(view)")
             }
         }
     }
 
     func testAViewAndItsBlendedSiblingShareTheRoundedClip() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let red = "Rect().fill(\"#ff0000\").frame(width: 60, height: 40)"
         let neutral = "ZStack { Rect().fill(\"#000000\").frame(width: 60, height: 40) }.frame(width: 60, height: 40).blend(\"plusL\")"
         for scale in [1, 2] {
             func clipped(_ sibling: String) throws -> Data {
                 try shot(over("#0000ff", "ZStack { \(red) \(sibling) }.frame(width: 30, height: 20).cornerRadius(10).clip()"), scale: scale)
             }
-            XCTAssertEqual(try clipped(neutral), try clipped(""))
+            try assertSameClip(try clipped(neutral), try clipped(""), "\(scale)×")
         }
     }
 
     func testOpacityOnAParentIsolatesBothBoxAndViewBlends() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let rect = "Rect().fill(\"#ff0000\").frame(width: 60, height: 40)"
         func wrapped(_ view: String) -> String { "ZStack { \(view) }.frame(width: 60, height: 40)" }
         for source in [rect, wrapped(rect)] {
@@ -220,7 +218,6 @@ final class BlendTests: XCTestCase {
     }
 
     func testAMixedViewIsCutByTheCornersOfItsParent() throws {
-        try XCTSkipUnless(loom_glass_supported())
         func rows(_ heights: [Int], _ blend: String) -> String {
             let rows = heights.map { "Rect().fill(\"#ff0000\").frame(width: 40, height: \($0))\(blend)" }.joined(separator: "\n")
             return over("#0000ff", "VStack(spacing: 0) { \(rows) }.frame(width: 40, height: 30).cornerRadius(15).clip()")
@@ -232,7 +229,6 @@ final class BlendTests: XCTestCase {
     }
 
     func testOpacityPreservesWhichBoxGradientsCanBlend() throws {
-        try XCTSkipUnless(loom_glass_supported())
         for kind in ["linear", "radial", "conic"] {
             let box = "Rect().gradient(type: \"\(kind)\", colors: [\"#ff0000\", \"#ff1100\"]).frame(width: 60, height: 40)"
             for opacity in [1.0, 0.99] {
@@ -250,7 +246,6 @@ final class BlendTests: XCTestCase {
     }
 
     func testAGradientIsMixed() throws {
-        try XCTSkipUnless(loom_glass_supported())
         let gradient = "Rect().frame(width: 60, height: 40).gradient(colors: [\"#000000\", \"#ff0000\"], angle: 90)"
         let mixed = try shot(over("#0000ff", gradient + ".blend(\"plusL\")"))
         XCTAssertNotEqual(mixed, try shot(over("#0000ff", gradient)))

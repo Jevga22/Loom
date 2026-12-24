@@ -32,7 +32,7 @@ fn sign_turn(key: &mut Vec<u32>, [width, height]: [u32; 2], t: Transform) {
     key.extend([t.sx, t.kx, t.ky, t.sy, t.tx, t.ty].map(f32::to_bits));
 }
 
-fn picture(s: &mut Stage, group: &Group, place: Bounds<Pixels>, turn: Option<Transform>, clips: &[RoundedArea]) -> Option<Arc<RenderImage>> {
+pub(super) fn picture(s: &mut Stage, group: &Group, place: Bounds<Pixels>, turn: Option<Transform>, clips: &[RoundedArea]) -> Option<Arc<RenderImage>> {
     let (scale, [left, top, ..]) = (s.scale, edges(&place));
     let [width, height] = output_size(&place, scale);
     let size = if turn.is_some() { group.size(scale) } else { [width, height] };
@@ -111,7 +111,7 @@ fn picture(s: &mut Stage, group: &Group, place: Bounds<Pixels>, turn: Option<Tra
     image
 }
 
-fn is_drawable(area: &Bounds<Pixels>, scale: f32) -> bool {
+pub(super) fn is_drawable(area: &Bounds<Pixels>, scale: f32) -> bool {
     let [w, h] = [area.size.width, area.size.height].map(|side| f32::from(side) * scale);
     w.max(h) <= MAX_TURNED_SIDE && w * h <= STILL_AREA
 }

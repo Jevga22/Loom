@@ -1,7 +1,10 @@
+mod below;
 mod flat;
 mod lens;
 mod stretch;
 
+pub(super) use below::{mix_below, paint_below};
+pub(in crate::desktop) use below::{Look, Place, Texels};
 pub(super) use flat::{cut_corners, flatten};
 use super::{Group as Layer, Fill, PathStyleKey, Shape, Step, Stop, corners, layer, loom_glass_supported, media, rect, stage};
 use crate::desktop::{
@@ -71,6 +74,7 @@ enum Part {
 struct Pictures {
     flat: Vec<Arc<RenderImage>>,
     turned: Vec<Rc<Turned>>,
+    textures: Vec<Rc<EffectImage>>,
 }
 
 struct Held<T> {
@@ -124,6 +128,8 @@ pub(super) struct Layers {
     fill_pixels: usize,
     flat_pixels: usize,
     turns: [bool; 2],
+    read_areas: [Vec<Bounds<Pixels>>; 2],
+    mixed: Option<usize>,
     scratch_key: Vec<u32>,
 }
 
@@ -148,6 +154,22 @@ impl Layers {
         !self.open.is_empty()
     }
 
+    pub(super) fn mix(&mut self, item: usize) {
+        self.mixed = Some(item);
+    }
+
+    pub(super) fn mixes(&self, start: usize) -> bool {
+        self.mixed.is_some_and(|item| item >= start)
+    }
+
+    pub(super) fn asks_again(&mut self) -> bool {
+        std::mem::take(&mut self.is_moving)
+    }
+
+    pub(super) fn reads(&self, area: &Bounds<Pixels>) -> bool {
+        self.read_areas.iter().flatten().any(|read| read.intersects(area))
+    }
+
     pub(super) fn shift(&mut self, start: usize) {
         let first = self.drawn.partition_point(|drawn| drawn.item < start);
         for drawn in &mut self.drawn[first..] {
@@ -158,6 +180,7 @@ impl Layers {
     pub(super) fn forget(&mut self, start: usize) {
         let keep = self.drawn.partition_point(|drawn| drawn.item < start);
         self.drawn.truncate(keep);
+        self.mixed = self.mixed.filter(|item| *item < start);
     }
 
     fn moves(&self, key: &[u32], sigma: f32) -> bool {
@@ -171,6 +194,9 @@ impl Layers {
         self.fill_pixels = 0;
         self.flat_pixels = 0;
         self.turns = [false, self.turns[0]];
+        self.read_areas.swap(0, 1);
+        self.read_areas[0].clear();
+        self.mixed = None;
         self.drawn.clear();
         self.clips.clear();
     }
@@ -296,6 +322,8 @@ impl Ink {
 
 struct Group {
     fit_pixels: bool,
+    lacks_steps: bool,
+    is_partial: bool,
     parts: Vec<(Bounds<Pixels>, Part)>,
     bounds: Bounds<Pixels>,
 }
@@ -310,7 +338,11 @@ impl Group {
     }
 
     fn gather_within(area: &Bounds<Pixels>, items: &[super::Item], start: usize, stops: &[Stop], drawn: &[Drawn]) -> Option<Self> {
-        let mut group = Self { fit_pixels: false, parts: Vec::new(), bounds: Bounds::default() };
+        Self::gather_known(area, items, start, stops, drawn).filter(|group| !group.lacks_steps && !group.is_partial)
+    }
+
+    fn gather_known(area: &Bounds<Pixels>, items: &[super::Item], start: usize, stops: &[Stop], drawn: &[Drawn]) -> Option<Self> {
+        let mut group = Self { fit_pixels: false, lacks_steps: false, is_partial: false, parts: Vec::new(), bounds: Bounds::default() };
         let mut cursor: Option<usize> = None;
         for (index, item) in items.iter().enumerate() {
             let is_seen = item.clip.intersects(area) && layer::drawn(item).is_none_or(|drawn| drawn.intersects(area));
@@ -335,7 +367,8 @@ impl Group {
                         at += 1;
                     }
                     if drawn.get(at).is_none_or(|d| d.item != target) {
-                        return None;
+                        group.lacks_steps = true;
+                        continue;
                     }
                     cursor = Some(at + 1);
                     group.add(item.clip, outline.area, Part::Path(at, outline.bounds, Ink::new(*fill, stops)));
@@ -371,8 +404,7 @@ impl Group {
                     group.add(item.clip, draw.bounds.intersect(&draw.image), Part::Picture(draw.bounds, draw.image, draw.radii, draw.opacity, draw.data.clone()));
                 }
                 Shape::Turned(turned) => group.add(item.clip, turned.bounds(), Part::Turned(Rc::clone(turned))),
-                Shape::Masked(..) | Shape::Shadow(..) | Shape::Glass(_) | Shape::Blend(..) | Shape::Pattern(_) | Shape::Backdrop(_) => return None,
-                Shape::Group(Layer::Mix(..), _) => return None,
+                Shape::Masked(..) | Shape::Shadow(..) | Shape::Glass(_) | Shape::Blend(..) | Shape::Pattern(_) | Shape::Backdrop(_) | Shape::Group(Layer::Mix(..), _) => group.is_partial = true,
                 Shape::Group(layer, bounds) => group.parts.push((item.clip, Part::Layer(*layer, *bounds))),
             }
             if group.parts.len() > MAX_PARTS {
