@@ -49,6 +49,7 @@ pub struct LoomMovieFormat {
     height: u32,
     turn: u32,
     sound_rate: u32,
+    bit_rate: u32,
     bt601: bool,
     full_range: bool,
 }
@@ -105,6 +106,9 @@ impl LoomMovieFormat {
     }
 
     fn bit_rate(self) -> u32 {
+        if self.bit_rate > 0 {
+            return self.bit_rate.clamp(100_000, 50_000_000);
+        }
         (self.width * self.height / 20 * 3).saturating_mul(RATE).clamp(500_000, 12_000_000)
     }
 
@@ -401,6 +405,8 @@ pub fn loom_movie_cancel(id: u32) {
         let _ = waiting.deferral.Complete();
     }
 }
+
+mod join;
 
 #[cfg(test)]
 mod tests;

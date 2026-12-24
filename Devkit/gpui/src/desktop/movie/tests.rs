@@ -1,3 +1,5 @@
+mod join;
+
 use super::*;
 use safer_ffi::char_p;
 use std::{
@@ -44,7 +46,7 @@ fn has_encoder() -> bool {
 }
 
 const PLAIN: LoomMovieFormat =
-    LoomMovieFormat { width: 320, height: 240, turn: 0, sound_rate: 0, bt601: false, full_range: false };
+    LoomMovieFormat { width: 320, height: 240, turn: 0, sound_rate: 0, bit_rate: 0, bt601: false, full_range: false };
 
 struct Take {
     id: u32,
