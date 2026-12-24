@@ -1,3 +1,5 @@
+mod cut;
+
 use loom_win32_shell::hello::ensure_apartment;
 use safer_ffi::prelude::*;
 use std::{
