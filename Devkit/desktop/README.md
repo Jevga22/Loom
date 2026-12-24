@@ -250,7 +250,7 @@ exit(try program.run(window, title: "App") ? 0 : 1)
 
 It takes the options `--shot`, `--click`, `--key`, `--wait` and the others that act on a window, and refuses a screen file.
 
-Every `LoomView` is a LoomDesktop screen, so it draws and takes input like a document opened on its own. Escape and a horizontal trackpad swipe go back. Names handled by `LoomView.images` use that source for drawing and measurement, even while a picture is pending. Other names use `theme.images` and then `theme.icons`, as on macOS. Native controls that are not Loom views are not drawn yet.
+Every `LoomView` is a LoomDesktop screen, so it draws and takes input like a document opened on its own. Escape and a horizontal trackpad swipe go back. A pinch that no `onMagnify` takes goes to `LoomView.onHostMagnify`, and from there to the views around it. Names handled by `LoomView.images` use that source for drawing and measurement, even while a picture is pending. Other names use `theme.images` and then `theme.icons`, as on macOS. Native controls that are not Loom views are not drawn yet.
 
 ## Backdrops
 
@@ -373,6 +373,8 @@ python3 Tests/selection/check.py dist/LoomDesktop
 ./LoomDesktop --bench chat-fling-live --frames 240 --json out.json
 ```
 
+`--size 1280x720` plays the scene in a window no larger than that. The clicks and the pointer move along. `stages` in the result says what every frame spent on the main thread, in processor time (`cpuMs`) and in time on the clock (`wallMs`), in the order of `names`. A stage inside another one takes only its own time. `frame` is what the host does around the document, `idle` everything else, for now also GPUI and its renderer, and `bench` the pictures that the bench makes itself. `switches` times `switchMs` is what the measuring cost. `graphics` names the graphics card and its driver.
+
 On Linux, check that the grid paints a resized photo. The command exits with status 0 at the first image paint or 1 if the scene finishes without one. Run it from the packaged directory. Leave out the debugger for timing.
 
 ```sh
@@ -485,7 +487,7 @@ LoomDesktop also installs the Windows monitors as `Platform.current.screens`. Th
 
 ## Windows file panels
 
-LoomDesktop installs the native open and save dialogs as `Platform.current.filePanels`. Each dialog runs on its own thread, so the window keeps drawing, and the result arrives on the main thread. A sheet is modal if its window is a `WindowsParentWindow`, and fails if that window is gone or belongs to another process. Other dialogs have no owner and leave the window usable. `cancel()` also closes a question on top of the dialog, such as the one about replacing a file. A `%` in the suggested name becomes `_`, because Windows expands variables such as `%TEMP%` there.
+LoomDesktop installs the native open and save dialogs as `Platform.current.filePanels`. Each dialog runs on its own thread, so the window keeps drawing, and the result arrives on the main thread. A sheet is modal if its window is a `WindowsParentWindow`, and fails if that window is gone or belongs to another process. Other dialogs have no owner and leave the window usable. `cancel()` also closes a question on top of the dialog, such as the one about replacing a file. A variable in the suggested name, such as `%TEMP%`, becomes `_TEMP_`, because Windows would put its value there. Any other `%` stays.
 
 Set `LOOM_DIALOG_SMOKE=1` to run `FileDialogTests` against real dialogs. They open and close by themselves on an unlocked desktop, so leave it alone until the tests finish.
 
@@ -581,9 +583,15 @@ Run `/usr/bin/python3 Tests/session/linux.py swift test --filter SessionTests` i
 
 `LOOM_SOUND_SMOKE=1` makes `swift test --filter SoundTests` play the beep and `Glass` on the default audio device. It needs `ffmpeg` and the theme.
 
+## Linux video files
+
+`Platform.current.makeVideoEncoder` writes an MP4 with the `ffmpeg` program, H.264 through libx264 or libopenh264 and HEVC through libx265. The host writes two black pictures to a temporary file first. The encoder is `nil` if that takes more than 10 seconds or fails, because `ffmpeg` or the encoder is missing or doesn't take the size, or because `ffmpeg` is older than 6.1 and gives the last picture a wrong length. Width and height must be even.
+
+Each picture keeps the time that `next` gives it, also when the steps differ, and the last one stays until the time of `finished`. `next` is called on the queue of the caller, one picture ahead of the encoder, and the answer comes on the same queue once the file is closed. A cancelled or failed export ends `ffmpeg` and removes its file. A file that is already at the path stays as it is, and the export fails. The export also fails if `ffmpeg` takes nothing for 15 to 30 seconds or needs more than two minutes after the last picture. `swift test --filter VideoEncoderTests` needs `ffmpeg` with libx264 and libx265.
+
 ## Windows links, files and sleep
 
-`Platform.current.workspace` opens links and files with the program Windows has for them, shows files in Explorer and names the default browser. Links open only for `http`, `https`, `mailto` and `tel`. If no app is set for a link, Windows asks for one. A file that Windows can't open or that lies on a network share returns false. After a second without an answer from Windows the call returns true. `recycle` only moves files to the Recycle Bin. A file that is too big for it or lies on a network drive stays where it is and the call reports an error, while the other files of the same call still move. `willSleep` and `didWake` come from the power events of Windows. `willSleep` may arrive only after the computer is back on, but always before `didWake`. Locking the session and turning the display off are not reported. `WindowsPlatform.install(program:)` with the path of the program lets `becomeDefaultApplication(toOpenURLsWithScheme:)` register it for a link scheme. A packaged program is registered by its manifest instead.
+`Platform.current.workspace` opens links and files with the program Windows has for them, shows files in Explorer and names the default browser. Links open only for `http`, `https`, `mailto` and `tel`. If no app is set for a link, Windows asks for one. A file that Windows can't open or that lies on a network share returns false. After a second without an answer from Windows the call returns true. Showing files in Explorer does not wait for it, and if they are gone their folder opens. `recycle` only moves files to the Recycle Bin. A file that is too big for it or lies on a network drive stays where it is and the call reports an error, while the other files of the same call still move. `willSleep` and `didWake` come from the power events of Windows. `willSleep` may arrive only after the computer is back on, but always before `didWake`. Locking the session and turning the display off are not reported. `WindowsPlatform.install(program:)` with the path of the program lets `becomeDefaultApplication(toOpenURLsWithScheme:)` register it for a link scheme. A packaged program is registered by its manifest instead.
 
 `frontmostApplication` and `runningApplication(processIdentifier:)` find the program in front and a program by its process ID, with the name from its version information. `activate()` restores a minimized window and brings it to the front. Windows allows that only while LoomDesktop is in front itself. A program that has ended stays ended, even if its ID is used again. `bundleIdentifier` is the app user model ID of a packaged program or of the window in front. Other programs have none.
 
@@ -731,6 +739,8 @@ LoomDesktop also shows the current track to the desktop and receives media keys 
 ## Windows camera
 
 The desktop platform lists cameras through `WindowsCaptureDevices`. On start, a camera session resolves the selection to its original device link and opens a shared, video-only MediaCapture reader. The UI thread starts initialization. A worker waits for the result and reads CPU NV12 frames. Both desktop hosts deliver I420 planes, colour information, rotation and a monotonic timestamp to the session. Virtual cameras such as the one of OBS Studio are registered the old way, without such a link. For them the worker connects the camera's own DirectShow filter to a small sink, which keeps the newest NV12, I420, YV12 or YUY2 picture. Stopping a session drops its subscription even when called inside a frame callback.
+
+`Platform.current.makeStoryCamera` and `cameraVideoRecorder` take photos and record stories from these sessions, with the rules of `PortableStoryCamera` and `PortableCameraRecorder`. `HostMovieWriter` writes an MP4 with the H.264 and AAC encoders of Windows. Every frame keeps its time, its color matrix and its range, and a turned camera gives an upright film. Width and height must be even. While 128 MB of frames wait for the encoder, further ones are skipped. A cancelled or failed film leaves no file. `videoMessageMovies` records round video messages through the same writer, and `HostMovieJoin` joins and trims their parts. LoomDesktop has no microphone reader of its own: `WindowsPlatform.install(microphone:)` takes a `WindowsMicrophoneHost`, and films are silent without one. `CameraLayer` shows the live picture as the `previewLayer`.
 
 ## Windows video files
 

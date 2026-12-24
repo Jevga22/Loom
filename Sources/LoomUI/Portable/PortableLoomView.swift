@@ -18,6 +18,7 @@ public protocol LoomViewSurface: AnyObject {
     func dragFiles(_ paths: [String]) -> Bool
     var measuresMedia: LoomNativeControlMeasure? { get set }
     func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool
+    func magnify(_ event: LoomInputEvent, at point: CGPoint) -> Bool
     func shownShaderFrames(of element: Element) -> Int
     func snapshot(scale: CGFloat) -> LoomPixelImage?
     func picture(of element: Element, scale: CGFloat) -> LoomPixelImage?
@@ -93,6 +94,7 @@ public extension LoomViewSurface {
         set {}
     }
     func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool { false }
+    func magnify(_ event: LoomInputEvent, at point: CGPoint) -> Bool { false }
     func shownShaderFrames(of element: Element) -> Int { 0 }
     func snapshot(scale: CGFloat) -> LoomPixelImage? { nil }
     func picture(of element: Element, scale: CGFloat) -> LoomPixelImage? { nil }
@@ -279,8 +281,10 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public var onHostPrimaryPointer: ((LoomInputEvent, CGPoint) -> Bool)?
     public var onHostSecondaryPointer: ((LoomInputEvent, CGPoint) -> Bool)?
     public var onHostScrollWheel: ((LoomInputEvent) -> Bool)?
+    public var onHostMagnify: ((LoomInputEvent) -> Bool)?
     var interactionViews: [String: LoomHostView] = [:]
     var concealed: Set<String> = []
+    var backingHides = LoomBackingHides()
     let scrolling = LoomViewScrolling()
     var keyframeMirrors: [LoomKeyframeMirror] = []
     var plugins: [LoomViewPlugin] = []
@@ -411,6 +415,10 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         if !surface.scroll(event, at: convert(event.locationInWindow, from: nil)) { super.scrollWheel(with: event) }
     }
 
+    public override func magnify(with event: LoomInputEvent) {
+        if !surface.magnify(event, at: convert(event.locationInWindow, from: nil)), onHostMagnify?(event) != true { super.magnify(with: event) }
+    }
+
     public func performPresentationUpdate(_ changes: () -> Void) {
         guard !changesPresentation else { return changes() }
         changesPresentation = true
@@ -528,6 +536,9 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         retired.stopSources()
         retired.cancelPendingAwaits()
         retired.delegate = nil
+        #if os(Linux) || os(Windows)
+        (surface as? LoomDesktopGlassPressSurface)?.cancelExternalGlassPresses()
+        #endif
         surface = Self.surface(for: next, context: context, state: state, trust: trust)
         surface.report(to: self)
         retired.replacement = runtime
@@ -598,7 +609,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     public func element(withId id: String) -> Element? { element(id: id) }
 
-    public func rect(of element: Element) -> CGRect { hosted.frame(of: element) }
+    public func rect(of element: Element) -> CGRect { hosted.posedFrame(of: element) }
 
     public func takesClick(at point: CGPoint) -> Bool { hosted.takesClick(at: point) }
 
@@ -666,7 +677,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         updateIfPending()
         guard let element = element(id: id) else { return nil }
         if let target = slots?.focusTarget(of: element) { return target }
-        return LoomInputLookup.input(at: element).map { LoomViewInput($0, in: self) }
+        return LoomInputLookup.input(at: element).map(focusTarget)
     }
 
     private func mountSlots() {
@@ -719,6 +730,9 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     public override func viewWillMove(toWindow window: LoomViewWindow?) {
         super.viewWillMove(toWindow: window)
+        #if os(Linux) || os(Windows)
+        if self.window != nil, self.window !== window { (surface as? LoomDesktopGlassPressSurface)?.cancelExternalGlassPresses() }
+        #endif
         onWindowWillChange?(window)
     }
 
@@ -743,7 +757,21 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     }
 
     private func routedHit(_ point: CGPoint) -> LoomHostView? {
-        routeHit(at: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY), overflowing: { nil }, native: { super.hitTest(point) })
+        let local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+        return routeHit(at: local, overflowing: { nil }, native: { super.hitTest(point, accepting: acceptsNativeHit) })
+    }
+
+    private func acceptsNativeHit(_ child: LoomHostView, _ hit: LoomHostView) -> Bool {
+        guard let slots else { return true }
+        let policy = slots.hitPolicy(for: child)
+        if policy.passes(isHitItself: child === hit, isClipped: false) { return false }
+        if child === hit { return true }
+        var target = hit
+        while target !== self, let parent = target.superview, parent !== self {
+            if parent === child { return true }
+            target = parent
+        }
+        return policy == .view && !slots.hitPolicy(for: target).passes(isHitItself: target === hit, isClipped: false)
     }
 
     public func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) { onEmit?(name, args) }
@@ -751,6 +779,19 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 }
 
 final class LoomStillPoses: LoomHitPoseHost {
-    static func localPose(_ e: Element) -> LoomTransform3D? { nil }
+    static func isPosed(_ e: Element) -> Bool {
+        let s = e.style
+        return s.offsetX != 0 || s.offsetY != 0 || s.rotation != 0 || s.scale != 1 || s.scaleX != 1 || s.scaleY != 1
+    }
+
+    static func escapesFrame(_ e: Element) -> Bool { !e.kind.isScroll && !e.style.clip }
+
+    static func localPose(_ e: Element) -> LoomTransform3D? {
+        let s = e.style, angle = s.rotation * .pi / 180, x = s.scale * s.scaleX, y = s.scale * s.scaleY
+        var pose = LoomTransform3D.identity
+        (pose.m11, pose.m12, pose.m21, pose.m22) = (x * cos(angle), y * sin(angle), -x * sin(angle), y * cos(angle))
+        (pose.m41, pose.m42) = (s.offsetX, s.offsetY)
+        return pose
+    }
 }
 #endif

@@ -17,6 +17,7 @@ final class PortableLoomViewTests: XCTestCase {
         var inputCaptureHint: String?
         var textFieldInset: CGFloat = 8
         var events: [String] = []
+        var takesPinch = false
 
         init(_ request: LoomViewSurfaceRequest) {
             session = LoomLayoutSession(document: request.document, state: request.state, measurer: Measurer(), environment: request.environment,
@@ -28,6 +29,7 @@ final class PortableLoomViewTests: XCTestCase {
         func showInputCaptureHint() { events.append("hint") }
         func releasePointerLock() { events.append("release") }
         func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool { events.append("scroll \(Int(point.x)) \(Int(point.y))"); return true }
+        func magnify(_ event: LoomInputEvent, at point: CGPoint) -> Bool { events.append("magnify \(Int(point.x)) \(Int(point.y))"); return takesPinch }
         func snapshot(scale: CGFloat) -> LoomPixelImage? { LoomBitmap.image([UInt8](repeating: 0, count: Int(scale) * 4), width: Int(scale), height: 1, bytesPerRow: Int(scale) * 4, space: LoomRasterSpace.sRGB) }
     }
 
@@ -56,6 +58,15 @@ final class PortableLoomViewTests: XCTestCase {
     override func tearDown() { LoomView.makeSurface = nil }
 
     private func hit(_ x: CGFloat, _ y: CGFloat) -> LoomHostView? { window.root.hitTest(CGPoint(x: x + 10, y: y + 10)) }
+
+    func testAPinchReachesTheDocumentBeforeItsHost() {
+        view.onHostMagnify = { [unowned self] _ in surface.events.append("host"); return true }
+        for takes in [false, true] {
+            surface.takesPinch = takes
+            view.magnify(with: HostEvent(.magnify, in: window, at: CGPoint(x: 15, y: 30), phase: .began))
+        }
+        XCTAssertEqual(surface.events, ["magnify 5 20", "host", "magnify 5 20"])
+    }
 
     func testElementsAreFoundWhereTheyAreDrawn() throws {
         let button = try XCTUnwrap(view.element(id: "button")), field = try XCTUnwrap(view.element(id: "field"))
@@ -367,6 +378,37 @@ final class PortableLoomViewTests: XCTestCase {
         view.keepsLayoutOnResize = true
         view.frame.size = CGSize(width: 200, height: 40)
         XCTAssertEqual(view.runtime.value(of: "height"), .int(40))
+    }
+
+    func testTheFocusedInputIsTheOneTheViewAnswersWith() throws {
+        var changes = 0
+        window.onFocusChange = { _ in changes += 1 }
+        let first = try XCTUnwrap(view.firstTextInputResponder())
+        XCTAssertFalse(window.firstResponder === first)
+        XCTAssertTrue(window.makeFirstResponder(first))
+        XCTAssertTrue(window.firstResponder === view.firstTextInputResponder())
+        XCTAssertTrue(window.firstResponder === view.textInputResponder(id: "field"))
+        XCTAssertTrue(view.focusField(id: "field"))
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(surface.events, ["focus field"])
+    }
+
+    func testMovedAndScaledElementsAreFoundWhereTheyAreDrawn() throws {
+        let source = """
+        ZStack(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) { Rect().frame(width: 20, height: 10).offset(x: 30, y: 5).onTap { emit("moved") }.id("moved") }.offset(x: 4, y: 40).id("group")
+            Rect().frame(width: 20, height: 10).scale(2).id("scaled")
+            Rect().frame(width: 20, height: 10).rotation(90).id("turned")
+        }.frame(width: 100, height: 100)
+        """
+        let view = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(x: 0, y: 0, width: 100, height: 100), trust: .app)
+        func rect(_ id: String) throws -> CGRect { view.rect(of: try XCTUnwrap(view.element(id: id))) }
+        XCTAssertEqual(try rect("moved"), CGRect(x: 34, y: 45, width: 20, height: 10))
+        XCTAssertEqual(try rect("scaled"), CGRect(x: -10, y: -5, width: 40, height: 20))
+        XCTAssertTrue(try rect("turned").insetBy(dx: 0.01, dy: 0.01).contains(CGRect(x: 5.1, y: -4.9, width: 9.8, height: 19.8)))
+        XCTAssertEqual(try rect("turned").width, 10, accuracy: 0.001)
+        XCTAssertTrue(view.takesClick(at: CGPoint(x: 40, y: 50)))
+        XCTAssertFalse(view.takesClick(at: CGPoint(x: 5, y: 5)))
     }
 
     func testTheInsetOfTextFieldsReachesEverySurface() throws {
