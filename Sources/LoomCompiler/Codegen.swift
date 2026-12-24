@@ -3544,7 +3544,7 @@ struct Codegen {
             return (2...3).contains(count) ? nil : "textRuns takes a string, a list of marks with UTF-16 offset and length, and an optional base span record"
         case .bitAnd, .bitOr, .bitXor, .shiftLeft, .shiftRight, .wrapMul, .hash32:
             return count == 2 ? nil : "\(fn) takes two integers"
-        case .splitWhitespace, .codepoints, .fromCodepoints, .emojiStripSkinTone, .emojiNormalize:
+        case .splitWhitespace, .codepoints, .fromCodepoints, .emojiStripSkinTone, .emojiNormalize, .keyLabel:
             return count == 1 ? nil : "\(fn) takes one argument"
         case .emojiWithSkinTone:
             return count == 2 ? nil : "emojiWithSkinTone takes an emoji and a skin tone modifier"
