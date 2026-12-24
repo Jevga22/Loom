@@ -567,7 +567,7 @@ struct GLTFDocument {
         let t = texturesJSON[ti]
         if let s = J.index(t["source"]), s < imagesJSON.count { return s }
         let extensions = J.object(t["extensions"])
-        return ["EXT_texture_webp", "KHR_texture_basisu"].lazy.compactMap { J.index(J.object(extensions?[$0])?["source"]) }.first { $0 < imagesJSON.count }
+        return ["EXT_texture_webp", "KHR_texture_basisu", "MSFT_texture_dds"].lazy.compactMap { J.index(J.object(extensions?[$0])?["source"]) }.first { $0 < imagesJSON.count }
     }
 
     private func imageData(_ ii: Int) throws -> Data? {

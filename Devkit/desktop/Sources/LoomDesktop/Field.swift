@@ -123,16 +123,28 @@ final class Field {
     static func edge(_ e: Element) -> CGFloat { 10 }
     static func inset(_ e: Element) -> CGFloat { max(edge(e), e.style.logicalPadding.leading) }
 
+    static func prefix(_ e: Element) -> String { affix(e, e.style.prefix) }
+    static func suffix(_ e: Element) -> String { affix(e, e.style.suffix) }
+
+    private static func affix(_ e: Element, _ text: String) -> String {
+        guard e.kind == .textField, !e.style.secure else { return "" }
+        return multiline(e) ? text : LoomSingleLine.flattened(text)
+    }
+
     static func block(_ e: Element, _ type: Typesetter, width: CGFloat, text: String? = nil) -> TextBlock {
         let s = e.style
         var shown = text ?? s.text
         if s.secure { shown = String(repeating: "•", count: shown.count) }
-        let ink = shown.isEmpty ? type.palette.ink(s.tint, "secondary") : type.palette.ink(e.effectiveForeground, "text")
-        let label = shown.isEmpty ? TokenList.hint(e) : shown
+        shown = prefix(e) + shown
+        let suffix = shown.isEmpty ? "" : suffix(e), hint = type.palette.ink(s.tint, "secondary")
+        let ink = shown.isEmpty ? hint : type.palette.ink(e.effectiveForeground, "text")
+        let label = shown.isEmpty ? TokenList.hint(e) : shown, face = TokenList.face(e, type.palette)
         let wraps = wraps(e, empty: shown.isEmpty)
         let limit = !wraps ? 1 : !shown.isEmpty ? 0 : wrapsPlaceholder(e) ? s.placeholderLines : s.lineLimit
-        return type.block(Typesetter.Key(spans: [Span(text: label.isEmpty ? "\u{200b}" : label, face: TokenList.face(e, type.palette), ink: ink)],
-                                         width: wraps ? Double(max(1, width)) : .infinity, limit: limit, truncation: wraps ? .end : .clip, editing: multiline(e) && !shown.isEmpty))
+        var spans = [Span(text: label.isEmpty ? "\u{200b}" : label, face: face, ink: ink)]
+        if !suffix.isEmpty { spans.append(Span(text: suffix, face: face, ink: hint)) }
+        return type.block(Typesetter.Key(spans: spans, width: wraps ? Double(max(1, width)) : .infinity, limit: limit, truncation: wraps ? .end : .clip,
+                                         editing: multiline(e) && !shown.isEmpty))
     }
 
     var edit: LoomTextEdit {
@@ -220,11 +232,15 @@ struct FieldLayout {
     private let secure: Bool
     private let wraps: Bool
     private let mirrored: Bool
+    private let prefix: Int
+    private let hasSuffix: Bool
 
     init(_ e: Element, _ type: Typesetter, field: Field?, texts: FieldTexts) {
         let inset = Field.inset(e), edge = Field.edge(e), multiline = Field.multiline(e)
         edit = field?.edit ?? LoomTextEdit(texts.text(e))
-        let wrapped = Field.wraps(e, empty: edit.text.isEmpty)
+        prefix = Field.prefix(e).utf8.count
+        hasSuffix = !Field.suffix(e).isEmpty
+        let wrapped = Field.wraps(e, empty: edit.text.isEmpty && prefix == 0)
         let plain = CGRect(x: e.rightToLeft ? edge : inset, y: 0, width: max(0, e.frame.width - edge - inset), height: e.frame.height)
         mirrored = e.rightToLeft && !multiline && (e.kind == .searchField || e.kind == .tokenField || e.style.textAlign == .end)
         block = Field.block(e, type, width: plain.width, text: edit.text)
@@ -242,7 +258,11 @@ struct FieldLayout {
 
     var sizes: [CGSize] { [area.size, CGSize(width: textWidth, height: Double(block.size.height))] }
 
-    private func byte(_ offset: Int) -> Int { secure ? edit.characters(before: offset) * 3 : edit.bytes(before: offset) }
+    private var showsHint: Bool { edit.text.isEmpty && prefix == 0 }
+
+    private func byte(_ offset: Int) -> Int { secure ? edit.characters(before: offset) * 3 : prefix + edit.bytes(before: offset) }
+
+    private func offset(byte: Int) -> Int { secure ? edit.offset(character: byte / 3) : edit.offset(byte: byte - prefix) }
 
     func lead(_ line: Int) -> Double { left + block.lead(line, width: Double(area.width), align: align) }
 
@@ -252,11 +272,19 @@ struct FieldLayout {
     }
 
     func caret(_ offset: Int) -> CGRect {
-        let byte = edit.text.isEmpty ? 0 : byte(offset)
+        let byte = byte(offset)
         let line = line(offset, byte)
         let baseline = block.baselines.indices.contains(line) ? block.baselines[line] : 0
-        let x = edit.text.isEmpty && (mirrored || align == .end) ? Double(area.maxX) - 1 : lead(line) + block.x(line, byte)
+        let x = showsHint && (mirrored || align == .end) ? Double(area.maxX) - 1 : lead(line) + block.x(line, byte)
         return CGRect(x: !wraps ? x : min(x, max(left, Double(area.maxX) - 1)), y: top + baseline - block.ascent, width: 1, height: block.ascent + block.descent)
+    }
+
+    func reach(_ offset: Int) -> ClosedRange<Double> {
+        let x = Double(caret(offset).minX) - left
+        let edge = offset == 0 && prefix > 0 ? 0 : offset == edit.length && hasSuffix ? block.end(0) : nil
+        guard !wraps, !showsHint, let edge else { return x...x }
+        let end = lead(0) - left + block.x(0, edge)
+        return abs(end - x) + 2 <= Double(area.width) ? min(x, end)...max(x, end) : x...x
     }
 
     func rects(_ range: Range<Int>) -> [CGRect] {
@@ -271,7 +299,7 @@ struct FieldLayout {
     private func spot(_ line: Int, x: Double) -> FieldSpot {
         guard !edit.text.isEmpty else { return FieldSpot(offset: 0, line: 0) }
         let byte = block.byte(line, x - lead(line))
-        return FieldSpot(offset: secure ? edit.offset(character: byte / 3) : edit.character(at: edit.offset(byte: byte)), line: line)
+        return FieldSpot(offset: secure ? offset(byte: byte) : edit.character(at: offset(byte: byte)), line: line)
     }
 
     func character(under p: CGPoint) -> Int {
@@ -288,9 +316,7 @@ struct FieldLayout {
     func edge(_ offset: Int, end: Bool) -> FieldSpot {
         guard block.lines > 1 else { return FieldSpot(offset: end ? edit.length : 0, line: 0) }
         let line = line(offset, byte(offset))
-        let boundary = end ? block.end(line) : block.start(line)
-        let position = secure ? edit.offset(character: boundary / 3) : edit.offset(byte: boundary)
-        return FieldSpot(offset: position, line: line)
+        return FieldSpot(offset: self.offset(byte: end ? block.end(line) : block.start(line)), line: line)
     }
 
     func step(_ offset: Int, lines: Int) -> FieldSpot {

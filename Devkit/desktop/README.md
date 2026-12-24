@@ -16,7 +16,9 @@ On Windows messages go to the terminal it is started from. A start from Explorer
 
 Video needs `ffmpeg` with libvpx beside the program or on PATH. The Windows package has it. Linux needs a Vulkan driver, Wayland or X11, fontconfig, libxkbcommon and the ALSA library (libasound).
 
-On Linux and Windows `.sound`, `.audio` and `audio.*` play through the default output device, with the built-in sounds only. On Windows they move along when another device becomes the default. A device that stops is opened again, and the sounds go on where they were. A sound on a body of a `Physics` container or on a node of the first `Scene3D` is heard from its place, in 3D by the camera, and a paused world or scene pauses the sound. Sound pauses while another screen is shown. Without a device the screen runs silently and tries again, at first after a second and later every eight seconds. `--shot` and `--bench` make no sound. On macOS LoomDesktop has no sound yet.
+On Linux and Windows `.sound`, `.audio` and `audio.*` play through the default output device: the built-in sounds and the document's own. On Windows they move along when another device becomes the default. A device that stops is opened again, and the sounds go on where they were. A sound on a body of a `Physics` container or on a node of the first `Scene3D` is heard from its place, in 3D by the camera, and a paused world or scene pauses the sound. Sound pauses while another screen is shown. Without a device the screen runs silently and tries again, at first after a second and later every eight seconds. `--shot` and `--bench` make no sound. On macOS LoomDesktop has no sound yet.
+
+`--sounds sounds.json` names the document's own sounds, such as `{"ding":"ding.wav"}` for `audio.play("ding")`. In an app they come from the package, from `LoomAudio.register` or from `LoomAudio.soundLoader`. File paths are relative to the manifest. Without the option LoomDesktop looks for `sounds/sounds.json` beside the screen and in the folders above it, like `media/media.json`. A file found this way may only name files in its folder. If it does more or isn't such a map, stderr says so and it isn't used. `--sounds folder` takes every sound file of a folder under its name with and without the extension, as in a plugin package. The files are decoded by [`LoomAudioPayload.decodeFile`](../../docs/audio.md), without `ffmpeg`, in the background from the start. A sound has one or two channels at 8 to 48 kHz. There can be up to 256 files of up to 32 MiB and ten minutes, and 128 MiB of decoded sound in all, which is almost six minutes of stereo at 48 kHz. A changed file is read again after a restart. A name without a file, and a file that can't be read, is reported once on stderr and stays silent. `builtin:` names always mean the built-in sounds.
 
 ## Modals and popovers
 
@@ -105,6 +107,8 @@ On macOS LoomDesktop has no physics yet.
 
 A rounded `clip()` cuts everything in the view. Boxes and pictures get the corners themselves. If a path, text, glass, a shadow or a radial gradient reaches into a corner, the renderer masks the whole view. Without effects only the rows with the corners are masked, in software.
 
+A `clip()` also cuts the view's own drawing or text. The cut follows the corner radius where LoomUI rounds the view. A slider, a divider, a toggle, a color picker, progress and charts keep square corners unless single corners are set, and so does the own drawing of a view with `.shadow(radius:)`.
+
 ## Blur
 
 `.blur(radius)` softens text, icons, shapes, paths, pictures and stacks. The host draws the view into a small bitmap, blurs it and keeps it while nothing in it changes. A view that contains an inner shadow, glass or a `.blend(...)` is drawn sharp. A changed radius follows `.animation(...)`.
@@ -123,7 +127,7 @@ All other particles use the emitter, as in LoomUI, also `.particles(engine: "spr
 
 ## 3D scenes
 
-`Scene3D` is drawn on the CPU on Linux and Windows, with four samples per pixel and the camera, light and fog formulas of the Metal renderer. `Mesh`, `Voxels`, `Model` and `Terrain` cast and receive [directional shadows](../../docs/loom3d.md#loomdesktop). Skinned models also cast contact shadows under ambient and point lights. Moving `cloudShadows` shade the sunlit parts of the scene and `mist` blends low surfaces toward the fog colour. The renderer skips `Particles3D`, tilt-shift and `Panel3D`. Shader materials draw as `lambert`, `idleFps` is ignored, and a picture is at most 2048 px on its longest side. Ordinary non-linear scenes support `vignette`: a corner-darkening multiply that preserves alpha and does not request frames at rest. A scene at rest asks for no frames, a removed or hidden one gives back its buffers, and a scene that takes long to draw runs at 30, 20, 10 or fewer frames a second.
+`Scene3D` is drawn on the CPU on Linux and Windows, with four samples per pixel and the camera, light and fog formulas of the Metal renderer. `Mesh`, `Voxels`, `Model` and `Terrain` cast and receive [directional shadows](../../docs/loom3d.md#loomdesktop). Skinned models also cast contact shadows under ambient and point lights. Moving `cloudShadows` shade the sunlit parts of the scene and `mist` blends low surfaces toward the fog colour. The renderer skips `Particles3D`, tilt-shift and `Panel3D(.layers)`. Shader materials draw as `lambert`, `idleFps` is ignored, and a picture is at most 2048 px on its longest side. Ordinary non-linear scenes support `vignette`: a corner-darkening multiply that preserves alpha and does not request frames at rest. A scene at rest asks for no frames, a removed or hidden one gives back its buffers, and a scene that takes long to draw runs at 30, 20, 10 or fewer frames a second.
 
 For `.ascii`, LoomDesktop renders a grid of cells with its monospaced font. See the [ASCII farm](../../Sources/LoomGalleryDemos/GalleryAscii.swift) for sky, water, grass and daylight controls. Font metrics and glyph coverage depend on the platform.
 
@@ -131,9 +135,11 @@ For `.ascii`, LoomDesktop renders a grid of cells with its monospaced font. See 
 
 For `Model("hero.glb")`, pass `--models models.json` with `{"hero.glb":"hero.tgm3"}`. The keys are exact model names. File paths are relative to the manifest. Each file contains a [LoomModelPayload](../../docs/3d-models.md#pipeline) prepared by the host's importer outside the renderer. The manifest can list up to 64 models with a combined budget of 128 MiB, counting the larger of each file and its decoded asset. Sibling screens share the manifest. A clip can send markers to `on animationEvent(name, id, clip)`. The last two parameters are optional.
 
+`Panel3D(.texture)` draws its views into a picture on a quad of the first scene. Meshes and panels hide each other, a clear part shows what is behind, and light, fog, shadows, `bevel` and `shade` work as in LoomUI. In an `.ascii` scene a panel is turned into glyphs with the meshes. A linear scene skips panels, as with Metal. The picture is drawn again when what it shows changes, for as long as the views in it move, and a panel at rest asks for no frames. Taps, hover, scrolling and drags reach the views through the projection. The nearest panel under the pointer comes first, and its solid parts cover the panels behind it. Glass, blurred backdrops, inner shadows and wallpaper patterns are left out of a panel, and a view with a blend mode is drawn without it. A focus ring, a caret menu or a tooltip is drawn over the window, not in the scene.
+
 `Scene3D(linear: true)` lights `.gloss(...)` and every other surface in linear light. For `Emitter3D` and the pictures of `.gloss` in an app document, supply the image through the host or map its name to a local file in the `--media` file. A paused scene redraws when the host supplies a new image. Reusing the same image leaves the scene idle. [Image and draw limits](../../docs/loom3d.md) apply per scene.
 
-`Scene3D` runs rigid bodies, joints and motors on the same fixed steps as on macOS. In [Pebble Mill](../../Tests/Fixtures/demos/games/pebblemill.loom), press Space to throw the ball and R to reset the bodies. See [Loom3D](../../docs/loom3d.md#loomdesktop) for the available events and `g3d` operations.
+`Scene3D` runs rigid bodies, joints and motors on the same fixed steps as on macOS. In [Pebble Mill](../../Tests/Fixtures/demos/games/pebblemill.loom), press Space to throw the ball and R to reset the bodies. The options of the follow camera, `g3d.setCamera`, `g3d.cameraShake` and navigation with `on arrive3d` work as well. See [Loom3D](../../docs/loom3d.md#loomdesktop) for the available events and `g3d` operations.
 
 ## Mouse look
 
@@ -179,7 +185,7 @@ Empty ranges draw nothing. Bounds that are not whole numbers or lie outside ±1,
 
 `.transition(...)` plays `fade`, `grow` and `shrink` with the timing of LoomUI, also with Reduce Motion. A removed view is drawn in its old place until its exit ends, without taking input or space in the layout.
 
-Not played: the spring, bounce, soft, pop and slide kinds, the `spring` curve, offsets, `blur`, `below`, views with `matchedGeometry` and views in lazy lists. They appear and go at once. An animated update doesn't fade views without a transition.
+Not played: the spring, bounce, soft, pop and slide kinds, the `spring` curve, offsets, `blur`, `below`, and views in lazy lists. They appear and go at once. An animated update doesn't fade views without a transition.
 
 ## Telegram screens
 
@@ -245,6 +251,10 @@ Image(photo).flightSource("photo").onTap { emit("launchFlight", "photo", ["parks
 - A view in the air keeps its own `transform(matrix:)` and those of the views and documents around it, so it looks the same when it lands. In LoomUI it keeps only its own while it flies.
 - Each window has its own flights. A view never flies into another window, and a window that closes ends its flights.
 - A flight ends with a frame. In a window that draws none, such as a minimized one, it stays until the next frame. There is no notification that a flight has changed.
+
+## Shared elements
+
+A view with `.matchedGeometry("id")` moves out of the view with the same id that the update removed: its place, size and corners start from what was on the screen and follow the view's `.animation(...)`, or the curve of the update. A move that is interrupted goes on from where it is. A view that moves this way plays no enter transition, and the old one no exit. Clicks and screen readers use the new place at once, and Reduce Motion shows it there. For a view that goes to another document, see [flights](#flights-between-documents).
 
 ## Blending
 
@@ -556,6 +566,8 @@ Run `/usr/bin/python3 Tests/session/linux.py swift test --filter SessionTests` i
 `Platform.current.webViews` opens web pages on Windows with the WebView2 runtime, which is part of Windows 11. It is `nil` when the runtime is missing. The rules are in `PlatformWindows`; here is the control behind them: `windows_shell/src/web.rs` holds it, `HostWebViews.swift` passes its events on, and `WebPane.swift` is the view that gives it a place in the window.
 
 A page keeps its data in the `Web` folder of the app. A private one uses InPrivate mode. Pages with an own scheme have a folder of their own, because WebView2 fixes the schemes for each folder. Saved passwords, autofill, downloads, sign-in dialogs of servers and links into other programs are off. A page asks again for the camera and the microphone each time.
+
+A click or Tab gives the keys to the page. Tab goes into the page when nothing in Loom has the focus, and comes back after the last field of the page. A press beside the page takes the keys back, and a page that had them gets them again when the window becomes active.
 
 The page is a child window, so it lies above everything Loom draws in its place, menus too. It has square corners. A page in a frame inside another frame can't send messages.
 

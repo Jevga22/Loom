@@ -75,6 +75,14 @@ final class RuntimeParserTests: XCTestCase {
         XCTAssertNil(LoomGIDPayload.decode("AAA=", count: Int.max))
     }
 
+    func testShortGIDPayloadsKeepTheirRuns() {
+        for runs in 1...10 {
+            let gids = (1...runs).map { UInt8($0) }
+            let bytes = Data(gids.flatMap { [2, $0] })
+            XCTAssertEqual(LoomGIDPayload.decode(bytes.base64EncodedString(), count: runs * 2), gids.flatMap { [UInt32($0), UInt32($0)] }, "\(bytes.count) bytes")
+        }
+    }
+
     func testTextFilterKeepsDistinctUnicodePatternSpellings() {
         for (first, second) in [("\u{00E9}", "e\u{0301}"), ("o\u{0308}", "\u{00F6}")] {
             for _ in 0..<2 {

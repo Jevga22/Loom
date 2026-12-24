@@ -23,6 +23,28 @@ extension LoomCurve {
     static let standard = LoomCurve.spring(response: 0.5, bounce: 0)
 }
 
+enum LoomSharedMove {
+    static var position = LoomMoveTemplate(
+        "position", make: LoomCellAnimations.move, reuse: LoomCellAnimations.reuse)
+    static var bounds = LoomMoveTemplate(
+        "bounds", make: LoomCellAnimations.move, reuse: LoomCellAnimations.reuse)
+}
+
+extension LoomPaintedCell {
+    init(_ layer: LoomLayer) {
+        let shown = layer.displayed
+        self.init(position: shown.position, bounds: shown.bounds)
+    }
+
+    func place(_ layer: LoomLayer, radius: CGFloat) {
+        LoomLayerTransaction.still {
+            layer.bounds = bounds
+            layer.position = position
+            layer.cornerRadius = cornerRadius(radius)
+        }
+    }
+}
+
 extension LoomLayer {
     static let animatableKeys: Set<String> = ["position", "bounds", "opacity", "transform", "backgroundColor", "cornerRadius", "borderWidth", "borderColor", "shadowOpacity", "shadowRadius", "shadowOffset"]
 

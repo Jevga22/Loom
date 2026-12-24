@@ -61,7 +61,7 @@ fn texels(map: &Pixmap) -> Texels {
 fn read(s: &mut Stage, area: Bounds<Pixels>, step: f32, look: &impl Look) -> Option<Arc<RenderImage>> {
     let first = s.layering.fades.last().copied().unwrap_or(0);
     let items = s.frame.items.get(first..s.frame.items.len() - usize::from(casts_shadow(s, look)))?;
-    let mut group = Group::gather_known(&area, items, first, &s.frame.stops, &s.layers.drawn)?;
+    let mut group = Group::collect(&area, items, first, &s.frame.stops, &s.layers.drawn, true)?;
     s.layers.is_moving |= group.lacks_steps && !s.layers.read_areas[1].iter().any(|read| area.intersect(read) == area);
     (group.bounds, group.fit_pixels) = (area, true);
     if group.is_partial && look.step(s.scale).is_none() {

@@ -166,10 +166,10 @@ extension LoomCoreTextBackend.Label {
 
     func tailBreaker(at start: Int) -> LoomTypesetter.Breaker? { nil }
 
-    func matchesPrefix(of previous: Self, through end: Int) -> Bool {
-        guard end > 0, end < length, end < previous.length else { return false }
-        let prefix = NSRange(location: 0, length: end)
-        return storage.attributedSubstring(from: prefix).isEqual(to: previous.storage.attributedSubstring(from: prefix))
+    func matches(_ previous: Self, from start: Int, to end: Int) -> Bool {
+        guard start < end, end < length, end < previous.length else { return false }
+        let range = NSRange(location: start, length: end - start)
+        return storage.attributedSubstring(from: range).isEqual(to: previous.storage.attributedSubstring(from: range))
     }
 
     func collectInks(_ used: inout Set<Int>, limit: Int) {

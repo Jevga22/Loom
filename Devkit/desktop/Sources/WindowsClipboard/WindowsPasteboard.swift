@@ -179,19 +179,16 @@ final class WindowsPasteboard: PlatformPasteboard {
 
     func copyText(_ text: String) -> Bool {
         guard let bytes = WindowsFormat.text(text) else { return false }
-        return replace(.text, bytes)
+        return replace([.text: bytes])
     }
 
     func writeFileURLs(_ urls: [URL]) -> Bool {
-        guard (1...4096).contains(urls.count) else { return false }
-        let paths = urls.compactMap(WindowsFormat.path)
-        guard paths.count == urls.count, let bytes = WindowsFormat.drop(paths) else { return false }
-        return replace(.files, bytes)
+        write(fileURLs: urls, images: [])
     }
 
-    private func replace(_ kind: Format, _ bytes: [UInt8]) -> Bool {
+    private func replace(_ offers: [Format: [UInt8]]) -> Bool {
         lock.withLock {
-            guard let next = board.publish([kind: bytes]) else { return false }
+            guard let next = board.publish(offers) else { return false }
             revision = next
             declared = []
             requiresConcealment = false
@@ -199,8 +196,26 @@ final class WindowsPasteboard: PlatformPasteboard {
         }
     }
 
-    func write<Image>(fileURLs: [URL], images: [Image]) -> Bool {
-        images.isEmpty && writeFileURLs(fileURLs)
+    func copyImage(_ image: PlatformImage) -> Bool {
+        write(fileURLs: [], images: [image])
+    }
+
+    func write(fileURLs: [URL], images: [PlatformImage]) -> Bool {
+        guard images.count <= 1, !fileURLs.isEmpty || !images.isEmpty else { return false }
+        var offers: [Format: [UInt8]] = [:]
+        if !fileURLs.isEmpty {
+            guard fileURLs.count <= 4096 else { return false }
+            let paths = fileURLs.compactMap(WindowsFormat.path)
+            guard paths.count == fileURLs.count, let bytes = WindowsFormat.drop(paths) else { return false }
+            offers[.files] = bytes
+        }
+        if let image = images.first {
+            guard let pixels = image.pixels(width: image.width, height: image.height, colorSpace: .sRGB),
+                  let data = PlatformPNG.encode(width: image.width, height: image.height, premultipliedRGBA: Array(pixels.premultipliedRGBA)),
+                  !data.isEmpty, data.count <= Format.png.limit else { return false }
+            offers[.png] = Array(data)
+        }
+        return replace(offers)
     }
 }
 #endif

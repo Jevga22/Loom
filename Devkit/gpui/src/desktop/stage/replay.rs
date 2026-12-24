@@ -69,21 +69,20 @@ fn is_within(inner: &Bounds<Pixels>, outer: &Bounds<Pixels>) -> bool {
 
 fn moves(item: &Item) -> bool {
     match &item.shape {
-        Shape::Quad(..) | Shape::Shadow(..) | Shape::Text(..) | Shape::Image(_) => true,
+        Shape::Quad(..) | Shape::Shadow(..) | Shape::Path(..) | Shape::Text(..) | Shape::Image(_) => true,
         Shape::Group(group, _) => matches!(group, Group::Keep { .. } | Group::Mask),
         _ => false,
     }
 }
 
 fn moved(shape: &Shape, by: Point<Pixels>, stops: impl FnOnce(u32, u16) -> u32) -> Option<Shape> {
+    let filled = |fill: &Fill| match *fill {
+        Fill::Gradient { angle, start, len } => Fill::Gradient { angle, start: stops(start, len), len },
+        solid => solid,
+    };
     Some(match shape {
-        Shape::Quad(bounds, radii, fill, border, color) => {
-            let fill = match *fill {
-                Fill::Gradient { angle, start, len } => Fill::Gradient { angle, start: stops(start, len), len },
-                solid => solid,
-            };
-            Shape::Quad(*bounds + by, *radii, fill, *border, *color)
-        }
+        Shape::Quad(bounds, radii, fill, border, color) => Shape::Quad(*bounds + by, *radii, filled(fill), *border, *color),
+        Shape::Path(outline, fill) if by == Point::default() => Shape::Path(outline.clone(), filled(fill)),
         Shape::Shadow(bounds, radii, shadow) => Shape::Shadow(*bounds + by, *radii, shadow.clone()),
         Shape::Text(id, line, x, baseline, scale, zooms, opacity, ink) => {
             Shape::Text(*id, *line, x + f32::from(by.x), baseline + f32::from(by.y), *scale, *zooms, *opacity, *ink)
@@ -104,6 +103,9 @@ impl Stage {
         let last = self.replay.last.clone()?;
         let items = last.items.get(start..end)?;
         if self.is_layered() || self.replay.open.is_some() || self.blend.is_some() || self.frame.items.len() + items.len() > super::MAX_ITEMS {
+            return None;
+        }
+        if by != Point::default() && items.iter().any(|item| matches!(item.shape, Shape::Path(..))) {
             return None;
         }
         let from = self.frame.items.len();
@@ -174,7 +176,10 @@ pub fn loom_replay(number: u32, start: u32, end: u32, dx: f32, dy: f32) -> LoomS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::stage::{Scene, begin, end, layer::{loom_fade_begin, loom_fade_end}, loom_clip_pop, loom_clip_push, loom_quad, rect, reset};
+    use crate::desktop::stage::{
+        LoomSpeck, Scene, begin, conic::{LoomConic, loom_conic}, end, layer::{loom_fade_begin, loom_fade_end}, loom_clip_pop, loom_clip_push, loom_gradient, loom_gradient_stop, loom_group_begin,
+        loom_group_end, loom_group_next, loom_path_begin, loom_path_close, loom_path_fill, loom_path_line, loom_path_move, loom_quad, loom_specks, rect, reset,
+    };
 
     fn frame(record: impl FnOnce()) -> Scene {
         begin(rect(0., 0., 200., 200.), 1.);
@@ -244,6 +249,47 @@ mod tests {
     }
 
     #[test]
+    fn a_path_is_replayed_only_where_it_was() {
+        let icon = |y: f32| {
+            loom_path_begin();
+            loom_path_move(20., y);
+            loom_path_line(60., y + 10.);
+            loom_path_line(30., y + 40.);
+            loom_path_close();
+            loom_gradient(90.);
+            loom_gradient_stop(0., 0xff0000ff);
+            loom_gradient_stop(1., 0x0000ffff);
+            loom_path_fill(0, false);
+        };
+        reset();
+        let (mut row_at, mut number) = (LoomStretch::default(), 0);
+        let painted = frame(|| {
+            row_at = recorded(|| icon(50.));
+            number = loom_replay_number();
+        });
+        assert!(row_at.whole);
+        let replayed = frame(|| {
+            loom_gradient(0.);
+            loom_gradient_stop(0., 0x00ff00ff);
+            loom_gradient_stop(1., 0x00ff00ff);
+            loom_quad(0., 0., 5., 5., 0., 0., 0., 0., 0, 0., 0);
+            row_at = loom_replay(number, row_at.start, row_at.end, 0., 0.);
+            number = loom_replay_number();
+        });
+        assert!(row_at.whole);
+        let (Shape::Path(before, _), Shape::Path(after, Fill::Gradient { start, len, .. })) = (&painted.items()[1].shape, &replayed.items()[2].shape) else { panic!() };
+        assert!(before == after);
+        assert_eq!(before.area, after.area);
+        assert!(replayed.stops()[*start as usize..*start as usize + usize::from(*len)] == *painted.stops());
+        let scrolled = frame(|| {
+            loom_quad(0., 0., 5., 5., 0., 0., 0., 0., 0x00ff00ff, 0., 0);
+            assert!(!loom_replay(number, row_at.start, row_at.end, 0., -20.).whole);
+        });
+        assert_eq!((scrolled.items().len(), scrolled.stops().len()), (2, 0));
+        reset();
+    }
+
+    #[test]
     fn only_the_last_frame_is_replayed() {
         reset();
         let (mut row_at, mut number) = (LoomStretch::default(), 0);
@@ -262,6 +308,44 @@ mod tests {
         reset();
         frame(|| assert!(!recorded(|| row(-10.)).whole));
         frame(|| assert!(!recorded(|| row(300.)).whole));
+        reset();
+    }
+
+    #[test]
+    fn a_row_with_a_shape_past_the_window_is_not_whole() {
+        reset();
+        let row = |shape: &dyn Fn()| {
+            recorded(|| {
+                loom_quad(10., 160., 100., 30., 0., 0., 0., 0., 0x3390ecff, 0., 0);
+                shape();
+            })
+        };
+        frame(|| assert!(row(&|| {}).whole));
+        frame(|| assert!(!row(&|| loom_quad(10., 205., 30., 12., 0., 0., 0., 0., 0xff0000ff, 0., 0)).whole));
+        frame(|| assert!(!row(&|| {
+            loom_gradient_stop(0., 0xff0000ff);
+            loom_gradient_stop(1., 0x0000ffff);
+            loom_conic(10., 205., 30., 12., LoomConic::default());
+        }).whole));
+        frame(|| assert!(!row(&|| assert!(!loom_group_begin(10., 205., 30., 12., true))).whole));
+        frame(|| assert!(!row(&|| loom_specks((&[LoomSpeck { x: 20., y: 220., w: 4., h: 4., color: 0xff0000ff }][..]).into())).whole));
+        reset();
+    }
+
+    #[test]
+    fn a_group_cut_by_the_window_is_not_whole() {
+        let grouped = |y: f32| {
+            recorded(|| {
+                assert!(loom_group_begin(10., y, 60., 40., true));
+                loom_quad(20., y + 5., 20., 20., 0., 0., 0., 0., 0xff0000ff, 0., 0);
+                loom_group_next();
+                loom_quad(20., y + 5., 20., 10., 0., 0., 0., 0., 0xffffffff, 0., 0);
+                loom_group_end(0, 1.);
+            })
+        };
+        reset();
+        frame(|| assert!(grouped(50.).whole));
+        frame(|| assert!(!grouped(170.).whole));
         reset();
     }
 

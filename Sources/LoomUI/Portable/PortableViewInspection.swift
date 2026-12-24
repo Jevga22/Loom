@@ -163,6 +163,8 @@ public extension LoomView {
         LoomElementReach(element, in: bounds) { self.renderedFrame($0) }.isVisible
     }
 
+    func interactionView(id: String, capturesSnapshot: Bool) -> LoomHostView? { interactionView(id: id) }
+
     func interactionView(id: String) -> LoomHostView? {
         updateIfPending()
         interactionViews = interactionViews.filter { $0.value.superview === self }
@@ -177,10 +179,11 @@ public extension LoomView {
 
     internal func takesPointer(_ event: LoomInputEvent) -> Bool {
         let point = convert(event.locationInWindow, from: nil)
+        if event.eventKind == .primaryDown || event.eventKind == .secondaryDown { noteActivation(event) }
         switch event.eventKind {
-        case .primaryDown, .primaryDragged, .primaryUp: return onHostPrimaryPointer?(event, point) == true
+        case .primaryDown, .primaryDragged, .primaryUp: return pluginTakes(event, at: point) || onHostPrimaryPointer?(event, point) == true
         case .secondaryDown, .secondaryUp: return onHostSecondaryPointer?(event, point) == true
-        case .scroll: return onHostScrollWheel?(event) == true
+        case .scroll: return shouldScroll?(event) == false || onHostScrollWheel?(event) == true
         default: return false
         }
     }

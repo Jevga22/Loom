@@ -1068,7 +1068,7 @@ final class Renderer {
             reclaim(layer)
             return
         }
-        layer.removeFromSuperlayer()
+        layer.retireFromSuperlayer()
         for (owner, mask) in masks where owner.owner == nil && owner.slicedImageMask === mask {
             owner.mask = nil
         }
@@ -1416,7 +1416,9 @@ final class Renderer {
 
     var scrollPath: [Element] = []
     private var entersUnseen = false
-    private var entrances = LoomSharedEntrances()
+    private var entrances = LoomSharedEntrances(make: Renderer.entrance) { fade in
+        LoomCellAnimations.opacity(fade.values, seconds: fade.seconds)
+    }
     private(set) static var glassMotionRecording: (layer: ObjectIdentifier, clock: () -> CFTimeInterval)?
     var glassMotionPassStart: CFTimeInterval?
     var pendingBlendingGlass: [(layer: LoomLayer, slot: LoomHostedGlassSlot, spec: LoomGlassSpec)] = []
@@ -3008,7 +3010,9 @@ final class Renderer {
         let tracks = LoomEntranceTrack.tracks(side, duration: duration, curve: e.style.animationCurve, animation: animation, scale: Renderer.scale(of: l),
                                               outside: LoomEntranceTrack.outside(l.frame, containerWidth: l.superlayer?.bounds.width, mirrored: e.mirroredInParent))
         let textFade = l is FlatLayer && !e.style.transition.isEmpty ? animation : 0
-        for (key, track) in zip(["appear", "appearOpacity"], tracks) { l.add(entrances.animation(for: track, textFade: textFade, timing: timing, make: Renderer.entrance), forKey: key) }
+        for (key, track) in zip(["appear", "appearOpacity"], tracks) {
+            l.add(entrances.animation(for: track, textFade: textFade, timing: timing), forKey: key)
+        }
     }
 
     private static func entrance(_ track: LoomEntranceTrack, timing: CAMediaTimingFunction) -> CAAnimation {
@@ -3055,10 +3059,6 @@ final class Renderer {
         case .divider:
             l.backgroundColor = theme.color(s.foreground ?? s.background, default: "separator")
             if !((s.foreground ?? s.background)?.isLiteral ?? false) { bits.insert(.base) }
-        case .progress, .slider, .stepSlider, .radialProgress, .infiniteProgress, .voiceBlob, .pieChart, .fireTimer, .chart, .chartPreview, .chartLegend:
-            l.backgroundColor = nil
-        case .glassWave:
-            l.backgroundColor = nil
         case .colorPicker:
             break
         case .circle:
@@ -3092,6 +3092,8 @@ final class Renderer {
             return
         case .toggle:
             break
+        case _ where !e.roundsLayer:
+            l.backgroundColor = nil
         default:
             let bg = s.hoverColor != nil || s.pressColor != nil || e.defaultHoverFeedback ? stateBackground(e, pressed: pressTarget === e, hovered: hoverBackground === e) : theme.colorOrNil(s.background) ?? l.groupBackground
             if (l.shader.map { $0.background } ?? l.backgroundColor) != bg { l.backgroundColor = bg }

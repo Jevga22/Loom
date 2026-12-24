@@ -100,6 +100,7 @@ final class ScrollState {
     var contentLead: CGFloat = 0
     var elastic = false
     var resizeDeferred = false
+    var hostScrollerInsets: (top: CGFloat, bottom: CGFloat)? = nil
 
     func invalidateCreatedRange() {
         createdRange = 0..<0
@@ -166,6 +167,7 @@ final class ScrollState {
         contentLead = 0
         elastic = false
         resizeDeferred = false
+        hostScrollerInsets = nil
     }
 }
 
@@ -183,6 +185,26 @@ extension Element {
         for element in elements {
             body(element)
         }
+    }
+
+    @inline(__always)
+    static func firstIs(_ elements: [Element], _ target: Element) -> Bool {
+        if #available(macOS 10.14.4, *) {
+            let slice = elements[...]
+            let span = slice.span
+            return !span.isEmpty && span[0] === target
+        }
+        return elements.first === target
+    }
+
+    @inline(__always)
+    static func atIs(_ elements: [Element], _ index: Int, _ target: Element) -> Bool {
+        if #available(macOS 10.14.4, *) {
+            let slice = elements[...]
+            let span = slice.span
+            return index >= 0 && index < span.count && span[index] === target
+        }
+        return index >= 0 && index < elements.count && elements[index] === target
     }
 }
 
@@ -235,6 +257,11 @@ public final class Element {
         guard case let .record(r) = storedStyle.scrollerInsets else { return nil }
         return (r["top"].flatMap(Style.finite) ?? 0, r["bottom"].flatMap(Style.finite) ?? 0)
     }
+    public var hostScrollerInsets: (top: CGFloat, bottom: CGFloat)? {
+        get { scroll?.hostScrollerInsets }
+        set { if newValue != nil || scroll != nil { scrollState.hostScrollerInsets = newValue } }
+    }
+    public var shownScrollerInsets: (top: CGFloat, bottom: CGFloat) { styleScrollerInsets ?? hostScrollerInsets ?? (0, 0) }
     public var anchorsBottom: Bool { kind == .scroll && style.anchor.asString == "bottom" }
     public var sticksToBottom: Bool {
         get { anchorsBottom && (scroll?.sticksToBottom ?? true) }
@@ -922,6 +949,18 @@ public final class Element {
         }
     }
 
+    @inline(__always)
+    func isFirstLayoutChild(_ child: Element) -> Bool {
+        if let c = cachedLayoutChildren { return Element.firstIs(c, child) }
+        return Element.firstIs(layoutChildren, child)
+    }
+
+    @inline(__always)
+    func isFitsChoiceChild(_ child: Element) -> Bool {
+        if let c = cachedLayoutChildren { return Element.atIs(c, fitsChoice, child) }
+        return Element.atIs(layoutChildren, fitsChoice, child)
+    }
+
     public var layoutChildren: [Element] {
         if let c = cachedLayoutChildren { return c }
         if !storedChildren.contains(where: { $0.kind.isTransparent || $0.storedStyle.hidden }) {
@@ -1023,10 +1062,25 @@ public final class Element {
         return k
     }
 
-    package var isInRow: Bool {
+    public var isInRow: Bool {
         switch layoutParent?.kind {
         case .hstack, .button, .hlist, .hscroll: return true
         default: return false
+        }
+    }
+
+    public var insetsLayer: Bool {
+        switch kind {
+        case .divider, .image, .spinner, .svg, .media, .segments, .toggle, .progress, .colorPicker: return true
+        case .slider: return !style.vertical && (style.lineWidth == nil || style.linear == .null)
+        default: return false
+        }
+    }
+
+    public var roundsLayer: Bool {
+        switch kind {
+        case .divider, .toggle, .colorPicker, .progress, .slider, .stepSlider, .radialProgress, .infiniteProgress, .voiceBlob, .pieChart, .fireTimer, .chart, .chartPreview, .chartLegend, .glassWave: return false
+        default: return true
         }
     }
 
@@ -3648,7 +3702,7 @@ public final class LoomRuntime {
     static func changedKeys(_ old: LoomRecord, _ new: LoomRecord) -> [String] {
         if old.sameStorage(as: new) { return [] }
         var keys: [String] = []
-        if old.shape === new.shape {
+        if old.shape.hasSameKeys(as: new.shape) {
             let a = old.values, b = new.values
             for i in 0..<a.count where !LazyEdit.same(a[i], b[i]) { keys.append(old.shape.keys[i]) }
             return keys
@@ -4952,14 +5006,13 @@ public final class LoomRuntime {
             case .vstack, .zstack, .group, .list:
                 break
             case .fits:
-                let c = q.layoutChildren
-                guard q.fitsChoice < c.count, c[q.fitsChoice] === x else { return false }
+                guard q.isFitsChoiceChild(x) else { return false }
                 x = q
                 continue
             default:
                 return false
             }
-            guard q.layoutChildren.first === x else { return false }
+            guard q.isFirstLayoutChild(x) else { return false }
             x = q
         }
         return false
@@ -8205,6 +8258,15 @@ extension LoomRuntime {
                 exceeded = "frame instruction limit"
                 profiler.record(LoomRuntimeFault(message: "frame instruction limit", frames: profiler.trace(.instructionLimit, frames: [e], arguments: [], document: document, redactor: redactor()).frames))
                 return .null
+            }
+            if work >= nextCheck {
+                nextCheck = work + 65_536
+                if meterExpired {
+                    let message = "evaluation ran longer than \(LoomRuntimeLimits.evaluationSeconds) s"
+                    exceeded = message
+                    profiler.record(LoomRuntimeFault(message: message, frames: profiler.trace(.instructionLimit, frames: [e], arguments: [], document: document, redactor: redactor()).frames))
+                    return .null
+                }
             }
         }
         let probe = profiler.probe

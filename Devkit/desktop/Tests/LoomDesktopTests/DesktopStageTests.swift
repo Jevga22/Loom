@@ -33,6 +33,45 @@ final class DesktopStageTests: XCTestCase {
         var places: [String] = []
         func place(_ frame: CGRect, clip: CGRect, in window: UInt32) { places.append([frame, clip].map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: " in ")) }
         func unplace() { places.append("gone") }
+        var steps: [Int32] = []
+        func takeFocus(step: Int32) {
+            window?.makeFirstResponder(self)
+            steps.append(step)
+        }
+    }
+
+    func testAPaneGetsTheKeysAndAPressBesideItEndsThat() throws {
+        let window = LoomViewWindow(size: CGSize(width: 200, height: 100)), pane = Pane(frame: CGRect(x: 10, y: 10, width: 50, height: 50))
+        let stage = try DesktopStage(window, title: "Panes")
+        XCTAssertFalse(stage.takesKey("tab", modifiers: 0))
+        window.root.addSubview(pane)
+        stage.arrange(in: CGSize(width: 200, height: 100), scale: 1, time: 0)
+        XCTAssertFalse(stage.takesKey("tab", modifiers: 2))
+        XCTAssertTrue(stage.takesKey("tab", modifiers: 0))
+        XCTAssertTrue(window.focusTarget === pane)
+        _ = stage.takesMouse(0, CGPoint(x: 150, y: 50), button: 0)
+        XCTAssertTrue(window.focusTarget === pane)
+        _ = stage.takesMouse(1, CGPoint(x: 150, y: 50), button: 0)
+        XCTAssertNil(window.focusTarget)
+        stage.follow(active: true)
+        XCTAssertTrue(stage.takesKey("tab", modifiers: 1))
+        stage.follow(active: true)
+        stage.follow(active: false)
+        stage.follow(active: true)
+        XCTAssertEqual(pane.steps, [1, -1, 0])
+        pane.isHidden = true
+        window.makeFirstResponder(nil)
+        stage.arrange(in: CGSize(width: 200, height: 100), scale: 1, time: 0)
+        XCTAssertFalse(stage.takesKey("tab", modifiers: 0))
+    }
+
+    func testAnUntrustedViewStopsAtTheElementLimitOfItsContext() throws {
+        var limited = context(.standard)
+        limited.maximumElements = 64
+        let document = try LoomCompiler.compile("VStack { for i in range(500) key i { Rect() } }")
+        let runtime = LoomView(document: document, context: limited, frame: CGRect(x: 0, y: 0, width: 100, height: 100), trust: .untrusted).runtime
+        XCTAssertNotNil(runtime.exceeded)
+        XCTAssertLessThanOrEqual(runtime.liveElements, 64)
     }
 
     func testAPaneFollowsItsPlaceInPixelsUntilItLeaves() throws {
@@ -53,6 +92,28 @@ final class DesktopStageTests: XCTestCase {
         arrange()
         stage = nil
         XCTAssertEqual(pane.places.suffix(2), ["20,20 200x160 in 20,40 200x100", "gone"])
+    }
+
+    func testAStageInsideADocumentFillsItsPlaceAndTakesItsClicks() throws {
+        let window = LoomViewWindow(size: CGSize(width: 10, height: 10))
+        let view = LoomView(document: try LoomCompiler.compile("Rect().fill(.accent).fillWidth().fillHeight().onTap { emit(\"tapped\") }"), context: context(.standard), frame: window.root.bounds, trust: .app)
+        view.autoresizingMask = [.width, .height]
+        window.root.addSubview(view)
+        var tapped: [String] = []
+        view.onEmit = { name, _ in tapped.append(name) }
+        let stage = try DesktopStage(window, title: "Inside"), inner = stage.embed()
+        let outer = try Screen(document: LoomCompiler.compile("HStack(spacing: 0) { Rect().frame(width: 100, height: 200) Media(\"inside\").frame(width: 300, height: 200) }"), title: "Outside", size: CGSize(width: 400, height: 200), state: [:])
+        outer.embedded = { $0 == "inside" ? inner : nil }
+        for _ in 0 ..< 3 { outer.frame(CGSize(width: 400, height: 200), scale: 1, time: 0) }
+        XCTAssertEqual(window.root.frame.size, CGSize(width: 300, height: 200))
+        XCTAssertEqual(view.frame.size, CGSize(width: 300, height: 200))
+        for point in [CGPoint(x: 50, y: 100), CGPoint(x: 250, y: 100)] {
+            outer.move(point, held: false)
+            outer.down(point, button: 0, clicks: 1, modifiers: 0)
+            outer.up(point, button: 0, clicks: 1, modifiers: 0)
+        }
+        XCTAssertEqual(tapped, ["tapped"])
+        XCTAssertNil(Desktop.stage)
     }
 
     private static let bar = """
