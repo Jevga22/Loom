@@ -84,6 +84,7 @@ pub(super) struct Layer {
     pub size: (u32, u32),
     rounded: bool,
     first: u64,
+    order: u32,
     usage: FrameUse,
 }
 
@@ -140,6 +141,7 @@ pub(in crate::v2) struct Cache {
     layer_seen: Map<(u64, u64), (u64, u64)>,
     layers: Map<Vec<u8>, Layer>,
     layer_bytes: usize,
+    lookups: u32,
     layer_budget: usize,
     pool: Map<(u32, u32), Vec<(Option<GpuTexture>, u64)>>,
     large_sizes: Map<(u32, u32), (u64, u64)>,
@@ -198,6 +200,10 @@ const LOOKUP_KEY_CAPACITY_LIMIT: usize = 64 * 1024;
 
 fn texture_bytes((w, h): (u32, u32)) -> usize {
     w as usize * h as usize * 4
+}
+
+fn is_large(size: (u32, u32)) -> bool {
+    texture_bytes(size) >= crate::budget::scratch_page_bytes(crate::budget::SHORT_PAGE_HEIGHT)
 }
 
 fn keep_exact(sized: &mut Vec<SizedTarget>, exact: (u32, u32), frame: u64) {
@@ -319,6 +325,7 @@ impl Cache {
             usage.begin();
         }
         self.frame += 1;
+        self.lookups = 0;
         self.raster_budget = RASTER_BUDGET;
         self.gradient_damage.clear();
     }
@@ -608,6 +615,49 @@ impl Cache {
         self.take_target(size, false).flatten()
     }
 
+    pub(super) fn next_lookup(&mut self) -> u32 {
+        self.lookups += 1;
+        self.lookups
+    }
+
+    pub(super) fn take_replaced(&mut self, size: (u32, u32), order: u32) -> Option<GpuTexture> {
+        if order == 0 || !is_large(size) {
+            return None;
+        }
+        let (_, layer) = self
+            .layers
+            .extract_if(|_, layer| {
+                layer.order == order && layer.size == size && layer.mask.is_none() && !layer.usage.used
+            })
+            .next()?;
+        self.layer_bytes -= Self::layer_size(&layer);
+        self.drop_spares(size);
+        Some(layer.content)
+    }
+
+    pub(super) fn make_way(&mut self, size: (u32, u32)) {
+        let needed = if is_large(size) { texture_bytes(size) } else { 0 };
+        let mut freed = 0;
+        while freed < needed {
+            let largest = self
+                .pool
+                .keys()
+                .copied()
+                .filter(|(w, h)| *w.max(h) == PAGE && 2 * w.min(h) >= PAGE)
+                .max_by_key(|page| texture_bytes(*page));
+            let Some(page) = largest else { return };
+            let spares = self.pool.get_mut(&page).map_or(0, |spares| {
+                spares.pop();
+                spares.len()
+            });
+            if spares == 0 {
+                self.pool.remove(&page);
+            }
+            freed += texture_bytes(page);
+            self.pool_bytes = self.pool_bytes.saturating_sub(texture_bytes(page));
+        }
+    }
+
     fn take_target(&mut self, size: (u32, u32), defer: bool) -> Option<Option<GpuTexture>> {
         if size.0.max(size.1) > PAGE {
             self.large_sizes.entry(size).or_insert((self.frame, self.frame)).1 = self.frame;
@@ -639,7 +689,7 @@ impl Cache {
         w: u32,
         h: u32,
     ) -> Result<Option<(usize, u32, u32)>> {
-        let tall = crate::budget::padded(h) > PAGE / 2 && crate::budget::padded(w) <= PAGE / 2;
+        let tall = crate::budget::is_tall(crate::budget::padded(w), crate::budget::padded(h));
         let (w, h) = if tall { (h, w) } else { (w, h) };
         let padded_height = crate::budget::padded(h);
         if crate::budget::padded(w) > PAGE || padded_height > PAGE {
@@ -748,6 +798,7 @@ impl Cache {
         exact: Option<(u32, u32)>,
         bounds: [f32; 4],
         isolated: bool,
+        order: u32,
     ) -> Option<&Layer> {
         let layer = self.layers.get_mut(self.lookup_key.as_slice())?;
         if let Some(exact) = exact
@@ -757,6 +808,7 @@ impl Cache {
             keep_exact(&mut self.sized, exact, self.frame);
             return None;
         }
+        layer.order = order;
         layer
             .usage
             .draw(bounds, isolated, &mut self.gradient_damage);
@@ -775,6 +827,7 @@ impl Cache {
             size,
             rounded: false,
             first: self.frame,
+            order: 0,
             usage: FrameUse::new(false),
         });
     }
@@ -789,6 +842,7 @@ impl Cache {
         content: GpuTexture,
         mask: Option<GpuTexture>,
         has_gradient: bool,
+        order: u32,
     ) {
         let layer = Layer {
             content,
@@ -796,6 +850,7 @@ impl Cache {
             size,
             rounded,
             first: self.frame,
+            order,
             usage: FrameUse::new(has_gradient),
         };
         let bytes = Self::layer_size(&layer);

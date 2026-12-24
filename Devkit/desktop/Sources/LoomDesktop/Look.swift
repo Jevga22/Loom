@@ -84,6 +84,7 @@ final class Look {
     var traced: TracedPath?
     let path: LoomTextPathSpec?
     var pathText: TextAlongPath?
+    var outline: PathShape?
 
     init(_ e: Element, _ palette: Palette, _ generation: Int) {
         let s = e.style, scrolls = e.kind.isScroll

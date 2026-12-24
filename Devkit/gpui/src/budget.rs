@@ -31,18 +31,18 @@ pub fn padded(extent: u32) -> u32 {
     extent.saturating_add(2 * GUTTER)
 }
 
-const PAGE_HEIGHTS: usize = (PAGE / SHORT_PAGE_HEIGHT).ilog2() as usize + 1;
+const PAGE_HEIGHTS: [u32; 5] = [SHORT_PAGE_HEIGHT, 512, 1024, 1280, PAGE];
 
 #[derive(Default)]
 pub struct ScratchLevel {
     pub recent: [Option<usize>; 2],
-    available: [Vec<usize>; PAGE_HEIGHTS],
-    gaps: [BinaryHeap<(u32, usize)>; PAGE_HEIGHTS],
+    available: [Vec<usize>; PAGE_HEIGHTS.len()],
+    gaps: [BinaryHeap<(u32, usize)>; PAGE_HEIGHTS.len()],
 }
 
 impl ScratchLevel {
     fn bucket(height: u32) -> usize {
-        (height / SHORT_PAGE_HEIGHT).ilog2() as usize
+        PAGE_HEIGHTS.partition_point(|page| *page <= height) - 1
     }
 
     pub fn add(&mut self, index: usize, height: u32) {
@@ -65,7 +65,7 @@ impl ScratchLevel {
     fn gap_bucket(&self, w: u32, h: u32) -> Option<usize> {
         let width = padded(w);
         let needed = scratch_page_height(padded(h));
-        (Self::bucket(needed)..PAGE_HEIGHTS).find(|&bucket| {
+        (Self::bucket(needed)..PAGE_HEIGHTS.len()).find(|&bucket| {
             self.gaps[bucket]
                 .peek()
                 .is_some_and(|&(free, _)| free >= width)
@@ -149,9 +149,12 @@ impl ScratchShelf {
     }
 }
 
-/// Page heights are the powers of two from the short page to the full one.
 pub fn scratch_page_height(padded_height: u32) -> u32 {
-    padded_height.clamp(SHORT_PAGE_HEIGHT, PAGE).next_power_of_two()
+    PAGE_HEIGHTS.into_iter().find(|page| *page >= padded_height).unwrap_or(PAGE)
+}
+
+pub fn is_tall(padded_width: u32, padded_height: u32) -> bool {
+    padded_height > PAGE / 2 && padded_width <= PAGE_HEIGHTS[3] && padded_width < padded_height
 }
 
 fn changing_step(extent: u32) -> u32 {
@@ -176,7 +179,7 @@ pub fn scratch_page_bytes(height: u32) -> usize {
 }
 
 pub fn scratch_reuse_heights(needed: u32) -> impl Iterator<Item = u32> {
-    std::iter::successors(Some(needed), |height| Some(height * 2)).take_while(|height| *height <= PAGE)
+    PAGE_HEIGHTS.into_iter().filter(move |height| *height >= needed)
 }
 
 pub fn scratch_page_fits(allocated: u32, needed: u32) -> bool {
@@ -362,13 +365,24 @@ mod tests {
     }
 
     #[test]
-    fn page_heights_are_powers_of_two() {
-        let heights = [(257, 512), (padded(380), 512), (513, 1024), (padded(580), 1024), (1025, PAGE), (PAGE + 4, PAGE)];
+    fn a_page_is_the_shortest_that_fits() {
+        let heights = [(257, 512), (padded(380), 512), (513, 1024), (padded(580), 1024), (1025, 1280), (1280, 1280), (1281, PAGE), (PAGE + 4, PAGE)];
         for (needed, height) in heights {
             assert_eq!(scratch_page_height(needed), height);
         }
         assert_eq!(scratch_page_bytes(512), 4 * 1024 * 1024);
         assert_eq!(scratch_page_bytes(1024), 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_tall_slot_lies_on_its_side_in_a_shorter_page() {
+        assert!(is_tall(1100, 1900));
+        assert_eq!(scratch_page_height(1100), 1280);
+        assert!(is_tall(400, 1100));
+        assert!(!is_tall(1300, 1900));
+        assert!(!is_tall(1100, 1100));
+        assert!(!is_tall(1200, 1100));
+        assert!(!is_tall(400, 1000));
     }
 
     #[test]
@@ -405,8 +419,8 @@ mod tests {
     #[test]
     fn scratch_reuse_prefers_the_smallest_fitting_page() {
         let heights = |needed| scratch_reuse_heights(needed).collect::<Vec<_>>();
-        assert_eq!(heights(SHORT_PAGE_HEIGHT), [SHORT_PAGE_HEIGHT, 512, 1024, PAGE]);
-        assert_eq!(heights(1024), [1024, PAGE]);
+        assert_eq!(heights(SHORT_PAGE_HEIGHT), [SHORT_PAGE_HEIGHT, 512, 1024, 1280, PAGE]);
+        assert_eq!(heights(1024), [1024, 1280, PAGE]);
         assert_eq!(heights(PAGE), [PAGE]);
         assert!(scratch_page_fits(1024, SHORT_PAGE_HEIGHT));
         assert!(!scratch_page_fits(SHORT_PAGE_HEIGHT, 1024));

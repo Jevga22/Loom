@@ -198,7 +198,7 @@ impl Stage {
             self.frame.items.push(Item { clip: area, shape, curve: CornerCurve::Circular });
             return true;
         }
-        if !loom_glass_supported() {
+        if !loom_glass_supported() && !(matches!(group, Group::Mix(..)) && self.layers.is_open()) {
             let is_done = match group {
                 Group::Mix(blend, opacity) => soft::mix_below(self, start, region, blend, opacity),
                 _ => soft::flatten(self, start, None, &[], opacity),

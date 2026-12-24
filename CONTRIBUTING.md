@@ -11,6 +11,12 @@ Run the tests with `swift test`.
 
 **One open pull request per person in this repository**, also while it waits for our review (since 24 December 2026). Open the next one when it is merged or closed. Requests that were already open that day stay. Put small fixes that belong together into one request.
 
+## What is needed now
+
+The goal is the full Telegram app on Linux and Windows. The tasks are in [telegram-macos#1244](https://github.com/TelegramMessenger/telegram-macos/issues/1244). In Loom, work that this app needs in order to open its screens comes first.
+
+The perf arena below stays open too.
+
 ## Perf arena
 
 Speed work is a game with rounds. Every bench in [`Benchmarks/LoomLayoutBench`](Benchmarks/LoomLayoutBench/README.md) has a record per platform for time, energy, instructions, memory, GPU time and commits per frame.

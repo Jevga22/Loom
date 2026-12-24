@@ -84,8 +84,7 @@ extension Painter {
         var made = GlassMember(element: e, rect: rect, look: look, press: press)
         let data = e.style.pathData
         if !data.isEmpty {
-            guard let vector = images.path(data), let node = vector.content.nodes.first(where: { !$0.group && $0.verbCount > 0 }),
-                  let path = GlassPath(vector.content, node, into: rect, frame: frame) else { return nil }
+            guard let shape = images.path(data), let path = GlassPath(shape.content, shape.node, into: rect, frame: frame) else { return nil }
             made.path = path
         }
         return made

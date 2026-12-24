@@ -630,37 +630,47 @@ final class Painter {
                 bendCapture = .cancelled
                 return
             }
+        }
+        func softened(_ body: () -> Void) {
+            guard blurs else { return body() }
             blurDepth += 1
             loom_blur_begin()
-        }
-        defer {
-            if blurs {
-                _ = loom_blur_end(Float(blur * c.t.magnitude))
-                blurDepth -= 1
-            }
+            body()
+            _ = loom_blur_end(Float(blur * c.t.magnitude))
+            blurDepth -= 1
         }
         let (seen, scrolled) = (showsGuarded, strips.count)
-        if !c.t.isEven, look.blend == nil || !c.t.isStraight {
-            if c.turned(visible, { compose(e, look, shown, $0, bounds, radii, resting: resting, $1) }) { return }
+        let turns = !c.t.isEven && (look.blend == nil || !c.t.isStraight)
+        func drawsTurned(_ c: Canvas) -> Bool {
+            guard turns else { return false }
+            if c.turned(visible, { compose(e, look, shown, $0, bounds, radii, resting: resting, $1) }) { return true }
             rewind(seen, scrolled)
+            return false
         }
         let fadesView = c.alpha < canvas.alpha * 0.999
-        if let blend = look.blend, !leaf || look.draws || !e.style.pathData.isEmpty || fadesView && Self.mixesFill(e.style.gradient) {
+        if let blend = look.blend, turns || blurs || !leaf || look.draws || !e.style.pathData.isEmpty || fadesView || !Self.mixesFill(e.style) {
             let mixed = c.mixed(e, blend) { canvas in
-                glass.capture { compose(e, look, shown, canvas, bounds, radii, resting: resting, visible) }
+                glass.capture {
+                    softened {
+                        if !drawsTurned(canvas) { compose(e, look, shown, canvas, bounds, radii, resting: resting, visible) }
+                    }
+                }
             }
             if mixed { return }
             rewind(seen, scrolled)
         }
-        if fadesView, !leaf || shown != nil || look.hasParticleOverlay || look.surface.isSeen || look.hasStateColor || look.draws && ![.text, .image, .media, .svg].contains(e.kind) {
-            let faded = c.faded { canvas in
-                glass.capture { compose(e, look, shown, canvas, bounds, radii, resting: resting, visible) }
+        softened {
+            if drawsTurned(c) { return }
+            if fadesView, !leaf || shown != nil || look.hasParticleOverlay || look.surface.isSeen || look.hasStateColor || look.draws && ![.text, .image, .media, .svg].contains(e.kind) {
+                let faded = c.faded { canvas in
+                    glass.capture { compose(e, look, shown, canvas, bounds, radii, resting: resting, visible) }
+                }
+                if faded { return }
+                rewind(seen, scrolled)
             }
-            if faded { return }
-            rewind(seen, scrolled)
+            if cardPose != nil { c.alpha = max(c.alpha, 0.0019) }
+            compose(e, look, shown, c, bounds, radii, resting: resting, visible)
         }
-        if cardPose != nil { c.alpha = max(c.alpha, 0.0019) }
-        compose(e, look, shown, c, bounds, radii, resting: resting, visible)
     }
 
     private static func scaled(_ scale: Double, _ e: Element, _ frame: CGRect) -> Affine {
@@ -761,7 +771,7 @@ final class Painter {
         var blurred = false
         var plainBorder: (width: Double, ink: Ink)?
         var surface = c
-        surface.blend = !c.isFlat && c.mixing !== e ? look.blend : nil
+        surface.blend = c.mixing !== e ? look.blend : nil
         switch look.surface {
         case _ where shown != nil || look.hasStateColor && (pressLook === e || hoverColored === e): finishSurface = box(e, look, surface, bounds, radii, shown, resting: resting, in: visible, blurred: &blurred)
         case .none: break
@@ -1101,8 +1111,9 @@ final class Painter {
             }
             return nil
         }
-        let stencil = e === maskOwner ? nil : s.mask.fields?["image"]?.asString.flatMap { images.picture($0) }
-        let shader = e.kind == .rect && stencil == nil ? ShaderFill(s.shader) : nil
+        let stencil = e === maskOwner ? nil : imageMask(s.mask.fields)
+        let hasStencil = stencil?.isImage == true
+        let shader = e.kind == .rect && !hasStencil ? ShaderFill(s.shader) : nil
         let gradient = shader == nil ? Self.gradient(s.gradient, bounds, palette, shown: shown) : nil
         #if os(Android)
         if let gradient, let tint = gradient.stops.first?.ink, gradient.stops.allSatisfy({ $0.ink == tint }),
@@ -1123,15 +1134,14 @@ final class Painter {
         let ink = gradient == nil && shader == nil && wallpaper == nil ? (shown?.fill ?? fill(e)).ink : nil
         let backdrop = e.kind == .segments ? e.glassBackdrop : s.desktopBackdrop, isFlat = look == nil && !(e.kind == .segments && glassSegments(e) != nil), baked = isFlat && GlassLook.isBaked(backdrop)
         if baked {
-            if let ink, stencil == nil { c.fill(bounds, radii, ink) }
+            if let ink, !hasStencil { c.fill(bounds, radii, ink) }
             BakedGlass(backdrop, palette, corner: Double(s.cornerRadius), size: bounds.size).paint(c, bounds)
         } else if s.backdrop != .null, isFlat {
             blurred = Backdrop(s.backdrop, palette).map { c.backdrop($0, bounds, radii) } ?? false
             if !blurred, backdrop != .null { surface(backdrop, c, bounds, radii) }
         }
-        if let ink, let mask = s.mask.fields, let id = stencil {
-            let scale = max(1, mask["assetScale"]?.asDouble ?? 1)
-            self.stencil(id, CGSize(width: Double(loom_image_width(id)) / scale, height: Double(loom_image_height(id)) / scale), mask["slice"]?.asString ?? "", c, bounds, ink)
+        if let ink, case let .image(id, size, mode)? = stencil {
+            self.stencil(id, size, mode, c, bounds, ink)
             return nil
         }
         if let shader, fill(shader, e, c, bounds, radii, in: visible) { again(1.0 / 60) }
@@ -1176,8 +1186,9 @@ final class Painter {
         return intervals
     }
 
-    private static func mixesFill(_ gradient: Value) -> Bool {
-        guard let fields = gradient.fields else { return true }
+    private static func mixesFill(_ style: ElementStyle) -> Bool {
+        guard style.shader == .null else { return false }
+        guard let fields = style.gradient.fields else { return true }
         let type = fields["type"]?.asString
         return type != "radial" && type != "conic" && (fields["colors"]?.asList?.count ?? 0) <= 16
     }
@@ -1250,11 +1261,12 @@ final class Painter {
     }
 
     func outline(_ e: Element, _ c: Canvas, _ bounds: CGRect, frame: PathFrame? = nil) -> (VectorContent, VectorNode, Canvas)? {
-        let s = e.style
-        guard let vector = images.path(s.pathData), let node = vector.content.nodes.first(where: { !$0.group && $0.verbCount > 0 }), let box = vector.content.box(node) else { return nil }
+        let s = e.style, look = self.look(e)
+        if look.outline == nil { look.outline = images.path(s.pathData) }
+        guard let shape = look.outline else { return nil }
         var inner = c
-        if s.contentMode != "original" { inner.t = PathFrame.fit(box, in: bounds.size).then(c.t) }
-        return (frame?.content ?? vector.content, frame?.node ?? node, inner)
+        if s.contentMode != "original" { inner.t = PathFrame.fit(shape.box, in: bounds.size).then(c.t) }
+        return (frame?.content ?? shape.content, frame?.node ?? shape.node, inner)
     }
 
     private func path(_ e: Element, _ resolved: Look, _ c: Canvas, _ bounds: CGRect, _ shown: Moving?) {

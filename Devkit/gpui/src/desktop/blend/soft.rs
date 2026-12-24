@@ -1,7 +1,7 @@
-use super::{Blend, Pattern};
+use super::{Blend, Pattern, decoded, encoded};
 use crate::desktop::stage::soft::{Look, Place, Texels};
-use gpui::{Bounds, Corners, EffectContents, EffectImage, Pixels, RenderImage};
-use std::{rc::Rc, sync::Arc};
+use gpui::{Bounds, Corners, EffectContents, Pixels, RenderImage};
+use std::sync::Arc;
 
 type Color = [f32; 3];
 
@@ -24,85 +24,6 @@ fn each(b: Color, s: Color, mix: impl Fn(f32, f32) -> f32) -> Color {
     [0, 1, 2].map(|i| mix(b[i], s[i]))
 }
 
-fn decode(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
-fn encode(c: f32) -> f32 {
-    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.max(0.).powf(1. / 2.4) - 0.055 }
-}
-
-fn luminance([r, g, b]: Color) -> f32 {
-    r * 0.3 + g * 0.59 + b * 0.11
-}
-
-fn ends(c: Color) -> [f32; 2] {
-    [c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2])]
-}
-
-fn range(c: Color) -> f32 {
-    let [low, high] = ends(c);
-    high - low
-}
-
-fn with_luminance(c: Color, to: f32) -> Color {
-    let by = to - luminance(c);
-    let mut out = c.map(|v| v + by);
-    let (l, [low, high]) = (luminance(out), ends(out));
-    if low < 0. {
-        out = out.map(|v| l + (v - l) * l / (l - low).max(1e-6));
-    }
-    if high > 1. {
-        out = out.map(|v| l + (v - l) * (1. - l) / (high - l).max(1e-6));
-    }
-    out
-}
-
-fn with_saturation(c: Color, to: f32) -> Color {
-    let [low, high] = ends(c);
-    c.map(|v| (v - low) * to / (high - low).max(1e-6))
-}
-
-fn hard(b: f32, s: f32) -> f32 {
-    if s <= 0.5 { 2. * b * s } else { 1. - 2. * (1. - b) * (1. - s) }
-}
-
-fn soft(b: f32, s: f32, image: bool) -> f32 {
-    if !image {
-        return (1. - 2. * s) * b * b + 2. * b * s;
-    }
-    if s <= 0.5 {
-        return b - (1. - 2. * s) * b * (1. - b);
-    }
-    let curve = if b <= 0.25 { ((16. * b - 12.) * b + 4.) * b } else { b.sqrt() };
-    b + (2. * s - 1.) * (curve - b)
-}
-
-fn mixed(mode: u32, b: Color, s: Color, image: bool) -> Color {
-    match mode {
-        1 => each(b, s, |b, s| b * s),
-        2 => each(b, s, |b, s| b + s - b * s),
-        3 => each(b, s, |b, s| hard(s, b)),
-        4 => each(b, s, f32::min),
-        5 => each(b, s, f32::max),
-        6 => each(b, s, |b, s| if b <= 0. { 0. } else { (b / (1. - s).max(1e-6)).min(1.) }),
-        7 => each(b, s, |b, s| if b >= 1. { 1. } else { 1. - (1. - b) / s.max(1e-6) }),
-        8 => each(b, s, |b, s| soft(b, s, image)),
-        9 => each(b, s, hard),
-        10 => each(b, s, |b, s| (b - s).abs()),
-        11 => each(b, s, |b, s| b + s - 2. * b * s),
-        12 => with_luminance(with_saturation(s, range(b)), luminance(b)),
-        13 => with_luminance(with_saturation(b, range(s)), luminance(b)),
-        14 => with_luminance(s, luminance(b)),
-        15 => with_luminance(b, luminance(s)),
-        16 => each(b, s, |b, s| b + s - 1.),
-        17 => each(b, s, |b, s| b + s),
-        18 => each(b, s, |b, s| if image { b - s } else { s - b }.max(0.)),
-        19 => each(b, s, |b, s| if image { b / s.max(1e-6) } else { s / b.max(1e-6) }),
-        _ => s,
-    }
-}
-
 impl Blend {
     fn sign(self, key: &mut Vec<u32>) {
         key.extend([self.mode, u32::from(self.linear)]);
@@ -113,9 +34,9 @@ impl Blend {
         let mut base = [0, 1, 2].map(|i| (below[i] / below[3].max(1e-6)).clamp(0., 1.));
         let mut top = [r, g, b].map(|v| v.clamp(0., 1.));
         if image {
-            (base, top) = (base.map(decode), top.map(decode));
+            (base, top) = (base.map(decoded), top.map(decoded));
         }
-        let mut out = mixed(mode, base, top, image);
+        let mut out = self.mixed(base, top);
         if image {
             let least = if matches!(mode, 7 | 16) { 0. } else { -1e6 };
             out = out.map(|v| v.clamp(least, 1.));
@@ -127,7 +48,7 @@ impl Blend {
             _ => out,
         };
         if image {
-            (out, top) = (out.map(|v| encode(v.clamp(0., 1.))), top.map(encode));
+            (out, top) = (out.map(|v| encoded(v.clamp(0., 1.))), top.map(encoded));
         }
         let out = out.map(|v| v.clamp(0., 1.));
         if is_opaque {
@@ -204,13 +125,8 @@ impl Look for Pattern {
     fn sign(&self, key: &mut Vec<u32>) {
         self.blend.sign(key);
         let tile = [self.tile.origin.x - self.bounds.origin.x, self.tile.origin.y - self.bounds.origin.y, self.tile.size.width, self.tile.size.height];
-        let address = Rc::as_ptr(&self.picture) as usize as u64;
         key.extend(tile.map(|side| f32::from(side).to_bits()));
-        key.extend([self.columns, self.opacity.to_bits(), address as u32, (address >> 32) as u32]);
-    }
-
-    fn texture(&self) -> Option<Rc<EffectImage>> {
-        Some(Rc::clone(&self.picture))
+        key.extend([self.columns, self.opacity.to_bits(), self.id as u32, (self.id >> 32) as u32]);
     }
 
     fn change(&self, below: Texels, place: &Place) -> Texels {
@@ -250,12 +166,8 @@ impl Look for Mixed {
 
     fn sign(&self, key: &mut Vec<u32>) {
         self.blend.sign(key);
-        let address = Arc::as_ptr(&self.drawn) as usize as u64;
-        key.extend([self.opacity.to_bits(), address as u32, (address >> 32) as u32]);
-    }
-
-    fn picture(&self) -> Option<Arc<RenderImage>> {
-        Some(Arc::clone(&self.drawn))
+        let id = self.drawn.id.0 as u64;
+        key.extend([self.opacity.to_bits(), id as u32, (id >> 32) as u32]);
     }
 
     fn change(&self, below: Texels, place: &Place) -> Texels {
