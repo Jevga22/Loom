@@ -38,11 +38,22 @@ public final class WindowsPlatform: PlatformServicing {
     public var mapSnapshots: PlatformMapSnapshots { base.mapSnapshots }
     public let capturePermissions: PlatformCapturePermissions
     #if os(Windows)
-    private let devices = WindowsCaptureDevices()
+    private let devices: WindowsCaptureDevices
+    public static var makeCameraLayer: () -> PlatformVideoSurface = { HiddenPreview() }
     public var captureDevices: PlatformCaptureDevices { devices }
 
     public func makeCameraSession(uniqueID: String) -> PlatformCameraSession? {
         devices.makeCameraSession(uniqueID: uniqueID, permissions: capturePermissions, host: HostCapture())
+    }
+
+    public func makeStoryCamera() -> PlatformStoryCamera? {
+        let layer = Self.makeCameraLayer()
+        return PortableStoryCamera(previewLayer: layer, surface: layer, devices: devices, permissions: capturePermissions, makeSession: makeCameraSession,
+                                   makePhoto: { [base] in CameraStill($0)?.jpeg(base) })
+    }
+
+    public func cameraVideoRecorder(queue: DispatchQueue) -> PlatformCameraVideoRecorder? {
+        PortableCameraRecorder(queue: queue, makeWriter: HostMovieWriter.init)
     }
 
     public func makeVideoEncoder(_ configuration: PlatformVideoEncoderConfiguration) -> PlatformVideoEncoder? { HostVideoEncoder(configuration) }
@@ -62,7 +73,8 @@ public final class WindowsPlatform: PlatformServicing {
     public var passkeys: PlatformPasskeys { base.passkeys }
 
     init(_ owner: ClipboardOwner, notifications: PlatformNotifications? = nil, idle: (() -> TimeInterval)? = nil, tray: TrayOwner? = nil, appearance: WindowsAppearanceCenter? = nil, taskbar: Taskbar? = nil,
-         secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: WindowsKeyboardLanguages? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil) {
+         secrets: PlatformSecrets? = nil, webViews: PlatformWebViews? = nil, keyboard: WindowsKeyboardLanguages? = nil, shortcuts: DesktopShortcutMonitor? = nil, assistive: WindowsAssistiveSource? = nil,
+         microphone: WindowsMicrophoneHost? = nil) {
         base = Platform.current
         self.secrets = secrets ?? base.secrets
         self.webViews = webViews ?? base.webViews
@@ -86,6 +98,7 @@ public final class WindowsPlatform: PlatformServicing {
         } ?? base.accessibility
         pasteboard = WindowsPasteboard(Clipboard(owner))
         #if os(Windows)
+        devices = WindowsCaptureDevices(microphone: microphone)
         workspace = WindowsWorkspace(shell: HostShell(), events: WindowsSessionEvents(bus: HostSessionEvents(), deliver: Self.onMain),
                                      base: base.workspace, fileIcons: HostFileIcons(), processShell: HostProcessShell(),
                                      thumbnails: WindowsFileThumbnails(shell: HostFileThumbnails()), deliver: Self.onMain)
@@ -176,7 +189,7 @@ public final class WindowsPlatform: PlatformServicing {
 
     public static var describeUnread: (Int32) -> String = { "\($0) unread" }
 
-    public static func install(app: String = "org.telegram.loom.desktop", name: String = "LoomDesktop") {
+    public static func install(app: String = "org.telegram.loom.desktop", name: String = "LoomDesktop", microphone: WindowsMicrophoneHost? = nil) {
         ProcessIsolatedBackend.install()
         let idle = systemIdleTime()
         WindowsPlatform.idle = idle
@@ -185,7 +198,7 @@ public final class WindowsPlatform: PlatformServicing {
         let platform = WindowsPlatform(NativeOwner(), notifications: notifications, idle: { idle.current }, tray: NativeTray.shared,
                                        appearance: WindowsAppearanceCenter(source: HostAppearance(), deliver: onMain),
                                        taskbar: .host(describeUnread: { describeUnread($0) }), secrets: secrets(app: app), webViews: webViews(app: app),
-                                       keyboard: HostKeyboard.connect(), shortcuts: WindowsGlobalShortcuts(host: HostShortcuts(), onMain: onMain))
+                                       keyboard: HostKeyboard.connect(), shortcuts: WindowsGlobalShortcuts(host: HostShortcuts(), onMain: onMain), microphone: microphone)
         Platform.install(platform)
         (platform.screens as? WindowsScreens)?.follow()
     }

@@ -138,6 +138,7 @@ do {
     Desktop.running = LinuxPlatform.run
     #else
     HostWebViews.makePane = { WebPane() }
+    WindowsPlatform.makeCameraLayer = { CameraLayer() }
     WindowsPlatform.install()
     Desktop.running = WindowsPlatform.run
     loom_host_attend { WindowsPlatform.drain() }
