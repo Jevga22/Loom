@@ -35,7 +35,7 @@ impl Film {
         }
         let mut format = format(10, 1, 3);
         (format.width, format.height) = (width, height);
-        let run = Run::new(name, format);
+        let run = Run::new(&format!("film-{name}"), format);
         let times: Vec<i64> = (0..20).map(|index| index * SECOND / 10).collect();
         run.frames(&times, 2 * SECOND, picture);
         assert!(run.finish());
