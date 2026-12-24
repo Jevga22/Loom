@@ -1,7 +1,11 @@
+mod below;
 mod flat;
 mod lens;
+mod panel;
 mod stretch;
 
+pub(super) use below::{mix_below, paint_below};
+pub(in crate::desktop) use below::{Look, Place, Texels};
 pub(super) use flat::{cut_corners, flatten};
 use super::{Group as Layer, Fill, PathStyleKey, Shape, Step, Stop, corners, layer, loom_glass_supported, media, rect, stage};
 use crate::desktop::{
@@ -71,6 +75,7 @@ enum Part {
 struct Pictures {
     flat: Vec<Arc<RenderImage>>,
     turned: Vec<Rc<Turned>>,
+    textures: Vec<Rc<EffectImage>>,
 }
 
 struct Held<T> {
@@ -119,11 +124,14 @@ pub(super) struct Layers {
     is_moving: bool,
     sources: Sources,
     glyphs: Glyphs,
+    panels: panel::Panels,
     clips: Vec<(Bounds<Pixels>, [f32; 4])>,
     passes: Vec<f32>,
     fill_pixels: usize,
     flat_pixels: usize,
     turns: [bool; 2],
+    read_areas: [Vec<Bounds<Pixels>>; 2],
+    mixed: Option<usize>,
     scratch_key: Vec<u32>,
 }
 
@@ -140,8 +148,28 @@ impl Layers {
         self.open.last().map(|capture| capture.start)
     }
 
+    fn made(&self, picture: &Arc<RenderImage>) -> bool {
+        self.held.values().any(|held| Arc::ptr_eq(&held.image, picture))
+    }
+
     pub(super) fn is_open(&self) -> bool {
         !self.open.is_empty()
+    }
+
+    pub(super) fn mix(&mut self, item: usize) {
+        self.mixed = Some(item);
+    }
+
+    pub(super) fn mixes(&self, start: usize) -> bool {
+        self.mixed.is_some_and(|item| item >= start)
+    }
+
+    pub(super) fn asks_again(&mut self) -> bool {
+        std::mem::take(&mut self.is_moving)
+    }
+
+    pub(super) fn reads(&self, area: &Bounds<Pixels>) -> bool {
+        self.read_areas.iter().flatten().any(|read| read.intersects(area))
     }
 
     pub(super) fn shift(&mut self, start: usize) {
@@ -154,6 +182,7 @@ impl Layers {
     pub(super) fn forget(&mut self, start: usize) {
         let keep = self.drawn.partition_point(|drawn| drawn.item < start);
         self.drawn.truncate(keep);
+        self.mixed = self.mixed.filter(|item| *item < start);
     }
 
     fn moves(&self, key: &[u32], sigma: f32) -> bool {
@@ -167,6 +196,9 @@ impl Layers {
         self.fill_pixels = 0;
         self.flat_pixels = 0;
         self.turns = [false, self.turns[0]];
+        self.read_areas.swap(0, 1);
+        self.read_areas[0].clear();
+        self.mixed = None;
         self.drawn.clear();
         self.clips.clear();
     }
@@ -292,6 +324,8 @@ impl Ink {
 
 struct Group {
     fit_pixels: bool,
+    lacks_steps: bool,
+    is_partial: bool,
     parts: Vec<(Bounds<Pixels>, Part)>,
     bounds: Bounds<Pixels>,
 }
@@ -302,11 +336,15 @@ fn grid(v: f32) -> u32 {
 
 impl Group {
     fn gather(items: &[super::Item], start: usize, stops: &[Stop], drawn: &[Drawn]) -> Option<Self> {
-        Self::gather_within(&boundless(), items, start, stops, drawn)
+        Self::collect(&boundless(), items, start, stops, drawn, false)
     }
 
     fn gather_within(area: &Bounds<Pixels>, items: &[super::Item], start: usize, stops: &[Stop], drawn: &[Drawn]) -> Option<Self> {
-        let mut group = Self { fit_pixels: false, parts: Vec::new(), bounds: Bounds::default() };
+        Self::collect(area, items, start, stops, drawn, false)
+    }
+
+    fn collect(area: &Bounds<Pixels>, items: &[super::Item], start: usize, stops: &[Stop], drawn: &[Drawn], partial: bool) -> Option<Self> {
+        let mut group = Self { fit_pixels: false, lacks_steps: false, is_partial: false, parts: Vec::new(), bounds: Bounds::default() };
         let mut cursor: Option<usize> = None;
         for (index, item) in items.iter().enumerate() {
             let is_seen = item.clip.intersects(area) && layer::drawn(item).is_none_or(|drawn| drawn.intersects(area));
@@ -331,13 +369,24 @@ impl Group {
                         at += 1;
                     }
                     if drawn.get(at).is_none_or(|d| d.item != target) {
-                        return None;
+                        if !partial {
+                            return None;
+                        }
+                        group.lacks_steps = true;
+                        continue;
                     }
                     cursor = Some(at + 1);
                     group.add(item.clip, outline.area, Part::Path(at, outline.bounds, Ink::new(*fill, stops)));
                 }
                 Shape::Text(id, line, x, baseline, scale, _, opacity, ink) => {
-                    for mark in text::block(*id)?.marks(*line as usize, *x, *baseline, *scale, *opacity, *ink)? {
+                    let marks = text::block(*id).and_then(|block| block.marks(*line as usize, *x, *baseline, *scale, *opacity, *ink));
+                    if marks.is_none() {
+                        if !partial {
+                            return None;
+                        }
+                        group.is_partial = true;
+                    }
+                    for mark in marks.into_iter().flatten() {
                         match mark {
                             Mark::Rect(bounds, color) => {
                                 group.add(item.clip, bounds, Part::Quad(bounds, Corners::default(), Ink::Solid(color), 0., color));
@@ -367,6 +416,15 @@ impl Group {
                     group.add(item.clip, draw.bounds.intersect(&draw.image), Part::Picture(draw.bounds, draw.image, draw.radii, draw.opacity, draw.data.clone()));
                 }
                 Shape::Turned(turned) => group.add(item.clip, turned.bounds(), Part::Turned(Rc::clone(turned))),
+                Shape::Blend(_, bounds, radii, fill) if partial => {
+                    group.is_partial = true;
+                    group.add(item.clip, *bounds, Part::Quad(*bounds, *radii, Ink::new(*fill, stops), 0., Hsla::transparent_black()));
+                }
+                Shape::Group(Layer::Mix(_, opacity), bounds) if partial => {
+                    group.is_partial = true;
+                    group.parts.push((item.clip, Part::Layer(Layer::Over(*opacity), *bounds)));
+                }
+                Shape::Masked(..) | Shape::Shadow(..) | Shape::Glass(_) | Shape::Pattern(_) | Shape::Backdrop(_) if partial => group.is_partial = true,
                 Shape::Masked(..) | Shape::Shadow(..) | Shape::Glass(_) | Shape::Blend(..) | Shape::Pattern(_) | Shape::Backdrop(_) => return None,
                 Shape::Group(Layer::Mix(..), _) => return None,
                 Shape::Group(layer, bounds) => group.parts.push((item.clip, Part::Layer(*layer, *bounds))),
@@ -399,15 +457,16 @@ impl Group {
         pictures
     }
 
-    fn draws_exactly(&self, t: Transform, conics: &super::conic::Cache, drawn: &[Drawn]) -> bool {
+    fn draws_exactly(&self, t: Transform, conics: &super::conic::Cache, layers: &Layers) -> bool {
         let (across, down) = (t.sx.hypot(t.ky), t.kx.hypot(t.sy));
         let even = (across - down).abs() <= across * 1e-4 && (t.sx * t.kx + t.ky * t.sy).abs() <= across * down * 1e-4;
+        let upright = t.sx > 0. && t.sy > 0. && t.kx.abs() < 1e-6 && t.ky.abs() < 1e-6;
         self.parts.iter().all(|(clip, part)| {
             *clip == boundless()
                 && match part {
                     Part::Quad(_, radii, Ink::Solid(_), border, _) => even || *border == 0. && sides(radii) == [0.; 4],
-                    Part::Path(index, _, Ink::Solid(_)) => even || matches!(drawn[*index].style, PathStyleKey::Fill(_)),
-                    Part::Picture(.., data) => conics.holds(data),
+                    Part::Path(index, _, Ink::Solid(_)) => even || matches!(layers.drawn[*index].style, PathStyleKey::Fill(_)),
+                    Part::Picture(_, _, radii, _, data) => (upright && !layers.made(data) || conics.holds(data)) && sides(radii) == [0.; 4] || even && conics.holds(data),
                     _ => false,
                 }
         })
@@ -1302,7 +1361,7 @@ pub fn loom_shade_end(dx: f32, dy: f32, sigma: f32, color: u32) -> bool {
 
 fn turn_layer(s: &mut super::Stage, start: usize, t: Transform, clips: Vec<flat::RoundedArea>, opacity: f32) -> bool {
     let Some(mut group) = Group::gather(&s.frame.items[start..], start, &s.frame.stops, &s.layers.drawn) else { return false };
-    if group.draws_exactly(t, &s.conics, &s.layers.drawn) {
+    if group.draws_exactly(t, &s.conics, &s.layers) {
         return false;
     }
     if !loom_glass_supported() {
@@ -2248,6 +2307,22 @@ mod tests {
             assert!([&stroked as &dyn Fn(), &rounded, &bordered].iter().all(|shape| given(turn, shape) == exact), "{turn:?}");
             assert!(!given(turn, &shaded) && !given(turn, &shaded_path), "{turn:?}");
         }
+        let green = painted(10, 5, [0, 128, 0, 255]);
+        let photo = |radius: f32| {
+            let bounds = rect(0., 0., 40., 20.);
+            let radii = Corners::all(px(radius));
+            super::super::image(media::Draw { bounds, image: bounds, radii, opacity: 1., data: green.clone() });
+        };
+        for (turn, exact) in [([2., 0., 0., 1.], true), ([0.5, 0., 0., 3.], true), ([-2., 0., 0., 1.], false), ([0., 2., -1., 0.], false), ([2., 0., 0.5, 1.], false)] {
+            assert_eq!(given(turn, &|| photo(0.)), exact, "{turn:?}");
+            assert!(!given(turn, &|| photo(6.)), "{turn:?}");
+        }
+        let blurred = || {
+            loom_blur_begin();
+            square(0., 0.);
+            assert!(loom_blur_end(2.));
+        };
+        assert!(!given([2., 0., 0., 1.], &blurred));
         reset();
     }
 

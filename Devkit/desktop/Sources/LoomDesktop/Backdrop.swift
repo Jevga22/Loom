@@ -20,6 +20,12 @@ struct Backdrop {
     let darken: Ink
     let tint: Ink
 
+    init(glass isDark: Bool, tint: Ink) {
+        (blur, saturation, brightness) = isDark ? (5.5, 1.12, 0) : (5.5, 1.19, 0.055)
+        (tone, darken, self.tint) = (isDark ? Ink(rgb: 0x606060, 0.4) : Ink(1, 1, 1, 0.365), .clear, tint)
+        (edge, fadesUp) = (nil, false)
+    }
+
     init?(_ value: Value, _ palette: Palette) {
         guard value != .null, value.asString != "glass" else { return nil }
         let fields = value.fields ?? [:]
@@ -56,7 +62,7 @@ struct Backdrop {
 
 extension Canvas {
     func backdrop(_ look: Backdrop, _ rect: CGRect, _ radii: Radii) -> Bool {
-        guard t.isStraight, frame == nil else { return false }
+        guard t.isStraight, !isFlat else { return false }
         let (r, c) = shaped(rect, radii), size = Double(rect.height)
         guard r.width > 0, r.height > 0, alpha > 0 else { return true }
         let edge = look.edge.map { min(size, max(1, $0)) * t.magnitude * (look.fadesUp ? -1 : 1) } ?? 0

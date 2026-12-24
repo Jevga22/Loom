@@ -187,8 +187,8 @@ public final class GlassProgramBuilder {
     }
 
     static func padded(_ v: [Float], _ count: Int) -> [Float] {
-        var out = v.prefix(count).map { $0.isNaN ? $0 : min(max($0, -1e30), 1e30) }
-        out += [Float](repeating: 0, count: count - out.count)
+        var out = [Float](repeating: 0, count: count)
+        for k in 0..<min(v.count, count) { out[k] = v[k].isNaN ? v[k] : min(max(v[k], -1e30), 1e30) }
         return out
     }
 
@@ -449,6 +449,12 @@ public final class GlassProgramBuilder {
         }
         guard scene.renderOptions.drawGlass, !scene.elements.isEmpty else { return extra() }
         guard let area = cropped(plan) else { return extra() }
+        if let opacity = g.opacity, opacity < 1, g.content == nil, scene.tint != nil || scene.contentFill != nil {
+            var whole = g, drawn = false
+            whole.opacity = nil
+            mixed(area, opacity: opacity) { drawn = glass(whole, beforeRim: beforeRim) }
+            return drawn
+        }
         var analytic = false
         if case .analytic = g.shape { analytic = true }
         if let o = g.opacity, o < 1, g.content == nil, analytic, g.parts == .whole {

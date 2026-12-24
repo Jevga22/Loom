@@ -5,6 +5,7 @@ mod gif;
 mod process;
 mod sound;
 mod stickers;
+mod still;
 mod video;
 
 pub use sound::{SOUND_RATE, decode_sound};
@@ -15,6 +16,7 @@ use frames::Frames;
 use image::{ColorType, ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 use safer_ffi::{prelude::*, slice};
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs::File,
     io::{Cursor, Read},
@@ -28,6 +30,7 @@ const MAX_INFO: usize = 128 << 10;
 pub const MAX_LOTTIE_JSON_BYTES: usize = 4 << 20;
 const MAX_EDGE: u32 = 8192;
 const MAX_PIXELS: usize = 16 << 20;
+const MAX_STICKER_PIXELS: usize = 1 << 20;
 const MAX_OUTPUT: usize = 256 << 20;
 const MAX_FRAMES: usize = 600;
 const SECOND: u64 = 1_000_000;
@@ -65,6 +68,15 @@ impl Size {
             bytes: pixels * 4,
         })
     }
+
+    fn at_most(self, pixels: usize) -> Self {
+        if self.bytes / 4 <= pixels {
+            return self;
+        }
+        let scale = (pixels as f64 / (self.bytes / 4) as f64).sqrt();
+        let side = |side: u32| ((f64::from(side) * scale) as u32).max(1);
+        Self::new(side(self.width), side(self.height)).unwrap_or(self)
+    }
 }
 
 enum Source {
@@ -74,33 +86,28 @@ enum Source {
     Clip(video::Clip),
 }
 
-fn decode_opaque_rgb(decoder: impl ImageDecoder, size: Size) -> Option<Vec<u8>> {
-    let mut pixels = vec![[0; 4]; size.bytes / 4];
-    let rgb_bytes = pixels.len() * 3;
-    decoder
-        .read_image(&mut pixels.as_flattened_mut()[..rgb_bytes])
-        .ok()?;
-    for index in (0..pixels.len()).rev() {
-        let [red, green, blue] = pixels.as_flattened().as_chunks::<3>().0[index];
-        pixels[index] = [red, green, blue, 255];
-    }
-    Some(pixels.into_flattened())
+fn premultiplied(pixel: [u8; 4]) -> [u8; 4] {
+    const LOW: u32 = 0x00ff_00ff;
+    let word = u32::from_le_bytes(pixel);
+    let alpha = word >> 24;
+    let scaled = |pair: u32| {
+        let pair = pair * alpha + 0x007f_007f;
+        (pair + 0x0001_0001 + (pair >> 8 & LOW)) >> 8 & LOW
+    };
+    let (red_blue, green) = (scaled(word & LOW), scaled(word >> 8 & 0xff));
+    (red_blue | green << 8 | alpha << 24).to_le_bytes()
 }
 
 fn premultiply(pixels: &mut [u8]) {
-    let opaque = |pixels: &[[u8; 4]]| {
-        let all = |all, &pixel| all & u32::from_ne_bytes(pixel);
-        pixels.iter().fold(u32::MAX, all).to_ne_bytes()[3] == 255
-    };
     for block in pixels.as_chunks_mut::<4>().0.chunks_mut(32) {
-        if opaque(block) {
-            continue;
-        }
-        for pixel in block {
-            let alpha = u16::from(pixel[3]);
-            for c in &mut pixel[..3] {
-                *c = ((u16::from(*c) * alpha + 127) / 255) as u8;
-            }
+        let (all, any) = block.iter().fold((u32::MAX, 0), |(all, any), &pixel| {
+            let word = u32::from_ne_bytes(pixel);
+            (all & word, any | word)
+        });
+        match [all, any].map(|word| word.to_ne_bytes()[3]) {
+            [255, _] => {}
+            [_, 0] => block.fill([0; 4]),
+            _ => block.iter_mut().for_each(|pixel| *pixel = premultiplied(*pixel)),
         }
     }
 }
@@ -118,7 +125,10 @@ impl Media {
             return None;
         }
         if data.starts_with(&[0x1f, 0x8b]) {
-            return Self::sticker(data);
+            return refusing(Self::sticker(data));
+        }
+        if data.trim_ascii_start().starts_with(b"{") {
+            return refusing(Self::lottie(data));
         }
         if data.starts_with(b"\x1aE\xdf\xa3") {
             return video::decode(data, "matroska", "libvpx-vp9");
@@ -138,19 +148,14 @@ impl Media {
                 reader.limits(limits);
                 let mut decoder = reader.into_decoder().ok()?;
                 let (width, height) = decoder.dimensions();
-                let mut size = Size::new(width, height)?;
+                let size = Size::new(width, height)?;
                 let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-                if decoder.color_type() == ColorType::Rgb8
-                    && orientation == Orientation::NoTransforms
-                {
-                    return Self::still(size, decode_opaque_rgb(decoder, size)?);
-                }
-                let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
-                image.apply_orientation(orientation);
-                let pixels = image.into_rgba8();
-                (size.width, size.height) = pixels.dimensions();
-                let mut pixels = pixels.into_raw();
-                premultiply(&mut pixels);
+                let opaque = match decoder.color_type() {
+                    ColorType::Rgb8 => still::opaque::<3>,
+                    ColorType::L8 => still::opaque::<1>,
+                    _ => return Self::blended(decoder, orientation),
+                };
+                let (size, pixels) = opaque(decoder, size, orientation)?;
                 Self::still(size, pixels)
             }
             _ => None,
@@ -169,6 +174,16 @@ impl Media {
         })
     }
 
+    fn blended(decoder: impl ImageDecoder, orientation: Orientation) -> Option<Self> {
+        let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+        image.apply_orientation(orientation);
+        let pixels = image.into_rgba8();
+        let size = Size::new(pixels.width(), pixels.height())?;
+        let mut pixels = pixels.into_raw();
+        premultiply(&mut pixels);
+        Self::still(size, pixels)
+    }
+
     fn animation(starts: Vec<u64>, duration: u64, frames: Frames) -> Option<Self> {
         if starts.is_empty()
             || starts.len() > MAX_FRAMES
@@ -185,32 +200,36 @@ impl Media {
         })
     }
 
-    fn sticker(data: &[u8]) -> Option<Self> {
-        Self::lottie(&read_bounded(GzDecoder::new(data), MAX_LOTTIE_JSON_BYTES)?)
+    fn sticker(data: &[u8]) -> Result<Self, String> {
+        let json = read_bounded(GzDecoder::new(data), MAX_LOTTIE_JSON_BYTES)
+            .ok_or("broken gzip data or more than 4 MiB of JSON")?;
+        Self::lottie(&json)
     }
 
-    fn lottie(json: &[u8]) -> Option<Self> {
+    fn lottie(json: &[u8]) -> Result<Self, String> {
         if json.len() > MAX_LOTTIE_JSON_BYTES {
-            return None;
+            return Err("more than 4 MiB of JSON".into());
         }
         let limits = tlottie::Limits {
             max_input_bytes: MAX_LOTTIE_JSON_BYTES,
-            max_dimension: 1024,
+            max_dimension: MAX_EDGE,
             ..Default::default()
         };
-        let comp = Composition::parse(json, &limits).ok()?;
-        let size = Size::new(comp.width, comp.height)?;
+        let comp = Composition::parse(json, &limits).map_err(|e| e.to_string())?;
+        let size = Size::new(comp.width, comp.height)
+            .ok_or_else(|| format!("{}x{} is too large", comp.width, comp.height))?
+            .at_most(MAX_STICKER_PIXELS);
         let count = comp.frame_count();
         let rate = f64::from(comp.frame_rate);
-        if count as usize > MAX_FRAMES || !(1.0..=240.0).contains(&rate) {
-            return None;
+        if !(1.0..=240.0).contains(&rate) {
+            return Err(format!("{rate} frames per second, not 1 to 240"));
         }
         let timestamp = |i: u32| (f64::from(i) * SECOND as f64 / rate).round() as u64;
         let duration = timestamp(count);
         if duration > MAX_DURATION {
-            return None;
+            return Err("longer than 300 seconds".into());
         }
-        Some(Self {
+        Ok(Self {
             size,
             starts: (0..count).map(timestamp).collect(),
             duration,
@@ -250,12 +269,14 @@ impl Media {
     fn take(&self, seconds: f64, edge: u32) -> Option<(u32, u32, Vec<u8>)> {
         let index = self.index(seconds)?;
         let size = self.scaled(edge)?;
-        let pixels = if let Source::Clip(clip) = &self.source {
-            clip.take(index, &self.starts, size.bytes)?
-        } else {
-            let mut pixels = vec![0; size.bytes];
-            self.draw(index, size, &mut pixels)?;
-            pixels
+        let pixels = match &self.source {
+            Source::Clip(clip) => clip.take(index, &self.starts, size.bytes)?,
+            Source::Frames(frames) => frames.take(index),
+            Source::Pixels(_) | Source::Sticker(_) => {
+                let mut pixels = vec![0; size.bytes];
+                self.draw(index, size, &mut pixels)?;
+                pixels
+            }
         };
         Some((size.width, size.height, pixels))
     }
@@ -287,7 +308,20 @@ struct Registry {
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 
+thread_local! {
+    static REFUSAL: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn refusing(sticker: Result<Media, String>) -> Option<Media> {
+    sticker.map_err(|reason| REFUSAL.set(Some(reason))).ok()
+}
+
+pub fn loom_media_refusal() -> Option<String> {
+    REFUSAL.take()
+}
+
 fn register(open: impl FnOnce() -> Option<Media>) -> u64 {
+    REFUSAL.set(None);
     catch_unwind(AssertUnwindSafe(|| {
         let media = Arc::new(open()?);
         let mut registry = REGISTRY.lock().ok()?;
@@ -325,7 +359,7 @@ pub fn loom_media_open_bytes(data: slice::Ref<'_, u8>) -> u64 {
 }
 
 pub fn loom_media_open_lottie_json(json: &[u8]) -> u64 {
-    register(|| Media::lottie(json))
+    register(|| refusing(Media::lottie(json)))
 }
 
 #[ffi_export]
@@ -355,6 +389,16 @@ pub fn loom_media_frame_start(id: u64, index: u32) -> f64 {
     get(id)
         .and_then(|m| m.starts.get(index as usize).map(|start| *start as f64 / SECOND as f64))
         .unwrap_or(0.0)
+}
+
+pub fn loom_media_frame_starts(id: u64, seconds: &mut [f64]) -> bool {
+    let Some(media) = get(id).filter(|m| m.starts.len() == seconds.len()) else {
+        return false;
+    };
+    for (seconds, start) in seconds.iter_mut().zip(&media.starts) {
+        *seconds = *start as f64 / SECOND as f64;
+    }
+    true
 }
 
 #[ffi_export]

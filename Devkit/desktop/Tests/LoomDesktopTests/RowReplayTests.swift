@@ -91,6 +91,94 @@ final class RowReplayTests: XCTestCase {
         }
     }
 
+    private let shelf = """
+    state count = 0
+    state late = false
+    VStack(spacing: 4) {
+        Rect().fill("accent").frame(width: 10 + count, height: 12)
+        ScrollView {
+            VStack(spacing: 6) {
+                for i in range(20) key i {
+                    HStack(spacing: 6) {
+                        PICTURE
+                        Rect().fill("red").frame(width: 60, height: 20)
+                    }
+                    .padding(4).background("surface").cornerRadius(8)
+                }
+            }
+        }
+        .fillWidth().grow()
+    }
+    .fillWidth().fillHeight()
+    """
+
+    private func shelf(_ picture: String, steps: Int, scrolls: Bool = false, reuses: Bool = true, each: @escaping (Screen, Int) -> Void = { _, _ in }) throws -> (picture: Data, replayed: Int) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let leaf = """
+        <svg width="24" height="24" viewBox="0 0 24 24"><linearGradient id="g"><stop stop-color="#00aa44"/><stop offset="1" stop-color="#0044aa"/></linearGradient>\
+        <path d="M12 2C18 6 22 10 20 20C10 22 4 16 2 6L7 9Z" fill="url(#g)"/><path d="M3 21L21 3" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3"/></svg>
+        """
+        try Data(leaf.utf8).write(to: folder.appendingPathComponent("leaf.svg"))
+        let devkit = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { path, _ in path.deletingLastPathComponent() }
+        try FileManager.default.copyItem(at: devkit.appendingPathComponent("media/fixtures/sample.png"), to: folder.appendingPathComponent("late.png"))
+        try Data(#"{"late": {"file": "late.png"}}"#.utf8).write(to: folder.appendingPathComponent("icons.json"))
+        let page = folder.appendingPathComponent("page.loom"), size = CGSize(width: 160, height: 240)
+        try Data(shelf.replacingOccurrences(of: "PICTURE", with: picture).utf8).write(to: page)
+        let screen = try Screen(Options([page.path, "--icons", folder.path, "--size", "160,240"]))
+        var time = 0.0, earlier = 0
+        screen.painter.reusesRows = reuses
+        screen.clock.uptime = { time }
+        let picture = try self.picture(Film(size: size, scale: 2, frame: { screen.frame(size, scale: $0, time: time) }, step: { step in
+            guard step < steps else { return false }
+            if step == 0 { earlier = screen.painter.replayed }
+            time = Double(step + 1) / 60
+            screen.change(0) { $0.set("count", .int(step)) }
+            if scrolls { screen.scroll(CGPoint(x: 80, y: 120), dx: 0, dy: step == 5 ? 4 : -7, precise: true) }
+            each(screen, step)
+            return true
+        }))
+        return (picture, screen.painter.replayed - earlier)
+    }
+
+    func testRowsWithAnIconAreCopiedLikeRowsWithoutOne() throws {
+        let plain = "Rect().frame(width: 24, height: 24)", still = try shelf(plain, steps: 6).replayed, scrolled = try shelf(plain, steps: 6, scrolls: true).replayed
+        XCTAssertGreaterThan(still, 0)
+        XCTAssertGreaterThan(scrolled, 0)
+        for (icon, copiesWhileScrolling) in [("leaf", false), ("nothing", true), ("avatar:Ann Lee", true)] {
+            let picture = "Image(\"\(icon)\").color(\"accent\").frame(width: 24, height: 24)"
+            for scrolls in [false, true] {
+                let painted = try shelf(picture, steps: 6, scrolls: scrolls, reuses: false), copied = try shelf(picture, steps: 6, scrolls: scrolls)
+                XCTAssertEqual(painted.replayed, 0)
+                XCTAssertEqual(copied.replayed, !scrolls ? still : copiesWhileScrolling ? scrolled : 0, "\(icon), scrolls: \(scrolls)")
+                XCTAssertEqual(copied.picture, painted.picture, "\(icon), scrolls: \(scrolls)")
+            }
+        }
+    }
+
+    func testAnIconGivesWayToAPictureThatArrivesLate() throws {
+        func shown(reuses: Bool, arrives: Bool) throws -> Data {
+            var isLoading = true
+            return try shelf("Image(late ? \"late\" : \"leaf\").frame(width: 24, height: 24).crossfade(0.1)", steps: 20, reuses: reuses) { screen, step in
+                switch step {
+                case 0:
+                    let state = screen.images.probe
+                    screen.images.probe = { isLoading ? (0, .zero) : state($0) }
+                case 3: screen.change(0) { $0.set("late", .bool(true)) }
+                case 8 where arrives:
+                    let limit = Date(timeIntervalSinceNow: 10)
+                    while screen.images.handles.values.contains(where: { loom_image_state($0) == 0 }), limit.timeIntervalSinceNow > 0 { Thread.sleep(forTimeInterval: 0.005) }
+                    isLoading = false
+                default: break
+                }
+            }.picture
+        }
+        let painted = try shown(reuses: false, arrives: true)
+        XCTAssertNotEqual(painted, try shown(reuses: false, arrives: false))
+        XCTAssertEqual(try shown(reuses: true, arrives: true), painted)
+    }
+
     func testARowWithAMatrixIsPaintedInEveryFrame() throws {
         for matrix in ["[1.1, 0, 0, 1.1, 8, 0]", "[1, 0.1, 0, 0.9, 0, 0]"] {
             let change = ".transform(matrix: \(matrix))"
@@ -100,5 +188,71 @@ final class RowReplayTests: XCTestCase {
                 XCTAssertEqual(shown.picture, painted.picture, "\(matrix) step \(steps)")
             }
         }
+    }
+
+    private func scrolled(_ row: String, height: Int = 30, by dy: Double = -2, scale: Float = 1, reuses: Bool) throws -> (picture: Data, replayed: Int) {
+        let size = CGSize(width: 120, height: 200)
+        let document = try LoomCompiler.compile("ScrollView { for n in \(Array(0..<20)) key n { VStack(alignment: \"leading\") { \(row) }.frame(width: 80, height: \(height)) } }.fillWidth().fillHeight()")
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        screen.painter.reusesRows = reuses
+        let picture = try picture(Film(size: size, scale: scale, frame: { screen.frame(size, scale: $0, time: 1) }, step: { step in
+            screen.scroll(CGPoint(x: 60, y: 60), dx: 0, dy: dy, precise: true)
+            return step < 16
+        }))
+        return (picture, screen.painter.replayed)
+    }
+
+    func testAChildPastTheWindowComesBackWithItsRow() throws {
+        let spacer = "Spacer().frame(width: 10, height: 34)"
+        for child in ["Rect().fill(\"red\").frame(width: 30, height: 12)", "Rect().fill(\"linear 0 #ff0000 #0000ff\").frame(width: 30, height: 12)", "Circle().fill(\"accent\").frame(width: 12, height: 12)", "Text(\"below\")"] {
+            let row = spacer + " " + child, painted = try scrolled(row, reuses: false), replayed = try scrolled(row, reuses: true)
+            XCTAssertGreaterThan(replayed.replayed, 0, child)
+            XCTAssertEqual(replayed.picture, painted.picture, child)
+        }
+    }
+
+    func testRowsOnHalfPixelsStayInPlaceWhenTheyScroll() throws {
+        for scale in [Float(1.25), 1.5, 1.75] {
+            for row in ["Rect().fill(\"red\").frame(width: 30, height: 12)", "Text(\"boxed\").background(\"accent\")", "Divider()", "Text(\"line\").underline()"] {
+                for dy in [-2.0, -7, -11.3] {
+                    let painted = try scrolled(row, height: 21, by: dy, scale: scale, reuses: false), replayed = try scrolled(row, height: 21, by: dy, scale: scale, reuses: true)
+                    XCTAssertGreaterThan(replayed.replayed, 0, row)
+                    XCTAssertEqual(replayed.picture, painted.picture, "\(row) by \(dy) at \(scale)x")
+                }
+            }
+        }
+    }
+
+    func testReplacingAnAtlasImageWithTheSameIDUpdatesTheRow() throws {
+        let document = try LoomCompiler.compile("""
+        VStack(spacing: 0) {
+            for item in [1, 2] key item {
+                HStack {
+                    MetalView("atlas", instances: [["x": 8, "y": 8, "width": 16, "height": 16]],
+                              textures: [["asset": "icon"]]).frame(width: 16, height: 16)
+                }
+            }
+        }
+        """)
+        let size = CGSize(width: 16, height: 32)
+        func icon(reusing: Bool, replacing: Bool) throws -> Data {
+            let screen = try Screen(document: document, title: "", size: size, state: [:])
+            screen.runtime.trust = .app
+            screen.painter.reusesRows = reusing
+            let id = loom_image_create()
+            defer { loom_image_close(id) }
+            XCTAssertTrue(loom_image_show(id, 1, 1, [255, 0, 0, 255], 4))
+            screen.images.host = { name, _ in name == "icon" ? HostPicture(id: id) : nil }
+            var time = 0.0
+            return try picture(Film(size: size, scale: 1, frame: { screen.frame(size, scale: $0, time: time) }, step: { step in
+                guard step == 0, replacing else { return false }
+                XCTAssertTrue(loom_image_show(id, 1, 1, [0, 0, 255, 255], 4))
+                time = 1.0 / 60
+                return true
+            }))
+        }
+        let updated = try icon(reusing: false, replacing: true)
+        XCTAssertNotEqual(try icon(reusing: false, replacing: false), updated)
+        XCTAssertEqual(try icon(reusing: true, replacing: true), updated)
     }
 }

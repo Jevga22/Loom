@@ -261,6 +261,18 @@ struct LoomShapeCoverage {
 
     private func part(x: Int, y: Int) -> Float {
         let left = CGFloat(x), top = CGFloat(y)
+        if case let .ellipse(rect) = shape {
+            let a = CGPoint(x: left, y: top).applying(place)
+            let b = CGPoint(x: left + 1, y: top).applying(place)
+            let c = CGPoint(x: left, y: top + 1).applying(place)
+            let d = CGPoint(x: left + 1, y: top + 1).applying(place)
+            func nearest(_ center: CGFloat, _ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat) -> CGFloat {
+                let low = min(min(a, b), min(c, d)), high = max(max(a, b), max(c, d))
+                return min(high, max(low, center))
+            }
+            let closest = CGPoint(x: nearest(rect.midX, a.x, b.x, c.x, d.x), y: nearest(rect.midY, a.y, b.y, c.y, d.y))
+            if !shape.contains(closest) { return 0 }
+        }
         func holds(_ dx: CGFloat, _ dy: CGFloat) -> Bool { shape.contains(CGPoint(x: left + dx, y: top + dy).applying(place)) }
         var hits = 0
         let side = CGFloat(Self.grid)
@@ -310,9 +322,10 @@ struct LoomSoftwarePicture {
     private(set) var pixels: [UInt8]
     private let isOpaque: Bool
 
-    init?(_ drawing: LoomPictureDrawing, grid: (LoomPixelImage) -> LoomPixelGrid?) {
+    init?(_ drawing: LoomPictureDrawing, packedRows: Bool = false, grid: (LoomPixelImage) -> LoomPixelGrid?) {
         guard let (width, height) = LoomRuntimeLimits.bitmap(width: CGFloat(drawing.pixelWidth), height: CGFloat(drawing.pixelHeight), scale: 1) else { return nil }
-        (self.width, self.height, bytesPerRow, isOpaque) = (width, height, LoomBitmapPlan.rowBytes(width), drawing.isOpaque)
+        (self.width, self.height, isOpaque) = (width, height, drawing.isOpaque)
+        bytesPerRow = packedRows ? width * 4 : LoomBitmapPlan.rowBytes(width)
         pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
         if isOpaque { for index in stride(from: 3, to: pixels.count, by: 4) { pixels[index] = 255 } }
         let base = CGAffineTransform(a: drawing.scale, b: 0, c: 0, d: -drawing.scale, tx: 0, ty: CGFloat(height))
@@ -324,6 +337,15 @@ struct LoomSoftwarePicture {
             }
             if mask == nil || cut != nil { draw(step, transform: step.transform.concatenating(base), cut: cut, grid: grid) }
         }
+    }
+
+    var grid: LoomPixelGrid {
+        LoomPixelGrid(width: width, height: height, bytesPerRow: bytesPerRow, pixels: pixels)
+    }
+
+    consuming func adjusted(_ adjust: (inout [UInt8], Int, Int, Int) -> Void) -> LoomPixelGrid {
+        adjust(&pixels, width, height, bytesPerRow)
+        return grid
     }
 
     static func premultiplied(_ color: SIMD4<Float>) -> SIMD4<Float> {

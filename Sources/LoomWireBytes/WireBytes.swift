@@ -3,7 +3,7 @@ import Foundation
 public enum LoomWireBytes {
     public static func text(_ data: Data) -> String? {
         let text = String(decoding: data, as: UTF8.self)
-        return text.utf8.elementsEqual(data) ? text : nil
+        return Data(text.utf8) == data ? text : nil
     }
 
     @inlinable
@@ -41,19 +41,50 @@ public enum LoomWireBytes {
         #endif
     }
 
+    @available(macOS 10.14.4, *)
+    @inlinable
+    @inline(__always)
+    static func words<Element>(_ bytes: Span<UInt8>, width: Int, zero: Element, _ word: (Span<UInt8>, Int) -> Element) -> [Element] {
+        let count = bytes.count / width
+        #if compiler(>=6.4)
+        var result = [Element](repeating: zero, count: count)
+        for index in 0..<count {
+            result[index] = word(bytes, index &* width)
+        }
+        return result
+        #else
+        var result = ContiguousArray(repeating: zero, count: count)
+        var target = result.mutableSpan
+        var index = 0
+        while index + 8 <= target.count {
+            let source = bytes.extracting((index &* width)..<((index &+ 8) &* width))
+            let (a, b, c, d) = (word(source, 0), word(source, width), word(source, width &* 2), word(source, width &* 3))
+            let (e, f, g, h) = (word(source, width &* 4), word(source, width &* 5), word(source, width &* 6), word(source, width &* 7))
+            target[index + 7] = h
+            target[index + 6] = g
+            target[index + 5] = f
+            target[index + 4] = e
+            target[index + 3] = d
+            target[index + 2] = c
+            target[index + 1] = b
+            target[index] = a
+            index += 8
+        }
+        while index < target.count {
+            target[index] = word(bytes, index &* width)
+            index += 1
+        }
+        return Array(result)
+        #endif
+    }
+
     @inlinable
     public static func words16(_ data: Data, in range: Range<Int>) -> [UInt16] {
         precondition(range.lowerBound >= data.startIndex && range.upperBound <= data.endIndex && range.count % 2 == 0)
         if range.isEmpty { return [] }
         if #available(macOS 10.14.4, *) {
             let start = range.lowerBound - data.startIndex
-            let bytes = data.span.extracting(start..<(start + range.count))
-            let count = bytes.count / 2
-            var result = [UInt16](repeating: 0, count: count)
-            for index in 0..<count {
-                result[index] = u16(bytes, at: index &* 2)
-            }
-            return result
+            return words(data.span.extracting(start..<(start + range.count)), width: 2, zero: 0) { u16($0, at: $1) }
         }
         return fallbackWords(data, in: range, as: UInt16.self) { $0 }
     }
@@ -64,13 +95,7 @@ public enum LoomWireBytes {
         if range.isEmpty { return [] }
         if #available(macOS 10.14.4, *) {
             let start = range.lowerBound - data.startIndex
-            let bytes = data.span.extracting(start..<(start + range.count))
-            let count = bytes.count / 4
-            var result = [UInt32](repeating: 0, count: count)
-            for index in 0..<count {
-                result[index] = u32(bytes, at: index &* 4)
-            }
-            return result
+            return words(data.span.extracting(start..<(start + range.count)), width: 4, zero: 0) { u32($0, at: $1) }
         }
         return fallbackWords(data, in: range, as: UInt32.self) { $0 }
     }
@@ -80,13 +105,7 @@ public enum LoomWireBytes {
         precondition(data.count % 4 == 0)
         if data.isEmpty { return [] }
         if #available(macOS 10.14.4, *) {
-            let bytes = data.span
-            let count = bytes.count / 4
-            var result = [Int32](repeating: 0, count: count)
-            for index in 0..<count {
-                result[index] = Int32(bitPattern: u32(bytes, at: index &* 4))
-            }
-            return result
+            return words(data.span, width: 4, zero: 0) { Int32(bitPattern: u32($0, at: $1)) }
         }
         return fallbackWords(data, in: data.startIndex..<data.endIndex, as: UInt32.self) { Int32(bitPattern: $0) }
     }
@@ -97,13 +116,7 @@ public enum LoomWireBytes {
         if range.isEmpty { return [] }
         if #available(macOS 10.14.4, *) {
             let start = range.lowerBound - data.startIndex
-            let bytes = data.span.extracting(start..<(start + range.count))
-            let count = bytes.count / 4
-            var result = [Float](repeating: 0, count: count)
-            for index in 0..<count {
-                result[index] = Float(bitPattern: u32(bytes, at: index &* 4))
-            }
-            return result
+            return words(data.span.extracting(start..<(start + range.count)), width: 4, zero: 0) { Float(bitPattern: u32($0, at: $1)) }
         }
         return fallbackWords(data, in: range, as: UInt32.self) { Float(bitPattern: $0) }
     }
@@ -170,13 +183,28 @@ public enum LoomWireBytes {
             var bytes = data.mutableSpan
             for value in values {
                 let word = convert(value)
+                precondition(offset >= 0 && offset <= bytes.count - width)
                 for byte in 0..<width {
                     bytes[offset + byte] = UInt8(truncatingIfNeeded: word >> (8 * byte))
                 }
                 offset += width
             }
         } else {
-            for value in values { append(convert(value), to: &data) }
+            data.append(contentsOf: fallbackBytes(values, convert: convert))
         }
+    }
+
+    @inlinable
+    static func fallbackBytes<Element, Word: FixedWidthInteger & UnsignedInteger>(
+        _ values: [Element], convert: (Element) -> Word
+    ) -> [UInt8] {
+        let width = MemoryLayout<Word>.size
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(values.count * width)
+        for value in values {
+            let word = convert(value)
+            for byte in 0..<width { bytes.append(UInt8(truncatingIfNeeded: word >> (8 * byte))) }
+        }
+        return bytes
     }
 }

@@ -66,6 +66,7 @@ thread_local! {
     static IDENTITY: RefCell<Option<String>> = const { RefCell::new(None) };
     static PASTE: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
     static PRESENCE: Cell<Option<extern "C" fn(bool, bool)>> = const { Cell::new(None) };
+    static SCROLL_START: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
     static SCROLL_CANCEL: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
     static SCROLL_MODIFIERS: Cell<u32> = const { Cell::new(0) };
     static LIFT: Cell<Option<extern "C" fn() -> bool>> = const { Cell::new(None) };
@@ -619,6 +620,8 @@ fn listen(window: &mut Window) {
     window.on_mouse_event(|e: &MouseDownEvent, phase, window, cx| {
         if phase.bubble() && !drag_out::replaying() {
             panes::enter(window);
+            #[cfg(target_os = "linux")]
+            super::pointer_lock::pressed(window);
             if e.button == MouseButton::Left {
                 drag_out::pressed(e.position);
             }
@@ -675,10 +678,20 @@ fn listen(window: &mut Window) {
                 MOMENTUM.set(momentum.next(normalized.is_zero(), now(), || step(x, y, normalized.dx, normalized.dy)));
                 return settle(window, cx);
             }
+            let started = normalized.precise && e.touch_phase == gpui::TouchPhase::Started;
+            if started {
+                GLIDE.with_borrow_mut(Glide::stop);
+                GLIDE_FRAME.update(|frame| frame.map(|_| GlideFrame::Cancelled));
+                if let Some(start) = SCROLL_START.get() {
+                    start();
+                }
+            }
             if !normalized.is_zero() {
                 GLIDE_FRAME.update(|frame| frame.map(|_| GlideFrame::Cancelled));
                 SCROLL_MODIFIERS.set(mask(e.modifiers));
                 input(|h| (h.scroll)(e.position.x.into(), e.position.y.into(), normalized.dx, normalized.dy, normalized.precise));
+            }
+            if started || !normalized.is_zero() {
                 settle(window, cx);
             }
             let lifted = normalized.precise && e.touch_phase == gpui::TouchPhase::Ended;
@@ -709,9 +722,10 @@ fn listen(window: &mut Window) {
 
 #[cfg(target_os = "linux")]
 pub fn load_fonts(cx: &mut App) {
-    let fonts: [&'static [u8]; 4] = [
+    let fonts: [&'static [u8]; 5] = [
         include_bytes!("../../fonts/IBMPlexSans-Regular.ttf"),
         include_bytes!("../../fonts/IBMPlexSans-Italic.ttf"),
+        include_bytes!("../../fonts/IBMPlexSans-Medium.ttf"),
         include_bytes!("../../fonts/IBMPlexSans-SemiBold.ttf"),
         include_bytes!("../../fonts/IBMPlexSans-SemiBoldItalic.ttf"),
     ];
@@ -911,6 +925,7 @@ pub fn loom_host_run(
             let mut ready = futures::stream::select(media::notify().map(|_| false), signals().map(|_| true));
             cx.spawn(async move |cx| {
                 let window = window.await?;
+                window.update(cx, |_, window, _| glass::prepare(window))?;
                 #[cfg(target_os = "linux")]
                 cx.spawn(async move |cx| super::parent::name(window.into(), cx).await).detach();
                 #[cfg(feature = "capture")]
@@ -1275,6 +1290,11 @@ pub fn loom_host_on_lift(lift: extern "C" fn() -> bool) {
 #[ffi_export]
 pub fn loom_host_scroll_modifiers() -> u32 {
     SCROLL_MODIFIERS.get()
+}
+
+#[ffi_export]
+pub fn loom_host_on_scroll_start(start: extern "C" fn()) {
+    SCROLL_START.set(Some(start));
 }
 
 #[ffi_export]
@@ -1983,12 +2003,16 @@ mod tests {
         use gpui::TouchPhase::{Ended, Moved, Started};
         #[derive(Debug, PartialEq)]
         enum Got {
+            Start,
             Scroll(f32),
             Glide(f32),
         }
         thread_local! {
             static GOT: RefCell<Vec<Got>> = RefCell::default();
             static TAKES: Cell<bool> = const { Cell::new(false) };
+        }
+        extern "C" fn started() {
+            GOT.with_borrow_mut(|got| got.push(Got::Start));
         }
         extern "C" fn scrolled(_: f32, _: f32, _: f32, dy: f32, _: bool) {
             GOT.with_borrow_mut(|got| got.push(Got::Scroll(dy)));
@@ -2002,6 +2026,7 @@ mod tests {
         }
         let _guard = media::tests::exclusive();
         install_hooks(frame, mouse, scrolled, key);
+        loom_host_on_scroll_start(started);
         loom_host_on_lift(lifted);
         loom_host_on_glide(glided);
         let mut cx = TestAppContext::builder().with_text_system(gpui_platform::current_text_system()).build();
@@ -2025,28 +2050,32 @@ mod tests {
         };
         let flick = [(0., -9., Started), (0.01, -8., Moved), (0.02, 0., Ended)];
         let with = |events: &[(f64, f32, gpui::TouchPhase)]| [&flick[..], events].concat();
-        let fingers = || vec![Got::Scroll(-9.), Got::Scroll(-8.)];
+        let fingers = || vec![Got::Start, Got::Scroll(-9.), Got::Scroll(-8.)];
         let after = |events: Vec<Got>| fingers().into_iter().chain(events).collect::<Vec<_>>();
         assert_eq!(got(false, &with(&[(0.03, 0., Moved), (0.04, -7., Moved), (0.05, -6., Moved), (0.06, 0., Moved), (0.07, -5., Moved)])),
             after(vec![Got::Glide(-7.), Got::Glide(-6.), Got::Glide(0.)]));
         assert_eq!(got(false, &with(&[(0.03, -1., Moved), (0.04, -7., Moved)])), after(vec![Got::Glide(-1.)]));
         assert_eq!(got(true, &with(&[(0.03, -7., Moved), (0.2, -6., Moved), (0.4, -5., Moved)])), fingers());
-        assert_eq!(got(true, &with(&[(0.03, -7., Moved), (0.04, -4., Started), (0.05, -3., Moved)])), after(vec![Got::Scroll(-4.), Got::Scroll(-3.)]));
+        assert_eq!(got(true, &with(&[(0.03, -7., Moved), (0.04, 0., Started), (0.05, -3., Moved)])), after(vec![Got::Start, Got::Scroll(-3.)]));
         assert_eq!(got(false, &with(&[(0.5, -7., Moved)])), after(vec![Got::Scroll(-7.)]));
         TEST_TIME.set(None);
+        SCROLL_START.set(None);
         LIFT.set(None);
         STEP.set(None);
         forget();
     }
 
     #[test]
-    fn a_cancelled_scroll_reports_neither_a_delta_nor_a_lift() {
-        use gpui::TouchPhase::{Cancelled, Ended, Moved};
+    fn scroll_starts_without_a_delta_and_cancellation_reports_neither_delta_nor_lift() {
+        use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
         thread_local! {
             static EVENTS: RefCell<Vec<gpui::TouchPhase>> = RefCell::default();
         }
         extern "C" fn moved(_: f32, _: f32, _: f32, _: f32, _: bool) {
             EVENTS.with_borrow_mut(|events| events.push(Moved));
+        }
+        extern "C" fn started() {
+            EVENTS.with_borrow_mut(|events| events.push(Started));
         }
         extern "C" fn cancelled() {
             EVENTS.with_borrow_mut(|events| events.push(Cancelled));
@@ -2057,13 +2086,14 @@ mod tests {
         }
         let _guard = media::tests::exclusive();
         install_hooks(frame, mouse, moved, key);
+        loom_host_on_scroll_start(started);
         loom_host_on_lift(lifted);
         loom_host_on_scroll_cancel(cancelled);
         let mut cx = TestAppContext::builder().with_text_system(gpui_platform::current_text_system()).build();
         let handle = cx.open_window(size(px(480.), px(320.)), screen_view);
         cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
         cx.run_until_parked();
-        for (dx, touch_phase) in [(60., Moved), (0., Cancelled), (30., Moved), (5., Cancelled), (-60., Moved), (0., Ended)] {
+        for (dx, touch_phase) in [(0., Started), (60., Moved), (0., Cancelled), (30., Started), (5., Cancelled), (-60., Moved), (0., Ended)] {
             let event = ScrollEvent {
                 position: gpui::point(px(50.), px(50.)),
                 delta: ScrollDelta::Pixels(gpui::point(px(dx), px(0.))),
@@ -2073,8 +2103,9 @@ mod tests {
             cx.update_window(handle.into(), |_, window, cx| window.dispatch_event(gpui::PlatformInput::Scroll(event), cx)).unwrap();
         }
         LIFT.set(None);
+        SCROLL_START.set(None);
         SCROLL_CANCEL.set(None);
-        assert_eq!(EVENTS.take(), [Moved, Cancelled, Moved, Cancelled, Moved, Ended]);
+        assert_eq!(EVENTS.take(), [Started, Moved, Cancelled, Started, Moved, Cancelled, Moved, Ended]);
     }
 
     #[test]

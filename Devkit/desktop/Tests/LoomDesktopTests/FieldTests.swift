@@ -657,6 +657,30 @@ final class FieldTests: XCTestCase {
         XCTAssertEqual(field.edit.caret, 5)
     }
 
+    func testAHostSetsTheInsetOfSingleLineFields() throws {
+        try startTextSystem()
+        let document = try LoomCompiler.compile("""
+        state code = "+44"
+        VStack(alignment: .leading, spacing: 0) {
+            TextField("", text: $code).id("code").frame(width: 34, height: 28)
+            TextField("", text: $code).lineLimit(3).id("note").frame(width: 34, height: 40)
+        }
+        """)
+        for (inset, start) in [(nil, 10.0), (0, 2), (4, 6)] as [(CGFloat?, Double)] {
+            let screen = try Screen(document: document, title: "", size: CGSize(width: 100, height: 80), state: [:])
+            if let inset { screen.textFieldInset = inset }
+            screen.frame(screen.size, scale: 1, time: 0)
+            func layout(_ id: String) throws -> FieldLayout {
+                FieldLayout(try XCTUnwrap(screen.element(withId: id)), screen.type, field: nil, texts: screen.painter.texts)
+            }
+            let code = try layout("code"), note = try layout("note")
+            XCTAssertEqual(code.left, start)
+            XCTAssertEqual(Double(code.area.width), 34 - start * 2)
+            XCTAssertEqual(note.left, 10)
+            XCTAssertEqual(code.textWidth <= Double(code.area.width), start == 2)
+        }
+    }
+
     func testDraggingAfterADoubleClickSelectsWholeWords() throws {
         let (screen, field) = try noteScreen("one two three four")
         let start = try point(screen, field, on: 5)

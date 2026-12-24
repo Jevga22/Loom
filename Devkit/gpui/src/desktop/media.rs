@@ -2,11 +2,12 @@ use super::{panes, stage::{self, corners, rect}};
 use crate::budget::CLOSED_PICTURES_BUDGET;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, BgraImage, Bounds, Corners, ImageFrame, ImageId, Pixels, RenderImage, Window};
-use loom_media::{MAX_LOTTIE_JSON_BYTES, STICKER_REST, loom_media_close, loom_media_duration, loom_media_frame_count, loom_media_frame_index, loom_media_frame_start, loom_media_height, loom_media_open_lottie_json, loom_media_open_path, loom_media_rest, loom_media_scales, loom_media_take_frame, loom_media_take_still, loom_media_width};
+use loom_media::{MAX_LOTTIE_JSON_BYTES, STICKER_REST, loom_media_close, loom_media_duration, loom_media_frame_count, loom_media_frame_index, loom_media_frame_starts, loom_media_height, loom_media_open_lottie_json, loom_media_open_path, loom_media_refusal, loom_media_rest, loom_media_scales, loom_media_take_frame, loom_media_take_still, loom_media_width};
 use safer_ffi::prelude::*;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
+    io::Write,
     sync::{
         Arc, Condvar, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -15,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+mod enlarged;
 mod extent;
 mod hosted;
 mod pattern;
@@ -141,13 +143,22 @@ enum OpenInput {
 
 impl OpenInput {
     fn open(self) -> Option<u64> {
-        match self {
-            Self::Path(path) => Some(loom_media_open_path(path.as_bytes().into())),
+        let (name, handle) = match self {
+            Self::Path(path) => {
+                let handle = loom_media_open_path(path.as_bytes().into());
+                (path, handle)
+            }
             Self::Lottie(pending) => {
                 let json = pending.lock().ok()?.take()?;
-                Some(loom_media_open_lottie_json(&json))
+                ("a Lottie animation".into(), loom_media_open_lottie_json(&json))
             }
+        };
+        if handle == 0
+            && let Some(reason) = loom_media_refusal()
+        {
+            let _ = writeln!(std::io::stderr(), "Loom media: {name:?} is not shown: {reason}");
         }
+        Some(handle)
     }
 }
 
@@ -452,8 +463,13 @@ impl Draw {
     }
 
     pub fn paint(&self, window: &mut Window) {
+        let scale = window.scale_factor();
+        let (bounds, image) = (stage::settled(self.bounds, scale), stage::settled(self.image, scale));
+        let draw = Draw { bounds, image, radii: self.radii, opacity: self.opacity, data: self.data.clone() };
+        let whole = (self.radii == Corners::default()).then(|| pixels::enlarged(&draw, window)).flatten();
+        let (bounds, image, data) = whole.map_or_else(|| (bounds, image, draw.data), |(place, data)| (place, place, data));
         let painted = window.with_element_opacity((self.opacity < 1.).then_some(self.opacity), |window| {
-            window.paint_image(self.bounds, self.image, self.radii, self.data.clone(), 0, false)
+            window.paint_image(bounds, image, self.radii, data, 0, false)
         });
         if let Err(e) = painted {
             eprintln!("Loom image: {e}");
@@ -757,8 +773,8 @@ pub fn loom_image_frame_count(id: u32) -> u32 {
 }
 
 #[ffi_export]
-pub fn loom_image_frame_start(id: u32, index: u32) -> f64 {
-    read(id, |m| loom_media_frame_start(m.handle, index))
+pub fn loom_image_frame_starts(id: u32, mut seconds: c_slice::Mut<'_, f64>) -> bool {
+    read(id, |m| loom_media_frame_starts(m.handle, &mut seconds))
 }
 
 fn playback_tick(time: f64, duration: f64) -> i64 {
@@ -1161,6 +1177,11 @@ pub mod tests {
         let id = open_path(&fixture("sample.gif"));
         wait_until(|| loom_image_state(id) == 1);
         assert_eq!(loom_image_frame_count(id), 4);
+        let mut starts = vec![-1.; 4];
+        assert!(loom_image_frame_starts(id, starts.as_mut_slice().into()));
+        assert_eq!(starts, [0., 0.1, 0.3, 0.6]);
+        assert!(!loom_image_frame_starts(id, starts[1..].as_mut().into()));
+        assert!(!loom_image_frame_starts(id + 1, starts.as_mut_slice().into()));
         let handle = read(id, |media| media.handle);
         for (time, expected_tick) in [(0.3, 18), (2.299999, 17), (2.3, 18), (3., 0)] {
             loom_image_paint(id, time, 0., 0., 64., 48., 0., 0., 64., 48., 0., 0., 0., 0., 0, 1.);

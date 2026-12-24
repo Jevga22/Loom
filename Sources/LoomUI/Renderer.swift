@@ -1010,43 +1010,10 @@ final class Renderer {
         return nil
     }
 
-    static func softScaleAnimation(from: CGFloat, to: CGFloat, duration: Double) -> CABasicAnimation {
-        let s = CASpringAnimation(keyPath: "transform.scale")
-        s.mass = 3
-        s.stiffness = 1000
-        s.damping = 500
-        s.duration = 0.5
-        s.timingFunction = CAMediaTimingFunction(name: .linear)
-        s.speed = Float(0.5 / duration)
-        s.fromValue = from
-        s.toValue = to
-        return s
-    }
-
     static func scale(of l: CALayer) -> CGFloat {
         let t = l.transform, size = (t.m11 * t.m11 + t.m12 * t.m12 + t.m13 * t.m13).squareRoot()
         let volume = t.m11 * (t.m22 * t.m33 - t.m23 * t.m32) - t.m12 * (t.m21 * t.m33 - t.m23 * t.m31) + t.m13 * (t.m21 * t.m32 - t.m22 * t.m31)
         return volume < 0 ? -size : size
-    }
-
-    static func scaleAnimation(from: CGFloat, to: CGFloat, spring: Bool, duration: Double, timing: CAMediaTimingFunction) -> CABasicAnimation {
-        let a: CABasicAnimation
-        if spring {
-            let s = CASpringAnimation(keyPath: "transform.scale")
-            s.mass = 5
-            s.stiffness = 900
-            s.damping = 88
-            s.duration = s.settlingDuration
-            s.speed = Float(s.settlingDuration / duration)
-            a = s
-        } else {
-            a = CABasicAnimation(keyPath: "transform.scale")
-            a.duration = duration
-            a.timingFunction = timing
-        }
-        a.fromValue = from
-        a.toValue = to
-        return a
     }
 
     private typealias RetiringMasks = [(owner: LoomLayer, mask: LoomSlicedImageMask)]
@@ -1068,7 +1035,7 @@ final class Renderer {
             reclaim(layer)
             return
         }
-        layer.removeFromSuperlayer()
+        layer.retireFromSuperlayer()
         for (owner, mask) in masks where owner.owner == nil && owner.slicedImageMask === mask {
             owner.mask = nil
         }
@@ -1127,23 +1094,11 @@ final class Renderer {
             CATransaction.commit()
             return
         }
-        let soft = LoomSideMotion.isSoft(side.name)
         let shown = l.presentation() ?? l
-        let o = soft ? LoomNativeMotion.softFade(from: shown.opacity, to: 0) : Renderer.sideOpacity(from: shown.opacity, to: 0, curve: side.curve, duration: duration, timing: timing)
         CATransaction.begin()
         CATransaction.setCompletionBlock(finishRetirementInFrame(l, masks: masks))
-        l.add(o, forKey: "retire")
-        let name = side.name
-        if name == "softShrink" || name == "nativeSoftShrink" {
-            let scale = Renderer.softScaleAnimation(from: Renderer.scale(of: shown), to: (side.scale ?? 0.1) * Renderer.scale(of: l), duration: duration)
-            scale.fillMode = .forwards
-            scale.isRemovedOnCompletion = false
-            l.add(scale, forKey: "retireScale")
-        } else if name == "shrink" || name == "springShrink" {
-            let scale = Renderer.scaleAnimation(from: Renderer.scale(of: shown), to: (side.scale ?? 0.2) * Renderer.scale(of: l), spring: name == "springShrink", duration: duration, timing: timing)
-            scale.fillMode = .forwards
-            scale.isRemovedOnCompletion = false
-            l.add(scale, forKey: "retireScale")
+        for track in LoomEntranceTrack.leaving(side, duration: duration, opacity: CGFloat(shown.opacity), scale: Renderer.scale(of: shown), own: Renderer.scale(of: l)) {
+            l.add(Renderer.entrance(track, timing: timing), forKey: track.property == .scale ? "retireScale" : "retire")
         }
         if let shift = side.offset, shift != .zero {
             let drift = CABasicAnimation(keyPath: "position")
@@ -1416,7 +1371,9 @@ final class Renderer {
 
     var scrollPath: [Element] = []
     private var entersUnseen = false
-    private var entrances = LoomSharedEntrances()
+    private var entrances = LoomSharedEntrances(make: Renderer.entrance) { fade in
+        LoomCellAnimations.opacity(fade.values, seconds: fade.seconds)
+    }
     private(set) static var glassMotionRecording: (layer: ObjectIdentifier, clock: () -> CFTimeInterval)?
     var glassMotionPassStart: CFTimeInterval?
     var pendingBlendingGlass: [(layer: LoomLayer, slot: LoomHostedGlassSlot, spec: LoomGlassSpec)] = []
@@ -3008,7 +2965,9 @@ final class Renderer {
         let tracks = LoomEntranceTrack.tracks(side, duration: duration, curve: e.style.animationCurve, animation: animation, scale: Renderer.scale(of: l),
                                               outside: LoomEntranceTrack.outside(l.frame, containerWidth: l.superlayer?.bounds.width, mirrored: e.mirroredInParent))
         let textFade = l is FlatLayer && !e.style.transition.isEmpty ? animation : 0
-        for (key, track) in zip(["appear", "appearOpacity"], tracks) { l.add(entrances.animation(for: track, textFade: textFade, timing: timing, make: Renderer.entrance), forKey: key) }
+        for (key, track) in zip(["appear", "appearOpacity"], tracks) {
+            l.add(entrances.animation(for: track, textFade: textFade, timing: timing), forKey: key)
+        }
     }
 
     private static func entrance(_ track: LoomEntranceTrack, timing: CAMediaTimingFunction) -> CAAnimation {
@@ -3055,10 +3014,6 @@ final class Renderer {
         case .divider:
             l.backgroundColor = theme.color(s.foreground ?? s.background, default: "separator")
             if !((s.foreground ?? s.background)?.isLiteral ?? false) { bits.insert(.base) }
-        case .progress, .slider, .stepSlider, .radialProgress, .infiniteProgress, .voiceBlob, .pieChart, .fireTimer, .chart, .chartPreview, .chartLegend:
-            l.backgroundColor = nil
-        case .glassWave:
-            l.backgroundColor = nil
         case .colorPicker:
             break
         case .circle:
@@ -3092,6 +3047,8 @@ final class Renderer {
             return
         case .toggle:
             break
+        case _ where !e.roundsLayer:
+            l.backgroundColor = nil
         default:
             let bg = s.hoverColor != nil || s.pressColor != nil || e.defaultHoverFeedback ? stateBackground(e, pressed: pressTarget === e, hovered: hoverBackground === e) : theme.colorOrNil(s.background) ?? l.groupBackground
             if (l.shader.map { $0.background } ?? l.backgroundColor) != bg { l.backgroundColor = bg }

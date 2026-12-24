@@ -90,6 +90,81 @@ final class LinkScannerTests: XCTestCase {
         for (text, expected) in cases { XCTAssertEqual(scanned(text), expected, text) }
     }
 
+    private var sentenceMarks: [String] {
+        ["\u{061F}", "\u{060C}", "\u{061B}", "\u{06D4}", "\u{0964}", "\u{0965}",
+         "\u{1362}", "\u{1363}", "\u{17D4}", "\u{05C3}", "\u{104B}", "\u{0F0D}"]
+    }
+
+    func testSentenceMarksAtTheEndOfLinksStayOutside() {
+        let links = ["https://example.com/page", "https://example.com", "example.com/page"]
+        let prefix = "👍🏽 ("
+        for mark in sentenceMarks {
+            for link in links {
+                let plain = link + mark
+                XCTAssertEqual(scanned(plain), [link], plain)
+                let suffix = mark + mark + "!)."
+                let text = prefix + link + suffix
+                let range = NSRange(location: prefix.utf16.count, length: link.utf16.count)
+                XCTAssertEqual(LoomLinkScanner.ranges(in: Array(text.utf16)), [range], text)
+                #if !canImport(ObjectiveC)
+                XCTAssertEqual(detectedTextLinks(in: text).map(\.range), [range], text)
+                let runs = textLinkRuns(in: text)
+                XCTAssertEqual(runs.map(\.linked), [false, true, false], text)
+                XCTAssertEqual(runs.map(\.text), [prefix, link, suffix], text)
+                #endif
+            }
+            XCTAssertEqual(scanned("example.com" + mark), ["example.com"], mark)
+            XCTAssertEqual(scanned("person@example.com" + mark), ["person@example.com"], mark)
+        }
+    }
+
+    func testSentenceMarksAloneDoNotBecomeSchemeOnlyLinks() {
+        let schemes = ["http://", "https://", "FTP://", "tg://"]
+        for scheme in schemes {
+            for mark in sentenceMarks {
+                for suffix in [mark, mark + mark + "!."] {
+                    let text = scheme + suffix
+                    XCTAssertEqual(scanned(text), [], text)
+                    #if !canImport(ObjectiveC)
+                    XCTAssertEqual(detected(text), [], text)
+                    XCTAssertEqual(textLinkRuns(in: text).map(\.linked), [false], text)
+                    #endif
+                }
+            }
+        }
+        XCTAssertEqual(scanned("https://["), [])
+        XCTAssertEqual(scanned("https://[::1]/path"), ["https://[::1]/path"])
+        XCTAssertEqual(scanned("https://例え.jp"), ["https://例え.jp"])
+        XCTAssertEqual(scanned("https://localhost"), ["https://localhost"])
+        XCTAssertEqual(scanned("https://؟ https://example.com"), ["https://example.com"])
+        #if !canImport(ObjectiveC)
+        XCTAssertEqual(detected("https://؟ https://example.com"), ["https://example.com"])
+        #endif
+    }
+
+    func testSentenceMarksInsideLinkPathsAndQueriesStayInTheLink() {
+        for mark in sentenceMarks {
+            let links = [
+                "https://example.com/a\(mark)b",
+                "example.com/a\(mark)b",
+                "https://example.com/page?q=a\(mark)b#c",
+                "mailto:person@example.com?subject=a\(mark)b",
+            ]
+            assertLinksKeepTheirRanges(links)
+        }
+    }
+
+    func testSentenceMarksDoNotChangeTONConnectCoverage() {
+        for mark in sentenceMarks {
+            let link = "tc://?domain=Alice.ton" + mark
+            let units = Array(link.utf16)
+            XCTAssertTrue(LoomLinkScanner.hasCompleteLinkTail(units, in: 0..<units.count), link)
+            #if !canImport(ObjectiveC)
+            XCTAssertEqual(detected(link), [link], link)
+            #endif
+        }
+    }
+
     func testMixedCaseTONLinksKeepTheirSpellingAndRanges() {
         let links = ["MyWallet.ToN", "TG://?id=AbC", "tC://?domain=Alice"]
         let text = "🌍 " + links.joined(separator: ", ") + "."
@@ -399,6 +474,41 @@ final class LinkScannerTests: XCTestCase {
         XCTAssertEqual(runs.map(\.text), ["Open: ", "tg://resolve?domain=durov"])
         XCTAssertEqual(runs.map(\.linked), [false, true])
         #endif
+    }
+
+    func testOnlyWordsWithADotAColonOrAnAtSignInsideAreScanned() {
+        let text = "Привет, see you at noon. The page is example.com/a, mail john@example.com or open tg:// and x: now (10:30)!"
+        var words: [String] = []
+        LoomLinkScanner.forEachWordWithLinkMark(in: Array(text.utf16)) { words.append((text as NSString).substring(with: NSRange($0))) }
+        XCTAssertEqual(words, ["example.com/a,", "john@example.com", "tg://", "(10:30)!"])
+    }
+
+    func testTheTONExpressionsRunOnlyForTextsThatTheyCanMatch() throws {
+        for text in ["see https://telegram.org/a?b=c", "one. Two, e.g. this", "@durov #tag", "100 tons", "a.to", "a. ton", "tg://resolve", "tg:/?a", "://", ".to", ""] {
+            XCTAssertFalse(LoomLinkDetector.mayHoldTonDomain(Array(text.utf16)), text)
+            XCTAssertFalse(LoomLinkDetector.mayHoldTonConnectLink(Array(text.utf16)), text)
+        }
+        let domain = try XCTUnwrap(LoomLinkDetector.tonRegex)
+        let connect = try XCTUnwrap(LoomLinkDetector.tonConnectRegex)
+        var domains = 0, connects = 0
+        for value in UInt32(0) ... 0x1FFFF {
+            guard let scalar = Unicode.Scalar(value), value < 0x80 || scalar.properties.isCased || scalar.properties.changesWhenCaseMapped else { continue }
+            let letter = String(scalar)
+            for text in ["a.\(letter)on", "a.t\(letter)n", "a.to\(letter)", "a\(letter)ton", "t\(letter)://?a", "tg\(letter)//?a", "tg://\(letter)a"] {
+                let units = Array(text.utf16)
+                let range = NSRange(location: 0, length: units.count)
+                if domain.firstMatch(in: text, range: range) != nil {
+                    XCTAssertTrue(LoomLinkDetector.mayHoldTonDomain(units), text)
+                    domains += 1
+                }
+                if connect.firstMatch(in: text, range: range) != nil {
+                    XCTAssertTrue(LoomLinkDetector.mayHoldTonConnectLink(units), text)
+                    connects += 1
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(domains, 7)
+        XCTAssertGreaterThanOrEqual(connects, 6)
     }
 
     func testLongHostileTextScansInLinearTime() {

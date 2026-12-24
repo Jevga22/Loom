@@ -384,6 +384,59 @@ final class SwipeTests: XCTestCase {
         }
     }
 
+    func testANewTouchReleasesThePreviousAxisLockBeforeTheFirstDelta() throws {
+        let screen = try open("""
+        ScrollView {
+            Rect().frame(width: 300, height: 600).onSwipe { emit("page", direction) }
+        }
+        """)
+        let p = CGPoint(x: 150, y: 25)
+        screen.scroll(p, dx: 0, dy: -30, precise: true)
+        XCTAssertEqual(screen.scrollRouter.lockedAxis, .vertical)
+
+        now += 0.01
+        screen.cancelScroll()
+        screen.scroll(p, dx: -120, dy: 0, precise: true)
+        XCTAssertTrue(screen.lift())
+        XCTAssertEqual(events, ["page 1"])
+    }
+
+    func testANewTouchDiscardsTheUnfinishedSwipeBeforeStartingAnother() throws {
+        let screen = try open("""
+        Rect().frame(width: 300, height: 200).onSwipe { emit("page", direction) }
+        """)
+        let p = CGPoint(x: 150, y: 25)
+        screen.scroll(p, dx: -120, dy: 0, precise: true)
+        XCTAssertTrue(events.isEmpty)
+
+        now += 0.01
+        screen.cancelScroll()
+        screen.scroll(p, dx: 120, dy: 0, precise: true)
+        XCTAssertTrue(screen.lift())
+        XCTAssertEqual(events, ["page -1"])
+    }
+
+    func testMomentumAfterLiftDoesNotSwipeButTheNextTouchDoes() throws {
+        let screen = try open("""
+        Rect().frame(width: 300, height: 200).onSwipe { emit("page", direction) }
+        """)
+        let p = CGPoint(x: 150, y: 25)
+        screen.cancelScroll()
+        screen.scroll(p, dx: -120, dy: 0, precise: true)
+        XCTAssertTrue(screen.lift())
+        XCTAssertEqual(events, ["page 1"])
+
+        now += 0.01
+        XCTAssertFalse(screen.glide(p, dx: -120, dy: 0))
+        XCTAssertEqual(events, ["page 1"])
+
+        now += 0.01
+        screen.cancelScroll()
+        screen.scroll(p, dx: 120, dy: 0, precise: true)
+        XCTAssertTrue(screen.lift())
+        XCTAssertEqual(events, ["page 1", "page -1"])
+    }
+
     func testACancelledSwipeLetsTheNextGestureScrollImmediately() throws {
         let screen = try open("""
         ScrollView { Rect().frame(width: 300, height: 600).onSwipe { emit("page", direction) } }

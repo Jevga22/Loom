@@ -15,7 +15,11 @@ extension Painter {
 
     func glassFill(_ e: Element, _ look: GlassLook, _ c: Canvas, _ resting: Affine, _ bounds: CGRect, _ radii: Radii, _ shown: Moving?, _ ink: Ink?, gradient: Gradient?) -> (() -> Void)? {
         c.fill(bounds, radii, ink, gradient: gradient)
-        return single(e, look, c, resting, bounds, corner: shown?.radii.tl) { surface(e.style.backdrop, c, bounds, radii) }
+        return single(e, look, c, resting, bounds, corner: shown?.radii.tl) {
+            guard e.style.backdrop == .null else { return surface(e.style.backdrop, c, bounds, radii) }
+            let plate = Self.glassRect(e, bounds)
+            c.fill(plate, Radii(Double(plate.height) / 2), palette.ink(.token("surface"), "surface"))
+        }
     }
 
     func flatOutline(_ e: Element, _ c: Canvas, _ bounds: CGRect, frame: PathFrame?) {
@@ -32,12 +36,12 @@ extension Painter {
         loom_path_stroke(line.faded(c.alpha).packed, Float(0.5 * c.t.magnitude), 0, 0)
     }
 
-    static func isShift(_ t: Affine) -> Bool {
-        abs(t.a - 1) < 1e-6 && abs(t.d - 1) < 1e-6 && abs(t.b) < 1e-6 && abs(t.c) < 1e-6
-    }
-
     static func follows(_ t: Affine, _ factor: Double) -> Bool {
         abs(t.a - factor) < 1e-6 && abs(t.d - factor) < 1e-6 && abs(t.b) < 1e-6 && abs(t.c) < 1e-6
+    }
+
+    static func glassRect(_ e: Element, _ bounds: CGRect) -> CGRect {
+        e.kind == .segments ? inner(bounds, e.style.padding) : bounds
     }
 
     static func swell(_ scale: Double, _ size: CGSize) -> Affine {
@@ -69,13 +73,14 @@ extension Painter {
 
     func member(_ e: Element, _ look: GlassLook, _ base: Affine, _ bounds: CGRect, factor: Double, corner: Double?, frame: PathFrame? = nil) -> GlassMember? {
         guard Self.follows(base, factor) else { return nil }
+        let inner = Self.glassRect(e, bounds)
         var look = look
         let fields = e.style.backdrop.fields
-        if let corner, corner > 0, fields?["radius"] == nil, fields?["cornerRadius"] == nil { look.radius = min(corner, Double(min(bounds.width, bounds.height)) / 2) }
+        if let corner, corner > 0, fields?["radius"] == nil, fields?["cornerRadius"] == nil { look.radius = min(corner, Double(min(inner.width, inner.height)) / 2) }
         look.radius *= factor
         let press = swells[ObjectIdentifier(e)].flatMap { _ in pressState(e) }
         let shown = press.map { Self.swell($0.scale, bounds.size).then(base) } ?? base
-        let rect = shown.bounds(bounds)
+        let rect = shown.bounds(inner)
         var made = GlassMember(element: e, rect: rect, look: look, press: press)
         let data = e.style.pathData
         if !data.isEmpty {
@@ -88,14 +93,14 @@ extension Painter {
 
     func single(_ e: Element, _ look: GlassLook, _ c: Canvas, _ resting: Affine, _ bounds: CGRect, corner: Double?, frame: PathFrame? = nil, fallback: () -> Void) -> (() -> Void)? {
         guard !grouped.contains(ObjectIdentifier(e)) else { return nil }
-        guard let made = member(e, look, resting, bounds, factor: c.pressFactor, corner: corner, frame: frame) else {
+        guard let zoom = resting.zoom, let made = member(e, look, resting.unzoomed(zoom), bounds, factor: 1, corner: corner, frame: frame) else {
             fallback()
             return nil
         }
         var finish: (() -> Void)?
         func paint() -> Bool {
-            guard glass.glass([made], id: ObjectIdentifier(e), spacing: nil, opacity: c.alpha) else { return false }
-            if look.contentLensing, e.hasChildren { finish = glass.captureContent(made, opacity: c.alpha) }
+            guard glass.glass([made], id: ObjectIdentifier(e), spacing: nil, zoom: zoom, opacity: c.alpha) else { return false }
+            if look.contentLensing, e.hasChildren { finish = glass.captureContent(made, zoom: zoom, opacity: c.alpha) }
             return true
         }
         var drawn = false
@@ -109,7 +114,8 @@ extension Painter {
     }
 
     func group(_ container: Element, _ c: Canvas) {
-        let apart = container.style.glassGroup == 0
+        guard let zoom = c.place.zoom else { return }
+        let place = c.place.unzoomed(zoom), apart = container.style.glassGroup == 0
         var members: [GlassMember] = []
         var tiers = LoomGlassTiers<GlassMember>()
         func cover(_ e: Element, _ t: Affine) {
@@ -151,6 +157,7 @@ extension Painter {
                     continue
                 }
                 let role = LoomBlendingGlassRole(child, in: document, mergesPaths: true, isRaised: false)
+                if !role.isBlocked { arrive(child, in: t) }
                 let shown = role.isBlocked ? nil : animated(child)
                 let opaque = shown?.opacity ?? Double(s.opacity) > 0.999
                 if role.isBlocked || !opaque || transitions.pose(child) != nil || s.hidesBackface && (shown?.turn ?? Turn(child)).facesAway || cubes.rest(child) != nil {
@@ -181,14 +188,14 @@ extension Painter {
             let outer = animations.scrolled
             if animations.enter(container) { again(1.0 / 60) }
             let slide = animations.scrolled.slide
-            collect(container, Affine.translation(-Double(container.scrollOffset.x + slide.x), -Double(container.scrollOffset.y + slide.y)).then(c.place), c.pressFactor)
+            collect(container, Affine.translation(-Double(container.scrollOffset.x + slide.x), -Double(container.scrollOffset.y + slide.y)).then(place), 1)
             animations.scrolled = outer
         } else {
-            collect(container, c.place, c.pressFactor)
+            collect(container, place, 1)
         }
         let passes = apart ? tiers.tiers : [Array(members.prefix(MetalGlassUniforms.maxElements))]
         for (tier, drawn) in passes.enumerated() where !drawn.isEmpty {
-            guard glass.glass(drawn, id: ObjectIdentifier(container), tier: tier, spacing: Double(container.style.glassGroup), opacity: c.alpha) else { return }
+            guard glass.glass(drawn, id: ObjectIdentifier(container), tier: tier, spacing: Double(container.style.glassGroup), zoom: zoom, opacity: c.alpha) else { return }
             grouped.formUnion(drawn.map { ObjectIdentifier($0.element) })
         }
     }
@@ -205,7 +212,7 @@ extension Painter {
 
     func drawGlassSegments(_ e: Element, _ c: Canvas) -> Bool {
         let id = ObjectIdentifier(e)
-        guard let size = glassSegments(e), Self.isShift(c.place), c.alpha > 0.999 else {
+        guard let size = glassSegments(e), let zoom = c.place.zoom, c.alpha > 0.999 else {
             segmented[id] = nil
             return false
         }
@@ -218,10 +225,9 @@ extension Painter {
         control.configure(labels: titles, size: size, selected: selected, layout: layout)
         control.origin = control.model.layout.origin(in: CGRect(origin: .zero, size: e.frame.size))
         let state = control.model.state(at: GlassClock.now())
-        let dark = GlassLook.appearance(e.style.backdrop, palette)
-        let frame = GlassProgramSegmented(layout: control.model.layout, state: state, dark: dark, key: glass.keyWindow(),
-                                          origin: CGPoint(x: c.t.tx + Double(control.origin.x), y: c.t.ty + Double(control.origin.y)))
-        guard glass.segmented(e, frame, labels: glassLabels) else {
+        let dark = GlassLook.appearance(e.style.backdrop, palette), corner = c.t.unzoomed(zoom).apply(control.origin)
+        let frame = GlassProgramSegmented(layout: control.model.layout, state: state, dark: dark, key: glass.keyWindow(), origin: corner)
+        guard glass.segmented(e, frame, zoom: zoom, labels: glassLabels) else {
             segmented[id] = nil
             return false
         }
@@ -250,9 +256,9 @@ extension Painter {
 
     func drawLens(_ lens: LensGlass, _ e: Element, _ c: Canvas, around center: CGPoint) -> Bool {
         let (progress, size) = lens.shown(at: GlassClock.now())
-        guard Self.isShift(c.place), c.alpha > 0.999, lens.lifted || progress > 0.001, size.width >= 2, size.height >= 2 else { return false }
-        let rect = c.t.bounds(CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height))
-        return glass.lens(e, rect: rect, progress: progress, dark: false)
+        guard let zoom = c.place.zoom, c.alpha > 0.999, lens.lifted || progress > 0.001, size.width >= 2, size.height >= 2 else { return false }
+        let rect = c.t.unzoomed(zoom).bounds(CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height))
+        return glass.lens(e, rect: rect, zoom: zoom, progress: progress, dark: false)
     }
 
     func drawGlassStep(_ e: Element, _ c: Canvas, _ knob: CGRect) -> Bool {

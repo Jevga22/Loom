@@ -88,6 +88,34 @@ final class TextFlowTests: XCTestCase {
         }
     }
 
+    func testLinesNameTheWidthsThatKeepTheirBreaks() {
+        func lines(_ breaker: LoomClusterBreaker, _ width: CGFloat) -> [NSRange] {
+            var start = 0, lines: [NSRange] = []
+            while start < breaker.length {
+                lines.append(NSRange(location: start, length: breaker.count(at: start, width: width)))
+                start = NSMaxRange(lines[lines.count - 1])
+            }
+            return lines
+        }
+        func widths(_ text: String, _ width: CGFloat) -> Range<CGFloat>? {
+            let breaker = breaker(text)
+            return breaker.widths(keeping: lines(breaker, width), at: width)
+        }
+        XCTAssertEqual(widths("one two three four", 75), 70..<100)
+        XCTAssertEqual(widths("one two three four", 180), 180..<CGFloat.infinity)
+        XCTAssertEqual(widths("one two\nthree", 75), 70..<CGFloat.infinity)
+        XCTAssertEqual(widths("one two-three", 100), 80..<130)
+        XCTAssertNil(widths("one two three", 45))
+        XCTAssertNil(widths("one\ttwo three", 100))
+        for text in ["one two three four five six", "one  two\n\nthree - four-five", "日本語、テキスト one 日本", "שלום one two עולם", "a bc def ghij klmno pq r"] {
+            let breaker = breaker(text), all = (0...300).map { CGFloat($0) }.map { ($0, lines(breaker, $0)) }
+            for (width, kept) in all {
+                guard let range = breaker.widths(keeping: kept, at: width) else { continue }
+                for (other, lines) in all { XCTAssertEqual(range.contains(other), lines == kept, "\(text) \(width) \(other)") }
+            }
+        }
+    }
+
     func testTheLastLineShortensLikeCoreText() {
         XCTAssertEqual(last("one two three", width: 55, .end).shown, "one…")
         XCTAssertEqual(last("one two three", width: 55, .end).cut, 3..<13)
@@ -129,7 +157,8 @@ final class TextFlowTests: XCTestCase {
     func testReusedLineKeepsItsDirectionWhenWrappingResumes() {
         let text = breaker("אבhello")
         var flow = LoomTextFlow<LoomClusterLine>(grid: LoomLineGrid(height: 15, spacing: 1), width: 75)
-        flow.reuse([text.line(at: 0, count: 2)], next: 2)
+        let kept = text.line(at: 0, count: 2)
+        flow.reuse([kept], widths: [kept.flowWidth], next: 2)
         flow.wrap(text, breakWidth: 75) { start, _, _ in
             let line = text.rest(at: start)
             return (line, line)

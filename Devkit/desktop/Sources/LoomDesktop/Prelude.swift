@@ -3,7 +3,16 @@ import LoomCompiler
 import LoomCore
 
 struct Prelude {
-    let text: String
+    final class Source {
+        static let none = Source("")
+        let text: String
+        private(set) lazy var prepared = Result { try LoomCompiler.PreparedPrelude(text) }
+
+        init(_ text: String) { self.text = text }
+    }
+
+    let source: Source
+    var text: String { source.text }
     let libraries: LoomLibraries
     let nativeControls: Set<NodeKind>
 
@@ -22,7 +31,7 @@ struct Prelude {
 
     init(_ file: URL?, previous: Prelude? = nil) throws {
         guard let file else {
-            text = ""
+            source = .none
             libraries = .standard
             nativeControls = []
             return
@@ -53,7 +62,7 @@ struct Prelude {
         inputs = keys
         let whole = families.isEmpty || LoomPreludeBundle(core) != nil ? core
             : LoomPreludeBundle(core: core + "\n" + (try Self.forwarding(contracts)), families: families).text
-        text = Self.expand(whole)
+        source = Source(Self.expand(whole))
         libraries = try Self.registry(declarations)
         nativeControls = declarations != nil ? [.textField] : []
     }
@@ -130,7 +139,7 @@ struct Prelude {
             let name, summary, kind, access: String
             let parameters, parameterTypes: [String]?
             let optional: Int?
-            let returnType: String?
+            let returnType, sensitive: String?
 
             init(_ value: Value) throws {
                 let fields = try Fields(value)
@@ -142,11 +151,12 @@ struct Prelude {
                 parameterTypes = try fields.texts("parameterTypes")
                 optional = try fields["optional"].map { if case let .int(count) = $0 { count } else { throw Fields.Mismatch() } }
                 returnType = try fields.text("returnType")
+                sensitive = try fields.text("sensitive")
             }
         }
 
         let name, summary: String
-        let scope: String?
+        let scope, sensitive: String?
         let functions: [Function]
 
         init(_ value: Value) throws {
@@ -154,8 +164,15 @@ struct Prelude {
             name = try Fields.text(fields["name"])
             summary = try Fields.text(fields["summary"])
             scope = try fields.text("scope")
+            sensitive = try fields.text("sensitive")
             functions = try Fields.list(fields["functions"]).map(Function.init)
         }
+    }
+
+    private static func sensitivity(_ name: String?) throws -> LoomSensitivity? {
+        guard let name else { return nil }
+        guard let known = LoomSensitivity.allCases.first(where: { "\($0)" == name }) else { throw Failure("unknown sensitivity \(name)") }
+        return known
     }
 
     private static func registry(_ file: Data?) throws -> LoomLibraries {
@@ -165,32 +182,32 @@ struct Prelude {
         for library in LoomLibraries.standard.libraries.values { declared.declare(library) }
         for entry in try decode(file, { try Fields.list($0).map(Declaration.init) }) where entry.scope != "host" {
             let prefix = entry.name + "."
-            declared.declare(LoomLibrary(name: entry.name, summary: entry.summary, functions: try entry.functions.map { f in
+            declared.declare(LoomLibrary(name: entry.name, summary: entry.summary, sensitive: try sensitivity(entry.sensitive), functions: try entry.functions.map { f in
                 guard let kind = kinds[f.kind], let access = LoomAccess.allCases.first(where: { $0.name == f.access }) else { throw Failure("bad declaration \(f.name)") }
                 return LoomFunction(f.name.hasPrefix(prefix) ? f.name : prefix + f.name, f.parameters ?? [], parameterTypes: f.parameterTypes ?? [],
-                                    optional: f.optional ?? 0, kind: kind, access: access, returnType: f.returnType, summary: f.summary)
+                                    optional: f.optional ?? 0, kind: kind, access: access, returnType: f.returnType, sensitive: try sensitivity(f.sensitive), summary: f.summary)
             }))
         }
         let registry = LoomLibraries.standard.merged(with: declared)
         if registry.function("ui.pass", kind: .action) != nil {
-            registry.implementAction("ui.pass") { _, call in (call.origin as? Screen)?.passEvent() }
+            registry.implementAction("ui.pass") { _, call in (call.renderer as? Screen)?.passEvent() }
         }
         Screen.implementMenu(in: registry)
         Screen.implementConfirm(in: registry)
         if registry.function("ui.focus", kind: .action) != nil {
             registry.implementAction("ui.focus") { arguments, call in
                 guard let id = arguments.first?.asString else { return }
-                (call.origin as? Screen)?.wantFocus(id, selectAll: arguments.count > 1 && arguments[1].isTruthy)
+                (call.renderer as? Screen)?.wantFocus(id, selectAll: arguments.count > 1 && arguments[1].isTruthy)
             }
         }
         if registry.function("ui.shake", kind: .action) != nil {
             registry.implementAction("ui.shake") { arguments, call in
                 guard let id = arguments.first?.asString else { return }
-                (call.origin as? Screen)?.wantShake(id, silent: arguments.count > 1 && arguments[1].isTruthy)
+                (call.renderer as? Screen)?.wantShake(id, silent: arguments.count > 1 && arguments[1].isTruthy)
             }
         }
         if registry.function("ui.unfocus", kind: .action) != nil {
-            registry.implementAction("ui.unfocus") { _, call in (call.origin as? Screen)?.endEditing() }
+            registry.implementAction("ui.unfocus") { _, call in (call.renderer as? Screen)?.endEditing() }
         }
         return registry
     }

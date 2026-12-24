@@ -15,6 +15,7 @@ final class PortableLoomViewTests: XCTestCase {
     private final class Surface: LoomViewSurface {
         let session: LoomLayoutSession
         var inputCaptureHint: String?
+        var textFieldInset: CGFloat = 8
         var events: [String] = []
 
         init(_ request: LoomViewSurfaceRequest) {
@@ -27,7 +28,7 @@ final class PortableLoomViewTests: XCTestCase {
         func showInputCaptureHint() { events.append("hint") }
         func releasePointerLock() { events.append("release") }
         func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool { events.append("scroll \(Int(point.x)) \(Int(point.y))"); return true }
-        func snapshot(scale: CGFloat) -> LoomPixelImage? { LoomPixelImage(width: Int(scale), height: 1, bytesPerRow: Int(scale) * 4, pixels: [UInt8](repeating: 0, count: Int(scale) * 4)) }
+        func snapshot(scale: CGFloat) -> LoomPixelImage? { LoomBitmap.image([UInt8](repeating: 0, count: Int(scale) * 4), width: Int(scale), height: 1, bytesPerRow: Int(scale) * 4, space: LoomRasterSpace.sRGB) }
     }
 
     private static let source = """
@@ -94,6 +95,17 @@ final class PortableLoomViewTests: XCTestCase {
         view.passEvent()
         XCTAssertTrue(view.handleTaking("key", [.string("b")]))
         XCTAssertEqual(view.runtime.value(of: "keys"), .int(2))
+    }
+
+    func testAnUntrustedDocumentStopsAtTheElementLimitOfItsContext() throws {
+        LoomView.makeSurface = nil
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        context.maximumElements = 64
+        context.virtualizesLists = false
+        let document = try LoomCompiler.compile("VStack { for i in range(500) key i { Rect() } }")
+        let runtime = LoomView(document: document, context: context, frame: CGRect(x: 0, y: 0, width: 100, height: 100), trust: .untrusted).runtime
+        XCTAssertNotNil(runtime.exceeded)
+        XCTAssertLessThanOrEqual(runtime.liveElements, 64)
     }
 
     func testPresentationChangesUpdateOnce() {
@@ -214,6 +226,16 @@ final class PortableLoomViewTests: XCTestCase {
         XCTAssertTrue(LoomHostMotion.isRunning)
         stop()
         XCTAssertFalse(LoomHostMotion.isRunning)
+    }
+
+    func testTheInsetOfTextFieldsReachesEverySurface() throws {
+        XCTAssertEqual(view.textFieldInset, 8)
+        view.textFieldInset = 0
+        XCTAssertEqual(surface.textFieldInset, 0)
+        let first = surface
+        view.update(context: LoomUIContext(theme: .light, localize: { $0 }), document: try LoomCompiler.compile("Rect()"))
+        XCTAssertFalse(surface === first)
+        XCTAssertEqual(surface.textFieldInset, 0)
     }
 
     func testPlaybackAndTheCaptureHintReachTheSurface() {

@@ -38,24 +38,24 @@ public struct GlassProgramSegmented {
         return CGRect(x: a.x, y: a.y, width: r.width * state.platter.scale, height: r.height * state.platter.scale)
     }
 
-    public func plan(canvas: [Double], scale: Double, gamma: Double) -> (plan: MetalGlassPlan, platter: MetalGlassScene)? {
+    public func plan(canvas: [Double], scale: Double, zoom: Double = 1, gamma: Double) -> (plan: MetalGlassPlan, platter: MetalGlassScene)? {
         guard let base = MetalGlassControlScenes.platter(layout.size, dark: dark, key: key) else { return nil }
-        return plan(platter: base, canvas: canvas, scale: scale, gamma: gamma)
+        return plan(platter: base, canvas: canvas, scale: scale, zoom: zoom, gamma: gamma)
     }
 
-    public func plan(platter base: MetalGlassScene, canvas: [Double], scale: Double, gamma: Double) -> (plan: MetalGlassPlan, platter: MetalGlassScene)? {
+    public func plan(platter base: MetalGlassScene, canvas: [Double], scale: Double, zoom: Double = 1, gamma: Double) -> (plan: MetalGlassPlan, platter: MetalGlassScene)? {
         var platter = base
         let size = layout.controlSize
         let pr = flexed(CGRect(origin: .zero, size: size))
         platter.canvas = canvas
-        platter.scale = scale
+        platter.scale = scale * zoom
         platter.elements[0].frame = [Double(pr.minX), Double(pr.minY), Double(pr.width), Double(pr.height)]
         platter.elements[0].cornerRadius = Double(pr.height) / 2
         platter.renderOptions.targetGamma = gamma
         let edge = MetalGlassRecipe.edgeHighlight(scale: scale)
-        platter.inputs.numbers["KeyFillHighlightHeight"] = edge
-        platter.inputs.numbers["KeyFillHighlightEffectOffset"] = -edge
-        if scale > 2 { platter.inputs.numbers["KeyFillHighlightColorBias"] = (platter.inputs.numbers["KeyFillHighlightColorBias"] ?? 0) * 1.2 }
+        platter.inputs.numbers[.keyFillHighlightHeight] = edge
+        platter.inputs.numbers[.keyFillHighlightEffectOffset] = -edge
+        if scale > 2 { platter.inputs.numbers[.keyFillHighlightColorBias] = (platter.inputs.numbers[.keyFillHighlightColorBias] ?? 0) * 1.2 }
         var fixed = platter
         let rest = CGRect(origin: origin, size: size)
         fixed.elements[0].frame = [Double(rest.minX), Double(rest.minY), Double(rest.width), Double(rest.height)]

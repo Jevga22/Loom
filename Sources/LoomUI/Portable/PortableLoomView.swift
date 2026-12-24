@@ -7,6 +7,7 @@ public protocol LoomViewSurface: AnyObject {
     var session: LoomLayoutSession { get }
     var measuresText: Bool { get }
     var inputCaptureHint: String? { get set }
+    var textFieldInset: CGFloat { get set }
     func wear(_ theme: LoomTheme)
     func report(to view: LoomRuntimeDelegate)
     func focusInput(_ element: Element) -> Bool
@@ -17,7 +18,9 @@ public protocol LoomViewSurface: AnyObject {
     func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool
     func snapshot(scale: CGFloat) -> LoomPixelImage?
     func reveal(_ element: Element, animated: Bool) -> Bool
+    func wantShake(_ id: String, silent: Bool)
     func pointerMoved(_ event: LoomInputEvent?)
+    func secretField(_ name: String) -> LoomSecretField
 }
 
 public extension LoomViewSurface {
@@ -30,10 +33,16 @@ public extension LoomViewSurface {
         get { nil }
         set {}
     }
+    var textFieldInset: CGFloat {
+        get { 8 }
+        set {}
+    }
     func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool { false }
     func snapshot(scale: CGFloat) -> LoomPixelImage? { nil }
     func reveal(_ element: Element, animated: Bool) -> Bool { false }
+    func wantShake(_ id: String, silent: Bool) {}
     func pointerMoved(_ event: LoomInputEvent?) {}
+    func secretField(_ name: String) -> LoomSecretField { LoomSecretField() }
     func report(to view: LoomRuntimeDelegate) { session.runtime.delegate = view }
 }
 
@@ -66,7 +75,7 @@ final class LoomPlainSurface: LoomViewSurface {
 
     init(_ request: LoomViewSurfaceRequest) {
         session = LoomLayoutSession(document: request.document, state: request.state, measurer: measurer, environment: request.environment,
-                                    libraries: request.context.libraries, trust: request.trust, visibleRowsOnly: request.context.virtualizesLists)
+                                    libraries: request.context.libraries, trust: request.trust, maximumElements: request.context.maximumElements, visibleRowsOnly: request.context.virtualizesLists)
         wear(request.context.theme)
     }
 
@@ -85,6 +94,13 @@ private final class LoomEmptyMeasurer: TextMeasurer {
 }
 #endif
 
+final class LoomHostTooltips {
+    struct Held { weak var tips: LoomHostTooltips? }
+    let rects: [CGRect]
+    let text: () -> String
+    init(_ rects: [CGRect], _ text: @escaping () -> String) { (self.rects, self.text) = (rects, text) }
+}
+
 public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost, LoomHorizontalScrollConsumer {
     private struct Waiting { weak var view: LoomView? }
 
@@ -97,7 +113,13 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public private(set) var context: LoomUIContext
     public var runtime: LoomRuntime { surface.session.runtime }
     public var layoutEngine: LayoutEngine { surface.session.engine }
-    public var images: LoomImageSource?
+    public var images: LoomImageSource? {
+        didSet {
+            guard images !== oldValue else { return }
+            imageSourceChanged = true
+            needsLayout = true
+        }
+    }
     public var media: LoomNativeControlFactory? { didSet { rebuildSlots() } }
     public var backgroundToken = "background" { didSet { if backgroundToken != oldValue { LoomHostMotion.requestFrame() } } }
     public var acceptsFocus = true
@@ -123,6 +145,16 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public var needsLayout = false { didSet { if needsLayout { enqueue() } } }
     public private(set) weak var activeElement: Element?
     public var onKeyboardFocus: ((Bool) -> Void)?
+    public var onLiveResize: ((LoomLiveResizeEvent) -> Void)?
+    public var accessibility = LoomHostAccessibility()
+    public var hostAccessibilityIsElement: (() -> Bool)?
+    public var hostAccessibilityChildren: ((() -> [Any]?) -> [Any]?)?
+    public var hostedAccessibilityList: LoomHostedAccessibilityList?
+    public var scrollerInsets = NSEdgeInsets() { didSet { if !NSEdgeInsetsEqual(scrollerInsets, oldValue) { insetScrollers() } } }
+    public var pausesWhenInactive = false { didSet { if pausesWhenInactive != oldValue { followsKeyWindow(); syncHostedPlayback() } } }
+    public var inactivePauseRootId: String? { didSet { if inactivePauseRootId != oldValue { syncHostedPlayback() } } }
+    let windowObservations = LoomHostObservations()
+    var insetsScrollers = false
     public var routesKeys = true
     public var routesShortcutKeys = true
     public var isAccessibilityHidden = false
@@ -137,6 +169,24 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     var concealed: Set<String> = []
     let scrolling = LoomViewScrolling()
     var keyframeMirrors: [LoomKeyframeMirror] = []
+    var plugins: [LoomViewPlugin] = []
+    public static var buttonPointer = false
+    public static var buttonFeedback = false
+    public static var buttonHoverFallback = true
+    public static var allowsPressScaling = true
+    public var scrollElasticity = LoomScrollElasticity.automatic
+    public var shouldScroll: ((LoomInputEvent) -> Bool)?
+    public var onScroll: ((Element) -> Void)? { didSet { followScroll() } }
+    private var scrollFollower: Int?
+    private var scrollInsets: (top: CGFloat, bottom: CGFloat)?
+    public var hostedViewsFollowScroll = true
+    public var aboveNativesInScrolls = false
+    public var mediaFollowsScroll = false
+    public var liftsContentOverMedia = false
+    public var copyAttributedText: LoomAttributedTextCopier?
+    public private(set) var activationEvent: LoomInputEvent?
+    public internal(set) var menuEvent: LoomInputEvent?
+    private var tooltips: [LoomHostTooltips.Held] = []
     public var onWindowWillChange: ((LoomViewWindow?) -> Void)?
     public var horizontalScrollClaim: ((CGPoint) -> Bool)?
     public var pointerTrackingRects: [CGRect]?
@@ -150,8 +200,12 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         }
     }
     public var inputCaptureHint: String? { didSet { surface.inputCaptureHint = inputCaptureHint } }
+    public var textFieldInset: CGFloat = 8 { didSet { surface.textFieldInset = textFieldInset } }
     public private(set) var playbackActive = true
     var eventPassed = false
+    var pendingReveal: LoomPendingReveal? { didSet { oldValue?.leave(for: pendingReveal) } }
+    var pendingRevealScheduled = false
+    var isPlacingMinimalReveal = false
     private var changesPresentation = false
     private var changedPresentation = false
     private(set) var committed = false
@@ -171,8 +225,10 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         surface = Self.surface(for: document, context: context, state: initialState, trust: trust)
         super.init(frame: frame)
         autoresizesSubviews = true
+        attachPlugins()
         rebuildSlots()
         surface.report(to: self)
+        measuredImageScale = imageScale
         if startsSources { runtime.activateSources() }
         if rendersInitially { updateNow() }
     }
@@ -229,15 +285,26 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     public override var shownColor: LoomColor { backgroundColor.alpha > 0 ? backgroundColor : theme.color(ColorRef(string: backgroundToken), default: "clear") }
     public var paintsDocument: Bool { runtime.root.hasChildren || !runtime.root.kind.isTransparent }
-    public var hasPendingUpdate: Bool { runtime.hasPendingChanges || !committed || needsLayout }
+    private var imageSourceChanged = false
+    private var measuredImageScale: CGFloat?
+    private var imageScale: CGFloat? { images == nil ? nil : theme.imageScale ?? window?.backingScaleFactor }
+    public var hasPendingUpdate: Bool { runtime.hasPendingChanges || !committed || needsLayout || measuredImageScale != imageScale }
 
     public func updateNow() {
         guard !changesPresentation else { return changedPresentation = true }
         guard !updating, surface.measuresText else { return }
         updating = true
         needsLayout = false
+        if imageSourceChanged || measuredImageScale != imageScale {
+            imageSourceChanged = false
+            measuredImageScale = imageScale
+            runtime.invalidateAllLayout()
+            if runtime.readsImageSizes { runtime.refreshEnvironment() }
+        }
+        applyScrollInsets()
         let started = LoomHostClock.now, measured = layoutEngine.measureCount
         _ = surface.session.layout(in: frame.size)
+        insetScrollers()
         var metrics = LoomMetrics()
         metrics.lastLayout = (LoomHostClock.now - started) * 1000
         metrics.measures = layoutEngine.measureCount - measured
@@ -249,7 +316,10 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         updating = false
         LoomHostMotion.requestFrame()
         onHostLayout?()
+        plugins.forEach { $0.didRender(self) }
         onUpdate?(metrics)
+        recheckPendingMinimalReveal()
+        schedulePendingReveal()
         if runtime.hasPendingChanges { enqueue() }
     }
 
@@ -305,11 +375,13 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         retired.cancelPendingAwaits()
         retired.delegate = nil
         surface = Self.surface(for: next, context: context, state: state, trust: trust)
+        surface.report(to: self)
         retired.replacement = runtime
         dropScrolling()
         adoptHostSettings()
-        surface.report(to: self)
         surface.inputCaptureHint = inputCaptureHint
+        surface.textFieldInset = textFieldInset
+        attachPlugins()
         rebuildSlots()
         rebuildHostedLayers()
         if playbackActive { runtime.activateSources() }
@@ -326,6 +398,43 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         }
         return visit(runtime.root)
     }
+
+    public func hostTooltips(_ rects: [CGRect], _ text: @escaping () -> String) -> AnyObject {
+        let tips = LoomHostTooltips(rects, text)
+        tooltips.removeAll { $0.tips == nil }
+        tooltips.append(.init(tips: tips))
+        return tips
+    }
+
+    public func hostTooltip(at point: CGPoint) -> String? {
+        tooltips.lazy.compactMap(\.tips).first { $0.rects.contains { $0.contains(point) } }.map { $0.text() }.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    private func followScroll() {
+        scrollFollower.map(removeScrollObserver)
+        scrollFollower = onScroll == nil ? nil : addScrollObserver { [weak self] in self?.onScroll?($0) }
+    }
+
+    public func setScrollInsets(top: CGFloat, bottom: CGFloat) {
+        scrollInsets = (top, bottom)
+        if committed, applyScrollInsets() { updateNow() }
+    }
+
+    @discardableResult
+    private func applyScrollInsets() -> Bool {
+        func first(_ element: Element) -> Element? { element.kind == .scroll ? element : element.children.lazy.filter { element.hostsChosenAlternative($0) }.compactMap(first).first }
+        guard let scrollInsets, let scroll = first(runtime.root), !scroll.hasStyleContentInsets,
+              scroll.contentInsetTop != scrollInsets.top || scroll.contentInsetBottom != scrollInsets.bottom else { return false }
+        (scroll.contentInsetTop, scroll.contentInsetBottom) = scrollInsets
+        scroll.invalidateLayout()
+        scroll.forEachDescendant { $0.touched = true }
+        return true
+    }
+
+    func noteActivation(_ event: LoomInputEvent) { (activationEvent, menuEvent) = (event, event.eventKind == .secondaryDown ? event : nil) }
+    public var pressTapEvent: LoomInputEvent? { nil }
+
+    public func secretField(_ name: String) -> LoomSecretField { surface.secretField(name) }
 
     public func element(withId id: String) -> Element? { element(id: id) }
 
@@ -363,6 +472,8 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         })
         if committed { mountSlots() }
     }
+
+    public func nativeView(for element: Element) -> LoomHostView? { slots?.host(of: element)?.hostView }
 
     private func mountSlots() {
         guard let slots else { return }
@@ -410,10 +521,17 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         onWindowWillChange?(window)
     }
 
+    public override func liveResizeChanged(_ resizing: Bool) {
+        onLiveResize?(resizing ? .began : .ended)
+        super.liveResizeChanged(resizing)
+    }
+
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { updateIfPending() }
         syncHostedLayers()
+        followsKeyWindow()
+        plugins.forEach { $0.windowChanged(self) }
         onWindowChange?(.attachment(window))
     }
 

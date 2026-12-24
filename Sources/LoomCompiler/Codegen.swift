@@ -258,6 +258,8 @@ final class SymbolRecorder {
     var function: String?
     var call: Int32 = -1
     var callSites: [Int] = []
+    var nodeCalls: [Int32] = []
+    var nodeSites: [(node: Int32, site: LoomSourceSite)] = []
 
     func enter(_ name: String, site: LoomSourceSite) -> Int32 {
         let outer = call
@@ -284,13 +286,15 @@ final class Scope {
     let depth: Int
     let module: Int
     let inComponent: Bool
+    let reads: ParameterReads?
 
-    init(parent: Scope?, module: Int = 0, inComponent: Bool = false) {
+    init(parent: Scope?, module: Int = 0, inComponent: Bool = false, reads: ParameterReads? = nil) {
         self.parent = parent
         self.module = parent?.module ?? module
         self.inComponent = parent?.inComponent ?? inComponent
         self.localCount = parent?.localCount ?? 0
-        self.depth = (parent?.depth ?? 0) + 1
+        self.depth = (parent?.depth ?? 0) + (reads == nil ? 1 : 0)
+        self.reads = reads
     }
 
     func lookupType(_ name: String) -> LoomType? {
@@ -308,6 +312,11 @@ final class Scope {
     func lookupReference(_ name: String) -> Reference? {
         if let local = locals[name] { return .local(local) }
         if let (expression, scope) = params[name] { return .parameter(expression, scope, owner: self) }
+        if let reads {
+            let found = parent?.lookupReference(name)
+            if case .parameter = found { reads.names.insert(name) }
+            return found
+        }
         if let parent { return parent.lookupReference(name) }
         return caller?.lookupLocal(name).map(Reference.local)
     }
@@ -331,6 +340,11 @@ final class Scope {
     func lookupParam(_ name: String) -> (ExprAST, Scope)? {
         if locals[name] != nil { return nil }
         if let p = params[name] { return p }
+        if let reads {
+            let found = parent?.lookupParam(name)
+            if found != nil { reads.names.insert(name) }
+            return found
+        }
         return parent?.lookupParam(name)
     }
 
@@ -401,6 +415,8 @@ struct Codegen {
     var focusSlot: Int32?
     var expansionDepth = 0
     var expansions = 0
+    var branchParameters: [ViewBranch: Set<String>] = [:]
+    var checkedNames: Set<SourcePlace> = []
     var sourceMap: [Int32: Int]?
     var libraries = LoomLibraries.standard
     var trust: LoomTrust = .app
@@ -617,7 +633,7 @@ struct Codegen {
             throw CompileError(message: "no views", line: 0, column: 0, isViewlessModule: sourceIsModule)
         }
         let rootViews = try views(file.roots, global)
-        let root: Int32
+        var root: Int32
         if rootViews.count == 1 {
             root = rootViews[0]
         } else {
@@ -658,6 +674,9 @@ struct Codegen {
         }
         if !dynamicRepeatWarnings.isEmpty { warnAboutEagerRepeats(root, written: Codegen.writtenSlots(actions)) }
         if !unscrolledLists.isEmpty { warnAboutUnscrolledLists(root) }
+        let snapsPixels = nodes.contains { $0.props.contains { $0.key == .pixelSnap } }
+        let reachable = removeUnreachableNodes(from: root)
+        root = reachable.root
         if dynamicTextureSource || !textureSourceIDs.isEmpty {
             let indices = nodes.indices.filter { index in
                 nodes[index].props.contains { prop in
@@ -669,8 +688,9 @@ struct Codegen {
             }
             meta["shaderTextureLayers"] = .list(indices.map(Value.int))
         }
-        if nodes.contains(where: { $0.props.contains { $0.key == .pixelSnap } }) { meta["pixelSnap"] = .bool(true) }
+        if snapsPixels { meta["pixelSnap"] = .bool(true) }
         if focusSlot != nil { state.append(StateSlot(name: Codegen.focusedFieldSlotName, initial: Codegen.noFocusedField)) }
+        nodes += reachable.names
         return Document(title: file.title, state: state, exprs: exprs, actions: actions, nodes: nodes, root: root, functions: functions, handlers: handlers, sources: sources, meta: meta, vectors: vectors)
     }
 
@@ -883,7 +903,7 @@ struct Codegen {
 
     mutating func add(_ n: Node) -> Int32 {
         nodes.append(n)
-        if recorder.call >= 0 { recorder.symbols.nodeCalls[Int32(nodes.count - 1)] = recorder.call }
+        recorder.nodeCalls.append(recorder.call)
         return Int32(nodes.count - 1)
     }
 
@@ -1081,9 +1101,12 @@ struct Codegen {
         case let .slot(name, arguments, fallback, loc):
             return try expandSlot(name, arguments: arguments, fallback: fallback, scope: scope, loc: loc)
         case let .conditional(cond, then, otherwise):
+            let folded = foldedCondition(cond, scope)
+            if case let .value(value) = folded, let shown = try shownViews(value, cond, then, otherwise, scope) { return shown }
             var children = [add(Node(kind: .group, children: try views(then, scope)))]
             if let o = otherwise { children.append(add(Node(kind: .group, children: try views(o, scope)))) }
-            let condition = try foldedProperty(cond, scope) ?? propValue(cond, scope)
+            let condition: PropValue
+            if case let .code(code) = folded { condition = .expr(internExpr(code)) } else { condition = try foldedProperty(cond, scope) ?? propValue(cond, scope) }
             if case let .constant(c) = condition {
                 let pick = c.isTruthy ? children.first : children.dropFirst().first
                 return pick.map { nodes[Int($0)].children.array } ?? []
@@ -1373,7 +1396,7 @@ struct Codegen {
             }
             let checked = try Codegen.checkedProps(props, for: kind, at: loc)
             var index = add(Node(kind: kind, props: checked, children: childIdx))
-            recorder.symbols.nodeSites[index] = self.site(loc, module: scope.module)
+            recorder.nodeSites.append((index, self.site(loc, module: scope.module)))
             if let site = site { sourceMap?[index] = site }
             if lintsUnscrolledLists, kind == .list {
                 let importedFile = scope.module == 0 ? nil : modules?.sources[scope.module]
@@ -2752,6 +2775,24 @@ struct Codegen {
 
     mutating func propValue(_ e: ExprAST, _ scope: Scope) throws -> PropValue {
         try foldedProperty(e, scope) ?? .expr(exprRef(e, scope))
+    }
+
+    private enum FoldedCondition {
+        case value(Value)
+        case code([Instr])
+    }
+
+    private mutating func foldedCondition(_ e: ExprAST, _ scope: Scope) -> FoldedCondition? {
+        guard !e.containsLambda else { return nil }
+        let expressionCount = exprs.count
+        var code: [Instr] = []
+        code.reserveCapacity(8)
+        do {
+            if let value = try constant(e, scope, &code) { return .value(value) }
+        } catch {
+            return nil
+        }
+        return !foldExceeded && exprs.count == expressionCount && code.count <= 4096 ? .code(code) : nil
     }
 
     private mutating func foldedProperty(_ e: ExprAST, _ scope: Scope) throws -> PropValue? {

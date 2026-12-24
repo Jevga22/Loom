@@ -32,10 +32,10 @@ public struct GlassTabLens {
     public func scene(canvas: [Double], scale: Double) -> MetalGlassScene? {
         guard var s = shape(canvas: canvas, scale: scale) else { return nil }
         let h = fullHeight, r = h / 2
-        s.inputs.numbers["InnerRefractionAmount"] = -0.15 * h
-        s.inputs.numbers["InnerRefractionHeight"] = 0.10 * h
-        s.inputs.numbers["ShadowAmount"] = 0.25 * h
-        s.inputs.numbers["KeyFillHighlightEffectOffset"] = -2 / max(2, scale)
+        s.inputs.numbers[.innerRefractionAmount] = -0.15 * h
+        s.inputs.numbers[.innerRefractionHeight] = 0.10 * h
+        s.inputs.numbers[.shadowAmount] = 0.25 * h
+        s.inputs.numbers[.keyFillHighlightEffectOffset] = -2 / max(2, scale)
         for (name, start) in Self.resting { s.inputs.numbers[name] = mix(start, s.inputs.numbers[name] ?? start) }
         if var fill = s.inputs.colors["ShadowColorMatrixFillColor"], fill.count == 4 {
             fill[3] *= optics
@@ -65,11 +65,11 @@ public struct GlassTabLens {
         return s
     }
 
-    private static let resting: [String: Double] = [
-        "BleedDistance0": 0, "BlurDistance0": 0, "FaceOpacity": 0, "InnerRefractionAmount": 0, "InnerRefractionHeight": 0, "KeyFillHighlightAmount": 0.4,
-        "KeyFillHighlightEffectOffset": 0, "KeyFillHighlightHeight": 0, "KeyFillHighlightSpread": 5 * .pi / 12, "KeyFillHighlightSpreadSDR": 5 * .pi / 12,
-        "MaxHeadroom": 1.2, "RefractionDistance0": 0, "RingShadowBlurRadius": 1, "RingShadowMask": 1, "RingShadowOffset": 0, "RingShadowOpacity": 0,
-        "RingShadowStrokeWidth": 0, "ShadowAmount": 0, "ShadowRadius": 0]
+    private static let resting: KeyValuePairs<MetalGlassNumber, Double> = [
+        .bleedDistance0: 0, .blurDistance0: 0, .faceOpacity: 0, .innerRefractionAmount: 0, .innerRefractionHeight: 0, .keyFillHighlightAmount: 0.4,
+        .keyFillHighlightEffectOffset: 0, .keyFillHighlightHeight: 0, .keyFillHighlightSpread: 5 * .pi / 12, .keyFillHighlightSpreadSDR: 5 * .pi / 12,
+        .maxHeadroom: 1.2, .refractionDistance0: 0, .ringShadowBlurRadius: 1, .ringShadowMask: 1, .ringShadowOffset: 0, .ringShadowOpacity: 0,
+        .ringShadowStrokeWidth: 0, .shadowAmount: 0, .shadowRadius: 0]
 
     private func displacement(_ amount: Double, height: Double, ovalization: Double, canvas: [Double], scale: Double) -> GlassSegmentedPasses.Displacement? {
         guard height > 0, var s = shape(canvas: canvas, scale: scale) else { return nil }

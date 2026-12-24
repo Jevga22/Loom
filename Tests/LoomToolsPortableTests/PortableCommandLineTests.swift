@@ -59,6 +59,52 @@ final class PortableCommandLineTests: XCTestCase {
         XCTAssertTrue(duplicate.stderr.contains("already exists"))
     }
 
+    private func json(_ arguments: [String], exitCode: Int32, in folder: URL) throws -> [String: Any] {
+        let result = LoomPortableCommandLine.run(["loomc"] + arguments, currentDirectory: folder)
+        XCTAssertEqual(result.exitCode, exitCode, result.stdout + result.stderr)
+        XCTAssertEqual(result.stderr, "")
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any], result.stdout)
+    }
+
+    func testNewReportsItsFilesAsJSON() throws {
+        let folder = try makeDirectory()
+        for (arguments, name) in [(["new", "screen", "demo", "--json"], "demo"), (["new", "--json", "screen"], "example.screen")] {
+            let created = try json(arguments, exitCode: 0, in: folder)
+            XCTAssertEqual(Set(created.keys), ["ok", "files"])
+            XCTAssertEqual(created["ok"] as? Bool, true)
+            let files = try XCTUnwrap(created["files"] as? [String])
+            XCTAssertEqual(files.map { URL(fileURLWithPath: $0).lastPathComponent }, ["\(name).loom", "\(name).test.loom", "\(name).mock.json"])
+            XCTAssertTrue(files.allSatisfy(FileManager.default.fileExists))
+        }
+        for (arguments, message) in [(["new", "screen", "demo", "--json"], "already exists"), (["new", "--json"], "wrong number of arguments")] {
+            let failed = try json(arguments, exitCode: 1, in: folder)
+            XCTAssertEqual(Set(failed.keys), ["ok", "error"])
+            XCTAssertEqual(failed["ok"] as? Bool, false)
+            XCTAssertEqual((failed["error"] as? String)?.contains(message), true, "\(failed)")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 6)
+    }
+
+    func testDocsAnswerInJSON() throws {
+        let folder = try makeDirectory()
+        let list = try json(["docs", "--json"], exitCode: 0, in: folder)
+        XCTAssertEqual(Set(list.keys), ["ok", "topics"])
+        XCTAssertEqual(list["ok"] as? Bool, true)
+        XCTAssertEqual((list["topics"] as? [String])?.contains("start"), true)
+
+        let entry = try json(["docs", "search", "sticky", "--json"], exitCode: 0, in: folder)
+        XCTAssertEqual(Set(entry.keys), ["ok", "topic", "text"])
+        XCTAssertEqual(entry["ok"] as? Bool, true)
+        XCTAssertEqual(entry["topic"] as? String, "search sticky")
+        XCTAssertEqual((entry["text"] as? String)?.contains("sticky"), true)
+
+        for arguments in [["docs", "definitely_not_a_real_loom_topic_xyz", "--json"], ["docs", "start", "--profile", "missing", "--json"]] {
+            let failed = try json(arguments, exitCode: 1, in: folder)
+            XCTAssertEqual(Set(failed.keys), ["ok", "error"])
+            XCTAssertEqual(failed["ok"] as? Bool, false)
+        }
+    }
+
     func testCompileDumpOutputAndSkipModules() throws {
         let folder = try makeDirectory()
         let screen = folder.appendingPathComponent("hello.loom")

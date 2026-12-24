@@ -35,6 +35,7 @@ open class SimpleLayer: LoomHostLayer {
 
     public static var screenScale: CGFloat = 2
     public private(set) weak var superlayer: SimpleLayer?
+    weak var hostedMount: LoomMountedLayer?
     public private(set) var sublayers: [SimpleLayer]?
     public internal(set) weak var hostView: LoomHostView? { didSet { if (hostView == nil) != (oldValue == nil) { hierarchyChanged() } } }
     public var didEnterHierarchy: (() -> Void)?
@@ -62,6 +63,8 @@ open class SimpleLayer: LoomHostLayer {
     public var isOpaque = false
     public var cornerCurve = CornerCurve.continuous
     public var compositingFilter: String?
+    open var zPosition: CGFloat = 0 { didSet { if zPosition != oldValue { changed() } } }
+    public private(set) var affineTransform = LoomTransform.identity
     private lazy var motion = LoomHostMotion.timeline.makeLayer()
     private var moves = false
     private var fades = 0
@@ -77,7 +80,24 @@ open class SimpleLayer: LoomHostLayer {
         (position, anchorPoint, bounds, isHidden, opacity) = (layer.position, layer.anchorPoint, layer.bounds, layer.isHidden, layer.opacity)
         (cornerRadius, masksToBounds, backgroundColor, contents) = (layer.cornerRadius, layer.masksToBounds, layer.backgroundColor, layer.contents)
         (contentsGravity, contentsScale, contentsTint) = (layer.contentsGravity, layer.contentsScale, layer.contentsTint)
+        (zPosition, affineTransform) = (layer.zPosition, layer.affineTransform)
     }
+
+    open func setAffineTransform(_ transform: LoomTransform) {
+        guard transform != affineTransform else { return }
+        affineTransform = transform
+        changed()
+    }
+
+    public func presentation() -> SimpleLayer? {
+        let shown = SimpleLayer(layer: self)
+        shown.affineTransform = .identity
+        shown.opacity = Float(shownOpacity)
+        shown.frame = shownFrame
+        return shown
+    }
+
+    public var paintedSublayers: [SimpleLayer] { inPaintOrder(sublayers ?? []) { $0.zPosition } }
 
     deinit {
         if moves { LoomHostMotion.timeline.remove(motion) }
@@ -92,7 +112,14 @@ open class SimpleLayer: LoomHostLayer {
         }
     }
 
-    public var picture: LoomPixelImage? { contents as? LoomPixelImage }
+    public var picture: LoomPixelImage? {
+        #if canImport(CoreGraphics)
+        guard let contents, CFGetTypeID(contents as CFTypeRef) == LoomPixelImage.typeID else { return nil }
+        return (contents as! LoomPixelImage)
+        #else
+        contents as? LoomPixelImage
+        #endif
+    }
 
     public var pictureFrame: CGRect? {
         picture.map { contentsGravity.frame(of: $0.pointSize(scale: contentsScale), in: bounds.size) }
@@ -102,10 +129,25 @@ open class SimpleLayer: LoomHostLayer {
 
     public var shownOpacity: Double { keyframes?.pose.opacity ?? (fades > 0 ? motion.presentation.opacity : Double(opacity)) }
 
-    public var shownScale: CGSize { keyframes?.pose.scale ?? CGSize(width: 1, height: 1) }
+    var placedTransform: LoomTransform { affineTransform }
+    private var transformScale: CGSize { CGSize(width: hypot(placedTransform.a, placedTransform.b), height: hypot(placedTransform.c, placedTransform.d)) }
+
+    public var shownScale: CGSize {
+        let own = transformScale, played = keyframes?.pose.scale ?? CGSize(width: 1, height: 1)
+        return CGSize(width: own.width * played.width, height: own.height * played.height)
+    }
+
+    func transformedFrame(around anchor: CGPoint) -> CGRect {
+        guard !placedTransform.isIdentity else { return frame }
+        let own = frame, scale = transformScale, pivot = CGPoint(x: own.minX + anchor.x * own.width, y: own.minY + anchor.y * own.height)
+        let middle = CGPoint(x: (0.5 - anchor.x) * own.width, y: (0.5 - anchor.y) * own.height)
+        let center = CGPoint(x: placedTransform.a * middle.x + placedTransform.c * middle.y + placedTransform.tx, y: placedTransform.b * middle.x + placedTransform.d * middle.y + placedTransform.ty)
+        let size = CGSize(width: own.width * scale.width, height: own.height * scale.height)
+        return CGRect(x: pivot.x + center.x - size.width / 2, y: pivot.y + center.y - size.height / 2, width: size.width, height: size.height)
+    }
 
     public var shownFrame: CGRect {
-        let resting = slides > 0 ? frame.offsetBy(dx: CGFloat(motion.presentation.positionX), dy: CGFloat(motion.presentation.positionY)) : frame
+        let placed = transformedFrame(around: anchorPoint), resting = slides > 0 ? placed.offsetBy(dx: CGFloat(motion.presentation.positionX), dy: CGFloat(motion.presentation.positionY)) : placed
         guard let pose = keyframes?.pose else { return resting }
         let size = CGSize(width: resting.width * pose.scale.width, height: resting.height * pose.scale.height)
         return CGRect(x: resting.minX + pose.offset.x + anchorPoint.x * (resting.width - size.width), y: resting.minY + pose.offset.y + anchorPoint.y * (resting.height - size.height),
@@ -184,9 +226,9 @@ open class SimpleLayer: LoomHostLayer {
         sequence(first: self, next: \.superlayer).reduce(.zero) { CGPoint(x: $0.x + $1.frame.minX, y: $0.y + $1.frame.minY) }
     }
 
-    private func changed() {
-        if isInHierarchy { LoomHostMotion.requestFrame() }
-    }
+    private func changed() { redraw() }
+
+    func redraw() { if isInHierarchy { LoomHostMotion.requestFrame() } }
 
     private func hierarchyChanged() {
         let inside = superlayer?.isInHierarchy ?? (hostView != nil)
@@ -199,10 +241,10 @@ open class SimpleLayer: LoomHostLayer {
 }
 
 public final class LoomLayerView: LoomHostView {
-    public private(set) var layer: SimpleLayer
+    public let hosted: SimpleLayer
 
     public init(_ layer: SimpleLayer) {
-        self.layer = layer
+        hosted = layer
         super.init(frame: CGRect(origin: .zero, size: layer.bounds.size))
         isEventLess = true
         masksToBounds = false
@@ -210,14 +252,14 @@ public final class LoomLayerView: LoomHostView {
 
     required public convenience init(frame: CGRect) { self.init(SimpleLayer(frame: CGRect(origin: .zero, size: frame.size))) }
 
-    deinit { layer.hostView = nil }
+    deinit { hosted.hostView = nil }
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         syncHost()
     }
 
-    func syncHost() { layer.hostView = window != nil || (superview as? LoomView)?.isShown == true ? self : nil }
+    func syncHost() { hosted.hostView = window != nil || (superview as? LoomView)?.isShown == true ? self : nil }
 }
 
 public final class LoomLayerHostRootLayer: SimpleLayer {
@@ -259,6 +301,7 @@ public final class LoomLayerHost {
         view.backgroundToken = "clear"
         view.acceptsFocus = false
         view.passesThroughUnpainted = true
+        view.playsHostedLayers = false
         view.hostedLayers = layers
         layer.host = self
         view.documentLayer = layer
@@ -399,17 +442,23 @@ open class LoomHostedArtwork: LoomInlineMedia, LoomLayerProvider {
 open class LoomLayerSlot {
     public let view: LoomHostView
     public var onResize: ((CGSize) -> Void)?
-    private var observer: NSObjectProtocol?
+    public var onMove: ((Bool) -> Void)?
+    private weak var lastWindow: LoomViewWindow?
+    private let observations = LoomHostObservations()
 
     public init(content: LoomHostView? = nil, flipped: Bool = true, interactive: Bool = false) {
         view = content ?? LoomHostView(frame: .zero)
         view.isEventLess = !interactive
-        observer = NotificationCenter.default.addObserver(forName: LoomHostView.frameDidChangeNotification, object: view, queue: nil) { [weak self] _ in
+        observations.watch(LoomHostView.frameDidChangeNotification, of: view) { [weak self] in
             guard let self else { return }
             self.onResize?(self.view.frame.size)
         }
+        observations.watch(LoomHostView.didMoveToWindowNotification, of: view) { [weak self] in
+            guard let self else { return }
+            let changed = self.lastWindow !== self.view.window
+            self.lastWindow = self.view.window
+            self.onMove?(changed)
+        }
     }
-
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 }
 #endif

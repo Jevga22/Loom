@@ -14,6 +14,11 @@ enum LoomLinkScanner {
 
     static func ranges(in units: [UInt16]) -> [NSRange] {
         var found: [NSRange] = []
+        forEachWordWithLinkMark(in: units) { scan(units, $0, into: &found) }
+        return found
+    }
+
+    static func forEachWordWithLinkMark(in units: [UInt16], _ visit: (Range<Int>) -> Void) {
         var start = 0
         while start < units.count {
             if isBreak(units[start]) {
@@ -21,11 +26,14 @@ enum LoomLinkScanner {
                 continue
             }
             var end = start + 1
-            while end < units.count, !isBreak(units[end]) { end += 1 }
-            scan(units, start ..< end, into: &found)
+            var hasMark = false
+            while end < units.count, !isBreak(units[end]) {
+                if isLinkMark(units[end - 1]) { hasMark = true }
+                end += 1
+            }
+            if hasMark { visit(start ..< end) }
             start = end
         }
-        return found
     }
 
     private static func scan(_ units: [UInt16], _ word: Range<Int>, into found: inout [NSRange]) {
@@ -88,7 +96,9 @@ enum LoomLinkScanner {
         guard schemes.contains(text(units, start ..< atom.upperBound)) else { return nil }
         let host = atom.upperBound + 3
         guard host < word.upperBound, isASCIIAlphanumeric(units[host]) || units[host] == 91 || units[host] >= 0x80 else { return nil }
-        return start ..< tailEnd(units, from: host, before: word.upperBound)
+        let end = tailEnd(units, from: host, before: word.upperBound)
+        guard end > host else { return nil }
+        return start ..< end
     }
 
     private static func mailLink(_ units: [UInt16], at sign: Int, from limit: Int, before end: Int) -> Range<Int>? {
@@ -168,10 +178,10 @@ enum LoomLinkScanner {
         guard !units[range].contains(where: isBreak) else { return false }
         var limit = range.upperBound
         while limit < units.count, openingBracket(for: units[limit]) != nil { limit += 1 }
-        return tailEnd(units, from: range.lowerBound, before: limit) == range.upperBound
+        return tailEnd(units, from: range.lowerBound, before: limit, trimsSentenceMarks: false) == range.upperBound
     }
 
-    private static func tailEnd(_ units: [UInt16], from start: Int, before limit: Int, mailtoQuery: Bool = false) -> Int {
+    private static func tailEnd(_ units: [UInt16], from start: Int, before limit: Int, mailtoQuery: Bool = false, trimsSentenceMarks: Bool = true) -> Int {
         var open: [UInt16] = []
         var end = start
         while end < limit {
@@ -190,7 +200,7 @@ enum LoomLinkScanner {
             }
             end += 1
         }
-        while end > start, isTrailing(units[end - 1]) { end -= 1 }
+        while end > start, isTrailing(units[end - 1], trimsSentenceMarks: trimsSentenceMarks) { end -= 1 }
         return end
     }
 
@@ -288,12 +298,15 @@ enum LoomLinkScanner {
         }
     }
 
-    private static func isTrailing(_ unit: UInt16) -> Bool {
+    private static func isTrailing(_ unit: UInt16, trimsSentenceMarks: Bool) -> Bool {
         switch unit {
         case 33, 39, 40, 44, 46, 58, 59, 63, 91, 123, 0x2019, 0x2026: return true
+        case 0x05C3, 0x060C, 0x061B, 0x061F, 0x06D4, 0x0964, 0x0965, 0x0F0D, 0x104B, 0x1362, 0x1363, 0x17D4: return trimsSentenceMarks
         default: return false
         }
     }
+
+    private static func isLinkMark(_ unit: UInt16) -> Bool { unit == 46 || unit == 58 || unit == 64 }
 
     private static func isBreak(_ unit: UInt16) -> Bool {
         switch unit {

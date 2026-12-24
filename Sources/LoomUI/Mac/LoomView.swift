@@ -1456,7 +1456,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         imageReleaseTimer?.invalidate()
         visibleRects.removeObservers()
-        DispatchQueue.main.async { TextRasterizer.shared.removeOrphans() }
+        let relieves = LoomCaches.relievesAllocator(closedLayers: renderer.liveLayers)
+        DispatchQueue.main.async {
+            TextRasterizer.shared.removeOrphans()
+            if relieves { LoomCaches.relieveAllocatorSoon(after: 1) }
+        }
         if let placed = pendingReveal?.takePlacementCompletion() {
             if Thread.isMainThread { placed() } else { DispatchQueue.main.async(execute: placed) }
         }
@@ -4311,6 +4315,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if t.renderObject === l, l.isOn == before { l.move(to: !before, animated: true) }
     }
 
+    public func shownOpacity(of element: Element) -> Double? { (element.renderObject as? CALayer).map { Double($0.presentation()?.opacity ?? $0.opacity) } }
+
     public func rect(of e: Element) -> CGRect {
         let rect = renderer.contentFrameInRoot(e) ?? renderer.layerFrameInRoot(e) ?? drawnFrameInRoot(e)
         return viewRect(fromProjection: rect)
@@ -5475,6 +5481,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         let alignment = minimalRevealAlignment.flatMap { $0.scroll === only ? $0 : nil }
         prefetchNear = false
         prefetchPending = false
+        layoutEngine.settlesRows = true
+        defer { layoutEngine.settlesRows = false }
         let start = CACurrentMediaTime()
         let deadline = prefetch ? start + prefetchSlice : nil
         var speculative = 0

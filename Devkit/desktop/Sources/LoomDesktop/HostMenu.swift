@@ -967,13 +967,13 @@ extension Painter {
 
 extension Painter {
     private func glassPanel(_ level: HostMenu.Level, over root: Element, on canvas: Canvas) -> Bool {
-        guard glass.enabled, Self.isShift(canvas.t) else { return false }
+        guard glass.enabled, let zoom = canvas.t.zoom else { return false }
         let dark = palette.isDark, frame = level.frame, radii = Radii(HostMenu.corner).clamped(frame.size)
         var look = GlassLook()
         look.dark = dark
         look.keyWindow = glass.keyWindow()
         look.radius = CGFloat(radii.tl)
-        guard glass.glass([GlassMember(element: root, rect: canvas.t.bounds(frame), look: look)], id: ObjectIdentifier(level.panel), spacing: nil, opacity: canvas.alpha) else { return false }
+        guard glass.glass([GlassMember(element: root, rect: canvas.t.unzoomed(zoom).bounds(frame), look: look)], id: ObjectIdentifier(level.panel), spacing: nil, zoom: zoom, opacity: canvas.alpha) else { return false }
         canvas.fill(frame, radii, palette.ink(.token("background"), "background").opaque(0.35), border: 1, borderInk: Ink(1, 1, 1, dark ? 0.1 : 0.5))
         canvas.fill(frame.insetBy(dx: -0.5, dy: -0.5), Radii(radii.tl + 0.5), nil, border: 0.5, borderInk: Ink(0, 0, 0, dark ? 0.85 : 0.2))
         return true
@@ -1050,7 +1050,7 @@ extension Screen {
     static func implementMenu(in registry: LoomLibraries) {
         if registry.function("ui.menu", kind: .action) != nil {
             registry.implementAction("ui.menu") { arguments, call in
-                guard let screen = call.origin as? Screen, arguments.count > 1, let items = arguments[1].asList else { return }
+                guard let screen = call.renderer as? Screen, arguments.count > 1, let items = arguments[1].asList else { return }
                 let hoverName = arguments.count > 2 ? arguments[2].text : ""
                 let options = arguments.count > 3 ? arguments[3].fields : nil
                 let slideName = options?["slide"]?.asString.flatMap { $0.isEmpty ? nil : $0 }
@@ -1074,7 +1074,7 @@ extension Screen {
         if registry.function("ui.menu", kind: .async) != nil {
             registry.implementAsync("ui.menu") { arguments, call in
                 call.waiveTimeout()
-                guard let screen = call.origin as? Screen, let items = arguments.first?.asList else { return call.reply(.null) }
+                guard let screen = call.renderer as? Screen, let items = arguments.first?.asList else { return call.reply(.null) }
                 let slide: (HostMenu.Item, HostMenu.Slider, Double, Bool) -> Void = { _, slider, value, final in
                     if let event = slider.onChange { call.send(event, [.double(value), .bool(final)]) }
                 }
@@ -1083,7 +1083,7 @@ extension Screen {
         }
         if registry.function("ui.menuUpdate", kind: .action) != nil {
             registry.implementAction("ui.menuUpdate") { arguments, call in
-                if let items = arguments.first?.asList { (call.origin as? Screen)?.updateMenu(items) }
+                if let items = arguments.first?.asList { (call.renderer as? Screen)?.updateMenu(items) }
             }
         }
     }

@@ -1,11 +1,14 @@
+mod text;
+
 use super::{panes, window::settle};
 use gpui::{
     A11ySubtreeBuilder, AccessibleAction, App, Bounds, Div, Element, ElementId, GlobalElementId,
     InspectorElementId, LayoutId, Pixels, Role, Stateful, Toggled, Window,
-    accesskit::{ActionData, CustomAction, Node, NodeId, Rect},
+    accesskit::{ActionData, CustomAction, Live, Node, NodeId, Rect},
 };
 use safer_ffi::prelude::*;
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -23,6 +26,11 @@ const FOCUS: u32 = 1 << 9;
 const FOCUSED: u32 = 1 << 10;
 const EDIT: u32 = 1 << 11;
 const REVEAL: u32 = 1 << 12;
+const SELECT: u32 = 1 << 13;
+const LIVE: u32 = 1 << 14;
+const SECRET: u32 = 1 << 15;
+
+const VALUES_ARE_LOST: bool = cfg!(all(unix, not(target_os = "macos")));
 
 const SHRINK_BYTES: usize = 16 * 1024;
 const SHRINK_LOW_FRAMES: u8 = 64;
@@ -30,7 +38,7 @@ const MIN_SHRUNK_NODES: usize = 16;
 const MIN_SHRUNK_ACTIONS: usize = 16;
 const MIN_SHRUNK_TEXT: usize = 512;
 
-const ACTIONS: [(u32, AccessibleAction); 8] = [
+const ACTIONS: [(u32, AccessibleAction); 9] = [
     (PRESS, AccessibleAction::Click),
     (MENU, AccessibleAction::ShowContextMenu),
     (ADJUST, AccessibleAction::Increment),
@@ -39,6 +47,7 @@ const ACTIONS: [(u32, AccessibleAction); 8] = [
     (EDIT, AccessibleAction::SetValue),
     (REVEAL, AccessibleAction::ScrollIntoView),
     (0, AccessibleAction::CustomAction),
+    (SELECT, AccessibleAction::SetTextSelection),
 ];
 
 const ROLES: [Role; 20] = [
@@ -106,6 +115,7 @@ struct Snapshot {
     nodes: Vec<Entry>,
     actions: Vec<Span>,
     text: String,
+    runs: text::Runs,
 }
 
 impl PartialEq for Snapshot {
@@ -114,6 +124,7 @@ impl PartialEq for Snapshot {
             && self.nodes == other.nodes
             && self.actions == other.actions
             && self.text == other.text
+            && self.runs == other.runs
     }
 }
 
@@ -122,6 +133,7 @@ impl Snapshot {
         self.nodes.clear();
         self.actions.clear();
         self.text.clear();
+        self.runs.clear();
     }
 
     fn copy_from(&mut self, other: &Self) {
@@ -131,6 +143,7 @@ impl Snapshot {
         self.actions.extend_from_slice(&other.actions);
         self.text.clear();
         self.text.push_str(&other.text);
+        self.runs.copy_from(&other.runs);
     }
 
     fn push_text(&mut self, piece: &str) -> Option<Span> {
@@ -203,12 +216,14 @@ impl Snapshot {
         self.nodes.len() * size_of::<Entry>()
             + self.actions.len() * size_of::<Span>()
             + self.text.len()
+            + self.runs.used_bytes()
     }
 
     fn capacity_bytes(&self) -> usize {
         self.nodes.capacity() * size_of::<Entry>()
             + self.actions.capacity() * size_of::<Span>()
             + self.text.capacity()
+            + self.runs.capacity_bytes()
     }
 
     fn shrink_to_used(&mut self) {
@@ -216,6 +231,7 @@ impl Snapshot {
         self.actions
             .shrink_to(self.actions.len().max(MIN_SHRUNK_ACTIONS));
         self.text.shrink_to(self.text.len().max(MIN_SHRUNK_TEXT));
+        self.runs.shrink_to_used();
     }
 }
 
@@ -228,10 +244,12 @@ struct Tree {
     active: bool,
     updating: bool,
     updated: Option<f64>,
+    frames: u32,
     scale: f64,
     current: Snapshot,
     shown: Snapshot,
     ids: Vec<NodeId>,
+    run_ids: Vec<text::RunId>,
     peak_bytes: usize,
     low_frames: u8,
     frame_open: bool,
@@ -260,6 +278,7 @@ impl Tree {
             .capacity_bytes()
             .max(self.shown.capacity_bytes())
             .max(self.ids.capacity() * size_of::<NodeId>())
+            .max(self.run_ids.capacity() * size_of::<text::RunId>())
     }
 
     fn set_active(&mut self, active: bool) {
@@ -273,11 +292,13 @@ impl Tree {
             self.finish_frame();
         }
         self.set_active(active);
+        self.frames = self.frames.wrapping_add(1);
         self.scale = scale;
         self.current.clear();
         if !active {
             self.shown.clear();
             self.ids.clear();
+            self.run_ids.clear();
         }
         self.frame_open = true;
     }
@@ -292,7 +313,8 @@ impl Tree {
             let used = self
                 .current
                 .used_bytes()
-                .max(self.ids.len() * size_of::<NodeId>());
+                .max(self.ids.len() * size_of::<NodeId>())
+                .max(self.run_ids.len() * size_of::<text::RunId>());
             if used <= self.peak_bytes / 4 {
                 self.low_frames = self.low_frames.saturating_add(1);
                 if self.low_frames >= SHRINK_LOW_FRAMES {
@@ -304,6 +326,10 @@ impl Tree {
                     }
                     if self.ids.capacity() * size_of::<NodeId>() > SHRINK_BYTES {
                         self.ids.shrink_to(self.ids.len().max(MIN_SHRUNK_NODES));
+                    }
+                    if self.run_ids.capacity() * size_of::<text::RunId>() > SHRINK_BYTES {
+                        self.run_ids
+                            .shrink_to(self.run_ids.len().max(MIN_SHRUNK_NODES));
                     }
                     if self.arena_capacity_bytes() <= SHRINK_BYTES {
                         self.peak_bytes = 0;
@@ -402,7 +428,25 @@ fn supported_actions(flags: u32, named: bool) -> impl Iterator<Item = (u32, Acce
         })
 }
 
+fn name_and_value<'a>(role: u32, label: &'a str, value: &'a str, values_are_lost: bool) -> (Cow<'a, str>, &'a str) {
+    let is_field = matches!(
+        ROLES.get(role as usize),
+        Some(Role::TextInput | Role::MultilineTextInput | Role::SearchInput | Role::PasswordInput)
+    );
+    if !values_are_lost || is_field || value.is_empty() {
+        (Cow::Borrowed(label), value)
+    } else if label.is_empty() {
+        (Cow::Borrowed(value), "")
+    } else {
+        (Cow::Owned(format!("{label}, {value}")), "")
+    }
+}
+
 fn node(snapshot: &Snapshot, entry: &Entry, scale: f64) -> Node {
+    platform_node(snapshot, entry, scale, VALUES_ARE_LOST)
+}
+
+fn platform_node(snapshot: &Snapshot, entry: &Entry, scale: f64, values_are_lost: bool) -> Node {
     let info = entry.info;
     let has = |flag: u32| info.flags & flag != 0;
     let mut node = Node::new(ROLES.get(info.role as usize).copied().unwrap_or(Role::Group));
@@ -419,8 +463,10 @@ fn node(snapshot: &Snapshot, entry: &Entry, scale: f64) -> Node {
     if info.role == 4 {
         node.set_value(label);
     } else {
-        if !label.is_empty() {
-            node.set_label(label);
+        let joins = values_are_lost && !has(SECRET);
+        let (name, value) = name_and_value(info.role, label, value, joins);
+        if !name.is_empty() {
+            node.set_label(name.as_ref());
         }
         if !value.is_empty() {
             node.set_value(value);
@@ -441,6 +487,9 @@ fn node(snapshot: &Snapshot, entry: &Entry, scale: f64) -> Node {
     }
     if has(SELECTABLE) {
         node.set_selected(has(SELECTED));
+    }
+    if has(LIVE) {
+        node.set_live(Live::Polite);
     }
     if has(RANGE) {
         node.set_numeric_value(info.value);
@@ -469,13 +518,31 @@ fn node(snapshot: &Snapshot, entry: &Entry, scale: f64) -> Node {
 fn describe(builder: &mut A11ySubtreeBuilder) {
     TREE.with_borrow_mut(|tree| {
         tree.ids.clear();
-        for entry in &tree.current.nodes {
+        tree.run_ids.clear();
+        let mut runs = vec![];
+        for (index, entry) in tree.current.nodes.iter().enumerate() {
             let id = builder.synthetic_node_id(entry.key);
-            builder.push_child(id, node(&tree.current, entry, tree.scale));
+            let mut made = node(&tree.current, entry, tree.scale);
+            let lines = tree.current.add_runs(index, &mut made, tree.scale, |run| {
+                builder.synthetic_node_id((entry.key, run))
+            });
+            if builder.push_child(id, made) {
+                let ids = lines.iter().enumerate();
+                tree.run_ids
+                    .extend(ids.map(|(run, &(id, _))| text::RunId { id, node: index, run }));
+                runs.extend(lines);
+            }
             if entry.info.flags & FOCUSED != 0 {
                 builder.parent_node().set_active_descendant(id);
             }
             tree.ids.push(id);
+        }
+        if !runs.is_empty() {
+            let children = builder.parent_node().children().to_vec();
+            for (id, run) in runs {
+                builder.push_child(id, run);
+            }
+            builder.parent_node().set_children(children);
         }
         tree.shown.copy_from(&tree.current);
         if tree.frame_open {
@@ -503,17 +570,22 @@ fn listen(window: &mut Window) {
         if !tree.active || tree.ids.is_empty() {
             return;
         }
-        for (&id, entry) in tree.ids.iter().zip(&tree.shown.nodes) {
+        for (index, (&id, entry)) in tree.ids.iter().zip(&tree.shown.nodes).enumerate() {
             let key = entry.key;
             for (code, action) in supported_actions(entry.info.flags, !entry.actions.is_empty()) {
                 window.on_a11y_action(id, action, move |data, window, cx| {
+                    panes::enter(window);
+                    let chosen;
                     let (value, text) = match data {
                         Some(ActionData::NumericValue(value)) => (*value, ""),
                         Some(ActionData::CustomAction(index)) => (f64::from(*index), ""),
                         Some(ActionData::Value(text)) => (f64::NAN, &**text),
+                        Some(ActionData::SetTextSelection(selection)) => {
+                            chosen = TREE.with_borrow(|tree| text::chosen(&tree.run_ids, index, selection));
+                            (f64::NAN, chosen.as_deref().unwrap_or_default())
+                        }
                         _ => (f64::NAN, ""),
                     };
-                    panes::enter(window);
                     perform(key, code, value, text);
                     settle(window, cx);
                 });
@@ -593,6 +665,11 @@ pub fn loom_host_access(perform: Perform) {
 #[ffi_export]
 pub fn loom_access_active() -> bool {
     TREE.with_borrow(|tree| tree.updating)
+}
+
+#[ffi_export]
+pub fn loom_access_frame() -> u32 {
+    TREE.with_borrow(|tree| tree.frames)
 }
 
 #[ffi_export]
@@ -721,6 +798,39 @@ mod tests {
     }
 
     #[test]
+    fn a_value_is_told_once_with_or_without_text_values() {
+        let (button, slider, field) = (1, 7, 10);
+        for (role, label, value, joined) in [
+            (button, "Language", "English", (Some("Language, English"), None)),
+            (button, "Language", "", (Some("Language"), None)),
+            (button, "", "Quiet", (Some("Quiet"), None)),
+            (button, "", "", (None, None)),
+            (slider, "Mute", "1 day", (Some("Mute, 1 day"), None)),
+            (field, "Name", "Ann", (Some("Name"), Some("Ann"))),
+        ] {
+            let snapshot = single_snapshot((7, 0), sample_info(role, RANGE), label, value, "", &[]);
+            let heard = |lost| {
+                let node = platform_node(&snapshot, &snapshot.nodes[0], 1., lost);
+                assert_eq!(node.numeric_value(), Some(42.));
+                (node.label().map(str::to_owned), node.value().map(str::to_owned))
+            };
+            let owned = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+            assert_eq!(heard(true), (joined.0.map(str::to_owned), joined.1.map(str::to_owned)));
+            assert_eq!(heard(false), (owned(label), owned(value)));
+        }
+    }
+
+    #[test]
+    fn a_secret_value_never_joins_the_name() {
+        let group = 0;
+        for (flags, name) in [(SECRET, "Name"), (0, "Name, value")] {
+            let snapshot = single_snapshot((7, 0), sample_info(group, flags), "Name", "value", "", &[]);
+            let node = platform_node(&snapshot, &snapshot.nodes[0], 1., true);
+            assert_eq!(node.label(), Some(name));
+        }
+    }
+
+    #[test]
     fn packed_arena_round_trips_text_actions_and_detects_every_mutation() {
         let _guard = crate::desktop::media::tests::exclusive();
         reset();
@@ -746,8 +856,8 @@ mod tests {
             let first = node(&tree.shown, &tree.shown.nodes[0], tree.scale);
             assert_eq!(first.role(), Role::Button);
             assert_eq!(first.bounds(), Some(Rect::new(20., 40., 100., 80.)));
-            assert_eq!(first.label(), Some("Archive"));
-            assert_eq!(first.value(), Some("3 chats"));
+            assert_eq!(first.label(), Some(if VALUES_ARE_LOST { "Archive, 3 chats" } else { "Archive" }));
+            assert_eq!(first.value(), if VALUES_ARE_LOST { None } else { Some("3 chats") });
             assert_eq!(first.description(), Some("Archive selected conversations"));
             assert_eq!(first.toggled(), Some(Toggled::True));
             assert_eq!(first.is_selected(), Some(true));
@@ -819,6 +929,8 @@ mod tests {
                 for idx in 0..id_count {
                     tree.ids.push(NodeId(idx as u64 + 1));
                 }
+                tree.run_ids.clear();
+                tree.run_ids.extend((0..id_count).map(|run| text::RunId { id: NodeId(run as u64), node: 0, run }));
                 tree.shown.copy_from(&tree.current);
                 if tree.frame_open {
                     tree.finish_frame();
@@ -863,6 +975,7 @@ mod tests {
             assert!(tree.current.capacity_bytes() <= SHRINK_BYTES);
             assert!(tree.shown.capacity_bytes() <= SHRINK_BYTES);
             assert!(tree.ids.capacity() * size_of::<NodeId>() <= SHRINK_BYTES);
+            assert!(tree.run_ids.capacity() * size_of::<text::RunId>() <= SHRINK_BYTES);
             assert_eq!(tree.shown.nodes.len(), 2);
             assert_eq!(tree.ids.len(), 2);
         });
@@ -916,12 +1029,14 @@ mod tests {
             }
         }
         assert_eq!(described, [0, 10, 20]);
+        assert_eq!(tree.frames, 3, "a frame that changes nothing is not counted");
 
         tree.begin(true, 1., 0.26);
         assert!(tree.updating, "a new scale moves every element");
         tree.begin(false, 1., 0.27);
         assert!(!tree.updating && tree.current.nodes.is_empty());
         assert_eq!(tree.next_update(0.27), None);
+        assert_eq!(tree.frames, 5, "a frame without a reader is counted");
         tree.begin(true, 1., 0.28);
         assert!(tree.updating, "a tool that has just connected waits for nothing");
     }

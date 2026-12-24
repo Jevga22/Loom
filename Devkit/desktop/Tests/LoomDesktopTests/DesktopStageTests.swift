@@ -1,6 +1,7 @@
 #if os(Linux) || os(Windows)
 @testable import LoomDesktop
 import CLoomHost
+import LoomAudio
 import LoomCompiler
 import LoomCore
 import LoomNavigation
@@ -33,6 +34,45 @@ final class DesktopStageTests: XCTestCase {
         var places: [String] = []
         func place(_ frame: CGRect, clip: CGRect, in window: UInt32) { places.append([frame, clip].map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: " in ")) }
         func unplace() { places.append("gone") }
+        var steps: [Int32] = []
+        func takeFocus(step: Int32) {
+            window?.makeFirstResponder(self)
+            steps.append(step)
+        }
+    }
+
+    func testAPaneGetsTheKeysAndAPressBesideItEndsThat() throws {
+        let window = LoomViewWindow(size: CGSize(width: 200, height: 100)), pane = Pane(frame: CGRect(x: 10, y: 10, width: 50, height: 50))
+        let stage = try DesktopStage(window, title: "Panes")
+        XCTAssertFalse(stage.takesKey("tab", modifiers: 0))
+        window.root.addSubview(pane)
+        stage.arrange(in: CGSize(width: 200, height: 100), scale: 1, time: 0)
+        XCTAssertFalse(stage.takesKey("tab", modifiers: 2))
+        XCTAssertTrue(stage.takesKey("tab", modifiers: 0))
+        XCTAssertTrue(window.focusTarget === pane)
+        _ = stage.takesMouse(0, CGPoint(x: 150, y: 50), button: 0)
+        XCTAssertTrue(window.focusTarget === pane)
+        _ = stage.takesMouse(1, CGPoint(x: 150, y: 50), button: 0)
+        XCTAssertNil(window.focusTarget)
+        stage.follow(active: true)
+        XCTAssertTrue(stage.takesKey("tab", modifiers: 1))
+        stage.follow(active: true)
+        stage.follow(active: false)
+        stage.follow(active: true)
+        XCTAssertEqual(pane.steps, [1, -1, 0])
+        pane.isHidden = true
+        window.makeFirstResponder(nil)
+        stage.arrange(in: CGSize(width: 200, height: 100), scale: 1, time: 0)
+        XCTAssertFalse(stage.takesKey("tab", modifiers: 0))
+    }
+
+    func testAnUntrustedViewStopsAtTheElementLimitOfItsContext() throws {
+        var limited = context(.standard)
+        limited.maximumElements = 64
+        let document = try LoomCompiler.compile("VStack { for i in range(500) key i { Rect() } }")
+        let runtime = LoomView(document: document, context: limited, frame: CGRect(x: 0, y: 0, width: 100, height: 100), trust: .untrusted).runtime
+        XCTAssertNotNil(runtime.exceeded)
+        XCTAssertLessThanOrEqual(runtime.liveElements, 64)
     }
 
     func testAPaneFollowsItsPlaceInPixelsUntilItLeaves() throws {
@@ -53,6 +93,28 @@ final class DesktopStageTests: XCTestCase {
         arrange()
         stage = nil
         XCTAssertEqual(pane.places.suffix(2), ["20,20 200x160 in 20,40 200x100", "gone"])
+    }
+
+    func testAStageInsideADocumentFillsItsPlaceAndTakesItsClicks() throws {
+        let window = LoomViewWindow(size: CGSize(width: 10, height: 10))
+        let view = LoomView(document: try LoomCompiler.compile("Rect().fill(.accent).fillWidth().fillHeight().onTap { emit(\"tapped\") }"), context: context(.standard), frame: window.root.bounds, trust: .app)
+        view.autoresizingMask = [.width, .height]
+        window.root.addSubview(view)
+        var tapped: [String] = []
+        view.onEmit = { name, _ in tapped.append(name) }
+        let stage = try DesktopStage(window, title: "Inside"), inner = stage.embed()
+        let outer = try Screen(document: LoomCompiler.compile("HStack(spacing: 0) { Rect().frame(width: 100, height: 200) Media(\"inside\").frame(width: 300, height: 200) }"), title: "Outside", size: CGSize(width: 400, height: 200), state: [:])
+        outer.embedded = { $0 == "inside" ? inner : nil }
+        for _ in 0 ..< 3 { outer.frame(CGSize(width: 400, height: 200), scale: 1, time: 0) }
+        XCTAssertEqual(window.root.frame.size, CGSize(width: 300, height: 200))
+        XCTAssertEqual(view.frame.size, CGSize(width: 300, height: 200))
+        for point in [CGPoint(x: 50, y: 100), CGPoint(x: 250, y: 100)] {
+            outer.move(point, held: false)
+            outer.down(point, button: 0, clicks: 1, modifiers: 0)
+            outer.up(point, button: 0, clicks: 1, modifiers: 0)
+        }
+        XCTAssertEqual(tapped, ["tapped"])
+        XCTAssertNil(Desktop.stage)
     }
 
     private static let bar = """
@@ -463,6 +525,28 @@ final class DesktopStageTests: XCTestCase {
         XCTAssertEqual(view.focusedFieldId, "name")
     }
 
+    func testAHostRevealsARowOnceItIsThereAndShakesAField() throws {
+        let source = "state shown = false\nScrollView { VStack(spacing: 0) { Rect().frame(width: 40, height: 400) if shown { Rect().frame(width: 40, height: 40).id(\"late\") } Rect().frame(width: 40, height: 10).id(\"field\") } }.frame(width: 40, height: 100)"
+        let view = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(x: 0, y: 0, width: 40, height: 100), trust: .app)
+        try show(view)
+        let scroll = try XCTUnwrap(view.firstScroll())
+        func settle() {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            draw()
+        }
+        view.revealWhenReady(id: "late")
+        settle()
+        XCTAssertEqual(scroll.scrollOffset.y, 0)
+        view.runtime.set("shown", .bool(true))
+        view.updateNow()
+        settle()
+        settle()
+        XCTAssertGreaterThan(scroll.scrollOffset.y, 300)
+        view.shake(id: "field", silent: true)
+        settle()
+        XCTAssertFalse(try XCTUnwrap(view.surface as? Screen).painter.shakes.isEmpty)
+    }
+
     func testAHostedDocumentKeepsTheLimitsOfItsHost() throws {
         let view = LoomView(document: try LoomCompiler.compile("Rect().frame(width: 40, height: 40)"), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(x: 0, y: 0, width: 40, height: 40))
         XCTAssertNil((view.surface as? Screen)?.effectBudget)
@@ -490,6 +574,170 @@ final class DesktopStageTests: XCTestCase {
         XCTAssertEqual(wheels, 1)
     }
 
+    func testASourceActionAndReplyBelongToTheirOwnView() throws {
+        let libraries = LoomLibraries([LoomLibrary(name: "draft", summary: "", functions: [
+            LoomFunction("title", [], kind: .source, access: .app, summary: ""),
+            LoomFunction("save", [], kind: .action, access: .app, summary: ""),
+            LoomFunction("status", [], kind: .async, access: .app, summary: "")
+        ])])
+        var calls: [LoomCall] = []
+        libraries.implementSource("draft.title") { _, call, update in
+            calls.append(call)
+            if let view = call.origin as? LoomView { update(view.runtime.value(of: "name") ?? .null) }
+            return {}
+        }
+        libraries.implementAction("draft.save") { _, call in
+            calls.append(call)
+            guard let view = call.origin as? LoomView, view.element(id: "save") != nil else { return }
+            view.publish("status", .string("Saving"))
+        }
+        libraries.implementAsync("draft.status") { _, call in
+            calls.append(call)
+            call.reply(.string((call.origin as? LoomView)?.runtime.value(of: "status") == .string("Saving") ? "Saved" : "Save"))
+        }
+        let document = try LoomCompiler.compile("""
+        import draft
+        state name = ""
+        state title = "Waiting" from draft.title()
+        state status = "Save"
+        Text(title + " " + status).frame(width: 200, height: 60).onTap {
+            draft.save()
+            status = await draft.status()
+            emit("done")
+        }.id("save")
+        """, libraries: libraries)
+        let context = context(libraries)
+        let first = LoomView(document: document, context: context, initialState: ["name": .string("First")],
+                             frame: CGRect(x: 0, y: 0, width: 200, height: 60), trust: .app)
+        let second = LoomView(document: document, context: context, initialState: ["name": .string("Second")],
+                              frame: CGRect(x: 0, y: 60, width: 200, height: 60), trust: .app, startsSources: false)
+        try show(first)
+        window.root.addSubview(second)
+        settle()
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertTrue(calls.first?.origin === first)
+        XCTAssertEqual(second.element(id: "save")?.style.text, "Waiting Save")
+        var events: [String] = []
+        second.onEmit = { name, _ in events.append(name) }
+        second.startSources()
+        settle()
+        XCTAssertEqual(second.element(id: "save")?.style.text, "Second Save")
+        try click("save", in: second)
+        settle()
+        XCTAssertEqual(calls.count, 4)
+        XCTAssertTrue(calls.dropFirst().allSatisfy { $0.origin === second })
+        XCTAssertEqual(events, ["done"])
+        XCTAssertEqual(first.element(id: "save")?.style.text, "First Save")
+        XCTAssertEqual(second.element(id: "save")?.style.text, "Second Saved")
+    }
+
+    func testReplacingADocumentWhilePausedDoesNotStartOrRetainItsView() throws {
+        let libraries = LoomLibraries([LoomLibrary(name: "draft", summary: "", functions: [
+            LoomFunction("title", [], kind: .source, access: .app, summary: "")
+        ])])
+        var calls: [LoomCall] = [], stops = 0
+        libraries.implementSource("draft.title") { _, call, _ in
+            calls.append(call)
+            return { stops += 1 }
+        }
+        let context = context(libraries)
+        let source = "import draft\nstate title = \"\" from draft.title()\nText(title)"
+        let document = try LoomCompiler.compile(source, libraries: libraries)
+        let next = try LoomCompiler.compile(source + ".id(\"next\")", libraries: libraries)
+        _ = LoomView(document: document, context: context, trust: .app, startsSources: false, rendersInitially: false)
+        XCTAssertTrue(calls.isEmpty)
+        weak var released: LoomView?
+        do {
+            let view = LoomView(document: document, context: context, trust: .app, rendersInitially: false)
+            released = view
+            XCTAssertEqual(calls.count, 1)
+            XCTAssertTrue(calls.first?.origin === view)
+            view.setPlaybackActive(false)
+            XCTAssertEqual(stops, 1)
+            view.update(context: context, document: next)
+            XCTAssertEqual(calls.count, 1)
+            view.setPlaybackActive(true)
+            XCTAssertEqual(calls.count, 2)
+            XCTAssertTrue(calls.last?.origin === view)
+        }
+        XCTAssertNil(released)
+        XCTAssertEqual(stops, 2)
+        XCTAssertNil(calls.last?.origin)
+    }
+
+    func testCancellingAScrollCanCallTheReplacementDocument() throws {
+        let libraries = LoomLibraries([LoomLibrary(name: "draft", summary: "", functions: [
+            LoomFunction("save", [], kind: .action, access: .app, summary: "")
+        ])])
+        weak var origin: AnyObject?
+        libraries.implementAction("draft.save") { _, call in origin = call.origin }
+        let context = context(libraries)
+        let list = try LoomCompiler.compile("Scroll { Rect().frame(width: 40, height: 400) }.frame(width: 40, height: 40)")
+        let next = try LoomCompiler.compile("""
+        import draft
+        on go() { draft.save() emit("saved") }
+        Text("Draft")
+        """, libraries: libraries)
+        let view = LoomView(document: list, context: context, frame: CGRect(x: 0, y: 0, width: 40, height: 40), trust: .app)
+        try show(view)
+        var events: [String] = []
+        view.onEmit = { name, _ in events.append(name) }
+        view.scroll(try XCTUnwrap(view.firstScroll()), toOffset: 100, animated: true) { [weak view] finished in
+            XCTAssertFalse(finished)
+            XCTAssertTrue(view?.handle("go") == true)
+        }
+        view.update(context: context, document: next)
+        XCTAssertIdentical(origin, view)
+        XCTAssertEqual(events, ["saved"])
+    }
+
+    func testAHostedDocumentKeepsItsFrameClockThemeAndMenu() throws {
+        let libraries = LoomLibraries.standard.merged(with: LoomLibraries())
+        libraries.declare(LoomLibrary(name: "ui", summary: "", functions: [
+            LoomFunction("menu", ["event", "items"], kind: .action, access: .user, summary: "")
+        ]))
+        Screen.implementMenu(in: libraries)
+        let document = try LoomCompiler.compile("""
+        import ui
+        import time
+        import theme
+        state ms = 0 from time.frame()
+        state scale = 0 from theme.scale()
+        Rect().frame(width: 100, height: 40).onTap {
+            ui.menu("picked", [["id": "edit", "title": "Edit"]])
+        }.id("menu")
+        """, libraries: libraries)
+        let view = LoomView(document: document, context: context(libraries), frame: CGRect(x: 0, y: 0, width: 100, height: 40), trust: .app)
+        try show(view)
+        XCTAssertGreaterThan(try XCTUnwrap(view.runtime.value(of: "ms")?.asDouble), 0)
+        XCTAssertEqual(view.runtime.value(of: "scale")?.asDouble, 1)
+        try click("menu", in: view)
+        XCTAssertEqual(stage.screen.hostMenu?.levels.first?.entries.first?.title, "Edit")
+    }
+
+    func testTheRendererDrivesHostedPhysicsAndVolume() throws {
+        LoomAudio.install()
+        let document = try LoomCompiler.compile("""
+        import p2d
+        import audio
+        state position = [0, 0] from p2d.position("ball", 0)
+        on go() { p2d.velocity("ball", 100, 0) audio.volume("master", 0.25) }
+        Physics(gravity: [0, 0]) {
+            Circle().frame(width: 40, height: 40).offset(x: 20, y: 20).body(.dynamic).id("ball")
+        }.frame(width: 320, height: 400)
+        """)
+        let view = LoomView(document: document, context: context(.standard), frame: CGRect(x: 0, y: 0, width: 320, height: 400), trust: .app)
+        try show(view)
+        let screen = try XCTUnwrap(view.surface as? Screen)
+        func x() -> Double? { view.runtime.value(of: "position")?.asList?.first?.asDouble }
+        XCTAssertEqual(x(), 40)
+        XCTAssertTrue(view.handle("go"))
+        for _ in 0..<8 { draw(after: 1.0 / 60) }
+        XCTAssertGreaterThan(try XCTUnwrap(x()), 40)
+        XCTAssertEqual(screen.sound?.session.settings.master, 0.25)
+        XCTAssertEqual(screen.sound?.session.activeVoices, 0)
+    }
+
     func testAHostDecidesWhetherItsDocumentTakesKeys() throws {
         let source = "state keys = 0\non key(name) { keys = keys + 1 }\nRect().frame(width: 40, height: 40)"
         let view = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(x: 0, y: 0, width: 40, height: 40), trust: .app)
@@ -504,6 +752,8 @@ final class DesktopStageTests: XCTestCase {
         view.showInputCaptureHint()
         XCTAssertEqual(surface.inputCaptureHint, "Press Esc")
         XCTAssertNotNil(surface.captureHintStart)
+        view.textFieldInset = 0
+        XCTAssertEqual(surface.type.textFieldInset, 0)
     }
 
     private func iconView(_ theme: LoomTheme, _ body: String) throws -> (view: LoomView, screen: Screen) {
