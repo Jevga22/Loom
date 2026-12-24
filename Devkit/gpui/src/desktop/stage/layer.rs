@@ -12,7 +12,7 @@ const LEAST_SPARED: f32 = 16_384.;
 
 #[derive(Default)]
 pub(super) struct Open {
-    fades: Vec<usize>,
+    pub(super) fades: Vec<usize>,
     rounds: Vec<usize>,
 }
 
@@ -181,8 +181,9 @@ impl Stage {
         if start >= self.frame.items.len() {
             return is_valid;
         }
+        let mixes = self.layers.mixes(start);
         let covered = if is_valid { covered(&self.frame.items[start..]) } else { None };
-        let placing = covered.and_then(|(whole, overlaps)| Some((group(overlaps)?, self.region(whole)?)));
+        let placing = covered.and_then(|(whole, overlaps)| Some((group(overlaps || mixes)?, self.region(whole)?)));
         let Some((group, region)) = placing else {
             self.frame.items.truncate(start);
             self.layers.forget(start);
@@ -198,7 +199,10 @@ impl Stage {
             return true;
         }
         if !loom_glass_supported() {
-            let is_done = matches!(group, Group::Over(_)) && soft::flatten(self, start, None, &[], opacity);
+            let is_done = match group {
+                Group::Mix(blend, opacity) => soft::mix_below(self, start, region, blend, opacity),
+                _ => soft::flatten(self, start, None, &[], opacity),
+            };
             if !is_done {
                 self.frame.items.truncate(start);
                 self.layers.forget(start);

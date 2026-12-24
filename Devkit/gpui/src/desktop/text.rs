@@ -14,7 +14,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-use unicode_bidi::{BidiClass, BidiInfo, Level, ParagraphBidiInfo, ParagraphInfo};
+use unicode_bidi::{BidiClass, BidiDataSource, BidiInfo, HardcodedBidiData, Level, ParagraphBidiInfo, ParagraphInfo, bidi_class};
 
 const ELLIPSIS: &str = "\u{2026}";
 const MAX_TEXT: usize = 1 << 20;
@@ -136,6 +136,63 @@ struct ReadingOrder {
     classes: Vec<BidiClass>,
     levels: Vec<Level>,
     paragraphs: Vec<ParagraphInfo>,
+}
+
+impl ReadingOrder {
+    fn new(text: &str) -> Self {
+        let mut classes = vec![BidiClass::L; text.len()];
+        let mut levels = vec![Level::ltr(); text.len()];
+        let mut paragraphs = Vec::new();
+        let mut start = 0;
+        for paragraph in text.split_inclusive(|c| matches!(c, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}')) {
+            let end = start + paragraph.len();
+            let parts = turning_parts(paragraph);
+            let level = parts.is_some().then(Level::ltr);
+            let parts = parts.unwrap_or_else(|| std::iter::once(0..paragraph.len()).collect());
+            let turning: String = parts.iter().map(|part| &paragraph[part.clone()]).collect();
+            let order = ParagraphBidiInfo::new(&turning, level);
+            let mut from = 0;
+            for part in parts {
+                let to = from + part.len();
+                classes[start..end][part.clone()].copy_from_slice(&order.original_classes[from..to]);
+                levels[start..end][part].copy_from_slice(&order.levels[from..to]);
+                from = to;
+            }
+            paragraphs.push(ParagraphInfo { range: start..end, level: order.paragraph_level });
+            start = end;
+        }
+        Self { classes, levels, paragraphs }
+    }
+}
+
+fn turning_parts(paragraph: &str) -> Option<Vec<Range<usize>>> {
+    use BidiClass::*;
+    let is_control = |class| matches!(class, LRE | RLE | LRO | RLO | PDF | LRI | RLI | FSI | PDI);
+    let turns = |c| {
+        let class = bidi_class(c);
+        matches!(class, R | AL | AN) || is_control(class)
+    };
+    let mut parts = Vec::new();
+    let mut at = 0;
+    while let Some(turn) = paragraph[at..].find(|c| c >= '\u{590}' && turns(c)) {
+        let start = at + turn;
+        if parts.is_empty() && !paragraph[..start].contains(|c| bidi_class(c) == L) {
+            return None;
+        }
+        at = paragraph.len();
+        for (i, c) in paragraph[start..].char_indices().filter(|(_, c)| !('\u{590}'..='\u{8ff}').contains(c)) {
+            let class = bidi_class(c);
+            if class == L {
+                at = start + i + c.len_utf8();
+                break;
+            }
+            if is_control(class) || class == ON && HardcodedBidiData.bidi_matched_opening_bracket(c).is_some() {
+                return None;
+            }
+        }
+        parts.push(start..at);
+    }
+    Some(parts)
 }
 
 struct Source {
@@ -328,10 +385,7 @@ struct Shaper<'a> {
 
 impl<'a> Shaper<'a> {
     fn new(system: &'a WindowTextSystem, text: &'a str, spans: &'a [Span]) -> Self {
-        let order = right_to_left(text).then(|| {
-            let BidiInfo { original_classes, levels, paragraphs, .. } = BidiInfo::new(text, None);
-            Rc::new(ReadingOrder { classes: original_classes, levels, paragraphs })
-        });
+        let order = right_to_left(text).then(|| Rc::new(ReadingOrder::new(text)));
         Self { system, text, spans, order, has_tabs: text.contains('\t') }
     }
 
@@ -2144,6 +2198,49 @@ pub mod tests {
             assert_eq!(tail.len(), 4, "{text:?}");
             assert!(tail.iter().all(|c| c.advance > 0. && c.length == 1));
         }
+    }
+
+    #[test]
+    fn the_reading_order_of_random_texts_matches_the_whole_algorithm() {
+        let system = system();
+        let plain = "aZ\u{439}\u{65e5}  \u{5d0}\u{5e9}\u{645}\u{663}12+$%,:!\t\n\r\u{1c}\u{85}\u{2029}\u{301}\u{64b}\u{200d}\u{200e}\u{200f}\u{61c}";
+        let brackets = "([)]\u{2329}\u{3009}";
+        let controls = "\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
+        let letters = [plain.to_owned(), format!("{plain}{brackets}"), format!("{plain}{brackets}{controls}")].map(|set| set.chars().collect::<Vec<_>>());
+        let mut seed = 1u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let random = |round: usize| {
+            let letters = &letters[round % letters.len()];
+            (0..1 + next(40)).map(|_| if next(3) == 0 { 'x' } else { letters[next(letters.len())] }).collect()
+        };
+        let mut texts: Vec<String> = (0..6000).map(random).collect();
+        texts.extend(('\u{590}'..='\u{8ff}').map(|c| format!("x \u{5d0}{c}1 x")));
+        let mut turned = 0;
+        for text in texts {
+            let shaper = Shaper::new(&system, &text, &[]);
+            let Some(order) = &shaper.order else { continue };
+            let whole = BidiInfo::new(&text, None);
+            assert_eq!(order.levels, whole.levels, "{text:?}");
+            assert_eq!(order.paragraphs, whole.paragraphs, "{text:?}");
+            for paragraph in &whole.paragraphs {
+                let mut places: Vec<_> = text.char_indices().map(|(i, _)| i).filter(|i| paragraph.range.contains(i)).collect();
+                places.push(paragraph.range.end);
+                let (a, b) = (places[next(places.len())], places[next(places.len())]);
+                let line = a.min(b)..a.max(b);
+                if line.is_empty() {
+                    continue;
+                }
+                let along = |(run, rtl): (Range<usize>, bool)| if rtl { run.rev().collect::<Vec<_>>() } else { run.collect() };
+                let (levels, runs) = whole.visual_runs(paragraph, line.clone());
+                let expected: Vec<_> = runs.into_iter().flat_map(|run| along((run.clone(), levels[run.start].is_rtl()))).collect();
+                assert_eq!(shaper.visual_runs(&line).into_iter().flat_map(along).collect::<Vec<_>>(), expected, "{text:?} {line:?}");
+                turned += usize::from(paragraph.level.is_ltr() && whole.levels[line].iter().any(|level| level.is_rtl()));
+            }
+        }
+        assert!(turned > 1000, "{turned}");
     }
 
     #[test]

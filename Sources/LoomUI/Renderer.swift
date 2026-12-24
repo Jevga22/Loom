@@ -1416,7 +1416,9 @@ final class Renderer {
 
     var scrollPath: [Element] = []
     private var entersUnseen = false
-    private var entrances = LoomSharedEntrances()
+    private var entrances = LoomSharedEntrances(make: Renderer.entrance) { fade in
+        LoomCellAnimations.opacity(fade.values, seconds: fade.seconds)
+    }
     private(set) static var glassMotionRecording: (layer: ObjectIdentifier, clock: () -> CFTimeInterval)?
     var glassMotionPassStart: CFTimeInterval?
     var pendingBlendingGlass: [(layer: LoomLayer, slot: LoomHostedGlassSlot, spec: LoomGlassSpec)] = []
@@ -3008,7 +3010,9 @@ final class Renderer {
         let tracks = LoomEntranceTrack.tracks(side, duration: duration, curve: e.style.animationCurve, animation: animation, scale: Renderer.scale(of: l),
                                               outside: LoomEntranceTrack.outside(l.frame, containerWidth: l.superlayer?.bounds.width, mirrored: e.mirroredInParent))
         let textFade = l is FlatLayer && !e.style.transition.isEmpty ? animation : 0
-        for (key, track) in zip(["appear", "appearOpacity"], tracks) { l.add(entrances.animation(for: track, textFade: textFade, timing: timing, make: Renderer.entrance), forKey: key) }
+        for (key, track) in zip(["appear", "appearOpacity"], tracks) {
+            l.add(entrances.animation(for: track, textFade: textFade, timing: timing), forKey: key)
+        }
     }
 
     private static func entrance(_ track: LoomEntranceTrack, timing: CAMediaTimingFunction) -> CAAnimation {

@@ -490,7 +490,7 @@ extension LoomCoreTextBackend {
                 return (65...90).contains(code) || (97...122).contains(code)
             }
             guard start > 128, latin(0) else { return nil }
-            var boundary = start - 64
+            var boundary = start - 16
             while boundary > 0 && !(latin(boundary) && CFStringGetCharacterAtIndex(text, boundary - 1) == 32) {
                 boundary -= 1
             }
@@ -501,12 +501,12 @@ extension LoomCoreTextBackend {
             return LoomTypesetter.Breaker(CTTypesetterCreateWithAttributedString(tail), length: length)
         }
 
-        func matchesPrefix(of previous: Self, through end: Int) -> Bool {
-            guard end > 0, end < length, end < previous.length else { return false }
-            let prefix = CFRange(location: 0, length: end)
-            let before = CFStringCreateWithSubstring(nil, CFAttributedStringGetString(previous.storage), prefix)
-            guard CFStringCompareWithOptions(CFAttributedStringGetString(storage), before, prefix, []) == .compareEqualTo else { return false }
-            var index = 0
+        func matches(_ previous: Self, from start: Int, to end: Int) -> Bool {
+            guard start < end, end < length, end < previous.length else { return false }
+            let range = CFRange(location: start, length: end - start)
+            let before = CFStringCreateWithSubstring(nil, CFAttributedStringGetString(previous.storage), range)
+            guard CFStringCompareWithOptions(CFAttributedStringGetString(storage), before, range, []) == .compareEqualTo else { return false }
+            var index = start
             while index < end {
                 var a = CFRange(), b = CFRange()
                 let lhs = CFAttributedStringGetAttributes(storage, index, &a)

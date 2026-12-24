@@ -114,38 +114,63 @@ final class RasterShadow3D {
     }
 
     func visibility(_ world: F3, _ normal: F3) -> Float {
-        guard remaining >= 0 else { return 1 }
-        let p = project(world + normal * offset), side = Float(Self.side)
-        guard p.x > 0, p.x < side, p.y > 0, p.y < side, p.z < 1 else { return 1 }
-        let reference = p.z - bias, isShaded: Bool
-        switch Self.evenly(depth, p.x - 1.25, p.y - 1.25, reference) {
-        case true?: return 1
-        case false?: isShaded = true
-        case nil: isShaded = false
-        }
-        let fade = min(1, min(min(p.x, side - p.x), min(p.y, side - p.y)) * (24 / side))
-        return 1 + ((isShaded ? 0 : Self.filtered(depth, p.x, p.y, reference)) - 1) * fade
+        remaining >= 0 ? Self.visibility(depth, project(world + normal * offset), bias) : 1
     }
 
     @inline(__always)
-    static func evenly(_ depth: [Float], _ x: Float, _ y: Float, _ z: Float) -> Bool? {
+    static func visibility(_ depth: [Float], _ p: F4, _ bias: Float) -> Float {
+        let side = Float(Self.side)
+        guard p.x > 0, p.x < side, p.y > 0, p.y < side, p.z < 1 else { return 1 }
+        let left = p.x - 1.25, top = p.y - 1.25, reference = p.z - bias, share: Float
+        if let nearer = nearer(depth, left, top, reference) {
+            let every = nearer.0 .& nearer.1 .& nearer.2 .& nearer.3, some = nearer.0 .| nearer.1 .| nearer.2 .| nearer.3
+            if every[0] && every[1] && every[2] && every[3] { return 1 }
+            share = some[0] || some[1] || some[2] || some[3] ? blended(bits(nearer), p.x, p.y, Int32(left), Int32(top)) : 0
+        } else {
+            share = filtered(depth, p.x, p.y, reference)
+        }
+        let fade = min(1, min(min(p.x, side - p.x), min(p.y, side - p.y)) * (24 / side))
+        return 1 + (share - 1) * fade
+    }
+
+    typealias Nearer = SIMDMask<SIMD4<Int32>>
+
+    @inline(__always)
+    static func nearer(_ depth: [Float], _ x: Float, _ y: Float, _ z: Float) -> (Nearer, Nearer, Nearer, Nearer)? {
         guard x >= 0, y >= 0 else { return nil }
         let column = Int(x), row = Int(y)
-        guard column + 3 < side, row + 3 < side else { return nil }
-        let start = row &* side &+ column
-        guard start >= 0, start &+ 3 &* side &+ 3 < depth.count else { return nil }
+        guard column >= 0, row >= 0, column < side - 3, row < side - 3 else { return nil }
+        let start = row * side + column
+        guard start + 3 * side + 3 < depth.count else { return nil }
+        let reference = SIMD4(repeating: z)
         @inline(__always)
-        func nearer(_ line: Int) -> SIMDMask<SIMD4<Int32>> {
-            let first = start &+ line &* side
-            return SIMD4(repeating: z) .< SIMD4(depth[first], depth[first &+ 1], depth[first &+ 2], depth[first &+ 3])
+        func line(_ index: Int) -> Nearer {
+            let first = start + index * side
+            return reference .< SIMD4(depth[first], depth[first + 1], depth[first + 2], depth[first + 3])
         }
-        let a = nearer(0), b = nearer(1), c = nearer(2), d = nearer(3)
-        if a[0] {
-            let all = a .& b .& c .& d
-            return all[0] && all[1] && all[2] && all[3] ? true : nil
+        return (line(0), line(1), line(2), line(3))
+    }
+
+    @inline(__always)
+    static func bits(_ nearer: (Nearer, Nearer, Nearer, Nearer)) -> Int32 {
+        let zero = SIMD4<Int32>.zero
+        let upper = zero.replacing(with: SIMD4(1, 2, 4, 8), where: nearer.0) | zero.replacing(with: SIMD4(16, 32, 64, 128), where: nearer.1)
+        let lower = zero.replacing(with: SIMD4(256, 512, 1024, 2048), where: nearer.2) | zero.replacing(with: SIMD4(4096, 8192, 16384, 32768), where: nearer.3)
+        return (upper | lower).wrappedSum()
+    }
+
+    @inline(__always)
+    private static func blended(_ nearer: Int32, _ x: Float, _ y: Float, _ column: Int32, _ row: Int32) -> Float {
+        @inline(__always)
+        func tap(_ x: Float, _ y: Float) -> Float {
+            let i = Int32(x), j = Int32(y)
+            let bits = nearer &>> ((j &- row) &* 4 &+ i &- column)
+            let a = Float(bits & 1), b = Float(bits >> 1 & 1), c = Float(bits >> 4 & 1), d = Float(bits >> 5 & 1)
+            let upper = a + (b - a) * (x - Float(i)), lower = c + (d - c) * (x - Float(i))
+            return upper + (lower - upper) * (y - Float(j))
         }
-        let any = a .| b .| c .| d
-        return any[0] || any[1] || any[2] || any[3] ? nil : false
+        let left = x - 1.25, right = x + 0.25, top = y - 1.25, bottom = y + 0.25
+        return ((tap(left, top) + tap(right, top)) + (tap(left, bottom) + tap(right, bottom))) * 0.25
     }
 
     static func filtered(_ depth: [Float], _ x: Float, _ y: Float, _ z: Float) -> Float {

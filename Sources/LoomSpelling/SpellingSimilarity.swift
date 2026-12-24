@@ -6,9 +6,10 @@ struct SpellingSimilarity {
 
     private let rules: SpellingRules
     private let words: SpellingWords
+    private let flags: SpellingFlagTable
     private let wanted: [UInt16]
 
-    init(_ rules: SpellingRules, _ words: SpellingWords, _ wanted: [UInt16]) { (self.rules, self.words, self.wanted) = (rules, words, wanted) }
+    init(_ dictionary: LoomSpellingDictionary, _ wanted: [UInt16]) { (rules, words, flags, self.wanted) = (dictionary.rules, dictionary.words, dictionary.flags, wanted) }
 
     func nearest(_ limit: Int, unlike: Set<[UInt16]>) -> [[UInt16]] {
         let reach = min(4, max(1, (wanted.count + 1) / 3))
@@ -25,20 +26,20 @@ struct SpellingSimilarity {
         for root in roots() {
             let word = Array(words[root])
             offer(word)
-            for flag in rules.sets.flags(words.flags(root)) {
+            for flag in flags.flags(words.flags(root)) {
                 for index in rules.suffixes.byFlag[flag] ?? [] {
                     work -= 1
                     guard left > 0, work > 0 else { break }
                     let affix = rules.suffixes.affixes[index]
-                    guard fits(word.count - affix.strip.count + affix.add.count), affix.strip.count <= word.count, word.suffix(affix.strip.count).elementsEqual(affix.strip), affix.condition.holds(atEndOf: word[...], []) else { continue }
-                    offer(Array(word.dropLast(affix.strip.count)) + affix.add)
+                    guard fits(word.count - affix.strip.count + affix.add.count), let form = rules.suffixes.added(index, atEndOf: word) else { continue }
+                    offer(form)
                 }
                 for index in rules.prefixes.byFlag[flag] ?? [] {
                     work -= 1
                     guard left > 0, work > 0 else { break }
                     let affix = rules.prefixes.affixes[index]
-                    guard fits(word.count - affix.strip.count + affix.add.count), word.starts(with: affix.strip), affix.condition.holds(atStartOf: word) else { continue }
-                    offer(affix.add + word.dropFirst(affix.strip.count))
+                    guard fits(word.count - affix.strip.count + affix.add.count), let form = rules.prefixes.added(index, atStartOf: word) else { continue }
+                    offer(form)
                 }
             }
             if left <= 0 || work <= 0 { break }
@@ -55,7 +56,7 @@ struct SpellingSimilarity {
         var ranked: [(word: Int, score: Int)] = [], floor = 0
         for index in 0 ..< words.count {
             let word = words[index]
-            guard word.count <= wanted.count + 3, word.count + 8 >= wanted.count, !rules.sets.contains(words.flags(index), SpellingFlagSets.hidden) else { continue }
+            guard word.count <= wanted.count + 3, word.count + 8 >= wanted.count, !flags.contains(words.flags(index), SpellingFlagSets.hidden) else { continue }
             var other: UInt64 = 0
             for letter in word { other |= 1 << UInt64(rules.letters.lower(letter) & 63) }
             guard (other & ~mask).nonzeroBitCount <= 2 else { continue }

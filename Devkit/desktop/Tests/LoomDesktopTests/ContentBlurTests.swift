@@ -35,7 +35,7 @@ final class ContentBlurTests: XCTestCase {
             XCTAssertEqual(try shot(mixed), try shot(mixed + ".blur(4)"))
         } else {
             let plain = "ZStack { \(square) }"
-            XCTAssertEqual(try shot(mixed), try shot(plain))
+            XCTAssertNotEqual(try shot(mixed), try shot(plain))
             XCTAssertEqual(try shot(mixed + ".blur(4)"), try shot(plain + ".blur(4)"))
             XCTAssertNotEqual(try shot(mixed), try shot(mixed + ".blur(4)"))
         }
