@@ -296,6 +296,26 @@ fn frame_rates_are_kept() {
 }
 
 #[test]
+fn hevc_works_with_a_graphics_card_that_encodes_it() {
+    if !has_encoder(CodecSubtypes::VideoFormatHevc()) {
+        return;
+    }
+    let run = Run::new(
+        "hevc",
+        LoomVideoFormat {
+            hevc: true,
+            ..format(10, 1, 3)
+        },
+    );
+    let times: Vec<i64> = (0..10).map(|index| index * SECOND / 10).collect();
+    run.frames(&times, SECOND, quarters);
+    assert!(run.finish());
+    assert_eq!(frame_count(&run.path), 10);
+    assert_eq!(key_frames(&run.path), [1, 4, 7, 10]);
+    assert!(is_in_order(&run.path));
+}
+
+#[test]
 fn small_videos_work_without_the_graphics_card() {
     if !has_encoder(CodecSubtypes::VideoFormatH264()) {
         return;
