@@ -730,7 +730,7 @@ LoomDesktop also shows the current track to the desktop and receives media keys 
 
 ## Windows camera
 
-The desktop platform lists cameras through `WindowsCaptureDevices`. On start, a camera session resolves the selection to its original device link and opens a shared, video-only MediaCapture reader. The UI thread starts initialization. A worker waits for the result and reads CPU NV12 frames. Both desktop hosts deliver I420 planes, colour information, rotation and a monotonic timestamp to the session. Stopping a session drops its subscription even when called inside a frame callback.
+The desktop platform lists cameras through `WindowsCaptureDevices`. On start, a camera session resolves the selection to its original device link and opens a shared, video-only MediaCapture reader. The UI thread starts initialization. A worker waits for the result and reads CPU NV12 frames. Both desktop hosts deliver I420 planes, colour information, rotation and a monotonic timestamp to the session. Virtual cameras such as the one of OBS Studio are registered the old way, without such a link. For them the worker connects the camera's own DirectShow filter to a small sink, which keeps the newest NV12, I420, YV12 or YUY2 picture. Stopping a session drops its subscription even when called inside a frame callback.
 
 ## Windows video files
 
