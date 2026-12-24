@@ -222,15 +222,18 @@ final class MatchedGeometryTests: XCTestCase {
     }
 
     func testAViewThatMovesPlaysNoTransitionAndTheOldOneLeavesNoCopy() throws {
-        let square = Self.square, fades = ".transition(\"fade/1/linear|fade/1/linear\")"
-        let stage = try stage("""
-        if on { \(square).margin(leading: 100).matchedGeometry("m").animation("linear", duration: 1)\(fades) }
-        else { \(square).matchedGeometry("m")\(fades) }
-        """)
-        _ = stage.frame(0)
-        _ = change(stage, at: 1)
-        XCTAssertEqual(try stage.shot(1.5), try self.stage("\(square).margin(leading: 50)").shot(0))
-        XCTAssertEqual(try stage.shot(2), try self.stage("\(square).margin(leading: 100)").shot(0))
+        let square = Self.square
+        for side in ["fade/1/linear", "slideLeft/1/linear", "slideBottomFade@100/1/spring", "none/1/linear+x10"] {
+            let plays = ".transition(\"\(side)|\(side)\")"
+            let stage = try stage("""
+            if on { \(square).margin(leading: 100).matchedGeometry("m").animation("linear", duration: 1)\(plays) }
+            else { \(square).matchedGeometry("m")\(plays) }
+            """)
+            _ = stage.frame(0)
+            _ = change(stage, at: 1)
+            XCTAssertEqual(try stage.shot(1.5), try self.stage("\(square).margin(leading: 50)").shot(0), side)
+            XCTAssertEqual(try stage.shot(2), try self.stage("\(square).margin(leading: 100)").shot(0), side)
+        }
     }
 
     func testTransitionsPlayWhenThereIsNothingToMoveOutOfOrNoAnimation() throws {

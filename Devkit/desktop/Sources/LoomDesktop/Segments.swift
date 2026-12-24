@@ -140,7 +140,8 @@ extension Element {
     var glassBackdrop: Value {
         guard kind == .segments else { return style.backdrop }
         let value = segmentBackdrop
-        return value == .null ? .null : LoomSegmentsGeometry.glass(value)
+        let keepsPlate = value == .null && (GlassSetting.active == .flat || !style.pathData.isEmpty)
+        return keepsPlate ? .null : LoomSegmentsGeometry.glass(value)
     }
 }
 
@@ -197,8 +198,8 @@ extension Painter {
     }
 
     func segments(_ e: Element, _ c: Canvas, blurred: Bool) {
-        let s = e.style, layout = segmentsLayout(e)
-        if s.background != nil || (!blurred && e.segmentBackdrop == .null) { c.fill(layout.rect, Radii(Double(layout.rect.height) / 2), palette.ink(s.background, "surface")) }
+        let s = e.style, layout = segmentsLayout(e), backdrop = glassSegments(e) == nil ? e.glassBackdrop : e.segmentBackdrop
+        if s.background != nil || (!blurred && backdrop == .null) { c.fill(layout.rect, Radii(Double(layout.rect.height) / 2), palette.ink(s.background, "surface")) }
         guard layout.limit > 0 else { return titles(e, layout, c) }
         c.clipping(layout.rect, Radii(Double(layout.rect.height) / 2)) { titles(e, layout, $0) }
     }

@@ -222,4 +222,37 @@ final class RowReplayTests: XCTestCase {
             }
         }
     }
+
+    func testReplacingAnAtlasImageWithTheSameIDUpdatesTheRow() throws {
+        let document = try LoomCompiler.compile("""
+        VStack(spacing: 0) {
+            for item in [1, 2] key item {
+                HStack {
+                    MetalView("atlas", instances: [["x": 8, "y": 8, "width": 16, "height": 16]],
+                              textures: [["asset": "icon"]]).frame(width: 16, height: 16)
+                }
+            }
+        }
+        """)
+        let size = CGSize(width: 16, height: 32)
+        func icon(reusing: Bool, replacing: Bool) throws -> Data {
+            let screen = try Screen(document: document, title: "", size: size, state: [:])
+            screen.runtime.trust = .app
+            screen.painter.reusesRows = reusing
+            let id = loom_image_create()
+            defer { loom_image_close(id) }
+            XCTAssertTrue(loom_image_show(id, 1, 1, [255, 0, 0, 255], 4))
+            screen.images.host = { name, _ in name == "icon" ? HostPicture(id: id) : nil }
+            var time = 0.0
+            return try picture(Film(size: size, scale: 1, frame: { screen.frame(size, scale: $0, time: time) }, step: { step in
+                guard step == 0, replacing else { return false }
+                XCTAssertTrue(loom_image_show(id, 1, 1, [0, 0, 255, 255], 4))
+                time = 1.0 / 60
+                return true
+            }))
+        }
+        let updated = try icon(reusing: false, replacing: true)
+        XCTAssertNotEqual(try icon(reusing: false, replacing: false), updated)
+        XCTAssertEqual(try icon(reusing: true, replacing: true), updated)
+    }
 }

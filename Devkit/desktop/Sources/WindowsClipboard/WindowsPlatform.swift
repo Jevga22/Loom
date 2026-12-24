@@ -70,6 +70,14 @@ public final class WindowsPlatform: PlatformServicing {
     public func makeVideoEncoder(_ configuration: PlatformVideoEncoderConfiguration) -> PlatformVideoEncoder? { HostVideoEncoder(configuration) }
     public func makeVideoEditSession(url: URL) -> PlatformVideoEditSession? { HostVideoEditSession(url) }
     public func makeVideoFileExport(_ request: PlatformVideoFileExportRequest) -> PlatformVideoFileExport? { HostVideoFileExport(request) }
+
+    public func makeAACEncoder(_ configuration: PlatformAACEncoderConfiguration) -> PlatformAACEncoder? {
+        WindowsAACEncoder(configuration: configuration, open: HostAACSession.init)
+    }
+
+    public func makeH264Encoder(_ configuration: PlatformH264EncoderConfiguration) -> PlatformH264Encoder? {
+        WindowsH264Encoder(configuration: configuration, open: HostH264Session.init)
+    }
     #endif
     public let location: PlatformLocation
     public let userVerification: PlatformUserVerification

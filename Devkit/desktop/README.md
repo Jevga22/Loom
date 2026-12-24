@@ -56,7 +56,7 @@ A host calls `Desktop.dragFiles(paths)`, also a moment after the press, when a f
 
 ## Liquid Glass
 
-`.glass(...)`, `glassGroup`, `Segments(glassSize:)` and the lenses of `Toggle` and `StepSlider` are drawn by GPUI's renderer. `--glass gpui|flat` chooses, `LOOM_GLASS` is the same setting for a host, and the default is `gpui` where the renderer has effects, else the flat panel. The window answers whether it has effects when it draws a frame, so a GPU without compute shaders draws a panel. There the panel shows a blurred picture of what is below it, with the tones of the system's glass but without its lens, except for a glass with its own path. The flat panel stays for `--glass flat`, for reduced transparency and inside a fading or turned view. `--verbose` prints the choice. The demo is `demo/glass.loom`.
+`.glass(...)`, `glassGroup`, `Segments` and the lenses of `Toggle` and `StepSlider` are drawn by GPUI's renderer. `--glass gpui|flat` chooses, `LOOM_GLASS` is the same setting for a host, and the default is `gpui` where the renderer has effects, else the flat panel. The window answers whether it has effects when it draws a frame, so a GPU without compute shaders draws a panel. There the panel shows a blurred picture of what is below it, with the tones of the system's glass but without its lens, except for a glass with its own path. The flat panel stays for `--glass flat`, for reduced transparency and inside a fading or turned view. `--verbose` prints the choice. The demo is `demo/glass.loom`.
 
 On Linux and Windows, `.glass(contentLensing: true)` on a single view refracts its children at the rim and clips them to the glass. GPUI keeps their picture separate from the backdrop. A group, a flat panel or a view with children that cannot be captured keeps its usual drawing order. This includes child drawings with continuous corners, another glass, a backdrop or a blend.
 
@@ -185,9 +185,9 @@ Empty ranges draw nothing. Bounds that are not whole numbers or lie outside ±1,
 
 ## Transitions
 
-`.transition(...)` plays `fade`, `grow` and `shrink` with the timing of LoomUI, also with Reduce Motion. A removed view is drawn in its old place until its exit ends, without taking input or space in the layout.
+`.transition(...)` plays every kind, curve and offset with the timing of LoomUI, also with Reduce Motion. A removed view is drawn in its old place, or on its way out, until its exit ends, without taking input or space in the layout.
 
-Not played: the spring, bounce, soft, pop and slide kinds, the `spring` curve, offsets, `blur`, `below`, and views in lazy lists. They appear and go at once. An animated update doesn't fade views without a transition.
+Not played: sides with `blur` or `below`, and views in lazy lists. They appear and go at once. An animated update doesn't fade views without a transition.
 
 ## Telegram screens
 
@@ -584,6 +584,14 @@ A click or Tab gives the keys to the page. Tab goes into the page when nothing i
 The page is a child window, so it lies above everything Loom draws in its place, menus too. It has square corners. A page in a frame inside another frame can't send messages.
 
 `WebViewTests` run the control with local pages from an own scheme and need no network.
+
+## Windows video and sound encoders
+
+`Platform.current.makeH264Encoder` and `makeAACEncoder` use the encoders that are part of Windows. The Rust host loads Media Foundation from the system folder on first use, so the program also starts on an edition of Windows without it, where both encoders are not available. Frames are I420 pictures in a `WindowsVideoSample`, sound is float samples in a `WindowsAudioSample`. Nothing is written to disk.
+
+Video is H.264 High without reordered frames, from 48 to 4096 pixels a side, with even sizes. It always runs on the processor. Windows does not write the color matrix into the stream, so `WindowsH264Stream` adds it to the decoder configuration. All frames of one encoder need the same colors. Sound comes out at 32, 44.1 or 48 kHz with one or two channels, from any rate between 8 and 192 kHz. It is always AAC-LC with 1024 frames in a packet. The lowest bit rate is 64 kbit/s, or 96 kbit/s for two channels at 44.1 and 48 kHz, where Windows would change to HE-AAC below that. Windows damages the first packet of a recording, so 1024 silent frames go before the sound and `primingFrames` tells the player to skip them.
+
+`cargo test -p loom_win32_shell encoders` in `Devkit/gpui` encodes generated pictures and tones and decodes them with the decoders of Windows. `EncoderTests` go the same way through the whole platform.
 
 ## Windows Hello
 

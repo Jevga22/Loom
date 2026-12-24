@@ -525,6 +525,28 @@ final class DesktopStageTests: XCTestCase {
         XCTAssertEqual(view.focusedFieldId, "name")
     }
 
+    func testAHostRevealsARowOnceItIsThereAndShakesAField() throws {
+        let source = "state shown = false\nScrollView { VStack(spacing: 0) { Rect().frame(width: 40, height: 400) if shown { Rect().frame(width: 40, height: 40).id(\"late\") } Rect().frame(width: 40, height: 10).id(\"field\") } }.frame(width: 40, height: 100)"
+        let view = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(x: 0, y: 0, width: 40, height: 100), trust: .app)
+        try show(view)
+        let scroll = try XCTUnwrap(view.firstScroll())
+        func settle() {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            draw()
+        }
+        view.revealWhenReady(id: "late")
+        settle()
+        XCTAssertEqual(scroll.scrollOffset.y, 0)
+        view.runtime.set("shown", .bool(true))
+        view.updateNow()
+        settle()
+        settle()
+        XCTAssertGreaterThan(scroll.scrollOffset.y, 300)
+        view.shake(id: "field", silent: true)
+        settle()
+        XCTAssertFalse(try XCTUnwrap(view.surface as? Screen).painter.shakes.isEmpty)
+    }
+
     func testAHostedDocumentKeepsTheLimitsOfItsHost() throws {
         let view = LoomView(document: try LoomCompiler.compile("Rect().frame(width: 40, height: 40)"), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(x: 0, y: 0, width: 40, height: 40))
         XCTAssertNil((view.surface as? Screen)?.effectBudget)
@@ -730,6 +752,8 @@ final class DesktopStageTests: XCTestCase {
         view.showInputCaptureHint()
         XCTAssertEqual(surface.inputCaptureHint, "Press Esc")
         XCTAssertNotNil(surface.captureHintStart)
+        view.textFieldInset = 0
+        XCTAssertEqual(surface.type.textFieldInset, 0)
     }
 
     private func iconView(_ theme: LoomTheme, _ body: String) throws -> (view: LoomView, screen: Screen) {

@@ -31,6 +31,20 @@ final class ShaderMachineTests: XCTestCase {
         XCTAssertEqual(m.run(), SIMD4(8, 42, 10, 5.5))
     }
 
+    func testWorkCountsLoopsCallsAndTheCostlierBranch() throws {
+        func work(_ source: String) throws -> Double { try LoomShaderLanguage.compile(source, name: "s").work }
+        func loop(_ count: Int, _ body: String) -> String {
+            "LOOM_FILL(s) { float sum = 0; for (int i = 0; i < \(count); i++) { \(body) } return half4(sum); }"
+        }
+        let one = try work(loop(1, "sum += 1;")), ten = try work(loop(10, "sum += 1;")), more = try work(loop(100, "sum += 1;"))
+        XCTAssertGreaterThan(ten, one)
+        XCTAssertEqual(more - ten, 10 * (ten - one), accuracy: 0.001)
+        let inside = "if (sum > 1.0) { sum += sin(sum) * cos(sum); } else { sum += 1; }"
+        XCTAssertEqual(try work(loop(8, inside)), try work(loop(8, inside.replacingOccurrences(of: "sum += 1;", with: "sum += 2 * sum;"))))
+        let called = "static float wave(float x) { float sum = 0; for (int i = 0; i < 1000; i++) { sum += sin(x); } return sum; }\n"
+        XCTAssertGreaterThan(try work(called + loop(1000, "sum += wave(sum);")), 1e6)
+    }
+
     func testIntegersWrapLikeTheGPU() throws {
         let m = try machine("""
         LOOM_FILL(s) {
