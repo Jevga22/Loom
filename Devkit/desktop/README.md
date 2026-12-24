@@ -533,6 +533,12 @@ LoomDesktop also shows the current track to the desktop and receives media keys 
 
 The desktop platform lists cameras through `WindowsCaptureDevices`. On start, a camera session resolves the selection to its original device link and opens a shared, video-only MediaCapture reader. The UI thread starts initialization. A worker waits for the result and reads CPU NV12 frames. Both desktop hosts deliver I420 planes, colour information, rotation and a monotonic timestamp to the session. Stopping a session drops its subscription even when called inside a frame callback.
 
+## Windows video files
+
+`Platform.current.makeVideoEncoder` writes an MP4 with the H.264 or HEVC encoder of Windows, on the graphics card when that takes the size. Without a graphics card that encodes HEVC, an HEVC export fails. The frame rate is the step between the first two frames. A longer step repeats a frame, and frames that come faster are dropped. Width and height must be even.
+
+`next` is called on the queue of the caller, one picture ahead of the encoder. The answer comes on the same queue once the file is closed. A cancelled or failed export removes its file, and a file that is already at the path stays as it is.
+
 ## Linux application window
 
 `LinuxPlatform.run` runs the window inside `LinuxApplication`, so `Platform.current.application` on Linux knows whether the app is active, hidden or on screen and posts its events. `activate`, `hide`, `terminate` and `requestUserAttention` reach the window also while it is minimized and draws no frames.

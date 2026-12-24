@@ -44,6 +44,8 @@ public final class WindowsPlatform: PlatformServicing {
     public func makeCameraSession(uniqueID: String) -> PlatformCameraSession? {
         devices.makeCameraSession(uniqueID: uniqueID, permissions: capturePermissions, host: HostCapture())
     }
+
+    public func makeVideoEncoder(_ configuration: PlatformVideoEncoderConfiguration) -> PlatformVideoEncoder? { HostVideoEncoder(configuration) }
     #endif
     public let location: PlatformLocation
     public let userVerification: PlatformUserVerification
