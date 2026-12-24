@@ -27,6 +27,7 @@ final class Scenes {
         init(_ element: Element, _ driver: SceneDriver3D) {
             self.element = element
             self.driver = driver
+            driver.glyphMask = SceneGlyphs.mask
         }
 
         func rest() {
@@ -96,6 +97,7 @@ final class Scenes {
     private var heldKeys: Set<String> = []
     private let handlers: Set<String>
     private let handlesKeys: Bool
+    private let animationEventParameters: Int
 
     private let materials: [String: LoomShaderProgram]
 
@@ -104,6 +106,7 @@ final class Scenes {
         materials = SceneDriver3D.materials(in: screen.document)
         handlers = Set(screen.document.handlers.map(\.name))
         handlesKeys = handlers.contains("key")
+        animationEventParameters = screen.document.handlers.first { $0.name == "animationEvent" }?.parameters ?? 1
     }
 
     var takesKeys: Bool { handlesKeys && images > 0 }
@@ -124,7 +127,8 @@ final class Scenes {
     }
 
     private func driver() -> SceneDriver3D {
-        SceneDriver3D(trust: screen.runtime.trust, materials: materials, handlers: handlers) { [weak screen] name, args in
+        SceneDriver3D(trust: screen.runtime.trust, materials: materials, models: screen.options?.models, handlers: handlers,
+                      animationEventParameters: animationEventParameters) { [weak screen] name, args in
             _ = screen?.runtime.handle(name, args)
         }
     }
@@ -224,19 +228,21 @@ final class Scenes {
 
     func cancelPress() { (press, isHeld) = (nil, false) }
 
-    func hover(_ point: CGPoint?) {
+    func hover(_ point: CGPoint?) -> Bool {
         pointer = point
-        updateHover()
+        return updateHover()
     }
 
-    private func updateHover() {
-        guard handlers.contains("hover3d"), pointer != nil || !hoveredID.isEmpty, !isHeld else { return }
+    @discardableResult
+    private func updateHover() -> Bool {
+        guard handlers.contains("hover3d"), pointer != nil || !hoveredID.isEmpty, !isHeld else { return false }
         let over = pointer.flatMap(target)
-        if let over, over.scene.driver.hoverPaused { return }
+        if let over, over.scene.driver.hoverPaused { return false }
         let arguments = over.map { $0.scene.driver.hoverArguments(at: $0.local) } ?? SceneDriver3D.nothingHovered
-        guard let id = arguments.first?.asString, id != hoveredID else { return }
+        guard let id = arguments.first?.asString, id != hoveredID else { return false }
         hoveredID = id
         _ = screen.runtime.handle("hover3d", arguments)
+        return true
     }
 }
 #endif

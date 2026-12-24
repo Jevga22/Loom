@@ -3,7 +3,7 @@ import LoomCompiler
 import LoomCore
 import XCTest
 
-final class PointerLookTests: XCTestCase {
+final class PointerLockTests: XCTestCase {
     private final class Mouse {
         var moves: [CGSize] = []
         var locks = 0
@@ -24,14 +24,14 @@ final class PointerLookTests: XCTestCase {
     private var events: [String] = []
 
     override func setUp() {
-        PointerLook.capture = mouse.capture
+        PointerLock.capture = mouse.capture
     }
 
     override func tearDown() {
-        PointerLook.current?.release()
-        PointerLook.capture = .system
-        PointerLook.hint = "Press Esc to exit"
-        PointerLook.scale = 1
+        PointerLock.current?.release()
+        PointerLock.capture = .system
+        PointerLock.hint = "Press Esc to exit"
+        PointerLock.scale = 1
         Desktop.screen = nil
     }
 
@@ -77,7 +77,7 @@ final class PointerLookTests: XCTestCase {
     private func lock(_ source: String? = nil) throws -> Screen {
         let screen = try open(source ?? game)
         click(50, 50)
-        XCTAssertNotNil(PointerLook.current)
+        XCTAssertNotNil(PointerLock.current)
         XCTAssertEqual(take(), ["look 0 0 true"])
         return screen
     }
@@ -102,9 +102,9 @@ final class PointerLookTests: XCTestCase {
         _ = try lock()
         click(100, 180)
         XCTAssertEqual(take(), ["tap"])
-        XCTAssertNotNil(PointerLook.current)
+        XCTAssertNotNil(PointerLock.current)
         LoomDesktop.mouse(3, 0, 0, 0, 0, 0)
-        XCTAssertNotNil(PointerLook.current)
+        XCTAssertNotNil(PointerLock.current)
     }
 
     func testEscapeReleasesAndStillReachesTheDocument() throws {
@@ -135,21 +135,21 @@ final class PointerLookTests: XCTestCase {
         mouse.isLocked = false
         click(100, 180)
         XCTAssertEqual(take(), ["look 0 0 false", "other"])
-        XCTAssertNil(PointerLook.current)
+        XCTAssertNil(PointerLock.current)
     }
 
     func testARightClickAndASystemShortcutRelease() throws {
         _ = try lock()
         click(100, 180, button: 1)
         XCTAssertEqual(take(), ["look 0 0 false"])
-        XCTAssertNil(PointerLook.current)
+        XCTAssertNil(PointerLock.current)
         click(50, 50)
         XCTAssertEqual(take(), ["look 0 0 true"])
         try press("left", modifiers: 2 | 16)
-        XCTAssertNotNil(PointerLook.current)
+        XCTAssertNotNil(PointerLock.current)
         _ = take()
         try press("left", modifiers: 8)
-        XCTAssertNil(PointerLook.current)
+        XCTAssertNil(PointerLock.current)
         XCTAssertEqual(take().first, "look 0 0 false")
     }
 
@@ -161,14 +161,14 @@ final class PointerLookTests: XCTestCase {
             let screen = try lock()
             try change(screen)
             draw(0.1)
-            XCTAssertNil(PointerLook.current, "\(index)")
+            XCTAssertNil(PointerLock.current, "\(index)")
             XCTAssertFalse(mouse.isLocked)
             XCTAssertEqual(take(), ["look 0 0 false"], "\(index)")
         }
         let screen = try lock()
         screen.runtime.set("shown", false)
         draw(0.1)
-        XCTAssertNil(PointerLook.current)
+        XCTAssertNil(PointerLock.current)
         XCTAssertFalse(mouse.isLocked)
         XCTAssertEqual(take(), [])
     }
@@ -180,9 +180,9 @@ final class PointerLookTests: XCTestCase {
         screen.painter.isActive = { false }
         click(50, 50)
         screen.painter.isActive = { true }
-        PointerLook.hint = nil
+        PointerLock.hint = nil
         click(50, 50)
-        PointerLook.hint = "Esc"
+        PointerLock.hint = "Esc"
         mouse.isRefused = true
         click(50, 50)
         XCTAssertEqual(mouse.locks, 0)
@@ -201,9 +201,9 @@ final class PointerLookTests: XCTestCase {
         """)
         click(20, 20)
         XCTAssertEqual(take(), ["button"])
-        XCTAssertNil(PointerLook.current)
+        XCTAssertNil(PointerLock.current)
         click(150, 150)
-        XCTAssertNotNil(PointerLook.current)
+        XCTAssertNotNil(PointerLock.current)
     }
 
     func testTheWheelOnlyReachesTheGame() throws {
@@ -240,18 +240,18 @@ final class PointerLookTests: XCTestCase {
         parent.embedded = { _ in nil }
         draw(0.2)
         draw(0.3)
-        XCTAssertNil(PointerLook.current)
+        XCTAssertNil(PointerLock.current)
         XCTAssertFalse(mouse.isLocked)
     }
 
     func testTheNoticeFadesInWaitsAndLeaves() throws {
         let screen = try lock(), start = screen.clock.now
-        func wake(_ elapsed: Double) -> Double? { PointerLook.paintHint(on: screen, Canvas(), at: start + elapsed) }
+        func wake(_ elapsed: Double) -> Double? { PointerLock.paintHint(on: screen, Canvas(), at: start + elapsed) }
         XCTAssertEqual(wake(0.1), 1.0 / 60)
         XCTAssertEqual(try XCTUnwrap(wake(1)), 1.5, accuracy: 0.001)
         XCTAssertEqual(wake(2.6), 1.0 / 60)
         XCTAssertNil(wake(2.9))
-        PointerLook.current?.release()
+        PointerLock.current?.release()
         XCTAssertNil(wake(1))
     }
 }
