@@ -75,21 +75,31 @@ fn shades(format: LoomMovieFormat) -> Take {
     part(format, 60, |index| pictures[index as usize / 6].clone())
 }
 
+fn without_tag(format: LoomMovieFormat, color: [u8; 3]) -> [u8; 3] {
+    let seen = rgba(&planes(format, move |_, _| color), LoomMovieFormat { bt601: true, ..format });
+    let shown = planes(LoomMovieFormat { bt601: false, ..format }, move |_, _| [seen[0], seen[1], seen[2]]);
+    sample(&(format.width as usize, format.height as usize, shown), 1)
+}
+
 #[test]
 fn a_seek_shows_the_frame_of_its_time_in_the_right_colors() {
     if !has_encoder() {
         return;
     }
     for (width, height, bt601) in [(320, 192, true), (320, 192, false), (1280, 720, false)] {
-        let film = shades(LoomMovieFormat { width, height, bt601, ..ROUND });
+        let format = LoomMovieFormat { width, height, bt601, ..ROUND };
+        let red = [73, 111, 203];
+        let small = if height < 720 { without_tag(format, [200, 30, 30]) } else { red };
+        let film = shades(format);
         let player = Player::new(&film.path);
         assert!((player.event(0) - 2 * SECOND).abs() < SECOND / 10);
         for step in [0, 6, 3, 9] {
             let picture = player.seek(step * SECOND / 5 + SECOND / 60);
             assert_eq!([picture.0, picture.1], [width as usize, height as usize]);
             let luma = (16. + 219. * (20. * step as f64 + 30.) / 255.) as u8;
-            for (found, wanted) in [(sample(&picture, 1), [luma, 128, 128]), (sample(&picture, 3), [73, 111, 203])] {
-                assert!(found.iter().zip(wanted).all(|(a, b)| a.abs_diff(b) <= 4), "{width} {bt601} {step}: {found:?}, not {wanted:?}");
+            for (found, wanted) in [(sample(&picture, 1), [[luma, 128, 128]; 2]), (sample(&picture, 3), [red, small])] {
+                let near = |wanted: [u8; 3]| found.iter().zip(wanted).all(|(a, b)| a.abs_diff(b) <= 4);
+                assert!(wanted.into_iter().any(near), "{width} {bt601} {step}: {found:?}, not {wanted:?}");
             }
             assert!((loom_film_time(player.0) - step * SECOND / 5).abs() < SECOND / 10);
         }
