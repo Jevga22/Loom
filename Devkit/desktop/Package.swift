@@ -72,7 +72,7 @@ if !capture.isEmpty {
     ]
 }
 
-let services = Context.environment["LOOM_PLATFORM_SERVICES"] ?? Context.packageDirectory + "/../../../PlatformServices"
+let services = URL(fileURLWithPath: Context.environment["LOOM_PLATFORM_SERVICES"] ?? Context.packageDirectory + "/../../../PlatformServices").standardized.path
 if let rust = Context.environment["LOOM_ANDROID"] {
     package.products = [.library(name: "LoomAndroid", type: .dynamic, targets: ["LoomAndroid"])]
     package.targets = [
@@ -91,7 +91,7 @@ if let rust = Context.environment["LOOM_ANDROID"] {
 } else if Context.environment["LOOM_PLATFORM_SERVICES"] != nil || isPortable && FileManager.default.fileExists(atPath: services + "/Package.swift") {
     package.dependencies.append(.package(name: "PlatformServices", path: services))
     #if os(Windows)
-    package.dependencies.append(.package(name: "PlatformIsolation", path: services + "/../PlatformIsolation"))
+    package.dependencies.append(.package(name: "PlatformIsolation", path: URL(fileURLWithPath: services + "/../PlatformIsolation").standardized.path))
     package.targets.first { $0.name == "WindowsClipboard" }?.dependencies += [.product(name: "IsolatedProcess", package: "PlatformIsolation"), .product(name: "LoomAudioPayload", package: "Loom")]
     package.targets.first { $0.name == "WindowsClipboardTests" }?.dependencies.append(.product(name: "LoomAudioPayload", package: "Loom"))
     #endif
