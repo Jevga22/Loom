@@ -15,6 +15,11 @@ struct Radii: Equatable {
         bl = all
     }
 
+    init(_ corners: LoomCornerGeometry, isSmooth: Bool = false) {
+        (tl, tr, br, bl) = (Double(corners.topLeading), Double(corners.topTrailing), Double(corners.bottomTrailing), Double(corners.bottomLeading))
+        self.isSmooth = isSmooth
+    }
+
     init(_ s: ElementStyle, _ size: CGSize) {
         guard let corners = LoomCornerGeometry(s.corners, fallback: s.cornerRadius) else {
             self.init(Double(s.cornerRadius))

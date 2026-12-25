@@ -796,6 +796,8 @@ final class DesktopStage: LoomWindowSystem {
             self.corners = scale == 1 ? corners : LoomCornerGeometry(topLeading: corners.topLeading * scale, topTrailing: corners.topTrailing * scale, bottomLeading: corners.bottomLeading * scale, bottomTrailing: corners.bottomTrailing * scale)
         }
 
+        var outline: LoomRoundedClip { LoomRoundedClip(rect, corners: corners.fitted(to: rect.size)) }
+
         static func corners(of cuts: [Cut], at shown: CGRect) -> LoomCornerGeometry? {
             var most: [CGFloat] = [0, 0, 0, 0]
             for cut in cuts {
@@ -895,7 +897,7 @@ final class DesktopStage: LoomWindowSystem {
                 for index in members.indices { members[index].cut(by: round) }
                 return
             }
-            let own = shape
+            let own = shape.fitted(to: clip.size)
             var rest = round
             if turn == 0, !round.isContinuous {
                 let places = Rounding(rect: round.rect).shared(with: clip)
@@ -1146,11 +1148,9 @@ final class DesktopStage: LoomWindowSystem {
             return shown.frame
         }
         func part(_ item: Placed) -> LayerPart {
-            let frame = paint(item) ?? .zero, leaving = drawn[Self.leaving(item.id)], rounded = item.shape
-            var radii = Radii()
-            (radii.tl, radii.tr, radii.bl, radii.br) = (Double(rounded.topLeading), Double(rounded.topTrailing), Double(rounded.bottomLeading), Double(rounded.bottomTrailing))
+            let frame = paint(item) ?? .zero, leaving = drawn[Self.leaving(item.id)]
             return LayerPart(picture: drawn[item.id]?.id, leaving: leaving?.id, arrival: leaving == nil ? 1 : item.fade?.progress ?? 1, fill: Ink(item.fill), tint: item.picture?.tint.flatMap(Ink.init), shape: item.clip,
-                             pictureFrame: frame.offsetBy(dx: item.frame.minX, dy: item.frame.minY), radii: radii, opacity: item.opacity, turn: item.turn, blend: item.blend.flatMap { Blend($0) }, dust: item.dust.map { $0.painted(in: item.frame) }, cuts: item.cuts.map { ($0.frame, Radii(Double($0.radius))) })
+                             pictureFrame: frame.offsetBy(dx: item.frame.minX, dy: item.frame.minY), radii: Radii(item.shape), opacity: item.opacity, turn: item.turn, blend: item.blend.flatMap { Blend($0) }, dust: item.dust.map { $0.painted(in: item.frame) }, cuts: item.cuts.map { ($0.frame, Radii(Double($0.radius))) } + item.clips.map { ($0.rect, Radii($0.corners, isSmooth: $0.isContinuous)) })
         }
         func record(_ item: Placed) -> Value {
             let id = item.id
@@ -1302,6 +1302,13 @@ final class DesktopStage: LoomWindowSystem {
                 }
             }
         }
+        if !view.masksToBounds, view.shownCornerRadius > 0 {
+            let outline = Cut(shape).outline
+            for index in first ..< placed.count { placed[index].cut(by: outline) }
+            raisedDocument?.cut(by: outline)
+            liftedDocument?.cut(by: outline)
+            for (view, parts) in scrollDocuments { for index in parts.indices { scrollDocuments[view]?[index].cut(by: outline) } }
+        }
         let inner = view.masksToBounds ? own : clip, inside = placed.count
         guard !inner.isNull else { return }
         defer { if content != nil, let cut = view.shownCut { Self.cover(from: inside, of: &placed, with: cut, on: view, isCut: true, at: frame.origin, scale: scale) } }
@@ -1373,8 +1380,8 @@ final class DesktopStage: LoomWindowSystem {
     }
 
     private static func round(_ placed: inout ArraySlice<Placed>, by cut: Cut) {
-        let clip = LoomRoundedClip(cut.rect, corners: cut.corners.fitted(to: cut.rect.size))
-        for index in placed.indices { placed[index].cut(by: clip) }
+        let outline = cut.outline
+        for index in placed.indices { placed[index].cut(by: outline) }
     }
 
     private static func mirrored(_ clip: LoomRoundedClip, in container: CGRect, _ side: CGPoint) -> LoomRoundedClip {
@@ -1505,6 +1512,7 @@ final class DesktopStage: LoomWindowSystem {
             placed.append(Placed(id: Self.id(layer), fill: layer.paintedFill ?? .clear, document: nil, picture: picture, fade: layer.contentsFade, frame: frame, clip: shown, radius: 0, own: Cut.corners(of: shapes, at: shown), opacity: opacity,
                                  turn: layer.shownTurn, blend: blend, dust: dust))
         }
+        if !cutsInside, shown == own, layer.shownTurn == 0, layer.cutCorners != nil, let cut = shapes.last { Self.round(&placed[first...], by: cut) }
         let inner = cutsInside ? own : clip, inside = placed.count
         guard !inner.isNull else { return }
         if let host = (layer as? LoomLayerHostRootLayer)?.host {
