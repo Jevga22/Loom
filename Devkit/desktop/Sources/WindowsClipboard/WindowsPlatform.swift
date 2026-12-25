@@ -182,7 +182,7 @@ public final class WindowsPlatform: PlatformServicing {
     public static var keysWait: Bool {
         var message = MSG()
         return [WM_KEYFIRST...WM_IME_KEYLAST, WM_IME_CHAR...WM_IME_CHAR].contains {
-            PeekMessageW(&message, nil, UINT($0.lowerBound), UINT($0.upperBound), UINT(PM_NOREMOVE))
+            PeekMessageW(&message, nil, UINT($0.lowerBound), UINT($0.upperBound), UINT(PM_NOREMOVE)) && message.message != UINT(WM_QUIT)
         }
     }
 
