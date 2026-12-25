@@ -171,7 +171,7 @@ public final class WindowsPlatform: PlatformServicing {
         drained = false
         DispatchQueue.main.async { drained = true }
         var message = MSG(), quit: WPARAM?
-        for _ in 0..<16 where !drained && !keysWait {
+        for _ in 0..<16 where !drained && !inputWaits {
             if PeekMessageW(&message, nil, UINT(WM_QUIT), UINT(WM_QUIT), UINT(PM_REMOVE)) { quit = message.wParam }
             _ = RunLoop.main.run(mode: .default, before: .distantPast)
         }
@@ -179,9 +179,13 @@ public final class WindowsPlatform: PlatformServicing {
         if !drained { loom_host_signal() }
     }
 
-    public static var keysWait: Bool {
+    private static let input = [
+        WM_KEYFIRST...WM_IME_KEYLAST, WM_IME_CHAR...WM_IME_CHAR, WM_NCLBUTTONDOWN...WM_NCXBUTTONDBLCLK, WM_LBUTTONDOWN...WM_MBUTTONDBLCLK, WM_XBUTTONDOWN...WM_XBUTTONDBLCLK,
+    ]
+
+    public static var inputWaits: Bool {
         var message = MSG()
-        return [WM_KEYFIRST...WM_IME_KEYLAST, WM_IME_CHAR...WM_IME_CHAR].contains {
+        return input.contains {
             PeekMessageW(&message, nil, UINT($0.lowerBound), UINT($0.upperBound), UINT(PM_NOREMOVE)) && message.message != UINT(WM_QUIT)
         }
     }
