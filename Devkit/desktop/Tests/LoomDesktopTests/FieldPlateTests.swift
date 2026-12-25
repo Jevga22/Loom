@@ -16,11 +16,11 @@ final class FieldPlateTests: XCTestCase {
         return inks
     }
 
-    func testNativeFieldsHaveOnlyTheirOwnBackground() throws {
+    func testAFieldOfTheAppHasNoBackgroundAsOnTheMac() throws {
         let colors = try Palette(file: nil, name: "Day").colors, red = Ink(1, 0, 0), search = try plates([])[2]
         XCTAssertEqual(try plates([]), [colors["surface"], red, search])
         XCTAssertNotNil(search)
-        XCTAssertEqual(try plates([.textField]), [nil, red, search])
+        XCTAssertEqual(try plates([.textField]), [nil, nil, search])
     }
 
     func testTelegramsPreludeTurnsNativeFieldsOn() throws {
