@@ -7,11 +7,11 @@ enum RunLoopAlarm {
 import CLoomHost
 #if os(Linux)
 import CoreFoundation
+#elseif os(Windows)
+import WindowsClipboard
+import WinSDK
 #endif
 import Foundation
-#if os(Windows)
-import WindowsClipboard
-#endif
 
 enum RunLoopAlarm {
     static var ring: () -> Void = { loom_host_signal() }
@@ -27,17 +27,37 @@ enum RunLoopAlarm {
         #endif
     }
 
+    #if os(Windows)
+    private static func takeQuit() -> Int32? {
+        var message = MSG()
+        return PeekMessageW(&message, nil, UINT(WM_QUIT), UINT(WM_QUIT), UINT(PM_REMOVE)) ? Int32(truncatingIfNeeded: message.wParam) : nil
+    }
+    #endif
+
     static func attend(_ work: () -> Void) {
-        let waits = keysWait
-        if !waits { work() }
+        #if os(Windows)
+        guard !keysWait else {
+            source?.cancel()
+            (source, due) = (nil, nil)
+            return schedule(Date.timeIntervalSinceReferenceDate)
+        }
+        loom_host_hold_main_queue(true)
+        var quit = takeQuit()
+        defer {
+            if let quit { PostQuitMessage(quit) }
+            loom_host_hold_main_queue(false)
+        }
+        work()
+        quit = takeQuit() ?? quit
+        #else
+        work()
+        #endif
         source?.cancel()
         (source, due) = (nil, nil)
-        schedule(waits ? Date.timeIntervalSinceReferenceDate : next)
+        schedule(next)
     }
 
     #if os(Linux)
-    private static let keysWait = false
-
     private static var next: Double? {
         let date = CFRunLoopGetNextTimerFireDate(CFRunLoopGetMain(), kCFRunLoopDefaultMode)
         return date > 0 && date.isFinite ? date : nil

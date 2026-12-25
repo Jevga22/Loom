@@ -41,7 +41,7 @@ final class WindowsTypingTests: XCTestCase {
         }
 
         func draw() {
-            onMain { loom_host_redraw() }
+            onMain { CLoomHost.loom_host_redraw() }
             SendMessageW(window, UINT(WM_PAINT), 0, 0)
         }
 
