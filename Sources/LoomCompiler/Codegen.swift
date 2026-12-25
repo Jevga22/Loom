@@ -1008,52 +1008,52 @@ struct Codegen {
         var out: [Int32] = []
         var i = 0
         while i < list.count {
-            guard case .local = list[i] else {
-                if list.count == 1 { return try view(list[i], scope) }
-                out += try view(list[i], scope)
-                i += 1
-                continue
-            }
-            let inner = Scope(parent: scope)
-            var props: [Prop] = []
-            while i < list.count, case let .local(name, e, l, declaredType) = list[i], props.count < 64 {
-                try work.spend(1, at: l, in: scope.module)
-                if let declaredType {
-                    try validateType(declaredType, l)
-                    try requireType(e, declaredType, scope: inner, loc: l)
-                }
-                if let closure = Self.closure(e, in: inner) {
-                    if !props.isEmpty { break }
-                    guard scope.depth < 128 else { throw error("too many closure bindings", l) }
-                    let binding = Scope(parent: inner)
-                    binding.params[name] = (closure.expression, closure.scope)
-                    binding.lets.insert(name)
-                    out += try views(Array(list[(i + 1)...]), binding)
-                    return out
-                }
-                let inferred = declaredType ?? (checksTypes ? typeOf(e, inner) : nil)
-                let value = try propValue(e, inner)
-                if case let .constant(c) = value {
-                    inner.bindConstant(name, c)
-                } else {
-                    guard inner.localCount < Self.maxLocals else { throw error("more than \(Self.maxLocals) locals in scope", l) }
-                    props.append(Prop(.items, value))
-                    inner.bindLocal(name)
-                }
-                inner.lets.insert(name)
-                if !branches.open.isEmpty { inner.letValues[name] = e }
-                inner.localTypes[name] = inferred
-                i += 1
-            }
-            let rest = try views(Array(list[i...]), inner)
-            if props.isEmpty {
-                out += rest
-            } else if !rest.isEmpty {
-                out.append(add(Node(kind: .bind, props: props, children: rest, locals: UInt8(clamping: scope.localCount))))
-            }
-            return out
+            if case .local = list[i] { return try out + boundViews(list[i...], scope) }
+            if list.count == 1 { return try view(list[i], scope) }
+            out += try view(list[i], scope)
+            i += 1
         }
         return out
+    }
+
+    private mutating func boundViews(_ list: ArraySlice<ViewAST>, _ scope: Scope) throws -> [Int32] {
+        let inner = Scope(parent: scope), bound = try bindLocals(list, inner, in: scope)
+        let rest = try views(Array(list[bound.end...]), bound.closure ?? inner)
+        guard !bound.props.isEmpty, !rest.isEmpty else { return rest }
+        return [add(Node(kind: .bind, props: bound.props, children: rest, locals: UInt8(clamping: scope.localCount)))]
+    }
+
+    private mutating func bindLocals(_ list: ArraySlice<ViewAST>, _ inner: Scope, in scope: Scope) throws -> (props: [Prop], end: Int, closure: Scope?) {
+        var props: [Prop] = [], i = list.startIndex
+        while i < list.endIndex, case let .local(name, e, l, declaredType) = list[i], props.count < 64 {
+            try work.spend(1, at: l, in: scope.module)
+            if let declaredType {
+                try validateType(declaredType, l)
+                try requireType(e, declaredType, scope: inner, loc: l)
+            }
+            if let closure = Self.closure(e, in: inner) {
+                if !props.isEmpty { break }
+                guard scope.depth < 128 else { throw error("too many closure bindings", l) }
+                let binding = Scope(parent: inner)
+                binding.params[name] = (closure.expression, closure.scope)
+                binding.lets.insert(name)
+                return ([], i + 1, binding)
+            }
+            let inferred = declaredType ?? (checksTypes ? typeOf(e, inner) : nil)
+            let value = try propValue(e, inner)
+            if case let .constant(c) = value {
+                inner.bindConstant(name, c)
+            } else {
+                guard inner.localCount < Self.maxLocals else { throw error("more than \(Self.maxLocals) locals in scope", l) }
+                props.append(Prop(.items, value))
+                inner.bindLocal(name)
+            }
+            inner.lets.insert(name)
+            if !branches.open.isEmpty { inner.letValues[name] = e }
+            inner.localTypes[name] = inferred
+            i += 1
+        }
+        return (props, i, nil)
     }
 
     static let focusedFieldName = "focusedField"
@@ -1177,315 +1177,362 @@ struct Codegen {
         case let .slot(name, arguments, fallback, loc):
             return try expandSlot(name, arguments: arguments, fallback: fallback, scope: scope, loc: loc)
         case let .conditional(cond, then, otherwise):
-            let folded = foldedCondition(cond, scope)
-            if case let .value(value) = folded, let shown = try shownViews(value, cond, then, otherwise, scope) { return shown }
-            var children = [add(Node(kind: .group, children: try views(then, scope)))]
-            if let o = otherwise { children.append(add(Node(kind: .group, children: try views(o, scope)))) }
-            let condition: PropValue
-            if case let .code(code) = folded { condition = .expr(internExpr(code)) } else { condition = try foldedProperty(cond, scope) ?? propValue(cond, scope) }
-            if case let .constant(c) = condition {
-                let pick = c.isTruthy ? children.first : children.dropFirst().first
-                return pick.map { nodes[Int($0)].children.array } ?? []
-            }
-            return [add(Node(kind: .conditional, props: [Prop(.condition, condition)], children: children))]
+            return try conditionalView(cond, then, otherwise, scope)
         case let .forEach(item, index, items, key, body, modifiers, loc):
-            let inner = Scope(parent: scope)
-            let base = scope.localCount
-            inner.locals[item] = base
-            if checksTypes { inner.localTypes[item] = typeOf(items, scope).iterated }
-            inner.locals[index ?? "@index"] = base + 1
-            inner.localCount = base + 2
-            var props = [Prop(.items, try propValue(items, scope))]
-            let identity = key == nil ? loopIdentity(items, scope, reorderable: modifiers.contains { $0.name == "onMove" }) : nil
-            let rowKey = key ?? identity.map { defaultLoopKey($0, item: item, index: index ?? "@index", loc: loc) }
-            if let k = rowKey { props.append(Prop(.key, try propValue(k, inner))) }
-            for m in modifiers {
-                if m.name == "rowHeight" {
-                    guard m.args.count == 1, let first = m.args.first, first.label == nil, case let .expr(value) = first.value,
-                          !props.contains(where: { $0.key == .rowHeight }) else { throw error("use one .rowHeight(height) per loop", m.loc) }
-                    let row = Scope(parent: scope)
-                    row.locals[item] = base
-                    row.localCount = base + 1
-                    if checksTypes { row.localTypes[item] = typeOf(items, scope).iterated }
-                    props.append(Prop(.rowHeight, try propValue(value, row)))
+            return try loopView(item, index, items, key: key, body, modifiers, scope, loc)
+        case let .call(name, args, children, trailing, modifiers, loc):
+            return try callView(name, args, children, trailing, modifiers, scope, loc)
+        }
+    }
+
+    private mutating func conditionalView(_ cond: ExprAST, _ then: [ViewAST], _ otherwise: [ViewAST]?, _ scope: Scope) throws -> [Int32] {
+        let folded = foldedCondition(cond, scope)
+        if case let .value(value) = folded, let shown = try shownViews(value, cond, then, otherwise, scope) { return shown }
+        var children = [add(Node(kind: .group, children: try views(then, scope)))]
+        if let o = otherwise { children.append(add(Node(kind: .group, children: try views(o, scope)))) }
+        let condition: PropValue
+        if case let .code(code) = folded { condition = .expr(internExpr(code)) } else { condition = try foldedProperty(cond, scope) ?? propValue(cond, scope) }
+        if case let .constant(c) = condition {
+            let pick = c.isTruthy ? children.first : children.dropFirst().first
+            return pick.map { nodes[Int($0)].children.array } ?? []
+        }
+        return [add(Node(kind: .conditional, props: [Prop(.condition, condition)], children: children))]
+    }
+
+    private mutating func loopView(_ item: String, _ index: String?, _ items: ExprAST, key: ExprAST?, _ body: [ViewAST], _ modifiers: [Modifier], _ scope: Scope, _ loc: Location) throws -> [Int32] {
+        let inner = Scope(parent: scope), (props, identity) = try loopProps(item, index, items, key: key, modifiers, scope, inner, loc)
+        let children = try views(body, inner)
+        let node = add(Node(kind: .forEach, props: props, children: children, locals: UInt8(clamping: scope.localCount)))
+        if collectsWarnings { warnAboutLoop(node, props, identity, item: item, items, children, scope, loc) }
+        return [node]
+    }
+
+    private mutating func loopProps(_ item: String, _ index: String?, _ items: ExprAST, key: ExprAST?, _ modifiers: [Modifier], _ scope: Scope, _ inner: Scope, _ loc: Location) throws -> ([Prop], LoopIdentity?) {
+        let base = scope.localCount
+        inner.locals[item] = base
+        if checksTypes { inner.localTypes[item] = typeOf(items, scope).iterated }
+        inner.locals[index ?? "@index"] = base + 1
+        inner.localCount = base + 2
+        var props = [Prop(.items, try propValue(items, scope))]
+        let identity = key == nil ? loopIdentity(items, scope, reorderable: modifiers.contains { $0.name == "onMove" }) : nil
+        let rowKey = key ?? identity.map { defaultLoopKey($0, item: item, index: index ?? "@index", loc: loc) }
+        if let k = rowKey { props.append(Prop(.key, try propValue(k, inner))) }
+        for m in modifiers {
+            if m.name == "rowHeight" {
+                guard m.args.count == 1, let first = m.args.first, first.label == nil, case let .expr(value) = first.value,
+                      !props.contains(where: { $0.key == .rowHeight }) else { throw error("use one .rowHeight(height) per loop", m.loc) }
+                let row = Scope(parent: scope)
+                row.locals[item] = base
+                row.localCount = base + 1
+                if checksTypes { row.localTypes[item] = typeOf(items, scope).iterated }
+                props.append(Prop(.rowHeight, try propValue(value, row)))
+                continue
+            }
+            guard m.name == "onMove", let last = m.args.last, case let .action(stmts) = last.value else { throw error("a for loop takes .rowHeight(height) and .onMove { … }", m.loc) }
+            var moveExclusive = false
+            for a in m.args.dropLast() {
+                if a.label == "exclusive", case let .expr(e) = a.value, case let .bool(b)? = try constant(e, scope) {
+                    moveExclusive = b
                     continue
                 }
-                guard m.name == "onMove", let last = m.args.last, case let .action(stmts) = last.value else { throw error("a for loop takes .rowHeight(height) and .onMove { … }", m.loc) }
-                var moveExclusive = false
-                for a in m.args.dropLast() {
-                    if a.label == "exclusive", case let .expr(e) = a.value, case let .bool(b)? = try constant(e, scope) {
-                        moveExclusive = b
-                        continue
-                    }
-                    guard a.label == "hold", case let .expr(e) = a.value else { throw error(".onMove takes only hold: and exclusive:", m.loc) }
-                    props.append(Prop(.hold, try propValue(e, scope)))
-                }
-                props.append(Prop(.onMove, .action(try action(stmts, actionScope(.onMove, scope), exclusive: moveExclusive))))
+                guard a.label == "hold", case let .expr(e) = a.value else { throw error(".onMove takes only hold: and exclusive:", m.loc) }
+                props.append(Prop(.hold, try propValue(e, scope)))
             }
-            let children = try views(body, inner)
-            let node = add(Node(kind: .forEach, props: props, children: children, locals: UInt8(clamping: base)))
-            if collectsWarnings {
-                let importedFile = scope.module == 0 ? nil : modules?.sources[scope.module]
-                if loc.offset < LoomCompiler.preludeBase || importedFile != nil {
-                    if case .expr = props[0].value, !hasStaticRepeatBound(items) {
-                        let collection: String
-                        if case let .ident(name, _) = items { collection = name } else { collection = "items" }
-                        var warning = error("This for loop builds every row at once and its collection has no compile-time bound. Use a List in a ScrollView (or HList, LazyGrid) for long data, or bound it with slice(\(collection), 0, 50) using the largest count the design allows, not the length of your mock data", loc)
-                        warning.file = importedFile
-                        dynamicRepeatWarnings[node] = warning
-                        if case let .ident(name, _) = items, file.constantNames.contains(name), scope.lookupReference(name) == nil,
-                           let slot = slots[name], case .list? = file.state.first(where: { $0.0 == name })?.1, file.sources.allSatisfy({ $0.slot != name }) {
-                            constantRepeatSlots[node] = slot
-                        }
-                    }
-                    if let identity, var warning = positionalRecordWarning(identity, item: item, local: base, children: children, loc: loc) {
-                        warning.file = importedFile
-                        appendLoopKeyWarning(warning)
-                    }
+            props.append(Prop(.onMove, .action(try action(stmts, actionScope(.onMove, scope), exclusive: moveExclusive))))
+        }
+        return (props, identity)
+    }
+
+    private mutating func warnAboutLoop(_ node: Int32, _ props: [Prop], _ identity: LoopIdentity?, item: String, _ items: ExprAST, _ children: [Int32], _ scope: Scope, _ loc: Location) {
+        let importedFile = scope.module == 0 ? nil : modules?.sources[scope.module]
+        if loc.offset < LoomCompiler.preludeBase || importedFile != nil {
+            if case .expr = props[0].value, !hasStaticRepeatBound(items) {
+                let collection: String
+                if case let .ident(name, _) = items { collection = name } else { collection = "items" }
+                var warning = error("This for loop builds every row at once and its collection has no compile-time bound. Use a List in a ScrollView (or HList, LazyGrid) for long data, or bound it with slice(\(collection), 0, 50) using the largest count the design allows, not the length of your mock data", loc)
+                warning.file = importedFile
+                dynamicRepeatWarnings[node] = warning
+                if case let .ident(name, _) = items, file.constantNames.contains(name), scope.lookupReference(name) == nil,
+                   let slot = slots[name], case .list? = file.state.first(where: { $0.0 == name })?.1, file.sources.allSatisfy({ $0.slot != name }) {
+                    constantRepeatSlots[node] = slot
                 }
             }
-            return [node]
-        case let .call(name, args, children, trailing, modifiers, loc):
-            try work.spend(1, at: loc, in: scope.module)
-            let site: Int? = if sourceMap != nil {
-                loc.offset < LoomCompiler.preludeBase ? loc.offset : recorder.callSites.last
-            } else {
-                nil
+            if let identity, var warning = positionalRecordWarning(identity, item: item, local: scope.localCount, children: children, loc: loc) {
+                warning.file = importedFile
+                appendLoopKeyWarning(warning)
             }
-            let linked = modules?.symbol(name, module: scope.module) ?? name
-            let fromPrelude = scope.module != 0 && file.components[linked] == nil
-            if let comp = fromPrelude ? modules?.prelude[name] : file.components[linked] {
-                if Codegen.opaqueScreens.contains(name), (fromPrelude || opaquePreludeScreens.contains(linked)), clearBackground {
-                    throw error("\(name) paints .background over the whole view, so a document with meta background = \"clear\" hides what is under it. Use a bare ZStack or VStack with .fillWidth().fillHeight()", loc)
+        }
+    }
+
+    private mutating func callView(_ name: String, _ args: [Arg], _ children: [ViewAST]?, _ trailing: [StmtAST]?, _ modifiers: [Modifier], _ scope: Scope, _ loc: Location) throws -> [Int32] {
+        try work.spend(1, at: loc, in: scope.module)
+        let site: Int? = if sourceMap != nil {
+            loc.offset < LoomCompiler.preludeBase ? loc.offset : recorder.callSites.last
+        } else {
+            nil
+        }
+        let linked = modules?.symbol(name, module: scope.module) ?? name
+        let fromPrelude = scope.module != 0 && file.components[linked] == nil
+        if let comp = fromPrelude ? modules?.prelude[name] : file.components[linked] {
+            return try componentView(comp, name, linked, args, children, modifiers, scope, loc, site: site, fromPrelude: fromPrelude)
+        }
+        if in3D, let out = try node3D(name, args, children, trailing, modifiers, scope, loc) {
+            if let site = site { for o in out { sourceMap?[o] = site } }
+            return out
+        }
+        return try nativeView(name, args, children, trailing, modifiers, scope, loc, site: site)
+    }
+
+    private mutating func componentView(_ comp: ComponentAST, _ name: String, _ linked: String, _ args: [Arg], _ children: [ViewAST]?, _ modifiers: [Modifier], _ scope: Scope, _ loc: Location, site: Int?, fromPrelude: Bool) throws -> [Int32] {
+        let outerCall = try enterComponent(name, linked, scope, loc, site: site, fromPrelude: fromPrelude)
+        defer { recorder.call = outerCall }
+        let out = try expand(comp, args: args, children: children, modifiers: modifiers, scope: scope, loc: loc, module: modules?.origins[linked] ?? 0)
+        if let site = site {
+            recorder.callSites.removeLast()
+            for o in out where sourceMap?[o] == nil { sourceMap?[o] = site }
+        }
+        return out
+    }
+
+    private mutating func enterComponent(_ name: String, _ linked: String, _ scope: Scope, _ loc: Location, site: Int?, fromPrelude: Bool) throws -> Int32 {
+        if Codegen.opaqueScreens.contains(name), (fromPrelude || opaquePreludeScreens.contains(linked)), clearBackground {
+            throw error("\(name) paints .background over the whole view, so a document with meta background = \"clear\" hides what is under it. Use a bare ZStack or VStack with .fillWidth().fillHeight()", loc)
+        }
+        if let site = site { recorder.callSites.append(site) }
+        return recorder.enter(Codegen.displayName(linked), site: self.site(loc, module: scope.module))
+    }
+
+    private struct NativeView {
+        let name: String, loc: Location
+        var kind: NodeKind, props: [Prop], children: [Int32], plain: [Arg], modifiers: [Modifier]
+        let isMetal3D: Bool
+    }
+
+    private mutating func nativeView(_ name: String, _ args: [Arg], _ children: [ViewAST]?, _ trailing: [StmtAST]?, _ modifiers: [Modifier], _ scope: Scope, _ loc: Location, site: Int?) throws -> [Int32] {
+        guard let kind = NodeKind.named(name) else { return try unknownView(name, args, children, trailing, modifiers, scope, loc, site) }
+        var view = try nativeHead(name, kind, args, trailing, modifiers, scope, loc)
+        if view.kind == .text, let children {
+            try addSpans(children, to: &view, scope)
+        } else if let children {
+            let was = in3D, hadPanels = panel3D
+            in3D = view.isMetal3D
+            panel3D = false
+            defer { in3D = was; panel3D = hadPanels || panel3D }
+            view.children += try views(children, scope)
+            if view.isMetal3D && panel3D { view.props.append(Prop(.panel3d, .constant(.bool(true)))) }
+        }
+        let split = view.modifiers.firstIndex { $0.views != nil } ?? view.modifiers.count, index = try nativeNode(&view, split, scope, site)
+        return [split < view.modifiers.count ? try masked(index, Array(view.modifiers[split...]), scope: scope) : index]
+    }
+
+    private mutating func unknownView(_ name: String, _ args: [Arg], _ children: [ViewAST]?, _ trailing: [StmtAST]?, _ modifiers: [Modifier], _ scope: Scope, _ loc: Location, _ site: Int?) throws -> [Int32] {
+        if !in3D {
+            switch name {
+            case "Mesh", "Light", "Voxels", "Terrain", "Model", "GlyphGrass", "NavGrid", "Particles3D", "Emitter3D", "Sprites3D":
+                if let out = try node3D(name, args, children, trailing, modifiers, scope, loc) {
+                    if let site = site { for o in out { sourceMap?[o] = site } }
+                    return out
                 }
-                if let site = site { recorder.callSites.append(site) }
-                let outerCall = recorder.enter(Codegen.displayName(linked), site: self.site(loc, module: scope.module))
-                defer { recorder.call = outerCall }
-                let out = try expand(comp, args: args, children: children, modifiers: modifiers, scope: scope, loc: loc, module: modules?.origins[linked] ?? 0)
-                if let site = site {
-                    recorder.callSites.removeLast()
-                    for o in out where sourceMap?[o] == nil { sourceMap?[o] = site }
-                }
-                return out
+            default: break
             }
-            if in3D, let out = try node3D(name, args, children, trailing, modifiers, scope, loc) {
-                if let site = site { for o in out { sourceMap?[o] = site } }
-                return out
+        }
+        throw error("unknown view \(name)", loc)
+    }
+
+    private mutating func addSpans(_ children: [ViewAST], to view: inout NativeView, _ scope: Scope) throws {
+        view.props.append(Prop(.spans, try propValue(try spans(children), scope)))
+    }
+
+    private mutating func nativeHead(_ name: String, _ named: NodeKind, _ args: [Arg], _ trailing: [StmtAST]?, _ modifiers: [Modifier], _ scope: Scope, _ loc: Location) throws -> NativeView {
+        var kind = named
+        var args = args
+        if kind == .list {
+            kind = try listAxis(&args, loc)
+            if name == "LazyGrid" || name == "LazyVGrid" {
+                if let first = args.indices.first(where: { args[$0].label == nil }), case .expr = args[first].value { args[first].label = "columns" }
+                guard kind == .list, args.contains(where: { $0.label == "columns" || $0.label == "minCellWidth" }) else { throw error("\(name) needs columns: or minCellWidth:", loc) }
             }
-            guard var kind = NodeKind.named(name) else {
-                if !in3D {
-                    switch name {
-                    case "Mesh", "Light", "Voxels", "Terrain", "Model", "GlyphGrass", "NavGrid", "Particles3D", "Emitter3D", "Sprites3D":
-                        if let out = try node3D(name, args, children, trailing, modifiers, scope, loc) {
-                            if let site = site { for o in out { sourceMap?[o] = site } }
-                            return out
-                        }
-                    default: break
-                    }
-                }
-                throw error("unknown view \(name)", loc)
-            }
-            var args = args
-            if kind == .list {
-                kind = try listAxis(&args, loc)
-                if name == "LazyGrid" || name == "LazyVGrid" {
-                    if let first = args.indices.first(where: { args[$0].label == nil }), case .expr = args[first].value { args[first].label = "columns" }
-                    guard kind == .list, args.contains(where: { $0.label == "columns" || $0.label == "minCellWidth" }) else { throw error("\(name) needs columns: or minCellWidth:", loc) }
-                }
-            }
-            if kind == .scroll {
-                kind = try scrollAxis(&args, loc)
-            }
-            var modifiers = modifiers
-            if kind == .scene3D, let at = modifiers.firstIndex(where: { $0.name == "hoverPaused" }) {
-                let m = modifiers.remove(at: at)
-                guard m.args.count <= 1, m.args.first?.label == nil, !args.contains(where: { $0.label == "hoverPaused" }) else { throw error("Scene3D takes one .hoverPaused(bool)", m.loc) }
-                if case let .expr(e)? = m.args.first?.value { args.append(Arg(label: "hoverPaused", value: .expr(e))) } else { args.append(Arg(label: "hoverPaused", value: .expr(.literal(.bool(true))))) }
-            }
-            if kind == .scene3D, let at = modifiers.firstIndex(where: { $0.name == "ascii" }) {
-                let m = modifiers.remove(at: at)
-                guard !modifiers.contains(where: { $0.name == "ascii" }), !args.contains(where: { $0.label == "ascii" }) else { throw error("Scene3D takes one .ascii(…)", m.loc) }
-                args.append(Arg(label: "ascii", value: .expr(try ascii3D(m))))
-            }
-            var props: [Prop] = []
-            var childIdx: [Int32] = []
-            var plain = args
-            switch kind {
-            case .rect:
-                if name == "MetalView" {
-                    props.append(Prop(.shader, try shaderValue(args, fill: true, scope: scope, loc: loc)))
-                    plain = []
-                } else if name == "Tilemap" || name == "Sprite" {
-                    props.append(contentsOf: try gameView(name, args, scope: scope, loc: loc))
-                    plain = []
-                }
-            case .hscroll:
-                if name == "Pager" {
-                    props.append(Prop(.pager, .constant(true)))
-                    plain = []
-                    for a in args {
-                        let loc = a.loc ?? loc
-                        guard a.label == "selection", case let .expr(e) = a.value else { throw error("Pager takes selection: $page (or a value with .onChange) and its pages as children", loc) }
-                        if Codegen.isBinding(e, scope, work) {
-                            props.append(Prop(.binding, try bindingSlot(e, loc, scope)))
-                        } else {
-                            props.append(Prop(.value, try propValue(e, scope)))
-                        }
-                    }
-                }
-            case .zstack:
-                if name == "Physics" {
-                    var fields: [(String, ExprAST)] = []
-                    var aligned = false
-                    for a in args {
-                        let loc = a.loc ?? loc
-                        guard case let .expr(e) = a.value, let label = a.label else { throw error("Physics takes labelled values (\(Codegen.physicsLabels.sorted().joined(separator: ", ")))", loc) }
-                        if label == "alignment" { aligned = true; props.append(Prop(.align, try propValue(e, scope))); continue }
-                        guard Codegen.physicsLabels.contains(label) else { throw error("unknown Physics argument \(label) (\(Codegen.physicsLabels.sorted().joined(separator: ", ")))", loc) }
-                        if label == "fields" { try validateFields(e, loc) }
-                        if label == "camera" { try validateCamera2D(e, loc) }
-                        fields.append((label, e))
-                    }
-                    plain = []
-                    props.append(Prop(.physics, try propValue(.record(fields), scope)))
-                    if !aligned { props.append(Prop(.align, .constant("topLeading"))) }
-                }
-            case .glassWave:
-                let fields = try glassWaveFields(args, loc)
-                if let level = fields.first(where: { $0.0 == "level" }) { props.append(Prop(.value, try propValue(level.1, scope))) }
-                props.append(Prop(.glassWave, try propValue(.record(fields.filter { $0.0 != "level" }), scope)))
+        }
+        if kind == .scroll {
+            kind = try scrollAxis(&args, loc)
+        }
+        var modifiers = modifiers
+        if kind == .scene3D, let at = modifiers.firstIndex(where: { $0.name == "hoverPaused" }) {
+            let m = modifiers.remove(at: at)
+            guard m.args.count <= 1, m.args.first?.label == nil, !args.contains(where: { $0.label == "hoverPaused" }) else { throw error("Scene3D takes one .hoverPaused(bool)", m.loc) }
+            if case let .expr(e)? = m.args.first?.value { args.append(Arg(label: "hoverPaused", value: .expr(e))) } else { args.append(Arg(label: "hoverPaused", value: .expr(.literal(.bool(true))))) }
+        }
+        if kind == .scene3D, let at = modifiers.firstIndex(where: { $0.name == "ascii" }) {
+            let m = modifiers.remove(at: at)
+            guard !modifiers.contains(where: { $0.name == "ascii" }), !args.contains(where: { $0.label == "ascii" }) else { throw error("Scene3D takes one .ascii(…)", m.loc) }
+            args.append(Arg(label: "ascii", value: .expr(try ascii3D(m))))
+        }
+        var props: [Prop] = []
+        var childIdx: [Int32] = []
+        var plain = args
+        switch kind {
+        case .rect:
+            if name == "MetalView" {
+                props.append(Prop(.shader, try shaderValue(args, fill: true, scope: scope, loc: loc)))
                 plain = []
-            default:
-                break
-            }
-            let metal3D = kind == .scene3D && Codegen.isScene3D(args)
-            if metal3D {
-                props.append(try scene3DProps(args, scope: scope, loc: loc))
+            } else if name == "Tilemap" || name == "Sprite" {
+                props.append(contentsOf: try gameView(name, args, scope: scope, loc: loc))
                 plain = []
-            } else if kind == .particles || kind == .scene3D {
-                if collectsWarnings, kind == .scene3D { reportUnknownOptions(args, of: name, known: Codegen.scene3DLabels.union(["perspective"]), docs: name, loc: loc, scope: scope) }
-                var fields: [(String, ExprAST)] = []
+            }
+        case .hscroll:
+            if name == "Pager" {
+                props.append(Prop(.pager, .constant(true)))
                 plain = []
                 for a in args {
-                    if case let .expr(e) = a.value, a.label != nil || kind == .scene3D {
-                        fields.append((a.label ?? "perspective", e))
-                    } else {
-                        plain.append(a)
-                    }
-                }
-                if !fields.isEmpty { props.append(Prop(kind == .particles ? .particles : .transform, try propValue(.record(fields), scope))) }
-            } else if kind == .chart || kind == .chartPreview || kind == .chartLegend {
-                var optionFields: [(String, ExprAST)] = []
-                var explicitOptions: ExprAST? = nil
-                plain = []
-                for (i, a) in args.enumerated() {
                     let loc = a.loc ?? loc
-                    if case let .action(stmts) = a.value {
-                        guard let key = Codegen.argumentActionKey(a.label) else { throw error(Codegen.unknownActionArgument(a.label ?? ""), loc) }
-                        props.append(Prop(key, .action(try action(stmts, actionScope(key, scope)))))
-                        continue
-                    }
-                    guard case let .expr(e) = a.value else { continue }
-                    switch a.label {
-                    case "type":
-                        props.append(Prop(.chartType, try propValue(e, scope)))
-                    case "series":
-                        props.append(Prop(.series, try propValue(e, scope)))
-                    case "x":
-                        props.append(Prop(.axisX, try propValue(e, scope)))
-                    case "range":
-                        if Codegen.isBinding(e, scope, work) {
-                            props.append(Prop(.chartRange, try bindingSlot(e, loc, scope)))
-                        } else {
-                            props.append(Prop(.chartRange, try propValue(e, scope)))
-                        }
-                    case "visible":
-                        if Codegen.isBinding(e, scope, work) {
-                            props.append(Prop(.chartVisible, try bindingSlot(e, loc, scope)))
-                        } else {
-                            props.append(Prop(.chartVisible, try propValue(e, scope)))
-                        }
-                    case "options":
-                        explicitOptions = e
-                    case let label? where Codegen.chartOptionLabels.contains(label):
-                        optionFields.append((label, e))
-                    case nil where i == 0 && kind == .chartLegend:
-                        props.append(Prop(.series, try propValue(e, scope)))
-                    case nil where i == 0:
-                        props.append(Prop(.chartType, try propValue(e, scope)))
-                    default:
-                        plain.append(a)
-                    }
-                }
-                if let base = explicitOptions {
-                    if optionFields.isEmpty {
-                        props.append(Prop(.chartOptions, try propValue(base, scope)))
+                    guard a.label == "selection", case let .expr(e) = a.value else { throw error("Pager takes selection: $page (or a value with .onChange) and its pages as children", loc) }
+                    if Codegen.isBinding(e, scope, work) {
+                        props.append(Prop(.binding, try bindingSlot(e, loc, scope)))
                     } else {
-                        var merged: [(String, ExprAST)] = [("_base", base)]
-                        merged.append(contentsOf: optionFields)
-                        props.append(Prop(.chartOptions, try propValue(.record(merged), scope)))
+                        props.append(Prop(.value, try propValue(e, scope)))
                     }
-                } else if !optionFields.isEmpty {
-                    props.append(Prop(.chartOptions, try propValue(.record(optionFields), scope)))
                 }
             }
-            var buttonExclusive = false
-            if kind == .button, let idx = plain.firstIndex(where: { $0.label == "exclusive" }) {
-                guard case let .expr(e) = plain[idx].value, case let .bool(b)? = try constant(e, scope) else {
-                    throw error("exclusive: must be a constant Bool", plain[idx].loc ?? loc)
+        case .zstack:
+            if name == "Physics" {
+                var fields: [(String, ExprAST)] = []
+                var aligned = false
+                for a in args {
+                    let loc = a.loc ?? loc
+                    guard case let .expr(e) = a.value, let label = a.label else { throw error("Physics takes labelled values (\(Codegen.physicsLabels.sorted().joined(separator: ", ")))", loc) }
+                    if label == "alignment" { aligned = true; props.append(Prop(.align, try propValue(e, scope))); continue }
+                    guard Codegen.physicsLabels.contains(label) else { throw error("unknown Physics argument \(label) (\(Codegen.physicsLabels.sorted().joined(separator: ", ")))", loc) }
+                    if label == "fields" { try validateFields(e, loc) }
+                    if label == "camera" { try validateCamera2D(e, loc) }
+                    fields.append((label, e))
                 }
-                buttonExclusive = b
-                plain.remove(at: idx)
+                plain = []
+                props.append(Prop(.physics, try propValue(.record(fields), scope)))
+                if !aligned { props.append(Prop(.align, .constant("topLeading"))) }
             }
-            if collectsWarnings, plain.count > 1, kind != .button, kind != .toggle, let extra = plain.filter(\.isUnlabelledValue).dropFirst().first {
-                reportLostInput("\(name) takes one argument without a label, so this one replaces the one before it" + (kind == .text ? ". Join the parts in one string: Text(\"\\(name): \\(value)\")" : ""), at: extra.loc ?? loc, scope: scope)
-            }
-            props.reserveCapacity(props.count + plain.count + modifiers.count)
-            for (i, a) in plain.enumerated() {
-                try positional(kind: kind, index: i, arg: a, props: &props, children: &childIdx, scope: scope, loc: a.loc ?? loc, exclusive: buttonExclusive)
-            }
-            if let t = trailing { props.append(Prop(.onTap, .action(try action(t, scope, exclusive: buttonExclusive)))) }
-            if kind == .text, let c = children {
-                props.append(Prop(.spans, try propValue(try spans(c), scope)))
-            } else if let c = children {
-                let was = in3D, hadPanels = panel3D
-                in3D = metal3D
-                panel3D = false
-                defer { in3D = was; panel3D = hadPanels || panel3D }
-                let children = try views(c, scope)
-                if childIdx.isEmpty {
-                    childIdx = children
-                } else {
-                    childIdx += children
-                }
-                if metal3D && panel3D { props.append(Prop(.panel3d, .constant(.bool(true)))) }
-            }
-            let split = modifiers.firstIndex { $0.views != nil } ?? modifiers.count
-            if collectsWarnings { lintFramePadding(modifiers[..<split]) }
-            let titledButton = kind == .button && plain.contains(where: { $0.label == nil })
-            if titledButton {
-                for m in Codegen.titledButtonStyle(modifiers[..<split], loc) { try modifier(m, props: &props, scope: scope) }
-                if collectsWarnings { lintTitledButtonInk(modifiers[..<split], loc: loc, scope: scope) }
-            }
-            for m in modifiers[..<split] { try modifier(m, props: &props, scope: scope) }
-            if collectsWarnings {
-                lintTextTransition(modifiers[..<split], kind: kind, view: name, titledButton: titledButton, scope: scope)
-            }
-            let checked = try Codegen.checkedProps(props, for: kind, at: loc)
-            var index = add(Node(kind: kind, props: checked, children: childIdx))
-            recorder.nodeSites.append((index, self.site(loc, module: scope.module)))
-            if let site = site { sourceMap?[index] = site }
-            if lintsUnscrolledLists, kind == .list {
-                let importedFile = scope.module == 0 ? nil : modules?.sources[scope.module]
-                if loc.offset < LoomCompiler.preludeBase || importedFile != nil {
-                    var warning = error("This List doesn't scroll by itself, so rows past the visible area are cut off. Put it in a scroll view with a height: ScrollView { List { … } }.grow() (loom docs lists).", loc)
-                    warning.file = importedFile
-                    unscrolledLists[index] = warning
-                }
-            }
-            if split < modifiers.count { index = try masked(index, Array(modifiers[split...]), scope: scope) }
-            return [index]
+        case .glassWave:
+            let fields = try glassWaveFields(args, loc)
+            if let level = fields.first(where: { $0.0 == "level" }) { props.append(Prop(.value, try propValue(level.1, scope))) }
+            props.append(Prop(.glassWave, try propValue(.record(fields.filter { $0.0 != "level" }), scope)))
+            plain = []
+        default:
+            break
         }
+        let metal3D = kind == .scene3D && Codegen.isScene3D(args)
+        if metal3D {
+            props.append(try scene3DProps(args, scope: scope, loc: loc))
+            plain = []
+        } else if kind == .particles || kind == .scene3D {
+            if collectsWarnings, kind == .scene3D { reportUnknownOptions(args, of: name, known: Codegen.scene3DLabels.union(["perspective"]), docs: name, loc: loc, scope: scope) }
+            var fields: [(String, ExprAST)] = []
+            plain = []
+            for a in args {
+                if case let .expr(e) = a.value, a.label != nil || kind == .scene3D {
+                    fields.append((a.label ?? "perspective", e))
+                } else {
+                    plain.append(a)
+                }
+            }
+            if !fields.isEmpty { props.append(Prop(kind == .particles ? .particles : .transform, try propValue(.record(fields), scope))) }
+        } else if kind == .chart || kind == .chartPreview || kind == .chartLegend {
+            var optionFields: [(String, ExprAST)] = []
+            var explicitOptions: ExprAST? = nil
+            plain = []
+            for (i, a) in args.enumerated() {
+                let loc = a.loc ?? loc
+                if case let .action(stmts) = a.value {
+                    guard let key = Codegen.argumentActionKey(a.label) else { throw error(Codegen.unknownActionArgument(a.label ?? ""), loc) }
+                    props.append(Prop(key, .action(try action(stmts, actionScope(key, scope)))))
+                    continue
+                }
+                guard case let .expr(e) = a.value else { continue }
+                switch a.label {
+                case "type":
+                    props.append(Prop(.chartType, try propValue(e, scope)))
+                case "series":
+                    props.append(Prop(.series, try propValue(e, scope)))
+                case "x":
+                    props.append(Prop(.axisX, try propValue(e, scope)))
+                case "range":
+                    if Codegen.isBinding(e, scope, work) {
+                        props.append(Prop(.chartRange, try bindingSlot(e, loc, scope)))
+                    } else {
+                        props.append(Prop(.chartRange, try propValue(e, scope)))
+                    }
+                case "visible":
+                    if Codegen.isBinding(e, scope, work) {
+                        props.append(Prop(.chartVisible, try bindingSlot(e, loc, scope)))
+                    } else {
+                        props.append(Prop(.chartVisible, try propValue(e, scope)))
+                    }
+                case "options":
+                    explicitOptions = e
+                case let label? where Codegen.chartOptionLabels.contains(label):
+                    optionFields.append((label, e))
+                case nil where i == 0 && kind == .chartLegend:
+                    props.append(Prop(.series, try propValue(e, scope)))
+                case nil where i == 0:
+                    props.append(Prop(.chartType, try propValue(e, scope)))
+                default:
+                    plain.append(a)
+                }
+            }
+            if let base = explicitOptions {
+                if optionFields.isEmpty {
+                    props.append(Prop(.chartOptions, try propValue(base, scope)))
+                } else {
+                    var merged: [(String, ExprAST)] = [("_base", base)]
+                    merged.append(contentsOf: optionFields)
+                    props.append(Prop(.chartOptions, try propValue(.record(merged), scope)))
+                }
+            } else if !optionFields.isEmpty {
+                props.append(Prop(.chartOptions, try propValue(.record(optionFields), scope)))
+            }
+        }
+        var buttonExclusive = false
+        if kind == .button, let idx = plain.firstIndex(where: { $0.label == "exclusive" }) {
+            guard case let .expr(e) = plain[idx].value, case let .bool(b)? = try constant(e, scope) else {
+                throw error("exclusive: must be a constant Bool", plain[idx].loc ?? loc)
+            }
+            buttonExclusive = b
+            plain.remove(at: idx)
+        }
+        if collectsWarnings, plain.count > 1, kind != .button, kind != .toggle, let extra = plain.filter(\.isUnlabelledValue).dropFirst().first {
+            reportLostInput("\(name) takes one argument without a label, so this one replaces the one before it" + (kind == .text ? ". Join the parts in one string: Text(\"\\(name): \\(value)\")" : ""), at: extra.loc ?? loc, scope: scope)
+        }
+        props.reserveCapacity(props.count + plain.count + modifiers.count)
+        for (i, a) in plain.enumerated() {
+            try positional(kind: kind, index: i, arg: a, props: &props, children: &childIdx, scope: scope, loc: a.loc ?? loc, exclusive: buttonExclusive)
+        }
+        if let t = trailing { props.append(Prop(.onTap, .action(try action(t, scope, exclusive: buttonExclusive)))) }
+        return NativeView(name: name, loc: loc, kind: kind, props: props, children: childIdx, plain: plain, modifiers: modifiers, isMetal3D: metal3D)
+    }
+
+    private mutating func nativeNode(_ view: inout NativeView, _ split: Int, _ scope: Scope, _ site: Int?) throws -> Int32 {
+        let kind = view.kind, loc = view.loc, modifiers = view.modifiers[..<split]
+        if collectsWarnings { lintFramePadding(modifiers) }
+        let titledButton = kind == .button && view.plain.contains(where: { $0.label == nil })
+        if titledButton {
+            for m in Codegen.titledButtonStyle(modifiers, loc) { try modifier(m, props: &view.props, scope: scope) }
+            if collectsWarnings { lintTitledButtonInk(modifiers, loc: loc, scope: scope) }
+        }
+        for m in modifiers { try modifier(m, props: &view.props, scope: scope) }
+        if collectsWarnings {
+            lintTextTransition(modifiers, kind: kind, view: view.name, titledButton: titledButton, scope: scope)
+        }
+        let checked = try Codegen.checkedProps(view.props, for: kind, at: loc)
+        let index = add(Node(kind: kind, props: checked, children: view.children))
+        recorder.nodeSites.append((index, self.site(loc, module: scope.module)))
+        if let site = site { sourceMap?[index] = site }
+        if lintsUnscrolledLists, kind == .list {
+            let importedFile = scope.module == 0 ? nil : modules?.sources[scope.module]
+            if loc.offset < LoomCompiler.preludeBase || importedFile != nil {
+                var warning = error("This List doesn't scroll by itself, so rows past the visible area are cut off. Put it in a scroll view with a height: ScrollView { List { … } }.grow() (loom docs lists).", loc)
+                warning.file = importedFile
+                unscrolledLists[index] = warning
+            }
+        }
+        return index
     }
 
     func spans(_ children: [ViewAST]) throws -> ExprAST {
@@ -1608,10 +1655,22 @@ struct Codegen {
     }
 
     mutating func expand(_ comp: ComponentAST, args: [Arg], children: [ViewAST]?, modifiers: [Modifier], scope: Scope, loc: Location, module: Int) throws -> [Int32] {
-        guard expansionDepth < 32 else { throw error("component \(comp.name) expands too deeply", loc) }
-        try countExpansion("component \(comp.name)", loc)
+        try enterExpansion(of: comp, loc)
         expansionDepth += 1
         defer { expansionDepth -= 1 }
+        let inner = try componentScope(comp, args: args, children: children, scope: scope, loc: loc, module: module), out = try componentViews(comp, inner)
+        try checkSlots(of: comp, inner, scope, loc)
+        guard !modifiers.isEmpty else { return out }
+        let split = modifiers.firstIndex { $0.views != nil } ?? modifiers.count, index = try modified(out, comp, modifiers[..<split], scope, loc)
+        return [split < modifiers.count ? try masked(index, Array(modifiers[split...]), scope: scope) : index]
+    }
+
+    private mutating func enterExpansion(of comp: ComponentAST, _ loc: Location) throws {
+        guard expansionDepth < 32 else { throw error("component \(comp.name) expands too deeply", loc) }
+        try countExpansion("component \(comp.name)", loc)
+    }
+
+    private mutating func componentScope(_ comp: ComponentAST, args: [Arg], children: [ViewAST]?, scope: Scope, loc: Location, module: Int) throws -> Scope {
         let inner = Scope(parent: nil, module: module, inComponent: true)
         inner.localCount = scope.localCount
         inner.componentCall = (comp.name, loc, scope.module)
@@ -1659,53 +1718,53 @@ struct Codegen {
         if module == 0 { inner.caller = scope }
         guard positionalIndex == positional.count else { throw error("too many arguments for \(comp.name)", positional[positionalIndex].loc ?? loc) }
         if let children { inner.componentSlots = try ComponentSlots(children, scope: scope, loc: loc, work: work) }
-        var out = try componentViews(comp, inner)
+        return inner
+    }
+
+    private mutating func checkSlots(of comp: ComponentAST, _ inner: Scope, _ scope: Scope, _ loc: Location) throws {
         if let slots = inner.componentSlots, let name = slots.unused.sorted().first(where: { unrolling == 0 || !Codegen.declaresSlot($0, in: comp.body, work) }) {
             throw error("unknown slot \(name) for \(comp.name)", slots.bindings[name]?.loc ?? loc)
         }
         if inner.componentSlots?.losesContent == true, !Codegen.declaresSlot("content", in: comp.body, work) {
             reportLostInput("\(comp.name) has no `content`, so the views in this { … } are never shown. Write content in \(comp.name) where they belong, or fill one of its slots with slot name { … }", at: loc, scope: scope)
         }
-        if !modifiers.isEmpty {
-            if out.count != 1 {
-                out = [add(Node(kind: .vstack, children: out))]
-            }
-            let split = modifiers.firstIndex { $0.views != nil } ?? modifiers.count
-            let targetLocals = modifierTargetLocals(out[0], callerLocals: scope.localCount)
-            let target = modifierTarget(out[0])
-            var node = nodes[Int(target)]
-            if collectsWarnings { lintFramePadding(modifiers[..<split]) }
-            var added: [(String, [Prop])] = []
-            let modifierScope = targetLocals > scope.localCount ? Scope(parent: scope) : scope
-            if modifierScope !== scope { modifierScope.localCount = targetLocals }
-            let field = onlyField(below: target, locals: targetLocals, modifiers: modifiers[..<split])
-            var fieldNode = field.map { nodes[Int($0.index)] }
-            let fieldScope = field.map { found -> Scope in
-                guard found.locals > scope.localCount else { return scope }
-                let inner = Scope(parent: scope)
-                inner.localCount = found.locals
-                return inner
-            }
-            for m in modifiers[..<split] {
-                if var routed = fieldNode, let fieldScope, m.name == "id" || Codegen.isFieldEvent(m) {
-                    try modifier(m, props: &routed.props, scope: fieldScope)
-                    fieldNode = routed
-                    continue
-                }
-                let before = node.props.count
-                try modifier(m, props: &node.props, scope: modifierScope)
-                if collectsWarnings && node.kind.isTransparent { added.append((m.name, Array(node.props[before...]))) }
-            }
-            if !added.isEmpty { lintTransparentModifiers(added, all: node.props, component: comp.name, kind: node.kind, scope: scope, loc: loc) }
-            node.props = try Codegen.checkedProps(node.props, for: node.kind, at: loc)
-            replaceNode(target, with: node)
-            if let field, var routed = fieldNode {
-                routed.props = try Codegen.checkedProps(routed.props, for: routed.kind, at: loc)
-                replaceNode(field.index, with: routed)
-            }
-            if split < modifiers.count { out = [try masked(out[0], Array(modifiers[split...]), scope: scope)] }
+    }
+
+    private mutating func modified(_ views: [Int32], _ comp: ComponentAST, _ modifiers: ArraySlice<Modifier>, _ scope: Scope, _ loc: Location) throws -> Int32 {
+        let index = views.count == 1 ? views[0] : add(Node(kind: .vstack, children: views))
+        let targetLocals = modifierTargetLocals(index, callerLocals: scope.localCount)
+        let target = modifierTarget(index)
+        var node = nodes[Int(target)]
+        if collectsWarnings { lintFramePadding(modifiers) }
+        var added: [(String, [Prop])] = []
+        let modifierScope = targetLocals > scope.localCount ? Scope(parent: scope) : scope
+        if modifierScope !== scope { modifierScope.localCount = targetLocals }
+        let field = onlyField(below: target, locals: targetLocals, modifiers: modifiers)
+        var fieldNode = field.map { nodes[Int($0.index)] }
+        let fieldScope = field.map { found -> Scope in
+            guard found.locals > scope.localCount else { return scope }
+            let inner = Scope(parent: scope)
+            inner.localCount = found.locals
+            return inner
         }
-        return out
+        for m in modifiers {
+            if var routed = fieldNode, let fieldScope, m.name == "id" || Codegen.isFieldEvent(m) {
+                try modifier(m, props: &routed.props, scope: fieldScope)
+                fieldNode = routed
+                continue
+            }
+            let before = node.props.count
+            try modifier(m, props: &node.props, scope: modifierScope)
+            if collectsWarnings && node.kind.isTransparent { added.append((m.name, Array(node.props[before...]))) }
+        }
+        if !added.isEmpty { lintTransparentModifiers(added, all: node.props, component: comp.name, kind: node.kind, scope: scope, loc: loc) }
+        node.props = try Codegen.checkedProps(node.props, for: node.kind, at: loc)
+        replaceNode(target, with: node)
+        if let field, var routed = fieldNode {
+            routed.props = try Codegen.checkedProps(routed.props, for: routed.kind, at: loc)
+            replaceNode(field.index, with: routed)
+        }
+        return index
     }
 
     mutating func masked(_ index: Int32, _ modifiers: [Modifier], scope: Scope) throws -> Int32 {
@@ -3768,83 +3827,87 @@ struct Codegen {
         for s in stmts {
             try checkStateMutation(s, scope: scope)
             switch s {
-            case let .local(name, e, mutable, l, declaredType):
-                let declaredType = linkedType(declaredType, scope)
-                if let declaredType {
-                    try validateType(declaredType, l)
-                    try requireType(e, declaredType, scope: scope, loc: l)
-                }
-                if let target = Self.closure(e, in: scope) {
-                    guard !mutable else { throw error("a closure needs an immutable let binding", l) }
-                    let inner = Scope(parent: scope)
-                    inner.params[name] = (target.expression, target.scope)
-                    inner.lets.insert(name)
-                    scope = inner
-                    continue
-                }
-                guard scope.localCount < Self.maxLocals else { throw error("more than \(Self.maxLocals) locals in scope", l) }
-                ops.append(.bind(expr: try exprRef(e, scope)))
-                let inner = Scope(parent: scope)
-                inner.bindLocal(name, mutable: mutable, isLet: !mutable && l.line > 0)
-                if let declaredType { inner.localTypes[name] = declaredType }
-                else if checksTypes { inner.localTypes[name] = inferredLocalType(e, mutable: mutable, scope) }
-                scope = inner
-            case let .assign(name, e, l):
-                if let local = scope.lookupMutable(name) {
-                    ops.append(.setLocal(index: local, expr: try exprRef(e, scope)))
-                } else if scope.lookupLocal(name) != nil && slots[name] == nil {
-                    throw error("\(name) is a let; declare it with var to change it", l)
-                } else {
-                    ops.append(.set(slot: try slot(name, l, scope: scope), expr: try exprRef(e, scope)))
-                }
-            case let .compound(name, op, e, l):
-                if let local = scope.lookupMutable(name) {
-                    ops.append(.setLocal(index: local, expr: try exprRef(.binary(op, .ident(name, l), e), scope)))
-                } else if scope.lookupLocal(name) != nil && slots[name] == nil {
-                    throw error("\(name) is a let; declare it with var to change it", l)
-                } else {
-                    ops.append(.set(slot: try slot(name, l, scope: scope), expr: try exprRef(.binary(op, .ident(name, l), e), scope)))
-                }
-            case let .toggle(name, l):
-                ops.append(.toggle(slot: try changedSlot(name, l, scope: scope)))
-            case let .append(name, e, l):
-                ops.append(.append(slot: try changedSlot(name, l, scope: scope), expr: try exprRef(e, scope)))
-            case let .remove(name, e, l): ops.append(.remove(slot: try changedSlot(name, l, scope: scope), index: try exprRef(e, scope)))
-            case let .setIndex(name, i, e, l):
-                ops.append(.setIndex(slot: try changedSlot(name, l, scope: scope), index: try exprRef(i, scope), expr: try exprRef(e, scope)))
-            case let .setField(name, i, f, e, l):
-                ops.append(.setField(slot: try changedSlot(name, l, scope: scope), index: try fieldIndexRef(i, scope), field: f, expr: try exprRef(e, scope)))
-            case let .emit(name, args): ops.append(.emit(name: name, args: try exprRefs(args, scope)))
             case let .timer(kind, key, delay, binding, body, loc):
                 ops.append(try timerOperation(kind, key: key, delay: delay, binding: binding, body: body, scope: &scope, loc: loc))
-            case let .cancelTimer(name, loc):
-                ops.append(.cancelTimer(expr: try exprRef(.ident(name, loc), scope)))
             case let .animate(d, inner): ops.append(.animate(duration: Int32(max(0, min(60_000, d * 1000))), ops: try actionOps(inner, scope)))
-            case let .ifElse(c, t, o):
-                if let folded = try foldedBranch(c, t, o, scope) {
-                    let branch = try actionOps(folded, scope)
-                    let declaresLocals = branch.contains {
-                        switch $0 {
-                        case .bind, .timer(_, _, _, .bind, _): true
-                        default: false
-                        }
-                    }
-                    if declaresLocals {
-                        ops.append(.ifElse(cond: try exprRef(.literal(.bool(true)), scope), then: branch, otherwise: []))
-                    } else {
-                        ops += branch
-                    }
-                } else {
-                    ops.append(.ifElse(cond: try exprRef(c, scope), then: try actionOps(t, scope), otherwise: try actionOps(o, scope)))
-                }
-            case let .host(name, args, l):
-                let index = try hostFunction(name, args.count, kind: .action, l, module: scope.module)
-                ops.append(.host(function: index, args: try exprRefs(args, scope)))
-            case .awaitStmt, .forEach, .tryCatch, .callAction, .returnStmt:
-                break
+            case let .ifElse(c, t, o): ops += try branchOps(c, t, o, scope)
+            default: try addOps(of: s, to: &ops, &scope)
             }
         }
         return ops
+    }
+
+    private mutating func branchOps(_ c: ExprAST, _ t: [StmtAST], _ o: [StmtAST], _ scope: Scope) throws -> [ActionOp] {
+        guard let folded = try foldedBranch(c, t, o, scope) else {
+            return [.ifElse(cond: try exprRef(c, scope), then: try actionOps(t, scope), otherwise: try actionOps(o, scope))]
+        }
+        let branch = try actionOps(folded, scope)
+        let declaresLocals = branch.contains {
+            switch $0 {
+            case .bind, .timer(_, _, _, .bind, _): true
+            default: false
+            }
+        }
+        return declaresLocals ? [.ifElse(cond: try exprRef(.literal(.bool(true)), scope), then: branch, otherwise: [])] : branch
+    }
+
+    private mutating func addOps(of s: StmtAST, to ops: inout [ActionOp], _ scope: inout Scope) throws {
+        switch s {
+        case let .local(name, e, mutable, l, declaredType):
+            let declaredType = linkedType(declaredType, scope)
+            if let declaredType {
+                try validateType(declaredType, l)
+                try requireType(e, declaredType, scope: scope, loc: l)
+            }
+            if let target = Self.closure(e, in: scope) {
+                guard !mutable else { throw error("a closure needs an immutable let binding", l) }
+                let inner = Scope(parent: scope)
+                inner.params[name] = (target.expression, target.scope)
+                inner.lets.insert(name)
+                scope = inner
+                return
+            }
+            guard scope.localCount < Self.maxLocals else { throw error("more than \(Self.maxLocals) locals in scope", l) }
+            ops.append(.bind(expr: try exprRef(e, scope)))
+            let inner = Scope(parent: scope)
+            inner.bindLocal(name, mutable: mutable, isLet: !mutable && l.line > 0)
+            if let declaredType { inner.localTypes[name] = declaredType }
+            else if checksTypes { inner.localTypes[name] = inferredLocalType(e, mutable: mutable, scope) }
+            scope = inner
+        case let .assign(name, e, l):
+            if let local = scope.lookupMutable(name) {
+                ops.append(.setLocal(index: local, expr: try exprRef(e, scope)))
+            } else if scope.lookupLocal(name) != nil && slots[name] == nil {
+                throw error("\(name) is a let; declare it with var to change it", l)
+            } else {
+                ops.append(.set(slot: try slot(name, l, scope: scope), expr: try exprRef(e, scope)))
+            }
+        case let .compound(name, op, e, l):
+            if let local = scope.lookupMutable(name) {
+                ops.append(.setLocal(index: local, expr: try exprRef(.binary(op, .ident(name, l), e), scope)))
+            } else if scope.lookupLocal(name) != nil && slots[name] == nil {
+                throw error("\(name) is a let; declare it with var to change it", l)
+            } else {
+                ops.append(.set(slot: try slot(name, l, scope: scope), expr: try exprRef(.binary(op, .ident(name, l), e), scope)))
+            }
+        case let .toggle(name, l):
+            ops.append(.toggle(slot: try changedSlot(name, l, scope: scope)))
+        case let .append(name, e, l):
+            ops.append(.append(slot: try changedSlot(name, l, scope: scope), expr: try exprRef(e, scope)))
+        case let .remove(name, e, l): ops.append(.remove(slot: try changedSlot(name, l, scope: scope), index: try exprRef(e, scope)))
+        case let .setIndex(name, i, e, l):
+            ops.append(.setIndex(slot: try changedSlot(name, l, scope: scope), index: try exprRef(i, scope), expr: try exprRef(e, scope)))
+        case let .setField(name, i, f, e, l):
+            ops.append(.setField(slot: try changedSlot(name, l, scope: scope), index: try fieldIndexRef(i, scope), field: f, expr: try exprRef(e, scope)))
+        case let .emit(name, args): ops.append(.emit(name: name, args: try exprRefs(args, scope)))
+        case let .cancelTimer(name, loc):
+            ops.append(.cancelTimer(expr: try exprRef(.ident(name, loc), scope)))
+        case let .host(name, args, l):
+            let index = try hostFunction(name, args.count, kind: .action, l, module: scope.module)
+            ops.append(.host(function: index, args: try exprRefs(args, scope)))
+        case .timer, .animate, .ifElse, .awaitStmt, .forEach, .tryCatch, .callAction, .returnStmt:
+            break
+        }
     }
 }
 
