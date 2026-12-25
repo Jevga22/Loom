@@ -9,11 +9,8 @@ import XCTest
 
 final class WebPaneTests: XCTestCase {
     private final class Window: LoomViewWindow, PlatformWindow {
-        let canBecomeKey = true, isExposed = true
-        let visibleScreenFrame: CGRect? = nil, contentHost: PlatformHost? = nil, pointerLocation = CGPoint.zero
+        let isExposed = true, contentHost: PlatformHost? = nil, pointerLocation = CGPoint.zero
         func hasFocus(in _: PlatformHost) -> Bool { false }
-        func orderFrontRegardless() {}
-        func setCaptureExclusion(_: CGRect?) -> Bool { false }
         func convertToScreen(_ rect: CGRect) -> CGRect { rect }
         func convertFromScreen(_ rect: CGRect) -> CGRect { rect }
         func host(at _: CGPoint) -> PlatformHost? { nil }

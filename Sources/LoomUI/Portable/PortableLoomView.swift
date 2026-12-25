@@ -8,6 +8,7 @@ public protocol LoomViewSurface: AnyObject {
     var measuresText: Bool { get }
     var inputCaptureHint: String? { get set }
     var textFieldInset: CGFloat { get set }
+    var dragThreshold: CGFloat { get set }
     func wear(_ theme: LoomTheme)
     func report(to view: LoomRuntimeDelegate)
     func focusInput(_ element: Element) -> Bool
@@ -23,9 +24,11 @@ public protocol LoomViewSurface: AnyObject {
     func shownShaderFrames(of element: Element) -> Int
     func snapshot(scale: CGFloat) -> LoomPixelImage?
     func picture(of element: Element, scale: CGFloat) -> LoomPixelImage?
+    func tokenRect(_ element: Element, token id: Int64) -> CGRect?
+    func elementInspector(in bounds: CGRect, isInteractive: @escaping (Element) -> Bool) -> LoomElementInspector?
     func reveal(_ element: Element, animated: Bool) -> Bool
     func wantShake(_ id: String, silent: Bool)
-    func pointerMoved(_ event: LoomInputEvent?)
+    func deliver(_ event: LoomInputEvent, at point: CGPoint) -> Bool
     func secretField(_ name: String) -> LoomSecretField
     var secretTexts: [String: String] { get }
     func setSecretText(_ text: String?, for name: String)
@@ -41,6 +44,7 @@ public protocol LoomViewSurface: AnyObject {
     func stopGlide(of element: Element)
     func skipNextAppearances()
     func textLink(at point: CGPoint) -> (element: Element, target: String)?
+    func segmentFrames(of element: Element) -> [CGRect]
     func pinRows(of source: LoomViewSurface?)
     func holdRowPins()
     func releaseRowPins(duration: Double, timing: LoomTiming)
@@ -58,6 +62,10 @@ public protocol LoomViewSurface: AnyObject {
     var keepsFocus: ((CGPoint) -> Bool)? { get set }
     var pointerCursor: ((CGPoint) -> String?)? { get set }
     func isLifted(_ element: Element) -> Bool
+    func textMeasurer(_ theme: LoomTheme) -> TextMeasurer?
+    func placedText(_ element: Element, revealed: Bool, by measurer: TextMeasurer) -> LoomShownText?
+    func revealsText(of element: Element) -> Bool
+    func highlight(_ highlights: [LoomTextHighlight])
 }
 
 public struct LoomSurfaceSwipe {
@@ -107,17 +115,28 @@ public extension LoomViewSurface {
         get { 8 }
         set {}
     }
+    var dragThreshold: CGFloat {
+        get { LoomPressTravel.dragThreshold }
+        set {}
+    }
     func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool { false }
     func magnify(_ event: LoomInputEvent, at point: CGPoint) -> Bool { false }
     func shownShaderFrames(of element: Element) -> Int { 0 }
     func snapshot(scale: CGFloat) -> LoomPixelImage? { nil }
     func picture(of element: Element, scale: CGFloat) -> LoomPixelImage? { nil }
+    func tokenRect(_ element: Element, token id: Int64) -> CGRect? { nil }
+    func elementInspector(in bounds: CGRect, isInteractive: @escaping (Element) -> Bool) -> LoomElementInspector? { nil }
     func reveal(_ element: Element, animated: Bool) -> Bool { false }
     func wantShake(_ id: String, silent: Bool) {}
-    func pointerMoved(_ event: LoomInputEvent?) {}
+    func deliver(_ event: LoomInputEvent, at point: CGPoint) -> Bool { event.eventKind == .scroll && scroll(event, at: point) }
     func secretField(_ name: String) -> LoomSecretField { LoomSecretField() }
+    func textMeasurer(_ theme: LoomTheme) -> TextMeasurer? { nil }
+    func placedText(_ element: Element, revealed: Bool, by measurer: TextMeasurer) -> LoomShownText? { nil }
+    func revealsText(of element: Element) -> Bool { false }
+    func highlight(_ highlights: [LoomTextHighlight]) {}
     var secretTexts: [String: String] { [:] }
     func setSecretText(_ text: String?, for name: String) {}
+    func segmentFrames(of element: Element) -> [CGRect] { [] }
     func report(to view: LoomRuntimeDelegate) { session.runtime.delegate = view }
     var holdsSwipedRow: Bool { false }
     var isReordering: Bool { false }
@@ -233,6 +252,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public static var releasePointerLocks: () -> Void = {}
     private static var waiting: [Waiting] = []
 
+    private var contextEnvironment: ContextEnvironment
     public private(set) var surface: LoomViewSurface
     public var trust: LoomTrust
     public private(set) var context: LoomUIContext
@@ -246,6 +266,8 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         }
     }
     public var media: LoomNativeControlFactory? { didSet { rebuildSlots() } }
+    public var childDocuments: [String: LoomChildDocument] = [:] { didSet { childDocumentsChanged(from: oldValue) } }
+    var pendingChildViews = LoomPendingChildren<LoomChildDocumentControl>()
     public var backgroundToken = "background" { didSet { if backgroundToken != oldValue { LoomHostMotion.requestFrame() } } }
     public var acceptsFocus = true
     public var passesThroughUnpainted = false
@@ -254,8 +276,8 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public var onHostLayout: (() -> Void)?
     public var onWindowChange: ((LoomWindowChange) -> Void)?
     public var hostHitTest: ((CGPoint, () -> LoomHostView?) -> LoomHostView?)?
-    public var hostedLayers: LoomHostedLayerFactory? { didSet { rebuildHostedLayers() } }
-    public var hostedLayerFilter: LoomHostedLayerFilter?
+    public var hostedLayers: LoomHostedLayerFactory? { didSet { unmountHostedLayers(); mountMedia() } }
+    public var hostedLayerFilter: LoomHostedLayerFilter? { didSet { if hostedLayers != nil { mountMedia() } } }
     public var playsHostedLayers = true { didSet { if playsHostedLayers != oldValue { syncHostedPlayback() } } }
     var mountedLayers: [LoomMountedLayer] = []
     weak var documentLayer: SimpleLayer?
@@ -278,12 +300,21 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public private(set) var metrics = LoomMetrics()
     public var onGlidePath: ((Element) -> Void)?
     public var nativeParagraphText: LoomCoreTextBackend.Label?
-    public var renderMargins: (create: CGFloat, keep: CGFloat) = (0, 0)
+    private var margins: (create: CGFloat, keep: CGFloat) = (200, 520)
+    public var renderMargins: (create: CGFloat, keep: CGFloat) {
+        get { margins }
+        set { margins = (newValue.create, max(newValue.create, newValue.keep)) }
+    }
+    public var prewarmsListText = true
+    public var shapesOffMain = true
+    public var coalescesListScrollUpdates = true
+    var hostRules = LoomView.defaultHostRules { didSet { surface.session.hostRules = hostRules } }
     weak var scrollContentHost: LoomHostView?
     var viewportFollowers = LoomWeakSet<LoomHostView>()
     var viewportSlide: (end: Double, timing: LoomTiming)?
-    public var needsLayout = false { didSet { if needsLayout { enqueue() } } }
-    public private(set) weak var activeElement: Element?
+    public override var needsLayout: Bool { didSet { if needsLayout { enqueue() } } }
+    var explicitLayoutDirection: LoomInterfaceDirection?
+    public internal(set) weak var activeElement: Element?
     public var onKeyboardFocus: ((Bool) -> Void)?
     public var onRevealChange: ((String?) -> Void)? { didSet { adoptSwipeHooks() } }
     public var makeRevealIcon: LoomRevealIconFactory? { didSet { adoptSwipeHooks() } }
@@ -295,7 +326,6 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public var accessibility = LoomHostAccessibility()
     public var accessibilityHitFallback: ((CGPoint) -> Any?)?
     public var usesAppKitAccessibility = false
-    public var pacesHostedStartsWhileScrolling = false
     public var companions: [ObjectIdentifier: AnyObject] = [:]
     public let contentLayer = LoomContentLayer()
     private struct Released { weak var element: Element? }
@@ -318,13 +348,15 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public var onHostPrimaryPointer: ((LoomInputEvent, CGPoint) -> Bool)?
     public var onHostSecondaryPointer: ((LoomInputEvent, CGPoint) -> Bool)?
     public var onHostScrollWheel: ((LoomInputEvent) -> Bool)?
-    public var onUnconsumedScrollWheel: ((LoomInputEvent) -> Bool)?
     public var onHostMagnify: ((LoomInputEvent) -> Bool)?
     public weak var documentTextInput: LoomDocumentTextInput?
+    public var firstMouse: ((LoomInputEvent?) -> Bool)?
     var interactionViews: [String: LoomHostView] = [:]
     var concealed: Set<String> = []
     var backingHides = LoomBackingHides()
     let scrolling = LoomViewScrolling()
+    let paging = LoomViewPaging()
+    let hostedPace = LoomHostedPace()
     var keyframeMirrors: [LoomKeyframeMirror] = []
     var plugins: [LoomViewPlugin] = []
     public static var buttonPointer = false
@@ -333,6 +365,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public static var allowsPressScaling = true
     public var scrollElasticity = LoomScrollElasticity.automatic
     public var shouldScroll: ((LoomInputEvent) -> Bool)?
+    public var onUnconsumedScrollWheel: ((LoomInputEvent) -> Bool)?
     public var onScroll: ((Element) -> Void)? { didSet { followScroll() } }
     private var scrollFollower: Int?
     private var scrollInsets: (top: CGFloat, bottom: CGFloat)?
@@ -348,6 +381,9 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public var horizontalScrollClaim: ((CGPoint) -> Bool)?
     public var pointerTrackingRects: [CGRect]?
     public var tracksPointerInActiveApp = false
+    public var tracksPointerDuringDrag = false
+    public var onHostPointerMove: ((CGPoint?) -> Void)? { didSet { LoomPointerTracking.follow(self) } }
+    var isPointerInside = false
     public var nativesFollowPaintOrder = false
     public var structuralAnimation = 0.0 { didSet { adoptHostSettings() } }
     public var mediaMeasure: LoomNativeControlMeasure? {
@@ -358,7 +394,12 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     }
     public var inputCaptureHint: String? { didSet { surface.inputCaptureHint = inputCaptureHint } }
     public var textFieldInset: CGFloat = 8 { didSet { surface.textFieldInset = textFieldInset } }
+    public var dragThreshold = LoomPressTravel.dragThreshold { didSet { surface.dragThreshold = dragThreshold } }
     public private(set) var playbackActive = true
+    var renderedTextState: LoomRenderedTextState?
+    var activeTextSearches = 0
+    var textVisibilityGeneration: UInt64 = 0
+    public var onRenderedTextInvalidated: (() -> Void)?
     var eventPassed = false
     var pendingReveal: LoomPendingReveal? { didSet { oldValue?.leave(for: pendingReveal) } }
     var pendingRevealScheduled = false
@@ -372,7 +413,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public private(set) var renderPasses = 0
     private var queued = false
 
-    public init(document: Document, context: LoomUIContext, initialState: [String: Value] = [:], frame: CGRect = .zero, images: LoomImageSource? = nil,
+    public init(document: Document, context: LoomUIContext, environment: LoomEnvironment? = nil, initialState: [String: Value] = [:], frame: CGRect = .zero, images: LoomImageSource? = nil,
                 models: LoomModelAssetSource? = nil, media: LoomNativeControlFactory? = nil, layers: LoomHostedLayerFactory? = nil, trust: LoomTrust = .untrusted,
                 startsSources: Bool = true, rendersInitially: Bool = true, hostTextRegistry: LoomHostText? = nil) {
         self.context = context
@@ -382,7 +423,9 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         self.hostTextRegistry = hostTextRegistry
         self.media = media
         hostedLayers = layers
-        surface = Self.surface(for: document, context: context, state: initialState, trust: trust)
+        contextEnvironment = (environment as? ContextEnvironment) ?? ContextEnvironment(context)
+        contextEnvironment.theme = context.theme
+        surface = Self.surface(environment: environment ?? contextEnvironment, for: document, context: context, state: initialState, trust: trust)
         super.init(frame: frame)
         autoresizesSubviews = true
         attachPlugins()
@@ -393,10 +436,10 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         if rendersInitially { updateNow() }
     }
 
-    public convenience init(document: Document, theme: LoomTheme = .light, initialState: [String: Value] = [:], frame: CGRect = .zero, images: LoomImageSource? = nil,
+    public convenience init(document: Document, theme: LoomTheme = .light, environment: LoomEnvironment? = nil, initialState: [String: Value] = [:], frame: CGRect = .zero, images: LoomImageSource? = nil,
                             models: LoomModelAssetSource? = nil, media: LoomNativeControlFactory? = nil, layers: LoomHostedLayerFactory? = nil, trust: LoomTrust = .untrusted,
                             startsSources: Bool = true, rendersInitially: Bool = true, hostTextRegistry: LoomHostText? = nil) {
-        self.init(document: document, context: LoomUIContext(theme: theme, localize: { $0 }), initialState: initialState, frame: frame, images: images, models: models,
+        self.init(document: document, context: LoomUIContext(theme: theme, localize: { $0 }), environment: environment, initialState: initialState, frame: frame, images: images, models: models,
                   media: media, layers: layers, trust: trust, startsSources: startsSources, rendersInitially: rendersInitially, hostTextRegistry: hostTextRegistry)
     }
 
@@ -428,8 +471,8 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public override func viewDidHide() { onHostHide?() }
     public override func viewDidUnhide() { onHostUnhide?() }
 
-    private static func surface(for document: Document, context: LoomUIContext, state: [String: Value], trust: LoomTrust) -> LoomViewSurface {
-        let request = LoomViewSurfaceRequest(document: document, context: context, state: state, trust: trust, environment: context.makeEnvironment())
+    private static func surface(environment: LoomEnvironment, for document: Document, context: LoomUIContext, state: [String: Value], trust: LoomTrust) -> LoomViewSurface {
+        let request = LoomViewSurfaceRequest(document: document, context: context, state: state, trust: trust, environment: environment)
         return makeSurface.flatMap { $0(request) } ?? LoomPlainSurface(request)
     }
 
@@ -449,6 +492,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     private func applyTheme(previous: LoomTheme) {
         surface.wear(theme)
+        dropRenderedText()
         syncThemeSources(themeChanged: previous.identity != theme.identity || previous.isDark != theme.isDark)
         LoomHostMotion.requestFrame()
         if committed { updateNow() }
@@ -473,7 +517,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     }
 
     public override func scrollWheel(with event: LoomInputEvent) {
-        if !surface.scroll(event, at: convert(event.locationInWindow, from: nil)), onUnconsumedScrollWheel?(event) != true { super.scrollWheel(with: event) }
+        if !takesHostEvent(event), !takesUnconsumedWheel(event) { super.scrollWheel(with: event) }
     }
 
     public override func magnify(with event: LoomInputEvent) {
@@ -512,17 +556,24 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         applyScrollInsets()
         rebaseHeldRows()
         let started = LoomHostClock.now, measured = layoutEngine.measureCount
+        surface.session.hostRules = hostRules
         _ = surface.session.layout(in: frame.size)
+        let flushed = surface.session.lastUpdate
         if placeHeldRows() { _ = surface.session.layout(in: frame.size) }
         scrolling.held.removeAll(where: \.once)
         insetScrollers()
-        metrics.lastLayout = (LoomHostClock.now - started) * 1000
+        let laidOut = LoomHostClock.now
+        metrics.lastFlush = (flushed - started) * 1000
+        metrics.lastLayout = (laidOut - flushed) * 1000
+        metrics.elements = runtime.liveElements
         metrics.measures = layoutEngine.measureCount - measured
         committed = true
-        mountSlots()
-        mountHostedLayers()
+        mountMedia()
         for id in concealed { element(id: id).map { surface.conceal($0, true) } }
         syncKeyframeMirrors()
+        metrics.lastRender = (LoomHostClock.now - laidOut) * 1000
+        metrics.liveLayers = mountedLayers.count
+        dropRenderedText()
         isUpdating = false
         renderPasses += 1
         LoomHostMotion.requestFrame()
@@ -592,10 +643,13 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         let previous = theme
         self.context = context
         guard next != runtime.document else {
-            (runtime.environment as? ContextEnvironment)?.theme = context.theme
+            contextEnvironment.refresh(context)
+            runtime.refreshEnvironment()
+            runtime.invalidateAllLayout()
             applyTheme(previous: previous)
             return
         }
+        let margin = surface.session.lazyMargin
         let retired = runtime, secrets = retired.secretSlotNames
         var state: [String: Value] = [:]
         for slot in retired.document.state where !secrets.contains(slot.name) { state[slot.name] = retired.value(of: slot.name) }
@@ -606,19 +660,24 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         #if os(Linux) || os(Windows)
         (surface as? LoomDesktopGlassPressSurface)?.cancelExternalGlassPresses()
         #endif
-        surface = Self.surface(for: next, context: context, state: state, trust: trust)
+        contextEnvironment = ContextEnvironment(context)
+        surface = Self.surface(environment: contextEnvironment, for: next, context: context, state: state, trust: trust)
         surface.report(to: self)
         for (name, text) in secretTexts { surface.setSecretText(text, for: name) }
         retired.replacement = runtime
+        dropRenderedText()
+        if surface.session.lazyMargin == nil { surface.session.lazyMargin = margin }
         dropScrolling()
+        endPaging()
         adoptHostSettings()
         surface.inputCaptureHint = inputCaptureHint
         surface.textFieldInset = textFieldInset
         surface.allowsSwipe = swipe
+        surface.dragThreshold = dragThreshold
         adoptSwipeHooks()
         attachPlugins()
         rebuildSlots()
-        rebuildHostedLayers()
+        unmountHostedLayers()
         if playbackActive { runtime.activateSources() }
         if committed { updateNow() }
     }
@@ -653,6 +712,11 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     private func followScroll() {
         scrollFollower.map(removeScrollObserver)
         scrollFollower = onScroll == nil ? nil : addScrollObserver { [weak self] in self?.onScroll?($0) }
+    }
+
+    public var lazyMargin: CGFloat {
+        get { surface.session.lazyMargin ?? LoomLayoutSession.standardLazyMargin }
+        set { surface.session.lazyMargin = newValue }
     }
 
     public func setScrollInsets(top: CGFloat, bottom: CGFloat) {
@@ -707,10 +771,17 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     }
 
     private func rebuildSlots() {
+        makeSlots()
+        mountMedia()
+    }
+
+    private func makeSlots() {
         slots = nil
         mounted = []
-        guard let media else { return }
-        slots = LoomNativeSlotRegistry(host: self, factory: media, attach: { parent, child in
+        guard media != nil || !childDocuments.isEmpty else { return }
+        slots = LoomNativeSlotRegistry(host: self, factory: { [weak self] element, changed in
+            self?.makeChildDocumentControl(element) ?? self?.media?(element, changed)
+        }, attach: { parent, child in
             guard let parent = parent.hostView, let child = child.hostView else { return }
             parent.addSubview(child)
         }, onChange: { [weak self] element, value in
@@ -720,10 +791,6 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         slots?.onPlaybackEvent = { [weak self] element, event in
             guard let self, let action = element.style.onChange else { return }
             self.runtime.perform(action: action, on: element, arguments: [event])
-        }
-        if committed {
-            mountSlots()
-            syncNativePlayback()
         }
     }
 
@@ -737,6 +804,23 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
             return LoomImageVisibility.isVisible(host.frame, of: element, in: viewport) { rect(of: $0) }
         }
     }
+
+    private func childDocumentsChanged(from old: [String: LoomChildDocument]) {
+        adoptHostSettings()
+        if slots == nil || (media == nil && childDocuments.isEmpty) { makeSlots() }
+        let changes = LoomChildDocumentChanges.compare(old, childDocuments)
+        var affected = false
+        runtime.root.forEachDescendant { element in
+            guard element.kind == .media, let change = changes[element.style.image] else { return }
+            pendingChildViews.take(for: element)
+            if change == .replaced { slots?.unmount(element) }
+            element.invalidateLayout()
+            affected = true
+        }
+        if affected, committed { updateNow() }
+    }
+
+    func childDocumentControl(of element: Element) -> LoomChildDocumentControl? { slots?.control(of: element) as? LoomChildDocumentControl }
 
     public func nativeView(for element: Element) -> LoomHostView? { slots?.host(of: element)?.hostView }
 
@@ -760,26 +844,48 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         return LoomInputLookup.input(at: element).map(focusTarget)
     }
 
-    private func mountSlots() {
-        guard let slots else { return }
-        var live: [Element] = []
+    private func mountMedia() {
+        guard committed, slots != nil || hostedLayers != nil else { return }
+        let hasLayers = hostedLayers != nil, filter = hostedLayerFilter, hasSlots = slots != nil
+        var live = mounted
+        var count = 0
+        var layers: [Element] = []
+        layers.reserveCapacity(mountedLayers.count)
         func visit(_ element: Element) {
             guard !element.style.hidden else { return }
-            if element.kind == .media, !offersHostedLayer(element), released[ObjectIdentifier(element)]?.element !== element { live.append(element) }
+            if element.kind == .media {
+                if hasLayers, filter?(element) ?? true { layers.append(element) }
+                else if hasSlots, released[ObjectIdentifier(element)]?.element !== element {
+                    if count == live.count { live.append(element) }
+                    else if live[count] !== element { live[count] = element }
+                    count += 1
+                }
+            }
             for child in element.children where element.hostsChosenAlternative(child) { visit(child) }
         }
         visit(runtime.root)
-        for element in mounted where !live.contains(where: { $0 === element }) {
-            slots.host(of: element)?.hostView.map { round($0, 0) }
-            slots.unmount(element)
-            controlTimelines[ObjectIdentifier(element)] = nil
+        if count < live.count { live.removeLast(live.count - count) }
+        if let slots { mountSlots(live, in: slots) }
+        if let hostedLayers { mountHostedLayers(layers, factory: hostedLayers) }
+        else { syncNativePlayback() }
+    }
+
+    private func mountSlots(_ live: [Element], in slots: LoomNativeSlotRegistry) {
+        if !mounted.isEmpty, !mounted.elementsEqual(live, by: ===) {
+            let kept = Set(live.lazy.map(ObjectIdentifier.init))
+            for element in mounted where !kept.contains(ObjectIdentifier(element)) {
+                slots.host(of: element)?.hostView.map { round($0, 0) }
+                slots.unmount(element)
+                controlTimelines[ObjectIdentifier(element)] = nil
+            }
         }
         mounted = live
         for element in live {
-            let mounted = slots.mount(element, frame: rect(of: element), theme: theme)
+            let control = slots.mount(element, frame: rect(of: element), theme: theme)
             slots.host(of: element)?.hostView.map { round($0, hostedRadius(of: element)) }
-            guard let control = mounted as? LoomNativeAnimatedControl else { continue }
-            syncControlTimeline(control, element, id: ObjectIdentifier(element))
+            guard element.style.keyframes != nil || !controlTimelines.isEmpty,
+                  let animated = control as? LoomNativeAnimatedControl else { continue }
+            syncControlTimeline(animated, element, id: ObjectIdentifier(element))
         }
     }
 
@@ -803,6 +909,11 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         (view.cornerRadius, view.masksToBounds) = (radius, masked || radius > 0)
     }
 
+    public override func layoutSubtreeIfNeeded() {
+        updateIfPending()
+        for view in subviews { view.layoutSubtreeIfNeeded() }
+    }
+
     public override func frameSizeDidChange(from previous: CGSize) {
         super.frameSizeDidChange(from: previous)
         runtime.publishViewSize(frame.size)
@@ -810,14 +921,24 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         onFrameSizeChange?(previous, frame.size)
     }
 
+    private static var defaultHostRules: LoomHostRules {
+        var rules = LoomHostRules()
+        rules.rowKeep = 4
+        return rules
+    }
+
     private func adoptHostSettings() {
         if structuralAnimation > 0 { surface.session.structuralAnimation = structuralAnimation }
-        surface.measuresMedia = mediaMeasure
+        surface.measuresMedia = childDocuments.isEmpty ? mediaMeasure : { [weak self] element, maxWidth in
+            self?.measureChildDocument(element, maxWidth: maxWidth) ?? self?.mediaMeasure?(element, maxWidth)
+        }
+        if let explicitLayoutDirection { _ = turnLayout(rightToLeft: explicitLayoutDirection == .rightToLeft) }
     }
 
     public func setInteractionHidden(_ hidden: Bool, id: String) {
         if hidden { concealed.insert(id) } else { concealed.remove(id) }
         element(id: id).map { surface.conceal($0, hidden) }
+        dropRenderedText()
         LoomHostMotion.requestFrame()
     }
 
@@ -836,6 +957,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         #if os(Linux) || os(Windows)
         if self.window != nil, self.window !== window { (surface as? LoomDesktopGlassPressSurface)?.cancelExternalGlassPresses() }
         #endif
+        isPointerInside = false
         onWindowWillChange?(window)
     }
 
@@ -847,12 +969,34 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         syncThemeSources()
-        if window != nil { updateIfPending() }
+        if window != nil { updateIfPending() } else { endPaging() }
         syncHostedLayers()
         followsKeyWindow()
         observeVisibleRect()
         plugins.forEach { $0.windowChanged(self) }
         onWindowChange?(.attachment(window))
+    }
+
+    public override func rightMouseDown(with event: LoomInputEvent) {
+        if !takesSecondaryPress(event) { super.rightMouseDown(with: event) }
+    }
+
+    public override func deliver(_ event: LoomInputEvent) {
+        if [.secondaryDown, .scroll, .magnify].contains(event.eventKind) || !takesHostEvent(event) { super.deliver(event) }
+    }
+
+    private weak var declinedEvent: LoomInputEvent?
+
+    func takesOffered(_ event: LoomInputEvent) -> Bool {
+        let isTaken = takesPointer(event)
+        declinedEvent = isTaken ? nil : event
+        return isTaken
+    }
+
+    private func takesHostEvent(_ event: LoomInputEvent) -> Bool {
+        let isDeclined = declinedEvent === event
+        declinedEvent = nil
+        return (!isDeclined && takesPointer(event)) || surfaceTakes(event)
     }
 
     public override func hitTest(_ point: CGPoint) -> LoomHostView? {
