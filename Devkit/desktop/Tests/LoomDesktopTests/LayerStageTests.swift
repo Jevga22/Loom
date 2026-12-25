@@ -537,27 +537,31 @@ final class LayerStageTests: XCTestCase {
 
     private let edges = [(-20, 150), (15, 150), (40, 150), (420, 150), (385, 150), (360, 150), (200, -20), (200, 15), (200, 40), (200, 320), (200, 285), (200, 260), (20, 20), (385, 285)]
 
-    private func stays(_ view: LoomHostView, _ name: String, move: (CGPoint) -> Void) throws {
+    private func stays(_ view: LoomHostView, _ name: String, isPicture: Bool = false, move: (CGPoint) -> Void) throws {
         move(CGPoint(x: 150, y: 100))
         try show(view)
         XCTAssertEqual(try wrong((200, 150)), [], name)
         for (x, y) in edges {
             move(CGPoint(x: x - 50, y: y - 50))
-            draw()
+            if isPicture { try show(view) } else { draw() }
             XCTAssertEqual(try wrong((x, y)), [], "\(name) at \(x),\(y)")
         }
     }
 
+    private func redPicture() throws -> LoomPixelImage {
+        try XCTUnwrap(LoomPixelImage(width: 2, height: 2, bytesPerRow: 8, pixels: (0 ..< 4).flatMap { _ in [255, 0, 0, 255] as [UInt8] }))
+    }
+
     func testACircleOfLayersStaysRoundAtTheEdgeOfTheWindow() throws {
-        for masks in [true, false] {
+        for (masks, isPicture) in [(true, false), (false, false), (true, true)] {
             let root = SimpleLayer(frame: CGRect(origin: .zero, size: size)), circle = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 100, height: 100)), picture = SimpleLayer(frame: circle.bounds)
             (circle.cornerRadius, circle.masksToBounds) = (50, masks)
-            (masks ? picture : circle).backgroundColor = red
+            if isPicture { picture.contents = try redPicture() } else { (masks ? picture : circle).backgroundColor = red }
             circle.addSublayer(picture)
             root.addSublayer(circle)
             let view = LoomLayerView(root)
             view.frame = CGRect(origin: .zero, size: size)
-            try stays(view, masks ? "clip" : "fill") { circle.frame.origin = $0 }
+            try stays(view, isPicture ? "picture" : masks ? "clip" : "fill", isPicture: isPicture) { circle.frame.origin = $0 }
         }
     }
 
@@ -573,7 +577,7 @@ final class LayerStageTests: XCTestCase {
     }
 
     func testAFilmInADocumentStaysRoundAtTheEdgeOfTheWindow() throws {
-        for (clip, name) in [(".cornerRadius(50).clip()", "clip of the document"), ("", "clip of the player")] {
+        for (clip, name, isPicture) in [(".cornerRadius(50).clip()", "clip of the document", false), ("", "clip of the player", false), (".cornerRadius(50).clip()", "picture in the document", true), ("", "picture in the player", true)] {
             let source = """
             state x = 150
             state y = 100
@@ -582,12 +586,12 @@ final class LayerStageTests: XCTestCase {
             """
             let film = Film(), page = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(origin: .zero, size: size), trust: .app)
             let player = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 100, height: 100)), picture = SimpleLayer(frame: player.bounds)
-            picture.backgroundColor = red
+            if isPicture { picture.contents = try redPicture() } else { picture.backgroundColor = red }
             player.addSublayer(picture)
             if clip.isEmpty { (player.cornerRadius, player.masksToBounds) = (50, true) }
             film.layer.addSublayer(player)
             page.hostedLayers = { $0.kind == .media ? film : nil }
-            try stays(page, name) { page.handle("move", [.double(Double($0.x)), .double(Double($0.y))]) }
+            try stays(page, name, isPicture: isPicture) { page.handle("move", [.double(Double($0.x)), .double(Double($0.y))]) }
         }
     }
 

@@ -1139,7 +1139,7 @@ pub mod tests {
         panic!("media job timed out");
     }
 
-    fn dummy_image(width: u32, height: u32) -> Arc<RenderImage> {
+    pub fn dummy_image(width: u32, height: u32) -> Arc<RenderImage> {
         let pixels = vec![0; crate::budget::pixmap_bytes(width, height)];
         let image = BgraImage::from_bgra(width, height, pixels).unwrap();
         Arc::new(RenderImage::from_frames([ImageFrame {
