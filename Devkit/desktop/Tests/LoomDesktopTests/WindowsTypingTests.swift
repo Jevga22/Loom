@@ -128,7 +128,10 @@ final class WindowsTypingTests: XCTestCase {
                 return loom_host_signal()
             }
             let typist = Typist(window: found, editor: editor)
-            XCTAssertTrue(typist.waits { typist.input { _ in true } == true })
+            XCTAssertTrue(typist.waits {
+                typist.type("a")
+                return typist.onMain { !editor.string.isEmpty }
+            })
             self.type(typist, in: view, scale: typist.onMain { window.backingScaleFactor }) { place in
                 typist.onMain { _ = window.makeFirstResponder(place) }
             }
