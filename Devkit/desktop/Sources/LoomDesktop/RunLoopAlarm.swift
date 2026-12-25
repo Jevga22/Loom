@@ -9,6 +9,9 @@ import CLoomHost
 import CoreFoundation
 #endif
 import Foundation
+#if os(Windows)
+import WindowsClipboard
+#endif
 
 enum RunLoopAlarm {
     static var ring: () -> Void = { loom_host_signal() }
@@ -25,13 +28,16 @@ enum RunLoopAlarm {
     }
 
     static func attend(_ work: () -> Void) {
-        work()
+        let waits = keysWait
+        if !waits { work() }
         source?.cancel()
         (source, due) = (nil, nil)
-        schedule(next)
+        schedule(waits ? Date.timeIntervalSinceReferenceDate : next)
     }
 
     #if os(Linux)
+    private static let keysWait = false
+
     private static var next: Double? {
         let date = CFRunLoopGetNextTimerFireDate(CFRunLoopGetMain(), kCFRunLoopDefaultMode)
         return date > 0 && date.isFinite ? date : nil
@@ -39,8 +45,11 @@ enum RunLoopAlarm {
 
     static var isDue: Bool { next.map { $0 <= Date.timeIntervalSinceReferenceDate } ?? false }
     #else
+    private static var keysWait: Bool { !GlassHost.capturing && WindowsPlatform.keysWait }
+
     private static var next: Double? {
-        RunLoop.main.limitDate(forMode: .default).flatMap { $0 < .distantFuture ? $0.timeIntervalSinceReferenceDate : nil }
+        guard !keysWait else { return Date.timeIntervalSinceReferenceDate }
+        return RunLoop.main.limitDate(forMode: .default).flatMap { $0 < .distantFuture ? $0.timeIntervalSinceReferenceDate : nil }
     }
     #endif
 
