@@ -165,27 +165,23 @@ public final class WindowsPlatform: PlatformServicing {
     }
 
     #if os(Windows)
-    private static var drained = false
+    public static func drain() { loom_host_run_main_queue() }
 
-    public static func drain() {
-        drained = false
-        DispatchQueue.main.async { drained = true }
-        var message = MSG(), quit: WPARAM?
-        for _ in 0..<16 where !drained && !inputWaits {
-            if PeekMessageW(&message, nil, UINT(WM_QUIT), UINT(WM_QUIT), UINT(PM_REMOVE)) { quit = message.wParam }
-            _ = RunLoop.main.run(mode: .default, before: .distantPast)
+    public static func leavingMessages<Result>(_ turn: () -> Result) -> Result {
+        let taken = UINT(WM_APP), thread = HWND(bitPattern: -1)
+        PostThreadMessageW(GetCurrentThreadId(), taken, 0, 0)
+        defer {
+            var message = MSG()
+            if PeekMessageW(&message, thread, taken, taken, UINT(PM_NOREMOVE)), message.message == taken {
+                PeekMessageW(&message, thread, taken, taken, UINT(PM_REMOVE))
+            }
         }
-        if let quit { PostQuitMessage(Int32(truncatingIfNeeded: quit)) }
-        if !drained { loom_host_signal() }
+        return turn()
     }
 
-    private static let input = [
-        WM_KEYFIRST...WM_IME_KEYLAST, WM_IME_CHAR...WM_IME_CHAR, WM_NCLBUTTONDOWN...WM_NCXBUTTONDBLCLK, WM_LBUTTONDOWN...WM_MBUTTONDBLCLK, WM_XBUTTONDOWN...WM_XBUTTONDBLCLK,
-    ]
-
-    public static var inputWaits: Bool {
+    public static var keysWait: Bool {
         var message = MSG()
-        return input.contains {
+        return [WM_KEYFIRST...WM_IME_KEYLAST, WM_IME_CHAR...WM_IME_CHAR].contains {
             PeekMessageW(&message, nil, UINT($0.lowerBound), UINT($0.upperBound), UINT(PM_NOREMOVE)) && message.message != UINT(WM_QUIT)
         }
     }

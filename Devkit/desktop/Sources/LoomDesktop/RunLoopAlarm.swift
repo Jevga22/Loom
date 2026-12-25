@@ -36,7 +36,7 @@ enum RunLoopAlarm {
 
     static func attend(_ work: () -> Void) {
         #if os(Windows)
-        guard !inputWaits else {
+        guard !keysWait else {
             source?.cancel()
             (source, due) = (nil, nil)
             return schedule(Date.timeIntervalSinceReferenceDate)
@@ -65,11 +65,11 @@ enum RunLoopAlarm {
 
     static var isDue: Bool { next.map { $0 <= Date.timeIntervalSinceReferenceDate } ?? false }
     #else
-    private static var inputWaits: Bool { !GlassHost.capturing && WindowsPlatform.inputWaits }
+    private static var keysWait: Bool { !GlassHost.capturing && WindowsPlatform.keysWait }
 
     private static var next: Double? {
-        guard !inputWaits else { return Date.timeIntervalSinceReferenceDate }
-        return RunLoop.main.limitDate(forMode: .default).flatMap { $0 < .distantFuture ? $0.timeIntervalSinceReferenceDate : nil }
+        guard !keysWait else { return Date.timeIntervalSinceReferenceDate }
+        return WindowsPlatform.leavingMessages { RunLoop.main.limitDate(forMode: .default) }.flatMap { $0 < .distantFuture ? $0.timeIntervalSinceReferenceDate : nil }
     }
     #endif
 

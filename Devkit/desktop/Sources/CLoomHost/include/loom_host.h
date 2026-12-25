@@ -485,6 +485,7 @@ bool loom_host_main_queue_waits(void);
 #endif
 #ifdef _WIN32
 #include <stddef.h>
+void loom_host_run_main_queue(void);
 bool loom_host_watch_main_queue(void (*_Nonnull filled)(void));
 void loom_host_hold_main_queue(bool held);
 typedef struct { uint8_t *_Nonnull data; size_t length; } LoomClipboardBuffer;
