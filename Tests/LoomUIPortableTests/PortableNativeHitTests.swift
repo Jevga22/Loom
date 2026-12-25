@@ -169,26 +169,6 @@ final class PortableNativeHitTests: XCTestCase {
         XCTAssertIdentical(window.root.hitTest(point), upper)
     }
 
-    func testRedirectsRespectBothTheSlotAndTheTarget() throws {
-        let scroll = ScrollView(frame: .zero), lower = LoomHostView(), other = LoomHostView()
-        let top = LoomViewSlot(scroll), bottom = LoomViewSlot(lower)
-        let view = try mount(top, over: bottom)
-        bottom.hitPolicy = .none
-        scroll.hitTestRedirect = { _, _ in lower }
-        XCTAssertIdentical(window.root.hitTest(point), view)
-        top.hitPolicy = .subviews
-        XCTAssertIdentical(window.root.hitTest(point), view)
-        scroll.hitTestRedirect = { _, _ in other }
-        XCTAssertIdentical(window.root.hitTest(point), view)
-        top.hitPolicy = .view
-        XCTAssertIdentical(window.root.hitTest(point), other)
-        let child = LoomHostView()
-        scroll.contentView.addSubview(child)
-        scroll.hitTestRedirect = { _, _ in child }
-        top.hitPolicy = .subviews
-        XCTAssertIdentical(window.root.hitTest(point), child)
-    }
-
     private func wheel() -> Bool {
         let event = InputEventStub(dy: -10)
         event.eventWindow = window
@@ -196,10 +176,11 @@ final class PortableNativeHitTests: XCTestCase {
         return window.send(event)
     }
 
-    func testNestedScrollViewRespectsTheSlotAndViewsAboveIt() throws {
-        let host = LoomHostView(), scroll = ScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 60))
-        scroll.documentView = LoomHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
-        host.addSubview(scroll)
+    func testANestedScrollRespectsTheSlotAndViewsAboveIt() throws {
+        let host = LoomHostView(), nested = LoomView(document: try LoomCompiler.compile("Rect()"), frame: CGRect(x: 0, y: 0, width: 100, height: 60), trust: .app)
+        host.addSubview(nested)
+        var scrolled = 0
+        nested.onHostScrollWheel = { _ in scrolled += 1; return true }
         let slot = LoomViewSlot(host)
         let view = try mount(slot)
         var received = 0
@@ -207,33 +188,17 @@ final class PortableNativeHitTests: XCTestCase {
         slot.hitPolicy = .none
         XCTAssertTrue(wheel())
         XCTAssertEqual(received, 1)
-        XCTAssertEqual(scroll.offset.y, 0)
+        XCTAssertEqual(scrolled, 0)
         slot.hitPolicy = .subviews
         XCTAssertTrue(wheel())
-        XCTAssertEqual(scroll.offset.y, 10)
+        XCTAssertEqual(scrolled, 1)
         slot.hitPolicy = .view
         XCTAssertTrue(wheel())
-        XCTAssertEqual(scroll.offset.y, 20)
+        XCTAssertEqual(scrolled, 2)
         window.root.addSubview(LoomHostView(frame: view.frame))
         XCTAssertFalse(wheel())
-        XCTAssertEqual(scroll.offset.y, 20)
+        XCTAssertEqual(scrolled, 2)
         XCTAssertEqual(received, 1)
-    }
-
-    func testWheelUsesWindowCoordinatesAndFollowsARedirectOutsideTheTargetFrame() throws {
-        let source = ScrollView(frame: .zero)
-        source.documentView = LoomHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
-        let view = try mount(LoomViewSlot(source))
-        XCTAssertTrue(wheel())
-        XCTAssertEqual(source.offset.y, 10)
-
-        let target = ScrollView(frame: CGRect(x: 60, y: 0, width: 30, height: 60))
-        target.documentView = LoomHostView(frame: CGRect(x: 0, y: 0, width: 30, height: 200))
-        view.addSubview(target)
-        source.hitTestRedirect = { _, _ in target }
-        XCTAssertTrue(wheel())
-        XCTAssertEqual(target.offset.y, 10)
-        XCTAssertEqual(source.offset.y, 10)
     }
 }
 #endif

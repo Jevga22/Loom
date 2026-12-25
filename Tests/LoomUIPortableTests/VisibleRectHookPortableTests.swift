@@ -10,20 +10,21 @@ final class VisibleRectHookPortableTests: XCTestCase {
     private func document(_ height: Int) throws -> Document { try LoomCompiler.compile("VStack { Rect().frame(width: 200, height: \(height)) }") }
 
     func testAViewReportsItsVisibleRectOnScrollsAndResizes() throws {
-        let window = LoomViewWindow(size: CGSize(width: 200, height: 100)), scroll = ScrollView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        let window = LoomViewWindow(size: CGSize(width: 200, height: 100)), clip = LoomHostView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
         let view = LoomView(document: try document(1000), frame: CGRect(x: 0, y: 0, width: 200, height: 1000))
         var reported: [CGRect] = []
+        clip.masksToBounds = true
         view.onVisibleRectChange = { reported.append($0) }
-        scroll.documentView = view
+        clip.addSubview(view)
         XCTAssertEqual(reported, [])
-        window.root.addSubview(scroll)
+        window.root.addSubview(clip)
         XCTAssertEqual(reported, [CGRect(x: 0, y: 0, width: 200, height: 100)])
 
-        scroll.offset = CGPoint(x: 0, y: 300)
-        scroll.offset = CGPoint(x: 0, y: 300)
+        view.setFrameOrigin(CGPoint(x: 0, y: -300))
+        view.setFrameOrigin(CGPoint(x: 0, y: -300))
         XCTAssertEqual(reported.dropFirst(), [CGRect(x: 0, y: 300, width: 200, height: 100)])
 
-        scroll.setFrameSize(CGSize(width: 200, height: 60))
+        clip.setFrameSize(CGSize(width: 200, height: 60))
         XCTAssertEqual(reported.last, CGRect(x: 0, y: 300, width: 200, height: 60))
         view.setFrameSize(CGSize(width: 200, height: 330))
         XCTAssertEqual(reported.last, view.visibleRect)
@@ -31,14 +32,14 @@ final class VisibleRectHookPortableTests: XCTestCase {
 
         view.onVisibleRectChange = nil
         let count = reported.count
-        scroll.offset = CGPoint(x: 0, y: 500)
+        view.setFrameOrigin(CGPoint(x: 0, y: -500))
         XCTAssertEqual(reported.count, count)
 
         var again: [CGRect] = []
         view.onVisibleRectChange = { again.append($0) }
         XCTAssertEqual(again, [CGRect(x: 0, y: 500, width: 200, height: 60)])
         view.removeFromSuperview()
-        scroll.offset = .zero
+        view.setFrameOrigin(.zero)
         XCTAssertEqual(again.count, 1)
     }
 

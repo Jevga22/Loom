@@ -291,11 +291,11 @@ final class PortableWindowsTests: XCTestCase {
         for (turned, offset) in [(false, 0.0), (false, 30), (true, 30)] {
             for motion in [LoomPopoverSurface.Motion.classic, .reveal] {
                 try timed { pass in
-                    let scroll = ScrollView(frame: CGRect(x: 10, y: 20, width: 80, height: 60)), page = LoomHostView(frame: CGRect(x: 0, y: 0, width: 80, height: 200)), button = LoomHostView(frame: CGRect(x: 5, y: 40, width: 20, height: 10))
+                    let scroll = LoomHostView(frame: CGRect(x: 10, y: 20, width: 80, height: 60)), page = LoomHostView(frame: CGRect(x: 0, y: 0, width: 80, height: 200)), button = LoomHostView(frame: CGRect(x: 5, y: 40, width: 20, height: 10))
                     window.root.addSubview(scroll)
-                    scroll.documentView = page
+                    scroll.addSubview(page)
                     page.addSubview(button)
-                    scroll.contentView.scroll(to: CGPoint(x: 0, y: offset))
+                    page.setFrameOrigin(CGPoint(x: 0, y: -offset))
                     if turned { scroll.frameCenterRotation = 180 }
                     let (surface, view, _, _) = try popover(), source = turned ? CGRect(x: 65, y: 60, width: 20, height: 10) : CGRect(x: 15, y: 60 - offset, width: 20, height: 10)
                     surface.appear(motion, from: button.bounds, of: button) { _ in }

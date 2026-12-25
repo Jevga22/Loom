@@ -146,8 +146,6 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
         return true
     }
 
-    override func scrollEnclosingView(toward event: LoomInputEvent) { view?.scrollToVisible(CGRect(origin: location(of: event), size: .zero)) }
-    override func revealInEnclosingView(_ rect: CGRect) { view?.scrollToVisible(rect) }
     override func pastedText(rich _: Bool) -> NSAttributedString? { Self.pastesText().map { NSAttributedString(string: $0, attributes: typingAttributes) } }
     override func writeCopy(_ text: NSAttributedString) -> Bool { view?.copyAttributedText?(text) == true || Self.copiesText(text.string) }
 

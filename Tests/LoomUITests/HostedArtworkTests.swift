@@ -80,18 +80,6 @@ final class HostedArtworkTests: XCTestCase {
         XCTAssertEqual(control.frame(for: CGRect(x: 1, y: 2, width: 3, height: 4)), CGRect(x: 1, y: 2, width: 30, height: 40))
     }
 
-    func testScrollViewReportsEveryOffsetChange() {
-        let scroll = ScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 50))
-        scroll.documentView = NSView(frame: CGRect(x: 0, y: 0, width: 100, height: 400))
-        var offsets: [CGFloat] = []
-        scroll.onScroll = { [weak scroll] in offsets.append(scroll?.offset.y ?? -1) }
-        scroll.offset = CGPoint(x: 0, y: 120)
-        XCTAssertEqual(scroll.offset.y, 120)
-        XCTAssertEqual(offsets.last, 120)
-        scroll.clips = false
-        XCTAssertNotEqual(scroll.contentView.layer?.masksToBounds, true)
-    }
-
     func testTextGhostFollowsItsCenterAndTint() throws {
         let image = try XCTUnwrap(LoomRaster.text(size: CGSize(width: 10, height: 6), scale: 2) {})
         XCTAssertEqual(CGSize(width: image.width, height: image.height), CGSize(width: 20, height: 12))

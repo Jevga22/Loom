@@ -28,19 +28,6 @@ final class PortableTextInputTests: XCTestCase {
         LoomHostMotion.advance(to: Self.clock)
     }
 
-    func testAScrollNobodyTakesGoesToTheViewAround() {
-        let outer = ScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 50)), inner = ScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 40))
-        let document = LoomHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
-        window.root.addSubview(outer)
-        outer.documentView = document
-        document.addSubview(inner)
-        inner.documentView = LoomHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
-        inner.scrollWheel(with: InputEventStub(dy: -20))
-        XCTAssertEqual(inner.offset, .zero)
-        XCTAssertEqual(outer.offset.y, 20)
-        XCTAssertEqual(outer.contentView.documentVisibleRect, outer.documentVisibleRect)
-    }
-
     func testClippingAndTheSecretRoleAreKept() throws {
         host.clipsToBounds = true
         XCTAssertTrue(host.masksToBounds)

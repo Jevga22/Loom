@@ -88,19 +88,6 @@ final class HostDeliveryTests: XCTestCase {
         XCTAssertEqual(asked.count, 4)
     }
 
-    func testAScrollViewTakesTheScrollOfItsContentUntilItsEnd() {
-        let scroll = ScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100)), content = LoomHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 130))
-        parent.addSubview(scroll)
-        scroll.documentView = content
-        content.deliver(event(.scroll, dy: -40))
-        XCTAssertEqual(scroll.offset, CGPoint(x: 0, y: 30))
-        XCTAssertEqual(parent.kinds, [])
-        content.deliver(event(.scroll, dy: -40))
-        XCTAssertEqual(parent.kinds, [.scroll])
-        content.scrollWheel(with: event(.scroll, dy: 40))
-        XCTAssertEqual(scroll.offset, CGPoint(x: 0, y: 0))
-    }
-
     func testAMoveIsAnnouncedLikeANewSize() {
         var moves = 0
         let token = NotificationCenter.default.addObserver(forName: LoomHostView.frameDidChangeNotification, object: parent, queue: nil) { _ in moves += 1 }

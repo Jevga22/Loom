@@ -209,10 +209,9 @@ final class FingerDragTests: XCTestCase {
         let slider = try view("state v = 0.0\nSlider(value: $v, min: 0, max: 100).frame(width: 100, height: 20)", CGRect(x: 60, y: 10, width: 100, height: 20))
         let drag = "Rect().frame(width: 100, height: 40).onDrag { emit(\"drag\", round(dx), ended) }"
         let card = try view(drag, CGRect(x: 60, y: 40, width: 100, height: 40)), row = try view(drag, CGRect(x: 0, y: 0, width: 100, height: 40))
-        let scroll = ScrollView(frame: CGRect(x: 60, y: 100, width: 100, height: 60)), content = LoomHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 300))
-        content.addSubview(row)
-        scroll.documentView = content
-        for part in [slider, card, scroll] as [LoomHostView] { window.root.addSubview(part) }
+        let list = try view("ScrollView { Rect().frame(width: 100, height: 300) }.fillWidth().fillHeight()", CGRect(x: 60, y: 100, width: 100, height: 60))
+        list.addSubview(row)
+        for part in [slider, card, list] as [LoomHostView] { window.root.addSubview(part) }
         for view in [card, row] { view.onEmit = { [unowned self] name, args in events.append(([name] + args.map(\.text)).joined(separator: " ")) } }
         let stage = try DesktopStage(window, title: "Fingers")
         stage.show()

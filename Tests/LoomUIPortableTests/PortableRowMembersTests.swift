@@ -468,19 +468,6 @@ final class PortableRowMembersTests: XCTestCase {
         XCTAssertEqual(view.pose?()?.offset.x ?? 0, 0)
     }
 
-    func testAScrollViewKeepsRoomAroundItsDocument() {
-        let scroll = ScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 50)), page = LoomHostView(frame: CGRect(x: 0, y: 0, width: 100, height: 80))
-        scroll.documentView = page
-        scroll.contentInsets = NSEdgeInsets(top: 10, left: 0, bottom: 5, right: 0)
-        XCTAssertEqual(scroll.offset.y, -10)
-        scroll.offset.y = 100
-        XCTAssertEqual(scroll.offset.y, 35)
-        scroll.contentInsets = NSEdgeInsets(top: 20, left: 0, bottom: 0, right: 0)
-        XCTAssertEqual(scroll.offset.y, 30)
-        scroll.offset.y = -50
-        XCTAssertEqual(scroll.offset.y, -20)
-    }
-
     func testALayerGivesThePictureItShows() throws {
         let image = try XCTUnwrap(LoomBitmap.image([1, 2, 3, 255], width: 1, height: 1, bytesPerRow: 4, space: LoomRasterSpace.sRGB)), parent = SimpleLayer(), child = SimpleLayer()
         XCTAssertNil(LoomLayerSnapshot.image(of: parent))
