@@ -86,6 +86,7 @@ final class ScrollState {
     var reflowFrom: Int = Int.max
     var reflowThrough: Int = -1
     var stickyRows: [Int]? = nil
+    var stickyNodes: [Int32] = []
     var sectionRows: [Int]? = nil {
         didSet { hasFullGridOffsets = false }
     }
@@ -510,6 +511,10 @@ public final class Element {
         get { scroll?.stickyRows }
         set { if newValue != nil || scroll != nil { scrollState.stickyRows = newValue } }
     }
+    var stickyNodes: [Int32] {
+        get { scroll?.stickyNodes ?? [] }
+        set { scrollState.stickyNodes = newValue }
+    }
     public internal(set) var sectionRows: [Int]? {
         get { scroll?.sectionRows }
         set { if newValue != nil || scroll != nil { scrollState.sectionRows = newValue } }
@@ -558,11 +563,16 @@ public final class Element {
             if sticky[m] < offsets.count && offsets[sticky[m]] <= top { a = m + 1 } else { b = m }
         }
         guard a > 0, sticky[a - 1] < offsets.count else { return nil }
-        let row = sticky[a - 1]
-        var y = max(top, offsets[row])
+        var row = sticky[a - 1], span = headerSpan(at: row)
+        if a > 1, offsets[row] + span.lead > top {
+            a -= 1
+            row = sticky[a - 1]
+            span = headerSpan(at: row)
+        }
+        var y = max(top - span.lead, offsets[row])
         if !stickyFixed {
-            let end = a < sticky.count && sticky[a] < offsets.count ? offsets[sticky[a]] : totalHeight
-            y = max(offsets[row], min(y, end - headerHeight(at: row)))
+            let end = a < sticky.count && sticky[a] < offsets.count ? offsets[sticky[a]] + headerSpan(at: sticky[a]).lead : totalHeight
+            y = max(offsets[row], min(y, end - span.end))
         }
         return (row, y)
     }
@@ -7630,6 +7640,7 @@ public final class LoomRuntime {
 
     private struct StickyTemplate {
         var hasSticky = false
+        var stickyNodes: [Int32] = []
         var hasSection = false
         var hasHeaders: Bool { hasSticky || hasSection }
         var deps = SlotSet()
@@ -7672,7 +7683,10 @@ public final class LoomRuntime {
             }
             let sticky = child.prop(.sticky)
             let section = child.prop(.section)
-            if sticky != nil { template.hasSticky = true }
+            if let sticky {
+                template.hasSticky = true
+                if case let .constant(value) = sticky, !value.isTruthy {} else { template.stickyNodes.append(id) }
+            }
             if section != nil { template.hasSection = true }
             note(sticky)
             note(section)
@@ -8124,6 +8138,7 @@ public final class LoomRuntime {
         e.stickyRows = rows.sticky.isEmpty && !rows.sections.isEmpty ? nil : rows.sticky
         e.sectionRows = rows.sections
         e.fixedStickyRows = rows.fixed
+        if !rows.sticky.isEmpty { e.stickyNodes = stickyTemplate(e.node, nodes[Int(e.node)]).stickyNodes }
     }
 
     private func refreshSticky(_ e: Element, node: Node, items: [Value]) {

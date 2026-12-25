@@ -86,6 +86,8 @@ final class Look {
     var pathText: TextAlongPath?
     var outline: PathShape?
 
+    func isShown(cutting: Bool) -> Bool { !skipped || cutting && cuts }
+
     init(_ e: Element, _ palette: Palette, _ generation: Int) {
         let s = e.style, scrolls = e.kind.isScroll
         hasParticleOverlay = e.kind != .particles && s.particles != .null

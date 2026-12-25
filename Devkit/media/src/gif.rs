@@ -278,14 +278,17 @@ impl Film {
             spare: Vec::new(),
         };
         let last = film.patches.len().checked_sub(1)?;
-        if !film.patches[last].whole && !film.is_complete(last) {
+        if last != 0 && !film.patches[last].whole && !film.is_complete(last) {
             film.patches.pop();
         }
-        if film.patches.is_empty() || !film.is_complete(0) {
-            return None;
-        }
+        film.rewind()?;
         film.canvas = vec![[0; 4]; area];
         Some(film)
+    }
+
+    fn rewind(&mut self) -> Option<()> {
+        self.drawn = 0;
+        self.is_complete(0).then_some(())
     }
 
     fn is_complete(&mut self, index: usize) -> bool {
@@ -326,8 +329,12 @@ impl Film {
     }
 
     fn draw(&mut self) -> Range<usize> {
-        let disposed = self.dispose_last();
-        let count = self.unpack(self.drawn);
+        let (disposed, count) = if self.drawn == 0 {
+            let first = &self.patches[0];
+            (None, first.width * first.height)
+        } else {
+            (self.dispose_last(), self.unpack(self.drawn))
+        };
         let across = self.size.width as usize;
         let patch = &self.patches[self.drawn];
         if patch.dispose == PREVIOUS {
@@ -388,7 +395,7 @@ impl Player {
             None => {
                 if index + 1 < film.drawn {
                     film.canvas.fill([0; 4]);
-                    film.drawn = 0;
+                    film.rewind()?;
                 }
                 while film.drawn <= index {
                     film.draw();
@@ -754,6 +761,20 @@ mod tests {
     }
 
     #[test]
+    fn first_draw_reuses_the_indexes_checked_on_open() {
+        let sample = film(1, 8);
+        let data = sample.file();
+        for cut in [0, 2] {
+            let mut opened = Film::new(&data[..data.len() - cut]).unwrap();
+            opened.packed.clear();
+            opened.draw();
+            assert!(opened.packed.is_empty());
+            assert_eq!(opened.canvas.as_flattened(), sample.composed()[0].1);
+        }
+        assert!(Film::new(&data[..data.len() - 5]).is_none());
+    }
+
+    #[test]
     fn frames_are_read_when_they_are_asked_for_and_then_kept() {
         let sample = film(5, 4);
         let (media, expected) = (decode(&sample.file()).unwrap(), sample.composed());
@@ -783,7 +804,7 @@ mod tests {
             let media = decode(&sample.file()).unwrap();
             assert!(player(&media, |player| player.kept.is_none()));
             let mut buffer = vec![9; side * side * 4];
-            for index in [0, 1, count - 1, count - 1, 3, 2, 4] {
+            for index in [0, 1, 0, count - 1, count - 1, 3, 2, 4] {
                 media.render(index as f64 / 50., &mut buffer).unwrap();
                 let color = &sample.shared[index % 3 * 3..][..3];
                 assert!(

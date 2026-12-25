@@ -1144,7 +1144,17 @@ final class Renderer {
             return f.nativeBackground ? .solid : .bare
         }
         guard !e.style.transition.isEmpty, e.renderObject == nil || e.renderObject is FlatLayer else { return .none }
-        return Flattener.textCellKind(e, theme: _theme)
+        let kind = Flattener.textCellKind(e, theme: _theme)
+        return animation > 0 && changesBackground(e, to: kind) ? .none : kind
+    }
+
+    private func changesBackground(_ e: Element, to kind: Flattener.TextCellKind) -> Bool {
+        guard let f = e.renderObject as? FlatLayer, f.bareTextCell, f.superlayer != nil else { return false }
+        switch kind {
+        case .none: return false
+        case .bare: return f.nativeBackground
+        case .solid: return !f.nativeBackground || f.appliedBackground != _theme.colorOrNil(e.style.background)
+        }
     }
 
     private func reclaims(_ l: CALayer) -> Bool {
@@ -1968,6 +1978,13 @@ final class Renderer {
 
     private func snapY(_ y: CGFloat) -> CGFloat { (y * scale).rounded() / scale }
 
+    private var pinnedPart: (views: [Element], dy: CGFloat)?
+
+    private func pinnedOffset(of e: Element, _ offset: CGPoint) -> CGPoint {
+        guard let part = pinnedPart, part.views.contains(where: { $0 === e }) else { return offset }
+        return CGPoint(x: offset.x, y: offset.y + part.dy)
+    }
+
     private func applyPin(_ e: Element, _ pin: (row: Element, dy: CGFloat)?, host: CALayer, offset: CGPoint, visible v: CGRect, forced: Bool = false) {
         let old = e.pinnedRow
         if let o = old?.row, o !== pin?.row {
@@ -1987,11 +2004,19 @@ final class Renderer {
         for c in p.row.children { Renderer.touchTops(c) }
         walkingPin = true
         pinning = true
-        walk(p.row, host: host, offset: CGPoint(x: offset.x, y: offset.y + p.dy), forced: forced, visible: nil, revisit: true)
+        let views = e.pinnedViews
+        if views.first === p.row {
+            walk(p.row, host: host, offset: CGPoint(x: offset.x, y: offset.y + p.dy), forced: forced, visible: nil, revisit: true)
+        } else {
+            pinnedPart = (views, p.dy)
+            walk(p.row, host: host, offset: offset, forced: forced, visible: nil, revisit: true)
+            pinnedPart = nil
+            setPinnedZ(p.row, 0)
+        }
+        for view in views { setPinnedZ(view, 1) }
         pinning = false
         walkingPin = false
-        setPinnedZ(p.row, 1)
-        if let sl = scrollLayer, sl.content === host, !sl.counterKeys.isEmpty { sl.syncPinned(Renderer.topLayers(p.row), unpinned: []) }
+        if let sl = scrollLayer, sl.content === host, !sl.counterKeys.isEmpty { sl.syncPinned(views.flatMap(Renderer.topLayers), unpinned: []) }
     }
 
     private func updateStickyPins(in list: Element, scroll: ScrollLayer, visible: CGRect) {
@@ -2344,7 +2369,7 @@ final class Renderer {
                         if e.isLazy, revisit, !forced, visible != nil, skipsUnchangedLazyCell(c, rows: e, keep: e.renderedRange) {
                             counters.skippedRevisits &+= 1
                         } else {
-                            walk(c, host: host, offset: offset, forced: forced || (pagers && createsPage(c)), visible: visible, revisit: revisit, shallow: shallow, cull: cull)
+                            walk(c, host: host, offset: walkingPin ? pinnedOffset(of: c, offset) : offset, forced: forced || (pagers && createsPage(c)), visible: visible, revisit: revisit, shallow: shallow, cull: cull)
                         }
                     }
                     i += 1
@@ -2482,8 +2507,12 @@ final class Renderer {
             let created = layer == nil
             if layer == nil || !LoomLayerRedirects.isClass(layer!, layerClass(e)) {
                 var painted: LoomPaintedCell?
+                var paintedBackground: CGColor?
                 if let old = layer {
-                    if animation > 0, old is FlatLayer, old.superlayer === host, Flattener.entersAsBareText(e) { painted = LoomPaintedCell(old) }
+                    if animation > 0, let flat = old as? FlatLayer, old.superlayer === host, Flattener.entersAsBareText(e) {
+                        painted = LoomPaintedCell(old)
+                        paintedBackground = flat.appliedBackground
+                    }
                     recycle(old)
                     liveLayers -= 1
                     if old is FlatLayer {
@@ -2508,6 +2537,7 @@ final class Renderer {
                 if let painted {
                     attach(l, e, to: host)
                     painted.place(l, radius: e.style.cornerRadius)
+                    if let paintedBackground { l.backgroundColor = paintedBackground }
                 }
             }
             let l = layer!
