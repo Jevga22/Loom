@@ -673,7 +673,7 @@ public final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         let titles = key.quotes.map { $0.title.map { block(Key(spans: [$0], width: .infinity, limit: 1)) } }
         let made = TextBlock(key, titles: titles, layout: layout(key.unpainted, titles.map { $0?.size.width }), shaper: shaper)
         keep(made)
-        blocks[key] = made
+        if made.id != 0 { blocks[key] = made }
         return made
     }
 

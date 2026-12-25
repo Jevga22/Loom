@@ -75,6 +75,17 @@ final class TypesetterTests: XCTestCase {
         return (0..<block.lines).map { String(decoding: bytes[block.start($0)..<block.end($0)], as: UTF8.self) }
     }
 
+    func testATextAskedForBeforeTheWindowHasLettersOnceItIsThere() {
+        let key = Typesetter.Key(spans: [Span(text: "Enter your passcode", face: face)], width: .infinity, limit: 1)
+        loom_ink_end()
+        XCTAssertEqual(type.block(key).id, 0)
+        prepareDesktopText()
+        let block = type.block(key)
+        XCTAssertNotEqual(block.id, 0)
+        XCTAssertGreaterThan(block.widths[0], 0)
+        XCTAssertTrue(type.block(key) === block)
+    }
+
     func testTabsBreakAndDrawAtTheSameStops() {
         let code = "if x {\n\tlet a = 1\n\t\treturn a\n}"
         let made = block(code)
