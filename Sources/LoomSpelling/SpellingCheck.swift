@@ -111,7 +111,7 @@ extension SpellingReader {
             if rule.place == .start, word.starts(with: rule.letters), whole(Array(word.dropFirst(rule.letters.count)), depth) { return true }
             if rule.place == .end, word.suffix(rule.letters.count).elementsEqual(rule.letters), whole(Array(word.dropLast(rule.letters.count)), depth) { return true }
         }
-        let cuts = dictionary.rules.breaks.filter { $0.place == .middle && !$0.letters.isEmpty }.flatMap { rule in
+        let cuts = dictionary.rules.breaks.filter { $0.place == .middle && !$0.letters.isEmpty }.flatMap { rule -> [(Int, Int)] in
             (1 ..< max(1, word.count - rule.letters.count)).filter { word[$0...].starts(with: rule.letters) }.map { ($0, $0 + rule.letters.count) }
         }.sorted { $0.0 < $1.0 }.prefix(LoomSpellingDictionary.mostBreaks)
         guard !cuts.isEmpty else { return false }
