@@ -84,10 +84,8 @@ using namespace metal;
 #define F(i) U[i]
 #define F2(i) float2(U[i], U[(i)+1])
 #define F4(i) float4(U[i], U[(i)+1], U[(i)+2], U[(i)+3])
-#define H4(i) float4(half4(F4(i)))
 
 constexpr sampler sLinear(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
-constexpr sampler sLevel(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::nearest);
 constexpr sampler sPixLinear(coord::pixel, address::clamp_to_edge, filter::linear);
 
 struct VOut {
@@ -110,88 +108,6 @@ static float2 lg_pt(float4 position, constant float* U) {
 static float2 lg_sub_origin(float2 a, float2 b) {
 #pragma METAL fp contract(off)
     return a - b;
-}
-
-struct QOut {
-    float4 position [[position]];
-    float2 uv;
-};
-
-vertex QOut quad_vert(uint vid [[vertex_id]]) {
-    float2 c = float2((vid & 1) ? 1.0 : 0.0, (vid & 2) ? 1.0 : 0.0);
-    QOut o;
-    o.position = float4(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
-    o.uv = c;
-    return o;
-}
-
-struct CaptureParams { float2 originPx; float2 texelPx; float2 sourceSize; float mode; float pad; };
-
-fragment float4 capture_frag(QOut in [[stage_in]], texture2d<float> src [[texture(0)]],
-                             constant CaptureParams& P [[buffer(0)]]) {
-    float2 texel = floor(in.position.xy);
-    float2 p = P.originPx + (texel + 0.5) * P.texelPx;
-    if (P.mode < 0.5) {
-        return src.sample(sLevel, p / P.sourceSize, level(0.0));
-    }
-    if (P.mode > 1.5) {
-        float2 uv = p / P.sourceSize;
-        float dx = 1.0 / P.sourceSize.x, dy = 1.0 / P.sourceSize.y;
-        float4 t0  = src.sample(sLevel, uv + float2(dx * -3.920676, 0.0), level(0.0));
-        float4 t1  = src.sample(sLevel, uv + float2(dx * -1.960085, dy * -1.960085), level(0.0));
-        float4 t2  = src.sample(sLevel, uv + float2(dx * -1.960085, 0.0), level(0.0));
-        float4 t3  = src.sample(sLevel, uv + float2(dx * -1.960085, dy * 1.960085), level(0.0));
-        float4 t4  = src.sample(sLevel, uv + float2(0.0, dy * -3.920676), level(0.0));
-        float4 t5  = src.sample(sLevel, uv + float2(0.0, dy * -1.960085), level(0.0));
-        float4 c   = src.sample(sLevel, uv, level(0.0)) * 0.105497;
-        float4 t6  = src.sample(sLevel, uv + float2(0.0, dy * 1.960085), level(0.0));
-        float4 t7  = src.sample(sLevel, uv + float2(0.0, dy * 3.920676), level(0.0));
-        float4 t8  = src.sample(sLevel, uv + float2(dx * 1.960085, dy * -1.960085), level(0.0));
-        float4 t9  = src.sample(sLevel, uv + float2(dx * 1.960085, 0.0), level(0.0));
-        float4 t10 = src.sample(sLevel, uv + float2(dx * 1.960085, dy * 1.960085), level(0.0));
-        float4 t11 = src.sample(sLevel, uv + float2(dx * 3.920676, 0.0), level(0.0));
-        float4 a1 = (((t5 + t2) + t6) + t9) * 0.090186;
-        float4 dg = (((t3 + t1) + t8) + t10) * 0.077098;
-        float4 a2 = (((t4 + t0) + t7) + t11) * 0.056341;
-        return ((a1 + c) + dg) + a2;
-    }
-    float4 acc = 0.0;
-    for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i) {
-        float2 q = p + (float2(i, j) - 1.5) * P.texelPx * 0.25;
-        acc += src.sample(sLevel, q / P.sourceSize, level(0.0));
-    }
-    return acc * 0.0625;
-}
-
-struct DownParams { float source_level; float dx; float dy; float pad; };
-
-fragment float4 downsample_frag(QOut in [[stage_in]], texture2d<float> src [[texture(0)]],
-                                constant DownParams& P [[buffer(0)]]) {
-    float2 uv = in.uv;
-    float lv = P.source_level;
-    float dx = P.dx, dy = P.dy;
-    float4 t0  = src.sample(sLevel, uv + float2(dx * -3.920676, 0.0), level(lv));
-    float4 t1  = src.sample(sLevel, uv + float2(dx * -1.960085, dy * -1.960085), level(lv));
-    float4 t2  = src.sample(sLevel, uv + float2(dx * -1.960085, 0.0), level(lv));
-    float4 t3  = src.sample(sLevel, uv + float2(dx * -1.960085, dy * 1.960085), level(lv));
-    float4 t4  = src.sample(sLevel, uv + float2(0.0, dy * -3.920676), level(lv));
-    float4 t5  = src.sample(sLevel, uv + float2(0.0, dy * -1.960085), level(lv));
-    float4 c   = src.sample(sLevel, uv, level(lv)) * 0.105497;
-    float4 t6  = src.sample(sLevel, uv + float2(0.0, dy * 1.960085), level(lv));
-    float4 t7  = src.sample(sLevel, uv + float2(0.0, dy * 3.920676), level(lv));
-    float4 t8  = src.sample(sLevel, uv + float2(dx * 1.960085, dy * -1.960085), level(lv));
-    float4 t9  = src.sample(sLevel, uv + float2(dx * 1.960085, 0.0), level(lv));
-    float4 t10 = src.sample(sLevel, uv + float2(dx * 1.960085, dy * 1.960085), level(lv));
-    float4 t11 = src.sample(sLevel, uv + float2(dx * 3.920676, 0.0), level(lv));
-    float4 a1 = (((t5 + t2) + t6) + t9) * 0.090186;
-    float4 dg = (((t3 + t1) + t8) + t10) * 0.077098;
-    float4 a2 = (((t4 + t0) + t7) + t11) * 0.056341;
-    return ((a1 + c) + dg) + a2;
-}
-
-fragment float4 box_downsample_frag(QOut in [[stage_in]], texture2d<float> src [[texture(0)]],
-                                    constant DownParams& P [[buffer(0)]]) {
-    return src.sample(sLevel, in.uv, level(P.source_level));
 }
 
 static float3 supercircle_sdf(float2 p, float2 h, float r, float2 s) {
@@ -1452,24 +1368,6 @@ static float4 gc_vibrant(GCOut in, float4 dst, constant float* P, texture2d<floa
     return vibrant_sover(cov, dst, P, P[20], 0.0);
 }
 
-fragment float4 gc_displace_frag(GCOut in [[stage_in]], float4 dst [[color(0)]], constant float* D [[buffer(2)]],
-                                 texture2d<float> snap [[texture(0)]], texture2d<float> clip [[texture(1)]]) {
-    constexpr sampler sm(coord::normalized, address::clamp_to_edge, filter::linear);
-    float2 n;
-    float2 sc = D[12] > 0.0 ? float2(D[12], D[13]) : float2(1.0);
-    float2 lp = D[12] > 0.0 ? float2(D[10], D[11]) + (gc_pt(in) - float2(D[10], D[11])) / sc : gc_pt(in);
-    float d = gc_rrect(lp, float4(D[0], D[1], D[2], D[3]), D[4], n);
-    float mask = gc_cov(d, D[7]);
-    mask *= clip.read(uint2(in.position.xy)).a;
-    if (mask <= 0.0) return dst;
-    float h = saturate(-d / D[5]);
-    float m = sqrt(saturate(1.0 - (1.0 - h) * (1.0 - h)));
-    float2 v = n * (1.0 - m) * sc;
-    constexpr sampler sp(coord::pixel, address::clamp_to_edge, filter::linear);
-    float4 c = snap.sample(sp, lg_sub_origin((gc_pt(in) + D[6] * v) * in.org.z, in.org.xy));
-    return mix(dst, c, mask);
-}
-
 fragment float4 gc_displace_native_frag(GCOut in [[stage_in]], float4 dst [[color(0)]], constant float* D [[buffer(2)]],
                                         constant float* U [[buffer(3)]], texture2d<float> snap [[texture(0)]],
                                         texture2d<float> clip [[texture(1)]]) {
@@ -1522,24 +1420,6 @@ fragment float4 gc_lift_frag(GCOut in [[stage_in]], float4 cur [[color(0)]], tex
     uint2 at = uint2(in.position.xy);
     if (cur.a <= 0.0) return float4(0.0);
     return float4(max(shown.read(at).rgb - (1.0 - cur.a) * under.read(at).rgb, 0.0), cur.a);
-}
-fragment float4 gc_displace_frag_tex(GCOut in [[stage_in]], texture2d<float> fbIn [[texture(6)]], constant float* D [[buffer(2)]],
-                                 texture2d<float> snap [[texture(0)]], texture2d<float> clip [[texture(1)]]) {
-    float4 dst = fbIn.read(uint2(in.position.xy));
-    constexpr sampler sm(coord::normalized, address::clamp_to_edge, filter::linear);
-    float2 n;
-    float2 sc = D[12] > 0.0 ? float2(D[12], D[13]) : float2(1.0);
-    float2 lp = D[12] > 0.0 ? float2(D[10], D[11]) + (gc_pt(in) - float2(D[10], D[11])) / sc : gc_pt(in);
-    float d = gc_rrect(lp, float4(D[0], D[1], D[2], D[3]), D[4], n);
-    float mask = gc_cov(d, D[7]);
-    mask *= clip.read(uint2(in.position.xy)).a;
-    if (mask <= 0.0) return dst;
-    float h = saturate(-d / D[5]);
-    float m = sqrt(saturate(1.0 - (1.0 - h) * (1.0 - h)));
-    float2 v = n * (1.0 - m) * sc;
-    constexpr sampler sp(coord::pixel, address::clamp_to_edge, filter::linear);
-    float4 c = snap.sample(sp, lg_sub_origin((gc_pt(in) + D[6] * v) * in.org.z, in.org.xy));
-    return mix(dst, c, mask);
 }
 
 fragment float4 gc_displace_native_frag_tex(GCOut in [[stage_in]], texture2d<float> fbIn [[texture(6)]], constant float* D [[buffer(2)]],

@@ -49,12 +49,6 @@ kernel void lg_level_back(texture2d<half, access::read> src [[texture(0)]], text
     dst.write(src.read(r, P[1]), gid);
 }
 
-kernel void lg_copy_tex(texture2d<float, access::read> src [[texture(0)]],
-                        texture2d<float, access::write> dst [[texture(1)]], uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
-    dst.write(src.read(gid), gid);
-}
-
 static half4 lg_fetch(texture2d<half, access::read> cap, int2 t, constant int* P) {
     int2 q = t + int2(P[0], P[1]);
     int2 hi = int2(P[2], P[3]);
