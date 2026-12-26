@@ -105,7 +105,7 @@ final class Transitions {
     private var lifted: Set<ObjectIdentifier> = []
     private var arrived: [Element] = []
     private var former: [ObjectIdentifier: (parent: Element, children: [Element])] = [:]
-    private var realized: [Element] = []
+    private var realized: LoomWeakSet<Element>?
     private var seen: [ObjectIdentifier: Held] = [:]
     private var carried: [ObjectIdentifier: CGPoint] = [:]
     private var animation = 0.0
@@ -124,15 +124,20 @@ final class Transitions {
     var isEmpty: Bool { moving.isEmpty }
 
     func flushed(_ result: UpdateResult, animation: Double) {
-        realized += result.realizedRows
+        if !result.realizedRows.isEmpty {
+            if realized == nil { realized = LoomWeakSet() }
+            for row in result.realizedRows { realized?.insert(row) }
+        }
+        guard root != nil else { return }
         self.animation = max(self.animation, animation)
         guard isUsed || self.animation > 0 else { return }
         arrived += result.changed.filter { $0.dirty.contains(.created) }
         for left in result.formerChildren {
-            if former[ObjectIdentifier(left.parent)] == nil { former[ObjectIdentifier(left.parent)] = left }
+            let children = left.parent.isLazy && realized != nil ? left.children.filter { realized?.contains($0) != true } : left.children
+            if former[ObjectIdentifier(left.parent)] == nil { former[ObjectIdentifier(left.parent)] = (left.parent, children) }
             guard let host = left.parent.kind.isTransparent ? left.parent.layoutParent : left.parent else { continue }
             let scroll = Self.scroll(around: host), way = way(of: scroll), held = Held(scroll: scroll, start: way, passed: way, origin: Self.origin(of: host, in: scroll))
-            for e in left.children where e.parent == nil && (!left.parent.isLazy || left.parent.showsRow(e)) { seen[ObjectIdentifier(e)] = held }
+            for e in children where e.parent == nil && (!left.parent.isLazy || left.parent.showsRow(e)) { seen[ObjectIdentifier(e)] = held }
         }
     }
 
@@ -159,8 +164,8 @@ final class Transitions {
         (self.root, self.time, self.blurLimit) = (root.link, time, blurLimit)
         screen = (size, scale)
         if !still, !arrived.isEmpty || !former.isEmpty { change(root, order) }
-        for row in realized { row.dirty = [] }
-        (arrived, former, realized, seen, animation, quiet) = ([], [:], [], [:], 0, false)
+        for row in realized?.live ?? [] { row.dirty = [] }
+        (arrived, former, realized, seen, animation, quiet) = ([], [:], nil, [:], 0, false)
         if !moving.isEmpty { moving = moving.filter { $0.value.moves(at: time) } }
         leaving.removeAll { moving[ObjectIdentifier($0.element)] == nil || $0.hostLink !== $0.host.link }
         for ghost in leaving {
@@ -232,7 +237,7 @@ final class Transitions {
     }
 
     private func isInBuiltRow(_ e: Element) -> Bool {
-        !realized.isEmpty && sequence(first: e, next: \.parent).contains { $0.dirty.contains(.created) && $0.parent?.isLazy == true }
+        realized != nil && sequence(first: e, next: \.parent).contains { $0.dirty.contains(.created) && $0.parent?.isLazy == true }
     }
 
     private static func isShown(_ e: Element, _ known: inout [ObjectIdentifier: Bool]) -> Bool {

@@ -805,7 +805,7 @@ public final class DesktopStage: LoomWindowSystem {
     }
 
     private final class Loaded {
-        let source: LoomImageSource
+        weak var source: LoomImageSource?
         private static var clock: Double { LoomHostMotion.now() - RenderWindows.ahead + Shot.passed }
         let asked = Loaded.clock
         let identity: String
@@ -1669,7 +1669,7 @@ public final class DesktopStage: LoomWindowSystem {
         let scale = window.backingScaleFactor
         let options = source.appliesTransforms(name) ? LoomImageOptions(contentMode: mode) : LoomImageOptions()
         let asked = Asked(source: ObjectIdentifier(source), name: name, width: Int(size.width.rounded()), height: Int(size.height.rounded()), scale: Int((scale * 100).rounded()), mode: options.contentMode)
-        if let known = loaded[asked] {
+        if let known = loaded[asked], known.source === source {
             known.turn = turn
             return known
         }
@@ -1677,7 +1677,7 @@ public final class DesktopStage: LoomWindowSystem {
         func rank(_ other: (key: Asked, value: Loaded)) -> (Int, Int, Int) {
             (other.key.name == name ? 1 : 0, -abs(other.key.width - asked.width) - abs(other.key.height - asked.height), other.value.number)
         }
-        let lent = loaded.filter { $0.key.source == asked.source && $0.key.scale == asked.scale && $0.value.identity == identity && $0.value.picture != nil }.max { rank($0) < rank($1) }
+        let lent = loaded.filter { $0.value.source === source && $0.key.scale == asked.scale && $0.value.identity == identity && $0.value.picture != nil }.max { rank($0) < rank($1) }
         requests += 1
         let entry = Loaded(source, identity: identity, number: requests, lent: lent?.value.picture)
         entry.turn = turn

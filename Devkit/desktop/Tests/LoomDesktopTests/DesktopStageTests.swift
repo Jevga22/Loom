@@ -14,6 +14,30 @@ import PlatformServices
 import XCTest
 
 final class DesktopStageTests: XCTestCase {
+    func testPictureCacheReleasesDetachedSource() throws {
+        final class Source: LoomImageSource {
+            var requests = 0
+            func handles(_ name: String) -> Bool { true }
+            func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
+                requests += 1
+                return nil
+            }
+        }
+        let window = LoomViewWindow(size: CGSize(width: 60, height: 40))
+        let view = LoomView(document: try LoomCompiler.compile("Rect()"), context: context(.standard), frame: window.root.bounds, trust: .app)
+        let stage = try DesktopStage(window, title: "Picture")
+        weak var marker: Source?
+        do {
+            let source = Source()
+            marker = source
+            view.images = source
+            for _ in 0..<2 { _ = stage.loads("image", view.bounds.size, mode: "fit", of: view) }
+            XCTAssertEqual(source.requests, 1)
+            view.images = nil
+        }
+        withExtendedLifetime(stage) { XCTAssertNil(marker) }
+    }
+
     func testContentStandsUnderTheBarOfAWindowWithItsOwnFrame() {
         let size = CGSize(width: 900, height: 640)
         XCTAssertEqual(DesktopStage.content(of: size, under: 36), CGRect(x: 0, y: 36, width: 900, height: 604))

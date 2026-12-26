@@ -5,6 +5,31 @@ import LoomCore
 import XCTest
 
 final class TransitionTests: XCTestCase {
+    func testRowsRemovedBeforeDrawingAreReleased() throws {
+        for animation in [0.0, 0.3] {
+            try checkRemoval(animation: animation, drawn: false)
+            try checkRemoval(animation: animation, drawn: true)
+        }
+    }
+
+    private func checkRemoval(animation: Double, drawn: Bool) throws {
+        let effect = animation == 0 ? fades : ""
+        let document = try LoomCompiler.compile("state items = [] ScrollView { LazyVStack { for item in items key item { Text(item)\(effect) } } }")
+        let runtime = LoomRuntime(document: document, trust: .app)
+        let transitions = Transitions(document, nil)
+        runtime.set("items", .list([.string("row")]))
+        _ = runtime.flush()
+        let list = try XCTUnwrap(runtime.lazyForEaches.first)
+        if drawn { transitions.begin(try XCTUnwrap(runtime.root), size: CGSize(width: 100, height: 100), scale: 1, at: 0, rests: false, blurLimit: 0, order: { $0.children }) }
+        weak var row: Element?
+        row = runtime.realize(list, row: 0)
+        XCTAssertNotNil(row)
+        transitions.flushed(runtime.flush(), animation: animation)
+        runtime.set("items", .list([]))
+        transitions.flushed(runtime.flush(), animation: animation)
+        withExtendedLifetime((runtime, transitions)) { XCTAssertNil(row) }
+    }
+
     private struct Drawn: Equatable {
         let name: String
         let alpha: Double

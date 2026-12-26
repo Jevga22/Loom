@@ -942,6 +942,27 @@ final class HostImageTests: XCTestCase {
         }
     }
 
+    func testBorrowedPictureSurvivesItsSourceForTheNextFrame() throws {
+        let window = LoomViewWindow(size: size)
+        let stage = try DesktopStage(window, title: "Borrow")
+        let view = try show(.light, nil, in: window)
+        weak var marker: Peers?
+        let picture: HostPicture
+        do {
+            let peers = Peers()
+            marker = peers
+            view.images = peers
+            _ = stage.picture("peer:1", size, mode: "fit", of: view)
+            peers.deliver(try solid([20, 30, 220, 255]), to: "peer:1")
+            picture = try XCTUnwrap(stage.picture("peer:1@large", size, mode: "fit", of: view))
+            XCTAssertTrue(picture.isLent)
+            view.images = nil
+        }
+        XCTAssertNil(marker)
+        stage.arrange(in: size, scale: 1, time: 0)
+        XCTAssertGreaterThan(loom_image_width(picture.id), 0)
+    }
+
     func testAPendingVersionBorrowsThePictureOfItsNameElseOfItsSizeElseTheNewest() throws {
         let other = "Image(\"peer:1\").contentMode(\"stretch\").frame(width: 50, height: 40).margin(leading: 60)"
         let large: [Step] = [.arrives("peer:1", "red"), .asks("peer:1@large"), .arrives("peer:1@large", "green")]
