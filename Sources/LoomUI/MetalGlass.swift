@@ -44,21 +44,6 @@ public enum LoomMetalGlassSettings {
         set { LoomMetalGlass.frameGrid = newValue }
     }
 
-    @_spi(LoomTools) public static var segmentsPlatterPressLead: Double? {
-        get { LoomMetalGlass.platterPressLead }
-        set { LoomMetalGlass.platterPressLead = newValue }
-    }
-
-    @_spi(LoomTools) public static var segmentsStallRepeat: Bool? {
-        get { LoomMetalGlass.hidStallRepeat }
-        set { LoomMetalGlass.hidStallRepeat = newValue }
-    }
-
-    @_spi(LoomTools) public static var stillKeyWindow: Bool {
-        get { LoomMetalGlass.stillKey }
-        set { LoomMetalGlass.stillKey = newValue }
-    }
-
     @_spi(LoomTools) public static var workingSpace: CGColorSpace? {
         get { LoomMetalGlass.workingSpace }
         set { LoomMetalGlass.workingSpace = newValue }

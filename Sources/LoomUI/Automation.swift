@@ -28,12 +28,6 @@ extension LoomView {
         return try body()
     }
 
-    @_spi(LoomTools) @discardableResult public func glassSegmentsSelect(id: String, index: Int, animated: Bool) -> Bool {
-        guard let l = LoomElementLookup.findElement(in: runtime.root, id: id)?.renderObject as? SegmentsLayer, let native = l.native else { return false }
-        native.select(index, animated: animated)
-        return true
-    }
-
     @_spi(LoomTools) public var metalGlassStats: [String: Double] {
         let b = renderer.metalGlass
         let capture = b.groups.values.map(\.lastCaptureSeconds)
