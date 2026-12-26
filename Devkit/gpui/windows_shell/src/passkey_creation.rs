@@ -1,17 +1,17 @@
-use std::slice;
+use std::{mem, slice, sync::LazyLock};
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, E_INVALIDARG, HWND},
+        Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND},
         Networking::WindowsWebServices::{
             WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS, WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS_VERSION_3, WEBAUTHN_CLIENT_DATA,
             WEBAUTHN_CLIENT_DATA_CURRENT_VERSION, WEBAUTHN_COSE_CREDENTIAL_PARAMETER, WEBAUTHN_COSE_CREDENTIAL_PARAMETER_CURRENT_VERSION,
             WEBAUTHN_COSE_CREDENTIAL_PARAMETERS, WEBAUTHN_CREDENTIAL_ATTESTATION, WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
             WEBAUTHN_RP_ENTITY_INFORMATION, WEBAUTHN_RP_ENTITY_INFORMATION_CURRENT_VERSION, WEBAUTHN_USER_ENTITY_INFORMATION,
-            WEBAUTHN_USER_ENTITY_INFORMATION_CURRENT_VERSION, WebAuthNAuthenticatorMakeCredential, WebAuthNCancelCurrentOperation,
-            WebAuthNFreeCredentialAttestation, WebAuthNGetApiVersionNumber, WebAuthNGetCancellationId,
+            WEBAUTHN_USER_ENTITY_INFORMATION_CURRENT_VERSION, WebAuthNAuthenticatorMakeCredential, WebAuthNFreeCredentialAttestation,
         },
+        System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     },
-    core::{GUID, HSTRING, PCWSTR, Result},
+    core::{GUID, HRESULT, HSTRING, PCWSTR, Result, s, w},
 };
 
 const FIELD_LIMIT: u32 = 64 << 10;
@@ -43,16 +43,39 @@ impl Drop for Answer {
     }
 }
 
+struct Cancellations {
+    next: unsafe extern "system" fn(*mut GUID) -> HRESULT,
+    cancel: unsafe extern "system" fn(*const GUID) -> HRESULT,
+}
+
+static CANCELLATIONS: LazyLock<Option<Cancellations>> = LazyLock::new(|| Cancellations::find(w!("webauthn.dll")));
+
+impl Cancellations {
+    fn find(library: PCWSTR) -> Option<Self> {
+        unsafe {
+            let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+            Some(Self {
+                next: mem::transmute(GetProcAddress(library, s!("WebAuthNGetCancellationId"))?),
+                cancel: mem::transmute(GetProcAddress(library, s!("WebAuthNCancelCurrentOperation"))?),
+            })
+        }
+    }
+}
+
 pub fn is_supported() -> bool {
-    unsafe { WebAuthNGetApiVersionNumber() > 0 }
+    CANCELLATIONS.is_some()
 }
 
 pub fn cancellation() -> Result<GUID> {
-    unsafe { WebAuthNGetCancellationId() }
+    let cancellations = CANCELLATIONS.as_ref().ok_or(E_NOTIMPL)?;
+    let mut id = GUID::zeroed();
+    unsafe { (cancellations.next)(&mut id) }.map(|| id)
 }
 
 pub fn close(cancellation: &GUID) {
-    let _ = unsafe { WebAuthNCancelCurrentOperation(cancellation) };
+    if let Some(cancellations) = &*CANCELLATIONS {
+        let _ = unsafe { (cancellations.cancel)(cancellation) };
+    }
 }
 
 unsafe fn copied(data: *const u8, length: u32) -> Option<Vec<u8>> {
@@ -134,7 +157,16 @@ mod tests {
     #[test]
     fn windows_offers_passkeys_and_distinct_cancellations() {
         assert!(is_supported());
-        assert_ne!(cancellation().unwrap(), cancellation().unwrap());
+        let first = cancellation().unwrap();
+        assert_ne!(first, cancellation().unwrap());
+        close(&first);
+    }
+
+    #[test]
+    fn a_windows_without_cancellations_offers_no_passkeys() {
+        assert!(Cancellations::find(w!("webauthn.dll")).is_some());
+        assert!(Cancellations::find(w!("kernel32.dll")).is_none());
+        assert!(Cancellations::find(w!("loom-missing.dll")).is_none());
     }
 
     #[test]
