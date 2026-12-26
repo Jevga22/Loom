@@ -90,9 +90,7 @@ final class ToggleChoiceTests: XCTestCase {
     }
 
     func testTheSwitchIsDrawnOnTheChosenSide() throws {
-        let requested = GlassSetting.requested
-        GlassSetting.requested = .flat
-        defer { GlassSetting.requested = requested }
+        hold(GlassSetting.requested, .flat) { GlassSetting.requested = $0 }
         func shot(_ body: String, width: CGFloat = 44, _ steps: String...) throws -> Data {
             return try pictureData(body, CGSize(width: width, height: 24), steps)
         }

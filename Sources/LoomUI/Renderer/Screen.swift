@@ -50,7 +50,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private var tokenState: Value?
     private lazy var openingMeta = document.openingMeta(state: state, environment: environment)
     private let shade: String?
-    public private(set) var background = Ink.clear
+    public internal(set) var background = Ink.clear
     var updates: [String: Value]
     public private(set) var size: CGSize
     private var pointer: CGPoint?

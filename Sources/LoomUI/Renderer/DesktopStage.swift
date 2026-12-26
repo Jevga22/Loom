@@ -1502,6 +1502,7 @@ public final class DesktopStage: LoomWindowSystem {
             return .record(fields)
         }
         let views = placed.map(record)
+        if let page = placed.lazy.compactMap(\.document).first?.surface as? Screen, page.background.a == 1 { screen.background = page.background }
         pictures = drawn
         turn += 1
         loaded = loaded.filter { turn - $0.value.turn < Self.keptTurns }

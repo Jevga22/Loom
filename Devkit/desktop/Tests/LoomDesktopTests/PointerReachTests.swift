@@ -175,9 +175,7 @@ final class PointerReachTests: ScreenTestCase {
     }
 
     func testASwipedRowIsFoundOutsideTheViewsAroundIt() throws {
-        let reportsLift = Screen.reportsLift
-        Screen.reportsLift = true
-        defer { Screen.reportsLift = reportsLift }
+        hold(Screen.reportsLift, true) { Screen.reportsLift = $0 }
         let screen = try open("""
         ZStack(alignment: .topLeading) {
             HStack { Rect().frame(width: 100, height: 40).id("row").reveal(leading: [["id": "read", "title": "Read"]]) { } }.margin(top: 0, leading: 20)
