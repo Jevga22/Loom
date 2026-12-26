@@ -127,9 +127,9 @@ final class WindowFramesStageTests: XCTestCase {
         defer { RenderWindows.current = previous }
         RenderWindows.current = HostWindow(id: 42)
         Desktop.isHidden = { $0 == 42 }
-        XCTAssertNil(stage.frame(0))
+        XCTAssertNil(stage.frame(0) ?? stage.painter.paced)
         Desktop.isHidden = { _ in false }
-        XCTAssertEqual(stage.frame(1), 1.0 / 60)
+        XCTAssertEqual([stage.frame(1), stage.painter.paced], [nil, 1.0 / 60])
     }
 
     func testAWindowThatIsGoneAsksForNothing() throws {

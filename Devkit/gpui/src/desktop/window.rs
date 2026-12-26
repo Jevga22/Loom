@@ -61,6 +61,7 @@ struct Signals {
 static SIGNALS: Mutex<Signals> = Mutex::new(Signals { waiting: false, send: None });
 
 const EARLY: f64 = 0.004;
+const SOFTWARE_PACE: f64 = 1. / 30.;
 const UNDRAWN: Duration = Duration::from_secs(2);
 
 thread_local! {
@@ -560,7 +561,8 @@ pub fn settle(window: &mut Window, cx: &mut App) {
     }
     let delay = pending.wake.into_iter().chain(access::next_update(now())).reduce(f64::min);
     let due = |wait: f64| STAGED_AT.get() + wait - EARLY;
-    let paced = pending.pace.map(due);
+    let least = if glass::loom_renderer_is_software() { SOFTWARE_PACE } else { 0. };
+    let paced = pending.pace.map(|wait| due(wait.max(least)));
     let linked = pending.link.filter(|wait| wait.is_finite()).map(due);
     if pending.link.is_some() {
         LINKED.set(linked);
@@ -1861,6 +1863,7 @@ mod tests {
         static FRAME_REDRAWS: Cell<bool> = const { Cell::new(false) };
         static MOUSE_REDRAWS: Cell<bool> = const { Cell::new(false) };
         static PACES: Cell<bool> = const { Cell::new(false) };
+        static SOFTWARE: Cell<bool> = const { Cell::new(false) };
         static STEPS: Cell<bool> = const { Cell::new(false) };
     }
 
@@ -1873,6 +1876,9 @@ mod tests {
         stage::loom_quad(PREPARED.get() as f32, 0., 10., 10., 0., 0., 0., 0., 0xff00_00ff, 0., 0);
         if FRAME_REDRAWS.get() {
             loom_host_redraw();
+        }
+        if SOFTWARE.get() {
+            glass::ask_renderer(now(), || Some(true));
         }
         if PACES.get() {
             loom_host_pace(1. / 60.);
@@ -2056,6 +2062,15 @@ mod tests {
         PACES.set(false);
         assert_eq!(counts, [(0, 0), (1, 1), (0, 0), (1, 1), (0, 0), (1, 1)]);
         assert_eq!(touched, [(1, 1); 6]);
+    }
+
+    #[test]
+    fn without_a_graphics_card_a_paced_picture_gets_thirty_frames_a_second() {
+        (PACES.set(true), SOFTWARE.set(true));
+        let counts = prepared_and_shown(Animated { frame_redraws: false, mouse_redraws: None, is_described: false });
+        (PACES.set(false), SOFTWARE.set(false));
+        glass::reset();
+        assert_eq!(counts, [(0, 0), (0, 0), (0, 0), (1, 1), (0, 0), (0, 0)]);
     }
 
     #[test]
