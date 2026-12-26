@@ -166,7 +166,7 @@ final class HostDeliveryTests: XCTestCase {
         let layer = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
         layer.animateAlpha(from: 0, to: 1, duration: 0.2)
         XCTAssertFalse(layer.isMoving)
-        layer.animatePosition(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 50, y: 0), duration: 0.2)
+        layer.apply(.named("easeOut", 0.2), keyPath: "position", from: CGPoint(x: -50, y: 0), to: CGPoint.zero, additive: true)
         XCTAssertTrue(layer.isMoving)
         time += 1
         LoomHostMotion.advance(to: time)

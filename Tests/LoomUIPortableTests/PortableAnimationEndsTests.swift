@@ -50,7 +50,7 @@ final class PortableAnimationEndsTests: XCTestCase {
     func testTheLongestMotionOfAViewAndItsParentsCounts() throws {
         try layer(of: card).animateAlpha(from: 0, to: 1, duration: 0.2, timingFunction: linear)
         XCTAssertEqual(lasts(card), 0.2, accuracy: 0.001)
-        try layer(of: card).animatePosition(from: .zero, to: CGPoint(x: 20, y: 20), duration: 0.4, timingFunction: linear)
+        try layer(of: card).apply(LoomCurve(kind: .timing("linear"), duration: 0.4, delay: 0), keyPath: "position", from: CGPoint(x: -20, y: -20), to: CGPoint.zero, additive: true)
         XCTAssertEqual(lasts(card), 0.4, accuracy: 0.001)
         XCTAssertEqual(lasts(page), 0)
         try layer(of: page).apply(LoomCurve(kind: .timing("linear"), duration: 0.5, delay: 0.1), keyPath: "transform.scale", from: 0.5, to: 1)
@@ -109,7 +109,7 @@ final class PortableAnimationEndsTests: XCTestCase {
     func testAStoppedMotionNoLongerCounts() throws {
         let layer = try layer(of: card)
         layer.animateAlpha(from: 0, to: 1, duration: 0.2, timingFunction: linear)
-        layer.animatePosition(from: .zero, to: CGPoint(x: 20, y: 20), duration: 0.4, timingFunction: linear)
+        layer.apply(LoomCurve(kind: .timing("linear"), duration: 0.4, delay: 0), keyPath: "position", from: CGPoint(x: -20, y: -20), to: CGPoint.zero, additive: true)
         layer.removeAnimation(forKey: "position")
         XCTAssertEqual(lasts(card), 0.2, accuracy: 0.001)
         layer.removeAllAnimations()
@@ -129,7 +129,7 @@ final class PortableAnimationEndsTests: XCTestCase {
         let inner = SimpleLayer(frame: CGRect(x: 5, y: 5, width: 10, height: 10))
         try layer(of: card).addSublayer(inner)
         try layer(of: page).animateAlpha(from: 0, to: 1, duration: 1, timingFunction: linear)
-        try layer(of: card).animatePosition(from: .zero, to: CGPoint(x: 20, y: 20), duration: 1, timingFunction: linear)
+        try layer(of: card).apply(LoomCurve(kind: .timing("linear"), duration: 1, delay: 0), keyPath: "position", from: CGPoint(x: -20, y: -20), to: CGPoint.zero, additive: true)
         inner.animateAlpha(from: 0, to: 1, duration: 1, timingFunction: linear)
         pass(0.25)
         XCTAssertEqual(page.shownOpacity, 0.25, accuracy: 0.01)
@@ -146,7 +146,7 @@ final class PortableAnimationEndsTests: XCTestCase {
         let inner = SimpleLayer(frame: CGRect(x: 5, y: 5, width: 10, height: 10))
         try layer(of: card).addSublayer(inner)
         try layer(of: page).animateAlpha(from: 0, to: 1, duration: 1, timingFunction: linear, completion: note("page"))
-        try layer(of: card).animatePosition(from: .zero, to: CGPoint(x: 20, y: 20), duration: 1, timingFunction: linear, completion: note("card"))
+        try layer(of: card).apply(LoomCurve(kind: .timing("linear"), duration: 1, delay: 0), keyPath: "position", from: CGPoint(x: -20, y: -20), to: CGPoint.zero, additive: true, completion: note("card"))
         inner.animateAlpha(from: 0, to: 1, duration: 1, timingFunction: linear, completion: note("inner"))
         try layer(of: card).applyKeyframes(LoomKeyframes(values: ["scale": [0.5, 1]], duration: 1), options) { [unowned self] in ended.append("keyframes") }
         pass(0.5)

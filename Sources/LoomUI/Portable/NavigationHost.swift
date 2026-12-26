@@ -59,7 +59,7 @@ open class LoomNavigationHost: LoomScreenHost {
         storedWindow = window
         navigation.onDisplay = { [weak self] screen in
             guard let self else { return }
-            screen.updateContainerContentInsets(self.containerContentInsets, transition: .immediate)
+            screen.updateContainerContentInsets(self.containerContentInsets)
             self.controllerDidChange?()
             LoomController.onNavigationChange?(self)
         }
@@ -123,19 +123,19 @@ open class LoomNavigationHost: LoomScreenHost {
     }
 
     @discardableResult private func place(_ screen: LoomScreenHost, _ plan: NavigationPageFrame, updating existing: LoomPage<LoomPlatformView>? = nil,
-                                          transition: ContainedViewLayoutTransition = .immediate) -> LoomPage<LoomPlatformView> {
+                                          curve: LoomCurve? = nil) -> LoomPage<LoomPlatformView> {
         let page = existing ?? containerOf(screen)
         let rect = plan.placed(over: existing?.view.frame) {
             LoomNavigationStage.pageX($0.minX, width: $0.width, in: containerView.frame.width)
         }
-        containerView.setPageFrame(rect, for: page.view, animated: transition.isAnimated)
+        containerView.setPageFrame(rect, for: page.view, animated: curve != nil)
         let layout = NavigationPageLayout(page: rect, offset: plan.offset, traits: screen.pageTraits, columns: columns(for: screen, body: true))
-        LoomViewSlot(page.backdrop).move(to: layout.backdrop, curve: transition.curve)
-        (page.backdrop as? any NavigationBackdropSurface)?.updateLayout(size: layout.backdrop.size, transition: transition)
-        if let custom = screen.hostedNavigationBackdrop { LoomViewSlot(custom.view).move(to: CGRect(origin: .zero, size: layout.backdrop.size), curve: transition.curve) }
-        if let trailing = screen.trailingPane { LoomViewSlot(trailing).move(to: layout.trailing, curve: transition.curve) }
+        LoomViewSlot(page.backdrop).move(to: layout.backdrop, curve: curve)
+        (page.backdrop as? any NavigationBackdropSurface)?.updateLayout(size: layout.backdrop.size, curve: curve)
+        if let custom = screen.hostedNavigationBackdrop { LoomViewSlot(custom.view).move(to: CGRect(origin: .zero, size: layout.backdrop.size), curve: curve) }
+        if let trailing = screen.trailingPane { LoomViewSlot(trailing).move(to: layout.trailing, curve: curve) }
         if let content = screen.pageContent {
-            LoomViewSlot(content).move(to: page.view.bounds, curve: transition.curve)
+            LoomViewSlot(content).move(to: page.view.bounds, curve: curve)
             screen.applyPageCorners()
             let install = screen.navigationBarSurface == nil && layout.showsBar
             if install {
@@ -144,16 +144,15 @@ open class LoomNavigationHost: LoomScreenHost {
                 screen.navigationBarSurface = bar
             }
             if let bar = screen.navigationBarSurface {
-                if bar.frame != layout.surface { LoomViewSlot(bar).move(to: layout.surface, curve: install ? nil : transition.curve) }
+                if bar.frame != layout.surface { LoomViewSlot(bar).move(to: layout.surface, curve: install ? nil : curve) }
                 for (key, value) in layout.chrome { bar.runtime.set(key, value) }
                 screen.syncNavigationBar()
                 if install { bar.updateNow() }
             }
         }
         if existing == nil { screen.view.frame = layout.owner }
-        else { screen.updateFrame(layout.owner, inset: rect.minY, transition: transition) }
-        screen.hostedHeaderOverflow?(plan.offset, transition)
-        screen.hostedHeaderOffset?(plan.offset, transition.curve)
+        else { screen.updateFrame(layout.owner, inset: rect.minY, curve: curve) }
+        screen.hostedHeaderOffset?(plan.offset, curve)
         return page
     }
 
@@ -161,7 +160,7 @@ open class LoomNavigationHost: LoomScreenHost {
         let page = containerOf(owner)
         if owner.trailingInset != reservedWidth {
             owner.trailingInset = reservedWidth
-            if owner === controller { updateActiveControllerLayout(transition: .immediate) }
+            if owner === controller { updateActiveControllerLayout(curve: nil) }
         }
         if let trailing = owner.trailingPane { return trailing }
         var frame = page.backdrop.frame
@@ -183,13 +182,13 @@ open class LoomNavigationHost: LoomScreenHost {
         LoomStageGeometry(width: frame.width, exitX: frame.maxX, slotLeading: slotLeadingInset, slotTrailing: slotTrailingInset)
     }
 
-    private func updateActiveControllerLayout(transition: ContainedViewLayoutTransition) {
-        layoutLoomHeaders(for: controller, transition: transition)
+    private func updateActiveControllerLayout(curve: LoomCurve?) {
+        layoutLoomHeaders(for: controller, curve: curve)
         let active = containerOf(controller)
-        place(controller, pageFrame(for: controller, .update, top: controller.stake.keepTop()), updating: active, transition: transition)
+        place(controller, pageFrame(for: controller, .update, top: controller.stake.keepTop()), updating: active, curve: curve)
         for owner in stack where owner !== controller {
             guard let page = existingContainerOf(owner), page.view.superview === containerView else { continue }
-            place(owner, pageFrame(for: owner, .update, top: owner.stake.keepTop()), updating: page, transition: transition)
+            place(owner, pageFrame(for: owner, .update, top: owner.stake.keepTop()), updating: page, curve: curve)
         }
     }
 
@@ -205,7 +204,7 @@ open class LoomNavigationHost: LoomScreenHost {
         let actual = realHeight ?? height
         switch headers.show(view, in: slot, height: height, realHeight: actual) {
         case .unchanged: return
-        case .resized: updateActiveControllerLayout(transition: .immediate)
+        case .resized: updateActiveControllerLayout(curve: nil)
         case let .entered(replacing: previous):
             if let previous { LoomNavigationStage.dismissHeader(previous.surface, height: previous.realHeight, animated: true) }
             view.frame = columns(for: controller).enteringHeader(height: actual)
@@ -221,18 +220,17 @@ open class LoomNavigationHost: LoomScreenHost {
     }
 
     private func navigationHeadersDidChange(animated: Bool, raise: Bool) {
-        let transition: ContainedViewLayoutTransition = animated ? .animated(duration: LoomNavigationStage.headerMotion.duration, curve: ContainerLayout.curve("headerCurve")) : .immediate
-        updateActiveControllerLayout(transition: transition)
+        updateActiveControllerLayout(curve: animated ? ContainerLayout.motion("headerCurve", duration: LoomNavigationStage.headerMotion.duration) : nil)
         if raise {
             navigation.stage.raiseHeaders(loomHeaders)
         }
     }
 
-    private func layoutLoomHeaders(for controller: LoomScreenHost, transition: ContainedViewLayoutTransition) {
+    private func layoutLoomHeaders(for controller: LoomScreenHost, curve: LoomCurve?) {
         let slot = columns(for: controller)
         headerOverflow = navigation.stage.layoutHeaders(
             loomHeaders, x: slot.headerX, width: slot.headerWidth,
-            place: { LoomViewSlot($0).move(to: $1, curve: transition.curve) }
+            place: { LoomViewSlot($0).move(to: $1, curve: curve) }
         )
     }
 
@@ -295,7 +293,7 @@ open class LoomNavigationHost: LoomScreenHost {
     open override func viewDidResized(_ size: CGSize) {
         super.viewDidResized(size)
         let top = controller.stake.keepTop()
-        layoutLoomHeaders(for: controller, transition: .immediate)
+        layoutLoomHeaders(for: controller, curve: nil)
         guard controller.isLoaded() else { return }
         let active = place(controller, pageFrame(for: controller, .resize, top: top))
         if let tied = controller.tied {
@@ -308,7 +306,7 @@ open class LoomNavigationHost: LoomScreenHost {
 
     open override func updateContainerContentInsets(_ insets: NSEdgeInsets) {
         super.updateContainerContentInsets(insets)
-        for screen in stack.reversed() { screen.updateContainerContentInsets(insets, transition: .immediate) }
+        for screen in stack.reversed() { screen.updateContainerContentInsets(insets) }
     }
 
     public func stackInsert(_ controller: LoomScreenHost, at: Int) {
@@ -378,7 +376,7 @@ open class LoomNavigationHost: LoomScreenHost {
             navigation.locked = false
             return
         }
-        layoutLoomHeaders(for: controller, transition: .immediate)
+        layoutLoomHeaders(for: controller, curve: nil)
         let plan = pageFrame(for: controller, .show, top: top)
         let keepLeft = plan.keep
         controller.tied = keepLeft > 0 ? previous : nil

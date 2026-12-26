@@ -36,23 +36,24 @@ final class HostMotionCurveTests: XCTestCase {
     func testAChangedHostFollowsItsCurve() throws {
         let layer = try XCTUnwrap(view.layer)
         var ends = 0
-        func half(_ change: (ContainedViewLayoutTransition) -> Void, _ curve: LoomStageCurve, _ shown: () -> Double) -> Double {
-            change(.animated(duration: 1, curve: curve))
+        func half(_ shown: () -> Double) -> Double {
             wait(0.5)
             defer { wait(1) }
             return shown()
         }
-        func x(_ curve: LoomStageCurve) -> Double {
-            view.setFrameOrigin(CGPoint(x: 40, y: 20))
-            return half({ $0.updateFrame(layer: layer, frame: CGRect(origin: CGPoint(x: 140, y: 20), size: view.frame.size)) { _ in ends += 1 } }, curve) { Double(view.shownFrame.minX) }
+        func x(_ curve: String) -> Double {
+            view.setFrameOrigin(CGPoint(x: 140, y: 20))
+            view.slide(from: CGPoint(x: -100, y: 0), .named(curve, 1)) { _ in ends += 1 }
+            return half { Double(view.shownFrame.minX) }
         }
         func opacity(_ curve: LoomStageCurve) -> Double {
-            view.alphaValue = 1
-            return half({ $0.updateAlpha(layer: layer, alpha: 0) { _ in ends += 1 } }, curve) { view.shownOpacity }
+            view.alphaValue = 0
+            layer.animateAlpha(from: 1, to: 0, duration: 1, timingFunction: curve) { _ in ends += 1 }
+            return half { view.shownOpacity }
         }
-        XCTAssertEqual(x(.linear), 90, accuracy: 0.5)
-        XCTAssertEqual(x(.easeOut), 108, accuracy: 5)
-        XCTAssertEqual(x(.easeIn), 72, accuracy: 5)
+        XCTAssertEqual(x("linear"), 90, accuracy: 0.5)
+        XCTAssertEqual(x("easeOut"), 108, accuracy: 5)
+        XCTAssertEqual(x("easeIn"), 72, accuracy: 5)
         XCTAssertEqual(view.shownFrame.minX, 140)
         XCTAssertEqual(opacity(.linear), 0.5, accuracy: 0.01)
         XCTAssertEqual(opacity(.easeOut), 0.32, accuracy: 0.05)
@@ -64,13 +65,14 @@ final class HostMotionCurveTests: XCTestCase {
         let layer = try XCTUnwrap(view.layer)
         var ends: [Bool] = []
         layer.animateAlpha(from: 0, to: 1, duration: 1, timingFunction: .linear) { ends.append($0) }
-        layer.animatePosition(from: CGPoint(x: 0, y: 20), to: CGPoint(x: 40, y: 20), duration: 1, timingFunction: .linear) { ends.append($0) }
+        view.slide(from: CGPoint(x: -40, y: 0), .named("linear", 1)) { ends.append($0) }
         wait(0.5)
         XCTAssertEqual(view.shownOpacity, 0.5, accuracy: 0.01)
         XCTAssertEqual(view.shownFrame.minX, 20, accuracy: 0.5)
         XCTAssertEqual([view.shownFrame, view.frame], [layer.shownFrame, layer.frame])
         XCTAssertTrue(layer.isMoving)
-        ContainedViewLayoutTransition.animated(duration: 1, curve: .linear).updateFrame(layer: layer, frame: CGRect(x: 120, y: 20, width: 100, height: 60))
+        view.setFrameOrigin(CGPoint(x: 120, y: 20))
+        view.slide(from: CGPoint(x: -100, y: 0), .named("linear", 1), completion: nil)
         XCTAssertEqual(ends, [false])
         XCTAssertEqual(view.shownFrame.minX, 20, accuracy: 0.5)
         wait(0.6)

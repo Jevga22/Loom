@@ -254,15 +254,6 @@ final class PortableHostMembersTests: XCTestCase {
         XCTAssertEqual(heard, phases.flatMap { ["inner \($0)", "beside \($0)"] })
     }
 
-    func testAnAnimatedRemovalFadesFirst() {
-        let root = SimpleLayer(), layer = SimpleLayer()
-        root.addSublayer(layer)
-        performSublayerRemoval(layer, animated: true, duration: 0.2)
-        XCTAssertTrue(layer.superlayer === root)
-        performSublayerRemoval(layer, animated: false)
-        XCTAssertNil(layer.superlayer)
-    }
-
     func testAPictureMaskColoursTheFillOfItsLayer() throws {
         let picture = try XCTUnwrap(LoomBitmap.image([UInt8](repeating: 255, count: 16), width: 2, height: 2, bytesPerRow: 8, space: LoomRasterSpace.sRGB))
         let layer = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 20, height: 10)), mask = SimpleLayer(frame: CGRect(x: 5, y: 1, width: 8, height: 8)), red = LoomColor(red: 1, green: 0, blue: 0, alpha: 1)

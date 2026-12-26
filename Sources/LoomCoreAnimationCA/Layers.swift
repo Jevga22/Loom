@@ -920,17 +920,3 @@ public extension CALayer {
         add(motion, forKey: motion.keyPath)
     }
 }
-
-public func performSublayerRemoval(_ view: CALayer, animated: Bool, duration: Double = 0.2) {
-    if animated {
-        view.animateAlpha(from: CGFloat(view.opacity), to: 0, duration: duration, timingFunction: .easeOut, removeOnCompletion: false) { [weak view] _ in
-            view?.removeFromSuperlayer()
-        }
-    } else {
-        view.removeFromSuperlayer()
-    }
-}
-
-extension CAMediaTimingFunctionName: LoomTransitionCurve {}
-
-public typealias ContainedViewLayoutTransition = LoomLayoutTransition<CAMediaTimingFunctionName>

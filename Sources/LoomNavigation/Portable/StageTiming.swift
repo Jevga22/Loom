@@ -2,7 +2,7 @@
 import Foundation
 import LoomCoreAnimation
 
-public struct LoomStageCurve: RawRepresentable, Hashable, LoomTransitionCurve {
+public struct LoomStageCurve: RawRepresentable, Hashable {
     public static let linear = LoomStageCurve(rawValue: "linear")
     public static let easeIn = LoomStageCurve(rawValue: "easeIn")
     public static let easeOut = LoomStageCurve(rawValue: "easeOut")
@@ -38,12 +38,6 @@ public struct LoomStageTiming: Hashable {
     static func navigation(duration: TimeInterval) -> LoomAnimationTiming.Kind {
         NavigationLayout.timing(duration: duration).kind
     }
-}
-
-public typealias ContainedViewLayoutTransition = LoomLayoutTransition<LoomStageCurve>
-
-public extension ContainedViewLayoutTransition {
-    var curve: LoomAnimationTiming? { isAnimated ? LoomAnimationTiming(kind: timingFunction.kind, duration: duration, delay: 0) : nil }
 }
 
 typealias LoomStageTransaction = LoomLayerTransactions<LoomImmediateTransaction>

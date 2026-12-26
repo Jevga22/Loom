@@ -76,11 +76,6 @@ public final class LoomViewLayer: SimpleLayer {
         })
     }
 
-    public override func animatePosition(from: CGPoint, to: CGPoint, duration: Double, timingFunction: LoomStageCurve = .easeOut, completion: ((Bool) -> Void)? = nil) {
-        runs?.remove("position")
-        view.slide(from: CGPoint(x: from.x - to.x, y: from.y - to.y), LoomAnimationTiming(kind: timingFunction.kind, duration: duration, delay: 0), completion: completion)
-    }
-
     override func stopOwnMotion(forKey key: String) {
         switch key {
         case "position": view.stopSliding()

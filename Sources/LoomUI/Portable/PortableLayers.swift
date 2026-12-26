@@ -376,10 +376,6 @@ open class SimpleLayer: LoomHostLayer {
         apply(LoomCurve(kind: timingFunction.kind, duration: duration, delay: 0), keyPath: "opacity", from: from, to: to, removeOnCompletion: removeOnCompletion, completion: completion)
     }
 
-    public func animatePosition(from: CGPoint, to: CGPoint, duration: Double, timingFunction: LoomStageCurve = .easeOut, completion: ((Bool) -> Void)? = nil) {
-        apply(LoomCurve(kind: timingFunction.kind, duration: duration, delay: 0), keyPath: "position", from: CGPoint(x: from.x - to.x, y: from.y - to.y), to: CGPoint.zero, additive: true, completion: completion)
-    }
-
     public func stopLoomMotion() { removeKeyframes() }
 
     public func animateContents() {

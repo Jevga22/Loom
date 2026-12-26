@@ -223,7 +223,7 @@ open class LoomController: NSObject {
 
 public protocol NavigationBackdropSurface: LoomHostView {
     var backgroundMode: TableBackgroundMode { get set }
-    func updateLayout(size: CGSize, transition: ContainedViewLayoutTransition)
+    func updateLayout(size: CGSize, curve: LoomCurve?)
 }
 
 public enum NavigationBackdropHost {
@@ -244,6 +244,11 @@ public extension ContainerLayout {
         case .linear: return .linear
         case .spring: return .spring
         }
+    }
+
+    internal static func motion(_ field: String, duration: Double) -> LoomCurve {
+        let curve = motionCurve(field)
+        return LoomCurve(kind: curve == .spring ? .spring(mass: 3, stiffness: 1000, damping: 500, springDuration: 0.5) : .timing(curve.rawValue), duration: duration, delay: 0)
     }
 }
 
@@ -381,7 +386,6 @@ open class LoomScreenHost: LoomController {
     }
     public var hostedTransitionLock: ((Bool) -> Void)?
     public var hostedNavigation: ((LoomNavigationHost?) -> Void)?
-    public var hostedHeaderOverflow: ((CGFloat, ContainedViewLayoutTransition) -> Void)?
     public var hostedHeaderOffset: ((CGFloat, LoomCurve?) -> Void)?
     public var hostedSwipe: ((LoomSwipeTracker, LoomScreenHost, Bool) -> Void)?
     public var hostedTransition: ((LoomScreenHost, ViewControllerStyle, Bool) -> Void)?
@@ -424,13 +428,7 @@ open class LoomScreenHost: LoomController {
 
     open func updateContainerContentInsets(_ insets: NSEdgeInsets) { containerContentInsets = insets }
 
-    open func updateContainerContentInsets(_ insets: NSEdgeInsets, transition: ContainedViewLayoutTransition) { updateContainerContentInsets(insets) }
-
     open func updateFrame(_ frame: CGRect, inset: CGFloat, curve: LoomCurve?) { updateFrame(frame, curve: curve) }
-
-    open func updateFrame(_ frame: CGRect, inset: CGFloat, transition: ContainedViewLayoutTransition) {
-        updateFrame(frame, inset: inset, curve: transition.curve)
-    }
 
     open func applyAppearance(_ theme: AnyObject) {
         (view as? LoomAppearanceView)?.applyAppearance(theme)
@@ -501,8 +499,6 @@ public extension LoomScreenHost {
     func updateFrame(_ frame: CGRect, curve: LoomCurve?) {
         if isLoaded() { LoomViewSlot(view).move(to: frame, curve: curve) }
     }
-
-    func updateFrame(_ frame: CGRect, transition: ContainedViewLayoutTransition) { updateFrame(frame, curve: transition.curve) }
 
     var backgroundColor: LoomColor {
         get { view.background }

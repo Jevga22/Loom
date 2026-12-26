@@ -85,11 +85,4 @@ final class HostTypesTests: XCTestCase {
         XCTAssertFalse(window.hasTextResponder)
     }
 
-    func testNamedTransitions() {
-        XCTAssertFalse(ContainedViewLayoutTransition.named("linear", duration: nil).isAnimated)
-        for (name, curve) in ["easeInOut": CAMediaTimingFunctionName.easeInEaseOut, "linear": .linear, "spring": .spring, "other": .easeOut] {
-            XCTAssertEqual(ContainedViewLayoutTransition.named(name, duration: 0.3).timingFunction, curve)
-            XCTAssertEqual(ContainedViewLayoutTransition.named(name, duration: 0.3).duration, 0.3)
-        }
-    }
 }

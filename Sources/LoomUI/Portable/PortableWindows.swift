@@ -219,8 +219,9 @@ open class LoomPictureLayer: LoomLayerProvider {
     public func setImage(_ image: LoomPixelImage?, scale: CGFloat) { (layer.contents, layer.contentsScale) = (image, scale) }
 
     public func fadeOut(duration: Double, animated: Bool) {
-        let transition: ContainedViewLayoutTransition = animated ? .animated(duration: duration, curve: .easeOut) : .immediate
-        transition.updateAlpha(layer: layer, alpha: 0)
+        let shown = CGFloat(layer.shownOpacity)
+        layer.opacity = 0
+        if animated, shown != 0 { layer.animateAlpha(from: shown, to: 0, duration: duration) }
     }
 }
 

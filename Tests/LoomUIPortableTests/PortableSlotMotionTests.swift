@@ -484,7 +484,7 @@ final class PortableSlotMotionTests: XCTestCase {
         wait(0.1)
         assertEqual(one.paintedPicture?.frame, 0, 0, 90, 50)
         XCTAssertEqual(inner.shownFrame, CGRect(x: 5, y: 5, width: 10, height: 10))
-        layer.animatePosition(from: layer.position, to: layer.position, duration: 0.1)
+        layer.apply(Self.linear, keyPath: "position", from: CGPoint.zero, to: CGPoint.zero, additive: true)
         assertEqual(one.shownFrame, 10, 50, 90, 50)
         layer.apply(Self.linear, keyPath: "cornerRadius", from: CGFloat(0), to: CGFloat(0))
         assertEqual(one.shownFrame, 10, 50, 90, 50)

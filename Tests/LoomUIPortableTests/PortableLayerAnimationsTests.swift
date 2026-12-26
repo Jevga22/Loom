@@ -236,7 +236,7 @@ final class PortableLayerAnimationsTests: XCTestCase {
 
     func testASlowCompletionDoesNotFreezeTheOtherAnimations() {
         layer.apply(.named("linear", 0.1), keyPath: "cornerRadius", from: 0, to: 9) { _ in Self.clock += 0.02 }
-        layer.animatePosition(from: CGPoint(x: 140, y: 40), to: CGPoint(x: 40, y: 40), duration: 0.11, timingFunction: .linear)
+        layer.apply(.named("linear", 0.11), keyPath: "position", from: CGPoint(x: 100, y: 0), to: CGPoint.zero, additive: true)
         wait(0.05)
         sleep(0.05)
         while LoomHostMotion.isRunning { wait(1.0 / 60) }
@@ -300,7 +300,7 @@ final class PortableLayerAnimationsTests: XCTestCase {
         window.root.addSubview(view)
         let own = try XCTUnwrap(view.layer)
         own.animateAlpha(from: 0, to: 1, duration: 1)
-        own.animatePosition(from: .zero, to: CGPoint(x: 50, y: 0), duration: 1)
+        view.slide(from: CGPoint(x: -50, y: 0), .named("easeOut", 1), completion: nil)
         own.apply(spring, keyPath: "transform.scale", from: 0, to: 1)
         wait(0.1)
         own.removeAllAnimations()
