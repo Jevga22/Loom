@@ -2922,7 +2922,7 @@ final class DesktopStageTests: XCTestCase {
         }
     }
 
-    private enum Hosting: CaseIterable { case view, layer }
+    private enum Hosting: CaseIterable { case view, layer, document }
 
     private func isBlue<Part: BinaryInteger>(_ color: some Collection<Part>) -> Bool {
         let parts = Array(color)
@@ -2938,6 +2938,12 @@ final class DesktopStageTests: XCTestCase {
         switch hosting {
         case .view: view.media = { _, _ in LoomViewSlot(content) }
         case .layer: view.hostedLayers = { $0.kind == .media ? wash : nil }
+        case .document:
+            let host = LoomLayerHost(document: content.runtime.document, trust: .app)
+            view.hostedLayers = { e in
+                host.size = e.frame.size
+                return e.kind == .media ? LoomHostedArtwork(host.layer, playsMedia: false) : nil
+            }
         }
         try show(view)
         change(view)
@@ -2945,6 +2951,19 @@ final class DesktopStageTests: XCTestCase {
         let root = try XCTUnwrap(stage.screen.runtime.root), image = try XCTUnwrap(stage.screen.picture(of: root, scale: 1))
         window.root.subviews.forEach { $0.removeFromSuperview() }
         return points.map { x, y in isBlue(image.pixels[(y * image.bytesPerRow + x * 4)...].prefix(4)) }
+    }
+
+    func testAHostedLayerLiesWhereThePageNamesIt() throws {
+        let source = """
+        ZStack(alignment: .topLeading) {
+            Rect().fill("#00ff00").frame(width: 60, height: 60)
+            Media("slot").frame(width: 80, height: 80).margin(leading: 20, top: 20)
+            Rect().fill("#00ff00").frame(width: 20, height: 20).margin(leading: 50, top: 50)
+        }.fillWidth().fillHeight()
+        """
+        for hosting in [Hosting.layer, .document] {
+            XCTAssertEqual(try blue(source, hosting, at: [(10, 10), (30, 30), (60, 60), (90, 90), (110, 110)]), [false, true, false, true, false], "\(hosting)")
+        }
     }
 
     func testARoundedCardCutsTheCornersOfAHostedViewThatCoversOnlyItsTop() throws {

@@ -625,7 +625,7 @@ final class AccessTests: XCTestCase {
         """)
         func values() -> [String] { screen.accessNodes().map { "\($0.label): \($0.value)" } }
         XCTAssertEqual(values(), ["Send: Loading", "Members: 3, Loading", "Sound: ", "Volume: ", "Name: Ann", "Plain: ", "Stop: "])
-        let german = Access(screen: screen, type: screen.type, field: nil, timeEntry: nil, texts: screen.painter.texts, strings: ["VoiceOver.Common.Loading": "Lädt"], place: { _ in Affine() }, embedded: { _ in nil })
+        let german = Access(screen: screen, type: screen.type, field: nil, timeEntry: nil, texts: screen.painter.texts, strings: ["VoiceOver.Common.Loading": "Lädt"], place: { _ in Affine() }, embedded: { _ in [] })
         XCTAssertEqual(german.nodes(screen.runtime.root).prefix(2).map(\.value), ["Lädt", "3, Lädt"])
         try perform(screen, "Stop", .press)
         XCTAssertEqual(values(), ["Send: ", "Members: 3", "Sound: ", "Volume: ", "Name: Ann", "Plain: ", "Stop: "])

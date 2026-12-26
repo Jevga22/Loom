@@ -291,10 +291,6 @@ extension LoomView {
         guard let blend = layer.trackingBlend, layer.content.convertTime(LoomHostClock.now, from: nil) < blend.end else { return nil }
         return LoomGlidePath(times: [blend.begin, blend.end], offsets: [-layer.glideLead - blend.from, -layer.glideLead], content: layer.content)
     }
-    @_spi(LoomBench) public func glidePlanProbe(_ e: Element) -> LoomGlidePlanProbe? {
-        guard let glide = layerScroll?.glide, glide.owned, glide.element === e, let plan = glide.plan else { return nil }
-        return LoomGlidePlanProbe(plan: plan, shifted: glide.shifted)
-    }
 }
 
 extension LoomView {

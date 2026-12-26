@@ -333,7 +333,7 @@ extension Screen {
 
     private func protects(inside e: Element) -> Bool {
         guard !painter.leavesOutProtected else { return false }
-        return e.style.preventsCapture || child(in: e).map { $0.protects(inside: $0.runtime.root) } == true || e.children.contains(where: protects(inside:))
+        return e.style.preventsCapture || documents(in: e).contains { $0.protects(inside: $0.runtime.root) } || e.children.contains(where: protects(inside:))
     }
 
     func leavingOutProtected<T>(_ draw: () -> T) -> T {
@@ -348,7 +348,10 @@ extension Screen {
         return hosting.map { $0.parent.painter.look($0.element).hasMatrix || $0.parent.stretches($0.element) } == true
     }
 
-    private func child(in e: Element) -> Screen? { e.kind == .media ? shownDocuments[Painter.source(e)] : nil }
+    func documents(in e: Element) -> [Screen] {
+        guard e.kind == .media else { return [] }
+        return shownDocuments[Painter.source(e)].map { [$0] } ?? painter.layers[ObjectIdentifier(e)]?.parts.compactMap { $0.document.flatMap { inLayers[$0.name] } } ?? []
+    }
 
     public func betweenFrames(holdingRaised: Bool = false, holdingContent: Bool = false, _ draw: () -> Void) {
         painter.betweenFrames(holdingRaised: holdingRaised, holdingContent: holdingContent, embed: { [unowned self] name, element, canvas, rect, radii, _ in
@@ -360,7 +363,7 @@ extension Screen {
                 child.betweenFrames(holdingRaised: raised.values.contains { $0.screen === child }) { child.painter.paintLifted(in: rect, radii, on: canvas) }
                 return true
             }
-            guard let child = child(in: element) else { return false }
+            guard let child = shownDocuments[name] else { return false }
             canvas.clipping(rect, radii) { inner in
                 var inner = inner
                 inner.t = Affine.translation(Double(rect.minX), Double(rect.minY)).then(canvas.t)

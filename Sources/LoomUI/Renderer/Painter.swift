@@ -1917,7 +1917,7 @@ public final class Painter {
             }
         case .media:
             if let parts = layers[ObjectIdentifier(e)]?.parts ?? dusts[Self.source(e)].map({ [$0] }) {
-                func draw(_ c: Canvas) { self.draw(parts, c, at: bounds.origin) }
+                func draw(_ c: Canvas) { self.draw(parts, of: e, c, at: bounds.origin, visible) }
                 return e.style.clip ? c.clipping(bounds, radii, draw) : draw(c)
             }
             asking(e, look, shown: bounds.size) { media(e, c, inner, radii, visible) }
@@ -1967,10 +1967,10 @@ public final class Painter {
         }
     }
 
-    private func draw(_ parts: [LayerPart], _ c: Canvas, at origin: CGPoint) {
+    private func draw(_ parts: [LayerPart], of e: Element, _ c: Canvas, at origin: CGPoint, _ visible: Area) {
         for part in parts {
-            if part.dust != nil { spoil() }
-            if part.draw(on: c, at: origin, in: window, time: time) { again(Dust.frame) }
+            if part.dust != nil || part.document != nil { spoil() }
+            if part.draw(on: c, at: origin, in: window, time: time, embed: { _ = embed?($0, e, $1, $2, Radii(), $1.t.area($2).shared(visible)) }) { again(Dust.frame) }
         }
     }
 

@@ -58,38 +58,6 @@ public enum LoomMetalGlassSettings {
             if #available(macOS 10.14, *) { LoomMetalGlassPipelines.forceFetchFree = newValue }
         }
     }
-
-    @_spi(LoomTools) public static func pressFrame(backdrop: CGImage, canvas: CGSize, frame fa: CGRect, radius: Double, dark: Bool, key: Bool,
-                                                   pressScale ps: Double, glowOpacity: Double, glowSize: Double, glowCenter: CGPoint, bigGlowOpacity: Double) -> CGImage? {
-        guard #available(macOS 10.14, *), let pipelines = LoomMetalGlassPipelines.shared else { return nil }
-        let W = backdrop.width, H = backdrop.height, k = Double(W) / Double(canvas.width)
-        guard let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4, space: LoomRasterSpace.sRGB,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
-        ctx.draw(backdrop, in: CGRect(x: 0, y: 0, width: W, height: H))
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: W, height: H, mipmapped: false)
-        d.usage = [.shaderRead, .renderTarget]
-        guard let data = ctx.data, let tex = pipelines.device.makeTexture(descriptor: d) else { return nil }
-        tex.replace(region: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0, withBytes: data, bytesPerRow: ctx.bytesPerRow)
-        let w = fa.width * CGFloat(ps), h = fa.height * CGFloat(ps)
-        let fr = CGRect(x: fa.minX - (w - fa.width) / 2, y: fa.minY - (h - fa.height) / 2, width: w, height: h)
-        var look = MetalGlassLook()
-        look.dark = dark
-        look.keyWindow = key
-        var scene = look.recipe(smoothness: 8).scene(canvas: [Double(canvas.width), Double(canvas.height)], scale: k,
-                                                     elements: [([Double(fr.minX), Double(fr.minY), Double(fr.width), Double(fr.height)], radius * ps)], layerScale: ps)
-        scene.renderOptions.targetGamma = 2.2
-        let pyramid = MetalGlassPyramidPlan(scene: scene)
-        let plan = LoomMetalGlassGroup.Plan(root: scene, scene: scene, pyramid: pyramid, geometry: pyramid.geometry, canvas: CGRect(origin: .zero, size: canvas),
-                                            originPixels: [0, 0], rootPixels: [W, H], width: W, height: H)
-        var st = MetalGlassPress.State(scale: ps, glowCenter: glowCenter, glowSize: glowSize, glowOpacity: glowOpacity, bigGlowOpacity: bigGlowOpacity, active: true)
-        st.glowBaseSize = MetalGlassPress.glowSide(width: Double(fa.width), height: Double(fa.height))
-        let composite = pipelines.render(plan, backdrop: tex, overlay: nil, keepComposite: true, press: [GlassProgramPress(state: st, frame: fr, radius: radius * ps, dark: dark)], content: { cb, out in
-            let map: (CGPoint) -> CGPoint = { CGPoint(x: fr.minX + $0.x * CGFloat(ps), y: fr.minY + $0.y * CGFloat(ps)) }
-            return LoomGlassSegmentedRenderer.glows(st, shape: fr, map: map, scale: ps, pipelines: pipelines, cb: cb, out: out, canvas: canvas,
-                                                    s: k, gamma: 2.2, radius: radius * ps, dark: dark)
-        })
-        return LoomShaders.readBack(composite)
-    }
 }
 
 final class LoomMetalGlass {

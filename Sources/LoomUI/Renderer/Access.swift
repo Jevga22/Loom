@@ -132,7 +132,7 @@ public struct Access {
     public var hidesText = false
     var leavesOut: (Element) -> Bool = { _ in false }
     let place: (Element) -> Affine
-    let embedded: (Element) -> Screen?
+    let embedded: (Element) -> [Screen]
     private let parsed = Parsed()
 
     private final class Parsed {
@@ -185,7 +185,12 @@ public struct Access {
             found.append(node)
         }
         func add(_ nodes: [Node]) { for var node in nodes { add(&node) } }
-        if let inner = embedded(e) { return found.append(contentsOf: inner.accessNodes(readsSensitive: readsSensitive, in: area.intersection(bounds(e)), isEmbedded: true)) }
+        func read(_ e: Element) -> Bool {
+            let inner = embedded(e)
+            found += inner.flatMap { $0.accessNodes(readsSensitive: readsSensitive, in: area.intersection(bounds(e)), isEmbedded: true) }
+            return !inner.isEmpty
+        }
+        if read(e) { return }
         if hidesText, Field.takes(e) || [.text, .segments, .timePicker, .codeField, .tokenField].contains(e.kind) { return add(secret(e)) }
         if e.kind == .segments { return add(segments(e)) }
         if e.kind == .timePicker { return add(timeFields(e)) }
@@ -207,6 +212,7 @@ public struct Access {
             add(&node)
             if node.link == nil, text?.links.isEmpty == false { add(links(e)) }
             guard LoomAccessibilityRole.exposesNestedChildren(named: s.accessibilityRole) else {
+                e.forEachDescendant { _ = read($0) }
                 guard let focus, LoomFocusTraversal.speaks(focus, inside: e, readsSensitive: readsSensitive) else { return }
                 let first = found.count
                 let around = sequence(first: focus, next: \.parent).dropFirst().prefix { $0 !== e }.filter(Self.clips)
@@ -317,7 +323,7 @@ public struct Access {
 extension Access: LoomAccessibilityReader {
     public var hasAdjustables: Bool { screen.runtime.hasAdjustables }
     public func pressAction(for e: Element) -> Int32? { (screen.runtime.trust == .app ? e.style.onAccessibilityPress : nil) ?? e.style.onTap }
-    public func isReadable(_ e: Element) -> Bool { embedded(e) != nil || shownRole(e) != nil }
+    public func isReadable(_ e: Element) -> Bool { !embedded(e).isEmpty || shownRole(e) != nil }
     public func offersTextActions(_ e: Element) -> Bool { false }
     public func secretText(_ e: Element) -> String? { type.secret(e.style) }
     public func readsParts(of e: Element) -> Bool { !LoomAccessibilityRole.exposesNestedChildren(named: e.style.accessibilityRole) }

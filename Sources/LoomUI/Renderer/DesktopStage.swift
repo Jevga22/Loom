@@ -931,7 +931,7 @@ public final class DesktopStage: LoomWindowSystem {
         }
         var whole: CGRect { CGRect(origin: frame.origin, size: CGSize(width: ownSize.width * scale.width, height: ownSize.height * scale.height)) }
         var inPlace: [Placed]? {
-            guard let mask else { return document == nil && pane == nil ? [self] : nil }
+            guard let mask else { return pane == nil && raises == nil && !lifts ? [self] : nil }
             guard isCut else { return nil }
             var parts: [Placed] = []
             for member in members {
@@ -1241,6 +1241,7 @@ public final class DesktopStage: LoomWindowSystem {
         collect(window.root, at: .zero, clip: CGRect(origin: .zero, size: size), opacity: 1, into: &placed)
         let all = placed.contains { $0.mask != nil } ? placed.flatMap(\.all) : placed
         place(all.compactMap { item in item.pane.map { ($0, item.whole, item.clip) } }, scale: CGFloat(scale))
+        let before = hosted
         hosted = [:]
         order = []
         (screen.raised, screen.lifted, screen.painter.dusts) = ([:], [:], [:])
@@ -1258,10 +1259,38 @@ public final class DesktopStage: LoomWindowSystem {
             return shown.frame
         }
         let reachable = LoomMenuWindow.accessibilityChildren(of: window.root) ?? LoomDocumentModal.accessibilityChildren(of: window.root)
-        func part(_ item: Placed) -> LayerPart {
-            let frame = paint(item) ?? .zero, leaving = drawn[Self.leaving(item.id)]
+        func show(_ view: LoomView, as id: String) -> Screen? {
+            view.updateIfPending()
+            guard view.paintsDocument, let surface = view.surface as? Screen else { return nil }
+            surface.passesThroughNonInteractive = view.passesThroughNonInteractive
+            if surface.isReached == nil { surface.isReached = { [weak view] point in view.map { $0.reachedHit(at: $0.convert(point, to: nil)) != nil } != false } }
+            surface.routesKeys = view.routesKeys
+            surface.routesShortcutKeys = view.routesShortcutKeys
+            surface.isAccessibilityHidden = view.hidesElementsFromAccessibility || reachable.map { roots in !roots.contains { view.isDescendant(of: $0) } } == true
+            if surface.viewSpeech == nil { surface.viewSpeech = { [weak view] in (view?.accessibilityRole(), view?.accessibilityLabel()) } }
+            surface.isSecret = view.isInSecureTextField
+            surface.slid = Self.slid(view)
+            hosted[id] = surface
+            let planes = raising[ObjectIdentifier(view)]
+            surface.painter.holdRaised(planes != nil, over: planes ?? [])
+            surface.painter.overMedia = planes == nil ? [:] : Dictionary(view.contentOverMedia.map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { $1 })
+            surface.painter.raisedPlane = { [weak view] in
+                guard let space = view?.raisedSpace(of: $0) else { return nil }
+                return space.host.map { .scroll(ObjectIdentifier($0)) } ?? .view
+            }
+            surface.painter.holdsContent = lifting.contains(ObjectIdentifier(view))
+            surface.inLayers = [:]
+            surface.painter.layers = Dictionary((inPlace[ObjectIdentifier(view)] ?? []).map { (ObjectIdentifier($0.element), ($0.element, $0.parts.map { part($0, of: surface) })) }, uniquingKeysWith: { $1 })
+            order.append(view)
+            (view.surface as? Screen)?.handsOverFocus = { [weak self] screen, back in self?.handOverFocus(from: screen, back: back) == true }
+            return surface
+        }
+        func part(_ item: Placed, of page: Screen) -> LayerPart {
+            let frame = paint(item) ?? .zero, leaving = drawn[Self.leaving(item.id)], child = item.document.flatMap { show($0, as: item.id) }
+            if let child { page.inLayers[item.id] = child }
             return LayerPart(picture: drawn[item.id]?.id, leaving: leaving?.id, arrival: leaving == nil ? 1 : item.fade?.progress ?? 1, fill: Ink(item.fill), tint: item.picture?.tint.flatMap(Ink.init), shape: item.clip,
-                             pictureFrame: frame.offsetBy(dx: item.frame.minX, dy: item.frame.minY), radii: Radii(item.shape), opacity: item.opacity, turn: item.turn, blend: item.blend.flatMap { Blend($0) }, dust: item.dust.map { $0.painted(in: item.frame) }, cuts: item.cuts.map { ($0.frame, Radii(Double($0.radius))) } + item.clips.map { ($0.rect, Radii($0.corners, isSmooth: $0.isContinuous)) })
+                             pictureFrame: frame.offsetBy(dx: item.frame.minX, dy: item.frame.minY), radii: Radii(item.shape), opacity: item.opacity, turn: item.turn, blend: item.blend.flatMap { Blend($0) }, dust: item.dust.map { $0.painted(in: item.frame) }, cuts: item.cuts.map { ($0.frame, Radii(Double($0.radius))) } + item.clips.map { ($0.rect, Radii($0.corners, isSmooth: $0.isContinuous)) },
+                             document: child == nil ? nil : (item.id, CGRect(origin: item.frame.origin, size: item.ownSize), item.scale))
         }
         func record(_ item: Placed) -> Value {
             let id = item.id
@@ -1288,30 +1317,7 @@ public final class DesktopStage: LoomWindowSystem {
                     raises = true
                 }
             } else if let view = item.document {
-                view.updateIfPending()
-                if view.paintsDocument, let surface = view.surface as? Screen {
-                    surface.passesThroughNonInteractive = view.passesThroughNonInteractive
-                    if surface.isReached == nil { surface.isReached = { [weak view] point in view.map { $0.reachedHit(at: $0.convert(point, to: nil)) != nil } != false } }
-                    surface.routesKeys = view.routesKeys
-                    surface.routesShortcutKeys = view.routesShortcutKeys
-                    surface.isAccessibilityHidden = view.hidesElementsFromAccessibility || reachable.map { roots in !roots.contains { view.isDescendant(of: $0) } } == true
-                    if surface.viewSpeech == nil { surface.viewSpeech = { [weak view] in (view?.accessibilityRole(), view?.accessibilityLabel()) } }
-                    surface.isSecret = view.isInSecureTextField
-                    surface.slid = Self.slid(view)
-                    hosted[id] = surface
-                    let planes = raising[ObjectIdentifier(view)]
-                    surface.painter.holdRaised(planes != nil, over: planes ?? [])
-                    surface.painter.overMedia = planes == nil ? [:] : Dictionary(view.contentOverMedia.map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { $1 })
-                    surface.painter.raisedPlane = { [weak view] in
-                        guard let space = view?.raisedSpace(of: $0) else { return nil }
-                        return space.host.map { .scroll(ObjectIdentifier($0)) } ?? .view
-                    }
-                    surface.painter.holdsContent = lifting.contains(ObjectIdentifier(view))
-                    surface.painter.layers = Dictionary((inPlace[ObjectIdentifier(view)] ?? []).map { (ObjectIdentifier($0.element), ($0.element, $0.parts.map(part))) }, uniquingKeysWith: { $1 })
-                    order.append(view)
-                    (view.surface as? Screen)?.handsOverFocus = { [weak self] screen, back in self?.handOverFocus(from: screen, back: back) == true }
-                    hosts = true
-                }
+                hosts = show(view, as: id) != nil
             }
             let ink = Ink(item.fill) ?? .clear
             let rounded = item.shape
@@ -1342,7 +1348,7 @@ public final class DesktopStage: LoomWindowSystem {
         pictures = drawn
         turn += 1
         loaded = loaded.filter { turn - $0.value.turn < Self.keptTurns }
-        for (id, child) in screen.nested where hosted[id] !== child {
+        for (id, child) in before where hosted[id] !== child {
             screen.nested[id] = nil
             child.images.letGoUnlessDrawn()
         }

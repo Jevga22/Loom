@@ -215,6 +215,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private var isOpen = false
     var raised: [String: RaisedLayer] = [:]
     var lifted: [String: Screen] = [:]
+    var inLayers: [String: Screen] = [:]
     var beganNumber: UInt64?
     private var awaitsPictures = false
     public var embedded: ((String) -> Screen?)? {
@@ -454,7 +455,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         drawing = true
         defer { drawing = false }
         follow(scale: scale)
-        painter.embed = embedded.map { find in { [weak self, weak rootScreen] name, element, canvas, rect, radii, visible in
+        painter.embed = embedded == nil && inLayers.isEmpty ? nil : { [weak self, weak rootScreen] name, element, canvas, rect, radii, visible in
             if let self, let layer = self.raised[name] {
                 if layer.presented != nil, let rootScreen { layer.screen.beginAhead(of: rootScreen, at: time) }
                 self.paint(layer, in: rect, radii, on: canvas, betweenFrames: false)
@@ -464,7 +465,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                 child.painter.paintLifted(in: rect, radii, on: canvas)
                 return true
             }
-            guard let self, let rootScreen, let child = find(name) else { return false }
+            guard let self, let rootScreen, let child = self.inLayers[name] ?? self.embedded?(name) else { return false }
             self.prepare(child, for: element)
             self.nested[name] = child
             child.parent = self
@@ -478,7 +479,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                 child.frame(rect.size, scale: scale, time: time, on: inner, visible: visible, rootScreen: rootScreen, number: number)
             }
             return true
-        } }
+        }
         clock.advance(to: time, resumingFrames: resumingFrames, with: rootScreen.clock)
         type.spoilers.time = time
         type.sweep()
@@ -3941,7 +3942,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if isAccessibilityHidden, let mark { return [mark] }
         var nodes = Access(screen: self, type: type, field: painter.field, timeEntry: painter.timeEntry, focus: current, texts: painter.texts, strings: environment.strings, readsSensitive: readsSensitive,
                            hidesText: sequence(first: self, next: \.parent).contains(where: \.isSecret), leavesOut: { [painter, hostLeavesOut] in painter.isHosted($0) || hostLeavesOut($0) }, place: { self.stableLayer($0).then(self.placement) },
-                           embedded: { $0.kind == .media ? self.nested[Painter.source($0)].flatMap { $0.isOutsideAccess && !$0.hidesHostedViews || $0.isWithheld(readsSensitive) ? nil : $0 } : nil }).nodes(runtime.root, in: area?.intersection(shown) ?? shown)
+                           embedded: { self.documents(in: $0).filter { !($0.isOutsideAccess && !$0.hidesHostedViews || $0.isWithheld(readsSensitive)) } }).nodes(runtime.root, in: area?.intersection(shown) ?? shown)
         for index in nodes.indices where nodes[index].screen === self && !nodes[index].frame.isEmpty && !takesAccess(CGPoint(x: nodes[index].frame.midX, y: nodes[index].frame.midY)) { nodes[index].frame = .zero }
         if let first = mark ?? hostNode(in: area?.intersection(shown) ?? shown) { nodes.insert(first, at: 0) }
         if !nested.isEmpty {

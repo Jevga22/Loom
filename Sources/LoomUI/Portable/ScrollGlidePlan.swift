@@ -69,17 +69,6 @@ enum LoomScrollCourse {
     }
 }
 
-@_spi(LoomBench) public struct LoomGlidePlanProbe {
-    let plan: LoomGlidePlan
-    public let shifted: CGFloat
-
-    public var phase: TimeInterval { plan.frames.phase }
-    public var period: TimeInterval { plan.frames.period }
-    public var anchorTime: TimeInterval { plan.anchorTime }
-    public var finish: TimeInterval { plan.finish }
-    public func offset(at t: TimeInterval) -> CGFloat { plan.offset(at: t) }
-}
-
 struct LoomTrackingBlend {
     let from: CGFloat
     let begin: TimeInterval
