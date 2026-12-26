@@ -2225,6 +2225,13 @@ extension Screen {
     }
 
     static var offeredSession: UInt32?
+    private static var sessions: UInt32 = 0
+
+    static func nextSession() -> UInt32 {
+        if let offered = offeredSession.take() { return offered }
+        sessions = sessions == .max ? 1 : sessions + 1
+        return sessions
+    }
 
     var fieldWithKeyboard: Field? { painter.field ?? keyboardChild?.fieldWithKeyboard }
 

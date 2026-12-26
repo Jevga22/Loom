@@ -102,7 +102,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private var longPress: (() -> Void)?
     let tooltips: Tooltips
     var hostTooltip: (CGPoint) -> AnyObject? = { _ in nil }
-    private static var sessions: UInt32 = 0
     public var scrollRouter = ScrollRouter()
     var glideOwner: GlideOwner?
     var scrollRoute = LoomScrollRoute()
@@ -2852,12 +2851,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     func isShown(_ e: Element) -> Bool { e.isShown(in: runtime.root) }
-
-    static func nextSession() -> UInt32 {
-        if let offered = offeredSession.take() { return offered }
-        sessions = sessions == .max ? 1 : sessions + 1
-        return sessions
-    }
 
     private func reportFocus(_ e: Element, focused: Bool, responder: Bool) {
         guard let action = e.style.onFocus else { return }
