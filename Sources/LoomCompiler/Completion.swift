@@ -166,11 +166,7 @@ public struct LoomCompletionData {
     }
 
     func allows(_ function: LoomFunction, permission: String?) -> Bool {
-        guard trust.allows(function.access) else { return false }
-        if trust == .user, let grants = grantedPermissions, let permission, !permission.isEmpty {
-            return grants.contains(permission)
-        }
-        return true
+        allows(access: function.access, permission: permission)
     }
 
     func allows(access: LoomAccess, permission: String?) -> Bool {
@@ -274,15 +270,8 @@ public enum LoomCompletion {
 
         if scope == .typeAnnotation {
             var pool = index.builtinTypes
-            for name in symbols.types.keys.sorted() {
-                if let entry = symbols.typeDoc(name) {
-                    pool.append(.init(LoomCompletionItem(label: name, insert: name, detail: entry.summary, kind: .type, signature: entry.signature, summary: entry.summary, doc: entry)))
-                }
-            }
-            for name in symbols.enums.keys.sorted() {
-                if let entry = symbols.enumDoc(name) {
-                    pool.append(.init(LoomCompletionItem(label: name, insert: name, detail: entry.summary, kind: .type, signature: entry.signature, summary: entry.summary, doc: entry)))
-                }
+            for entry in symbols.types.keys.sorted().compactMap(symbols.typeDoc) + symbols.enums.keys.sorted().compactMap(symbols.enumDoc) {
+                pool.append(.init(LoomCompletionItem(label: entry.name, insert: entry.name, detail: entry.summary, kind: .type, signature: entry.signature, summary: entry.summary, doc: entry)))
             }
             return (range, LoomCompletionIndex.rank(pool, partial: partial))
         }
@@ -654,51 +643,40 @@ public enum LoomCompletion {
 
         if scope == .action {
             pool.append(contentsOf: index.timers)
-            for libName in symbols.importedLibraries.sorted() {
-                guard let lib = index.librariesByName[libName] else { continue }
-                let hasUsable = lib.functions.contains { ($0.function.kind == .action || $0.function.kind == .pure || $0.function.kind == .async) && data.allows($0.function, permission: $0.permission) }
-                if hasUsable { pool.append(lib.bareItem) }
-            }
-            pool.append(contentsOf: moduleAliasItems(symbols))
-            for enumName in symbols.enums.keys.sorted() {
-                if let entry = symbols.enumDoc(enumName) {
-                    pool.append(.init(LoomCompletionItem(label: enumName, insert: enumName, detail: entry.summary, kind: .type, signature: entry.signature, summary: entry.summary, doc: entry)))
-                }
-            }
-            pool.append(contentsOf: index.actionKeywords)
-            for item in unaliasedModuleItems(symbols, data: data) where item.kind != .component {
-                pool.append(.init(item))
-            }
-            pool.append(contentsOf: index.stdlib)
         } else {
             for comp in symbols.components {
                 let entry = symbols.componentDoc(comp)
-                let args = comp.params.map { "\($0.name): " }.joined(separator: ", ")
-                let insert = comp.params.isEmpty ? "\(comp.name)()" : "\(comp.name)(\(args))"
-                pool.append(.init(LoomCompletionItem(label: comp.name, insert: insert, detail: entry.summary, kind: .component, signature: entry.signature, summary: entry.summary, doc: entry)))
+                pool.append(.init(LoomCompletionItem(label: comp.name, insert: entry.insertTemplate ?? "\(comp.name)()", detail: entry.summary, kind: .component, signature: entry.signature, summary: entry.summary, doc: entry)))
             }
             for item in unaliasedModuleItems(symbols, data: data) {
                 pool.append(.init(item))
             }
             pool.append(contentsOf: index.preludeComponents)
             pool.append(contentsOf: scope == .scene3D ? index.views3D : index.views)
-            for libName in symbols.importedLibraries.sorted() {
-                guard let lib = index.librariesByName[libName] else { continue }
-                let hasUsable = lib.functions.contains { fn in
-                    let kindOK = scope == .topLevel || fn.function.kind == .pure
-                    return kindOK && data.allows(fn.function, permission: fn.permission)
-                }
-                if hasUsable { pool.append(lib.bareItem) }
-            }
-            pool.append(contentsOf: moduleAliasItems(symbols))
-            for enumName in symbols.enums.keys.sorted() {
-                if let entry = symbols.enumDoc(enumName) {
-                    pool.append(.init(LoomCompletionItem(label: enumName, insert: enumName, detail: entry.summary, kind: .type, signature: entry.signature, summary: entry.summary, doc: entry)))
-                }
-            }
-            pool.append(contentsOf: index.topLevelKeywords)
-            pool.append(contentsOf: index.stdlib)
         }
+
+        for libName in symbols.importedLibraries.sorted() {
+            guard let lib = index.librariesByName[libName] else { continue }
+            let hasUsable = lib.functions.contains { fn in
+                let kind = fn.function.kind
+                let kindOK = scope == .action ? (kind == .action || kind == .pure || kind == .async) : (scope == .topLevel || kind == .pure)
+                return kindOK && data.allows(fn.function, permission: fn.permission)
+            }
+            if hasUsable { pool.append(lib.bareItem) }
+        }
+        pool.append(contentsOf: moduleAliasItems(symbols))
+        for enumName in symbols.enums.keys.sorted() {
+            if let entry = symbols.enumDoc(enumName) {
+                pool.append(.init(LoomCompletionItem(label: enumName, insert: enumName, detail: entry.summary, kind: .type, signature: entry.signature, summary: entry.summary, doc: entry)))
+            }
+        }
+        pool.append(contentsOf: scope == .action ? index.actionKeywords : index.topLevelKeywords)
+        if scope == .action {
+            for item in unaliasedModuleItems(symbols, data: data) where item.kind != .component {
+                pool.append(.init(item))
+            }
+        }
+        pool.append(contentsOf: index.stdlib)
 
         var seen = Set<String>()
         pool = pool.filter { seen.insert($0.item.label).inserted }
@@ -862,7 +840,7 @@ public enum LoomCompletion {
                 continue
             }
             switch stack[stack.count - 1] {
-            case .code:
+            case .code, .interpolation:
                 if c == 47 && next == 47 {
                     stack.append(.lineComment)
                     i += 2
@@ -880,32 +858,15 @@ public enum LoomCompletion {
                         continue
                     }
                     stack.append(.quotedString)
-                }
-            case let .interpolation(depth):
-                if c == 47 && next == 47 {
-                    stack.append(.lineComment)
-                    i += 2
-                    continue
-                }
-                if c == 47 && next == 42 {
-                    stack.append(.blockComment)
-                    i += 2
-                    continue
-                }
-                if c == 34 {
-                    if i + 2 < limit && next == 34 && bytes[i + 2] == 34 {
-                        stack.append(.rawString)
-                        i += 3
-                        continue
-                    }
-                    stack.append(.quotedString)
-                } else if c == 40 {
-                    stack[stack.count - 1] = .interpolation(depth + 1)
-                } else if c == 41 {
-                    if depth > 1 {
-                        stack[stack.count - 1] = .interpolation(depth - 1)
-                    } else {
-                        stack.removeLast()
+                } else if case let .interpolation(depth) = stack[stack.count - 1] {
+                    if c == 40 {
+                        stack[stack.count - 1] = .interpolation(depth + 1)
+                    } else if c == 41 {
+                        if depth > 1 {
+                            stack[stack.count - 1] = .interpolation(depth - 1)
+                        } else {
+                            stack.removeLast()
+                        }
                     }
                 }
             case .quotedString:

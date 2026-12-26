@@ -278,37 +278,39 @@ final class LoomCompletionIndex {
         var docs: [String: LoomDocEntry] = [:]
         var modDocs: [String: LoomDocEntry] = [:]
 
-        let viewItems = LoomDocCatalog.viewEntries.map { entry -> IndexedItem in
-            docs[entry.name] = entry
-            let item = LoomCompletionItem(
-                label: entry.name,
-                insert: entry.insertTemplate ?? entry.name,
-                detail: entry.summary,
-                kind: .view,
-                signature: entry.signature,
-                summary: entry.summary,
-                doc: entry
-            )
-            return IndexedItem(item)
+        func indexEntries(
+            _ entries: [LoomDocEntry],
+            kind: LoomCompletionItem.Kind,
+            calls: Bool = false,
+            access: LoomAccess? = nil,
+            overwriteDoc: Bool = true
+        ) -> [IndexedItem] {
+            entries.map { entry in
+                if overwriteDoc || docs[entry.name] == nil {
+                    docs[entry.name] = entry
+                }
+                return IndexedItem(LoomCompletionItem(
+                    label: entry.name,
+                    insert: entry.insertTemplate ?? (calls ? entry.name + "()" : entry.name),
+                    detail: entry.summary,
+                    kind: kind,
+                    signature: entry.signature,
+                    summary: entry.summary,
+                    access: access,
+                    doc: entry
+                ))
+            }
         }
+
+        let viewItems = indexEntries(LoomDocCatalog.viewEntries, kind: .view)
         self.views = viewItems
         let names3D: Set<String> = ["Mesh", "Light", "Voxels", "Terrain", "Model", "GlyphGrass", "NavGrid", "Particles3D", "Emitter3D", "Sprites3D", "Group", "Panel3D"]
         self.views3D = viewItems.filter { names3D.contains($0.item.label) } + viewItems.filter { !names3D.contains($0.item.label) }
 
-        let modItems = LoomDocCatalog.modifierEntries.map { entry -> IndexedItem in
+        for entry in LoomDocCatalog.modifierEntries {
             modDocs[entry.name] = entry
-            if docs[entry.name] == nil { docs[entry.name] = entry }
-            let item = LoomCompletionItem(
-                label: entry.name,
-                insert: entry.insertTemplate ?? (entry.name + "()"),
-                detail: entry.summary,
-                kind: .modifier,
-                signature: entry.signature,
-                summary: entry.summary,
-                doc: entry
-            )
-            return IndexedItem(item)
         }
+        let modItems = indexEntries(LoomDocCatalog.modifierEntries, kind: .modifier, calls: true, overwriteDoc: false)
         self.modifiers = modItems
         let mod3DNames: Set<String> = ["position", "rotation", "scale", "size", "color", "material", "castShadow", "receiveShadow", "visible", "move", "spin", "tag", "body3d", "joint3d", "play", "stop", "speed", "time", "attach", "events", "mix", "animation", "id", "ascii", "footIK", "lookAt", "springBones", "locomotion", "part", "hoverable", "sway", "meshes", "materialColors"]
         self.modifiers3D = modItems.filter { mod3DNames.contains($0.item.label) } + modItems.filter { !mod3DNames.contains($0.item.label) }
@@ -330,67 +332,17 @@ final class LoomCompletionIndex {
         }
         self.spanModifiers = spanList.sorted { $0.search.lowercase < $1.search.lowercase }
 
-        let stdlibItems = LoomDocCatalog.stdlibEntries.map { entry -> IndexedItem in
-            docs[entry.name] = entry
-            let item = LoomCompletionItem(
-                label: entry.name,
-                insert: entry.insertTemplate ?? (entry.name + "()"),
-                detail: entry.summary,
-                kind: .function,
-                signature: entry.signature,
-                summary: entry.summary,
-                access: .public,
-                doc: entry
-            )
-            return IndexedItem(item)
-        }
+        let stdlibItems = indexEntries(LoomDocCatalog.stdlibEntries, kind: .function, calls: true, access: .public)
         self.stdlib = stdlibItems
         let methodNames: Set<String> = ["map", "filter", "sort", "sortBy", "groupBy", "reduce", "any", "all", "count", "first", "find", "findIndex", "last", "minBy", "maxBy", "sum", "unique", "zip", "chunk", "slice", "reverse", "contains", "join", "split", "replace", "trim", "upper", "lower", "startsWith", "endsWith", "substring", "padStart", "padEnd", "isEmpty", "keys", "clamp", "removeAt", "indexOf"]
         self.stdlibMethods = stdlibItems.filter { methodNames.contains($0.item.label) }
 
-        self.timers = LoomDocCatalog.timerEntries.map { entry in
-            docs[entry.name] = entry
-            let item = LoomCompletionItem(
-                label: entry.name,
-                insert: entry.insertTemplate ?? (entry.name + "()"),
-                detail: entry.summary,
-                kind: .timer,
-                signature: entry.signature,
-                summary: entry.summary,
-                access: .public,
-                doc: entry
-            )
-            return IndexedItem(item)
-        }
+        self.timers = indexEntries(LoomDocCatalog.timerEntries, kind: .timer, calls: true, access: .public)
         docs["cancel"] = LoomDocCatalog.cancelTimerEntry
 
-        self.builtinTypes = LoomDocCatalog.builtinTypeEntries.map { entry in
-            if docs[entry.name] == nil { docs[entry.name] = entry }
-            let item = LoomCompletionItem(
-                label: entry.name,
-                insert: entry.name,
-                detail: entry.summary,
-                kind: .type,
-                signature: entry.signature,
-                summary: entry.summary,
-                doc: entry
-            )
-            return IndexedItem(item)
-        }
+        self.builtinTypes = indexEntries(LoomDocCatalog.builtinTypeEntries, kind: .type, overwriteDoc: false)
 
-        let kwItems = LoomDocCatalog.keywordEntries.map { entry -> IndexedItem in
-            if docs[entry.name] == nil { docs[entry.name] = entry }
-            let item = LoomCompletionItem(
-                label: entry.name,
-                insert: entry.insertTemplate ?? entry.name,
-                detail: entry.summary,
-                kind: .keyword,
-                signature: entry.signature,
-                summary: entry.summary,
-                doc: entry
-            )
-            return IndexedItem(item)
-        }
+        let kwItems = indexEntries(LoomDocCatalog.keywordEntries, kind: .keyword, overwriteDoc: false)
         self.keywords = kwItems
         let actionKwSet: Set<String> = ["let", "var", "if", "else", "for", "in", "emit", "withAnimation", "await", "try", "catch", "return", "true", "false", "nil"]
         self.actionKeywords = kwItems.filter { actionKwSet.contains($0.item.label) }
@@ -398,19 +350,7 @@ final class LoomCompletionIndex {
         self.topLevelKeywords = kwItems.filter { topKwSet.contains($0.item.label) }
 
         self.preludeEntries = preludeEntries
-        self.preludeComponents = preludeEntries.map { entry in
-            docs[entry.name] = entry
-            let item = LoomCompletionItem(
-                label: entry.name,
-                insert: entry.insertTemplate ?? (entry.name + "()"),
-                detail: entry.summary,
-                kind: .component,
-                signature: entry.signature,
-                summary: entry.summary,
-                doc: entry
-            )
-            return IndexedItem(item)
-        }
+        self.preludeComponents = indexEntries(preludeEntries, kind: .component, calls: true)
 
         self.colorTokens = data.colorTokens.map { token in
             let entry = LoomDocEntry(name: token, qualifiedName: ".\(token)", category: "Theme Colours", kind: .token, signature: ".\(token)", summary: "Theme colour token .\(token).", example: ".color(.\(token))", insertTemplate: token)
@@ -645,20 +585,16 @@ final class LoomCompletionIndex {
 
         var sections: [LoomBrowserSection] = []
 
-        if filter == .all, !documentEntries.isEmpty {
-            let matching = documentEntries.filter(matches)
-            if !matching.isEmpty {
-                sections.append(LoomBrowserSection(title: "This Document", items: matching))
-            }
-        }
-
         if filter == .all {
             for (title, entries) in [
+                ("This Document", documentEntries),
                 ("Imported Modules", moduleEntries),
-                ("Language", LoomDocCatalog.keywordEntries + LoomDocCatalog.builtinTypeEntries)
+                ("Language", LoomDocCatalog.keywordEntries + LoomDocCatalog.builtinTypeEntries),
             ] {
                 let items = entries.filter(matches)
-                if !items.isEmpty { sections.append(LoomBrowserSection(title: title, items: items)) }
+                if !items.isEmpty {
+                    sections.append(LoomBrowserSection(title: title, items: items))
+                }
             }
         }
 
@@ -716,38 +652,17 @@ final class LoomCompletionIndex {
             search.previous = canNarrow ? (q, trust, hits) : nil
         }
 
-        if filter == .all || filter == .prelude {
-            let items = preludeEntries.filter(matches)
+        let catalogSections: [(LoomBrowserFilter, String, [LoomDocEntry])] = [
+            (.prelude, "Prelude Components", preludeEntries),
+            (.stdlib, "Standard Library", LoomDocCatalog.stdlibEntries),
+            (.timers, "Timers", LoomDocCatalog.timerEntries + [LoomDocCatalog.cancelTimerEntry]),
+            (.views, "Views", LoomDocCatalog.viewEntries),
+            (.modifiers, "Modifiers", LoomDocCatalog.modifierEntries),
+        ]
+        for (sectionFilter, title, entries) in catalogSections where filter == .all || filter == sectionFilter {
+            let items = entries.filter(matches)
             if !items.isEmpty {
-                sections.append(LoomBrowserSection(title: "Prelude Components", items: items))
-            }
-        }
-
-        if filter == .all || filter == .stdlib {
-            let items = LoomDocCatalog.stdlibEntries.filter(matches)
-            if !items.isEmpty {
-                sections.append(LoomBrowserSection(title: "Standard Library", items: items))
-            }
-        }
-
-        if filter == .all || filter == .timers {
-            let items = (LoomDocCatalog.timerEntries + [LoomDocCatalog.cancelTimerEntry]).filter(matches)
-            if !items.isEmpty {
-                sections.append(LoomBrowserSection(title: "Timers", items: items))
-            }
-        }
-
-        if filter == .all || filter == .views {
-            let items = LoomDocCatalog.viewEntries.filter(matches)
-            if !items.isEmpty {
-                sections.append(LoomBrowserSection(title: "Views", items: items))
-            }
-        }
-
-        if filter == .all || filter == .modifiers {
-            let items = LoomDocCatalog.modifierEntries.filter(matches)
-            if !items.isEmpty {
-                sections.append(LoomBrowserSection(title: "Modifiers", items: items))
+                sections.append(LoomBrowserSection(title: title, items: items))
             }
         }
 

@@ -57,13 +57,7 @@ public enum LoomDocs {
         for library in libraries.libraries.values.sorted(by: { $0.name < $1.name }) {
             out += "## \(library.name)\n\n\(library.summary)\n\n| Function | Kind | Access | What it does |\n|---|---|---|---|\n"
             for f in library.functions {
-                let kindName: String
-                switch f.kind {
-                case .pure: kindName = "value"
-                case .action: kindName = "action"
-                case .source: kindName = "source"
-                case .async: kindName = "async"
-                }
+                let kindName = f.kind == .pure ? "value" : f.kind.name
                 let access = f.sensitive == nil ? f.access.name : f.access.name + ", sensitive"
                 out += "| `\(f.signature)` | \(kindName) | \(access) | \(f.summary) |\n"
             }

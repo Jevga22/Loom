@@ -169,13 +169,7 @@ extension LoomDocs {
             for function in library.functions {
                 let full = function.signature.hasPrefix(library.name + ".") ? function.signature : library.name + "." + function.signature
                 let qualified = qualifiedName(library.name, function.name)
-                let kindName: String
-                switch function.kind {
-                case .pure: kindName = "value"
-                case .action: kindName = "action"
-                case .source: kindName = "source"
-                case .async: kindName = "async"
-                }
+                let kindName = function.kind == .pure ? "value" : function.kind.name
                 var text = ["`\(full)`", "", function.summary, "", "Kind: \(kindName). Access: \(function.access.name). Library: \(library.name) (`import \(library.name)`)."]
                 if let permission = LoomDocCatalog.extractPermission(from: function) { text.append("Permission: \(permission).") }
                 let names = function.name == qualified ? qualified : "\(qualified) \(function.name)"

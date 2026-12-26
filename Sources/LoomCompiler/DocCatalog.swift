@@ -180,9 +180,66 @@ public struct LoomSignatureHelp: Equatable {
 }
 
 enum LoomTokenScan {
+    struct ScannedParameter {
+        let doc: LoomParameterDoc
+        let range: NSRange
+    }
+
+    static func tokenRange(_ token: Token) -> NSRange {
+        NSRange(location: token.loc.offset, length: max(1, token.end - token.loc.offset))
+    }
+
     static func trimmedSlice(in ns: NSString, start: Int, end: Int) -> String? {
         guard end > start, end <= ns.length else { return nil }
-        return ns.substring(with: NSRange(location: start, length: end - start)).trimmingCharacters(in: .whitespaces)
+        let trimmed = ns.substring(with: NSRange(location: start, length: end - start)).trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func readType(in tokens: [Token], from startIndex: Int, source ns: NSString) -> (type: String?, nextIndex: Int) {
+        var idx = startIndex
+        guard idx < tokens.count else { return (nil, idx) }
+        let startOff = tokens[idx].loc.offset
+        var bracketDepth = 0
+        var endOff = startOff
+        while idx < tokens.count {
+            switch tokens[idx].kind {
+            case .symbol("["):
+                bracketDepth += 1
+                endOff = tokens[idx].end
+                idx += 1
+            case .symbol("]") where bracketDepth > 0:
+                bracketDepth -= 1
+                endOff = tokens[idx].end
+                idx += 1
+                if bracketDepth == 0 {
+                    if idx < tokens.count, tokens[idx].kind == .symbol("?") {
+                        endOff = tokens[idx].end
+                        idx += 1
+                    }
+                    return (trimmedSlice(in: ns, start: startOff, end: endOff), idx)
+                }
+            case .symbol("?") where bracketDepth > 0, .symbol(":") where bracketDepth > 0:
+                endOff = tokens[idx].end
+                idx += 1
+            case .ident:
+                endOff = tokens[idx].end
+                idx += 1
+                if idx + 1 < tokens.count, tokens[idx].kind == .symbol("."), case .ident = tokens[idx + 1].kind {
+                    endOff = tokens[idx + 1].end
+                    idx += 2
+                }
+                if bracketDepth == 0 {
+                    if idx < tokens.count, tokens[idx].kind == .symbol("?") {
+                        endOff = tokens[idx].end
+                        idx += 1
+                    }
+                    return (trimmedSlice(in: ns, start: startOff, end: endOff), idx)
+                }
+            default:
+                return (trimmedSlice(in: ns, start: startOff, end: endOff), idx)
+            }
+        }
+        return (trimmedSlice(in: ns, start: startOff, end: endOff), idx)
     }
 
     static func readDefaultValue(in tokens: [Token], from index: Int, source ns: NSString) -> (value: String?, nextIndex: Int) {
@@ -204,6 +261,41 @@ enum LoomTokenScan {
             j += 1
         }
         return (trimmedSlice(in: ns, start: start, end: end), j)
+    }
+
+    static func readParameters(in tokens: [Token], from index: Int, source ns: NSString, allowsDefaults: Bool) -> (parameters: [ScannedParameter], nextIndex: Int) {
+        guard index < tokens.count, tokens[index].kind == .symbol("(") else { return ([], index) }
+        var j = index + 1
+        var parameters: [ScannedParameter] = []
+        while j < tokens.count, tokens[j].kind != .symbol(")") {
+            if case let .ident(name) = tokens[j].kind {
+                let range = tokenRange(tokens[j])
+                j += 1
+                var type: String?
+                if j < tokens.count, tokens[j].kind == .symbol(":") {
+                    let (parsed, nextJ) = readType(in: tokens, from: j + 1, source: ns)
+                    type = parsed
+                    j = nextJ
+                }
+                var defaultValue: String?
+                if allowsDefaults, j < tokens.count, tokens[j].kind == .symbol("=") {
+                    let (parsed, nextJ) = readDefaultValue(in: tokens, from: j + 1, source: ns)
+                    defaultValue = parsed
+                    j = nextJ
+                }
+                let doc = LoomParameterDoc(name: name, type: type, defaultValue: defaultValue, optional: defaultValue != nil)
+                parameters.append(ScannedParameter(doc: doc, range: range))
+                if j < tokens.count, tokens[j].kind == .symbol(",") {
+                    j += 1
+                }
+            } else {
+                j += 1
+            }
+        }
+        if j < tokens.count, tokens[j].kind == .symbol(")") {
+            j += 1
+        }
+        return (parameters, j)
     }
 }
 
@@ -418,42 +510,9 @@ public enum LoomDocCatalog {
         while i + 1 < tokens.count {
             if tokens[i].kind == .ident("component"), case let .ident(name) = tokens[i + 1].kind {
                 let startOffset = tokens[i].loc.offset
-                var j = i + 2
-                var params: [LoomParameterDoc] = []
-                if j < tokens.count, tokens[j].kind == .symbol("(") {
-                    j += 1
-                    while j < tokens.count, tokens[j].kind != .symbol(")") {
-                        if case let .ident(paramName) = tokens[j].kind {
-                            j += 1
-                            var typeText: String?
-                            if j < tokens.count, tokens[j].kind == .symbol(":") {
-                                j += 1
-                                let tStart = j < tokens.count ? tokens[j].loc.offset : 0
-                                var bracketDepth = 0
-                                var tEnd = tStart
-                                while j < tokens.count {
-                                    if tokens[j].kind == .symbol("[") { bracketDepth += 1 }
-                                    else if tokens[j].kind == .symbol("]") { bracketDepth = max(0, bracketDepth - 1) }
-                                    else if bracketDepth == 0, tokens[j].kind == .symbol("=") || tokens[j].kind == .symbol(",") || tokens[j].kind == .symbol(")") { break }
-                                    tEnd = tokens[j].end
-                                    j += 1
-                                }
-                                typeText = LoomTokenScan.trimmedSlice(in: ns, start: tStart, end: tEnd)
-                            }
-                            var defaultText: String?
-                            if j < tokens.count, tokens[j].kind == .symbol("=") {
-                                let (value, nextJ) = LoomTokenScan.readDefaultValue(in: tokens, from: j + 1, source: ns)
-                                defaultText = value
-                                j = nextJ
-                            }
-                            params.append(LoomParameterDoc(name: paramName, type: typeText, defaultValue: defaultText, optional: defaultText != nil))
-                            if j < tokens.count, tokens[j].kind == .symbol(",") { j += 1 }
-                        } else {
-                            j += 1
-                        }
-                    }
-                    if j < tokens.count, tokens[j].kind == .symbol(")") { j += 1 }
-                }
+                let (scanned, afterParams) = LoomTokenScan.readParameters(in: tokens, from: i + 2, source: ns, allowsDefaults: true)
+                let params = scanned.map(\.doc)
+                var j = afterParams
                 var bodyEnd = j < tokens.count ? tokens[j].end : startOffset
                 if j < tokens.count, tokens[j].kind == .symbol("{") {
                     var braceDepth = 1
@@ -1091,7 +1150,7 @@ public enum LoomDocCatalog {
                 if line.hasPrefix("#") { heading = line.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces) }
                 guard line.hasPrefix("- `") else { continue }
                 let body = String(line.dropFirst(2))
-                for name in extractLeadingModifierNames(body) where docs.modifiers[name] == nil {
+                for name in scanBacktickNames(body.prefix(120), stripDot: true, stopAtColon: true, limit: 4) where docs.modifiers[name] == nil {
                     docs.modifiers[name] = body
                     docs.locations["." + name] = (topic, heading)
                 }
@@ -1123,7 +1182,7 @@ public enum LoomDocCatalog {
         for line in LoomDocText.markdownLines(markdown) where line.hasPrefix("| `") {
             let cols = splitTableRow(line)
             guard cols.count >= 3 else { continue }
-            let names = extractBacktickIdentifiers(cols[1])
+            let names = scanBacktickNames(cols[1][...])
             let desc = cols[2].replacingOccurrences(of: "<br>", with: "\n")
             for name in names where result[name] == nil {
                 result[name] = desc
@@ -1192,47 +1251,25 @@ public enum LoomDocCatalog {
         return cells
     }
 
-    private static func extractBacktickIdentifiers(_ cell: String) -> [String] {
+    private static func scanBacktickNames(_ text: Substring, stripDot: Bool = false, stopAtColon: Bool = false, limit: Int = .max) -> [String] {
         var out: [String] = []
-        var i = cell.startIndex
-        while i < cell.endIndex {
-            if cell[i] == "`" {
-                let start = cell.index(after: i)
-                if let end = cell[start...].firstIndex(of: "`") {
-                    let inner = String(cell[start..<end])
+        var i = text.startIndex
+        while i < text.endIndex && out.count < limit {
+            if text[i] == "`" {
+                let start = text.index(after: i)
+                if let end = text[start...].firstIndex(of: "`") {
+                    var inner = text[start..<end]
+                    if stripDot, inner.hasPrefix(".") { inner.removeFirst() }
                     let ident = String(inner.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
-                    if !ident.isEmpty { out.append(ident) }
-                    i = cell.index(after: end)
-                    continue
-                }
-            }
-            i = cell.index(after: i)
-        }
-        return out
-    }
-
-    private static func extractLeadingModifierNames(_ bullet: String) -> [String] {
-        var out: [String] = []
-        let head = String(bullet.prefix(120))
-        var i = head.startIndex
-        var count = 0
-        while i < head.endIndex && count < 4 {
-            if head[i] == "`" {
-                let start = head.index(after: i)
-                if let end = head[start...].firstIndex(of: "`") {
-                    var inner = String(head[start..<end])
-                    if inner.hasPrefix(".") { inner.removeFirst() }
-                    let ident = String(inner.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
-                    if !ident.isEmpty, ident.first?.isLowercase == true {
+                    if !ident.isEmpty, !stripDot || ident.first?.isLowercase == true {
                         out.append(ident)
-                        count += 1
                     }
-                    i = head.index(after: end)
+                    i = text.index(after: end)
                     continue
                 }
             }
-            if head[i] == ":" && !out.isEmpty { break }
-            i = head.index(after: i)
+            if stopAtColon && text[i] == ":" && !out.isEmpty { break }
+            i = text.index(after: i)
         }
         return out
     }

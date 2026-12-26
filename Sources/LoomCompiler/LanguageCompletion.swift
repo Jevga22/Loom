@@ -196,57 +196,7 @@ struct DocumentSymbols {
         var completedFrames: [BraceFrame] = []
         var openFrames: [BraceFrame] = []
 
-        func tokenRange(_ t: Token) -> NSRange {
-            NSRange(location: t.loc.offset, length: max(1, t.end - t.loc.offset))
-        }
-
-        func readTypeString(from startIdx: Int) -> (String, Int) {
-            var idx = startIdx
-            guard idx < tokens.count else { return ("", idx) }
-            let startOff = tokens[idx].loc.offset
-            var bracketDepth = 0
-            var endOff = startOff
-            while idx < tokens.count {
-                switch tokens[idx].kind {
-                case .symbol("["):
-                    bracketDepth += 1
-                    endOff = tokens[idx].end
-                    idx += 1
-                case .symbol("]"):
-                    bracketDepth = max(0, bracketDepth - 1)
-                    endOff = tokens[idx].end
-                    idx += 1
-                case .symbol("?"):
-                    endOff = tokens[idx].end
-                    idx += 1
-                case .symbol(":"):
-                    if bracketDepth > 0 {
-                        endOff = tokens[idx].end
-                        idx += 1
-                    } else {
-                        return (LoomTokenScan.trimmedSlice(in: ns, start: startOff, end: endOff) ?? "", idx)
-                    }
-                case .ident:
-                    endOff = tokens[idx].end
-                    idx += 1
-                    if idx + 1 < tokens.count, tokens[idx].kind == .symbol("."), case .ident = tokens[idx + 1].kind {
-                        endOff = tokens[idx + 1].end
-                        idx += 2
-                    }
-                    if bracketDepth == 0 {
-                        if idx < tokens.count, tokens[idx].kind == .symbol("?") {
-                            endOff = tokens[idx].end
-                            idx += 1
-                        }
-                        return (LoomTokenScan.trimmedSlice(in: ns, start: startOff, end: endOff) ?? "", idx)
-                    }
-                default:
-                    return (LoomTokenScan.trimmedSlice(in: ns, start: startOff, end: endOff) ?? "", idx)
-                }
-            }
-            return (LoomTokenScan.trimmedSlice(in: ns, start: startOff, end: endOff) ?? "", idx)
-        }
-
+        let tokenRange = LoomTokenScan.tokenRange
         var functionBodies = Set<Int>()
 
         func classifyBrace(at braceIndex: Int) -> (CursorScope, [(String, String?, NSRange)]) {
@@ -257,7 +207,6 @@ struct DocumentSymbols {
                 let spreadsRecord = braceIndex + 1 < tokens.count && tokens[braceIndex + 1].kind == .symbol("...")
                 return (spreadsRecord ? parentScope : .action, [])
             }
-            var pendingParams: [(String, String?, NSRange)] = []
             if j >= 0 && tokens[j].kind == .symbol(")") {
                 var depth = 1
                 let closeIdx = j
@@ -279,6 +228,7 @@ struct DocumentSymbols {
                     if head == "Scene3D" { return (.scene3D, []) }
                     if head == "Text" { return (.textSpans, []) }
                     if j > 0 && tokens[j - 1].kind == .ident("on") {
+                        var pendingParams: [(String, String?, NSRange)] = []
                         var k = openIdx + 1
                         while k < closeIdx {
                             if case let .ident(p) = tokens[k].kind { pendingParams.append((p, nil, tokenRange(tokens[k]))) }
@@ -286,48 +236,10 @@ struct DocumentSymbols {
                         }
                         return (.action, pendingParams)
                     }
-                    if j > 0 && tokens[j - 1].kind == .ident("component") {
-                        var k = openIdx + 1
-                        while k < closeIdx {
-                            if case let .ident(p) = tokens[k].kind {
-                                let pRange = tokenRange(tokens[k])
-                                var pType: String?
-                                if k + 1 < closeIdx && tokens[k + 1].kind == .symbol(":") {
-                                    let (t, nextK) = readTypeString(from: k + 2)
-                                    if !t.isEmpty { pType = t }
-                                    k = nextK
-                                } else {
-                                    k += 1
-                                }
-                                if k < closeIdx && tokens[k].kind == .symbol("=") {
-                                    k = LoomTokenScan.readDefaultValue(in: tokens, from: k + 1, source: ns).nextIndex
-                                }
-                                pendingParams.append((p, pType, pRange))
-                                while k < closeIdx && tokens[k].kind != .symbol(",") { k += 1 }
-                            }
-                            k += 1
-                        }
-                        return (.view, pendingParams)
-                    }
-                    if j > 0 && tokens[j - 1].kind == .ident("func") {
-                        var k = openIdx + 1
-                        while k < closeIdx {
-                            if case let .ident(p) = tokens[k].kind {
-                                let pRange = tokenRange(tokens[k])
-                                var pType: String?
-                                if k + 1 < closeIdx && tokens[k + 1].kind == .symbol(":") {
-                                    let (t, nextK) = readTypeString(from: k + 2)
-                                    if !t.isEmpty { pType = t }
-                                    k = nextK
-                                } else {
-                                    k += 1
-                                }
-                                pendingParams.append((p, pType, pRange))
-                                while k < closeIdx && tokens[k].kind != .symbol(",") { k += 1 }
-                            }
-                            k += 1
-                        }
-                        return (.action, pendingParams)
+                    if j > 0 && (tokens[j - 1].kind == .ident("component") || tokens[j - 1].kind == .ident("func")) {
+                        let isComponent = tokens[j - 1].kind == .ident("component")
+                        let (scanned, _) = LoomTokenScan.readParameters(in: tokens, from: openIdx, source: ns, allowsDefaults: isComponent)
+                        return (isComponent ? .view : .action, scanned.map { ($0.doc.name, $0.doc.type, $0.range) })
                     }
                 }
                 return (.view, [])
@@ -455,8 +367,8 @@ struct DocumentSymbols {
                 var j = i + 3
                 while j < tokens.count && tokens[j].kind != .symbol("}") {
                     if case let .ident(fname) = tokens[j].kind, j + 1 < tokens.count, tokens[j + 1].kind == .symbol(":") {
-                        let (ftype, nextJ) = readTypeString(from: j + 2)
-                        fields.append((fname, ftype.isEmpty ? "any" : ftype))
+                        let (ftype, nextJ) = LoomTokenScan.readType(in: tokens, from: j + 2, source: ns)
+                        fields.append((fname, ftype ?? "any"))
                         j = nextJ
                         if j < tokens.count && tokens[j].kind == .symbol(",") { j += 1 }
                     } else {
@@ -493,8 +405,8 @@ struct DocumentSymbols {
                 var j = i + 2
                 var typeName: String?
                 if j < tokens.count && tokens[j].kind == .symbol(":") {
-                    let (t, nextJ) = readTypeString(from: j + 1)
-                    if !t.isEmpty { typeName = t }
+                    let (parsed, nextJ) = LoomTokenScan.readType(in: tokens, from: j + 1, source: ns)
+                    typeName = parsed
                     j = nextJ
                 }
                 var sourceCall: String?
@@ -532,43 +444,25 @@ struct DocumentSymbols {
             if atTop, tok.kind == .ident("func"), parameterList < tokens.count, case let .ident(name) = tokens[i + 1].kind, tokens[parameterList].kind == .symbol("(") {
                 let nameRange = tokenRange(tokens[i + 1])
                 let isAsync = i > 0 && tokens[i - 1].kind == .ident("async")
-                var params: [LoomParameterDoc] = []
-                var parameterLocals: [(String, String?, NSRange)] = []
-                var j = parameterList + 1
-                while j < tokens.count && tokens[j].kind != .symbol(")") {
-                    if case let .ident(pname) = tokens[j].kind {
-                        let parameterRange = tokenRange(tokens[j])
-                        j += 1
-                        var ptype: String?
-                        if j < tokens.count && tokens[j].kind == .symbol(":") {
-                            let (t, nextJ) = readTypeString(from: j + 1)
-                            if !t.isEmpty { ptype = t }
-                            j = nextJ
-                        }
-                        params.append(LoomParameterDoc(name: pname, type: ptype))
-                        parameterLocals.append((pname, ptype, parameterRange))
-                        if j < tokens.count && tokens[j].kind == .symbol(",") { j += 1 }
-                    } else {
-                        j += 1
-                    }
-                }
-                if j < tokens.count && tokens[j].kind == .symbol(")") { j += 1 }
+                let (scanned, afterParams) = LoomTokenScan.readParameters(in: tokens, from: parameterList, source: ns, allowsDefaults: false)
+                var j = afterParams
                 var retType: String?
                 if j < tokens.count && tokens[j].kind == .symbol("->") {
-                    let (t, nextJ) = readTypeString(from: j + 1)
-                    if !t.isEmpty { retType = t }
+                    let (parsed, nextJ) = LoomTokenScan.readType(in: tokens, from: j + 1, source: ns)
+                    retType = parsed
                     j = nextJ
                 }
-                functions.append(FunctionInfo(name: name, params: params, returnType: retType, isAsync: isAsync, range: nameRange))
+                functions.append(FunctionInfo(name: name, params: scanned.map(\.doc), returnType: retType, isAsync: isAsync, range: nameRange))
                 if j < tokens.count, tokens[j].kind == .symbol("{") {
                     functionBodies.insert(j)
                     let bodyStart = tokens[j].loc.offset
-                    for (name, type, range) in parameterLocals {
-                        locals.append(LocalInfo(name: name, typeName: type, range: range, scopeStart: bodyStart, scopeEnd: ns.length))
+                    for param in scanned {
+                        locals.append(LocalInfo(name: param.doc.name, typeName: param.doc.type, range: param.range, scopeStart: bodyStart, scopeEnd: ns.length))
                     }
                 }
                 if j < tokens.count, tokens[j].kind == .symbol("=") {
-                    expressionBodies.append((j, parameterLocals.map { LocalInfo(name: $0.0, typeName: $0.1, range: $0.2, scopeStart: tokens[j].loc.offset, scopeEnd: ns.length) }))
+                    let bodyStart = tokens[j].loc.offset
+                    expressionBodies.append((j, scanned.map { LocalInfo(name: $0.doc.name, typeName: $0.doc.type, range: $0.range, scopeStart: bodyStart, scopeEnd: ns.length) }))
                 }
                 i = j
                 continue
@@ -576,35 +470,9 @@ struct DocumentSymbols {
 
             if atTop, tok.kind == .ident("component"), i + 1 < tokens.count, case let .ident(name) = tokens[i + 1].kind {
                 let nameRange = tokenRange(tokens[i + 1])
-                var params: [LoomParameterDoc] = []
-                var j = i + 2
-                if j < tokens.count && tokens[j].kind == .symbol("(") {
-                    j += 1
-                    while j < tokens.count && tokens[j].kind != .symbol(")") {
-                        if case let .ident(pname) = tokens[j].kind {
-                            j += 1
-                            var ptype: String?
-                            if j < tokens.count && tokens[j].kind == .symbol(":") {
-                                let (t, nextJ) = readTypeString(from: j + 1)
-                                if !t.isEmpty { ptype = t }
-                                j = nextJ
-                            }
-                            var defVal: String?
-                            if j < tokens.count && tokens[j].kind == .symbol("=") {
-                                let (value, nextJ) = LoomTokenScan.readDefaultValue(in: tokens, from: j + 1, source: ns)
-                                defVal = value
-                                j = nextJ
-                            }
-                            params.append(LoomParameterDoc(name: pname, type: ptype, defaultValue: defVal, optional: defVal != nil))
-                            if j < tokens.count && tokens[j].kind == .symbol(",") { j += 1 }
-                        } else {
-                            j += 1
-                        }
-                    }
-                    if j < tokens.count && tokens[j].kind == .symbol(")") { j += 1 }
-                }
-                components.append(ComponentInfo(name: name, params: params, range: nameRange))
-                i = j
+                let (scanned, nextJ) = LoomTokenScan.readParameters(in: tokens, from: i + 2, source: ns, allowsDefaults: true)
+                components.append(ComponentInfo(name: name, params: scanned.map(\.doc), range: nameRange))
+                i = nextJ
                 continue
             }
 
@@ -852,23 +720,22 @@ struct DocumentSymbols {
                 if enums[candidate] != nil { return candidate }
             }
         }
+        func lhsEnum(in target: Substring) -> String? {
+            let lhs = target.trimmingCharacters(in: .whitespaces)
+            let ident = String(lhs.reversed().prefix { $0.isLetter || $0.isNumber || $0 == "_" }.reversed())
+            guard !lhs.dropLast(ident.count).hasSuffix("."), let type = variableType(named: ident, at: dotPos) else { return nil }
+            let clean = type.hasSuffix("?") ? String(type.dropLast()) : type
+            return enums[clean] != nil ? clean : nil
+        }
         if trimmed.hasSuffix("=") {
             let target = trimmed.dropLast()
-            if let last = target.last, !"=!<>+-*/".contains(last) {
-                let lhs = target.trimmingCharacters(in: .whitespaces)
-                let ident = String(lhs.reversed().prefix { $0.isLetter || $0.isNumber || $0 == "_" }.reversed())
-                if !lhs.dropLast(ident.count).hasSuffix("."), let type = variableType(named: ident, at: dotPos) {
-                    let clean = type.hasSuffix("?") ? String(type.dropLast()) : type
-                    if enums[clean] != nil { return clean }
-                }
+            if let last = target.last, !"=!<>+-*/".contains(last), let found = lhsEnum(in: target) {
+                return found
             }
         }
         for op in ["==", "!="] where trimmed.hasSuffix(op) {
-            let lhs = trimmed.dropLast(op.count).trimmingCharacters(in: .whitespaces)
-            let ident = String(lhs.reversed().prefix { $0.isLetter || $0.isNumber || $0 == "_" }.reversed())
-            if !lhs.dropLast(ident.count).hasSuffix("."), let type = variableType(named: ident, at: dotPos) {
-                let clean = type.hasSuffix("?") ? String(type.dropLast()) : type
-                if enums[clean] != nil { return clean }
+            if let found = lhsEnum(in: trimmed.dropLast(op.count)) {
+                return found
             }
         }
         return nil
