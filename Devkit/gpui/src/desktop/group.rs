@@ -94,12 +94,26 @@ impl Kept {
         };
         let found = self.spares.iter().enumerate().filter_map(|(at, spare)| Some((room(spare)?, at))).min();
         if let Some((_, at)) = found {
-            return self.spares.swap_remove(at).image;
+            let spare = self.spares.remove(at);
+            return self.lend(spare.image);
         }
         let texture = EffectTexture { size, format: EffectFormat::Rgba8Unorm, mip_levels: 1 };
-        Rc::new(EffectImage { texture, contents: EffectContents::Kept })
+        self.lend(Rc::new(EffectImage { texture, contents: EffectContents::Kept }))
     }
 
+    fn lend(&mut self, image: Rc<EffectImage>) -> Rc<EffectImage> {
+        self.drawn.push(Rc::clone(&image));
+        image
+    }
+
+    fn begin_frame(&mut self) {
+        self.stack.clear();
+        self.spares.retain_mut(|spare| {
+            spare.idle = spare.idle.saturating_add(1);
+            spare.idle < IDLE_FRAMES
+        });
+        self.spares.splice(..0, self.drawn.drain(..).map(|image| Spare { image, idle: 1 }));
+    }
 }
 
 pub fn swap(other: &mut Kept) {
@@ -107,14 +121,7 @@ pub fn swap(other: &mut Kept) {
 }
 
 pub fn begin_frame() {
-    KEPT.with_borrow_mut(|kept| {
-        let images = kept.stack.drain(..).chain(kept.drawn.drain(..));
-        kept.spares.extend(images.map(|image| Spare { image, idle: 0 }));
-        kept.spares.retain_mut(|spare| {
-            spare.idle = spare.idle.saturating_add(1);
-            spare.idle < IDLE_FRAMES
-        });
-    });
+    KEPT.with_borrow_mut(Kept::begin_frame);
 }
 
 pub fn reset() {
@@ -187,14 +194,9 @@ impl Group {
             let first = kept.stack.len().checked_sub(self.reads())?;
             let images: Vec<_> = kept.stack.drain(first..).collect();
             if let (Self::Blur(sigma), [below]) = (self, images.as_slice()) {
-                let below = Rc::clone(below);
-                kept.drawn.extend(images);
-                return Some(soften(sigma * window.scale_factor(), area, below));
+                return Some(soften(sigma * window.scale_factor(), area, Rc::clone(below)));
             }
-            for image in images {
-                bindings.push(EffectBinding::Image(Rc::clone(&image)));
-                kept.drawn.push(image);
-            }
+            bindings.extend(images.into_iter().map(EffectBinding::Image));
             Some((Vec::new(), vec![draw((shader, vertex), self.fragment(), bindings, EffectTarget::Frame, Some(area))]))
         });
         if let Some((textures, steps)) = steps {
@@ -212,15 +214,28 @@ mod tests {
         let mut kept = Kept::default();
         let sizes = |kept: &Kept| kept.spares.iter().map(|spare| spare.image.texture.size).collect::<Vec<_>>();
         for size in [[640, 512], [1280, 512], [704, 576]] {
-            let image = kept.take(size);
-            kept.stack.push(image);
+            kept.take(size);
         }
-        let images: Vec<_> = kept.stack.drain(..).collect();
-        kept.spares.extend(images.into_iter().map(|image| Spare { image, idle: 0 }));
+        kept.begin_frame();
         assert_eq!(kept.take([640, 512]).texture.size, [640, 512]);
         assert_eq!(kept.take([640, 512]).texture.size, [704, 576]);
         assert_eq!(kept.take([256, 512]).texture.size, [256, 512]);
         assert_eq!(kept.take([1024, 512]).texture.size, [1280, 512]);
         assert!(sizes(&kept).is_empty());
+    }
+
+    #[test]
+    fn a_group_that_stays_gets_the_same_picture_in_every_frame() {
+        let mut kept = Kept::default();
+        let mut frame = |groups: &[[u32; 2]]| {
+            kept.begin_frame();
+            groups.iter().map(|size| Rc::as_ptr(&kept.take(*size))).collect::<Vec<_>>()
+        };
+        let strips = [[640, 64], [640, 64], [64, 64], [640, 64], [64, 64], [640, 64]];
+        frame(&[[640, 64]; 7]);
+        let first = frame(&strips);
+        for _ in 0..3 {
+            assert_eq!(frame(&strips), first);
+        }
     }
 }
