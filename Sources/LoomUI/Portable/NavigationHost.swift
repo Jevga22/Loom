@@ -102,6 +102,7 @@ open class LoomNavigationHost: LoomScreenHost {
         content.smoothCorners()
         let page = LoomPage<LoomPlatformView>(view: root, backdrop: NavigationBackdropHost.make?(.zero) ?? NavigationBarStyle.surface(), opaque: screen.isOpaque)
         screen.page = page
+        (page.backdrop as? LoomView)?.passesThroughUnpainted = true
         page.backdrop.background = screen.backdorColor
         if let mode = screen.bgMode { (page.backdrop as? any NavigationBackdropSurface)?.backgroundMode = mode }
         if let custom = screen.hostedNavigationBackdrop { page.backdrop.addSubview(custom.view) }

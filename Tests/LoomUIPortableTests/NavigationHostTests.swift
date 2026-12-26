@@ -11,6 +11,9 @@ final class NavigationHostTests: XCTestCase {
         let document: LoomView
         var events: [String] = []
         var allowsBack = true
+        var kept = (left: CGFloat(0), top: CGFloat(0))
+
+        override var stake: (keepLeft: CGFloat, keepTop: () -> CGFloat) { (kept.left, { [kept] in kept.top }) }
 
         init(_ name: String, _ source: String) throws {
             document = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), trust: .app, rendersInitially: false)
@@ -123,6 +126,22 @@ final class NavigationHostTests: XCTestCase {
         settle()
         XCTAssertTrue(navigation.controller === root)
         XCTAssertEqual(root.view.frame.minX, 0)
+    }
+
+    func testTheRoomAPageLeavesAboveItselfStillTakesClicksOfThePageBelow() throws {
+        let point = try center(of: "first", in: root.document)
+        let target = root.document.convert(point, to: nil)
+        let detail = try Screen("Topics", Self.detail)
+        detail.kept = (left: 70, top: target.y + 40)
+        detail.didSetReady = true
+        navigation.push(detail)
+        settle()
+        XCTAssertTrue(navigation.controller === detail)
+        let page = detail.document.convert(detail.document.bounds, to: nil)
+        XCTAssertFalse(page.contains(target))
+        XCTAssertGreaterThan(target.x, page.minX)
+        let hit = try XCTUnwrap(window.root.hitTest(target))
+        XCTAssertTrue(hit === root.document || hit.isDescendant(of: root.document), "the press goes to \(hit) at \(hit.frame)")
     }
 
     func testAPushedScreenSlidesInAndItsBarGoesBack() throws {
