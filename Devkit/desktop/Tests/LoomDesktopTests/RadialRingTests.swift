@@ -56,8 +56,10 @@ final class RadialRingTests: XCTestCase {
         let middle = ring.model.frame(at: 1.1).ring.progress
         XCTAssertGreaterThan(middle, 0.2)
         XCTAssertLessThan(middle, 0.8)
-        screen.frame(size, scale: 1, time: 5.25)
         XCTAssertNotNil(screen.painter.wake)
+        screen.frame(size, scale: 1, time: 5.25)
+        XCTAssertNil(screen.painter.wake)
+        XCTAssertEqual(screen.painter.paced, 1.0 / 60)
         XCTAssertNotEqual(ring.angle(at: 5.25), ring.angle(at: 5.5))
     }
 
@@ -66,7 +68,7 @@ final class RadialRingTests: XCTestCase {
         show(screen, "fetching", .double(0.8), at: 1)
         XCTAssertNotNil(screen.painter.wake)
         for step in 1...20 { screen.frame(size, scale: 1, time: 1 + Double(step) / 40) }
-        XCTAssertNil(screen.painter.wake)
+        XCTAssertNil(screen.painter.wake ?? screen.painter.paced)
     }
 
     func testWithoutAnimationTheStateChangesAtOnce() throws {

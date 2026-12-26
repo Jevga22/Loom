@@ -73,8 +73,11 @@ final class InfiniteRingTests: XCTestCase {
         func wakes(_ ring: String, _ times: Double..., still: Bool = false) throws -> [Double?] {
             let stage = try stage(ring)
             stage.painter.reducesMotion = still
-            return times.map { stage.frame($0) }
+            return times.map { stage.frame($0) ?? stage.painter.paced }
         }
+        let turning = try stage(ring("nil")), gliding = try stage(ring("0.4"))
+        XCTAssertEqual([turning.frame(0), turning.frame(60)], [nil, nil], "it turns for ever, at its own pace")
+        XCTAssertEqual([gliding.frame(0), gliding.frame(60)], [frame, nil], "only the way to a new fraction takes every frame of the display")
         XCTAssertEqual(try wakes(ring("nil"), 0, 1.25, 60), [frame, frame, frame])
         XCTAssertEqual(try wakes(ring("nil"), 0, 1.25, 60, still: true), [frame, frame, frame])
         XCTAssertEqual(try wakes(ring("0.4"), 0, 60), [frame, frame])

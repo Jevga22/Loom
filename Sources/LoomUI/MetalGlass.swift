@@ -30,10 +30,6 @@ public enum LoomMetalGlassSettings {
         set { LoomMetalGlass.enabled = newValue }
     }
 
-    @_spi(LoomTools) public static var gpuiFrames: (drawn: Int, missed: Int) {
-        (LoomGlassBackends.shared.gpui?.draws ?? 0, LoomGlassBackends.shared.gpui?.misses ?? 0)
-    }
-
     @_spi(LoomTools) public static var clock: (() -> Double)? {
         get { LoomMetalGlass.clock }
         set { LoomMetalGlass.clock = newValue }
@@ -2458,8 +2454,6 @@ extension LoomGlassWarmUp {
 final class LoomGlassGPUI {
     private let renderer: ValueTransformer
     private var stats = LoomGlassDrawStats()
-    var draws: Int { stats.draws }
-    var misses: Int { stats.misses }
 
     init?(_ renderer: ValueTransformer) {
         guard (renderer.transformedValue(["glass"]) as? NSNumber)?.boolValue == true else { return nil }
