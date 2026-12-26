@@ -3,6 +3,8 @@ use gpui::CursorStyle;
 use safer_ffi::prelude::*;
 use std::cell::RefCell;
 
+const CONCEALED: u32 = u32::MAX;
+
 #[derive(Default)]
 pub struct Pointer {
     page: u32,
@@ -29,7 +31,8 @@ pub fn swap(kept: &mut Pointer) {
 }
 
 pub fn show(page: u32) -> u32 {
-    POINTER.with_borrow_mut(|p| p.show(page))
+    let shown = POINTER.with_borrow_mut(|p| p.show(page));
+    if super::pointer_lock::is_held() { CONCEALED } else { shown }
 }
 
 pub fn style(kind: u32) -> CursorStyle {
@@ -53,6 +56,7 @@ pub fn style(kind: u32) -> CursorStyle {
         16 => CursorStyle::ResizeDown,
         17 => CursorStyle::IBeamCursorForVerticalLayout,
         18 => CursorStyle::DragLink,
+        CONCEALED => CursorStyle::ResizeColumn,
         _ => CursorStyle::Arrow,
     }
 }

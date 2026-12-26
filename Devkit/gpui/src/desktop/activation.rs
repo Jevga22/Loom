@@ -73,6 +73,7 @@ pub fn follow(window: &Window, cx: &App) {
     }
     cx.on_app_quit(|_| {
         wayland::leave();
+        super::pointer_lock::leave();
         async {}
     })
     .detach();

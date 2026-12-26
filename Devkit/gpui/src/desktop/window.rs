@@ -798,6 +798,14 @@ fn step(x: f32, y: f32, dx: f32, dy: f32) -> bool {
     )
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn moved(position: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
+    panes::enter(window);
+    super::idle::received();
+    input(|h| (h.mouse)(0, position.x.into(), position.y.into(), 0, 0, 0));
+    settle(window, cx);
+}
+
 pub(super) fn left(window: &mut Window, cx: &mut App) {
     input(|h| (h.mouse)(3, -1., -1., 0, 0, 0));
     settle(window, cx);
@@ -843,6 +851,8 @@ fn listen(window: &mut Window) {
             }
             let clicks = e.click_count as u32;
             input(|h| (h.mouse)(1, e.position.x.into(), e.position.y.into(), button(e.button), clicks, mask(e.modifiers)));
+            #[cfg(target_os = "linux")]
+            super::pointer_lock::follow(e.position, window, cx);
             settle(window, cx);
             window.prevent_default();
         }

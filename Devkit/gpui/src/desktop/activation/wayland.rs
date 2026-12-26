@@ -1,16 +1,14 @@
 use super::LIFETIME;
+use crate::desktop::wayland_queue::{PATIENCE, catch_up, wait};
 use gpui::TouchPhase;
 use raw_window_handle::{DisplayHandle, WindowHandle};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     collections::VecDeque,
-    io::ErrorKind,
     sync::{Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
-    backend::WaylandError,
     protocol::{
         wl_callback::{self, WlCallback},
         wl_keyboard::{self, KeyState, WlKeyboard},
@@ -29,7 +27,6 @@ use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_v1::{self, XdgActivationV1},
 };
 
-const PATIENCE: Duration = Duration::from_millis(500);
 const TURN_LIMIT: usize = 8;
 
 static SHELL: Mutex<Option<Shell>> = Mutex::new(None);
@@ -256,13 +253,6 @@ impl Dispatch<WlCallback, u32> for State {
     }
 }
 
-fn unbroken<T>(result: Result<T, WaylandError>) -> Option<()> {
-    match result {
-        Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => Some(()),
-        result => result.ok().map(drop),
-    }
-}
-
 impl Shell {
     fn new(connection: Connection) -> Option<Self> {
         let queue = connection.new_event_queue();
@@ -278,25 +268,11 @@ impl Shell {
     }
 
     fn catch_up(&mut self) -> Option<()> {
-        self.queue.dispatch_pending(&mut self.state).ok()?;
-        unbroken(self.queue.flush())
+        catch_up(&mut self.queue, &mut self.state)
     }
 
     fn wait(&mut self) -> Option<String> {
-        let end = Instant::now() + PATIENCE;
-        loop {
-            self.catch_up()?;
-            if let Some(answer) = self.state.answer.take() {
-                return Some(answer);
-            }
-            let left = end.checked_duration_since(Instant::now())?;
-            let Some(events) = self.queue.prepare_read() else { continue };
-            let descriptor = events.connection_fd();
-            let limit = Timespec::try_from(left).ok()?;
-            if poll(&mut [PollFd::new(&descriptor, PollFlags::IN)], Some(&limit)).is_ok_and(|ready| ready > 0) {
-                unbroken(events.read())?;
-            }
-        }
+        wait(&mut self.queue, &mut self.state, Instant::now() + PATIENCE, |state| state.answer.take())
     }
 
     fn token(&mut self) -> Option<String> {
@@ -361,8 +337,8 @@ pub fn activate(window: WindowHandle<'_>, token: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::wayland_queue::fake::{Request, announce, emit, receive, text};
     use std::{
-        io::{Read, Write},
         os::unix::net::UnixStream,
         sync::{
             Arc,
@@ -370,6 +346,7 @@ mod tests {
             mpsc::{self, Receiver, Sender},
         },
         thread,
+        time::Duration,
     };
     use wayland_client::{
         delegate_noop,
@@ -381,8 +358,6 @@ mod tests {
     const SEAT: u32 = 6;
     const ACTIVATION: u32 = 7;
     const GESTURES: u32 = 8;
-
-    type Request = (u32, u16, Vec<u32>);
 
     struct Client;
 
@@ -403,36 +378,10 @@ mod tests {
         pinch: u32,
     }
 
-    fn word(bytes: &[u8]) -> u32 {
-        u32::from_ne_bytes(bytes.try_into().unwrap())
-    }
-
-    fn text(text: &str) -> Vec<u32> {
-        let mut bytes = text.as_bytes().to_vec();
-        bytes.resize((text.len() + 1).next_multiple_of(4), 0);
-        std::iter::once(text.len() as u32 + 1).chain(bytes.chunks_exact(4).map(word)).collect()
-    }
-
-    fn emit(mut socket: &UnixStream, object: u32, opcode: u16, arguments: &[u32]) {
-        let size = 8 + 4 * arguments.len() as u32;
-        let words = [object, size << 16 | u32::from(opcode)];
-        let message: Vec<u8> = words.iter().chain(arguments).flat_map(|word| word.to_ne_bytes()).collect();
-        socket.write_all(&message).unwrap();
-    }
-
-    fn announce(socket: &UnixStream, registry: u32, name: u32, interface: &str, version: u32) {
-        emit(socket, registry, wl_registry::EVT_GLOBAL_OPCODE, &[&[name], text(interface).as_slice(), &[version]].concat());
-    }
-
     fn serve(mut socket: UnixStream, requests: &Sender<Request>, silent: &AtomicBool) -> Option<()> {
         let (mut registries, mut activation, mut tokens) = (Vec::new(), 0, Vec::new());
         loop {
-            let mut header = [0; 8];
-            socket.read_exact(&mut header).ok()?;
-            let (object, size, opcode) = (word(&header[..4]), word(&header[4..]) >> 16, word(&header[4..]) as u16);
-            let mut body = vec![0; size as usize - 8];
-            socket.read_exact(&mut body).ok()?;
-            let arguments: Vec<u32> = body.chunks_exact(4).map(word).collect();
+            let (object, opcode, arguments) = receive(&mut socket)?;
             let last = arguments.last().copied().unwrap_or_default();
             requests.send((object, opcode, arguments.clone())).ok()?;
             match (object, opcode) {

@@ -25,12 +25,17 @@ impl Area {
     }
 }
 
-struct Lock {
+struct Warp {
     home: Spot,
     area: Area,
 }
 
-impl Lock {
+enum Lock {
+    Warp(Warp),
+    Held,
+}
+
+impl Warp {
     fn step(&mut self, pointer: Spot, area: Area) -> (bool, LoomPointerMove) {
         if area != self.area {
             self.area = area;
@@ -47,11 +52,37 @@ thread_local! {
 }
 
 #[cfg(target_os = "linux")]
+mod follow;
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
-use x11 as desk;
+pub use follow::{follow, pressed};
 #[cfg(target_os = "linux")]
-pub use x11::pressed;
+pub use wayland::leave;
+pub use wayland::is_held;
+#[cfg(target_os = "linux")]
+use x11 as desk;
+
+#[cfg(not(target_os = "linux"))]
+mod wayland {
+    use super::LoomPointerMove;
+
+    pub fn lock() -> bool {
+        false
+    }
+
+    pub fn step() -> (LoomPointerMove, bool) {
+        Default::default()
+    }
+
+    pub fn is_held() -> bool {
+        false
+    }
+
+    pub fn unlock() {}
+}
 
 #[cfg(target_os = "windows")]
 mod desk {
@@ -117,13 +148,17 @@ pub fn loom_pointer_lock() -> bool {
     if loom_pointer_locked() {
         return false;
     }
+    if wayland::lock() {
+        LOCK.set(Some(Lock::Held));
+        return true;
+    }
     let Some((area, home)) = desk::area().zip(desk::pointer()) else { return false };
     if !desk::hold(area) {
         desk::free();
         return false;
     }
     desk::show(false);
-    LOCK.set(Some(Lock { home, area }));
+    LOCK.set(Some(Lock::Warp(Warp { home, area })));
     true
 }
 
@@ -134,13 +169,21 @@ pub fn loom_pointer_locked() -> bool {
 
 #[ffi_export]
 pub fn loom_pointer_move() -> LoomPointerMove {
-    if !loom_pointer_locked() {
-        return LoomPointerMove::default();
+    match LOCK.with_borrow(|lock| lock.as_ref().map(|lock| matches!(lock, Lock::Held))) {
+        None => return LoomPointerMove::default(),
+        Some(true) => {
+            let (step, is_locked) = wayland::step();
+            if !is_locked {
+                loom_pointer_unlock();
+            }
+            return step;
+        }
+        Some(false) => {}
     }
     let seen = desk::area().zip(desk::pointer());
     let step = LOCK.with_borrow_mut(|lock| {
-        let (lock, (area, pointer)) = lock.as_mut().zip(seen)?;
-        Some((lock.step(pointer, area), area))
+        let (Some(Lock::Warp(warp)), Some((area, pointer))) = (lock, seen) else { return None };
+        Some((warp.step(pointer, area), area))
     });
     let Some(((moved, step), area)) = step else {
         loom_pointer_unlock();
@@ -154,10 +197,14 @@ pub fn loom_pointer_move() -> LoomPointerMove {
 
 #[ffi_export]
 pub fn loom_pointer_unlock() {
-    if let Some(lock) = LOCK.take() {
-        desk::free();
-        desk::place(lock.home);
-        desk::show(true);
+    match LOCK.take() {
+        Some(Lock::Warp(warp)) => {
+            desk::free();
+            desk::place(warp.home);
+            desk::show(true);
+        }
+        Some(Lock::Held) => wayland::unlock(),
+        None => {}
     }
 }
 
@@ -169,7 +216,7 @@ mod tests {
 
     #[test]
     fn a_move_is_the_way_from_the_middle_of_the_window() {
-        let mut lock = Lock { home: (120, 60), area: AREA };
+        let mut lock = Warp { home: (120, 60), area: AREA };
         assert_eq!(AREA.center(), (300, 200));
         assert_eq!(lock.step((300, 200), AREA), (false, LoomPointerMove::default()));
         assert_eq!(lock.step((312, 193), AREA), (true, LoomPointerMove { dx: 12., dy: -7. }));
@@ -179,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_window_that_moved_takes_the_pointer_along_without_a_step() {
-        let mut lock = Lock { home: (120, 60), area: AREA };
+        let mut lock = Warp { home: (120, 60), area: AREA };
         let moved = Area { left: -400, top: 50, right: 1, bottom: 350 };
         assert_eq!(lock.step((300, 200), moved), (true, LoomPointerMove::default()));
         assert_eq!(lock.step(moved.center(), moved), (false, LoomPointerMove::default()));
