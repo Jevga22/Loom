@@ -413,16 +413,15 @@ fn bezier_y(x: f32, b: vec4f) -> f32 {
     let pt = canvas_point(pos);
     let d = f32(scene_sdf(pt, false).x);
     let fw = max(fwidth(d), 0.0001);
-    let b0 = textureLoad(tex, vec2i(pos.xy), 0);
-    let b = lin4p(b0);
-    if (textured() && !covered(pt)) { return b0; }
+    let b = textureLoad(tex, vec2i(pos.xy), 0);
+    if (textured() && !covered(pt)) { return b; }
     var g = v(27);
     if (d <= v(22)) { g = v(25); }
     else if (d <= v(23)) { g = mix(v(25), v(26), (d - v(22)) / max(v(23) - v(22), 1e-6)); }
     else if (d <= v(24)) { g = mix(v(26), v(27), bezier_y((d - v(23)) / max(v(24) - v(23), 1e-6), vec4f(v(29), v(30), v(31), v(32)))); }
     let cov = g * saturate(0.5 - (d + v(28)) / fw);
-    if (cov <= 0.0) { return b0; }
-    return enc4p(vibrant(cov, b, v(20), v(33) > 0.0));
+    if (cov <= 0.0) { return b; }
+    return vibrant(cov, b, v(20), v(33) > 0.0);
 }
 
 fn band(D: f32, fw: f32, height: f32, curvature: f32, spread: f32, dir: f32) -> f32 {

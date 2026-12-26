@@ -1090,6 +1090,11 @@ mod capture_tests {
     }
 
     #[test]
+    fn a_light_pill_with_a_tint_has_its_colour() {
+        near(pills(fixtures!("tint")), [[36, 129, 204], [31, 118, 188], [32, 120, 192], [29, 114, 183]]);
+    }
+
+    #[test]
     fn a_dark_pill_keeps_the_numbers_of_the_metal_glass() {
         near(pills(fixtures!("night")), [[181, 180, 180], [127; 3], [108, 160, 126], [20; 3]]);
     }
