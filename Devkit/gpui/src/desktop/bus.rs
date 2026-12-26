@@ -1,6 +1,7 @@
 use std::time::Duration;
 use zbus::{
     blocking::{Connection, connection::Builder},
+    message::{Flags, Message},
     zvariant::OwnedValue,
 };
 
@@ -12,6 +13,16 @@ pub(super) fn session() -> zbus::Result<Connection> {
 
 pub(super) fn property(connection: &Connection, service: &str, path: &str, interface: &str, name: &str) -> zbus::Result<OwnedValue> {
     connection.call_method(Some(service), path, Some("org.freedesktop.DBus.Properties"), "Get", &(interface, name))?.body().deserialize()
+}
+
+pub(super) fn tell(connection: &Connection, service: &str, path: &str, interface: &str, member: &str) -> zbus::Result<()> {
+    let message = Message::method_call(path, member)?
+        .destination(service)?
+        .interface(interface)?
+        .with_flags(Flags::NoReplyExpected)?
+        .with_flags(Flags::NoAutoStart)?
+        .build(&())?;
+    connection.send(&message)
 }
 
 fn limited(builder: Builder<'_>) -> zbus::Result<Connection> {

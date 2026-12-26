@@ -1,4 +1,4 @@
-use super::{activation, parent};
+use super::{activation, bus, parent};
 use location::LoomLocation;
 use safer_ffi::prelude::*;
 use settings::LoomPortalAppearance;
@@ -13,7 +13,7 @@ use std::{
 };
 use zbus::{
     blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy},
-    message::{Flags, Message, Type},
+    message::{Message, Type},
     zvariant::{DynamicType, Fd, ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
 
@@ -517,15 +517,7 @@ pub fn loom_portal_bind_shortcut(
 }
 
 fn close(handle: &str, interface: &str) {
-    portal(|p| {
-        let message = Message::method_call(handle, "Close")
-            .and_then(|call| call.destination(SERVICE))
-            .and_then(|call| call.interface(interface))
-            .and_then(|call| call.with_flags(Flags::NoReplyExpected))
-            .and_then(|call| call.with_flags(Flags::NoAutoStart))
-            .and_then(|call| call.build(&()));
-        message.and_then(|message| p.connection.send(&message))
-    });
+    portal(|p| bus::tell(&p.connection, SERVICE, handle, interface, "Close"));
 }
 
 #[ffi_export]

@@ -1,4 +1,4 @@
-use super::{activation, parent};
+use super::{activation, bus, parent};
 use safer_ffi::prelude::*;
 use std::{
     collections::HashMap,
@@ -7,9 +7,8 @@ use std::{
     time::Duration,
 };
 use zbus::{
-    blocking::{Connection, MessageIterator, Proxy, connection::Builder, fdo::DBusProxy},
+    blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy},
     message::{Message, Type},
-    proxy::MethodFlags,
     zvariant::OwnedValue,
 };
 
@@ -82,8 +81,7 @@ fn show(connection: &Connection, uri: &str) -> bool {
 }
 
 fn hide(connection: &Connection) -> zbus::Result<()> {
-    let proxy = Proxy::new(connection, SERVICE, PATH, INTERFACE)?;
-    proxy.call_with_flags::<_, _, ()>("Close", MethodFlags::NoAutoStart.into(), &()).map(|_| ())
+    bus::tell(connection, SERVICE, PATH, INTERFACE, "Close")
 }
 
 #[ffi_export]
@@ -139,6 +137,34 @@ mod tests {
         assert_eq!(visibility(&owner(":1.9", SERVICE, ":1.4")), None);
     }
 
+    struct Stuck(std::sync::mpsc::Sender<()>);
+
+    #[zbus::interface(name = "org.gnome.NautilusPreviewer2")]
+    impl Stuck {
+        fn show_file(&self, _uri: &str, _parent: &str, _toggle: bool, _activation_token: &str) {}
+
+        async fn close(&self) {
+            self.0.send(()).unwrap();
+            std::future::pending::<()>().await
+        }
+    }
+
+    #[test]
+    fn a_close_that_is_never_answered_holds_no_later_preview() {
+        let (_daemon, address) = bus::testing::daemon();
+        let (asked, question) = std::sync::mpsc::channel();
+        let _service = Builder::address(address.as_str()).unwrap().name(SERVICE).unwrap()
+            .serve_at(PATH, Stuck(asked)).unwrap().build().unwrap();
+        let client = bus::testing::client(&address);
+        let (send, answer) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = hide(&client);
+            send.send(show(&client, "file:///tmp/next.pdf"))
+        });
+        assert_eq!(answer.recv_timeout(bus::PATIENCE * 3), Ok(true));
+        assert_eq!(question.recv_timeout(bus::PATIENCE), Ok(()));
+    }
+
     struct Previewer(std::sync::Arc<Mutex<Vec<String>>>);
 
     #[zbus::interface(name = "org.gnome.NautilusPreviewer2")]
@@ -177,9 +203,13 @@ mod tests {
         *lock() = Some(connection.clone());
         loom_previewer_hide();
         lock().take();
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while calls.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
         assert_eq!(*calls.lock().unwrap(), [format!("show:{uri}"), "close".into()]);
         service.release_name(SERVICE).unwrap();
-        assert!(hide(&connection).is_err());
+        assert!(hide(&connection).is_ok());
         assert_eq!(calls.lock().unwrap().len(), 2);
     }
 }
