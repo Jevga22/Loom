@@ -213,6 +213,7 @@ final class TrayTests: XCTestCase {
                                                    menu: menu(), commands: [WindowsTrayMenuCommand(commandID: 1, itemID: "open")])
         tray.add(descriptor) { reply = $0 }
         XCTAssertEqual(reply, true)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
         let icon = LPARAM(4242 << 16), callback = UINT(WM_APP)
         post(callback, 0, icon | 0x400)
         post(callback, 0, icon | LPARAM(WM_MBUTTONUP))

@@ -160,7 +160,7 @@ pub fn loom_picture_read(mut bytes: c_slice::Mut<'_, u8>) -> bool {
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
-    use std::{env, path::PathBuf, process, thread, time::Duration};
+    use std::{env, path::PathBuf, process, sync::Once, thread, time::Duration};
     use winsafe::{CoCreateInstance, IPersistFile, IShellLink, IUnknown, SHGetFileInfo, SetFileAttributes, prelude::*};
 
     const ONLY: i32 = 0x08;
@@ -204,10 +204,12 @@ mod tests {
     }
 
     fn drawn(path: &str, side: u32) -> Picture {
+        static LIST: Once = Once::new();
         let path = path.to_owned();
         shell(move || {
-            let (_, found) = SHGetFileInfo(&path, co::FILE_ATTRIBUTE::NORMAL, co::SHGFI::SYSICONINDEX).unwrap();
-            loom_win32_shell::icon(found.iIcon, side).unwrap()
+            let index = |path: &str| SHGetFileInfo(path, co::FILE_ATTRIBUTE::NORMAL, co::SHGFI::SYSICONINDEX).map(|(_, found)| found.iIcon);
+            LIST.call_once(|| while index(r"C:\Windows").is_err() {});
+            loom_win32_shell::icon(index(&path).unwrap(), side).unwrap()
         })
     }
 

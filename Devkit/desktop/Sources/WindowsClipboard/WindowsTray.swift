@@ -98,22 +98,14 @@ final class WindowsTray: WindowsTrayTransport {
     }
 
     private func receive(_ notice: TrayNotice) {
-        let event: WindowsTrayEvent
-        switch notice {
-        case let .activated(id):
-            guard lock.withLock({ owned.contains(id) }) else { return }
-            event = .activated
-        case let .secondary(id):
-            guard lock.withLock({ owned.contains(id) }) else { return }
-            event = .secondaryActivated
-        case let .command(id, command):
-            guard lock.withLock({ owned.contains(id) }) else { return }
-            event = .menuCommand(command)
-        case .taskbarCreated:
-            event = .taskbarCreated
-        case .shellLost:
-            event = .shellLost
+        let (id, event): (UInt32?, WindowsTrayEvent) = switch notice {
+        case let .activated(id): (id, .activated)
+        case let .secondary(id): (id, .secondaryActivated)
+        case let .command(id, command): (id, .menuCommand(command))
+        case .taskbarCreated: (nil, .taskbarCreated)
+        case .shellLost: (nil, .shellLost)
         }
+        if let id, !lock.withLock({ owned.contains(id) }) { return }
         observers.notify(event)
     }
 }

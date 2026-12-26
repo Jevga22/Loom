@@ -9,7 +9,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Mutex, MutexGuard, PoisonError,
-        mpsc::{self, Sender},
+        mpsc::{self, Receiver, Sender},
     },
     thread,
     time::{Duration, Instant},
@@ -23,6 +23,7 @@ use winsafe::{
 };
 
 type Event = extern "C" fn(u32, u32, u32);
+type Work = Box<dyn FnOnce(&HWND) + Send>;
 
 const ACTIVATED: u32 = 1;
 const SECONDARY: u32 = 2;
@@ -52,7 +53,7 @@ const SIDE_LIMIT: u32 = 1024;
 const BASE_ICON: u32 = 16;
 const BASE_DPI: u32 = 96;
 
-static HOST: Mutex<Option<WindowMain>> = Mutex::new(None);
+static HOST: Mutex<Option<Sender<Work>>> = Mutex::new(None);
 static EVENT: Mutex<Option<Event>> = Mutex::new(None);
 static STAGED: Mutex<Staged> = Mutex::new(Staged::new());
 
@@ -377,35 +378,38 @@ fn report() {
     stay::icon_shown(TRAY.with_borrow(|tray| tray.items.keys().any(|id| !tray.lost.contains(id))));
 }
 
-fn add(owner: &HWND, id: u32, staged: Staged) -> bool {
-    if id > 0xFFFF {
-        return false;
+fn show(owner: &HWND, id: u32, mut item: Registered) {
+    let shown = notify(co::NIM::ADD, owner, id, Some(&item.tip), Some(&mut item.icon)) && notify(co::NIM::SETVERSION, owner, id, None, None);
+    if !shown {
+        notify(co::NIM::DELETE, owner, id, None, None);
     }
+    put(id, item);
+    TRAY.with_borrow_mut(|tray| if shown { tray.lost.remove(&id) } else { tray.lost.insert(id) });
+    report();
+}
+
+fn show_lost(owner: &HWND) {
+    let ids: Vec<u32> = TRAY.with_borrow(|tray| tray.lost.iter().copied().collect());
+    for id in ids {
+        if let Some(item) = taken(id) {
+            show(owner, id, item);
+        }
+    }
+}
+
+fn add(owner: &HWND, id: u32, staged: Staged) {
     if let Some(previous) = taken(id) {
         drop(previous);
         notify(co::NIM::DELETE, owner, id, None, None);
     }
     let dpi = dpi_of(owner);
-    let Some(mut icon) = icon(staged.icon.as_deref(), dpi) else {
-        report();
-        return false;
-    };
-    let tip = tooltip(&staged.tooltip);
-    let added = notify(co::NIM::ADD, owner, id, Some(&tip), Some(&mut icon)) && notify(co::NIM::SETVERSION, owner, id, None, None);
-    if !added {
-        notify(co::NIM::DELETE, owner, id, None, None);
-        report();
-        return false;
-    }
+    let Some(icon) = icon(staged.icon.as_deref(), dpi) else { return report() };
     TRAY.with_borrow_mut(|tray| tray.dpi = dpi);
-    put(id, Registered { name: staged.icon, tip, layout: Layout::new(&staged.entries), icon });
-    TRAY.with_borrow_mut(|tray| tray.lost.remove(&id));
-    report();
-    true
+    show(owner, id, Registered { name: staged.icon, tip: tooltip(&staged.tooltip), layout: Layout::new(&staged.entries), icon });
 }
 
-fn modify(owner: &HWND, id: u32, staged: Staged) -> bool {
-    let Some(mut item) = taken(id) else { return false };
+fn modify(owner: &HWND, id: u32, staged: Staged) {
+    let Some(mut item) = taken(id) else { return };
     let dpi = dpi_of(owner);
     if staged.icon != item.name {
         if let Some(icon) = icon(staged.icon.as_deref(), dpi) {
@@ -415,9 +419,8 @@ fn modify(owner: &HWND, id: u32, staged: Staged) -> bool {
     }
     item.tip = tooltip(&staged.tooltip);
     item.layout = Layout::new(&staged.entries);
-    let done = notify(co::NIM::MODIFY, owner, id, Some(&item.tip), Some(&mut item.icon));
+    notify(co::NIM::MODIFY, owner, id, Some(&item.tip), Some(&mut item.icon));
     put(id, item);
-    done
 }
 
 fn remove(owner: &HWND, id: u32) {
@@ -502,6 +505,8 @@ fn poll(owner: &HWND) {
         if now.is_some() {
             emit(TASKBAR, 0, 0);
         }
+    } else if now.is_some() {
+        show_lost(owner);
     }
     refresh(owner);
 }
@@ -535,6 +540,16 @@ fn run(ready: Sender<WindowMain>) -> AnyResult<()> {
     result
 }
 
+fn serve(window: WindowMain, queue: Receiver<Work>) {
+    for work in queue {
+        let owner = window.clone();
+        window.run_ui_thread(move || {
+            work(owner.hwnd());
+            Ok(())
+        });
+    }
+}
+
 fn connect(event: Event) -> bool {
     *lock(&EVENT) = Some(event);
     let mut host = lock(&HOST);
@@ -545,24 +560,15 @@ fn connect(event: Event) -> bool {
     if thread::Builder::new().name("loom-tray".into()).spawn(move || run(ready)).is_err() {
         return false;
     }
-    match wait.recv_timeout(WAIT) {
-        Ok(window) => {
-            *host = Some(window);
-            true
-        }
-        Err(_) => false,
-    }
+    let Ok(window) = wait.recv_timeout(WAIT) else { return false };
+    let (work, queue) = mpsc::channel();
+    let serves = thread::Builder::new().name("loom-tray-work".into()).spawn(move || serve(window, queue)).is_ok();
+    *host = serves.then_some(work);
+    serves
 }
 
-fn on_tray<T: Send + 'static>(work: impl FnOnce(&HWND) -> T + Send + 'static) -> Option<T> {
-    let window = lock(&HOST).clone()?;
-    let (done, result) = mpsc::channel();
-    let owner = window.clone();
-    window.run_ui_thread(move || {
-        let _ = done.send(work(owner.hwnd()));
-        Ok(())
-    });
-    result.try_recv().ok()
+fn on_tray(work: impl FnOnce(&HWND) + Send + 'static) -> bool {
+    lock(&HOST).as_ref().is_some_and(|host| host.send(Box::new(work)).is_ok())
 }
 
 fn staged() -> Staged {
@@ -574,11 +580,16 @@ pub fn watch(cx: &mut App) {
 }
 
 fn shutdown() {
-    on_tray(|owner| {
+    let (done, wait) = mpsc::channel();
+    let asked = on_tray(move |owner| {
         clear(owner);
         let _ = owner.DestroyWindow();
+        let _ = done.send(());
     });
     lock(&HOST).take();
+    if asked {
+        let _ = wait.recv_timeout(WAIT);
+    }
 }
 
 #[ffi_export]
@@ -604,13 +615,13 @@ pub fn loom_notify_icon_item(depth: u32, command: u32, flags: u32, title: char_p
 #[ffi_export]
 pub fn loom_notify_icon_add(id: u32) -> bool {
     let staged = staged();
-    on_tray(move |owner| add(owner, id, staged)) == Some(true)
+    id <= 0xFFFF && on_tray(move |owner| add(owner, id, staged))
 }
 
 #[ffi_export]
 pub fn loom_notify_icon_modify(id: u32) -> bool {
     let staged = staged();
-    on_tray(move |owner| modify(owner, id, staged)) == Some(true)
+    on_tray(move |owner| modify(owner, id, staged))
 }
 
 #[ffi_export]
@@ -621,6 +632,7 @@ pub fn loom_notify_icon_remove(id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winsafe::{HDESK, guard::CloseDesktopGuard};
 
     fn entry(depth: u32, command: u32, flags: u32, title: &str) -> Entry {
         Entry { depth, command, flags, title: title.into() }
@@ -797,5 +809,93 @@ mod tests {
         assert_eq!(bgra.len(), side as usize * side as usize * 4);
         assert_eq!(&bgra[0..4], &[128, 0, 255, 200]);
         assert_eq!(&bgra[bgra.len() - 4..], &[30, 20, 10, 255]);
+    }
+
+    static TURN: Mutex<()> = Mutex::new(());
+    static ANSWER: Mutex<(isize, Duration)> = Mutex::new((1, Duration::ZERO));
+
+    fn enter_hidden_desktop() -> CloseDesktopGuard {
+        let rights = co::DESKTOP_RIGHTS::READOBJECTS | co::DESKTOP_RIGHTS::WRITEOBJECTS | co::DESKTOP_RIGHTS::CREATEWINDOW | co::DESKTOP_RIGHTS::ENUMERATE;
+        let desktop = HDESK::CreateDesktop("LoomTrayTests", None, rights, None).unwrap();
+        desktop.SetThreadDesktop().unwrap();
+        desktop
+    }
+
+    fn taskbar(ready: Sender<WindowMain>, asked: Sender<isize>) {
+        let window = WindowMain::new(WindowMainOpts { class_name: SHELL, title: "", style: co::WS::POPUP, size: (0, 0), ..Default::default() });
+        let created = window.clone();
+        window.on().wm_create(move |_| {
+            let _ = ready.send(created.clone());
+            Ok(0)
+        });
+        window.on().wm(co::WM::COPYDATA, move |_| {
+            let (answer, busy) = *lock(&ANSWER);
+            let _ = asked.send(answer);
+            thread::sleep(busy);
+            Ok(answer)
+        });
+        window.run_main(Some(co::SW::HIDE)).unwrap();
+    }
+
+    fn with_taskbar(answer: isize, busy: Duration, test: impl FnOnce(&Receiver<isize>)) {
+        let _turn = lock(&TURN);
+        let _desktop = enter_hidden_desktop();
+        *lock(&ANSWER) = (answer, busy);
+        let ((ready, wait), (asked, asks)) = (mpsc::channel(), mpsc::channel());
+        let shell = ready.clone();
+        let bar = thread::spawn(move || {
+            let _desktop = enter_hidden_desktop();
+            taskbar(shell, asked);
+        });
+        let bar_window = wait.recv_timeout(WAIT).unwrap();
+        thread::spawn(move || {
+            let _desktop = enter_hidden_desktop();
+            run(ready).unwrap();
+        });
+        let window = wait.recv_timeout(WAIT).unwrap();
+        let (work, queue) = mpsc::channel();
+        thread::spawn(move || {
+            let _desktop = enter_hidden_desktop();
+            serve(window, queue);
+        });
+        *lock(&HOST) = Some(work);
+        test(&asks);
+        *lock(&ANSWER) = (1, Duration::ZERO);
+        shutdown();
+        bar_window.close();
+        bar.join().unwrap();
+    }
+
+    fn is_shown(id: u32) -> bool {
+        let (done, wait) = mpsc::channel();
+        assert!(on_tray(move |_| done.send(TRAY.with_borrow(|tray| tray.items.contains_key(&id) && !tray.lost.contains(&id))).unwrap()));
+        wait.recv_timeout(WAIT).unwrap()
+    }
+
+    #[test]
+    fn an_icon_that_the_taskbar_refuses_is_added_when_it_is_ready() {
+        with_taskbar(0, Duration::ZERO, |asks| {
+            assert!(loom_notify_icon_add(1));
+            assert_eq!(asks.recv_timeout(WAIT), Ok(0));
+            assert!(!is_shown(1));
+            *lock(&ANSWER) = (1, Duration::ZERO);
+            let start = Instant::now();
+            while !is_shown(1) && start.elapsed() < WAIT {
+                thread::sleep(REPEAT);
+            }
+            assert!(is_shown(1));
+        });
+    }
+
+    #[test]
+    fn a_busy_taskbar_does_not_hold_the_caller() {
+        with_taskbar(1, Duration::from_millis(700), |asks| {
+            let start = Instant::now();
+            assert!(loom_notify_icon_add(1));
+            assert!(loom_notify_icon_modify(1));
+            assert!(start.elapsed() < Duration::from_millis(500));
+            assert_eq!(asks.recv_timeout(WAIT), Ok(1));
+            assert!(is_shown(1));
+        });
     }
 }
