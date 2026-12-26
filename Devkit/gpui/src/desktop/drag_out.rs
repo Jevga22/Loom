@@ -463,7 +463,7 @@ mod tests {
     fn folders_are_marked_for_the_system() {
         let folder = std::env::temp_dir();
         let file = folder.join("loom drag out.txt");
-        let ExternalDragPayload::Files(paths) = Files([folder.clone(), file.clone()].into()).payload();
+        let ExternalDragPayload::Files(paths) = Files([folder.clone(), file.clone()].into()).payload() else { panic!() };
         assert_eq!(paths.entries(), [(folder, true), (file, false)]);
     }
 }
