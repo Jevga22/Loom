@@ -81,14 +81,44 @@ final class MovedRowPlaceTests: XCTestCase {
         }
     }
 
-    func testAGridKeepsItsPlaceWhenItsFirstRowOfCellsMoves() throws {
-        let page = try open("""
+    private func photos(_ ids: [Int]) -> Value { .list(ids.map { .record(["id": .int($0)]) }) }
+
+    private func grid(under header: Int, at offset: CGFloat) throws -> Page {
+        try open("""
         state photos = []
         ScrollView { VStack(spacing: 0) {
-            Rect().frame(width: 100, height: 100)
+            Rect().frame(width: 100, height: \(header))
             LazyGrid(columns: 3, spacing: 0, rowSpacing: 0) { for photo in photos key photo.id { Rect().frame(width: 10, height: 50).id(str(photo.id)) } }
         } }.frame(width: 100, height: 700)
-        """, "photos", .list((0..<90).map { .record(["id": .int($0)]) }), at: 60)
+        """, "photos", photos(Array(0..<90)), at: offset)
+    }
+
+    func testAGridKeepsItsPlaceWhenItsFirstVisibleCellsLeave() throws {
+        let cases: [(name: String, header: Int, start: CGFloat, cells: [Int], end: CGFloat)] = [
+            ("the first visible cell leaves", 0, 60, [3], 60),
+            ("the first two leave", 0, 60, [3, 4], 60),
+            ("the first row leaves", 0, 60, [3, 4, 5], 10),
+            ("the second visible cell leaves", 0, 60, [4], 60),
+            ("the first cell leaves below the header", 100, 60, [0], 60),
+            ("the first visible cell leaves past the header", 100, 170, [3], 170),
+        ]
+        for (name, header, start, cells, end) in cases {
+            let page = try grid(under: header, at: start)
+            let ids = (0..<90).filter { !cells.contains($0) }
+            page.view.runtime.set("photos", photos(ids))
+            page.view.updateNow()
+            XCTAssertEqual(page.scroll.scrollOffset.y, end, name)
+            var expected: [Int: CGFloat] = [:]
+            for (index, id) in ids.enumerated() {
+                let top = CGFloat(header + index / 3 * 50) - end
+                if top > -50, top < 700 { expected[id] = top }
+            }
+            XCTAssertEqual(shown(page), expected, name)
+        }
+    }
+
+    func testAGridKeepsItsPlaceWhenItsFirstRowOfCellsMoves() throws {
+        let page = try grid(under: 100, at: 60)
         let before = shown(page)
         XCTAssertEqual(before.count, 42)
         XCTAssertTrue(page.view.runtime.applyListOps("photos", (0..<3).map { .move(key: .int($0), to: 89) }))

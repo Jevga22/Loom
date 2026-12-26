@@ -137,6 +137,42 @@ final class ListMembersTests: XCTestCase {
         }
     }
 
+    func testAScrolledGridKeepsItsPlaceWhenItsFirstVisibleCellsLeave() throws {
+        let paints = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255]]
+        let cases: [(name: String, header: Int, offset: Double, cells: [Int], ids: [Int])] = [
+            ("the first visible cell leaves", 0, 65, [9], Array(10...24)),
+            ("the first two leave", 0, 65, [9, 10], Array(11...25)),
+            ("the first cell leaves below the header", 40, 25, [0], Array(1...12)),
+        ]
+        for (name, header, offset, cells, ids) in cases {
+            let view = try view("""
+            state cells = range(0, 60)
+            state paints = ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#00ffff"]
+            ScrollView { VStack(spacing: 0, alignment: .leading) {
+                Rect().fill("#ffffff").frame(width: 100, height: \(header))
+                LazyGrid(columns: 3, spacing: 0, rowSpacing: 0) { for cell in cells key cell {
+                    Rect().fill(paints[cell % 5]).frame(width: 33, height: 20)
+                } }.frame(width: 100)
+            } }.frame(height: 100).background("#ffffff")
+            """)
+            _ = try picture(view, at: 1)
+            let screen = try XCTUnwrap(view.surface as? Screen)
+            XCTAssertTrue(screen.scroll(CGPoint(x: 50, y: 50), dx: 0, dy: -offset, precise: true), name)
+            view.updateNow()
+            let scroll = try XCTUnwrap(view.firstScroll())
+            XCTAssertEqual(scroll.scrollOffset.y, CGFloat(offset), name)
+            _ = try picture(view, at: 2)
+            let rest = (0..<60).filter { !cells.contains($0) }
+            view.runtime.set("cells", .list(rest.map { .int($0) }))
+            view.updateNow()
+            let drawn = try picture(view, at: 3), top = header > 0 ? 25 : 5
+            XCTAssertEqual(scroll.scrollOffset.y, CGFloat(offset), name)
+            for (index, id) in ids.enumerated() {
+                XCTAssertEqual(color(drawn, 16 + index % 3 * 33, top + index / 3 * 20), paints[id % 5], "\(name), cell \(id)")
+            }
+        }
+    }
+
     func testAMovingRowWithABackdropIsDrawnAboveTheOthersOnIt() throws {
         for backdrop in ["accent", "nothingOfThisName", nil] {
             func shown(_ times: Double...) throws -> TestPNG.Picture {

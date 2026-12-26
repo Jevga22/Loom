@@ -2,7 +2,7 @@ import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
 
-final class KernelListScanTests: XCTestCase {
+final class KernelListScanTests: KernelScanTestCase {
     private static let searches: [EachOp] = [.find, .findIndex, .any, .all, .count, .filter]
     private static let long = String(repeating: "peer", count: 20)
     private static let samples: [Value] = [
@@ -13,14 +13,6 @@ final class KernelListScanTests: XCTestCase {
 
     private func scans(_ kernel: Kernel) -> Int {
         kernel.code.filter { $0.op == .scanFieldV || $0.op == .scanFieldS }.count
-    }
-
-    private func same(_ a: Value?, _ b: Value?) -> Bool {
-        switch (a, b) {
-        case (nil, nil): return true
-        case let (a?, b?): return KConstant.identical(a, b)
-        default: return false
-        }
     }
 
     private func pair(_ op: EachOp, _ body: [Instr], speculate: Bool = true) throws -> (Kernel, Kernel, [Expr]) {
@@ -34,23 +26,6 @@ final class KernelListScanTests: XCTestCase {
         XCTAssertEqual(scans(general), 0)
         XCTAssertTrue(general.code.contains { $0.op == .loopTest })
         return (fused, general, program)
-    }
-
-    private func check(_ kernels: (Kernel, Kernel, [Expr]), _ slots: [Value], locals: [Value] = [.null], _ message: @autoclosure () -> String,
-                       file: StaticString = #filePath, line: UInt = #line) {
-        let (fused, general, program) = kernels
-        var steps = 0, expectedSteps = 0
-        let got = fused.run(slots, ValueBuffer(locals), nil, program, &steps)
-        let expected = general.run(slots, ValueBuffer(locals), nil, program, &expectedSteps)
-        XCTAssertTrue(same(got, expected), message(), file: file, line: line)
-        XCTAssertEqual(steps, expectedSteps, message(), file: file, line: line)
-        guard let got else { return }
-        XCTAssertTrue(same(got, VM.eval(program[0], slots: slots, locals: locals, env: nil, program: program)), message(), file: file, line: line)
-        var limit = VM.stepLimit - steps
-        XCTAssertTrue(same(fused.run(slots, ValueBuffer(locals), nil, program, &limit), got), message(), file: file, line: line)
-        XCTAssertEqual(limit, VM.stepLimit, message(), file: file, line: line)
-        limit = VM.stepLimit - steps + 1
-        XCTAssertNil(fused.run(slots, ValueBuffer(locals), nil, program, &limit), message(), file: file, line: line)
     }
 
     private var lists: [Value] {

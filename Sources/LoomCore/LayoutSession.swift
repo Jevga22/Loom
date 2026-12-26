@@ -210,12 +210,12 @@ public final class LoomLayoutSession {
             var tops: [ObjectIdentifier: CGFloat] = [:]
             for group in placedGroups where group.scroll === scroll {
                 let tr = group.translation
-                for entry in group.entries { tops[ObjectIdentifier(entry.row)] = entry.position + tr }
+                for entry in group.entries where entry.isFirstColumn { tops[ObjectIdentifier(entry.row)] = entry.position + tr }
             }
             var least: CGFloat?
             for group in before where group.scroll === scroll {
                 let tr = group.translation
-                for entry in group.entries {
+                for entry in group.entries where entry.isFirstColumn {
                     let top = entry.position + tr
                     guard top + entry.height > old.y + 0.5, top < old.y + scroll.frame.height,
                           let nowTop = tops[ObjectIdentifier(entry.row)] else { continue }
@@ -461,6 +461,7 @@ public final class LoomLayoutSession {
         let position: CGFloat
         let height: CGFloat
         let isSticky: Bool
+        let isFirstColumn: Bool
     }
 
     private struct PlacedRowGroup {
@@ -508,22 +509,21 @@ public final class LoomLayoutSession {
             var sections = GridSectionCursor(columns == nil ? [] : rows.sectionRows ?? [])
             var entries: [PlacedRowEntry] = []
             let children = rows.children
-            entries.reserveCapacity(children.count / (columns ?? 1))
+            entries.reserveCapacity(children.count)
             func record(_ row: Element, _ index: Int) {
-                guard offsets.indices.contains(index), heights.indices.contains(index) else { return }
-                entries.append(PlacedRowEntry(row: row, position: window.origin + offsets[index],
-                                              height: heights[index], isSticky: sticks && rows.isStickyRow(index)))
+                guard offsets.indices.contains(index), heights.indices.contains(index),
+                      let column = sections.column(index, columns: columns ?? 1) else { return }
+                entries.append(PlacedRowEntry(row: row, position: window.origin + offsets[index], height: heights[index],
+                                              isSticky: sticks && rows.isStickyRow(index), isFirstColumn: column == 0))
             }
             if let span = rows.realizedSpan, span.count <= 2 * children.count,
                let table = rows.lazyRows, table.indices.contains(span.lowerBound), table.indices.contains(span.upperBound) {
-                sections.forEachFirstColumn(in: span, columns: columns ?? 1) { index in
+                for index in span {
                     if let row = table[index] { record(row, index) }
                 }
             } else {
                 Element.withEach(children) { row in
-                    guard let index = row.locals.last?.asInt else { return }
-                    if let columns, sections.column(index, columns: columns) != 0 { return }
-                    record(row, index)
+                    if let index = row.locals.last?.asInt { record(row, index) }
                 }
             }
             if !entries.isEmpty {

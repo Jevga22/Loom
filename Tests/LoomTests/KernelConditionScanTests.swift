@@ -2,19 +2,7 @@ import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
 
-final class KernelConditionScanTests: XCTestCase {
-    private struct Seeded: RandomNumberGenerator {
-        var state: UInt64
-
-        mutating func next() -> UInt64 {
-            state &+= 0x9E37_79B9_7F4A_7C15
-            var mixed = state
-            mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
-            return mixed ^ (mixed >> 31)
-        }
-    }
-
+final class KernelConditionScanTests: KernelScanTestCase {
     private static let searches: [EachOp] = [.find, .findIndex, .any, .all, .count, .filter]
     private static let comparisons: [BinaryOp] = [.eq, .ne, .lt, .le, .gt, .ge]
     private static let long = String(repeating: "peer", count: 20)
@@ -27,14 +15,6 @@ final class KernelConditionScanTests: XCTestCase {
 
     private func scans(_ kernel: Kernel) -> Int {
         kernel.code.filter { $0.op == .scanRowsV || $0.op == .scanRowsS }.count
-    }
-
-    private func same(_ a: Value?, _ b: Value?) -> Bool {
-        switch (a, b) {
-        case (nil, nil): return true
-        case let (a?, b?): return KConstant.identical(a, b)
-        default: return false
-        }
     }
 
     private func general(_ program: [Expr]) throws -> Kernel {
@@ -54,23 +34,6 @@ final class KernelConditionScanTests: XCTestCase {
         return (fused, try general(program), program)
     }
 
-    private func check(_ kernels: (Kernel, Kernel, [Expr]), _ slots: [Value], locals: [Value] = [.null], _ message: @autoclosure () -> String,
-                       file: StaticString = #filePath, line: UInt = #line) {
-        let (fused, general, program) = kernels
-        var steps = 0, expectedSteps = 0
-        let got = fused.run(slots, ValueBuffer(locals), nil, program, &steps)
-        let expected = general.run(slots, ValueBuffer(locals), nil, program, &expectedSteps)
-        XCTAssertTrue(same(got, expected), message(), file: file, line: line)
-        XCTAssertEqual(steps, expectedSteps, message(), file: file, line: line)
-        guard let got else { return }
-        XCTAssertTrue(same(got, VM.eval(program[0], slots: slots, locals: locals, env: nil, program: program)), message(), file: file, line: line)
-        var limit = VM.stepLimit - steps
-        XCTAssertTrue(same(fused.run(slots, ValueBuffer(locals), nil, program, &limit), got), message(), file: file, line: line)
-        XCTAssertEqual(limit, VM.stepLimit, message(), file: file, line: line)
-        limit = VM.stepLimit - steps + 1
-        XCTAssertNil(fused.run(slots, ValueBuffer(locals), nil, program, &limit), message(), file: file, line: line)
-    }
-
     private func joined(_ op: BinaryOp, _ left: [Instr], _ right: [Instr]) -> [Instr] {
         func shifted(_ code: [Instr], _ offset: Int) -> [Instr] {
             code.map { instruction in
@@ -81,7 +44,7 @@ final class KernelConditionScanTests: XCTestCase {
         return left + [.shortCircuit(op, Int32(left.count + 1 + right.count))] + shifted(right, left.count + 1)
     }
 
-    private func randomSubject(_ rng: inout Seeded) -> [Instr] {
+    private func randomSubject(_ rng: inout SplitMix) -> [Instr] {
         let name = ["a", "b", "c", "missing"].randomElement(using: &rng) ?? "a"
         switch Int.random(in: 0..<8, using: &rng) {
         case 0: return [.local(1)]
@@ -90,7 +53,7 @@ final class KernelConditionScanTests: XCTestCase {
         }
     }
 
-    private func randomKey(_ rng: inout Seeded) -> [Instr] {
+    private func randomKey(_ rng: inout SplitMix) -> [Instr] {
         switch Int.random(in: 0..<6, using: &rng) {
         case 0: return [.push(KernelConditionScanTests.samples.randomElement(using: &rng) ?? .null)]
         case 1, 2: return [.slot(1)]
@@ -101,7 +64,7 @@ final class KernelConditionScanTests: XCTestCase {
         }
     }
 
-    private func randomCondition(_ rng: inout Seeded, depth: Int) -> [Instr] {
+    private func randomCondition(_ rng: inout SplitMix, depth: Int) -> [Instr] {
         if depth > 0, Int.random(in: 0..<4, using: &rng) != 0 {
             if Int.random(in: 0..<5, using: &rng) == 0 { return randomCondition(&rng, depth: depth - 1) + [.unary(.not)] }
             let left = randomCondition(&rng, depth: depth - 1), right = randomCondition(&rng, depth: depth - 1)
@@ -124,7 +87,7 @@ final class KernelConditionScanTests: XCTestCase {
         }
     }
 
-    private func randomRow(_ rng: inout Seeded) -> Value {
+    private func randomRow(_ rng: inout SplitMix) -> Value {
         func value() -> Value {
             Bool.random(using: &rng) ? .int(Int.random(in: -1...2, using: &rng)) : KernelConditionScanTests.samples.randomElement(using: &rng) ?? .null
         }
@@ -137,7 +100,7 @@ final class KernelConditionScanTests: XCTestCase {
     }
 
     func testRandomConditionsMatchTheGeneralKernel() throws {
-        var rng = Seeded(state: 25_12_2026)
+        var rng = SplitMix(seed: 25_12_2026)
         for round in 0..<3_000 {
             let left = randomCondition(&rng, depth: 2), right = randomCondition(&rng, depth: 2)
             let body = joined(Bool.random(using: &rng) ? .and : .or, left, right)

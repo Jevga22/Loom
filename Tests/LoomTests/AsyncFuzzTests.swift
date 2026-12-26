@@ -3,21 +3,6 @@ import XCTest
 @testable import LoomCore
 
 final class AsyncFuzzTests: XCTestCase {
-    private struct RNG {
-        var state: UInt64
-        mutating func next() -> UInt64 {
-            state &+= 0x9e3779b97f4a7c15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
-            z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
-            return z ^ (z >> 31)
-        }
-        mutating func int(_ upper: Int) -> Int {
-            Int(next() % UInt64(upper))
-        }
-        mutating func bool() -> Bool { next() & 1 == 1 }
-    }
-
     private indirect enum FuzzStmt {
         case setSlot(Int, Int)
         case addSlotFromLocal(Int, String)
@@ -40,7 +25,7 @@ final class AsyncFuzzTests: XCTestCase {
         case err(String)
     }
 
-    private func genStmts(_ rng: inout RNG, depth: Int, locals: [String], counter: inout Int) -> [FuzzStmt] {
+    private func genStmts(_ rng: inout SplitMix, depth: Int, locals: [String], counter: inout Int) -> [FuzzStmt] {
         let count = 1 + rng.int(depth == 0 ? 4 : 3)
         var out: [FuzzStmt] = []
         var live = locals
@@ -172,7 +157,7 @@ final class AsyncFuzzTests: XCTestCase {
         ])
 
         for seed in UInt64(1)...UInt64(100) {
-            var rng = RNG(state: seed &* 0x517cc1b727220a95)
+            var rng = SplitMix(seed: seed &* 0x517cc1b727220a95)
             var counter = 0
             let body = genStmts(&rng, depth: 0, locals: [], counter: &counter) + [.logConst("end")]
 
@@ -198,14 +183,14 @@ final class AsyncFuzzTests: XCTestCase {
             """
 
             var actualOp = 0
-            var replyRng = RNG(state: seed ^ 0xdeadbeef)
+            var replyRng = SplitMix(seed: seed ^ 0xdeadbeef)
             let libs = LoomLibraries.standard.merged(with: LoomLibraries([fuzzLib]))
             libs.implementAsync("fuzz.op") { args, call in
                 let input = args[0].asInt ?? 0
                 let shouldFail = args[1].isTruthy
                 let step = actualOp
                 actualOp += 1
-                let useBg = replyRng.bool()
+                let useBg = replyRng.next() & 1 == 1
                 let delivery = ReplyDelivery {
                     if shouldFail {
                         call.fail(.string("fail:\(input):\(step)"))

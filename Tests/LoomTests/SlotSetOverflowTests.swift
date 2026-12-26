@@ -139,7 +139,7 @@ final class SlotSetOverflowTests: XCTestCase {
     }
 
     func testOperationsMatchAReferenceSet() {
-        var rng = SlotSetReferenceRNG(seed: 0x5107_5e7)
+        var rng = SplitMix(seed: 0x5107_5e7)
         let shapes: [ClosedRange<Int>] = [0...63, 0...200, 64...127, 3000...4095, 4032...4095, 0...4095]
         func randomSlots() -> [Int] {
             let shape = shapes[Int(rng.next() % UInt64(shapes.count))]
@@ -186,17 +186,5 @@ final class SlotSetOverflowTests: XCTestCase {
                 XCTAssertEqual(a.isOnly(probe), leftSet == [probe])
             }
         }
-    }
-}
-
-private struct SlotSetReferenceRNG: RandomNumberGenerator {
-    var state: UInt64
-    init(seed: UInt64) { state = seed }
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
     }
 }

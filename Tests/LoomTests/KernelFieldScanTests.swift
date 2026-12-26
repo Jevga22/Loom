@@ -2,7 +2,7 @@ import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
 
-final class KernelFieldScanTests: XCTestCase {
+final class KernelFieldScanTests: KernelScanTestCase {
     private static let operations: [EachOp] = [.find, .findIndex, .any, .all, .count, .filter]
     private static let long = String(repeating: "peer", count: 20)
     private static let samples: [Value] = [
@@ -13,30 +13,6 @@ final class KernelFieldScanTests: XCTestCase {
 
     private func scans(_ kernel: Kernel) -> Int {
         kernel.code.filter { $0.op == .scanFieldV || $0.op == .scanFieldS }.count
-    }
-
-    private func same(_ a: Value?, _ b: Value?) -> Bool {
-        switch (a, b) {
-        case (nil, nil): return true
-        case let (a?, b?): return KConstant.identical(a, b)
-        default: return false
-        }
-    }
-
-    private func check(_ slots: [Value], _ locals: [Value], _ fused: Kernel, _ general: Kernel, _ program: [Expr], _ message: @autoclosure () -> String,
-                       file: StaticString = #filePath, line: UInt = #line) {
-        var steps = 0, expectedSteps = 0
-        let got = fused.run(slots, ValueBuffer(locals), nil, program, &steps)
-        let expected = general.run(slots, ValueBuffer(locals), nil, program, &expectedSteps)
-        XCTAssertTrue(same(got, expected), message(), file: file, line: line)
-        XCTAssertEqual(steps, expectedSteps, message(), file: file, line: line)
-        guard let got else { return }
-        XCTAssertTrue(same(got, VM.eval(program[0], slots: slots, locals: locals, env: nil, program: program)), message(), file: file, line: line)
-        var limit = VM.stepLimit - steps
-        XCTAssertTrue(same(fused.run(slots, ValueBuffer(locals), nil, program, &limit), got), message(), file: file, line: line)
-        XCTAssertEqual(limit, VM.stepLimit, message(), file: file, line: line)
-        limit = VM.stepLimit - steps + 1
-        XCTAssertNil(fused.run(slots, ValueBuffer(locals), nil, program, &limit), message(), file: file, line: line)
     }
 
     private func pair(_ op: EachOp, _ base: UInt8, _ field: [Instr], _ key: [Instr], _ comparison: BinaryOp, speculate: Bool) throws -> (Kernel, Kernel, [Expr]) {
@@ -70,12 +46,12 @@ final class KernelFieldScanTests: XCTestCase {
                             for rows in [oneShape, otherRows] {
                                 let label = "\(op) \(comparison) \(key) speculate \(speculate)"
                                 let slots = [rows, key, .record(["id": key])]
-                                check(slots, [.null], bySlot.0, bySlot.1, bySlot.2, label)
-                                check(slots, [.null], bySlotField.0, bySlotField.1, bySlotField.2, label)
-                                check(slots, [key], byLocal.0, byLocal.1, byLocal.2, label)
-                                check(slots, [.record(["id": key])], byLocalField.0, byLocalField.1, byLocalField.2, label)
+                                check(bySlot, slots, label)
+                                check(bySlotField, slots, label)
+                                check(byLocal, slots, locals: [key], label)
+                                check(byLocalField, slots, locals: [.record(["id": key])], label)
                                 guard let byConstant else { continue }
-                                check(slots, [.null], byConstant.0, byConstant.1, byConstant.2, label)
+                                check(byConstant, slots, label)
                             }
                         }
                     }
@@ -89,7 +65,7 @@ final class KernelFieldScanTests: XCTestCase {
         for (op, comparison) in [(EachOp.find, BinaryOp.eq), (.findIndex, .eq), (.any, .eq), (.all, .ne)] {
             let (fused, general, program) = try pair(op, 0, [.localField(0, LoomFieldSite.make("id"))], [.slot(1)], comparison, speculate: true)
             for (key, passed) in [(0, 0), (9, 9), (10, 10)] {
-                check([rows, .int(key)], [], fused, general, program, "\(op) \(key)")
+                check((fused, general, program), [rows, .int(key)], locals: [], "\(op) \(key)")
                 var steps = 0
                 XCTAssertNotNil(fused.run([rows, .int(key)], ValueBuffer([]), nil, program, &steps))
                 XCTAssertEqual(steps, fused.baseCost + 5 * passed)
@@ -113,7 +89,7 @@ final class KernelFieldScanTests: XCTestCase {
             for source in [Value.list([]), .null, .int(3), .string("rows")] {
                 var steps = 0
                 XCTAssertEqual(fused.run([source, .int(1)], ValueBuffer([]), nil, program, &steps), expected)
-                check([source, .int(1)], [], fused, general, program, "\(op) \(source)")
+                check((fused, general, program), [source, .int(1)], locals: [], "\(op) \(source)")
             }
             var steps = 0
             XCTAssertNil(fused.run([.record(["id": .int(1)]), .int(1)], ValueBuffer([]), nil, program, &steps))
@@ -178,7 +154,7 @@ final class KernelFieldScanTests: XCTestCase {
         XCTAssertEqual(fused.code.filter { $0.op == .loopTest }.count, 1)
         XCTAssertFalse(fused.code.drop { $0.op != .loopTest }.contains { $0.op == .listLoad })
         let rows = Value.list((0..<40).map { .record(["id": $0 % 3 == 0 ? .int($0 % 9) : .string(KernelFieldScanTests.long + "\($0 % 5)")]) })
-        check([rows], [], fused, general, fusedProgram, "nested")
+        check((fused, general, fusedProgram), [rows], locals: [], "nested")
     }
 
     func testOtherBodiesKeepTheLoop() throws {

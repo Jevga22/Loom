@@ -175,7 +175,7 @@ final class OuterValueRowTests: XCTestCase {
         for lazy in [false, true] {
             for (index, row) in Self.rows.enumerated() {
                 let document = try LoomCompiler.compile(source(row.body, lazy: lazy))
-                var random = RowLocalsRNG(seed: UInt64(index * 2 + (lazy ? 1 : 0)))
+                var random = SplitMix(seed: UInt64(index * 2 + (lazy ? 1 : 0)))
                 func below(_ n: Int) -> Int { Int(random.next() % UInt64(n)) }
                 func anyItem(_ id: Int) -> Value {
                     item(id, ["a", "b", "c"][below(3)], on: below(2) == 0, tags: Array(["x", "y", "z"].shuffled(using: &random).prefix(below(4))))
@@ -304,7 +304,7 @@ final class OuterValueRowTests: XCTestCase {
             for (which, list) in Self.lists.enumerated() {
                 for lazy in [false, true] {
                     let document = try LoomCompiler.compile(source(row.body.replacingOccurrences(of: "LIST", with: list), lazy: lazy))
-                    var random = RowLocalsRNG(seed: UInt64(index * 100 + which * 10 + (lazy ? 1 : 0)))
+                    var random = SplitMix(seed: UInt64(index * 100 + which * 10 + (lazy ? 1 : 0)))
                     func below(_ n: Int) -> Int { Int(random.next() % UInt64(n)) }
                     func anyItem(_ id: Int) -> Value {
                         item(id, ["a", "b", "c"][below(3)], on: below(3) > 0, tags: Array(["x", "y", "z"].shuffled(using: &random).prefix(below(4))))

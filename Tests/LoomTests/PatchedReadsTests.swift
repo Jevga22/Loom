@@ -56,7 +56,7 @@ final class PatchedReadsTests: XCTestCase {
 
     static let fields = ["title", "sender", "kind", "head", "out", "progress", "playing", "peak", "tags"]
 
-    private func value(_ field: String, _ rng: inout RowLocalsRNG) -> Value {
+    private func value(_ field: String, _ rng: inout SplitMix) -> Value {
         switch field {
         case "title": return .string(["one", "two", "three"][Int(rng.next() % 3)])
         case "sender": return .string(["Ann", "Bob"][Int(rng.next() % 2)])
@@ -161,7 +161,7 @@ final class PatchedReadsTests: XCTestCase {
         for (seed, list) in ["for m in rows key m.id { Bubble(m: m) Text(near) }", "ScrollView { List { for m in rows key m.id { Bubble(m: m) Text(near) } } }"].enumerated() {
             let document = try LoomCompiler.compile(PatchedReadsTests.source.replacingOccurrences(of: "BODY", with: list))
             for trust in [LoomTrust.app, .untrusted] {
-                var rng = RowLocalsRNG(seed: UInt64(seed) + 11)
+                var rng = SplitMix(seed: UInt64(seed) + 11)
                 var rows: [[String: Value]] = (0..<4).map { id in
                     var row: [String: Value] = ["id": .int(id)]
                     for field in PatchedReadsTests.fields { row[field] = value(field, &rng) }

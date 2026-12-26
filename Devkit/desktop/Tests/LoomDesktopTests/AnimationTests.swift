@@ -1911,6 +1911,34 @@ final class AnimationTests: XCTestCase {
         }
     }
 
+    func testTilesTakeThePlaceOfAVisibleOneThatLeavesAScrolledGrid() throws {
+        func places(_ progress: Double) -> [String: Double] {
+            var tops: [String: Double] = [:]
+            for id in 11...25 {
+                let old = Double((id - 10) / 3 * 20), new = Double((id - 11) / 3 * 20)
+                let y = old + (new - old) * progress
+                if y < 100 { tops["\(id)"] = y }
+            }
+            return tops
+        }
+        for asked in [false, true] {
+            let (stage, draw) = try scrolled(60, asked: asked, in: "LazyGrid(columns: 3, spacing: 0, rowSpacing: 0)")
+            check(draw(1, Array(1...9) + Array(11...30)).filter { $0.key != "10" }, places(0), "\(asked)")
+            XCTAssertEqual(stage.find("scroll")?.scrollOffset.y, 60, "\(asked)")
+            check(draw(1.5, nil).filter { $0.key != "10" }, places(eased(0.5)), "\(asked)")
+            check(draw(2.5, nil), places(1), "\(asked)")
+        }
+    }
+
+    func testTilesWithTheirOwnAnimationStayWhenOneAboveTheWindowLeaves() throws {
+        let (stage, draw) = try scrolled(60, ".animation(duration: 2, curve: \"linear\")", in: "LazyGrid(columns: 3, spacing: 0, rowSpacing: 0)")
+        let still = ["10": 0.0, "13": 20, "16": 40, "19": 60, "22": 80]
+        for (time, items) in [(1.0, Array(2...30)), (1.5, nil), (2.5, nil), (3.5, nil)] as [(Double, [Int]?)] {
+            check(draw(time, items).filter { still[$0.key] != nil }, still, "\(time)")
+            XCTAssertEqual(stage.find("scroll")?.scrollOffset.y, 40, "\(time)")
+        }
+    }
+
     func testOnlyTheRowsBelowANewOneSlideWhenTheListAlsoGrowsAboveTheWindow() throws {
         let (_, draw) = try scrolled(100), half = eased(0.5)
         let items = [91, 92] + Array(1...7) + [93] + Array(8...30)
