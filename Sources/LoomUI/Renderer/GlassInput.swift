@@ -9,14 +9,19 @@ extension Screen {
     func pressGlass(_ e: Element, _ p: CGPoint) {
         guard ![.segments, .chart, .chartLegend].contains(e.kind) else { return }
         pressOutsideGlass(e, at: p)
-        guard painter.glass.enabled, case let .glass(target) = LoomGlassTouchPlan.answer(to: e), let local = local(p, in: target) else { return }
+        endGlassPull(animated: false)
+        guard !reducesMotion, case let .glass(target) = LoomGlassTouchPlan.answer(to: e) else { return }
+        glassPull = LoomGlassPull(on: target, at: p) { [weak painter] in
+            painter?.setExternalGlassPress($0, to: $1 ?? .identity, timing: $2.timing)
+            return painter != nil
+        }
+        guard painter.glass.enabled, let local = local(p, in: target) else { return }
         let id = ObjectIdentifier(target)
         if let held = painter.swells[id], held.element === target {
             held.press.press(at: local, time: GlassClock.now())
         } else {
             painter.swells[id] = PressGlass(target, at: local)
         }
-        pressingGlass = target
         loom_host_redraw()
     }
 
@@ -25,7 +30,7 @@ extension Screen {
             control.drag(at)
             return true
         }
-        if let e = pressingGlass, let held = painter.swells[ObjectIdentifier(e)], let at = local(p, in: e) {
+        if let held = heldGlow, let e = glassPull?.element, let at = local(p, in: e) {
             held.press.drag(to: at, time: GlassClock.now())
             loom_host_redraw()
         }
@@ -36,14 +41,24 @@ extension Screen {
     func dragPress(_ e: Element, to p: CGPoint) {
         painter.leftPress = pressedHit(e, at: p) == nil ? e : nil
         dragOutsideGlass(to: p)
+        glassPull?.drag(to: p)
+    }
+
+    private var heldGlow: PressGlass? { glassPull?.element.flatMap { painter.swells[ObjectIdentifier($0)] } }
+
+    private func endGlassPull(at p: CGPoint? = nil, animated: Bool) {
+        guard let pull = glassPull else { return }
+        if let held = heldGlow {
+            let at = p.flatMap { point in pull.element.flatMap { local(point, in: $0) } }
+            held.press.endPress(at: at ?? held.press.pointer, time: GlassClock.now())
+        }
+        glassPull = nil
+        pull.end(animated: animated)
     }
 
     func releaseGlass(_ p: CGPoint, modifiers: UInt32) -> Bool {
         releaseOutsideGlass()
-        if let e = pressingGlass, let held = painter.swells[ObjectIdentifier(e)] {
-            held.press.endPress(at: local(p, in: e) ?? held.press.pointer, time: GlassClock.now())
-        }
-        pressingGlass = nil
+        endGlassPull(at: p, animated: true)
         if let e = segmenting {
             segmenting = nil
             if let index = painter.glassControl(e)?.release(releasePoint(p, on: e)) { pick(e, index) }
@@ -59,15 +74,13 @@ extension Screen {
     func cancelGlass() {
         for child in nested.values { child.cancelGlass() }
         releaseOutsideGlass()
-        if let e = pressingGlass, let held = painter.swells[ObjectIdentifier(e)] {
-            held.press.endPress(at: held.press.pointer, time: GlassClock.now())
-        }
+        let pulled = glassPull != nil
+        endGlassPull(animated: true)
         if let e = segmenting { painter.glassControl(e)?.cancel() }
         if painter.toggleDrag?.motion.isDragged == true { painter.pressed = nil }
         var dropped = dropToggle()
         for thumb in painter.stepThumbs.values where thumb.state.lifted && thumb.lens.isInstalled { (thumb.lens, dropped) = (ThumbLens(), true) }
-        if pressingGlass != nil || segmenting != nil || dropped { loom_host_redraw() }
-        pressingGlass = nil
+        if pulled || segmenting != nil || dropped { loom_host_redraw() }
         segmenting = nil
     }
 

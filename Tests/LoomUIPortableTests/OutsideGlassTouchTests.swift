@@ -42,7 +42,7 @@ final class OutsideGlassTouchTests: XCTestCase {
 
     func testAPressLiftsFollowsThePointerAndLetsGo() throws {
         let button = button()
-        let touch = try XCTUnwrap(LoomOutsideGlassTouch(on: button, at: CGPoint(x: 15, y: 25), press: hear))
+        let touch = try XCTUnwrap(LoomGlassPull(on: button, at: CGPoint(x: 15, y: 25), press: hear))
         XCTAssertEqual(calls, [Call("", lifted, .liftOn)])
         touch.drag(to: CGPoint(x: 45, y: 25))
         touch.drag(to: CGPoint(x: 15, y: 5))
@@ -55,13 +55,13 @@ final class OutsideGlassTouchTests: XCTestCase {
 
     func testAHostThatLeavesThePressIsAskedOnce() {
         accepts = false
-        XCTAssertNil(LoomOutsideGlassTouch(on: button(), at: .zero, press: hear))
+        XCTAssertNil(LoomGlassPull(on: button(), at: .zero, press: hear))
         XCTAssertEqual(calls, [Call("", lifted, .liftOn)])
     }
 
     func testAButtonThatIsGoneIsNotPressedAgain() throws {
         var button: Element? = button()
-        let touch = try LoomOutsideGlassTouch(on: XCTUnwrap(button), at: .zero, press: hear)
+        let touch = try LoomGlassPull(on: XCTUnwrap(button), at: .zero, press: hear)
         button = nil
         XCTAssertNil(try XCTUnwrap(touch).element)
         touch?.drag(to: CGPoint(x: 5, y: 0))

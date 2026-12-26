@@ -36,6 +36,10 @@ public enum LoomGlassTouchPlan {
         return nil
     }
 
+    public static func delta(from start: CGPoint, to point: CGPoint, tracking: Bool) -> CGPoint {
+        tracking ? CGPoint(x: point.x - start.x, y: point.y - start.y) : .zero
+    }
+
     public static func stretch(size: CGSize, tracking: Bool, delta: CGPoint, lift: Double = 4) -> LoomGlassStretch {
         let width = max(1, Double(size.width)), height = max(1, Double(size.height))
         let aspect = width / height
@@ -77,6 +81,12 @@ public enum LoomGlassTouchPlan {
         }
         let x = pull(Double(start.x), Double(point.x), width), y = pull(Double(start.y), Double(point.y), height)
         return LoomGlassStretch(scaleX: lift + x - y, scaleY: lift - x + y, tx: (point.x < start.x ? -x : x) * width, ty: (point.y < start.y ? -y : y) * height)
+    }
+
+    public static func glow(size: CGSize) -> MetalGlassPress {
+        var glow = MetalGlassPress(width: Double(size.width), height: Double(size.height))
+        glow.pressedScale = 1
+        return glow
     }
 
     public static func barGlow(height: Double) -> MetalGlassPress {

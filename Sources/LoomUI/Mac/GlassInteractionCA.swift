@@ -252,6 +252,7 @@ final class LoomGlassTouch {
 extension LoomView {
     @discardableResult
     public func pressGlass(id: String, transform: CATransform3D, spring: LoomSpring?) -> Bool {
+        let transform = reducesControlMotion ? CATransform3DIdentity : transform
         guard let element = glassElement(id: id), let layer = element.renderObject as? LoomLayer, let glass = layer.surface?.hostedGlass else { return false }
         GlassPressDispatchPolicy.dispatch(transform, identity: CATransform3DIsIdentity(transform), tier: glass.group,
             members: { Renderer.pressGlassMembers(of: layer, in: $0, transform: $1, spring: spring) },
@@ -284,6 +285,7 @@ extension LoomView {
     @discardableResult
     public func pressGlass(id: String, transform: CATransform3D?, motion: LoomGlassPressMotion) -> Bool {
         guard let e = glassElement(id: id), let l = e.renderObject as? LoomLayer else { return false }
+        let transform = reducesControlMotion ? nil : transform
         GlassPressDispatchPolicy.dispatchMotion(transform, hasPress: l.pressTransform != nil) {
             LoomGlassTouch.apply(l, $0, spring: motion.spring)
         }

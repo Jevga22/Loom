@@ -289,6 +289,7 @@ final class LoomMetalGlassGroup {
         var sdfSmoothness = 0.0
         var sdfClamp = 0.0
         var sdfDark = false
+        var lit: [Int]?
         var lensed: (layer: CALayer, rect: CGRect, local: CGPoint, frame: CGRect)?
 
         var core: MetalGlassPlan {
@@ -311,8 +312,9 @@ final class LoomMetalGlassGroup {
     func plan(root: CALayer, scale: CGFloat, live: Bool, gamma: Double) -> Plan? {
         guard let owner else { return nil }
         let glasses = current.filter { $0.layer != nil && $0.layer?.isHidden == false }
-        guard let first = glasses.first else { return nil }
-        var layout = GlassSceneLayout(look: first.look, spacing: spacing, single: glasses.count == 1)
+        guard let first = glasses.first, let (look, _) = MetalGlassLook.shared(glasses.map(\.look)) else { return nil }
+        var shown: [MetalGlassLook] = []
+        var layout = GlassSceneLayout(look: look, spacing: spacing, single: glasses.count == 1)
         let grouped = !layout.single && glasses.contains { $0.path != nil }
             && Self.buildableGroup(glasses, root: root, live: live, layout: layout, scale: Double(scale))
         var shape: (path: CGPath, rect: CGRect)?
@@ -321,6 +323,7 @@ final class LoomMetalGlassGroup {
             guard let l = g.layer else { continue }
             let frame = Self.rootFrame(l, in: root, live: live)
             guard GlassSceneLayout.usable(frame) else { continue }
+            shown.append(g.look)
             let radius = g.look.radius * Self.growth(of: g, frame: frame)
             if grouped, l.bounds.width > 0, l.bounds.height > 0 {
                 let r = GlassSceneLayout.radius(radius, in: l.bounds)
@@ -346,6 +349,7 @@ final class LoomMetalGlassGroup {
               let (core, group) = layout.plan(size: root.bounds.size, scale: Double(scale), gamma: gamma,
                                               pressScale: growth, members: members.count, tabBar: glasses.contains { $0.keepsClean }) else { return nil }
         var plan = Plan(core)
+        plan.lit = MetalGlassLook.shared(shown)?.lit
         if layout.single, layout.look.contentLensing, let layer = first.layer {
             let lens = core.lens(frame: Self.rootFrame(layer, in: root, live: live), bounds: layer.bounds)
             plan.lensed = (layer, lens.rect, lens.local, lens.frame)
@@ -1625,7 +1629,7 @@ final class LoomMetalGlassPipelines {
         gcOrigin = [Float(plan.originPixels[0]), Float(plan.originPixels[1]), Float(plan.root.scale)]
         defer { gcOrigin = saved }
         let RW = plan.rootPixels[0], RH = plan.rootPixels[1]
-        let u = MetalGlassPacker.pack(scene: plan.shader, capture: plan.pyramid.geometry)
+        var u = MetalGlassPacker.pack(scene: plan.shader, capture: plan.pyramid.geometry)
         var sdf = noField
         var q: [Float] = [0, 0, 1, 1]
         if let path = plan.sdfPath, let t = field(path, rect: plan.sdfRect, scale: scene.scale, dark: plan.sdfDark, commandBuffer: cb) {
@@ -1679,7 +1683,16 @@ final class LoomMetalGlassPipelines {
         }
         let gamma = scene.renderOptions.targetGamma
         if parts.contains(.body), let t = scene.tint, !stage(frag("tint_frag"), MetalGlassTintPacker.pack(t, gamma: gamma, offscreen8: true)) { return false }
-        if parts.contains(.body), let f = scene.contentFill, !stage(frag("tint_frag"), MetalGlassTintPacker.pack(f, gamma: gamma)) { return false }
+        if parts.contains(.body), let f = scene.contentFill, plan.lit == nil || !textured {
+            let whole = u
+            if let lit = plan.lit {
+                var pressed = plan.shader
+                pressed.elements = lit.map { pressed.elements[$0] }
+                u = MetalGlassPacker.pack(scene: pressed, capture: plan.pyramid.geometry)
+            }
+            defer { u = whole }
+            guard stage(frag("tint_frag"), MetalGlassTintPacker.pack(f, gamma: gamma)) else { return false }
+        }
         if parts.contains(.fringe), let f = scene.foreground, let (tex, rect) = content {
             let fp = MetalGlassForegroundPacker.pack(f, scale: scene.scale, width: tex.width, height: tex.height,
                                                      content: rect.offsetBy(dx: plan.canvas.minX, dy: plan.canvas.minY))
@@ -2092,7 +2105,9 @@ extension LoomMetalGlassPipelines {
                   let pixels = GlassProgramContent(bgra: data, width: texture.width, height: texture.height, bytesPerRow: image.bytesPerRow, rect: rect) else { return false }
             content = pixels
         }
-        return builder.glass(GlassProgramGlass(plan: plan.core, shape: shape, content: content, press: press, parts: parts))
+        var glass = GlassProgramGlass(plan: plan.core, shape: shape, content: content, press: press, parts: parts)
+        glass.lit = plan.lit
+        return builder.glass(glass)
     }
 }
 

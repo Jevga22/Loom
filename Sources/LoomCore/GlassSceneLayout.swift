@@ -13,6 +13,7 @@ public struct GlassSceneLayout {
     public let smoothness: Double
     public let single: Bool
     private var frames: [(frame: [Double], cornerRadius: Double)] = []
+    private var stretches: [CGSize] = []
 
     public init(look: MetalGlassLook, spacing: CGFloat, single: Bool) {
         self.look = look
@@ -29,12 +30,17 @@ public struct GlassSceneLayout {
         max(0, min(radius, min(frame.width, frame.height) / 2))
     }
 
+    public static func radius(_ radius: CGFloat, in frame: CGRect, stretch: CGSize) -> CGFloat {
+        Self.radius(radius, in: CGRect(x: 0, y: 0, width: frame.width / stretch.width, height: frame.height / stretch.height))
+    }
+
     public static func rounded(_ frame: CGRect, radius: CGFloat) -> MetalGlassElement {
         MetalGlassElement(frame: frame.glassBox, cornerRadius: Double(Self.radius(radius, in: frame)))
     }
 
-    public mutating func add(_ frame: CGRect, radius: CGFloat = 0) {
-        frames.append((frame.glassBox, Double(Self.radius(radius, in: frame))))
+    public mutating func add(_ frame: CGRect, radius: CGFloat = 0, stretch: CGSize = CGSize(width: 1, height: 1)) {
+        frames.append((frame.glassBox, Double(Self.radius(radius, in: frame, stretch: stretch))))
+        stretches.append(stretch)
     }
 
     public func buildableGroup<Path>(_ boxes: [CGRect], paths: [(path: Path, box: CGRect)], check: (Path, CGRect) -> Bool) -> Bool {
@@ -66,6 +72,7 @@ public struct GlassSceneLayout {
         var scene = look.recipe(smoothness: smoothness).scene(canvas: [Double(size.width), Double(size.height)], scale: scale,
                                                               elements: elements, layerScale: single ? pressScale : 1)
         scene.scale *= zoom
+        if !grouped { for (index, stretch) in stretches.enumerated() { scene.elements[index].stretch = stretch } }
         scene.renderOptions.targetGamma = gamma
         if tabBar { (scene.renderOptions.pyramidEdgeMode, scene.renderOptions.pyramidReach) = (1, 0) }
         if let innerMin { scene.tuneGroup(innerMinimum: innerMin) }

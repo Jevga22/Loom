@@ -254,7 +254,8 @@ On macOS the host chooses who draws it, once, at setup. The markup and the look 
 
 "The Metal glass" below means Loom's own glass, with either backend.
 - `radius: 999` is a capsule. `tint` replaces the default tint; `appearance` forces `"light"`, `"dark"` or `"chrome"`.
-- `interactive: true` springs and stretches the glass toward the pointer while pressed; `ancestorPress: true` lets a larger tappable parent drive it. With the Metal glass (`TG_LOOM_METAL_GLASS=1`) it presses as on macOS instead: the glass scales by about 2.5 pt with a spring and a glow follows the pointer, with no stretch.
+- `interactive: true` springs and stretches the glass toward the pointer while pressed; `ancestorPress: true` lets a larger tappable parent drive it. It stays still with Reduce Motion.
+  Linux and Windows move it the same way and add a glow at the pointer. With the Metal glass (`TG_LOOM_METAL_GLASS=1`) on the Mac it presses as on macOS instead: the glass scales by about 2.5 pt with a spring and a glow follows the pointer, with no stretch.
 - A glass view never clips its children; `clip: true` clips the glass itself.
 - With the Metal glass a `Path` glass gets a distance field, so its rim, refraction, highlight and shadow follow the path.
 - `contentLensing: true` (Metal glass) refracts the view's own children at the rim, as `glassForeground` does natively: they are drawn into the glass and clipped to its shape.

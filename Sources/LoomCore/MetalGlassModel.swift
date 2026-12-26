@@ -78,6 +78,7 @@ public struct MetalGlassElement: Hashable {
     public var cornerRadius: Double
     public var continuous: Bool
     public var gradientOvalization: Double
+    public var stretch = CGSize(width: 1, height: 1)
 
     public init(frame: [Double], cornerRadius: Double, continuous: Bool = true, gradientOvalization: Double = 0.5) {
         self.frame = frame
@@ -85,6 +86,8 @@ public struct MetalGlassElement: Hashable {
         self.continuous = continuous
         self.gradientOvalization = gradientOvalization
     }
+
+    public var isStretched: Bool { stretch.width > 0 && stretch.height > 0 && stretch != CGSize(width: 1, height: 1) }
 }
 
 public struct MetalGlassRim: Hashable {
@@ -842,10 +845,19 @@ public enum MetalGlassPacker {
         set(GU.element_count, Double(n))
         set(GU.smoothness, scene.smoothness)
         for (i, e) in scene.elements.prefix(n).enumerated() {
-            let a = sdf(e)
+            var rest = e
+            if e.isStretched {
+                rest.frame[2] /= Double(e.stretch.width)
+                rest.frame[3] /= Double(e.stretch.height)
+            }
+            let a = sdf(rest)
             let b = GU.elements + i * GU.elementStride
             set(b + 0, e.frame[0] + e.frame[2] / 2)
             set(b + 1, e.frame[1] + e.frame[3] / 2)
+            if e.isStretched {
+                set(b + 2, Double(e.stretch.width))
+                set(b + 3, Double(e.stretch.height))
+            }
             for k in 0..<4 {
                 u[b + 4 + k] = a.arg[k]
                 u[b + 8 + k] = a.arg2[k]

@@ -125,6 +125,40 @@ final class OutsideGlassPressTests: XCTestCase {
         XCTAssertEqual(calls, [Call("attach", stretch(), .liftOn), Call("attach", nil, .liftOff)])
     }
 
+    func testAnIconBesideTheGlassFollowsThePressOfItsButton() throws {
+        let window = LoomViewWindow(size: size)
+        let composer = try view("""
+        ZStack(alignment: .topLeading) {
+            Rect().frame(width: 40, height: 40).margin(leading: 10, top: 10).glass(interactive: true).id("slot")
+            Image("clip").frame(width: 20, height: 20).margin(leading: 20, top: 20).id("icon")
+        }
+        """, in: window)
+        let screen = try show(window), surface = try XCTUnwrap(composer.surface as? Screen)
+        var icon = CGRect.zero
+        surface.draw { _, canvas, rect in
+            icon = canvas.t.bounds(rect)
+            return true
+        }
+        func paint(at seconds: Double) {
+            time = seconds
+            screen.frame(size, scale: 1, time: seconds)
+        }
+        paint(at: 0.1)
+        let resting = icon
+        XCTAssertEqual(resting.width, 20)
+        for id in ["slot", "icon"] { XCTAssertTrue(composer.pressGlass(id: id, transform: stretch(30), motion: .immediate), id) }
+        paint(at: 0.2)
+        let mac = stretch(30)
+        XCTAssertEqual(icon.width, 20 * mac.m11, accuracy: 0.001)
+        XCTAssertEqual(icon.height, 20 * mac.m22, accuracy: 0.001)
+        XCTAssertEqual(icon.midX, resting.midX + mac.m41, accuracy: 0.001)
+        for id in ["slot", "icon"] { XCTAssertTrue(composer.pressGlass(id: id, transform: nil, motion: .liftOff), id) }
+        paint(at: 0.2)
+        paint(at: 6)
+        XCTAssertEqual(icon, resting)
+        XCTAssertFalse(composer.pressGlass(id: "missing", transform: mac, motion: .immediate))
+    }
+
     func testTheGlassOfAnotherViewSwellsWithThePress() throws {
         let window = LoomViewWindow(size: size)
         let composer = try view("Rect().frame(width: 64, height: 44).margin(leading: 120, top: 10).glass(interactive: true).id(\"slot\")", in: window)

@@ -14,6 +14,7 @@ public struct MetalGlassVibrant {
     public var glow = false
     public var direct = false
     public var floors = false
+    public var stretch: CGSize?
 
     public static let glowShadowExtent = 1.8972
     public static let glowShadowExtentBias = 0.635
@@ -106,6 +107,10 @@ public struct MetalGlassVibrant {
         }
         if offscreen8 { p[62] = 1 }
         if floors { p[74] = 1 }
+        if let stretch {
+            p[37] = Float(stretch.width)
+            p[38] = Float(stretch.height)
+        }
         p[46] = 1
         p[47] = 1
         if glow {

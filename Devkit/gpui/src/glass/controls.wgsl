@@ -43,6 +43,14 @@ fn squircle_coverage(pt: vec2f, r: vec4f, radius: f32) -> f32 {
     return saturate(0.5 - continuous_distance(abs(pt - (r.xy + h)), h, rr, smoothing) * p(22));
 }
 
+fn stretched_coverage(pt: vec2f, r: vec4f, radius: f32) -> f32 {
+    if (p(37) <= 0.0) { return squircle_coverage(pt, r, radius); }
+    let stretch = vec2f(p(37), p(38));
+    let centre = r.xy + r.zw * 0.5;
+    let size = r.zw / stretch;
+    return squircle_coverage(centre + (pt - centre) / stretch, vec4f(centre - size * 0.5, size), radius);
+}
+
 fn erf(x: f32) -> f32 {
     let s = select(1.0, -1.0, x < 0.0);
     let a = abs(x);
@@ -130,9 +138,9 @@ fn vibrant_main(pos: vec4f) -> vec4f {
     let off = p(69) > 0.5;
     var cov = p(21);
     var clipped = 1.0;
-    if (p(29) > 0.5) { cov *= squircle_coverage(pt, p4(24), p(28)); }
+    if (p(29) > 0.5) { cov *= stretched_coverage(pt, p4(24), p(28)); }
     if (p(36) > 0.5) { cov *= textureSampleLevel(aux, smp, (pt - p4(32).xy) / p4(32).zw, 0.0).r; }
-    if (p(45) > 0.5) { clipped = squircle_coverage(pt, p4(40), p(44)); }
+    if (p(45) > 0.5) { clipped = stretched_coverage(pt, p4(40), p(44)); }
     if (!off) { cov *= clipped; }
     if (p(53) > 0.5) { cov *= 1.0 - squircle_coverage(pt, p4(48), p(52)); }
     if (p(56) > 0.5) {

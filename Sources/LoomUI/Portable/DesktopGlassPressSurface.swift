@@ -8,17 +8,4 @@ import LoomGeometry
     func pressedGlassFrame(of element: Element) -> CGRect?
     func cancelExternalGlassPresses()
 }
-
-extension LoomGlassPressMotion {
-    var desktopTiming: LoomCurve? {
-        switch self {
-        case .immediate: return nil
-        case .liftOn: return Self.liftOnTiming
-        case .liftOff: return Self.liftOffTiming
-        }
-    }
-
-    private static let liftOnTiming = LoomGlassPressSpringParameters.liftOn.curve
-    private static let liftOffTiming = LoomGlassPressSpringParameters.liftOff.curve
-}
 #endif

@@ -39,7 +39,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     public let images: Images
     public let painter: Painter
     private var laidOutGlass: (backend: GlassBackend, reduced: Bool)?
-    var pressingGlass: Element?
+    var glassPull: LoomGlassPull?
     var segmenting: Element?
     weak var hoveredSegments: Element?
     private var theme: Palette { didSet { themeIdentity = theme.identity } }

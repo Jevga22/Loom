@@ -611,7 +611,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public internal(set) var isPlacingMinimalReveal = false
     public var keepsLayoutOnResize = false
     public var externalGlassPress: ((Element, LoomTransform3D?, LoomGlassPressMotion) -> Bool)?
-    var outsideGlassTouch: LoomOutsideGlassTouch?
+    var outsideGlassTouch: LoomGlassPull?
     var presentationUpdate: LoomPresentationUpdate<LoomTheme>?
     private(set) var committed = false
     public private(set) var isUpdating = false

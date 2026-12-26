@@ -8,6 +8,9 @@ struct GlassMember {
     var look: GlassLook
     var path: GlassPath?
     var press: MetalGlassPress.State?
+    var stretch: CGSize?
+    var origin: CGPoint?
+    var growth: Double?
 
     func sharesPass(with other: GlassMember) -> Bool {
         var shared = look
@@ -100,6 +103,8 @@ final class GlassRenderer {
         for m in members {
             key.numbers += [Double(m.rect.minX), Double(m.rect.minY), Double(m.rect.width), Double(m.rect.height)] + m.look.numbers
             if let p = m.press { key.numbers += p.pictureNumbers }
+            if let s = m.stretch { key.numbers += [Double(s.width), Double(s.height)] }
+            if let o = m.origin { key.numbers += [Double(o.x), Double(o.y), m.growth ?? 1] }
             key.paths.append(m.path)
         }
         return draw(GlassCacheID(element: id, part: spacing == nil ? 0 : tier == 0 ? 1 : 3 + tier), key) {
@@ -132,20 +137,20 @@ final class GlassRenderer {
     }
 
     private static func radius(_ m: GlassMember) -> Double {
-        max(0, min(m.look.radius * (m.press?.scale ?? 1), Double(min(m.rect.width, m.rect.height)) / 2))
+        Double(GlassSceneLayout.radius(CGFloat(m.look.radius), in: m.rect, stretch: m.stretch ?? CGSize(width: 1, height: 1)))
     }
 
     static func build(_ members: [GlassMember], spacing: Double?, zoom: Double, opacity: Double, content: GlassProgramContent? = nil) -> [UInt8]? {
-        var look = members[0].look
+        guard var (look, lit) = MetalGlassLook.shared(members.map(\.look)) else { return nil }
         look.contentLensing = content != nil
         let scale = GlassHost.scale * zoom
         let hasPath = members.contains { $0.path != nil }
         var layout = GlassSceneLayout(look: look, spacing: CGFloat(spacing ?? -1), single: members.count == 1)
         for member in members {
             if let path = member.path { layout.add(path.box) }
-            else { layout.add(member.rect, radius: member.look.radius * CGFloat(member.press?.scale ?? 1)) }
+            else { layout.add(member.rect, radius: member.look.radius, stretch: member.stretch ?? CGSize(width: 1, height: 1)) }
         }
-        guard let (plan, group) = layout.plan(size: GlassHost.canvas(at: zoom), scale: GlassHost.scale, gamma: gamma, zoom: zoom, pressScale: members[0].press?.scale ?? 1,
+        guard let (plan, group) = layout.plan(size: GlassHost.canvas(at: zoom), scale: GlassHost.scale, gamma: gamma, zoom: zoom, pressScale: members[0].growth ?? 1,
                                              members: hasPath ? members.count : 0, clipPath: look.clip && hasPath, groupLimit: groupLimit) else {
             return layout.union.insetBy(dx: -64, dy: -64).intersects(visible(zoom)) ? nil : []
         }
@@ -173,13 +178,18 @@ final class GlassRenderer {
         } else {
             shape = .analytic
         }
-        let presses = members.compactMap { m in
-            m.press.map { GlassProgramPress(state: $0, frame: m.rect, radius: radius(m), dark: m.look.dark) }
+        let presses: [GlassProgramPress] = members.compactMap { m in
+            guard let state = m.press else { return nil }
+            var press = GlassProgramPress(state: state, frame: m.rect, radius: radius(m), dark: m.look.dark)
+            (press.origin, press.stretch) = (m.origin, m.stretch)
+            return press
         }
         var local = content
         if let content { local?.rect = plan.localRect(content.rect).glassBox }
         return program(plan) {
-            $0.glass(GlassProgramGlass(plan: plan, shape: shape, content: local, opacity: opacity < 1 ? opacity : nil, press: presses))
+            var drawn = GlassProgramGlass(plan: plan, shape: shape, content: local, opacity: opacity < 1 ? opacity : nil, press: presses)
+            drawn.lit = lit
+            return $0.glass(drawn)
         }
     }
 }

@@ -3326,12 +3326,13 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func beginGlassPress(_ e: Element, _ p: CGPoint) {
         endGlassPress(animated: false)
+        guard !reducesControlMotion else { return }
         switch LoomGlassTouchPlan.answer(to: e) {
         case .nobody:
             return
         case .outside:
             guard let externalGlassPress else { return }
-            outsideGlassTouch = LoomOutsideGlassTouch(on: e, at: p) { externalGlassPress($0, $1.map { CATransform3D($0) }, $2) }
+            outsideGlassTouch = LoomGlassPull(on: e, at: p) { externalGlassPress($0, $1.map { CATransform3D($0) }, $2) }
         case let .glass(glass):
             let touch = LoomGlassTouch(element: glass, start: p)
             touch.view = self
@@ -3391,7 +3392,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
     private var glassPress: LoomGlassTouch?
     public var externalGlassPress: ((Element, CATransform3D?, LoomGlassPressMotion) -> Bool)?
-    private var outsideGlassTouch: LoomOutsideGlassTouch?
+    private var outsideGlassTouch: LoomGlassPull?
     private var pressPoint: CGPoint = .zero
     private var pointer: CGPoint = .zero
     var activeRipple: LoomRippleLayer?

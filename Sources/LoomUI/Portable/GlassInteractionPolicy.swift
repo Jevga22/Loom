@@ -1,5 +1,6 @@
 import Foundation
 import LoomCore
+@_exported import enum LoomCore.LoomGlassPressMotion
 
 enum LoomGlassPlacementScanPolicy {
     static let installationKey = "loomGlassMotionInstallation"
@@ -36,10 +37,6 @@ enum LoomGlassPlacementScanPolicy {
     }
 }
 
-public enum LoomGlassPressMotion: Equatable {
-    case immediate, liftOn, liftOff
-}
-
 enum LoomGlassTouchAction: Equatable {
     case missingLayer(release: Bool)
     case metal
@@ -49,10 +46,6 @@ enum LoomGlassTouchAction: Equatable {
 enum LoomGlassTouchPolicy {
     static let animationKey = "loom.glassPress"
 
-    static func motion(animated: Bool, tracking: Bool) -> LoomGlassPressMotion {
-        animated ? (tracking ? .liftOn : .liftOff) : .immediate
-    }
-
     static func decide(start: CGPoint, point: CGPoint, tracking: Bool, animated: Bool,
                        hasLayer: Bool, metalUsable: @autoclosure () -> Bool, hasMetalGlass: @autoclosure () -> Bool,
                        isInteractive: @autoclosure () -> Bool, layerSize: @autoclosure () -> CGSize) -> LoomGlassTouchAction {
@@ -60,7 +53,7 @@ enum LoomGlassTouchPolicy {
             let delta = LoomGlassTouchPlan.delta(from: start, to: point, tracking: tracking)
             return LoomGlassTouchPlan.stretch(size: size, tracking: tracking, delta: delta)
         }
-        let motion = Self.motion(animated: animated, tracking: tracking)
+        let motion = LoomGlassPressMotion(animated: animated, tracking: tracking)
         guard hasLayer else { return .missingLayer(release: !tracking) }
         let metal = metalUsable()
         let interactive = (metal || tracking) && isInteractive()

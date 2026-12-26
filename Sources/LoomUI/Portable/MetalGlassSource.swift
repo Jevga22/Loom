@@ -258,12 +258,20 @@ static float4 compute_sdf_with_mode(float2 p, int mode, float4 arg, float4 tr, f
     return sdf_finish(c.x, c.yz, p, arg, tr);
 }
 
+static float4 stretched_sdf(float4 shape, float2 stretch) {
+    float2 normal = shape.yz / stretch;
+    float size = length(normal);
+    return size < 0.25 ? shape : float4(shape.x, normal, size) / size;
+}
+
 static float4 element_sdf(float2 pt, int i, bool rounded, constant float* U) {
     int b = U_elements + i * U_element_stride;
     float4 arg = F4(b + 4);
     int m = int(arg.z);
     if (rounded) m = abs(m) | 4;
-    return compute_sdf_with_mode(pt - F2(b), m, arg, F4(U_sdf_tr), F4(b + 8));
+    float2 s = F2(b + 2);
+    if (s.x <= 0.0) return compute_sdf_with_mode(pt - F2(b), m, arg, F4(U_sdf_tr), F4(b + 8));
+    return stretched_sdf(compute_sdf_with_mode((pt - F2(b)) / s, m, arg, F4(U_sdf_tr), F4(b + 8)), s);
 }
 
 static float4 sdf_union(float4 a, float4 b, float k0) {
@@ -615,7 +623,9 @@ static half4 element_sdf_h(float2 pt, int i, bool rounded, constant float* U) {
     float4 arg = F4(b + 4);
     int m = int(arg.z);
     if (rounded) m = abs(m) | 4;
-    return compute_sdf_with_mode_h(pt - F2(b), m, arg, F4(U_sdf_tr), F4(b + 8));
+    float2 s = F2(b + 2);
+    if (s.x <= 0.0) return compute_sdf_with_mode_h(pt - F2(b), m, arg, F4(U_sdf_tr), F4(b + 8));
+    return half4(stretched_sdf(float4(compute_sdf_with_mode_h((pt - F2(b)) / s, m, arg, F4(U_sdf_tr), F4(b + 8))), s));
 }
 
 static half4 scene_sdf_h(float2 pt, bool rounded, constant float* U) {
@@ -1290,6 +1300,18 @@ static half4 gc_vibrant_src_h(half srcA, float4 dstf, constant float* M, float c
     return half4(c);
 }
 
+static float2 gc_rest(float2 pt, float4 r, constant float* P) {
+    if (P[37] <= 0.0) return pt;
+    float2 c = r.xy + r.zw * 0.5;
+    return c + (pt - c) / float2(P[37], P[38]);
+}
+
+static float4 gc_rest(float4 r, constant float* P) {
+    if (P[37] <= 0.0) return r;
+    float2 size = r.zw / float2(P[37], P[38]);
+    return float4(r.xy + (r.zw - size) * 0.5, size);
+}
+
 static float4 gc_vibrant(GCOut in, float4 dst, constant float* P, texture2d<float> mask);
 
 fragment half4 gc_vibrant_frag(GCOut in [[stage_in]], half4 dst [[color(0)]], constant float* P [[buffer(2)]],
@@ -1354,12 +1376,12 @@ static float4 gc_vibrant(GCOut in, float4 dst, constant float* P, texture2d<floa
     float cov = P[21];
     float clipc = 1.0;
     bool cont = P[46] > 0.5;
-    if (P[29] > 0.5) cov *= gc_cov(gc_shape(gc_pt(in), float4(P[24], P[25], P[26], P[27]), P[28], cont, n), s);
+    if (P[29] > 0.5) cov *= gc_cov(gc_shape(gc_rest(gc_pt(in), float4(P[24], P[25], P[26], P[27]), P), gc_rest(float4(P[24], P[25], P[26], P[27]), P), P[28], cont, n), s);
     if (P[36] > 0.5) {
         float2 uv = (gc_pt(in) - float2(P[32], P[33])) / float2(P[34], P[35]);
         cov *= mask.sample(sm, uv).r;
     }
-    if (P[45] > 0.5) clipc = gc_cov(gc_shape(gc_pt(in), float4(P[40], P[41], P[42], P[43]), P[44], cont, n), s);
+    if (P[45] > 0.5) clipc = gc_cov(gc_shape(gc_rest(gc_pt(in), float4(P[40], P[41], P[42], P[43]), P), gc_rest(float4(P[40], P[41], P[42], P[43]), P), P[44], cont, n), s);
     if (!off) cov *= clipc;
     if (P[53] > 0.5) cov *= 1.0 - gc_cov(gc_shape(gc_pt(in), float4(P[48], P[49], P[50], P[51]), P[52], cont, n), s);
     if (P[56] > 0.5) {

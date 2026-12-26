@@ -102,6 +102,8 @@ public struct GlassProgramPress {
     public var radius: Double
     public var dark: Bool
     public var highlight: MetalGlassVibrant?
+    public var origin: CGPoint?
+    public var stretch: CGSize?
 
     public init(state: MetalGlassPress.State, frame: CGRect, radius: Double, dark: Bool, highlight: MetalGlassVibrant? = nil) {
         self.state = state
@@ -130,6 +132,7 @@ public struct GlassProgramGlass {
     public var opacity: Double?
     public var press: [GlassProgramPress]
     public var parts: GlassProgramParts
+    public var lit: [Int]?
 
     public init(plan: MetalGlassPlan, shape: GlassProgramShape = .analytic, content: GlassProgramContent? = nil, foregroundAspect: Double? = nil,
                 opacity: Double? = nil, press: [GlassProgramPress] = [], parts: GlassProgramParts = .whole) {
@@ -303,8 +306,9 @@ public final class GlassProgramBuilder {
         return .texture(pyr)
     }
 
-    private func uniforms(_ plan: MetalGlassPlan, offset: [Int] = [0, 0]) -> [Float] {
+    private func uniforms(_ plan: MetalGlassPlan, offset: [Int] = [0, 0], elements: [Int]? = nil) -> [Float] {
         var s = plan.root
+        if let elements, elements.allSatisfy(s.elements.indices.contains) { s.elements = elements.map { s.elements[$0] } }
         s.originPx = [Double(frame.originPixels[0] + offset[0]), Double(frame.originPixels[1] + offset[1])]
         return GlassProgramBuilder.padded(MetalGlassPacker.pack(scene: s, capture: plan.pyramid.geometry), 332)
     }
@@ -431,9 +435,12 @@ public final class GlassProgramBuilder {
 
     @discardableResult
     func light(_ press: GlassProgramPress, canvas: CGSize, scale: Double, gamma: Double) -> Bool {
-        let map: (CGPoint) -> CGPoint = { CGPoint(x: press.frame.minX + $0.x * CGFloat(press.state.scale), y: press.frame.minY + $0.y * CGFloat(press.state.scale)) }
+        let origin = press.origin ?? press.frame.origin
+        let map: (CGPoint) -> CGPoint = { CGPoint(x: origin.x + $0.x * CGFloat(press.state.scale), y: origin.y + $0.y * CGFloat(press.state.scale)) }
         return MetalGlassVibrant.glows(press.state, shape: press.frame, map: map, scale: press.state.scale, radius: press.radius, dark: press.dark).allSatisfy {
-            vibrant($0, canvas: canvas, scale: scale, gamma: gamma)
+            var glow = $0
+            glow.stretch = press.stretch
+            return vibrant(glow, canvas: canvas, scale: scale, gamma: gamma)
         }
     }
 
@@ -476,12 +483,18 @@ public final class GlassProgramBuilder {
             sdf = groupField(members, rect: rect, smoothness: smoothness, clamp: clamp, plan: plan)
             if sdf == nil { return fail() }
         }
+        var litField = sdf
+        if scene.contentFill != nil, let lit = g.lit, case let .group(members, rect, smoothness, clamp) = g.shape {
+            litField = groupField(lit.map { members[$0] }, rect: rect, smoothness: smoothness, clamp: clamp, plan: plan)
+            if litField == nil { return fail() }
+        }
         func overlays() {
             if let t = scene.tint {
                 draw(.overlay, .tintFrag, glassBindings(.frame, u, MetalGlassTintPacker.pack(t, gamma: gamma, offscreen8: true), sdf), .frame, area: area)
             }
             if let f = scene.contentFill {
-                draw(.overlay, .tintFrag, glassBindings(.frame, u, MetalGlassTintPacker.pack(f, gamma: gamma), sdf), .frame, area: area)
+                let u = g.lit.map { uniforms(plan, elements: $0) } ?? u
+                draw(.overlay, .tintFrag, glassBindings(.frame, u, MetalGlassTintPacker.pack(f, gamma: gamma), litField), .frame, area: area)
             }
         }
         if g.parts.contains(.body) {

@@ -40,9 +40,9 @@ final class RestingPaintTests: XCTestCase {
         do { try change(stage) } catch { XCTFail("\(error)") }
     }
 
-    private func swell(_ e: Element, in stage: PaintStage) {
+    private func lift(_ e: Element, in stage: PaintStage) {
         GlassClock.override = { 0.9 }
-        stage.painter.swells[ObjectIdentifier(e)] = PressGlass(e, at: CGPoint(x: 5, y: 5))
+        stage.painter.setExternalGlassPress(e, to: LoomGlassStretch(scaleX: 1.2, scaleY: 1.1, tx: 3, ty: 0).transform, timing: nil)
         GlassClock.override = { 1 }
     }
 
@@ -50,7 +50,7 @@ final class RestingPaintTests: XCTestCase {
         [
             ("shake", { $0.painter.shakes.begin(try self.element("box", in: $0), at: 0.95) }),
             ("hidden view", { $0.painter.conceal(try self.element("box", in: $0), true) }),
-            ("pressed glass", { self.swell(try self.element("box", in: $0), in: $0) }),
+            ("pressed glass", { self.lift(try self.element("box", in: $0), in: $0) }),
             ("moved row", { $0.painter.rowMoves.add(try self.element("box", in: $0), offset: CGPoint(x: 0, y: 24), fades: true, height: nil, duration: 1, curve: "linear", at: 0.8) })
         ]
     }
@@ -60,6 +60,7 @@ final class RestingPaintTests: XCTestCase {
         stage.painter.shakes = Shakes()
         stage.painter.conceal(e, false)
         stage.painter.swells = [:]
+        stage.painter.setExternalGlassPress(e, to: .identity, timing: nil)
         stage.painter.rowMoves.removeSettled(at: .infinity)
     }
 

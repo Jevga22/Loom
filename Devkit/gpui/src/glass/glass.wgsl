@@ -64,7 +64,16 @@ fn signs(q: vec2f) -> H2 { return H2(select(vec2f(-1.0), vec2f(1.0), q >= vec2f(
 
 fn element_sdf(pt: vec2f, i: i32, rounded: bool) -> H4 {
     let b = U_elements + i * U_element_stride;
-    let q = pt - F2(b);
+    let stretch = F2(b + 2);
+    if (stretch.x <= 0.0) { return shape_sdf(pt - F2(b), b, rounded); }
+    let shape = vec4f(shape_sdf((pt - F2(b)) / stretch, b, rounded));
+    let normal = shape.yz / stretch;
+    let size = length(normal);
+    if (size < 0.25) { return H4(shape); }
+    return H4(vec4f(shape.x, normal, size) / size);
+}
+
+fn shape_sdf(q: vec2f, b: i32, rounded: bool) -> H4 {
     let arg = F4(b + 4);
     let arg2 = F4(b + 8);
     let tr = F4(U_sdf_tr);

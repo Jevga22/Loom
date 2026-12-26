@@ -374,7 +374,7 @@ final class KeyboardFocusTests: XCTestCase {
         let ring = try XCTUnwrap(screen.focusRing).frame, control = screen.window(tabs).bounds(CGRect(origin: .zero, size: tabs.frame.size))
         XCTAssertEqual(ring, control.insetBy(dx: -3, dy: -3))
         XCTAssertEqual(press("tab", "space"), ["glass"])
-        XCTAssertNil(screen.pressingGlass)
+        XCTAssertNil(screen.glassPull)
         XCTAssertTrue(screen.painter.swells.isEmpty)
         let segment = CGPoint(x: control.midX, y: control.midY)
         screen.down(segment, button: 0, clicks: 1, modifiers: 0)

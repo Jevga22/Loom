@@ -45,8 +45,8 @@ public extension LoomView {
     @discardableResult
     func pressGlass(id: String, transform: LoomTransform3D?, motion: LoomGlassPressMotion) -> Bool {
         guard !id.isEmpty, let desktop = surface as? LoomDesktopGlassPressSurface,
-              let element = LoomExternalGlassPress.element(id: id, in: runtime.root, isCandidate: desktop.canPressGlass, hasHostedGlass: { _ in true }) else { return false }
-        return desktop.pressGlass(element, transform: transform, timing: motion.desktopTiming)
+              let element = LoomExternalGlassPress.element(id: id, in: runtime.root, isCandidate: desktop.canPressGlass, hasHostedGlass: { MetalGlassLook.isGlass($0.style.backdrop) }) else { return false }
+        return desktop.pressGlass(element, transform: transform, timing: motion.timing)
     }
 
     func setAccessibilityParent(_ parent: LoomHostView?) { accessibility.parent = parent }
@@ -203,7 +203,7 @@ public extension LoomView {
     public func pressOutsideGlass(_ element: Element, at point: CGPoint) {
         releaseOutsideGlass(animated: false)
         guard case .outside = LoomGlassTouchPlan.answer(to: element), let externalGlassPress else { return }
-        outsideGlassTouch = LoomOutsideGlassTouch(on: element, at: point, press: externalGlassPress)
+        outsideGlassTouch = LoomGlassPull(on: element, at: point, press: externalGlassPress)
     }
 
     public func dragOutsideGlass(to point: CGPoint) { outsideGlassTouch?.drag(to: point) }

@@ -79,8 +79,7 @@ public final class Painter {
         if hidden != wasHidden { rows.removeAll() }
     }
     func canPressGlass(_ element: Element, in root: Element) -> Bool {
-        guard !element.kind.isTransparent, element.kind != .segments, !element.frame.isEmpty,
-              GlassLook.isGlass(element.style.backdrop) else { return false }
+        guard !element.kind.isTransparent, element.kind != .segments, !element.frame.isEmpty else { return false }
         var current = element
         while true {
             guard !current.style.hidden, scrollPaths?.shift(of: current, look(current).scrollPath, on: .zero)?.opacity ?? Double(current.style.opacity) > 0,
@@ -1133,7 +1132,6 @@ public final class Painter {
         }
         let resting = c.place
         if let press = externalGlassPose(e, size: frame.size) { c.t = press.then(c.t) }
-        if !swells.isEmpty, let press = pressState(e) { c.t = Self.swell(press.scale, frame.size).then(c.t) }
         let bounds = CGRect(origin: .zero, size: frame.size)
         let area = c.t.area(bounds)
         if !drawsGone, !isBetweenFrames, animations.matches(e), swapSide?.old == nil {

@@ -63,9 +63,3 @@ extension LoomGlassPressGeometry {
                 y: (scaleY - 1) * (position.y - center.y) + offset.y)
     }
 }
-
-extension LoomGlassTouchPlan {
-    static func delta(from start: CGPoint, to point: CGPoint, tracking: Bool) -> CGPoint {
-        tracking ? CGPoint(x: point.x - start.x, y: point.y - start.y) : .zero
-    }
-}

@@ -38,11 +38,6 @@ extension Painter {
         abs(t.a - factor) < 1e-6 && abs(t.d - factor) < 1e-6 && abs(t.b) < 1e-6 && abs(t.c) < 1e-6
     }
 
-    static func swell(_ scale: Double, _ size: CGSize) -> Affine {
-        let w = Double(size.width) / 2, h = Double(size.height) / 2
-        return Affine.translation(-w, -h).then(.scale(scale, scale)).then(.translation(w, h))
-    }
-
     func glassLook(_ e: Element) -> GlassLook? {
         GlassLook.of(e, palette, keyWindow: glass.keyWindow(), pressed: swells[ObjectIdentifier(e)]?.press.pressed == true)
     }
@@ -61,7 +56,7 @@ extension Painter {
 
     static let glassFrame = 1.0 / 120
 
-    func answersWithGlass(_ e: Element) -> Bool { glass.enabled && LoomGlassTouchPlan.target(e) != nil }
+    func answersWithGlass(_ e: Element) -> Bool { !reducesMotion && LoomGlassTouchPlan.target(e) != nil }
 
     func member(_ e: Element, _ look: GlassLook, _ base: Affine, _ bounds: CGRect, factor: Double, corner: Double?,
                 frame: PathFrame? = nil, inheritedPress: Affine? = nil) -> GlassMember? {
@@ -72,11 +67,16 @@ extension Painter {
         let external = externalGlassPose(e, size: bounds.size)
         look.radius *= factor * (external?.magnitude ?? 1) * (inheritedPress?.magnitude ?? 1)
         let press = swells[ObjectIdentifier(e)].flatMap { _ in pressState(e) }
-        let pose = external.map { $0.then(base) } ?? base
-        var shown = press.map { Self.swell($0.scale, bounds.size).then(pose) } ?? pose
+        var shown = external.map { $0.then(base) } ?? base
         if let inheritedPress { shown = shown.then(inheritedPress) }
         let rect = shown.bounds(bounds)
         var made = GlassMember(element: e, rect: rect, look: look, press: press)
+        if external != nil || inheritedPress != nil, e !== tabs?.group {
+            let x = (external?.a ?? 1) * (inheritedPress?.a ?? 1), y = (external?.d ?? 1) * (inheritedPress?.d ?? 1), size = (x * y).squareRoot()
+            made.stretch = abs(x - y) < 1e-6 ? nil : CGSize(width: x / size, height: y / size)
+            made.origin = (inheritedPress.map { base.then($0) } ?? base).bounds(bounds).origin
+            made.growth = Double(min(rect.width, rect.height)) / (Double(min(bounds.width, bounds.height)) * factor)
+        }
         let data = e.style.pathData
         if !data.isEmpty {
             guard let shape = images.path(data), let path = GlassPath(shape.content, shape.node, into: rect, frame: frame) else { return nil }

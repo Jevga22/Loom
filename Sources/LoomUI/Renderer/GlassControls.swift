@@ -102,7 +102,7 @@ final class PressGlass {
 
     init(_ element: Element, at local: CGPoint, press: MetalGlassPress? = nil) {
         self.element = element
-        self.press = press ?? MetalGlassPress(width: Double(element.layerFrame.width), height: Double(element.layerFrame.height))
+        self.press = press ?? LoomGlassTouchPlan.glow(size: element.layerFrame.size)
         self.press.press(at: local, time: GlassClock.now())
     }
 

@@ -17,6 +17,13 @@ public struct MetalGlassLook: Equatable {
         (self.keyWindow, self.interacting, self.tint) = (keyWindow, interacting, tint)
     }
 
+    public static func shared(_ looks: [MetalGlassLook]) -> (look: MetalGlassLook, lit: [Int]?)? {
+        guard var look = looks.first else { return nil }
+        let lit = looks.indices.filter { looks[$0].interacting }
+        look.interacting = !lit.isEmpty
+        return (look, lit.isEmpty || lit.count == looks.count ? nil : lit)
+    }
+
     public static func isGlass(_ backdrop: Value) -> Bool {
         guard case let .record(fields) = backdrop, fields["material"]?.text == "glass" else { return false }
         return fields["look"]?.text != "baked" && fields["forceBlur"]?.isTruthy != true

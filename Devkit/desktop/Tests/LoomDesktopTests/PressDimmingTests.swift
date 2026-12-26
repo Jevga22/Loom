@@ -14,9 +14,11 @@ final class PressDimmingTests: XCTestCase {
         return screen
     }
 
-    private func pressed(_ modifiers: String) throws -> Double {
+    private func pressed(_ modifiers: String, reducesMotion: Bool = false) throws -> Double {
         let screen = try open("ZStack { Image(\"face\").frame(width: 100, height: 40) }.fillWidth().fillHeight()\(modifiers).onTap {}")
         var alphas: [Double] = []
+        LoomStandardLibrary.reduceMotionOverride = reducesMotion
+        defer { LoomStandardLibrary.reduceMotionOverride = nil }
         screen.draw { _, canvas, _ in
             alphas.append(canvas.alpha)
             return true
@@ -38,14 +40,16 @@ final class PressDimmingTests: XCTestCase {
         }
     }
 
-    func testInteractiveGlassDimsOnlyWhereItCannotSwell() throws {
+    func testInteractiveGlassDimsOnlyWhereItStaysStill() throws {
         let supported = GlassSetting.supported
         GlassSetting.supported = { true }
         defer { (GlassSetting.requested, GlassSetting.supported) = (nil, supported) }
-        for (backend, alpha) in [(GlassBackend.gpui, 1.0), (.flat, 0.6)] {
+        for backend in [GlassBackend.gpui, .flat] {
             GlassSetting.requested = backend
-            XCTAssertEqual(try pressed(".glass(radius: 12, interactive: true)"), alpha, accuracy: 0.001)
-            XCTAssertEqual(try pressed(".glass(radius: 12, interactive: true, look: \"baked\")"), alpha, accuracy: 0.001)
+            for (reducesMotion, alpha) in [(false, 1.0), (true, 0.6)] {
+                XCTAssertEqual(try pressed(".glass(radius: 12, interactive: true)", reducesMotion: reducesMotion), alpha, accuracy: 0.001)
+                XCTAssertEqual(try pressed(".glass(radius: 12, interactive: true, look: \"baked\")", reducesMotion: reducesMotion), alpha, accuracy: 0.001)
+            }
         }
     }
 
@@ -68,8 +72,8 @@ final class PressDimmingTests: XCTestCase {
             }
             presses.begin(e, at: 0, reducesMotion: false)
             XCTAssertEqual(presses.target != nil, expected.scales, modifiers)
-            let dimsWhereGlassCannotSwell = LoomGlassTouchPlan.target(e) != nil
-            XCTAssertEqual(PressScales.dims(e), expected.dims || dimsWhereGlassCannotSwell, modifiers)
+            let dimsWhereGlassStaysStill = LoomGlassTouchPlan.target(e) != nil
+            XCTAssertEqual(PressScales.dims(e), expected.dims || dimsWhereGlassStaysStill, modifiers)
         }
     }
 

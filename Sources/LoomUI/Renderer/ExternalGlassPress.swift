@@ -35,6 +35,7 @@ extension Painter {
     func setExternalGlassPress(_ element: Element, to target: LoomTransform3D, timing: LoomCurve?) {
         let key = ObjectIdentifier(element)
         let held = externalGlassPresses[key].flatMap { $0.element === element && $0.id == element.style.id ? $0 : nil }
+        let target = reducesMotion && element !== tabs?.group ? .identity : target
         let timing = reducesMotion ? nil : timing
         if let held, held.target == target, timing != nil { return }
         if held == nil, target.isIdentity { return }
