@@ -184,12 +184,11 @@ final class RadialTicker {
     private static var key = 0
     static let viewportMargin: CGFloat = 64
     private let registry = LoomRadialTickerRegistry<RadialProgressLayer>()
-    private(set) var clock: LoomFrameClock?
-    private weak var view: LoomFrameHost?
+    private weak var view: LoomView?
 
-    static func ticker(for view: LoomFrameHost) -> RadialTicker? { objc_getAssociatedObject(view, &key) as? RadialTicker }
+    static func ticker(for view: LoomView) -> RadialTicker? { objc_getAssociatedObject(view, &key) as? RadialTicker }
 
-    static func add(_ layer: RadialProgressLayer, view: LoomFrameHost) -> RadialTicker {
+    static func add(_ layer: RadialProgressLayer, view: LoomView) -> RadialTicker {
         let ticker: RadialTicker
         if let t = RadialTicker.ticker(for: view) {
             ticker = t
@@ -199,12 +198,7 @@ final class RadialTicker {
             objc_setAssociatedObject(view, &key, ticker, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
         ticker.registry.add(layer) {
-            if let loom = view as? LoomView {
-                return loom.loomFrames(maxFps: 0) { [weak ticker] _ in ticker?.tick() }
-            }
-            let clock = ticker.clock ?? LoomFrameClock(view: view)
-            ticker.clock = clock
-            return clock.add(maxFps: 0) { [weak ticker] _ in ticker?.tick() }
+            view.loomFrames(maxFps: 0) { [weak ticker] _ in ticker?.tick() }
         }
         return ticker
     }
@@ -214,12 +208,12 @@ final class RadialTicker {
     }
 
     private func tick() {
-        let loom = view as? LoomView
-        let viewport = loom?.visibleRect.insetBy(dx: -RadialTicker.viewportMargin, dy: -RadialTicker.viewportMargin)
+        let view = self.view
+        let viewport = view?.visibleRect.insetBy(dx: -RadialTicker.viewportMargin, dy: -RadialTicker.viewportMargin)
         registry.tick { layers in
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for l in layers where !l.waits(outside: viewport, of: loom?.layer) { l.tick() }
+            for l in layers where !l.waits(outside: viewport, of: view?.layer) { l.tick() }
             CATransaction.commit()
         }
     }
@@ -241,7 +235,6 @@ final class RadialProgressLayer: LoomLayer {
     var box = CGRect.zero
     private weak var ticker: RadialTicker?
     private weak var hostView: LoomView?
-    weak var clockView: LoomFrameHost?
     private var retryPending = false
     private(set) var ticks = 0
 
@@ -322,11 +315,8 @@ final class RadialProgressLayer: LoomLayer {
             model.set(state, animated: animated, at: time, reduceMotion: animated && RadialProgressLayer.reduceMotion())
         }
         horizon = model.horizon
-        let wraps = clockView == nil
-        if wraps {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         let frame = RadialProgressPresentationPolicy.layerFrame(diameter: p.diameter)
         if RadialProgressPresentationPolicy.needsLayerReset(frame: frame, currentBox: box, relayout: relayout) {
             box = frame
@@ -355,12 +345,12 @@ final class RadialProgressLayer: LoomLayer {
         applyRotation(frames, to: p.cutout ? cut : arc)
         let animating = horizon > time && !relayout
         if animating && animated && body.part != nil {
-            if wraps { CATransaction.commit() }
+            CATransaction.commit()
             startTicking()
             return
         }
         displayFrame(at: time)
-        if wraps { CATransaction.commit() }
+        CATransaction.commit()
         if horizon > time { startTicking() } else { stopTicking() }
     }
 
@@ -434,10 +424,6 @@ final class RadialProgressLayer: LoomLayer {
 
     func startTicking() {
         guard ticker == nil else { return }
-        if let view = clockView {
-            ticker = RadialTicker.add(self, view: (view as? LoomHost)?.appKitView?.window?.contentView ?? view)
-            return
-        }
         if let view = hostView, view.layer.map({ isInside($0) }) == true {
             ticker = RadialTicker.add(self, view: view)
             return
@@ -470,12 +456,6 @@ final class RadialProgressLayer: LoomLayer {
     func reviveRotation() {
         guard requests.isConfigured, let p = paint, spin.shown != nil else { return }
         applyRotation(model.frames(from: now()), to: p.cutout ? cut : arc)
-    }
-
-    func reattachClock() {
-        guard ticker != nil else { return }
-        stopTicking()
-        if horizon > now() { startTicking() } else { tick() }
     }
 
     func stopTicking() {
@@ -601,48 +581,4 @@ final class InfiniteProgressLayer: LoomLayer {
             shape.add(group, forKey: "progressIndefinite")
         }
     }
-}
-
-public final class LoomRadialProgressLayer: CALayer {
-    let ring = RadialProgressLayer()
-
-    public var images: ((String) -> CGImage?)? {
-        get { ring.images }
-        set { ring.images = newValue }
-    }
-
-    public weak var frameView: LoomFrameHost? {
-        get { ring.clockView }
-        set { ring.clockView = newValue }
-    }
-
-    public override init() {
-        super.init()
-        actions = RadialProgressLayer.noActions
-        ring.actions = RadialProgressLayer.noActions
-        masksToBounds = false
-        addSublayer(ring)
-    }
-
-    public override init(layer: Any) {
-        super.init(layer: layer)
-    }
-
-    public required init?(coder: NSCoder) { fatalError() }
-
-    public func update(_ props: LoomRadialProgressProps, animated: Bool) {
-        let diameter = bounds.width
-        let scale = max(1, contentsScale)
-        if ring.frame != bounds { ring.frame = bounds }
-        if ring.contentsScale != scale { ring.contentsScale = scale }
-        let paint = RadialPaint(diameter: diameter, scale: scale, imageScale: props.imageScale, background: props.background, foreground: props.foreground, lineWidth: props.lineWidth, twist: props.twist, clockwise: props.clockwise, cutout: props.cutout, cancelIcon: props.cancelIcon, iconOffset: props.iconOffset, badge: props.badge)
-        ring.apply(RadialState(props.kind, icon: props.icon, progress: props.progress, force: props.force), named: [props.kind, props.icon], paint: paint, animated: animated)
-    }
-
-    public func frameViewMovedToWindow() {
-        ring.reattachClock()
-        if frameView?.frameWindow != nil { ring.reviveRotation() }
-    }
-
-    public var isAnimating: Bool { ring.isTicking }
 }

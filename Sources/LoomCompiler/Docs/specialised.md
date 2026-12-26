@@ -20,9 +20,6 @@ Changes after the first state animate: arrow/cross morph 0.3 s, the arrow flowin
 resting pictures come from a shared bounded cache, and nothing runs at rest. `.background` fills the disc, `.color` strokes; `lineWidth:` (2), `twist:` (true), `clockwise:` (true), `cancelIcon:` (an image drawn instead of the cross), `iconOffset: [x, y]` (the glyph's offset from the centre), `animated:` (true;
 `false` sets the state without animation), `force:` (jump to the progress), `cutout: true` (blend mode `.clear`: glyph and ring are cut out of the disc), `badge: [x, y, w, h]` (an ellipse cleared from disc and ring). 40 pt unless `.frame` sets the size.
 
-Native hosts draw the same control without a `LoomView`: `LoomRadialProgressLayer` (LoomUI) is a plain `CALayer` that takes `LoomRadialProgressProps` (the attributes above, with resolved colours and the cancel icon as a `CGImage`) through `update(_:animated:)`.
-Set `frameView` to the hosting view and call `frameViewMovedToWindow()` from its `viewDidMoveToWindow`; transitions tick on one frame clock per window and join the caller's Core Animation transaction, and resting pictures share the element's raster cache.
-
 ### InfiniteProgress
 
 `InfiniteProgress(nil)` or `InfiniteProgress(0.4)`, `lineWidth:`, `inset:`

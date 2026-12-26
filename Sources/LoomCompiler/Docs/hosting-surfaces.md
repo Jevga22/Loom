@@ -48,12 +48,7 @@ Spoilers need no action: `loomView.concealsSpoiler(at:)` tells such a host wheth
 
 ### Connected text backgrounds and raster images
 
-Use `LoomSelectionShape.connectedPath(rects, inset: 1, outerRadius: 5, innerRadius: 3)` to outline wrapped text. Pass line rectangles in points. Positive inset expands each line. Empty rectangles separate paragraphs.
-Nearby overlapping rows share an edge, with separate radii for outer corners and inward steps. Convert the result to a document path with `LoomSelectionShape.svg`.
-
 For exact parity with a document span carrying `block: true`, pass its padded, overlapping lines in text order to `LoomSelectionShape.fillBlock(_:color:outerRadius:innerRadius:in:)`. It composites the fill once, even when translucent.
-
-For a bitmap consumer, `connectedImage(rects, color: ink, scale: 2, outerRadius: 5, innerRadius: 3)` returns an optional origin and image. Place the image at that origin. A positive `strokeWidth` outlines the path and reserves space for the stroke. Set `flipped: false` for bottom-up coordinates.
 
 `LoomRaster.image(in: frame, scale: scale) { context in … }` draws in the frame's original coordinates, y down by default, with transparent pixels and an optional RGB space. The engine checks its bitmap limits before allocating or calling the closure. Use it for trusted drawing outside a frame commit. For document content use `view.renderedImage(ofElement: id, scale: scale)`.
 
@@ -179,7 +174,6 @@ The view keeps the function, so capture the host weakly. Scrolls inside the docu
 - Drawn: backgrounds, rounded and per-corner borders, `Circle`, clips, `Path`, `Text` (one line of plain text, measured and drawn with the same text system as `LoomView`, so stacks place its neighbours without host-supplied sizes;
   `LoomContextInk.prepare(…, fonts:)` overrides theme fonts by style name, as `LoomTheme.nativeFonts` does) and `gradient` (linear by `angle` or `start`/`end`, and `radial`, with `stops`).
 - In context ink, a solid Circle or Rect with `.blend("destinationOut")` punches out earlier paint using its fill alpha. Use this on an isolated bitmap when the cut must cross overlapping fills.
-- `LoomView.artworkMask(source:placement:)` renders a named context-ink subtree at one pixel per point, independently of siblings and ancestor opacity. The second element supplies the resulting layer’s local frame including its offset, before transforms. Mirror its keyframes to animate the mask without redrawing it.
 - Pass a dictionary of decoded frames to `prepare(state:size:theme:images:)`. An `Image` or image mask can refer to a key for the current render without entering the shared icon cache. Reusing a name for another frame replaces it.
 - For intrinsic artwork, pass `CGFloat.infinity` on each unconstrained axis to `LoomContextInk.prepare`. Read `size` or call `renderedImage(scale:colorSpace:)` for a bounded bitmap. In context ink, `.lineLimit(1)` uses the whole-point single-line box, baseline and truncation of `TextSystem.prepareSingleLine` and honours `.textAlign`.
   `.smoothFonts()` preserves Retina font smoothing, including for colour glyphs.

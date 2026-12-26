@@ -713,15 +713,4 @@ extension LoomView {
         display.prepare(root: artwork, theme: theme, font: { [theme] in theme.font($0) })
         return display.image(in: bounds, scale: scale, space: LoomRasterSpace.sRGB)
     }
-
-    public func artworkMask(source: String, placement: String) -> CALayer? {
-        guard let guide = element(id: placement) else { return nil }
-        let frame = guide.frame.offsetBy(dx: guide.style.offsetX, dy: guide.style.offsetY)
-        guard frame.width > 0, frame.height > 0, frame.width.isFinite, frame.height.isFinite,
-              frame.midX.isFinite, frame.midY.isFinite, let image = artworkImage(source: source, scale: 1) else { return nil }
-        let mask = CALayer()
-        mask.contents = image
-        mask.frame = frame
-        return mask
-    }
 }

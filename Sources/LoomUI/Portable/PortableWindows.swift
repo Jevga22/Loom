@@ -204,27 +204,6 @@ public final class LoomFloatingPicture {
     deinit { view.removeFromSuperview() }
 }
 
-open class LoomPictureLayer: LoomLayerProvider {
-    public let layer = SimpleLayer()
-    public var onResize: ((CGSize) -> Void)?
-    public var nativeContent: LoomHostLayer { layer }
-    public init(_ onResize: ((CGSize) -> Void)? = nil) { self.onResize = onResize }
-
-    public func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
-        guard layer.bounds.size != size else { return }
-        layer.bounds.size = size
-        onResize?(size)
-    }
-
-    public func setImage(_ image: LoomPixelImage?, scale: CGFloat) { (layer.contents, layer.contentsScale) = (image, scale) }
-
-    public func fadeOut(duration: Double, animated: Bool) {
-        let shown = CGFloat(layer.shownOpacity)
-        layer.opacity = 0
-        if animated, shown != 0 { layer.animateAlpha(from: shown, to: 0, duration: duration) }
-    }
-}
-
 public extension LoomHostView {
     func trackHover(moved: ((CGPoint?) -> Void)? = nil, exited: @escaping () -> Void = {}) -> LoomEventMonitor {
         var inside = false

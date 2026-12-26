@@ -217,20 +217,6 @@ extension LoomCoreTextBackend.Label {
     }
 
     public var size: CGSize { storage.size() }
-    public var fontAndColorRuns: [(font: LoomFont, color: CGColor)]? {
-        var runs: [(font: LoomFont, color: CGColor)] = []
-        var plain = true
-        storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, _, stop in
-            guard attributes.keys.allSatisfy({ $0 == .font || $0 == .foregroundColor }),
-                  let font = LoomFont.attribute(attributes[.font]), let color = attributes[.foregroundColor] as? NSColor else {
-                plain = false
-                stop.pointee = true
-                return
-            }
-            runs.append((font, color.cgColor))
-        }
-        return plain ? runs : nil
-    }
 
     public func draw(at point: CGPoint) { storage.draw(at: point) }
     public func draw(in rect: CGRect) { storage.draw(in: rect) }

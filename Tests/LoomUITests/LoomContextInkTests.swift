@@ -6,21 +6,18 @@ import Metal
 import XCTest
 
 final class LoomContextInkTests: XCTestCase {
-    func testArtworkMaskUsesOnlyTheNamedSubtreeAndTheGuideFrame() throws {
+    func testArtworkImageUsesOnlyTheNamedSubtree() throws {
         let document = try LoomCompiler.compile("""
         ZStack(alignment: .topLeading) {
             Rect().fill("#00ff00").frame(width: 240, height: 140)
             ZStack(alignment: .topLeading) {
                 Rect().frame(width: 128, height: 128).gradient(type: "radial", colors: ["white", "white", "clear"], stops: [0, 0.78, 1])
                     .offset(x: 10, y: 5).id("disc")
-                ZStack {}.frame(width: 400, height: 400).offset(x: -80, y: -155).id("guide")
             }.frame(width: 240, height: 140).opacity(0)
         }.frame(width: 240, height: 140)
         """)
         let view = LoomView(document: document, theme: .light, frame: CGRect(x: 0, y: 0, width: 240, height: 140), trust: .app)
-        let mask = try XCTUnwrap(view.artworkMask(source: "disc", placement: "guide"))
-        XCTAssertEqual(mask.frame, CGRect(x: -80, y: -155, width: 400, height: 400))
-        let bitmap = NSBitmapImageRep(cgImage: mask.contents as! CGImage)
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(view.artworkImage(source: "disc", scale: 1)))
         XCTAssertEqual(bitmap.pixelsWide, 128)
         XCTAssertEqual(bitmap.colorAt(x: 64, y: 64)?.alphaComponent, 1)
         XCTAssertEqual(bitmap.colorAt(x: 1, y: 1)?.alphaComponent, 0)
@@ -28,7 +25,7 @@ final class LoomContextInkTests: XCTestCase {
         XCTAssertEqual(scaled.width, 256)
         XCTAssertNil(view.artworkImage(source: "disc", scale: 0))
         XCTAssertNil(view.artworkImage(source: "disc", scale: .infinity))
-        XCTAssertNil(view.artworkMask(source: "unknown", placement: "guide"))
+        XCTAssertNil(view.artworkImage(source: "unknown", scale: 1))
     }
 
     func testKernedArtworkUsesTheMeasuredWidth() throws {

@@ -44,40 +44,6 @@ extension LoomSelectionShape {
         context.restoreGState()
     }
 
-    public static func connectedPath(_ rects: [CGRect], inset: CGFloat = 0, outerRadius: CGFloat, innerRadius: CGFloat) -> CGPath {
-        let path = CGMutablePath()
-        guard inset.isFinite, outerRadius.isFinite, innerRadius.isFinite else { return path }
-        for block in rects.split(whereSeparator: { $0.isEmpty }) {
-            let lines = block.map { $0.insetBy(dx: -inset, dy: -inset) }.filter { !$0.isEmpty }
-            for group in groups(lines, minWidth: 0) {
-                append(outline(group), outerRadius: outerRadius, innerRadius: innerRadius, to: path)
-            }
-        }
-        return path
-    }
-
-    public static func connectedImage(_ rects: [CGRect], color: CGColor, scale: CGFloat, inset: CGFloat = 0,
-                                      outerRadius: CGFloat, innerRadius: CGFloat, strokeWidth: CGFloat = 0,
-                                      flipped: Bool = true) -> (origin: CGPoint, image: CGImage)? {
-        guard strokeWidth.isFinite, strokeWidth >= 0 else { return nil }
-        let path = connectedPath(rects, inset: inset, outerRadius: outerRadius, innerRadius: innerRadius)
-        guard !path.isEmpty else { return nil }
-        let frame = path.boundingBoxOfPath.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2)
-        let image = LoomRaster.image(in: frame, scale: scale, flipped: flipped) { context in
-            context.addPath(path)
-            if strokeWidth > 0 {
-                context.setLineJoin(.round)
-                context.setLineWidth(strokeWidth)
-                context.setStrokeColor(color)
-                context.strokePath()
-            } else {
-                context.setFillColor(color)
-                context.fillPath()
-            }
-        }
-        return image.map { (frame.origin, $0) }
-    }
-
     static func append(_ points: [CGPoint], outerRadius: CGFloat, innerRadius: CGFloat, to path: CGMutablePath) {
         for segment in LoomSelectionShapeModel.segments(points, outerRadius: outerRadius, innerRadius: innerRadius) {
             switch segment {

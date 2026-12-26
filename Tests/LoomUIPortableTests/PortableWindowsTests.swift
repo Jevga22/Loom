@@ -481,16 +481,6 @@ final class PortableWindowsTests: XCTestCase {
         XCTAssertEqual(seen, [.keyDown, .primaryDown])
     }
 
-    func testAPictureLayerReportsItsSizeOnce() throws {
-        var sizes: [CGSize] = []
-        let layer = LoomPictureLayer { sizes.append($0) }
-        let view = LoomView(document: try LoomCompiler.compile("Rect()"), context: LoomUIContext(theme: .light, localize: { $0 }), trust: .app), element = try XCTUnwrap(view.runtime.root)
-        for _ in 0 ..< 2 { layer.update(element, size: CGSize(width: 20, height: 10), scale: 2, space: LoomColorSpace(name: LoomColorSpace.sRGB)!, theme: .light) }
-        XCTAssertEqual(sizes, [CGSize(width: 20, height: 10)])
-        layer.fadeOut(duration: 1, animated: false)
-        XCTAssertEqual(layer.layer.opacity, 0)
-    }
-
     func testHoverReportsPointsInTheViewAndItsEnd() {
         let view = LoomHostView(frame: CGRect(x: 10, y: 10, width: 20, height: 20))
         window.root.addSubview(view)

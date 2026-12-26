@@ -188,20 +188,6 @@ final class CoreTextBackendTests: XCTestCase {
         XCTAssertNotEqual(font.italicized().fontName, bold.italicized().fontName)
     }
 
-    func testLabelFontAndColorRunsListPlainRunsAndRejectOtherAttributes() throws {
-        let font = NSFont.systemFont(ofSize: 13)
-        let bold = NSFont.boldSystemFont(ofSize: 13)
-        let text = NSMutableAttributedString(string: "abc", attributes: [.font: font, .foregroundColor: NSColor.red])
-        text.addAttribute(.font, value: bold, range: NSRange(location: 2, length: 1))
-        let runs = try XCTUnwrap(LoomCoreTextBackend.Label(input: text).fontAndColorRuns)
-        XCTAssertEqual(runs.map(\.font), [font, bold])
-        XCTAssertEqual(runs.map(\.color), [.red, .red])
-        XCTAssertEqual(LoomCoreTextBackend.Label.empty.fontAndColorRuns?.count, 0)
-        XCTAssertNil(LoomCoreTextBackend.Label("x", font: font).fontAndColorRuns)
-        text.addAttribute(.link, value: "https://telegram.org", range: NSRange(location: 0, length: 1))
-        XCTAssertNil(LoomCoreTextBackend.Label(input: text).fontAndColorRuns)
-    }
-
     func testLabelForegroundAtIndexReadsEachRunAndRejectsOutOfRange() {
         let text = NSMutableAttributedString(string: "ab", attributes: [.foregroundColor: NSColor.red])
         text.addAttribute(.foregroundColor, value: NSColor.blue, range: NSRange(location: 1, length: 1))

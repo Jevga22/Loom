@@ -5,16 +5,6 @@ import LoomUI
 import LoomBenchSupport
 
 let args = CommandLine.arguments
-if args.count >= 2, args[1] == "animation" {
-    do {
-        try animationBench(Array(args.dropFirst(2)))
-        exit(0)
-    } catch {
-        FileHandle.standardError.write(Data("\(error)\n".utf8))
-        exit(1)
-    }
-}
-
 if let reason = LoomBenchCounters.unavailableReason { FileHandle.standardError.write(Data("instruction counts read 0: \(reason)\n".utf8)) }
 
 struct Sample {
