@@ -179,11 +179,12 @@ final class SceneTests: XCTestCase {
     }
 
     func testTheTimeOfAShotOnlyMovesWithItsWaits() {
-        let ahead = Desktop.ahead
+        let (ahead, screen) = (Desktop.ahead, Desktop.screen)
         defer {
             Shot.end()
-            Desktop.ahead = ahead
+            (Desktop.ahead, Desktop.screen) = (ahead, screen)
         }
+        Desktop.screen = nil
         Shot.begin(drivesTimers: true)
         let start = Desktop.now(at: 4)
         XCTAssertEqual(Desktop.now(at: 9), start)
