@@ -43,14 +43,6 @@ extension Element {
         return false
     }
 
-    var needsScrollLayout: Bool {
-        if scrollsRows { return true }
-        for child in children where child.needsLayout || child.subtreeNeedsLayout {
-            if child.needsScrollLayout { return true }
-        }
-        return false
-    }
-
     func releaseHeldLayout() {
         layoutHeld = false
         var ancestor = parent

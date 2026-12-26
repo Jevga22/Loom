@@ -66,14 +66,7 @@ struct LoomScrollPin {
     }
 
     func survivor(excluding moved: Set<ObjectIdentifier>) -> (index: Int, y: CGFloat)? {
-        if rows.count == 1 || rows[0].list.isLazyGrid {
-            for index in rows.indices {
-                if let y = place(of: rows[index], excluding: moved) { return (index, y) }
-            }
-            return nil
-        }
-        let now = rows.map { place(of: $0, excluding: moved) }
-        return LoomListAnchor.stablePosition(count: now.count, at: { now[$0] }).flatMap { index in now[index].map { (index, $0) } }
+        LoomListAnchor.survivor(count: rows.count, inGrid: rows[0].list.isLazyGrid, excluding: moved, row: { rows[$0].row }, at: { place(of: rows[$0]) })
     }
 
     func target(keeping index: Int, at y: CGFloat) -> CGFloat {
@@ -82,8 +75,8 @@ struct LoomScrollPin {
         return overscrolled ? target : min(max(0, target), scroll.maxScrollOffset)
     }
 
-    private func place(of pin: (row: Element, list: Element, y: CGFloat), excluding moved: Set<ObjectIdentifier>) -> CGFloat? {
-        guard !moved.contains(ObjectIdentifier(pin.row)), pin.row.parent === pin.list,
+    private func place(of pin: (row: Element, list: Element, y: CGFloat)) -> CGFloat? {
+        guard pin.row.parent === pin.list,
               let index = pin.row.locals.last?.asInt, index >= 0, index < pin.list.rowOffsets.count,
               pin.list.lazyRows?[index] === pin.row, let (scroll, top) = pin.list.verticalListPlace, scroll === self.scroll else { return nil }
         return top + pin.list.rowOffsets[index]

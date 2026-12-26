@@ -177,39 +177,8 @@ final class ContractAndRecordingPortableTests: XCTestCase {
         XCTAssertTrue(report.summary(top: 5, unavailableReason: "macOS only", countUnit: "elements").contains("12 elements (7 flat)"))
     }
 
-    private final class JournalStubScreen: LoomTestScreen {
-        let test: LoomTestState
-        let session: LoomLayoutSession
-        var runtime: LoomRuntime { session.runtime }
+    private final class JournalStubScreen: StubTestScreen {
         var resizedWidths: [Double] = []
-
-        init(_ document: Document, scenario: LoomScenario, diagnostics: LoomDiagnostics? = nil, profiler: LoomProfiler? = nil) throws {
-            test = try LoomTestState(scenario, for: document, registry: .standard, recordCalls: false)
-            if let diagnostics {
-                session = diagnostics.withRecording {
-                    LoomLayoutSession(document: document, measurer: Measurer(), libraries: .standard, trust: .app)
-                }
-            } else {
-                session = LoomLayoutSession(document: document, measurer: Measurer(), libraries: .standard, trust: .app)
-            }
-            session.runtime.profiler = profiler
-            update()
-        }
-
-        func update() { _ = session.layout(in: CGSize(width: 200, height: 100)) }
-        func settle() { update() }
-        func pinShift(_ element: Element) -> CGFloat { 0 }
-        func isVisible(_ element: Element) -> Bool { true }
-        func hiddenReason(_ element: Element) -> String? { nil }
-        func tapProblem(_ element: Element) -> String? { nil }
-        func tap(_ element: Element, at local: CGPoint?) -> Bool { false }
-        func enter(_ text: String, into element: Element) -> Bool { false }
-        func openMenu(of element: Element, at local: CGPoint?) -> Bool { false }
-        func focus(on element: Element) {}
-        func press(_ key: String) -> Bool { false }
-        func scroll(_ element: Element, by distance: Double) {}
-        func select(_ index: Int, in element: Element) -> Bool { false }
-        func move(_ element: Element, to index: Int) -> String? { nil }
     }
 
     func testSharedContractsValidationJournalRecordingAndPreviewAssembly() throws {

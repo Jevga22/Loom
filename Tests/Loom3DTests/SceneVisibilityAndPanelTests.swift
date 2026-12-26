@@ -19,6 +19,19 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
         return v
     }
 
+    private func shown(_ source: String) throws -> (view: LoomView, window: NSWindow, plugin: LoomScenePlugin) {
+        let view = LoomView(document: try LoomCompiler.compile(source), frame: NSRect(x: 0, y: 0, width: 400, height: 300), trust: .app)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        addTeardownBlock { window.close() }
+        view.startSources()
+        view.updateNow()
+        let plugin = try XCTUnwrap(view.plugin(LoomScenePlugin.self))
+        plugin.render(dt: 0)
+        return (view, window, plugin)
+    }
+
     func panelNode(_ p: LoomScenePlugin, _ text: String) -> Node3D? {
         p.scene.panels.first { n in
             var found = false
@@ -28,7 +41,7 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
     }
 
     func testClicksOnOverlaysAboveASceneReachTheOverlay() throws {
-        let doc = try LoomCompiler.compile("""
+        let (view, window, p) = try shown("""
         state taps = 0
         state presses = 0
         state hudTaps = 0
@@ -42,15 +55,6 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
             Text("label").frame(width: 80, height: 30).offset(x: 200, y: 20)
         }.frame(width: 400, height: 300)
         """)
-        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 400, height: 300), trust: .app)
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        defer { window.close() }
-        view.startSources()
-        view.updateNow()
-        let p = try XCTUnwrap(view.plugin(LoomScenePlugin.self))
-        p.render(dt: 0)
         func click(_ point: CGPoint) {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
@@ -72,7 +76,7 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
     }
 
     func testTap3DFiresOnReleaseAndADragScrollsWithoutTapping() throws {
-        let doc = try LoomCompiler.compile("""
+        let (view, window, p) = try shown("""
         state taps = 0
         state drags = 0
         state ends = 0
@@ -82,15 +86,6 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
         }.onDrag { drags += 1
             if ended { ends += 1 } }.frame(width: 400, height: 300)
         """)
-        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 400, height: 300), trust: .app)
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        defer { window.close() }
-        view.startSources()
-        view.updateNow()
-        let p = try XCTUnwrap(view.plugin(LoomScenePlugin.self))
-        p.render(dt: 0)
         func send(_ type: NSEvent.EventType, _ point: CGPoint, flags: NSEvent.ModifierFlags = []) {
             let event = NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
             switch type {
@@ -134,7 +129,7 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
     }
 
     func testHoverHoldsDuringADragAndWhilePaused() throws {
-        let doc = try LoomCompiler.compile("""
+        let (view, window, p) = try shown("""
         state seen = ""
         state camX = 0.0
         state paused = false
@@ -145,15 +140,6 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
             Mesh(.box).size([2, 1, 2]).position([2, 0.5, 0]).id("b")
         }.hoverPaused(paused).onDrag { camX = 0 - dx / 50 }.frame(width: 400, height: 300)
         """)
-        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 400, height: 300), trust: .app)
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        defer { window.close() }
-        view.startSources()
-        view.updateNow()
-        let p = try XCTUnwrap(view.plugin(LoomScenePlugin.self))
-        p.render(dt: 0)
         func settle() {
             view.updateNow()
             p.render(dt: 0)
@@ -227,7 +213,7 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
     }
 
     func testOnlyInteractivePanelContentBlocksScenePointerEvents() throws {
-        let doc = try LoomCompiler.compile("""
+        let (view, window, p) = try shown("""
         state seen = ""
         state taps = ""
         state pressed = 0
@@ -243,15 +229,6 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
             Panel3D(.layers, width: 1.6, depth: .front) { Button("Pass") { pressed += 10 }.padding(6) }.position([2.5, 1.2, 0]).rotation([-90, 0, 0]).hoverable(false)
         }.frame(width: 400, height: 300)
         """)
-        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 400, height: 300), trust: .app)
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        defer { window.close() }
-        view.startSources()
-        view.updateNow()
-        let p = try XCTUnwrap(view.plugin(LoomScenePlugin.self))
-        p.render(dt: 0)
         view.updateNow()
         func send(_ type: NSEvent.EventType, _ point: CGPoint) {
             let event = NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: type == .mouseMoved ? 0 : 1, pressure: 1)!
@@ -287,7 +264,7 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
     }
 
     func testHover3DRunsOnlyWhenTheHoveredNodeChanges() throws {
-        let doc = try LoomCompiler.compile("""
+        let (view, window, p) = try shown("""
         state seen = ""
         on hover3d(id, x, y, z) { seen = seen + "[" + id + "]" }
         ZStack(alignment: .topLeading) {
@@ -300,15 +277,6 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
             Button("Menu") { }.frame(width: 120, height: 60).offset(x: 10, y: 230)
         }.frame(width: 400, height: 300)
         """)
-        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 400, height: 300), trust: .app)
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        defer { window.close() }
-        view.startSources()
-        view.updateNow()
-        let p = try XCTUnwrap(view.plugin(LoomScenePlugin.self))
-        p.render(dt: 0)
         func screen(_ x: Float, _ z: Float) -> CGPoint {
             let c = p.viewProj * F4(x, 0.5, z, 1)
             return CGPoint(x: CGFloat((c.x / c.w + 1) / 2) * 400, y: CGFloat((1 - c.y / c.w) / 2) * 300)

@@ -128,37 +128,37 @@ final class AssetProcessorTests: XCTestCase {
         guard case let .value(payload)? = reply(input, operation).output else { throw LoomAssetValuePayload.Failure.malformed }
         return try LoomAssetValuePayload.decode(payload, limits: XCTUnwrap(operation.valueLimits))
     }
-
-    private func zip(_ entries: [ZipEntry]) -> Data {
-        var bodies = Data()
-        var directory = Data()
-        for entry in entries {
-            let name = Data(entry.name.utf8)
-            let shared = fields([(entry.method, 2), (0, 4), (entry.checksum, 4), (entry.body.count, 4), (entry.size, 4), (name.count, 2)])
-            directory.append(fields([(0x02014b50, 4), (20, 2), (20, 2), (0, 2)]))
-            directory.append(shared)
-            directory.append(fields([(0, 8), (entry.mode << 16, 4), (bodies.count, 4)]))
-            directory.append(name)
-            bodies.append(fields([(0x04034b50, 4), (20, 2), (0, 2)]))
-            bodies.append(shared)
-            bodies.append(fields([(0, 2)]))
-            bodies.append(name)
-            bodies.append(entry.body)
-        }
-        let end = fields([(0x06054b50, 4), (0, 4), (entries.count, 2), (entries.count, 2), (directory.count, 4), (bodies.count, 4), (0, 2)])
-        return bodies + directory + end
-    }
-
-    private func fields(_ values: [(value: Int, bytes: Int)]) -> Data {
-        var data = Data()
-        for field in values {
-            for index in 0..<field.bytes { data.append(UInt8(truncatingIfNeeded: field.value >> (index * 8))) }
-        }
-        return data
-    }
 }
 
-private struct ZipEntry {
+func zip(_ entries: [ZipEntry]) -> Data {
+    var bodies = Data()
+    var directory = Data()
+    for entry in entries {
+        let name = Data(entry.name.utf8)
+        let shared = fields([(entry.method, 2), (0, 4), (entry.checksum, 4), (entry.body.count, 4), (entry.size, 4), (name.count, 2)])
+        directory.append(fields([(0x02014b50, 4), (20, 2), (20, 2), (0, 2)]))
+        directory.append(shared)
+        directory.append(fields([(0, 8), (entry.mode << 16, 4), (bodies.count, 4)]))
+        directory.append(name)
+        bodies.append(fields([(0x04034b50, 4), (20, 2), (0, 2)]))
+        bodies.append(shared)
+        bodies.append(fields([(0, 2)]))
+        bodies.append(name)
+        bodies.append(entry.body)
+    }
+    let end = fields([(0x06054b50, 4), (0, 4), (entries.count, 2), (entries.count, 2), (directory.count, 4), (bodies.count, 4), (0, 2)])
+    return bodies + directory + end
+}
+
+private func fields(_ values: [(value: Int, bytes: Int)]) -> Data {
+    var data = Data()
+    for field in values {
+        for index in 0..<field.bytes { data.append(UInt8(truncatingIfNeeded: field.value >> (index * 8))) }
+    }
+    return data
+}
+
+struct ZipEntry {
     var name: String
     var body: Data
     var method = 0

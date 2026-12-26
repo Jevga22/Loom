@@ -1057,6 +1057,23 @@ final class LayoutSessionTests: XCTestCase {
         }
     }
 
+    func testTheNextRowsStayInPlaceWhenAListOperationMovesTheTopVisibleOnes() throws {
+        for container in ["ScrollView", "ScrollView(anchor: .bottom)"] {
+            for (count, target) in [(1, 0), (2, 0), (1, 1_999), (2, 1_999)] {
+                let (session, scroll) = try scrolledChat(container, Self.messages(2_000))
+                let before = visibleRows(scroll).sorted { $0.value.minY < $1.value.minY }
+                XCTAssertGreaterThan(before.count, count)
+                let moves = try before.prefix(count).map { LoomListOp.move(key: .int(try XCTUnwrap(Int($0.key))), to: target) }
+                XCTAssertTrue(session.runtime.applyListOps("messages", moves))
+                _ = session.layout(in: Self.chatSize)
+                let after = visibleRows(scroll)
+                for (id, frame) in before.dropFirst(count) {
+                    XCTAssertEqual(try XCTUnwrap(after[id]).minY, frame.minY, accuracy: 0.01, "\(container), \(count) to \(target), row \(id)")
+                }
+            }
+        }
+    }
+
     func testVisibleRowsStayInPlaceWhenAnEarlierListInTheScrollGrows() throws {
         let source = """
         state pinned = []

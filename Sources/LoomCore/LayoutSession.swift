@@ -156,7 +156,7 @@ public final class LoomLayoutSession {
         let before = engine.leftPlaces == nil ? [] : placedGroups
         engine.layout(runtime.root, in: viewport)
         let rowsChanged = engine.rowsResized || result.changesChildren
-        let anchors = stableAnchors(among: visible, in: viewport).filter { restore($0, in: viewport, keepsNewOffset: true) }
+        let anchors = stableAnchors(among: visible, excluding: result.movedRows, in: viewport).filter { restore($0, in: viewport, keepsNewOffset: true) }
         if visibleRowsOnly {
             settleVisibleRows(in: viewport, holding: anchors, except: kept)
             for rows in runtime.lazyForEaches { rows.renderedRange = rows.isConcealed ? 0..<0 : RowWindow(rows, in: viewport)?.shownRows ?? 0..<0 }
@@ -581,12 +581,11 @@ public final class LoomLayoutSession {
         return visible
     }
 
-    private static func stableRow(among rows: [PlacedRow], at position: (Int) -> CGFloat?) -> Int? {
-        if rows.first?.rows.isLazyGrid == true { return rows.indices.first { position($0) != nil } }
-        return LoomListAnchor.stablePosition(count: rows.count, at: position)
+    private static func stableRow(among rows: [PlacedRow], excluding moved: Set<ObjectIdentifier>, at position: (Int) -> CGFloat?) -> Int? {
+        LoomListAnchor.survivor(count: rows.count, inGrid: rows.first?.rows.isLazyGrid == true, excluding: moved, row: { rows[$0].row }, at: position)?.index
     }
 
-    private func stableAnchors(among visible: [VisibleRows], in viewport: CGSize) -> [RowAnchor] {
+    private func stableAnchors(among visible: [VisibleRows], excluding moved: Set<ObjectIdentifier>, in viewport: CGSize) -> [RowAnchor] {
         guard !visible.isEmpty else { return [] }
         if visible.count == 1, let firstRows = visible[0].rows.first?.rows,
            visible[0].rows.allSatisfy({ $0.rows === firstRows }) {
@@ -596,7 +595,7 @@ public final class LoomLayoutSession {
                 guard let index = firstRows.index(ofRealizedRow: placed.row) else { return nil }
                 return (index, window.position(of: index) + placed.translation)
             }
-            guard let stable = Self.stableRow(among: visible[0].rows, at: { survivingRow($0)?.position }),
+            guard let stable = Self.stableRow(among: visible[0].rows, excluding: moved, at: { survivingRow($0)?.position }),
                   let row = survivingRow(stable) else { return [] }
             let placed = visible[0].rows[stable]
             return [RowAnchor(rows: placed.rows, scroll: visible[0].scroll, element: placed.row, row: row.index, distance: 0, position: placed.position, offset: visible[0].offset)]
@@ -616,7 +615,7 @@ public final class LoomLayoutSession {
                       let index = placed.rows.index(ofRealizedRow: placed.row) else { return nil }
                 return (index, window.position(of: index) + placed.translation)
             }
-            guard let stable = Self.stableRow(among: visible.rows, at: { survivingRow($0)?.position }),
+            guard let stable = Self.stableRow(among: visible.rows, excluding: moved, at: { survivingRow($0)?.position }),
                   let row = survivingRow(stable) else { return nil }
             let placed = visible.rows[stable]
             return RowAnchor(rows: placed.rows, scroll: visible.scroll, element: placed.row, row: row.index, distance: 0, position: placed.position, offset: visible.offset)

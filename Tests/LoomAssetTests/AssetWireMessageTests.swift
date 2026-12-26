@@ -9,7 +9,7 @@ final class AssetWireMessageTests: XCTestCase {
     private typealias Operation = LoomAssetServiceInterface.Operation
     private typealias Status = LoomAssetServiceInterface.Status
 
-    private let manifest = WireZipEntry("plugin.json", Data(#"{"format":1}"#.utf8))
+    private let manifest = ZipEntry("plugin.json", Data(#"{"format":1}"#.utf8))
     private let escapingPaths = [
         "../plugin.json", "documents/../../plugin.json", "/plugin.json", "./plugin.json",
         "documents/" + "/main.loom", "documents/", "..\\plugin.json", "documents\\main.loom",
@@ -176,7 +176,7 @@ final class AssetWireMessageTests: XCTestCase {
         }
         let document = Data(#"Text("Hello")"#.utf8)
         let expectedFiles = ["plugin.json": manifest.body, "documents/main.loom": document]
-        let archive = zip([manifest, WireZipEntry("documents/main.loom", document)])
+        let archive = zip([manifest, ZipEntry("documents/main.loom", document)])
         let installed = try PropertyListSerialization.data(fromPropertyList: ["files": expectedFiles], format: .binary, options: 0)
         let widgetJSON = Data(#"{"count":2,"open":true,"rows":["a",null]}"#.utf8)
         let localizationPlist = try PropertyListSerialization.data(fromPropertyList: ["greeting": "Hello"], format: .xml, options: 0)
@@ -224,7 +224,7 @@ final class AssetWireMessageTests: XCTestCase {
             }
 
             for path in self.escapingPaths {
-                let badZip = self.zip([self.manifest, WireZipEntry(path, Data([1]))])
+                let badZip = zip([self.manifest, ZipEntry(path, Data([1]))])
                 XCTAssertThrowsError(try client.files(badZip, operation: .archive), path) {
                     XCTAssertEqual($0 as? LoomAssetClient.Failure, .malformed)
                 }
@@ -235,38 +235,38 @@ final class AssetWireMessageTests: XCTestCase {
             }
 
             for duplicateZip in [
-                self.zip([self.manifest, self.manifest]),
-                self.zip([self.manifest, WireZipEntry("Plugin.json", Data([1]))])
+                zip([self.manifest, self.manifest]),
+                zip([self.manifest, ZipEntry("Plugin.json", Data([1]))])
             ] {
                 XCTAssertThrowsError(try client.files(duplicateZip, operation: .archive)) {
                     XCTAssertEqual($0 as? LoomAssetClient.Failure, .malformed)
                 }
             }
 
-            var symlink = WireZipEntry("assets/link", Data("../../outside".utf8))
+            var symlink = ZipEntry("assets/link", Data("../../outside".utf8))
             symlink.mode = 0xa1ff
-            XCTAssertThrowsError(try client.files(self.zip([self.manifest, symlink]), operation: .archive)) {
+            XCTAssertThrowsError(try client.files(zip([self.manifest, symlink]), operation: .archive)) {
                 XCTAssertEqual($0 as? LoomAssetClient.Failure, .malformed)
             }
 
-            let nineMiB = WireZipEntry.zeros("assets/a.bin", repeats: 36_577)
+            let nineMiB = ZipEntry.zeros("assets/a.bin", repeats: 36_577)
             var secondNineMiB = nineMiB
             secondNineMiB.name = "assets/b.bin"
             var understated = nineMiB
             understated.size = 1024
             for excessive in [
-                self.zip([self.manifest, nineMiB, secondNineMiB]),
-                self.zip([self.manifest, understated]),
-                self.zip([self.manifest, WireZipEntry("documents/main.loom", Data(count: (128 << 10) + 1))]),
-                self.zip([self.manifest, WireZipEntry("signature.json", Data(count: (32 << 10) + 1))]),
-                self.zip((0 ..< 129).map { WireZipEntry("assets/\($0)", Data()) })
+                zip([self.manifest, nineMiB, secondNineMiB]),
+                zip([self.manifest, understated]),
+                zip([self.manifest, ZipEntry("documents/main.loom", Data(count: (128 << 10) + 1))]),
+                zip([self.manifest, ZipEntry("signature.json", Data(count: (32 << 10) + 1))]),
+                zip((0 ..< 129).map { ZipEntry("assets/\($0)", Data()) })
             ] {
                 XCTAssertThrowsError(try client.files(excessive, operation: .archive)) {
                     XCTAssertEqual($0 as? LoomAssetClient.Failure, .malformed)
                 }
             }
 
-            XCTAssertEqual(try client.files(self.zip([self.manifest]), operation: .archive),
+            XCTAssertEqual(try client.files(zip([self.manifest]), operation: .archive),
                            ["plugin.json": self.manifest.body])
         }
 
@@ -295,7 +295,7 @@ final class AssetWireMessageTests: XCTestCase {
 
     func testTheSynchronousAnswerMatchesTheQueuedOne() throws {
         let processor = LoomAssetProcessor { XCTFail("Watchdog fired") }
-        let archive = zip([manifest, WireZipEntry("documents/main.loom", Data("Text(\"Hello\")".utf8))])
+        let archive = zip([manifest, ZipEntry("documents/main.loom", Data("Text(\"Hello\")".utf8))])
         let requests: [(Data, Operation)] = [(archive, .archive), (archive.dropLast(), .archive), (Data("{}".utf8), .widgetState),
                                              (Data("[1]".utf8), .widgetState), (Data("{".utf8), .json), (Data("LST1".utf8), .storeBlob)]
         for (index, request) in requests.enumerated() {
@@ -354,7 +354,7 @@ final class AssetWireMessageTests: XCTestCase {
     }
 
     func testArchiveNamesWithAByteOrderMarkAreRejected() throws {
-        XCTAssertThrowsError(try LoomAssetArchiveParser.files(zip([WireZipEntry("\u{feff}plugin.json", manifest.body)])))
+        XCTAssertThrowsError(try LoomAssetArchiveParser.files(zip([ZipEntry("\u{feff}plugin.json", manifest.body)])))
         let name = "\u{feff}plugin.json"
         var reply = Data()
         LoomWireBytes.append(UInt32(0x3141_4d4c), to: &reply)
@@ -453,34 +453,6 @@ final class AssetWireMessageTests: XCTestCase {
             }
         }
     }
-
-    private func zip(_ entries: [WireZipEntry]) -> Data {
-        var bodies = Data()
-        var directory = Data()
-        for entry in entries {
-            let name = Data(entry.name.utf8)
-            let shared = fields([(entry.method, 2), (0, 4), (entry.checksum, 4), (entry.body.count, 4), (entry.size, 4), (name.count, 2)])
-            directory.append(fields([(0x02014b50, 4), (20, 2), (20, 2), (0, 2)]))
-            directory.append(shared)
-            directory.append(fields([(0, 8), (entry.mode << 16, 4), (bodies.count, 4)]))
-            directory.append(name)
-            bodies.append(fields([(0x04034b50, 4), (20, 2), (0, 2)]))
-            bodies.append(shared)
-            bodies.append(fields([(0, 2)]))
-            bodies.append(name)
-            bodies.append(entry.body)
-        }
-        let end = fields([(0x06054b50, 4), (0, 4), (entries.count, 2), (entries.count, 2), (directory.count, 4), (bodies.count, 4), (0, 2)])
-        return bodies + directory + end
-    }
-
-    private func fields(_ values: [(value: Int, bytes: Int)]) -> Data {
-        var data = Data()
-        for field in values {
-            for index in 0 ..< field.bytes { data.append(UInt8(truncatingIfNeeded: field.value >> (index * 8))) }
-        }
-        return data
-    }
 }
 
 private final class ScriptedWireTransport: LoomAssetWireTransport {
@@ -504,57 +476,5 @@ private final class ScriptedWireTransport: LoomAssetWireTransport {
         lock.lock()
         invalidations += 1
         lock.unlock()
-    }
-}
-
-private struct WireZipEntry {
-    var name: String
-    var body: Data
-    var method = 0
-    var size: Int
-    var checksum: Int
-    var mode = 0x81a4
-
-    init(_ name: String, _ body: Data) {
-        self.name = name
-        self.body = body
-        size = body.count
-        checksum = Self.checksum([UInt8](body))
-    }
-
-    static func zeros(_ name: String, repeats: Int) -> WireZipEntry {
-        var packed: [UInt8] = []
-        var pending = 0
-        var width = 0
-        func write(_ bits: String) {
-            for bit in bits.utf8 {
-                pending |= Int(bit - 48) << width
-                width += 1
-                if width == 8 {
-                    packed.append(UInt8(pending))
-                    pending = 0
-                    width = 0
-                }
-            }
-        }
-        let finalFixedBlock = "110", zeroLiteral = "00110000", repeat258 = "1100010100000", endOfBlock = "0000000"
-        write(finalFixedBlock + zeroLiteral)
-        for _ in 0 ..< repeats { write(repeat258) }
-        write(endOfBlock + "0000000")
-        var entry = WireZipEntry(name, Data(packed))
-        entry.method = 8
-        entry.size = 1 + repeats * 258
-        entry.checksum = checksum([UInt8](repeating: 0, count: entry.size))
-        return entry
-    }
-
-    private static func checksum(_ bytes: [UInt8]) -> Int {
-        var crc: UInt32 = 0xffff_ffff
-        for byte in bytes { crc = table[Int(UInt8(truncatingIfNeeded: crc) ^ byte)] ^ (crc >> 8) }
-        return Int(~crc)
-    }
-
-    private static let table = (0 ..< 256).map { index -> UInt32 in
-        (0 ..< 8).reduce(UInt32(index)) { crc, _ in crc & 1 == 1 ? 0xedb8_8320 ^ (crc >> 1) : crc >> 1 }
     }
 }

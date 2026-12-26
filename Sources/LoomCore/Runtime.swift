@@ -985,11 +985,6 @@ public final class Element {
         touched = true
     }
 
-    func resetForReuse() {
-        resetSingleForReuse()
-        for child in children { child.resetForReuse() }
-    }
-
     public func invalidateLayout() {
         var p: Element? = self
         needsLayout = true
@@ -1253,6 +1248,7 @@ public struct UpdateResult {
     public var animationCurve: LoomCurve?
     package var lazyRowMoves: [LoomLazyRowMove] = []
     package var changesChildren = false
+    package var movedRows: Set<ObjectIdentifier> { Set(lazyRowMoves.compactMap { $0.row.map(ObjectIdentifier.init) }) }
 }
 
 public final class LoomGeometryTarget {

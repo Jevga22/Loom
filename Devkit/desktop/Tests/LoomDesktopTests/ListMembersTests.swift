@@ -24,12 +24,16 @@ final class ListMembersTests: XCTestCase {
     } } }.frame(height: 100).background("#ffffff")
     """
 
+    private var drew = false
+
     override func setUp() {
         super.setUp()
+        (drew, Desktop.drawsFrames) = (Desktop.drawsFrames, true)
         DesktopStage.install()
     }
 
     override func tearDown() {
+        Desktop.drawsFrames = drew
         LoomView.makeSurface = nil
         LoomHostMotion.now = { LoomHostClock.now }
         LoomHostMotion.onNeedsFrame = nil
@@ -104,6 +108,32 @@ final class ListMembersTests: XCTestCase {
                 XCTAssertEqual(middle[0], 0, "\(middle)")
             }
             XCTAssertEqual(color(try shown(10, 11.5), 50, 30), [0, 255, 0], "\(fades)")
+        }
+    }
+
+    func testAScrolledListKeepsItsPlaceWhenItsRowsMoveToTheTop() throws {
+        for (moved, offset, ids) in [([10], 205, [9, 11, 12, 13, 14]), ([40], 225, [10, 11, 12, 13, 14]), ([10, 12], 225, [9, 11, 13, 14, 15])] as [([Int], CGFloat, [Int])] {
+            let view = try view("""
+            state rows = range(0, 60)
+            ScrollView { List(spacing: 0) { for row in rows key row {
+                Rect().fill(row % 3 == 0 ? "#ff0000" : row % 3 == 1 ? "#00ff00" : "#0000ff").frame(width: 100, height: 20)
+            } } }.frame(height: 100).background("#ffffff")
+            """)
+            func shown(at time: Double) throws -> [[Int]] {
+                let picture = try picture(view, at: time)
+                return [5, 25, 45, 65, 85].map { color(picture, 50, $0) }
+            }
+            func colors(_ ids: [Int]) -> [[Int]] { ids.map { id in (0..<3).map { $0 == id % 3 ? 255 : 0 } } }
+            _ = try picture(view, at: 1)
+            XCTAssertTrue(try XCTUnwrap(view.surface as? Screen).scroll(CGPoint(x: 50, y: 50), dx: 0, dy: -205, precise: true))
+            view.updateNow()
+            let scroll = try XCTUnwrap(view.firstScroll())
+            XCTAssertEqual(scroll.scrollOffset.y, 205)
+            XCTAssertEqual(try shown(at: 2), colors(Array(10...14)))
+            XCTAssertTrue(view.runtime.applyListOps("rows", moved.map { .move(key: .int($0), to: 0) }))
+            view.updateNow()
+            XCTAssertEqual(scroll.scrollOffset.y, offset, "\(moved)")
+            XCTAssertEqual(try shown(at: 3), colors(ids), "\(moved)")
         }
     }
 
