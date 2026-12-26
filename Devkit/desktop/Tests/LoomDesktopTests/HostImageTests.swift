@@ -123,6 +123,20 @@ final class HostImageTests: XCTestCase {
         XCTAssertTrue(restored.rgb(24, 30) == (220, 30, 20))
     }
 
+    func testAThemePictureMadeForASmallScaleKeepsItsSize() throws {
+        let window = LoomViewWindow(size: size)
+        try DesktopStage(window, title: "Small scale").show()
+        let red = try solid([20, 30, 220, 255])
+        var theme = LoomTheme.light
+        theme.imageScale = 0.75
+        theme.images = { $0 == "portrait" ? red : nil }
+        let view = try show(theme, nil, in: window)
+        let picture = try capture()
+        check(view, width: 64, height: 32, expression: 64)
+        XCTAssertTrue(picture.rgb(90, 20) == (220, 30, 20))
+        XCTAssertTrue(picture.rgb(90, 12) == (255, 255, 255))
+    }
+
     func testAMaskTakesThePictureOfTheThemeAlsoWhenTheSourceClaimsItsName() throws {
         let window = LoomViewWindow(size: size)
         try DesktopStage(window, title: "Mask").show()

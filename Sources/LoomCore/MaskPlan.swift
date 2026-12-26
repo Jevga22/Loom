@@ -16,6 +16,15 @@ public struct LoomPathOutlineSpec: Equatable {
     }
 }
 
+public extension Value {
+    var asPictureScale: CGFloat? {
+        switch self {
+        case .int, .double: return asFiniteDouble.flatMap { $0 > 0 ? CGFloat($0) : nil }
+        default: return nil
+        }
+    }
+}
+
 public struct LoomShapeMaskGeometry: Equatable {
     public let frame: CGRect
     public let radius: CGFloat

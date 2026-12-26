@@ -6,23 +6,13 @@ struct LoomSlicedMaskGeometry: Equatable {
     let center: CGRect
 
     init?(_ mask: LoomRecord, width: Int, height: Int) {
-        guard let mode = mask["slice"]?.asString, let scale = Self.scale(mask["assetScale"]), let caps = Self.caps(mode) else { return nil }
+        guard let mode = mask["slice"]?.asString, let scale = mask["assetScale"]?.asPictureScale, let caps = Self.caps(mode) else { return nil }
         let size = CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale)
         guard Self.stretches(size.width, between: caps.left + caps.right), Self.stretches(size.height, between: caps.top + caps.bottom) else { return nil }
         let center = LoomImageTransform.contentsCenter(caps, imageSize: size)
         guard center.width > 0, center.height > 0 else { return nil }
         self.scale = scale
         self.center = center
-    }
-
-    private static func scale(_ value: Value?) -> CGFloat? {
-        let scale: CGFloat
-        switch value {
-        case let .int(value)?: scale = CGFloat(value)
-        case let .double(value)?: scale = CGFloat(value)
-        default: return nil
-        }
-        return scale.isFinite && scale > 0 ? scale : nil
     }
 
     private static func caps(_ mode: String) -> NSEdgeInsets? {

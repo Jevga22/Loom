@@ -40,7 +40,7 @@ extension LoomPixelImage {
 extension Images {
     func wear(_ theme: LoomTheme) {
         isWatched = LoomImageNames.isWatched
-        func scale() -> CGFloat { max(1, theme.imageScale ?? System.backingScale) }
+        func scale() -> CGFloat { theme.resolvedImageScale(fallback: System.backingScale) }
         wear(icons: theme.icons, pictures: theme.images.map { images in
             { name in images(name).flatMap { Self.picture($0, scale()) } }
         }, named: { name in

@@ -89,7 +89,7 @@ extension Painter {
         let art = images.picture(name).map { Images.Art.bitmap($0, scale: 1) } ?? images.themeArt(name)
         switch art {
         case let .bitmap(id, scale)?:
-            let assetScale = max(1, fields["assetScale"]?.asDouble ?? scale)
+            let assetScale = fields["assetScale"]?.asPictureScale.map(Double.init) ?? scale
             let size = CGSize(width: Double(loom_image_width(id)) / assetScale, height: Double(loom_image_height(id)) / assetScale)
             return .image(id, size, mode: fields["slice"]?.asString ?? "")
         case let .vector(vector, icon)? where fields["slice"] == nil && icon.base == nil && icon.flip != true && icon.mirror != true && icon.tint == nil:

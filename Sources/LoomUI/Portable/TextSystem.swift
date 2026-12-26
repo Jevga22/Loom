@@ -2025,8 +2025,8 @@ public final class TextSystem: TextMeasurer {
         let f = element.effectiveFont
         let side = f.size ?? theme.fontSizes[f.style ?? "body"]?.0 ?? 16
         if s.width == nil, s.height == nil, !s.image.isEmpty {
-            let imageScale = theme.resolvedImageScale(fallback: scale)
             if let images, images.handles(s.image) {
+                let imageScale = max(1, theme.resolvedImageScale(fallback: scale))
                 let key = ImageSizeKey(name: s.image, scale: imageScale)
                 lock.lock()
                 let cached = imageSizes[key]
@@ -2053,7 +2053,7 @@ public final class TextSystem: TextMeasurer {
 
     public func naturalImageSize(_ name: String) -> CGSize? {
         guard !name.isEmpty else { return nil }
-        if let images, images.handles(name) { return images.imageSize(name, scale: theme.resolvedImageScale(fallback: scale)) }
+        if let images, images.handles(name) { return images.imageSize(name, scale: max(1, theme.resolvedImageScale(fallback: scale))) }
         return TextSystem.themedImageSize(image: name, checkmark: "", theme: theme, scale: scale)
     }
 

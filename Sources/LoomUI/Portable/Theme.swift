@@ -184,8 +184,9 @@ public struct LoomTheme {
 
     public func samePalette(_ other: LoomTheme) -> Bool { looksLike(other) }
 
-    func resolvedImageScale(fallback: CGFloat) -> CGFloat {
-        max(1, imageScale ?? fallback)
+    @_spi(LoomDesktop) public func resolvedImageScale(fallback: CGFloat) -> CGFloat {
+        guard let imageScale, imageScale.isFinite, imageScale > 0 else { return max(1, fallback) }
+        return imageScale
     }
 
     public func sameFonts(_ other: LoomTheme) -> Bool {

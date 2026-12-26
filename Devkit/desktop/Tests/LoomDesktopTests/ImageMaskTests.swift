@@ -119,6 +119,23 @@ final class ImageMaskTests: XCTestCase {
             }
         }
     }
+
+    func testAMaskMadeForASmallScaleKeepsItsMiddle() throws {
+        for scale in [0.7, 0.85, 0.9, 1, 1.25] {
+            var theme = LoomTheme.light
+            let side = Int((37 * scale).rounded(.up))
+            let bitmap = try XCTUnwrap(LoomPixelImage.made(width: side, height: side, bytesPerRow: side * 4, pixels: [UInt8](repeating: 255, count: side * side * 4)))
+            theme.images = { $0 == "theme:Bubble" ? bitmap : nil }
+            let images = try Images(icons: nil, media: nil), type = Typesetter(palette: try Palette(file: nil, name: "Day"), images: images), size = CGSize(width: 220, height: 80)
+            images.wear(theme)
+            let source = "ZStack { Rect().fill(\"#ffffff\").frame(width: 200, height: 60).mask(image: \"theme:Bubble\", slice: \"slice 18 18 18 18\", assetScale: \(scale)) }.fillWidth().fillHeight()"
+            let session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: type), root = session.layout(in: size)
+            let painter = Painter(type: type, images: images, document: session.runtime.document)
+            let sheet = PictureSheet().draw(size, scale: scale, with: painter) { painter.draw(root, painter.look(root), $0, Area(CGRect(origin: .zero, size: size))) }
+            guard case let .drawn(_, _, texels) = sheet else { return XCTFail("Nothing was drawn at \(scale)") }
+            XCTAssertGreaterThan(Double(texels.filter { $0 == SIMD4(repeating: 255) }.count), 0.95 * 200 * 60 * scale * scale, "\(scale)")
+        }
+    }
     #endif
 
     func testMissingImageAndUnsupportedVectorSliceLeaveContentVisible() throws {
