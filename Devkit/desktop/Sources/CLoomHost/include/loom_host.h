@@ -804,7 +804,7 @@ static inline bool loom_film_copy(uint32_t id, uint8_t *_Nonnull planes, size_t 
 static inline void loom_video_pixels(uint32_t id, const uint8_t *_Nonnull data, size_t length, int64_t time, int64_t duration) {
     if (length > 0) { loom_video_frame(id, (LoomVideoPixels){data, length}, time, duration); }
 }
-bool loom_toasts_connect(const char *_Nonnull app, const char *_Nonnull name, const char *_Nonnull input, void (*_Nonnull activated)(const char *_Nonnull arguments, const char *_Nonnull typed));
+bool loom_toasts_connect(const char *_Nonnull app, const char *_Nonnull name, const char *_Nonnull icon, const char *_Nonnull input, void (*_Nonnull activated)(const char *_Nonnull arguments, const char *_Nonnull typed));
 uint32_t loom_toasts_setting(void);
 bool loom_toasts_unrestricted(void);
 bool loom_toasts_show(const char *_Nonnull xml, const char *_Nonnull tag, const char *_Nonnull group);

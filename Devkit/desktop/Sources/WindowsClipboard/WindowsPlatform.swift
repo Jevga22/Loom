@@ -237,12 +237,12 @@ public final class WindowsPlatform: HostServices {
 
     public static func inputReceived() { idle?.inputReceived() }
 
-    public static func install(app: String = "org.telegram.loom.desktop", name: String = "LoomDesktop", program: String? = nil, earlier: String? = nil,
+    public static func install(app: String = "org.telegram.loom.desktop", name: String = "LoomDesktop", program: String? = nil, earlier: String? = nil, icon: String? = nil,
                                microphone: WindowsMicrophoneHost? = nil, address: @escaping () -> Data? = HostAddress.current) {
         let idle = systemIdleTime()
         WindowsPlatform.idle = idle
         loom_input_observe { WindowsPlatform.idle?.inputReceived() }
-        let notifications = HostToastBus.connect(app: app, name: name).map { WindowsNotificationCenter(bus: $0, deliver: onMain) }
+        let notifications = HostToastBus.connect(app: app, name: name, icon: icon).map { WindowsNotificationCenter(bus: $0, deliver: onMain) }
         let platform = WindowsPlatform(NativeOwner(), notifications: notifications, idle: { idle.current }, tray: NativeTray.shared,
                                        appearance: WindowsAppearanceCenter(source: HostAppearance(), deliver: onMain),
                                        taskbar: .host(describeUnread: { describeUnread($0) }), secrets: secrets(app: app, earlier: earlier), webViews: webViews(app: app),

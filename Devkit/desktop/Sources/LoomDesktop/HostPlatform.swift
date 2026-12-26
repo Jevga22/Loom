@@ -16,9 +16,9 @@ import WindowsClipboard
 #endif
 
 public struct HostIdentity: Equatable {
-    public var id: String, name: String, program: String?, earlierID: String?
+    public var id: String, name: String, program: String?, earlierID: String?, icon: String?
 
-    public init(id: String, name: String, program: String? = nil, earlierID: String? = nil) { (self.id, self.name, self.program, self.earlierID) = (id, name, program, earlierID) }
+    public init(id: String, name: String, program: String? = nil, earlierID: String? = nil, icon: String? = nil) { (self.id, self.name, self.program, self.earlierID, self.icon) = (id, name, program, earlierID, icon) }
 }
 
 extension Desktop {
@@ -77,7 +77,7 @@ extension Desktop {
         #elseif os(Windows)
         HostWebViews.makePane = { WebPane() }
         CameraRecording.makeLayer = { CameraLayer() }
-        if let identity { WindowsPlatform.install(app: identity.id, name: identity.name, program: identity.program, earlier: identity.earlierID) } else { WindowsPlatform.install() }
+        if let identity { WindowsPlatform.install(app: identity.id, name: identity.name, program: identity.program, earlier: identity.earlierID, icon: identity.icon) } else { WindowsPlatform.install() }
         running = WindowsPlatform.run
         loom_host_attend { RunLoopAlarm.attend(WindowsPlatform.drain) }
         #endif

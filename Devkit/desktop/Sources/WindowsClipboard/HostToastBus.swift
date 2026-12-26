@@ -21,10 +21,10 @@ public final class HostToastBus: WindowsToastBus {
 
     private init() {}
 
-    public static func connect(app: String, name: String) -> HostToastBus? {
+    public static func connect(app: String, name: String, icon: String? = nil) -> HostToastBus? {
         lock.withLock {
             if let connected { return connected }
-            guard loom_toasts_connect(app, name, WindowsToast.inputIdentifier, { arguments, typed in
+            guard loom_toasts_connect(app, name, icon ?? "", WindowsToast.inputIdentifier, { arguments, typed in
                 HostToastBus.current?.activated(String(cString: arguments), String(cString: typed))
             }) else { return nil }
             connected = HostToastBus()

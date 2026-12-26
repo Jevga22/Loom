@@ -36,11 +36,11 @@ final class HostIdentityTests: XCTestCase {
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
-    func testTheNotificationsOfTheProgramCarryItsName() throws {
-        Desktop.installPlatform(followsSystem: false, identity: HostIdentity(id: id, name: "Identity Test"))
-        let key = try reg("query", "HKCU\\Software\\Classes\\AppUserModelId\\" + id, "/v", "DisplayName")
+    func testTheNotificationsOfTheProgramCarryItsNameAndIcon() throws {
+        Desktop.installPlatform(followsSystem: false, identity: HostIdentity(id: id, name: "Identity Test", icon: #filePath))
+        let key = try reg("query", "HKCU\\Software\\Classes\\AppUserModelId\\" + id)
         try XCTSkipIf(key.isEmpty, "the notifications of this process were connected before this test, or this session has none")
-        XCTAssertTrue(key.contains("Identity Test"), key)
+        XCTAssertTrue(key.contains("Identity Test") && key.contains("HostIdentityTests.swift"), key)
     }
 
     func testTheProgramRegistersItselfForItsLinks() throws {

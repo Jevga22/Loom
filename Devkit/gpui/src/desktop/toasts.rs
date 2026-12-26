@@ -38,6 +38,15 @@ fn key(app: &str) -> String {
     format!(r"Software\Classes\AppUserModelId\{app}")
 }
 
+fn register(app: &str, name: &str, icon: &str) -> Result<()> {
+    let key = CURRENT_USER.create(key(app))?;
+    key.set_string("DisplayName", name)?;
+    match std::path::absolute(icon) {
+        Ok(icon) if icon.is_file() => key.set_string("IconUri", icon.to_string_lossy()),
+        _ => key.remove_value("IconUri").or(Ok(())),
+    }
+}
+
 fn activate(event: &IInspectable, input: &HSTRING, activated: Activated) -> Result<()> {
     let event: ToastActivatedEventArgs = event.cast()?;
     let typed = event
@@ -53,8 +62,8 @@ fn activate(event: &IInspectable, input: &HSTRING, activated: Activated) -> Resu
 }
 
 impl Toasts {
-    fn connect(app: &str, name: &str, input: &str, activated: Activated) -> Result<Self> {
-        CURRENT_USER.create(key(app))?.set_string("DisplayName", name)?;
+    fn connect(app: &str, name: &str, icon: &str, input: &str, activated: Activated) -> Result<Self> {
+        register(app, name, icon)?;
         let app = HSTRING::from(app);
         Ok(Self {
             notifier: ToastNotificationManager::CreateToastNotifierWithId(&app)?,
@@ -105,8 +114,8 @@ impl Toasts {
 }
 
 #[ffi_export]
-pub fn loom_toasts_connect(app: char_p::Ref<'_>, name: char_p::Ref<'_>, input: char_p::Ref<'_>, activated: extern "C" fn(char_p::Raw, char_p::Raw)) -> bool {
-    let connected = Toasts::connect(app.to_str(), name.to_str(), input.to_str(), activated).ok();
+pub fn loom_toasts_connect(app: char_p::Ref<'_>, name: char_p::Ref<'_>, icon: char_p::Ref<'_>, input: char_p::Ref<'_>, activated: extern "C" fn(char_p::Raw, char_p::Raw)) -> bool {
+    let connected = Toasts::connect(app.to_str(), name.to_str(), icon.to_str(), input.to_str(), activated).ok();
     let available = connected.is_some();
     *lock() = connected;
     available
@@ -157,10 +166,31 @@ mod tests {
     #[test]
     fn connecting_names_the_app_for_the_user_and_bad_xml_is_refused() {
         let app = "org.telegram.loom.tests";
-        let toasts = Toasts::connect(app, "Loom tests", "text", ignore).unwrap();
+        let toasts = Toasts::connect(app, "Loom tests", "", "text", ignore).unwrap();
         assert_eq!(CURRENT_USER.open(key(app)).unwrap().get_string("DisplayName").unwrap(), "Loom tests");
         assert!(toasts.show("<toast><visual>", "1", "tests").is_err());
         assert!(toasts.show("<toast/>", &"1".repeat(65), "tests").is_err());
         CURRENT_USER.remove_tree(key(app)).unwrap();
+    }
+
+    #[test]
+    fn a_program_shows_its_icon_only_while_the_picture_exists() {
+        let app = format!("org.telegram.loom.test.{}", std::process::id());
+        let icon = std::env::temp_dir().join(format!("{app}.png"));
+        std::fs::write(&icon, []).unwrap();
+        let shown = |name: &str, icon: &str| {
+            register(&app, name, icon).unwrap();
+            let key = CURRENT_USER.open(key(&app)).unwrap();
+            (key.get_string("DisplayName").unwrap(), key.get_string("IconUri").ok())
+        };
+        let path = icon.to_str().unwrap();
+        let (with, slashes) = (shown("One", path), shown("Two", &path.replace('\\', "/")));
+        std::fs::remove_file(&icon).unwrap();
+        let (gone, without) = (shown("Three", path), shown("Four", ""));
+        CURRENT_USER.remove_tree(key(&app)).unwrap();
+        assert_eq!(with, ("One".into(), Some(path.into())));
+        assert_eq!(slashes, ("Two".into(), Some(path.into())));
+        assert_eq!(gone, ("Three".into(), None));
+        assert_eq!(without, ("Four".into(), None));
     }
 }
