@@ -234,6 +234,29 @@ final class InlineEmojiTests: XCTestCase {
         }.background("#ffffff").fillWidth().fillHeight().id("feed")
         """##
 
+    func testAPlaceholderOverAnEmojiLeavesWhenItIsToldTo() throws {
+        _ = try show(rows)
+        let page = """
+            state leaving = false
+            on leave() {
+                leaving = true
+                after(0.2) { emit("gone") }
+            }
+            Rect().fill("#00ff00").fillWidth().fillHeight().keyframes(opacity: [0.2, 0.6, 0.2], duration: 1.5, repeat: true)
+            """
+        let host = LoomLayerHost(document: try LoomCompiler.compile(page), size: CGSize(width: 20, height: 20), trust: .app)
+        var isGone = false
+        host.onEmit = { name, _ in if name == "gone" { isGone = true } }
+        try XCTUnwrap(source.media.first).layer.addSublayer(host.layer)
+        for _ in 0..<3 { draw() }
+        XCTAssertTrue(host.handle("leave"))
+        host.updateNow()
+        _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.3))
+        XCTAssertFalse(isGone, "the time of the document stands while its window draws nothing")
+        for _ in 0..<2 { draw() }
+        XCTAssertTrue(isGone)
+    }
+
     func testARecordedRowShowsTheNextFrameOfItsEmoji() throws {
         let view = try show(rows), media = try XCTUnwrap(source.media.first), screen = try XCTUnwrap(view.surface as? Screen)
         var texts: [Element] = []

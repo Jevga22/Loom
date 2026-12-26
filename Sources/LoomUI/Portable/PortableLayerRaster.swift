@@ -327,7 +327,7 @@ enum LoomLayerRaster {
             if let look = shape.look { draw(look, into: &canvas, layer.playedScroll.map { LoomTransform(translationX: $0.x, y: $0.y).concatenating(transform) } ?? transform) }
         } else if let host = (layer as? LoomLayerHostRootLayer)?.host {
             let scale = max(1, pixelsPerUnit(transform))
-            if let image = canvas.isForCapture ? host.view.capture(scale: scale) : host.view.snapshotImage(scale: scale) {
+            if let image = canvas.isForCapture ? host.view.capture(scale: scale) : host.view.nextPicture(scale: scale) {
                 draw(image, in: CGRect(origin: layer.playedScroll ?? .zero, size: host.view.frame.size), into: &canvas, transform, nearest: false, tint: nil, clip: nil)
             }
         } else if let picture = layer.picture, let frame = layer.pictureFrame {

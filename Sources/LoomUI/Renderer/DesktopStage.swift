@@ -240,6 +240,15 @@ extension Screen: LoomViewSurface {
         return picture(of: root, in: CGRect(origin: .zero, size: hostingView?.frame.size ?? size), over: nil, scale: scale)
     }
 
+    public func nextPicture(scale: CGFloat) -> LoomPixelImage? {
+        guard measuresText, runtime.root.map(canCapture) == true, let window = RenderWindows.current.screen, window !== self else { return snapshot(scale: scale) }
+        parent = window
+        let size = hostingView?.frame.size ?? size
+        return PictureSheet.image(size, scale: scale, with: painter) {
+            frame(size, scale: Double(scale), time: window.clock.advanced, on: $0, visible: .everywhere, rootScreen: window, number: window.frameNumber)
+        }
+    }
+
     public func picture(of element: Element, scale: CGFloat) -> LoomPixelImage? { picture(of: element, in: element.frame, over: nil, scale: scale) }
 
     public func tokenRect(_ element: Element, token id: Int64) -> CGRect? {

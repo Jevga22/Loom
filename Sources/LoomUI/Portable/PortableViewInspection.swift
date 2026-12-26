@@ -185,14 +185,16 @@ public extension LoomView {
         snapshot(scale: scale, region: nil)
     }
 
+    func nextPicture(scale: CGFloat) -> LoomPixelImage? { snapshot(scale: scale, region: nil, moves: true) }
+
     func snapshotPicture(in region: CGRect) -> LoomPixelImage? {
         snapshot(scale: window?.backingScaleFactor ?? SimpleLayer.screenScale, region: region)
     }
 
-    private func snapshot(scale requested: CGFloat, region: CGRect?) -> LoomPixelImage? {
+    private func snapshot(scale requested: CGFloat, region: CGRect?, moves: Bool = false) -> LoomPixelImage? {
         updateIfPending()
         guard let pixels = AutomationSnapshotPlan.viewPixels(size: bounds.size, scale: requested),
-              let document = surface.snapshot(scale: pixels.scale) else { return nil }
+              let document = moves ? surface.nextPicture(scale: pixels.scale) : surface.snapshot(scale: pixels.scale) else { return nil }
         let painted = contextPaintLayers(visible: bounds).map { (layer: $0, frame: CGRect.zero, scale: CGSize(width: 1, height: 1), opacity: Float(1)) }
         let base = painted.isEmpty ? document : LoomLayerRaster.composed(painted, over: document, scale: pixels.scale) ?? document
         let whole = drawingHostedLayers(over: base, scale: pixels.scale)
