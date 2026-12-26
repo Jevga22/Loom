@@ -154,6 +154,13 @@ final class VoiceBlobModelTests: XCTestCase {
         update(&blob, 1, level: 1, animated: false, blobs: circle)
         XCTAssertEqual(blob.shapes(at: 1).map(\.scale), [0.5])
         XCTAssertFalse(blob.isMoving(at: 1))
+        update(&blob, 2, level: 1, blobs: circle)
+        update(&blob, 2 + frame, level: 1, animated: false, blobs: circle)
+        update(&blob, 3, level: 0, animated: false, blobs: circle)
+        XCTAssertFalse(blob.isMoving(at: 3))
+        XCTAssertEqual(blob.shapes(at: 3)[0].scale, 0.55, accuracy: 1e-9)
+        update(&blob, 4, level: 0, blobs: circle)
+        XCTAssertEqual(blob.shapes(at: 4 + frame)[0].scale, 0.545, accuracy: 1e-9)
     }
 
     func testALongPauseResumesFromTheCurrentTime() {
