@@ -44,9 +44,134 @@ extension LoomCoreTextBackend {
     }
 }
 
+#if LOOM_PORTABLE && !canImport(CoreText)
+final class LoomSpanSnapshot {
+    let source: LoomSpanStorage
+    private let lock = NSLock()
+    private var cached: NSAttributedString?
+
+    init(_ source: LoomSpanStorage) { self.source = source }
+
+    init(storage: NSAttributedString) {
+        source = LoomSpanStorage(storage)
+        if !(storage is NSMutableAttributedString) { cached = storage }
+    }
+
+    var bridged: NSAttributedString {
+        lock.withLock {
+            if let cached { return cached }
+            let text = source.bridged
+            cached = text
+            return text
+        }
+    }
+}
+
+struct LoomSpanStorage: Equatable {
+    typealias Fields = [NSAttributedString.Key: Any]
+    let string: String
+    let length: Int
+    private(set) var spans: [(start: Int, fields: Fields)]
+
+    init(string: String, attributes: Fields) {
+        self.string = string
+        length = string.utf16.count
+        spans = string.isEmpty ? [] : [(0, attributes)]
+    }
+
+    init(parts: [(String, Fields)]) {
+        self.init(string: parts.map(\.0).joined(), attributes: [:])
+        spans = []
+        var start = 0
+        for (text, fields) in parts where !text.isEmpty {
+            spans.append((start, fields))
+            start += text.utf16.count
+        }
+    }
+
+    init(_ input: NSAttributedString) {
+        self.init(string: input.string, attributes: [:])
+        spans = []
+        input.enumerateAttributes(in: NSRange(location: 0, length: length)) { fields, range, _ in
+            spans.append((range.location, fields))
+        }
+    }
+
+    func attribute(_ key: NSAttributedString.Key, at index: Int, effectiveRange: NSRangePointer?) -> Any? {
+        guard let i = spans.lastIndex(where: { $0.start <= index }) else { return nil }
+        let end = i + 1 < spans.count ? spans[i + 1].start : length
+        effectiveRange?.pointee = NSRange(location: spans[i].start, length: end - spans[i].start)
+        return spans[i].fields[key]
+    }
+
+    private mutating func split(at offset: Int) -> Int {
+        var low = 0, high = spans.count
+        while low < high {
+            let mid = (low + high) / 2
+            if spans[mid].start < offset { low = mid + 1 } else { high = mid }
+        }
+        if offset < length && (low == spans.count || spans[low].start != offset) {
+            spans.insert((offset, spans[low - 1].fields), at: low)
+        }
+        return low
+    }
+
+    mutating func addAttribute(_ key: NSAttributedString.Key, value: Any, range: NSRange) {
+        guard range.length > 0, range.location >= 0, range.length <= length - range.location else { return }
+        let start = split(at: range.location)
+        let end = split(at: NSMaxRange(range))
+        for i in start..<end { spans[i].fields[key] = value }
+    }
+
+    mutating func removeStrike() {
+        for i in spans.indices { spans[i].fields.removeValue(forKey: .strikethroughStyle) }
+    }
+
+    private func endOfRun(_ i: inout Int) -> Int {
+        let fields = spans[i].fields
+        i += 1
+        while i < spans.count && (fields as NSDictionary).isEqual(spans[i].fields as NSDictionary) { i += 1 }
+        return i < spans.count ? spans[i].start : length
+    }
+
+    static func == (a: Self, b: Self) -> Bool {
+        guard a.string.utf16.elementsEqual(b.string.utf16) else { return false }
+        var i = 0, j = 0
+        while i < a.spans.count && j < b.spans.count {
+            guard (a.spans[i].fields as NSDictionary).isEqual(b.spans[j].fields as NSDictionary),
+                  a.endOfRun(&i) == b.endOfRun(&j) else { return false }
+        }
+        return i == a.spans.count && j == b.spans.count
+    }
+
+    func enumerate(_ body: (Fields, NSRange) -> Void) {
+        var i = 0
+        while i < spans.count {
+            let span = spans[i]
+            let end = endOfRun(&i)
+            body(span.fields, NSRange(location: span.start, length: end - span.start))
+        }
+    }
+
+    var bridged: NSAttributedString {
+        let result = NSMutableAttributedString(string: string)
+        enumerate { result.setAttributes($0, range: $1) }
+        return result
+    }
+}
+#else
+typealias LoomSpanStorage = NSAttributedString
+typealias LoomSpanSnapshot = NSAttributedString
+#endif
+
 enum LoomSpanShaper {
     struct Attributed {
-        let text: NSAttributedString
+        let source: LoomSpanStorage
+        #if LOOM_PORTABLE && !canImport(CoreText)
+        var text: NSAttributedString { source.bridged }
+        #else
+        var text: NSAttributedString { source }
+        #endif
         let links: [(range: NSRange, target: String)]
         let emojis: [(range: NSRange, id: String)]
     }
@@ -62,9 +187,13 @@ enum LoomSpanShaper {
         var base: [NSAttributedString.Key: Any] = [.font: baseFont]
         if resolvesInk { base[.foregroundColor] = LoomTextInk.value(nativeInk ?? theme.color(color, default: "text")) }
         if rich.runs.isEmpty || (rich.runs.count == 1 && rich.runs[0].isPlain) {
-            return Attributed(text: NSAttributedString(string: rich.string, attributes: base), links: [], emojis: [])
+            return Attributed(source: LoomSpanStorage(string: rich.string, attributes: base), links: [], emojis: [])
         }
+        #if LOOM_PORTABLE && !canImport(CoreText)
+        var out = LoomSpanStorage(string: rich.string, attributes: base)
+        #else
         let out = NSMutableAttributedString(string: rich.string, attributes: base)
+        #endif
         var links: [(range: NSRange, target: String)] = []
         var emojis: [(range: NSRange, id: String)] = []
         for run in rich.runs {
@@ -107,6 +236,6 @@ enum LoomSpanShaper {
             if run.strike, nativeFaces == nil { out.addAttribute(.strikethroughStyle, value: LoomTextInk.singleLine, range: range) }
             if run.underline { out.addAttribute(.underlineStyle, value: LoomTextInk.singleLine, range: range) }
         }
-        return Attributed(text: out, links: links, emojis: emojis)
+        return Attributed(source: out, links: links, emojis: emojis)
     }
 }

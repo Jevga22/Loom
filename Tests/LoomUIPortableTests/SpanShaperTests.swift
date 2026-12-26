@@ -5,6 +5,41 @@ import Foundation
 import XCTest
 
 final class SpanShaperTests: XCTestCase {
+    func testLabelEqualityMergesSpansAndReleasesUncachedFont() {
+        typealias Label = LoomCoreTextBackend.Label
+        weak var marker: LoomFont?
+        func compare() {
+            let face = LoomFont(name: "Marker", size: 13, ascender: 12, descender: -3, capHeight: 9)
+            marker = face
+            let whole = Label(spans: [.init("hello", font: face)])
+            let first = Label.Span("he", font: face)
+            var last = Label.Span("llo", font: face)
+            XCTAssertEqual(whole, Label(spans: [first, last]))
+            last.underline = true
+            XCTAssertNotEqual(whole, Label(spans: [first, last]))
+        }
+        compare()
+        XCTAssertNil(marker)
+    }
+
+    func testShapingReleasesUncachedFont() {
+        weak var marker: LoomFont?
+        func shape(_ runs: [LoomRun]) {
+            let face = LoomFont(name: "Marker", size: 13, ascender: 12, descender: -3, capHeight: 9)
+            marker = face
+            let rich = LoomRichText(string: "hello", runs: runs)
+            let request = LoomTextRequest(text: LoomParsedSpans(rich), font: FontSpec(size: 13), maxWidth: 120, lineLimit: 0, alignment: .leading)
+            let backend = LoomCoreTextBackend()
+            XCTAssertNotNil(backend.coreLayout(request, theme: .light, nativeFont: face, nativeInk: .black))
+        }
+        shape([])
+        XCTAssertNil(marker)
+        var quote = LoomRun(location: 0, length: 5)
+        quote.quote = LoomQuote(id: "q", color: .token("accent"))
+        shape([quote])
+        XCTAssertNil(marker)
+    }
+
     private let font = LoomFont(name: "Fixed", size: 13, ascender: 12, descender: -3, capHeight: 9)
 
     func testPlainTextKeepsItsStringAndBaseFont() throws {

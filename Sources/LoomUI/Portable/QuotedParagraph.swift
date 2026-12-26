@@ -43,8 +43,12 @@ extension LoomCoreTextBackend {
         }
         guard let attributed = LoomSpanShaper.attributed(stripped, font: FontSpec(size: font.pointSize), color: nil, theme: .light, resolvesInk: true,
                                                          nativeFont: font, nativeInk: ink, nativeFaces: faces) else { return nil }
-        let length = attributed.text.length
+        let length = attributed.source.length
         let struck = rich.runs.filter { $0.strike && $0.emoji == nil && $0.location >= 0 && $0.length > 0 && NSMaxRange($0.range) <= length }
+        #if LOOM_PORTABLE && !canImport(CoreText)
+        var text = attributed.source
+        for run in struck { text.addAttribute(.strikethroughStyle, value: true, range: run.range) }
+        #else
         let text: NSAttributedString
         if struck.isEmpty {
             text = attributed.text
@@ -53,6 +57,7 @@ extension LoomCoreTextBackend {
             for run in struck { marked.addAttribute(.strikethroughStyle, value: true, range: run.range) }
             text = marked
         }
+        #endif
         let quotes = rich.quotes.compactMap { item -> QuotedParagraph.Quote? in
             guard item.range.location >= 0, item.range.length > 0, NSMaxRange(item.range) <= length else { return nil }
             let main = faces.ink(item.quote.color) ?? ink

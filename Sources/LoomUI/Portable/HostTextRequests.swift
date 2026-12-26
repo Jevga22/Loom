@@ -58,7 +58,7 @@ extension LoomTextMetrics {
 
     public static func lineFrames(_ text: LoomRichText, font spec: FontSpec, width: CGFloat, lineLimit: Int? = nil) -> [CGRect] {
         guard let string = LoomSpanShaper.attributed(text, font: spec, color: nil, theme: .light, resolvesInk: false) else { return [] }
-        return TextSystem.shapeAttributedParagraph(LoomCoreTextBackend.Label(input: string.text), width: width, lineLimit: lineLimit).lines.map(\.frame)
+        return TextSystem.shapeAttributedParagraph(LoomCoreTextBackend.Label(input: string.source), width: width, lineLimit: lineLimit).lines.map(\.frame)
     }
 
     public static func lineFrames(_ text: String, font spec: FontSpec, width: CGFloat, lineLimit: Int? = nil) -> [CGRect] {

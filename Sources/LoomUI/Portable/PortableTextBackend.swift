@@ -39,7 +39,7 @@ extension LoomCoreTextBackend {
     }
 
     static func shapeRequest(_ key: LayoutKey, attributed: LoomSpanShaper.Attributed, theme: LoomTheme) -> (shaped: Shaped, boxes: [TextQuote], hasParagraphEmojis: Bool)? {
-        let request = key.request, label = Label(input: attributed.text), lineLimit = request.lineLimit == 0 ? nil : request.lineLimit
+        let request = key.request, label = Label(input: attributed.source), lineLimit = request.lineLimit == 0 ? nil : request.lineLimit
         if !request.text.rich.quotes.isEmpty { return shapeQuotes(key, label: label, theme: theme) }
         if request.lineMode == .textView {
             guard let shaped = shapeTextView(label, width: request.maxWidth, lineLimit: lineLimit, alignment: request.alignment,
