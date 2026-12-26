@@ -47,6 +47,7 @@ struct Pane {
     window: AnyWindowHandle,
     active: bool,
     visible: bool,
+    undrawn: bool,
     shielded: bool,
 }
 
@@ -109,7 +110,7 @@ pub fn opened(id: u32, window: &Window) {
     super::window_handle::opened(id, window);
     super::shield::cover();
     OPENING.with_borrow_mut(|opening| opening.retain(|opening| *opening != id));
-    let pane = Pane { id, window: window.window_handle(), active: false, visible: true, shielded: false };
+    let pane = Pane { id, window: window.window_handle(), active: false, visible: true, undrawn: false, shielded: false };
     let first = OPEN.with_borrow_mut(|open| {
         open.push(pane);
         open.len() == 1
@@ -217,13 +218,18 @@ pub fn report(window: &Window) -> (bool, bool) {
     let (handle, active, visible) = (window.window_handle(), window.is_window_active(), window.is_visible());
     OPEN.with_borrow_mut(|open| {
         if let Some(pane) = open.iter_mut().find(|pane| pane.window == handle) {
-            (pane.active, pane.visible) = (active, visible);
+            (pane.active, pane.visible) = (active, visible && !pane.undrawn);
             if active {
                 FRONT.set(pane.id);
             }
         }
         (open.iter().any(|pane| pane.active), open.iter().any(|pane| pane.visible))
     })
+}
+
+pub fn drawn(window: &Window, drawn: bool) -> bool {
+    let handle = window.window_handle();
+    OPEN.with_borrow_mut(|open| open.iter_mut().find(|pane| pane.window == handle).is_some_and(|pane| std::mem::replace(&mut pane.undrawn, !drawn) == drawn))
 }
 
 #[ffi_export]

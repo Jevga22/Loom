@@ -61,6 +61,7 @@ struct Signals {
 static SIGNALS: Mutex<Signals> = Mutex::new(Signals { waiting: false, send: None });
 
 const EARLY: f64 = 0.004;
+const UNDRAWN: Duration = Duration::from_secs(2);
 
 thread_local! {
     static ATTEND: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
@@ -90,6 +91,7 @@ thread_local! {
     static PACED: Cell<Option<f64>> = const { Cell::new(None) };
     static LINKED: Cell<Option<f64>> = const { Cell::new(None) };
     static FOLLOWING: Cell<bool> = const { Cell::new(false) };
+    static AWAITED: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
     #[cfg(feature = "capture")]
     static TICK: Cell<Option<extern "C" fn() -> f64>> = const { Cell::new(None) };
     #[cfg(feature = "capture")]
@@ -126,6 +128,7 @@ pub struct Kept {
     paced: Option<f64>,
     linked: Option<f64>,
     following: bool,
+    awaited: Option<Task<()>>,
 }
 
 impl Kept {
@@ -168,6 +171,7 @@ pub fn swap(kept: &mut Kept) {
     kept.paced = PACED.replace(kept.paced);
     kept.linked = LINKED.replace(kept.linked);
     kept.following = FOLLOWING.replace(kept.following);
+    AWAITED.with_borrow_mut(|v| swap(v, &mut kept.awaited));
 }
 
 pub fn share(kept: &mut Kept) {
@@ -208,16 +212,46 @@ fn stage_frame(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Opt
     drawn.then_some(scene)
 }
 
-fn request_frame(window: &mut Window) {
+fn await_frame(window: &mut Window, cx: &App) {
     #[cfg(feature = "capture")]
-    DUE.set(Some(f64::MIN));
-    queue_frame(window);
+    if TICK.get().is_some() {
+        return;
+    }
+    if AWAITED.with_borrow(Option::is_some) {
+        return;
+    }
+    window.on_next_frame(|window, cx| {
+        panes::enter(window);
+        AWAITED.take();
+        if panes::drawn(window, true) {
+            report_presence(window);
+            settle(window, cx);
+        }
+    });
+    AWAITED.set(Some(window.spawn(cx, async move |cx| {
+        cx.background_executor().timer(UNDRAWN).await;
+        let _ = cx.update(|window, cx| {
+            panes::enter(window);
+            if panes::drawn(window, false) {
+                report_presence(window);
+                settle(window, cx);
+            }
+        });
+    })));
 }
 
-fn queue_frame(window: &mut Window) {
+fn request_frame(window: &mut Window, cx: &App) {
+    #[cfg(feature = "capture")]
+    DUE.set(Some(f64::MIN));
+    queue_frame(window, cx);
+}
+
+fn queue_frame(window: &mut Window, cx: &App) {
     if SHOWN.with_borrow(Option::is_none) {
-        window.refresh();
-    } else if !STAGING.replace(true) {
+        return window.refresh();
+    }
+    await_frame(window, cx);
+    if !STAGING.replace(true) {
         window.on_next_frame(|window, cx| {
             panes::enter(window);
             STAGING.set(false);
@@ -226,13 +260,14 @@ fn queue_frame(window: &mut Window) {
     }
 }
 
-fn follow(window: &mut Window) {
+fn follow(window: &mut Window, cx: &App) {
+    await_frame(window, cx);
     if !FOLLOWING.replace(true) {
         window.on_next_frame(|window, cx| {
             panes::enter(window);
             FOLLOWING.set(false);
             match PACED.get().into_iter().chain(LINKED.get()).reduce(f64::min) {
-                Some(due) if now() < due => follow(window),
+                Some(due) if now() < due => follow(window, cx),
                 Some(_) if !STAGING.get() && surface::request_redraw() => advance(window, cx),
                 _ => {}
             }
@@ -243,15 +278,15 @@ fn follow(window: &mut Window) {
 fn rest_until(due: f64, window: &mut Window, cx: &mut App) {
     let wait = due - now();
     if wait <= REFRESH.get() {
-        return follow(window);
+        return follow(window, cx);
     }
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(Duration::from_secs_f64(wait)).await;
-            let _ = cx.update(|window, _| {
+            let _ = cx.update(|window, cx| {
                 panes::enter(window);
                 if LINKED.get() == Some(due) {
-                    follow(window);
+                    follow(window, cx);
                 }
             });
         })
@@ -329,7 +364,7 @@ fn await_turn(window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(delay).await;
-            let _ = cx.update(|window, _| {
+            let _ = cx.update(|window, cx| {
                 panes::enter(window);
                 if TURN_AT.get() != Some(at) {
                     return;
@@ -337,6 +372,7 @@ fn await_turn(window: &mut Window, cx: &mut App) {
                 if next_turn() != Some(at) || !surface::request_redraw() {
                     return TURN_AT.set(None);
                 }
+                await_frame(window, cx);
                 window.on_next_frame(|window, cx| {
                     panes::enter(window);
                     TURN_AT.set(None);
@@ -359,6 +395,7 @@ pub fn forget() {
     PACED.set(None);
     LINKED.set(None);
     FOLLOWING.set(false);
+    AWAITED.take();
     #[cfg(feature = "capture")]
     {
         TICK.set(None);
@@ -519,7 +556,7 @@ pub fn settle(window: &mut Window, cx: &mut App) {
         cx.quit();
     }
     if (pending.redraw || pending.redraw_alone) && surface::request_redraw() {
-        request_frame(window);
+        request_frame(window, cx);
     }
     let delay = pending.wake.into_iter().chain(access::next_update(now())).reduce(f64::min);
     let due = |wait: f64| STAGED_AT.get() + wait - EARLY;
@@ -532,11 +569,11 @@ pub fn settle(window: &mut Window, cx: &mut App) {
     if TICK.get().is_some() {
         let woken = delay.map(|delay| if delay <= 0.02 { f64::MIN } else { now() + delay });
         DUE.set(DUE.get().into_iter().chain(paced).chain(linked).chain(woken).reduce(f64::min));
-        return queue_frame(window);
+        return queue_frame(window, cx);
     }
     if paced.is_some() {
         PACED.set(paced);
-        follow(window);
+        follow(window, cx);
     } else if let Some(due) = linked {
         rest_until(due, window, cx);
     }
@@ -546,17 +583,17 @@ pub fn settle(window: &mut Window, cx: &mut App) {
     GENERATION.set(generation);
     if delay <= 0.02 {
         if surface::request_redraw() {
-            request_frame(window);
+            request_frame(window, cx);
         }
         return;
     }
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(Duration::from_secs_f64(delay.min(3600.))).await;
-            let _ = cx.update(|window, _| {
+            let _ = cx.update(|window, cx| {
                 panes::enter(window);
                 if GENERATION.get() == generation && surface::request_redraw() {
-                    request_frame(window);
+                    request_frame(window, cx);
                 }
             });
         })
@@ -1236,7 +1273,7 @@ pub fn loom_host_run(
                                 if signalled {
                                     settle(window, cx);
                                 } else if surface::request_redraw() {
-                                    request_frame(window);
+                                    request_frame(window, cx);
                                 }
                             });
                         }
@@ -2084,7 +2121,7 @@ mod tests {
         let staged = [1., 0.9, 0.9, 1.].map(|scale| {
             SCALE.set(scale);
             STAGED.set(0);
-            visual.update(|window, _| request_frame(window));
+            visual.update(|window, cx| request_frame(window, cx));
             for _ in 0..5 {
                 visual.platform_window().simulate_scheduled_frame();
                 visual.run_until_parked();
@@ -2699,6 +2736,49 @@ mod tests {
             assert_eq!(shown, Some(screen), "{bounds:?} instead of {left:?}");
             assert!(shift.into_iter().all(|shift| shift.abs() <= px(1.)), "{bounds:?} instead of {left:?}");
         }
+    }
+
+    #[test]
+    fn a_window_that_gets_no_frame_is_hidden_until_one_arrives() {
+        thread_local! { static SEEN: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) }; }
+        extern "C" fn seen(_: bool, visible: bool) {
+            SEEN.with_borrow_mut(|s| s.push(visible));
+        }
+        loom_host_presence(seen);
+        let mut cx = TestAppContext::builder().with_text_system(gpui_platform::current_text_system()).build();
+        let handle = cx.open_window(size(px(480.), px(320.)), screen_view);
+        let any = handle.into();
+        cx.run_until_parked();
+        cx.platform().window(any).unwrap().simulate_scheduled_frame();
+        cx.run_until_parked();
+        let ask = |cx: &mut TestAppContext| {
+            cx.update_window(any, |_, window, cx| request_frame(window, cx)).unwrap();
+            cx.run_until_parked();
+        };
+        let wait = |cx: &mut TestAppContext, time| {
+            cx.advance_clock(time);
+            cx.run_until_parked();
+        };
+        SEEN.take();
+        ask(&mut cx);
+        wait(&mut cx, UNDRAWN / 2);
+        assert!(cx.platform().window(any).unwrap().simulate_scheduled_frame());
+        wait(&mut cx, UNDRAWN);
+        assert!(!SEEN.take().contains(&false) && !panes::loom_window_hidden(0));
+
+        ask(&mut cx);
+        wait(&mut cx, UNDRAWN);
+        assert_eq!(SEEN.take(), [false]);
+        assert!(panes::loom_window_hidden(0));
+        ask(&mut cx);
+        wait(&mut cx, UNDRAWN * 3);
+        assert_eq!(SEEN.take(), [false; 0]);
+
+        cx.platform().window(any).unwrap().simulate_scheduled_frame();
+        cx.run_until_parked();
+        assert_eq!(SEEN.take().first(), Some(&true));
+        assert!(!panes::loom_window_hidden(0));
+        PRESENCE.take();
     }
 
     #[test]
