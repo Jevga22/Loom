@@ -91,7 +91,6 @@ final class LoomChromeHostView: NSView {
 
 public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTabViewDelegate, NSSplitViewDelegate {
     public static var openDemo: (() -> Void)?
-    public static var openAssistant: ((LoomEditorView) -> Void)?
     public static var openAssistantWithContext: ((LoomEditorView, AssistantDropTarget) -> Void)?
     public static var decodeExternalImage: ((URL, @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest)?
     public private(set) var preview: LoomView? {
@@ -100,14 +99,10 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
     public var source: String { codeView.string }
     public var title: String { config.title }
     public var onEvent: ((String, [Value]) -> Void)?
-    public var toolbarActions: LoomEditorToolbarActions? { didSet { syncChromeBars() } }
     public var onToggleSidebar: (() -> Void)?
     public var onOpenQuickOpen: (() -> Void)?
     public var onCloseTab: (() -> Void)?
     public var onFocusModeChange: ((Bool) -> Void)?
-    public var onInvokeAssistant: ((LoomEditorView, AssistantDropTarget) -> Void)? { didSet { syncChromeBars() } }
-    public var onCaptureDayNight: (() -> Void)? { didSet { refreshTestsView() } }
-    public var onFixTestFailure: ((LoomEditorTestResult?) -> Void)?
     public var isAssistantBubbleActive: Bool = false { didSet { syncChromeBars() } }
     public var layoutStore: LoomEditorLayoutStore
 
@@ -153,7 +148,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
     private var lastProfileJSON: Data?
     private lazy var recordButton = makeSmallButton("Record live", #selector(recordProfileAction))
     private let bytecodeView = NSTextView()
-    let pluginBottomContainer = NSView()
     private let breakpointPopup = NSPopUpButton()
     private let debugger = LoomActionDebugger()
     private let debuggerStatus = NSTextField(labelWithString: "")
@@ -195,8 +189,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
     public private(set) var testResults: [LoomEditorTestResult] = []
     private var testSummaryText = ""
     private var testsRunning = false
-    private var testDayCapturePath = ""
-    private var testNightCapturePath = ""
 
     private static let compileQueue = DispatchQueue(label: "LoomTools.EditorCompile", qos: .userInitiated)
     private let backgroundCompilation: Bool
@@ -241,8 +233,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
     private var dirty = false
     var mainSplit: NSSplitView?
     private var workspaceSplit: NSSplitView?
-    var editorObservers: [UUID: (LoomEditorView, LoomEditorChange) -> Void] = [:]
-    lazy var assistantOverlay = EditorAssistantOverlay()
     private var didPlaceDividers = false
     private var placingDividers = false
     private var renderMs: Double = 0
@@ -342,7 +332,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
         if backgroundCompilation { scheduleInitialHighlight() } else { highlight() }
         if let tools = config.demoTools { showTool(tools.initialTool) }
         else { selectBottomTab(selectedBottomTab, revealPanel: false) }
-        config.attach?(self)
         syncChromeBars()
     }
 
@@ -487,15 +476,9 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
             switch name {
             case "run":
                 self.runTests()
-            case "capture":
-                self.onCaptureDayNight?()
             case "fix":
-                let failing = self.testResults.first { !$0.passed }
-                if let handler = self.onFixTestFailure {
-                    handler(failing)
-                } else if let failing, self.window != nil {
-                    let index = self.testResults.firstIndex(of: failing) ?? 0
-                    let target = self.makeTestTarget(index: index, test: failing, highlightRect: self.testsHost.convert(self.testsHost.bounds, to: nil))
+                if let index = self.testResults.firstIndex(where: { !$0.passed }), self.window != nil {
+                    let target = self.makeTestTarget(index: index, test: self.testResults[index], highlightRect: self.testsHost.convert(self.testsHost.bounds, to: nil))
                     self.invokeAssistant(target: target)
                 } else {
                     self.toggleOrOpenAssistant()
@@ -503,14 +486,9 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
             case "fixRow":
                 let idx: Int?
                 if case let .int(v)? = args.first { idx = v } else if case let .double(v)? = args.first { idx = Int(v) } else { idx = nil }
-                if let idx, self.testResults.indices.contains(idx) {
-                    let test = self.testResults[idx]
-                    if let handler = self.onFixTestFailure {
-                        handler(test)
-                    } else if self.window != nil {
-                        let target = self.makeTestTarget(index: idx, test: test, highlightRect: self.testsHost.convert(self.testsHost.bounds, to: nil))
-                        self.invokeAssistant(target: target)
-                    }
+                if let idx, self.testResults.indices.contains(idx), self.window != nil {
+                    let target = self.makeTestTarget(index: idx, test: self.testResults[idx], highlightRect: self.testsHost.convert(self.testsHost.bounds, to: nil))
+                    self.invokeAssistant(target: target)
                 }
             default:
                 break
@@ -703,7 +681,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
             ("bytecode", bytecodePanel),
             ("tests", testsHost),
             ("diagnostics", diagnosticsHost),
-            ("plugin", pluginBottomContainer),
             ("tools", toolPane),
         ]
         for (id, view) in items {
@@ -1011,7 +988,7 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
 
     public func selectBottomTab(_ id: String, revealPanel: Bool = true) {
         selectedBottomTab = id
-        if id != "tools" && id != "plugin" {
+        if id != "tools" {
             layoutStore.selectedBottomTab = id
         }
         if id == "state", inspectorTabs.selectedTabViewItem?.identifier as? String == id {
@@ -1033,8 +1010,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
             refreshDiagnosticsView()
         case "tests":
             refreshTestsView()
-        case "plugin":
-            break
         default:
             break
         }
@@ -1075,16 +1050,8 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
     }
 
     public func invokeAssistant(target: AssistantDropTarget? = nil) {
-        let resolved = target ?? assistantDefaultContextTarget()
-        if let resolved, let onInvokeAssistant {
-            onInvokeAssistant(self, resolved)
-            return
-        }
-        if let resolved, let openWithContext = LoomEditorView.openAssistantWithContext {
-            openWithContext(self, resolved)
-            return
-        }
-        LoomEditorView.openAssistant?(self)
+        guard let target = target ?? assistantDefaultContextTarget() else { return }
+        LoomEditorView.openAssistantWithContext?(self, target)
     }
 
     public func toggleOrOpenAssistant() {
@@ -1109,10 +1076,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
         syncChromeBars()
     }
 
-    public func refreshToolbar() {
-        syncChromeBars()
-    }
-
     public var commandPaletteEntries: [EditorPaletteEntry] {
         var entries: [EditorPaletteEntry] = [
             EditorPaletteEntry(id: "toggle.sidebar", title: "Toggle Sidebar", subtitle: "Show or hide the pages & projects sidebar", icon: "sidebar.left", shortcut: "⌘B", keywords: "explorer navigation"),
@@ -1134,9 +1097,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
             EditorPaletteEntry(id: "preview.zoom.out", title: "Preview: Zoom Out", subtitle: "Decrease preview zoom scale", icon: "minus.magnifyingglass", shortcut: "⌘-", keywords: "shrink"),
             EditorPaletteEntry(id: "preview.zoom.reset", title: "Preview: Actual Size (100%)", subtitle: "Reset preview zoom to 100%", icon: "1.magnifyingglass", shortcut: "⌘0", keywords: "fit zoom"),
         ]
-        if assistantOverlay.pluginPanel != nil {
-            entries.append(EditorPaletteEntry(id: "tab.plugin", title: "Show Panel: Plugin", subtitle: "Open Plugin manifest, permissions, files and packaging controls", icon: "puzzlepiece.extension", shortcut: "", keywords: "manifest permissions export"))
-        }
         for preset in LoomPreviewDevicePreset.allCases {
             entries.append(EditorPaletteEntry(id: "preset.\(preset.rawValue)", title: "Viewport: \(preset.title)", subtitle: "Switch preview device frame or width preset", icon: preset.symbolName, shortcut: "", keywords: "device frame size"))
         }
@@ -1198,30 +1158,18 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
         switch action {
         case "sidebar": onToggleSidebar?()
         case "run":
-            if let run = toolbarActions?.run { run() }
-            else {
-                resetState()
-                builtInToolbarState.run = .passed
-                syncChromeBars()
-            }
+            resetState()
+            builtInToolbarState.run = .passed
+            syncChromeBars()
         case "test": runTests()
         case "build":
-            if let build = toolbarActions?.build {
-                cancelToolbarChecks(except: .test)
-                build()
-            } else {
-                builtInToolbarState.build = .running
-                syncChromeBars()
-                compile(immediately: true, check: .build)
-            }
+            builtInToolbarState.build = .running
+            syncChromeBars()
+            compile(immediately: true, check: .build)
         case "export":
-            if let exportAction = toolbarActions?.export { exportAction() }
-            else if let bytes = compilation?.bytes { export(bytes, name: "preview.loomb") }
+            if let bytes = compilation?.bytes { export(bytes, name: "preview.loomb") }
         case "install":
-            if let install = toolbarActions?.install { install() }
-            else if config.save != nil { save() }
-        case "plugin":
-            togglePluginPanel()
+            if config.save != nil { save() }
         case "live":
             liveReloadEnabled.toggle()
             if liveReloadEnabled { save() }
@@ -1380,11 +1328,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
     }
 
     public func runTests() {
-        if let customTest = toolbarActions?.test {
-            cancelToolbarChecks(except: .build)
-            customTest()
-            return
-        }
         setBottomPanelVisible(true)
         selectBottomTab("tests")
         builtInToolbarState.test = .running
@@ -1451,22 +1394,10 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
         syncChromeBars()
     }
 
-    public func setTestCaptures(day: String?, night: String?, images: LoomImageSource? = nil) {
-        if let images {
-            testsHost.loomView.images = images
-        }
-        testDayCapturePath = day ?? ""
-        testNightCapturePath = night ?? ""
-        refreshTestsView()
-    }
-
     private func refreshTestsView() {
         testsHost.set("running", .bool(testsRunning))
         testsHost.set("summary", .string(testSummaryText))
         testsHost.set("hasFailures", .bool(testResults.contains { !$0.passed }))
-        testsHost.set("showCapture", .bool(onCaptureDayNight != nil))
-        testsHost.set("dayCapture", .string(testDayCapturePath))
-        testsHost.set("nightCapture", .string(testNightCapturePath))
         let rows: [Value] = testResults.enumerated().map { index, item in
             .record(LoomRecord([
                 "index": .int(index),
@@ -1529,18 +1460,12 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
     }
 
     func syncChromeBars() {
-        let state: LoomEditorToolbarState
-        if let provided = toolbarActions?.state?() {
-            state = provided
+        var state = builtInToolbarState
+        if config.save != nil {
+            state.install = dirty ? .idle : .passed
+            state.installTitle = "Apply"
         } else {
-            var s = builtInToolbarState
-            if config.save != nil {
-                s.install = dirty ? .idle : .passed
-                s.installTitle = "Apply"
-            } else if toolbarActions?.install == nil {
-                s.install = .disabled
-            }
-            state = s
+            state.install = .disabled
         }
 
         let unifiedWindow = window?.styleMask.contains(.fullSizeContentView) ?? false
@@ -1552,15 +1477,12 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
         toolbarHost.set("dirty", .bool(dirty))
         toolbarHost.set("trust", .string(config.trust.name))
         state.apply(to: toolbarHost.set)
-        let hasPlugin = assistantOverlay.pluginPanel != nil
-        toolbarHost.set("hasPluginPanel", .bool(hasPlugin))
-        toolbarHost.set("pluginPanelActive", .bool(hasPlugin && isBottomPanelVisible && selectedBottomTab == "plugin"))
         toolbarHost.set("showRevert", .bool(config.revertSource != nil))
         toolbarHost.set("showLive", .bool(config.save != nil))
         toolbarHost.set("liveOn", .bool(liveReloadEnabled))
         toolbarHost.set("minimapOn", .bool(isMinimapVisible))
         toolbarHost.set("libraryOn", .bool(libraryBrowserVisible))
-        toolbarHost.set("showAssistant", .bool(onInvokeAssistant != nil || LoomEditorView.openAssistantWithContext != nil || LoomEditorView.openAssistant != nil))
+        toolbarHost.set("showAssistant", .bool(LoomEditorView.openAssistantWithContext != nil))
         toolbarHost.set("assistantTip", .string(LoomHostProfile.current.tooling.assistantTooltip))
         toolbarHost.set("assistantOn", .bool(isAssistantBubbleActive))
         toolbarHost.set("panelOpen", .bool(isBottomPanelVisible))
@@ -1620,7 +1542,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
         bottomHeaderHost.set("warningCount", .int(warningCount))
         bottomHeaderHost.set("eventCount", .int(eventCount))
         bottomHeaderHost.set("testStatus", .string(testBadge))
-        bottomHeaderHost.set("hasPluginPanel", .bool(hasPlugin))
         bottomHeaderHost.set("extraToolTitle", .string(extraTitle))
         bottomHeaderHost.set("showMoreTools", .bool(config.demoTools != nil))
         bottomHeaderHost.flush()
@@ -1635,7 +1556,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
         codeView.updateBracketMatch()
         if isMinimapVisible { minimap.scheduleRender() }
         compile(immediately: false)
-        notifyEditorObservers(.source)
     }
 
     public func textViewDidChangeSelection(_ notification: Notification) {
@@ -1720,7 +1640,7 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
 
     private func applyFullHighlight(_ text: String, tokens: [LoomToken]? = nil) {
         let source = text as NSString
-        let tokens = config.highlightsSyntax ? (tokens ?? LoomSyntax.tokens(text)) : []
+        let tokens = tokens ?? LoomSyntax.tokens(text)
         canReuseMultilineStyle = true
         multilineHighlightRanges = tokens.compactMap { token in
             guard token.kind == .comment || token.kind == .string || token.kind == .interpolation else { return nil }
@@ -1847,7 +1767,7 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
         storage.beginEditing()
         storage.removeAttribute(LoomCodeTextView.ignoredBracket, range: range)
         storage.addAttributes([.foregroundColor: palette.text, .font: font, .paragraphStyle: para], range: range)
-        for token in config.highlightsSyntax ? (tokens ?? LoomSyntax.tokens(text)) : [] where token.kind != .identifier && NSMaxRange(token.range) <= range.length {
+        for token in tokens ?? LoomSyntax.tokens(text) where token.kind != .identifier && NSMaxRange(token.range) <= range.length {
             let span = NSRange(location: range.location + token.range.location, length: token.range.length)
             storage.addAttribute(.foregroundColor, value: palette.color(token.kind), range: span)
             if token.kind == .string || token.kind == .comment || token.kind == .interpolation {
@@ -1900,7 +1820,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
             applyPlainStatus(text)
             if let check, compileRevision == revision { finishCheck(check) }
             onCompilation?(self)
-            notifyEditorObservers(.compiled)
             return
         }
         if libraryBrowserVisible { libraryBrowser.update(source: text, data: config.completion, deferred: !immediately) }
@@ -1951,7 +1870,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
         defer {
             if let check, compileRevision == revision { finishCheck(check, contractError: contractError) }
             onCompilation?(self)
-            notifyEditorObservers(.compiled)
         }
         do {
             let compiled = try result.get()
@@ -2602,7 +2520,6 @@ public final class LoomEditorView: NSView, NSTextViewDelegate, NSTableViewDataSo
     func save() {
         guard let save = config.save else { return }
         guard config.compilesSource else {
-            guard config.plainStatus?(source) == nil else { return }
             do {
                 try save(source)
                 onSave?(source)
@@ -3036,135 +2953,6 @@ final class EditorPalettePanel: NSObject, NSTextFieldDelegate {
 private final class PaletteWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-}
-
-final class EditorAssistantOverlay {
-    let caret = NSView()
-    let tag = NSTextField(labelWithString: "")
-    var inserted: NSRange?
-    var removed: NSRange?
-    var pluginPanel: NSView?
-
-    init() {
-        caret.wantsLayer = true
-        caret.layer?.backgroundColor = NSColor.systemPurple.cgColor
-        caret.layer?.cornerRadius = 1
-        caret.isHidden = true
-        tag.font = .systemFont(ofSize: 9, weight: .semibold)
-        tag.textColor = .white
-        tag.drawsBackground = true
-        tag.backgroundColor = .systemPurple
-        tag.isBezeled = false
-        tag.isHidden = true
-        tag.setAccessibilityIdentifier("assistant.caret")
-    }
-}
-
-extension LoomEditorView {
-    public func markAssistantEdit(inserted: NSRange?, removed: NSRange? = nil, caret: Int?) {
-        clearAssistantMarks(keepCaret: true)
-        guard let lm = codeView.layoutManager else { return }
-        let length = (codeView.string as NSString).length
-        if let inserted, inserted.length > 0, NSMaxRange(inserted) <= length {
-            lm.addTemporaryAttribute(.backgroundColor, value: NSColor.systemGreen.withAlphaComponent(0.18), forCharacterRange: inserted)
-            assistantOverlay.inserted = inserted
-        }
-        if let removed, removed.length > 0, NSMaxRange(removed) <= length {
-            lm.addTemporaryAttribute(.backgroundColor, value: NSColor.systemRed.withAlphaComponent(0.22), forCharacterRange: removed)
-            lm.addTemporaryAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, forCharacterRange: removed)
-            assistantOverlay.removed = removed
-        }
-        let overlay = assistantOverlay
-        guard let caret else {
-            overlay.caret.isHidden = true
-            overlay.tag.isHidden = true
-            return
-        }
-        if overlay.caret.superview !== codeView {
-            codeView.addSubview(overlay.caret)
-            codeView.addSubview(overlay.tag)
-        }
-        let rect = caretRect(caret)
-        overlay.caret.frame = NSRect(x: rect.minX, y: rect.minY, width: 2, height: max(12, rect.height))
-        overlay.tag.stringValue = " AI "
-        overlay.tag.sizeToFit()
-        overlay.tag.frame.origin = NSPoint(x: rect.minX, y: max(0, rect.minY - overlay.tag.frame.height))
-        overlay.caret.isHidden = false
-        overlay.tag.isHidden = false
-        codeView.scrollRangeToVisible(NSRange(location: min(caret, length), length: 0))
-    }
-
-    public func clearAssistantMarks() {
-        clearAssistantMarks(keepCaret: false)
-    }
-
-    public var assistantMarks: (inserted: NSRange?, removed: NSRange?, caretVisible: Bool) {
-        (assistantOverlay.inserted, assistantOverlay.removed, !assistantOverlay.caret.isHidden)
-    }
-
-    private func clearAssistantMarks(keepCaret: Bool) {
-        let overlay = assistantOverlay
-        if let lm = codeView.layoutManager {
-            let all = NSRange(location: 0, length: (codeView.string as NSString).length)
-            lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: all)
-            lm.removeTemporaryAttribute(.strikethroughStyle, forCharacterRange: all)
-        }
-        overlay.inserted = nil
-        overlay.removed = nil
-        if !keepCaret {
-            overlay.caret.isHidden = true
-            overlay.tag.isHidden = true
-        }
-    }
-
-    private func caretRect(_ location: Int) -> NSRect {
-        guard let lm = codeView.layoutManager, let container = codeView.textContainer else { return .zero }
-        let text = codeView.string as NSString
-        let length = text.length
-        let index = min(max(0, location), length)
-        lm.ensureLayout(for: container)
-        var rect: NSRect
-        if index < length {
-            let glyph = lm.glyphIndexForCharacter(at: index)
-            rect = lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-        } else if length == 0 || text.character(at: length - 1) == 10 {
-            rect = lm.extraLineFragmentRect
-            if rect.isEmpty, length > 0 {
-                let glyph = lm.glyphIndexForCharacter(at: length - 1)
-                let line = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                rect = NSRect(x: 0, y: line.maxY, width: 2, height: line.height)
-            }
-        } else {
-            let glyph = lm.glyphIndexForCharacter(at: length - 1)
-            let last = lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-            rect = NSRect(x: last.maxX, y: last.minY, width: 2, height: last.height)
-        }
-        rect.origin.x += codeView.textContainerOrigin.x
-        rect.origin.y += codeView.textContainerOrigin.y
-        return rect
-    }
-
-    public var pluginPanel: NSView? { assistantOverlay.pluginPanel }
-
-    public func setPluginPanel(_ view: NSView?) {
-        if let old = assistantOverlay.pluginPanel {
-            old.removeFromSuperview()
-        }
-        assistantOverlay.pluginPanel = view
-        if let view {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            pluginBottomContainer.addSubview(view)
-            NSLayoutConstraint.activate([
-                view.topAnchor.constraint(equalTo: pluginBottomContainer.topAnchor),
-                view.leadingAnchor.constraint(equalTo: pluginBottomContainer.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: pluginBottomContainer.trailingAnchor),
-                view.bottomAnchor.constraint(equalTo: pluginBottomContainer.bottomAnchor),
-            ])
-        } else if selectedBottomTab == "plugin" {
-            selectBottomTab("state", revealPanel: false)
-        }
-        syncChromeBars()
-    }
 }
 
 #if DEBUG

@@ -30,24 +30,6 @@ public struct LoomEditorToolbarState: Equatable {
     }
 }
 
-public struct LoomEditorToolbarActions {
-    public var run: (() -> Void)?
-    public var test: (() -> Void)?
-    public var build: (() -> Void)?
-    public var export: (() -> Void)?
-    public var install: (() -> Void)?
-    public var state: (() -> LoomEditorToolbarState)?
-
-    public init(run: (() -> Void)? = nil, test: (() -> Void)? = nil, build: (() -> Void)? = nil, export: (() -> Void)? = nil, install: (() -> Void)? = nil, state: (() -> LoomEditorToolbarState)? = nil) {
-        self.run = run
-        self.test = test
-        self.build = build
-        self.export = export
-        self.install = install
-        self.state = state
-    }
-}
-
 enum EditorChromeDocuments {
     static let consentGate = #"""
     state title = ""
@@ -89,8 +71,6 @@ enum EditorChromeDocuments {
     state exportState = "idle"
     state installState = "disabled"
     state installTitle = "Install"
-    state hasPluginPanel = false
-    state pluginPanelActive = false
     state showRevert = false
     state showLive = false
     state liveOn = false
@@ -170,21 +150,6 @@ enum EditorChromeDocuments {
             ActionPill(icon: "square.and.arrow.up", label: "Export", stateName: exportState, badge: "", tip: "Export package or bytecode", action: "export")
             if installState != "disabled" {
                 ActionPill(icon: "arrow.down.circle", label: installTitle, stateName: installState, badge: "", tip: "Install plugin or apply override (⌘S)", action: "install")
-            }
-            if hasPluginPanel {
-                Button {
-                    HStack(spacing: 5) {
-                        Image("puzzlepiece.extension").frame(width: 11, height: 11).color(pluginPanelActive ? .accentText : .accent)
-                        Text("Plugin").font(size: 12, weight: .medium).color(pluginPanelActive ? .accentText : .text)
-                    }.padding(h: 9, v: 5)
-                }.onTap { emit("action", "plugin") }
-                    .background(pluginPanelActive ? .accent : .surface)
-                    .hoverColor(pluginPanelActive ? .accent : .surfaceStrong)
-                    .cornerRadius(8)
-                    .cursor("pointingHand")
-                    .tooltip("Show Plugin manifest, files, permissions and package controls")
-                    .accessibility("Plugin controls", role: "button", value: pluginPanelActive ? "open" : "closed")
-                    .id("tb.plugin")
             }
         }
 
@@ -430,7 +395,6 @@ enum EditorChromeDocuments {
     state warningCount = 0
     state eventCount = 0
     state testStatus = ""
-    state hasPluginPanel = false
     state extraToolTitle = ""
     state showMoreTools = true
 
@@ -464,9 +428,6 @@ enum EditorChromeDocuments {
         TabPill(id: "bytecode", label: "Bytecode", icon: "cpu", badge: "", badgeColor: "")
         TabPill(id: "tests", label: "Tests", icon: "checkmark.diamond", badge: testStatus, badgeColor: testStatus == "FAIL" ? "red" : (testStatus == "PASS" ? "green" : ""))
         TabPill(id: "diagnostics", label: "Diagnostics", icon: "exclamationmark.triangle", badge: errorCount > 0 ? "\(errorCount)" : (warningCount > 0 ? "\(warningCount)" : ""), badgeColor: errorCount > 0 ? "red" : (warningCount > 0 ? "orange" : ""))
-        if hasPluginPanel {
-            TabPill(id: "plugin", label: "Plugin", icon: "puzzlepiece.extension", badge: "", badgeColor: "")
-        }
         if showMoreTools {
             Button {
                 HStack(spacing: 4) {
@@ -556,9 +517,6 @@ enum EditorChromeDocuments {
     state summary = ""
     state items = []
     state hasFailures = false
-    state showCapture = false
-    state dayCapture = ""
-    state nightCapture = ""
     state hint = "Press ⌘R or click Run Tests to verify this document and its assertions."
 
     VStack(spacing: 0, alignment: .leading) {
@@ -578,20 +536,6 @@ enum EditorChromeDocuments {
                 .disabled(running)
                 .cursor("pointingHand")
                 .id("tests.run")
-            if showCapture {
-                Button {
-                    HStack(spacing: 5) {
-                        Image("circle.lefthalf.filled").frame(width: 11, height: 11).color(.secondary)
-                        Text("Day / Night").font(size: 11.5, weight: .medium).color(.text)
-                    }.padding(h: 9, v: 4)
-                }.onTap { emit("capture", "") }
-                    .background(.surface)
-                    .hoverColor(.surfaceStrong)
-                    .cornerRadius(7)
-                    .disabled(running)
-                    .cursor("pointingHand")
-                    .id("tests.capture")
-            }
             if hasFailures {
                 Button {
                     HStack(spacing: 5) {
@@ -613,7 +557,7 @@ enum EditorChromeDocuments {
             Text("⌘R").font(size: 10.5, weight: .medium).monospaced().color(.muted).padding(h: 5, v: 2).background(.surface).cornerRadius(4)
         }.padding(h: 10, v: 7).fillWidth().background(.background)
         Divider()
-        if count(items) == 0 && dayCapture == "" {
+        if count(items) == 0 {
             VStack(spacing: 6, alignment: .center) {
                 Spacer()
                 Image("checkmark.diamond").frame(width: 24, height: 24).color(.secondary)
@@ -651,15 +595,6 @@ enum EditorChromeDocuments {
                                 Text(item.error).font(size: 11).monospaced().color(.red).lineLimit(4).fillWidth()
                             }
                         }.padding(h: 10, v: 7).fillWidth().background(.card).cornerRadius(8).border(.separator, 1).id("tests.row.\(item.index)")
-                    }
-                    if dayCapture != "" && nightCapture != "" {
-                        VStack(spacing: 6, alignment: .leading) {
-                            Text("Latest day & night captures").font(size: 11, weight: .semibold).color(.secondary)
-                            HStack(spacing: 10) {
-                                Image(dayCapture).contentMode("fit").frame(width: 160, height: 180).background(.surface).cornerRadius(8).id("tests.day")
-                                Image(nightCapture).contentMode("fit").frame(width: 160, height: 180).background(.surface).cornerRadius(8).id("tests.night")
-                            }
-                        }.padding(h: 2, v: 4).fillWidth()
                     }
                 }.padding(8).fillWidth()
             }.fillWidth().fillHeight()

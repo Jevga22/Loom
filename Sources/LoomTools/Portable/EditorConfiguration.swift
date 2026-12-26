@@ -30,14 +30,11 @@ public struct LoomEditorConfiguration {
     public var documentScope: LoomDocumentScope?
     public var compilesSource = true
     public var validatesBeforePreview = false
-    public var highlightsSyntax = true
-    public var plainStatus: ((String) -> String?)?
     public var layoutStore: LoomEditorLayoutStore = .shared
     public var consentKey: String?
     public var trustedSource: String?
 #if !LOOM_PORTABLE
     public var demoTools: LoomDemoTools?
-    public var attach: ((LoomEditorView) -> Void)?
 #endif
 
     public init(title: String, source: String, context: LoomUIContext, prelude: String? = nil, completion: LoomCompletionData = LoomCompletionData(), initialState: [String: Value] = [:], themes: [(name: String, theme: LoomTheme)] = [], widths: [CGFloat] = [380, 480, 640], validate: ((Document) -> String?)? = nil, save: ((String) throws -> Void)? = nil, revertSource: (() -> String?)? = nil) {
