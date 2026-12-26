@@ -19,6 +19,10 @@ Lottie files, plain or gzipped (`.tgs`), use Telegram's pinned tlottie CPU rende
 
 A sticker frame that is asked for a second time at the same size is packed like the frames of a GIF, but on its own, and kept, so from its third round on a sticker is no longer drawn. A renderer that drew nothing for a second is dropped, also while the kept frames are shown, and so are the kept frames of a sticker that was not asked for in that time.
 
+## Smaller pictures
+
+`loom_media_shrink` makes a picture of premultiplied RGBA8 smaller, in the size that the caller names (`shrink.rs`). When both sides become whole parts, such as a half, the picture is averaged in blocks. Every other size uses a Lanczos window of three lobes, after an average in blocks along each side that becomes at least four times shorter. Colors never exceed their alpha. A picture from 262,144 pixels on is shared by up to four threads. False means that a size is zero or larger than the picture, or that a buffer doesn't fit its size.
+
 ## Sounds
 
 `decode_sound` returns a sound as interleaved stereo samples at 48 kHz. It is a Rust function without a C interface. The format comes from the bytes: WAV, Ogg with Vorbis, Opus or FLAC, MP3, AAC on its own (ADTS), AAC or ALAC in MP4, FLAC, CAF and AIFF. Plain WAV with one or two channels is read without FFmpeg, and another sample rate is converted with a windowed sinc filter (`resample.rs`): flat up to 20 kHz for 44.1 kHz files. The limit is three minutes.

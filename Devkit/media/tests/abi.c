@@ -23,6 +23,13 @@ int main(void) {
     assert(loom_media_frame_at(still, 0, (LoomMediaBuffer){pixels, sizeof pixels}));
     assert(pixels[0] == 126 && pixels[1] == 64 && pixels[2] == 32 && pixels[3] == 127);
     loom_media_close(still);
+    uint8_t small[32 * 24 * 4];
+    assert(!loom_media_shrink((LoomMediaBytes){NULL, 0}, 64, 48, (LoomMediaBuffer){small, sizeof small}, 32, 24));
+    assert(!loom_media_shrink((LoomMediaBytes){pixels, sizeof pixels}, 64, 48, (LoomMediaBuffer){small, sizeof small - 4}, 32, 24));
+    assert(!loom_media_shrink((LoomMediaBytes){pixels, sizeof pixels}, 64, 48, (LoomMediaBuffer){small, 0}, 32, 0));
+    assert(!loom_media_shrink((LoomMediaBytes){small, sizeof small}, 32, 24, (LoomMediaBuffer){pixels, sizeof pixels}, 64, 48));
+    assert(loom_media_shrink((LoomMediaBytes){pixels, sizeof pixels}, 64, 48, (LoomMediaBuffer){small, sizeof small}, 32, 24));
+    assert(small[3] >= small[0] && small[3] > 0);
     const uint8_t gif[] = "fixtures/sample.gif";
     LoomMedia animation = loom_media_open_path((LoomMediaBytes){gif, sizeof gif - 1});
     assert(animation && animation != still);

@@ -23,6 +23,7 @@ double loom_media_duration(LoomMedia media);
 double loom_media_clock(LoomMedia media, double elapsed_seconds, bool repeat);
 bool loom_media_frame_at(LoomMedia media, double seconds, LoomMediaBuffer rgba);
 void loom_media_close(LoomMedia media);
+bool loom_media_shrink(LoomMediaBytes rgba, uint32_t width, uint32_t height, LoomMediaBuffer out, uint32_t columns, uint32_t rows);
 
 #ifdef __cplusplus
 }

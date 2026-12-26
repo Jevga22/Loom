@@ -9,6 +9,7 @@ mod large_png;
 mod png_thumb;
 mod process;
 mod resample;
+mod shrink;
 mod sound;
 mod stickers;
 mod still;
@@ -559,6 +560,29 @@ fn open_bytes(data: Option<slice::Ref<'_, u8>>) -> u64 {
 #[ffi_export(rename = "loom_media_frame_at")]
 fn frame_at(id: u64, seconds: f64, rgba: Option<slice::Mut<'_, u8>>) -> bool {
     rgba.is_some_and(|buffer| loom_media_frame_at(id, seconds, buffer))
+}
+
+pub fn loom_media_shrink(rgba: &[u8], from: (u32, u32), to: (u32, u32), out: &mut [u8]) -> bool {
+    let bytes = |(width, height): (u32, u32)| (width as usize).checked_mul(height as usize)?.checked_mul(4);
+    if from.0.max(from.1) > 1 << 24 || to.0 == 0 || to.1 == 0 || to.0 > from.0 || to.1 > from.1 || bytes(from) != Some(rgba.len()) || bytes(to) != Some(out.len()) {
+        return false;
+    }
+    let size = |(width, height): (u32, u32)| (width as usize, height as usize);
+    shrink::shrink(bytemuck::cast_slice(rgba), size(from), size(to), bytemuck::cast_slice_mut(out));
+    true
+}
+
+#[ffi_export(rename = "loom_media_shrink")]
+fn shrink_pixels(
+    rgba: Option<slice::Ref<'_, u8>>,
+    width: u32,
+    height: u32,
+    out: Option<slice::Mut<'_, u8>>,
+    columns: u32,
+    rows: u32,
+) -> bool {
+    let (Some(rgba), Some(mut out)) = (rgba, out) else { return false };
+    loom_media_shrink(&rgba, (width, height), (columns, rows), &mut out)
 }
 
 #[cfg(test)]
