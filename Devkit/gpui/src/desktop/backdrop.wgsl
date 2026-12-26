@@ -35,8 +35,22 @@ struct Params {
     return sum / f32(taps * taps);
 }
 
+fn level(at: f32) -> f32 {
+    let edge = P.look.w;
+    if (edge == 0.0) {
+        return 1.0;
+    }
+    let y = at - P.bounds.y;
+    let left = select(y, P.bounds.w - y, edge > 0.0);
+    let t = clamp(1.0 - left / abs(edge), 0.0, 1.0) * 31.0;
+    let i = min(u32(t), 30u);
+    let low = P.levels[i / 4u][i % 4u];
+    let high = P.levels[(i + 1u) / 4u][(i + 1u) % 4u];
+    return mix(low, high, t - f32(i));
+}
+
 @fragment fn backdrop_blur(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let sigma = P.look.x / P.pass_size.x;
+    let sigma = max(P.look.x * level(P.bounds.y + pos.y * P.pass_size.x) / P.pass_size.x, 0.01);
     let last = vec2i(textureDimensions(source)) - 1;
     let at = vec2i(pos.xy);
     let along = vec2i(P.pass_size.yz);
@@ -61,28 +75,17 @@ fn cover(p: vec2f) -> f32 {
     return clamp(0.5 - (length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - radius), 0.0, 1.0);
 }
 
-fn level(p: vec2f) -> f32 {
-    let edge = P.look.w;
-    if (edge == 0.0) {
-        return 1.0;
-    }
-    let y = p.y - P.bounds.y;
-    let left = select(y, P.bounds.w - y, edge > 0.0);
-    let t = clamp(1.0 - left / abs(edge), 0.0, 1.0) * 31.0;
-    let i = min(u32(t), 30u);
-    let low = P.levels[i / 4u][i % 4u];
-    let high = P.levels[(i + 1u) / 4u][(i + 1u) % 4u];
-    return mix(low, high, t - f32(i));
-}
-
 @fragment fn backdrop_frag(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let at = (pos.xy - P.bounds.xy) / P.pass_size.x / vec2f(textureDimensions(source));
     let below = textureSampleLevel(source, linear_sampler, at, 0.0);
-    var color = below.rgb / max(below.a, 1e-6);
+    let plain = below.rgb / max(below.a, 1e-6);
+    var color = plain;
     color = mix(vec3f(dot(color, vec3f(0.2126, 0.7152, 0.0722))), color, P.look.y) + P.look.z;
     color = clamp(color, vec3f(0.0), vec3f(1.0));
     color = mix(color, P.tone.rgb, P.tone.a);
     color = mix(color, min(color, P.darken.rgb), P.darken.a);
     color = mix(color, P.tint.rgb, P.tint.a);
-    return vec4f(color, 1.0) * (cover(pos.xy) * level(pos.xy) * P.pass_size.w);
+    let amount = level(pos.y);
+    let shown = max(amount, min(P.look.x * amount / P.pass_size.x, 1.0));
+    return vec4f(mix(plain, color, amount), 1.0) * (cover(pos.xy) * shown * P.pass_size.w);
 }
