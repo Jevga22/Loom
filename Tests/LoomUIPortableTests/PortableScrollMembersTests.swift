@@ -85,15 +85,10 @@ final class PortableScrollMembersTests: XCTestCase {
         XCTAssertTrue(view.pagerBlocksSwipeBack, "a swipe on the second page goes back to the first one, not out of the screen")
     }
 
-    private final class OpenRowSurface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class OpenRowSurface: TestSurface, LoomViewSurface {
         var holdsSwipedRow = true
         weak var row: Element?
         var swipedRow: LoomSurfaceSwipe? { LoomSurfaceSwipe("row", element: row, isOpen: true, isTracked: false) }
-
-        init(_ request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
-        func wear(_ theme: LoomTheme) {}
     }
 
     private func swipe(_ view: LoomView, _ travel: [CGFloat], from time: Double = 0, lifts: Bool = true) {
@@ -141,7 +136,7 @@ final class PortableScrollMembersTests: XCTestCase {
     }
 
     func testOnlyAnOpenRowWithAnEdgeKeepsThePager() throws {
-        LoomView.makeSurface = { OpenRowSurface($0) }
+        LoomView.makeSurface = { OpenRowSurface(plain: $0) }
         defer { LoomView.makeSurface = nil }
         for (edge, page) in [("", 1), (", edge: 10", 0)] {
             let view = try show("""
@@ -161,7 +156,7 @@ final class PortableScrollMembersTests: XCTestCase {
     }
 
     func testAnOpenRowKeepsTheSwipe() throws {
-        LoomView.makeSurface = { OpenRowSurface($0) }
+        LoomView.makeSurface = { OpenRowSurface(plain: $0) }
         defer { LoomView.makeSurface = nil }
         let view = try show("Rect().frame(width: 100, height: 100)")
         func owns() -> Bool { view.ownsHorizontalSwipe(atWindowPoint: view.convert(CGPoint(x: 50, y: 50), to: nil)) { _ in 0 } }

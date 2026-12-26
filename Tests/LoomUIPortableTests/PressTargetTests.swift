@@ -7,17 +7,9 @@ import LoomCore
 import XCTest
 
 final class PressTargetTests: XCTestCase {
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var pulses: [String] = []
 
-        init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
-                                        libraries: request.context.libraries, trust: request.trust)
-        }
-
-        func wear(_ theme: LoomTheme) {}
         func pulse(_ element: Element, since: TimeInterval) { pulses.append("\(element.style.id) \(since)") }
     }
 

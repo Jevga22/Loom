@@ -67,7 +67,7 @@ final class PortableHostHooksTests: XCTestCase {
         takes = false
         view.scrollWheel(with: InputEventStub(dy: -20))
         XCTAssertEqual([heard, parent.wheels], [2, 1])
-        LoomView.makeSurface = { ScrollingSurface($0) }
+        LoomView.makeSurface = { ScrollingSurface(plain: $0) }
         defer { LoomView.makeSurface = nil }
         let list = try self.view()
         list.onUnconsumedScrollWheel = { _ in heard += 1; return true }
@@ -75,25 +75,17 @@ final class PortableHostHooksTests: XCTestCase {
         XCTAssertEqual(heard, 2)
     }
 
-    private final class ScrollingSurface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
-        init(_ request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
-        func wear(_ theme: LoomTheme) {}
+    private final class ScrollingSurface: TestSurface, LoomViewSurface {
         func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool { true }
     }
 
     func testANewDocumentKeepsTheSwipeHooks() throws {
-        final class Surface: LoomViewSurface {
-            let session: LoomLayoutSession
-            var inputCaptureHint: String?
+        final class Surface: TestSurface, LoomViewSurface {
             var onSwipedRowChange: ((String?) -> Void)?
             var makeSwipeIcon: LoomRevealIconFactory?
             var swipedRow: LoomSurfaceSwipe? { LoomSurfaceSwipe("row", isOpen: true, isTracked: false) }
-            init(_ request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
-            func wear(_ theme: LoomTheme) {}
         }
-        LoomView.makeSurface = { Surface($0) }
+        LoomView.makeSurface = { Surface(plain: $0) }
         defer { LoomView.makeSurface = nil }
         let view = try view()
         var shown: [String?] = []

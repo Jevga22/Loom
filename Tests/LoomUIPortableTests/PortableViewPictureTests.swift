@@ -7,20 +7,12 @@ import LoomCore
 import XCTest
 
 final class PortableViewPictureTests: HeldMotionTestCase {
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var textFieldInset: CGFloat = 8
         var asked: [CGRect] = []
         var hidden = false
         var whenAsked: () -> Void = {}
 
-        init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
-                                        libraries: request.context.libraries, trust: request.trust)
-        }
-
-        func wear(_ theme: LoomTheme) {}
         func conceal(_ element: Element, _ hidden: Bool) { self.hidden = hidden }
         func picture(in area: CGRect, scale: CGFloat) -> LoomPixelImage? {
             asked.append(area)

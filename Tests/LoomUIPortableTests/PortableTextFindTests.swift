@@ -18,19 +18,13 @@ final class PortableTextFindTests: XCTestCase {
         func imageSize(_ element: Element) -> CGSize { .zero }
     }
 
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var revealed: Set<ObjectIdentifier> = []
         var highlights: [LoomTextHighlight] = []
         var projections: [LoomTheme] = []
 
-        init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: Measurer(), environment: request.environment,
-                                        libraries: request.context.libraries, trust: request.trust, visibleRowsOnly: true)
-        }
+        init(_ request: LoomViewSurfaceRequest) { super.init(request, measurer: Measurer(), visibleRowsOnly: true) }
 
-        func wear(_ theme: LoomTheme) {}
         func report(to view: LoomRuntimeDelegate) { session.runtime.delegate = view }
         func revealsText(of element: Element) -> Bool { revealed.contains(ObjectIdentifier(element)) }
         func highlight(_ highlights: [LoomTextHighlight]) { self.highlights = highlights }

@@ -39,12 +39,8 @@ final class ViewPluginTests: XCTestCase {
     }
 
 #if LOOM_PORTABLE
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var heard: [LoomEventKind] = []
-        init(_ request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
-        func wear(_ theme: LoomTheme) {}
         func deliver(_ event: LoomInputEvent, at point: CGPoint) -> Bool { heard.append(event.eventKind); return false }
     }
 
@@ -101,13 +97,13 @@ final class ViewPluginTests: XCTestCase {
         view.advanceScrolling()
         XCTAssertEqual(plugin.log, ["scrolled feed 70"])
         view.update(context: LoomUIContext(theme: .light, localize: { $0 }), document: try LoomCompiler.compile("meta orders = [10]\nRect()"))
-        XCTAssertEqual(view.scrolling.observers.count, 1)
+        XCTAssertEqual(view.scrollObservers.entries.count, 1)
         view.update(context: LoomUIContext(theme: .light, localize: { $0 }), document: try LoomCompiler.compile("Rect()"))
-        XCTAssertTrue(view.scrolling.observers.isEmpty)
+        XCTAssertTrue(view.scrollObservers.entries.isEmpty)
     }
 
     func testAPluginFollowsThePointerWithoutASecondHover() throws {
-        LoomView.makeSurface = { Surface($0) }
+        LoomView.makeSurface = { Surface(plain: $0) }
         let (view, plugin) = try show("Rect()"), surface = try XCTUnwrap(view.surface as? Surface)
         plugin.log = []
         for (kind, x) in [(LoomEventKind.moved, 5.0), (.moved, 30), (.moved, 40), (.moved, 150), (.moved, 30), (.exited, 30)] { _ = window.send(event(kind, CGFloat(x))) }

@@ -253,7 +253,7 @@ In a lazy list or grid, the rows that data adds or removes play. Rows that only 
 python3 sync-fixtures.py <telegram checkout>
 ```
 
-This fills `assets`. With Telegram's `TelegramLibraries.json` beside the prelude, a `TextField` without a background has no plate, like in Telegram (`nativeControls`). To see the Telegram screens in a downloaded package, copy `assets` next to the program.
+This fills `assets`. The chosen output folder may be a link, but the generated paths inside it must be ordinary directories and unlinked files: the exporter rejects linked destinations before writing anything. With Telegram's `TelegramLibraries.json` beside the prelude, a `TextField` without a background has no plate, like in Telegram (`nativeControls`). To see the Telegram screens in a downloaded package, copy `assets` next to the program.
 
 ## Your own components and screens
 
@@ -536,6 +536,8 @@ python3 Tests/ime/check.py compare out/linux/trace.log out/windows/trace.log
 python3 Tests/ime/check.py caret out/linux/trace.log out/linux/caret.png 1.5 caret
 ```
 
+The comparison requires the steps of `scenario.txt` in order, at least one recorded field state per step, and an unmarked final field state. Use `compare --partial` for two trace fragments; that compares their recorded field states without claiming that the scenario finished. The named step of a `caret` check must contain a field state.
+
 The first line needs no window or input method. The Linux run starts its own headless sway with fcitx5 and mozc, so install `sway grim fcitx5 fcitx5-mozc fonts-noto-cjk`. The Windows run needs the Japanese language with MS-IME and an unlocked desktop at the given DPI. It sends real keys and clicks, so leave the desktop alone until it ends. Both write a trace, screenshots and the peak memory. `caret` fails when the rectangle given to the system is more than one logical pixel from the painted caret.
 
 Hosted editors are another path: `Tests/ime/hosted.py` types with real input methods into two `LoomTypesetEditor`s in a window of `LoomHostProgram` (`Tests/ime/hosted/main.swift`), also after the field has lost the keyboard. It runs IBus and Fcitx 5 on a private Xvfb and Fcitx 5 in a headless sway, with Pinyin, Mozc and Hangul, builds what it needs, names every missing package, prints one line per case and exits with status 1 when a case fails. With Fcitx 5 on X11 the text is composed in the field only with the option Use On The Spot Style of its XIM addon, which is off by default; the script turns it on. A line that begins with `KNOWN` is a case that GPUI fails: its X11 window drops the copy of a composition that IBus sends at a reset only when no new composition has begun, so with Mozc and Hangul the old composed text comes back after the program moves the focus or sets the text. It also deletes the composed text when the window loses the keyboard, which the Mac keeps; Mozc and Hangul under IBus commit it first and are not affected. Such a line does not change the exit status. IBus is not run under sway: the window takes text through `zwp_text_input_v3`, which IBus reaches only through a desktop such as GNOME.
@@ -705,7 +707,7 @@ Run `/usr/bin/python3 Tests/power/linux.py swift test --filter PowerTests` in th
 
 logind holds the sleep back until the observers of `willSleep` have run, for at most its `InhibitDelayMaxSec`. Without a session bus at start the installed workspace stays in place, and the host reports none of these events. If a service or the system bus is missing, only its own events are missing. A service that starts later or restarts is read again. A missing system bus, or a bus that is lost later, is tried again after 250 ms and then less often, down to once in 30 seconds.
 
-Run `/usr/bin/python3 Tests/session/linux.py swift test --filter SessionTests` in this folder for two private buses with simulated services. It needs `dbus-daemon`, `gdbus`, `python3-dbus` and `python3-gi`.
+Run `/usr/bin/python3 Tests/session/linux.py swift test --filter SessionTests` in this folder for two private buses with simulated services. It needs `dbus-daemon`, `gdbus`, `python3-dbus` and `python3-gi`. Run `/usr/bin/python3 Tests/session/linux.py --check-delays` for the fixture's delay-token descriptor check without a bus or the app.
 
 ## Linux sounds
 
@@ -792,7 +794,7 @@ sudo apt-get install libwebkit2gtk-4.1-dev
 cd Devkit/webkit && cargo build --release
 ```
 
-The program draws a page off screen and sends the changed pixels. `gpui/src/desktop/webkit.rs` keeps the picture of each page, and `DesktopStage` draws it in the place of the `WebPane`, so Loom can draw over a page and clip it. The pointer, the wheel and the keys go back as events. When the program ends, its pages fail with an error, and the next page starts it again. A page keeps its data in `web` in the data folder of the app.
+The program draws a page off screen and sends the changed pixels. `gpui/src/desktop/webkit.rs` keeps the picture of each page, and `DesktopStage` draws it in the place of the `WebPane`, so Loom can draw over a page and clip it. The pointer, the wheel and the keys go back as events. When the program ends, its pages fail with an error, and the next page starts it again. A page keeps its data where Windows does, in `Web` in the folder named after the id of the app, below `~/.local/share`. Only its user can open that folder. `HostWebViews` moves the folder of an earlier version there.
 
 The popup of a `<select>` is a Loom menu with the chosen row over the field. Input methods and dead keys work as in Loom's own fields: the helper reports the caret of the focused field, the unfinished text is drawn there, and only the finished text goes to the page, so a page gets no `compositionupdate` events.
 
@@ -809,12 +811,6 @@ profile loom-webkit /opt/LoomDesktop/loom-webkit flags=(unconfined) {
 Not there yet: Tab leaving the page after its last field, touch, files and pictures from the clipboard. A navigation in a frame is reported as one of the page. A page made with `enableLockdown` loads nothing, because WebKitGTK can't hold it to those rules.
 
 `WebViewTests` in `LinuxPortalTests` need `LOOM_WEBKIT`, a display and the sandbox, `cargo test` in `Devkit/webkit` needs a display and the sandbox.
-
-## Text in pictures on Windows
-
-`HostTextReader` reads text with the recognition that is part of Windows (`Windows.Media.Ocr`), for the `WindowsTextReader` of `PlatformWindows`. It gets grey pixels that are already decoded and never opens a file. It knows only the languages whose recognition is installed in the settings of Windows, the one of the user first, and reads nothing without one. Windows sometimes takes a small l for a capital I, or misses a picture with a single word. The picture stays on the computer.
-
-`cargo test -p loom_win32_shell text` in `Devkit/gpui` draws words and reads them. `TextReaderTests` go the same way through `WindowsTextReader`. A language that is not installed is skipped.
 
 ## Windows Hello
 

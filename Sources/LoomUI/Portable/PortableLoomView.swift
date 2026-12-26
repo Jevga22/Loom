@@ -115,6 +115,7 @@ public protocol LoomViewSurface: AnyObject {
     func hit(_ point: CGPoint, _ match: (Element) -> Bool) -> (element: Element, local: CGPoint)?
     func pulse(_ element: Element, since: TimeInterval)
     func lightUp(_ light: LoomRevealLight)
+    var focused: Element? { get }
 }
 
 public struct LoomSwipeWheelRules {
@@ -182,6 +183,7 @@ public struct LoomSurfaceTextRules {
 }
 
 public extension LoomViewSurface {
+    var focused: Element? { nil }
     var fieldSelection: Range<Int>? {
         get { nil }
         set {}
@@ -536,6 +538,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     var interactionHidden: Set<String> = []
     var backingHides = LoomBackingHides()
     let scrolling = LoomViewScrolling()
+    var scrollObservers = LoomScrollObserverRegistry()
     var heldRows = LoomHeldRows()
     var scrollIndex = LoomScrollIndex()
     let paging = LoomViewPaging()
@@ -850,7 +853,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         metrics.elements = runtime.liveElements
         metrics.measures = layoutEngine.measureCount - measured
         committed = true
-        if !scrolling.observers.isEmpty { watchScrolls() }
+        if !scrollObservers.entries.isEmpty { watchScrolls() }
         syncPresentationHostFrames(animation: motion.duration, curve: motion.curve)
         mountMedia()
         applyInteractionHidden()
@@ -1226,6 +1229,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         return host.hostView
     }
 
+    var focused: Element? { surface.focused }
     var skipsTextInputLookup: Bool { false }
     func flushForTextInputLookup() { updateIfPending() }
     func directTextInputResponder(for element: Element) -> LoomFocusTarget? { slots?.focusTarget(of: element) }

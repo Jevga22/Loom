@@ -12,16 +12,7 @@ final class PortableUnconsumedWheelTests: XCTestCase {
         override func scrollWheel(with event: LoomInputEvent) { wheels += 1 }
     }
 
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
-
-        init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
-                                        libraries: request.context.libraries, trust: request.trust)
-        }
-
-        func wear(_ theme: LoomTheme) {}
+    private final class Surface: TestSurface, LoomViewSurface {
         func scroll(_ event: LoomInputEvent, at point: CGPoint) -> Bool {
             guard let list = scroll(in: session.runtime.root) else { return false }
             let before = list.scrollOffset.y

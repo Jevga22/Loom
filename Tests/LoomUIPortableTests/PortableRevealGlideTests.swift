@@ -7,17 +7,11 @@ import LoomCompiler
 import XCTest
 
 final class PortableRevealGlideTests: XCTestCase {
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var lights: [LoomRevealLight] = []
 
-        init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
-                                        libraries: request.context.libraries, trust: request.trust, visibleRowsOnly: request.context.virtualizesLists)
-        }
+        init(_ request: LoomViewSurfaceRequest) { super.init(request, visibleRowsOnly: request.context.virtualizesLists) }
 
-        func wear(_ theme: LoomTheme) {}
         func lightUp(_ light: LoomRevealLight) { lights.append(light) }
     }
 

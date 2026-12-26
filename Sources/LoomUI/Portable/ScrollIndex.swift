@@ -49,6 +49,11 @@ struct LoomScrollIndex {
 }
 
 extension LoomView {
+    public func firstScroll() -> Element? {
+        prepareScrollLookup()
+        return scrollIndex.first(in: runtime)
+    }
+
     @discardableResult
     func applyScrollInsets(reset: Bool = false) -> Bool {
         guard scrollInsets != nil || footerInset > 0 || reset, let scroll = scrollIndex.first(in: runtime), !scroll.hasStyleContentInsets else { return false }

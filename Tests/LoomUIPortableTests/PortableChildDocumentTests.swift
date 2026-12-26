@@ -14,21 +14,14 @@ final class PortableChildDocumentTests: XCTestCase {
         func measureControl(_ element: Element, maxWidth: CGFloat) -> CGSize? { element.kind == .media ? media?(element, maxWidth) : nil }
     }
 
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         private let measurer = Measurer()
         var measuresMedia: LoomNativeControlMeasure? {
             get { measurer.media }
             set { measurer.media = newValue }
         }
 
-        init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: measurer, environment: request.environment,
-                                        libraries: request.context.libraries, trust: request.trust)
-        }
-
-        func wear(_ theme: LoomTheme) {}
+        init(_ request: LoomViewSurfaceRequest) { super.init(request, measurer: measurer) }
     }
 
     private let window = LoomViewWindow(size: CGSize(width: 300, height: 400))

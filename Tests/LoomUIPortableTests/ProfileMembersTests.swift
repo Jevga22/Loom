@@ -7,20 +7,12 @@ import LoomCore
 import XCTest
 
 final class ProfileMembersTests: XCTestCase {
-    private final class Pictures: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Pictures: TestSurface, LoomViewSurface {
         var textFieldInset: CGFloat = 8
         var dragThreshold: CGFloat = 3
         var secretTexts: [String: String] = [:]
         var asked: [String] = []
 
-        init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
-                                        libraries: request.context.libraries, trust: request.trust)
-        }
-
-        func wear(_ theme: LoomTheme) {}
         func setSecretText(_ text: String?, for name: String) {}
         func snapshot(scale: CGFloat) -> LoomPixelImage? { nil }
 

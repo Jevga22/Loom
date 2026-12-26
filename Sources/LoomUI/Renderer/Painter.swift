@@ -137,7 +137,7 @@ public final class Painter {
     var overMedia: [ObjectIdentifier: Element] = [:]
     var raisedPlane: ((Element) -> RaisedPlane?)?
     var holdsContent = false
-    var blendsStandAlone = false
+    var isStage = false
     private var held: [Held] = []
     private var lifted: [Held] = []
     private var front: (root: Element, canvas: Canvas)?
@@ -232,6 +232,7 @@ public final class Painter {
     var isFixture = false
     var hostsContent: ((Element) -> Bool)?
     var trusted = true
+    private var limits = LoomLimits.trusted
     var framed: ((() -> Void) -> Void)?
     var replicaLimit = LoomReplicas.limit(.app)
     var silhouetteLimit: CGFloat = 64
@@ -262,7 +263,7 @@ public final class Painter {
     private let loweredPaths: [Bool]
     private let pinsHeaders: Bool
     private let blendPaths: [Bool]
-    private var usesBlend: Bool { !blendPaths.isEmpty && !blendsStandAlone }
+    private var usesBlend: Bool { !blendPaths.isEmpty && !isStage }
     private var isCutting: Bool?
     private let cutHolders: [Bool]
     private func mayHoldCut(_ e: Element) -> Bool { usesBlend && cutHolders[Int(e.node)] }
@@ -343,7 +344,8 @@ public final class Painter {
         defer { watch?.end() }
         raisedTabs = tabs?.hasLens == true ? tabs : nil
         isCalm = tilts.isEmpty && cubes.isEmpty && swipes.isEmpty && presses.isEmpty && pressed == nil && fades.isEmpty && reorder == nil && textDrag?.isActive != true && fieldDrop == nil && tabs?.isEmpty != false && rowPins?.isFollowing != true && rowMoves.isEmpty && pulses.isEmpty
-        transitions.begin(root, size: size, scale: scale, at: time, rests: isFixture, blurLimit: (followed?.runtime.trust ?? .app).blurLimit, order: { self.ordered($0) })
+        if let trust = followed?.runtime.trust { limits = LoomLimits.of(trust) }
+        transitions.begin(root, size: size, scale: scale, at: time, rests: isFixture, blurLimit: limits.blur, order: { self.ordered($0) })
         prepareExternalGlassPresses(in: root)
         replays = reusesRows && isCalm && swells.isEmpty && externalGlassPresses.isEmpty && ripples.isEmpty && shakes.isEmpty && bodies == nil && flights == nil
         if !transitions.isEmpty {
@@ -392,10 +394,11 @@ public final class Painter {
         editMenus(on: canvas)
     }
 
-    func paintLifted(in rect: CGRect, _ radii: Radii, on canvas: Canvas) {
+    func paintLifted(on canvas: Canvas) {
         if let raisedBefore { held.removeSubrange(raisedBefore...) }
         raisedBefore = held.count
-        paint(lifted, holdingRaised: holdsRaised, in: rect, radii, on: canvas) {
+        paintingApart(holdingRaised: holdsRaised) {
+            paint(lifted, on: canvas)
             if !isBetweenFrames, let front { paintFront(front.root, on: front.canvas) }
         }
     }
@@ -441,8 +444,8 @@ public final class Painter {
         return raisedPlane(e).flatMap { $0 == .view || scrollPlanes.contains($0) ? $0 : nil }
     }
 
-    func paintRaised(_ plane: RaisedPlane = .view, in rect: CGRect, _ radii: Radii, on canvas: Canvas) {
-        paint(held.filter { $0.plane == plane }, holdingRaised: false, in: rect, radii, on: canvas) {}
+    func paintRaised(_ plane: RaisedPlane = .view, on canvas: Canvas) {
+        paintingApart(holdingRaised: false) { paint(held.filter { $0.plane == plane }, on: canvas) }
     }
 
     func paint(_ presented: RaisedLayer.Presented, in rect: CGRect, _ radii: Radii, on canvas: Canvas) -> Bool {
@@ -458,23 +461,12 @@ public final class Painter {
                 isGuarded = sequence(first: e, next: \.parent).contains { $0.style.preventsCapture }
                 _ = animated(e)
                 let slid = animations.slid(e), corner = CGPoint(x: rect.minX + presented.origin.x - e.frame.minX - slid.x, y: rect.minY + presented.origin.y - e.frame.minY - slid.y)
-                var inner = clipped
-                inner.t = canvas.t.moved(Double(corner.x), Double(corner.y))
-                draw(e, look, inner, canvas.t.area(rect), raised: !e.style.aboveNatives)
+                draw(e, look, clipped.moved(Double(corner.x), Double(corner.y)), canvas.t.area(rect), raised: !e.style.aboveNatives)
                 parts.held = held
                 (held, wholeOpacity) = outer
             }
         }
         return showsGuarded
-    }
-
-    private func paint(_ parts: [Held], holdingRaised: Bool, in rect: CGRect, _ radii: Radii, on canvas: Canvas, then finish: () -> Void) {
-        paintingApart(holdingRaised: holdingRaised) {
-            canvas.clipping(rect, radii) { _ in
-                paint(parts, on: canvas)
-                finish()
-            }
-        }
     }
 
     private func paintingApart(holdingRaised: Bool, _ body: () -> Void) {
@@ -559,9 +551,9 @@ public final class Painter {
     }
 
     public func look(_ e: Element) -> Look {
-        let kept = e.renderObject
-        if let known = (kept as? Look), known.stamp == e.styleStamp, known.palette == type.generation { return known }
-        let made = Look(e, palette, type.generation)
+        let kept = e.renderObject, blurLimit = Double(limits.blur)
+        if let known = (kept as? Look), known.stamp == e.styleStamp, known.palette == type.generation, known.blurLimit == blurLimit { return known }
+        let made = Look(e, palette, type.generation, blurLimit: blurLimit)
         if kept == nil || kept is Look { e.renderObject = made }
         made.checkmark = (kept as? Look)?.checkmark
         made.slide = (kept as? Look)?.slide
@@ -1755,7 +1747,7 @@ public final class Painter {
             }
         }
         #endif
-        let wallpaper = shader == nil && look == nil ? Wallpaper(s.gradient, palette) : nil
+        let wallpaper = shader == nil && look == nil ? Wallpaper(s.gradient, palette, maxDuration: limits.duration) : nil
         let shimmer = shader == nil && look == nil ? Shimmer(s.gradient, palette, bounds.size) : nil
         let filled = gradient == nil && shader == nil && wallpaper == nil
         var ink = filled && !spaced ? (shown?.fill ?? fill(e)).ink : nil
@@ -1769,7 +1761,7 @@ public final class Painter {
             if let ink, !hasStencil { c.fill(bounds, radii, ink) }
             BakedGlass(backdrop, palette, corner: Double(s.cornerRadius), size: bounds.size).paint(c, bounds)
         } else if !s.backdrop.isNull, isFlat {
-            blurred = Backdrop(s.backdrop, palette).map { backdrop in
+            blurred = Backdrop(s.backdrop, palette, blurLimit: limits.blur).map { backdrop in
                 if c.isFlat, c.place.isStraight, backdrop.isBlurred { needsWindow = true }
                 return c.backdrop(backdrop, bounds, radii)
             } ?? false
@@ -1967,7 +1959,7 @@ public final class Painter {
 
     private func particles(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ particles: Particles, _ visible: Area = .everywhere) {
         let seen = !reducesMotion && !c.t.area(bounds).shared(visible).isEmpty
-        if particles.update(e, palette, time, in: bounds.size, limit: dustLimit, active: active || glass.keyWindow(), seen: seen, turn: turn) {
+        if particles.update(e, palette, time, in: bounds.size, limit: dustLimit, limits: limits, active: active || glass.keyWindow(), seen: seen, turn: turn) {
             let next = particles.next { $0.isEmpty ? nil : images.size($0) }
             if next.extent.map({ c.t.area($0).shared(visible).isEmpty }) != true { pace(next.frame) }
         }
@@ -2224,8 +2216,8 @@ public final class Painter {
     }
 
     private func blur(of e: Element, _ look: Look, _ shown: Moving?) -> Double {
-        let own = shown?.blur ?? look.blur
-        return transitions.pose(e)?.blur.over(own) ?? own
+        let limit = Double(limits.blur), own = min(limit, shown?.blur ?? look.blur)
+        return min(limit, transitions.pose(e)?.blur.over(own) ?? own)
     }
 
     private func blursItself(_ e: Element) -> Bool {
@@ -2554,7 +2546,7 @@ public final class Painter {
     }
 
     private func progress(_ e: Element, _ c: Canvas, _ rect: CGRect) {
-        let bar = LoomSliderLayout(.bar, in: rect.size, fraction: SliderBar.fraction(e)), radii = Radii(Double(rect.height) / 2)
+        let bar = LoomSliderLayout(.bar, in: rect.size, fraction: LoomSliderLayout.fraction(of: e.style)), radii = Radii(Double(rect.height) / 2)
         c.fill(bar.track.offsetBy(dx: rect.minX, dy: rect.minY), radii, palette.ink(e.style.background, "track"))
         c.fill(bar.fill.offsetBy(dx: rect.minX, dy: rect.minY), radii, palette.ink(e.style.tint ?? e.style.foreground, "accent"))
     }

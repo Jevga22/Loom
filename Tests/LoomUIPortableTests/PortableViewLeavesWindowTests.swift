@@ -7,15 +7,10 @@ import LoomCompiler
 import XCTest
 
 final class PortableViewLeavesWindowTests: XCTestCase {
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var textSelection: LoomSurfaceSelection?
         var holdsSwipedRow = true
 
-        init(_ request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
-
-        func wear(_ theme: LoomTheme) {}
         func closeSwipedRow() { holdsSwipedRow = false }
     }
 
@@ -25,7 +20,7 @@ final class PortableViewLeavesWindowTests: XCTestCase {
     }
 
     private func held() throws -> (LoomViewWindow, LoomView, Surface) {
-        LoomView.makeSurface = { Surface($0) }
+        LoomView.makeSurface = { Surface(plain: $0) }
         let view = LoomView(document: try LoomCompiler.compile("Text(\"Hello\").id(\"text\")"), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(x: 0, y: 0, width: 100, height: 100), trust: .app)
         let window = LoomViewWindow(size: CGSize(width: 100, height: 100)), surface = try XCTUnwrap(view.surface as? Surface)
         window.root.addSubview(view)

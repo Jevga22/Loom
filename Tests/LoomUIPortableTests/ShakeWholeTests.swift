@@ -7,17 +7,10 @@ import LoomNavigation
 import XCTest
 
 final class ShakeWholeTests: HeldMotionTestCase {
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var shakes: [(id: String, silent: Bool)] = []
         var wholeShakes: [(id: String, silent: Bool)] = []
 
-        init(_ request: LoomViewSurfaceRequest) {
-            session = LoomPlainSurface(request).session
-        }
-
-        func wear(_ theme: LoomTheme) {}
         func wantShake(_ id: String, silent: Bool) { shakes.append((id, silent)) }
         func wantShakeWhole(_ id: String, silent: Bool) { wholeShakes.append((id, silent)) }
     }
@@ -52,7 +45,7 @@ final class ShakeWholeTests: HeldMotionTestCase {
         savedSurface = LoomView.makeSurface
         savedBeep = LoomModalMorph.beep
         LoomView.makeSurface = { [weak self] request in
-            let made = Surface(request)
+            let made = Surface(plain: request)
             self?.surface = made
             return made
         }

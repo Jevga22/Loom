@@ -664,27 +664,24 @@ struct LoomShaderMachineBuilder {
         let (ac, aa) = try expr(a), (bc, ba) = try expr(b)
         let dst = try alloc(t.components)
         if op == .multiply, at.isMatrix || bt.isMatrix, !(at.isScalar || bt.isScalar) {
-            let rows = at.isMatrix ? at.size : 1
-            let inner = at.isMatrix ? at.columns : at.size
-            let cols = bt.isMatrix ? bt.columns : 1
-            let rowsOut = at.isMatrix ? at.size : 1
-            let vectorLeft = !at.isMatrix
-            cost += Double((inner - 1) * t.components)
+            let size = bt.size
+            cost += Double((size - 1) * t.components)
             return ({ s in
                 ac?(&s)
                 bc?(&s)
-                if vectorLeft {
-                    for c in 0 ..< cols {
+                if at.isVector {
+                    for c in 0 ..< bt.columns {
                         var sum = F4.zero
-                        for k in 0 ..< inner { sum += s.r[aa + k] * s.r[ba + c * bt.size + k] }
+                        for k in 0 ..< size { sum += s.r[aa + k] * s.r[ba + c * size + k] }
                         s.r[dst + c] = sum
                     }
                 } else {
-                    for c in 0 ..< cols {
-                        for row in 0 ..< rowsOut {
+                    for c in 0 ..< bt.columns {
+                        let column = ba + c * size
+                        for row in 0 ..< size {
                             var sum = F4.zero
-                            for k in 0 ..< inner { sum += s.r[aa + k * rows + row] * s.r[ba + c * inner + k] }
-                            s.r[dst + c * rowsOut + row] = sum
+                            for k in 0 ..< size { sum += s.r[aa + k * size + row] * s.r[column + k] }
+                            s.r[dst + c * size + row] = sum
                         }
                     }
                 }
@@ -919,8 +916,10 @@ struct LoomShaderMachineBuilder {
             cost += size == 2 ? 7 : size == 3 ? 14 : 100
             @inline(__always) func minor(_ s: LoomShaderLanes, _ first: Int, _ x: Int, _ y: Int, _ z: Int) -> F4 {
                 let p = a + first * size, q = p + size, r = q + size
-                let one = s.r[q + y] * s.r[r + z] - s.r[r + y] * s.r[q + z], two = s.r[p + y] * s.r[r + z] - s.r[r + y] * s.r[p + z]
-                return s.r[p + x] * one - s.r[q + x] * two + s.r[r + x] * (s.r[p + y] * s.r[q + z] - s.r[q + y] * s.r[p + z])
+                let one = s.r[q + y] * s.r[r + z] - s.r[r + y] * s.r[q + z]
+                let two = s.r[p + y] * s.r[r + z] - s.r[r + y] * s.r[p + z]
+                let three = s.r[p + y] * s.r[q + z] - s.r[q + y] * s.r[p + z]
+                return s.r[p + x] * one - s.r[q + x] * two + s.r[r + x] * three
             }
             switch size {
             case 2: return run { s in s.r[dst] = s.r[a] * s.r[a + 3] - s.r[a + 2] * s.r[a + 1] }

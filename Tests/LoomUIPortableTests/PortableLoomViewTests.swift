@@ -7,9 +7,7 @@ import LoomCore
 import XCTest
 
 final class PortableLoomViewTests: HeldMotionTestCase {
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var textFieldInset: CGFloat = 8
         var alignsTextFieldsByWritingDirection = false
         var dragThreshold: CGFloat = 3
@@ -17,12 +15,6 @@ final class PortableLoomViewTests: HeldMotionTestCase {
         var takesPinch = false
         var secretTexts: [String: String] = [:]
 
-        init(_ request: LoomViewSurfaceRequest, visibleRowsOnly: Bool = false) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
-                                        libraries: request.context.libraries, trust: request.trust, visibleRowsOnly: visibleRowsOnly)
-        }
-
-        func wear(_ theme: LoomTheme) {}
         func setSecretText(_ text: String?, for name: String) { secretTexts[name] = text; events.append("secret \(name)") }
         func focusInput(_ element: Element, selectAll: Bool) -> Bool { events.append("\(selectAll ? "select" : "focus") \(element.style.id)"); return true }
         func leaveInput(_ element: Element) { events.append("leave \(element.style.id)") }

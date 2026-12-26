@@ -7,7 +7,7 @@ import LoomCore
 import XCTest
 
 final class PortableRowMotionTests: HeldMotionTestCase {
-    private final class Surface: LoomViewSurface {
+    private final class Surface: TestSurface, LoomViewSurface {
         private struct Move {
             let start: Double
             let duration: Double
@@ -15,8 +15,6 @@ final class PortableRowMotionTests: HeldMotionTestCase {
             let curve: LoomTimingCurve
         }
 
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
         var pinTiming: LoomTiming?
         private(set) var cuts: [(row: ObjectIdentifier, height: CGFloat)] = []
         private(set) var fades: [AnyHashable: CGRect] = [:]
@@ -26,9 +24,6 @@ final class PortableRowMotionTests: HeldMotionTestCase {
         var lifted: Set<ObjectIdentifier> = []
         private var moves: [ObjectIdentifier: Move] = [:]
 
-        init(_ request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
-
-        func wear(_ theme: LoomTheme) {}
 
         func shownFrame(of row: Element) -> (frame: CGRect, isClipped: Bool) {
             (RenderedInspection.frame(row) { _ in nil }.offsetBy(dx: rowShift(of: row).x, dy: rowShift(of: row).y), cuts.contains { $0.row == ObjectIdentifier(row) })
@@ -89,7 +84,7 @@ final class PortableRowMotionTests: HeldMotionTestCase {
 
     override func setUp() {
         super.setUp()
-        LoomView.makeSurface = { Surface($0) }
+        LoomView.makeSurface = { Surface(plain: $0) }
     }
 
     override func tearDown() {

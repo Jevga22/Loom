@@ -250,6 +250,16 @@ extension Renderer {
         return Renderer.outline(of: l)
     }
 
+    private func paintDrawnBox(_ l: LoomLayer, color bg: CGColor, radii r: LoomCornerRadii) {
+        let key = LoomDrawnBox(color: bg, radii: r, size: l.bounds.size, scale: l.contentsScale, space: l.rasterSpace)
+        guard l.drawnBox != key else { return }
+        l.drawnBox = key
+        l.contents = key.image()
+        l.contentsRect = key.contentsRect
+        if l.contentsGravity != .left { l.contentsGravity = .left }
+        if !l.masksToBounds { l.masksToBounds = true }
+    }
+
     func repaintDrawnBox(_ l: LoomLayer, _ s: ElementStyle) {
         guard case .record = s.corners, s.hasBoxShape, s.pathData.isEmpty, !(l is FlatLayer), l.drawnBox != nil || l.contents == nil,
               let r = LoomCornerRadii(s.corners, fallback: s.cornerRadius), r.drawn else { return }
@@ -262,14 +272,7 @@ extension Renderer {
             return
         }
         l.backgroundColor = nil
-        let key = LoomDrawnBox(color: bg, radii: r, size: l.bounds.size, scale: l.contentsScale, space: l.rasterSpace)
-        if l.drawnBox != key {
-            l.drawnBox = key
-            l.contents = key.image()
-            l.contentsRect = key.contentsRect
-            if l.contentsGravity != .left { l.contentsGravity = .left }
-            if !l.masksToBounds { l.masksToBounds = true }
-        }
+        paintDrawnBox(l, color: bg, radii: r)
     }
 
     func applyBox(_ l: LoomLayer, _ e: Element, _ fx: LoomEffectSublayers, _ s: ElementStyle) {
@@ -295,16 +298,7 @@ extension Renderer {
             l.setMaskedCorners(LoomCornerRadii.all)
             let bg = l.backgroundColor ?? l.drawnBox?.color ?? theme.colorOrNil(s.background)
             l.backgroundColor = nil
-            if let bg {
-                let key = LoomDrawnBox(color: bg, radii: r, size: l.bounds.size, scale: l.contentsScale, space: l.rasterSpace)
-                if l.drawnBox != key {
-                    l.drawnBox = key
-                    l.contents = key.image()
-                    l.contentsRect = key.contentsRect
-                    if l.contentsGravity != .left { l.contentsGravity = .left }
-                    if !l.masksToBounds { l.masksToBounds = true }
-                }
-            }
+            if let bg { paintDrawnBox(l, color: bg, radii: r) }
             applyBoxBorder(l, s, border, width: grid.stroke(s.borderWidth), radii: r, needsPath: true)
             return
         } else if l.drawnBox != nil {

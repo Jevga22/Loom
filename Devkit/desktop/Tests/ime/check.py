@@ -118,13 +118,13 @@ def replay(app):
             found = (last[2], int(last[3]), int(last[4]), int(last[6]))
             failed |= found != (text, start, end, depth)
             print("same" if found == (text, start, end, depth) else "DIFFERENT", name, *found)
-        steps = ["tab", "ab", "enter", "ab", "enter", "ab", "up", "1", "home", "2", "end", "3", "up", "4", "home", "down", "5", "shift-end", "6"]
-        keys = {"tab", "enter", "up", "down", "home", "end", "shift-end"}
+        steps = ["tab", "ab", "shift-enter", "ab", "shift-enter", "ab", "up", "1", "home", "2", "end", "3", "up", "4", "home", "down", "5", "shift-end", "6"]
+        keys = {"tab", "shift-enter", "up", "down", "home", "end", "shift-end"}
         found = draw(["--click", "200,133", *[part for step in steps for part in ("--key" if step in keys else "--type", step)]], 1)[-1][2]
         moved = found == r'"ab4\n56\nab"'
         failed |= not moved
         print("same" if moved else "DIFFERENT", "multiline caret keys", found)
-        rows = [step for number in "2345678" for step in ("--key", "enter", "--type", number)]
+        rows = [step for number in "2345678" for step in ("--key", "shift-enter", "--type", number)]
         found = draw(["--click", "200,133", "--key", "tab", "--type", "1", *rows, "--key", "up", "--key", "home", "--type", "!"], 1)[-1][2]
         moved = found == r'"1\n2\n3\n4\n5\n6\n!7\n8"'
         failed |= not moved
@@ -186,25 +186,45 @@ def lines(path):
 
 
 def steps(path):
-    found, name = {}, "start"
+    found, checkpoints, marks, name = {}, [], {}, "start"
     for line in lines(path):
         if match := STEP.search(line):
             name = match[1]
-        elif (match := FIELD.search(line)) and match[5] == "none":
-            state = match.group(1, 2, 3, 4, 6)
-            kept = found.setdefault(name, [])
-            if not kept or kept[-1] != state:
-                kept.append(state)
-    return found
+            checkpoints.append(name)
+        elif match := FIELD.search(line):
+            marks[name] = match[5]
+            if match[5] == "none":
+                state = match.group(1, 2, 3, 4, 6)
+                kept = found.setdefault(name, [])
+                if not kept or kept[-1] != state:
+                    kept.append(state)
+    return found, checkpoints, marks
 
 
-def compare(first, second):
-    a, b = steps(first), steps(second)
+def scenario_steps():
+    return [line.split()[1] for line in lines(pathlib.Path(__file__).with_name("scenario.txt"))
+            if line.startswith("step ")]
+
+
+def compare(first, second, expected=None):
+    a, left_steps, left_marks = steps(first)
+    b, right_steps, right_marks = steps(second)
     failed = False
-    for path, states in ((first, a), (second, b)):
+    for path, states, checkpoints, marks in ((first, a, left_steps, left_marks), (second, b, right_steps, right_marks)):
         if not states:
             print(f"{path}: no field states without marked text", file=sys.stderr)
             failed = True
+        if expected is not None and checkpoints != expected:
+            print(f"{path}: expected steps {', '.join(expected)}; found {', '.join(checkpoints) or 'none'}", file=sys.stderr)
+            failed = True
+        elif expected:
+            missing = [name for name in expected if name not in marks]
+            if missing:
+                print(f"{path}: no field state at steps {', '.join(missing)}", file=sys.stderr)
+                failed = True
+            if marks.get(expected[-1]) != "none":
+                print(f"{path}: no final field state without marked text at step {expected[-1]}", file=sys.stderr)
+                failed = True
     for name in dict.fromkeys([*a, *b]):
         left, right = a.get(name, [None])[-1], b.get(name, [None])[-1]
         failed |= left != right
@@ -264,12 +284,14 @@ def painted(path, scale, near):
 
 
 def caret(trace, image, scale, step=None):
-    field, native, name = None, None, "start"
+    field, native, found = None, None, step in (None, "start")
     for line in lines(trace):
         if match := STEP.search(line):
-            if name == step:
+            if found and step is not None:
                 break
-            name = match[1]
+            found = step is None or match[1] == step
+        elif not found:
+            continue
         elif match := FIELD.search(line):
             field = tuple(float(match[i]) for i in range(7, 11))
         elif match := WAYLAND.search(line):
@@ -277,6 +299,10 @@ def caret(trace, image, scale, step=None):
         elif match := WINDOWS.search(line):
             left, top, right, bottom = (float(v) / scale for v in match.groups())
             native = (left, top, right - left, bottom - top)
+    if not found or field is None:
+        print(f"{trace}: no field at requested step {step or 'end of trace'}", file=sys.stderr)
+        return True
+
     x, y, w, h = native or field
     left, top, right, bottom = painted(image, scale, field)
     errors = [abs(x - left), abs(y - top), abs(y + h - bottom)]
@@ -290,7 +316,9 @@ if __name__ == "__main__":
     if command == "replay" and len(rest) == 1:
         sys.exit(replay(*rest))
     if command == "compare" and len(rest) == 2:
-        sys.exit(compare(*rest))
+        sys.exit(compare(*rest, expected=scenario_steps()))
+    if command == "compare" and len(rest) == 3 and rest[0] == "--partial":
+        sys.exit(compare(*rest[1:]))
     if command == "caret" and len(rest) in (3, 4):
         sys.exit(caret(rest[0], rest[1], float(rest[2]), *rest[3:]))
-    sys.exit("usage: check.py replay LoomDesktop-folder | compare first.log second.log | caret trace.log image.png scale [step]")
+    sys.exit("usage: check.py replay LoomDesktop-folder | compare [--partial] first.log second.log | caret trace.log image.png scale [step]")

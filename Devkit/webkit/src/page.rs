@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    fs::{self, DirBuilder, Permissions},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     rc::Rc,
@@ -53,6 +55,16 @@ struct Pages {
 }
 
 const UNBOXED: &str = "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS";
+
+const CLIPBOARD: &str = "WebKitClipboardPermissionRequest";
+
+fn on_wayland() -> bool {
+    gdk::Display::default().is_some_and(|display| display.type_().name() == "GdkWaylandDisplay")
+}
+
+fn clipboard() -> gtk::Clipboard {
+    gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD)
+}
 
 fn boxed() -> bool {
     let quiet = |program: &str, arguments: &[&str]| Command::new(program).args(arguments).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
@@ -137,10 +149,11 @@ fn store(folder: &str, name: &str, pages: &mut Pages) -> WebsiteDataManager {
         .stores
         .entry(name.to_owned())
         .or_insert_with(|| {
+            let _ = DirBuilder::new().recursive(true).mode(0o700).create(&root);
+            let _ = fs::set_permissions(folder, Permissions::from_mode(0o700));
             let path = |kind: &str| root.join(kind).to_string_lossy().into_owned();
             let store = WebsiteDataManager::builder().base_data_directory(path("data")).base_cache_directory(path("cache")).build();
             if let Some(cookies) = store.cookie_manager() {
-                let _ = std::fs::create_dir_all(&root);
                 cookies.set_persistent_storage(&path("cookies"), webkit2gtk::CookiePersistentStorage::Sqlite);
             }
             store
@@ -174,6 +187,11 @@ impl Page {
         content.add_script(&UserScript::for_world(&scripts::caret_side(), everywhere, UserScriptInjectionTime::Start, scripts::WORLD, &[], &[]));
         content.add_script(&UserScript::for_world(&scripts::engine_side(name), everywhere, UserScriptInjectionTime::Start, scripts::WORLD, &[], &[]));
         content.add_script(&UserScript::new(&scripts::page_side(name), everywhere, UserScriptInjectionTime::Start, &[], &[]));
+        if on_wayland() {
+            content.register_script_message_handler_in_world(scripts::COPY, scripts::WORLD);
+            content.add_script(&UserScript::for_world(&scripts::copying_engine_side(), everywhere, UserScriptInjectionTime::Start, scripts::WORLD, &[], &[]));
+            content.add_script(&UserScript::new(&scripts::copying_page_side(), everywhere, UserScriptInjectionTime::Start, &[], &[]));
+        }
         for script in command["scripts"].as_array().into_iter().flatten() {
             let frames = if script["main"] == true { UserContentInjectedFrames::TopFrame } else { everywhere };
             let time = if script["end"] == true { UserScriptInjectionTime::End } else { UserScriptInjectionTime::Start };
@@ -240,6 +258,14 @@ impl Page {
                 if let Some(sent) = sent {
                     with(&|page| page.focused(&sent));
                 }
+            }
+        });
+        content.connect_script_message_received(Some(scripts::COPY), {
+            let with = with.clone();
+            move |_, result| {
+                let Some(text) = result.js_value().map(|value| value.to_str()) else { return };
+                clipboard().clear();
+                with(&|page| page.tell("copied", json!({"text": text.as_str()})));
             }
         });
         for scheme in command["schemes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -383,6 +409,7 @@ impl Page {
                         };
                         with(&|page| page.ask("capture", json!({"kind": kind}), Question::Permission(request.clone())));
                     }
+                    None if request.type_().name() == CLIPBOARD => with(&|page| page.ask("paste", json!({}), Question::Permission(request.clone()))),
                     None => request.deny(),
                 }
                 true
@@ -556,7 +583,12 @@ impl Page {
                 }
                 dialog.close();
             }
-            Some(Question::Permission(request)) if yes => request.allow(),
+            Some(Question::Permission(request)) if yes || command["value"].is_string() => {
+                if let Some(text) = command["value"].as_str().filter(|_| on_wayland()) {
+                    clipboard().set_text(text);
+                }
+                request.allow();
+            }
             Some(Question::Permission(request)) => request.deny(),
             Some(Question::Files(request)) => {
                 let files: Vec<&str> = command["value"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();

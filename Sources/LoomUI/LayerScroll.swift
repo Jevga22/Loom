@@ -454,17 +454,6 @@ extension LoomView {
         return LoomFocusTraversal.firstScroll(in: runtime.root) { !$0.style.hidden } matches: { $0.kind == .scroll && $0.rendered && $0.maxScrollOffset > 0 }
     }
 
-    @discardableResult
-    public func addLiveScrollObserver(_ observer: @escaping (Element, Bool) -> Void) -> Int {
-        nextScrollObserver += 1
-        liveScrollObservers.append((nextScrollObserver, observer))
-        return nextScrollObserver
-    }
-
-    public func removeLiveScrollObserver(_ id: Int) {
-        liveScrollObservers.removeAll { $0.id == id }
-    }
-
     public func isScrollTouched(_ e: Element) -> Bool {
         guard let touched = layerScroll?.touchedScroll else { return false }
         return touched === e
@@ -477,7 +466,7 @@ extension LoomView {
     var handlesLiveScroll: Bool { runtime.hasHandler(Self.liveScrollHandler) }
 
     func notifyLiveScroll(_ e: Element, started: Bool, gesture: Bool = true) {
-        if gesture { for (_, observer) in liveScrollObservers { observer(e, started) } }
+        notifyGestureObservers(e, started: started, gesture: gesture)
         reportLiveScroll(e, started: started)
     }
 }

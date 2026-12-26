@@ -97,13 +97,4 @@ extension LoomView {
         let position = layer.content.presentation()?.position ?? layer.content.position
         return CGPoint(x: -position.x, y: -position.y)
     }
-
-    @discardableResult
-    public func addScrollObserver(strips: Bool = false, _ observer: @escaping (Element) -> Void) -> Int {
-        LoomScrollObserverRegistry.add(nextId: &nextScrollObserver, observers: &scrollObservers, strips: strips, observer: observer)
-    }
-
-    public func removeScrollObserver(_ id: Int) {
-        LoomScrollObserverRegistry.remove(id: id, from: &scrollObservers)
-    }
 }

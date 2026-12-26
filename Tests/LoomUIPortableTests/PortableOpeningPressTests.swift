@@ -7,13 +7,9 @@ import LoomNavigation
 import XCTest
 
 final class PortableOpeningPressTests: XCTestCase {
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var log: [String] = []
 
-        init(_ request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
-        func wear(_ theme: LoomTheme) {}
         func openingPressDidPresent() { log.append("presented") }
         func openingPressDidFinish(at point: CGPoint?) { log.append(point.map { "released \(Int($0.x)),\(Int($0.y))" } ?? "ended") }
     }
@@ -29,7 +25,7 @@ final class PortableOpeningPressTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         LoomView.makeSurface = { [unowned self] in
-            let made = Surface($0)
+            let made = Surface(plain: $0)
             surface = made
             return made
         }

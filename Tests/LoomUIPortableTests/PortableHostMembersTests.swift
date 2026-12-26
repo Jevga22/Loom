@@ -13,13 +13,9 @@ final class PortableHostMembersTests: XCTestCase {
         override func playbackChanged() { played.append(isPlayable) }
     }
 
-    private final class PressSurface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class PressSurface: TestSurface, LoomViewSurface {
         var presses: [Bool] = []
 
-        init(_ request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
-        func wear(_ theme: LoomTheme) {}
         func press(_ element: Element, _ pressed: Bool) { presses.append(pressed) }
     }
 
@@ -430,7 +426,7 @@ final class PortableHostMembersTests: XCTestCase {
     func testAPressFromOutsideDoesNotScaleWhileTheHostSwitchesScalingOff() throws {
         let previous = (LoomView.makeSurface, LoomView.allowsPressScaling)
         defer { (LoomView.makeSurface, LoomView.allowsPressScaling) = previous }
-        LoomView.makeSurface = { PressSurface($0) }
+        LoomView.makeSurface = { PressSurface(plain: $0) }
         let view = try view("Rect().frame(width: 10, height: 10).pressScale(0.9).id(\"scales\")")
         view.updateNow()
         let button = try XCTUnwrap(view.element(id: "scales")), surface = try XCTUnwrap(view.surface as? PressSurface)

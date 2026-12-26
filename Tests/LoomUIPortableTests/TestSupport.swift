@@ -61,6 +61,20 @@ func view(_ source: String) throws -> LoomView {
 
 func numbers(_ keys: [Int]) -> Value { .list(keys.map { .int($0) }) }
 
+class TestSurface {
+    let session: LoomLayoutSession
+    var inputCaptureHint: String?
+
+    init(_ request: LoomViewSurfaceRequest, measurer: TextMeasurer = ZeroTextMeasurer(), visibleRowsOnly: Bool = false, maximumElements: Int = LoomRuntimeLimits.elements) {
+        session = LoomLayoutSession(document: request.document, state: request.state, measurer: measurer, environment: request.environment,
+                                    libraries: request.context.libraries, trust: request.trust, maximumElements: maximumElements, visibleRowsOnly: visibleRowsOnly)
+    }
+
+    init(plain request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
+
+    func wear(_ theme: LoomTheme) {}
+}
+
 class HeldMotionTestCase: XCTestCase {
     var now = 0.0
     var motionSteps: Int { 1 }

@@ -7,19 +7,11 @@ import LoomCore
 import XCTest
 
 final class PortableGameInputTests: XCTestCase {
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var holdsPointer = false, showsInputCaptureHint = false
         var taken: Set<String> = []
         var heard: [String] = []
 
-        init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
-                                        libraries: request.context.libraries, trust: request.trust)
-        }
-
-        func wear(_ theme: LoomTheme) {}
         func showInputCaptureHint() { showsInputCaptureHint = true }
         func hideInputCaptureHint() { showsInputCaptureHint = false }
         func releasePointerLock() { holdsPointer = false }

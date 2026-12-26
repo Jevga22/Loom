@@ -4,36 +4,57 @@ import LoomCore
 
 final class ScrollObserverRegistryTests: XCTestCase {
     func testAddAssignsMonotonicIDsAndPreservesStripsFlag() {
-        var nextId = 0
-        var observers: [LoomScrollObserverRegistry.Entry] = []
+        var registry = LoomScrollObserverRegistry()
 
-        let first = LoomScrollObserverRegistry.add(nextId: &nextId, observers: &observers, strips: false) { _ in }
-        let second = LoomScrollObserverRegistry.add(nextId: &nextId, observers: &observers, strips: true) { _ in }
+        let first = registry.add(strips: false) { _ in }
+        let second = registry.add(strips: true) { _ in }
 
         XCTAssertEqual(first, 1)
         XCTAssertEqual(second, 2)
-        XCTAssertEqual(nextId, 2)
-        XCTAssertEqual(observers.count, 2)
-        XCTAssertFalse(observers[0].strips)
-        XCTAssertTrue(observers[1].strips)
+        XCTAssertEqual(registry.nextId, 2)
+        XCTAssertEqual(registry.entries.count, 2)
+        XCTAssertFalse(registry.entries[0].strips)
+        XCTAssertTrue(registry.entries[1].strips)
     }
 
     func testRemoveDropsOnlyMatchingObserverAndHandlesMissingID() {
-        var nextId = 0
-        var observers: [LoomScrollObserverRegistry.Entry] = []
+        var registry = LoomScrollObserverRegistry()
 
-        let first = LoomScrollObserverRegistry.add(nextId: &nextId, observers: &observers) { _ in }
-        let second = LoomScrollObserverRegistry.add(nextId: &nextId, observers: &observers, strips: true) { _ in }
-        let third = LoomScrollObserverRegistry.add(nextId: &nextId, observers: &observers) { _ in }
+        let first = registry.add { _ in }
+        let second = registry.add(strips: true) { _ in }
+        let third = registry.add { _ in }
 
-        LoomScrollObserverRegistry.remove(id: 999, from: &observers)
-        XCTAssertEqual(observers.map(\.id), [first, second, third])
+        registry.remove(999)
+        XCTAssertEqual(registry.entries.map(\.id), [first, second, third])
 
-        LoomScrollObserverRegistry.remove(id: second, from: &observers)
-        XCTAssertEqual(observers.map(\.id), [first, third])
+        registry.remove(second)
+        XCTAssertEqual(registry.entries.map(\.id), [first, third])
 
-        LoomScrollObserverRegistry.remove(id: first, from: &observers)
-        LoomScrollObserverRegistry.remove(id: third, from: &observers)
-        XCTAssertTrue(observers.isEmpty)
+        registry.remove(first)
+        registry.remove(third)
+        XCTAssertTrue(registry.entries.isEmpty)
+    }
+
+    func testLiveAndOffsetObserversShareIDsAndDispatchSnapshots() {
+        let view = LoomView(document: Document(nodes: [Node(kind: .scroll)]))
+        let scroll = view.runtime.root!
+        var events: [Int] = []
+        var last = 0
+        let first = view.addScrollObserver { _ in
+            events.append(1)
+            view.removeScrollObserver(last)
+        }
+        let live = view.addLiveScrollObserver { _, started in events.append(started ? 2 : -2) }
+        last = view.addScrollObserver { _ in events.append(3) }
+        XCTAssertEqual([first, live, last], [1, 2, 3])
+        view.notifyGestureObservers(scroll, started: true, gesture: false)
+        view.notifyGestureObservers(scroll, started: true, gesture: true)
+        view.notifyScrollObservers(scroll)
+        view.notifyScrollObservers(scroll)
+        view.notifyGestureObservers(scroll, started: false, gesture: true)
+        view.removeLiveScrollObserver(live)
+        view.removeScrollObserver(first)
+        view.notifyGestureObservers(scroll, started: true, gesture: true)
+        XCTAssertEqual(events, [2, 1, 3, 1, -2])
     }
 }

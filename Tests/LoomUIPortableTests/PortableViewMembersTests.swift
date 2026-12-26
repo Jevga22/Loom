@@ -7,14 +7,9 @@ import LoomCore
 import XCTest
 
 final class PortableViewMembersTests: XCTestCase {
-    private final class Surface: LoomViewSurface {
-        let session: LoomLayoutSession
-        var inputCaptureHint: String?
+    private final class Surface: TestSurface, LoomViewSurface {
         var log: [String] = []
 
-        init(_ request: LoomViewSurfaceRequest) { session = LoomPlainSurface(request).session }
-
-        func wear(_ theme: LoomTheme) {}
         func snapshot(scale: CGFloat) -> LoomPixelImage? {
             LoomBitmap.image([10, 20, 30, 255, 5, 10, 20, 51, 9, 9, 9, 9, 0, 0, 0, 0, 1, 2, 3, 255, 9, 9, 9, 9], width: 2, height: 2, bytesPerRow: 12, space: LoomRasterSpace.sRGB)
         }
@@ -166,7 +161,7 @@ final class PortableViewMembersTests: XCTestCase {
     }
 
     func testAPictureAndATokenAreTakenWhereTheirElementIs() throws {
-        LoomView.makeSurface = { Surface($0) }
+        LoomView.makeSurface = { Surface(plain: $0) }
         let source = "state query = \"\"\nstate top = 20\nVStack(alignment: .leading, spacing: 0) { Rect().frame(width: 100, height: top) TokenField(\"To\", text: $query, tokens: []).frame(width: 100, height: 40).id(\"people\") Spacer() }"
         let view = try view(source, at: CGRect(x: 10, y: 10, width: 100, height: 60)), other = try self.view(source, at: view.frame)
         let people = try XCTUnwrap(view.element(id: "people")), found = try XCTUnwrap(view.renderedImage(ofElement: "people", scale: 2))
@@ -183,7 +178,7 @@ final class PortableViewMembersTests: XCTestCase {
 
     func testASnapshotIsWrittenAsAPNGWithStraightColors() throws {
         XCTAssertNil(try view(at: CGRect(x: 0, y: 0, width: 2, height: 2)).snapshotPNG(scale: 1))
-        LoomView.makeSurface = { Surface($0) }
+        LoomView.makeSurface = { Surface(plain: $0) }
         let view = try view(at: CGRect(x: 0, y: 0, width: 2, height: 2)), png = LoomView.withSoftwareSnapshot { view.snapshotPNG(scale: 1) }
         let pixels: [UInt8] = [30, 20, 10, 255, 100, 50, 25, 51, 0, 0, 0, 0, 3, 2, 1, 255]
         XCTAssertEqual(png, LoomPortablePNG.encodeRGBA(width: 2, height: 2, pixels: pixels).map { Data($0) })

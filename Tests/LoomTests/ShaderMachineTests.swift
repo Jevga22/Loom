@@ -122,6 +122,7 @@ final class ShaderMachineTests: XCTestCase {
             ("select(p, -p, p < 0.0)", SIMD4(3, 2, 7, 0.5)),
             ("select(p, 1.0, p > 2.5 || p < -1.0)", SIMD4(1, 2, 1, 0.5)),
             ("select(p, float4(8), p.x > p.y && true)", SIMD4(8, 8, 8, 8)),
+            ("float4(p.xy * float2x2(p.xy, p.zw), float2x2(p.xy, p.zw) * p.xy)", SIMD4(13, -20, -5, 7)),
             ("float4(uint4(17, 18, 19, 20) % 5u)", SIMD4(2, 3, 4, 0)),
             ("float4(7 - int4(1, 2, 3, 4) * 2)", SIMD4(5, 3, 1, -1)),
             ("float4(int4(3) << 2)", SIMD4(12, 12, 12, 12)),

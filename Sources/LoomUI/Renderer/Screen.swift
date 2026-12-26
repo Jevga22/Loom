@@ -182,7 +182,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var busySpeech = BusySpeech()
     private let loadMore = LoomLoadMoreTracker()
     private var unrevealed: Element?
-    private(set) weak var focused: Element? { didSet { if let focused { hostFocus?(focused) } } }
+    public private(set) weak var focused: Element? { didSet { if let focused { hostFocus?(focused) } } }
     private weak var spoken: Element?
     public func speak(_ element: Element?) { spoken = element }
     var wantedFocus: (id: String?, selectAll: Bool)?
@@ -437,6 +437,14 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         frame(size, scale: scale, time: time, on: canvas, visible: .everywhere, rootScreen: self, number: frameNumber &+ 1)
     }
 
+    func withChildCanvas(in rect: CGRect, _ radii: Radii, on canvas: Canvas, inLayer: Bool, _ draw: (Canvas) -> Void) {
+        if inLayer { return draw(canvas) }
+        func place(_ parent: Canvas) {
+            draw(parent.moved(Double(rect.minX), Double(rect.minY)))
+        }
+        if painter.isStage { place(canvas) } else { canvas.clipping(rect, radii, place) }
+    }
+
     func frame(_ size: CGSize, scale: Double, time: Double, on canvas: Canvas, visible: Area, rootScreen: Screen, number: UInt64) {
         let resumingFrames = frameRoot !== rootScreen || number &- frameNumber > 1
         frameRoot = rootScreen
@@ -454,26 +462,25 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         defer { drawing = false }
         follow(scale: scale)
         painter.embed = embedded == nil && inLayers.isEmpty ? nil : { [weak self, weak rootScreen] name, element, canvas, rect, radii, visible in
-            if let self, let layer = self.raised[name] {
+            guard let self else { return false }
+            if let layer = self.raised[name] {
                 if layer.presented != nil, let rootScreen { layer.screen.beginAhead(of: rootScreen, at: time) }
                 self.paint(layer, in: rect, radii, on: canvas, betweenFrames: false)
                 return true
             }
-            if let self, let child = self.lifted[name] {
-                child.painter.paintLifted(in: rect, radii, on: canvas)
+            if let child = self.lifted[name] {
+                child.painter.paintLifted(on: canvas)
                 return true
             }
-            guard let self, let rootScreen, let child = self.inLayers[name] ?? self.embedded?(name) else { return false }
+            let layer = self.inLayers[name]
+            guard let rootScreen, let child = layer ?? self.embedded?(name) else { return false }
             self.prepare(child, for: element)
             self.nested[name] = child
             child.parent = self
             child.hostElement = element
             child.layoutOriginAtPaint = self.window(element).apply(.zero)
-            let shift = Affine.translation(Double(rect.minX), Double(rect.minY))
-            child.placement = shift.then(canvas.place)
-            canvas.clipping(rect, radii) { inner in
-                var inner = inner
-                inner.t = shift.then(canvas.t)
+            self.withChildCanvas(in: rect, radii, on: canvas, inLayer: layer != nil) { inner in
+                child.placement = inner.place
                 child.frame(rect.size, scale: scale, time: time, on: inner, visible: visible, rootScreen: rootScreen, number: number)
             }
             return true
@@ -561,6 +568,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if e.kind == .colorPicker { ColorPicker.of(e).cancel() }
             (drag, painter.scrub) = (nil, nil)
         }
+        followSegmenting()
         followSteps(dragged: drag, at: time)
         if let pressed = painter.pressed, pressed.kind == .button || clearing, pressed.style.disabled || isBusy(pressed) {
             cancelLongPress()
@@ -729,6 +737,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var pinsLag: Bool { painter.rowPins?.lags == true || nested.values.contains(where: \.pinsLag) }
 
     var shownDocuments: [String: Screen] { nested.merging(nestedBefore) { now, _ in now } }
+    func shownDocument(_ name: String) -> Screen? { nested[name] ?? nestedBefore[name] }
     var hosting: (parent: Screen, element: Element)? { parent.flatMap { parent in hostElement.map { (parent, $0) } } }
 
     public var showsMenu: Bool { painter.menu != nil || openMenu != nil }
@@ -938,11 +947,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     static func mask(_ flags: LoomModifierFlags) -> UInt32 {
-        #if os(macOS)
-        let command: UInt32 = 24
-        #else
-        let command: UInt32 = flags.contains(.control) ? 24 : 18
-        #endif
+        let command: UInt32 = LoomSystem.current == .mac || flags.contains(.control) ? 24 : 18
         return ([(.shift, 1), (.control, 2), (.option, 4), (.command, command)] as [(LoomModifierFlags, UInt32)]).reduce(0) { flags.contains($1.0) ? $0 | $1.1 : $0 }
     }
 
@@ -1274,7 +1279,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             }
         }
         if held, selectingText, var selection = painter.selection, let e = selection.element, let local = inside(p, of: e),
-           hypot(p.x - pressStart.x, p.y - pressStart.y) > 2 {
+           selection.hasDragged || hypot(p.x - pressStart.x, p.y - pressStart.y) > 2 {
             selection.extend(to: type.selectable(e).offset(local, under: selection.unit != .character))
             painter.selection = selection
             if !selection.range.isEmpty {
@@ -1680,7 +1685,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             painter.reorder?.cancelHold?()
             painter.reorder = nil
             segmenting = e
-            control.press(at)
+            control.press(at: at)
             return loom_host_redraw()
         }
         if e.kind == .timePicker {
@@ -1745,7 +1750,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if let slider = VerticalSlider(e) {
                 knobGrab = nil
                 #if !LOOM_ANDROID_DEMO
-                if slider.length > 0, slider.knob(at: SliderBar.fraction(e), scale: painter.scale).contains(local) { knobGrab = p }
+                if slider.length > 0, slider.knob(at: LoomSliderLayout.fraction(of: e.style), scale: painter.scale).contains(local) { knobGrab = p }
                 #endif
                 return
             }
@@ -1882,12 +1887,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if let (e, local) = hit(p, Self.interactive), e === pressed, clears(e, at: local) { cancelSearch(e) }
             return
         }
+        let tapsText = clicks == 1 && painter.selection?.range.isEmpty != false
         if let actionOnPress {
-            if clicks == 1, painter.selection?.range.isEmpty != false, let now = textActionHit(at: p), now.isSame(as: actionOnPress) { now.perform("tap", in: runtime, directInput: true) }
+            if tapsText, let now = textActionHit(at: p), now.isSame(as: actionOnPress) { now.perform("tap", in: runtime, directInput: true) }
             return
         }
         if let (e, target) = linkOnPress {
-            if clicks == 1, hypot(p.x - pressStart.x, p.y - pressStart.y) < 4, spoiler(at: p) == nil,
+            if tapsText, hypot(p.x - pressStart.x, p.y - pressStart.y) < 4, spoiler(at: p) == nil,
                let (now, current) = link(at: p), now === e, target.utf8.elementsEqual(current.utf8) { open(e, target) }
             return
         }
@@ -2109,18 +2115,15 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             slideStep(e, to: local)
             return loom_host_redraw()
         }
-        let f = fraction(e, at: local), preview = scrubValue(e, at: local, trackFraction: f)
-        switch LoomSeekBar.dragStep(for: e, fraction: f, preview: preview) {
+        let result = scrubState.drag(e, atX: local.x, width: e.frame.width, fraction: fraction(e, at: local))
+        if let event = result.hover { runtime.report(event) }
+        switch result.step {
         case .none: break
-        case let .seekLive(value):
-            if let event = scrubState.updateHoverValue(on: e, to: preview) { runtime.report(event) }
-            change(e, .double(value))
         case let .seekPreview(fraction, value):
-            if let event = scrubState.updateHoverValue(on: e, to: value) { runtime.report(event) }
             painter.scrub = (e, fraction)
             runtime.reportScrub(.move, value, of: e)
             loom_host_redraw()
-        case let .knob(value), let .step(value):
+        case let .seekLive(value), let .knob(value), let .step(value):
             change(e, .double(value))
         }
     }
@@ -2853,14 +2856,14 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return true
     }
 
-    func fieldIsVisible(_ e: Element?, forTab: Bool = false) -> Bool {
+    func fieldIsVisible(_ e: Element?) -> Bool {
         guard let e else { return false }
-        return LoomFocusTraversal.isVisible(e, in: runtime, forTab: forTab)
+        return LoomFocusTraversal.isVisible(e, in: runtime, forTab: false)
     }
 
-    private func forEachVisibleField(forTab: Bool = false, pickers: Bool = false, _ body: (Element) -> Void) {
+    private func forEachVisibleField(pickers: Bool = false, _ body: (Element) -> Void) {
         func visit(_ e: Element) {
-            if Field.takes(e) || (forTab || pickers) && e.kind == .timePicker, fieldIsVisible(e, forTab: forTab) { body(e) }
+            if Field.takes(e) || pickers && e.kind == .timePicker, fieldIsVisible(e) { body(e) }
         }
         visit(runtime.root)
         runtime.root.forEachDescendant(visit)
@@ -2868,16 +2871,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private static let tabKinds = Field.kinds.union([.timePicker])
 
-    private var fieldCount: Int {
-        var count = 0
-        forEachVisibleField(forTab: true) { if !$0.style.disabled { count += 1 } }
-        return count
-    }
-
     var hasMultipleFields: Bool {
-        if fieldCount > 1 { return true }
+        if tabStops(keeping: nil, fieldsOnly: true).count > 1 { return true }
         session.realizeAllRows(containing: Self.tabKinds)
-        return fieldCount > 1
+        return tabStops(keeping: nil, fieldsOnly: true).count > 1
     }
 
     private func spot(_ e: Element, _ field: Field, _ p: CGPoint) -> FieldSpot {
@@ -3754,11 +3751,9 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         case "right": move(steps ? right() : selection.upperBound)
         case "home", "up", "end", "down":
             let back = name == "home" || name == "up"
-            #if os(Windows)
-            if command, edit.multiline, name == "up" || name == "down" {
+            if LoomSystem.current == .windows, command, edit.multiline, name == "up" || name == "down" {
                 return move(LoomFieldCaret.paragraphStep(in: edit.text as NSString, from: edit.caret, forward: !back))
             }
-            #endif
             guard !command else { return move(back ? 0 : edit.length) }
             if name == "up" || name == "down" { return step(back ? -1 : 1) }
             move(to: layout.edge(extending ? edit.caret : back ? selection.lowerBound : selection.upperBound, end: !back))
@@ -3779,12 +3774,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func tab(back: Bool, fieldsOnly: Bool = false) {
         session.realizeAllRows(containing: Self.tabKinds)
         let current = painter.field?.element ?? painter.timeEntry?.element ?? focused
-        var stops: [Element] = []
-        if fieldsOnly {
-            forEachVisibleField(forTab: true) { if !$0.style.disabled || $0 === current { stops.append($0) } }
-        } else {
-            stops = tabStops(keeping: current)
-        }
+        let stops = tabStops(keeping: current, fieldsOnly: fieldsOnly)
         if !fieldsOnly, let current, let at = stops.firstIndex(where: { $0 === current }), at == (back ? 0 : stops.count - 1),
            sequence(first: self, next: \.parent).contains { $0.handsOverFocus?(self, back) == true } { return }
         guard let next = LoomFocusTraversal.next(in: stops, after: current, forward: !back) else { return }
