@@ -96,7 +96,7 @@ public extension LoomView {
         guard let window else { return }
         if let element {
             guard focusedOwnInput !== element else { return }
-            window.makeFirstResponder(focusTarget(of: element))
+            window.makeFirstResponder(LoomInputLookup.isInput(element) ? focusTarget(of: element) : self)
         } else if focusedOwnInput != nil {
             window.makeFirstResponder(nil)
         }

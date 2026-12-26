@@ -891,6 +891,26 @@ final class DesktopStageTests: XCTestCase {
         XCTAssertNil(button.window)
     }
 
+    func testEnterAndSpacePressTheControlWithTheFocusAndNothingUnderAModal() throws {
+        let source = "VStack { TextField(\"Name\").id(\"field\") Text(\"Go\").onTap { emit(\"go\") } }"
+        var pressed: [String] = []
+        for focus in [true, false, nil] as [Bool?] {
+            let page = try fieldView(source)
+            let form = LoomView(document: try LoomCompiler.compile(source), context: page.context, trust: .app)
+            let card = Card(form, try LoomCompiler.compile(Self.chrome))
+            card.modalTraits.focus = focus
+            page.onEmit = { _, _ in pressed.append("page") }
+            form.onEmit = { _, _ in pressed.append("modal") }
+            for name in ["tab", "enter"] { try press(name) }
+            let modal = LoomDocumentModal(content: card, window: window)
+            modal.show()
+            settle()
+            for name in ["enter", "space", "tab", "tab", "enter", "space"] { try press(name) }
+            modal.dismiss(.noneDelayed(duration: 0))
+        }
+        XCTAssertEqual(pressed, ["page", "modal", "modal", "page", "modal", "modal", "page", "modal", "modal"])
+    }
+
     func testAModalShownBeforeTheFirstFrameFillsTheWindowWithItsContent() throws {
         _ = try startList()
         let content = LoomView(document: try LoomCompiler.compile("Text(\"Scan\").id(\"scan\")"), context: context(.standard), trust: .app, rendersInitially: false)
@@ -1040,27 +1060,25 @@ final class DesktopStageTests: XCTestCase {
         return view
     }
 
-    private func pressFieldKey(_ name: String, _ modifiers: UInt32 = 0) throws {
-        key(0, UInt32(try XCTUnwrap(Screen.keys.firstIndex(of: name))), modifiers)
-    }
-
     func testWindowKeysReachTheScreenWithAFocusedField() throws {
         let keys = ["down", "up", "tab", "enter", "pageup", "pagedown", "home", "end", "left", "right"]
-        let view = try fieldView("""
-        state query = ""
-        on key(name, modifiers, repeated) { emit("got", name, repeated) }
-        TextField(text: $query).id("field").frame(width: 200, height: 40).onTap { emit("submit") }
-        """, keys: keys)
-        var heard: [String] = []
-        view.onEmit = { name, args in heard.append((args.first?.text ?? name) + (args.last == .bool(true) ? "*" : "")) }
-        stage.screen.type("ab")
-        for key in keys { try pressFieldKey(key) }
-        view.routesKeys = false
-        draw()
-        try pressFieldKey("down", 32)
-        XCTAssertEqual(heard, ["down", "up", "tab", "return", "pageUp", "pageDown", "home", "end", "left", "right", "down*"])
-        XCTAssertEqual(view.focusedFieldId, "field")
-        XCTAssertEqual(view.runtime.value(of: "query"), .string("ab"))
+        for (field, typed) in [("TextField(text: $query).onTap { emit(\"submit\") }", "ab"), ("TimePicker(time: [\"hours\": 9, \"minutes\": 5])", "")] {
+            let view = try fieldView("""
+            state query = ""
+            on key(name, modifiers, repeated) { emit("got", name, repeated) }
+            \(field).id("field").frame(width: 200, height: 40)
+            """, keys: keys)
+            var heard: [String] = []
+            view.onEmit = { name, args in heard.append((args.first?.text ?? name) + (args.last == .bool(true) ? "*" : "")) }
+            stage.screen.type("ab")
+            for key in keys { try press(key) }
+            view.routesKeys = false
+            draw()
+            try press("down", 32)
+            XCTAssertEqual(heard, ["down", "up", "tab", "return", "pageUp", "pageDown", "home", "end", "left", "right", "down*"], field)
+            XCTAssertEqual(view.focusedFieldId, "field")
+            XCTAssertEqual(view.runtime.value(of: "query"), .string(typed))
+        }
     }
 
     func testWindowKeysPassedByBothHandlersEditOnlyOnce() throws {
@@ -1076,7 +1094,7 @@ final class DesktopStageTests: XCTestCase {
         var heard: [String] = []
         view.onEmit = { name, args in heard.append(([name] + args.map(\.text)).joined(separator: " ")) }
         stage.screen.type("ab")
-        for key in ["up", "down", "backspace", "enter", "tab"] { try pressFieldKey(key) }
+        for key in ["up", "down", "backspace", "enter", "tab"] { try press(key) }
         XCTAssertEqual(heard, ["field up", "field down", "got down", "field delete", "got delete", "field return", "got return", "submit", "field tab", "got tab"])
         XCTAssertEqual(view.runtime.value(of: "query"), .string("a"))
         XCTAssertEqual(view.focusedFieldId, "next")
@@ -1099,8 +1117,8 @@ final class DesktopStageTests: XCTestCase {
         let view = try composingSearch()
         var heard: [String] = []
         view.onEmit = { name, _ in heard.append(name) }
-        try pressFieldKey("down")
-        for _ in 0 ..< 3 { try pressFieldKey("down", 32) }
+        try press("down")
+        for _ in 0 ..< 3 { try press("down", 32) }
         keyUp("down")
         XCTAssertEqual(heard, [])
         XCTAssertEqual(view.focusedFieldId, "field")
@@ -1110,10 +1128,10 @@ final class DesktopStageTests: XCTestCase {
         let view = try composingSearch()
         var heard: [[Value]] = []
         view.onEmit = { _, args in heard.append(args) }
-        try pressFieldKey("down")
+        try press("down")
         keyUp("down")
-        try pressFieldKey("down")
-        try pressFieldKey("down", 32)
+        try press("down")
+        try press("down", 32)
         keyUp("down")
         XCTAssertEqual(heard, [[.string("down"), .bool(false)], [.string("down"), .bool(true)]])
     }
@@ -1129,17 +1147,17 @@ final class DesktopStageTests: XCTestCase {
         let field = try XCTUnwrap(screen.painter.field)
         screen.edit(1, session: field.session, range: nil, text: "に", selected: nil)
         XCTAssertNotNil(field.edit.marked)
-        try pressFieldKey("down")
+        try press("down")
         XCTAssertEqual(heard, [])
         screen.edit(2, session: field.session, range: nil, text: "", selected: nil)
         let rect = view.rect(of: try XCTUnwrap(view.element(id: "field")))
         for kind: UInt32 in 1...2 { mouse(kind, Float(rect.midX), Float(rect.midY), 1, 1, 0) }
         XCTAssertTrue(stage.screen.showsMenu)
-        try pressFieldKey("down")
+        try press("down")
         XCTAssertEqual(heard, [])
-        try pressFieldKey("escape")
+        try press("escape")
         XCTAssertFalse(stage.screen.showsMenu)
-        try pressFieldKey("enter")
+        try press("enter")
         XCTAssertEqual(heard, ["return"])
     }
 
@@ -1162,32 +1180,32 @@ final class DesktopStageTests: XCTestCase {
             draw()
             XCTAssertTrue(screen.routesKeys)
             stage.screen.type("abc")
-            for key in ["home", "right", "delete", "end", "left", "backspace"] { try pressFieldKey(key) }
+            for key in ["home", "right", "delete", "end", "left", "backspace"] { try press(key) }
             XCTAssertEqual(field.edit.text, "c")
-            try pressFieldKey("end")
-            try pressFieldKey("enter", 1)
+            try press("end")
+            try press("enter", 1)
             stage.screen.type("d")
-            try pressFieldKey("up")
+            try press("up")
             XCTAssertEqual(field.edit.caret, 1)
-            try pressFieldKey("down")
+            try press("down")
             XCTAssertEqual(field.edit.caret, 3)
-            try pressFieldKey("enter")
-            try pressFieldKey("a", 18)
-            try pressFieldKey("backspace")
+            try press("enter")
+            try press("a", 18)
+            try press("backspace")
         }
         XCTAssertEqual(heard, ["submit", "submit"])
         let pane = Pane(frame: CGRect(x: 0, y: 400, width: 100, height: 50))
         window.root.addSubview(pane)
         settle()
-        try pressFieldKey("tab")
+        try press("tab")
         XCTAssertTrue(pane.steps.isEmpty)
         XCTAssertEqual(view.focusedFieldId, "code")
         let beep = Screen.beep
         defer { Screen.beep = beep }
         var beeps = 0
         Screen.beep = { beeps += 1 }
-        try pressFieldKey("up")
-        try pressFieldKey("down")
+        try press("up")
+        try press("down")
         XCTAssertEqual(beeps, 2)
         XCTAssertEqual(view.runtime.value(of: "code"), .string("12"))
         XCTAssertEqual(heard, ["submit", "submit"])
@@ -1208,8 +1226,8 @@ final class DesktopStageTests: XCTestCase {
         for shortcuts in [false, true] {
             view.routesShortcutKeys = shortcuts
             draw()
-            try pressFieldKey("down")
-            try pressFieldKey("l", 18)
+            try press("down")
+            try press("l", 18)
         }
         XCTAssertEqual(heard, ["window", "field down field", "window", "field down field", "field l field"])
     }
@@ -1285,7 +1303,6 @@ final class DesktopStageTests: XCTestCase {
         var saves = 0
         editor.onSave = { saves += 1 }
         settle()
-        func press(_ name: String, _ modifiers: UInt32 = 0) throws { key(0, UInt32(try XCTUnwrap(Screen.keys.firstIndex(of: name), name)), modifiers) }
         let screen = try XCTUnwrap(editor.view.surface as? Screen)
         var session: UInt32 = 0
         screen.onFieldSync = { field, _ in session = field?.session ?? 0 }
@@ -4329,7 +4346,6 @@ final class DesktopStageTests: XCTestCase {
         XCTAssertEqual(stage.caret(session, 9..<9), plain.convert(editor.caretRect(at: 9), to: nil))
         XCTAssertTrue(stage.takesText(0, session: session, range: nil, text: "", selected: nil))
         XCTAssertEqual(editor.string, "one two")
-        func press(_ name: String, _ modifiers: UInt32 = 0) throws { key(0, UInt32(try XCTUnwrap(Screen.keys.firstIndex(of: name))), modifiers) }
         try press("backspace")
         try press("enter")
         XCTAssertEqual(editor.string, "one tw\n")
@@ -4411,7 +4427,6 @@ final class DesktopStageTests: XCTestCase {
         editor.attach(to: plain)
         editor.setAttributedText(NSAttributedString(string: "one two", attributes: editor.typingAttributes))
         settle()
-        func press(_ name: String, _ modifiers: UInt32 = 0) throws { key(0, UInt32(try XCTUnwrap(Screen.keys.firstIndex(of: name))), modifiers) }
         for kind: UInt32 in 1...2 { mouse(kind, 60, 220, 0, 1, 0) }
         settle()
         XCTAssertTrue(stage.isTyping)
@@ -6954,7 +6969,7 @@ final class DesktopStageTests: XCTestCase {
         return Walk(window: window, stage: stage, views: views)
     }
 
-    private func press(_ name: String, modifiers: UInt32 = 0) throws { key(0, UInt32(try XCTUnwrap(Screen.keys.firstIndex(of: name), name)), modifiers) }
+    private func press(_ name: String, _ modifiers: UInt32 = 0) throws { key(0, UInt32(try XCTUnwrap(Screen.keys.firstIndex(of: name), name)), modifiers) }
 
     private func holder(_ walk: Walk) -> String? {
         walk.views.lazy.compactMap { $0.value.surface as? Screen }.first { $0.holdsKeyboard }.flatMap { ($0.painter.field?.element ?? $0.focused)?.style.id }
@@ -6990,7 +7005,7 @@ final class DesktopStageTests: XCTestCase {
         XCTAssertEqual(seen, ["compose", "query", "row1", "row2", "tabbar", "title", "message", "send", "compose"])
         var back: [String] = []
         for _ in 0 ..< 4 {
-            try press("tab", modifiers: 1)
+            try press("tab", 1)
             back.append(holder(walk) ?? "none")
         }
         XCTAssertEqual(back, ["send", "message", "title", "tabbar"])
@@ -7038,7 +7053,7 @@ final class DesktopStageTests: XCTestCase {
             walk.stage.screen.frame(CGSize(width: 600, height: 400), scale: 1, time: 0)
         }
         XCTAssertEqual(holder(walk), "next")
-        try press("tab", modifiers: 1)
+        try press("tab", 1)
         for _ in 0 ..< 4 {
             walk.stage.arrange(in: CGSize(width: 600, height: 400), scale: 1, time: 0)
             walk.stage.screen.frame(CGSize(width: 600, height: 400), scale: 1, time: 0)

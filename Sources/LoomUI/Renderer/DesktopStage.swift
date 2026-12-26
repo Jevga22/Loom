@@ -1190,7 +1190,7 @@ public final class DesktopStage: LoomWindowSystem {
 
     private var keyScreen: Screen? {
         if let screen = order.lazy.compactMap({ $0.surface as? Screen }).last(where: \.showsMenu) { return screen }
-        if let view = window.focusTarget as? LoomView ?? (window.focusTarget as? LoomViewInput)?.view, view.window === window { return view.surface as? Screen }
+        if let view = window.focusTarget as? LoomView ?? (window.focusTarget as? LoomViewInput)?.view, view.window === window, view.isReachable || window.focusTarget is LoomViewInput { return view.surface as? Screen }
         return order.last { $0.acceptsFocus && !$0.passesThroughUnpainted && $0.superview?.isHidden == false }?.surface as? Screen
     }
 
@@ -1407,23 +1407,12 @@ public final class DesktopStage: LoomWindowSystem {
         let target = panes[(at + (back ? -1 : 1) + panes.count) % panes.count]
         guard let next = target.surface as? Screen else { return false }
         own.releaseKeyboard()
-        window.makeFirstResponder(target)
         return next.takeKeyboard(back: back)
     }
 
     private func walkOrder(keeping own: Screen?) -> [LoomView] {
-        let modal = LoomDocumentModal.accessibilityChildren(of: window.root).map { Set($0.map { ObjectIdentifier($0 as AnyObject) }) }
-        func isReachable(_ view: LoomView) -> Bool {
-            guard let modal else { return true }
-            var next: LoomHostView? = view
-            while let current = next {
-                if modal.contains(ObjectIdentifier(current)) { return true }
-                next = current.superview
-            }
-            return false
-        }
         return Self.readingOrder(order.compactMap { view -> (view: LoomView, frame: CGRect, top: CGFloat)? in
-            guard isReachable(view), !view.isHidden, view.superview?.isHidden == false, let pane = view.surface as? Screen, let frame = shownFrame(of: view) else { return nil }
+            guard view.isReachable, !view.isHidden, view.superview?.isHidden == false, let pane = view.surface as? Screen, let frame = shownFrame(of: view) else { return nil }
             let first = pane.tabStops(keeping: nil).first
             guard pane === own || first != nil else { return nil }
             return (view, frame, first.map { view.convert(LoomFocusTraversal.absoluteFrame($0), to: nil).minY } ?? frame.minY)

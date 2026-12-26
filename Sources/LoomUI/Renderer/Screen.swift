@@ -186,7 +186,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var busySpeech = BusySpeech()
     private let loadMore = LoomLoadMoreTracker()
     private var unrevealed: Element?
-    private(set) weak var focused: Element?
+    private(set) weak var focused: Element? { didSet { if let focused { hostFocus?(focused) } } }
     private weak var spoken: Element?
     public func speak(_ element: Element?) { spoken = element }
     var wantedFocus: (id: String?, selectAll: Bool)?
@@ -3815,7 +3815,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if name == "c", !editing, let screen = copyingScreen { return screen.copy(screen.painter.selection?.selected ?? "", ofSelection: true) }
         if name == "escape", painter.field?.edit.marked == nil, closeSwipes() { return }
         if let entry = painter.timeEntry {
-            if case .leave = entry.key(name, back: extending, busy: entry.element.map(isBusy) == true) { focus(nil) }
+            if window?() != true, case .leave = entry.key(name, back: extending, busy: entry.element.map(isBusy) == true) { focus(nil) }
             return
         }
         if let child = keyboardChild { return child.key(name, modifiers: modifiers, window: window) }

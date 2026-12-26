@@ -35,7 +35,7 @@ extension Screen {
     }
 
     func operate(_ name: String) -> Bool {
-        guard let e = focused else { return nestedScreens.contains { $0.operate(name) } }
+        guard let e = focused, hostHasFocus else { return nestedScreens.contains { $0.operate(name) } }
         guard let action = LoomFocusedControlKey.action(for: name, on: e) else {
             return LoomFocusedControlKey.consumesWhenBusy(name) && isBusy(e)
         }
