@@ -29,7 +29,12 @@ public extension LoomWindowBridge {
         bridge.setKeyHandler = { host, owner, code, priority, modifiers, action in
             window(host)?.router.setKey(code, with: owner, priority: priority, modifiers: modifiers.map { LoomModifierFlags(rawValue: UInt($0.rawValue)) }) { ($0 as? LoomPlatformEvent).map(action) ?? .rejected }
         }
-        bridge.setResponder = { window($0)?.router.setResponder(with: $1, priority: $2, ignoring: LoomWindowRouter.movementKeys, $3) }
+        bridge.setResponder = { host, owner, priority, target in
+            window(host)?.router.setResponder(with: owner, priority: priority, ignoring: LoomWindowRouter.movementKeys, target)
+            #if LOOM_PORTABLE
+            if let page = owner as? LoomController, page.isLoaded() { host.keepField(for: page, in: page.view) }
+            #endif
+        }
         bridge.applyResponderIfNeeded = { window($0)?.applyResponder() }
         return bridge
     }
@@ -47,7 +52,14 @@ extension LoomViewWindow: LoomRoutedWindow {
         }
     }
 
-    public func applyResponder(for event: LoomInputEvent) {
+    package func keepField(for owner: AnyObject?, in view: LoomHostView? = nil) {
+        guard let owner, hasTextResponder else { return }
+        let field = LoomFocusReturn(focusTarget, host: focusedHost)
+        if let view, field.host?.isInside(view) != true { return }
+        router.keep(field, for: owner)
+    }
+
+    public func applyResponder(for event: LoomInputEvent?) {
         for target in router.responderTargets(for: event) {
             guard let target = target(), target !== focusTarget else { return }
             if let view = (target as? LoomViewInput)?.view ?? target as? LoomHostView, view.window !== self { continue }

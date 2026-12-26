@@ -35,6 +35,7 @@ struct Hooks {
 #[derive(Default, PartialEq)]
 struct Field {
     session: u32,
+    offered: bool,
     text: String,
     secure: bool,
     anchor: usize,
@@ -53,6 +54,7 @@ impl Field {
             self.text.shrink_to_fit();
         }
         self.session = other.session;
+        self.offered = other.offered;
         self.secure = other.secure;
         self.anchor = other.anchor;
         self.caret = other.caret;
@@ -232,7 +234,7 @@ pub fn attend(window: &mut Window, cx: &mut App) {
 }
 
 pub fn active() -> bool {
-    FIELD.with_borrow(|f| f.session != 0)
+    FIELD.with_borrow(|f| f.session != 0 && !f.offered)
 }
 
 pub fn moved() -> bool {
@@ -348,7 +350,7 @@ impl InputHandler for Session {
 
     fn accepts_text_input(&mut self, window: &mut Window, _: &mut App) -> bool {
         panes::enter(window);
-        self.read(|f| !f.secure).unwrap_or(false)
+        self.read(|f| !f.secure && !(f.offered && window.last_input_was_touch())).unwrap_or(false)
     }
 
     fn prefers_ime_for_printable_keys(&mut self, window: &mut Window, cx: &mut App) -> bool {
@@ -391,12 +393,18 @@ pub fn loom_host_field(
             f.text.shrink_to_fit();
         }
         f.session = session;
+        f.offered = false;
         f.secure = secure;
         f.anchor = anchor as usize;
         f.caret = caret as usize;
         f.marked = marked;
         f.rect = rect;
     });
+}
+
+#[ffi_export]
+pub fn loom_host_offer_field(session: u32) {
+    FIELD.with_borrow_mut(|f| *f = Field { session, offered: true, ..Default::default() });
 }
 
 #[cfg(test)]

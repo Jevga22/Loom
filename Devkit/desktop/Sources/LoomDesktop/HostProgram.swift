@@ -127,7 +127,7 @@ private final class PicturesWindow: LoomRenderWindow {
     func setFullScreen(_ wanted: Bool?) {}
     func show(cursor: UInt32) {}
     func hold(cursor: UInt32?) {}
-    func publish(_ field: RenderedField) { session = field.session }
+    func publish(_ field: RenderedField) { session = field.isOffered ? 0 : field.session }
     func offerSelection(_ text: String) {}
     func pasteSelection() {}
     func copy(_ text: String) {}

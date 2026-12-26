@@ -588,6 +588,19 @@ def window(desktop, host, engine):
     check((state["text"], state["marked"]) == (expected, []), f"text {state['text']!r}, expected {expected!r}, marked {state['marked']}")
 
 
+def left(desktop, host, engine):
+    host.tell("leave")
+    choose(desktop, host, engine)
+
+
+def space(desktop, host, engine):
+    host.tell("leave")
+    desktop.key("space")
+    state = host.state()
+    check((state["text"], state["marked"]) == ("", []), f"Space without a focused field typed {state['text']!r}, marked {state['marked']}")
+    choose(desktop, host, engine)
+
+
 def wrapped(desktop, host, engine):
     desktop.type(ENGINES[engine]["word"])
     if engine == "mozc":
@@ -622,6 +635,8 @@ CASES = {
     "set-by-program": (replaced, {}),
     "focus-by-program": (moved, {}),
     "other-window": (window, {}),
+    "left-field": (left, {}),
+    "left-field-space": (space, {}),
 }
 
 

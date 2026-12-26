@@ -228,6 +228,21 @@ final class OpeningPressStageTests: XCTestCase {
         }
     }
 
+    func testAnInputMethodIsOfferedTheFieldOfThePageWhenItsMenuCloses() throws {
+        let (field, _) = try openMenuAboveAField(throughWindow: false)
+        window.router.setResponder(with: self, priority: .low) { field }
+        for target in [nil, field, nil] {
+            window.makeFirstResponder(target)
+            settle()
+        }
+        for isOpen in [true, false] {
+            if !isOpen { LoomMenuPresenter.closeAll() }
+            settle()
+            XCTAssertNil(window.focusTarget)
+            XCTAssertEqual((1...Screen.nextSession()).contains(where: stage.isOffered), !isOpen)
+        }
+    }
+
     func testTextOfAnInputMethodOverAnOpenMenuFindsARowAndNotTheField() throws {
         titles = ["复制", "全选"]
         for throughWindow in [false, true] {

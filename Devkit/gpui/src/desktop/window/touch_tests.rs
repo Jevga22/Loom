@@ -1,8 +1,8 @@
 use super::*;
-use crate::desktop::{idle::loom_input_observe, media, touch::loom_host_on_finger};
+use crate::desktop::{field, idle::loom_input_observe, media, touch::loom_host_on_finger};
 use Got::{Finger, Glide, Lift, Mouse, Scroll, Start};
 use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
-use gpui::{AnyWindowHandle, PlatformInput, TestAppContext, TouchEvent, TouchId, TouchPhase};
+use gpui::{AnyWindowHandle, InputHandler, PlatformInput, TestAppContext, TouchEvent, TouchId, TouchPhase};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Got {
@@ -161,6 +161,25 @@ fn a_finger_drags_what_the_screen_claims_and_scrolls_the_rest() {
     assert_eq!(screen.touch(Started, 300., 50.), [Finger(0, 300.)]);
     assert_eq!(screen.wait(500), [Finger(1, 300.)]);
     assert_eq!(screen.touch(Ended, 300., 50.), [Mouse(1), Mouse(2)]);
+}
+
+#[test]
+fn a_finger_turns_the_input_method_of_an_offered_field_off() {
+    let _guard = media::tests::exclusive();
+    let mut screen = Screen::open();
+    let accepts = |screen: &mut Screen| screen.cx.update_window(screen.handle, |_, window, cx| field::Session(7).accepts_text_input(window, cx)).unwrap();
+    field::loom_host_offer_field(7);
+    assert!(accepts(&mut screen));
+    screen.touch(Started, 300., 50.);
+    screen.touch(Ended, 300., 50.);
+    assert!(!accepts(&mut screen));
+    field::loom_host_field(7, c"a".into(), false, 1, 1, u32::MAX, u32::MAX, 0., 0., 1., 16.);
+    assert!(accepts(&mut screen), "the field took the keyboard");
+    field::loom_host_offer_field(7);
+    let moved = MouseMoveEvent { position: gpui::point(px(20.), px(20.)), pressed_button: None, modifiers: Modifiers::default() };
+    screen.cx.update_window(screen.handle, |_, window, cx| window.dispatch_event(PlatformInput::MouseMove(moved), cx)).unwrap();
+    assert!(accepts(&mut screen), "a mouse came");
+    field::reset();
 }
 
 #[cfg(not(target_os = "linux"))]

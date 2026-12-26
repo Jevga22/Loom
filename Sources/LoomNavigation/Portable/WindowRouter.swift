@@ -24,7 +24,7 @@ public final class LoomWindowRouter {
         let priority: HandlerPriority
         let order: Int
         let modifiers: LoomModifierFlags?
-        let action: Action
+        var action: Action
 
         static func runsBefore(_ a: Self, _ b: Self) -> Bool { a.priority == b.priority ? a.order > b.order : a.priority > b.priority }
     }
@@ -42,7 +42,7 @@ public final class LoomWindowRouter {
     private var shortcuts: [String: [ShortcutHandler]] = [:]
     private var pointers: [LoomEventKind: [Handler<Action>]] = [:]
     package var dropsPress = false
-    private var responders: [Handler<(ignored: Set<UInt16>, target: () -> LoomFocusTarget?)>] = []
+    private var responders: [Handler<(ignored: Set<UInt16>, target: () -> LoomFocusTarget?, lastField: LoomFocusReturn?)>] = []
     private var copies: [Handler<() -> Void>] = []
     private var order = 0
     private var swipe: Swipe?
@@ -106,7 +106,7 @@ public final class LoomWindowRouter {
     public func removePointer(_ kind: LoomEventKind, of owner: AnyObject) { pointers[kind]?.removeAll { $0.owner == nil || $0.owner === owner } }
 
     public func setResponder(with owner: AnyObject, priority: HandlerPriority, ignoring: Set<UInt16> = [], _ target: @escaping () -> LoomFocusTarget?) {
-        Self.insert(handler(owner, priority, nil, (ignoring, target)), into: &responders)
+        Self.insert(handler(owner, priority, nil, (ignoring, target, nil)), into: &responders)
     }
 
     public func removeResponder(of owner: AnyObject) { responders.removeAll { $0.owner == nil || $0.owner === owner } }
@@ -116,6 +116,14 @@ public final class LoomWindowRouter {
         return responders.filter { handler in
             handler.owner != nil && event.map { !handler.action.ignored.contains($0.keyCode) } != false
         }.map(\.action.target)
+    }
+
+    package var front: (owner: AnyObject, lastField: LoomFocusReturn?)? {
+        responders.lazy.compactMap { handler in handler.owner.map { ($0, handler.action.lastField) } }.first
+    }
+
+    package func keep(_ field: LoomFocusReturn, for owner: AnyObject) {
+        for index in responders.indices where responders[index].owner === owner { responders[index].action.lastField = field }
     }
 
     public func setCopy(with owner: AnyObject, _ action: @escaping () -> Void) {

@@ -2599,6 +2599,16 @@ mod tests {
             assert!(press("a", Some("ą"), alt_gr).is_empty(), "the window types into a field");
             assert!(RECEIVED.take().is_empty());
         }
+        field::loom_host_offer_field(7);
+        assert_eq!(press("d", Some("d"), Modifiers::default()), [(0, 0)]);
+        assert!(press("space", Some(" "), Modifiers::default()).is_empty());
+        assert_eq!(RECEIVED.take(), [Received::Key("space", 0)]);
+        field::loom_host_field(7, c"語".into(), false, 1, 1, u32::MAX, u32::MAX, 0., 0., 1., 16.);
+        assert!(press("d", Some("d"), Modifiers::default()).is_empty(), "the window types into the field that took the keyboard");
+        field::loom_host_offer_field(7);
+        let composed = Keystroke { modifiers: Modifiers::control(), key: "f13".into(), key_char: Some("語".into()) };
+        cx.update_window(handle.into(), |_, window, cx| window.dispatch_keystroke(composed, cx)).unwrap();
+        assert_eq!(TYPED.take(), [(0, 7)], "an input method writes into the offered field");
         field::reset();
     }
 

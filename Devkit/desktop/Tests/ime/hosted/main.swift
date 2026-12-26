@@ -62,6 +62,7 @@ func open(_ id: String, at y: CGFloat, text: NSAttributedString) throws -> (view
 
 let first = try open("first", at: 20, text: initialText(environment["HOSTED_TEXT"] ?? ""))
 let second = try open("second", at: 160, text: initialText(""))
+window.router.setResponder(with: window, priority: .low, ignoring: LoomWindowRouter.movementKeys) { first.view }
 window.makeFirstResponder(first.view)
 if let range = environment["HOSTED_SELECTION"]?.split(separator: ",").compactMap({ Int($0) }), range.count == 2 {
     first.editor.select(NSRange(location: range[0], length: range[1]))
@@ -74,6 +75,7 @@ Thread {
             switch command {
             case "replace": first.editor.setAttributedText(initialText("draft"))
             case "focus": window.makeFirstResponder(second.view)
+            case "leave": window.makeFirstResponder(nil)
             default: return
             }
             report(["editor": "first", "event": command])

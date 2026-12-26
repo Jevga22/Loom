@@ -2856,6 +2856,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func isShown(_ e: Element) -> Bool { e.isShown(in: runtime.root) }
 
     static func nextSession() -> UInt32 {
+        if let offered = offeredSession.take() { return offered }
         sessions = sessions == .max ? 1 : sessions + 1
         return sessions
     }

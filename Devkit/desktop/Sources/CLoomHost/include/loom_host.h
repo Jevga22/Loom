@@ -417,6 +417,7 @@ void loom_host_text_input(void (*_Nonnull edit)(uint32_t kind, uint32_t session,
                           LoomHostRect (*_Nonnull rect)(uint32_t session, uint32_t start, uint32_t end),
                           uint32_t (*_Nonnull index)(uint32_t session, float x, float y));
 void loom_host_field(uint32_t session, const char *_Nonnull text, bool secure, uint32_t anchor, uint32_t caret, uint32_t marked_start, uint32_t marked_end, float x, float y, float w, float h);
+void loom_host_offer_field(uint32_t session);
 void loom_host_send_text(uint32_t kind, const char *_Nonnull text, uint32_t start, uint32_t end);
 void loom_host_on_tick(double (*_Nonnull tick)(void));
 void loom_host_on_stage(void (*_Nonnull enter)(uint32_t stage));

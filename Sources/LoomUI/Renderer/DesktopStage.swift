@@ -1033,7 +1033,9 @@ public final class DesktopStage: LoomWindowSystem {
     private var menuPresses: Set<UInt32> = []
     private weak var typedView: LoomHostView?
     private weak var editedView: LoomView?
+    private weak var followedTarget: LoomFocusTarget?
     private var session: UInt32 = 0
+    private var isOffered = false
     private var inputMethodComposes = false
     var onFieldSync: ((LoomDocumentTextInput) -> Void)?
 
@@ -1124,6 +1126,10 @@ public final class DesktopStage: LoomWindowSystem {
     private var editing: Editor? { RenderWindows.current.screen?.editing == true ? nil : editor(window.focusedTextInput) }
 
     private func followText() {
+        if followedTarget !== window.focusTarget {
+            followedTarget = window.focusTarget
+            window.keepField(for: window.router.front?.owner)
+        }
         let view = window.focusedTextInput
         guard editedView !== view else { return }
         editedView = view
@@ -1915,13 +1921,35 @@ public final class DesktopStage: LoomWindowSystem {
 
     private var holdsText: Bool { isTyping || typing != nil || RenderWindows.current.screen?.editing == true }
 
+    private var offersText: Bool {
+        guard !holdsText, !isCovered, !LoomMenuPresenter.isShown, (window.focusTarget as? LoomView)?.inputCaptureHint == nil else { return false }
+        let target = window.router.front?.lastField?.target(in: window) { _ in true }
+        if let field = (target as? LoomViewInput)?.element { return !Field.secret(field) }
+        return ((target as? LoomView)?.documentTextInput as? LoomTextEditor)?.isEditable == true
+    }
+
+    public func isOffered(_ asked: UInt32) -> Bool { isOffered && asked == session }
+
+    private func takeOffer() {
+        Screen.offeredSession = session
+        window.applyResponder(for: nil)
+        Screen.offeredSession = nil
+        (typedView, isOffered) = (editing?.view, false)
+    }
+
     func publishText(on screen: Screen) -> Bool {
         let editing = editing, typing = typing
         guard screen === self.screen, let view: LoomHostView = editing?.view ?? typing?.pane else {
             typedView = nil
-            session = 0
-            return false
+            guard screen === self.screen, offersText else {
+                (session, isOffered) = (0, false)
+                return false
+            }
+            if !isOffered { (session, isOffered) = (Screen.nextSession(), true) }
+            RenderWindows.current.publish(RenderedField(session: session, isOffered: true))
+            return true
         }
+        isOffered = false
         let endedComposition = inputMethodComposes && editing?.input.markedRange.location == NSNotFound
         if typedView !== view || session == 0 || endedComposition {
             typedView = view
@@ -1946,6 +1974,10 @@ public final class DesktopStage: LoomWindowSystem {
     }
 
     public func takesText(_ kind: UInt32, session asked: UInt32, range: Range<Int>? = nil, text: String, selected: Range<Int>? = nil) -> Bool {
+        if isOffered(asked) {
+            guard !text.isEmpty, [0, 1, Screen.repeatedText].contains(kind) else { return true }
+            takeOffer()
+        }
         if let edited = edited(asked) {
             defer { publish(edited.input, of: edited.view) }
             return edit(edited.input, kind, range: range, text: text, selected: selected)
@@ -2160,6 +2192,7 @@ public final class DesktopStage {
     public func document(at _: CGPoint) -> (screen: Screen, point: CGPoint, isInScroll: Bool)? { nil }
     public func drawn(_ p: CGPoint, held _: Bool) -> CGPoint { p }
     func publishText(on _: Screen) -> Bool { false }
+    public func isOffered(_: UInt32) -> Bool { false }
     public func caret(_: UInt32, _: Range<Int>? = nil) -> CGRect? { nil }
     public func takesText(_: UInt32, session _: UInt32, range _: Range<Int>? = nil, text _: String, selected _: Range<Int>? = nil) -> Bool { false }
     public func index(_: UInt32, _: CGPoint) -> Int? { nil }
@@ -2196,6 +2229,8 @@ extension Screen {
     public var keepsShortcuts: Bool {
         showsMenu || painter.field?.edit.marked != nil || nested.values.contains(where: \.keepsShortcuts)
     }
+
+    static var offeredSession: UInt32?
 
     var fieldWithKeyboard: Field? { painter.field ?? keyboardChild?.fieldWithKeyboard }
 
