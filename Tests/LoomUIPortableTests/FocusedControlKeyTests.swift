@@ -4,15 +4,10 @@ import LoomCore
 import XCTest
 
 final class FocusedControlKeyTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private func control(_ source: String, rightToLeft: Bool = false) throws -> Element {
         let runtime = LoomRuntime(document: try LoomCompiler.compile("state level = 0.5\nVStack { \(source) }"), trust: .app)
         _ = runtime.flush()
-        let engine = LayoutEngine(measurer: Measurer())
+        let engine = LayoutEngine(measurer: ZeroTextMeasurer())
         engine.rightToLeft = rightToLeft
         engine.layout(runtime.root, in: CGSize(width: 100, height: 100))
         return try XCTUnwrap(runtime.root.children.first)

@@ -4,18 +4,13 @@ import LoomCore
 @testable import LoomUI
 
 final class TextFindPathTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { CGSize(width: 40, height: 10) }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Words: LoomEnvironment {
         func localized(_ key: String) -> String { key }
     }
 
     private struct Page {
         let runtime: LoomRuntime
-        private let engine = LayoutEngine(measurer: Measurer())
+        private let engine = LayoutEngine(measurer: FixedTextMeasurer())
 
         init(_ source: String) throws {
             runtime = LoomRuntime(document: try LoomCompiler.compile(source), trust: .app)

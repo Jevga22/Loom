@@ -4,14 +4,9 @@ import LoomCompiler
 import XCTest
 
 final class PendingRevealHostTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Screen: LoomPendingRevealHost {
         let runtime: LoomRuntime
-        private let engine = LayoutEngine(measurer: Measurer())
+        private let engine = LayoutEngine(measurer: ZeroTextMeasurer())
         var pendingReveal: LoomPendingReveal? { didSet { oldValue?.leave(for: pendingReveal) } }
         var pendingRevealScheduled = false
         var isPlacingMinimalReveal = false

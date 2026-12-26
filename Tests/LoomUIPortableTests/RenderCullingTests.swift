@@ -4,11 +4,6 @@ import LoomCompiler
 import XCTest
 
 final class RenderCullingTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var runtime: LoomRuntime!
     private let window = LoomDrawnRows(createMargin: 100, keepMargin: 300, prefetchSlack: 50, deferredDetach: 2)
     private let screen = CGRect(x: 0, y: 1000, width: 200, height: 400)
@@ -17,7 +12,7 @@ final class RenderCullingTests: XCTestCase {
         runtime = LoomRuntime(document: try LoomCompiler.compile(source))
         for rows in runtime.lazyForEaches { for index in 0..<rows.rowCount { runtime.realize(rows, row: index) } }
         _ = runtime.flush()
-        LayoutEngine(measurer: Measurer()).layout(runtime.root, in: CGSize(width: 200, height: 400))
+        LayoutEngine(measurer: ZeroTextMeasurer()).layout(runtime.root, in: CGSize(width: 200, height: 400))
     }
 
     private func view(_ id: String) throws -> Element {
@@ -48,7 +43,7 @@ final class RenderCullingTests: XCTestCase {
             if on { XCTAssertEqual(runtime.root.boundaryCount, 1) }
             XCTAssertEqual(views.isPlain(row), !on)
             XCTAssertEqual(Flattener.hasFlatKinds(row), !on)
-            LayoutEngine(measurer: Measurer()).layout(runtime.root, in: CGSize(width: 200, height: 400))
+            LayoutEngine(measurer: ZeroTextMeasurer()).layout(runtime.root, in: CGSize(width: 200, height: 400))
         }
     }
 

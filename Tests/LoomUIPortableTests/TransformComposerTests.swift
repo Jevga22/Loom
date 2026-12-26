@@ -5,11 +5,6 @@ import LoomGeometry
 import XCTest
 
 final class TransformComposerTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Layer {}
 
     private final class Host: LoomTransformHost {
@@ -79,7 +74,7 @@ final class TransformComposerTests: XCTestCase {
     private func session() throws -> LoomLayoutSession {
         let session = LoomLayoutSession(document: try LoomCompiler.compile("""
         ZStack { Rect().frame(width: 20, height: 10).id("box") }.frame(width: 200, height: 200)
-        """), measurer: Measurer())
+        """), measurer: ZeroTextMeasurer())
         _ = session.layout(in: CGSize(width: 200, height: 200))
         return session
     }

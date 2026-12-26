@@ -4,14 +4,9 @@ import LoomCore
 import XCTest
 
 final class ReloadStateTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Page {
         let runtime: LoomRuntime
-        private let engine = LayoutEngine(measurer: Measurer())
+        private let engine = LayoutEngine(measurer: ZeroTextMeasurer())
 
         init(_ source: String, state: [String: Value] = [:], rightToLeft: Bool = false) throws {
             runtime = LoomRuntime(document: try LoomCompiler.compile(source), initialState: state, trust: .app)

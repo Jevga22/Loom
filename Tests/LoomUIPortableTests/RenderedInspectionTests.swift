@@ -4,11 +4,6 @@ import LoomCore
 import XCTest
 
 final class RenderedInspectionTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Layer: InspectionOutlineLayer {
         var frame: CGRect
         var bounds = CGRect.zero
@@ -22,7 +17,7 @@ final class RenderedInspectionTests: XCTestCase {
     }
 
     private func root(_ source: String) throws -> Element {
-        let session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: Measurer())
+        let session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: ZeroTextMeasurer())
         _ = session.layout(in: CGSize(width: 100, height: 80))
         return session.runtime.root
     }
@@ -77,7 +72,7 @@ final class RenderedInspectionTests: XCTestCase {
             }
         }.frame(width: 100, height: 80)
         """)
-        let session = LoomLayoutSession(document: document, measurer: Measurer(), visibleRowsOnly: true)
+        let session = LoomLayoutSession(document: document, measurer: ZeroTextMeasurer(), visibleRowsOnly: true)
         _ = session.layout(in: CGSize(width: 100, height: 80))
         let list = try XCTUnwrap(session.runtime.lazyForEaches.first)
         let row = try XCTUnwrap(list.lazyRows?[1] ?? nil)

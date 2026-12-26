@@ -10,11 +10,6 @@ import LoomNavigation
 import XCTest
 
 final class FlightRegistryTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Window: LoomHostWindow {
         let frame = CGRect.zero
         let windowNumber = 1
@@ -153,7 +148,7 @@ final class FlightRegistryTests: XCTestCase {
     func testTheFrameInTheDocumentCountsScrollingAndSkipsTransparentParents() throws {
         let session = LoomLayoutSession(document: try LoomCompiler.compile("""
         ScrollView { VStack(spacing: 0) { Rect().frame(width: 50, height: 90) if true { Rect().frame(width: 50, height: 90).offset(x: 9).id("a") } } }.frame(width: 50, height: 60).margin(leading: 5, top: 7).id("scroll")
-        """), measurer: Measurer())
+        """), measurer: ZeroTextMeasurer())
         let root = session.layout(in: CGSize(width: 100, height: 100))
         let a = try XCTUnwrap(find("a", in: root)), scroll = try XCTUnwrap(find("scroll", in: root))
         let top = a.layoutFrameInRoot

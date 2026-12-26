@@ -7,11 +7,6 @@ import LoomCore
 import XCTest
 
 final class ProfileMembersTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Pictures: LoomViewSurface {
         let session: LoomLayoutSession
         var inputCaptureHint: String?
@@ -21,7 +16,7 @@ final class ProfileMembersTests: XCTestCase {
         var asked: [String] = []
 
         init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: Measurer(), environment: request.environment,
+            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
                                         libraries: request.context.libraries, trust: request.trust)
         }
 

@@ -4,11 +4,6 @@ import LoomCompiler
 import XCTest
 
 final class ParticleRulesTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private func color(_ ref: ColorRef?) -> (red: Double, green: Double, blue: Double, alpha: Double) {
         guard case let .rgba(value)? = ref else { return (1, 1, 1, 1) }
         return (Double(value >> 24 & 0xff) / 255, Double(value >> 16 & 0xff) / 255, Double(value >> 8 & 0xff) / 255, Double(value & 0xff) / 255)
@@ -127,7 +122,7 @@ final class ParticleRulesTests: XCTestCase {
 
     func testOnlyAParticlesViewCanAskForSpriteKit() throws {
         func usesSpriteKit(_ view: String) throws -> Bool {
-            let session = LoomLayoutSession(document: try LoomCompiler.compile("ZStack { \(view).frame(width: 10, height: 10) }"), measurer: Measurer())
+            let session = LoomLayoutSession(document: try LoomCompiler.compile("ZStack { \(view).frame(width: 10, height: 10) }"), measurer: ZeroTextMeasurer())
             _ = session.layout(in: CGSize(width: 100, height: 100))
             func find(_ e: Element) -> Element? { e.style.particles != .null || e.kind == .particles ? e : e.children.lazy.compactMap(find).first }
             return LoomParticles.usesSpriteKit(try XCTUnwrap(find(session.runtime.root)))

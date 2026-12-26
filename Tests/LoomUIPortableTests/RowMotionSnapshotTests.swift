@@ -4,11 +4,6 @@ import LoomCompiler
 import XCTest
 
 final class RowMotionSnapshotTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var runtime: LoomRuntime!
     private var list: Element { runtime.lazyForEaches[0] }
 
@@ -23,7 +18,7 @@ final class RowMotionSnapshotTests: XCTestCase {
     private func layout() {
         for index in 0 ..< list.rowCount { runtime.realize(list, row: index) }
         _ = runtime.flush()
-        LayoutEngine(measurer: Measurer()).layout(runtime.root, in: CGSize(width: 200, height: 60))
+        LayoutEngine(measurer: ZeroTextMeasurer()).layout(runtime.root, in: CGSize(width: 200, height: 60))
     }
 
     private func show(_ rows: [Int?], tall: Int? = 0) {

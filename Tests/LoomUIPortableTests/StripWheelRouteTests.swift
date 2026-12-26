@@ -4,16 +4,11 @@ import LoomCompiler
 import XCTest
 
 final class StripWheelRouteTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var wheel = LoomStripWheel<InputEventStub>()
     private var released: [InputEventStub] = []
 
     private func page(_ source: String, rightToLeft: Bool = false) throws -> Element {
-        let runtime = LoomRuntime(document: try LoomCompiler.compile(source)), engine = LayoutEngine(measurer: Measurer())
+        let runtime = LoomRuntime(document: try LoomCompiler.compile(source)), engine = LayoutEngine(measurer: ZeroTextMeasurer())
         engine.rightToLeft = rightToLeft
         engine.layout(runtime.root, in: CGSize(width: 200, height: 200))
         return runtime.root

@@ -9,14 +9,9 @@ final class HitOrderTests: XCTestCase {
         static func localPose(_ e: Element) -> LoomTransform3D? { nil }
     }
 
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { CGSize(width: 40, height: 10) }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private struct Page {
         let runtime: LoomRuntime
-        private let engine = LayoutEngine(measurer: Measurer())
+        private let engine = LayoutEngine(measurer: FixedTextMeasurer())
 
         init(_ source: String, rightToLeft: Bool = false) throws {
             runtime = LoomRuntime(document: try LoomCompiler.compile(source), trust: .app)

@@ -4,11 +4,6 @@ import LoomUI
 import XCTest
 
 final class NativeSlotRegistryTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Host: LoomHost {
         var frame = CGRect.zero
         var bounds: CGRect { CGRect(origin: .zero, size: frame.size) }
@@ -186,7 +181,7 @@ final class NativeSlotRegistryTests: XCTestCase {
             Media(source).id("slot").frame(width: width, height: 24).onChange { source = newValue; width = 64 }
         }
         """)
-        let measurer = Measurer()
+        let measurer = ZeroTextMeasurer()
         let session = LoomLayoutSession(document: document, measurer: measurer, trust: .app)
         let viewport = CGSize(width: 128, height: 96)
         let first = try XCTUnwrap(session.layout(in: viewport).children.first)

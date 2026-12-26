@@ -5,11 +5,6 @@ import LoomGeometry
 import XCTest
 
 final class TooltipRegionsTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Host: LoomHitPoseHost {
         static var poses: [String: LoomTransform3D] = [:]
         static func localPose(_ e: Element) -> LoomTransform3D? { poses[e.style.id] }
@@ -17,7 +12,7 @@ final class TooltipRegionsTests: XCTestCase {
         let session: LoomLayoutSession
 
         init(_ source: String) throws {
-            session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: Measurer())
+            session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: ZeroTextMeasurer())
             _ = session.layout(in: CGSize(width: 200, height: 200))
         }
 

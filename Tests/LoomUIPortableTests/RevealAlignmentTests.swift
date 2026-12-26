@@ -4,11 +4,6 @@ import XCTest
 @testable import LoomUI
 
 final class RevealAlignmentTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var runtime: LoomRuntime!
 
     private func rows(_ height: Int = 30, insets: String = "") throws -> (scroll: Element, rows: [Element]) {
@@ -29,7 +24,7 @@ final class RevealAlignmentTests: XCTestCase {
 
     private func layout() {
         _ = runtime.flush()
-        LayoutEngine(measurer: Measurer()).layout(runtime.root, in: CGSize(width: 200, height: 140))
+        LayoutEngine(measurer: ZeroTextMeasurer()).layout(runtime.root, in: CGSize(width: 200, height: 140))
     }
 
     private func alignment(_ row: Element, in scroll: Element, _ edge: LoomRevealEdge, previous: Element? = nil, presented: CGFloat? = nil) -> LoomMinimalRevealAlignment {

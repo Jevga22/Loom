@@ -4,14 +4,9 @@ import LoomCore
 import XCTest
 
 final class HeldRowTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Page {
         let runtime: LoomRuntime
-        private let engine = LayoutEngine(measurer: Measurer())
+        private let engine = LayoutEngine(measurer: ZeroTextMeasurer())
 
         init(_ source: String) throws {
             runtime = LoomRuntime(document: try LoomCompiler.compile(source), trust: .app)

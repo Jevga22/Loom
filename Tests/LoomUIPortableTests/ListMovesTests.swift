@@ -4,14 +4,9 @@ import LoomCompiler
 import XCTest
 
 final class ListMovesTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Page {
         let runtime: LoomRuntime
-        private let engine = LayoutEngine(measurer: Measurer())
+        private let engine = LayoutEngine(measurer: ZeroTextMeasurer())
         var scroll: Element { runtime.root }
         let top: CGFloat = 15
 

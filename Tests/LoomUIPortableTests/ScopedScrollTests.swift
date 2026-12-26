@@ -7,16 +7,11 @@ final class ScopedScrollTests: XCTestCase {
     private class Layer {}
     private final class Scroll: Layer {}
 
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var root: Element!
 
     private func show(_ source: String) throws -> Element {
         let runtime = LoomRuntime(document: try LoomCompiler.compile(source))
-        LayoutEngine(measurer: Measurer()).layout(runtime.root, in: CGSize(width: 200, height: 200))
+        LayoutEngine(measurer: ZeroTextMeasurer()).layout(runtime.root, in: CGSize(width: 200, height: 200))
         root = runtime.root
         return try element("list")
     }

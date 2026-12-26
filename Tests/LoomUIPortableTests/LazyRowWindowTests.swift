@@ -4,11 +4,6 @@ import LoomCompiler
 import XCTest
 
 final class LazyRowWindowTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var runtime: LoomRuntime!
 
     private func list(_ source: String, without removed: [Int] = []) throws -> Element {
@@ -16,7 +11,7 @@ final class LazyRowWindowTests: XCTestCase {
         let list = try XCTUnwrap(runtime.lazyForEaches.first)
         for index in 0..<list.rowCount { runtime.realize(list, row: index) }
         _ = runtime.flush()
-        LayoutEngine(measurer: Measurer()).layout(runtime.root, in: CGSize(width: 200, height: 200))
+        LayoutEngine(measurer: ZeroTextMeasurer()).layout(runtime.root, in: CGSize(width: 200, height: 200))
         for index in removed { runtime.unrealize(list, row: index) }
         return list
     }

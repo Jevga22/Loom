@@ -4,11 +4,6 @@ import LoomCompiler
 import XCTest
 
 final class LayoutMoveTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var runtime: LoomRuntime!
 
     private func list(_ rows: Int = 4) throws -> Element {
@@ -17,7 +12,7 @@ final class LayoutMoveTests: XCTestCase {
         let list = try XCTUnwrap(runtime.lazyForEaches.first)
         for index in 0..<list.rowCount { runtime.realize(list, row: index) }
         _ = runtime.flush()
-        LayoutEngine(measurer: Measurer()).layout(runtime.root, in: CGSize(width: 200, height: 200))
+        LayoutEngine(measurer: ZeroTextMeasurer()).layout(runtime.root, in: CGSize(width: 200, height: 200))
         return list
     }
 

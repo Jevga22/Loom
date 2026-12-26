@@ -4,11 +4,6 @@ import LoomCompiler
 import XCTest
 
 final class RevealRowTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var runtime: LoomRuntime!
     private let viewport = CGRect(x: 0, y: 40, width: 200, height: 200)
 
@@ -22,7 +17,7 @@ final class RevealRowTests: XCTestCase {
 
     private func layout() {
         _ = runtime.flush()
-        LayoutEngine(measurer: Measurer()).layout(runtime.root, in: CGSize(width: 200, height: 200))
+        LayoutEngine(measurer: ZeroTextMeasurer()).layout(runtime.root, in: CGSize(width: 200, height: 200))
     }
 
     private func step(to y: CGFloat, height: CGFloat = 20, in scroll: Element, shown: CGFloat? = nil) -> LoomRevealRow.Step {

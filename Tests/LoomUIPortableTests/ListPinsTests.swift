@@ -4,14 +4,9 @@ import LoomCompiler
 import XCTest
 
 final class ListPinsTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { CGSize(width: 40, height: 10) }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Page {
         let runtime: LoomRuntime
-        private let engine = LayoutEngine(measurer: Measurer())
+        private let engine = LayoutEngine(measurer: FixedTextMeasurer())
         private let size: CGSize
 
         init(_ source: String, height: CGFloat = 100, rightToLeft: Bool = false) throws {

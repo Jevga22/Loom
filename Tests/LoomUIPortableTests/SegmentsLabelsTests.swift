@@ -8,14 +8,9 @@ final class SegmentsLabelsTests: XCTestCase {
     private let themed = LoomCompactSegmentStyle(height: 20, fontSize: 11, minimumSlotWidth: 30, titleInset: 4, selectionInset: 2, springDuration: 0.2,
                                                  track: .token("card"), selection: .token("accent"), inactiveText: .token("text"))
 
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private func labels(_ options: String = "", titles: String = "[\"A\", \"B\"]", modifier: String = "") throws -> LoomSegmentsLabels {
         let source = "VStack { Segments(titles: \(titles), selected: 0\(options))\(modifier).frame(width: 100, height: 30) }"
-        let session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: Measurer())
+        let session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: ZeroTextMeasurer())
         _ = session.layout(in: CGSize(width: 200, height: 200))
         var segments: Element?
         session.runtime.root.forEachDescendant { if $0.kind == .segments { segments = $0 } }

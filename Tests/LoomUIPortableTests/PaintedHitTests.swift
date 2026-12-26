@@ -5,11 +5,6 @@ import LoomGeometry
 import XCTest
 
 final class PaintedHitTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Host: LoomPaintedHitHost {
         static func localPose(_ e: Element) -> LoomTransform3D? {
             var moved = LoomTransform3D()
@@ -27,7 +22,7 @@ final class PaintedHitTests: XCTestCase {
         ZStack(alignment: .topLeading) {
         \(content)
         }.frame(width: 300, height: 200).id("root")
-        """), measurer: Measurer())
+        """), measurer: ZeroTextMeasurer())
         _ = made.layout(in: CGSize(width: 300, height: 200))
         session = made
         return try element("root")

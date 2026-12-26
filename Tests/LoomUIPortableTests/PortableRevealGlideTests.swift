@@ -7,18 +7,13 @@ import LoomCompiler
 import XCTest
 
 final class PortableRevealGlideTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Surface: LoomViewSurface {
         let session: LoomLayoutSession
         var inputCaptureHint: String?
         var lights: [LoomRevealLight] = []
 
         init(_ request: LoomViewSurfaceRequest) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: Measurer(), environment: request.environment,
+            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
                                         libraries: request.context.libraries, trust: request.trust, visibleRowsOnly: request.context.virtualizesLists)
         }
 

@@ -5,11 +5,6 @@ import LoomCore
 import XCTest
 
 final class SnapshotRequestTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private func element(_ id: String, in session: LoomLayoutSession) throws -> Element {
         var match = session.runtime.root.style.id == id ? session.runtime.root : nil
         session.runtime.root.forEachDescendant { if $0.style.id == id { match = $0 } }
@@ -43,7 +38,7 @@ final class SnapshotRequestTests: XCTestCase {
             VStack { Rect().frame(width: 10, height: 10).id("inHidden") }.hidden(true)
             VStack { Rect().frame(width: 10, height: 10).id("media") }.id("holdsMedia")
         }.id("root")
-        """), measurer: Measurer())
+        """), measurer: ZeroTextMeasurer())
         _ = session.layout(in: CGSize(width: 200, height: 200))
         let media = try element("media", in: session)
         for (id, allowed) in [("plain", true), ("holdsSecret", false), ("inSecret", false), ("inHidden", false), ("media", false), ("holdsMedia", false)] {

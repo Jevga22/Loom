@@ -4,15 +4,10 @@ import LoomCore
 import XCTest
 
 final class RaisedSpaceTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var session: LoomLayoutSession!
 
     private func element(_ id: String, in source: String) throws -> Element {
-        session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: Measurer())
+        session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: ZeroTextMeasurer())
         _ = session.layout(in: CGSize(width: 200, height: 200))
         var found: Element?
         session.runtime.root.forEachDescendant { if found == nil, $0.style.id == id { found = $0 } }

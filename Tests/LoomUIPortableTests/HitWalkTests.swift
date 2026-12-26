@@ -5,11 +5,6 @@ import LoomGeometry
 import XCTest
 
 final class HitWalkTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { CGSize(width: 40, height: 10) }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Host: LoomHitWalkHost {
         static var poses: [String: LoomTransform3D] = [:]
         static var window: Range<Int>?
@@ -23,7 +18,7 @@ final class HitWalkTests: XCTestCase {
         var plugin: (Element) -> LoomTransform3D? = { _ in nil }
         var content: (Element) -> CGAffineTransform? = { _ in nil }
         private let width: CGFloat
-        private let engine = LayoutEngine(measurer: Measurer())
+        private let engine = LayoutEngine(measurer: FixedTextMeasurer())
 
         init(_ source: String, width: CGFloat = 200) throws {
             self.width = width

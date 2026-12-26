@@ -42,11 +42,6 @@ final class HitRoutingTests: XCTestCase {
         func takesClick(at p: CGPoint) -> Bool { painted.contains(p) }
     }
 
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private func find(_ id: String, _ e: Element) -> Element? { e.style.id == id ? e : e.children.lazy.compactMap { self.find(id, $0) }.first }
 
     private let native = View("native"), child = View("child")
@@ -181,7 +176,7 @@ final class HitRoutingTests: XCTestCase {
         ZStack {
             ZStack { Rect().frame(width: 5, height: 5).id("leaf") }.id("inner")
         }.cornerRadius(20).id("outer")
-        """), measurer: Measurer())
+        """), measurer: ZeroTextMeasurer())
         _ = session.layout(in: CGSize(width: 100, height: 60))
         let leaf = try XCTUnwrap(find("leaf", session.runtime.root)), inner = try XCTUnwrap(find("inner", session.runtime.root)), outer = try XCTUnwrap(find("outer", session.runtime.root))
         let frames = [ObjectIdentifier(outer): rect, ObjectIdentifier(inner): CGRect(x: 10, y: 20, width: 10, height: 10)]

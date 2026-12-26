@@ -5,11 +5,6 @@ import LoomGeometry
 import XCTest
 
 final class HitPosePortableTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Host: LoomHitPoseHost {
         static var poses: [String: LoomTransform3D] = [:]
         static func localPose(_ e: Element) -> LoomTransform3D? { poses[e.style.id] }
@@ -23,7 +18,7 @@ final class HitPosePortableTests: XCTestCase {
                     Rect().frame(width: 20, height: 10).id("leaf")
                 }.frame(width: 100, height: 100).padding(leading: 40).id("box")
             }.frame(width: 200, height: 200).id("root")
-            """), measurer: Measurer())
+            """), measurer: ZeroTextMeasurer())
             _ = session.layout(in: CGSize(width: 200, height: 200))
         }
 

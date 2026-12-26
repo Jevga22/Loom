@@ -7,11 +7,6 @@ import LoomCore
 import XCTest
 
 final class PortableLoomViewTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private final class Surface: LoomViewSurface {
         let session: LoomLayoutSession
         var inputCaptureHint: String?
@@ -22,7 +17,7 @@ final class PortableLoomViewTests: XCTestCase {
         var secretTexts: [String: String] = [:]
 
         init(_ request: LoomViewSurfaceRequest, visibleRowsOnly: Bool = false) {
-            session = LoomLayoutSession(document: request.document, state: request.state, measurer: Measurer(), environment: request.environment,
+            session = LoomLayoutSession(document: request.document, state: request.state, measurer: ZeroTextMeasurer(), environment: request.environment,
                                         libraries: request.context.libraries, trust: request.trust, visibleRowsOnly: visibleRowsOnly)
         }
 

@@ -4,17 +4,12 @@ import LoomCompiler
 import XCTest
 
 final class DrawnRowsTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private var runtime: LoomRuntime!
     private let window = LoomDrawnRows(createMargin: 100, keepMargin: 300, prefetchSlack: 50, deferredDetach: 2)
 
     private func rows(_ source: String, rightToLeft: Bool = false) throws -> Element {
         runtime = LoomRuntime(document: try LoomCompiler.compile(source))
-        let rows = try XCTUnwrap(runtime.lazyForEaches.first), engine = LayoutEngine(measurer: Measurer())
+        let rows = try XCTUnwrap(runtime.lazyForEaches.first), engine = LayoutEngine(measurer: ZeroTextMeasurer())
         for index in 0..<rows.rowCount { runtime.realize(rows, row: index) }
         _ = runtime.flush()
         engine.rightToLeft = rightToLeft

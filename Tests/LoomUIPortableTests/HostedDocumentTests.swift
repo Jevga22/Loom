@@ -5,11 +5,6 @@ import LoomGeometry
 import XCTest
 
 final class HostedDocumentTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private struct Poses: LoomHitWalkHost {
         static var poses: [String: LoomTransform3D] = [:]
         static func localPose(_ e: Element) -> LoomTransform3D? { poses[e.style.id] }
@@ -23,7 +18,7 @@ final class HostedDocumentTests: XCTestCase {
         var document: LoomHostedDocument<Poses> { LoomHostedDocument(runtime: session.runtime, host: Poses()) }
 
         init(_ source: String, visibleRowsOnly: Bool = false) throws {
-            session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: Measurer(), visibleRowsOnly: visibleRowsOnly)
+            session = LoomLayoutSession(document: try LoomCompiler.compile(source), measurer: ZeroTextMeasurer(), visibleRowsOnly: visibleRowsOnly)
             layout()
         }
 

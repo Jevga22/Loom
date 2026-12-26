@@ -4,15 +4,10 @@ import LoomCore
 @testable import LoomUI
 
 final class TextFindScopeTests: XCTestCase {
-    private final class Measurer: TextMeasurer {
-        func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { CGSize(width: 40, height: 10) }
-        func imageSize(_ element: Element) -> CGSize { .zero }
-    }
-
     private struct Page {
         let runtime: LoomRuntime
         let list: Element
-        private let engine = LayoutEngine(measurer: Measurer())
+        private let engine = LayoutEngine(measurer: FixedTextMeasurer())
 
         init(_ source: String) throws {
             runtime = LoomRuntime(document: try LoomCompiler.compile(source), trust: .app)
