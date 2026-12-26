@@ -2,7 +2,7 @@ use super::{media, panes, window};
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Corners, ExternalDragPayload, FileDragPaths, FileDropEvent, InteractiveElement,
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Render,
-    RenderImage, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
+    RenderImage, StatefulInteractiveElement, Styled, TextDrag, Window, canvas, div, point, px, size,
 };
 use safer_ffi::prelude::*;
 use std::{
@@ -48,7 +48,10 @@ struct Press {
 }
 
 #[derive(Clone)]
-struct Files(Rc<[PathBuf]>);
+enum Load {
+    Files(Rc<[PathBuf]>),
+    Text(Rc<str>),
+}
 
 struct Picture {
     image: Arc<RenderImage>,
@@ -63,13 +66,22 @@ struct Carried {
 thread_local! {
     static PRESS: Cell<Option<Press>> = const { Cell::new(None) };
     static FILES: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    static TEXT: RefCell<Option<Rc<str>>> = const { RefCell::new(None) };
     static PICTURE: RefCell<Option<Rc<Picture>>> = const { RefCell::new(None) };
     static REPLAYING: Cell<bool> = const { Cell::new(false) };
 }
 
-impl Files {
+impl Load {
+    fn held() -> Option<Self> {
+        let files = FILES.with_borrow(|files| (!files.is_empty()).then(|| Self::Files(files.as_slice().into())));
+        files.or_else(|| TEXT.with_borrow(Clone::clone).map(Self::Text))
+    }
+
     fn payload(&self) -> ExternalDragPayload {
-        ExternalDragPayload::Files(FileDragPaths::new(self.0.iter().map(|path| (path.clone(), path.is_dir()))))
+        match self {
+            Self::Files(paths) => ExternalDragPayload::Files(FileDragPaths::new(paths.iter().map(|path| (path.clone(), path.is_dir())))),
+            Self::Text(text) => ExternalDragPayload::Text(TextDrag::new(&**text)),
+        }
     }
 }
 
@@ -99,6 +111,7 @@ impl Render for Carried {
 
 fn forget() {
     FILES.take();
+    TEXT.take();
     drop(PICTURE.take());
 }
 
@@ -116,6 +129,14 @@ fn is_outside() -> bool {
 
 pub fn replaying() -> bool {
     REPLAYING.get()
+}
+
+fn holds_text() -> bool {
+    FILES.with_borrow(Vec::is_empty) && TEXT.with_borrow(Option::is_some)
+}
+
+pub fn carries_text() -> bool {
+    holds_text() && PRESS.get().is_some_and(|press| press.stage == Stage::Gone && press.pane == panes::current())
 }
 
 pub fn takes_moves() -> bool {
@@ -154,28 +175,35 @@ pub fn lost_release(button: Option<MouseButton>) -> bool {
 }
 
 pub fn settle(window: &mut Window) {
-    let Some(press) = held() else { return };
-    if FILES.with_borrow(Vec::is_empty) || (window.mouse_position() - press.at).magnitude() <= THRESHOLD {
+    let Some((press, load)) = held().zip(Load::held()) else { return };
+    let position = window.mouse_position();
+    let starts = match load {
+        Load::Files(_) => (position - press.at).magnitude() > THRESHOLD,
+        Load::Text(_) => !is_inside(position, window),
+    };
+    if !starts {
         return;
     }
     set_stage(Stage::Armed);
-    window::cancel_press();
+    if !holds_text() {
+        window::cancel_press();
+    }
     window.refresh();
 }
 
 pub fn layer() -> Option<AnyElement> {
-    let files = armed().then(|| Files(FILES.with_borrow(|files| files.as_slice().into())))?;
+    let load = armed().then(Load::held)??;
     let layer = div()
         .id("drag-out")
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .on_drag(files, |_, offset, _, cx| {
+        .on_drag(load, |_, offset, _, cx| {
             let picture = PICTURE.take();
             cx.new(|_| Carried { picture, offset })
         })
-        .external_drag_payload(|files: &Files, _, _| Some(files.payload()));
+        .external_drag_payload(|load: &Load, _, _| Some(load.payload()));
     Some(layer.into_any_element())
 }
 
@@ -200,10 +228,13 @@ fn replay(window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
+fn is_inside(position: Point<Pixels>, window: &Window) -> bool {
+    Bounds::new(Point::default(), window.viewport_size()).contains(&position)
+}
+
 fn leave(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    let is_inside = Bounds::new(Point::default(), window.viewport_size()).contains(&position);
     let is_carried = PRESS.get().is_some_and(|press| press.stage == Stage::Gone && press.pane == panes::current()) && cx.has_active_drag();
-    if !is_inside && is_carried && FILES.with_borrow(|files| x11::begin(window, files)) {
+    if !is_inside(position, window) && is_carried && !holds_text() && FILES.with_borrow(|files| x11::begin(window, files)) {
         cx.stop_active_drag(window);
         set_stage(Stage::Outside);
     }
@@ -236,10 +267,24 @@ pub fn listen(window: &mut Window, cx: &mut App) {
             x11::released(window, event.position, again);
         }
     });
-    window.on_mouse_event(|event: &FileDropEvent, phase, window, _| {
-        if phase.bubble() && matches!(event, FileDropEvent::Ended) {
-            panes::enter(window);
-            released();
+    window.on_mouse_event(|event: &FileDropEvent, phase, window, cx| {
+        if !phase.bubble() {
+            return;
+        }
+        panes::enter(window);
+        let carries_text = carries_text();
+        match event {
+            FileDropEvent::Exited if carries_text => window::drag_away(),
+            FileDropEvent::Ended => {
+                released();
+                if carries_text {
+                    window::cancel_press();
+                }
+            }
+            _ => return,
+        }
+        if carries_text {
+            window::settle(window, cx);
         }
     });
     if armed() {
@@ -274,6 +319,16 @@ pub fn loom_host_drag_file(path: char_p::Ref<'_>) -> bool {
         window::loom_host_signal();
     }
     held
+}
+
+#[ffi_export]
+pub fn loom_host_drag_text(text: char_p::Ref<'_>) -> bool {
+    let text = Some(text.to_str()).filter(|text| !text.is_empty() && held().is_some());
+    let offers = text.is_some();
+    if offers || held().is_some() {
+        TEXT.set(text.map(Rc::from));
+    }
+    offers
 }
 
 #[cfg(all(test, feature = "capture"))]
@@ -460,10 +515,77 @@ mod tests {
     }
 
     #[test]
+    fn text_is_handed_over_when_the_pointer_leaves_the_window() {
+        with_window(|cx| {
+            let offer = |text: &str| loom_host_drag_text(char_p::new(text).as_ref());
+            assert!(!offer("one"));
+            press(cx);
+            assert!(offer("one"));
+            cx.simulate_mouse_move(point(px(130.), px(100.)), HELD, Modifiers::default());
+            assert!(!drags(cx));
+            assert!(!carries_text());
+            cx.simulate_mouse_move(point(px(500.), px(100.)), HELD, Modifiers::default());
+            assert!(drags(cx));
+            assert!(carries_text());
+            cx.simulate_mouse_up(point(px(500.), px(100.)), MouseButton::Left, Modifiers::default());
+            assert!(!drags(cx));
+            assert!(TEXT.with_borrow(Option::is_none));
+
+            press(cx);
+            assert!(offer("one"));
+            assert!(!offer(""));
+            cx.simulate_mouse_move(point(px(500.), px(100.)), HELD, Modifiers::default());
+            assert!(!drags(cx));
+        });
+    }
+
+    #[test]
+    fn text_that_leaves_and_comes_back_stays_with_the_screen() {
+        thread_local! {
+            static MOUSE: RefCell<Vec<(u32, f32, u32)>> = RefCell::default();
+        }
+        extern "C" fn frame(_: f32, _: f32, _: f32, _: f64) {}
+        extern "C" fn mouse(kind: u32, x: f32, _: f32, button: u32, _: u32, _: u32) {
+            MOUSE.with_borrow_mut(|mouse| mouse.push((kind, x, button)));
+        }
+        extern "C" fn scroll(_: f32, _: f32, _: f32, _: f32, _: bool) {}
+        extern "C" fn key(_: u32, _: u32, _: u32) {}
+        with_window(|cx| {
+            window::install_hooks(frame, mouse, scroll, key);
+            press(cx);
+            assert!(loom_host_drag_text(char_p::new("one").as_ref()));
+            cx.simulate_mouse_move(point(px(500.), px(100.)), HELD, Modifiers::default());
+            assert!(drags(cx));
+            MOUSE.take();
+            cx.simulate_event(FileDropEvent::Exited);
+            cx.simulate_mouse_move(point(px(130.), px(100.)), HELD, Modifiers::default());
+            assert_eq!(MOUSE.take(), [(0, -1., 1), (0, 130., 1)]);
+            cx.simulate_mouse_up(point(px(130.), px(100.)), MouseButton::Left, Modifiers::default());
+            assert_eq!(MOUSE.take(), [(2, 130., 0)]);
+            assert!(!drags(cx));
+
+            press(cx);
+            assert!(loom_host_drag_text(char_p::new("one").as_ref()));
+            cx.simulate_mouse_move(point(px(500.), px(100.)), HELD, Modifiers::default());
+            assert!(drags(cx));
+            MOUSE.take();
+            cx.simulate_event(FileDropEvent::Ended);
+            assert_eq!(MOUSE.take(), [(4, 0., 0)]);
+            assert!(!carries_text());
+        });
+    }
+
+    #[test]
+    fn text_goes_out_as_plain_text() {
+        let ExternalDragPayload::Text(text) = Load::Text("one\ntwo".into()).payload() else { panic!() };
+        assert_eq!(text, TextDrag::new("one\ntwo"));
+    }
+
+    #[test]
     fn folders_are_marked_for_the_system() {
         let folder = std::env::temp_dir();
         let file = folder.join("loom drag out.txt");
-        let ExternalDragPayload::Files(paths) = Files([folder.clone(), file.clone()].into()).payload() else { panic!() };
+        let ExternalDragPayload::Files(paths) = Load::Files([folder.clone(), file.clone()].into()).payload() else { panic!() };
         assert_eq!(paths.entries(), [(folder, true), (file, false)]);
     }
 }

@@ -50,6 +50,7 @@ public protocol LoomRenderWindow: AnyObject {
     func offerSelection(_ text: String)
     func pasteSelection()
     func copy(_ text: String)
+    func dragText(_ text: String)
     func paste()
     func open(link: String)
     func dragFiles(_ paths: [String], from screen: Screen, picture: () -> (FlightPicture, CGRect)?) -> Bool
@@ -76,6 +77,7 @@ public extension LoomRenderWindow {
     func offerSelection(_ text: String) { loom_host_select(text) }
     func pasteSelection() { loom_host_paste_selection() }
     func copy(_ text: String) { loom_host_copy(text) }
+    func dragText(_ text: String) { _ = loom_host_drag_text(text) }
     func paste() { loom_host_paste() }
     func open(link: String) { loom_host_open_url(link) }
 

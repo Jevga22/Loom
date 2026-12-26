@@ -401,6 +401,10 @@ pub fn cancel_press() {
     input(|h| (h.mouse)(4, 0., 0., 0, 0, 0));
 }
 
+pub fn drag_away() {
+    input(|h| (h.mouse)(0, -1., -1., 1, 0, 0));
+}
+
 fn secondary(m: Modifiers) -> bool {
     if cfg!(target_os = "macos") { m.platform } else { m.control }
 }
@@ -773,7 +777,7 @@ fn listen(window: &mut Window) {
     super::idle::listen(window);
     super::touch::listen(window);
     window.on_mouse_event(|e: &MouseMoveEvent, phase, window, cx| {
-        if phase.bubble() && !cx.has_active_drag() && !drag_out::takes_moves() {
+        if phase.bubble() && (!cx.has_active_drag() || drag_out::carries_text()) && !drag_out::takes_moves() {
             panes::enter(window);
             if drag_out::lost_release(e.pressed_button) {
                 cancel_press();
@@ -807,10 +811,11 @@ fn listen(window: &mut Window) {
         }
     });
     window.on_mouse_event(|e: &MouseUpEvent, phase, window, cx| {
+        let carries_text = drag_out::carries_text();
         if phase.bubble() && e.button == MouseButton::Left {
             drag_out::released();
         }
-        if phase.bubble() && !cx.has_active_drag() {
+        if phase.bubble() && (!cx.has_active_drag() || carries_text) {
             panes::enter(window);
             if frame::release(e.position, window, cx) {
                 return;
@@ -824,6 +829,9 @@ fn listen(window: &mut Window) {
         if phase.bubble() {
             panes::enter(window);
             frame::exited(window);
+            if drag_out::carries_text() {
+                return;
+            }
             input(|h| (h.mouse)(3, e.position.x.into(), e.position.y.into(), 0, 0, 0));
             settle(window, cx);
         }

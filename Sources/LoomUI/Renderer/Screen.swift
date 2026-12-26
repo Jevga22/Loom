@@ -1417,7 +1417,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         for child in nested.values where child.cancelTextDrag() { cancelled = true }
         guard let drag = painter.textDrag else { return cancelled }
         painter.textDrag = nil
-        drag.cancelScroll()
+        drag.end()
         guard drag.isActive else { return cancelled }
         loom_host_redraw()
         return true

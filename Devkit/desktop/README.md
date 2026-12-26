@@ -80,7 +80,9 @@ A finger taps and scrolls. A slider, a step slider, a colour picker and a `Chart
 
 A press on selected text in a text field and a pull of 3 points takes the text along, by the rules of LoomUI's editor on the Mac. A caret shows the place, and Escape cancels. Within its field the text moves as one undo step, and Ctrl (Option on macOS) copies it instead. Another field always gets a copy. A field scrolls while the text is held at its edge.
 
-Secure, secret and disabled fields, `CodeField` and `KeyEntry` neither give nor take text. Text doesn't go to other programs, and not between a document and one embedded in it.
+Secure, secret and disabled fields, `CodeField` and `KeyEntry` neither give nor take text. Text doesn't go between a document and one embedded in it.
+
+Past the edge of the window the text becomes a drag of the system, also from LoomUI's editor. Another program gets a plain text copy, and the field keeps its text. Back over the window, the drag goes on as before.
 
 ## Dragging files out
 

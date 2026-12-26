@@ -23,6 +23,7 @@ final class PortableTextEditorTests: XCTestCase {
     override func tearDown() {
         editor.detach()
         LoomTypesetEditor.copiesText = { _ in false }
+        LoomTypesetEditor.dragsText = { _ in }
         LoomTypesetEditor.pastesText = { nil }
     }
 
@@ -334,6 +335,19 @@ final class PortableTextEditorTests: XCTestCase {
         XCTAssertEqual(editor.string, "one two")
         XCTAssertEqual(editor.selection, NSRange(location: 0, length: 4))
         XCTAssertNil(editor.dropCaretIndex)
+    }
+
+    func testTheHostGetsTheTextOfADragUntilItEnds() {
+        var offers: [String] = []
+        LoomTypesetEditor.dragsText = { offers.append($0) }
+        dragSelection()
+        XCTAssertEqual(offers, ["one "])
+        XCTAssertTrue(window.cancelTextDrag())
+        XCTAssertEqual(offers, ["one ", ""])
+        dragSelection()
+        pointer(.primaryUp, at: 7)
+        XCTAssertEqual(offers, ["one ", "", "one ", ""])
+        XCTAssertEqual(editor.string, "twoone ")
     }
 
     func testCopyChecksTheDestinationAndNeverRevivesReplacedText() {

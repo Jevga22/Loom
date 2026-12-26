@@ -36,8 +36,16 @@ final class TextDrag {
     }
 
     func lift(at p: CGPoint) -> Bool {
-        if !isActive { isActive = hypot(p.x - start.x, p.y - start.y) >= LoomTextDrop.threshold }
+        if !isActive {
+            isActive = hypot(p.x - start.x, p.y - start.y) >= LoomTextDrop.threshold
+            if isActive { RenderWindows.current.dragText(text) }
+        }
         return isActive
+    }
+
+    func end() {
+        cancelScroll()
+        if isActive { RenderWindows.current.dragText("") }
     }
 
     func leave(at p: CGPoint, modifiers: LoomModifierFlags) {

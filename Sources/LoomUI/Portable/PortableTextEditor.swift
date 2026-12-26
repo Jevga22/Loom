@@ -6,6 +6,7 @@ import LoomSpelling
 
 public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
     public static var copiesText: (String) -> Bool = { _ in false }
+    public static var dragsText: (String) -> Void = { _ in }
     public static var pastesText: () -> String? = { nil }
     public static var speller: LoomSpellingChecker?
     static var editors = LoomWeakSet<LoomTypesetEditor>()
@@ -17,6 +18,7 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
     public var pasteHandler: ((_ native: () -> Void) -> Void)?
     public var onProcessEditing: ((NSRange) -> Void)?
 
+    override var draggedRange: NSRange? { didSet { if oldValue != nil, draggedRange == nil { Self.dragsText("") } } }
     let typeset: TextEditorTypesetterLayout
     public private(set) lazy var editedText: LoomEditorText = {
         let text = LoomEditorText(typeset)
@@ -147,6 +149,7 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
     }
 
     override func pastedText(rich _: Bool) -> NSAttributedString? { Self.pastesText().map { NSAttributedString(string: $0, attributes: typingAttributes) } }
+    override func startDrag(_ range: NSRange, event _: LoomInputEvent) { Self.dragsText(exportedText(in: range).string) }
     override func writeCopy(_ text: NSAttributedString) -> Bool { view?.copyAttributedText?(text) == true || Self.copiesText(text.string) }
 
     override func announceTextChange() { requestReading() }

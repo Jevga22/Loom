@@ -1066,6 +1066,7 @@ public final class DesktopStage: LoomWindowSystem {
         LoomImageNames.refresh = { Screen.refresh($0) }
         LoomImageNames.letGo = { Screen.letGo($0) }
         LoomTypesetEditor.copiesText = { Screen.copy($0) }
+        LoomTypesetEditor.dragsText = { RenderWindows.current.dragText($0) }
         _ = TextQueries.install
         if LoomPictureBackends.current == nil { LoomPictureBackends.current = PicturePixels() }
         if let palette = try? Palette(file: nil, name: "Day") { LoomTextShapers.current = LabelShaper(palette) }

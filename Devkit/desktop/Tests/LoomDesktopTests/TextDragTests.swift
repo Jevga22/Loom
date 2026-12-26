@@ -6,6 +6,22 @@ import LoomCore
 import XCTest
 
 final class TextDragTests: XCTestCase {
+    private final class OfferingWindow: LoomRenderWindow {
+        let id: UInt32 = 0
+        var screen: Screen?
+        var shown: [Screen] { [screen].compactMap { $0 } }
+        var announcements = Announcements()
+        var stage: DesktopStage? { nil }
+        private(set) var offers: [String] = []
+
+        func perform<T>(_ work: () throws -> T) rethrows -> T { try work() }
+        func redraw() {}
+        func wake(after seconds: Double) {}
+        func retitle(_ title: String) {}
+        func dragFiles(_ paths: [String], from screen: Screen, picture: () -> (FlightPicture, CGRect)?) -> Bool { false }
+        func dragText(_ text: String) { offers.append(text) }
+    }
+
     private let size = CGSize(width: 300, height: 400)
     private let control: UInt32 = 18
 
@@ -173,6 +189,29 @@ final class TextDragTests: XCTestCase {
         XCTAssertNil(screen.painter.textDrag)
         screen.up(end, button: 0, clicks: 1, modifiers: 0)
         XCTAssertEqual(try text(screen, "note"), "four five six")
+    }
+
+    func testTheHostGetsTheTextOfADragUntilItEnds() throws {
+        let kept = RenderWindows.current, window = OfferingWindow()
+        defer { RenderWindows.current = kept }
+        RenderWindows.current = window
+        let (screen, field) = try note()
+        let start = try place(screen, "note", 1), end = try place(screen, "note", 8)
+        screen.down(start, button: 0, clicks: 1, modifiers: 0)
+        screen.move(CGPoint(x: start.x + 1, y: start.y), held: true)
+        XCTAssertEqual(window.offers, [])
+        screen.move(end, held: true)
+        screen.move(CGPoint(x: -1, y: -1), held: true)
+        XCTAssertEqual(window.offers, ["one "])
+        screen.settlePress()
+        XCTAssertEqual(window.offers, ["one ", ""])
+        XCTAssertEqual(field.edit.text, "one two three")
+        XCTAssertEqual(field.edit.selection, 0..<4)
+        drag(screen, start, to: end)
+        XCTAssertEqual(window.offers, ["one ", "", "one ", ""])
+        let (secret, _) = try note(".secure()")
+        drag(secret, try place(secret, "note", 1), to: try place(secret, "note", 8))
+        XCTAssertEqual(window.offers.count, 4)
     }
 
     func testAnotherFieldGetsACopyAndTheFocus() throws {
