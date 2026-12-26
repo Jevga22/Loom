@@ -12,6 +12,7 @@ final class SpanShaperTests: XCTestCase {
             let face = LoomFont(name: "Marker", size: 13, ascender: 12, descender: -3, capHeight: 9)
             marker = face
             let whole = Label(spans: [.init("hello", font: face)])
+            XCTAssertTrue(whole.extractingLinks().links.isEmpty)
             let first = Label.Span("he", font: face)
             var last = Label.Span("llo", font: face)
             XCTAssertEqual(whole, Label(spans: [first, last]))

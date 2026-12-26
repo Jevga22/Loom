@@ -207,6 +207,9 @@ extension LoomCoreTextBackend {
 
 extension LoomCoreTextBackend.Label {
     public func extractingLinks() -> (label: Self, links: [(range: NSRange, target: String)], values: [Any]) {
+        #if LOOM_PORTABLE && !canImport(CoreText)
+        guard source.spans.contains(where: { $0.fields[.link] != nil }) else { return (self, [], []) }
+        #endif
         var links: [(range: NSRange, target: String)] = []
         var values: [Any] = []
         let range = NSRange(location: 0, length: storage.length)
@@ -219,10 +222,6 @@ extension LoomCoreTextBackend.Label {
         let stripped = NSMutableAttributedString(attributedString: storage)
         stripped.removeAttribute(.link, range: range)
         return (Self(input: stripped), links, values)
-    }
-
-    func truncationInk(near index: Int) -> Int {
-        TextSystem.attributedTruncationInk(storage, near: index)
     }
 
     func extractingStrikes(base: LoomFont) -> (Self, [LoomLegacyStrike]) {
@@ -238,10 +237,9 @@ extension LoomCoreTextBackend.Label {
         }
         return false
     }
-}
 
-extension TextSystem {
-    static func attributedTruncationInk(_ text: NSAttributedString, near index: Int) -> Int {
+    func truncationInk(near index: Int) -> Int {
+        let text = storage
         var range = NSRange()
         var position = index
         while position >= 0 {
