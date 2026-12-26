@@ -5,7 +5,7 @@ struct TimelinePlace {
     let source: (loc: Location, file: String?)?
 }
 
-private indirect enum KnownPart {
+indirect enum KnownPart {
     case value(Value), list([KnownPart]), record([(String, KnownPart)]), either([KnownPart]), unknown
 
     static let maxChoices = 16
@@ -172,14 +172,16 @@ extension Codegen {
         return "these keyframes end at \(track.name) \(last), but the view itself has \(track.name) \(rest), so \(seen). \(fix)\(other) (loom docs specialised)"
     }
 
-    private func timelineFields(_ value: PropValue) -> [(String, KnownPart)]? {
-        let known: KnownPart?
+    func knownPart(_ value: PropValue) -> KnownPart? {
         switch value {
-        case let .constant(value): known = KnownPart(value)
-        case let .expr(index): known = Codegen.knownParts(of: exprs[Int(index)].code)
-        default: known = nil
+        case let .constant(value): return KnownPart(value)
+        case let .expr(index): return Codegen.knownParts(of: exprs[Int(index)].code)
+        default: return nil
         }
-        guard case let .record(fields)? = known else { return nil }
+    }
+
+    private func timelineFields(_ value: PropValue) -> [(String, KnownPart)]? {
+        guard case let .record(fields)? = knownPart(value) else { return nil }
         return fields
     }
 

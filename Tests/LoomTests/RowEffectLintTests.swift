@@ -33,6 +33,7 @@ final class RowEffectLintTests: XCTestCase {
             ("Text(row.name).shadow(radius: 4, path: false)", "shadow(path: false) in every row"),
             ("Text(row.name).colorEffect(\"shimmer\", \"white\", animated: true)", "an animated shader in every row"),
             ("Text(row.name).colorEffect(\"tint\", row.tint, animated: true)", "an animated shader in every row"),
+            ("Text(row.name).glass(radius: 12, tint: map(row.tags, t => t)[0])", "glass in every row"),
         ]
         for (row, message) in cases {
             let warnings = try found(list(row))

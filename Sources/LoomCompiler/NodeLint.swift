@@ -19,37 +19,4 @@ extension Codegen {
             warnings.append(warning)
         }
     }
-
-    func knownOperands(_ code: ArraySlice<Instr>) -> [Value?]? {
-        var stack: [Value?] = []
-        var joins: Set<Int> = []
-        for (index, instruction) in code.enumerated() {
-            if joins.contains(index), !stack.isEmpty { stack[stack.count - 1] = nil }
-            let taken: Int
-            switch instruction {
-            case let .push(value):
-                stack.append(value)
-                continue
-            case .slot, .local, .localField, .localIndex: taken = 0
-            case .field, .unary: taken = 1
-            case .index, .binary: taken = 2
-            case let .call(_, count), let .host(_, count), let .apply(_, count): taken = Int(count)
-            case let .concat(count), let .makeList(count): taken = Int(count)
-            case let .makeRecord(literal): taken = literal.keys.count
-            case let .jump(target), let .shortCircuit(_, target):
-                guard stack.popLast() != nil else { return nil }
-                joins.insert(Int(target))
-                continue
-            case .jumpIfFalse:
-                guard stack.popLast() != nil else { return nil }
-                continue
-            case .each, .frame, .store: return nil
-            }
-            guard stack.count >= taken else { return nil }
-            stack.removeLast(taken)
-            stack.append(nil)
-        }
-        if joins.contains(code.count), !stack.isEmpty { stack[stack.count - 1] = nil }
-        return stack
-    }
 }

@@ -1511,17 +1511,7 @@ struct SVGBuilder {
     }
 
     public static func fit(viewBox v: CGRect, into size: CGSize, align: UInt8, slice: Bool) -> CGAffineTransform {
-        var sx = size.width / v.width, sy = size.height / v.height
-        var tx: CGFloat = 0, ty: CGFloat = 0
-        if align != 0 {
-            let k = slice ? max(sx, sy) : min(sx, sy)
-            sx = k
-            sy = k
-            let ax = CGFloat((Int(align) - 1) % 3) / 2, ay = CGFloat((Int(align) - 1) / 3) / 2
-            tx = (size.width - v.width * k) * ax
-            ty = (size.height - v.height * k) * ay
-        }
-        return CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: tx - v.minX * sx, ty: ty - v.minY * sy)
+        VectorContent.fit(viewBox: v, into: size, align: align, slice: slice)
     }
 
     mutating func use(_ e: XMLElement, _ p: SVGAttributes, style: SVGStyle, local: CGAffineTransform, pending: CGAffineTransform, opacity: Float, clip: Int32) throws {

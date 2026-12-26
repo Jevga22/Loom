@@ -192,18 +192,10 @@ extension Codegen {
     }
 
     private func isHostedCrossfade(_ value: PropValue) -> Bool {
-        switch value {
-        case let .constant(.record(fields)):
-            return fields["hosted"] == .bool(true)
-        case let .expr(index):
-            let code = exprs[Int(index)].code
-            guard case let .makeRecord(literal)? = code.last,
-                  let hostedOffset = literal.keys.firstIndex(of: "hosted"),
-                  let operands = knownOperands(code.dropLast()),
-                  operands.count == literal.keys.count else { return false }
-            return operands[hostedOffset] == .bool(true)
-        default:
-            return false
+        guard let choices = knownPart(value)?.choices, !choices.isEmpty else { return false }
+        return choices.allSatisfy { choice in
+            guard case let .record(fields) = choice, case .value(.bool(true))? = fields.last(where: { $0.0 == "hosted" })?.1 else { return false }
+            return true
         }
     }
 

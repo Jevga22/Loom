@@ -1,33 +1,17 @@
+import LoomWireBytes
+
 public enum LoomPortablePNG {
     private static let signature: [UInt8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
     private static let maxStoredBlock = 65_535
-    private static let crcTable: [UInt32] = (0 ..< 256).map { index in
-        var c = UInt32(index)
-        for _ in 0 ..< 8 {
-            c = (c & 1) != 0 ? (0xedb8_8320 ^ (c >> 1)) : (c >> 1)
-        }
-        return c
-    }
 
     public static func crc32(_ bytes: [UInt8], start: Int = 0, count: Int? = nil) -> UInt32 {
         let length = count ?? (bytes.count - start)
         guard start >= 0, length >= 0, start <= bytes.count - length else { return 0 }
-        var crc: UInt32 = 0xffff_ffff
-        let end = start + length
-        for i in start ..< end {
-            crc = crcTable[Int((crc ^ UInt32(bytes[i])) & 0xff)] ^ (crc >> 8)
-        }
-        return crc ^ 0xffff_ffff
+        return LoomInflater.crc32(bytes, start ..< start + length)
     }
 
     public static func adler32(_ bytes: [UInt8]) -> UInt32 {
-        var s1: UInt32 = 1
-        var s2: UInt32 = 0
-        for byte in bytes {
-            s1 = (s1 + UInt32(byte)) % 65_521
-            s2 = (s2 + s1) % 65_521
-        }
-        return (s2 << 16) | s1
+        LoomInflater.adler32(bytes)
     }
 
     private static func pixelBufferSize(width: Int, height: Int) -> Int? {

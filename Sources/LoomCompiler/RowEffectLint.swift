@@ -49,7 +49,8 @@ extension Codegen {
             guard isInEveryRow(node, at: index) else { continue }
             pending.append(contentsOf: node.children)
             for prop in node.props where RowEffect.isPossible(prop.key) {
-                guard let value = knownValue(of: prop), let effect = RowEffect(prop.key, value) else { continue }
+                guard let choices = knownPart(prop.value)?.choices, let first = choices.first,
+                      let effect = rowEffect(prop.key, first), choices.dropFirst().allSatisfy({ rowEffect(prop.key, $0) != nil }) else { continue }
                 found.append((index, effect.message))
             }
         }
@@ -68,18 +69,19 @@ extension Codegen {
         }
     }
 
-    private func knownValue(of prop: Prop) -> Value? {
-        switch prop.value {
-        case let .constant(value): return value
-        case let .expr(index):
-            let code = exprs[Int(index)].code
-            guard case let .makeRecord(literal)? = code.last, let values = knownOperands(code.dropLast()), values.count == literal.keys.count else { return nil }
+    private func rowEffect(_ key: PropKey, _ part: KnownPart) -> RowEffect? {
+        switch part {
+        case let .value(value):
+            return RowEffect(key, value)
+        case let .record(fields):
             var known = LoomRecord()
-            for (key, value) in zip(literal.keys, values) {
-                if let value { known[key] = value } else if key == "look" || key == "material" { return nil }
+            for (name, item) in fields {
+                if case let .value(value) = item { known[name] = value }
+                else if name == "look" || name == "material" { return nil }
             }
-            return .record(known)
-        default: return nil
+            return RowEffect(key, .record(known))
+        default:
+            return nil
         }
     }
 }

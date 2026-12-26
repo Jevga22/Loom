@@ -30,6 +30,7 @@ final class PictureSizeLintTests: XCTestCase {
             ("ScrollView { List { for row in rows key row.id { Image(\"photo:\" + str(row.id)) } } }", "a picture without a size or a placeholder"),
             ("ScrollView { List { for row in rows key row.id { Image(row.image).crossfade(0.2, hosted: true) } } }", "a picture without a size or a placeholder"),
             ("ScrollView { List { for row in rows key row.id { Image(row.image).crossfade(loading ? 0.1 : 0.2, hosted: true) } } }", "a picture without a size or a placeholder"),
+            ("ScrollView { List { for row in rows key row.id { Image(row.image).crossfade(map(row.steps, s => s)[0], hosted: true) } } }", "a picture without a size or a placeholder"),
             ("Image(loading ? \"photo:1\" : \"photo:2\")", "a picture without a size or a placeholder"),
             ("ScrollView { List { for row in rows key row.id { Image(row.image).contentMode(\"fill\") } } }", "a picture without a size or a placeholder"),
             ("Image(\"photo:1\").aspect(16 / 9)", "a picture without a size or a placeholder"),
