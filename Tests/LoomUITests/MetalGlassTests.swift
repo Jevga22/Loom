@@ -133,12 +133,20 @@ final class MetalGlassTests: XCTestCase {
         XCTAssertLessThan(after - before, 50 << 20)
     }
 
-    func testSourceStringMatchesTheMetalFiles() throws {
-        let shaders = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/LoomUI/Shaders")
-        XCTAssertEqual(try String(contentsOf: shaders.appendingPathComponent("LoomMetalGlass.metal"), encoding: .utf8), LoomMetalGlassSource.program)
-        XCTAssertEqual(try String(contentsOf: shaders.appendingPathComponent("LoomMetalGlassPyramid.metal"), encoding: .utf8), LoomMetalGlassSource.pyramid)
-        let defines = LoomMetalGlassSource.program.split(separator: "\n").filter { $0.hasPrefix("#define U_") }.map(String.init)
+    fileprivate static func source(_ name: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent("Sources/LoomUI/Shaders/\(name).metal"), encoding: .utf8)
+    }
+
+    func testTheUniformsAndTheBundleMatchTheMetalFiles() throws {
+        for name in ["LoomMetalGlass", "LoomMetalGlassPyramid"] {
+            if let bundled = LoomShaders.source(name) {
+                XCTAssertEqual(bundled, try Self.source(name))
+            } else {
+                XCTAssertNotEqual(LoomMetalGlassPipelines.shared?.compiledAtRunTime, true)
+            }
+        }
+        let defines = try Self.source("LoomMetalGlass").split(separator: "\n").filter { $0.hasPrefix("#define U_") }.map(String.init)
         let expected = MetalGlassUniforms.fields.map { "#define U_\($0.0) \($0.1)" }
         XCTAssertEqual(defines, expected)
     }
@@ -451,8 +459,8 @@ final class MetalGlassPipelineTests: XCTestCase {
         #endif
     }
 
-    func testEveryGlassEntryPointIsInternal() {
-        let names = Self.entryPoints(LoomMetalGlassSource.program) + Self.entryPoints(LoomMetalGlassSource.pyramid)
+    func testEveryGlassEntryPointIsInternal() throws {
+        let names = try ["LoomMetalGlass", "LoomMetalGlassPyramid"].flatMap { Self.entryPoints(try MetalGlassTests.source($0)) }
         XCTAssertGreaterThanOrEqual(names.count, 16)
         for name in names {
             XCTAssertTrue(LoomShaders.internalFunctions.contains(name), name)
@@ -516,7 +524,7 @@ extension MetalGlassTests {
     func testSegmentsWithoutFramebufferFetchMatchTheFetchPath() throws {
         try requireGPU()
         let pipelines = try XCTUnwrap(LoomMetalGlassPipelines.shared)
-        let stripped = MetalGlassFetchFree.program(LoomMetalGlassSource.program)
+        let stripped = MetalGlassFetchFree.program(try Self.source("LoomMetalGlass"))
         XCTAssertFalse(stripped.contains("[[color(0)]]"))
         let lib = try pipelines.device.makeLibrary(source: stripped, options: nil)
         XCTAssertNil(lib.makeFunction(name: "gc_vibrant_frag"))

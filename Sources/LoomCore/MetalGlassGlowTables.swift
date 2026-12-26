@@ -219,8 +219,4 @@ public enum MetalGlassGlowTables {
     private static func decode(_ parts: [String]) -> [UInt8] {
         [UInt8](Data(base64Encoded: parts.joined()) ?? Data())
     }
-
-    public static func list(_ bytes: [UInt8]) -> String {
-        bytes.map(String.init).joined(separator: ",")
-    }
 }

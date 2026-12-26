@@ -48,7 +48,7 @@ final class LoomGlassSegmentedRenderer {
     let textures = LoomGlassLabelTextures()
 
     func plan(_ f: GlassProgramSegmented, canvas: [Double], scale: Double, gamma: Double) -> (LoomMetalGlassGroup.Plan, MetalGlassScene)? {
-        guard let base = LoomGlassSegmentedScenes.platter(f.layout.size, dark: f.dark, key: f.key),
+        guard let base = MetalGlassControlScenes.platter(f.layout.size, dark: f.dark, key: f.key),
               let made = f.plan(platter: base, canvas: canvas, scale: scale, gamma: gamma) else { return nil }
         return (LoomMetalGlassGroup.Plan(made.plan), made.platter)
     }

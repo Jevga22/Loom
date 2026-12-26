@@ -103,6 +103,10 @@ public final class LoomShaders {
         return nil
     }
 
+    static func source(_ name: String) -> String? {
+        builtinBundle()?.url(forResource: name, withExtension: "metal").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+    }
+
     static func library(for meta: LoomRecord, shaders: [LoomShaderInfo], portableOnly: Bool, ready: @escaping () -> Void) -> Int? {
         guard allowsDocumentPrograms || portableOnly else { return nil }
         let s = shared

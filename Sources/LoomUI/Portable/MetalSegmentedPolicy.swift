@@ -21,18 +21,3 @@ struct LoomGlassLabelPlacement: Equatable {
         baseline = CGPoint(x: left, y: Double(height) - top)
     }
 }
-
-enum LoomGlassSegmentedScenes {
-    private static var cache: [String: MetalGlassScene] = [:]
-
-    static func scene(_ name: String) -> MetalGlassScene? {
-        if let s = cache[name] { return s }
-        let s = MetalGlassControlScenes.scene(name)
-        cache[name] = s
-        return s
-    }
-
-    static func platter(_ size: MetalGlassSegmentSize, dark: Bool, key: Bool) -> MetalGlassScene? {
-        scene("\(size.rawValue)_\(dark ? "dark" : "light")_\(key ? "key" : "nonkey")")
-    }
-}

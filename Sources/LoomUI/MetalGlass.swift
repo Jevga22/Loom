@@ -1087,9 +1087,9 @@ final class LoomMetalGlassPipelines {
         } else {
             let options = MTLCompileOptions()
             options.fastMathEnabled = true
-            let program = LoomMetalGlassPipelines.fetches(device) ? LoomMetalGlassSource.program : MetalGlassFetchFree.program(LoomMetalGlassSource.program)
-            guard let compiled = try? device.makeLibrary(source: program, options: options),
-                  let pyramid = try? device.makeLibrary(source: LoomMetalGlassSource.pyramid, options: options) else { return nil }
+            guard let glass = LoomShaders.source("LoomMetalGlass"), let levels = LoomShaders.source("LoomMetalGlassPyramid"),
+                  let compiled = try? device.makeLibrary(source: LoomMetalGlassPipelines.fetches(device) ? glass : MetalGlassFetchFree.program(glass), options: options),
+                  let pyramid = try? device.makeLibrary(source: levels, options: options) else { return nil }
             library = compiled
             kernels = pyramid
             compiledAtRunTime = true
