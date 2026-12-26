@@ -2891,13 +2891,7 @@ final class DesktopStageTests: XCTestCase {
         view.media = { _, _ in LoomViewSlot(content) }
         try show(view)
         XCTAssertEqual([content.cornerRadius, content.masksToBounds ? 1 : 0], [20, 1])
-        let screen = stage.screen
-        func colors() throws -> [[UInt8]] {
-            draw()
-            let root = try XCTUnwrap(screen.runtime.root)
-            let image = try XCTUnwrap(screen.picture(of: root, scale: 1))
-            return [(1, 1), (40, 10), (40, 40), (40, 75), (1, 78)].map { x, y in Array(image.pixels[(y * image.bytesPerRow + x * 4)...].prefix(4)) }
-        }
+        func colors() throws -> [[UInt8]] { try pixels([(1, 1), (40, 10), (40, 40), (40, 75), (1, 78)]) }
         let paper: [UInt8] = [255, 255, 255, 255], red: [UInt8] = [0, 0, 255, 255], blue: [UInt8] = [255, 0, 0, 255]
         XCTAssertEqual(try colors(), [paper, red, blue, blue, paper])
         XCTAssertEqual(try colors(), [paper, red, blue, blue, paper])
@@ -2932,12 +2926,7 @@ final class DesktopStageTests: XCTestCase {
         for each in [sunk, field, view] { each.onEmit = { name, _ in heard.append(name) } }
         view.media = { slot, _ in LoomViewSlot(slot.style.image == "sunk" ? sunk : field) }
         try show(view)
-        func colors() throws -> [[UInt8]] {
-            draw()
-            let screen = stage.screen, root = try XCTUnwrap(screen.runtime.root)
-            let image = try XCTUnwrap(screen.picture(of: root, scale: 1))
-            return [(10, 10), (10, 40), (70, 40), (70, 65), (10, 75)].map { x, y in Array(image.pixels[(y * image.bytesPerRow + x * 4)...].prefix(3)) }
-        }
+        func colors() throws -> [[UInt8]] { try pixels([(10, 10), (10, 40), (70, 40), (70, 65), (10, 75)]).map { Array($0.prefix(3)) } }
         let red: [UInt8] = [0, 0, 255], blue: [UInt8] = [255, 0, 0], yellow: [UInt8] = [0, 255, 255], green: [UInt8] = [0, 255, 0], cyan: [UInt8] = [255, 255, 0]
         XCTAssertEqual(try colors(), [blue, blue, yellow, green, cyan])
         sunk.layer?.zPosition = -1
@@ -3220,12 +3209,7 @@ final class DesktopStageTests: XCTestCase {
         try show(view)
         let placed = try XCTUnwrap(shown("id").first { $0["hosts"] == .bool(true) })
         XCTAssertEqual([placed["radiusTL"], placed["radiusTR"], placed["radiusBR"], placed["radiusBL"]], [.double(20), .double(20), .double(0), .double(0)])
-        func colors() throws -> [[UInt8]] {
-            draw()
-            let root = try XCTUnwrap(stage.screen.runtime.root)
-            let image = try XCTUnwrap(stage.screen.picture(of: root, scale: 1))
-            return [(1, 1), (78, 1), (1, 78), (78, 78), (40, 40)].map { x, y in Array(image.pixels[(y * image.bytesPerRow + x * 4)...].prefix(4)) }
-        }
+        func colors() throws -> [[UInt8]] { try pixels([(1, 1), (78, 1), (1, 78), (78, 78), (40, 40)]) }
         let clear: [UInt8] = [0, 0, 0, 0], blue: [UInt8] = [255, 0, 0, 255]
         XCTAssertEqual(try colors(), [clear, clear, blue, blue, blue])
         view.maskedCorners = .all
@@ -3310,14 +3294,15 @@ final class DesktopStageTests: XCTestCase {
         return (view, content, try XCTUnwrap(view.element(id: "part")))
     }
 
-    private func colors(_ points: [(x: Int, y: Int)]) throws -> [String] {
+    private func pixels(_ points: [(x: Int, y: Int)]) throws -> [[UInt8]] {
         draw()
         let screen = stage.screen, image = try XCTUnwrap(screen.picture(of: XCTUnwrap(screen.runtime.root), scale: 1))
+        return points.map { x, y in Array(image.pixels[(y * image.bytesPerRow + x * 4)...].prefix(4)) }
+    }
+
+    private func colors(_ points: [(x: Int, y: Int)]) throws -> [String] {
         let names: [[UInt8]: String] = [[0, 255, 255, 255]: "yellow", [0, 255, 0, 255]: "green", [0, 0, 255, 255]: "red", [255, 0, 0, 255]: "blue", [255, 255, 255, 255]: "paper"]
-        return points.map { x, y in
-            let pixel = Array(image.pixels[(y * image.bytesPerRow + x * 4)...].prefix(4))
-            return names[pixel] ?? "\(pixel)"
-        }
+        return try pixels(points).map { names[$0] ?? "\($0)" }
     }
 
     func testAPresentedElementIsDrawnOnceInItsHostWithItsHostedViewUnderItsForeground() throws {
@@ -4026,6 +4011,16 @@ final class DesktopStageTests: XCTestCase {
             $0.viewport = CGRect(x: 0, y: 0, width: 100, height: 40)
         }])
         XCTAssertEqual(shown, [[0, 0, 0], [0, 0, 0], [255, 255, 255], [255, 255, 255]])
+    }
+
+    func testAViewShrunkToNothingHidesWhatIsOutsideItsList() throws {
+        let shown = try colors([(50, 50)], [{
+            let child = LoomHostView(frame: $0.bounds), frames = LoomKeyframes(values: ["scale": [0, 0]], duration: 9, repeatCount: 1, autoreverse: false, delay: 0, timing: .named("linear"))
+            (child.backgroundColor, child.viewport) = (.black, .null)
+            $0.addSubview(child)
+            $0.applyKeyframes(frames, LoomKeyframeMirrorOptions(maximumDuration: 60, maximumRepeats: 1), completion: nil)
+        }])
+        XCTAssertEqual(shown, [[255, 255, 255]])
     }
 
     func testABoxAsAMaskCutsAViewAndItsChildren() throws {
