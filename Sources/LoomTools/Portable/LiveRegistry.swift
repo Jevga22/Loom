@@ -65,7 +65,6 @@ public final class LoomLiveRegistry {
     private var baselines: [String: Baseline] = [:]
     private var notifiedSources: [String: Data] = [:]
     private var events: LoomSourceEvents?
-    private var polling: DispatchSourceTimer?
     private var polledFiles: [String: FileStamp] = [:]
     private let debounce: TimeInterval
     private let longestDelay: TimeInterval
@@ -174,8 +173,6 @@ public final class LoomLiveRegistry {
             if self.events == nil { self.startPolling() }
         }
     }
-
-    deinit { polling?.cancel() }
 
     public func sourceURL(for id: String) -> URL? {
         lock.lock()
@@ -318,11 +315,14 @@ public final class LoomLiveRegistry {
         } ?? []
         let strings: [String] = localizations.filter { $0.pathExtension == "lproj" }.map { $0.appendingPathComponent("Localizable.strings").path }
         let sharedPaths = [rules.themePath, rules.preludePath].compactMap { $0 } + families + [rules.librariesPath].compactMap { $0 } + strings
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(80), leeway: .milliseconds(10))
-        timer.setEventHandler { [weak self] in self?.poll(sharedPaths: sharedPaths) }
-        polling = timer
-        timer.resume()
+        keepPolling(sharedPaths)
+    }
+
+    private func keepPolling(_ sharedPaths: [String]) {
+        let start = DispatchTime.now()
+        poll(sharedPaths: sharedPaths)
+        let spent = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
+        queue.asyncAfter(deadline: .now() + max(0.1, spent * 20)) { [weak self] in self?.keepPolling(sharedPaths) }
     }
 
     private func poll(sharedPaths: [String]) {
@@ -330,16 +330,15 @@ public final class LoomLiveRegistry {
         lock.lock()
         let sources = Set(registered.keys).union(watched).compactMap { paths[$0] }
         lock.unlock()
-        let sourcePaths = sources.flatMap { path -> [String] in
-            let id = path.deletingPathExtension().lastPathComponent
-            guard let input = previousInputs[id],
-                  LoomCompilation.mayImportModules(String(decoding: input.source, as: UTF8.self)) else { return [path.path] }
-            let directory = path.deletingLastPathComponent()
+        let directories = Set(sources.lazy.filter { path in
+            self.previousInputs[path.deletingPathExtension().lastPathComponent].map { LoomCompilation.mayImportModules(String(decoding: $0.source, as: UTF8.self)) } == true
+        }.map { $0.deletingLastPathComponent() })
+        let modules = directories.flatMap { directory -> [String] in
             let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-            return files?.compactMap { ($0 as? URL).flatMap { $0.pathExtension == "loom" ? $0.path : nil } } ?? [path.path]
+            return files?.compactMap { ($0 as? URL).flatMap { $0.pathExtension == "loom" ? $0.path : nil } } ?? []
         }
         var next: [String: FileStamp] = [:]
-        for path in sharedPaths + sourcePaths { next[path] = FileStamp(path) }
+        for path in Set(sharedPaths + sources.map(\.path) + modules) { next[path] = FileStamp(path) }
         let changes = Set(next.keys).union(polledFiles.keys).filter { next[$0] != polledFiles[$0] }
         polledFiles = next
         if !changes.isEmpty { received(Array(changes), rescan: false) }
