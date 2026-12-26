@@ -2832,128 +2832,41 @@ struct Codegen {
         return "unknown \(what)\(suggestion); a block goes on .onTap, .onChange, .onMenu, .onLongPress, .onDoubleTap, .onMagnify, .onRotate, .onPress, .onScroll, .onLook, .onHover, .onDrag, .onSwipe, .onFocus, .onLink, .onTextAction, .onRemove, .onDrop, .onDropHover, .onScrub, .onPage, .onZoom, .onZoomOut, .reveal or .accessibilityAction"
     }
 
-    func actionScope(_ key: PropKey, _ scope: Scope) -> Scope {
+    static func actionLocalNames(_ key: PropKey) -> [String] {
         switch key {
-        case .onChange: return changeScope(scope)
-        case .onChangeOf:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["newValue", "oldValue"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 2
-            return inner
-        case .onLink: return linkScope(scope)
-        case .onTextAction:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["phase", "id", "payload", "x", "y", "width", "height"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 7
-            return inner
-        case .onDrag:
-            let inner = Scope(parent: scope)
-            for (i, name) in Codegen.dragFields.enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + Int32(Codegen.dragFields.count)
-            return inner
-        case .onReveal, .onAccessibilityAction:
-            let inner = Scope(parent: scope)
-            inner.locals["action"] = scope.localCount
-            inner.localCount = scope.localCount + 1
-            return inner
-        case .onAccessibilityAdjust:
-            let inner = Scope(parent: scope)
-            inner.locals[Codegen.adjustDirection] = scope.localCount
-            inner.localCount = scope.localCount + 1
-            return inner
-        case .onSwipe:
-            let inner = Scope(parent: scope)
-            inner.locals["direction"] = scope.localCount
-            inner.localCount = scope.localCount + 1
-            return inner
-        case .onHover:
-            let inner = Scope(parent: scope)
-            inner.locals["hovering"] = scope.localCount
-            inner.localCount = scope.localCount + 1
-            return inner
-        case .onFlight:
-            let inner = Scope(parent: scope)
-            inner.locals["landing"] = scope.localCount
-            inner.localCount = scope.localCount + 1
-            return inner
-        case .onRemove:
-            let inner = Scope(parent: scope)
-            inner.locals["id"] = scope.localCount
-            inner.localCount = scope.localCount + 1
-            return inner
-        case .onFocus:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["focused", "responder", "animated"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 3
-            return inner
-        case .onDropHover, .onDrop:
-            let inner = Scope(parent: scope)
-            let names = key == .onDrop ? ["kinds", "files", "text", "pasteboard"] : ["hovering", "kinds", "files", "text"]
-            for (i, name) in names.enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + Int32(names.count)
-            return inner
-        case .onDoubleTap:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["x", "y"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 2
-            return inner
-        case .onPress:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["pressed", "x", "y"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 3
-            return inner
-        case .onMagnify, .onRotate:
-            let inner = Scope(parent: scope)
-            for (i, name) in [key == .onMagnify ? "magnification" : "degrees", "ended", "x", "y", "cancelled"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 5
-            return inner
-        case .onScroll:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["dx", "dy", "phase", "momentum", "x", "y", "t", "precise", "modifiers", "inverted", "momentumPhase"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 11
-            return inner
-        case .onLook:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["dx", "dy", "locked"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 3
-            return inner
-        case .onMove:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["from", "to"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 2
-            return inner
-        case .onScrub:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["phase", "value"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 2
-            return inner
-        case .onPage:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["position", "animated"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 2
-            return inner
-        case .onZoom:
-            let inner = Scope(parent: scope)
-            for (i, name) in ["x", "index"].enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
-            inner.localCount = scope.localCount + 2
-            return inner
-        case .onZoomOut:
-            return scope
-        default: return scope
+        case .onChange: return ["newValue"]
+        case .onChangeOf: return ["newValue", "oldValue"]
+        case .onLink: return ["url"]
+        case .onTextAction: return ["phase", "id", "payload", "x", "y", "width", "height"]
+        case .onDrag: return dragFields
+        case .onReveal, .onAccessibilityAction: return ["action"]
+        case .onAccessibilityAdjust: return [adjustDirection]
+        case .onSwipe: return ["direction"]
+        case .onHover: return ["hovering"]
+        case .onFlight: return ["landing"]
+        case .onRemove: return ["id"]
+        case .onFocus: return ["focused", "responder", "animated"]
+        case .onDropHover: return ["hovering", "kinds", "files", "text"]
+        case .onDrop: return ["kinds", "files", "text", "pasteboard"]
+        case .onDoubleTap: return ["x", "y"]
+        case .onPress: return ["pressed", "x", "y"]
+        case .onMagnify, .onRotate: return [key == .onMagnify ? "magnification" : "degrees", "ended", "x", "y", "cancelled"]
+        case .onScroll: return ["dx", "dy", "phase", "momentum", "x", "y", "t", "precise", "modifiers", "inverted", "momentumPhase"]
+        case .onLook: return ["dx", "dy", "locked"]
+        case .onMove: return ["from", "to"]
+        case .onScrub: return ["phase", "value"]
+        case .onPage: return ["position", "animated"]
+        case .onZoom: return ["x", "index"]
+        default: return []
         }
     }
 
-    func linkScope(_ scope: Scope) -> Scope {
+    func actionScope(_ key: PropKey, _ scope: Scope) -> Scope {
+        let names = Self.actionLocalNames(key)
+        guard !names.isEmpty else { return scope }
         let inner = Scope(parent: scope)
-        inner.locals["url"] = scope.localCount
-        inner.localCount = scope.localCount + 1
-        return inner
-    }
-
-    func changeScope(_ scope: Scope) -> Scope {
-        let inner = Scope(parent: scope)
-        inner.locals["newValue"] = scope.localCount
-        inner.localCount = scope.localCount + 1
+        for (i, name) in names.enumerated() { inner.locals[name] = scope.localCount + Int32(i) }
+        inner.localCount = scope.localCount + Int32(names.count)
         return inner
     }
 

@@ -87,6 +87,28 @@ final class ComponentCallActionScopeTests: XCTestCase {
         XCTAssertEqual(tapped.first?.1, [.int(8), .int(5)])
     }
 
+    func testRenamingStateKeepsScrollArgumentsInOrderAfterOuterLocals() throws {
+        let source = """
+        state phase = "screen"
+        VStack {
+            for row in ["one"] {
+                Rect().id("target")
+                    .onScroll { emit("scroll", row, [dx, dy, phase, momentum, x, y, t, precise, modifiers, inverted, momentumPhase]) }
+                    .onTap { emit("tap", row, phase) }
+            }
+        }
+        """
+        let renamed = try LoomElementSource.edit(source, ["op": "rename", "from": "phase", "toName": "screenPhase"])
+        let values: [Value] = [.int(3), .int(4), .string("changed"), .bool(false), .int(10), .int(20), .int(50),
+                               .bool(true), .list([.string("shift")]), .bool(false), .string("none")]
+        for text in [source, renamed] {
+            let scroll = try run(text, id: "target", kind: { $0.style.onScroll }, arguments: values)
+            XCTAssertEqual(scroll.first?.1, [.string("one"), .list(values)])
+            let tap = try run(text, id: "target", kind: { $0.style.onTap }, arguments: [])
+            XCTAssertEqual(tap.first?.1, [.string("one"), .string("screen")])
+        }
+    }
+
     func testJointOnComponentCallKeepsTheComponentsOwnJointArguments() throws {
         let document = try LoomCompiler.compile("""
         component Box(anchor) { Rect().frame(width: 4, height: 4).body(.dynamic).joint(anchor, kind: .rope) }

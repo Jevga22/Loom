@@ -330,8 +330,8 @@ extension LoomElementSource {
         }
         guard head > 0, tokens[head - 1].kind == .symbol("."), case let .ident(event) = tokens[head].kind else { return [] }
         let watchesValue = event == "onChange" && head + 1 < brace && tokens[head + 2].kind == .ident("of")
-        let scope = Codegen(file: file, includesSourceMap: false).actionScope(watchesValue ? .onChangeOf : Codegen.actionKey(event), Scope(parent: nil))
-        return Set(scope.locals.names).union(event == "onSwipeDrag" ? Codegen.swipeDragFields : [])
+        let names = Codegen.actionLocalNames(watchesValue ? .onChangeOf : Codegen.actionKey(event))
+        return Set(names).union(event == "onSwipeDrag" ? Codegen.swipeDragFields : [])
     }
 
     private func declaredNameOffsets() -> Set<Int> {
