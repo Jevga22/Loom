@@ -13,8 +13,6 @@ final class FrameDrivingPolicyTests: XCTestCase {
 
         XCTAssertEqual(LoomFrameDrivingPolicy.resolvedDivisor(nil), 1)
         XCTAssertEqual(LoomFrameDrivingPolicy.resolvedDivisor(3), 3)
-        XCTAssertEqual(LoomFrameDrivingPolicy.resolvedTransitions(nil), 0)
-        XCTAssertEqual(LoomFrameDrivingPolicy.resolvedTransitions(5), 5)
 
         var fallbackCalls = 0
         func fallback(_ value: Bool) -> Bool {

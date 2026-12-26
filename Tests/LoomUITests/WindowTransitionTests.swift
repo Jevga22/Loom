@@ -76,7 +76,6 @@ final class WindowTransitionTests: XCTestCase {
                        CGRect(x: 20, y: 40, width: 1000, height: 800))
         XCTAssertEqual(LoomOverlayWindow.screenFrame(spanning: [CGRect(x: 1300, y: 800, width: 100, height: 80)], margin: 100, screens: screens), CGRect(x: 1200, y: 700, width: 240, height: 200))
         XCTAssertNil(LoomOverlayWindow.screenFrame(spanning: [CGRect(x: 120, y: 640, width: 36, height: 36), CGRect(x: 1600, y: 100, width: 400, height: 600)], margin: 100, screens: screens))
-        XCTAssertNil(LoomOverlayWindow.commonScreen([], screens: screens))
     }
 
     func testTheDocumentReproducesEverySampledFrameOfTheCallWindowTransition() throws {

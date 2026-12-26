@@ -16,10 +16,6 @@ enum LoomFrameDrivingPolicy {
         divisor ?? defaultDivisor
     }
 
-    static func resolvedTransitions(_ transitions: Int?) -> Int {
-        transitions ?? 0
-    }
-
     static func isVisible(playbackActive: Bool, clockVisible: Bool?, ignoresOcclusionVisible: @autoclosure () -> Bool) -> Bool {
         guard playbackActive else { return false }
         return clockVisible ?? ignoresOcclusionVisible()

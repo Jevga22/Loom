@@ -11,10 +11,6 @@ public final class LoomOverlayWindow: LoomOverlayPanel {
         set { LoomWindowPop.reducesMotion = newValue }
     }
 
-    public static func commonScreen(_ rects: [CGRect], screens: [CGRect]? = nil) -> CGRect? {
-        OverlayFrame.screen(holding: rects, of: screens ?? LoomScreens.frames)
-    }
-
     public static func screenFrame(spanning rects: [CGRect], margin: CGFloat = 0, screens: [CGRect]? = nil) -> CGRect? {
         OverlayFrame.onScreen(spanning: rects, margin: margin, screens: screens ?? LoomScreens.frames)
     }

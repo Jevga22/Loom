@@ -109,6 +109,6 @@ extension Renderer {
         guard let driver = pointerTransforms else { return }
         driver.remove(layer)
         layer.surface?.pointer = nil
-        if LoomPointerHostPlan.shouldUnbindDriver(isEmpty: driver.isEmpty) { pointerTransforms = nil }
+        if driver.isEmpty { pointerTransforms = nil }
     }
 }

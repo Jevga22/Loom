@@ -4,7 +4,6 @@ import LoomGeometry
 public enum LoomProgressControlPlan {
     public static let cacheByteLimit = 4 << 20
     public static let cacheCountLimit = 256
-    public static let minMorphAlpha: CGFloat = 0.001
     public static let minStemLength: CGFloat = 0.5
 
     public static func shouldDrawRing(alpha: CGFloat, cutout: Bool) -> Bool {
@@ -25,13 +24,5 @@ public enum LoomProgressControlPlan {
 
     public static func shouldScaleAroundCenter(scale: CGFloat) -> Bool {
         scale != 1
-    }
-
-    public static func shouldDrawMorph(alpha: CGFloat) -> Bool {
-        alpha > minMorphAlpha
-    }
-
-    public static func shouldDrawStem(includeStem: Bool, length: CGFloat) -> Bool {
-        includeStem && length > minStemLength
     }
 }

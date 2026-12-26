@@ -31,12 +31,10 @@ final class HostWindow: LoomRenderWindow {
     var placeChanged: ((WindowPlace) -> Void)?
     var wasClosed: (() -> Void)?
 
-    #if LOOM_PORTABLE
     private(set) lazy var frames = LoomWindowFrames(now: { LoomHostMotion.now() }) { [weak self] wait in
         guard let self else { return }
         perform { if Desktop.frameHost.selected() == self.id { Desktop.frameHost.link(wait) } }
     }
-    #endif
 
     init(id: UInt32) {
         self.id = id
@@ -198,7 +196,6 @@ extension Desktop {
     }
 }
 
-#if LOOM_PORTABLE
 extension HostWindow {
     var isHidden: Bool { Desktop.isHidden(id) }
     var isOccluded: Bool { isHidden }
@@ -253,13 +250,6 @@ extension Desktop {
         if front === window { front = nextFront(after: window) }
     }
 }
-#else
-extension Desktop {
-    static var drivesFrames = false
-    static func stepFrames() {}
-    static func leaves(_: HostWindow) {}
-}
-#endif
 
 extension Desktop {
     static func announce(_ text: String) {

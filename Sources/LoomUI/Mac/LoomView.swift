@@ -302,11 +302,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             runtime.root.forEachDescendant(inset)
         }
     }
-    public func flashScrollIndicators() {
-        func flash(_ e: Element) { (e.renderObject as? ScrollLayer)?.flashIndicator() }
-        flash(runtime.root)
-        runtime.root.forEachDescendant(flash)
-    }
     public var shouldScroll: ((NSEvent) -> Bool)?
     public var onGlidePath: ((Element) -> Void)?
     public var nativeParagraphText: LoomCoreTextBackend.Label?

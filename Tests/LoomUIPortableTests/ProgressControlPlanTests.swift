@@ -15,10 +15,5 @@ final class ProgressControlPlanTests: XCTestCase {
         XCTAssertEqual(LoomProgressControlPlan.ringCenterY(diameter: 21, scale: 2), 10.5)
         XCTAssertTrue(LoomProgressControlPlan.shouldScaleAroundCenter(scale: 0.5))
         XCTAssertFalse(LoomProgressControlPlan.shouldScaleAroundCenter(scale: 1))
-        XCTAssertTrue(LoomProgressControlPlan.shouldDrawMorph(alpha: 0.01))
-        XCTAssertFalse(LoomProgressControlPlan.shouldDrawMorph(alpha: 0.001))
-        XCTAssertTrue(LoomProgressControlPlan.shouldDrawStem(includeStem: true, length: 1))
-        XCTAssertFalse(LoomProgressControlPlan.shouldDrawStem(includeStem: false, length: 2))
-        XCTAssertFalse(LoomProgressControlPlan.shouldDrawStem(includeStem: true, length: 0.5))
     }
 }

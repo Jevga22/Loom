@@ -643,6 +643,29 @@ final class DesktopStageTests: XCTestCase {
         window.router.removeAll(of: self)
     }
 
+    func testTheWindowHearsANotchOverAPaneFirstAndCanKeepIt() throws {
+        let window = LoomViewWindow(size: CGSize(width: 200, height: 100)), sheet = Sheet(frame: CGRect(x: 10, y: 20, width: 100, height: 50))
+        window.root.addSubview(sheet)
+        let stage = try DesktopStage(window, title: "Notches")
+        stage.show()
+        sheet.picture = loom_image_create()
+        defer { sheet.picture.map(loom_image_close) }
+        stage.arrange(in: CGSize(width: 200, height: 100), scale: 1, time: 0)
+        var heard: [CGFloat] = [], keeps = false
+        window.router.setPointer(.scroll, with: self, priority: .supreme) {
+            heard.append($0.scrollingDeltaY)
+            return keeps ? .invoked : .rejected
+        }
+        scroll(15, 30, 0, -40, false)
+        XCTAssertEqual(heard, [-1])
+        XCTAssertEqual(sheet.log, ["scroll 5,10 -40"])
+        keeps = true
+        scroll(15, 30, 0, -40, false)
+        XCTAssertEqual(heard, [-1, -1])
+        XCTAssertEqual(sheet.log, ["scroll 5,10 -40"])
+        window.router.removeAll(of: self)
+    }
+
     func testAPaneTakesComposedTextAtItsCaret() throws {
         let window = LoomViewWindow(size: CGSize(width: 200, height: 100)), sheet = Sheet(frame: CGRect(x: 10, y: 20, width: 100, height: 50))
         window.root.addSubview(sheet)

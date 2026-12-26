@@ -1852,7 +1852,7 @@ public final class DesktopStage: LoomWindowSystem {
     }
 
     public func offersWheel(_ p: CGPoint, dx: Double, dy: Double, modifiers: UInt32 = 0) -> Bool {
-        offersInput && LoomPortableInput.shared.offer(notch(p, dx: dx, dy: dy, modifiers: modifiers))
+        RenderWindows.current.screen === screen && !screen.showsMenu && window.announce(notch(p, dx: dx, dy: dy, modifiers: modifiers))
     }
 
     public func turnsPicture(at p: CGPoint, dx: Double, dy: Double, modifiers: UInt32) -> Bool {
@@ -2174,40 +2174,8 @@ extension LoomPixelImage {
 }
 
 public final class DesktopStage {
-    public var screen: Screen? { nil }
-    public var embeddedScreens: [Screen] { [] }
-    public func holder(of _: String) -> Screen? { nil }
-    public func arrange(in _: CGSize, scale _: Double, time _: Double) {}
-    public func changesModifiers(to _: UInt32) {}
-    public func takesKey(_: String, modifiers _: UInt32) -> Bool { false }
     public func offersKey(_: String, modifiers _: UInt32) -> Bool { false }
-    public func offersLetter(_: String, modifiers _: UInt32) -> Bool { false }
-    public func menuTakesKey(_: String, modifiers _: UInt32) -> Bool { false }
-    public func menuTakesText(_: UInt32, _: String) -> Bool { false }
-    public func forgetOfferedKey() {}
-    public func offersKeyUp(_: String) -> Bool { false }
-    public func offersWheel(_: CGPoint, dx _: Double, dy _: Double, modifiers _: UInt32 = 0) -> Bool { false }
-    public func turnsPicture(at _: CGPoint, dx _: Double, dy _: Double, modifiers _: UInt32) -> Bool { false }
-    public func offersPinch(_: LoomEventKind, _: CGPoint, by _: Double, _: Screen.Pinch) -> Bool { false }
-    public func takesMouse(_: UInt32, _: CGPoint, button _: UInt32, clicks _: UInt32 = 1, modifiers _: UInt32 = 0) -> Bool { false }
-    public func handling(_: UInt32, _: CGPoint, button _: UInt32, clicks _: UInt32, modifiers _: UInt32, _ body: () -> Void) { body() }
-    public func document(at _: CGPoint) -> (screen: Screen, point: CGPoint, isInScroll: Bool)? { nil }
-    public func drawn(_ p: CGPoint, held _: Bool) -> CGPoint { p }
     func publishText(on _: Screen) -> Bool { false }
-    public func isOffered(_: UInt32) -> Bool { false }
-    public func caret(_: UInt32, _: Range<Int>? = nil) -> CGRect? { nil }
-    public func takesText(_: UInt32, session _: UInt32, range _: Range<Int>? = nil, text _: String, selected _: Range<Int>? = nil) -> Bool { false }
-    public func index(_: UInt32, _: CGPoint) -> Int? { nil }
-    public func scrollsPane(at _: CGPoint, dx _: Double, dy _: Double, modifiers _: UInt32) -> Bool { false }
-    public func settlePress() {}
-    public var isTyping: Bool { false }
-    public func awaitsPictures() -> Bool { false }
-    func takesPaste() -> Bool { false }
-    public func openFocusedMenu() -> Bool { false }
-    public var takesTyping: Bool { false }
-    public func yieldTyping(to _: Screen, selected _: String?) {}
-    public func takesScroll(_: CGPoint, dx _: Double, dy _: Double, modifiers _: UInt32 = 0) -> Bool { false }
-    public func endScroll(_: LoomEventPhase) -> Bool { false }
 }
 #endif
 

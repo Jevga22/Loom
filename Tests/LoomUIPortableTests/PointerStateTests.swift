@@ -23,9 +23,7 @@ final class PointerStateTests: XCTestCase {
         XCTAssertEqual(state.yaw, 3, accuracy: 1e-9)
 
         XCTAssertEqual(LoomPointerHostPlan.untrustedMaxFPS, 30)
-        XCTAssertTrue(LoomPointerHostPlan.shouldClearBackground(hadColors: true, hasColors: false))
-        XCTAssertFalse(LoomPointerHostPlan.shouldClearBackground(hadColors: true, hasColors: true))
-        XCTAssertTrue(LoomPointerHostPlan.shouldUnbindDriver(isEmpty: true))
-        XCTAssertFalse(LoomPointerHostPlan.shouldUnbindDriver(isEmpty: false))
+        XCTAssertTrue(LoomPointerTransformsPlan.shouldClearBackground(hadColors: true, hasColors: false))
+        XCTAssertFalse(LoomPointerTransformsPlan.shouldClearBackground(hadColors: true, hasColors: true))
     }
 }

@@ -184,8 +184,9 @@ func scroll(_ x: Float, _ y: Float, _ dx: Float, _ dy: Float, _ precise: Bool, m
     let p = CGPoint(x: Double(x), y: Double(y))
     Desktop.window.scrolled(p, dx: Double(dx), dy: Double(dy), precise: precise)
     Desktop.documents?.leavePopovers(at: p)
+    if !precise, Desktop.stage?.offersWheel(p, dx: Double(dx), dy: Double(dy), modifiers: modifiers) == true { return }
     if Desktop.stage?.scrollsPane(at: p, dx: Double(dx), dy: Double(dy), modifiers: modifiers) == true { return }
-    if precise ? Desktop.stage?.takesScroll(p, dx: Double(dx), dy: Double(dy), modifiers: modifiers) == true : Desktop.stage?.offersWheel(p, dx: Double(dx), dy: Double(dy), modifiers: modifiers) == true { return }
+    if precise, Desktop.stage?.takesScroll(p, dx: Double(dx), dy: Double(dy), modifiers: modifiers) == true { return }
     let zooms = modifiers & 16 != 0, turnsPicture = { !precise && Desktop.stage?.turnsPicture(at: p, dx: Double(dx), dy: Double(dy), modifiers: modifiers) == true }
     if zooms, turnsPicture() { return }
     if Desktop.screen?.scroll(p, dx: Double(dx), dy: Double(dy), precise: precise, modifiers: modifiers) != true, !precise, !zooms { _ = turnsPicture() }

@@ -63,6 +63,10 @@ final class UnconsumedWheelStageTests: XCTestCase {
         }
     }
 
+    private func hear(_ priority: HandlerPriority = .supreme, _ answer: @escaping (LoomInputEvent) -> KeyHandlerResult) {
+        window.router.setPointer(.scroll, with: self, priority: priority, answer)
+    }
+
     private func lift() {
         guard stage.endScroll(.ended) != true else { return }
         _ = stage.screen.lift()
@@ -124,6 +128,67 @@ final class UnconsumedWheelStageTests: XCTestCase {
         wheel(-40, precise: false)
         XCTAssertEqual(area.scrollOffset.y, 80)
         XCTAssertEqual(heard.count, 2)
+    }
+
+    func testTheWindowHearsEachStepOnceAlsoWhileTextIsTypedAndTheListStillScrolls() throws {
+        prepareDesktopText()
+        let area = try XCTUnwrap(try show(list).element(id: "list")), editor = LoomTypesetEditor()
+        defer { withExtendedLifetime(editor) {} }
+        editor.attach(to: try show(plain, frame: CGRect(x: 0, y: 260, width: 400, height: 40)))
+        draw()
+        var held: [LoomModifierFlags] = [], places: [CGPoint] = []
+        hear { [unowned self] event in
+            heard.append(Heard(dy: event.scrollingDeltaY, phase: event.eventPhase, momentum: event.eventMomentum, precise: event.hasPreciseScrollingDeltas))
+            held.append(event.eventModifiers)
+            places.append(event.locationInWindow)
+            return .rejected
+        }
+        for types in [false, true] {
+            if types {
+                for kind: UInt32 in 1...2 { mouse(kind, 100, 280, 0, 1, 0) }
+                draw()
+            }
+            XCTAssertEqual(stage.isTyping, types)
+            (heard, held, places) = ([], [], [])
+            let start = area.scrollOffset.y
+            scroll(100, 100, 0, -40, false, modifiers: 4)
+            XCTAssertEqual(heard, [Heard(dy: -1, precise: false)], "\(types)")
+            XCTAssertEqual(held, [.option], "\(types)")
+            XCTAssertEqual(places, [CGPoint(x: 100, y: 100)], "\(types)")
+            XCTAssertEqual(area.scrollOffset.y, start + 40, "\(types)")
+            wheel(-3, precise: true)
+            XCTAssertEqual(heard, [Heard(dy: -1, precise: false), Heard(dy: -3, phase: .began)], "\(types)")
+            XCTAssertEqual(area.scrollOffset.y, start + 43, "\(types)")
+            lift()
+        }
+    }
+
+    func testTheAnswerOfAWindowHandlerDecidesWhoHearsANotchNext() throws {
+        let area = try XCTUnwrap(try show(list).element(id: "list"))
+        var order: [String] = [], answer = KeyHandlerResult.rejected
+        hear(.low) { _ in order.append("low"); return .rejected }
+        hear(.high) { _ in order.append("high"); return answer }
+        let steps: [(answer: KeyHandlerResult, order: [String], offset: CGFloat)] = [(.rejected, ["high", "low"], 40), (.invokeNext, ["high"], 80), (.invoked, ["high"], 80)]
+        for step in steps {
+            (order, answer) = ([], step.answer)
+            wheel(-40, precise: false)
+            XCTAssertEqual(order, step.order, "\(step.answer)")
+            XCTAssertEqual(area.scrollOffset.y, step.offset, "\(step.answer)")
+        }
+    }
+
+    func testTheWindowHearsANotchThatNothingTakesAndOneThatAViewTakes() throws {
+        let view = try show(plain)
+        var order: [String] = [], keeps = false
+        let monitor = LoomPortableInput.shared.monitor([.scroll]) { _ in order.append("monitor"); return false }
+        defer { monitor.cancel() }
+        view.onHostScrollWheel = { _ in order.append("view"); return keeps }
+        hear { _ in order.append("window"); return .rejected }
+        for answer in [false, true] {
+            (order, keeps) = ([], answer)
+            wheel(-40, precise: false)
+            XCTAssertEqual(order, ["monitor", "window", "view"], "\(answer)")
+        }
     }
 
     func testAListKeepsItsWheelsEvenAtBothEnds() throws {

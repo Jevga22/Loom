@@ -23,10 +23,6 @@ public extension LoomImageTransform {
 }
 
 public extension NSImage {
-    var _cgImage: CGImage? {
-        cgImage(forProposedRect: nil, context: nil, hints: nil)
-    }
-
     convenience init(cgImage: CGImage, scale: CGFloat, orientation: CGImagePropertyOrientation) {
         self.init(cgImage: cgImage, size: cgImage.systemSize)
     }

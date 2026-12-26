@@ -73,10 +73,6 @@ public enum LoomColorPickerPart {
     }
 }
 
-open class LoomActionlessLayer: CALayer {
-    public override func action(forKey event: String) -> CAAction? { NSNull() }
-}
-
 open class LoomActionlessCALayer: CALayer {
     public override init() { super.init() }
     public override init(layer: Any) { super.init(layer: layer) }

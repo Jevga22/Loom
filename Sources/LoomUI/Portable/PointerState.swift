@@ -45,12 +45,4 @@ extension LoomView {
 
 enum LoomPointerHostPlan {
     static let untrustedMaxFPS: Double = 30
-
-    static func shouldClearBackground(hadColors: Bool, hasColors: Bool) -> Bool {
-        LoomPointerTransformsPlan.shouldClearBackground(hadColors: hadColors, hasColors: hasColors)
-    }
-
-    static func shouldUnbindDriver(isEmpty: Bool) -> Bool {
-        isEmpty
-    }
 }
