@@ -1,84 +1,29 @@
 import Foundation
 import LoomCore
 
-extension LoomCodeEntry {
-    var caret: Int { digits.prefix(focused ?? restingFocus).reduce(0) { $1 == nil ? $0 : $0 + 1 } }
-
-    func cell(at offset: Int) -> Int {
-        if let focused, offset == caret { return focused }
-        let filled = digits.indices.filter { digits[$0] != nil }
-        return filled.indices.contains(offset) ? filled[offset] : restingFocus
-    }
-
-    mutating func show(_ code: String) {
-        let incoming = Array(Self.digits(in: code).prefix(digits.count))
-        guard incoming != digits.compactMap({ $0 }) else { return }
-        for i in digits.indices { _ = set(i < incoming.count ? incoming[i] : nil, at: i) }
-        if focused != nil { focused = restingFocus }
-    }
-}
-
 final class CodeDigits {
-    struct Digit {
-        let text: Character
-        let pose: LoomCodeDigitMotion.Pose
-    }
-
-    private struct Leaving {
-        let text: Character
-        let opacity: Double
-        let start: Double
-
-        func pose(at time: Double) -> LoomCodeDigitMotion.Pose { LoomCodeDigitMotion.leaving(at: time - start, from: opacity) }
-    }
-
-    private struct Cell {
-        var text: Character?
-        var start = -Double.infinity
-        var leaving: [Leaving] = []
-
-        func pose(at time: Double) -> LoomCodeDigitMotion.Pose { LoomCodeDigitMotion.entering(at: time - start) }
-
-        mutating func show(_ next: Character?, at time: Double) {
-            leaving.removeAll { !CodeDigits.isMoving(since: $0.start, at: time) }
-            guard text != next else { return }
-            if let text { leaving.append(Leaving(text: text, opacity: pose(at: time).opacity, start: time)) }
-            (text, start) = (next, time)
-        }
-    }
-
     private var link: ElementLink
-    private var cells: [Cell] = []
+    private var cells = LoomCodeDigitCells()
     var entry = LoomCodeEntry()
 
     init(_ e: Element) { link = e.link }
 
-    private static func isMoving(since start: Double, at time: Double) -> Bool { time - start < LoomCodeDigitMotion.ease.duration }
-
     func follow(_ e: Element, text: String, caret: Int?) {
-        if link !== e.link { (link, cells, entry) = (e.link, [], LoomCodeEntry()) }
+        if link !== e.link {
+            link = e.link
+            cells.reset()
+            entry = LoomCodeEntry()
+        }
         entry.resize(to: Field.limit(e))
         entry.show(text)
         entry.focused = caret.map(entry.cell)
     }
 
-    func show(at time: Double) {
-        let isNew = cells.isEmpty, count = entry.digits.count
-        cells = Array(cells.prefix(count)) + Array(repeating: Cell(), count: max(0, count - cells.count))
-        for i in cells.indices {
-            let next = entry.text(at: i).first
-            if isNew { cells[i].text = next } else { cells[i].show(next, at: time) }
-        }
-    }
+    func show(at time: Double) { cells.show(entry, at: time) }
 
-    func digits(in cell: Int, at time: Double) -> [Digit] {
-        let cell = cells[cell], leaving = cell.leaving.map { Digit(text: $0.text, pose: $0.pose(at: time)) }
-        return leaving + (cell.text.map { [Digit(text: $0, pose: cell.pose(at: time))] } ?? [])
-    }
+    func digits(in cell: Int, at time: Double) -> [LoomCodeDigitCells.Digit] { cells.digits(in: cell, at: time) }
 
-    func isMoving(at time: Double) -> Bool {
-        cells.contains { !$0.leaving.isEmpty || $0.text != nil && Self.isMoving(since: $0.start, at: time) }
-    }
+    func isMoving(at time: Double) -> Bool { cells.isMoving(at: time) }
 }
 
 extension Access {

@@ -137,11 +137,9 @@ final class CodeFieldLayer: LoomLayer {
     }
 
     private func apply(code: String, animated: Bool) {
-        let incoming = LoomCodeEntry.digits(in: code)
-        for i in digits.indices {
-            set(i, i < incoming.count ? incoming[i] : nil, animated: animated)
+        for i in entry.show(code) {
+            cells[i].show(digits[i], color: digitColor, scale: scale, animated: animated)
         }
-        if entry.focused != nil { entry.focused = entry.restingFocus }
         restyle()
     }
 

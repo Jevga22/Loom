@@ -30,7 +30,7 @@ final class FieldTexts {
     }
 
     static func value(_ text: String, for e: Element) -> String {
-        e.kind == .codeField ? LoomCodeEntry.digits(in: text).prefix(Field.limit(e)).map(String.init).joined() : text
+        e.kind == .codeField ? LoomCodeEntry.sanitized(text, limit: Field.limit(e)) : text
     }
 
     subscript(key: Key) -> String {
