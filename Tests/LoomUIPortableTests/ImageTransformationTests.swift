@@ -65,6 +65,29 @@ final class ImageTransformationTests: XCTestCase {
         XCTAssertEqual(try pixel(result?.image, 17, 10), [0, 0, 255, 255])
     }
 
+    #if LOOM_PORTABLE
+    func testTheContentFilterChangesOnlyContent() throws {
+        var drawing = LoomPictureDrawing(size: CGSize(width: 3, height: 2), space: LoomRasterSpace.sRGB)
+        drawing.fill(drawing.bounds, red)
+        let picture = try XCTUnwrap(drawing.render())
+        LoomPicture.applyContentFilter = { pixels, width, height, bytesPerRow in
+            for y in 0 ..< height { for x in 0 ..< width { pixels[y * bytesPerRow + x * 4 + 1] = 128 } }
+        }
+        defer { LoomPicture.applyContentFilter = nil }
+        XCTAssertEqual(try pixel(picture.displayImage(content: true), 2, 1), [0, 128, 255, 255])
+        XCTAssertEqual(try pixel(picture.displayImage(), 2, 1), [0, 0, 255, 255])
+        let drawn = expectation(description: "drawn")
+        var result: TransformImageResult?
+        let request = ImageDataTransformation(data: ImageRenderData(nil, nil, true)) { _, _ in picture }.render(arguments()) {
+            result = $0
+            drawn.fulfill()
+        }
+        wait(for: [drawn], timeout: 5)
+        request.cancel()
+        XCTAssertEqual(try pixel(result?.image, 2, 1), [0, 128, 255, 255])
+    }
+    #endif
+
     func testACancelledTransformationNeverDraws() {
         let drawn = expectation(description: "drawn")
         drawn.isInverted = true

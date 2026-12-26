@@ -17,6 +17,8 @@ public extension LoomRasterSpace {
 }
 
 public final class LoomPicture {
+    public static var applyContentFilter: ((_ pixels: inout [UInt8], _ width: Int, _ height: Int, _ bytesPerRow: Int) -> Void)?
+
     private let pixels: LoomSoftwarePicture
     private let scale: CGFloat
     public let isHighQuality: Bool
@@ -29,7 +31,10 @@ public final class LoomPicture {
         pixels.grid.image
     }
 
-    public func displayImage(target: DisplayColorTarget = .window, content: Bool = false) -> LoomPixelImage? { makeImage() }
+    public func displayImage(target: DisplayColorTarget = .window, content: Bool = false) -> LoomPixelImage? {
+        guard content, let filter = Self.applyContentFilter else { return makeImage() }
+        return pixels.adjusted(filter).image
+    }
 
     public func colorAt(_ point: CGPoint) -> LoomColor {
         guard let offset = LoomBitmapPlan.offset(of: point, scale: scale, width: pixels.width, height: pixels.height, bytesPerRow: pixels.bytesPerRow) else { return .clear }
