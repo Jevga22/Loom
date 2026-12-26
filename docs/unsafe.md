@@ -35,7 +35,7 @@ Lines of Swift in `Sources/` that use an unsafe API or touch a raw base address,
 | `Loom2D` | 3 | World storage |
 | `LoomUI` | 3 | The synchronous window capture bridge ([below](#loomui)) |
 | `Loom3DPhysics` | 3 | World storage ([below](#physics-2d-game-and-3d)) |
-| `LoomTools` | 2 | FSEvents path array and flags. The queue owns the weak registry context. Only the reported event count is examined. |
+| `LoomTools` | 1 | FSEvents path array. The queue owns the weak registry context. |
 | `LoomBenchSupport` | 2 | Debug and benchmark builds only: the thread instruction and cycle counters ([below](#benchmark-counters)) |
 
 All other Swift modules in `Sources/` have zero matches. The scan covers Swift; the only C in `Sources/` is the atomics in `LoomAtomic` and `Loom2DAtomics`, and `UnsafeInventoryTests` fails when another module adds C, C++ or Objective-C sources.

@@ -12,7 +12,7 @@ extension LoomCompilation {
             let (document, map) = try LoomCompiler.compileWithSourceMap(source, prelude: prelude, preludeCache: editorPreludeCache, libraries: libraries, trust: trust, modules: modules, sourceID: sourceID, moduleParseCache: moduleParseCache, performanceChecks: requestsPerformanceChecks, warnings: { warnings.append(Failure(message: $0.message, line: $0.line, column: $0.column)) })
             lastWarnings = warnings
             if trust == .app, let e = shaderError(document) { throw Failure(message: e.message, line: e.line, column: e.column) }
-            var checked = try Document(data: document.encoded())
+            var checked = try Document(data: document.encoded(), limits: trust == .app ? .bundled : DecodeLimits())
             checked.symbols = document.symbols
             return (checked, map)
         } catch let e as CompileError {

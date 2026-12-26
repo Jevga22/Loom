@@ -64,7 +64,7 @@ public final class LoomLiveRegistry {
     private var previousInputs: [String: Input] = [:]
     private var baselines: [String: Baseline] = [:]
     private var notifiedSources: [String: Data] = [:]
-    private var stream: FSEventStreamRef?
+    private var events: LoomSourceEvents?
     private var polling: DispatchSourceTimer?
     private var polledFiles: [String: FileStamp] = [:]
     private let debounce: TimeInterval
@@ -76,26 +76,17 @@ public final class LoomLiveRegistry {
     private var compileCounts: [String: Int] = [:]
 
     private struct FileStamp: Equatable {
-        let inode: UInt64
-        let size: Int64
-        let seconds: Int
-        let nanoseconds: Int
+        let number: Int?
+        let size: Int?
+        let date: Date?
 
         init?(_ path: String) {
-            var info = stat()
-            guard stat(path, &info) == 0 else { return nil }
-            inode = info.st_ino
-            size = info.st_size
-            seconds = info.st_mtimespec.tv_sec
-            nanoseconds = info.st_mtimespec.tv_nsec
+            guard let facts = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+            number = (facts[.systemFileNumber] as? NSNumber)?.intValue
+            size = (facts[.size] as? NSNumber)?.intValue
+            date = facts[.modificationDate] as? Date
         }
     }
-    private static let eventKey = DispatchSpecificKey<EventContext>()
-
-    private final class EventContext {
-        weak var registry: LoomLiveRegistry?
-    }
-
     private struct Input {
         let source: Data
         let prelude: String
@@ -168,30 +159,9 @@ public final class LoomLiveRegistry {
         self.currentLibraries = libraries
         self.readLibraries = readLibraries
 
-        let eventContext = EventContext()
-        eventContext.registry = self
-        queue.setSpecific(key: Self.eventKey, value: eventContext)
-        let callback: FSEventStreamCallback = { _, _, count, paths, flags, _ in
-            let info = DispatchQueue.getSpecific(key: LoomLiveRegistry.eventKey)
-            guard let info, let paths = unsafeBitCast(paths, to: CFArray.self) as? [String] else { return }
-            let rescan = UnsafeBufferPointer(start: flags, count: count).contains {
-                $0 & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs) != 0
-            }
-            info.registry?.received(paths, rescan: rescan)
-        }
         let directories = tooling.sourceDirectories.map { self.root.appendingPathComponent($0).path }
             .filter { FileManager.default.fileExists(atPath: $0) }
-        let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer
-        if !directories.isEmpty,
-           let stream = FSEventStreamCreate(nil, callback, nil, directories as CFArray, UInt64(kFSEventStreamEventIdSinceNow), 0.04, FSEventStreamCreateFlags(flags)) {
-            FSEventStreamSetDispatchQueue(stream, queue)
-            if FSEventStreamStart(stream) {
-                self.stream = stream
-            } else {
-                FSEventStreamInvalidate(stream)
-                FSEventStreamRelease(stream)
-            }
-        }
+        events = LoomSourceEvents(directories, on: queue) { [weak self] in self?.received($0, rescan: $1) }
         queue.async { [weak self] in
             guard let self else { return }
             self.indexSources()
@@ -201,18 +171,11 @@ public final class LoomLiveRegistry {
                 self.revisions.notify(id: id)
             }
             self.reloadAppearance()
-            if self.stream == nil { self.startPolling() }
+            if self.events == nil { self.startPolling() }
         }
     }
 
-    deinit {
-        polling?.cancel()
-        if let stream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-        }
-    }
+    deinit { polling?.cancel() }
 
     public func sourceURL(for id: String) -> URL? {
         lock.lock()
@@ -304,7 +267,7 @@ public final class LoomLiveRegistry {
     private func reloadAppearance() {
         let next: Appearance?
         if let themeURL, FileManager.default.fileExists(atPath: themeURL.path) {
-            next = try? LoomToolJSON.decode(Appearance.self, file: themeURL)
+            next = (try? Data(contentsOf: themeURL)).flatMap { try? JSONDecoder().decode(Appearance.self, from: $0) }
         } else {
             next = Appearance()
         }
@@ -318,9 +281,13 @@ public final class LoomLiveRegistry {
     }
 
     private static func canonicalURL(_ url: URL) -> URL {
+        #if os(Windows)
+        return url.standardizedFileURL.resolvingSymlinksInPath()
+        #else
         guard let path = realpath(url.path, nil) else { return url.standardizedFileURL }
         defer { free(path) }
         return URL(fileURLWithPath: String(cString: path))
+        #endif
     }
 
     private func indexSources() {

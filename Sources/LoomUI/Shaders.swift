@@ -70,6 +70,7 @@ public final class LoomShaders {
     }
 
     public static var isAvailable: Bool { shared.device != nil && shared.vertex != nil }
+    public static var shadesDocumentsOnGraphicsCard: Bool { isAvailable }
     static var forcesSoftwarePasses = false
     static var softwarePasses: Bool { forcesSoftwarePasses || !isAvailable }
 
