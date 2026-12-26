@@ -524,20 +524,6 @@ public final class LoomScenePlugin: LoomViewPlugin {
     static let unoptimizedSlowdown: Double = 1
     #endif
 
-    @_spi(Benchmark) public func benchToggle(_ what: String, off: Bool) {
-        if what == "shadows" { config.shadows.enabled = !off; return }
-        let kinds: [String: Node3D.Kind] = ["grass": .grass, "particles": .particles, "models": .model, "terrain": .terrain, "meshes": .mesh]
-        guard let kind = kinds[what] else { return }
-        for n in scene.nodes where n.kind == kind { n.visible = !off }
-        scene.visibilityDirty = true
-        scene.batchesDirty = true
-    }
-
-    @_spi(Benchmark) public var cadenceReport: String {
-        let flags: [(String, Bool)] = [("input", ScenePluginPolicy.recentInput(now: mediaTime(), lastInteraction: lastInteraction, ambientAfter: Self.ambientAfter)), ("pressing", pressing), ("keys", gameKeys.hasTaken), ("follow", !followSettled), ("physics", physicsAwake), ("fixedTicking", game.fixedTicking), ("ticking", ticking), ("panels", panelAnimating), ("terrain", scene.hasTerrainWork), ("glyphs", renderer?.glyphsPending == true), ("nav", !(physics?.navAgents.isEmpty ?? true)), ("gesture", view?.pointerGestureActive ?? false)]
-        return "clockFps \(clockFps) full: " + flags.filter { $0.1 }.map { $0.0 }.joined(separator: ",")
-    }
-
     public func waitForGPU() { renderer?.waitIdle(); stats.gpuMs = renderer?.lastGPUMs ?? 0 }
 
     func ray(_ q: CGPoint) -> (F3, F3)? {

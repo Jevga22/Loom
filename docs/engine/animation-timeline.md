@@ -62,12 +62,11 @@ state to its renderer. Frame batches contain only changed presentation values.
   strictly increasing fractions between zero and one. The timing function
   maps elapsed time before segment interpolation. Opacity stays in 0...1.
   A spring may overshoot a position. Native spring settling time can differ.
-- On macOS, `LoomUI.LoomLayerAnimator` binds dedicated `CALayer` instances to
-  the shared screen frame source. Keep the animator and its handles alive.
-  For a custom clock, use `LoomCoreAnimationCA.LoomQuartzRenderer` with
-  `LoomAnimationTimeline(render: renderer.render)`. The adapter disables implicit
-  actions. Existing navigation uses the shared basic transition plan and
-  submits native animations once. Avoid mixing the two paths on one property.
+- On macOS, `LoomCoreAnimationCA.LoomQuartzRenderer` with
+  `LoomAnimationTimeline(render: renderer.render)` writes the values to `CALayer`
+  instances. The adapter disables implicit actions. Existing navigation uses the
+  shared basic transition plan and submits native animations once. Avoid mixing
+  the two paths on one property.
 
 ## Timing individual intervals
 

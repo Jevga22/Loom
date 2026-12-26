@@ -539,16 +539,6 @@ final class PortableWindowsTests: XCTestCase {
         XCTAssertEqual(left, 1)
     }
 
-    func testAForwardedEventAnswersLikeItsSource() {
-        let source = HostEvent(.keyDown, in: window, at: CGPoint(x: 3, y: 4), key: 36, characters: "\r", modifiers: .shift), event = LoomForwardedEvent(source)
-        XCTAssertEqual(event.eventKind, .keyDown)
-        XCTAssertTrue(event.eventWindow === window)
-        XCTAssertEqual(event.keyCode, 36)
-        XCTAssertEqual(event.characters, "\r")
-        XCTAssertEqual(event.eventModifiers, .shift)
-        XCTAssertEqual(event.locationInWindow, CGPoint(x: 3, y: 4))
-    }
-
     func testAWindowOverAnotherKnowsThePointerThatTheOtherOneHeardLast() {
         let overlay = Window(size: CGSize(width: 240, height: 140)), stranger = Window(size: CGSize(width: 200, height: 100))
         window.setFrameOrigin(CGPoint(x: 50, y: 60))
