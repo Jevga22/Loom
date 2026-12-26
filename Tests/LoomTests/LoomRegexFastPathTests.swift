@@ -135,4 +135,13 @@ final class LoomRegexFastPathTests: XCTestCase {
         XCTAssertEqual(LoomRegex.matches(longA, pattern: "a[a-z]+[0-9]", cache: cache), false)
         XCTAssertEqual(LoomRegex.matches(String(repeating: "ab", count: 2048), pattern: "ab[a-z]+[0-9]", cache: cache), false)
     }
+
+    func testRepeatedUnicodeCapturesAfterAFailedRunAndBeforeOverlap() {
+        let text = "яя!яяя7"
+        XCTAssertEqual(LoomRegex.extract(text, pattern: "(я+)[0-9]", group: 1), "яяя")
+        XCTAssertEqual(LoomRegex.extract(text, pattern: "(я{1,2})[0-9]", group: 1), "яя")
+        XCTAssertEqual(LoomRegex.extract(text, pattern: "(я?)[0-9]", group: 1), "я")
+        XCTAssertEqual(LoomRegex.extract("яяя", pattern: "^(я+)я$", group: 1), "яя")
+        XCTAssertEqual(LoomRegex.extract("яяя", pattern: "^(я+)b?я$", group: 1), "яя")
+    }
 }
