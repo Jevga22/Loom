@@ -775,6 +775,10 @@ fn listen(window: &mut Window) {
     window.on_mouse_event(|e: &MouseMoveEvent, phase, window, cx| {
         if phase.bubble() && !cx.has_active_drag() && !drag_out::takes_moves() {
             panes::enter(window);
+            if drag_out::lost_release(e.pressed_button) {
+                cancel_press();
+                settle(window, cx);
+            }
             if frame::moved(e.position, e.pressed_button.is_some(), window, cx) {
                 return;
             }

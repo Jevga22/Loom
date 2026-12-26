@@ -145,6 +145,14 @@ pub fn released() {
     PRESS.set(None);
 }
 
+pub fn lost_release(button: Option<MouseButton>) -> bool {
+    let is_lost = button.is_none() && held().is_some();
+    if is_lost {
+        released();
+    }
+    is_lost
+}
+
 pub fn settle(window: &mut Window) {
     let Some(press) = held() else { return };
     if FILES.with_borrow(Vec::is_empty) || (window.mouse_position() - press.at).magnitude() <= THRESHOLD {
@@ -396,6 +404,34 @@ mod tests {
             cx.simulate_mouse_move(point(px(130.), px(100.)), None, Modifiers::default());
             assert!(!takes_moves());
             assert!(PRESS.get().is_none());
+        });
+    }
+
+    #[test]
+    fn a_press_whose_release_got_lost_ends_with_the_next_move() {
+        thread_local! {
+            static HEARD: RefCell<Vec<(u32, u32)>> = RefCell::default();
+        }
+        extern "C" fn frame(_: f32, _: f32, _: f32, _: f64) {}
+        extern "C" fn mouse(kind: u32, _: f32, _: f32, button: u32, _: u32, _: u32) {
+            HEARD.with_borrow_mut(|heard| heard.push((kind, button)));
+        }
+        extern "C" fn scroll(_: f32, _: f32, _: f32, _: f32, _: bool) {}
+        extern "C" fn key(_: u32, _: u32, _: u32) {}
+        with_window(|cx| {
+            window::install_hooks(frame, mouse, scroll, key);
+            let (held, free) = (point(px(130.), px(100.)), point(px(150.), px(100.)));
+            for (is_released, end) in [(true, 2), (false, 4)] {
+                press(cx);
+                cx.simulate_mouse_move(held, HELD, Modifiers::default());
+                if is_released {
+                    cx.simulate_mouse_up(held, MouseButton::Left, Modifiers::default());
+                }
+                cx.simulate_mouse_move(free, None, Modifiers::default());
+                cx.simulate_mouse_move(held, None, Modifiers::default());
+                assert_eq!(HEARD.take(), [(1, 0), (0, 1), (end, 0), (0, 0), (0, 0)]);
+                assert!(!ask("/tmp/a.png"));
+            }
         });
     }
 
