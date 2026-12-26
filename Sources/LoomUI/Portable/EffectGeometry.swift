@@ -13,7 +13,6 @@ enum LoomEffectGeometry {
 
     static func fit(_ box: CGRect, in bounds: CGRect) -> CGAffineTransform { LoomPathPlacement.fit(box, in: bounds.size) }
     static func pathTransform(boundingBox: CGRect, in bounds: CGRect, contentMode: String) -> CGAffineTransform { LoomPathPlacement.transform(boundingBox: boundingBox, in: bounds.size, contentMode: contentMode) }
-    static func borderSideRects(_ sides: Value, in size: CGSize) -> [CGRect] { Insets(borderSides: sides).borderRects(in: size) }
 
     static func captureMaskBounds(bounds: CGRect, presentedBounds: CGRect?, animating: Bool) -> (frame: CGRect, local: CGRect) {
         let frame = animating ? bounds.union(presentedBounds ?? bounds) : bounds

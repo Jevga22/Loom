@@ -44,7 +44,7 @@ enum LoomPointerTracking {
 
 private extension LoomView {
     func tracksPointer(at point: CGPoint) -> Bool {
-        guard let window, LoomPortableInput.shared.isActive, tracksPointerInActiveApp || window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return false }
+        guard LoomPortableInput.shared.isActive, hearsPointer, !isHiddenOrHasHiddenAncestor else { return false }
         let isInside = pointerTrackingRects.map { rects in rects.contains { $0.contains(convert(point, from: nil)) } } ?? isVisible(at: point)
         return isInside && !isCovered(at: point)
     }

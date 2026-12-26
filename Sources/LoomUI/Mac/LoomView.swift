@@ -3269,8 +3269,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     func refreshHover(scrolled scroll: Element) {
-        guard let point = hoverWindowPoint,
-              tracksPointerInActiveApp ? Self.appIsActive() : window?.isKeyWindow != false,
+        guard let point = hoverWindowPoint, hearsPointer,
               pointerLockState == nil, !Self.primaryButtonDown(), !isHiddenOrHasHiddenAncestor, !isCoveredByViewAbove(at: point) else { return }
         let local = convert(point, from: nil)
         withPointerHits(at: local) {

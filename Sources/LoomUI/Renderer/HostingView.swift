@@ -16,6 +16,7 @@ extension Screen {
     func hostShows(_ e: Element) -> Bool { hostingView?.prepareAccessibilityRowAction(e) != false }
     func hostKeepsFocus(at p: CGPoint) -> Bool { hostingView?.preservesPointerFocus?(p) == true }
     var hostTakesFocus: Bool { hostingView?.acceptsFocus != false }
+    var hearsPointer: Bool { hostingView?.hearsPointer != false }
     private static let fieldCommands: [String: LoomFieldCommand] = ["escape": .cancel, "backspace": .deleteBackward, "enter": .submit]
     func hostTakes(_ name: String) -> Bool { Self.fieldCommands[name].map { hostingView?.onHostFieldCommand?($0) == true } ?? false }
     var hostHasFocus: Bool {
@@ -52,6 +53,7 @@ extension Screen {
     func hostShows(_ e: Element) -> Bool { true }
     func hostKeepsFocus(at p: CGPoint) -> Bool { false }
     var hostTakesFocus: Bool { true }
+    var hearsPointer: Bool { true }
     func hostTakes(_ name: String) -> Bool { false }
     var hostHasFocus: Bool { true }
     func checksWindowPointer(_ e: Element) -> Bool { false }

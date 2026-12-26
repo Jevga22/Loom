@@ -451,6 +451,25 @@ final class OpeningPressStageTests: XCTestCase {
         }
     }
 
+    func testThePointerRestsInAWindowWithoutTheKeys() throws {
+        try open(#"Rect().fillWidth().fillHeight().onHover { emit("hover", hovering) }.onTap { emit("tap") }.tooltip("tip")"#)
+        let steps: [(isKey: Bool, follows: Bool, isActive: Bool, x: Float, heard: [String], tip: String?)] = [
+            (false, false, true, 100, [], "tip"), (false, false, false, 110, [], nil),
+            (true, false, true, 100, ["hover true"], "tip"), (false, false, true, 110, [], "tip"), (false, false, true, 380, ["hover false"], nil),
+            (false, true, true, 100, ["hover true"], "tip"), (false, true, false, 380, ["hover false"], nil), (false, true, false, 100, [], nil)
+        ]
+        for (index, step) in steps.enumerated() {
+            (window.isKeyWindow, view.tracksPointerInActiveApp, isActive, events) = (step.isKey, step.follows, step.isActive, [])
+            draw()
+            mouse(0, step.x, 100, 0, 0, 0)
+            settle()
+            XCTAssertEqual(events, step.heard, "\(index)")
+            XCTAssertEqual(stage.screen.tooltip?.text, step.tip, "\(index)")
+        }
+        click(CGPoint(x: 100, y: 100))
+        XCTAssertEqual(events, ["tap"])
+    }
+
     func testAPressWithoutAMenuStaysWithThePage() throws {
         opensMenu = false
         try open()

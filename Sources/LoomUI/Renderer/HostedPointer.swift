@@ -48,9 +48,18 @@ extension Screen {
 
     private var aimsTooltip: Bool { tooltips.isAimed || hoveredChild?.aimsTooltip == true }
 
-    var isTooltipTaken: Bool {
+    private var isTooltipTaken: Bool {
         guard let parent, let place = parent.hoveredHolders.firstIndex(where: { $0 === self }) else { return false }
         return parent.underPointer.prefix(place + 1).contains(where: \.aimsTooltip)
+    }
+
+    var showsTooltip: Bool { !isTooltipTaken && painter.pressed == nil && gesture?.active != true && painter.reorder?.drag.isActive != true && painter.textDrag?.isActive != true }
+
+    func aimTooltip(at p: CGPoint?) {
+        let point = RenderWindows.isActive && showsTooltip ? p : nil
+        let tip = point.flatMap { hit($0) { !$0.style.tooltip.isEmpty } }
+        tooltips.aim(at: tip?.element ?? point.flatMap(hostTooltip), p)
+        if pointerChangesPicture { loom_host_redraw() }
     }
 
     func exitChildren(at point: CGPoint?, where leaves: (Screen) -> Bool = { _ in true }) {

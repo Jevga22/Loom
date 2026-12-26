@@ -42,7 +42,6 @@ final class LoomPointerLock {
 
 extension LoomView {
     @_spi(LoomTools) public static var pointerCapture = LoomPointerCapture.system
-    @_spi(LoomTools) public static var appIsActive: () -> Bool = { LoomView.input.isActive }
     private static weak var pointerLockOwner: LoomView?
 
     public var pointerLocked: Bool { pointerLockState != nil }

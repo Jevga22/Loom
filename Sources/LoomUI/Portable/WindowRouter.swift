@@ -9,37 +9,6 @@ public protocol LoomRoutedWindow: LoomHostWindow {
     func applyResponder()
 }
 
-public extension LoomWindowBridge {
-    static var routed: LoomWindowBridge {
-        func window(_ window: LoomPlatformWindow) -> LoomRoutedWindow? { window as? LoomRoutedWindow }
-        var bridge = LoomWindowBridge()
-        bridge.inLiveSwiping = { window($0)?.router.isSwiping == true }
-        bridge.navigationSwipeBlocked = { window($0)?.router.isSwipeBlocked == true }
-        bridge.blocksNavigationSwipe = { host in window(host)?.blocksSwipe?(host) == true }
-        bridge.abortSwiping = { window($0)?.router.abortSwipe() }
-        bridge.acceptsFirstMouse = { window($0)?.acceptFirstMouse ?? true }
-        bridge.ensureSwipeBlocker = { host, blocks in if let window = window(host), window.blocksSwipe == nil { window.blocksSwipe = blocks } }
-        bridge.setScrollWheelHandler = { host, owner, action in
-            window(host)?.router.setPointer(.scroll, with: owner, priority: .gesture) { ($0 as? LoomPlatformEvent).map(action) == true ? .invoked : .rejected }
-        }
-        bridge.trackSwipe = { host, view, update in window(host)?.router.track(view) { update($0 as? LoomPlatformEvent) } }
-        bridge.removeAllHandlers = { window($0)?.router.removeAll(of: $1) }
-        bridge.removeObserver = { window($0)?.router.removeResponder(of: $1) }
-        bridge.removeKeyHandler = { window($0)?.router.removeKey($2, of: $1) }
-        bridge.setKeyHandler = { host, owner, code, priority, modifiers, action in
-            window(host)?.router.setKey(code, with: owner, priority: priority, modifiers: modifiers.map { LoomModifierFlags(rawValue: UInt($0.rawValue)) }) { ($0 as? LoomPlatformEvent).map(action) ?? .rejected }
-        }
-        bridge.setResponder = { host, owner, priority, target in
-            window(host)?.router.setResponder(with: owner, priority: priority, ignoring: LoomWindowRouter.movementKeys, target)
-            #if LOOM_PORTABLE
-            if let page = owner as? LoomController, page.isLoaded() { host.keepField(for: page, in: page.view) }
-            #endif
-        }
-        bridge.applyResponderIfNeeded = { window($0)?.applyResponder() }
-        return bridge
-    }
-}
-
 #if LOOM_PORTABLE
 extension LoomViewWindow: LoomRoutedWindow {
     public var acceptFirstMouse: Bool { true }

@@ -1057,13 +1057,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private var pointerLook: PointerLook { PointerLook(painter, at: pointer, tooltip: tooltips.current(in: runtime.root)?.at) }
 
-    private var pointerChangesPicture: Bool {
-        guard pointerLook == drawnPointer, (clock.next ?? .infinity) >= (drawnDue ?? .infinity), let pointer else { return true }
-        return shownCursor != .some(cursor(at: pointer))
+    var pointerChangesPicture: Bool {
+        guard pointerLook == drawnPointer, (clock.next ?? .infinity) >= (drawnDue ?? .infinity) else { return true }
+        return pointer.map { shownCursor != .some(cursor(at: $0)) } == true
     }
 
     func hover(_ point: CGPoint?, leavingAt: CGPoint? = nil, cause: LoomHoverHandler.Cause = .content, redraws: Bool = true, relights: Bool = true) {
-        if point == nil { shownCursor = nil }
+        if point == nil { shownCursor = nil } else if !hearsPointer, painter.pressed == nil { return aimTooltip(at: point) }
         var acted = redraws
         pointer = point
         painter.tilts.pointer = point
@@ -1073,7 +1073,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         var topHit: (element: Element, local: CGPoint)?
         var found = LoomHoverTargets(.init(in: runtime, color: relights && painter.hoverColors, content: relights && painter.stateContent, segments: painter.glass.enabled,
                                            chart: painter.hasCharts))
-        let showsTooltip = !isTooltipTaken && painter.pressed == nil && gesture?.active != true && painter.reorder?.drag.isActive != true && painter.textDrag?.isActive != true
+        let showsTooltip = self.showsTooltip
         if let point, !painter.bar.isPressed {
             _ = hit(runtime.root, point) { e, local in
                 let hasBar = !seeksBar || barHits.found(e, local)

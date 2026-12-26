@@ -228,6 +228,9 @@ public extension LoomView {
 
 extension LoomView {
     static let focusedFieldSlot = FocusPlan.focusedFieldSlot
+    @_spi(LoomTools) public static var appIsActive: () -> Bool = { LoomView.input.isActive }
+
+    package var hearsPointer: Bool { tracksPointerInActiveApp ? Self.appIsActive() : window?.isKeyWindow != false }
 
     package func isInteractive(_ element: Element) -> Bool {
         element.isInteractive(nativeKinds: nativeKinds)

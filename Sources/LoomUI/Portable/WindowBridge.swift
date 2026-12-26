@@ -7,22 +7,37 @@ public protocol LoomEventTransparentView: AnyObject {
 }
 
 public struct LoomWindowBridge {
-    public var inLiveSwiping: (LoomPlatformWindow) -> Bool = { _ in false }
-    public var navigationSwipeBlocked: (LoomPlatformWindow) -> Bool = { _ in false }
-    public var blocksNavigationSwipe: (LoomPlatformWindow) -> Bool = { _ in false }
-    public var abortSwiping: (LoomPlatformWindow) -> Void = { _ in }
-    public var ensureSwipeBlocker: (LoomPlatformWindow, @escaping (LoomPlatformWindow) -> Bool) -> Void = { _, _ in }
-    public var setScrollWheelHandler: (LoomPlatformWindow, AnyObject, @escaping (LoomPlatformEvent) -> Bool) -> Void = { _, _, _ in }
-    public var trackSwipe: (LoomPlatformWindow, LoomPlatformView, @escaping (LoomPlatformEvent?) -> Void) -> Void = { _, _, _ in }
-    public var acceptsFirstMouse: (LoomPlatformWindow) -> Bool = { _ in true }
-    public var removeAllHandlers: (LoomPlatformWindow, AnyObject) -> Void = { _, _ in }
-    public var removeObserver: (LoomPlatformWindow, AnyObject) -> Void = { _, _ in }
-    public var removeKeyHandler: (LoomPlatformWindow, AnyObject, UInt16) -> Void = { _, _, _ in }
-    public var setKeyHandler: (LoomPlatformWindow, AnyObject, UInt16, HandlerPriority, LoomPlatformModifiers?, @escaping (LoomPlatformEvent) -> KeyHandlerResult) -> Void = { _, _, _, _, _, _ in }
-    public var setResponder: (LoomPlatformWindow, AnyObject, HandlerPriority, @escaping () -> LoomPlatformResponder?) -> Void = { _, _, _, _ in }
-    public var applyResponderIfNeeded: (LoomPlatformWindow) -> Void = { _ in }
+    public static let routed = LoomWindowBridge()
 
-    public init() {}
+    private func routed(_ window: LoomPlatformWindow) -> LoomRoutedWindow? { window as? LoomRoutedWindow }
+
+    public func inLiveSwiping(_ window: LoomPlatformWindow) -> Bool { routed(window)?.router.isSwiping == true }
+    public func navigationSwipeBlocked(_ window: LoomPlatformWindow) -> Bool { routed(window)?.router.isSwipeBlocked == true }
+    public func blocksNavigationSwipe(_ window: LoomPlatformWindow) -> Bool { routed(window)?.blocksSwipe?(window) == true }
+    public func abortSwiping(_ window: LoomPlatformWindow) { routed(window)?.router.abortSwipe() }
+    public func acceptsFirstMouse(_ window: LoomPlatformWindow) -> Bool { routed(window)?.acceptFirstMouse ?? true }
+    public func removeAllHandlers(_ window: LoomPlatformWindow, _ owner: AnyObject) { routed(window)?.router.removeAll(of: owner) }
+    public func removeObserver(_ window: LoomPlatformWindow, _ owner: AnyObject) { routed(window)?.router.removeResponder(of: owner) }
+    public func removeKeyHandler(_ window: LoomPlatformWindow, _ owner: AnyObject, _ code: UInt16) { routed(window)?.router.removeKey(code, of: owner) }
+    public func applyResponderIfNeeded(_ window: LoomPlatformWindow) { routed(window)?.applyResponder() }
+    public func ensureSwipeBlocker(_ window: LoomPlatformWindow, _ blocks: @escaping (LoomPlatformWindow) -> Bool) {
+        if let window = routed(window), window.blocksSwipe == nil { window.blocksSwipe = blocks }
+    }
+    public func setScrollWheelHandler(_ window: LoomPlatformWindow, _ owner: AnyObject, _ action: @escaping (LoomPlatformEvent) -> Bool) {
+        routed(window)?.router.setPointer(.scroll, with: owner, priority: .gesture) { ($0 as? LoomPlatformEvent).map(action) == true ? .invoked : .rejected }
+    }
+    public func trackSwipe(_ window: LoomPlatformWindow, _ view: LoomPlatformView, _ update: @escaping (LoomPlatformEvent?) -> Void) {
+        routed(window)?.router.track(view) { update($0 as? LoomPlatformEvent) }
+    }
+    public func setKeyHandler(_ window: LoomPlatformWindow, _ owner: AnyObject, _ code: UInt16, _ priority: HandlerPriority, _ modifiers: LoomPlatformModifiers?, _ action: @escaping (LoomPlatformEvent) -> KeyHandlerResult) {
+        routed(window)?.router.setKey(code, with: owner, priority: priority, modifiers: modifiers.map { LoomModifierFlags(rawValue: UInt($0.rawValue)) }) { ($0 as? LoomPlatformEvent).map(action) ?? .rejected }
+    }
+    public func setResponder(_ window: LoomPlatformWindow, _ owner: AnyObject, _ priority: HandlerPriority, _ target: @escaping () -> LoomPlatformResponder?) {
+        routed(window)?.router.setResponder(with: owner, priority: priority, ignoring: LoomWindowRouter.movementKeys, target)
+        #if LOOM_PORTABLE
+        if let page = owner as? LoomController, page.isLoaded() { window.keepField(for: page, in: page.view) }
+        #endif
+    }
 }
 
 public extension LoomView {
@@ -34,11 +49,7 @@ public extension LoomView {
         get { LoomAppearance.listBackgroundColor }
         set { LoomAppearance.listBackgroundColor = newValue }
     }
-    #if LOOM_PORTABLE
     static var windowBridge = LoomWindowBridge.routed
-    #else
-    static var windowBridge = LoomWindowBridge()
-    #endif
     static var isWindowLiveSwiping: (LoomPlatformWindow) -> Bool { { windowBridge.inLiveSwiping($0) } }
 }
 
