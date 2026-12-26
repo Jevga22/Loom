@@ -3109,17 +3109,12 @@ final class ImageLayer: LoomLayer {
 }
 
 enum LoomSwitchMotion {
-    static let response = 0.47
-    static let dampingFraction = 0.7
-    static let settlingDuration = 0.9879858824571184
-
     static func spring(_ keyPath: String, from: Any, to: Any) -> CASpringAnimation {
         let a = CASpringAnimation(keyPath: keyPath)
-        let frequency = 2 * Double.pi / response
         a.mass = 1
-        a.stiffness = frequency * frequency
-        a.damping = 2 * dampingFraction * frequency
-        a.duration = settlingDuration
+        a.stiffness = CGFloat(LoomToggleDrag.switchSpring.stiffness)
+        a.damping = CGFloat(LoomToggleDrag.switchSpring.damping)
+        a.duration = LoomToggleDrag.switchSettlingDuration
         a.timingFunction = CAMediaTimingFunction(name: .linear)
         a.fromValue = from
         a.toValue = to
@@ -3130,29 +3125,13 @@ enum LoomSwitchMotion {
 
     static func sample(_ a: CASpringAnimation, elapsed: TimeInterval) -> (position: CGPoint, velocity: CGPoint)? {
         guard let from = (a.fromValue as? NSValue)?.pointValue, let to = (a.toValue as? NSValue)?.pointValue else { return nil }
-        let rate = a.damping / (2 * a.mass)
-        let frequency = sqrt(a.stiffness / a.mass - rate * rate)
-        let time = max(0, elapsed)
-        let decay = exp(-rate * time)
-        func component(_ from: CGFloat, _ to: CGFloat) -> (CGFloat, CGFloat) {
-            let displacement = Double(from - to)
-            let initialVelocity = Double(to - from) * a.initialVelocity
-            let coefficient = (initialVelocity + rate * displacement) / frequency
-            let value = displacement * cos(frequency * time) + coefficient * sin(frequency * time)
-            let velocity = frequency * (-displacement * sin(frequency * time) + coefficient * cos(frequency * time)) - rate * value
-            return (to + decay * value, decay * velocity)
-        }
-        let x = component(from.x, to.x), y = component(from.y, to.y)
-        return (CGPoint(x: x.0, y: y.0), CGPoint(x: x.1, y: y.1))
+        return LoomToggleDrag.sampleSpring(from: from, to: to, initialVelocity: Double(a.initialVelocity), elapsed: elapsed)
     }
 
     static func onColor(_ color: CGColor) -> CGColor {
-        guard let c = color.converted(to: LoomRasterSpace.sRGB, intent: .defaultIntent, options: nil), let p = c.components, p.count >= 3 else { return color }
-        let lightness = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
-        let maxC = max(p[0], p[1], p[2]), minC = min(p[0], p[1], p[2])
-        let saturation = maxC == 0 ? 0 : (maxC - minC) / maxC
-        guard lightness > 0.8, saturation < 0.1 else { return color }
-        return LoomTheme.rgb(0x8a8a8a, c.alpha)
+        guard let c = color.converted(to: LoomRasterSpace.sRGB, intent: .defaultIntent, options: nil), let p = c.components, p.count >= 3,
+              LoomToggleDrag.clampsLightTrack(red: Double(p[0]), green: Double(p[1]), blue: Double(p[2])) else { return color }
+        return LoomTheme.rgb(LoomToggleDrag.trackFallbackRGB, c.alpha)
     }
 
     static var reduceMotion: Bool { LoomMotionPreferences.reduceMotion }
@@ -3189,12 +3168,9 @@ final class ToggleLayer: LoomLayer {
     }
 
     var unit: CGFloat { LoomToggleDrag.unit(bounds.size) }
-    var travel: CGFloat { 14 * unit }
+    var travel: CGFloat { LoomToggleDrag.travel * unit }
 
-    private var trackFrame: CGRect {
-        let s = unit
-        return CGRect(x: bounds.midX - 22 * s, y: bounds.midY - 10 * s, width: 44 * s, height: 20 * s)
-    }
+    private var trackFrame: CGRect { LoomToggleDrag.trackFrame(in: bounds, unit: unit) }
 
     private func lensPose(lifted: Bool) -> LoomThumbLensPose {
         LoomToggleDrag.lensPose(lifted: lifted, unit: unit, around: CGPoint(x: trackFrame.minX + 15 * unit, y: trackFrame.midY))
@@ -3203,7 +3179,7 @@ final class ToggleLayer: LoomLayer {
     func thumbFrame(lifted: Bool) -> CGRect { lensPose(lifted: lifted).frame }
 
     private var sliderPosition: CGPoint {
-        CGPoint(x: bounds.midX + 14 * unit * (isOn ? 1 : 0), y: bounds.midY)
+        CGPoint(x: bounds.midX + travel * (isOn ? 1 : 0), y: bounds.midY)
     }
 
     override func configure(_ e: Element, theme: LoomTheme) {
@@ -3228,7 +3204,7 @@ final class ToggleLayer: LoomLayer {
         CATransaction.setDisableActions(true)
         if knobDisabled != disabled {
             knobDisabled = disabled
-            knob.backgroundColor = LoomTheme.rgb(0xffffff, disabled ? 0.6 : 1)
+            knob.backgroundColor = LoomTheme.rgb(0xffffff, disabled ? CGFloat(LoomToggleDrag.disabledKnobAlpha) : 1)
         }
         if disabled, lifted { setLifted(false, animated: false) }
         apply(on, animated: animated)

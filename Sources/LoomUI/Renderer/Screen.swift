@@ -559,7 +559,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if startSlides(at: time) { root = layout(in: size) }
         checkReorder()
         if let e = focused, !LoomFocusTraversal.isVisible(e, in: runtime, forTab: false) { focused = nil }
-        if let e = drag, !fieldIsVisible(e) || (e.style.disabled || isBusy(e)) && (e.kind == .colorPicker || e.kind == .stepSlider || SeekBar.hasKnob(e)) {
+        if let e = drag, !fieldIsVisible(e) || (e.style.disabled || isBusy(e)) && (e.kind == .colorPicker || e.kind == .stepSlider || LoomSeekBar.hasKnob(e)) {
             if e.kind == .colorPicker { ColorPicker.of(e).cancel() }
             (drag, painter.scrub) = (nil, nil)
         }
@@ -1806,15 +1806,15 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                 #endif
                 return
             }
-            if SeekBar.takes(e) {
+            if LoomSeekBar.takes(e) {
                 startScrub(e)
-                if !SeekBar.isLive(e), let at = self.local(p, in: e) {
+                if !LoomSeekBar.isLive(e), let at = self.local(p, in: e) {
                     painter.scrub = (e, fraction(e, at: at))
                     runtime.reportScrub(.move, of: e)
                 }
                 return
             }
-            if SeekBar.hasKnob(e) { startScrub(e) }
+            if LoomSeekBar.hasKnob(e) { startScrub(e) }
             slide(e, p)
             return
         }
@@ -2194,7 +2194,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return loom_host_redraw()
         }
         let f = fraction(e, at: local), preview = scrubValue(e, at: local, trackFraction: f)
-        switch SeekBar.dragStep(for: e, fraction: f, preview: preview) {
+        switch LoomSeekBar.dragStep(for: e, fraction: f, preview: preview) {
         case .none: break
         case let .seekLive(value):
             if let event = scrubState.updateHoverValue(on: e, to: preview) { runtime.report(event) }
@@ -2221,8 +2221,8 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func fraction(_ e: Element, at local: CGPoint) -> Double {
         let s = e.style, fraction: CGFloat
-        if SeekBar.isLinear(e) {
-            fraction = SeekBar.geometry(e).fraction(atX: local.x, bounds: CGRect(origin: .zero, size: e.frame.size), scale: 1)
+        if LoomSeekBar.isLinear(e) {
+            fraction = LoomSeekBar.geometry(e).fraction(atX: local.x, bounds: CGRect(origin: .zero, size: e.frame.size), scale: 1)
         } else if e.kind == .slider, s.vertical {
             fraction = SliderBar.fraction(e, atY: local.y, scale: max(1, painter.scale))
         } else {
@@ -2231,9 +2231,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return max(0, min(1, Double(fraction)))
     }
 
-    private func scrubValue(_ e: Element, at local: CGPoint, trackFraction: Double) -> Double {
-        SeekBar.scrubValue(e, atX: local.x, width: e.frame.width, trackFraction: trackFraction)
-    }
+    private func scrubValue(_ e: Element, at local: CGPoint, trackFraction: Double) -> Double { LoomSeekBar.scrubValue(e, atX: local.x, width: e.frame.width, trackFraction: trackFraction) }
 
     private func startScrub(_ e: Element) {
         if let action = scrubState.start(e, rowKey: LoomLazyAnchor.rowKey(above: e, in: runtime)) {
@@ -2250,18 +2248,18 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             runtime.reportScrub(.end, of: e, to: action)
         case .finish:
             guard let e = drag, let local = local(p, in: e) else { return }
-            switch SeekBar.releaseStep(for: e) {
+            switch LoomSeekBar.releaseStep(for: e) {
             case .knob:
                 slide(e, p)
                 runtime.reportScrub(.end, of: e)
             case let .track(emitsTrailingMove):
                 runtime.reportScrub(.end, of: e)
-                change(e, .double(SeekBar.value(for: e.style, fraction: fraction(e, at: local))))
+                change(e, .double(LoomSeekBar.value(for: e.style, fraction: fraction(e, at: local))))
                 if emitsTrailingMove { runtime.reportScrub(.move, of: e) }
             case .vertical:
                 guard let slider = VerticalSlider(e), knobGrab == nil, CGRect(origin: .zero, size: e.frame.size).contains(local) else { return }
                 let s = e.style, span = s.maxValue - s.minValue
-                guard let f = slider.clicked(at: local.y, step: s.step, span: span) else { return step(e, to: SeekBar.value(for: s, fraction: fraction(e, at: local))) }
+                guard let f = slider.clicked(at: local.y, step: s.step, span: span) else { return step(e, to: LoomSeekBar.value(for: s, fraction: fraction(e, at: local))) }
                 change(e, .double(s.minValue + f * span))
             case .none: break
             }
@@ -2284,7 +2282,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func performHover(_ action: Int32, on e: Element, arguments: [Value]) { runtime.perform(action: action, on: e, arguments: arguments) }
 
-    private var holdsSeekBar: Bool { drag.map { SeekBar.takes($0) || SeekBar.hasKnob($0) } == true }
+    private var holdsSeekBar: Bool { drag.map { LoomSeekBar.takes($0) || LoomSeekBar.hasKnob($0) } == true }
 
     private func scrubValue(_ e: Element, under p: CGPoint) -> Double? {
         local(p, in: e).map { scrubValue(e, at: $0, trackFraction: fraction(e, at: $0)) }

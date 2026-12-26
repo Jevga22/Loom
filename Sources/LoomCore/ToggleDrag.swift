@@ -38,16 +38,41 @@ public struct LoomToggleDrag {
     public static let travel: CGFloat = 14
     public static let stretch: CGFloat = 3
     public static let lift = LoomCurve(kind: .timing("easeInOut"), duration: 0.2, delay: 0)
+    public static let switchSpring = MetalGlassSpring(response: 0.47, dampingFraction: 0.7)
+    public static let switchSettlingDuration = 0.9879858824571184
+    public static let trackFallbackRGB: UInt32 = 0x8a8a8a
+    public static let disabledKnobAlpha = 0.6
 
     public static func unit(_ size: CGSize) -> CGFloat { max(0, min(size.width / 44, size.height / 24)) }
 
+    public static func clampsLightTrack(red r: Double, green g: Double, blue b: Double) -> Bool {
+        let lightness = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        let maxC = max(r, g, b), minC = min(r, g, b)
+        let saturation = maxC <= 0 ? 0 : (maxC - minC) / maxC
+        return lightness > 0.8 && saturation < 0.1
+    }
+
+    public static func sampleSpring(from: CGPoint, to: CGPoint, initialVelocity: Double, spring: MetalGlassSpring = switchSpring, elapsed: Double) -> (position: CGPoint, velocity: CGPoint) {
+        let x = spring.evaluate(d0: Double(from.x - to.x), v0: Double(to.x - from.x) * initialVelocity, tau: elapsed)
+        let y = spring.evaluate(d0: Double(from.y - to.y), v0: Double(to.y - from.y) * initialVelocity, tau: elapsed)
+        return (CGPoint(x: to.x + CGFloat(x.d), y: to.y + CGFloat(y.d)), CGPoint(x: CGFloat(x.v), y: CGFloat(y.v)))
+    }
+
+    public static func trackFrame(in bounds: CGRect, unit: CGFloat) -> CGRect {
+        CGRect(x: bounds.midX - 22 * unit, y: bounds.midY - 10 * unit, width: 44 * unit, height: 20 * unit)
+    }
+
+    public static func knobFrame(in track: CGRect, place: CGFloat = 0, lift: CGFloat = 0, offset: CGFloat = 0, unit: CGFloat) -> CGRect {
+        CGRect(x: track.minX + (2 + 14 * place - 7 * lift) * unit + offset, y: track.minY + (2 - 4 * lift) * unit, width: (26 + 14 * lift) * unit, height: (16 + 8 * lift) * unit)
+    }
+
     public static func lensPose(lifted: Bool, unit: CGFloat, around center: CGPoint) -> LoomThumbLensPose {
-        func thumb(_ width: CGFloat, _ height: CGFloat) -> CGRect {
-            let size = CGSize(width: width * unit, height: height * unit)
-            return CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
+        func thumb(_ lift: CGFloat) -> CGRect {
+            let w = (26 + 14 * lift) * unit, h = (16 + 8 * lift) * unit
+            return CGRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h)
         }
-        let rest = thumb(26, 16)
-        return LoomThumbLensPose(start: rest, frame: lifted ? thumb(40, 24) : rest, isLifted: lifted)
+        let rest = thumb(0)
+        return LoomThumbLensPose(start: rest, frame: lifted ? thumb(1) : rest, isLifted: lifted)
     }
 
     public static func write(to element: Element, side: Bool, allowsChange: Bool = true) -> LoomToggleWrite {

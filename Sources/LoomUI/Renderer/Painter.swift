@@ -565,7 +565,7 @@ public final class Painter {
         made.checkmark = (kept as? Look)?.checkmark
         made.slide = (kept as? Look)?.slide
         if made.path != nil { made.pathText = (kept as? Look)?.pathText }
-        if SeekBar.isLinear(e) { made.linear = (kept as? Look)?.linear }
+        if LoomSeekBar.isLinear(e) { made.linear = (kept as? Look)?.linear }
         if e.kind == .codeField { made.digits = (kept as? Look)?.digits ?? CodeDigits(e) }
         if changingNodes.indices.contains(Int(e.node)), changingNodes[Int(e.node)] { made.changes = (kept as? Look)?.changes ?? ShownContent(e) }
         made.roll = (kept as? Look)?.roll
@@ -1924,7 +1924,7 @@ public final class Painter {
         case .divider: divider(e, c, inner, shown?.dividerInk)
         case .toggle: toggle(e, look, c, inner)
         case .segments: if !drawGlassSegments(e, c) { segments(e, c, blurred: blurred) }
-        case .slider where SeekBar.isLinear(e): linear(e, look, c, bounds, visible)
+        case .slider where LoomSeekBar.isLinear(e): linear(e, look, c, bounds, visible)
         case .slider: slider(e, c, e.style.vertical ? bounds : inner)
         case .stepSlider: steps(e, c)
         case .progress: progress(e, c, inner)
@@ -2493,14 +2493,14 @@ public final class Painter {
         slide.update(e, on: on, held: toggleDrag?.element === e && !disabled, offset: Double(drag?.offset ?? 0), unit: k, glass: glass.enabled && !reducesMotion, turn: turn, at: time, still: reducesMotion || PressFades.areInstant)
         if slide.isMoving { again(1.0 / 60) }
         let place = CGFloat(slide.place), lift = CGFloat(slide.lift)
-        let track = CGRect(x: bounds.midX - 22 * k, y: bounds.midY - 10 * k, width: 44 * k, height: 20 * k)
+        let track = LoomToggleDrag.trackFrame(in: bounds, unit: k)
         let ink = disabled ? palette.ink(e.style.disabledTint, "disabledTrack")
             : palette.ink(e.style.offTint, "toggleOff").mixed(palette.ink(e.style.tint, "accent").switchTrack, min(1, max(0, slide.place)))
         c.fill(track, Radii(Double(track.height) / 2), ink)
-        let knob = CGRect(x: track.minX + (2 + 14 * place - 7 * lift) * k + CGFloat(slide.offset), y: track.minY + (2 - 4 * lift) * k, width: (26 + 14 * lift) * k, height: (16 + 8 * lift) * k)
+        let knob = LoomToggleDrag.knobFrame(in: track, place: place, lift: lift, offset: CGFloat(slide.offset), unit: k)
         var c = c
         if let lens = slide.lens.look(at: time), drawsLens(lens, of: e, c, at: lens.glass.frame.offsetBy(dx: knob.midX, dy: knob.midY)) { c.alpha *= lens.thumb }
-        let solid = disabled ? 0.6 : 1
+        let solid = disabled ? LoomToggleDrag.disabledKnobAlpha : 1
         c.shadow(knob, radius: Double(knob.height) / 2, dx: 0, dy: 0.5, blur: 0.5, Ink(0, 0, 0, 0.12 * solid))
         c.fill(knob, Radii(Double(knob.height) / 2), Ink(1, 1, 1, solid))
     }

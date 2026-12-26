@@ -16,7 +16,7 @@ final class LinearBar {
     func show(_ e: Element, scrubbed: Double?, in bounds: CGRect, scale: CGFloat, visible: Bool, curve: LoomCurve?, turn: Int, at time: Double, media: Double, size: (String) -> CGSize?) -> LoomLinearParts {
         if stamp != e.styleStamp {
             stamp = e.styleStamp
-            geometry = SeekBar.geometry(e)
+            geometry = LoomSeekBar.geometry(e)
             playback = LoomLinearOptions.playback(e.style.playback)
         }
         let value = scrubbed.map { CGFloat($0) } ?? SliderBar.fraction(e), picture = geometry.options.scrubber, knob = picture.isEmpty ? nil : size(picture)

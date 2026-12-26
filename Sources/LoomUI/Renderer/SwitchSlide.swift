@@ -2,8 +2,6 @@ import Foundation
 import LoomCore
 
 final class SwitchSlide {
-    private static let spring = MetalGlassSpring(response: 0.47, dampingFraction: 0.7)
-
     private var link: ElementLink?
     private var turn = 0
     private var position = MetalGlassSpringValue(0)
@@ -22,7 +20,7 @@ final class SwitchSlide {
         if still || isNew {
             (position, growth, pull) = (MetalGlassSpringValue(side), Track(size), Track(offset))
         } else if position.target != side {
-            position.retarget(side, spring: Self.spring, at: time)
+            position.retarget(side, spring: LoomToggleDrag.switchSpring, at: time)
         }
         (link, self.turn) = (e.link, turn)
         let settled = position.isSettled(at: time)
@@ -34,5 +32,5 @@ final class SwitchSlide {
 }
 
 extension Ink {
-    var switchTrack: Ink { 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.8 && hsb.s < 0.1 ? Ink(rgb: 0x8a8a8a, a) : self }
+    var switchTrack: Ink { LoomToggleDrag.clampsLightTrack(red: r, green: g, blue: b) ? Ink(rgb: LoomToggleDrag.trackFallbackRGB, a) : self }
 }

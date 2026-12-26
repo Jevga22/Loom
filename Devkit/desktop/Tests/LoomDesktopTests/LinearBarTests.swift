@@ -61,7 +61,7 @@ final class LinearBarTests: XCTestCase {
     func testRoundAndRadiusSetTheCorners() throws {
         func radii(_ options: String) throws -> [CGFloat] {
             var found: [CGFloat] = []
-            try open(bar(options)).change(0) { $0.root.forEachDescendant { if $0.kind == .slider { found = [SeekBar.geometry($0).radius, SeekBar.geometry($0).progressRadius] } } }
+            try open(bar(options)).change(0) { $0.root.forEachDescendant { if $0.kind == .slider { found = [LoomSeekBar.geometry($0).radius, LoomSeekBar.geometry($0).progressRadius] } } }
             return found
         }
         XCTAssertEqual(try radii("[:]"), [0, 0])
