@@ -4,12 +4,7 @@ import LoomCore
 public enum LoomCompiler {
     static let preludeBase = 1 << 40
 
-    public static func compile(_ source: String, prelude: String? = nil, libraries: LoomLibraries? = nil, trust: LoomTrust = .app, resources: ((String) -> String?)? = nil, modules: LoomModuleResolver? = nil, sourceID: String? = nil, theme: LoomThemeVocabulary? = nil, warnings: ((CompileError) -> Void)? = nil) throws -> Document {
-        try compileDocument(source, preparePrelude: { try prelude.map(PreparedPrelude.init) }, libraries: libraries, trust: trust,
-                            resources: resources, modules: modules, sourceID: sourceID, theme: theme, warnings: warnings, includesSourceMap: false).document
-    }
-
-    public static func compile(_ source: String, prelude: String? = nil, libraries: LoomLibraries? = nil, trust: LoomTrust = .app, resources: ((String) -> String?)? = nil, modules: LoomModuleResolver? = nil, sourceID: String? = nil, theme: LoomThemeVocabulary? = nil, performanceChecks: Bool, warnings: ((CompileError) -> Void)? = nil) throws -> Document {
+    public static func compile(_ source: String, prelude: String? = nil, libraries: LoomLibraries? = nil, trust: LoomTrust = .app, resources: ((String) -> String?)? = nil, modules: LoomModuleResolver? = nil, sourceID: String? = nil, theme: LoomThemeVocabulary? = nil, performanceChecks: Bool = false, warnings: ((CompileError) -> Void)? = nil) throws -> Document {
         try compileDocument(source, preparePrelude: { try prelude.map(PreparedPrelude.init) }, libraries: libraries, trust: trust,
                             resources: resources, modules: modules, sourceID: sourceID, theme: theme, performanceChecks: performanceChecks, warnings: warnings, includesSourceMap: false).document
     }
@@ -53,6 +48,7 @@ public enum LoomCompiler {
             }
             if var overlay = result.appended {
                 overlay.add(parts)
+                overlay.joinReferences()
                 result.appended = overlay
             } else {
                 result.appended = parts
@@ -135,8 +131,8 @@ public enum LoomCompiler {
         try compileDocument(source, preparePrelude: { prelude }, libraries: libraries, trust: trust, resources: resources, modules: modules, sourceID: sourceID, theme: theme, warnings: warnings, includesSourceMap: false).document
     }
 
-    static func compile(_ source: String, prelude: PreparedPrelude, libraries: LoomLibraries, resources: ((String) -> String?)?, modules: @escaping LoomModuleResolver, sourceID: String, moduleParseCache: ModuleParseCache?, usedFamilies: ([String]) -> Void) throws -> Document {
-        try compileDocument(source, preparePrelude: { prelude }, libraries: libraries, trust: .app, resources: resources, modules: modules, sourceID: sourceID, warnings: nil, includesSourceMap: false, moduleParseCache: moduleParseCache, usedFamilies: usedFamilies).document
+    static func compile(_ source: String, prelude: PreparedPrelude, libraries: LoomLibraries, trust: LoomTrust = .app, resources: ((String) -> String?)? = nil, modules: LoomModuleResolver? = nil, sourceID: String? = nil, moduleParseCache: ModuleParseCache? = nil, usedFamilies: ([String]) -> Void, spent: (Int) -> Void = { _ in }) throws -> Document {
+        try compileDocument(source, preparePrelude: { prelude }, libraries: libraries, trust: trust, resources: resources, modules: modules, sourceID: sourceID, warnings: nil, includesSourceMap: false, moduleParseCache: moduleParseCache, usedFamilies: usedFamilies, spent: spent).document
     }
 
     package static func compile(_ source: String, prelude: PreparedPrelude, libraries: LoomLibraries, trust: LoomTrust, resources: ((String) -> String?)?, modules: LoomModuleResolver?, sourceID: String? = nil, theme: LoomThemeVocabulary?, performanceChecks: Bool = false, warnings: ((CompileError) -> Void)?, localizationReferences: (([(key: String, line: Int)]) -> Void)?) throws -> Document {
@@ -145,14 +141,9 @@ public enum LoomCompiler {
                             includesSourceMap: false, localizationReferences: localizationReferences).document
     }
 
-    public static func compileWithSourceMap(_ source: String, prelude: String? = nil, libraries: LoomLibraries? = nil, trust: LoomTrust = .app, resources: ((String) -> String?)? = nil, modules: LoomModuleResolver? = nil, sourceID: String? = nil, warnings: ((CompileError) -> Void)? = nil) throws -> (document: Document, sourceMap: [Int32: Range<Int>]) {
-        try compileDocument(source, preparePrelude: { try prelude.map(PreparedPrelude.init) }, libraries: libraries, trust: trust,
+    public static func compileWithSourceMap(_ source: String, prelude: String? = nil, preludeCache: PreludeCache? = nil, libraries: LoomLibraries? = nil, trust: LoomTrust = .app, resources: ((String) -> String?)? = nil, modules: LoomModuleResolver? = nil, sourceID: String? = nil, warnings: ((CompileError) -> Void)? = nil) throws -> (document: Document, sourceMap: [Int32: Range<Int>]) {
+        try compileDocument(source, preparePrelude: { try prelude.map { try preludeCache?.prepare($0) ?? PreparedPrelude($0) } }, libraries: libraries, trust: trust,
                             resources: resources, modules: modules, sourceID: sourceID, warnings: warnings, includesSourceMap: true)
-    }
-
-    public static func compileWithSourceMap(_ source: String, prelude: String?, preludeCache: PreludeCache, libraries: LoomLibraries? = nil, trust: LoomTrust = .app, resources: ((String) -> String?)? = nil, modules: LoomModuleResolver? = nil, sourceID: String? = nil, warnings: ((CompileError) -> Void)? = nil) throws -> (document: Document, sourceMap: [Int32: Range<Int>]) {
-        try compileWithSourceMap(source, prelude: prelude, preludeCache: preludeCache, libraries: libraries, trust: trust,
-                                 resources: resources, modules: modules, sourceID: sourceID, moduleParseCache: nil, warnings: warnings)
     }
 
     package static func compileWithSourceMap(_ source: String, prelude: String?, preludeCache: PreludeCache, libraries: LoomLibraries?, trust: LoomTrust, resources: ((String) -> String?)? = nil, modules: LoomModuleResolver?, sourceID: String?, moduleParseCache: ModuleParseCache?, performanceChecks: Bool = false, warnings: ((CompileError) -> Void)?) throws -> (document: Document, sourceMap: [Int32: Range<Int>]) {
@@ -161,7 +152,7 @@ public enum LoomCompiler {
                             moduleParseCache: moduleParseCache)
     }
 
-    private static func compileDocument(_ source: String, preparePrelude: () throws -> PreparedPrelude?, libraries: LoomLibraries?, trust: LoomTrust, resources: ((String) -> String?)?, modules: LoomModuleResolver? = nil, sourceID: String? = nil, theme: LoomThemeVocabulary? = nil, performanceChecks: Bool = false, warnings: ((CompileError) -> Void)?, includesSourceMap: Bool, moduleParseCache: ModuleParseCache? = nil, localizationReferences: (([(key: String, line: Int)]) -> Void)? = nil, usedFamilies: ([String]) -> Void = { _ in }) throws -> (document: Document, sourceMap: [Int32: Range<Int>]) {
+    private static func compileDocument(_ source: String, preparePrelude: () throws -> PreparedPrelude?, libraries: LoomLibraries?, trust: LoomTrust, resources: ((String) -> String?)?, modules: LoomModuleResolver? = nil, sourceID: String? = nil, theme: LoomThemeVocabulary? = nil, performanceChecks: Bool = false, warnings: ((CompileError) -> Void)?, includesSourceMap: Bool, moduleParseCache: ModuleParseCache? = nil, localizationReferences: (([(key: String, line: Int)]) -> Void)? = nil, usedFamilies: ([String]) -> Void = { _ in }, spent: (Int) -> Void = { _ in }) throws -> (document: Document, sourceMap: [Int32: Range<Int>]) {
         guard trust == .app || source.utf8.count <= LoomRuntimeLimits.sourceBytes else {
             throw CompileError(message: "source is larger than 1 MiB", line: 1, column: 1)
         }
@@ -230,6 +221,7 @@ public enum LoomCompiler {
             }
         }
         var gen = Codegen(file: file, includesSourceMap: includesSourceMap)
+        defer { spent(gen.work.units + gen.expansions) }
         gen.opaquePreludeScreens = opaquePreludeScreens
         gen.preludeComponents = preludeComponents
         gen.preludeFamilies = preludeFamilies

@@ -76,6 +76,12 @@ extension LoomCompiler {
             funcBindings.merge(family.funcBindings) { _, later in later }
         }
 
+        mutating func joinReferences() {
+            guard var joined = references.first?.value else { return }
+            for later in references.dropFirst() { joined.add(later.value) }
+            references = [Lazy { joined }]
+        }
+
         func functions(reachableFrom texts: [LoomWordScan]) -> [PureFunction] {
             guard !functions.isEmpty else { return [] }
             let tables = references.reversed().map(\.value)
@@ -148,12 +154,17 @@ final class Lazy<Value> {
 }
 
 struct PreludeDefinitions {
-    let words: [String: Lazy<[LoomWord]>]
-    let filter: LoomWordFilter
+    private(set) var words: [String: Lazy<[LoomWord]>]
+    private(set) var filter: LoomWordFilter
 
     init(_ source: String, functions: some Sequence<String>) {
         words = LoomPreludeChanges.definitions(in: source).mapValues { text in Lazy { LoomWordScan(text).words() } }
         filter = LoomWordFilter(Array(words.keys) + functions)
+    }
+
+    mutating func add(_ later: PreludeDefinitions) {
+        words.merge(later.words) { $1 }
+        filter.formUnion(later.filter)
     }
 }
 
@@ -163,8 +174,7 @@ final class PreludeSection {
     let text: String
     let declared: [String]
     let words: Lazy<[String]>
-    private let lock = NSLock()
-    private var parsed: Result<LoomCompiler.PreludeParts, Error>?
+    private let parsed: Lazy<Result<LoomCompiler.PreludeParts, Error>>
 
     init(name: String, ordinal: Int, text: String) {
         self.name = name
@@ -172,16 +182,10 @@ final class PreludeSection {
         self.text = text
         declared = LoomPreludeNames.declared(in: text)
         words = Lazy { LoomPreludeNames.words(in: text) }
+        parsed = Lazy { Result { try LoomCompiler.PreludeParts.parse(text, ordinal: ordinal) } }
     }
 
-    func parts() throws -> LoomCompiler.PreludeParts {
-        lock.lock()
-        defer { lock.unlock() }
-        if let parsed { return try parsed.get() }
-        let result = Result { try LoomCompiler.PreludeParts.parse(text, ordinal: ordinal) }
-        parsed = result
-        return try result.get()
-    }
+    func parts() throws -> LoomCompiler.PreludeParts { try parsed.value.get() }
 }
 
 final class PreludeSectionCache {

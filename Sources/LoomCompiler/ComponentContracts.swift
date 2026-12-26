@@ -3,6 +3,7 @@ import LoomCore
 
 public enum LoomComponentContracts {
     public static let maximumBuiltInUses = 2
+    public static let probeSteps = 1_000
 
     public static func implementation(_ source: String, contract definition: String, base: String) throws -> String {
         var original = Lexer(definition)
@@ -58,11 +59,12 @@ public enum LoomComponentContracts {
         return (probe, sampleState)
     }
 
-    public static func check(_ contract: LoomComponentContract, prelude: LoomCompiler.PreparedPrelude) throws {
+    public static func check(_ contract: LoomComponentContract, prelude: LoomCompiler.PreparedPrelude, spent: (Int) -> Void = { _ in }) throws {
         let (probe, sampleState) = try probe(contract)
+        spent(probeSteps)
         let document: Document
         do {
-            document = try LoomCompiler.compile(probe, prelude: prelude, libraries: LoomLibraries(), trust: .user)
+            document = try LoomCompiler.compile(probe, prelude: prelude, libraries: LoomLibraries(), trust: .user, usedFamilies: { _ in }, spent: spent)
         } catch {
             throw failure("\(contract.name) doesn't compile with the contract's sample props: \(error)")
         }
@@ -88,27 +90,14 @@ public enum LoomComponentContracts {
         var depth = 0
         var open: Int?
         for (index, token) in tokens.enumerated() {
-            switch token.kind {
-            case .symbol("("), .symbol("["):
-                if open == nil { depth += 1 }
-            case .symbol(")"), .symbol("]"):
-                if open == nil {
-                    guard depth > 0 else { return nil }
-                    depth -= 1
-                }
-            case .symbol("{"):
-                if open == nil, depth == 0 {
-                    open = index
-                    depth = 1
-                } else {
-                    depth += 1
-                }
-            case .symbol("}"):
+            guard case let .symbol(mark) = token.kind, open == nil || mark == "{" || mark == "}" else { continue }
+            if ["(", "[", "{"].contains(mark) {
+                if mark == "{", open == nil, depth == 0 { open = index }
+                depth += 1
+            } else if [")", "]", "}"].contains(mark) {
                 guard depth > 0 else { return nil }
                 depth -= 1
                 if let open, depth == 0 { return (open, index) }
-            default:
-                break
             }
         }
         return nil
@@ -152,81 +141,79 @@ public struct LoomSkinComposition: Equatable {
     public var implementations: [String: String]
     public var probes = 0
     public var preludeParses = 0
+    public var bytes = 0
+    public var steps = 0
+    public var refusal: String?
+}
+
+private struct ComposedPrelude {
+    var text: LoomPreludeComposition
+    var prepared: LoomCompiler.PreparedPrelude?
+
+    func appending(_ source: String, declaring name: String, check: ((LoomCompiler.PreparedPrelude) throws -> Void)? = nil) throws -> ComposedPrelude {
+        let ready = try (prepared ?? (check == nil ? nil : LoomCompiler.PreparedPrelude(text.text)))?.appending(source)
+        if let check, let ready { try check(ready) }
+        return ComposedPrelude(text: text.appending(source, declaring: name), prepared: ready)
+    }
 }
 
 public enum LoomSkinComposer {
     public static func compose(prelude base: String, protectedPrelude protectedBase: String, contracts: [String: LoomComponentContract],
                                definition: (String) -> String?, layers: [LoomSkinLayer], checksOfficialLayers: Bool = true,
-                               legacy: (String, String) throws -> String) -> LoomSkinComposition {
-        var text = LoomPreludeComposition(base)
-        var protectedText = LoomPreludeComposition(protectedBase)
-        var protectedChanged = false
-        var prepared: LoomCompiler.PreparedPrelude?
-        var protectedPrepared: LoomCompiler.PreparedPrelude?
+                               refusing: (_ bytes: Int, _ steps: Int, _ name: String) -> String? = { _, _, _ in nil }, legacy: (String, String) throws -> String) -> LoomSkinComposition {
+        var open = ComposedPrelude(text: LoomPreludeComposition(base)), protected = ComposedPrelude(text: LoomPreludeComposition(protectedBase))
         var current = [String: String]()
-        var failures = [String: String]()
-        var implementations = [String: String]()
-        var probes = 0
-        var preludeParses = 0
-        func parsed(_ ready: LoomCompiler.PreparedPrelude?, _ text: LoomPreludeComposition) throws -> LoomCompiler.PreparedPrelude {
-            if let ready { return ready }
-            preludeParses += 1
-            return try LoomCompiler.PreparedPrelude(text.text)
-        }
-        for (position, layer) in layers.enumerated() {
+        var result = LoomSkinComposition(prelude: "", failures: [:], implementations: [:])
+        compose: for (position, layer) in layers.enumerated() {
             let prefix = position == layers.count - 1 ? "component." : "component." + layer.id + "."
-            let checks = checksOfficialLayers || !layer.official
-            for name in layer.components.keys.sorted() {
-                guard let source = layer.components[name] else { continue }
+            for (name, source) in layer.components.sorted(by: { $0.key < $1.key }) {
                 do {
                     guard let original = definition(name) else {
                         throw LoomComponentContracts.failure("Unknown component \(name). Read the contracts with loom docs skins.")
                     }
-                    guard let contract = contracts[name] else {
-                        let replacement = try legacy(name, source)
-                        if let ready = prepared { prepared = try ready.appending(replacement) }
-                        text = text.appending(replacement, declaring: name)
+                    let contract = contracts[name]
+                    if let contract {
+                        guard let version = layer.versions[name] else {
+                            throw LoomComponentContracts.failure("Name the contract version of \(name) in manifest.contracts (the app has \(contract.version))")
+                        }
+                        guard version == contract.version else {
+                            throw LoomComponentContracts.failure("\(name) implements contract version \(version), the app has \(contract.version)")
+                        }
+                        guard !contract.protected || layer.official else {
+                            throw LoomComponentContracts.failure("\(name) frames protected screens, so only official skins implement it")
+                        }
+                    }
+                    let resolved = try contract == nil ? legacy(name, source) : LoomComponentContracts.implementation(source, contract: original, base: current[name] ?? original)
+                    result.bytes += resolved.utf8.count
+                    result.refusal = refusing(result.bytes, result.steps, name)
+                    if result.refusal != nil { break compose }
+                    guard let contract else {
+                        open = try open.appending(resolved, declaring: name)
                         continue
                     }
-                    guard let version = layer.versions[name] else {
-                        throw LoomComponentContracts.failure("Name the contract version of \(name) in manifest.contracts (the app has \(contract.version))")
+                    func check(_ prelude: LoomCompiler.PreparedPrelude) throws {
+                        result.probes += 1
+                        try LoomComponentContracts.check(contract, prelude: prelude) { result.steps += $0 }
                     }
-                    guard version == contract.version else {
-                        throw LoomComponentContracts.failure("\(name) implements contract version \(version), the app has \(contract.version)")
-                    }
-                    guard !contract.protected || layer.official else {
-                        throw LoomComponentContracts.failure("\(name) frames protected screens, so only official skins implement it")
-                    }
-                    let resolved = try LoomComponentContracts.implementation(source, contract: original, base: current[name] ?? original)
-                    if checks {
-                        let candidate = try parsed(prepared, text).appending(resolved)
-                        probes += 1
-                        try LoomComponentContracts.check(contract, prelude: candidate)
-                        if contract.protected {
-                            let protectedCandidate = try parsed(protectedPrepared, protectedText).appending(resolved)
-                            probes += 1
-                            try LoomComponentContracts.check(contract, prelude: protectedCandidate)
-                            protectedPrepared = protectedCandidate
-                        }
-                        prepared = candidate
-                    } else {
-                        let candidate = try prepared?.appending(resolved)
-                        if contract.protected, let ready = protectedPrepared { protectedPrepared = try ready.appending(resolved) }
-                        prepared = candidate
-                    }
-                    text = text.appending(resolved, declaring: name)
+                    let probe = checksOfficialLayers || !layer.official ? check : nil
+                    if probe != nil { result.preludeParses += (open.prepared == nil ? 1 : 0) + (contract.protected && protected.prepared == nil ? 1 : 0) }
+                    let next = try open.appending(resolved, declaring: name, check: probe)
                     if contract.protected {
-                        protectedText = protectedText.appending(resolved, declaring: name)
-                        protectedChanged = true
+                        protected = try protected.appending(resolved, declaring: name, check: probe)
+                        result.protectedPrelude = ""
                     }
+                    open = next
                     current[name] = resolved
-                    implementations[name] = layer.id
+                    result.implementations[name] = layer.id
                 } catch {
-                    failures[prefix + name] = String(describing: error)
+                    result.failures[prefix + name] = String(describing: error)
                 }
+                result.refusal = refusing(result.bytes, result.steps, name)
+                if result.refusal != nil { break compose }
             }
         }
-        return LoomSkinComposition(prelude: text.text, protectedPrelude: protectedChanged ? protectedText.text : nil, failures: failures, implementations: implementations,
-                                   probes: probes, preludeParses: preludeParses)
+        result.prelude = open.text.text
+        if result.protectedPrelude != nil { result.protectedPrelude = protected.text.text }
+        return result
     }
 }

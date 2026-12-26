@@ -90,6 +90,21 @@ final class ComponentContractTests: XCTestCase {
         XCTAssertNotNil(thrice.failures["component.Pill"])
     }
 
+    func testACompositionStopsAtTheFirstRefusalOfItsBudget() {
+        let layers = [layer("base", "ZStack { BuiltIn() }"), layer("child", "VStack { BuiltIn() }")]
+        func composed(_ refusing: (Int, Int, String) -> String?) -> LoomSkinComposition {
+            LoomSkinComposer.compose(prelude: pill, protectedPrelude: pill, contracts: ["Pill": contract()], definition: { _ in self.pill }, layers: layers,
+                                     refusing: refusing, legacy: { _, _ in "" })
+        }
+        let all = composed { _, _, _ in nil }
+        XCTAssertGreaterThan(all.steps, 2 * LoomComponentContracts.probeSteps)
+        XCTAssertGreaterThan(all.bytes, 2 * pill.utf8.count)
+        XCTAssertEqual(composed { bytes, _, name in bytes >= all.bytes ? name : nil }.probes, 1, "text over the budget is never probed")
+        let slow = composed { _, steps, name in steps > 0 ? name : nil }
+        XCTAssertEqual(slow.refusal, "Pill")
+        XCTAssertEqual(slow.probes, 1)
+    }
+
     func testProtectedContractsTakeOnlyOfficialLayersAndReachTheProtectedPrelude() {
         let body = #"Button { Text(title).font(size: 14, weight: "bold") }.onTap { emit("pick", title) }.id("pill").accessibility(title, role: "button")"#
         let community = compose([layer("user", body)], protected: true)

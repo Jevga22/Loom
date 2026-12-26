@@ -122,8 +122,8 @@ A skin is UTF-8 JSON (`.tgskin`), checked in as a folder (`manifest.json`, `them
 
 - `version` is a semantic version of the design; format 1's integer `N` reads as `N.0.0`. `platform` must match the app.
 - The build and Loom ranges are inclusive; a package outside them is refused whole with a reason.
-- Limits for an imported package: 2 MiB, 128 KiB per source, 160 components (and 160 contract versions), 32 screens, 32 assets, 512 KiB of component text added to the prelude. Official layers may implement up to 2048 components. The resolved prelude stays under 3 MiB.
-  Every imported component is probed, about 1.2 ms each in Release: 128 of the largest desktop components compile in 0.24 s (0.09 s without them) and raise the compiler's peak memory by about 32 MB, so the count stays far inside the 6 s request watchdog; the 512 KiB text limit bounds the rest.
+- Limits: 2 MiB per package, 128 KiB per source, 2,048 components and contract versions, 32 screens, 32 assets. The resolved prelude stays under 3 MiB.
+  Every imported component is probed. The host gives `LoomSkinComposer.compose` a `refusing` closure with the text and the compile steps used so far; when it returns a reason, composing stops before the next probe and the package is refused.
 
 ## Inheritance
 
