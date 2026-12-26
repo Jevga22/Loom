@@ -103,7 +103,7 @@ pub(super) fn paint_effect(shader: EffectShader, vertex: &'static str, fragment:
 }
 
 fn draw(shader: EffectShader, fragment: &'static str, area: Bounds<ScaledPixels>, params: Vec<f32>, extra: impl IntoIterator<Item = EffectBinding>, window: &mut Window) {
-    let mut bindings = vec![EffectBinding::Frame, EffectBinding::Uniform(params.into())];
+    let mut bindings = vec![EffectBinding::FramePixel, EffectBinding::Uniform(params.into())];
     bindings.extend(extra);
     paint_effect(shader, "blend_vert", fragment, area, bindings, window);
 }
