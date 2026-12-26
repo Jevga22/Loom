@@ -237,6 +237,20 @@ fn scripts_return_values_and_errors() {
 }
 
 #[test]
+fn a_page_tells_when_an_element_fills_the_screen() {
+    let mut engine = Engine::start(json!({}));
+    engine.load("app://site/second");
+    engine.send(json!({"do": "focus", "value": true}));
+    for leaves in [json!({"do": "key", "key": "escape", "down": true}), json!({"do": "load", "url": "app://site/first"})] {
+        engine.call("while (document.fullscreenElement) await new Promise(requestAnimationFrame); await document.body.requestFullscreen()", json!({}), false);
+        engine.send(leaves);
+        engine.wait(|event| event["event"] == "fullscreen" && event["value"] == false);
+    }
+    let told: Vec<bool> = engine.seen.iter().filter(|event| event["event"] == "fullscreen").map(|event| event["value"] == true).collect();
+    assert_eq!(told, [true, false, true, false]);
+}
+
+#[test]
 fn dialogs_and_windows_are_asked_for() {
     let mut engine = Engine::start(json!({}));
     engine.load("app://site/second");

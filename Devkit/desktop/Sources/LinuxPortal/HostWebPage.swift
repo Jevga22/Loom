@@ -1,5 +1,6 @@
 import CLoomHost
 import Foundation
+import HostInput
 import PlatformLinux
 import PlatformServices
 
@@ -43,6 +44,7 @@ public protocol HostWebPane: PlatformHost {
     var page: HostWebPage? { get set }
     func offer(_ options: [HostWebOption], over area: CGRect, chosen: @escaping (Int?) -> Void)
     func withdrawOptions()
+    func pageOffersKey(_ name: String, modifiers: UInt32) -> Bool
 }
 
 private final class HostWebHistoryItem: PlatformWebHistoryItem {
@@ -72,6 +74,8 @@ public final class HostWebPage: LinuxWebPage {
     private var place: Place?
     private var scale = 1.0
     private var heldButton: UInt32?
+    private var fillsScreen = false
+    private lazy var keys = HostPageKeys { [weak self] in self?.pane?.pageOffersKey($0, modifiers: $1) ?? false }
 
     init(_ options: [String: Any], pane: HostWebPane?, client: LinuxWebPageClient) {
         (self.pane, self.client) = (pane, client)
@@ -117,6 +121,8 @@ public final class HostWebPage: LinuxWebPage {
         case "options": offer(values)
         case "copied": loom_host_copy(values["text"] as? String ?? "")
         case "answer": answer(values)
+        case "fullscreen": fillsScreen = values["value"] as? Bool ?? false
+        case "message" where keys.hears(values["body"] as? String ?? ""): break
         case "crashed": end()
         default:
             if event == "history" { change(history: values) }
@@ -184,7 +190,8 @@ public final class HostWebPage: LinuxWebPage {
     }
 
     func key(_ name: String, text: String, flags: UInt32) {
-        let isDown = flags & 16 != 0
+        let isDown = flags & 16 != 0, command: UInt32 = flags & 2 != 0 ? 16 : 0
+        if isDown, !fillsScreen, composed.isEmpty, keys.takes(name, modifiers: flags & ~16 | command) { return }
         if isDown, text.isEmpty, name.count == 1, flags & 14 == 0 { return }
         if isDown, !text.isEmpty, !composed.isEmpty { compose("") }
         if flags & 15 == 2, ["c", "v", "x"].contains(name) {
@@ -196,7 +203,7 @@ public final class HostWebPage: LinuxWebPage {
     }
 
     func end() {
-        (field, composed) = (nil, "")
+        (field, composed, fillsScreen) = (nil, "", false)
         pane?.withdrawOptions()
         failAnswers()
         client?.receive(.crashed)

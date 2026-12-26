@@ -64,6 +64,34 @@ final class PresentedWindowsTests: XCTestCase {
         draw(host)
     }
 
+    #if (os(Linux) || os(Windows)) && LOOM_PLATFORM_SERVICES
+    func testAPageOffersItsKeysToTheWindowItIsIn() throws {
+        let window = Window(size: CGSize(width: 100, height: 40)), pane = WebPane()
+        pane.frame = window.root.bounds
+        window.root.addSubview(pane)
+        var heard: [String] = [], taken = true
+        for (name, window) in [("main", main), ("beside", window)] {
+            for (key, modifiers) in [(UInt16(53), nil), (5, .command)] as [(UInt16, LoomModifierFlags?)] {
+                window.router.setKey(key, with: self, priority: .modal, modifiers: modifiers) { event in
+                    heard.append("\(name) \(event.keyCode) \(event.isARepeat)")
+                    return taken ? .invoked : .rejected
+                }
+            }
+        }
+        window.makeKeyAndOrderFront(nil)
+        draw(try XCTUnwrap(presenter.host(of: window)))
+        window.makeFirstResponder(pane)
+        XCTAssertTrue(pane.pageOffersKey("escape", modifiers: 32))
+        XCTAssertTrue(pane.pageOffersKey("g", modifiers: 18))
+        XCTAssertFalse(pane.pageOffersKey("f", modifiers: 18))
+        taken = false
+        XCTAssertFalse(pane.pageOffersKey("escape", modifiers: 0))
+        XCTAssertEqual(heard, ["beside 53 true", "beside 5 false", "beside 53 false"])
+        XCTAssertTrue(window.focusTarget === pane)
+        XCTAssertTrue(Desktop.window === Desktop.main)
+    }
+    #endif
+
     func testAWindowOfTheAppOpensBesideTheMainOne() throws {
         var added = 0
         let window = try window { added += 1 }

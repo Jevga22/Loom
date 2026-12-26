@@ -709,6 +709,7 @@ typedef struct { int32_t x, y, width, height; } LoomWebArea;
 uint64_t loom_window_handle(uint32_t id);
 bool loom_web_available(void);
 void loom_web_observe(bool (*_Nonnull allows)(uint32_t id, uint64_t navigation, int32_t kind, uint32_t flags, const char *_Nonnull url),
+                      bool (*_Nonnull takes)(uint32_t id, uint32_t key, uint32_t modifiers),
                       void (*_Nonnull receive)(uint32_t id, uint32_t kind, uint64_t number, int32_t value, const char *_Nonnull first, const char *_Nonnull second));
 bool loom_web_open(uint32_t id, const char *_Nonnull folder, const char *_Nonnull profile, const char *_Nonnull schemes, bool is_private, bool inspectable, bool transparent);
 void loom_web_add_script(uint32_t id, const char *_Nonnull source);

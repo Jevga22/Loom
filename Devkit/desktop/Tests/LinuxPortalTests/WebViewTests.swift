@@ -14,6 +14,9 @@ final class WebViewTests: XCTestCase {
         "frame": "<title>Frame</title><iframe src=one></iframe>",
         "box": "<title>Box</title><script>webkit.messageHandlers.app.postMessage({event: 'boxed'})</script>",
         "ask": "<title>Ask</title><script>webkit.messageHandlers.app.postMessage({event: String(confirm('Sure?')) + typeof prompt('Name')})</script>",
+        "keys": "<title>Keys</title><body style='height: 3000px'><input id=first><script>let kept = 0, keys = []; for (const kind of ['keydown', 'wheel']) addEventListener(kind, e => { keys.push((e.ctrlKey ? 'Ctrl+' : '') + (e.keyCode || kind)); if (e.keyCode == kept) e.preventDefault() })</script>",
+        "framed": "<title>Framed</title><iframe src=keys></iframe>",
+        "nested": "<title>Nested</title><iframe src=framed></iframe>",
     ]
 
     override class func tearDown() {
@@ -84,6 +87,135 @@ final class WebViewTests: XCTestCase {
 
         func click(_ x: Double, _ y: Double) {
             for kind: UInt32 in 0...2 { page?.mouse(kind, at: CGPoint(x: x, y: y), button: 0, clicks: 1, modifiers: 0) }
+        }
+    }
+
+    private final class Pane: HostWebPane {
+        weak var page: HostWebPage?
+        var log: [String] = []
+        var takesKey: (String) -> Bool = { _ in false }
+        var frame = CGRect.zero, isHidden = false, alphaValue: CGFloat = 1
+        var bounds: CGRect { frame }
+        var exposedBounds: CGRect { frame }
+        let isConcealed = false, isFlipped = true, hostWindow: PlatformWindow? = nil, parentHost: PlatformHost? = nil, subhosts: [PlatformHost] = []
+        func pageOffersKey(_ name: String, modifiers: UInt32) -> Bool { log.append("\(name) \(modifiers)"); return takesKey(name) }
+        func offer(_ options: [HostWebOption], over area: CGRect, chosen: @escaping (Int?) -> Void) {}
+        func withdrawOptions() {}
+        func isWithin(_ ancestor: PlatformHost) -> Bool { false }
+        func point(_ point: CGPoint, toHost target: PlatformHost?) -> CGPoint { point }
+        func point(_ point: CGPoint, fromHost source: PlatformHost?) -> CGPoint { point }
+        func rect(_ rect: CGRect, toHost target: PlatformHost?) -> CGRect { rect }
+        func rect(_ rect: CGRect, fromHost source: PlatformHost?) -> CGRect { rect }
+        func attachSlot(_ slot: PlatformHost, below sibling: PlatformHost?) {}
+        func removeFromSuperview() {}
+        func deliver(_ event: PlatformInputEvent) {}
+        func observeLayout(_ changed: @escaping () -> Void) -> PlatformObservation { PlatformBlockObservation {} }
+    }
+
+    private struct Typing {
+        let pane: Pane
+        let browser: Browser
+
+        func heard() -> String { browser.ask("return keys.splice(0).join(' ')") as? String ?? "" }
+
+        func press(_ keys: String..., flags: UInt32 = 0) {
+            for key in keys {
+                for down: UInt32 in [16, 0] { browser.page?.key(key, text: flags == 0 && key.count == 1 ? key : "", flags: flags | down) }
+            }
+            WebViewTests.turn(for: 0.5)
+        }
+    }
+
+    private func typing(in name: String = "keys", _ body: (Typing) throws -> Void) throws {
+        let pane = Pane()
+        HostWebViews.makePane = { pane }
+        defer { HostWebViews.makePane = { nil } }
+        let browser = try Browser()
+        defer { browser.view.close() }
+        browser.page?.send("size", ["width": 400, "height": 300, "scale": 1])
+        browser.load(name)
+        browser.wait()
+        browser.page?.focus(step: 1)
+        browser.wait { browser.ask("let page = document; while (page.activeElement.contentDocument) page = page.activeElement.contentDocument; return page.activeElement.id") as? String == "first" }
+        _ = browser.ask("if (typeof keys === 'object') keys.length = 0")
+        try body(Typing(pane: pane, browser: browser))
+    }
+
+    func testEscapeAsksTheAppBeforeThePage() throws {
+        try typing { typing in
+            typing.press("escape")
+            XCTAssertEqual(typing.pane.log, ["escape 0"])
+            XCTAssertEqual(typing.heard(), "27")
+            typing.pane.takesKey = { $0 == "escape" }
+            typing.press("escape")
+            typing.press("escape", flags: 32)
+            XCTAssertEqual(typing.pane.log, ["escape 0", "escape 0", "escape 32"])
+            XCTAssertEqual(typing.heard(), "")
+            typing.browser.page?.compose("´")
+            typing.press("escape")
+            XCTAssertEqual(typing.pane.log.count, 3)
+            typing.browser.page?.compose("")
+            typing.pane.takesKey = { _ in typing.browser.view.close(); return true }
+            typing.press("escape")
+            XCTAssertEqual(typing.pane.log.count, 4)
+            XCTAssertNil(HostWebEngine.shared.latest)
+        }
+    }
+
+    func testEscapeLeavesTheFullScreenOfThePageFirst() throws {
+        try typing { typing in
+            typing.browser.view.run("document.body.requestFullscreen()", completion: nil)
+            typing.browser.wait { typing.browser.ask("return document.fullscreenElement != null") as? Bool == true }
+            typing.pane.takesKey = { _ in true }
+            typing.press("escape")
+            XCTAssertEqual(typing.pane.log, [])
+            typing.browser.wait { typing.browser.ask("return document.fullscreenElement == null") as? Bool == true }
+            typing.press("escape")
+            XCTAssertEqual(typing.pane.log, ["escape 0"])
+        }
+    }
+
+    func testAShortcutGoesToTheAppUnlessThePageKeepsIt() throws {
+        try typing { typing in
+            typing.press("f", flags: 2)
+            typing.press("g", flags: 2 | 1 | 32)
+            XCTAssertEqual(typing.pane.log, ["f 18", "g 51"])
+            XCTAssertEqual(typing.heard(), "Ctrl+70 Ctrl+71")
+            _ = typing.browser.ask("kept = 70")
+            typing.press("f", flags: 2)
+            XCTAssertEqual(typing.pane.log.count, 2)
+            XCTAssertEqual(typing.heard(), "Ctrl+70")
+        }
+    }
+
+    func testTheKeysOfAPageInAFrameReachTheAppToo() throws {
+        for name in ["framed", "nested"] {
+            try typing(in: name) { typing in
+                typing.press("escape")
+                typing.press("f", flags: 2)
+                XCTAssertEqual(typing.pane.log, ["escape 0", "f 18"], name)
+            }
+        }
+    }
+
+    func testThePageKeepsTypingEditingAndMovingKeys() throws {
+        try typing { typing in
+            typing.pane.takesKey = { _ in true }
+            typing.press("a", "b", "i", "u", "y", "z", flags: 2)
+            typing.press("q", flags: 2 | 4)
+            typing.press("f", "left", "enter", "delete")
+            XCTAssertEqual(typing.pane.log, [])
+            XCTAssertEqual(typing.heard(), "Ctrl+65 Ctrl+66 Ctrl+73 Ctrl+85 Ctrl+89 Ctrl+90 Ctrl+81 70 37 13 46")
+        }
+    }
+
+    func testCtrlAndTheWheelLeaveTheSizeOfThePage() throws {
+        try typing { typing in
+            let size = typing.browser.ask("return [devicePixelRatio, innerWidth].join()") as? String
+            for _ in 0 ..< 3 { typing.browser.page?.scroll(at: CGPoint(x: 100, y: 100), dx: 0, dy: 120, modifiers: 18) }
+            WebViewTests.turn(for: 0.5)
+            XCTAssertTrue(typing.heard().contains("Ctrl+wheel"))
+            XCTAssertEqual(typing.browser.ask("return [devicePixelRatio, innerWidth].join()") as? String, size)
         }
     }
 

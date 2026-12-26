@@ -409,7 +409,7 @@ fn alt_gr(m: Modifiers) -> bool {
     cfg!(not(target_os = "macos")) && m.control && m.alt
 }
 
-fn mask(m: Modifiers) -> u32 {
+pub(super) fn mask(m: Modifiers) -> u32 {
     u32::from(m.shift) | u32::from(m.control) << 1 | u32::from(m.alt) << 2 | u32::from(m.platform) << 3 | u32::from(secondary(m)) << 4
 }
 

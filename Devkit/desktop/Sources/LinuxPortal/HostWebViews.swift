@@ -1,5 +1,6 @@
 import CLoomHost
 import Foundation
+import HostInput
 import PlatformLinux
 import PlatformServices
 
@@ -35,7 +36,8 @@ public final class HostWebViews: LinuxWebHost {
         return [
             "folder": folder, "store": store, "message": setup.messageName, "schemes": setup.loaders.keys.map { $0.lowercased() }.sorted(),
             "inspectable": setup.isInspectable, "transparent": setup.isTransparent,
-            "scripts": setup.scripts.map { ["source": $0.source, "end": $0.time == .documentEnd, "main": $0.mainFrameOnly] },
+            "scripts": [["source": HostPageKeys.script(channel: "window.webkit.messageHandlers[\"\(setup.messageName)\"]"), "end": false, "main": false]]
+                + setup.scripts.map { ["source": $0.source, "end": $0.time == .documentEnd, "main": $0.mainFrameOnly] },
         ]
     }
 

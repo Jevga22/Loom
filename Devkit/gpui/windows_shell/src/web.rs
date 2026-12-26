@@ -85,6 +85,7 @@ pub enum Event {
 
 pub trait Client {
     fn allows(&self, navigation: Navigation) -> bool;
+    fn takes(&self, key: u32, repeats: bool) -> bool;
     fn receive(&self, event: Event);
 }
 
@@ -262,6 +263,18 @@ impl Page {
                 if focused { controller.add_GotFocus(&changed, &mut token)? } else { controller.add_LostFocus(&changed, &mut token)? }
             }
             let page = Rc::downgrade(self);
+            let pressed = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let args = args.ok_or(E_INVALIDARG)?;
+                let (mut kind, mut key, mut status) = (COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, 0, COREWEBVIEW2_PHYSICAL_KEY_STATUS::default());
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut key)?;
+                args.PhysicalKeyStatus(&mut status)?;
+                let Some(page) = live(&page).filter(|_| kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) else { return Ok(()) };
+                let fills_screen = page.web().is_some_and(|web| flag(|fills| web.ContainsFullScreenElement(fills)));
+                if !fills_screen && page.client.takes(key, status.WasKeyDown.as_bool()) { args.SetHandled(true) } else { Ok(()) }
+            }));
+            controller.add_AcceleratorKeyPressed(&pressed, &mut token)?;
+            let page = Rc::downgrade(self);
             let leaving = MoveFocusRequestedEventHandler::create(Box::new(move |_, args| {
                 let args = args.ok_or(E_INVALIDARG)?;
                 let mut reason = COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
@@ -280,6 +293,7 @@ impl Page {
             settings.SetAreDevToolsEnabled(self.options.inspectable)?;
             settings.SetAreDefaultScriptDialogsEnabled(false)?;
             settings.SetIsStatusBarEnabled(false)?;
+            settings.SetIsZoomControlEnabled(false)?;
             settings.SetIsBuiltInErrorPageEnabled(false)?;
             settings.SetAreHostObjectsAllowed(false)?;
             settings.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(self.options.inspectable)?;

@@ -410,7 +410,15 @@ impl Page {
             }
         });
         view.connect_show_notification(|_, _| true);
-        view.connect_enter_fullscreen(|_| true);
+        let fills = |value: bool| {
+            let with = with.clone();
+            move |_: &WebView| {
+                with(&|page| page.tell("fullscreen", json!({"value": value})));
+                true
+            }
+        };
+        view.connect_enter_fullscreen(fills(true));
+        view.connect_leave_fullscreen(fills(false));
         view.connect_authenticate(|_, request| {
             request.cancel();
             true

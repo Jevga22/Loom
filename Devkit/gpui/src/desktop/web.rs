@@ -1,3 +1,5 @@
+use super::window::mask;
+use gpui::Modifiers;
 use loom_win32_shell::web::{Area, Client, Event, Navigation, Options, Page, Reply, Response, available};
 use safer_ffi::prelude::*;
 use std::{
@@ -5,6 +7,7 @@ use std::{
     collections::HashMap,
     rc::Rc,
 };
+use winsafe::{GetKeyState, co};
 
 const COMMITTED: u32 = 0;
 const COMPLETED: u32 = 1;
@@ -29,6 +32,7 @@ const BODY: u32 = 4;
 const FRAME: u32 = 8;
 
 type Allows = extern "C" fn(u32, u64, i32, u32, char_p::Raw) -> bool;
+type Takes = extern "C" fn(u32, u32, u32) -> bool;
 type Receive = extern "C" fn(u32, u32, u64, i32, char_p::Raw, char_p::Raw);
 
 enum Waiting {
@@ -38,7 +42,7 @@ enum Waiting {
 }
 
 thread_local! {
-    static HOOKS: Cell<Option<(Allows, Receive)>> = const { Cell::new(None) };
+    static HOOKS: Cell<Option<(Allows, Takes, Receive)>> = const { Cell::new(None) };
     static PAGES: RefCell<HashMap<u32, Rc<Page>>> = RefCell::default();
     static WAITING: RefCell<HashMap<(u32, u64), Waiting>> = RefCell::default();
     static TICKET: Cell<u64> = const { Cell::new(0) };
@@ -52,7 +56,7 @@ fn text(value: String) -> char_p::Box {
 }
 
 fn send(id: u32, kind: u32, number: u64, value: i32, first: String, second: String) {
-    if let Some((_, receive)) = HOOKS.get() {
+    if let Some((_, _, receive)) = HOOKS.get() {
         let (first, second) = (text(first), text(second));
         receive(id, kind, number, value, first.as_ref().into(), second.as_ref().into());
     }
@@ -71,11 +75,17 @@ impl Bridge {
 
 impl Client for Bridge {
     fn allows(&self, navigation: Navigation) -> bool {
-        let Some((allows, _)) = HOOKS.get() else { return false };
+        let Some((allows, _, _)) = HOOKS.get() else { return false };
         let flags = [(navigation.user, USER), (navigation.redirect, REDIRECT), (navigation.body, BODY), (navigation.frame, FRAME)];
         let flags = flags.iter().filter(|(set, _)| *set).map(|(_, flag)| flag).sum();
         let url = text(navigation.url);
         allows(self.0, navigation.id, navigation.kind, flags, url.as_ref().into())
+    }
+
+    fn takes(&self, key: u32, repeats: bool) -> bool {
+        let Some((_, takes, _)) = HOOKS.get() else { return false };
+        let [control, alt, shift] = [co::VK::CONTROL, co::VK::MENU, co::VK::SHIFT].map(|key| GetKeyState(key).0);
+        takes(self.0, key, mask(Modifiers { control, alt, shift, ..Default::default() }) | u32::from(repeats) << 5)
     }
 
     fn receive(&self, event: Event) {
@@ -139,9 +149,10 @@ pub fn loom_web_available() -> bool {
 #[ffi_export]
 pub fn loom_web_observe(
     allows: extern "C" fn(u32, u64, i32, u32, char_p::Raw) -> bool,
+    takes: extern "C" fn(u32, u32, u32) -> bool,
     receive: extern "C" fn(u32, u32, u64, i32, char_p::Raw, char_p::Raw),
 ) {
-    HOOKS.set(Some((allows, receive)));
+    HOOKS.set(Some((allows, takes, receive)));
 }
 
 #[ffi_export]
@@ -274,6 +285,9 @@ pub fn loom_web_clear_cache(folder: char_p::Ref<'_>) {
     struct Silent;
     impl Client for Silent {
         fn allows(&self, _: Navigation) -> bool {
+            false
+        }
+        fn takes(&self, _: u32, _: bool) -> bool {
             false
         }
         fn receive(&self, _: Event) {}
