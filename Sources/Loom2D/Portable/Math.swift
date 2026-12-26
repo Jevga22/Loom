@@ -70,7 +70,7 @@ public struct P2AABB: Equatable, BoundingBox {
 typealias P2Softness = ContactSoftness
 typealias P2PairMap = PairMap
 
-struct P2Buffer<T> {
+struct P2Buffer<T>: WorldBuffer {
     private(set) var base: UnsafeMutablePointer<T>
     private(set) var count: Int = 0
     private(set) var capacity: Int

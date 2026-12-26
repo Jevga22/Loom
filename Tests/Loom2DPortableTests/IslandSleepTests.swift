@@ -108,4 +108,24 @@ final class IslandSleepTests: XCTestCase {
         XCTAssertEqual(world.solvedContacts.count, 1)
         XCTAssertTrue(resting.allSatisfy { world.islandParent[$0] == -7 && !world.isAwake($0) })
     }
+
+    func testASlowMotorKeepsItsBodyAwake() {
+        for type in [P2JointType.revolute, .wheel, .prismatic] {
+            let world = P2World()
+            world.gravity = .zero
+            let frame = world.createBody(P2BodyDef(type: .static))
+            let driven = box(world, 0, 0)
+            var definition = P2JointDef(type: type, bodyA: frame, bodyB: driven)
+            definition.enableMotor = true
+            definition.motorSpeed = 0.02
+            definition.maxMotorTorque = 100
+            let joint = world.createJoint(definition)
+            for _ in 0..<300 { world.step(1 / 60) }
+            XCTAssertEqual(type == .prismatic ? world.position(driven).x : world.angle(driven), 0.1, accuracy: 0.002, "\(type)")
+            XCTAssertTrue(world.isAwake(driven), "\(type)")
+            world.setMotorSpeed(joint, 0)
+            for _ in 0..<60 { world.step(1 / 60) }
+            XCTAssertFalse(world.isAwake(driven), "\(type)")
+        }
+    }
 }

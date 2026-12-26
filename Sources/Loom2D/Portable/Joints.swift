@@ -71,6 +71,7 @@ struct P2Joint {
     var linearHertz: Float
     var angularHertz: Float
     var localAxisA: V2
+    var isDriven: Bool { enableMotor && maxMotorTorque > 0 && motorSpeed != 0 && (type == .revolute || type == .prismatic || type == .wheel) }
     var anchorA: V2 = .zero
     var anchorB: V2 = .zero
     var axisA: V2 = .zero

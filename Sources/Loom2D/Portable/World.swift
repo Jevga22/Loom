@@ -63,23 +63,20 @@ public struct P2RayHit: Equatable {
     public var fraction: Float
 }
 
-struct BodyFlags {
-    static let alive: UInt32 = 1
-    static let awake: UInt32 = 2
-    static let bullet: UInt32 = 4
-    static let fixedRotation: UInt32 = 8
-    static let fast: UInt32 = 16
-    static let sleepEnabled: UInt32 = 32
-    static let dynamic: UInt32 = 64
-    static let kinematic: UInt32 = 128
-}
-
-struct P2BodyState {
+struct P2BodyState: IslandState {
     var v: V2 = .zero
     var w: Float = 0
     var flags: UInt32 = 0
     var dp: V2 = .zero
     var dq: V2 = V2(1, 0)
+
+    var isMoving: Bool { lengthSquared(v) > 0 || w != 0 }
+
+    mutating func stop() {
+        flags &= ~BodyFlags.awake
+        v = .zero
+        w = 0
+    }
 
     var velocity: FW {
         get { FW(v.x, v.y, w, Float(bitPattern: flags)) }
@@ -88,7 +85,7 @@ struct P2BodyState {
     var delta: FW { FW(lowHalf: dp, highHalf: dq) }
 }
 
-struct P2BodySim {
+struct P2BodySim: IslandSim {
     var c: V2 = .zero
     var q: V2 = V2(1, 0)
     var c0: V2 = .zero
@@ -263,7 +260,6 @@ public final class P2World {
     var freeJoints = P2Buffer<Int32>(capacity: 4)
     var activeJoints = P2Buffer<Int32>(capacity: 16)
     var islandParent = BodyIslands()
-    var islandMin = P2Buffer<Float>(capacity: 64)
     var solvedContacts = P2Buffer<Int32>(capacity: 64)
     var beginEvents = [P2ContactEvent]()
     var endEvents = [P2ContactEvent]()
@@ -285,7 +281,7 @@ public final class P2World {
         states.free(); sims.free(); freeBodies.free(); shapes.free(); freeShapes.free()
         contacts.free(); moveBuffer.free(); queryResults.free()
         awake.free(); fast.free(); bundles.free(); bundlePoints.free(); collideResults.free(); staticContacts.free(); lastStaticContact.free(); finalizeResults.free(); sweepResults.free(); joints.free(); freeJoints.free(); activeJoints.free()
-        islandMin.free(); solvedContacts.free()
+        solvedContacts.free()
     }
 
     public var memoryReport: [(String, Int)] {
@@ -316,7 +312,6 @@ public final class P2World {
             ("joints", joints.bytes),
             ("activeJoints", activeJoints.bytes),
             ("islandParent", islandParent.bytes),
-            ("islandMin", islandMin.bytes),
             ("solvedContacts", solvedContacts.bytes),
             ("beginEvents", beginEvents.capacity * MemoryLayout<P2ContactEvent>.stride),
             ("endEvents", endEvents.capacity * MemoryLayout<P2ContactEvent>.stride),
@@ -564,9 +559,7 @@ public final class P2World {
     public func sleep(_ body: Int32) {
         guard isValid(body), sims[body].type != .static else { return }
         if states[body].flags & BodyFlags.awake != 0 { awakeBodyCount = max(0, awakeBodyCount - 1) }
-        states[body].flags &= ~BodyFlags.awake
-        states[body].v = .zero
-        states[body].w = 0
+        states[body].stop()
     }
 
     // MARK: shapes
@@ -807,12 +800,8 @@ public final class P2World {
         let t1 = now()
         collide(dt)
         let t2 = now()
-        awake.removeAll()
-        let bodyTotal = sims.count
-        let st = states
-        for i in 0..<bodyTotal where st[i].flags & (BodyFlags.awake | BodyFlags.alive) == (BodyFlags.awake | BodyFlags.alive) {
-            awake.append(Int32(i))
-        }
+        let states = states
+        awake.list(sims.count) { states[$0].flags & (BodyFlags.awake | BodyFlags.alive) == (BodyFlags.awake | BodyFlags.alive) }
         awakeBodyCount = awake.count
         guard awake.count > 0 else {
             if profiling { profile = P2Profile(pairs: Double(t1 - t0) / 1e6, collide: Double(t2 - t1) / 1e6, total: Double(t2 - t0) / 1e6) }
@@ -1397,100 +1386,30 @@ public final class P2World {
     }
 
     func sleepIslands(_ dt: Float) {
-        if !joinIslands(wakingAllowed: false) {
-            listEverything()
-            joinIslands(wakingAllowed: true)
+        var islands = BodyIslands()
+        swap(&islands, &islandParent)
+        defer { swap(&islands, &islandParent) }
+        if !join(&islands, wakingAllowed: false) {
+            let states = states, contacts = contacts, joints = joints
+            awake.list(sims.count) { states[$0].flags & BodyFlags.alive != 0 }
+            solvedContacts.list(contacts.count) { contacts[$0].flags & (ContactFlags.touching | ContactFlags.sensor) == ContactFlags.touching }
+            activeJoints.list(joints.count) { joints[$0].alive }
+            join(&islands, wakingAllowed: true)
         }
-        let st = states
-        let sm = sims
-        var parent = BodyIslands()
-        swap(&parent, &islandParent)
-        defer { swap(&parent, &islandParent) }
-        let timeToSleep = def.timeToSleep
-        let bodies = awake, least = islandMin
-        var awakeCount = 0
-        for k in 0..<bodies.count {
-            let i = Int(bodies[k])
-            let f = st[i].flags
-            if f & BodyFlags.kinematic != 0 {
-                if f & BodyFlags.awake != 0 {
-                    if sm[i].sleepTime >= timeToSleep { sleep(Int32(i)) } else { awakeCount += 1 }
-                }
-                continue
-            }
-            guard parent[Int32(i)] >= 0 else { continue }
-            let r = Int(parent.root(of: Int32(i)))
-            guard least[r] < .infinity else { continue }
-            if least[r] >= timeToSleep {
-                st[i].flags &= ~BodyFlags.awake
-                st[i].v = .zero
-                st[i].w = 0
-            } else {
-                if f & BodyFlags.awake == 0 {
-                    st[i].flags |= BodyFlags.awake
-                    sm[i].sleepTime = 0
-                }
-                awakeCount += 1
-            }
-        }
-        awakeBodyCount = awakeCount
+        awakeBodyCount = islands.sleep(awake, states, sims, after: def.timeToSleep, platform: sleep)
     }
 
     @discardableResult
-    private func joinIslands(wakingAllowed: Bool) -> Bool {
-        islandParent.resize(sims.count)
-        var parent = BodyIslands()
-        swap(&parent, &islandParent)
-        defer { swap(&parent, &islandParent) }
-        islandMin.resize(sims.count, Float.infinity)
-        let st = states
-        let sm = sims
-        let least = islandMin
-        let bodies = awake, solved = solvedContacts, active = activeJoints
-        for k in 0..<bodies.count {
-            let i = Int(bodies[k])
-            parent[Int32(i)] = st[i].flags & BodyFlags.dynamic != 0 ? Int32(i) : -1
-            least[i] = Float.infinity
+    private func join(_ islands: inout BodyIslands, wakingAllowed: Bool) -> Bool {
+        let states = states, sims = sims, contacts = contacts, joints = joints
+        return islands.join(awake, states, sims, contacts: solvedContacts, joints: activeJoints, wakingAllowed: wakingAllowed) {
+            (contacts[$0].bodyA, contacts[$0].bodyB)
+        } joint: {
+            let joint = joints[$0]
+            if joint.type == .mouse || joint.type == .motor || joint.isDriven, joint.bodyB >= 0 { sims[joint.bodyB].sleepTime = 0 }
+            if joint.isDriven, states[joint.bodyA].flags & BodyFlags.dynamic != 0 { sims[joint.bodyA].sleepTime = 0 }
+            return (joint.bodyA, joint.bodyB)
         }
-        @inline(__always) func connect(_ a: Int32, _ b: Int32) -> Bool {
-            let fa = st[Int(a)].flags, fb = st[Int(b)].flags
-            if fa & BodyFlags.dynamic != 0 && fb & BodyFlags.dynamic != 0 {
-                if !wakingAllowed && fa & fb & BodyFlags.awake == 0 { return false }
-                parent.join(a, b)
-            } else if fa & BodyFlags.kinematic != 0 && fb & BodyFlags.dynamic != 0 {
-                if lengthSquared(st[Int(a)].v) > 0 || st[Int(a)].w != 0 { sm[Int(b)].sleepTime = 0 }
-            } else if fb & BodyFlags.kinematic != 0 && fa & BodyFlags.dynamic != 0 {
-                if lengthSquared(st[Int(b)].v) > 0 || st[Int(b)].w != 0 { sm[Int(a)].sleepTime = 0 }
-            }
-            return true
-        }
-        for k in 0..<solved.count {
-            let i = Int(solved[k])
-            guard connect(contacts[i].bodyA, contacts[i].bodyB) else { return false }
-        }
-        for k in 0..<active.count {
-            let jt = joints[active[k]]
-            guard connect(jt.bodyA, jt.bodyB) else { return false }
-            if jt.type == .mouse || jt.type == .motor, jt.bodyB >= 0 { sm[Int(jt.bodyB)].sleepTime = 0 }
-        }
-        for k in 0..<bodies.count {
-            let i = Int(bodies[k])
-            guard parent[Int32(i)] >= 0, st[i].flags & BodyFlags.awake != 0 else { continue }
-            let r = Int(parent.root(of: Int32(i)))
-            least[r] = min(least[r], sm[i].sleepTime)
-        }
-        return true
-    }
-
-    private func listEverything() {
-        awake.removeAll()
-        for i in 0..<sims.count where states[i].flags & BodyFlags.alive != 0 { awake.append(Int32(i)) }
-        solvedContacts.removeAll()
-        for i in 0..<contacts.count where contacts[i].flags & (ContactFlags.touching | ContactFlags.sensor) == ContactFlags.touching {
-            solvedContacts.append(Int32(i))
-        }
-        activeJoints.removeAll()
-        for i in 0..<joints.count where joints[i].alive { activeJoints.append(Int32(i)) }
     }
 
     public var isSleeping: Bool { awakeBodyCount == 0 && moveBuffer.count == 0 }

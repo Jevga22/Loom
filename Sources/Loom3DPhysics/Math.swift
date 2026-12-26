@@ -106,7 +106,7 @@ public struct P3AABB: Equatable, BoundingBox {
 typealias P3Softness = ContactSoftness
 typealias P3PairMap = PairMap
 
-struct P3Buffer<T> {
+struct P3Buffer<T>: WorldBuffer {
     private(set) var base: UnsafeMutablePointer<T>
     private(set) var count: Int = 0
     private(set) var capacity: Int
