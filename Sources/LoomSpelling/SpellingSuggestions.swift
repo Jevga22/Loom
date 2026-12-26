@@ -160,10 +160,9 @@ final class SpellingSuggester {
 
     private func offer(_ word: [UInt16], hash: SpellingHash, joins: Bool) {
         guard left > 0, !word.isEmpty, !joins || joined < Self.joinedWords, tried.insert(word, hash: hash), suits(word, hash: hash, joins: joins) else { return }
-        let owned = Array(word)
-        guard seen.insert(owned).inserted else { return }
+        guard seen.insert(word).inserted else { return }
         if joins { joined += 1 }
-        found.append(owned)
+        found.append(word)
     }
 
     private func offer(pair: [UInt16]) {
@@ -187,11 +186,9 @@ final class SpellingSuggester {
             if made.contains(0x20) { offer(pair: made) } else { offer(made, joins: joins) }
         }
         if rules.splits, !joins, count > 2 {
-            var pair = [UInt16](repeating: 0, count: count + 1)
+            var pair = [0x20] + word
             for at in 1 ..< count {
-                for i in 0 ..< at { pair[i] = word[i] }
-                pair[at] = 0x20
-                for i in at ..< count { pair[i + 1] = word[i] }
+                pair.swapAt(at - 1, at)
                 if words.contains(pair) { offer(pair: pair) }
             }
         }
@@ -258,22 +255,11 @@ final class SpellingSuggester {
         }
         for at in 0 ..< count {
             for target in 0 ..< count where abs(target - at) > 1 && left > 0 {
-                let moved = word[at]
-                if target < at {
-                    for i in 0 ..< target { probe[i] = word[i] }
-                    probe[target] = moved
-                    for i in target ..< at { probe[i + 1] = word[i] }
-                    for i in (at + 1) ..< count { probe[i] = word[i] }
-                } else {
-                    for i in 0 ..< at { probe[i] = word[i] }
-                    for i in (at + 1) ... target { probe[i - 1] = word[i] }
-                    probe[target] = moved
-                    for i in (target + 1) ..< count { probe[i] = word[i] }
-                }
+                probe.insert(probe.remove(at: at), at: target)
                 offer(probe, joins: joins)
+                probe.insert(probe.remove(at: target), at: at)
             }
         }
-        probe = word
         for letter in letters {
             guard left > 0 else { break }
             let letterVal = UInt64(letter)

@@ -88,6 +88,7 @@ final class SpellingAffixTree: Sendable {
     let members: [Int]
     let groups: [Group]
     let byFlag: [UInt16: [Int]]
+    private let atEnd: Bool
     private let nodes: [Range<Int>]
     private let links: SpellingLinks
     private let conditions: SpellingConditions
@@ -143,7 +144,7 @@ final class SpellingAffixTree: Sendable {
             return Group(strip: strip, tail: SpellingTail(letters, strip), affixes: take(list) { _ in true },
                          following: take(list) { continued[Int($0.flag)] }, leading: take(list) { $0.next != SpellingFlagSets.none })
         }
-        (self.affixes, self.letters, self.members, self.byFlag, self.links, conditions) = (affixes, letters, members, byFlag, links, list.conditions)
+        (self.affixes, self.letters, self.members, self.byFlag, self.links, conditions, self.atEnd) = (affixes, letters, members, byFlag, links, list.conditions, atEnd)
     }
 
     func groups(at node: Int) -> Range<Int> { nodes[node] }
@@ -170,39 +171,17 @@ final class SpellingAffixTree: Sendable {
         return true
     }
 
-    func added(_ affix: Int, atEndOf word: [UInt16]) -> [UInt16]? {
-        var result: [UInt16] = []
-        return appendAdded(affix, atEndOf: word, into: &result) ? result : nil
-    }
-
-    func added(_ affix: Int, atStartOf word: [UInt16]) -> [UInt16]? {
-        var result: [UInt16] = []
-        return appendAdded(affix, atStartOf: word, into: &result) ? result : nil
-    }
-
-    func appendAdded(_ affix: Int, atEndOf word: [UInt16], into result: inout [UInt16]) -> Bool {
-        let stripRange = affixes[affix].strip, stripCount = stripRange.count, restCount = word.count - stripCount
+    func appendAdded(_ affix: Int, to word: [UInt16], into result: inout [UInt16]) -> Bool {
+        let strip = affixes[affix].strip, add = affixes[affix].add, restCount = word.count - strip.count
         guard restCount >= 0 else { return false }
-        for offset in 0 ..< stripCount where word[restCount + offset] != letters[stripRange.lowerBound + offset] { return false }
-        guard holds(affix, atEndOf: word, 0 ..< restCount) else { return false }
-        let addRange = affixes[affix].add
+        let cut = atEnd ? restCount : 0, rest = atEnd ? 0 ..< restCount : strip.count ..< word.count
+        for offset in 0 ..< strip.count where word[cut + offset] != letters[strip.lowerBound + offset] { return false }
+        guard atEnd ? holds(affix, atEndOf: word, rest) : holds(affix, atStartOf: word, rest) else { return false }
         result.removeAll(keepingCapacity: true)
-        result.reserveCapacity(restCount + addRange.count)
-        for at in 0 ..< restCount { result.append(word[at]) }
-        for at in addRange { result.append(letters[at]) }
-        return true
-    }
-
-    func appendAdded(_ affix: Int, atStartOf word: [UInt16], into result: inout [UInt16]) -> Bool {
-        let stripRange = affixes[affix].strip, stripCount = stripRange.count
-        guard stripCount <= word.count else { return false }
-        for offset in 0 ..< stripCount where word[offset] != letters[stripRange.lowerBound + offset] { return false }
-        guard holds(affix, atStartOf: word, stripCount ..< word.count) else { return false }
-        let addRange = affixes[affix].add
-        result.removeAll(keepingCapacity: true)
-        result.reserveCapacity(addRange.count + word.count - stripCount)
-        for at in addRange { result.append(letters[at]) }
-        for at in stripCount ..< word.count { result.append(word[at]) }
+        result.reserveCapacity(restCount + add.count)
+        if atEnd { for at in rest { result.append(word[at]) } }
+        for at in add { result.append(letters[at]) }
+        if !atEnd { for at in rest { result.append(word[at]) } }
         return true
     }
 }

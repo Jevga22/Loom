@@ -15,6 +15,7 @@ struct SpellingSimilarity {
         let reach = min(4, max(1, (wanted.count + 1) / 3))
         var best: [(word: [UInt16], cost: Int)] = [], seen = unlike, left = Self.mostForms, work = Self.effort
         var rows: [Int] = [], lowered: [UInt16] = [], rootWord: [UInt16] = [], form: [UInt16] = []
+        let trees = [rules.suffixes, rules.prefixes]
         func fits(_ length: Int) -> Bool { abs(length - wanted.count) <= reach }
         func offer(_ word: [UInt16]) {
             left -= 1
@@ -22,9 +23,8 @@ struct SpellingSimilarity {
             guard fits(word.count), let cost = distance(word, within: most, &rows, &lowered) else { return }
             let place = best.firstIndex { $0.cost > cost } ?? best.count
             guard place < limit else { return }
-            let owned = Array(word)
-            guard seen.insert(owned).inserted else { return }
-            best.insert((owned, cost), at: place)
+            guard seen.insert(word).inserted else { return }
+            best.insert((word, cost), at: place)
             if best.count > limit { best.removeLast() }
         }
         for root in roots() {
@@ -34,21 +34,14 @@ struct SpellingSimilarity {
             for at in start ..< end { rootWord.append(words.letters[at]) }
             offer(rootWord)
             for flag in flags.flags(words.flags(root)) {
-                for index in rules.suffixes.byFlag[flag] ?? [] {
-                    work -= 1
-                    guard left > 0, work > 0 else { break }
-                    let affix = rules.suffixes.affixes[index]
-                    guard fits(rootWord.count - affix.strip.count + affix.add.count),
-                          rules.suffixes.appendAdded(index, atEndOf: rootWord, into: &form) else { continue }
-                    offer(form)
-                }
-                for index in rules.prefixes.byFlag[flag] ?? [] {
-                    work -= 1
-                    guard left > 0, work > 0 else { break }
-                    let affix = rules.prefixes.affixes[index]
-                    guard fits(rootWord.count - affix.strip.count + affix.add.count),
-                          rules.prefixes.appendAdded(index, atStartOf: rootWord, into: &form) else { continue }
-                    offer(form)
+                for tree in trees {
+                    for index in tree.byFlag[flag] ?? [] {
+                        work -= 1
+                        guard left > 0, work > 0 else { break }
+                        let affix = tree.affixes[index]
+                        guard fits(rootWord.count - affix.strip.count + affix.add.count), tree.appendAdded(index, to: rootWord, into: &form) else { continue }
+                        offer(form)
+                    }
                 }
             }
             if left <= 0 || work <= 0 { break }

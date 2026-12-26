@@ -55,6 +55,32 @@ final class SpellingDictionaryTests: XCTestCase {
         check(dictionary, right: "Arbeit tag Arbeitstag Arbeitszimmer tagzimmer Arbeitstagzimmer", wrong: "Arbeits Arbeittag Arbeitzimmer haus tagtag zimmerhaus tagArbeit")
     }
 
+    func testLongHungarianCompoundsFollowTheirSyllables() throws {
+        let dictionary = try SpellingSamples.dictionary("""
+        SET UTF-8
+        LANG hu_HU
+        COMPOUNDFLAG Y
+        COMPOUNDWORDMAX 2 y
+        COMPOUNDROOT y
+        COMPOUNDSYLLABLE 6 aáeéiíoóöőuúüű
+        PFX X Y 2
+        PFX X 0 be .
+        PFX X 0 össze .
+        SFX K Y 4
+        SFX K 0 ok t
+        SFX K 0 okkal t
+        SFX K 0 beli t
+        SFX K 0 ak i
+        SFX S Y 3
+        SFX S 0 os/K t
+        SFX S 0 i/K t
+        SFX S 0 nyi/K t
+        """, "7\nvásárló/YX\nközpont/YyKS\nhivatal/Y\nalap/Y\nszik/Y\nkép/Y\nalapszik\n")
+        check(dictionary, right: "bevásárlóközpont bevásárlóközpontok bevásárlóközpontokkal bevásárlóközponti bevásárlóközpontiak vásárlóközpontos", wrong: "bevásárlóvásárlóközpont bevásárlóközpontos bevásárlóközpontnyi összevásárlóközpontbeli")
+        check(dictionary, right: "összevásárló bevásárlóhivatal", wrong: "összevásárlóhivatal")
+        check(dictionary, right: "alapszik szikkép képalap szikképalap", wrong: "alapszikkép képalapszik")
+    }
+
     func testTheLastPartOfACompoundTakesTwoSuffixes() throws {
         let affixes = "SET UTF-8\nCOMPOUNDMIN 3\nCOMPOUNDFLAG c\nCOMPOUNDPERMITFLAG p\nSFX A Y 1\nSFX A 0 er/Bcp .\nSFX B Y 1\nSFX B 0 s/cp .\n", words = "2\nwork/Ac\nhome/c\n"
         check(try SpellingSamples.dictionary(affixes, words), right: "homework homeworker homeworkers workerhome", wrong: "workershome")

@@ -6,6 +6,8 @@ extension SpellingReader {
         let edges: UInt32
         let isPlain: Bool
         let forcesCapital: Bool
+        let words: Int
+        let endingSyllables: Int
     }
 
     static let mostParts = 32
@@ -42,7 +44,8 @@ extension SpellingReader {
                   dictionary.marks(reading, dictionary.rules.compound) || dictionary.marks(reading, wanted), dictionary.fits(reading, place) else { return false }
             if place != .last, dictionary.has(set, dictionary.rules.compoundForbid) { return false }
             let edges = reading.suffix >= 0 ? dictionary.rules.suffixes.affixes[reading.suffix].next : reading.prefix >= 0 ? dictionary.rules.prefixes.affixes[reading.prefix].next : 0
-            parts.append(Part(start: start, end: end, set: set, edges: edges, isPlain: isPlain, forcesCapital: dictionary.marks(reading, dictionary.rules.forcesCapital)))
+            parts.append(Part(start: start, end: end, set: set, edges: edges, isPlain: isPlain, forcesCapital: dictionary.marks(reading, dictionary.rules.forcesCapital),
+                              words: dictionary.wordCount(reading), endingSyllables: place == .last ? dictionary.endingSyllables(reading) : 0))
             return parts.count >= 8
         }
     }
@@ -51,7 +54,7 @@ extension SpellingReader {
         guard spend(), earlier.count < Self.mostParts else { return false }
         if let last = earlier.last, word.count - start >= dictionary.rules.compoundLeast {
             for part in parts(word, start, word.count, .last, &known) where meets(word, last, part) && (capital || !part.forcesCapital) {
-                if allows(word, earlier + [part]) { return true }
+                if allows(word, earlier + [part]), !splitsWord(word, earlier, part) { return true }
             }
         }
         var end = start + dictionary.rules.compoundLeast
@@ -91,9 +94,13 @@ extension SpellingReader {
     }
 
     private func allows(_ word: [UInt16], _ parts: [Part]) -> Bool {
-        let count = parts.reduce(0) { $0 + (has($1.set, dictionary.rules.compoundRoot) ? 2 : 1) }
-        guard dictionary.rules.compoundWords > 0, count > dictionary.rules.compoundWords else { return true }
-        return dictionary.rules.syllables > 0 && word.reduce(0) { $0 + (dictionary.rules.vowels.contains($1) ? 1 : 0) } <= dictionary.rules.syllables
+        guard dictionary.rules.compoundWords > 0, parts.reduce(0, { $0 + $1.words }) > dictionary.rules.compoundWords else { return true }
+        return dictionary.rules.syllables > 0 && dictionary.rules.syllables(in: word[...]) - (parts.last?.endingSyllables ?? 0) <= dictionary.rules.syllables
+    }
+
+    private func splitsWord(_ word: [UInt16], _ earlier: [Part], _ last: Part) -> Bool {
+        guard dictionary.rules.syllables > 0, earlier.count > 1 else { return false }
+        return look(Array(word[..<last.start])).answer == .known || look(Array(word[earlier[1].start...])).answer == .known
     }
 
     private func isReplaceable(_ word: [UInt16], _ range: Range<Int>) -> Bool {
@@ -146,4 +153,22 @@ extension SpellingReader {
             return false
         }
     }
+}
+
+private extension LoomSpellingDictionary {
+    func wordCount(_ reading: SpellingReader.Reading) -> Int {
+        let isLongPrefix = rules.syllables > 0 && reading.prefix >= 0 && rules.syllables(in: rules.prefixes.letters[rules.prefixes.affixes[reading.prefix].add]) > 1
+        return (has(words.flags(reading.word), rules.compoundRoot) ? 2 : 1) + (isLongPrefix ? 1 : 0)
+    }
+
+    func endingSyllables(_ reading: SpellingReader.Reading) -> Int {
+        guard rules.syllables > 0, reading.suffix >= 0 else { return 0 }
+        let last = rules.suffixes.affixes[reading.suffix], first = reading.inner < 0 ? last : rules.suffixes.affixes[reading.inner]
+        let letters = rules.suffixes.letters[first.add], endsInI = first.next != SpellingFlagSets.none && letters.last == 0x69 && ![0x74, 0x79].contains(letters.dropLast().last)
+        return (last.next == SpellingFlagSets.none ? rules.syllables(in: rules.suffixes.letters[last.add]) : 0) + (endsInI ? 1 : 0)
+    }
+}
+
+private extension SpellingRules {
+    func syllables(in letters: ArraySlice<UInt16>) -> Int { letters.reduce(0) { $0 + (vowels.contains($1) ? 1 : 0) } }
 }

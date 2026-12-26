@@ -2,16 +2,6 @@
 import XCTest
 
 final class SpellingDamageTests: XCTestCase {
-    private struct Random: RandomNumberGenerator {
-        var state: UInt64
-        mutating func next() -> UInt64 {
-            state ^= state << 13
-            state ^= state >> 7
-            state ^= state << 17
-            return state
-        }
-    }
-
     private func seconds(_ work: () throws -> Void) rethrows -> Double {
         let start = Date()
         try work()
@@ -93,7 +83,7 @@ final class SpellingDamageTests: XCTestCase {
     func testRandomDamageEnds() throws {
         let affixes = Array("SET UTF-8\nTRY ab\nCOMPOUNDFLAG C\nCOMPOUNDMIN 1\nCHECKCOMPOUNDREP\nREP 2\nREP a b\nREP b ab\nPFX P Y 2\nPFX P 0 b/S .\nPFX P a 0/P [^b]\nSFX S Y 3\nSFX S 0 a/SC .\nSFX S a b/S a\nSFX S b 0/P [ab]\nCOMPOUNDRULE 1\nCOMPOUNDRULE S*C?P*\nBREAK 2\nBREAK a\nBREAK b$\n".utf8)
         let words = Array("4\na/SC\nab/PSC\nbab/S\nb/C\n".utf8)
-        var random = Random(state: 0x5EED)
+        var random = SpellingIndexTests.Dice(state: 0x5EED)
         for _ in 0 ..< 120 {
             var damaged = affixes, list = words
             for _ in 0 ..< Int.random(in: 1 ... 6, using: &random) {

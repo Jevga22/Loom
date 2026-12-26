@@ -2,7 +2,7 @@
 import XCTest
 
 final class SpellingIndexTests: XCTestCase {
-    private struct Dice: RandomNumberGenerator {
+    struct Dice: RandomNumberGenerator {
         var state: UInt64
         mutating func next() -> UInt64 {
             state ^= state << 13

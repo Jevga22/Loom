@@ -10,7 +10,7 @@ final class SpellingSimilarityTests: XCTestCase {
 
         func nearest(_ limit: Int, unlike: Set<[UInt16]>) -> (words: [[UInt16]], left: Int) {
             let reach = min(4, max(1, (wanted.count + 1) / 3))
-            var best: [(word: [UInt16], cost: Int)] = [], seen = unlike, left = 6_000
+            var best: [(word: [UInt16], cost: Int)] = [], seen = unlike, left = 6_000, form: [UInt16] = []
             func fits(_ length: Int) -> Bool { abs(length - wanted.count) <= reach }
             func offer(_ word: [UInt16]) {
                 left -= 1
@@ -26,7 +26,7 @@ final class SpellingSimilarityTests: XCTestCase {
                 for flag in flags.flags(words.flags(root)) {
                     for index in rules.suffixes.byFlag[flag] ?? [] where left > 0 {
                         let affix = rules.suffixes.affixes[index]
-                        guard fits(word.count - affix.strip.count + affix.add.count), let form = rules.suffixes.added(index, atEndOf: word) else { continue }
+                        guard fits(word.count - affix.strip.count + affix.add.count), rules.suffixes.appendAdded(index, to: word, into: &form) else { continue }
                         offer(form)
                     }
                 }
