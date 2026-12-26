@@ -445,17 +445,6 @@ final class PortableWindowsTests: XCTestCase {
         }
     }
 
-    func testAFloatingPictureLeavesWithItsOwner() throws {
-        let image = try XCTUnwrap(LoomBitmap.image([0, 0, 0, 0], width: 1, height: 1, bytesPerRow: 4, space: LoomRasterSpace.sRGB))
-        var picture: LoomFloatingPicture? = LoomFloatingPicture(image, frame: CGRect(x: 0, y: 0, width: 10, height: 10), in: window)
-        XCTAssertEqual(window.root.subviews.count, 1)
-        picture?.move(to: CGRect(x: 5, y: 5, width: 10, height: 10), alpha: 0.5)
-        XCTAssertEqual(picture?.shown.frame.origin, CGPoint(x: 5, y: 5))
-        XCTAssertEqual(picture?.shown.alpha, 0.5)
-        picture = nil
-        XCTAssertEqual(window.root.subviews.count, 0)
-    }
-
     func testIgnoringMouseEventsSkipsMonitorsAndTheHostUntilReenabled() throws {
         let view = LoomView(document: try LoomCompiler.compile("Rect()"), frame: window.root.bounds, trust: .app)
         window.root.addSubview(view)

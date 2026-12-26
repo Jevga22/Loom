@@ -7,27 +7,7 @@ import LoomNavigation
 @testable @_spi(LoomDesktop) import LoomUI
 import XCTest
 
-final class HostedHitPolicyTests: XCTestCase {
-    private var stage: DesktopStage!
-    private var window: LoomViewWindow!
-    private var hosted: [String: LoomView] = [:]
-    private var heard: [String] = []
-
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        DesktopStage.install()
-        window = LoomViewWindow(size: CGSize(width: 400, height: 300))
-        stage = try DesktopStage(window, title: "Loom")
-        stage.show()
-    }
-
-    override func tearDown() {
-        Desktop.endDocuments()
-        LoomView.makeSurface = nil
-        (stage, window, hosted, heard) = (nil, nil, [:], [])
-        super.tearDown()
-    }
-
+final class HostedHitPolicyTests: HostedStageTestCase {
     private func slot(_ name: String, _ source: String, _ policy: LoomNativeHitPolicy) throws -> LoomViewSlot {
         let view = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: .zero, trust: .app)
         view.onEmit = { [weak self] event, _ in self?.heard.append("\(name) \(event)") }

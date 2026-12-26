@@ -7,13 +7,11 @@ import LoomNavigation
 import LoomUI
 import XCTest
 
-final class HostedWheelTests: XCTestCase {
-    private static let list = "ScrollView { VStack(spacing: 0) { for i in range(20) { Rect().frame(height: 40) } } }.fillWidth().fillHeight().id(\"list\")"
-    private static let strip = "ScrollView(.horizontal) { HStack(spacing: 0) { for i in range(20) { Rect().frame(width: 100, height: 100) } } }.fillWidth().fillHeight()"
-    private var window: LoomViewWindow!
-    private var stage: DesktopStage!
-    private var hosted: [String: LoomView] = [:]
-    private var heard: [String] = []
+class HostedStageTestCase: XCTestCase {
+    var window: LoomViewWindow!
+    var stage: DesktopStage!
+    var hosted: [String: LoomView] = [:]
+    var heard: [String] = []
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -31,6 +29,11 @@ final class HostedWheelTests: XCTestCase {
         (window, stage, hosted, heard) = (nil, nil, [:], [])
         super.tearDown()
     }
+}
+
+final class HostedWheelTests: HostedStageTestCase {
+    private static let list = "ScrollView { VStack(spacing: 0) { for i in range(20) { Rect().frame(height: 40) } } }.fillWidth().fillHeight().id(\"list\")"
+    private static let strip = "ScrollView(.horizontal) { HStack(spacing: 0) { for i in range(20) { Rect().frame(width: 100, height: 100) } } }.fillWidth().fillHeight()"
 
     private func load(_ source: String, _ views: [String: String] = [:]) throws -> LoomView {
         let documents = try views.mapValues { try LoomCompiler.compile($0) }

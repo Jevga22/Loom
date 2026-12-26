@@ -143,6 +143,27 @@ final class OpeningPressStageTests: XCTestCase {
         return start
     }
 
+    func testNothingUnderAnOpenMenuShowsAHint() throws {
+        try open(#"Rect().fillWidth().fillHeight().tooltip("Tip")"#)
+        let rows = try LoomCompiler.compile(Self.rows)
+        view.onHostSecondaryPointer = { [unowned self] event, _ in
+            showMenu(rows, event)
+            return true
+        }
+        func rest(at p: CGPoint) -> String? {
+            mouse(0, Float(p.x), Float(p.y), 0, 0, 0)
+            settle()
+            return stage.screen.tooltip?.text
+        }
+        XCTAssertEqual(rest(at: CGPoint(x: 40, y: 50)), "Tip")
+        down(CGPoint(x: 40, y: 50), button: 1)
+        up(CGPoint(x: 40, y: 50), button: 1)
+        XCTAssertNil(stage.screen.tooltip)
+        XCTAssertNil(rest(at: CGPoint(x: 300, y: 300)))
+        LoomMenuPresenter.closeAll()
+        XCTAssertEqual(rest(at: CGPoint(x: 290, y: 300)), "Tip")
+    }
+
     func testThePressThatOpensAMenuChoosesTheItemWhereItEnds() throws {
         try open()
         for index in 0..<3 {

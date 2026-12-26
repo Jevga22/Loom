@@ -189,21 +189,6 @@ public final class LoomPopoverSurface {
     }
 }
 
-public final class LoomFloatingPicture {
-    private let view = LoomLayerView(SimpleLayer())
-
-    public init(_ image: LoomPixelImage, frame: CGRect, in window: LoomViewWindow?) {
-        view.hosted.contents = image
-        view.frame = frame
-        window?.root.addSubview(view)
-    }
-
-    public var shown: (frame: CGRect, alpha: CGFloat) { (view.shownFrame, CGFloat(view.shownOpacity)) }
-    public func move(to frame: CGRect, alpha: CGFloat) { (view.frame, view.alphaValue) = (frame, alpha) }
-
-    deinit { view.removeFromSuperview() }
-}
-
 public extension LoomHostView {
     func trackHover(moved: ((CGPoint?) -> Void)? = nil, exited: @escaping () -> Void = {}) -> LoomEventMonitor {
         var inside = false
