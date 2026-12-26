@@ -94,4 +94,20 @@ final class PaletteTests: XCTestCase {
         try Data(##"{"Bad": {"colors": {"accent": "#123"}, "fonts": {}, "isDark": false}}"##.utf8).write(to: file)
         XCTAssertThrowsError(try Palette(file: file, name: "Bad"))
     }
+
+    func testTheFontChosenForTheAppReachesEveryStyleThatNamesNoFontOfItsOwn() throws {
+        var theme = LoomTheme(colors: [:], isDark: false)
+        let plain = try Palette(theme)
+        theme.fontFamily = .serif
+        let chosen = try Palette(theme), rounded = FontSpec(design: FontSpec.designCode("rounded")), app = FontSpec(design: FontSpec.designCode("app"))
+        let specs = [FontSpec(), FontSpec(style: "headline"), FontSpec(digits: true), FontSpec(monospaced: true), rounded, app]
+        XCTAssertEqual(specs.map { chosen.face($0).family }, [Palette.serif, Palette.serif, Palette.serif, Palette.monospaced, Palette.rounded, Palette.system])
+        XCTAssertEqual(specs.map { chosen.face($0).weight }, specs.map { plain.face($0).weight })
+        XCTAssertTrue(chosen.face(specs[2]).tabular)
+        XCTAssertFalse(chosen.hasFonts(of: plain))
+        XCTAssertNotEqual(chosen.identity, plain.identity)
+        defer { LoomFontFamily.current = .system }
+        LoomFontFamily.current = .serif
+        XCTAssertEqual([app, FontSpec()].map { plain.face($0).family }, [Palette.serif, Palette.system])
+    }
 }

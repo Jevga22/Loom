@@ -101,6 +101,8 @@ public struct Palette {
 
     private(set) var colors: [String: Ink]
     private(set) var fonts = LoomThemeFonts.styles
+    private(set) var family = ""
+    private var appFont: (LoomThemeFonts.Source, _ size: CGFloat, LoomFontWeight) -> FontSpec? = { _, _, _ in nil }
     public let isDark: Bool
     var baseGlassTint: (_ appearance: String?) -> Ink? = { _ in nil }
     var wallpaper: () -> (mode: LoomWallpaperMode?, phase: Int) = { (nil, 0) }
@@ -150,6 +152,10 @@ public struct Palette {
         fonts = styles
     }
 
+    mutating func write(in family: String, _ appFont: @escaping (LoomThemeFonts.Source, _ size: CGFloat, LoomFontWeight) -> FontSpec?) {
+        (self.family, self.appFont) = (family, appFont)
+    }
+
     mutating func apply(tokens layers: [Value?]) {
         let base = self
         for (name, ref) in ColorRef.tokenOverrides(in: layers) {
@@ -162,12 +168,12 @@ public struct Palette {
     public func ink(_ ref: ColorRef?) -> Ink? { ref.flatMap(resolve) }
 
     func hasFonts(of other: Palette) -> Bool {
-        LoomThemeIdentity.sameSizes(fonts, other.fonts)
+        family == other.family && LoomThemeIdentity.sameSizes(fonts, other.fonts)
     }
 
     var identity: Int {
         LoomThemeIdentity.hash(colors: colors, fontSizes: fonts, nativeFonts: [:] as [String: Int], isDark: isDark,
-                               filter: nil as Int?, family: nil as Int?) { (4, [CGFloat($0.r), CGFloat($0.g), CGFloat($0.b), CGFloat($0.a)]) }
+                               filter: nil as Int?, family: family) { (4, [CGFloat($0.r), CGFloat($0.g), CGFloat($0.b), CGFloat($0.a)]) }
     }
 
     static let system = ".SystemUIFont"
@@ -190,17 +196,18 @@ public struct Palette {
 
     public func face(_ spec: FontSpec) -> Face {
         let style = LoomThemeFonts.style(for: spec, in: fonts)
-        let source = LoomThemeFonts.source(of: spec)
-        var face = Face(family: source == .monospaced ? Self.monospaced : Self.system, size: Double(style.size), weight: Self.weight(style.weight))
+        let source = LoomThemeFonts.source(of: spec), design = LoomThemeFonts.design(of: spec)
+        let chosen = design == nil && spec.family == nil && source != .monospaced ? appFont(source, style.size, LoomFontWeight(named: style.weight)) : nil
+        var face = Face(family: source == .monospaced || chosen?.monospaced == true ? Self.monospaced : Self.system, size: Double(style.size), weight: Self.weight(style.weight))
         face.tabular = source == .digits
         face.features = spec.featureSet
-        switch LoomThemeFonts.design(of: spec) {
+        switch design ?? chosen?.designName {
         case "rounded": face.family = Self.rounded
         case "serif": face.family = Self.serif
         case "monospaced": face.family = Self.monospaced
         default: break
         }
-        if let family = spec.family { face.family = family }
+        if let family = spec.family ?? chosen?.family { face.family = family }
         return face
     }
 }

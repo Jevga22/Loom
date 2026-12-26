@@ -104,17 +104,6 @@ private struct NormalizedSide {
         }
         return result
     }
-
-    var allFonts: [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for seg in segments {
-            if seen.insert(seg.font).inserted {
-                result.append(seg.font)
-            }
-        }
-        return result
-    }
 }
 
 private func buildBoundaryMap(for text: String, encoding: OffsetEncoding) -> [Int: Int] {

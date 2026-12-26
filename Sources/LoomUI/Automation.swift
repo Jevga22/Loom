@@ -28,34 +28,10 @@ extension LoomView {
         return try body()
     }
 
-    @_spi(LoomTools) @discardableResult public func glassSegmentsPointer(id: String, phase: Int, x: CGFloat, y: CGFloat) -> Int? {
-        guard let l = LoomElementLookup.findElement(in: runtime.root, id: id)?.renderObject as? SegmentsLayer, let native = l.native else { return nil }
-        let cs = native.layout.controlSize
-        let p = AutomationActionPolicy.pointerPoint(x: x, y: y, bounds: l.bounds.size, control: cs)
-        switch AutomationActionPolicy.pointerPhase(phase) {
-        case .press: l.press(at: p)
-        case .drag: l.drag(to: p)
-        case .hover: l.hover(at: p)
-        case .endHover: l.hover(at: nil)
-        case .release: return l.release(at: p)?.index
-        }
-        return nil
-    }
-
     @_spi(LoomTools) @discardableResult public func glassSegmentsSelect(id: String, index: Int, animated: Bool) -> Bool {
         guard let l = LoomElementLookup.findElement(in: runtime.root, id: id)?.renderObject as? SegmentsLayer, let native = l.native else { return false }
         native.select(index, animated: animated)
         return true
-    }
-
-    @_spi(LoomTools) public func metalGlassFrame(force: Bool = true) -> (seconds: Double, drawn: Int) {
-        if force {
-            for g in renderer.metalGlass.groups.values { g.dirty = true }
-            for c in renderer.metalGlass.controls.values { c.dirty = true }
-        }
-        let t = CACurrentMediaTime()
-        let drawn = renderer.drawMetalGlass(still: false)
-        return (CACurrentMediaTime() - t, drawn)
     }
 
     @_spi(LoomTools) public var metalGlassStats: [String: Double] {
