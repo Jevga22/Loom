@@ -34,6 +34,7 @@ public final class LoomDocumentModalView: LoomDocumentModalBase {
     var isPassivePreview = false
     public var isMorphing = false
     public var onEvent: ((String, [Value]) -> Void)?
+    var onUpdate: (() -> Void)?
     public var onParentResize: ((CGSize) -> Void)?
     public var footerView: LoomPlatformView?
     private let imageStore = LoomDocumentModalImageStore<LoomPixelImage>()
@@ -65,7 +66,10 @@ public final class LoomDocumentModalView: LoomDocumentModalBase {
         containerHost.followsElementFrame = true
         loomView.media = { [weak self] element, _ in self?.makeMedia(element) }
         loomView.onEmit = { [weak self] event, args in self?.onEvent?(event, args) }
-        loomView.onUpdate = { [weak self] _ in self?.syncContainer() }
+        loomView.onUpdate = { [weak self] _ in
+            self?.syncContainer()
+            self?.onUpdate?()
+        }
         view.addSubview(loomView)
         Self.joinRunLoopCommit()
         syncContainer()

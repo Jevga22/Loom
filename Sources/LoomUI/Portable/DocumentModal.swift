@@ -224,6 +224,7 @@ public final class LoomDocumentModal: NSObject {
     private var morphOrigin = ModalMorphOrigin<LoomPixelImage, LoomPlatformCorners, ModalLiveControl>()
     private var contentSize: CGSize
     private var layerMotion: Double?
+    private var awaitedLayout: (() -> Void)?
     private let readiness = DocumentModalReadiness()
 
     public var size: CGSize { contentSize }
@@ -251,6 +252,7 @@ public final class LoomDocumentModal: NSObject {
         rootView.isOverlay = isOverlay
         rootView.redirectsMouse = traits.redirectsMouse
         rootView.outline = root.dimension("corner")
+        rootView.onUpdate = { [weak self] in self?.chromeUpdated() }
         rootView.onEvent = { [weak self] event, args in
             _ = self?.route(event, args)
         }
@@ -341,15 +343,29 @@ public final class LoomDocumentModal: NSObject {
     }
 
     public func apply(_ values: [String: Value], animate: Bool = false, resizing: Bool = false) {
-        guard let content else { return }
+        guard content != nil else { return }
         let style = Self.metrics
         let duration = Double(style.dimension("resize"))
         let curveName = style.layoutName("resizeCurve")
         let curve = LoomCurve(kind: .timing(curveName), duration: duration, delay: 0)
         let before = rootView.pageFrame.size
         rootView.set(values, animation: animate ? (duration, curve) : nil)
-        guard let relayout = Relayout(from: before, to: rootView.pageFrame.size, contentSize: content.view.frame.size, resizing: resizing,
-                                      duration: animate ? duration : nil, morphOpening: morph?.isOpening == true) else { return }
+        if rootView.loomView.isUpdating {
+            awaitedLayout = { [weak self] in self?.layOut(from: before, resizing: resizing, duration: animate ? duration : nil, curveName) }
+        } else {
+            layOut(from: before, resizing: resizing, duration: animate ? duration : nil, curveName)
+        }
+    }
+
+    private func chromeUpdated() {
+        guard let layOut = awaitedLayout else { return }
+        if !rootView.loomView.hasPendingUpdate { awaitedLayout = nil }
+        layOut()
+    }
+
+    private func layOut(from before: CGSize, resizing: Bool, duration: Double?, _ curveName: String) {
+        guard let content, let relayout = Relayout(from: before, to: rootView.pageFrame.size, contentSize: content.view.frame.size, resizing: resizing,
+                                                   duration: duration, morphOpening: morph?.isOpening == true) else { return }
         if relayout.retargetsMorph { morph?.retarget(to: rootView.containerFrame, contentSize: rootView.clipFrame.size) }
         content.modalLayout(relayout.frame, duration: relayout.duration, curve: curveName)
         rootView.refreshContent()

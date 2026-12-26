@@ -42,6 +42,7 @@ final class DocumentModalMorphTests: XCTestCase {
         state footer = nil
         state moves = nil
         state morphing = false
+        state asks = false
         state full = false
         state blur = false
         state dimAlpha = 0.3
@@ -54,6 +55,7 @@ final class DocumentModalMorphTests: XCTestCase {
                 Spacer().frame(width: requested[0], height: requested[1]).id("modal.page")
                 Media("modal:content").frame(width: requested[0], height: requested[1]).id("modal.content")
             }.border("#00000080", width: line).id("modal.container")
+            if asks { Spacer().frame(width: 0, height: 0).onAppear { emit("shown") } }
         }.frame(width: bw, height: bh)
         """
         let page = Page(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
@@ -420,6 +422,22 @@ final class DocumentModalMorphTests: XCTestCase {
         wait(2)
         XCTAssertNil(bubble.superview)
         XCTAssertEqual(shownContent(), CGRect(x: 200, y: 140, width: 400, height: 320))
+    }
+
+    func testAPageThatGrowsWhileItsCardIsLaidOutGetsItsNewSize() {
+        let modal = present(), asked = CGSize(width: 320, height: 260)
+        wait(2)
+        var isUpdating = false
+        modal.rootView.onEvent = { [unowned modal] event, _ in
+            guard event == "shown" else { return }
+            isUpdating = modal.rootView.loomView.isUpdating
+            modal.resize(to: asked, animated: false)
+        }
+        modal.rootView.set(["asks": .bool(true)])
+        LoomView.updateWaiting()
+        XCTAssertTrue(isUpdating)
+        XCTAssertEqual(modal.rootView.pageFrame.size, asked)
+        XCTAssertEqual(content.page.frame.size, asked)
     }
 
     func testAModalWhoseControlWentAwayFades() throws {
