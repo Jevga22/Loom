@@ -190,6 +190,29 @@ final class LiveRegistryTests: XCTestCase {
         XCTAssertEqual(document(registry, "screen"), try expected(registry, source, "screen"))
     }
 
+    func testADocumentWhoseModulesMatchTheBundleIsLeftAloneUntilOneChanges() throws {
+        let source = "import parts from \"./parts.loom\"\nText(parts.label)", parts = "import \"./words.loom\"\nlet label = word"
+        for folder in [nil, bundled] {
+            for (name, text) in [("screen", source), ("parts", parts), ("words", "let word = \"one\"")] {
+                if let folder { try write(text, "\(name).loom", in: folder) } else { try write(text, "\(name).loom") }
+            }
+        }
+        let registry = LoomLiveRegistry(root: root, prelude: "", libraries: .standard, tooling: LoomHostTooling(sourceDirectories: ["packages"]))
+        self.registry = registry
+        let publishes = Publishes()
+        subscriptions.append(registry.revisions.subscribe(id: "screen") { publishes.record() })
+        registry.register(id: "screen", bundledSource: bundled.appendingPathComponent("screen.loom"))
+        settle(publishes)
+        XCTAssertEqual(registry.compilations(of: "screen"), 0)
+        XCTAssertNil(document(registry, "screen"))
+
+        try next(publishes) { try write("let word = \"two\"", "words.loom") }
+        XCTAssertEqual(document(registry, "screen"), try expected(registry, source, "screen"))
+        try next(publishes) { try write("let word = \"one\"", "words.loom") }
+        XCTAssertNil(document(registry, "screen"))
+        XCTAssertEqual(registry.compilations(of: "screen"), 1)
+    }
+
     func testCheckoutEditsCompileInProcessWhenTheCompileServiceRefusesToRun() throws {
         LoomCompilation.compile = { _, _, _, _ in
             throw LoomCompilation.Failure(message: "the Loom compiler service is unavailable", transient: true)

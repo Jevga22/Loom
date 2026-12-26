@@ -392,4 +392,14 @@ extension LoomCompiler {
         parser.acceptsModulesOnly = true
         return (try? parser.file().isModule) == true
     }
+
+    public static func loadsOnlyModules(_ source: String, sourceID: String?, resolver: @escaping LoomModuleResolver) throws -> Bool {
+        var lexer = Lexer(source)
+        var parser = Parser(try lexer.documentTokens())
+        let file = try parser.file()
+        guard file.gameAssets.isEmpty else { return false }
+        var linker = ModuleGraph.Linker(resolver: resolver, entry: file)
+        _ = try linker.link(rootID: sourceID)
+        return true
+    }
 }
