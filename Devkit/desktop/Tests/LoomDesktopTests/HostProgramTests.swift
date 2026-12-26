@@ -55,6 +55,23 @@ final class HostProgramTests: XCTestCase {
         XCTAssertEqual(arrived, 3)
     }
 
+    func testWhatBeginsWhileAShotWaitsHasTheRestOfTheWaitToMove() {
+        let saved = (Desktop.pause, Desktop.ahead, GlassHost.capturing, LoomHostMotion.now)
+        defer { (Desktop.pause, Desktop.ahead, GlassHost.capturing, LoomHostMotion.now) = saved }
+        Desktop.followMainQueue()
+        Desktop.beginShot()
+        defer { Shot.end() }
+        LoomHostMotion.now = { Shot.uptime + Desktop.ahead }
+        let before = LoomHostMotion.now()
+        var began: Double?
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { DispatchQueue.main.async { began = LoomHostMotion.now() } }
+        Desktop.wait(1, at: 0)
+        Desktop.pause?(1)
+        XCTAssertEqual(LoomHostMotion.now(), before + 1, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(began ?? 0, before + 0.05)
+        XCTAssertLessThan(began ?? .infinity, before + 0.9)
+    }
+
     func testWorkThatGoesBackAndForthEndsWithinOneWait() {
         let pause = Desktop.pause
         defer { Desktop.pause = pause }

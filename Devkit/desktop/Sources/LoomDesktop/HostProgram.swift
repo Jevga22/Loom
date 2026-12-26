@@ -34,8 +34,12 @@ extension Desktop {
         if loom_host_watch_main_queue({ RunLoopAlarm.ring() }) { RunLoopAlarm.ring() }
         #endif
         pause = { seconds in
-            let end = Date().addingTimeInterval(seconds)
-            while Date() < end { _ = RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.02))) }
+            let end = Date().addingTimeInterval(seconds), arrival = ahead, movesTheShot = Shot.start != nil && nextFrame == nil
+            defer { ahead = arrival }
+            while Date() < end {
+                if movesTheShot { ahead = arrival - min(seconds, max(0, end.timeIntervalSinceNow)) }
+                _ = RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.02)))
+            }
         }
     }
 }

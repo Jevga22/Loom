@@ -17,7 +17,7 @@ enum Desktop {
     }
     private static let gameFrame = 1.0 / 60
     private static var shownAt = 0.0
-    private static var nextFrame: Double?
+    static var nextFrame: Double?
     private static var playsUntil: Double?
     static var draw: ((Double) -> Void)?
     static var drawsFrames: Bool {
