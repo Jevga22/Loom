@@ -93,7 +93,8 @@ Scene3D(camera: .perspective(fov: 40, position: [0, 3, 7], target: [0, 1, 0]), b
 
 ### Particles3D
 
-- `Particles3D(count:, follow: "camera" | "node", at: [x, y, z], area: [w, h, d], velocity: [[min], [max]], gravity:, wind: 0…4, drag:, wander:, life: [min, max], cycle: [min, max], size: [start, end], stretch: seconds, color: [start, end], glyphs:, spin: [min, max], collide:, bounce:, splash:, rings:, farFade:, lit:, seed:)` draws glyph cards on the GPU with no work per particle on the CPU. LoomDesktop on Linux and Windows places and draws the same cards on the CPU.
+- `Particles3D(count:, follow: "camera" | "node", at: [x, y, z], area: [w, h, d], velocity: [[min], [max]], gravity:, wind: 0…4, drag:, wander:, life: [min, max], cycle: [min, max], size: [start, end], stretch: seconds, color: [start, end], glyphs:, spin: [min, max], collide:, bounce:, splash:, rings:, farFade:, lit:, seed:)` draws glyph cards on the GPU with no work per particle on the CPU.
+  LoomDesktop on Linux and Windows places and draws the same cards on the CPU.
   Each particle spawns in the box `area` around `at` (relative to the node, or to the camera target with `follow: "camera"`, where the box wraps around the target so a field of rain stays put in the world), moves in closed form (velocity, gravity, `wind` times the scene wind and `gust`, `drag`, `wander`) and lives for `life` seconds of each `cycle`.
 - `stretch` draws streaks along the velocity; `spin` turns square cards; `farFade` dims distant particles; `lit: false` keeps them at full colour (fireflies, meteors).
 - `collide: true` ends particles on the ground, the tops of meshes and models and terrain (a 48 × 48 height grid around the camera target), with `splash: ".,'"` or `["glyphs":, "count": 1…3, "size":, "life":]` bursts or a `bounce:` hop; `rings: 0…1` adds raindrop rings to `.water` materials.
