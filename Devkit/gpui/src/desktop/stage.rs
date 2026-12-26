@@ -807,7 +807,7 @@ impl Fill {
                 let scale = window.scale_factor();
                 each_layer(radii.map(|radii| (bounds, radii)), angle, slice, |mask, from, to, bordered| {
                     let background = two(angle, from, to);
-                    match mask.map(|mask| on_pixels(mask, scale)) {
+                    match mask.map(|mask| strip_pixels(mask, scale)) {
                         Some(bounds) => window.with_content_mask(Some(ContentMask { bounds }), |window| {
                             draw(window, background, bordered);
                         }),
@@ -836,6 +836,11 @@ fn strip(bounds: Bounds<Pixels>, angle: f32, from: f32, to: f32) -> Option<Bound
 fn on_pixels(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
     let round = |at: Point<Pixels>| at.map(|v| px((f32::from(v) * scale).round() / scale));
     Bounds::from_corners(round(bounds.origin), round(bounds.bottom_right()))
+}
+
+fn strip_pixels(strip: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let shift = px(1. / 256. / scale);
+    on_pixels(strip + point(shift, shift), scale)
 }
 
 impl Item {
@@ -2093,11 +2098,17 @@ mod tests {
             for x in [0., 0.1, 0.3, 0.7] {
                 let bounds = rect(x, 4., 33.3, 10.);
                 let strips = layers(Some((bounds, Corners::default())), 90., &stops);
-                let [left, right] = [0, 1].map(|i| on_pixels(strips[i].0.unwrap(), scale));
+                let [left, right] = [0, 1].map(|i| strip_pixels(strips[i].0.unwrap(), scale));
                 assert_eq!(left.right(), right.left());
                 let edge = f32::from(left.right()) * scale;
                 assert!((edge - edge.round()).abs() < 1e-3, "{edge}");
             }
+        }
+        let fade: Vec<Stop> = (0..=32).map(|i| (0.2 + 0.025 * i as f32, rgba(0xefeff400 + 8 * (32 - i)).into())).collect();
+        for (scale, y) in [(1., 0.), (1., 20.), (1.5, 20.), (2., 0.)] {
+            let strips = layers(Some((rect(0., y, 590., 90.), Corners::default())), 180., &fade);
+            let strips: Vec<_> = strips.into_iter().map(|strip| strip_pixels(strip.0.unwrap(), scale)).collect();
+            assert!(strips.windows(2).all(|pair| (pair[0].bottom() - pair[1].top()).abs() < px(1e-3)), "{scale} {y}");
         }
     }
 
