@@ -63,12 +63,21 @@ final class Particles {
         var explicitInk: Ink?
         var births: [Birth] = []
         var longest: Double { spec.lifetime + spec.lifetimeRange }
+
+        func motion(_ side: Double) -> (reach: Double, isSlow: Bool) {
+            let speed = abs(spec.velocity) + abs(spec.velocityRange), pull = hypot(spec.xAcceleration, spec.yAcceleration)
+            let largest = (abs(spec.scale) + abs(spec.scaleRange) + max(0, spec.scaleSpeed) * longest) * side
+            let fastest = speed + pull * longest + abs(spec.scaleSpeed) * side + (abs(spec.spin) + abs(spec.spinRange)) * largest / 2
+            return ((speed + pull * longest / 2) * longest + largest, fastest <= Particles.slowSpeed && longest >= 1)
+        }
     }
 
     private enum Form { case point, line, box, circle }
 
     static let most = 1500.0
     static let frame = 1.0 / 60
+    static let slowFrame = 1.0 / 30
+    static let slowSpeed = 15.0
     private static let cells = 16
     private static let longest = 600.0
     static let bursts = 64
@@ -255,6 +264,13 @@ final class Particles {
         return active && more == true
     }
     #endif
+
+    func next(_ picture: (String) -> CGSize?) -> (frame: Double, extent: CGRect?) {
+        guard !isSprite else { return (Self.frame, nil) }
+        let motions = cells.map { $0.motion(picture($0.spec.image).map { Double(max($0.width, $0.height)) } ?? $0.spec.size) }, reach = CGFloat(motions.map(\.reach).max() ?? 0)
+        let area = sources.map(\.source).reduce(CGRect.null) { $0.union(CGRect(x: $1.center.x - $1.size.width / 2, y: $1.center.y - $1.size.height / 2, width: $1.size.width, height: $1.size.height)) }
+        return (motions.allSatisfy(\.isSlow) ? Self.slowFrame : Self.frame, area.insetBy(dx: -reach, dy: -reach))
+    }
 
     func update(_ e: Element, _ palette: Palette, _ time: Double, in size: CGSize, limit: Int? = nil, active: Bool = true, seen: Bool = true, turn: Int = 0) -> Bool {
         sparks.removeAll(keepingCapacity: true)

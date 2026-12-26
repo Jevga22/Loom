@@ -42,6 +42,46 @@ final class ParticlesTests: XCTestCase {
         try Particles.of(element(screen)).update(element(screen), Palette(file: nil, name: "Day"), time, in: size)
     }
 
+    private func paced(_ arguments: String, x: Int = 0) throws -> Double? {
+        let screen = try open(source: "ZStack { Particles(\(arguments)).frame(width: 40, height: 40).offset(x: \(x), y: 0) }")
+        screen.frame(size, scale: 1, time: 0.5)
+        XCTAssertNil(screen.painter.wake)
+        return screen.painter.paced
+    }
+
+    func testSlowParticlesAskForFewerFramesThanFastOnes() throws {
+        XCTAssertEqual(try paced("birthRate: 6, lifetime: 1.5, velocity: 0.1, scale: 0.05, scaleRange: 0.02"), Particles.slowFrame)
+        XCTAssertEqual(try paced("birthRate: 6, lifetime: 1.5, velocity: 60"), Particles.frame)
+        XCTAssertEqual(try paced("birthRate: 6, lifetime: 1.5, velocity: 0, yAcceleration: 200"), Particles.frame)
+        XCTAssertEqual(try paced("birthRate: 6, lifetime: 0.3, velocity: 0"), Particles.frame)
+    }
+
+    func testParticlesOutsideTheWindowAskForNoFrames() throws {
+        XCTAssertNil(try paced("birthRate: 6, lifetime: 1.5, velocity: 0.1, scale: 0.05", x: 110))
+    }
+
+    func testParticlesThatFlyInFromOutsideKeepMoving() throws {
+        XCTAssertEqual(try paced("birthRate: 6, lifetime: 20, velocity: 200, direction: 180", x: 110), Particles.frame)
+        XCTAssertEqual(try paced("x: -2, birthRate: 6, lifetime: 1.5, velocity: 0.1, scale: 0.05", x: 110), Particles.slowFrame)
+    }
+
+    func testParticlesThatComeBackMoveAtOnceAndAFinishedBurstStaysOver() throws {
+        for (burst, away) in [(true, 110), (true, 2000), (false, 110), (false, 2000)] {
+            let screen = try open(source: """
+            state x = 0
+            on move(to) { x = to }
+            ZStack { Particles(\(burst ? "duration: 0.5, " : "")birthRate: 10, lifetime: 1, velocity: 1, scale: 0.05).frame(width: 40, height: 40).offset(x: x, y: 0) }
+            """)
+            XCTAssertEqual(screen.painter.paced, Particles.slowFrame)
+            for (time, x) in [(0.1, away), (3, 0)] {
+                XCTAssertTrue(screen.send("move", [.int(x)]))
+                screen.frame(size, scale: 1, time: time)
+                XCTAssertEqual(screen.painter.paced, x == 0 && !burst ? Particles.slowFrame : nil, "\(burst) \(away) \(time)")
+            }
+            XCTAssertEqual(try Particles.of(XCTUnwrap(screen.hit(CGPoint(x: 50, y: 50)) { $0.kind == .particles }).element).sparks.isEmpty, burst)
+        }
+    }
+
     func testParticlesAreBornAndDieWithTheClock() throws {
         let screen = try open("birthRate: 10, lifetime: 1, velocity: 0")
         XCTAssertEqual(try step(screen, 0).sparks.count, 1)
@@ -237,17 +277,17 @@ final class ParticlesTests: XCTestCase {
         let options = "birthRate: 8, duration: 0.5, lifetime: 1, velocity: 20, spin: 90, alphaSpeed: -1"
         let screen = try open(options)
         let before = try step(screen, 0.25).sparks
-        XCTAssertNotNil(screen.painter.wake)
+        XCTAssertNotNil(screen.painter.paced)
         screen.painter.glass.keyWindow = { false }
         screen.painter.isActive = { false }
         XCTAssertEqual(try step(screen, 2).sparks, before)
-        XCTAssertNil(screen.painter.wake)
+        XCTAssertNil(screen.painter.wake ?? screen.painter.paced)
         screen.painter.isActive = { true }
         XCTAssertEqual(try step(screen, 10).sparks, before)
-        XCTAssertNotNil(screen.painter.wake)
+        XCTAssertNotNil(screen.painter.paced)
         XCTAssertEqual(try step(screen, 10.25).sparks, try step(try open(options), 0.5).sparks)
         XCTAssertTrue(try step(screen, 12).sparks.isEmpty)
-        XCTAssertNil(screen.painter.wake)
+        XCTAssertNil(screen.painter.wake ?? screen.painter.paced)
     }
 
     func testPausingStopsBirthsAndResumingContinues() throws {
@@ -278,7 +318,7 @@ final class ParticlesTests: XCTestCase {
         XCTAssertFalse(try step(screen, 0.4).sparks.isEmpty)
         XCTAssertTrue(screen.send("play", [.bool(false)]))
         XCTAssertTrue(try step(screen, 1.5).sparks.isEmpty)
-        XCTAssertNotNil(screen.painter.wake)
+        XCTAssertNotNil(screen.painter.paced)
         XCTAssertTrue(screen.send("play", [.bool(true)]))
         try step(screen, 1.5)
         XCTAssertGreaterThan(try step(screen, 2).sparks.count, 1000)
@@ -330,9 +370,9 @@ final class ParticlesTests: XCTestCase {
         XCTAssertEqual(first.y, 40.5, accuracy: 1e-8)
         XCTAssertEqual(first.turn, -.pi / 2, accuracy: 1e-8)
         XCTAssertEqual(try step(screen, 1).sparks, [first])
-        XCTAssertEqual(screen.painter.wake, Particles.frame)
+        XCTAssertEqual(screen.painter.paced, Particles.frame)
         XCTAssertTrue(try step(screen, 1.5).sparks.isEmpty)
-        XCTAssertNil(screen.painter.wake)
+        XCTAssertNil(screen.painter.wake ?? screen.painter.paced)
     }
 
     func testSpritePauseDrainsTheLiveSetAndOnlyFiniteBurstsRestart() throws {
@@ -348,7 +388,7 @@ final class ParticlesTests: XCTestCase {
             XCTAssertTrue(screen.send("halt", [.bool(true)]))
             try step(screen, 1)
             XCTAssertTrue(try step(screen, 4).sparks.isEmpty)
-            XCTAssertNil(screen.painter.wake)
+            XCTAssertNil(screen.painter.wake ?? screen.painter.paced)
         }
     }
 
@@ -428,13 +468,13 @@ final class ParticlesTests: XCTestCase {
         screen.painter.isActive = { false }
         try step(screen, 4)
         XCTAssertEqual(particles?.sparks.first?.x, 60)
-        XCTAssertNil(screen.painter.wake)
+        XCTAssertNil(screen.painter.wake ?? screen.painter.paced)
         screen.painter.isActive = { true }
         try step(screen, 5)
         for action in ["toggle", "move"] {
             XCTAssertTrue(screen.send(action))
             screen.frame(size, scale: 1, time: screen.painter.time + 3)
-            XCTAssertNil(screen.painter.wake)
+            XCTAssertNil(screen.painter.wake ?? screen.painter.paced)
             XCTAssertTrue(screen.send(action))
             try step(screen, screen.painter.time + 4)
             XCTAssertEqual(particles?.sparks.first?.x, 60)
@@ -443,7 +483,7 @@ final class ParticlesTests: XCTestCase {
         XCTAssertEqual(particles?.sparks.first?.x, 70)
         XCTAssertTrue(screen.send("remove"))
         screen.frame(size, scale: 1, time: screen.painter.time + 1)
-        XCTAssertNil(screen.painter.wake)
+        XCTAssertNil(screen.painter.wake ?? screen.painter.paced)
         XCTAssertNil(particles)
     }
 
@@ -494,7 +534,7 @@ final class ParticlesTests: XCTestCase {
         for archive in [#""Fire.sks""#, #"engine: "spritekit", image: "Fire.sks""#] {
             let archived = try open(archive)
             XCTAssertTrue(try step(archived, 1).sparks.isEmpty)
-            XCTAssertNil(archived.painter.wake)
+            XCTAssertNil(archived.painter.wake ?? archived.painter.paced)
         }
     }
 
@@ -518,17 +558,17 @@ final class ParticlesTests: XCTestCase {
         }
         """)
         XCTAssertTrue(try step(scene, 0).sparks.isEmpty)
-        XCTAssertEqual(scene.painter.wake, Particles.frame)
+        XCTAssertEqual(scene.painter.paced, Particles.frame)
         let spark = try XCTUnwrap(step(scene, 0.5).sparks.first)
         XCTAssertEqual(spark.ink, Ink(rgb: 0x800080))
         XCTAssertTrue((10...20).contains(hypot(spark.x - 50, spark.y - 50)))
         XCTAssertLessThanOrEqual(abs(atan2(spark.y - 50, spark.x - 50)), Double.pi / 9)
         XCTAssertTrue(try step(scene, 2).sparks.isEmpty)
-        XCTAssertNil(scene.painter.wake)
+        XCTAssertNil(scene.painter.wake ?? scene.painter.paced)
         XCTAssertTrue(try step(scene, 12).sparks.isEmpty)
         XCTAssertTrue(scene.send("restart"))
         XCTAssertTrue(try step(scene, 12).sparks.isEmpty)
-        XCTAssertEqual(scene.painter.wake, Particles.frame)
+        XCTAssertEqual(scene.painter.paced, Particles.frame)
         XCTAssertEqual(try step(scene, 12.5).sparks, [spark])
         XCTAssertTrue(try step(scene, 0).sparks.isEmpty)
         XCTAssertEqual(try step(scene, 0.5).sparks, [spark])

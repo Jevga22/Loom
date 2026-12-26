@@ -1955,7 +1955,10 @@ public final class Painter {
 
     private func particles(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ particles: Particles, _ visible: Area = .everywhere) {
         let seen = !reducesMotion && !c.t.area(bounds).shared(visible).isEmpty
-        if particles.update(e, palette, time, in: bounds.size, limit: dustLimit, active: active || glass.keyWindow(), seen: seen, turn: turn) { again(Particles.frame) }
+        if particles.update(e, palette, time, in: bounds.size, limit: dustLimit, active: active || glass.keyWindow(), seen: seen, turn: turn) {
+            let next = particles.next { $0.isEmpty ? nil : images.size($0) }
+            if next.extent.map({ c.t.area($0).shared(visible).isEmpty }) != true { pace(next.frame) }
+        }
         if particles.isSprite {
             guard seen else { return }
             c.clipping(bounds, Radii()) { drawParticles(e, $0, particles) }
