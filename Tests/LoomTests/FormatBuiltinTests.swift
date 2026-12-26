@@ -11,14 +11,6 @@ final class FormatBuiltinTests: XCTestCase {
         return runtime.value(of: "out") ?? .null
     }
 
-    private struct Generator {
-        var state: UInt64
-        mutating func next(_ bound: Int) -> Int {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            return Int((state >> 33) % UInt64(bound))
-        }
-    }
-
     func testDateFunctionsFormatInZonesMissingFromWindows() throws {
         let zones = [("Asia/Kolkata", "05:30", "+05:30"), ("Asia/Kathmandu", "05:45", "+05:45"), ("Asia/Samarkand", "05:00", "+05:00"),
                      ("Asia/Ho_Chi_Minh", "07:00", "+07:00"), ("Australia/Melbourne", "11:00", "+11:00"),
@@ -102,7 +94,7 @@ final class FormatBuiltinTests: XCTestCase {
     }
 
     func testDateTemplatesFollowTheEnvironmentLocaleAndZoneOrExplicitArguments() throws {
-        var generator = Generator(state: 7)
+        var generator = ListDiffFuzzTests.Generator(state: 7)
         for locale in ["en", "ru", "de", "ja"] {
             let zone = TimeZone(identifier: "Asia/Dubai")!
             let reference = DateFormatter()
@@ -263,7 +255,7 @@ final class FormatBuiltinTests: XCTestCase {
         Text("")
         """
         let doc = try LoomCompiler.compile(source)
-        var generator = Generator(state: 99)
+        var generator = ListDiffFuzzTests.Generator(state: 99)
         var checked = 0
         for (locale, zone) in [("en_US", "America/New_York"), ("ru", "Europe/Moscow"), ("ar", "Asia/Dubai"), ("de", "Europe/Berlin"), ("ja", "Asia/Tokyo")] {
             let reference = MessageListReference(locale: Locale(identifier: locale), zone: TimeZone(identifier: zone)!)
@@ -350,7 +342,7 @@ final class FormatBuiltinTests: XCTestCase {
     }
 
     func testFormatUnitsShiftsTheDecimalPointExactly() throws {
-        var generator = Generator(state: 5)
+        var generator = ListDiffFuzzTests.Generator(state: 5)
         for _ in 0 ..< 400 {
             let magnitude = Int64(generator.next(1 << 30)) << Int64(generator.next(32)) | Int64(generator.next(1000))
             let value = generator.next(2) == 0 ? magnitude : -magnitude

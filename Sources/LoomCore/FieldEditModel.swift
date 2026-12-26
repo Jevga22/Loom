@@ -212,16 +212,6 @@ public struct LoomFieldEditor: Equatable, Sendable {
     @discardableResult
     public mutating func redo() -> LoomFieldEditResult { apply(commits: edit.canRedo) { $0.edit.redo() } }
 
-    public func textBeforeCursor(maxUTF16: Int) -> String {
-        let end = edit.selection.lowerBound
-        return maxUTF16 > 0 ? edit[min(end, unit(end - maxUTF16, .up))..<end] : ""
-    }
-
-    public func textAfterCursor(maxUTF16: Int) -> String {
-        let start = edit.selection.upperBound
-        return maxUTF16 > 0 ? edit[start..<max(start, unit(start + min(edit.length, maxUTF16), .down))] : ""
-    }
-
     private func accept(_ session: UInt64?) -> Bool { session.map { $0 != 0 && $0 == sessionID } ?? true }
 
     private mutating func recordCommit() -> Bool {

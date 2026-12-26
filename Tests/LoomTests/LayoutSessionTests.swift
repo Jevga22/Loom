@@ -349,9 +349,7 @@ final class LayoutSessionTests: XCTestCase {
     }
 
     private func first(_ kind: NodeKind, _ root: Element) throws -> Element {
-        var found = root.kind == kind ? root : nil
-        root.forEachDescendant { if found == nil, $0.kind == kind { found = $0 } }
-        return try XCTUnwrap(found)
+        try XCTUnwrap(root.firstElement(kind))
     }
 
     private func visibleRows(_ scroll: Element) -> [String: CGRect] {

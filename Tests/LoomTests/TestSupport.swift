@@ -46,6 +46,10 @@ func texts(_ e: Element) -> [String] {
 
 func texts(_ runtime: LoomRuntime) -> [String] { texts(runtime.root) }
 
+extension Element {
+    func firstElement(_ kind: NodeKind) -> Element? { self.kind == kind ? self : children.lazy.compactMap { $0.firstElement(kind) }.first }
+}
+
 func diagnostic(_ source: String) -> String {
     do {
         _ = try LoomCompiler.compile(source)

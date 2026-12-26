@@ -28,10 +28,6 @@ public enum LoomUniformScale {
         return LoomPoint(x: oldAnchor.x + (point.x - newAnchor.x) * sx, y: oldAnchor.y + (point.y - newAnchor.y) * sy)
     }
 
-    public static func visualRadius(model: CGFloat, scale: CGFloat) -> CGFloat {
-        model * max(scale, 0)
-    }
-
     public static func modelRadius(visual: CGFloat, scale: CGFloat) -> CGFloat {
         guard scale > 0.0001, scale.isFinite else { return visual }
         return visual / scale
