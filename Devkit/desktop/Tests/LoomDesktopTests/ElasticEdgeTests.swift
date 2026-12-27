@@ -6,7 +6,7 @@ import XCTest
 
 final class ElasticEdgeTests: ScreenTestCase {
     private let point = CGPoint(x: 100, y: 50)
-    private var now = 0.0
+    override var stepsClock: Bool { true }
     private var usual = false
 
     override func setUp() {
@@ -16,21 +16,8 @@ final class ElasticEdgeTests: ScreenTestCase {
 
     override func tearDown() { Screen.endsScrollAtRest = usual }
 
-    private func open(_ source: String, rightToLeft: Bool = false) throws -> Screen {
-        let screen = try make(source, rightToLeft: rightToLeft)
-        now = 0
-        screen.clock.uptime = { [unowned self] in self.now }
-        frame(screen, after: 0)
-        return screen
-    }
-
-    private func frame(_ screen: Screen, after seconds: Double) {
-        now += seconds
-        screen.frame(size, scale: 1, time: now)
-    }
-
     private func pull(_ screen: Screen, _ dy: Double, dx: Double = 0, precise: Bool = true) {
-        now += 0.01
+        time += 0.01
         screen.scroll(point, dx: dx, dy: dy, precise: precise)
         frame(screen, after: 0.01)
     }
@@ -143,7 +130,7 @@ final class ElasticEdgeTests: ScreenTestCase {
             XCTAssertEqual(strip.scrollOffset.x, 0, edges)
             pull(screen, 0, dx: -90)
             XCTAssertFalse(screen.lift())
-            now += 0.01
+            time += 0.01
             XCTAssertFalse(screen.glide(point, dx: -30, dy: 0))
             frame(screen, after: 0.05)
             XCTAssertEqual(strip.scrollOffset.x > 105, trailing, edges)
@@ -180,7 +167,7 @@ final class ElasticEdgeTests: ScreenTestCase {
         let screen = try open(page(300))
         pull(screen, -90)
         XCTAssertFalse(screen.lift())
-        now += 0.01
+        time += 0.01
         XCTAssertFalse(screen.glide(point, dx: 0, dy: -30))
         XCTAssertEqual(try offset(screen), 100)
         frame(screen, after: 0.05)
@@ -216,7 +203,7 @@ final class ElasticEdgeTests: ScreenTestCase {
         frame(screen, after: 1)
         frame(screen, after: 0.6)
         XCTAssertEqual(try offset(screen), 300)
-        now += 0.0005
+        time += 0.0005
         screen.scroll(point, dx: 0, dy: 300, precise: true)
         XCTAssertEqual(try offset(screen), 0)
         pull(screen, 100)
@@ -240,7 +227,7 @@ final class ElasticEdgeTests: ScreenTestCase {
         let (still, moving) = (try open(page(1000)), try open(page(1000)))
         var furthest: [CGFloat] = []
         for (screen, velocity) in [(still, 0.0), (moving, -6000)] {
-            now = 0
+            time = 0
             for _ in 0..<10 { pull(screen, 60) }
             XCTAssertTrue(screen.lift(velocity: CGPoint(x: 0, y: velocity)))
             var least = try offset(screen)

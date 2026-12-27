@@ -32,11 +32,6 @@ final class KeyTests: ScreenTestCase {
         return show(try Screen(Options([folder.appendingPathComponent("screen.loom").path, "--prelude", folder.appendingPathComponent("prelude.loom").path])))
     }
 
-    private func frame(_ screen: Screen, after seconds: Double) {
-        time += seconds
-        screen.frame(size, scale: 1, time: time)
-    }
-
     private func settle(_ screen: Screen) {
         frame(screen, after: 1)
         frame(screen, after: 1)
