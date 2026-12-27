@@ -433,15 +433,18 @@ final class GlideTests: ScreenTestCase {
     private func rest(_ screen: Screen, _ rate: Double = 60) -> Int {
         (1...200).first { _ in
             now += 1 / rate
-            return !screen.rollWheel()
+            let rolls = screen.rollWheel(), pixels = offset(screen, "list") * screen.scale
+            XCTAssertEqual(pixels, pixels.rounded(), accuracy: 1e-6)
+            return !rolls
         } ?? 0
     }
 
     func testANotchTravelsItsWholeWayOverSeveralFrames() throws {
-        for rate in [30.0, 60, 144] {
+        for (rate, scale) in [(30.0, 1.0), (60, 1), (144, 1.5), (165, 1), (500, 1.25)] {
             let screen = try open(long)
+            screen.frame(size, scale: scale, time: now)
             turn(screen)
-            XCTAssertEqual(offset(screen, "list"), 5.4, accuracy: 0.1)
+            XCTAssertEqual(offset(screen, "list"), 5.4, accuracy: 0.5)
             let frames = rest(screen, rate)
             XCTAssertEqual(offset(screen, "list"), 120, accuracy: 0.001)
             XCTAssertEqual(Double(frames) / rate, 0.33, accuracy: 0.02)
