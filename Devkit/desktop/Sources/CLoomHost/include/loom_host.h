@@ -798,6 +798,7 @@ static inline size_t loom_spelling_guess_read(const char *_Nonnull language, con
 typedef struct { int32_t x, y, width, height; } LoomWebArea;
 typedef struct { const LoomWebArea *_Nonnull data; size_t length; } LoomWebAreas;
 uint64_t loom_window_handle(uint32_t id);
+bool loom_window_in_front(void);
 bool loom_web_available(void);
 void loom_web_observe(bool (*_Nonnull allows)(uint32_t id, uint64_t navigation, int32_t kind, uint32_t flags, const char *_Nonnull url),
                       bool (*_Nonnull takes)(uint32_t id, uint32_t key, uint32_t modifiers),
