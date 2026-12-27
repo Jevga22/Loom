@@ -269,11 +269,7 @@ final class DecodeOptimizationTests: XCTestCase {
     }
 
     func testFactsOfAnExpressionEqualASecondLookAtItsCode() throws {
-        var seed: UInt64 = 5
-        func below(_ limit: Int) -> Int {
-            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return Int(seed >> 33) % limit
-        }
+        let below = randomNumbers(5)
         let count = 400
         let sources: [Expr] = (0..<count).map { _ in
             Expr(code: (0..<below(9)).map { _ -> Instr in

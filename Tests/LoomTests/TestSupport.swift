@@ -174,3 +174,11 @@ func shadow(_ dx: Float, _ dy: Float, _ blur: Float, _ color: UInt32, inner: Boo
     (shadow.dx, shadow.dy, shadow.blur, shadow.color, shadow.isInner, shadow.isSolid, shadow.isCutOut) = (dx, dy, blur, color, inner, solid, cutOut)
     return shadow
 }
+
+func randomNumbers(_ seed: UInt64) -> (_ limit: Int) -> Int {
+    var state = seed
+    return { limit in
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return Int((state >> 33) % UInt64(limit))
+    }
+}
