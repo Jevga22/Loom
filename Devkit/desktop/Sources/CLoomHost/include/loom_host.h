@@ -1074,6 +1074,7 @@ void loom_host_on_key_up(void (*_Nonnull released)(const char *_Nonnull name));
 void loom_host_on_pinch(void (*_Nonnull change)(uint32_t kind, float x, float y, float magnification));
 void loom_host_on_turn(void (*_Nonnull change)(uint32_t kind, float x, float y, float degrees));
 void loom_host_on_finger(bool (*_Nonnull change)(uint32_t kind, float x, float y));
+void loom_host_on_wheel_press(bool (*_Nonnull scrolls)(float x, float y));
 void loom_host_on_glide(bool (*_Nonnull step)(float x, float y, float dx, float dy));
 void loom_host_on_lift(bool (*_Nonnull lift)(void));
 uint32_t loom_host_scroll_modifiers(void);

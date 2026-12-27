@@ -2272,11 +2272,11 @@ public final class DesktopStage: LoomWindowSystem {
         return event
     }
 
-    public func document(at p: CGPoint) -> (screen: Screen, point: CGPoint, isInScroll: Bool)? {
+    public func document(at p: CGPoint, wheel: Bool = false) -> (screen: Screen, point: CGPoint, isInScroll: Bool)? {
         let views = window.root.hitTest(p)?.responderChain ?? []
         let documents = views.compactMap { view in ((view as? LoomView)?.surface as? Screen).map { (screen: $0, point: view.convert(p, from: nil)) } }
         guard let first = documents.first else { return nil }
-        return (first.screen, first.point, documents.dropFirst().contains { $0.screen.scrollsContent(at: $0.point) })
+        return (first.screen, first.point, documents.dropFirst().contains { $0.screen.scrollsContent(at: $0.point, wheel: wheel) })
     }
 
     public func drawn(_ p: CGPoint, held: Bool) -> CGPoint {
