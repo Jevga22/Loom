@@ -245,7 +245,19 @@ public enum LoomLocaleFormatters {
 
     private static func localizedPattern(_ template: String, locale: Locale) -> String {
         let template = template.contains("w") ? template : template.replacingOccurrences(of: "Y", with: "y")
-        return DateFormatter.dateFormat(fromTemplate: template, options: 0, locale: locale) ?? template
+        return spaced(DateFormatter.dateFormat(fromTemplate: template, options: 0, locale: locale) ?? template)
+    }
+
+    #if canImport(Darwin)
+    static func spaced(_ text: String) -> String { text }
+    #else
+    static func spaced(_ text: String) -> String { text.replacingOccurrences(of: "\u{202F}", with: "\u{A0}") }
+    #endif
+
+    static func formatter(_ locale: Locale, _ timeZone: TimeZone?) -> DateFormatter {
+        let f = DateFormatter()
+        (f.locale, f.timeZone) = (locale, timeZone)
+        return f
     }
 
     static func formatTemplate(_ date: Date, template: String, locale: Locale, timeZone: TimeZone) -> String {
@@ -257,9 +269,7 @@ public enum LoomLocaleFormatters {
         defer { lock.unlock() }
         let key = ZoneLocaleKey(locale: locale, timeZone: timeZone, pattern: template)
         let formatter = cached(&templateFormatters, key) {
-            let f = DateFormatter()
-            f.locale = locale
-            f.timeZone = timeZone
+            let f = formatter(locale, timeZone)
             f.dateFormat = localizedPattern(template, locale: locale)
             return f
         }
@@ -273,10 +283,8 @@ public enum LoomLocaleFormatters {
         defer { lock.unlock() }
         let key = PatternKey(locale: locale, timeZone: timeZone, pattern: pattern, currentCalendar: currentCalendar)
         let formatter = cached(&patternFormatters, key) {
-            let f = DateFormatter()
-            f.locale = locale
+            let f = formatter(locale, timeZone)
             if currentCalendar { f.calendar = calendar(in: timeZone) }
-            f.timeZone = timeZone
             f.dateFormat = pattern
             return f
         }
@@ -287,11 +295,8 @@ public enum LoomLocaleFormatters {
         lock.lock()
         defer { lock.unlock() }
         let formatter = cached(&shortTimeFormatters, locale) {
-            let f = DateFormatter()
-            f.locale = locale
-            f.timeZone = TimeZone(secondsFromGMT: 0)
-            f.dateStyle = .none
-            f.timeStyle = .short
+            let f = formatter(locale, TimeZone(secondsFromGMT: 0))
+            LoomFormatters.set(.time, on: f)
             return f
         }
         return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(hour * 3600 + minute * 60)))
