@@ -29,11 +29,6 @@ final class SwipeTests: ScreenTestCase {
         """, rightToLeft: rightToLeft)
     }
 
-    private func pass(_ screen: Screen, _ seconds: Double) {
-        time += seconds
-        screen.frame(size, scale: 1, time: time)
-    }
-
     private func swipe(_ screen: Screen, _ y: CGFloat = 25, x: CGFloat = 150, by dx: Double, lift: Bool = true) {
         for _ in 0..<10 {
             time += 0.05

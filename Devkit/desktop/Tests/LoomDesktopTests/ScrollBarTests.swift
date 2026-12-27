@@ -30,7 +30,7 @@ final class ScrollBarTests: ScreenTestCase {
         XCTAssertNil(screen.bar.shown)
         XCTAssertEqual(events, ["hover 2 true"])
         hover(screen, 189, 100)
-        frame(screen, after: 10)
+        pass(screen, 10)
         XCTAssertTrue(screen.bar.shown === scroll)
         XCTAssertEqual(events, ["hover 2 true", "hover 2 false"])
         hover(screen, 100, 100)
@@ -47,7 +47,7 @@ final class ScrollBarTests: ScreenTestCase {
         XCTAssertEqual(scroll.scrollOffset.y, 0)
         drag(screen, 195, 90)
         XCTAssertEqual(scroll.scrollOffset.y, 400, accuracy: 0.01)
-        frame(screen)
+        pass(screen)
         XCTAssertEqual(scroll.scrollOffset.y, 400, accuracy: 0.01)
         drag(screen, 20, 50)
         XCTAssertEqual(scroll.scrollOffset.y, 200, accuracy: 0.01)
@@ -60,7 +60,7 @@ final class ScrollBarTests: ScreenTestCase {
         XCTAssertNil(screen.bar.shown)
         XCTAssertEqual(events, ["hover 12 true"])
         drag(screen, 100, 160)
-        frame(screen)
+        pass(screen)
         XCTAssertEqual(scroll.scrollOffset.y, 400, accuracy: 0.01)
     }
 
@@ -70,13 +70,13 @@ final class ScrollBarTests: ScreenTestCase {
             press(screen, 195, 190)
             drag(screen, 195, 100)
             release(screen, 195, 190)
-            frame(screen)
+            pass(screen)
             XCTAssertEqual(scroll.scrollOffset.y, CGFloat(offset))
         }
         for offset in [176, 0, 0] {
             press(screen, 195, 1)
             release(screen, 195, 1)
-            frame(screen)
+            pass(screen)
             XCTAssertEqual(scroll.scrollOffset.y, CGFloat(offset))
         }
         press(screen, 195, 100, modifiers: 4)
@@ -125,13 +125,13 @@ final class ScrollBarTests: ScreenTestCase {
         let start = try XCTUnwrap(ScrollBar.Track(scroll)), grab = (8 - start.knob.minY) / start.knob.height
         for y in stride(from: 20.0, through: 180, by: 20) {
             drag(screen, 195, y)
-            for _ in 0..<4 { frame(screen, after: 0.02) }
+            for _ in 0..<4 { pass(screen, 0.02) }
             let knob = try XCTUnwrap(ScrollBar.Track(scroll)).knob
             XCTAssertEqual(knob.minY + knob.height * grab, CGFloat(y), accuracy: 0.5)
         }
         XCTAssertNotEqual(scroll.contentSize.height, before)
         drag(screen, 195, 300)
-        for _ in 0..<4 { frame(screen, after: 0.02) }
+        for _ in 0..<4 { pass(screen, 0.02) }
         XCTAssertEqual(scroll.scrollOffset.y, scroll.maxScrollOffset, accuracy: 0.5)
     }
 
@@ -148,7 +148,7 @@ final class ScrollBarTests: ScreenTestCase {
         press(screen, 195, 90)
         XCTAssertNotNil(screen.bar.held)
         screen.show(["shown": .bool(false)])
-        frame(screen)
+        pass(screen)
         XCTAssertNil(screen.bar.held)
         drag(screen, 195, 20)
         release(screen, 195, 20)
@@ -340,7 +340,7 @@ final class ScrollBarTests: ScreenTestCase {
         let child = try open("ScrollView { Rect().frame(width: 100, height: 1000).onTap { emit(\"tap\") } }.fillWidth().fillHeight()")
         let other = try open("Rect().fillWidth().fillHeight().onTap { emit(\"other\") }")
         window.embedded = { $0 == "screen:child" ? child : $0 == "screen:other" ? other : nil }
-        frame(window)
+        pass(window)
         press(window, 95, 10)
         drag(window, 150, 90)
         XCTAssertNotNil(child.bar.held)
@@ -364,7 +364,7 @@ final class ScrollBarTests: ScreenTestCase {
         """)
         let child = try open(list())
         window.embedded = { $0 == "screen:child" ? child : nil }
-        frame(window)
+        pass(window)
         press(window, 100, 20)
         release(window, 100, 20)
         press(window, 195, 60)
@@ -378,7 +378,7 @@ final class ScrollBarTests: ScreenTestCase {
         let window = try open("ScrollView { Media(\"screen:child\").frame(width: 200, height: 1000) }.fillWidth().fillHeight()")
         let child = try open("Rect().fillWidth().fillHeight().onDrop { emit(\"drop\", files.count) }")
         window.embedded = { $0 == "screen:child" ? child : nil }
-        frame(window)
+        pass(window)
         window.files = ["/tmp/a.png"]
         XCTAssertTrue(window.dropFiles(at: CGPoint(x: 195, y: 100)))
         XCTAssertEqual(events, ["drop 1"])

@@ -73,7 +73,7 @@ class ScreenTestCase: XCTestCase {
         return screen
     }
 
-    func frame(_ screen: Screen, after seconds: Double = 1) {
+    func pass(_ screen: Screen, _ seconds: Double = 1) {
         time += seconds
         screen.frame(size, scale: 1, time: time)
     }
