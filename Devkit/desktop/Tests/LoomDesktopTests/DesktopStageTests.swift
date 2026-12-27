@@ -2578,7 +2578,7 @@ final class DesktopStageTests: LayerWindowTestCase {
         XCTAssertEqual([heard.first, heard.last], ["content", "content"])
     }
 
-    private func showDrops(_ source: String, over hosted: String, _ inner: String = "Rect()") throws -> (view: LoomView, drag: (CGFloat, CGFloat) -> [String], drop: (CGFloat, CGFloat) -> [String], leave: () -> [String]) {
+    private func showDrops(_ source: String, over hosted: String, _ inner: String = "Rect()") throws -> (view: LoomView, hear: (() -> Void) -> [String], drag: (CGFloat, CGFloat) -> [String], drop: (CGFloat, CGFloat) -> [String], leave: () -> [String]) {
         var heard: [String] = []
         func load(_ name: String, _ source: String, _ media: LoomView?) throws -> LoomView {
             let view = LoomView(document: try LoomCompiler.compile(source), context: context(.standard), frame: CGRect(x: 0, y: 0, width: 80, height: 80), trust: .app)
@@ -2602,7 +2602,7 @@ final class DesktopStageTests: LayerWindowTestCase {
                 body(CGPoint(x: x, y: y))
             }
         }
-        return (view, { at($0, $1) { screen.dragFiles(to: $0) } }, { at($0, $1) { screen.dropFiles(at: $0) } }, { hear { screen.dragFiles(to: nil) } })
+        return (view, hear, { at($0, $1) { screen.dragFiles(to: $0) } }, { at($0, $1) { screen.dropFiles(at: $0) } }, { hear { screen.dragFiles(to: nil) } })
     }
 
     private static let dropTarget = ".fillWidth().fillHeight().onDropHover { emit(\"over\", hovering) }.onDrop { emit(\"drop\", files) }"
@@ -2737,23 +2737,8 @@ final class DesktopStageTests: LayerWindowTestCase {
         func place(_ name: String) -> String {
             "Rect().frame(width: 80, height: 20).dropKinds(\"\(name)\").onDropHover { emit(\"\(name)\", hovering, kinds, text) }.onDrop { emit(\"\(name) drop\", kinds, files, text, pasteboard) }"
         }
-        var heard: [String] = []
-        func load(_ name: String, _ source: String, _ hosted: LoomView?) throws -> LoomView {
-            let view = LoomView(document: try LoomCompiler.compile(source), context: context(.standard), frame: CGRect(x: 0, y: 0, width: 80, height: 80), trust: .app)
-            view.onEmit = { heard.append(([name, $0] + $1.map(\.text)).joined(separator: " ")) }
-            view.media = { _, _ in hosted.map { LoomViewSlot($0) } }
-            return view
-        }
-        let hosted = try load("hosted", "Rect().fillWidth().fillHeight().dropKinds(\"text\").onDrop { emit(\"drop\", kinds, text) }", nil)
-        try show(try load("page", "VStack(spacing: 0) { \(place("files")); \(place("image")); \(place("text")); Media(\"hosted\").frame(width: 80, height: 20) }", hosted))
-        settle()
-        let screen = stage.screen
-        func hear(_ body: () -> Void) -> [String] {
-            heard = []
-            body()
-            settle()
-            return heard
-        }
+        let hosted = "Rect().fillWidth().fillHeight().dropKinds(\"text\").onDrop { emit(\"drop\", kinds, text) }"
+        let hear = try showDrops("VStack(spacing: 0) { \(place("files")); \(place("image")); \(place("text")); Media(\"hosted\").frame(width: 80, height: 20) }", over: hosted).hear, screen = stage.screen
         func drag(_ content: DraggedContent, _ y: CGFloat) -> [String] {
             hear {
                 screen.carry(content)
