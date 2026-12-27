@@ -950,6 +950,27 @@ enum EditorChromeDocuments {
     }.fillWidth().fillHeight().background(.editorBg)
     """#
 
+    static let minimap = #"""
+    state image = ""
+    state contentHeight = 0
+    state marks = []
+    state thumb = nil
+    ZStack(alignment: .topLeading) {
+        Rect().fill(.separator).frame(width: 1).fillHeight()
+        if image != "" { Image(image).contentMode("stretch").fillWidth().frame(height: contentHeight).id("minimap.lines") }
+        for mark, i in marks key i {
+            Rect().fill(mark.ink).frame(width: mark.width, height: 2).margin(left: 2, top: mark.y)
+        }
+        if thumb != nil {
+            Rect().fill(.accentSoft).cornerRadius(3).border(thumb.edge, 1)
+                .frame(width: thumb.width, height: thumb.height).margin(left: 2, top: thumb.y).id("minimap.thumb")
+        }
+        Rect().fill("#00000000").fillWidth().fillHeight().takesFocus(false).id("editor.minimap")
+            .onPress { if pressed { emit("scroll", y) } }
+            .onDrag { if !ended { emit("scroll", y + dy) } }.dragThreshold(0)
+    }.fillWidth().fillHeight().background(.editorBg).clip().layoutDirection(.leftToRight)
+    """#
+
     static let toolPane = #"""
     state help = ""
     state parts = []
@@ -982,6 +1003,10 @@ enum EditorChromeDocuments {
                             Button { Chip(label: control.label) }.onTap { if control.kind == "menu" { emit("menu", control.id) } else { emit("press", control.id) } }
                                 .tooltip(control.tip).accessibility(control.tip, role: control.role, value: control.choice, selected: control.on).id("tool.\(control.id)")
                         }
+                    }
+                    if parts.count > 0 {
+                        Button { Chip(label: "Copy") }.onTap { emit("copy") }
+                            .tooltip("Copy the whole report").accessibility("Copy the whole report", role: "button").id("tool.copy")
                     }
                 }
             }.fillWidth()

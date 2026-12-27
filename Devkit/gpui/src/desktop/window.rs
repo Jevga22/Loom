@@ -784,7 +784,7 @@ fn code(key: &str, modifiers: Modifiers) -> Option<u32> {
 
 fn typed(event: &KeyDownEvent) -> Option<&str> {
     let held = event.keystroke.modifiers;
-    let text = event.keystroke.key_char.as_deref().filter(|_| !held.platform && !held.function && !field::active())?;
+    let text = event.keystroke.key_char.as_deref().filter(|_| !held.platform && !held.function && !field::takes_text())?;
     let types = if event.prefer_character_input {
         alt_gr(held) && text.chars().all(|c| c.is_lowercase() || c.is_uppercase())
     } else {
@@ -853,7 +853,7 @@ impl Render for Screen {
                     input(|h| (h.key)(0, code, mask(modifiers) | u32::from(event.is_held) << 5));
                 } else if let Some(text) = typed(event) {
                     held_keys::press(event, text);
-                    field::type_without_field(text, event.is_held);
+                    field::type_before_paint(text, event.is_held);
                 } else {
                     return;
                 }
@@ -1426,7 +1426,7 @@ fn floating_options(id: u32, frame: Bounds<Pixels>, kind: WindowKind) -> WindowO
         display_id,
         window_bounds: Some(WindowBounds::Windowed(frame)),
         titlebar: None,
-        focus: false,
+        focus: wm::takes_keyboard(id),
         kind,
         is_resizable,
         window_min_size: wm::least(id).filter(|_| is_resizable),
@@ -1512,6 +1512,8 @@ pub fn loom_host_run(
             cx.set_shader_cache_directory(folder);
         }
         load_fonts(cx);
+        #[cfg(target_os = "android")]
+        super::fonts::watch(cx);
         #[cfg(target_os = "windows")]
         super::displays::watch(cx);
         #[cfg(target_os = "windows")]
@@ -1889,6 +1891,17 @@ pub fn loom_host_activate() {
 }
 
 #[ffi_export]
+pub fn loom_host_activate_window(id: u32) {
+    if panes::is_open(id) {
+        let old = panes::loom_host_select_window(id);
+        loom_host_activate();
+        panes::loom_host_select_window(old);
+    } else {
+        wm::take_keyboard(id);
+    }
+}
+
+#[ffi_export]
 pub fn loom_host_activate_main() {
     activate(stay::comes_back(!drops::lands()));
 }
@@ -2028,6 +2041,17 @@ mod touch_tests;
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[test]
+    fn a_bare_window_made_key_before_it_opens_takes_the_keyboard() {
+        let frame = Bounds::new(gpui::point(px(40.), px(20.)), size(px(160.), px(90.)));
+        let takes = |id| floating_options(id, frame, WindowKind::Normal).focus;
+        wm::loom_host_bare_window(97);
+        wm::loom_host_bare_window(98);
+        loom_host_activate_window(97);
+        assert!(takes(97));
+        assert!(!takes(98));
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Received {
@@ -3091,7 +3115,10 @@ mod tests {
         let mut press = |key: &str, text: Option<&str>, modifiers: Modifiers| {
             let keystroke = Keystroke { modifiers, key: key.into(), key_char: text.map(Into::into) };
             let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: text.is_some() && modifiers.alt };
-            cx.update_window(handle.into(), |_, window, cx| window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx)).unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx)
+            }).unwrap();
             TYPED.take()
         };
         assert_eq!(press("/", Some("/"), Modifiers::default()), [(0, 0)]);

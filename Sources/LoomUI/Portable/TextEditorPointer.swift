@@ -98,7 +98,7 @@ extension LoomTextEditor {
         guard outside else { return stopAutoscrolling() }
         autoscrollEvent = event
         guard autoscrollTimer == nil else { return }
-        autoscrollTimer = startTimer(interval: 0.05) { editor in
+        autoscrollTimer = startTimer(interval: LoomAutoscroll.interval) { editor in
             guard editor.viewport != nil, let event = editor.autoscrollEvent, editor.dragOrigin != nil else {
                 return editor.stopAutoscrolling()
             }

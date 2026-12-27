@@ -52,10 +52,7 @@ extension LoomEditorView {
         pane.prepare(selected)
         switch selected {
         case .properties:
-            pane.addButton("Pick", checked: inspecting) { [weak self] in
-                guard let self else { return }
-                self.setInspecting(!self.inspecting)
-            }
+            pane.addButton("Pick", checked: inspecting) { [weak self] in self?.setInspecting(self?.inspecting != true) }
         case .presentation:
             pane.addMenu(["Display", "1×", "2×", "3×"], selected: rasterScale.map { Int($0) } ?? 0, description: "Raster scale") { [weak self] in
                 self?.setDemoRasterScale($0 > 0 ? CGFloat($0) : nil)
@@ -118,14 +115,8 @@ extension LoomEditorView {
 
     func refreshDemoTool() {
         guard let tool else { return }
-        if tool == .bytecode {
-            refreshBytecodeView()
-            return
-        }
-        if tool == .diagnostics {
-            refreshDiagnosticsView()
-            return
-        }
+        if tool == .bytecode { return refreshBytecodeView() }
+        if tool == .diagnostics { return refreshDiagnosticsView() }
         let view = preview
         let content: String
         switch tool {
@@ -319,14 +310,8 @@ extension LoomEditorView {
     public var demoRecordedTest: String? { replay.test }
 
     public func runDemoAgent(_ name: String, arguments: String) {
-        guard let agent = config.demoTools?.agent?() else {
-            toolPane.text = "This host has no agent tool connection"
-            return
-        }
-        guard let args = LoomJSON.decodeUTF8(Data(arguments.utf8), maxBytes: 1 << 20, maxNodes: 32_768)?.json as? [String: Any] else {
-            toolPane.text = "Arguments must be a JSON object"
-            return
-        }
+        guard let agent = config.demoTools?.agent?() else { return toolPane.text = "This host has no agent tool connection" }
+        guard let args = LoomJSON.decodeUTF8(Data(arguments.utf8), maxBytes: 1 << 20, maxNodes: 32_768)?.json as? [String: Any] else { return toolPane.text = "Arguments must be a JSON object" }
         let result = agent.call(name, args)
         let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
         toolPane.text = data.map { String(decoding: $0, as: UTF8.self) } ?? "No response"

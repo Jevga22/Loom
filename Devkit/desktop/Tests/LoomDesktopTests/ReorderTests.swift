@@ -573,8 +573,29 @@ final class ReorderTests: ScreenTestCase {
         XCTAssertEqual(scroll.scrollOffset.x, 0)
         drag(screen, 172, 20)
         XCTAssertEqual(scroll.scrollOffset.x, 12)
+        func rest(_ seconds: Double) -> CGFloat {
+            let start = scroll.scrollOffset.x
+            RunLoop.main.run(until: Date() + seconds)
+            return scroll.scrollOffset.x - start
+        }
+        XCTAssertTrue([12, 24, 36, 48].contains(rest(0.22)))
+        let before = scroll.scrollOffset.x
+        drag(screen, 260, 20)
+        XCTAssertEqual(scroll.scrollOffset.x, before + 100)
+        XCTAssertTrue([24, 48].contains(rest(0.12)))
+        drag(screen, 100, 20)
+        XCTAssertEqual(rest(0.2), 0)
+        drag(screen, 5_000, 20)
+        XCTAssertEqual([scroll.scrollOffset.x, rest(0.2)], [scroll.furthestScrollOffset, 0])
+        XCTAssertEqual(screen.reorder?.drag.hole, 19)
+        drag(screen, -100, 20)
+        weak var held = screen.reorder
+        XCTAssertTrue(screen.cancelDrag())
+        XCTAssertNil(held)
+        XCTAssertEqual(rest(0.2), 0)
+        scroll.scrollOffset.x = 0
+        press(screen, 25, 20)
         drag(screen, -500, 20)
-        XCTAssertEqual(scroll.scrollOffset.x, 0)
         XCTAssertEqual(screen.reorder?.position(at: time + 1), .zero)
         release(screen, -500, 20)
         settle(screen)

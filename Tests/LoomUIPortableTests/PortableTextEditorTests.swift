@@ -395,6 +395,32 @@ final class PortableTextEditorTests: XCTestCase {
     }
     #endif
 
+    private func everySelection(of text: String, _ isRight: (Range<Int>) -> Bool) {
+        editor.setAttributedText(NSAttributedString(string: text, attributes: editor.typingAttributes))
+        let all = (0..<editor.length).flatMap { start in (start + 1...editor.length).map { start..<$0 } }
+        XCTAssertNil(all.first { editor.select(NSRange($0)); return !isRight($0) }, text)
+    }
+
+    func testTheSelectionCoversALetterExactlyWhenItIsSelectedWhereDirectionsMix() {
+        for text in ["we met דוד ורות today", "שלום we met ורות", "שלום 2026 עולם abc", "abc שלום\ndef", "שלום abc\nעולם def"] {
+            everySelection(of: text) { chosen in
+                text.utf16.enumerated().allSatisfy { unit, code in
+                    let box = editor.lines.segments(of: NSRange(location: unit, length: 1))[0].bounds
+                    return code == 10 || editor.pointInSelection(CGPoint(x: box.midX + editor.textInset.width, y: box.midY + editor.textOriginY)) == chosen.contains(unit)
+                }
+            }
+        }
+    }
+
+    func testTheSelectionOfLatinTextKeepsItsRectanglesWhereALineWraps() {
+        everySelection(of: "one two three" + String(repeating: " ", count: 40) + "four five six seven eight nine ten eleven twelve thirteen") { _ in
+            editor.selectionRects().elementsEqual(editor.lines.segments(of: editor.selection)) { rect, segment in
+                let end = segment.continues ? segment.line.maxX : segment.bounds.maxX, x = editor.textInset.width
+                return abs(rect.minX - segment.bounds.minX - x) < 0.001 && abs(rect.maxX - end - x) < 0.001 && rect.minY == segment.line.minY + editor.textOriginY
+            }
+        }
+    }
+
     func testTheViewShowsTextSelectionAndCaret() throws {
         XCTAssertNil(drawn)
         XCTAssertEqual(shapes.map(\.frame), [editor.caretRect(at: 0)])

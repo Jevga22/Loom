@@ -38,10 +38,6 @@ extension NSColor {
     public func loomSRGBHex(uppercase: Bool = true, fallback: String = "#00000000") -> String {
         loomHex(in: .sRGB, uppercase: uppercase) ?? fallback
     }
-
-    public func loomDeviceRGBHex(uppercase: Bool = true, fallback: String = "#00000000") -> String {
-        loomHex(in: .deviceRGB, uppercase: uppercase) ?? fallback
-    }
 }
 
 public extension NSScreen {

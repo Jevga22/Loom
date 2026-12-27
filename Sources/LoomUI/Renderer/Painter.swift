@@ -1816,7 +1816,7 @@ public final class Painter {
         if let look {
             finishGlass = glassFill(e, look, c, resting, bounds, radii, shown, ink, gradient: gradient)
         } else if let wallpaper {
-            if c.isFlat, c.place.isStraight, wallpaper.pattern?.blends == true { needsWindow = true }
+            if c.isFlat, c.place.isStraight, wallpaper.plan.hasPattern, wallpaper.plan.pattern.blend { needsWindow = true }
             paint(wallpaper, e, c, bounds, radii)
         } else if let shimmer {
             spoil()
@@ -2623,8 +2623,6 @@ public final class Painter {
             again(0.5 - phase.truncatingRemainder(dividingBy: 0.5) + 0.01)
         }
     }
-
-    static func scrollIndicator(_ e: Element) -> CGRect? { ScrollBar.Track(e)?.knob }
 
     func indicator(_ e: Element) -> Double {
         if bar.shown === e { return 1 }

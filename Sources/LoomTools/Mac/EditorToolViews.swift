@@ -61,6 +61,7 @@ final class DemoToolPane: NSView {
 
     func receive(_ name: String, _ args: [Value]) {
         if name == "menu", let index = args.first?.asInt, state.controls.indices.contains(index) { return popUp(index) }
+        if name == "copy" { return LoomHostPasteboard.copy(text) }
         state.handle(name, args)
         show()
     }

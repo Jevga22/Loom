@@ -2138,7 +2138,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             if followsTransforms { rect = unposedFrameInRoot(e) }
             let stampSize = layerlessFrame?.size ?? (e.kind == .media ? e.frame.size : .zero)
             let stamp = LoomHostedStamp(style: e.styleStamp, theme: appliedTheme.identity, size: stampSize,
-                                        listRow: tracksListMoveRows ? listMoveRowOwner(e) : nil)
+                                        listRow: tracksListMoveRows ? ObjectIdentifier(e.enclosingRow) : nil)
             let refresh = LoomHostedRefresh(isStale: created || nativeStamps[id] != stamp, resizeOnly: resizeOnly)
             let placed = e.kind == .media && refresh.measuresPlace ? self.rect(of: e) : nil
             if refresh.updates(place: placed, last: mediaRects[id]) {
@@ -3063,7 +3063,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         l.setLifted(true)
         liftedToggle = l
         toggleDrag = LoomToggleDrag.Session(element: t, at: p, shown: l.isOn, value: t.style.value != 0)
-        installToggleEscape()
+        installDragEscape()
     }
 
     private func dropToggle() {
@@ -3071,7 +3071,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         liftedToggle?.setLifted(false)
         liftedToggle = nil
         toggleDrag = nil
-        removeToggleEscape()
+        removeDragEscape()
     }
 
     private func dragToggle(to p: CGPoint) -> Bool {
@@ -3092,7 +3092,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         l.setLifted(false, animated: false)
         liftedToggle = nil
         toggleDrag = nil
-        removeToggleEscape()
+        removeDragEscape()
         longPress?.cancel()
         longPress = nil
         if let e = pressed {
@@ -3102,26 +3102,33 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         return true
     }
 
-    private func installToggleEscape() {
-        guard toggleEscape == nil, let window else { return }
-        toggleEscape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.window === self.window, event.keyCode == 53, self.cancelToggleDrag() else { return event }
+    @discardableResult
+    private func cancelCarried() -> Bool {
+        guard reorder?.drag.phase == .dragging else { return cancelToggleDrag() }
+        cancelReorder(revert: true)
+        return true
+    }
+
+    func installDragEscape() {
+        guard dragEscape == nil, let window else { return }
+        dragEscape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.window, event.keyCode == 53, self.cancelCarried() else { return event }
             return nil
         }
         let center = NotificationCenter.default
-        toggleResign = [
-            center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in self?.cancelToggleDrag() },
-            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.cancelToggleDrag() }
+        dragResign = [
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in self?.cancelCarried() },
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.cancelCarried() }
         ]
     }
 
-    private func removeToggleEscape() {
-        if let m = toggleEscape {
+    func removeDragEscape() {
+        if let m = dragEscape {
             NSEvent.removeMonitor(m)
-            toggleEscape = nil
+            dragEscape = nil
         }
-        for observer in toggleResign { NotificationCenter.default.removeObserver(observer) }
-        toggleResign = []
+        for observer in dragResign { NotificationCenter.default.removeObserver(observer) }
+        dragResign = []
     }
 
     private func applyStateBackground(_ e: Element, pressed on: Bool, animated: Bool = true) {
@@ -3333,8 +3340,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     public var preservesTextSelectionOnPress: ((Element, Element) -> Bool)?
     private weak var liftedToggle: ToggleLayer?
     private var toggleDrag: LoomToggleDrag.Session?
-    private var toggleEscape: Any?
-    private var toggleResign: [NSObjectProtocol] = []
+    private var dragEscape: Any?
+    private var dragResign: [NSObjectProtocol] = []
 
     func frameInRoot(_ e: Element) -> CGRect { e.layoutFrameInRoot }
 
@@ -4625,15 +4632,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         return moved
     }
 
-    private func listMoveRowOwner(_ element: Element) -> ObjectIdentifier? {
-        var child = element
-        while let parent = child.parent {
-            if parent.isLazy { return ObjectIdentifier(child) }
-            child = parent
-        }
-        return nil
-    }
-
     private func retireListMoveNatives(_ moves: [LoomListRowCrossfade]) {
         guard !moves.isEmpty, !natives.isEmpty else { return }
         var byRow: [ObjectIdentifier: LoomListRowCrossfade] = [:]
@@ -5036,14 +5034,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             guard holdsVirtual || holdsVisible else { return nil }
         }
         let existing = element(id: policy.id)
-        guard var row = existing ?? runtime.realizeRow(withId: policy.id) else { return nil }
-        while let parent = row.parent {
-            if parent.isLazy, let index = row.locals.last?.asInt {
-                return (parent, index, existing == nil)
-            }
-            row = parent
-        }
-        return nil
+        guard let row = (existing ?? runtime.realizeRow(withId: policy.id))?.enclosingRow, let list = row.parent, let index = row.locals.last?.asInt else { return nil }
+        return (list, index, existing == nil)
     }
 
     func staleRows(_ fe: Element, _ offsets: [CGFloat], keepLo: CGFloat, keepHi: CGFloat, pinned: Int, retained: Int, limit: Int) -> [Int] {
@@ -5519,7 +5511,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if window == nil { finishAllReveals() }
         if window == nil { DispatchQueue.main.async { [weak self] in if let self, window == nil { renderer.finishRetirements() } } }
         if window == nil { endPaging() }
-        if window == nil { cancelToggleDrag(); removeToggleEscape() }
+        if window == nil { cancelToggleDrag(); removeDragEscape() }
         if window == nil { plugin(LoomTabGroupPlugin.self)?.cancelSelection(animated: false) }
         observeKeyWindow(window)
         observeFocusedField(window)

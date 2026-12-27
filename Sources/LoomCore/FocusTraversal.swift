@@ -86,12 +86,7 @@ public enum LoomFocusTraversal {
     }
 
     public static func fieldId(_ e: Element) -> String? {
-        var x: Element? = e
-        while let c = x {
-            if !c.style.id.isEmpty { return c.style.id }
-            x = c.parent
-        }
-        return nil
+        e.nearest { !$0.style.id.isEmpty }?.style.id
     }
 
     public static func next(in items: [Element], after focused: Element?, forward: Bool) -> Element? {

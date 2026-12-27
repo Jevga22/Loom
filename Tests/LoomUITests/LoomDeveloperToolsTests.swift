@@ -302,6 +302,12 @@ final class LoomDeveloperToolsTests: XCTestCase {
         try press("Capture")
         try press("Compare")
         XCTAssertEqual(editor.demoToolText, "0 / \(second.width * second.height) pixels differ · max channel delta 0/255")
+
+        let saved = NSPasteboard.general.string(forType: .string)
+        defer { LoomHostPasteboard.copy(saved ?? "") }
+        editor.toolPane.text = (1...10_000).map { "line \($0)\r\n\n" }.joined()
+        editor.toolPane.receive("copy", [])
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), editor.toolPane.text)
     }
 
     func testShotKeepsContentAroundGlassSegments() throws {

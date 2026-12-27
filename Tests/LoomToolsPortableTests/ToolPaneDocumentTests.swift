@@ -11,22 +11,31 @@ final class ToolPaneDocumentTests: XCTestCase {
         menu.choices = ["Display", "2×"]
         pane.controls = [check, field, menu]
         let view = LoomRuntime(document: try LoomCompiler.compile(EditorChromeDocuments.toolPane, trust: .app), trust: .app), sink = RuntimeSink()
-        sink.onEmit = { name, args in pane.handle(name, args) }
+        var emitted: [String] = []
+        sink.onEmit = { name, args in emitted.append(name); pane.handle(name, args) }
         view.delegate = sink
-        for (name, value) in pane.values { view.set(name, value) }
-        _ = view.flush()
-        var button: Element?
-        view.root.forEachDescendant { if $0.style.id == "tool.0" { button = $0 } }
-        view.perform(action: try XCTUnwrap(button?.style.onTap), on: button)
+        func button(_ id: String) -> Element? {
+            for (name, value) in pane.values { view.set(name, value) }
+            _ = view.flush()
+            return LoomInputLookup.element(id: id, in: view.root)
+        }
+        func tap(_ id: String) throws {
+            let element = button(id)
+            view.perform(action: try XCTUnwrap(element?.style.onTap), on: element)
+        }
+        XCTAssertNil(button("tool.copy"))
+        try tap("tool.0")
         pane.handle("input", [1, "count"])
         pane.handle("choose", [2, 1])
         pane.handle("choose", [2, 9])
         XCTAssertEqual(pressed, [1, 1])
         XCTAssertEqual([field.stringValue, menu.titleOfSelectedItem, Dictionary(uniqueKeysWithValues: pane.values)["first"]?.asString], ["count", "2×", "count"])
-        pane.text = (1...250).map(String.init).joined(separator: "\n")
+        pane.text = (1...10_000).map(String.init).joined(separator: "\n")
         let parts = Dictionary(uniqueKeysWithValues: pane.values)["parts"]?.asList ?? []
-        XCTAssertEqual(parts.count, 3)
+        XCTAssertEqual(parts.count, 100)
         XCTAssertEqual(parts.compactMap(\.asString).joined(separator: "\n"), pane.text)
+        try tap("tool.copy")
+        XCTAssertEqual(emitted.last, "copy")
         for dark in [false, true] {
             let colors = EditorDesignPalette.chromeColors(dark: dark)
             XCTAssertEqual(colors["text"], EditorDesignPalette.text(dark: dark))

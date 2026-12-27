@@ -209,7 +209,7 @@ struct ToolPaneState {
                     "choice": .string(control.titleOfSelectedItem ?? "")]
         }
         let typed = controls.filter { $0.kind == .field }.map(\.stringValue) + ["", ""]
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = text.isEmpty ? [] : text.split(separator: "\n", omittingEmptySubsequences: false)
         let parts = stride(from: 0, to: lines.count, by: 100).map { Value.string(lines[$0..<min($0 + 100, lines.count)].joined(separator: "\n")) }
         return [("help", .string(help)), ("parts", .list(parts)), ("controls", .list(list)), ("first", .string(typed[0])), ("second", .string(typed[1]))]
     }

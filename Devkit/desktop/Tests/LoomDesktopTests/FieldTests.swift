@@ -392,7 +392,7 @@ final class FieldTests: DesktopTextTestCase {
         let size = CGSize(width: 200, height: 120)
         let screen = try open("""
         VStack(spacing: 0) {
-            HStack(spacing: 0) { Rect().frame(width: 50, height: 40); TextField("Name").id("name").frame(width: 150, height: 40) }
+            HStack(spacing: 0) { Rect().frame(width: 50, height: 40); ViewThatFits { TextField("Wide").id("wide").frame(minWidth: 400); TextField("Name").id("name").frame(width: 150, height: 40) } }
             HStack(spacing: 0) { Rect().frame(width: 50, height: 40); TextField("Off").id("off").disabled(true).frame(width: 150, height: 40) }
             Rect().frame(width: 200, height: 40).onTap { emit("tap") }
         }
@@ -922,6 +922,14 @@ final class FieldTests: DesktopTextTestCase {
         field.edit.place(0)
         XCTAssertEqual(screen.editAfter("left", modifiers: 18, in: field).caret, LoomSystem.current == .windows ? 5 : 4)
         XCTAssertEqual(screen.editAfter("right", modifiers: 18, in: field).caret, 0)
+    }
+
+    func testWordDeletionStopsAtTheLineBreak() throws {
+        for (key, caret, mac) in [("backspace", 5, "two"), ("delete", 3, "one")] {
+            let (screen, field) = try directionScreen("one\r\ntwo", "TextField", ".lineLimit(4)")
+            field.edit.place(caret)
+            XCTAssertEqual(screen.editAfter(key, modifiers: 18, in: field).text, LoomSystem.current == .mac ? mac : "onetwo")
+        }
     }
 
     func testAWordGoesWithTheSpaceBehindItOnWindowsOnly() throws {
