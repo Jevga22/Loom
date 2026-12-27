@@ -9,7 +9,6 @@ open class LoomNavigationHost: LoomScreenHost {
     public var stack: [LoomScreenHost] { navigation.screens }
     public var controller: LoomScreenHost { navigation.displayed }
     public var previousController: LoomScreenHost? { navigation.previous }
-    public var hasPageMotion: Bool { stageGeometry.motion(base: ContainerLayout.metric("motion")).duration > 0 }
     public var isLocked: Bool { navigation.locked }
     public var isMainStack: Bool { isPrimary != nil }
     private let isPrimary: ((LoomScreenHost) -> Bool)?

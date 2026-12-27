@@ -231,6 +231,18 @@ final class PortableListMembersTests: HeldMotionTestCase {
         }
     }
 
+    func testRowsStandAtOnceWhenTheHostAsksForNoAnimation() throws {
+        let row = "Rect().frame(width: 50, height: row == 0 ? space : 20)"
+        let view = try view("meta structuralAnimation = 0.2\nstate space = 0\nScrollView { List { for row in range(0, 10) key row { \(row) } } }.frame(height: 100)")
+        let seen = updates(of: view)
+        for (duration, space) in [(0.2, 10), (0, 20)] {
+            view.structuralAnimation = duration
+            change(view, "space", .int(space))
+            view.updateNow()
+            XCTAssertEqual(seen().count, 1, "\(duration)")
+        }
+    }
+
     private func moved(_ key: Int, to index: Int, prepare: (LoomView) -> Void) throws -> (view: LoomView, update: LoomAnimatedUpdate) {
         let page = try feed(at: 0, prepare: prepare)
         page.view.structuralAnimation = 0.3

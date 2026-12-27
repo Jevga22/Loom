@@ -26,9 +26,3 @@ enum LoomBlurKernel {
         return taps
     }
 }
-
-extension LoomShaderPass {
-    static func blurTaps(sigma: Float) -> [Float] {
-        LoomBlurKernel.taps(sigma: sigma)
-    }
-}
