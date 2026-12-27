@@ -1,5 +1,4 @@
 import Foundation
-import LoomCore
 
 enum LoomBlurKernel {
     static func taps(sigma: Float) -> [Float] {

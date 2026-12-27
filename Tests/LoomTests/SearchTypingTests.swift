@@ -291,10 +291,10 @@ final class SearchTypingTests: XCTestCase {
     }
 
     func testLatin1LoweringUsesTheScriptPath() {
-        XCTAssertEqual(LoomText.lowerScripts("Chloé Dubois"), "chloé dubois")
-        XCTAssertEqual(LoomText.lowerScripts("Zoë"), "zoë")
+        XCTAssertEqual(LoomText.lowerScriptsResult("Chloé Dubois")?.0, "chloé dubois")
+        XCTAssertEqual(LoomText.lowerScriptsResult("Zoë")?.0, "zoë")
         XCTAssertEqual(Array(LoomText.lower(.string("ÀÉÎ")).text.utf8), Array("àéî".utf8))
-        XCTAssertNil(LoomText.lowerScripts("İstanbul"))
+        XCTAssertNil(LoomText.lowerScriptsResult("İstanbul"))
     }
 
     func testFusedLowerContainsAndIndexOfMatchLowercasedReference() {

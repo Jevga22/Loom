@@ -9,6 +9,7 @@ const LONGEST_INTERVAL: Duration = Duration::from_millis(50);
 const REMEMBERED: u128 = 8;
 const PATIENCE: Duration = Duration::from_secs(1);
 const WITHOUT_SIGNAL: u32 = 4;
+const TOO_LATE: Duration = Duration::from_millis(3);
 
 #[derive(Debug)]
 pub struct Pacing {
@@ -76,20 +77,27 @@ impl Pacing {
         (refreshes < REMEMBERED).then(|| signal + self.interval * refreshes as u32)
     }
 
-    fn awaits_move(&self, refresh: Instant) -> bool {
-        self.moved.is_some_and(|moved| moved < refresh && refresh - moved < self.interval * 2)
+    fn start(&self, refresh: Instant) -> Instant {
+        let awaits_move = self.moved.is_some_and(|moved| moved < refresh && refresh - moved < self.interval * 2);
+        if awaits_move { refresh + self.interval / 4 } else { refresh }
     }
 
     fn plan(&self, now: Instant) -> Option<(Instant, Instant)> {
         let refresh = self.refresh(now);
-        let start = refresh.map_or(now, |refresh| if self.awaits_move(refresh) { refresh + self.interval / 4 } else { refresh });
+        let start = refresh.map_or(now, |refresh| self.start(refresh));
         let refresh = refresh.unwrap_or(now);
         self.shown.is_none_or(|shown| refresh >= shown + self.interval * 3 / 4).then_some((refresh, start))
     }
 
+    fn worked_out(&self, now: Instant) -> Option<Instant> {
+        let refresh = self.refresh(now).filter(|_| self.is_told)? + self.interval;
+        let is_too_late = self.asked.is_some_and(|asked| asked < refresh && refresh - asked < TOO_LATE);
+        is_too_late.then(|| self.start(refresh))
+    }
+
     pub fn next(&self, now: Instant) -> Instant {
         let latest = self.shown.map_or(now, |shown| shown + self.interval * WITHOUT_SIGNAL);
-        self.plan(now).map_or(latest, |(_, start)| start)
+        self.plan(now).map(|(_, start)| start).or_else(|| self.worked_out(now)).unwrap_or(latest)
     }
 
     pub fn show(&mut self, now: Instant) -> Option<Instant> {

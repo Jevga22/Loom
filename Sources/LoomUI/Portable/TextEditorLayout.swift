@@ -41,6 +41,7 @@ protocol TextEditorLayout: AnyObject {
 
     func line(at character: Int) -> TextEditorLine
     func segments(of range: NSRange) -> [TextEditorSegment]
+    func boxes(of range: NSRange) -> [CGRect]?
     func glyphOrigin(at character: Int) -> CGPoint
     func trailingX(at character: Int) -> CGFloat
     func frame(of range: NSRange) -> CGRect?
@@ -64,6 +65,8 @@ protocol TextEditorLayout: AnyObject {
 
 extension TextEditorLayout {
     var linePadding: CGFloat { 0 }
+
+    func boxes(of range: NSRange) -> [CGRect]? { nil }
 
     func emptyLine(_ attributes: [NSAttributedString.Key: Any]) -> LoomEmptyLine {
         let style = TextEditorParagraphStyle(attributes[.paragraphStyle])

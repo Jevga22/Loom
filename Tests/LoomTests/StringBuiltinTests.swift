@@ -346,7 +346,7 @@ final class StringBuiltinTests: XCTestCase {
         for value in 0 ... 0x10FFFF {
             guard let scalar = Unicode.Scalar(value) else { continue }
             let text = "A" + String(scalar) + "Я"
-            guard let lowered = LoomText.lowerScripts(text) else { continue }
+            guard let (lowered, _) = LoomText.lowerScriptsResult(text) else { continue }
             XCTAssertEqual(Array(lowered.utf8), Array(text.lowercased().utf8), String(value, radix: 16))
         }
         for text in Self.corpus {

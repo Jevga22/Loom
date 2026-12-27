@@ -8,7 +8,7 @@ extension LoomTextEditor {
         setSelection(clamp(range), user: true)
     }
 
-    public var caretIsUpstream: Bool { isUpstream(at: head) }
+    public var caretIsUpstream: Bool { isUpstream(at: head) && isSoftLineStart(head) }
 
     func isUpstream(at index: Int) -> Bool {
         upstreamIndex == index && head == index
@@ -61,20 +61,27 @@ extension LoomTextEditor {
         if !extending, range.length > 0 { return forward ? NSMaxRange(range) : range.location }
         let text = characters
         if forward {
-            return head >= text.length ? text.length : NSMaxRange(text.rangeOfComposedCharacterSequence(at: head))
+            let next = head >= text.length ? text.length : NSMaxRange(text.rangeOfComposedCharacterSequence(at: head))
+            return next < text.length && Self.breakLength(before: next + 1, in: text) == 2 ? next + 1 : next
         }
-        return head == 0 ? 0 : text.rangeOfComposedCharacterSequence(at: head - 1).location
+        return Self.breakLength(before: head, in: text) == 2 ? head - 2 : head == 0 ? 0 : text.rangeOfComposedCharacterSequence(at: head - 1).location
     }
 
     func visualTarget(right: Bool, extending: Bool) -> Int {
         let range = selection
         let rightToLeft = isRightToLeftParagraph(at: head)
         if !extending, range.length > 0 { return LoomWritingDirection.edge(of: range, right: right, rightToLeft: rightToLeft) }
-        guard let line = bidiLine(at: head, upstream: isUpstream(at: head)), line.holdsCaret(at: head) else {
-            return horizontalTarget(forward: right != rightToLeft, extending: true)
+        let upstream = isUpstream(at: head), text = characters, current = line(at: head, upstream: upstream), bidi = current.flatMap(bidiLine).flatMap { $0.holdsCaret(at: head) ? $0 : nil }
+        var target = bidi?.target(from: head, upstream: upstream, right: right, text: text) ?? (index: horizontalTarget(forward: right != rightToLeft, extending: true), upstream: false)
+        if let landed = line(at: target.index, upstream: target.upstream), landed.range != current?.range {
+            if let other = bidiLine(in: landed) {
+                let inward = (right != rightToLeft) != other.rightToLeftBase
+                target = other.step(from: inward ? -.infinity : .infinity, right: inward, text: text) ?? target
+            } else if target.upstream {
+                target = (text.rangeOfComposedCharacterSequence(at: target.index - 1).location, false)
+            }
         }
-        let target = line.target(from: head, right: right, text: characters)
-        if target.upstream { pendingUpstream = true }
+        pendingUpstream = target.upstream
         return target.index
     }
 
@@ -156,8 +163,9 @@ extension LoomTextEditor {
         head = reversed ? filtered.location : NSMaxRange(filtered)
     }
 
-    private func breakLength(before end: Int) -> Int {
-        let text = characters
+    private func breakLength(before end: Int) -> Int { Self.breakLength(before: end, in: characters) }
+
+    static func breakLength(before end: Int, in text: NSString) -> Int {
         guard end > 0, end <= text.length, let last = Unicode.Scalar(text.character(at: end - 1)), TextEditorTypesetParagraph.lineBreaks.contains(last) else { return 0 }
         return last == "\n" && end > 1 && text.character(at: end - 2) == 13 ? 2 : 1
     }
@@ -226,7 +234,7 @@ extension LoomTextEditor {
         let whole = lines.line(at: index < length ? index : index - 1), line = whole.rect
         let x: CGFloat
         if let bidi = bidiLine(in: whole), bidi.holdsCaret(at: index) {
-            x = bidi.caret(index)
+            x = upstream ? bidi.caret(index).secondary : bidi.caret(index).primary
         } else if index < length {
             x = line.minX + lines.glyphOrigin(at: index).x
         } else {
@@ -323,21 +331,34 @@ extension LoomTextEditor {
         let text = characters
         var paragraphEnd = 0
         var rightToLeft = false
-        var rects = lines.segments(of: range).map { segment -> CGRect in
-            let (bounds, line) = (segment.bounds, segment.line)
+        var rects = lines.segments(of: range).flatMap { segment -> [CGRect] in
+            let line = segment.line
             if segment.continues, segment.range.location >= paragraphEnd {
                 paragraphEnd = NSMaxRange(text.paragraphRange(for: NSRange(location: segment.range.location, length: 0)))
                 rightToLeft = isRightToLeftParagraph(at: segment.range.location)
             }
-            let minX = segment.continues && rightToLeft ? min(bounds.minX, line.minX) : bounds.minX
-            let maxX = segment.continues && !rightToLeft ? line.maxX : bounds.maxX
-            return CGRect(x: minX + textInset.width, y: line.minY + textOriginY, width: max(0, maxX - minX), height: line.height)
+            let boxes = lines.boxes(of: segment.range)
+            var parts = boxes ?? [segment.bounds]
+            if segment.continues {
+                let content = boxes == nil ? segment.bounds : lines.frame(of: lines.line(at: segment.range.location).range) ?? segment.bounds
+                let start = rightToLeft ? line.minX : content.maxX, end = rightToLeft ? content.minX : line.maxX
+                parts.append(CGRect(x: start, y: content.minY, width: max(0, end - start), height: content.height))
+            }
+            let limit = segment.continues && !rightToLeft ? line.maxX : .greatestFiniteMagnitude
+            return joined(parts).map { CGRect(x: $0.minX + textInset.width, y: line.minY + textOriginY, width: max(0, min($0.maxX, limit) - $0.minX), height: line.height) }
         }
         if breakLength(before: length) > 0, NSMaxRange(range) == length {
             let empty = lines.lastEmptyLine
             if !empty.isEmpty { rects.append(CGRect(x: empty.minX + textInset.width, y: empty.minY + textOriginY, width: caretWidth, height: empty.height)) }
         }
         return rects
+    }
+
+    private func joined(_ parts: [CGRect]) -> [CGRect] {
+        parts.sorted { $0.minX < $1.minX }.reduce(into: []) { rects, part in
+            guard let last = rects.last, part.minX <= last.maxX + 0.5 else { return rects.append(part) }
+            rects[rects.count - 1] = last.union(part)
+        }
     }
 
     func pointInSelection(_ point: CGPoint) -> Bool {

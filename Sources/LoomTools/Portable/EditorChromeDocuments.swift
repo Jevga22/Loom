@@ -949,4 +949,76 @@ enum EditorChromeDocuments {
         }.onTap { emit("select", -1) }.accessibility("Element tree").id("editor.tree")
     }.fillWidth().fillHeight().background(.editorBg)
     """#
+
+    static let minimap = #"""
+    state image = ""
+    state contentHeight = 0
+    state marks = []
+    state thumb = nil
+    ZStack(alignment: .topLeading) {
+        Rect().fill(.separator).frame(width: 1).fillHeight()
+        if image != "" { Image(image).contentMode("stretch").fillWidth().frame(height: contentHeight).id("minimap.lines") }
+        for mark, i in marks key i {
+            Rect().fill(mark.ink).frame(width: mark.width, height: 2).margin(left: 2, top: mark.y)
+        }
+        if thumb != nil {
+            Rect().fill(.accentSoft).cornerRadius(3).border(thumb.edge, 1)
+                .frame(width: thumb.width, height: thumb.height).margin(left: 2, top: thumb.y).id("minimap.thumb")
+        }
+        Rect().fill("#00000000").fillWidth().fillHeight().takesFocus(false).id("editor.minimap")
+            .onPress { if pressed { emit("scroll", y) } }
+            .onDrag { if !ended { emit("scroll", y + dy) } }.dragThreshold(0)
+    }.fillWidth().fillHeight().background(.editorBg).clip().layoutDirection(.leftToRight)
+    """#
+
+    static let toolPane = #"""
+    state help = ""
+    state parts = []
+    state controls = []
+    state first = ""
+    state second = ""
+
+    component Chip(label) {
+        Text(label).font(size: 11, weight: .medium).color(.text).lineLimit(1).frame(maxWidth: 240).padding(h: 8, v: 3)
+            .background(.surface).cornerRadius(5).border(.separator, 0.5)
+    }
+
+    VStack(spacing: 0, alignment: .leading) {
+        VStack(spacing: 6, alignment: .leading) {
+            Text(help).font(size: 11.5).color(.secondary).id("tool.help")
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    for control in controls key control.id {
+                        if control.kind == "field" {
+                            if control.slot == 0 {
+                                TextField(control.label, text: $first).font(size: 11).monospaced().color(.text).background("#00000000")
+                                    .padding(h: 4).frame(width: 180, height: 22).border(.separator, 0.5).cornerRadius(4)
+                                    .onChange { emit("input", control.id, newValue) }.accessibilityLabel(control.label).id("tool.\(control.id)")
+                            } else {
+                                TextField(control.label, text: $second).font(size: 11).monospaced().color(.text).background("#00000000")
+                                    .padding(h: 4).frame(width: 180, height: 22).border(.separator, 0.5).cornerRadius(4)
+                                    .onChange { emit("input", control.id, newValue) }.accessibilityLabel(control.label).id("tool.\(control.id)")
+                            }
+                        } else {
+                            Button { Chip(label: control.label) }.onTap { if control.kind == "menu" { emit("menu", control.id) } else { emit("press", control.id) } }
+                                .tooltip(control.tip).accessibility(control.tip, role: control.role, value: control.choice, selected: control.on).id("tool.\(control.id)")
+                        }
+                    }
+                    if parts.count > 0 {
+                        Button { Chip(label: "Copy") }.onTap { emit("copy") }
+                            .tooltip("Copy the whole report").accessibility("Copy the whole report", role: "button").id("tool.copy")
+                    }
+                }
+            }.fillWidth()
+        }.padding(h: 10, v: 8).fillWidth().background(.background)
+        Rect().fill(.separator).frame(height: 1).fillWidth()
+        ScrollView {
+            LazyVStack(spacing: 0, alignment: .leading) {
+                for part, index in parts key index {
+                    Text(part).font(size: 11.5).monospaced().color(.text).selectable().fillWidth()
+                }
+            }.padding(h: 10, v: 8).fillWidth().layoutDirection(.leftToRight)
+        }.fillWidth().grow(1).background(.editorBg).id("tool.report")
+    }.fillWidth().fillHeight().background(.editorBg)
+    """#
 }

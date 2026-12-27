@@ -75,7 +75,7 @@ final class UniformScaleTests: XCTestCase {
         XCTAssertFalse(LoomUniformScale.isUniform(from: old.size, to: new.size))
     }
 
-    func testCornerRadiusCompensationKeepsStartAndEndVisuals() {
+    func testCornerRadiusIsDividedByTheScale() {
         XCTAssertEqual(LoomUniformScale.modelRadius(visual: 8, scale: 2), 4)
     }
 

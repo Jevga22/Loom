@@ -405,6 +405,12 @@ final class FieldEditModelTests: XCTestCase {
         XCTAssertEqual(editor.text, before.text)
     }
 
+    func testSelectedTextBetweenSurrogates() {
+        var editor = LoomFieldEditor(text: "a😀b😀c", sessionID: 6)
+        _ = editor.setSelection(utf16Start: 3, utf16End: 4, session: 6)
+        XCTAssertEqual(editor.selectedText, "b")
+    }
+
     func testStaleCallbacksRejectedAcrossFiftyFocusSwaps() {
         var first = LoomFieldEditor(sessionID: 1)
         var second = LoomFieldEditor(sessionID: 0)

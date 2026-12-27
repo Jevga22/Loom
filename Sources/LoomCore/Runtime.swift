@@ -1641,6 +1641,17 @@ public final class LoomRuntime {
         pending.needsLayout = true
     }
 
+    func invalidate(where isOutdated: (Element) -> Bool) {
+        func visit(_ e: Element) {
+            if isOutdated(e) {
+                e.textLayout = nil
+                mark(e, [.paint, .layout])
+            }
+            e.children.forEach(visit)
+        }
+        visit(root)
+    }
+
     public func refreshEnvironment() {
         guard !isPreparingLazyRowResource else { return }
         refreshing = true

@@ -3735,10 +3735,6 @@ final class ScrollLayer: LoomLayer {
         if indicator.frame != knob { indicator.frame = knob }
     }
 
-    static let knobWidth = LoomScroller.width
-    static let expandedKnobWidth = LoomScroller.hoverWidth
-    static let squeezedKnob = LoomScroller.squeezed
-
     private(set) var indicatorExpanded = false
 
     func setIndicatorExpanded(_ expanded: Bool) {

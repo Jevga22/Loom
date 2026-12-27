@@ -233,15 +233,15 @@ final class LayerScrollTests: VisibleWindowTestCase {
         let scroll = try XCTUnwrap(view.firstScroll())
         let layer = try XCTUnwrap(scroll.renderObject as? ScrollLayer)
         let thin = layer.knobRect(offset: 0, contentSize: scroll.contentSize)
-        XCTAssertEqual(thin.width, ScrollLayer.knobWidth)
+        XCTAssertEqual(thin.width, LoomScroller.width)
         view.layerScrollMotion.hover(at: CGPoint(x: 295, y: 50))
         XCTAssertTrue(layer.indicatorExpanded)
-        XCTAssertEqual(layer.indicator.frame.width, ScrollLayer.expandedKnobWidth)
+        XCTAssertEqual(layer.indicator.frame.width, LoomScroller.hoverWidth)
         XCTAssertEqual(layer.indicator.frame.maxX, thin.maxX, "it grows inwards from the same edge")
         XCTAssertEqual(layer.indicator.opacity, 1)
         view.layerScrollMotion.hover(at: CGPoint(x: 100, y: 50))
         XCTAssertFalse(layer.indicatorExpanded)
-        XCTAssertEqual(layer.indicator.frame.width, ScrollLayer.knobWidth)
+        XCTAssertEqual(layer.indicator.frame.width, LoomScroller.width)
     }
 
     func testScrollStepsHoldOneKnobFlashThatFadesAfterTheLastStep() throws {
@@ -337,7 +337,7 @@ final class LayerScrollTests: VisibleWindowTestCase {
         let layer = try XCTUnwrap(scroll.renderObject as? ScrollLayer)
         let rest = layer.knobRect(offset: 0, contentSize: scroll.contentSize)
         let stretched = layer.knobRect(offset: -20, contentSize: scroll.contentSize)
-        XCTAssertEqual(stretched.height, max(ScrollLayer.squeezedKnob, rest.height - 20), accuracy: 0.5)
+        XCTAssertEqual(stretched.height, max(LoomScroller.squeezed, rest.height - 20), accuracy: 0.5)
         XCTAssertEqual(stretched.minY, 0)
     }
 

@@ -168,10 +168,14 @@ final class TextEditorTypesetLine {
         }
     }
 
-    func caret(at character: Int) -> CGFloat {
-        guard let shaped else { return edges.clamp(shift) }
-        return edges.clamp(Self.place(shaped.caret(at: character + offset).primary, shift: shift, gaps: gaps))
+    func caret(at character: Int) -> (primary: CGFloat, secondary: CGFloat) {
+        guard let shaped else { return (edges.clamp(shift), edges.clamp(shift)) }
+        let caret = shaped.caret(at: character + offset)
+        func placed(_ x: CGFloat) -> CGFloat { edges.clamp(Self.place(x, shift: shift, gaps: gaps)) }
+        return (placed(caret.primary), placed(caret.secondary))
     }
+
+    var containsRightToLeft: Bool { shaped?.containsRightToLeft == true }
 
     var rightToLeftRuns: [NSRange] { shaped?.directionRuns.filter(\.isRightToLeft).map { $0.range.moved(-offset) } ?? [] }
 

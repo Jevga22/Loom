@@ -22,8 +22,9 @@ fn following(interval: Duration) -> (Pacing, Instant) {
     (pacing, start + interval)
 }
 
-fn moved_for(count: usize, interval: Duration, work: impl Fn(u32) -> Duration, late: impl Fn(u32) -> Duration) -> Vec<u32> {
+fn moved_for(count: usize, interval: Duration, ahead: Duration, work: impl Fn(u32) -> Duration, late: impl Fn(u32) -> Duration) -> Vec<u32> {
     let (mut pacing, start) = following(interval);
+    pacing.told(interval);
     let place = |time: Instant| (time - start).div_duration_f64(interval);
     let (mut now, mut signal, mut shown) = (start, None, Vec::new());
     while shown.len() < count {
@@ -33,7 +34,7 @@ fn moved_for(count: usize, interval: Duration, work: impl Fn(u32) -> Duration, l
             now += work(shown[shown.len() - 1]);
         }
         if pacing.ask(now) {
-            signal = Some(place(now).floor() as u32 + 1);
+            signal = Some(place(now + ahead).floor() as u32 + 1);
         }
         let arrives = |refresh: u32| start + interval * refresh + late(refresh);
         let events = [Some(pacing.next(now)), signal.map(arrives)];
@@ -48,14 +49,14 @@ fn moved_for(count: usize, interval: Duration, work: impl Fn(u32) -> Duration, l
 #[test]
 fn a_moving_list_gets_one_frame_for_every_refresh() {
     for interval in [FAST, SLOW] {
-        let shown = moved_for(1_000, interval, |place| micros(1_500 + u64::from(place % 7) * 900), |refresh| micros(u64::from(refresh % 5) * 300));
+        let shown = moved_for(1_000, interval, Duration::ZERO, |place| micros(1_500 + u64::from(place % 7) * 900), |refresh| micros(u64::from(refresh % 5) * 300));
         assert_eq!(shown, (0..1_000).collect::<Vec<_>>());
     }
 }
 
 #[test]
 fn work_that_misses_a_refresh_starts_again_at_once_for_the_refresh_that_runs() {
-    let shown = moved_for(6, FAST, |place| if place == 2 { micros(20_000) } else { micros(3_000) }, |_| Duration::ZERO);
+    let shown = moved_for(6, FAST, Duration::ZERO, |place| if place == 2 { micros(20_000) } else { micros(3_000) }, |_| Duration::ZERO);
     assert_eq!(shown, [0, 1, 2, 4, 5, 6]);
 }
 
@@ -296,5 +297,144 @@ fn a_glide_goes_on_without_the_signal_and_catches_up_with_it() {
         assert!(steps(1, 3) <= interval * 5, "{:?}", steps(1, 3));
         assert!(steps(3, 4) <= interval + micros(1), "{:?}", steps(3, 4));
         assert_eq!(pacing.interval(), interval);
+    }
+}
+
+#[test]
+fn work_that_ends_shortly_before_a_refresh_does_not_lose_it() {
+    for interval in [FAST, SLOW] {
+        let shown = moved_for(1_000, interval, micros(2_300), |place| interval - micros(100 + u64::from(place * 37 % 24) * 100), |refresh| micros(u64::from(refresh % 5) * 300));
+        let lost = shown.windows(2).filter(|pair| pair[1] - pair[0] > 1).count();
+        assert_eq!((lost, shown[0], shown[999]), (0, 0, 999));
+    }
+}
+
+#[test]
+fn a_signal_that_comes_after_all_starts_no_second_frame() {
+    for early in [100, 700, 1_500, 2_300] {
+        for off in [0, 150, 200, 250, 400] {
+            let (mut pacing, start) = following(FAST);
+            pacing.told(FAST);
+            pacing.show(start);
+            let (refresh, signal) = (start + FAST, start + FAST - micros(200) + micros(off));
+            pacing.ask(refresh - micros(early));
+            assert_eq!(pacing.next(refresh - micros(early)), refresh);
+            assert_eq!(pacing.show(refresh), Some(refresh));
+            pacing.signal(signal);
+            for wait in [400, 2_000, 6_000, 8_000] {
+                assert_eq!(pacing.show(refresh + micros(wait)), None, "{early} {off} {wait}");
+            }
+            assert_eq!(pacing.show(signal + FAST), Some(signal + FAST));
+        }
+    }
+}
+
+#[test]
+fn a_signal_that_was_asked_for_in_time_leads() {
+    let (mut pacing, start) = following(FAST);
+    pacing.told(FAST);
+    pacing.show(start);
+    let asked = start + micros(5_000);
+    pacing.ask(asked);
+    assert!(pacing.next(asked) > start + FAST * 2);
+    pacing.signal(start + FAST + micros(300));
+    assert_eq!(pacing.show(start + FAST + micros(700)), Some(start + FAST + micros(300)));
+}
+
+fn frames_in_each_refresh(runs: &[(usize, Duration)], told_late: Option<Duration>, work: Duration) -> Vec<usize> {
+    let (mut pacing, start) = following(FAST);
+    let (mut screen, mut told) = (vec![start], Vec::new());
+    for (count, interval) in runs {
+        let first = screen[screen.len() - 1];
+        told.extend(told_late.map(|late| (first + late, *interval)));
+        screen.extend((1..=*count as u32).map(|place| first + *interval * place));
+    }
+    let place = |time: Instant| screen.partition_point(|refresh| *refresh <= time);
+    let (mut now, mut signal, mut frames) = (start, None, vec![0; screen.len() - 1]);
+    while place(now) < screen.len() - 1 {
+        while let Some((_, interval)) = told.first().filter(|(at, _)| *at <= now) {
+            pacing.told(*interval);
+            told.remove(0);
+        }
+        if let Some(refresh) = signal.take_if(|refresh| *refresh + micros(500) <= now) {
+            pacing.signal(refresh);
+        }
+        if let Some(time) = pacing.show(now) {
+            frames[place(time + micros(1_000)) - 1] += 1;
+            now += work;
+        }
+        if pacing.ask(now) {
+            signal = screen.get(place(now + micros(2_000))).copied();
+        }
+        let events = [Some(pacing.next(now)), signal.map(|refresh| refresh + micros(500)), told.first().map(|(at, _)| *at)];
+        now = events.into_iter().flatten().min().unwrap().max(now);
+    }
+    frames.truncate(screen.len() - 4);
+    frames
+}
+
+#[test]
+fn a_worked_out_start_does_not_drift_away_from_the_screen() {
+    for off in [-20_000, -8_000, 0, 8_000, 20_000] {
+        let interval = Duration::from_nanos((8_333_333_i64 + off) as u64);
+        let frames = frames_in_each_refresh(&[(3_000, interval)], Some(Duration::ZERO), micros(7_700));
+        assert_eq!(frames.iter().position(|count| *count != 1), None, "{off}");
+    }
+}
+
+#[test]
+fn a_change_of_the_screen_costs_one_frame_at_most() {
+    const REST: Duration = Duration::from_nanos(41_666_667);
+    let runs = [(100, FAST), (100, SLOW), (50, REST), (100, FAST), (50, REST), (100, SLOW), (100, FAST)];
+    let changes = [100_usize, 200, 250, 350, 400, 500];
+    for work in [3_000, 6_500, 7_700, 8_200] {
+        for late in [0, 1_000, 5_000] {
+            let frames = frames_in_each_refresh(&runs, Some(micros(late)), micros(work));
+            for change in changes {
+                let near = frames[change - 2..change + 3].iter().sum::<usize>();
+                assert!((4..=6).contains(&near), "{work} {late}: {near} at {change}");
+            }
+            let other = (0..frames.len()).filter(|place| changes.iter().all(|change| !(change - 2..change + 3).contains(place)));
+            assert_eq!(other.filter(|place| frames[*place] != 1).collect::<Vec<_>>(), [], "{work} {late}");
+        }
+    }
+}
+
+#[test]
+fn nothing_is_worked_out_from_an_interval_that_was_only_measured() {
+    for work in [3_000, 6_500, 7_700] {
+        let frames = frames_in_each_refresh(&[(300, SLOW)], None, micros(work));
+        assert_eq!(frames[3..].iter().position(|count| *count != 1), None, "{work}");
+    }
+}
+
+#[test]
+fn a_caret_that_blinks_wakes_the_app_for_its_frame_and_the_signal_only() {
+    const BLINKS: u32 = 200;
+    for work in [1_000, 6_000, 7_700, 8_200] {
+        let (mut pacing, start) = following(FAST);
+        pacing.told(FAST);
+        let (mut now, mut signal, mut wants_frame, mut blinks, mut wakes, mut frames) = (start, None, false, 0, 0, 0);
+        let blink = |place: u32| start + micros(501_700) * (place + 1);
+        while blinks < BLINKS || signal.is_some() {
+            if blinks < BLINKS && blink(blinks) <= now {
+                (blinks, wants_frame) = (blinks + 1, true);
+            }
+            if let Some(refresh) = signal.take_if(|refresh| *refresh <= now) {
+                pacing.signal(refresh);
+            }
+            if wants_frame && pacing.ask(now) {
+                signal = Some(start + FAST * ((now + micros(2_000) - start).div_duration_f64(FAST).floor() as u32 + 1));
+            }
+            if wants_frame && pacing.show(now).is_some() {
+                (frames, wants_frame) = (frames + 1, false);
+                now += micros(work);
+            }
+            let events = [wants_frame.then(|| pacing.next(now)), signal, (blinks < BLINKS).then(|| blink(blinks))];
+            let Some(event) = events.into_iter().flatten().min() else { break };
+            now = event.max(now);
+            wakes += 1;
+        }
+        assert_eq!((frames, wakes), (BLINKS, BLINKS * 2), "{work}");
     }
 }

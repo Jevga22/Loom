@@ -53,6 +53,7 @@ final class PortableTextEditorTests: XCTestCase {
     }
 
     private let main = LoomModifierFlags.command
+    private let word: LoomModifierFlags = LoomSystem.current == .mac ? .option : .command
 
     func testKeysReachTheFocusedEditor() {
         editor.insert("one two", replacing: NSRange(location: NSNotFound, length: 0))
@@ -79,7 +80,6 @@ final class PortableTextEditorTests: XCTestCase {
     }
 
     func testKeysTakeOneWordOfATextWithoutSpaces() {
-        let word: LoomModifierFlags = LoomSystem.current == .mac ? .option : main
         editor.insert("我们周末去公园散步", replacing: NSRange(location: NSNotFound, length: 0))
         XCTAssertTrue(key("backspace", word, expecting: .string("我们周末去公园")))
         XCTAssertTrue(key("z", main, expecting: .string("我们周末去公园散步")))
@@ -93,8 +93,17 @@ final class PortableTextEditorTests: XCTestCase {
         pointer(.primaryUp, at: 5, clicks: 2, expecting: .selection(NSRange(location: 5, length: 2)))
     }
 
+    func testWordDeletionStopsAtTheLineBreak() {
+        for (text, caret, command, result) in [("one\r\ntwo", 5, "backspace", "onetwo"), ("one\ntwo", 3, "delete", "onetwo"),
+                                               ("one\n\ntwo", 5, "backspace", "one\ntwo"), ("one\n  two", 6, "backspace", "one\ntwo"), ("one\r\ntwo", 4, "delete", "one\rtwo")] {
+            editor.setAttributedText(NSAttributedString(string: text))
+            editor.select(NSRange(caret))
+            XCTAssertTrue(key(command, word, expecting: .string(result)))
+        }
+    }
+
     func testAWordGoesWithTheSpaceBehindItOnWindowsOnly() {
-        let windows = LoomSystem.current == .windows, word: LoomModifierFlags = LoomSystem.current == .mac ? .option : main
+        let windows = LoomSystem.current == .windows
         editor.insert("one two three", replacing: NSRange(location: NSNotFound, length: 0))
         editor.select(NSRange(location: 0, length: 0))
         key("right", word, expecting: .selection(NSRange(location: windows ? 4 : 3, length: 0)))
@@ -385,6 +394,32 @@ final class PortableTextEditorTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(layout).pieces.first?.text.hasPrefix("second"), true)
     }
     #endif
+
+    private func everySelection(of text: String, _ isRight: (Range<Int>) -> Bool) {
+        editor.setAttributedText(NSAttributedString(string: text, attributes: editor.typingAttributes))
+        let all = (0..<editor.length).flatMap { start in (start + 1...editor.length).map { start..<$0 } }
+        XCTAssertNil(all.first { editor.select(NSRange($0)); return !isRight($0) }, text)
+    }
+
+    func testTheSelectionCoversALetterExactlyWhenItIsSelectedWhereDirectionsMix() {
+        for text in ["we met דוד ורות today", "שלום we met ורות", "שלום 2026 עולם abc", "abc שלום\ndef", "שלום abc\nעולם def"] {
+            everySelection(of: text) { chosen in
+                text.utf16.enumerated().allSatisfy { unit, code in
+                    let box = editor.lines.segments(of: NSRange(location: unit, length: 1))[0].bounds
+                    return code == 10 || editor.pointInSelection(CGPoint(x: box.midX + editor.textInset.width, y: box.midY + editor.textOriginY)) == chosen.contains(unit)
+                }
+            }
+        }
+    }
+
+    func testTheSelectionOfLatinTextKeepsItsRectanglesWhereALineWraps() {
+        everySelection(of: "one two three" + String(repeating: " ", count: 40) + "four five six seven eight nine ten eleven twelve thirteen") { _ in
+            editor.selectionRects().elementsEqual(editor.lines.segments(of: editor.selection)) { rect, segment in
+                let end = segment.continues ? segment.line.maxX : segment.bounds.maxX, x = editor.textInset.width
+                return abs(rect.minX - segment.bounds.minX - x) < 0.001 && abs(rect.maxX - end - x) < 0.001 && rect.minY == segment.line.minY + editor.textOriginY
+            }
+        }
+    }
 
     func testTheViewShowsTextSelectionAndCaret() throws {
         XCTAssertNil(drawn)
