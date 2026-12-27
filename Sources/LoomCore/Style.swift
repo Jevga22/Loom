@@ -882,64 +882,64 @@ struct RareLayout: StylePart {
     }
 
     subscript<T: Equatable>(dynamicMember part: WritableKeyPath<Rare, T>) -> T {
-        @inline(__always) get { rare?.v[keyPath: part] ?? Rare.defaults[keyPath: part] }
-        @inline(__always) set {
+        @_transparent get { rare?.v[keyPath: part] ?? Rare.defaults[keyPath: part] }
+        @_transparent set {
             if rare == nil && newValue == Rare.defaults[keyPath: part] { return }
             ownRare().v[keyPath: part] = newValue
         }
     }
     subscript<T: Equatable>(dynamicMember part: WritableKeyPath<RareFx, T>) -> T {
-        @inline(__always) get { rare?.v.fx?.v[keyPath: part] ?? RareFx.defaults[keyPath: part] }
-        @inline(__always) set {
+        @_transparent get { rare?.v.fx?.v[keyPath: part] ?? RareFx.defaults[keyPath: part] }
+        @_transparent set {
             if rare?.v.fx == nil && newValue == RareFx.defaults[keyPath: part] { return }
             ownFx().v[keyPath: part] = newValue
         }
     }
     subscript<T: Equatable>(dynamicMember part: WritableKeyPath<RareText, T>) -> T {
-        @inline(__always) get { rare?.v.text?.v[keyPath: part] ?? RareText.defaults[keyPath: part] }
-        @inline(__always) set {
+        @_transparent get { rare?.v.text?.v[keyPath: part] ?? RareText.defaults[keyPath: part] }
+        @_transparent set {
             if rare?.v.text == nil && newValue == RareText.defaults[keyPath: part] { return }
             ownText().v[keyPath: part] = newValue
         }
     }
     subscript<T: Equatable>(dynamicMember part: WritableKeyPath<RareControl, T>) -> T {
-        @inline(__always) get { rare?.v.control?.v[keyPath: part] ?? RareControl.defaults[keyPath: part] }
-        @inline(__always) set {
+        @_transparent get { rare?.v.control?.v[keyPath: part] ?? RareControl.defaults[keyPath: part] }
+        @_transparent set {
             if rare?.v.control == nil && newValue == RareControl.defaults[keyPath: part] { return }
             ownControl().v[keyPath: part] = newValue
         }
     }
     subscript<T: Equatable>(dynamicMember part: WritableKeyPath<RareAccess, T>) -> T {
-        @inline(__always) get { rare?.v.access?.v[keyPath: part] ?? RareAccess.defaults[keyPath: part] }
-        @inline(__always) set {
+        @_transparent get { rare?.v.access?.v[keyPath: part] ?? RareAccess.defaults[keyPath: part] }
+        @_transparent set {
             if rare?.v.access == nil && newValue == RareAccess.defaults[keyPath: part] { return }
             ownAccess().v[keyPath: part] = newValue
         }
     }
     subscript<T: Equatable>(dynamicMember part: WritableKeyPath<RareMotion, T>) -> T {
-        @inline(__always) get { rare?.v.motion?.v[keyPath: part] ?? RareMotion.defaults[keyPath: part] }
-        @inline(__always) set {
+        @_transparent get { rare?.v.motion?.v[keyPath: part] ?? RareMotion.defaults[keyPath: part] }
+        @_transparent set {
             if rare?.v.motion == nil && newValue == RareMotion.defaults[keyPath: part] { return }
             ownMotion().v[keyPath: part] = newValue
         }
     }
     subscript<T: Equatable>(dynamicMember part: WritableKeyPath<RareInteract, T>) -> T {
-        @inline(__always) get { rare?.v.interact?.v[keyPath: part] ?? RareInteract.defaults[keyPath: part] }
-        @inline(__always) set {
+        @_transparent get { rare?.v.interact?.v[keyPath: part] ?? RareInteract.defaults[keyPath: part] }
+        @_transparent set {
             if rare?.v.interact == nil && newValue == RareInteract.defaults[keyPath: part] { return }
             ownInteract().v[keyPath: part] = newValue
         }
     }
     subscript<T: Equatable>(dynamicMember part: WritableKeyPath<RareLayout, T>) -> T {
-        @inline(__always) get { rare?.v.layout?.v[keyPath: part] ?? RareLayout.defaults[keyPath: part] }
-        @inline(__always) set {
+        @_transparent get { rare?.v.layout?.v[keyPath: part] ?? RareLayout.defaults[keyPath: part] }
+        @_transparent set {
             if rare?.v.layout == nil && newValue == RareLayout.defaults[keyPath: part] { return }
             ownLayout().v[keyPath: part] = newValue
         }
     }
     subscript<T: Equatable>(dynamicMember part: WritableKeyPath<RareChart, T>) -> T {
-        @inline(__always) get { rare?.v.control?.v.chart?.v[keyPath: part] ?? RareChart.defaults[keyPath: part] }
-        @inline(__always) set {
+        @_transparent get { rare?.v.control?.v.chart?.v[keyPath: part] ?? RareChart.defaults[keyPath: part] }
+        @_transparent set {
             if rare?.v.control?.v.chart == nil && newValue == RareChart.defaults[keyPath: part] { return }
             ownChart().v[keyPath: part] = newValue
         }
