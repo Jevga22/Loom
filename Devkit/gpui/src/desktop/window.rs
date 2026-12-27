@@ -277,7 +277,8 @@ fn stage_frame(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Opt
     glass::ask_renderer(now(), || window.gpu_specs().map(|specs| specs.is_software_emulated));
     stage::begin(bounds, window.scale_factor());
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-    surface::set_visible(window.is_visible());
+    let is_first = SHOWN.with_borrow(|shown| shown.as_ref().is_none_or(|shown| shown.window != window.window_handle()));
+    surface::set_visible(is_first || window.is_visible());
     place::report(window, cx);
     let drawn = surface::measure(w, h);
     if drawn {
