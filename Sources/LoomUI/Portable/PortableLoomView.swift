@@ -541,7 +541,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public var usesWindowPointerForPressTarget: ((Element) -> Bool)?
     public var scalesHostLayerOnPress = false
     public var nativesFollowPaintOrder = false
-    public var structuralAnimation = 0.0 { didSet { adoptHostSettings() } }
+    public var structuralAnimation = 0.0 { didSet { if structuralAnimation != oldValue { surface.session.structuralAnimation = structuralAnimation } } }
     public var mediaMeasure: LoomNativeControlMeasure? {
         didSet {
             adoptHostSettings()
