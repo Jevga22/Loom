@@ -77,7 +77,7 @@ final class GlassPullTests: XCTestCase {
         let rest = try XCTUnwrap(icons["icon"])
         screen.down(p, button: 0, clicks: 1, modifiers: 0)
         show(screen, at: 1)
-        screen.up(p, button: 0, modifiers: 0)
+        screen.up(p, button: 0, clicks: 1, modifiers: 0)
         var frames: [CGRect] = []
         repeat {
             show(screen, at: 1 + Double(frames.count) / 60)
