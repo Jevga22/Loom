@@ -32,6 +32,8 @@ struct RustExpressions {
         program = try? LoomBridgeObject(loom_expression_prepare(0, data, data.count))
     }
 
+    func state(_ index: Int, from slots: [Value]) -> [Value] { localReads?.state(index, from: slots) ?? slots }
+
     func evaluate(_ index: Int32, slots: [Value], locals: [Value], env: LoomEnvironment?, work: inout Int, app: Bool = false) -> Value {
         guard let program, let expression = UInt32(exactly: index), locals.count <= 255, slots.count <= slotCount else { return .null }
         let state = slots.count == slotCount ? slots : slots + Array(repeating: .null, count: slotCount - slots.count)

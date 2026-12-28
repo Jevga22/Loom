@@ -45,6 +45,7 @@ final class LocalReadSummaries {
     private var known: [Int: [Int: LocalReads]?] = [:]
     private var depth = 0
     private var picks: [Int: [LocalPick?]?] = [:]
+    private var statePicks: [Int: [(slot: Int, pick: LocalPick)]] = [:]
 
     init(_ exprs: [Expr]) { self.exprs = exprs }
 
@@ -60,6 +61,22 @@ final class LocalReadSummaries {
         }
         guard changed else { return locals }
         return locals.indices.map { pick($0)?.narrowed(locals[$0]) ?? .null }
+    }
+
+    func state(_ index: Int, from slots: [Value]) -> [Value] {
+        var state = exprs[index].deps.picked(from: slots)
+        for (slot, pick) in statePicks(index) where slot < state.count { state[slot] = pick.narrowed(state[slot]) }
+        return state
+    }
+
+    private func statePicks(_ index: Int) -> [(slot: Int, pick: LocalPick)] {
+        if let found = statePicks[index] { return found }
+        let whole = exprs[index].wholeDeps
+        var reads: [Int: LocalReads] = [:]
+        for field in exprs[index].fieldDeps where !whole.contains(field.slot) { reads[field.slot, default: LocalReads()].add([field.name], .all) }
+        let found = reads.map { (slot: $0.key, pick: LocalPick($0.value)) }
+        statePicks[index] = found
+        return found
     }
 
     private func picks(_ index: Int) -> [LocalPick?]? {
