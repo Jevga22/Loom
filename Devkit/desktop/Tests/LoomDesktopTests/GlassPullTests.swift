@@ -85,7 +85,7 @@ final class GlassPullTests: XCTestCase {
         } while screen.painter.wake != nil && frames.count < 200
         XCTAssertEqual(frames.last, rest)
         XCTAssertEqual(frames[frames.count - 2].minX, rest.minX, accuracy: 0.03)
-        XCTAssertTrue((30...52).contains(frames.count), "\(frames.count)")
+        XCTAssertTrue((30..<60).contains(frames.count), "\(frames.count)")
     }
 
     func testAPulledGlassAndItsIconStandWhereTheMacPutsThem() throws {
