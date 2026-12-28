@@ -1342,6 +1342,28 @@ fn a_list_that_scrolls_paints_only_itself() {
 }
 
 #[test]
+fn a_long_row_that_changes_together_with_a_far_block_leaves_the_rest_alone() {
+    let _guard = exclusive();
+    let frame = |step: u32, long: u32| {
+        let block = |x: f32, y: f32, color: u32| Part::Block([x, y, 3., 5.], 0., color);
+        let beside = (0..BESIDE as u32).map(|at| block((at % 30) as f32 * 4., (at / 30) as f32 * 7., 0x3390ecff));
+        let row = (0..long).map(|at| block((at % 30) as f32 * 4., 40. + (at / 30) as f32 * 7., 0x34c75900 + 0x80 + (step * 9 + at) % 0x70));
+        std::iter::once(block(0., 80., 0xff3b3000 + 0x80 + step * 9)).chain(beside).chain(row).collect::<Vec<_>>()
+    };
+    for (long, scale) in [(12, 1.), (17, 1.), (40, 1.), (40, 1.5)] {
+        let frames: Vec<_> = (0..8).map(|step| frame(step, long)).collect();
+        let shots: Vec<_> = frames.iter().map(|parts| whole(parts, scale)).collect();
+        PARTS.set(frames[0].clone());
+        let mut stand = Stand::new(Content::Parts, scale);
+        for step in 1..frames.len() {
+            let count = stand.change(&frames[step]);
+            assert!(stand.pixels() == shots[step], "{long} in step {step} at {scale}");
+            assert!(step == 1 || count <= long as usize + 1, "{count} for {long} in step {step} at {scale}");
+        }
+    }
+}
+
+#[test]
 fn a_blinking_block_in_a_list_paints_only_itself_soon_after_the_list_stands_still() {
     let _guard = exclusive();
     let list = |by: f32, shown: bool| {
