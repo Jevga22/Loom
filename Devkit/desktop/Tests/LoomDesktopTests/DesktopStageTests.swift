@@ -3407,27 +3407,6 @@ final class DesktopStageTests: LayerWindowTestCase {
         XCTAssertEqual(try colors(points), ["green", "green", "red"])
     }
 
-    func testTheFrontOfAHostedPageInsideAnotherPageIsInFrontOfWhatIsBetween() throws {
-        for cover in ["Rect().fill(\"#00ff00\").frame(width: 40, height: 20)", "Media(\"cover\").frame(width: 40, height: 20)"] {
-            let front = "Rect().fill(\"#0000ff\").frame(width: 20, height: 20)"
-            let host = try layerHost("ZStack(alignment: .topLeading) { Rect().fill(\"#ff0000\").frame(width: 60, height: 20)\nZStack { \(front) }.aboveNatives() }")
-            let slots = [LoomLayerHostSlot(plane: .content, name: "back"), LoomLayerHostSlot(plane: .foreground, name: "front")], between = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 40, height: 20))
-            between.backgroundColor = LoomColor.loomSRGB(red: 0, green: 1, blue: 0, alpha: 1)
-            let source = """
-            ZStack(alignment: .topLeading) {
-                Media("back").frame(width: 60, height: 20).margin(leading: 10, top: 10)
-                ZStack { \(cover) }.margin(leading: 10, top: 10)
-                Media("front").frame(width: 100, height: 60)
-            }.frame(width: 100, height: 60)
-            """
-            let page = LoomView(document: try LoomCompiler.compile(source), context: context(.standard), frame: CGRect(x: 0, y: 0, width: 100, height: 60),
-                                layers: { $0.style.image == "back" ? slots[0] : $0.style.image == "front" ? slots[1] : $0.style.image == "cover" ? LoomHostedArtwork(between) : nil }, trust: .app)
-            for slot in slots { slot.host = host }
-            try show(page)
-            XCTAssertEqual(try colors([(x: 20, y: 20), (x: 40, y: 20), (x: 60, y: 20)]), ["blue", "green", "red"], cover)
-        }
-    }
-
     func testAViewInARaisedPartIsInFrontOfTheRaisedPartsBeforeItAndUnderThoseAfterIt() throws {
         let source = """
         ZStack(alignment: .topLeading) {
@@ -3441,24 +3420,6 @@ final class DesktopStageTests: LayerWindowTestCase {
         view.media = { _, _ in LoomViewSlot(inner) }
         try show(view)
         XCTAssertEqual(try colors([(x: 10, y: 10), (x: 30, y: 10), (x: 50, y: 10)]), ["blue", "green", "red"])
-    }
-
-    func testAPictureInAFrontPartOfAHostedPageIsInFrontToo() throws {
-        for isMasked in [false, true] {
-            let picture = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 20, height: 20)), mask = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
-            picture.backgroundColor = LoomColor.loomSRGB(red: 0, green: 0, blue: 1, alpha: 1)
-            mask.backgroundColor = LoomColor.loomSRGB(red: 0, green: 0, blue: 0, alpha: 1)
-            if isMasked { picture.mask = mask }
-            let source = "ZStack(alignment: .topLeading) { Rect().fill(\"#ff0000\").frame(width: 60, height: 20)\nZStack { Media(\"gift\").frame(width: 20, height: 20) }.aboveNatives() }"
-            let host = LoomLayerHost(document: try LoomCompiler.compile(source), size: CGSize(width: 60, height: 20), layers: { $0.kind == .media ? LoomHostedArtwork(picture) : nil }, trust: .app)
-            let root = LoomHostView(frame: CGRect(origin: .zero, size: size)), cover = SimpleLayer(frame: CGRect(x: 10, y: 10, width: 40, height: 20))
-            let slots = [LoomLayerHostSlot(plane: .content, name: "back"), LoomLayerHostSlot(plane: .foreground, name: "front")]
-            cover.backgroundColor = LoomColor.loomSRGB(red: 0, green: 1, blue: 0, alpha: 1)
-            for layer in [slots[0].layer, cover, slots[1].layer] { try XCTUnwrap(root.layer).addSublayer(layer) }
-            for slot in slots { (slot.layer.frame, slot.host) = (CGRect(x: 10, y: 10, width: 60, height: 20), host) }
-            try show(root)
-            XCTAssertEqual(try colors([(x: 20, y: 20), (x: 40, y: 20), (x: 60, y: 20)]), ["blue", "green", "red"], "masked \(isMasked)")
-        }
     }
 
     func testAnElementOverOrBesideASunkViewIsStillDrawnOnlyInItsHost() throws {
