@@ -17,11 +17,18 @@ pub(crate) struct Picture {
     textures: HashMap<String, raster::Texture>,
     pub(crate) gloss: std::collections::BTreeMap<u64, super::document::gloss::Material>,
     pub(crate) changed_gloss: Vec<u64>,
+    pub(crate) filters: std::collections::BTreeMap<u64, super::document::mesh_filter::MeshFilter>,
+    names: HashMap<Resource, Vec<String>>,
     bindings: Vec<Option<Resource>>,
     users: HashMap<Resource, Vec<usize>>,
     reload: Vec<Resource>,
     dirty_slots: Vec<usize>,
 }
+fn multiplied(a: u32, b: u32) -> u32 {
+    let [a, b] = [a.to_le_bytes(), b.to_le_bytes()];
+    u32::from_le_bytes(std::array::from_fn(|i| (u32::from(a[i]) * u32::from(b[i]) / 255) as u8))
+}
+
 impl Trust {
     pub fn detail_limits(self) -> raster::DetailLimits {
         match self {
@@ -47,6 +54,8 @@ impl Picture {
             textures: HashMap::new(),
             gloss: Default::default(),
             changed_gloss: Vec::new(),
+            filters: Default::default(),
+            names: HashMap::new(),
             bindings: Vec::new(),
             users: HashMap::new(),
             reload: Vec::new(),
@@ -76,12 +85,27 @@ impl Picture {
         }
     }
     pub fn model(&mut self, id: u32, asset: Option<&super::ModelResource>) {
-        self.replace(Resource::Model(id), asset.map(|r| r.parts.clone()));
+        let id = Resource::Model(id);
+        match asset {
+            Some(asset) => _ = self.names.insert(id, asset.names.clone()),
+            None => _ = self.names.remove(&id),
+        }
+        self.replace(id, asset.map(|r| r.parts.clone()));
     }
     pub fn animating_sprites(&self, snapshot: &Snapshot<'_>) -> bool {
         snapshot
             .emitters()
             .any(|(_, e)| e.active() && self.textures.contains_key(&e.spec().image))
+    }
+    pub fn slide(&mut self, snapshot: &Snapshot<'_>, time: f64) -> bool {
+        self.scene.detail.time = time;
+        if !self.scene.view.linear {
+            return false;
+        }
+        let before = self.changed_gloss.len();
+        let is_shown = |key| snapshot.authored(key).and_then(|id| snapshot.at(id.index as usize)).is_some_and(|(_, p)| p.shown);
+        self.changed_gloss.extend(self.gloss.iter().filter(|(key, spec)| spec.slides() && is_shown(**key)).map(|(key, _)| *key));
+        self.changed_gloss.len() > before
     }
     pub fn texture(&mut self, name: &str, texture: Option<&raster::Texture>) {
         if self.trust != Trust::App {
@@ -159,14 +183,19 @@ impl Picture {
         let placed = node.filter(|(_, p)| p.shown && p.bounds.is_some());
         let surface = placed.and_then(|(id, _)| snapshot.surface(id));
         let binding = self.bindings.get(slot).copied().flatten();
-        let material = placed.filter(|_| self.scene.view.linear && !self.gloss.is_empty())
-            .and_then(|(id, _)| self.gloss.get(&snapshot.key(id)?));
-        let gloss = material.and_then(|spec| spec.bind(&self.textures));
+        let key = placed.and_then(|(id, _)| snapshot.key(id));
+        let material = key.filter(|_| self.scene.view.linear).and_then(|key| self.gloss.get(&key));
+        let gloss = material.and_then(|spec| spec.bind(&self.textures, self.scene.detail.time));
         let templates = placed.filter(|_| material.is_none() || gloss.is_some())
             .and_then(|_| binding.and_then(|r| self.meshes.get(&r)))
             .map_or(&[][..], Vec::as_slice);
         let transform = placed.map_or(super::IDENTITY, |(_, p)| p.instance);
-        let instances = templates.iter().map(|part| {
+        let filter = key.and_then(|key| self.filters.get(&key));
+        let names = binding.filter(|_| filter.is_some()).and_then(|r| self.names.get(&r));
+        let shown = templates.iter().enumerate().filter(|(i, _)| {
+            !names.is_some_and(|names| filter.is_some_and(|filter| filter.hides(&names[*i])))
+        });
+        let instances = shown.map(|(_, part)| {
             let mut v = part.clone();
             v.transform = transform;
             if let Some(Surface {
@@ -184,13 +213,18 @@ impl Picture {
                 v.surface.casts = casts;
                 v.surface.receives = receives;
                 v.surface.linear = gloss.clone();
+            } else if let Some(material) = material {
+                v.color = multiplied(v.color, material.tint);
+                v.surface.finish_map = None;
+                v.surface.linear = gloss.clone();
             }
             v
-        });
+        }).collect::<Vec<_>>();
+        let count = instances.len();
         self.scene.instances.splice(start..end, instances);
-        if end - start != templates.len() {
+        if end - start != count {
             self.slots
-                .splice(start..end, std::iter::repeat_n(slot, templates.len()));
+                .splice(start..end, std::iter::repeat_n(slot, count));
         }
     }
     pub fn sync(&mut self, snapshot: &Snapshot<'_>) {

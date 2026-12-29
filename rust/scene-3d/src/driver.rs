@@ -242,6 +242,7 @@ impl Driver {
             self.picture.changed_gloss.extend(self.picture.gloss.keys().copied());
             self.picture.scene.view.linear = c.linear;
         }
+        let pictures_slide = self.picture.slide(&snapshot, self.time) && !self.paused;
         self.picture.sync(&snapshot);
         let deforming = self.deformables.paint(&snapshot, &mut self.picture, self.trust, step);
         let sprites_active = self.picture.animating_sprites(&snapshot);
@@ -255,7 +256,6 @@ impl Driver {
         view.ascii = c.ascii && self.glyphs_available;
         view.vignette = c.vignette;
         view.clouds_moving = self.phases.moving;
-        picture.detail.time = self.time;
         picture.detail.phases = loom_raster_3d::Phases {
             gust: self.phases.gust,
             wind: self.phases.wind,
@@ -327,7 +327,8 @@ impl Driver {
             || snapshot.moving
             || snapshot.tweening
             || !self.camera.settled
-            || sprites_active;
+            || sprites_active
+            || pictures_slide;
         let detail = &picture.detail;
         let reads_time = picture.view.light.clouds.is_some()
             || !detail.grass.is_empty()
@@ -335,6 +336,7 @@ impl Driver {
             || !detail.emitters.is_empty()
             || !self.sprites.is_empty()
             || picture.instances.iter().any(|item| item.surface.glyph.is_some())
+            || pictures_slide
             || self.materials.values().any(|program| program.reads_time());
         self.panels.compose(&snapshot, size, layout, picture);
         let ascii = self.ascii.as_ref().filter(|_| picture.view.ascii).and_then(|style| {
