@@ -3,6 +3,11 @@
 
 #include "loom_bridge.h"
 
+bool loom_page_scene_native(uint64_t page, bool enabled);
+bool loom_page_scene_passes(uint64_t page, bool enabled, bool ascii);
+LoomBridgeAnswer loom_page_scene_frame(uint64_t page, uint64_t identity, uint64_t previous);
+LoomBridgeAnswer loom_page_scene_resource(uint64_t page, uint64_t identity, uint64_t generation, size_t index, uint32_t slot);
+LoomBridgeAnswer loom_page_model_pixels(uint64_t page, float w, float h, size_t width, size_t height, const uint8_t *_Nonnull data, size_t length);
 LoomBridgeAnswer loom_page_fill(uint64_t arguments, const uint8_t *_Nonnull strings, size_t length);
 LoomBridgeAnswer loom_page_compile_plan(uint64_t name_length, const uint8_t *_Nonnull plan, size_t length);
 LoomBridgeAnswer loom_page_schema(const uint8_t *_Nonnull document, size_t length, uint32_t trust);
@@ -47,6 +52,12 @@ bool loom_document_valid_name(const char *_Nonnull name, size_t count, size_t li
 int64_t loom_document_validate(const int32_t *_Nonnull input, size_t count, int32_t root, size_t limit);
 uint32_t loom_document_branches(const int32_t *_Nonnull input, size_t count, uint8_t *_Nonnull output, size_t capacity);
 uint32_t loom_document_secrets(const int32_t *_Nonnull input, size_t count, uint8_t *_Nonnull output, size_t capacity);
+typedef struct { size_t linear, shared, orders, slots; } LoomShapePolicy;
+typedef struct { uint32_t next; uint8_t slot; bool shared, remember; } LoomShapePlan;
+LoomShapePolicy loom_shape_policy(void);
+LoomShapePlan loom_shape_plan(size_t count, size_t stored, uint32_t next);
+size_t loom_shape_recent(size_t count);
+size_t loom_shape_pair_slot(size_t occupied, uint32_t id);
 size_t loom_list_patch_limit(size_t old_count, size_t new_count);
 uint32_t loom_list_subsequence(const intptr_t *_Nonnull input, size_t count, intptr_t *_Nonnull output, size_t capacity);
 uint32_t loom_list_placements(const intptr_t *_Nonnull removed, size_t count, const intptr_t *_Nonnull pairs, size_t length, intptr_t *_Nonnull output, size_t capacity);
@@ -83,6 +94,25 @@ bool loom_style_scrolls(uint8_t kind, bool pager, bool disabled, double width, d
 size_t loom_style_page_index(double value, size_t count);
 bool loom_style_order_rows(const int64_t *_Nonnull indices, size_t count, size_t *_Nonnull order);
 double loom_style_row_estimate(double estimate);
+bool loom_format_builtin(uint8_t op);
+uint8_t loom_format_locale(const char *_Nonnull text, size_t length);
+bool loom_format_template(const char *_Nonnull text, size_t length);
+bool loom_format_names_zone(const char *_Nonnull text, size_t length);
+bool loom_format_date(double seconds);
+bool loom_format_time(int64_t hours, int64_t minutes);
+intptr_t loom_format_duration(double seconds);
+intptr_t loom_format_digits(intptr_t digits);
+double loom_format_degrees(double celsius, bool fahrenheit);
+LoomColorComponents loom_format_lms(double r, double g, double b);
+LoomBridgeAnswer loom_format_fields(const char *_Nonnull text, size_t length);
+LoomBridgeAnswer loom_format_replacing(const char *_Nonnull text, size_t length, const uint8_t *_Nonnull fields, size_t bytes);
+uint8_t loom_format_calendar(size_t pattern, bool missing, const char *_Nonnull text, size_t length);
+uint8_t loom_format_zone_field(const char *_Nonnull text, size_t length);
+uint8_t loom_style_pointers(uint8_t kind, bool hover, bool cursor, bool actions, bool markup, bool selectable);
+uint8_t loom_style_rtl_align(uint8_t value, bool natural);
+bool loom_style_toggle(uint16_t key, bool missing, bool enabled);
+uint8_t loom_style_layers(bool enabled, bool inScroll);
+double loom_style_radius(bool numeric, double value, bool missing, bool truth);
 LoomStyleExtent loom_style_extent(const char *_Nonnull text, size_t length);
 LoomStyleExtent loom_style_short_extent(uint64_t head, uint64_t tail, size_t length);
 double loom_style_coordinate(double value, bool length);

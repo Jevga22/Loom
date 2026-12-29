@@ -980,6 +980,10 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 w.value(session.values(), value, 0)?;
             }
         }
+        [Input::Text("isBusy"), Input::Int(field)] => {
+            let at = instance(page, field)?;
+            w.put(&[loom_runtime::access::waits(page.snapshot().ok()?.session, at).ok()?.into()])?;
+        }
         [Input::Text("wheelAxis")] => {
             use loom_runtime::controls::wheel::Axis;
             w.string(match page.wheel_axis()? {
@@ -3817,6 +3821,21 @@ VStack {
             assert_eq!(field[..4], node.to_le_bytes());
             assert_ne!(field[4..8], [0; 4]);
         }
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_field_is_busy_with_everything_around_it() {
+        let id = test_page(r#"VStack {
+            VStack { CodeField(count: 4) }.busy(true)
+            KeyEntry(text: "1").busy(true)
+            VStack { TimePicker(time: 600) }.busy(false)
+        }"#);
+        let order = query(id, &[Input::Text("fieldOrder")]).unwrap();
+        let busy = |field| query(id, &[Input::Text("isBusy"), Input::Int(field)]);
+        let fields: Vec<_> = order.chunks(8).map(|field| busy(i64::from_le_bytes(field.try_into().unwrap())).unwrap()).collect();
+        assert_eq!(fields, [[1], [1], [0]]);
+        assert!(busy(-1).is_none());
         assert!(crate::free(id));
     }
 

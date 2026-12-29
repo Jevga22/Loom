@@ -26,6 +26,7 @@ extension LoomView: LoomFrameDriver, LoomFramePlayback {
     func loomScrollFrames(_ tick: @escaping (Double) -> Void) -> () -> Void {
         let clock = frameClock ?? LoomFrameClock(view: self)
         frameClock = clock
+        clock.prioritizesScrollFrames = prioritizesScrollFrames
         return clock.add(maxFps: 0, fast: true, tick)
     }
 
@@ -33,6 +34,14 @@ extension LoomView: LoomFrameDriver, LoomFramePlayback {
         let supported: Bool
         if #available(macOS 14.0, *) { supported = true } else { supported = false }
         return LoomFrameDrivingPolicy.canDeferToFrames(supportsOS: supported, isVisible: loomIsVisible)
+    }
+
+    package func advancePageScene(by interval: Double) {
+        guard let page = rustPage, interval.isFinite, interval > 0 else { return }
+        let target = (page.clock?() ?? frameClock?.manualTarget ?? Date().timeIntervalSince1970) + interval
+        page.clock = { target }
+        page.sync(.motion)
+        page.flushPendingSync()
     }
 
     public var frameClockRunning: Bool { frameClock?.isRunning ?? false }

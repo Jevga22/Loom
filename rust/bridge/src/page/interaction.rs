@@ -4590,6 +4590,35 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
     }
 
     #[test]
+    fn a_readers_press_opens_a_menu_at_the_pressed_button_as_a_click_does() {
+        use Input::{Bool, Double, Int, Null, Text};
+        for press in [".onTap", ".onAccessibilityPress"] {
+            let id = hosted(&format!(r#"state open = false
+                VStack(spacing: 0) {{
+                    Rect().frame(width: 200, height: 50).accessibility("Compose", role: "button"){press} {{ open = true; emit("menu") }}.id("compose")
+                    Rect().frame(width: 200, height: 50).id("other")
+                }}"#));
+            let revision = crate::with_page_snapshot(id, |s| s.revision).unwrap();
+            assert!(super::super::page_presented(id, revision));
+            let anchor = |name, scope| super::super::queries::query(id, &[Text("popoverAnchor"), Text(name), Null, Int(0), scope]);
+            let shown = anchor("compose", Null).unwrap();
+            let rows = told(id, false).unwrap();
+            let identity = rows[0][0].strip_prefix("Int(").unwrap().strip_suffix(')').unwrap().parse().unwrap();
+            let data = written(&[Int(identity), Bool(false), Int(0), Null, Text(""), Int(0), Int(0), Int(200), Int(100), Double(0.)]);
+            let answer = accessibility_action(id, revision, 0, 14, Some(&[b"LPI1", data.as_slice()].concat()));
+            assert_eq!(answer.state, crate::DONE);
+            let bytes = find::<Vec<u8>>(answer.id).unwrap();
+            assert!(bytes.windows(9).any(|w| w == b"\x83\x04\0\0\0menu"), "{press}");
+            assert!(crate::free(answer.id));
+            assert_ne!(crate::with_page_snapshot(id, |s| s.revision).unwrap(), revision);
+            assert!(anchor("compose", Null).is_none());
+            assert_eq!(anchor("compose", Text("opening")).unwrap(), shown);
+            assert!(anchor("other", Bool(true)).is_none());
+            assert!(crate::free(id));
+        }
+    }
+
+    #[test]
     fn a_menu_pick_anchors_the_named_row_around_the_pressed_button() {
         use Input::{Bool, Int, Null, Text};
         let id = open(r#"VStack(spacing: 0) {
@@ -5831,6 +5860,168 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
         assert_eq!((typed("1"), key(51, 0), key(126, 0), press(0), caret()), (String::new(), String::new(), String::new(), String::new(), Some((0., 0))));
         assert_eq!((asked(id, &[Input::Int(11), Input::Int(48), Input::Null, Input::Int(0)])[4], key(53, 0), caret()), (0, String::new(), None));
         assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_code_field_follows_its_focus_when_on_change_inserts_a_sibling() {
+        let enter = |start: &str, input: [Input<'_>; 2], trigger: &str| {
+            let id = open(&format!(r#"
+                state code = "{start}"
+                state sent = ""
+                state ready = false
+                state other = ""
+                VStack(spacing: 0) {{
+                    if ready {{ CodeField(count: 3, code: $other).frame(width: 200, height: 40).onTap {{ sent = "other" }} }}
+                    CodeField(count: 3, code: $code).frame(width: 200, height: 40).id("entry")
+                        .onChange {{ if code == "{trigger}" {{ ready = true }} }}
+                        .onTap {{ sent += code }}
+                }}
+            "#));
+            type_field(id, Typed::Focus(Some(0), None));
+            let focused = || {
+                let handle = find::<PageHandle>(id).unwrap();
+                let mut guard = handle.lock().unwrap();
+                let page = &mut guard.as_mut().unwrap().page;
+                let identity = page.focused_identity().unwrap();
+                let snapshot = page.snapshot().unwrap();
+                let at = snapshot.layout.unique_instance(snapshot.session, "entry", None).unwrap()[0].unwrap();
+                assert_eq!(snapshot.session.instances()[at as usize].identity, identity);
+                (at, identity)
+            };
+            let (at, identity) = focused();
+            let data = asked(id, &input);
+            assert_eq!(focused(), (at + 1, identity));
+            let sent = crate::with_page_snapshot(id, |s| s.session.values().text(s.session.state()[1]).unwrap().to_string()).unwrap();
+            assert!(crate::free(id));
+            (told_things(&data), sent)
+        };
+        let actual = [
+            enter("12", [Input::Int(12), Input::Text("3")], "123"),
+            enter("", [Input::Int(13), Input::Text("123")], "123"),
+            enter("", [Input::Int(12), Input::Text("123")], "1"),
+        ];
+        assert_eq!(actual, [
+            "1 3 code=123 kind=type, 1 1 123",
+            "1 3 code=123 kind=paste, 1 1 123",
+            "1 3 code=1 kind=type, 1 3 code=12 kind=type, 1 3 code=123 kind=type, 1 1 123",
+        ].map(|reports| (reports.to_string(), "123".to_string())));
+    }
+
+    #[test]
+    fn a_code_field_checks_the_receiver_and_current_cells_after_on_change() {
+        for (style, change, submitted) in [
+            (".busy(ready)", "ready = true", ""),
+            (".hidden(ready)", "ready = true", ""),
+            ("", "ready = true; code = \"\"", ""),
+            ("", "ready = true; code = \"7\"", ""),
+            ("", "ready = true; code = \"987\"", "987"),
+            (".disabled(ready)", "ready = true", "123"),
+        ] {
+            let id = open(&format!(r#"
+                state code = ""
+                state sent = ""
+                state ready = false
+                VStack(spacing: 0) {{
+                    if ready {{ Rect().frame(height: 10) }}
+                    CodeField(count: 3, code: $code).frame(width: 200, height: 40){style}
+                        .onChange {{ {change} }}
+                        .onTap {{ sent += code }}
+                }}
+            "#));
+            type_field(id, Typed::Focus(Some(0), None));
+            let data = asked(id, &[Input::Int(13), Input::Text("123")]);
+            let reports = match submitted {
+                "" => "0 3 code=123 kind=paste".to_string(),
+                _ => format!("0 3 code=123 kind=paste, 0 1 {submitted}"),
+            };
+            assert_eq!(told_things(&data), reports, "{style} {change}");
+            crate::with_page_snapshot(id, |s| assert_eq!(&*s.session.values().text(s.session.state()[1]).unwrap(), submitted)).unwrap();
+            assert!(crate::free(id));
+        }
+    }
+
+    #[test]
+    fn a_code_field_does_not_send_reports_to_its_replacement() {
+        let id = open(r#"
+            state code = ""
+            state sent = ""
+            state replaced = false
+            VStack {
+                if replaced {
+                    CodeField(count: 3, code: $code).onTap { sent = "replacement" }
+                } else {
+                    CodeField(count: 3, code: $code).onChange { replaced = true }.onTap { sent = "original" }
+                }
+            }
+        "#);
+        type_field(id, Typed::Focus(Some(0), None));
+        let data = asked(id, &[Input::Int(13), Input::Text("123")]);
+        assert_eq!(told_things(&data), "");
+        crate::with_page_snapshot(id, |s| assert_eq!(&*s.session.values().text(s.session.state()[1]).unwrap(), "")).unwrap();
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_moved_code_field_stops_taking_digits_when_disabled() {
+        let id = open(r#"
+            state code = ""
+            state locked = false
+            state sent = ""
+            VStack {
+                if locked { Rect().frame(height: 10) }
+                CodeField(count: 3, code: $code).disabled(locked)
+                    .onChange { locked = true }.onTap { sent += code }
+            }
+        "#);
+        type_field(id, Typed::Focus(Some(0), None));
+        let data = asked(id, &[Input::Int(12), Input::Text("123")]);
+        assert_eq!(told_things(&data), "0 3 code=1 kind=type");
+        crate::with_page_snapshot(id, |s| {
+            assert_eq!(&*s.session.values().text(s.session.state()[0]).unwrap(), "1");
+            assert_eq!(&*s.session.values().text(s.session.state()[2]).unwrap(), "");
+        }).unwrap();
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_final_digit_submits_when_on_change_disables_the_code_field() {
+        let id = open(r#"
+            state code = "12"
+            state sent = ""
+            state locked = false
+            CodeField(count: 3, code: $code).disabled(locked)
+                .onChange { locked = true }.onTap { sent += code }
+        "#);
+        type_field(id, Typed::Focus(Some(0), None));
+        let data = asked(id, &[Input::Int(12), Input::Text("3")]);
+        assert_eq!(told_things(&data), "0 3 code=123 kind=type, 0 1 123");
+        crate::with_page_snapshot(id, |s| assert_eq!(&*s.session.values().text(s.session.state()[1]).unwrap(), "123")).unwrap();
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_code_submit_does_not_reach_a_key_entry_inserted_by_on_tap() {
+        for report in [true, false] {
+            let id = open(r#"
+                state code = ""
+                state sent = ""
+                state ready = false
+                VStack {
+                    if ready { Rect().frame(height: 10) }
+                    if sent == "" {
+                        CodeField(count: 3, code: $code).onChange { ready = true }.onTap { sent += code }
+                    } else {
+                        KeyEntry(text: "", selection: [0, 0]).onTap { sent += "wrong" }
+                    }
+                }
+            "#);
+            type_field(id, Typed::Focus(Some(0), None));
+            let paste = [Input::Int(13), Input::Text("123")];
+            let data = if report { reported(id, 1., &[Input::List(&paste)]) } else { asked(id, &paste) };
+            crate::with_page_snapshot(id, |s| assert_eq!(&*s.session.values().text(s.session.state()[1]).unwrap(), "123")).unwrap();
+            assert_eq!(told_things(&data), "");
+            assert!(crate::free(id));
+        }
     }
 
     #[test]

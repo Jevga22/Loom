@@ -16,9 +16,9 @@ pub(crate) struct Picture {
     ranks: Vec<usize>,
     textures: HashMap<String, raster::Texture>,
     pub(crate) gloss: std::collections::BTreeMap<u64, super::document::gloss::Material>,
-    pub(crate) changed_gloss: Vec<u64>,
     pub(crate) filters: std::collections::BTreeMap<u64, super::document::mesh_filter::MeshFilter>,
     names: HashMap<Resource, Vec<String>>,
+    pub(crate) changed_material: Vec<u64>,
     bindings: Vec<Option<Resource>>,
     users: HashMap<Resource, Vec<usize>>,
     reload: Vec<Resource>,
@@ -53,9 +53,9 @@ impl Picture {
             ranks: Vec::new(),
             textures: HashMap::new(),
             gloss: Default::default(),
-            changed_gloss: Vec::new(),
             filters: Default::default(),
             names: HashMap::new(),
+            changed_material: Vec::new(),
             bindings: Vec::new(),
             users: HashMap::new(),
             reload: Vec::new(),
@@ -92,6 +92,19 @@ impl Picture {
         }
         self.replace(id, asset.map(|r| r.parts.clone()));
     }
+    pub(crate) fn pose(&mut self, key: u64, slot: usize, asset: &super::ModelResource, skin: &std::sync::Arc<[super::Matrix]>) {
+        let rank = self.rank(slot);
+        let start = self.slots.partition_point(|&i| self.rank(i) < rank);
+        let filter = self.filters.get(&key);
+        let shown = asset.weighted.iter().zip(&asset.names).filter(|(_, name)| !filter.is_some_and(|filter| filter.hides(name)));
+        for ((&owner, item), (&weighted, _)) in self.slots[start..].iter()
+            .zip(&mut self.scene.instances[start..]).zip(shown) {
+            if owner != slot { break; }
+            if weighted && let Ok(mesh) = item.mesh.posed(skin.clone()) {
+                item.mesh = mesh;
+            }
+        }
+    }
     pub fn animating_sprites(&self, snapshot: &Snapshot<'_>) -> bool {
         snapshot
             .emitters()
@@ -102,10 +115,10 @@ impl Picture {
         if !self.scene.view.linear {
             return false;
         }
-        let before = self.changed_gloss.len();
+        let before = self.changed_material.len();
         let is_shown = |key| snapshot.authored(key).and_then(|id| snapshot.at(id.index as usize)).is_some_and(|(_, p)| p.shown);
-        self.changed_gloss.extend(self.gloss.iter().filter(|(key, spec)| spec.slides() && is_shown(**key)).map(|(key, _)| *key));
-        self.changed_gloss.len() > before
+        self.changed_material.extend(self.gloss.iter().filter(|(key, spec)| spec.slides() && is_shown(**key)).map(|(key, _)| *key));
+        self.changed_material.len() > before
     }
     pub fn texture(&mut self, name: &str, texture: Option<&raster::Texture>) {
         if self.trust != Trust::App {
@@ -113,7 +126,7 @@ impl Picture {
         }
         for (&key, material) in &self.gloss {
             if material.names().any(|asset| asset == name) {
-                self.changed_gloss.push(key);
+                self.changed_material.push(key);
             }
         }
         if let Some(t) = texture {
@@ -256,7 +269,7 @@ impl Picture {
                 self.dirty_slots.extend_from_slice(users);
             }
         }
-        for key in self.changed_gloss.drain(..) {
+        for key in self.changed_material.drain(..) {
             if let Some(id) = snapshot.authored(key) {
                 self.dirty_slots.push(id.index as usize);
             }

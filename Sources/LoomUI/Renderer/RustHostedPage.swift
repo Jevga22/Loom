@@ -846,7 +846,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
     @discardableResult
     func readMotion(turnedAt time: Double? = nil, hover: Bool = false) -> Bool {
         (lastScroll, glideOwner, framesCurrent) = (nil, nil, hover && framesCurrent && !isMoving)
-        guard let page, let bytes = try? page.use({ loom_page_motion($0) }).bytes(), let motion = LoomRustScroll.readHostMotion(bytes) else { return false }
+        guard let page, let bytes = try? page.use({ loom_page_motion($0) }).bytes(), let motion = LoomRustScroll.read(motion: bytes) else { return false }
         scrolling = motion.flags & 4 != 0
         pagerStepped = true
         let moved = time == nil && !wheelFrames ? nil : zip(scrolls, motion.scrolls).first { $0.instance == $1.instance && $0.node == $1.node && $0.offset != $1.offset }
@@ -858,7 +858,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
         if runtime?.pageSession != nil, runtime?.document.meta["tabGroup"] != nil, var reply = observe([.string("tabState")]), let tab = reply.byte() {
             (hasTab, holdsTab) = (tab & 1 != 0, tab & 2 != 0)
         }
-        if !scrolls.elementsEqual(motion.scrolls, by: { $0.offset == $1.offset }) {
+        if !scrolls.elementsEqual(motion.scrolls, by: { $0.offset == $1.offset && $0.lead == $1.lead }) {
             if time == nil, !isPulled { wheelFrames = false }
             (scrollGeneration, hasTurned, listsMoved, slotsMoved, concealsAgain, framesCurrent) = (scrollGeneration &+ 1, true, !wheelFrames, true, true, false)
         }
@@ -869,7 +869,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
                 screen.painter.scrolled = (e, time)
                 if wheelFrames, !screen.followsLiveScroll {
                     e.elasticOffsets = e.kind == .scroll && place.pull != 0
-                    _ = e.adoptRustScroll(content: place.content, size: place.size, offset: place.offset)
+                    _ = e.adoptRustScroll(content: place.content, size: place.size, offset: place.offset, lead: place.lead)
                 }
             }
         }

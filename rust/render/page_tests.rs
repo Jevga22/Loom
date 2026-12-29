@@ -6593,6 +6593,43 @@ fn a_frames_picture_asks_to_be_drawn_again_only_when_an_answer_arrives() {
 }
 
 #[test]
+fn identical_loop_frames_only_keep_pace_when_the_player_emits_events() {
+    use media::frame_pictures::{loom_frames_deliver, loom_frames_opened};
+    let _guard = media::tests::exclusive();
+    let mut players = resources::MediaPlayers::default();
+    let mut show = |name, emits| {
+        players.begin(0., true, [7].into_iter());
+        let id = players.frame_picture(7, 0, name, [2, 2], emits).id;
+        players.finish_frames();
+        (id, players.moves(), players.waits(true))
+    };
+    for (name, key, frames, stride, changes, idle) in [
+        ("frames:equal:loop", b"equal".as_slice(), 2, 8, false, true),
+        ("frames:padded:loop", b"padded".as_slice(), 2, 12, false, true),
+        ("frames:varied:loop", b"varied".as_slice(), 2, 8, true, false),
+        ("frames:partial:loop", b"partial".as_slice(), 5, 8, false, false),
+    ] {
+        assert_eq!(show(name, false).0, 0);
+        assert_eq!(taken_ask(), (1, 0, key.to_vec()));
+        loom_frames_opened(key.into(), 2, 2, frames, 1, false);
+        assert_eq!(show(name, false).0, 0);
+        let (kind, request, _) = taken_ask();
+        assert_eq!(kind, 2);
+        let row = stride as usize;
+        let mut pixels = vec![255; row * 2 * frames.min(4) as usize];
+        if changes { pixels[row * 2] = 0; }
+        if row > 8 { pixels[8..row].fill(0); }
+        assert!(loom_frames_deliver(request, stride, pixels.as_slice().into()));
+        let (id, moves, waits) = show(name, false);
+        assert_ne!(id, 0);
+        assert_eq!((moves, waits), (!idle, idle));
+        let (id, moves, waits) = show(name, true);
+        assert_ne!(id, 0);
+        assert_eq!((moves, waits), (true, false));
+    }
+}
+
+#[test]
 fn a_frames_picture_is_released_after_its_element() {
     use media::frame_pictures::{loom_frames_deliver, loom_frames_opened};
     let _guard = media::tests::exclusive();
@@ -6713,6 +6750,42 @@ fn span_frames_page(hex: &str, scrolls: &[f64], tintable: bool) -> (Vec<Asked>, 
         asked.push(total);
     }
     (asked, picture.unwrap())
+}
+
+fn effect_drawn(name: &str, number: u64) -> (Vec<u32>, usize) {
+    use loom_render::{Frame, runtime::effects::{Options, Plan, Running}};
+    let bytes: Vec<_> = (0..BOX.len()).step_by(2).map(|i| u8::from_str_radix(&BOX[i..i + 2], 16).unwrap()).collect();
+    let mut measure = DesktopMeasurer::new(1.);
+    let surface = PageSurface { viewport: Size { width: 200., height: 40. }, ..Default::default() };
+    let mut capture = Capture::open(200., 40., 1.).unwrap();
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
+    let shown = page.step(&[], &[], surface, &mut measure).unwrap();
+    let plan = Plan::play(Frame { x: 120., y: 8., width: 16., height: 16. }, &Options::default(), false).unwrap();
+    let running: Vec<_> = (number != 0).then(|| Running::new(number, name, plan, 0.)).into_iter().collect();
+    let snapshot = loom_render::runtime::Snapshot { effects: &running, ..shown };
+    let mut native = NativePage::default();
+    let mut picture = None;
+    let mut frames = 0;
+    for _ in 0..3 {
+        let scene = native.proof_scene(&snapshot).unwrap();
+        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
+        picture = Some(capture.expose().unwrap());
+        frames += answer_frames(false).frames;
+    }
+    let green = picture.unwrap().enumerate_pixels().filter(|(_, _, pixel)| pixel.0 == [0, 255, 0, 255]).map(|(x, y, _)| y * 200 + x).collect();
+    (green, frames)
+}
+
+#[test]
+fn a_running_frames_effect_is_painted_at_its_rect_and_a_finished_or_refused_one_is_not() {
+    let _guard = media::tests::exclusive();
+    let (green, frames) = effect_drawn("frames:fx:loop", 1 << 63 | 5);
+    let rect: Vec<u32> = (8..24).flat_map(|y| (120..136).map(move |x| y * 200 + x)).collect();
+    assert!(green.len() > 200 && green.iter().all(|at| rect.contains(at)), "{green:?}");
+    assert_eq!(frames, 1);
+    assert_eq!(effect_drawn("frames:fx:loop", 0), (vec![], 0));
+    assert_eq!(effect_drawn("frames:fx", 1 << 63 | 6), (vec![], 0));
+    assert_eq!(effect_drawn("frames::loop", 1 << 63 | 7), (vec![], 0));
 }
 
 #[test]

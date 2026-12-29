@@ -10,7 +10,41 @@ pub enum AssetError {
     Raster(loom_raster_3d::Error),
     Missing,
 }
+pub trait ModelBuilder {
+    fn build(payload: &loom_model_payload::Model<'_>, trust: Trust) -> Result<Arc<ModelResource>, AssetError>;
+}
+
+impl ModelBuilder for Rest {
+    fn build(payload: &loom_model_payload::Model<'_>, trust: Trust) -> Result<Arc<ModelResource>, AssetError> {
+        let asset = ModelAsset::prepare(payload, trust).map_err(AssetError::Payload)?;
+        ModelResource::prepare(asset, trust).map_err(AssetError::Raster)
+    }
+}
+
+#[derive(PartialEq)]
+pub struct Play {
+    pub clip: String,
+    pub looped: bool,
+    pub blend: f32,
+    pub speed: f32,
+    pub start: Option<f32>,
+    pub stopped: bool,
+}
+
+pub trait AnimationSource: Send + Sync {
+    fn player(self: Arc<Self>) -> Box<dyn ModelPlayer>;
+}
+
+pub trait ModelPlayer: Send + Sync {
+    fn configure(&mut self, spec: &Play);
+    fn advance(&mut self, dt: f32) -> Option<Bounds>;
+    fn moving(&self) -> bool;
+    fn skin(&self) -> Option<&Arc<[Matrix]>>;
+}
+
 pub struct ModelResource {
+    pub animation: Option<Arc<dyn AnimationSource>>,
+    pub(crate) weighted: Vec<bool>,
     pub bounds: Option<Bounds>,
     pub clips: Vec<String>,
     pub joints: Vec<String>,
@@ -43,6 +77,7 @@ impl ModelResource {
             .map(|(_, _, bytes)| bytes.len())
             .sum::<usize>();
         let names = asset.meshes.iter().filter(|m| !m.indices.is_empty()).map(|m| m.name.to_owned()).collect::<Vec<_>>();
+        let weighted = asset.meshes.iter().filter(|part| !part.indices.is_empty()).map(|part| !part.joints.is_empty()).collect();
         let parts = asset.into_instances(trust)?;
         let vertices = parts
             .iter()
@@ -59,6 +94,8 @@ impl ModelResource {
             .saturating_add(metadata)
             .saturating_add(joints.len() * 144);
         Ok(Arc::new(Self {
+            animation: None,
+            weighted,
             bounds,
             clips,
             joints,
@@ -76,13 +113,21 @@ struct Entry {
     asset: Arc<ModelResource>,
     cost: usize,
 }
-#[derive(Default)]
-pub struct ModelLibrary {
+pub type ModelLibrary = Assets<Rest>;
+
+pub struct Assets<T> {
+    builder: std::marker::PhantomData<T>,
     registered: HashMap<String, Arc<[u8]>>,
     cache: VecDeque<Entry>,
     bytes: usize,
 }
-impl ModelLibrary {
+impl<T> Default for Assets<T> {
+    fn default() -> Self {
+        Self { builder: Default::default(), registered: Default::default(), cache: Default::default(), bytes: 0 }
+    }
+}
+
+impl<T: ModelBuilder> Assets<T> {
     pub const MAX_ASSETS: usize = 64;
     pub const MAX_BYTES: usize = 128 << 20;
     pub fn register(&mut self, name: &str, data: Option<Arc<[u8]>>) {
@@ -135,8 +180,7 @@ impl ModelLibrary {
             .ok_or(AssetError::Missing)?;
         let payload =
             loom_model_payload::decode(raw, trust.payload_limits()).map_err(AssetError::Payload)?;
-        let asset = ModelAsset::prepare(&payload, trust).map_err(AssetError::Payload)?;
-        let asset = ModelResource::prepare(asset, trust).map_err(AssetError::Raster)?;
+        let asset = T::build(&payload, trust)?;
         let cost = asset.cost.max(raw.len());
         if cost <= Self::MAX_BYTES {
             while self.cache.len() >= Self::MAX_ASSETS || self.bytes > Self::MAX_BYTES - cost {

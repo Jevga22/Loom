@@ -7,7 +7,7 @@ use loom_render::software::Bitmap;
 use safer_ffi::prelude::*;
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BinaryHeap, HashMap, HashSet, VecDeque},
     io::Write,
     ops::Range,
     sync::{
@@ -511,15 +511,12 @@ impl Media {
     }
 
     fn hold(&mut self, Decoded { pixels, reduced }: Decoded, still_images: &mut StillImages, retired: &mut Vec<Arc<RenderImage>>) {
-        if self.pixels.as_ref().is_some_and(|held| (held.width, held.height) != (pixels.width, pixels.height)) {
-            self.retire(retired);
-        }
+        self.retire(retired);
         let pixels = if self.frames == 1 { still_images.intern(pixels) } else { pixels };
         self.replace_pixels(pixels);
         self.reduced = reduced;
         self.reducing = false;
         self.stamp = next_stamp();
-        retired.extend(self.prepared.drain().map(|(_, image)| image));
         self.used.clear();
     }
 
@@ -859,11 +856,20 @@ fn retire_idle(store: &mut Store) {
 
 fn shrink_unseen(store: &mut Store, budget: usize) {
     let mut kept: usize = store.items.iter().filter(|media| media.can_shrink()).map(Media::bytes).sum();
-    while kept > budget
-        && let Some((index, media)) = store.items.iter_mut().enumerate().filter(|(_, media)| media.can_shrink()).max_by_key(|(_, media)| media.idle)
-    {
+    if kept <= budget { return; }
+    let Some((index, media)) = store.items.iter_mut().enumerate().filter(|(_, media)| media.can_shrink()).max_by_key(|(_, media)| media.idle) else { return };
+    kept -= media.bytes();
+    media.fit(store.generation, index as u32);
+    if kept <= budget { return; }
+    let mut oldest: BinaryHeap<_> = store.items.iter().enumerate()
+        .filter_map(|(index, media)| media.can_shrink().then_some((media.idle, index))).collect();
+    while kept > budget && let Some((_, index)) = oldest.pop() {
+        let media = &mut store.items[index];
         kept -= media.bytes();
         media.fit(store.generation, index as u32);
+        if media.can_shrink() {
+            oldest.push((media.idle, index));
+        }
     }
 }
 
@@ -1923,6 +1929,28 @@ pub mod tests {
     }
 
     #[test]
+    fn shrink_unseen_preserves_oldest_and_last_tie_order() {
+        let _guard = exclusive();
+        reset();
+        let bytes = crate::budget::pixmap_bytes(8, 8);
+        STORE.with_borrow_mut(|store| {
+            for idle in [5, 9, 9, 4, 9] {
+                store.items.push(Media {
+                    pixels: Pixmap::from_rgba(8, 8, vec![0; bytes]),
+                    size: (8, 8), frames: 1, rest: 2, whole: true, idle,
+                    ..Media::default()
+                });
+            }
+            shrink_unseen(store, bytes * 5);
+            assert!(store.items.iter().all(|media| media.wanted.is_none()));
+            shrink_unseen(store, bytes * 3);
+            let requested: Vec<_> = store.items.iter().enumerate().filter_map(|(i, media)| media.wanted.is_some().then_some(i)).collect();
+            assert_eq!(requested, [2, 4]);
+        });
+        reset();
+    }
+
+    #[test]
     fn photos_that_were_looked_at_closely_shrink_again_when_too_many_are_out_of_sight() {
         let _guard = exclusive();
         reset();
@@ -2527,6 +2555,49 @@ pub mod tests {
         assert_unit_opacity_scene(|opacity| {
             loom_image_paint(id, 0., 0., 0., 16., 16., 0., 0., 16., 16., 0., 0., 0., 0., 0, opacity, 1.)
         });
+        reset();
+        stage::reset();
+    }
+
+    #[test]
+    fn hold_retires_soft_and_texture_caches_for_same_size_replacement() {
+        let _guard = exclusive();
+        reset();
+        stage::reset();
+        let mut still_images = StillImages::default();
+        let pixels = Pixmap::from_rgba(2, 1, vec![200, 100, 50, 255, 200, 100, 50, 255]);
+        let media = Media { frames: 1, size: (2, 1), whole: true, pixels, content: next_stamp(), ..Media::default() };
+        let index = STORE.with_borrow_mut(|s| {
+            s.items.push(media);
+            s.items.len() - 1
+        });
+        let id = index as u32 + 1;
+        let blur = || soft::loom_image_blur(id, 0., 0., 0., 64., 32., 0., 0., 64., 32., 0., 0., 64., 32., 0., 0., 0., 0., 5., 0, 1.);
+        let paint = || pattern::loom_pattern_paint(id, 1, false, 0., 0., 64., 32., 0., 0., 64., 32., 1, 0., 0., 0., 0., 1.);
+        assert!(blur() && paint());
+        let (old_soft, old_texture) = (blurred(id), pattern::texture_id(id).unwrap());
+        assert_eq!(old_soft.len(), 1);
+
+        let replacement = Decoded {
+            pixels: Pixmap::from_rgba(2, 1, vec![10, 20, 240, 255, 10, 20, 240, 255]).unwrap(),
+            reduced: None,
+        };
+        let retired = STORE.with_borrow_mut(|s| {
+            let mut retired = Vec::new();
+            s.items[index].hold(replacement, &mut still_images, &mut retired);
+            retired
+        });
+        assert!(retired.iter().any(|image| image.id == old_soft[0]));
+        STORE.with_borrow(|s| {
+            let media = &s.items[index];
+            assert!(media.soft.is_empty());
+            assert!(media.texture.is_none());
+        });
+
+        assert!(blur() && paint());
+        let (new_soft, new_texture) = (blurred(id), pattern::texture_id(id).unwrap());
+        assert_ne!(new_soft[0], old_soft[0]);
+        assert_ne!(new_texture, old_texture);
         reset();
         stage::reset();
     }
