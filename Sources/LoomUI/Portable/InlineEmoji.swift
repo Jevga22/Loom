@@ -47,15 +47,6 @@ final class LoomInlineEmoji {
         for (i, item) in items.enumerated() {
             let frame = item.rect.offsetBy(dx: origin.x, dy: origin.y)
             bounds = bounds.union(frame)
-            let isNew = i == slots.count
-            let firstMedia = isNew ? images?.inlineMedia(item.id, size: frame.size, tint: tint) : nil
-            let firstLayer = firstMedia?.inlineLayer
-            if isNew {
-                let l = firstLayer ?? LoomPlatformLayer()
-                if firstMedia == nil { l.contentsGravity = .resize }
-                parent.addSublayer(l)
-                slots.append(Slot(layer: l))
-            }
             defer {
                 let concealed = item.spoiler && !revealed
                 if slots[i].concealed != concealed {
@@ -69,58 +60,49 @@ final class LoomInlineEmoji {
                     }
                 }
             }
-            let l = slots[i].layer
-            if l.frame != frame { l.frame = frame }
-            if l.contentsScale != scale { l.contentsScale = scale }
-            let hosted = slots[i].media != nil
-            var key = Key(id: item.id, size: frame.size, scale: hosted ? nil : scale, tint: hosted ? tint : nil)
-            guard slots[i].key != key else { continue }
-            slots[i].generation &+= 1
-            slots[i].request?.cancel()
-            slots[i].request = nil
-            if let old = slots[i].media {
-                if slots[i].playable { old.setPlayable(false) }
-                old.enter(nil)
-                slots[i].playable = false
+            let old = i < slots.count ? slots[i] : nil
+            func key(hosted: Bool) -> Key { Key(id: item.id, size: frame.size, scale: hosted ? nil : scale, tint: hosted ? tint : nil) }
+            if let old, old.key == key(hosted: old.media != nil) {
+                if old.layer.frame != frame { old.layer.frame = frame }
+                if old.layer.contentsScale != scale { old.layer.contentsScale = scale }
+                continue
             }
-            if let media = isNew ? firstMedia : images?.inlineMedia(item.id, size: frame.size, tint: tint),
-               let m = isNew ? firstLayer : media.inlineLayer {
-                if !isNew {
-                    m.contentsScale = scale
-                    m.frame = frame
-                    parent.replaceSublayer(l, with: m)
-                }
+            let generation = (old?.generation ?? 0) &+ 1
+            if let old {
+                slots[i].generation = generation
+                old.request?.cancel()
+                if old.playable { old.media?.setPlayable(false) }
+                old.media?.enter(nil)
+            }
+            let media = images?.inlineMedia(item.id, size: frame.size, tint: tint)
+            let layer = media?.inlineLayer
+            let target = layer ?? (old?.media == nil ? old?.layer : nil) ?? LoomPlatformLayer()
+            if layer == nil { target.contentsGravity = .resize }
+            if target.frame != frame { target.frame = frame }
+            if target.contentsScale != scale { target.contentsScale = scale }
+            let next = Slot(layer: target, key: key(hosted: layer != nil), media: layer == nil ? nil : media, isKnown: layer != nil,
+                            concealed: target === old?.layer && old?.concealed == true, generation: generation)
+            if let old {
+                if target !== old.layer { parent.replaceSublayer(old.layer, with: target) }
+                slots[i] = next
+            } else {
+                parent.addSublayer(target)
+                slots.append(next)
+            }
+            if let media = next.media {
                 media.enter(host)
-                key.scale = nil
-                key.tint = tint
-                slots[i] = Slot(layer: m, key: key, media: media, isKnown: true)
                 needsPlaybackCheck = true
                 continue
             }
-            var target = l
-            if slots[i].media != nil {
-                target = LoomPlatformLayer()
-                target.contentsGravity = .resize
-                target.frame = frame
-                target.contentsScale = scale
-                parent.replaceSublayer(l, with: target)
-                slots[i].media = nil
-                slots[i].layer = target
-                slots[i].concealed = false
-                key.scale = scale
-                key.tint = nil
-            }
             if item.id.contains(":"), let themed = pictures?(item.id) {
                 target.contents = themed
-                slots[i].key = key
                 slots[i].isKnown = true
                 continue
             }
             let name = "emoji:" + item.id
             slots[i].isKnown = images?.handles(name) == true
             if let images, slots[i].isKnown {
-                if slots[i].key?.id != item.id { target.contents = nil }
-                let generation = slots[i].generation
+                if old?.key?.id != item.id { target.contents = nil }
                 var loading = true
                 let request = images.loadImage(name, size: frame.size, scale: scale) { [weak self, weak target] image, _ in
                     let show: () -> Void = { self?.show(image, on: target, at: i, generation: generation) }
@@ -133,7 +115,6 @@ final class LoomInlineEmoji {
             } else {
                 target.contents = nil
             }
-            slots[i].key = key
         }
         return needsPlaybackCheck
     }

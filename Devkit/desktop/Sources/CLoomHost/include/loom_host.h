@@ -55,6 +55,7 @@ typedef struct {
     float left, right, gap;
 } LoomTextExtent;
 uint32_t loom_text_shape(const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, float kern);
+uint32_t loom_text_private_shape(const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, float kern);
 LoomTextCluster loom_text_cluster(uint32_t index);
 uint32_t loom_text_breaks(const char *_Nonnull text);
 uint32_t loom_text_break(uint32_t index);
@@ -281,6 +282,29 @@ void loom_shader_argument(float x, float y, float z, float w);
 bool loom_shader_paint(uint32_t kind, float time, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity);
 
 typedef struct { const uint32_t *_Nonnull data; size_t length; } LoomProgramWords;
+
+typedef struct LoomGlyphAtlases LoomGlyphAtlases;
+typedef struct { uint64_t slot, evicted; size_t width, height, count; } LoomGlyphImage;
+typedef struct { size_t index; float x, y, w, h, width, height, dx, dy; } LoomHostGlyphCell;
+typedef struct { LoomHostGlyphCell *_Nonnull data; size_t length; } LoomHostGlyphCells;
+LoomGlyphAtlases *_Nullable loom_atlases_open(size_t limit);
+void loom_atlases_close(LoomGlyphAtlases *_Nonnull cache);
+size_t loom_atlases_made(const LoomGlyphAtlases *_Nonnull cache);
+size_t loom_atlases_pixels(const LoomGlyphAtlases *_Nonnull cache);
+bool loom_atlases_request(LoomGlyphAtlases *_Nonnull cache, uint64_t slot, int64_t turn);
+LoomGlyphImage loom_atlases_render(LoomGlyphAtlases *_Nonnull cache, uint64_t slot, int64_t turn,
+    const char *_Nonnull text, LoomProgramWords lengths, const char *_Nonnull family, float size, float weight, uint32_t flags,
+    double ascent, double descent, double scale, bool outline);
+bool loom_atlases_read(LoomGlyphAtlases *_Nonnull cache, LoomHostGlyphCells cells, LoomMaskBuffer bgra);
+static inline LoomGlyphImage loom_atlases_make(LoomGlyphAtlases *_Nonnull cache, uint64_t slot, int64_t turn,
+    const char *_Nonnull text, const uint32_t *_Nonnull lengths, size_t count, const char *_Nonnull family, float size, float weight, uint32_t flags,
+    double ascent, double descent, double scale, bool outline) {
+    return loom_atlases_render(cache, slot, turn, text, (LoomProgramWords){lengths, count}, family, size, weight, flags, ascent, descent, scale, outline);
+}
+static inline bool loom_atlases_copy(LoomGlyphAtlases *_Nonnull cache, LoomHostGlyphCell *_Nonnull cells, size_t count, uint8_t *_Nonnull bgra, size_t length) {
+    return loom_atlases_read(cache, (LoomHostGlyphCells){cells, count}, (LoomMaskBuffer){bgra, length});
+}
+
 uint32_t loom_program_open(LoomProgramWords words);
 static inline uint32_t loom_program_load(const uint32_t *_Nonnull words, size_t count) {
     return loom_program_open((LoomProgramWords){words, count});
@@ -554,7 +578,12 @@ typedef void (*LoomPageTextEmojiAsk)(const char *_Nonnull host, uint64_t generat
 void loom_host_page_text_emoji_source(LoomPageTextEmojiAsk _Nullable source);
 typedef struct { const double *_Nonnull data; size_t length; } LoomPageEmojiPlaces;
 void loom_host_page_text_emoji(double width, double height, uint32_t tint, const char *_Nonnull names, LoomPageEmojiPlaces places);
+typedef void (*LoomInlineMediaSource)(uint64_t owner, uint32_t tint, uint32_t index, uint32_t count, const char *_Nonnull name, double x, double y, double width, double height, bool covered);
+void loom_host_page_inline_media(LoomInlineMediaSource _Nullable source);
+void loom_host_page_inline_reply(uint32_t index, uint32_t handle, double x, double y, double width, double height);
 uint64_t loom_host_page_image_child(void);
+typedef uint8_t (*LoomImageRelation)(const char *_Nonnull oldName, const char *_Nonnull newName);
+void loom_host_page_image_relation(LoomImageRelation _Nullable relation);
 void loom_host_page_image_source(LoomPageImageSource _Nullable source);
 typedef struct { uint64_t version; uint32_t handle; } LoomRegisteredAsset;
 typedef LoomRegisteredAsset (*LoomPageImageVersion)(const char *_Nonnull name);
@@ -576,6 +605,7 @@ static inline size_t loom_word_specks(double time, double x, double y, double w,
 }
 int32_t loom_host_page_dust_count(uint64_t handle);
 bool loom_host_page_dust(const char *_Nonnull name, double width, double height, uint32_t color, double time, double x, double y, double w, double h, double births, uint64_t stream, double from, double until);
+void loom_host_page_presented_scene(const char *_Nonnull name, uint64_t handle, uint64_t root, double x, double y);
 bool loom_host_page_child(const char *_Nonnull name, uint64_t handle, uint32_t background, bool media_only);
 bool loom_host_page_clip(double left, double top, double right, double bottom, double a, double b, double c, double d, bool smooth);
 typedef struct { uint32_t instance; uint32_t kind; int64_t value; } LoomMediaEvent;
@@ -593,6 +623,9 @@ void loom_host_scene_draw_ms(double ms);
 typedef struct { size_t count, bytes, width, height; } LoomSceneFrame;
 typedef struct { bool available, departing, visible, alive, same; } LoomSwapPicture;
 LoomSwapPicture loom_host_page_swap_picture(uint64_t handle, bool remember);
+typedef struct { uint32_t tag; double x, y, width, height, alpha; } LoomPaintedImage;
+void loom_host_watch_image(uint32_t tag, const char *_Nonnull name);
+LoomPaintedImage loom_host_painted_image(uint32_t index);
 LoomSceneFrame loom_host_page_scene(uint64_t handle, size_t index, LoomMaskBuffer pixels);
 static inline LoomSceneFrame loom_host_scene_frame(uint64_t handle, size_t index, uint8_t *_Nullable data, size_t length) {
     uint8_t empty = 0;
@@ -619,6 +652,7 @@ bool loom_host_hide_in_tray(void);
 void loom_host_attention(void);
 void loom_host_wake(double seconds);
 void loom_host_pace(double seconds);
+double loom_host_page_pace(void);
 void loom_host_link(double seconds);
 void loom_host_shield(bool wanted);
 typedef struct { const float *_Nonnull data; size_t length; } LoomAudioSamples;

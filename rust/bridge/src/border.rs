@@ -1813,11 +1813,21 @@ extern "C" fn loom_text_window(
     spaces: bool,
 ) -> text_tools::LoomTextWindow {
     guard(text_tools::LoomTextWindow::default(), || {
-        lend(old, old_count, |old| {
-            lend(new, new_count, |new| match (old, new) {
-                (Some(a), Some(b)) => text_tools::window(a, b, spaces),
-                _ => text_tools::LoomTextWindow::default(),
-            })
+        compare_text(old, old_count, new, new_count, |a, b| loom_text_tools::window(a, b, spaces))
+    })
+}
+
+fn compare_text(
+    old: *const u16,
+    old_count: usize,
+    new: *const u16,
+    new_count: usize,
+    compare: impl FnOnce(&[u16], &[u16]) -> loom_text_tools::Window,
+) -> text_tools::LoomTextWindow {
+    lend(old, old_count, |old| {
+        lend(new, new_count, |new| match (old, new) {
+            (Some(a), Some(b)) => compare(a, b).into(),
+            _ => text_tools::LoomTextWindow::default(),
         })
     })
 }
@@ -4024,6 +4034,32 @@ fn sampler(
     }
 }
 
+use crate::shader::{LoomGlyphCell, LoomGlyphGrid, LoomGlyphMeasure};
+
+numbers!(LoomGlyphMeasure LoomGlyphCell);
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn loom_shader_glyph_plan(
+    input: *const LoomGlyphMeasure,
+    count: usize,
+    outlines: bool,
+    scale: f64,
+    output: *mut LoomGlyphCell,
+    capacity: usize,
+) -> LoomGlyphGrid {
+    guard(LoomGlyphGrid::default(), || {
+        if count > 256 || capacity != count {
+            return LoomGlyphGrid::default();
+        }
+        let mut grid = None;
+        fill(input, count, output, capacity, |input, output| {
+            grid = shader::glyph_plan(input, outlines, scale, output);
+            grid.is_some()
+        });
+        grid.unwrap_or_default()
+    })
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn loom_shader_program(words: *const u64, count: usize, mode: u8) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || {
@@ -4579,6 +4615,44 @@ mod tests {
     }
 
     #[test]
+    fn a_glass_crest_requires_a_complete_bar_and_five_arcs() {
+        let model = loom_glass::wave::WaveModel::new(3, Some(7));
+        let values = model.parameters(400., &loom_glass::wave::WaveSpec::default());
+        let mut arcs = [GlassWaveArc::default(); 5];
+        let mut crest = |count, index, length| {
+            let area = GlassWaveArea { width: 400., center_x: 200., center_y: 50., rest: 35., amplitude: 20., disc: false };
+            loom_glass_wave_crest(values.as_ptr(), count, index, area, arcs.as_mut_ptr(), length)
+        };
+        assert_eq!(crest(81, 0, 5).opacity, 0.);
+        assert_eq!(crest(82, 3, 5).opacity, 0.);
+        assert_eq!(crest(82, 0, 4).opacity, 0.);
+        let ink = crest(82, 0, 5);
+        assert_eq!([ink.low, ink.high, ink.opacity], [0., 400., 0.35]);
+        assert!((arcs[0].start[0] - 17.5).abs() < 0.001);
+        assert!((arcs[4].end[0] - 382.5).abs() < 0.001);
+        assert!(arcs.windows(2).all(|pair| pair[0].end == pair[1].start));
+    }
+
+    #[test]
+    fn each_wave_writes_only_its_whole_parameter_buffer() {
+        let bar = loom_wave_bar(3, -1, true);
+        let disc = loom_wave_disc(-1, true);
+        for (model, count) in [(bar, 82), (disc, 104)] {
+            let mut out = [5.; 105];
+            let write = |id, out: &mut [f32]| {
+                loom_wave_parameters(id, 100., wave::Settings::default().normalized(), false, out.as_mut_ptr(), out.len())
+            };
+            assert!(!write(model.id, &mut out[..count - 1]));
+            assert!(!write(model.id, &mut out[..count + 1]));
+            assert_eq!(out, [5.; 105]);
+            assert!(write(model.id, &mut out[..count]));
+            assert_eq!(out[count], 5.);
+            assert!(loom_bridge_free(model.id));
+            assert!(!write(model.id, &mut out[..count]));
+        }
+    }
+
+    #[test]
     fn a_call_writes_straight_into_a_buffer() {
         let double = |input: &[u16], output: &mut [f32]| {
             assert!(input != [0], "a panic on purpose");
@@ -4607,6 +4681,65 @@ mod tests {
             DONE
         );
         assert_eq!(output, [2.0, 4.0, 6.0]);
+    }
+
+    #[test]
+    fn glass_fit_preserves_the_original_transform_for_an_animation_frame() {
+        let n = f64::to_bits;
+        let mut input = vec![n(10.), n(20.), n(8.), n(4.), 2, 0, 0, 0, 1, n(2.), n(2.)];
+        let source = &input[4..];
+        let mut bounds = [0.; 4];
+        assert_eq!(loom_glass_bounds(source.as_ptr(), source.len(), bounds.as_mut_ptr(), 4), DONE);
+        assert_eq!(bounds, [0., 0., 2., 2.]);
+        input.extend([1, 2, 0, n(1.), 0, 1, n(2.), n(1.)]);
+        let mut values = [0.; 11];
+        let fit = |words: &[u64], out: &mut [f64]| {
+            loom_glass_fit(words.as_ptr(), words.len(), out.as_mut_ptr(), out.len())
+        };
+        assert_eq!(fit(&input, &mut values[..10]), DONE);
+        assert_eq!(&values[..10], &[14., 20., 2., 2., 0., 14., 20., 1., 16., 22.]);
+        assert_eq!(fit(&input, &mut values[..9]), REFUSED);
+        assert_eq!(fit(&input, &mut values), REFUSED);
+        assert_eq!(fit(&input[1..], &mut values[..10]), REFUSED);
+        input.push(0);
+        assert_eq!(fit(&input, &mut values[..10]), REFUSED);
+        input.pop();
+        input[5] = 5;
+        assert_eq!(fit(&input, &mut values[..10]), REFUSED);
+    }
+
+    #[test]
+    fn glass_masks_keep_original_coordinates_and_expire_with_the_outline() {
+        let n = f64::to_bits;
+        let input = [
+            n(1.), n(1.), n(2.), n(2.), 0, 0, n(4.), n(4.), n(1.), n(1.), n(1.),
+            5, 0, n(1.), n(1.), 1, n(3.), n(1.), 1, n(3.), n(3.), 1, n(1.), n(3.), 4,
+        ];
+        let mut values = [0.; 21];
+        let make = |count, out: &mut [f64]| {
+            loom_glass_outline(input.as_ptr(), count, out.as_mut_ptr(), out.len())
+        };
+        assert_eq!(make(input.len() - 1, &mut values).state, REFUSED);
+        assert_eq!(make(input.len(), &mut values[..20]).state, REFUSED);
+        let shape = make(input.len(), &mut values);
+        assert_eq!(shape.state, DONE);
+        assert_eq!(&values[..8], &[0., 0., 2., 2., -1., -1., 4., 4.]);
+        assert_eq!(&values[8..], &[0., 0., 0., 1., 2., 0., 1., 2., 2., 1., 0., 2., 4.]);
+        let ring = [0, 0, n(4.), n(4.), n(1.), 4, n(1.), n(1.), n(3.), n(1.), n(3.), n(3.), n(1.), n(3.)];
+        for mask in [
+            loom_glass_outline_mask(shape.id, 4, 4),
+            loom_glass_ring_mask(ring.as_ptr(), ring.len(), 4, 4),
+        ] {
+            assert_eq!(mask.state, DONE);
+            let mut out = [0; 16];
+            assert!(loom_bridge_read(mask.id, out.as_mut_ptr(), out.len()));
+            assert_eq!(out, [0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0, 0]);
+            assert!(loom_bridge_free(mask.id));
+        }
+        assert_eq!(loom_glass_ring_mask(ring.as_ptr(), ring.len() - 1, 4, 4).state, REFUSED);
+        assert_eq!(loom_glass_outline_mask(shape.id, 4097, 1).state, REFUSED);
+        assert!(loom_bridge_free(shape.id));
+        assert_eq!(loom_glass_outline_mask(shape.id, 4, 4).state, REFUSED);
     }
 
     #[test]
@@ -7212,6 +7345,91 @@ macro_rules! control_calls {
     };
 }
 
+use loom_runtime::controls::{editing, input_keys};
+use std::ffi::{CStr, c_char};
+
+control_calls! {
+    fn loom_editor_command(mac:bool, windows:bool, code:u16, letter:u8, flags:u32) -> *const c_char = std::ptr::null(), {
+        let system = if mac { input_keys::System::Mac } else if windows { input_keys::System::Windows } else { input_keys::System::Linux };
+        let byte = [letter];
+        input_keys::editor_selector(system, code, std::str::from_utf8(&byte).ok(), flags)
+            .map_or(std::ptr::null(), CStr::as_ptr)
+    };
+    fn loom_field_key_name(selector:*const c_char, length:usize) -> *const c_char = std::ptr::null(),
+        shown_string(selector.cast(), length, editing::field_key_name).map_or(std::ptr::null(), CStr::as_ptr);
+}
+
+control_calls! {
+    fn loom_text_commit_window(old: *const u16, old_count: usize, new: *const u16, new_count: usize, start: usize, length: usize)
+        -> text_tools::LoomTextWindow = text_tools::LoomTextWindow::default(), {
+            let mark = (start != isize::MAX as usize).then_some(start..start.saturating_add(length));
+            compare_text(old, old_count, new, new_count, |a, b| loom_text_tools::unit_window(a, b, mark))
+        };
+    fn loom_text_mark_ranges(total: usize, start: isize, length: isize, fallback: usize, count: usize, inserted: usize, clause: isize, span: isize)
+        -> text_tools::LoomTextWindow = text_tools::LoomTextWindow::default(),
+        text_tools::mark_ranges(total, (start, length), (fallback, count), inserted, (clause, span));
+}
+
+use loom_runtime::display::glass_wave::{Arc as GlassWaveArc, WaveArea};
+
+numbers!(GlassWaveArc);
+
+#[repr(C)]
+struct GlassWaveArea {
+    width: f64,
+    center_x: f64,
+    center_y: f64,
+    rest: f64,
+    amplitude: f64,
+    disc: bool,
+}
+
+#[derive(Default)]
+#[repr(C)]
+struct GlassWaveInk {
+    low: f64,
+    high: f64,
+    opacity: f64,
+}
+
+control_calls! {
+    fn loom_glass_wave_crest(values: *const f32, count: usize, index: usize, area: GlassWaveArea,
+                             arcs: *mut GlassWaveArc, length: usize) -> GlassWaveInk = GlassWaveInk::default(), {
+        let area = if area.disc {
+            WaveArea::Disc { center: [area.center_x, area.center_y] }
+        } else {
+            WaveArea::Bar { width: area.width, rest: area.rest, amplitude: area.amplitude }
+        };
+        if length != area.arc_count() || count != area.parameter_count() {
+            return GlassWaveInk::default();
+        }
+        let mut ink = GlassWaveInk::default();
+        let state = fill(values, count, arcs, length, |values, arcs| {
+            let Some(([low, high], opacity)) = area.crest(values, index, arcs) else { return false };
+            ink = GlassWaveInk { low, high, opacity };
+            true
+        });
+        if state == DONE { ink } else { GlassWaveInk::default() }
+    };
+}
+
+control_calls! {
+    fn loom_glass_bounds(words:*const u64, count:usize, output:*mut f64, length:usize) -> u32 = FAILED, fill(words, count, output, length, glass::geometry::bounds);
+    fn loom_glass_fit(words:*const u64, count:usize, output:*mut f64, length:usize) -> u32 = FAILED, fill(words, count, output, length, |data, dst| glass::geometry::fit(data, dst).is_some());
+    fn loom_glass_outline(words:*const u64, count:usize, output:*mut f64, length:usize) -> LoomBridgeAnswer = FAILED_ANSWER, {
+        let mut shape = None;
+        let status = fill(words, count, output, length, |data, dst| {
+            shape = glass::geometry::make(data, dst);
+            shape.is_some()
+        });
+        if status == FAILED { FAILED_ANSWER } else { crate::keep(|_| 0, || shape) }
+    };
+    fn loom_glass_outline_mask(id:u64, width:usize, height:usize) -> LoomBridgeAnswer = FAILED_ANSWER,
+        crate::bytes(|| find::<loom_glass::outline::Outline>(id)?.coverage(width, height));
+    fn loom_glass_ring_mask(words:*const u64, count:usize, width:usize, height:usize) -> LoomBridgeAnswer = FAILED_ANSWER,
+        lend(words, count, |data| crate::bytes(|| glass::geometry::rings(data?, width, height)));
+}
+
 control_calls! {
     fn loom_trackpad_new(edges:ScrollEdges, origin:f64, scale:f64, event:WheelSample) -> LoomBridgeAnswer = FAILED_ANSWER, scroll::trackpad(edges,origin,scale,event);
     fn loom_trackpad_origin(id:u64) -> f64 = 0., scroll::observe(id, |g| g.origin());
@@ -7277,6 +7495,137 @@ extern "C" fn loom_glide_read(id: u64, times: *mut f64, offsets: *mut f64, count
     })
 }
 
+use loom_glass::{
+    Point as GlassPoint, Rect as GlassRect, Size as GlassSize,
+    press::{Press as GlassPress, PressDisplay, PressMotion, PressState, PressTiming},
+    segments::{SegmentPill, SegmentSize, SegmentedLayout},
+    spring::{Spring as GlassSpring, SpringValue as GlassSpringValue},
+};
+
+control_calls! {
+    fn loom_glass_spring_value(s:GlassSpringValue, t:f64, stepped:bool, steps:i64) -> f64 = 0.0, s.value_at_step(t, stepped.then_some(steps));
+    fn loom_glass_spring_raw(s:GlassSpringValue, t:f64, stepped:bool, steps:i64) -> f64 = 0.0, s.raw_value_at_step(t, stepped.then_some(steps));
+    fn loom_glass_spring_ended(s:GlassSpringValue, t:f64, stepped:bool, steps:i64) -> bool = false, s.ended_at_step(t, stepped.then_some(steps));
+    fn loom_glass_spring_velocity(s:GlassSpringValue, t:f64) -> f64 = 0.0, s.velocity(t);
+    fn loom_glass_spring_retarget(s:GlassSpringValue, target:f64, spring:GlassSpring, t:f64, quantum:f64) -> GlassSpringValue = s, {
+        let mut next = s;
+        next.retarget(target, spring, t, quantum);
+        next
+    };
+    fn loom_glass_spring_set(s:GlassSpringValue, x:f64, velocity:f64, t:f64) -> GlassSpringValue = s, {
+        let mut next = s;
+        next.set(x, velocity, t);
+        next
+    };
+    fn loom_glass_spring_displacement(s:GlassSpringValue, age:f64) -> f64 = 0.0, s.displacement(age);
+    fn loom_glass_spring_settled(s:GlassSpringValue, t:f64, eps:f64) -> bool = false, s.is_settled(t, eps);
+}
+
+control_calls! {
+    fn loom_glass_press_initial() -> PressMotion = PressMotion::default(), PressMotion::default();
+    fn loom_glass_press_begin(m:PressMotion, p:GlassPoint, t:f64, timing:PressTiming, lead:f64, instant:bool) -> PressMotion = m, {
+        let mut next = m;
+        next.press(p, t, timing, lead, instant);
+        next
+    };
+    fn loom_glass_press_drag(m:PressMotion, p:GlassPoint, t:f64, distance:f64) -> PressMotion = m, {
+        let mut next = m;
+        next.drag(p, t, distance);
+        next
+    };
+    fn loom_glass_press_end(m:PressMotion, p:GlassPoint, t:f64, timing:PressTiming, cutoff:f64) -> PressMotion = m, {
+        let mut next = m;
+        next.release(p, t, timing, (!cutoff.is_nan()).then_some(cutoff));
+        next
+    };
+    fn loom_glass_press_state(m:PressMotion, t:f64, d:PressDisplay) -> PressState = PressState::REST, m.state(t, d);
+    fn loom_glass_press_cutoff(w:f64) -> f64 = f64::NAN, GlassPress::release_cutoff_for(w).unwrap_or(f64::NAN);
+    fn loom_glass_press_side(w:f64, h:f64) -> f64 = 0.0, GlassPress::glow_side(w, h);
+    fn loom_glass_press_scale(w:f64, h:f64) -> f64 = 1.0, GlassPress::pressed_scale_for(w, h);
+    fn loom_glass_press_levels(w:f64) -> GlassPoint = GlassPoint::default(), {
+        let (little, big) = GlassPress::glow_levels(w);
+        GlassPoint::new(little, big)
+    };
+    fn loom_glass_press_shadow(side:f64) -> GlassPoint = GlassPoint::default(), {
+        let (sigma, amplitude) = GlassPress::little_glow_shadow(side);
+        GlassPoint::new(sigma, amplitude)
+    };
+    fn loom_glass_lens_source(r:GlassRect, scale:f64) -> GlassSize = GlassSize::default(), GlassPress::lens_source_size(r, scale);
+    fn loom_glass_tab_source(r:GlassRect, stretch:GlassSize, canvas:GlassSize, scale:f64) -> GlassSize = GlassSize::default(),
+        GlassPress::tab_lens_source_size(r, Some(stretch), canvas, scale);
+}
+
+#[derive(Default)]
+#[repr(C)]
+struct SegmentMetrics {
+    height: f64,
+    inset: f64,
+    padding: f64,
+    gap: f64,
+    pill_height: f64,
+    lift_x: f64,
+    lift_y: f64,
+    displacement: f64,
+}
+
+fn segment_size(kind: u8) -> SegmentSize {
+    match kind {
+        1 => SegmentSize::ExtraLarge,
+        2 => SegmentSize::Large,
+        _ => SegmentSize::Regular,
+    }
+}
+
+control_calls! {
+    fn loom_glass_segment_name(bytes:*const u8, count:usize) -> u8 = 0, lend(bytes, count, |text| {
+        match text.and_then(|b| std::str::from_utf8(b).ok()).and_then(SegmentSize::from_name) {
+            Some(SegmentSize::ExtraLarge) => 1,
+            Some(SegmentSize::Large) => 2,
+            Some(SegmentSize::Regular) => 3,
+            None => 0,
+        }
+    });
+    fn loom_glass_segment_metrics(kind:u8) -> SegmentMetrics = SegmentMetrics::default(), {
+        let size = segment_size(kind);
+        SegmentMetrics {
+            height: size.height(),
+            inset: size.pill_inset(),
+            padding: size.label_padding(),
+            gap: size.pill_gap(),
+            pill_height: size.pill_height(),
+            lift_x: size.lift_outset_x(),
+            lift_y: size.lift_outset_y(),
+            displacement: size.displacement_height(),
+        }
+    };
+    fn loom_glass_segment_pill(kind:u8, x:f64, advance:f64) -> SegmentPill = SegmentPill::default(), segment_size(kind).pill(x, advance);
+    fn loom_glass_segment_width(kind:u8, next:f64, empty:bool) -> f64 = 0.0, segment_size(kind).control_width(next, empty);
+    fn loom_glass_segment_pressed(kind:u8, r:GlassRect, i:isize, selected:isize, count:usize) -> GlassRect = r,
+        segment_size(kind).pressed_frame(r, i, selected, count);
+    fn loom_glass_segment_lifted(kind:u8, r:GlassRect) -> GlassRect = r, segment_size(kind).lifted(r);
+    fn loom_glass_segment_distance(r:GlassRect, x:f64) -> f64 = f64::INFINITY, SegmentedLayout::distance(r, x);
+    fn loom_glass_segment_anchor(kind:u8, slot:GlassRect) -> GlassPoint = GlassPoint::default(), segment_size(kind).clone_anchor(slot);
+    fn loom_glass_segment_slot(kind:u8, first:bool, prior:GlassRect, last:bool, frame:GlassRect, width:f64) -> GlassRect = GlassRect::default(),
+        segment_size(kind).slot_frame((!first).then_some(prior), (!last).then_some(frame), width);
+    fn loom_glass_segment_text(kind:u8, r:GlassRect, width:f64) -> GlassRect = r, segment_size(kind).label_text_box(r, width);
+}
+
+use crate::color_picker;
+
+control_calls! {
+    fn loom_picker_new() -> color_picker::Selection = color_picker::Selection::new(), color_picker::Selection::new();
+    fn loom_picker_show(state:color_picker::Selection,rgb:u32) -> color_picker::Selection = state, state.show(rgb);
+    fn loom_picker_press(state:color_picker::Selection,x:f64,y:f64,width:f64,height:f64,has_pointer:bool,pointer:ControlRect) -> color_picker::Selection = state, state.press(x,y,width,height,has_pointer.then_some(pointer));
+    fn loom_picker_drag(state:color_picker::Selection,x:f64,y:f64,width:f64,height:f64) -> color_picker::Selection = state, state.drag(x,y,width,height);
+    fn loom_picker_end(state:color_picker::Selection,cancel:bool) -> color_picker::Selection = state, state.end(cancel);
+    fn loom_picker_layout(width:f64,height:f64) -> color_picker::Layout = color_picker::Layout::default(), color_picker::Layout::new(width,height);
+    fn loom_picker_knob(layout:color_picker::Layout,color:color_picker::Color) -> ControlRect = ControlRect::default(), layout.geometry().knob(color.into()).into();
+    fn loom_picker_pointer(layout:color_picker::Layout,brightness:f64) -> ControlRect = ControlRect::default(), layout.geometry().pointer(brightness).into();
+    fn loom_picker_triangles(frame:ControlRect) -> color_picker::Triangles = color_picker::Triangles::default(), color_picker::triangles(frame);
+    fn loom_picker_on_bar(layout:color_picker::Layout,x:f64,y:f64,pointer:ControlRect) -> bool = false, layout.on_bar(x,y,pointer);
+    fn loom_picker_pick(layout:color_picker::Layout,bar:bool,x:f64,y:f64,color:color_picker::Color) -> color_picker::Color = color, layout.pick(bar,x,y,color);
+}
+
 use crate::scroll::{ControlRect, JumpPlan};
 use loom_motion::NavigationPlan;
 
@@ -7298,7 +7647,156 @@ extern "C" fn loom_scroll_anchor(name: *const u8, length: usize) -> u32 {
     })
 }
 
+use crate::glass::lens as glass_lens;
+
+numbers!(glass_lens::Pill);
+
+fn lens_list<T: Number, R>(ptr: *const T, count: usize, work: impl FnOnce(&[T]) -> R) -> Option<R> {
+    if count == 0 {
+        return Some(work(&[]));
+    }
+    lend(ptr, count, |list| list.map(work))
+}
+
+control_calls! {
+    fn loom_glass_lens_new(layout:glass_lens::Layout, pills:*const glass_lens::Pill, count:usize) -> LoomBridgeAnswer = FAILED_ANSWER,
+        lens_list(pills, count, |values| layout.open(values)).unwrap_or(REFUSED_ANSWER);
+    fn loom_glass_lens_layout(id:u64, layout:glass_lens::Layout, pills:*const glass_lens::Pill, count:usize) -> () = (),
+        lens_list(pills, count, |values| layout.update(id, values)).unwrap_or_default();
+    fn loom_glass_lens_grid(id:u64, grid:glass_lens::Grid, known:*const f64, count:usize, links:*const f64, length:usize) -> () = (), {
+        let _ = lens_list(known, count, |targets| lens_list(links, length, |times| grid.update(id, targets, times)));
+    };
+    fn loom_glass_lens_clear_grid(id:u64) -> () = (), glass_lens::with(id, |lens| lens.set_frame_grid(None));
+    fn loom_glass_lens_configure(id:u64, options:glass_lens::Options) -> () = (), options.update(id);
+    fn loom_glass_lens_latency(id:u64, latency:loom_glass::lens::Latency) -> () = (), glass_lens::with(id, |lens| lens.latency = latency);
+    fn loom_glass_lens_status(id:u64) -> glass_lens::Status = Default::default(), glass_lens::status(id);
+    fn loom_glass_lens_advance(id:u64, time:f64, resume:bool) -> isize = -1, glass_lens::advance(id, time, resume);
+    fn loom_glass_lens_release_time(id:u64) -> f64 = f64::NAN, glass_lens::with(id, |lens| lens.release_time()).unwrap_or(f64::NAN);
+    fn loom_glass_lens_move(id:u64, x:f64, time:loom_glass::lens::InputTime) -> bool = false, glass_lens::with(id, |lens| lens.pointer_moved(x, time));
+    fn loom_glass_lens_exit(id:u64, time:loom_glass::lens::InputTime) -> bool = false, glass_lens::with(id, |lens| lens.pointer_exited(time));
+    fn loom_glass_lens_down(id:u64, x:f64, y:f64, time:loom_glass::lens::InputTime) -> () = (), glass_lens::with(id, |lens| lens.mouse_down(x, y, time));
+    fn loom_glass_lens_drag(id:u64, x:f64, y:f64, time:loom_glass::lens::InputTime) -> () = (), glass_lens::with(id, |lens| lens.mouse_dragged(x, y, time));
+    fn loom_glass_lens_up(id:u64, x:f64, y:f64, time:loom_glass::lens::InputTime) -> () = (), glass_lens::with(id, |lens| lens.mouse_up(x, y, time));
+    fn loom_glass_lens_cancel(id:u64, time:loom_glass::lens::InputTime) -> () = (), glass_lens::with(id, |lens| lens.cancel(time));
+    fn loom_glass_lens_select(id:u64, index:isize, animated:bool, time:loom_glass::lens::InputTime, frames:i64, has_frames:bool) -> () = (),
+        glass_lens::with(id, |lens| lens.set_selected(index as usize, animated, time, has_frames.then_some(frames)));
+    fn loom_glass_lens_state(id:u64, time:loom_glass::lens::InputTime) -> glass_lens::State = Default::default(), glass_lens::with(id, |lens| lens.state(time).into());
+}
+
 use crate::menu;
+mod search_field {
+    use super::{ControlRect, guard, lend_optional};
+    use loom_runtime::controls::{
+        Point,
+        search::{self, Binding, CaretMove, Layout, Replacement, Search},
+    };
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Visibility { empty: bool, text: bool, spinner: bool, clear: bool, clears: bool }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Validation { at_start: bool, blank: bool, newline: bool, accepted: bool }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Changes { replaces: bool, closes: bool }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Span { start: usize, length: usize }
+
+    #[repr(C)]
+    struct Movement { location: usize, length: usize, head: usize, anchor: isize, moving: isize }
+
+    #[repr(C)]
+    struct Metrics {
+        width: f64, height: f64, prompt_width: f64, prompt_height: f64,
+        icon_width: f64, icon_height: f64, clear_width: f64, clear_height: f64,
+        tokens: f64, leading: f64, trailing: f64, left: bool, bare: bool,
+    }
+
+    impl Metrics {
+        fn layout(self) -> Layout {
+            Layout {
+                size: Point { x: self.width, y: self.height },
+                placeholder_size: Point { x: self.prompt_width, y: self.prompt_height },
+                image_size: Point { x: self.icon_width, y: self.icon_height },
+                clear_size: Point { x: self.clear_width, y: self.clear_height },
+                tokens_width: self.tokens,
+                left: self.left,
+                bare_insets: self.bare.then_some((self.leading, self.trailing)),
+            }
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Frames {
+        holder: ControlRect, icon: ControlRect, prompt: ControlRect,
+        input: ControlRect, spinner: ControlRect, inset: f64,
+    }
+
+    fn string<T: Default>(text: *const u8, count: usize, work: impl FnOnce(&str) -> T) -> T {
+        lend_optional(text, count, |bytes| {
+            bytes.and_then(|b| std::str::from_utf8(b).ok()).map(work).unwrap_or_default()
+        })
+    }
+
+    control_calls! {
+        fn loom_search_trim(text:*const u8,count:usize,single:bool,focused:bool) -> Span = Span::default(), string(text, count, |s| {
+            let query = if single {
+                search::single_line(s)
+            } else {
+                Search { focused, ..Search::default() }.reported(s, false).query
+            };
+            let start = if query.is_empty() { 0 } else { query.as_ptr().addr() - s.as_ptr().addr() };
+            Span { start, length: query.len() }
+        });
+        fn loom_search_replacement(text:*const u8,count:usize,present:bool,start:usize,length:usize,empty:bool) -> Validation = Validation::default(), string(text, count, |s| {
+            let r = Replacement::new(present.then_some(s), start..start.saturating_add(length), empty);
+            Validation { at_start: r.at_start, blank: r.blank, newline: r.newline, accepted: r.accepted() }
+        });
+        fn loom_search_changes(matches:bool,empty:bool,focused:bool,responder:bool) -> Changes = Changes::default(), {
+            let (replaces, closes) = Binding::changes(matches, empty, focused, responder);
+            Changes { replaces, closes }
+        };
+        fn loom_search_step(text:*const u8,count:usize) -> u8 = 0, string(text, count, |s| {
+            CaretMove::step(s).map_or(0, |(right, extending)| 1 + u8::from(right) + 2 * u8::from(extending))
+        });
+        fn loom_search_move(start:usize,length:usize,anchor:isize,forward:bool,extending:bool,neighbor:isize) -> Movement = Movement { location: start, length, head: start, anchor, moving: -1 }, {
+            let mut moving = -1;
+            let step = CaretMove::new(start..start.saturating_add(length), anchor.try_into().ok(), forward, extending, |index| {
+                moving = index as isize;
+                neighbor.try_into().ok()
+            });
+            Movement {
+                location: step.selection.start, length: step.selection.len(), head: step.head,
+                anchor: step.anchor.map_or(-1, |a| a as isize), moving,
+            }
+        };
+        fn loom_search_visibility(flags:Search) -> Visibility = Visibility::default(), Visibility {
+            empty: flags.empty(), text: flags.shows_text(), spinner: flags.spinner(), clear: flags.clear(),
+            clears: flags.cancellation() == search::Cancellation::Clear,
+        };
+        fn loom_search_action(flags:Search,event:*const u8,count:usize,responder:bool) -> u8 = 0, string(event, count, |s| flags.editor_action(s, responder) as u8);
+        fn loom_search_press(flags:Search,x:f64,y:f64,metrics:Metrics,scale:f64) -> bool = false, flags.presses_clear(Point { x, y }, metrics.layout(), scale);
+        fn loom_search_release(flags:Search,x:f64,y:f64,pressed:bool,responder:bool,metrics:Metrics,scale:f64) -> u8 = 0, flags.release(Point { x, y }, pressed, responder, metrics.layout(), scale) as u8;
+        fn loom_search_frames(metrics:Metrics) -> Frames = Frames::default(), {
+            let layout = metrics.layout();
+            Frames {
+                holder: layout.holder().into(), icon: layout.icon().into(), prompt: layout.placeholder().into(),
+                input: layout.input().into(), spinner: layout.spinner().into(), inset: layout.inset(),
+            }
+        };
+        fn loom_search_clear(metrics:Metrics,scale:f64,zone:bool) -> ControlRect = ControlRect::default(), {
+            let layout = metrics.layout();
+            if zone { layout.clear_zone(scale).into() } else { layout.clear(scale).into() }
+        };
+    }
+}
+
 use loom_runtime::controls::{menu as keyboard_menu, menu_events};
 
 control_calls! {
@@ -7346,6 +7844,147 @@ extern "C" fn loom_menu_size(width: f64, height: f64, min: f64, max: f64, screen
         if count > 200_000 { return menu::Dimensions::default(); }
         lend(limits, count, |data| menu::size(width, height, min, max, screen_width, screen_height, data.unwrap_or_default()))
     })
+}
+
+mod token_input {
+    use super::{ControlRect, guard, lend_optional, lend_written};
+    use loom_runtime::controls::{Point, tokens::{self, Action, Caret, Click, Difference, Field, Hit, Ink, Key, Press, Scroll}};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct TokenAction {
+        index: isize,
+        tag: u8,
+        handled: bool,
+    }
+
+    fn action((value, handled): (Action, bool)) -> TokenAction {
+        let (tag, index) = match value {
+            Action::Keep => (0, -1),
+            Action::Select(index) => (1, index.map_or(-1, |i| i as isize)),
+            Action::Edit => (2, -1),
+            Action::Remove(i) => (3, i as isize),
+            Action::RemoveAtStart => (4, -1),
+        };
+        TokenAction { index, tag, handled }
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Position { x: f64, y: f64, height: f64 }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Changes { added: usize, removed: usize, rearranged: bool }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Character { location: usize, length: usize }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Viewport { offset: f64, content: f64, width: f64, height: f64 }
+
+    impl Viewport {
+        fn scroll(self) -> Scroll {
+            Scroll {
+                offset: self.offset,
+                content: self.content,
+                size: Point { x: self.width, y: self.height },
+            }
+        }
+    }
+
+    control_calls! {
+        fn loom_token_step(key:u8,enabled:bool,start:usize,length:usize,selected:isize,count:usize,removes:bool) -> TokenAction = TokenAction::default(), {
+            let key = match key {
+                1 => Some(Key::Left),
+                2 => Some(Key::Right),
+                3 => Some(Key::Backspace),
+                4 => Some(Key::Newline),
+                _ => None,
+            };
+            action(tokens::step(key, enabled, start..start.saturating_add(length), selected.try_into().ok(), count, removes))
+        };
+        fn loom_token_after_removing(index:usize,count:usize) -> TokenAction = TokenAction::default(), action((tokens::after_removing(index, count), true));
+        fn loom_token_advance(x:f64,y:f64,item:f64,next:f64,more:bool,width:f64) -> Position = Position::default(), {
+            let end = tokens::advance(Point { x, y }, item, more.then_some(next), width);
+            Position { x: end.x, y: end.y, height: tokens::content_height(end) }
+        };
+        fn loom_token_changes(old:*const i64,before:usize,list:*const i64,after:usize,same_prefix:bool,output:*mut i64,capacity:usize) -> Changes = Changes::default(), {
+            let mut diff = Difference::default();
+            lend_optional(old, before, |old| lend_optional(list, after, |list| {
+                if let (Some(old), Some(list)) = (old, list) {
+                    diff.update_ids(old, list, same_prefix);
+                }
+            }));
+            let added = diff.added.len();
+            let removed = diff.removed.len();
+            if added + removed > capacity {
+                return Changes::default();
+            }
+            if added + removed == 0 {
+                return Changes { added, removed, rearranged: diff.rearranged };
+            }
+            lend_written(output, added + removed, |out| {
+                let Some(out) = out else { return Changes::default() };
+                for (dst, &index) in out.iter_mut().zip(diff.added.iter().chain(&diff.removed)) {
+                    *dst = index as i64;
+                }
+                Changes { added, removed, rearranged: diff.rearranged }
+            })
+        };
+        fn loom_token_text(changed:bool,matches:bool) -> u8 = 0, Field::text_change(changed, matches) as u8;
+        fn loom_token_forward(previous:isize,start:usize) -> bool = false, {
+            let mut caret = Caret::default();
+            caret.moved(usize::try_from(previous).ok().map(|p| p..p), start..start);
+            caret.forward
+        };
+        fn loom_token_character(forward:bool,start:usize,length:usize,focused:bool,count:usize) -> Character = Character::default(), {
+            let range = Caret { forward }.character(start..start.saturating_add(length), focused, count);
+            Character { location: range.start, length: range.len() }
+        };
+        fn loom_token_line(text:f64,width:f64,padding:f64) -> f64 = width, Caret::line_width(text, width, padding);
+        fn loom_token_offset(character:ControlRect,padding:f64,from:f64,width:f64,line:f64) -> f64 = from, Caret::offset(character.into(), padding, from, width, line);
+        fn loom_token_ink(selected:bool,failed:bool) -> u8 = 0, Ink::new(selected, failed) as u8;
+        fn loom_token_lighter(component:f64) -> f64 = component, Ink::lighter(component);
+        fn loom_token_focuses(hit:bool,enabled:bool,placeholder:bool) -> bool = false, Press::focuses(hit, enabled, placeholder);
+        fn loom_token_click(same:bool,down:bool,up:bool) -> u8 = 0, {
+            match Press::click(Hit { token: 0, clear: down }, Hit { token: u64::from(!same), clear: up }) {
+                None => 0,
+                Some(Click::Select(_)) => 1,
+                Some(Click::Remove(_)) => 2,
+            }
+        };
+        fn loom_token_limit(view:Viewport) -> f64 = 0., view.scroll().limit();
+        fn loom_token_overflows(view:Viewport) -> bool = false, view.scroll().overflows();
+        fn loom_token_bounds(view:Viewport) -> ControlRect = ControlRect::default(), view.scroll().bounds().into();
+        fn loom_token_knob(view:Viewport) -> ControlRect = ControlRect::default(), view.scroll().knob().map(Into::into).unwrap_or_default();
+        fn loom_token_move(view:Viewport,y:f64) -> f64 = view.offset, {
+            let mut scroll = view.scroll();
+            scroll.move_to(y);
+            scroll.offset
+        };
+        fn loom_token_wheel(view:Viewport,delta:f64,precise:bool) -> f64 = view.offset, view.scroll().wheel_target(delta, precise);
+        fn loom_token_host(view:Viewport,rect:ControlRect,frame:ControlRect) -> ControlRect = ControlRect::default(), view.scroll().host_rect(rect.into(), frame.into()).into();
+        fn loom_token_visible(view:Viewport,rect:ControlRect,frame:ControlRect) -> ControlRect = ControlRect::default(), view.scroll().visible_rect(rect.into(), frame.into()).map(Into::into).unwrap_or_default();
+    }
+    #[test]
+    fn token_changes_require_capacity_for_both_lists() {
+        let old = [i64::MIN, 5, 6];
+        let new = [6, i64::MAX];
+        let mut output = [-1; 3];
+        let convert = |out: &mut [i64]| loom_token_changes(
+            old.as_ptr(), old.len(), new.as_ptr(), new.len(), false, out.as_mut_ptr(), out.len(),
+        );
+        let short = convert(&mut output[..2]);
+        assert_eq!((short.added, short.removed), (0, 0));
+        assert_eq!(output, [-1; 3]);
+        let changes = convert(&mut output);
+        assert_eq!((changes.added, changes.removed), (1, 2));
+        assert_eq!(output, [1, 0, 1]);
+    }
+
 }
 
 use loom_runtime::controls::shown_text;
@@ -7423,8 +8062,77 @@ extern "C" fn loom_access_named(name: *const u8, length: usize) -> u8 {
     })
 }
 
+use crate::tab_lens as tab;
+
+numbers!(tab::Pixels);
+
+fn tab_times<T: Default>(values: *const f64, count: usize, work: impl FnOnce(&[f64]) -> T) -> T {
+    if count == 0 {
+        return work(&[]);
+    }
+    lend(values, count, |list| list.map(work).unwrap_or_default())
+}
+
+control_calls! {
+    fn loom_tab_motion_new(tabs:bool) -> LoomBridgeAnswer = FAILED_ANSWER, tab::new(tabs);
+    fn loom_tab_motion_copy(id:u64) -> LoomBridgeAnswer = FAILED_ANSWER, tab::copy(id);
+    fn loom_tab_motion_follows(id:u64, tabs:bool) -> () = (), tab::with(id, |s| s.follows_tabs = tabs);
+    fn loom_tab_motion_place(id:u64, target:ControlRect, progress:f64) -> () = (), tab::place(id, target, progress);
+    fn loom_tab_motion_move(id:u64, target:ControlRect, progress:f64, receipt:f64) -> () = (), tab::move_to(id, target, progress, receipt);
+    fn loom_tab_motion_remove(id:u64) -> () = (), tab::with(id, |s| s.remove());
+    fn loom_tab_motion_until(id:u64, time:f64) -> bool = false, tab::with(id, |s| { s.start(time); s.has_queued() });
+    fn loom_tab_motion_settled(id:u64, time:f64) -> bool = false, tab::with(id, |s| s.is_settled(time));
+    fn loom_tab_motion_start(id:u64, start:tab::Start, clock:tab::Clock, known:*const f64, count:usize) -> tab::Queue = Default::default(),
+        tab_times(known, count, |targets| tab::start(id, start, clock, targets));
+    fn loom_tab_motion_spring(delta:f64, from:f64, to:f64) -> tab::Spring = Default::default(), tab::spring(delta, from, to);
+    fn loom_tab_motion_hold() -> f64 = 0., loom_glass::lens_motion::TAB_HOLD;
+    fn loom_tab_motion_sample(id:u64, mode:u32, time:f64, input:ControlRect, clock:tab::Clock,
+                              known:*const f64, count:usize, links:*const f64, length:usize) -> tab::Sample = Default::default(),
+        tab_times(known, count, |targets| tab_times(links, length, |times| tab::sample(id, mode, time, input, clock, targets, times)));
+    fn loom_tab_motion_follow(id:u64, center:f64, start:f64, width:f64, height:f64, lifted:bool, time:f64, period:f64) -> () = (),
+        tab::with(id, |s| s.flex().follow(center, start, loom_glass::Size::new(width, height), lifted, time, period));
+    fn loom_tab_motion_centers(id:u64, center:f64, start:f64, progress:f64, time:f64, period:f64, has_period:bool) -> () = (),
+        tab::with(id, |s| s.follow_centers(center, start, progress, time, has_period.then_some(period)));
+    fn loom_tab_motion_apply(id:u64, input:ControlRect, time:f64) -> ControlRect = input, tab::apply(id, input, time);
+    fn loom_tab_motion_soft(value:f64, lower:f64, upper:f64) -> f64 = value, loom_glass::lens_motion::soft(value, (lower, upper));
+    fn loom_tab_flex_settled(id:u64, time:f64) -> bool = false, tab::with(id, |s| s.flex().is_settled(time));
+    fn loom_tab_lift() -> f64 = 0., loom_glass::tab_lens::TabLens::LIFT;
+    fn loom_tab_appearance(height:f64, optics:f64, progress:f64) -> tab::Appearance = Default::default(), tab::appearance(height, optics, progress);
+    fn loom_tab_pixels(input:ControlRect, scale:f64) -> tab::Pixels = Default::default(), tab::pixels(input, scale);
+    fn loom_tab_edges(input:ControlRect, scale:f64, area:tab::Pixels, out:*mut tab::Pixels, capacity:usize) -> usize = 0, {
+        if capacity != 4 { return 0; }
+        lend_written(out, capacity, |edges| edges.map_or(0, |slots| tab::edges(input, scale, area, slots)))
+    };
+    fn loom_tab_ink_blur() -> f64 = 0., loom_glass::tab_ink::HIGHLIGHT_BLUR;
+    fn loom_tab_ink_matrix(mode:u32, dark:bool, color:*const f64, count:usize, source:*const f64, length:usize,
+                           amount:f64, out:*mut f64, capacity:usize) -> bool = false,
+        capacity == 20 && fill_from_two((color,count), (source,length), (out,capacity),
+            |rgb, matrix, output| tab::ink(mode, dark, rgb, matrix, amount, output)) == DONE;
+}
+
 use crate::navigation::{self as nav, DragInput};
 use loom_motion::pages::{PageMetrics, StageGeometry, SwipeTracker};
+
+use loom_runtime::controls::text_drop::{self, Transfer};
+
+control_calls! {
+    fn loom_drop_local(flags:u32) -> text_drop::Offer = Default::default(), text_drop::Offer::local(flags);
+    fn loom_drag_offer(within:bool,editable:bool) -> text_drop::DragOffer = Default::default(), text_drop::offer(within,editable);
+    fn loom_drop_action(copy:bool,movable:bool,generic:bool,same:bool) -> u8 = 0, text_drop::Offer{copy,movable,generic}.action(same) as u8;
+    fn loom_drop_inside(index:usize,start:isize,count:usize) -> bool = false, text_drop::inside(index,text_tools::dragged(start,count).as_ref());
+    fn loom_drop_target(index:usize,start:isize,count:usize,same:bool) -> isize = -1,
+        text_drop::target(index,text_tools::dragged(start,count).as_ref(),same).map_or(-1, |i| i as isize);
+    fn loom_drop_removed(start:isize,count:usize,moved:bool,length:usize) -> bool = false,
+        text_drop::removed(text_tools::dragged(start,count),moved,length).is_some();
+    fn loom_drop_after(index:usize,start:usize,count:usize) -> usize = index, text_drop::after_removal(index,&(start..start.saturating_add(count)));
+    fn loom_drop_follow(start:usize,count:usize,location:usize,length:usize,delta:isize) -> isize = -1,
+        text_tools::follow_drag(start,count,location,length,delta).unwrap_or(-1);
+    fn loom_drop_begin(index:usize,start:isize,count:usize,moving:bool,length:usize) -> Transfer = Transfer{finished:true,..Default::default()},
+        Transfer::new(index,text_drop::removed(text_tools::dragged(start,count),moving,length));
+    fn loom_drop_reply(step:Transfer,accepted:bool) -> Transfer = Transfer{finished:true,..Default::default()}, step.reply(accepted);
+    fn loom_text_service(sends:bool,send_ok:bool,returns:bool,return_ok:bool,selected:bool,editable:bool) -> bool = false,
+        text_drop::service(sends.then_some(send_ok),returns.then_some(return_ok),selected,editable);
+}
 
 control_calls! {
     fn loom_route_kept(keep:f64,width:f64) -> f64 = 0., PageMetrics{keep_left:keep,..PageMetrics::default()}.kept_left(width);
@@ -7546,6 +8254,27 @@ control_calls! {
     fn loom_flight_prune(count:isize) -> bool = false, flight::prune(count);
     fn loom_reorder_offset(index:isize,delta:isize,low:isize,high:isize) -> isize = -1, nav::reorder_offset(index,delta,low,high);
     fn loom_reorder_spring(drag:DragInput,followed:bool) -> bool = false, drag.springs(followed);
+}
+
+control_calls! {
+    fn loom_glass_uniforms(kind:u32,words:*const u64,count:usize,values:*mut f32,length:usize) -> u32 = FAILED, {
+        if count > glass::uniforms::MAX_WORDS || length > loom_glass::layout::COUNT {
+            REFUSED
+        } else {
+            fill(words, count, values, length, |input, out| glass::uniforms::pack(kind, input, out))
+        }
+    };
+    fn loom_glass_composite(input:*const f64,count:usize,rows:*mut f64,length:usize) -> u32 = FAILED, {
+        if !matches!(count, 3 | 7) || length != 24 {
+            REFUSED
+        } else {
+            fill(input, count, rows, length, glass::uniforms::composite)
+        }
+    };
+    fn loom_glass_blur_fill(lighten:f64,darken:f64,normal:f64) -> glass::uniforms::Fill = glass::uniforms::Fill::default(),
+        glass::uniforms::blur_fill(lighten, darken, normal);
+    fn loom_glass_shadow_vibrancy(opacity:f64,contribution:f64) -> f64 = 0., loom_glass::shadow_vibrancy(opacity, contribution);
+    fn loom_glass_hdr_scale(maximum:f64,headroom:f64) -> f64 = 1., loom_glass::hdr_scale(maximum, headroom);
 }
 
 control_calls! {
@@ -7950,6 +8679,22 @@ control_calls! {
     fn loom_glide_shift(current:f64,previous:f64) -> f64 = 0., current-previous;
 }
 
+use crate::editor_history::{self, State as HistoryState};
+
+control_calls! {
+    fn loom_history_limit() -> usize = 0, loom_runtime::controls::history::LIMIT;
+    fn loom_history_owner() -> u64 = 0, editor_history::owner();
+    fn loom_history_new() -> u64 = 0, editor_history::new();
+    fn loom_history_continues(kind:u8,prior:u8,end:isize,start:usize,length:usize,empty:bool) -> bool = false,
+        editor_history::continues(kind,prior,end,start,length,empty);
+    fn loom_history_group(id:u64,begin:bool) -> HistoryState = HistoryState::default(), editor_history::update(id, |s| s.group(begin));
+    fn loom_history_add(id:u64,owner:u64,action:u64) -> HistoryState = HistoryState::default(), editor_history::update(id, |s| s.add(owner,action));
+    fn loom_history_remove(id:u64,owner:u64) -> HistoryState = HistoryState::default(), editor_history::update(id, |s| s.remove(owner));
+    fn loom_history_start(id:u64,undo:bool) -> HistoryState = HistoryState::default(), editor_history::update(id, |s| s.start(undo));
+    fn loom_history_next(id:u64) -> HistoryState = HistoryState::default(), editor_history::update(id, editor_history::Stack::next);
+    fn loom_history_discarded(id:u64) -> u64 = 0, editor_history::update(id, |_| 0).discarded;
+}
+
 control_calls! {
     fn loom_selection_context(permission:i8,key:i8,hosted:bool,selected:bool) -> find_text::SelectionContext = find_text::SelectionContext::default(), find_text::selection_context(permission,key,hosted,selected);
     fn loom_selection_set(element:bool,permitted:bool,start:isize,length:isize,limit:isize) -> u8 = 0, find_text::set_selection(element,permitted,start,length,limit);
@@ -8222,6 +8967,35 @@ control_calls! {
     fn loom_reveal_turn(event:scroll::RevealInput,present:bool,rtl:bool,same:bool,active:bool,open:bool) -> scroll::RevealDecision = Default::default(), scroll::reveal_turn(event,present,rtl,same,active,open);
 }
 
+use crate::glass::wave;
+use loom_glass::wave::WaveRandom;
+
+control_calls! {
+    fn loom_wave_settings(settings: wave::Settings) -> wave::Settings = Default::default(), settings.normalized();
+    fn loom_wave_overflow(settings: wave::Settings) -> f64 = 0., settings.spec(false).overflow();
+    fn loom_wave_edge_inset(settings: wave::Settings, width:f64) -> f64 = 0., settings.spec(false).edge_inset(width);
+    fn loom_wave_disc_side(disc:f64) -> f64 = 0., loom_glass::wave::DiscModel::side(disc);
+    fn loom_wave_ease(progress:f64) -> f64 = 0., loom_glass::wave::WaveModel::ease(progress);
+    fn loom_wave_random(seed:i64, seeded:bool) -> WaveRandom = WaveRandom::new(Some(0)), WaveRandom::new(seeded.then_some(seed));
+    fn loom_wave_bar(crests:usize, seed:i64, seeded:bool) -> LoomBridgeAnswer = FAILED_ANSWER, wave::bar(crests, seeded.then_some(seed));
+    fn loom_wave_disc(seed:i64, seeded:bool) -> LoomBridgeAnswer = FAILED_ANSWER, wave::disc(seeded.then_some(seed));
+    fn loom_wave_copy(id:u64) -> LoomBridgeAnswer = FAILED_ANSWER, wave::copy(id);
+    fn loom_wave_next(state:WaveRandom) -> wave::Draw = wave::Draw { state, value: 0. }, wave::next(state);
+    fn loom_wave_state(id:u64) -> wave::State = Default::default(), wave::state(id);
+    fn loom_wave_set_level(id:u64, level:f64) -> bool = false, wave::level(id, level);
+    fn loom_wave_set_active(id:u64, active:bool) -> bool = false, wave::active(id, active);
+    fn loom_wave_advance(id:u64, seconds:f64) -> bool = false, wave::advance(id, seconds);
+    fn loom_wave_parameters(id:u64, width:f64, settings:wave::Settings, flat:bool, output:*mut f32, count:usize) -> bool = false, {
+        let Some(values) = wave::parameters(id, width, settings, flat).filter(|v| v.len() == count) else {
+            return false;
+        };
+        lend_mut(output, count, |out| out.is_some_and(|out| {
+            out.copy_from_slice(&values);
+            true
+        }))
+    };
+}
+
 control_calls! {
     fn loom_swipe_open(id:u64) -> LoomBridgeAnswer = FAILED_ANSWER, scroll::swipe_open(id);
     fn loom_swipe_configure(id:u64,p:scroll::SwipeConfig) -> bool = false, scroll::swipe_configure(id,p);
@@ -8305,4 +9079,28 @@ extern "C" fn loom_menu_reveal_valid(values:*const f64,count:usize,band:f64)->bo
 #[unsafe(no_mangle)]
 extern "C" fn loom_menu_typed(text:*const u8,count:usize)->menu::Span {
     guard(menu::Span::default(), || if count > 1_048_576 { menu::Span::default() } else { shown_string(text, count, |s| Some(menu::typed_span(s))).unwrap_or_default() })
+}
+
+use crate::time_picker::{self, ClockFields, PickerEdit};
+use loom_runtime::controls::pickers;
+
+control_calls! {
+    fn loom_time_limit(field:isize) -> isize = 0, pickers::TimeValue::limit(field as usize) as isize;
+    fn loom_time_key(code:u16,shift:bool,busy:bool,enabled:bool) -> i8 = -4, time_picker::key(pickers::time_key(code,shift,busy,enabled));
+    fn loom_time_key_name(name:*const u8,count:usize,shift:bool,busy:bool,enabled:bool) -> i8 = -4,
+        shown_string(name,count,|s| Some(time_picker::key(pickers::time_key_name(s,shift,busy,enabled)))).unwrap_or(-4);
+    fn loom_time_begin(state:PickerEdit,field:isize,enabled:bool) -> PickerEdit = state.rejected(),
+        state.begin(field, enabled);
+    fn loom_time_end(state:PickerEdit) -> PickerEdit = state.rejected(), state.update(|p| { p.end(); true });
+    fn loom_time_select(state:PickerEdit,field:isize) -> PickerEdit = state.rejected(), state.update(|p| p.select(field as usize));
+    fn loom_time_show(state:PickerEdit,time:ClockFields) -> PickerEdit = state.rejected(), state.update(|p| p.show(time.into()));
+    fn loom_time_apply(state:PickerEdit,time:ClockFields) -> PickerEdit = state.rejected(), state.update(|p| { p.apply(time.into()); true });
+    fn loom_time_neighbor(state:PickerEdit,right:bool) -> isize = 0, state.picker().neighbor(right) as isize;
+    fn loom_time_tabs_out(state:PickerEdit,forward:bool) -> bool = false, state.picker().tabs_out(forward);
+    fn loom_time_digit(state:PickerEdit,digit:u8,busy:bool,enabled:bool,commit:bool) -> PickerEdit = state.rejected(),
+        state.edit(|p| if commit { p.type_digit(digit,busy,enabled).map(|t| (t,false)) } else { p.digit(digit,busy,enabled) });
+    fn loom_time_adjust(state:PickerEdit,field:isize,up:bool,busy:bool,enabled:bool,commit:bool) -> PickerEdit = state.rejected(),
+        state.edit(|p| if commit { p.step(field as usize,up,busy,enabled) } else { p.adjust(field as usize,up,busy,enabled) }.map(|t| (t,false)));
+    fn loom_time_enter(state:PickerEdit,field:isize,value:f64,busy:bool,enabled:bool,commit:bool) -> PickerEdit = state.rejected(),
+        state.edit(|p| if commit { p.set_field(field as usize,value,busy,enabled) } else { p.enter(field as usize,value,busy,enabled) }.map(|t| (t,false)));
 }

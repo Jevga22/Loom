@@ -55,13 +55,17 @@ enum Unit {
 }
 
 pub fn key_name(selector: &str) -> Option<&'static str> {
+    field_key_name(selector)?.to_str().ok()
+}
+
+pub fn field_key_name(selector: &str) -> Option<&'static std::ffi::CStr> {
     Some(match selector {
-        "moveUp:" => "up",
-        "moveDown:" => "down",
-        "insertTab:" | "insertBacktab:" => "tab",
-        "scrollPageUp:" | "pageUp:" => "pageUp",
-        "scrollPageDown:" | "pageDown:" => "pageDown",
-        "cancelOperation:" => "escape",
+        "moveUp:" => c"up",
+        "moveDown:" => c"down",
+        "insertTab:" | "insertBacktab:" => c"tab",
+        "scrollPageUp:" | "pageUp:" => c"pageUp",
+        "scrollPageDown:" | "pageDown:" => c"pageDown",
+        "cancelOperation:" => c"escape",
         _ => return None,
     })
 }
@@ -431,10 +435,11 @@ impl Editing {
             | "insertNewlineIgnoringFieldEditor:"
             | "insertTab:"
             | "insertTabIgnoringFieldEditor:" => {
-                if permissions.editable {
-                    let tab = matches!(selector, "insertTab:" | "insertTabIgnoringFieldEditor:");
-                    edit.replace(rules, if tab { "\t" } else { "\n" }, EditKind::Typing)?;
+                if !permissions.editable {
+                    return Ok(Answer::Pass);
                 }
+                let tab = matches!(selector, "insertTab:" | "insertTabIgnoringFieldEditor:");
+                edit.replace(rules, if tab { "\t" } else { "\n" }, EditKind::Typing)?;
             }
             _ => {
                 let (unit, backward) = match selector {

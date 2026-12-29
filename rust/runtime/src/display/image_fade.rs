@@ -13,9 +13,16 @@ struct Change {
     progress: f32,
 }
 
+struct Image {
+    name: String,
+    tint: Option<Rgba>,
+    duration: f64,
+    hosted: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct ImageFades {
-    images: Map<u32, (String, Option<Rgba>, f64)>,
+    images: Map<u32, Image>,
     changes: Map<u32, Change>,
 }
 
@@ -37,12 +44,15 @@ impl ImageFades {
             self.forget(element);
             return Ok(());
         };
+        let mut hosted = false;
         if let Value::Record(id) = seconds {
             let (keys, fields) = values.record(id)?;
             seconds = Value::Null;
             for (&key, &field) in keys.iter().zip(fields) {
-                if values.string(key)? == "value" {
-                    seconds = field;
+                match values.string(key)? {
+                    "value" => seconds = field,
+                    "hosted" => hosted = values.truth(field)?,
+                    _ => {}
                 }
             }
         }
@@ -56,28 +66,28 @@ impl ImageFades {
             Some(Value::String(id)) => values.string(id)?,
             Some(other) => &values.text(other)?,
         };
-        self.observe(element, name, tint, duration);
+        self.observe(element, name, tint, duration, hosted);
         Ok(())
     }
 
-    fn observe(&mut self, element: u32, name: &str, tint: Option<Rgba>, duration: f64) {
+    fn observe(&mut self, element: u32, name: &str, tint: Option<Rgba>, duration: f64, hosted: bool) {
         if duration <= 0. || !duration.is_finite() {
             self.forget(element);
             return;
         }
-        if let Some((shown, color, seconds)) = self.images.get_mut(&element)
-            && shown == name
+        if let Some(shown) = self.images.get_mut(&element)
+            && shown.name == name
         {
-            *color = tint;
-            *seconds = duration;
+            (shown.tint, shown.duration, shown.hosted) = (tint, duration, hosted);
             return;
         }
-        if let Some((previous, color, _)) = self.images.insert(element, (name.to_owned(), tint, duration)) {
+        let image = Image { name: name.to_owned(), tint, duration, hosted };
+        if let Some(previous) = self.images.insert(element, image) {
             let (old, tint) = self
                 .changes
                 .remove(&element)
                 .filter(|c| c.start.is_none())
-                .map_or((previous, color), |c| (c.old, c.tint));
+                .map_or((previous.name, previous.tint), |c| (c.old, c.tint));
             if old != name {
                 self.changes.insert(
                     element,
@@ -120,7 +130,11 @@ impl ImageFades {
 
 impl PageLayout {
     pub fn image_fade_duration(&self, element: u32) -> f64 {
-        self.image_fades.images.get(&element).map_or(0., |entry| entry.2)
+        self.image_fades.images.get(&element).map_or(0., |entry| entry.duration)
+    }
+
+    pub fn fades_hosted_image(&self, element: u32) -> bool {
+        self.image_fades.images.get(&element).is_some_and(|entry| entry.hosted)
     }
 
     pub fn image_fade(&self, element: u32) -> Option<(&str, Option<Rgba>, f32)> {
@@ -149,12 +163,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changing_the_host_policy_alone_never_restarts_a_fade() {
+        let mut fades = ImageFades::default();
+        fades.observe(1, "old", None, 0.3, false);
+        fades.observe(1, "old", None, 0.2, true);
+        assert!(fades.images[&1].hosted && fades.changes.is_empty());
+        fades.observe(1, "new", None, 0.2, true);
+        fades.observe(1, "new", None, 0.3, false);
+        assert!(!fades.images[&1].hosted);
+        assert_eq!(fades.changes[&1].old, "old");
+        assert_eq!(fades.changes[&1].duration, 0.2);
+    }
+
+    #[test]
     fn samples_only_displayed_changes_and_stops_after_the_final_frame() {
         let mut fades = ImageFades::default();
-        fades.observe(1, "first", None, 0.25);
+        fades.observe(1, "first", None, 0.25, false);
         assert!(!fades.tick(Stage::at(0.)));
-        fades.observe(1, "skipped", None, 0.25);
-        fades.observe(1, "next", None, 0.25);
+        fades.observe(1, "skipped", None, 0.25, false);
+        fades.observe(1, "next", None, 0.25, false);
         assert!(fades.tick(Stage::at(2.)));
         assert_eq!(fades.changes[&1].old, "first");
         assert!(!fades.tick(Stage::at(2.)));
@@ -162,7 +189,7 @@ mod tests {
         assert_eq!(fades.changes[&1].progress, 0.5);
         assert!(fades.tick(Stage::at(2.25)));
         assert!(!fades.tick(Stage::at(2.3)));
-        fades.observe(1, "", None, 0.25);
+        fades.observe(1, "", None, 0.25, false);
         fades.forget(1);
         assert!(!fades.tick(Stage::at(2.4)));
     }

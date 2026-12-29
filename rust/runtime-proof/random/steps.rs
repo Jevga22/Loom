@@ -637,6 +637,7 @@ fn open_live<'a>(
         button_feedback: Default::default(),
         inactive: false,
         app_active: false,
+        draws_below: 0.,
         fields: Default::default(),
         grid: Grid {
             factor: 1.0,

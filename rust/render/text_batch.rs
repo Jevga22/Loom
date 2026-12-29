@@ -597,6 +597,17 @@ impl ShapedText {
         pictures: &mut Vec<Picture>,
         settle: impl Fn(&Mark, loom_render::Frame) -> loom_render::Frame,
     ) -> Result<TableRange, Error> {
+        self.inline_frames(marks, bands, pictures, false, settle)
+    }
+
+    pub(crate) fn inline_frames(
+        &self,
+        marks: &[Mark],
+        bands: &[Band],
+        pictures: &mut Vec<Picture>,
+        concealed: bool,
+        settle: impl Fn(&Mark, loom_render::Frame) -> loom_render::Frame,
+    ) -> Result<TableRange, Error> {
         let block = super::block(self.handle()).ok_or(Error::Resource)?;
         if bands.len() > block.lines.len() {
             return Err(Error::Index);
@@ -608,7 +619,7 @@ impl ShapedText {
         let [ascent, descent] = block.line_height().map(f64::from);
         let result = image_fragments(
             marks,
-            false,
+            concealed,
             bands.len(),
             |line| {
                 let range = &block.lines[line].row.range;

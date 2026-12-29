@@ -71,7 +71,7 @@ use loom_render::{clip::RoundedRect, planes::{self, CONTENT, Part}};
 
 #[path = "desktop_page.rs"]
 mod desktop_page;
-pub(crate) use desktop_page::{DesktopPages, Placing, Split};
+pub(crate) use desktop_page::{DesktopPages, Placing, Split, plan_atlas};
 #[cfg(all(test, feature = "capture"))]
 use desktop_page::DesktopPage;
 #[cfg(any(feature = "capture", feature = "desktop-tools"))]
@@ -131,8 +131,21 @@ impl Default for Pose {
     }
 }
 
+fn failure_reason(error: Error) -> &'static str {
+    match error {
+        Error::Effect | Error::SegmentsGlass => "unsupported effect",
+        Error::Geometry => "invalid geometry",
+        Error::Index => "invalid reference",
+        Error::Limit => "display limit",
+        Error::Group => "invalid group",
+        Error::Surface => "invalid surface",
+        Error::Resource => "unavailable resource",
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Omission {
+    scope: loom_render::recovery::Scope,
     at: usize,
     end: usize,
     element: u32,
@@ -928,6 +941,8 @@ impl<'a> Batch<'a> {
     }
 
     fn picture(&self, mut p: Picture, opacity: f64) -> Result<(), Error> {
+        #[cfg(feature = "capture")]
+        crate::desktop::window::painted_image(p.handle, p.image, opacity * f64::from(p.opacity));
         if self.depth != 0 {
             let scale = stage(|s| f64::from(s.scale));
             p.shape = p.shape.clipped(&self.clips[..self.depth], scale);

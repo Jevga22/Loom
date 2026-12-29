@@ -16,8 +16,8 @@ final class RenderCullingTests: XCTestCase {
     }
 
     private func view(_ id: String) throws -> Element {
-        func find(_ e: Element) -> Element? { e.style.id == id ? e : e.children.lazy.compactMap(find).first }
-        return try XCTUnwrap(find(session.runtime.root), id)
+        let root = try XCTUnwrap(session.runtime.root)
+        return try XCTUnwrap(root.style.id == id ? root : root.descendant(id: id), id)
     }
 
     private func bare(_ kind: NodeKind, _ children: [Element] = []) -> Element {
@@ -40,7 +40,9 @@ final class RenderCullingTests: XCTestCase {
         for on in [false, true, false] {
             session.runtime.set("on", .bool(on))
             _ = session.runtime.flush()
-            if on { XCTAssertEqual(session.runtime.root.boundaryCount, 1) }
+            var toggles = 0
+            session.runtime.root.forEachDescendant { if $0.kind == .toggle { toggles += 1 } }
+            XCTAssertEqual(toggles, on ? 1 : 0)
             XCTAssertEqual(views.isPlain(row), !on)
             XCTAssertEqual(Flattener.hasFlatKinds(row), !on)
             session.engine.placePage(session.runtime, in: CGSize(width: 200, height: 400), realizedRowsOnly: true)

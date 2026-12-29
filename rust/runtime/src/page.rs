@@ -58,6 +58,7 @@ pub struct Surface {
     pub overflows_viewport: bool,
     pub inactive: bool,
     pub app_active: bool,
+    pub draws_below: f64,
     pub renders_frames: bool,
     pub capturing: bool,
     pub layout_only: bool,
@@ -90,7 +91,7 @@ impl Surface {
             || self.row_keep.is_some_and(|n| !n.is_finite() || n < 0.)
             || self.indicator.is_some_and(|style| !style.valid())
             || !self.fields.text_field_inset.is_finite()
-            || ![self.viewport.width, self.viewport.height]
+            || ![self.viewport.width, self.viewport.height, self.draws_below, self.viewport.height + self.draws_below]
                 .into_iter()
                 .all(|n| (0.0..=1e7).contains(&n))
             || ![self.grid.factor, self.grid.backing, density]
@@ -257,6 +258,7 @@ pub struct Page<'doc> {
     loop_pause: LoopPause,
     media: Option<MediaTime>,
     last_hosted_measure: Option<(u64, u64)>,
+    cancelled_row_move: Option<(InstanceId, u32, u32)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -617,6 +619,7 @@ impl<'doc> Page<'doc> {
             host_timers: config.deferred,
             looks_ahead: false,
             loop_pause: config.loop_pause,
+            cancelled_row_move: None,
         };
         if config.deferred {
             if page.session.trust() != Trust::App { page.session.suspend_sources(); }
@@ -655,6 +658,10 @@ impl<'doc> Page<'doc> {
         })
     }
 
+    pub fn take_cancelled_row_move(&mut self, list: InstanceId, from: u32, to: u32) -> bool {
+        self.cancelled_row_move.take() == Some((list, from, to))
+    }
+
     pub fn keep_measured_changes(&mut self, keeps: bool) {
         self.session.keeps_measured = keeps;
     }
@@ -671,6 +678,10 @@ impl<'doc> Page<'doc> {
             }
         }
         self.with_session(|session| session.project_changes(&rows))
+    }
+
+    pub fn suppress_row_motion(&mut self, suppress: bool) {
+        self.layout.movers.updates.suppress_rows = suppress;
     }
 
     pub fn set_structural_animation(&mut self, duration: f64) {
@@ -1190,6 +1201,10 @@ impl<'doc> Page<'doc> {
 
     pub fn take_editor_wheel(&mut self) -> Option<f64> {
         Some(self.interaction.as_mut()?.controls.editor_wheel.take()?.offset)
+    }
+
+    pub fn wheel_axis(&self) -> Option<crate::controls::wheel::Axis> {
+        self.interaction.as_ref()?.controls.wheel_axis()
     }
 
     pub fn glide_owner(&self) -> Option<(crate::identity::InstanceId, u32)> {
@@ -1787,6 +1802,7 @@ impl<'doc> Page<'doc> {
         host: &mut (impl TextHost + AccessHost),
         tap: impl FnMut(u32, Option<Point>, bool) -> Tap,
     ) -> Result<(Snapshot<'_, 'doc>, &[Change])> {
+        self.cancelled_row_move = None;
         if inputs.is_empty() {
             return self
                 .step(events, &[], surface, host)
@@ -1914,10 +1930,7 @@ impl<'doc> Page<'doc> {
 
     pub fn keep_spoken_row(&mut self, name: &str) {
         let name = if self.session.trust() == crate::model::Trust::App { name } else { "" };
-        if self.layout.spoken_row != name {
-            name.clone_into(&mut self.layout.spoken_row);
-            self.host_changed = true;
-        }
+        self.host_changed |= self.layout.set_spoken_row(name);
     }
 
     pub fn reveal_row(&mut self, name: &str, scale: f64, animated: bool, flash: bool) -> bool {
@@ -2062,8 +2075,9 @@ impl<'doc> Page<'doc> {
         Ok(is_uncovered)
     }
 
-    pub fn list_children(&mut self, enabled: bool) {
+    pub fn list_children(&mut self, enabled: bool, reuse_rows: bool) {
         self.layout.lists_children = enabled;
+        self.layout.reuses_rows = reuse_rows;
         self.show_rows_again();
     }
 
@@ -2076,6 +2090,10 @@ impl<'doc> Page<'doc> {
         if self.layout.land_motions(ids) {
             self.show_rows_again();
         }
+    }
+
+    pub fn follow_pointer(&mut self) {
+        self.follows_pointer = true;
     }
 
     pub fn skip_next_entrances(&mut self) {
@@ -2166,13 +2184,13 @@ impl<'doc> Page<'doc> {
         })
     }
 
-    pub fn is_on_hidden_page(&mut self, instance: u32) -> bool {
+    pub fn is_on_hidden_page(&mut self, instance: u32, keep_pagers: bool) -> bool {
         let mut held = instance;
         let mut next = self.session.instances().get(instance as usize).and_then(|item| item.parent);
         while let Some(at) = next {
             let (Some(owner), Some(page)) = (self.layout.element(at as usize), self.layout.element(held as usize)) else { return false };
             let tree = &mut self.layout.layout.tree;
-            if tree.is_pager(owner) && !tree.page_attached(owner, page) || tree.n(owner).kind == crate::layout::tree::Kind::Fits && tree.chosen(owner) != page {
+            if !keep_pagers && tree.is_pager(owner) && !tree.page_attached(owner, page) || tree.n(owner).kind == crate::layout::tree::Kind::Fits && tree.chosen(owner) != page {
                 return true;
             }
             if !tree.n(owner).kind.transparent() {
@@ -2409,6 +2427,70 @@ impl<'doc> Page<'doc> {
     pub fn field_at(&mut self, wanted: u8, point: Point) -> Result<Option<u64>> {
         let hit = self.hit_where(None, point, |kind, control| kind == wanted && !control.busy)?;
         Ok(hit.map(|h| self.session.instances()[h.instance as usize].identity.0))
+    }
+
+    fn search_at(
+        &mut self,
+        identity: InstanceId,
+        point: Point,
+    ) -> Result<Option<(u32, crate::controls::search::Search, crate::controls::search::Layout, Point)>> {
+        let Some(instance) = self.session.instances().iter().position(|item| item.identity == identity) else { return Ok(None) };
+        let Some(element) = self.layout.element(instance) else { return Ok(None) };
+        if self.session.instances()[instance].kind != Kind::SearchField as u8 { return Ok(None) }
+        let frame = self.layout.shifted_frame(element);
+        let instance = u32::try_from(instance).map_err(|_| Error::InvalidReference)?;
+        let text = self.layout.active_field(instance).map_or_else(
+            || self.layout.content(&self.session, instance).map(|(text, _)| text),
+            |field| Ok(field.edit.text().to_owned()),
+        )?;
+        let style = self.layout.layout.tree.style(element);
+        let layout = crate::controls::search::Layout {
+            size: Point { x: frame.width, y: frame.height },
+            clear_size: Point { x: 16., y: 16. },
+            left: !crate::controls::search::query(&text).is_empty(),
+            bare_insets: style.has(crate::layout::style::flag::BARE_SEARCH).then_some((style.padding.leading, style.padding.trailing)),
+            ..Default::default()
+        };
+        let mut local = Point { x: point.x - frame.x, y: point.y - frame.y };
+        if self.layout.layout.tree.n(element).has(crate::layout::tree::bit::RTL) {
+            local.x = frame.width - local.x;
+        }
+        let search = crate::controls::search::Search {
+            focused: self.layout.search_is_open(instance, identity),
+            text: !crate::controls::search::query(&text).is_empty(),
+            loading: self.layout.search_is_loading(element),
+            bare: style.has(crate::layout::style::flag::BARE_SEARCH),
+            ..Default::default()
+        };
+        Ok(Some((instance, search, layout, local)))
+    }
+
+    fn search_control_at(&mut self, point: Point) -> Result<Option<InstanceId>> {
+        self.after_slide(None, |_, scene, session| {
+            let at = scene.control_under(point)? as usize;
+            let node = session.instances().get(at)?;
+            (node.kind == Kind::SearchField as u8 && !scene.targets[at].control.disabled).then_some(node.identity)
+        })
+    }
+
+    pub fn search_clear_press(&mut self, point: Point, scale: f64) -> Result<Option<InstanceId>> {
+        let Some(identity) = self.search_control_at(point)? else { return Ok(None) };
+        let Some((_, search, layout, local)) = self.search_at(identity, point)? else { return Ok(None) };
+        Ok(search.presses_clear(local, layout, scale).then_some(identity))
+    }
+
+    pub fn search_clear_release(&mut self, identity: InstanceId, point: Point, scale: f64) -> Result<Option<(u32, bool)>> {
+        if self.search_control_at(point)? != Some(identity) { return Ok(None); }
+        let Some((instance, search, layout, local)) = self.search_at(identity, point)? else { return Ok(None) };
+        let release = search.release(local, true, true, layout, scale);
+        Ok(matches!(release, crate::controls::search::Release::Cancel).then_some((instance, search.cancellation() == crate::controls::search::Cancellation::Clear)))
+    }
+
+    pub fn search_field_place(&mut self, identity: InstanceId) -> Result<Option<usize>> {
+        self.sync_controls()?;
+        let state = self.interaction.as_ref().ok_or(Error::PageFault)?;
+        let mut fields = state.view.targets().iter().enumerate().filter(|(_, target)| target.control.kind == crate::controls::widgets::Kind::Field);
+        Ok(fields.position(|(instance, _)| self.session.instances().get(instance).is_some_and(|node| node.identity == identity)))
     }
 
     pub fn text_drop_at(&mut self, point: Point) -> Result<Option<crate::controls::hit::Hit>> {
@@ -3706,13 +3788,29 @@ impl<'doc> Page<'doc> {
         Ok(steps)
     }
 
-    pub fn first_editor(&mut self) -> Option<InstanceId> {
-        self.sync_controls().ok()?;
-        let targets = self.interaction.as_ref()?.view.targets();
-        self.session.instances().iter().enumerate().find_map(|(at, item)| {
-            (crate::layout::tree::Kind::from_code(item.kind)?.is_input() && !targets.get(at)?.control.disabled
-                && !self.layout.is_out_of_sight(self.layout.element(at)?)).then_some(item.identity)
-        })
+    pub fn first_editor(&mut self, after: Option<u32>) -> Result<Option<u32>> {
+        self.sync_controls()?;
+        let view = &mut self.interaction.as_mut().ok_or(Error::PageFault)?.view;
+        let scene = view.scene().ok_or(Error::PageFault)?;
+        let items = self.session.instances();
+        let is_input = |at: u32| items.get(at as usize)
+            .and_then(|item| crate::layout::tree::Kind::from_code(item.kind))
+            .is_some_and(crate::layout::tree::Kind::is_input);
+        let order = scene.focus_order;
+        let start = after.filter(|&at| !is_input(at)).and_then(|at| {
+            order.iter().position(|&id| id == at).map(|index| index + 1)
+                .or_else(|| scene.focus_left_out.iter().find(|&&(id, _)| id == at).map(|&(_, index)| index as usize))
+        }).unwrap_or(0);
+        Ok(order.iter().skip(start).chain(order.iter().take(start)).copied().find(|&at| {
+            is_input(at) && self.layout.element(at as usize).is_some_and(|e| !self.layout.is_out_of_sight(e))
+        }))
+    }
+
+    pub fn focus_takes_key(&mut self, at: u32, key: &str) -> Option<bool> {
+        use crate::controls::{keyboard::{focused_key, KeyResult}, widgets::Kind};
+        if !self.tab_visible(at) { return None; }
+        let control = self.interaction.as_ref()?.view.targets().get(at as usize)?.control;
+        Some(control.kind != Kind::Field && focused_key(key, control) != KeyResult::Pass)
     }
 
     pub fn tab_visible(&mut self, at: u32) -> bool {
@@ -3992,7 +4090,7 @@ impl<'doc> Page<'doc> {
         surface: Surface,
         host: &mut (impl TextHost + AccessHost),
     ) -> Result<crate::controls::typing::Outcome<'t>> {
-        use crate::controls::{field_display::FieldUpdate, input_keys::navigation, secret, token_input, typing::{Keeper, Outcome, Report, Typed, Typing}};
+        use crate::controls::{field_display::FieldUpdate, input_keys::{editor_command, navigation}, secret, token_input, typing::{Keeper, Outcome, Report, Typed, Typing}};
         self.catch_up(surface, host)?;
         self.sync_controls()?;
         self.interaction
@@ -4049,6 +4147,9 @@ impl<'doc> Page<'doc> {
             };
             return Ok(Outcome { stored: committed, ..outcome });
         }
+        if let Some(instance) = self.focus() && self.step_token(instance, input, surface, host)? {
+            return Ok(Outcome { handled: true, stored: committed, ..Outcome::default() });
+        }
         let interaction = self.interaction.as_mut().ok_or(Error::PageFault)?;
         let focused = interaction.controls.focus.and_then(|id| {
             let target = interaction.view.targets().get(id as usize)?;
@@ -4060,22 +4161,31 @@ impl<'doc> Page<'doc> {
         let node = &self.session.instances()[instance as usize];
         let identity = node.identity;
         let props = node.properties.slice(self.session.properties()).ok_or(Error::InvalidReference)?;
+        let search = node.kind == crate::layout::tree::Kind::SearchField as u8;
         let (multiline, secure, limit) = typing_lines(&self.session, props);
         let has_secret_name = access::has_secret_name(&self.session, instance)?;
         let binding = props.iter().find(|p| p.key == 37).and_then(|p| p.binding);
         let changes = props.iter().any(|p| p.key == 36 && p.action.is_some());
         let text = self.layout.content(&self.session, instance)?.0;
         let typing = match &mut interaction.typing {
-            Some(typing) if typing.identity == identity && typing.secure() == secure => {
-                typing.follow(rules, &text).map_err(|_| Error::InvalidReference)?;
-                typing
-            }
+            Some(typing) if typing.identity == identity && typing.secure() == secure => typing,
             slot => slot.insert(Typing::field(identity, &text, multiline, limit, system, secure)),
         };
+        typing.is_search = search;
+        typing.follow(rules, &text).map_err(|_| Error::InvalidReference)?;
         typing.secret = secure || has_secret_name;
         typing.editor.edit.multiline = multiline;
         typing.editor.edit.limit = limit;
         interaction.view.sync_field_allow(identity, &mut typing.editor.edit);
+        let has_tokens = self.layout.has_tokens(&self.session, instance);
+        if has_tokens
+            && let Some(active) = self.layout.active_field(instance)
+            && let (shown, edit) = (&active.edit, &mut typing.editor.edit)
+            && shown.text() == edit.text() && shown.marked().is_none() && edit.marked().is_none()
+            && (shown.anchor(), shown.caret()) != (edit.anchor(), edit.caret())
+        {
+            edit.select(shown.anchor(), shown.caret());
+        }
         if matches!(input, Typed::Key { code, .. } if navigation(code) == Some("delete"))
             && node.kind == crate::layout::tree::Kind::TextField as u8
             && typing.editor.edit.text().is_empty() && typing.editor.edit.marked().is_none()
@@ -4090,6 +4200,12 @@ impl<'doc> Page<'doc> {
             .map_err(|_| Error::InvalidReference)?;
         typing.keep_side();
         outcome.stored = committed;
+        if has_tokens && let Typed::Key { code, letter, flags } = input {
+            outcome.returned &= !props.iter().any(|p| p.key == 35 && p.action.is_some());
+            if !matches!(editor_command(system, code, letter, flags), None | Some("copy:" | "cut:" | "insertNewline:")) {
+                self.layout.drop_token(instance);
+            }
+        }
         if outcome.left {
             let end = typing.editor.edit.length();
             if node.kind == Kind::SearchField as u8 && end > 0 {
@@ -4106,7 +4222,7 @@ impl<'doc> Page<'doc> {
             return Ok(outcome);
         }
         const HOST_BUSY: u32 = 1 << 31;
-        let submits = outcome.returned && node.kind == crate::layout::tree::Kind::TextField as u8
+        let submits = outcome.returned && (search || node.kind == Kind::TextField as u8)
             && props.iter().any(|p| p.key == 35 && p.action.is_some())
             && !access::is_secret(&self.session, instance)?;
         outcome.returned &= !multiline && !submits;
@@ -4117,7 +4233,7 @@ impl<'doc> Page<'doc> {
             let current = typing.editor.edit.text();
             (current != text).then_some(current)
         } else {
-            typing.synced.unsaved(rules, &typing.editor, false).map_err(|_| Error::InvalidReference)?
+            typing.synced.unsaved(rules, &typing.editor, search).map_err(|_| Error::InvalidReference)?
         };
         let saved = saved.map(str::to_owned);
         let edit = typing.editor.edit.clone();
@@ -4125,6 +4241,10 @@ impl<'doc> Page<'doc> {
         let report = saved.as_deref().filter(|_| has_secret_name).map(|typed| secret::Report::typed(&text, typed, edit.is_deleting()).fields());
         let value = [report.as_ref().map_or_else(|| Input::Text(saved.as_deref().unwrap_or_else(|| edit.text())), |fields| Input::Record(fields))];
         let mut events = Vec::new();
+        let kept = (search && !typing.secret).then(|| edit.text());
+        if kept.is_some_and(|kept| kept != text) {
+            self.layout.keep_draft(&self.session, instance, edit.text())?;
+        }
         if let Some(typed) = saved.as_deref() {
             match binding {
                 Some(slot) => {
@@ -4132,7 +4252,7 @@ impl<'doc> Page<'doc> {
                     events.push(Event::Set(slot, Input::Text(typed)));
                 }
                 None => {
-                    if let Some(name) = self.layout.keep_draft(&self.session, instance, typed)? {
+                    if let Some(name) = self.layout.keep_draft(&self.session, instance, kept.unwrap_or(typed))? {
                         outcome.stored = Some((Keeper::Name(name), typed.to_string()));
                     }
                 }
@@ -4191,9 +4311,8 @@ impl<'doc> Page<'doc> {
             }
             for choice in &mut interaction.view.choices {
                 choice.scroll(|instance| {
-                    let element = self.layout.element(instance as usize).unwrap_or_default();
-                    let scene = self.display.drawing();
-                    scene.map_or(0., |s| s.segment_offset(&self.layout, element))
+                    let id = self.session.instances().get(instance as usize)?.identity;
+                    self.display.drawing()?.strip_scroll(id)
                 });
             }
             if inputs.iter().any(|input| matches!(input.event, crate::controls::batch::Input::Key(_))) {
@@ -4226,7 +4345,11 @@ impl<'doc> Page<'doc> {
                 )?;
                 let mut press_point = interaction.controls.take_press_point();
                 let changes = interaction.controls.changes();
-                self.follows_pointer = changes.iter().any(|change| matches!(change, Change::Drag { report, .. } if !report.ended));
+                self.follows_pointer = changes.iter().any(|change| match change {
+                    Change::Drag { report, .. } => !report.ended,
+                    Change::Wheel { .. } => true,
+                    _ => false,
+                });
                 let mut changed = interaction.view.row_dirty || before != session.revision();
                 for input in inputs {
                     use crate::controls::batch::Input;
@@ -4384,7 +4507,9 @@ impl<'doc> Page<'doc> {
                     redraws |= scene.let_titles_go(held, time);
                 }
                 redraws |= self.display.show_thumbs(interaction.controls.thumbs(surface.now));
-                redraws |= !self.layout.native_loops && bars != interaction.controls.bars;
+                let bar_changed = !self.layout.native_loops && bars != interaction.controls.bars;
+                redraws |= bar_changed && (bars.shown != interaction.controls.bars.shown
+                    || bars.scrolled.map(|b| b.0) != interaction.controls.bars.scrolled.map(|b| b.0));
                 for input in inputs {
                     if let crate::controls::batch::Input::Key(key @ ("left" | "right")) = input.event
                         && let Some(focus) = interaction.controls.focus
@@ -4397,7 +4522,7 @@ impl<'doc> Page<'doc> {
                 if redraws {
                     self.layout.redraw();
                 }
-                Ok(changed || redraws)
+                Ok(changed || redraws || bar_changed)
             })?;
             use crate::controls::{batch::Input, field_display::FieldUpdate};
             let pending = interaction.controls.pending_field.take().map(|index| inputs[index].event);
@@ -4658,6 +4783,10 @@ impl<'doc> Page<'doc> {
         self.layout.layout.interface_scale = surface.grid.factor;
         self.layout.layout.right_to_left = surface.right_to_left;
         self.layout.row_keep = surface.row_keep;
+        if self.layout.draws_below != surface.draws_below {
+            self.layout.draws_below = surface.draws_below;
+            self.layout.redraw();
+        }
         self.layout.reduces_transparency = surface.reduces_transparency;
         self.layout.nests_glass = surface.nests_glass;
         self.layout.overflows_viewport = surface.overflows_viewport;
@@ -4673,7 +4802,6 @@ impl<'doc> Page<'doc> {
         self.layout.builds_rows_later = true;
         let environment_changed = std::mem::take(&mut self.pending_environment) || environment_changed;
         let theme_changed = surface.dark != self.surface.dark;
-        let grid_changed = self.revision != 0 && surface.grid != self.surface.grid;
         if self.revision == 0 {
             self.layout.theme = self.session.theme(surface.dark);
         } else if theme_changed || environment_changed {
@@ -4698,9 +4826,6 @@ impl<'doc> Page<'doc> {
                 let root = self.layout.root();
                 self.layout.layout.tree.invalidate_subtree(root);
             }
-        }
-        if grid_changed {
-            self.layout.land_all_motions();
         }
         let moment = Moment {
             now: surface.now,
@@ -4730,6 +4855,7 @@ impl<'doc> Page<'doc> {
         self.slides.start(&mut self.layout, &mut self.session, host, surface.viewport, moment)?;
         self.layout.follow_rows(&self.session, host, surface.now, surface.reduces_motion)?;
         self.pager_turns.extend(moved.turns);
+        self.layout.prepare_letters(&self.session, self.resources, host)?;
         if surface.layout_only && self.layout.movers.lending {
             if let (Some(state), Some(captured)) = (&mut self.interaction, captured) {
                 state.controls.rebind(captured, &mut self.session);
@@ -4815,6 +4941,7 @@ mod code_input;
 mod entry_input;
 mod find_input;
 mod time_input;
+mod token_keys;
 
 #[cfg(test)]
 mod control_table;

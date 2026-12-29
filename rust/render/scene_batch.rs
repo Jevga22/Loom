@@ -551,6 +551,7 @@ fn clipped(
         };
         unclipped(batch, |batch| stage(|s| batch.quad(s, quad, 1.)))?;
         Marks::close_group(batch, layer, || host::loom_group_end(0, 1.));
+        batch.marks.round = None;
         return result;
     }
     let [a, b, c, d] = points.radii;
@@ -578,7 +579,9 @@ fn clipped(
     let arrivals = batch.arrivals.len();
     let result = body(batch);
     super::exit_groups::preserve(&mut batch.sources[before..]);
-    if let Some(round) = Marks::close_layer(batch, layer, |_| layer::finish_round(host::rect(x, y, w, h), host::corners(a, b, c, d), shape.smooth)) {
+    let uncut = Marks::close_layer(batch, layer, |_| layer::finish_round(host::rect(x, y, w, h), host::corners(a, b, c, d), shape.smooth));
+    batch.marks.round = Some((points, uncut.is_some()));
+    if let Some(round) = uncut {
         for (_, _, child) in &mut batch.arrivals[arrivals..] {
             std::rc::Rc::make_mut(child).rounds.push(round);
         }
@@ -874,7 +877,9 @@ impl Painter<'_> {
                 _ => return result,
             };
             if at < limit && limit <= range.end {
-                recovery.failed = Some(super::Omission { at, end: limit, element: command.element, error });
+                use loom_render::recovery::Scope;
+                let scope = if matches!(command.step, Step::Group { .. }) { Scope::Group } else { Scope::Item };
+                recovery.failed = Some(super::Omission { at, end: limit, element: command.element, scope, error });
             }
         }
         result
@@ -1962,6 +1967,7 @@ impl Painter<'_> {
                     descend(batch)?;
                 } else {
                     let cut = super::exit_groups::open(batch, canvas.t, shell);
+                    batch.marks.round = None;
                     clipped(batch, Canvas { mixing: mixes, ..canvas }, shape(shell), descend)?;
                     super::exit_groups::close(batch, cut);
                 }
@@ -3677,6 +3683,7 @@ fn a_rejected_group_never_draws_its_children_or_loses_its_siblings() {
     assert!(recovery.retry());
     assert_eq!(recovery.omitted.len(), 1);
     assert_eq!(recovery.omitted[0].element, 1);
+    assert_eq!(recovery.omitted[0].scope, loom_render::recovery::Scope::Group);
     let mut local = host::Stage::default();
     host::swap(&mut local);
     host::begin(host::rect(0., 0., 64., 64.), 1.);

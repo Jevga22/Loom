@@ -44,6 +44,7 @@ mod code_digits;
 pub use code_digits::{CodeFieldDigit, CodeFieldSample};
 pub(crate) use code_digits::DecimalCharacters;
 mod color_picker;
+pub use color_picker::RGB as PickerRGB;
 mod radial;
 mod remembered;
 pub(crate) use remembered::View;
@@ -208,12 +209,19 @@ impl crate::layout::page::PageLayout {
         [shown.turn.offset[0] - rest[0], shown.turn.offset[1] - rest[1]]
     }
 
+    pub fn pointer_target(&self, element: u32) -> Option<[f64; 3]> {
+        self.tilts.target_of(element)
+    }
+
     pub fn moving_opacity(&self, element: u32) -> Option<f64> {
         self.movers.shown(element).map(|shown| shown.opacity)
     }
 
     pub(crate) fn shown_opacity(&self, id: crate::identity::InstanceId, time: f64) -> Option<f64> {
         let e = self.live(id)?;
+        if let Some(opacity) = self.scroll_shift(e).and_then(|shift| shift.opacity) {
+            return Some(opacity.clamp(0., 1.));
+        }
         let shown = self.movers.keyed_opacity(&self.layout.tree, e, time).or_else(|| self.moving_opacity(e)).unwrap_or(self.paints[e as usize].opacity);
         Some(shown.clamp(0., 1.))
     }

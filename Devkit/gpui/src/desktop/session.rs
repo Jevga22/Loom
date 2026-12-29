@@ -167,6 +167,16 @@ impl State {
         Some(message)
     }
 
+    fn ask(&mut self, id: u64, request: Request, send: impl FnOnce(&Message) -> zbus::Result<()>) -> bool {
+        let Some(message) = self.begin(id, request) else { return false };
+        let serial = message.primary_header().serial_num();
+        if send(&message).is_err() {
+            self.pending.remove(&serial);
+            return false;
+        }
+        true
+    }
+
     fn receive(&mut self, message: &Message) -> Vec<Outcome> {
         let header = message.header();
         let Some(sender) = header.sender().map(|name| name.as_str()) else { return Vec::new() };
@@ -216,8 +226,22 @@ impl State {
         if before == after {
             return Vec::new();
         }
-        let (stopped, started) = (before.map(|_| Outcome::Running(service, false)), after.map(|_| Outcome::Running(service, true)));
-        stopped.into_iter().chain(started).collect()
+        let mut outcomes = Vec::new();
+        if before.is_some() {
+            outcomes.push(Outcome::Running(service, false));
+            self.pending.retain(|_, call| {
+                if call.request.service() == service {
+                    outcomes.push(Outcome::Answered(call.id, UNKNOWN, UNKNOWN));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if after.is_some() {
+            outcomes.push(Outcome::Running(service, true));
+        }
+        outcomes
     }
 
     fn lost(self) -> Vec<Outcome> {
@@ -278,7 +302,7 @@ fn follow(link: usize, event: Event) {
 fn ask(id: u64, request: Request) -> bool {
     let mut links = lock();
     let Some(link) = &mut links[request.service().link()] else { return false };
-    link.state.begin(id, request).is_some_and(|message| link.connection.send(&message).is_ok())
+    link.state.ask(id, request, |message| link.connection.send(message))
 }
 
 #[ffi_export]
@@ -528,5 +552,115 @@ mod tests {
             state.lost(),
             [Outcome::Running(Service::Login, false), Outcome::Running(Service::ScreenSaver, false), Outcome::Answered(5, UNKNOWN, UNKNOWN)]
         );
+    }
+
+    #[test]
+    fn a_failed_send_removes_the_pending_call() {
+        let mut state = connected();
+        let mut kept = None;
+        assert!(state.ask(1, Request::Read(Service::ScreenSaver), |message| {
+            kept = Some(message.clone());
+            Ok(())
+        }));
+        let kept = kept.unwrap();
+        let mut failed = None;
+        assert!(!state.ask(2, Request::Read(Service::Login), |message| {
+            failed = Some(message.clone());
+            Err(zbus::Error::Failure("disconnected".into()))
+        }));
+        let failed = failed.unwrap();
+        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [kept.primary_header().serial_num()]);
+        assert_eq!(reply(&mut state, OWNER, &failed, &HashMap::<&str, Value>::new()), []);
+        assert_eq!(reply(&mut state, OWNER, &kept, &true), [Outcome::Answered(1, 1, UNKNOWN)]);
+        assert!(state.pending.is_empty());
+
+        let mut disconnected = connected();
+        assert!(!disconnected.ask(3, Request::DelaySleep, |_| Err(zbus::Error::Failure("disconnected".into()))));
+        assert!(disconnected.pending.is_empty());
+        assert_eq!(
+            disconnected.lost(),
+            [Outcome::Running(Service::Login, false), Outcome::Running(Service::ScreenSaver, false), Outcome::Running(Service::Display, false)]
+        );
+    }
+
+    #[test]
+    fn a_missing_service_does_not_send_or_record_a_call() {
+        let mut state = State::default();
+        let mut sent = false;
+        assert!(!state.ask(1, Request::Read(Service::Login), |_| {
+            sent = true;
+            Ok(())
+        }));
+        assert!(!sent);
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn a_service_change_answers_only_its_pending_calls() {
+        let mut state = connected();
+        let login_read = state.begin(1, Request::Read(Service::Login)).unwrap();
+        let delay_sleep = state.begin(2, Request::DelaySleep).unwrap();
+        let saver_read = state.begin(3, Request::Read(Service::ScreenSaver)).unwrap();
+        let display_read = state.begin(4, Request::Read(Service::Display)).unwrap();
+
+        let stopped = change_owner(&mut state, BUS, LOGIND, "");
+        assert_eq!(stopped.first(), Some(&Outcome::Running(Service::Login, false)));
+        let mut answered = stopped[1..]
+            .iter()
+            .map(|outcome| match outcome {
+                Outcome::Answered(id, first, second) => (*id, *first, *second),
+                other => panic!("unexpected outcome: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        answered.sort_unstable();
+        assert_eq!(answered, [(1, UNKNOWN, UNKNOWN), (2, UNKNOWN, UNKNOWN)]);
+        assert_eq!(reply(&mut state, OWNER, &login_read, &HashMap::<&str, Value>::new()), []);
+        assert_eq!(refuse(&mut state, BUS, &delay_sleep), []);
+        assert_eq!(state.pending.len(), 2);
+
+        let restarted = change_owner(&mut state, BUS, MUTTER, STRANGER);
+        assert_eq!(
+            restarted,
+            [Outcome::Running(Service::Display, false), Outcome::Answered(4, UNKNOWN, UNKNOWN), Outcome::Running(Service::Display, true)]
+        );
+        assert_eq!(reply(&mut state, OWNER, &display_read, &Value::I32(1)), []);
+        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [saver_read.primary_header().serial_num()]);
+
+        let next_display = state.begin(5, Request::Read(Service::Display)).unwrap();
+        assert_eq!(next_display.header().destination().unwrap().to_string(), STRANGER);
+        assert_eq!(reply(&mut state, OWNER, &saver_read, &true), [Outcome::Answered(3, 1, UNKNOWN)]);
+        assert_eq!(reply(&mut state, STRANGER, &next_display, &Value::I32(2)), [Outcome::Answered(5, 2, UNKNOWN)]);
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn a_screen_saver_switch_answers_only_its_old_owner_calls() {
+        let mut state = connected();
+        let common = state.begin(1, Request::Read(Service::ScreenSaver)).unwrap();
+        assert_eq!(
+            change_owner(&mut state, BUS, GNOME_SAVER, STRANGER),
+            [
+                Outcome::Running(Service::ScreenSaver, false),
+                Outcome::Answered(1, UNKNOWN, UNKNOWN),
+                Outcome::Running(Service::ScreenSaver, true),
+            ]
+        );
+        assert_eq!(reply(&mut state, OWNER, &common, &true), []);
+        assert!(state.pending.is_empty());
+
+        let gnome = state.begin(2, Request::Read(Service::ScreenSaver)).unwrap();
+        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, ""), []);
+        assert_eq!(state.pending.keys().copied().collect::<Vec<_>>(), [gnome.primary_header().serial_num()]);
+        assert_eq!(change_owner(&mut state, BUS, COMMON_SAVER, OWNER), []);
+        assert_eq!(
+            change_owner(&mut state, BUS, GNOME_SAVER, ""),
+            [
+                Outcome::Running(Service::ScreenSaver, false),
+                Outcome::Answered(2, UNKNOWN, UNKNOWN),
+                Outcome::Running(Service::ScreenSaver, true),
+            ]
+        );
+        assert_eq!(reply(&mut state, STRANGER, &gnome, &true), []);
+        assert!(state.pending.is_empty());
     }
 }

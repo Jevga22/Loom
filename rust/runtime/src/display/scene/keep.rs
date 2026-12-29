@@ -88,33 +88,33 @@ pub(super) struct Mark {
     pub verb_first: u32,
     pub point_first: u32,
     pub mask_first: u32,
-    pub filters: usize,
-    pub matrices: usize,
-    pub glass_groups: usize,
-    pub glass: usize,
-    pub tabs: usize,
-    pub raised_switches: usize,
-    pub pixels: usize,
-    pub patterns: usize,
-    pub arts: usize,
-    pub letters: usize,
-    pub shaders: usize,
-    pub specks: usize,
-    pub missing: usize,
-    pub hscrolls: usize,
-    pub turn_origins: usize,
-    pub loops: usize,
-    pub fins: usize,
-    pub arcs: usize,
-    pub entering_media: usize,
-    pub unseen: usize,
-    pub moving_masks: usize,
-    pub sprite_notes: usize,
-    pub timer_events: usize,
-    pub waves_shown: usize,
-    pub scrubbers: usize,
-    pub icons: usize,
-    pub swaps: usize,
+    pub filters: u32,
+    pub matrices: u32,
+    pub glass_groups: u32,
+    pub glass: u32,
+    pub tabs: u32,
+    pub raised_switches: u32,
+    pub pixels: u32,
+    pub patterns: u32,
+    pub arts: u32,
+    pub letters: u32,
+    pub shaders: u32,
+    pub specks: u32,
+    pub missing: u32,
+    pub hscrolls: u32,
+    pub turn_origins: u32,
+    pub loops: u32,
+    pub fins: u32,
+    pub arcs: u32,
+    pub entering_media: u32,
+    pub unseen: u32,
+    pub moving_masks: u32,
+    pub sprite_notes: u32,
+    pub timer_events: u32,
+    pub waves_shown: u32,
+    pub scrubbers: u32,
+    pub icons: u32,
+    pub swaps: u32,
     pub restless: usize,
     pub naps: [u32; 2],
     pub guarded: bool,
@@ -161,6 +161,12 @@ fn shift_op(op: &mut Op, dx: f64, dy: f64) {
     frame.y += dy;
 }
 
+#[inline(always)]
+fn mark_len(length: usize) -> u32 {
+    debug_assert!(length <= u32::MAX as usize);
+    length as u32
+}
+
 impl Scene {
     pub(super) fn snapshot_mark(&self, movers: &Movers) -> Mark {
         let (verb_first, point_first) = self.traces.lens();
@@ -175,33 +181,33 @@ impl Scene {
             verb_first,
             point_first,
             mask_first: self.masks.len() as u32,
-            filters: self.filters.len(),
-            matrices: self.matrices.len(),
-            glass_groups: self.glass_groups.len(),
-            glass: self.glass.len(),
-            tabs: self.tabs.len(),
-            raised_switches: self.raised_switches.len(),
-            pixels: self.pixels.len(),
-            patterns: self.patterns.len(),
-            arts: self.arts.len(),
-            letters: self.letters.len(),
-            shaders: self.shaders.len(),
-            specks: self.specks.len(),
-            missing: self.missing.len(),
-            hscrolls: self.hscrolls.len(),
-            turn_origins: self.turn_origins.len(),
-            loops: self.loops.len(),
-            fins: self.fins.len(),
-            arcs: self.arcs.len(),
-            entering_media: self.entering_media.len(),
-            unseen: self.exits.unseen.len(),
-            moving_masks: self.moving_masks.len(),
-            sprite_notes: self.sprite_notes.len(),
-            timer_events: self.timer_events.len(),
-            waves_shown: self.waves_shown.len(),
-            scrubbers: self.scrubbers.len(),
-            icons: self.icons.len(),
-            swaps: self.swaps.table.len(),
+            filters: mark_len(self.filters.len()),
+            matrices: mark_len(self.matrices.len()),
+            glass_groups: mark_len(self.glass_groups.len()),
+            glass: mark_len(self.glass.len()),
+            tabs: mark_len(self.tabs.len()),
+            raised_switches: mark_len(self.raised_switches.len()),
+            pixels: mark_len(self.pixels.len()),
+            patterns: mark_len(self.patterns.len()),
+            arts: mark_len(self.arts.len()),
+            letters: mark_len(self.letters.len()),
+            shaders: mark_len(self.shaders.len()),
+            specks: mark_len(self.specks.len()),
+            missing: mark_len(self.missing.len()),
+            hscrolls: mark_len(self.hscrolls.len()),
+            turn_origins: mark_len(self.turn_origins.len()),
+            loops: mark_len(self.loops.len()),
+            fins: mark_len(self.fins.len()),
+            arcs: mark_len(self.arcs.len()),
+            entering_media: mark_len(self.entering_media.len()),
+            unseen: mark_len(self.exits.unseen.len()),
+            moving_masks: mark_len(self.moving_masks.len()),
+            sprite_notes: mark_len(self.sprite_notes.len()),
+            timer_events: mark_len(self.timer_events.len()),
+            waves_shown: mark_len(self.waves_shown.len()),
+            scrubbers: mark_len(self.scrubbers.len()),
+            icons: mark_len(self.icons.len()),
+            swaps: mark_len(self.swaps.table.len()),
             restless: movers.restless,
             naps: movers.naps.count(),
             guarded: self.guarded,
@@ -236,31 +242,31 @@ impl Scene {
             return None;
         }
         let clean = self.wake == mark.wake
-            && self.fins.len() == mark.fins
-            && self.arcs.len() == mark.arcs
-            && self.filters.len() == mark.filters
-            && self.matrices.len() == mark.matrices
-            && self.glass_groups.len() == mark.glass_groups
-            && self.glass.len() == mark.glass
-            && self.tabs.len() == mark.tabs
-            && self.raised_switches.len() == mark.raised_switches
-            && self.pixels.len() == mark.pixels
-            && self.patterns.len() == mark.patterns
-            && self.arts.len() == mark.arts
-            && self.letters.len() == mark.letters
-            && self.shaders.len() == mark.shaders
-            && self.specks.len() == mark.specks
-            && self.missing.len() == mark.missing
-            && self.hscrolls.len() == mark.hscrolls
-            && self.entering_media.len() == mark.entering_media
-            && self.exits.unseen.len() == mark.unseen
-            && self.moving_masks.len() == mark.moving_masks
-            && self.sprite_notes.len() == mark.sprite_notes
-            && self.timer_events.len() == mark.timer_events
-            && self.waves_shown.len() == mark.waves_shown
-            && self.scrubbers.len() == mark.scrubbers
-            && self.icons.len() == mark.icons
-            && self.swaps.table[mark.swaps..].iter().all(|swap| swap.motion.is_none() && !swap.live)
+            && mark_len(self.fins.len()) == mark.fins
+            && mark_len(self.arcs.len()) == mark.arcs
+            && mark_len(self.filters.len()) == mark.filters
+            && mark_len(self.matrices.len()) == mark.matrices
+            && mark_len(self.glass_groups.len()) == mark.glass_groups
+            && mark_len(self.glass.len()) == mark.glass
+            && mark_len(self.tabs.len()) == mark.tabs
+            && mark_len(self.raised_switches.len()) == mark.raised_switches
+            && mark_len(self.pixels.len()) == mark.pixels
+            && mark_len(self.patterns.len()) == mark.patterns
+            && mark_len(self.arts.len()) == mark.arts
+            && mark_len(self.letters.len()) == mark.letters
+            && mark_len(self.shaders.len()) == mark.shaders
+            && mark_len(self.specks.len()) == mark.specks
+            && mark_len(self.missing.len()) == mark.missing
+            && mark_len(self.hscrolls.len()) == mark.hscrolls
+            && mark_len(self.entering_media.len()) == mark.entering_media
+            && mark_len(self.exits.unseen.len()) == mark.unseen
+            && mark_len(self.moving_masks.len()) == mark.moving_masks
+            && mark_len(self.sprite_notes.len()) == mark.sprite_notes
+            && mark_len(self.timer_events.len()) == mark.timer_events
+            && mark_len(self.waves_shown.len()) == mark.waves_shown
+            && mark_len(self.scrubbers.len()) == mark.scrubbers
+            && mark_len(self.icons.len()) == mark.icons
+            && self.swaps.table[mark.swaps as usize..].iter().all(|swap| swap.motion.is_none() && !swap.live)
             && self.guarded == mark.guarded
             && self.focused_field_seen == mark.focused_field_seen
             && self.is_pure_from(mark.cmd_first as usize);
@@ -288,11 +294,11 @@ impl Scene {
             point_end,
             mask_first: mark.mask_first,
             mask_end: self.masks.len() as u32,
-            loop_first: mark.loops as u32,
+            loop_first: mark.loops,
             loop_end: self.loops.len() as u32,
-            turn_first: mark.turn_origins as u32,
+            turn_first: mark.turn_origins,
             turn_end: self.turn_origins.len() as u32,
-            swap_first: mark.swaps as u32,
+            swap_first: mark.swaps,
             swap_end: self.swaps.table.len() as u32,
             nap_first: mark.naps,
             nap_end: movers.naps.count(),

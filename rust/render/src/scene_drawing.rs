@@ -6,6 +6,8 @@ use loom_runtime::display::{
 };
 use loom_runtime::layout::tree::{Kind, bit};
 
+#[path = "scene_chart.rs"]
+mod scene_chart;
 #[path = "scene_controls.rs"]
 mod scene_controls;
 
@@ -277,16 +279,14 @@ impl SceneDrawing {
                         kind: Kind::Segments,
                         frame,
                     } = scene.commands[end].step
-                    && let Some((titles, _)) = resources
-                        .layout()
-                        .and_then(|layout| layout.segment_titles(item.element))
+                    && let Some(page) = resources.layout()
+                    && let Some((titles, _)) = page.segment_titles(item.element)
                     && crate::scene_lens::has_segment_size(titles)
-                    && let Some(bytes) = crate::scene_lens::segment_program(
+                    && let Some((bytes, slots)) = crate::scene_lens::segment_program_with_slots(
                         titles,
                         frame,
                         viewport,
-                        scale,
-                        1.,
+                        (scale, 1.),
                         style.dark,
                         active,
                         |text, font, point, light, read| {
@@ -303,6 +303,7 @@ impl SceneDrawing {
                         panel: Quad::default(),
                     });
                     drawing.commands.push(Command::Glass(index));
+                    scene.show_glass_segments(page.identity(item.element), slots);
                     skip_glass_until = end + 1;
                     continue;
                 }
@@ -1697,6 +1698,15 @@ impl SceneDrawing {
                     let first = commands.next();
                     following.extend(commands.map(|command| (at, command)));
                     first.unwrap_or_else(|| drawing.quad(Quad::default()))
+                }
+                Step::Control { kind: Kind::Chart, .. } => {
+                    if resources.previous_chart(item.instance).is_some() {
+                        return Err(Error::Effect);
+                    }
+                    drawing.chart(
+                        resources.step_fills(item.instance).ok_or(Error::Resource)?,
+                        at, scene.commands.len(), &mut following,
+                    )?
                 }
                 Step::Control {
                     kind: Kind::Media,

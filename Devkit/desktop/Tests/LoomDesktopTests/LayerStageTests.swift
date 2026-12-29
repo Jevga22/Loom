@@ -862,6 +862,18 @@ final class LayerStageTests: LayerWindowTestCase {
         XCTAssertEqual(try colors([(60, 25), (60, 60), (200, 100)]), ["red", "blue", "green"])
     }
 
+    func testAPointerRestingOverARustPageAsksForNoFurtherFrame() throws {
+        hold(RustHostedPage.isOn, true) { RustHostedPage.isOn = $0 }
+        let source = ##"Rect().fill("#00ff00").onHover { }.fillWidth().fillHeight()"##
+        let view = try page(source) { _ in nil }
+        try show(view)
+        let screen = try XCTUnwrap(view.surface as? Screen)
+        screen.hover(CGPoint(x: 100, y: 100))
+        draw()
+        XCTAssertTrue(screen.drawsRustPage)
+        XCTAssertFalse(screen.awaitsFrame)
+    }
+
     func testAMirroredRevealClipsAViewAndItsDocument() throws {
         let frames = LoomKeyframes(values: ["maskWidth": [40, 200], "maskHeight": [40, 160], "maskRadius": [20, 0]], duration: 1, repeatCount: 0, autoreverse: false, delay: 0, timing: .named("linear"))
         let points = [(190, 130), (210, 130), (181, 111), (150, 130), (145, 85), (105, 55)]

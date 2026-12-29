@@ -319,6 +319,7 @@ pub trait TextHost {
     fn symbols(&self) -> Option<crate::host::DrawsSymbol> {
         None
     }
+    fn set_text_styles(&mut self, _: Option<&crate::host::TextStyles>) {}
     fn field_prompt(&mut self, _item: TextItem<'_>, _width: f64, _: &Session<'_>, _: &[EvaluatedProperty]) -> Option<TextAnswer> {
         None
     }
@@ -345,6 +346,12 @@ pub struct ImageItem<'a> {
     pub instance: u32,
 }
 
+#[derive(Default)]
+pub(crate) struct LetterLayout {
+    pub measured: Option<(u64, u64, Frame)>,
+    pub text: Option<std::sync::Arc<ShownText>>,
+}
+
 pub struct PageLayout {
     pub layout: Box<Layout>,
     drafts: Vec<Draft>,
@@ -352,6 +359,7 @@ pub struct PageLayout {
     given_drafts: Vec<InstanceId>,
     pub row_generation: u64,
     pub row_keep: Option<f64>,
+    pub(crate) draws_below: f64,
     pub(crate) spoken_row: String,
     pub(crate) keeps_rows: bool,
     pub reduces_transparency: bool,
@@ -394,10 +402,12 @@ pub struct PageLayout {
     pub(crate) raised: usize,
     blend_paths: Option<std::sync::Arc<[crate::document::BlendPath]>>,
     pub(crate) lists_children: bool,
+    pub(crate) reuses_rows: bool,
     pub(crate) reaches: Vec<Reach>,
     pub(crate) turn: u64,
     pub(crate) scene_turn: u64,
     pub(crate) effects: EffectTable,
+    pub(crate) letter_text: Map<u32, LetterLayout>,
     pub(crate) chart_widths: [f64; 8],
     pub(crate) segment_widths: Map<u32, Vec<f64>>,
     pub wave_seed: Option<i64>,
@@ -555,6 +565,7 @@ impl Default for PageLayout {
             given_drafts: Vec::new(),
             row_generation: 0,
             row_keep: None,
+            draws_below: 0.,
             spoken_row: String::new(),
             keeps_rows: false,
             reduces_transparency: false,
@@ -597,8 +608,10 @@ impl Default for PageLayout {
             raised: 0,
             blend_paths: None,
             lists_children: true,
+            reuses_rows: true,
             reaches: Vec::new(),
             effects: EffectTable::default(),
+            letter_text: Map::default(),
             chart_widths: [0.; 8],
             segment_widths: Map::default(),
             wave_seed: None,
@@ -1193,7 +1206,10 @@ impl PageLayout {
         let spans = content_into(session.values(), kind, props, text)?;
         if (is_field(kind) || kind == Kind::TextField) && !self.drafts.is_empty() {
             let field = DraftField::of(session.values(), instance.identity, props);
-            if let Some(draft) = self.drafts.iter().find(|draft| draft.field == field) {
+            if let Some(draft) = self.drafts.iter().find(|draft| draft.field == field)
+                && (kind != Kind::SearchField || !props.iter().any(|p| p.key == BINDING && p.binding.is_some())
+                    || crate::controls::search::query(&draft.text) == text)
+            {
                 text.clone_from(&draft.text);
             }
         }
@@ -1385,6 +1401,13 @@ impl PageLayout {
 
     pub(super) fn host_rows(&self, list: u32) -> Option<&HostRows> {
         self.host_rows.iter().find(|rows| rows.node == self.node(list))
+    }
+
+    pub(crate) fn set_spoken_row(&mut self, name: &str) -> bool {
+        if self.spoken_row == name { return false; }
+        name.clone_into(&mut self.spoken_row);
+        self.rested = None;
+        true
     }
 
     pub(crate) fn set_host_rows(&mut self, rows: Vec<HostRows>) -> bool {
@@ -2122,6 +2145,7 @@ impl PageLayout {
                 }
             }
             if has_effects {
+                self.letter_text.remove(&e);
                 self.effects.remove(&e);
                 self.text_paths.update(e, None);
             }
@@ -2488,6 +2512,11 @@ impl PageLayout {
             {
                 self.follow_clock(e, effects.time_offset);
                 self.movers.is_timed |= effects.timing().is_some();
+                if effects.has_letter_body() {
+                    self.letter_text.insert(e, LetterLayout::default());
+                } else if !self.letter_text.is_empty() {
+                    self.letter_text.remove(&e);
+                }
                 self.effects.insert(e, effects);
                 true
             }
@@ -2495,6 +2524,7 @@ impl PageLayout {
             None if self.effects.is_empty() => false,
             None => {
                 self.follow_clock(e, 0.0);
+                self.letter_text.remove(&e);
                 self.effects.remove(&e).is_some()
             }
         };

@@ -67,6 +67,7 @@ pub enum KeyResult {
     Clear,
     Activate,
     Adjust(i32),
+    Select(bool),
 }
 
 pub fn focused_key(key: &str, control: Control) -> KeyResult {
@@ -104,6 +105,9 @@ pub fn focused_key(key: &str, control: Control) -> KeyResult {
             } else {
                 KeyResult::Adjust(if key == "up" { 1 } else { -1 })
             }
+        }
+        "left" | "right" if control.kind == Kind::Segments => {
+            if control.busy || control.disabled { KeyResult::Consume } else { KeyResult::Select(key == "right") }
         }
         "left" | "right" if control.busy => KeyResult::Consume,
         _ => KeyResult::Pass,

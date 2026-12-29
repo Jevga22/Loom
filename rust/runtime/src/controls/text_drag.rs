@@ -38,11 +38,11 @@ pub struct TextDrag {
     scrolls_at: Option<f64>,
 }
 
-fn flattened(text: &str) -> Cow<'_, str> {
-    if !text.contains('\n') {
+pub fn flattened(text: &str) -> Cow<'_, str> {
+    if !text.contains(['\n', '\r']) {
         return Cow::Borrowed(text);
     }
-    Cow::Owned(text.replace("\r\n", " ").replace('\n', " "))
+    Cow::Owned(text.replace("\r\n", " ").replace(['\n', '\r'], " "))
 }
 
 fn label(text: &str) -> String {

@@ -231,6 +231,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     private var boundFieldTexts: [ObjectIdentifier: String] = [:]
     private(set) var pressed: Element?
     public internal(set) var focused: Element?
+    var focusHandle: Value? { if let focused { rustPage?.keyIdentity(focused) } else { .null } }
     var focusAnnouncer: (LoomAccessibilityElement) -> Void = { NSAccessibility.post(element: $0, notification: .focusedUIElementChanged) }
     let focusRing: CALayer = {
         let l = CALayer()
@@ -250,11 +251,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         return layer.convert(convert(point, from: nil), from: content)
     }
-    private var knobGrab: CGPoint?, sliderPending: (id: ObjectIdentifier, fraction: Double)?, colorPickerTracking: Element?
+    private var knobGrab: CGPoint?, sliderPending: (id: ObjectIdentifier, fraction: Double)?
     var editedKeyFields: [LoomLayer] = []
     weak var keyEntryTracking: KeyEntryLayer?, tokenFieldTracking: LoomTokenizedView?, searchFieldTracking: LoomSearchField?
     var tokenFieldControls = 0, searchFieldControls = 0
-    private var stepSliderTracking: Element?
     private weak var hoveredSegments: SegmentsLayer?
     private(set) weak var hovered: Element?
     var dropSession: LoomDropSession?, dropRegistered = false
@@ -895,7 +895,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         super.init(frame: frame)
         LoomAccessibilityDisplay.adopt(initialRuntime)
         adoptHostOptions(document.meta)
-        registerLayoutDirection()
+        registerLiveView()
         refreshTooltipDocument()
         renderer.hostView = self
         renderer.onMediaPlaybackEvent = { [weak self] element, event in self?.mediaPlaybackEvent(element, event) }
@@ -1323,10 +1323,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         var result = flushRuntime()
         runtime.deferLazyForRust = wasDeferringLazy
         if !result.isEmpty { placedForInput = nil }
-        if let e = colorPickerTracking ?? stepSliderTracking, e.style.disabled || (runtime.hasBusy && e.isInBusySubtree) {
-            (e.renderObject as? ColorPickerLayer)?.cancelTracking()
-            (e.renderObject as? StepSliderLayer)?.cancelTracking()
-        }
         if let revealLists, reorderAnimation != nil || revealLists.differ(in: runtime) { recheckPendingMinimalReveal() }
         if var held = heldUpdate { heldUpdate = nil; held.merge(result); result = held }
         if runtime.mergeLazyRowRemovals(into: &result.removed) { result.needsLayout = true }
@@ -2884,7 +2880,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             updateNow()
         }
         let p = convert(event.locationInWindow, from: nil)
-        if colorPickerMouseDown(p) || editorMouseDown(event, p) { return }
+        if editorMouseDown(event, p) { return }
         if rustPage?.hasJumps == true, let scroll = layerScrollTarget(at: p) { catchNavigation(scroll) }
         if !pageInput, let onHostPrimaryPointer, onHostPrimaryPointer(event, p) { return }
         pressHostedSubview(at: p)
@@ -2967,10 +2963,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             slide(e, local)
             return
         }
-        if e.kind == .stepSlider, let l: StepSliderLayer = pressLayer(e) {
-            if l.press(at: l.convert(p, from: content)) { stepSliderTracking = e }
-            return
-        }
         pressed = e
         windowPointerPress = WindowPointerPress(window: window, press: LoomPointerPress(on: e, from: event.locationInWindow, checksWindowHit: checksWindowPointer(e)))
         setPressed(e, true)
@@ -3026,10 +3018,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if keyEntryTracking == nil, textSelection.anchorElement == nil, pagePointer(6, event: event, extra: [.double(pressSlop * renderer.interfaceScale)]) != nil { return }
         prepareInput()
         if keyEntryMouseDragged(event) { return }
-        if let e = colorPickerTracking {
-            if let l = e.renderObject as? ColorPickerLayer, let hex = l.drag(to: l.convert(convert(event.locationInWindow, from: nil), from: content)) { nativeChanged(e, .string(hex)) }
-            return
-        }
         if !pageInput, let onHostPrimaryPointer, onHostPrimaryPointer(event, convert(event.locationInWindow, from: nil)) { return }
         if let hostedSubviewPress, hostedSubviewPress.isTracking {
             hostedSubviewPress.move(to: convert(event.locationInWindow, from: nil), in: self)
@@ -3058,10 +3046,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         if let e = dragging, let l = e.renderObject as? CALayer {
             slide(e, sliderPoint(event.locationInWindow, in: l))
-            return
-        }
-        if let e = stepSliderTracking {
-            if let l = e.renderObject as? StepSliderLayer { l.drag(to: l.convert(p, from: content)) }
             return
         }
         if dragToggle(to: p) { return }
@@ -3097,11 +3081,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         if edited { return }
         prepareInput()
-        if let e = colorPickerTracking {
-            colorPickerTracking = nil
-            if let l = e.renderObject as? ColorPickerLayer, let hex = l.release() { nativeChanged(e, .string(hex)) }
-            return
-        }
         if !pageInput, let onHostPrimaryPointer, onHostPrimaryPointer(event, convert(event.locationInWindow, from: nil)) { return }
         defer { if gestures.pinchMonitor != nil { endPinchRouting() } }
         hostedSubviewPress?.end(in: self)
@@ -3111,14 +3090,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         pressEnd(at: p)
         if layerScroll?.scrollerMouseUp(at: p) == true { return }
         endGlassPress(animated: true)
-        if let e = stepSliderTracking {
-            stepSliderTracking = nil
-            (e.renderObject as? StepSliderLayer)?.release { [weak self, weak e] index in
-                guard let self, let e, e.renderObject is StepSliderLayer else { return }
-                self.nativeChanged(e, .int(index))
-            }
-            return
-        }
         let heldSlider = dragging, heldLayer = sliderScrubLayer, grabbed = knobGrab != nil
         (knobGrab, dragging, sliderTrack, sliderScrubLayer) = (nil, nil, nil, nil)
         switch scrubState.finish(element: heldSlider, isBusy: isBusy, isAttached: isAttached, sameRow: { self.lazyRowKey(above: $0) == $1 }) {
@@ -3333,6 +3304,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     public func routeGameKey(_ event: NSEvent, down: Bool) {
+        guard !down || LoomDocumentModal.allowsKeys(self) else { return }
         if down, event.keyCode == 53 { releasePointerLock() }
         if plugins.contains(where: { down ? $0.keyDown(self, event: event) : $0.keyUp(self, event: event) }) { return }
         let name = LoomPlugins.keyName(event)
@@ -3353,13 +3325,13 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         if event.keyCode == 53 { releasePointerLock() }
         if plugins.contains(where: { $0.keyDown(self, event: event) }) { return }
+        if rustDeferredLayout, focused != nil || event.keyCode == 48 { updateIfPending(); _ = rustPage?.tabRing() }
         let name = LoomView.keyName(event)
-        if routesKeys, let routed = name ?? (routesShortcutKeys ? LoomView.shortcutKeyName(event) : nil), !focusTakesKey(routed),
+        if let name, focusTakesKey(name) { rustPage?.focusKey(name, repeats: event.isARepeat); return }
+        if routesKeys, let routed = name ?? (routesShortcutKeys ? LoomView.shortcutKeyName(event) : nil),
            handleTaking("key", [.string(routed), LoomView.keyModifiers(event.eventModifiers), .bool(event.isARepeat)], directInput: (routesShortcutKeys || routed == "return" || routed == "space") && !event.isARepeat) { return }
-        if rustDeferredLayout, focused != nil || event.keyCode == 48 { updateIfPending(); _ = rustPage?.tabRing(refresh: true) }
         if focused == nil, layerScrollMotion.keyDown(event) { return }
         if event.keyCode == 48 { return moveFocus(forward: !event.modifierFlags.contains(.shift)) }
-        if let name, focusTakesKey(name) { rustPage?.focusKey(name, repeats: event.isARepeat); return }
         if name == "escape" { focus(nil) } else { super.keyDown(with: event) }
     }
 
@@ -4093,7 +4065,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     private var elementsInUse: [Element] {
-        [focusedInputElement, focused, pressed, dragging, stepSliderTracking, colorPickerTracking, reorder?.row, revealSession?.element,
+        [focusedInputElement, focused, pressed, dragging, reorder?.row, revealSession?.element,
          activeTextSearches > 0 && textSelection.hasSelection ? textSelection.element : nil].compactMap { $0 }
     }
 
@@ -4208,18 +4180,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     private func hitsColorPicker(_ p: CGPoint) -> Bool {
-        rustDeferredLayout ? rustPage?.fieldID(.colorPicker, at: p) != nil : colorPicker(at: p) != nil
-    }
-    private func colorPicker(at p: CGPoint) -> ColorPickerLayer? {
-        (renderer.colorPickersCount > 0 || rests(.colorPicker)) ? uncoveredControl(.colorPicker, at: p).flatMap(pressLayer) : nil
-    }
-
-    private func colorPickerMouseDown(_ p: CGPoint) -> Bool {
-        guard let l = colorPicker(at: p), let e = l.owner else { return false }
-        if e.style.disabled || isBusy(e) { l.cancelTracking(); return true }
-        colorPickerTracking = e
-        nativeChanged(e, .string(l.press(at: l.convert(p, from: content))))
-        return true
+        rustDeferredLayout && rustPage?.fieldID(.colorPicker, at: p) != nil
     }
 
     private func takeFocus(at point: CGPoint) {

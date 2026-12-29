@@ -234,10 +234,6 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
     private(set) var sprites: [ObjectIdentifier: Element] = [:]
     private var fieldLayers: [ObjectIdentifier: FieldLayer] = [:]
     var inputsChanged = false
-    func firstInput() -> Element? {
-        guard !fieldLayers.isEmpty, var field = answer([.string("firstEditor")]) else { return nil }
-        return field.integer(8).flatMap(fieldOwner)
-    }
     func inputLayer(_ e: Element) -> FieldLayer? { fieldLayers[ObjectIdentifier(e)] }
     func hostedInput(for e: Element) -> Element? {
         guard NodeKind.pageEditors.contains(e.kind), !fieldLayers.isEmpty else { return nil }
@@ -2117,44 +2113,40 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
         guard let target, let id = identity ?? lentIdentity(target) else { tabTarget = nil; return }
         (tabTarget, tabIdentity) = (target, .int(Int(truncatingIfNeeded: id)))
     }
-    func tabRing(refresh: Bool = false) -> (frame: CGRect, radius: CGFloat)? {
-        guard let row = tabTarget, let id = tabIdentity.asInt else { return nil }
+    func tabRing() -> (frame: CGRect, radius: CGFloat)? {
+        guard tabTarget != nil else { return nil }
         let offset = liveSlide()
         guard var r = observe([.string("tabRing"), tabIdentity, offset.scroll, .double(offset.distance)]), let index = r.count() else { return nil }
-        guard index != UInt32.max, !refresh || inputTarget(node: Int(row.node), index: index, identity: UInt64(truncatingIfNeeded: id), keeping: row) === row else { view.focus(nil); return nil }
+        guard index != UInt32.max else { view.focus(nil); return nil }
         guard let frame = r.rect(), let radius = r.double() else { return nil }
         return (frame, CGFloat(radius))
     }
+    func keyIdentity(_ e: Element) -> Value? { e === tabTarget ? tabIdentity : mountKey(e).map { .int(Int(truncatingIfNeeded: $0)) } }
     func focusKey(_ name: String, repeats: Bool) {
-        guard let target = view.focused, let session = view.runtime.pageSession, session.handle === page,
-              let id = target === tabTarget ? tabIdentity.asInt : mountKey(target).map({ Int(truncatingIfNeeded: $0) }),
-              session.accept([.string("focusKey"), .int(id), .string(name), .bool(repeats)]) != nil else { return }
+        guard let id = view.focusHandle, let session = view.runtime.pageSession, session.handle === page,
+              session.accept([.string("focusKey"), id, .string(name), .bool(repeats)]) != nil else { return }
         if name == "escape" { view.focus(nil) }
         view.updateNow()
     }
-    private func focusAddress(_ e: Element) -> Value? { e === tabTarget ? tabIdentity : address(e).map(Value.list) }
     func stepIndex(_ e: Element, by delta: Int) -> Int? {
-        guard let target = focusAddress(e), var reply = answer([.string("stepIndex"), target, .int(delta)], allowsPending: true) else { return nil }
+        guard let target = keyIdentity(e) ?? address(e).map(Value.list), var reply = answer([.string("stepIndex"), target, .int(delta)], allowsPending: true) else { return nil }
         return reply.count()
     }
-    private func fieldOwner(_ identity: UInt64) -> Element? {
+    func fieldOwner(_ identity: UInt64) -> Element? {
         (drawn[identity << 8 | UInt64(LoomMacResource.control.rawValue)]?.layer as? FieldLayer)?.owner
     }
-    func nextFocus(forward: Bool, from matches: (Element) -> Bool) -> Element? {
-        guard let key = drawn.first(where: { ($0.value.layer as? FieldLayer)?.owner.map(matches) == true })?.key else { return nil }
-        return view.nextTab(forward, .int(Int(truncatingIfNeeded: key >> 8))).flatMap { fieldOwner($0.id) ?? inputTarget(node: $0.node, index: $0.index, identity: $0.id, keeping: nil) }
+    func fieldIdentity(matching matches: (Element) -> Bool) -> UInt64? {
+        drawn.first { ($0.value.layer as? FieldLayer)?.owner.map(matches) == true }.map { $0.key >> 8 }
     }
     func tab(forward: Bool) {
         flushPendingSync()
         settleSlide()
-        let from = view.focused.flatMap(focusAddress)
-        guard view.focused == nil || from != nil, var next = view.nextTab(forward, from ?? .null),
-              let row = fieldOwner(next.id) ?? inputTarget(node: next.node, index: next.index, identity: next.id, keeping: nil) else { return }
+        guard let from = view.focusHandle, var next = view.nextTab(.bool(forward), from) else { return }
         while !next.scrolls.isAtEnd {
             guard let id = next.scrolls.count(), let delta = next.scrolls.double(), let scroll = places.first(where: { $0.instance == id })?.element else { return }
             if scroll.kind == .hscroll { view.scroll(scroll, byX: delta) } else { view.scroll(scroll, by: delta) }
         }
-        view.applyFocus(row, identity: next.id)
+        view.applyFocus(next.element, identity: next.id)
         settleSlide()
     }
     private func segmentInfo(_ e: Element) -> (frame: CGRect, slots: [CGRect])? {

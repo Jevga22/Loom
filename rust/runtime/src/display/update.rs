@@ -40,6 +40,7 @@ pub(crate) struct Scrolled {
 #[derive(Default)]
 pub(crate) struct Updates {
     pub now: Option<Update>,
+    pub suppress_rows: bool,
     next: Option<Update>,
     pub left: Map<u32, Frame>,
     shifts: Map<u32, Shift>,
@@ -105,6 +106,23 @@ impl Updates {
 
     pub fn is_quiet(&self) -> bool {
         self.now.is_none() && self.left.is_empty() && self.shifts.is_empty() && self.slides.is_empty()
+    }
+
+    pub(super) fn cancel_parent_slide(&mut self, tree: &Tree, mut e: u32) {
+        if self.slides.is_empty() && self.shifts.is_empty() {
+            return;
+        }
+        while e != NIL {
+            let node = tree.n(e);
+            if matches!(node.kind, Kind::Scroll | Kind::HScroll) {
+                if let Some(shift) = self.shifts.get_mut(&e) {
+                    shift.slid = [0.; 2];
+                }
+                self.slides.remove(&e);
+                break;
+            }
+            e = node.parent;
+        }
     }
 
     pub fn slide(&self, e: u32) -> [f64; 2] {
@@ -255,6 +273,22 @@ impl PageLayout {
         self.layout.left_places = follows.then(Vec::new);
     }
 
+    fn holds_row_motion(&self, e: u32) -> bool {
+        if self.effects.get(&e).and_then(|fx| fx.motions.as_ref()).is_some_and(|m| m.duration > 0.) {
+            return false;
+        }
+        let tree = &self.layout.tree;
+        let mut at = tree.n(e).parent;
+        if at != NIL && tree.anchors_bottom(at) && tree.children(e).iter().any(|&child| tree.is_lazy(child)) {
+            return true;
+        }
+        while at != NIL {
+            if tree.is_lazy(at) { return true; }
+            at = tree.n(at).parent;
+        }
+        false
+    }
+
     pub(crate) fn announce_update(&mut self, session: &Session<'_>) {
         self.movers.updates.announced = session.revision();
         self.movers.updates.records = false;
@@ -277,7 +311,10 @@ impl PageLayout {
         if update.is_none() && self.movers.updates.shifts.is_empty() { return; }
         for (e, old) in places {
             let node = self.layout.tree.n(e);
-            if !self.layout.tree.is_live(e) || node.kind.transparent() || !self.was_shown(e) || !faded.is_empty() && self.is_part_of(e, &faded) {
+            if !self.layout.tree.is_live(e) || node.kind.transparent() || !self.was_shown(e)
+                || !faded.is_empty() && self.is_part_of(e, &faded)
+                || self.movers.updates.suppress_rows && asked.is_none() && self.holds_row_motion(e)
+            {
                 continue;
             }
             let layer = self.layer(e, old);

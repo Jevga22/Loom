@@ -3,6 +3,10 @@ import LoomBridge
 import LoomCore
 
 extension LoomBridgeObject {
+    package func focusTakes(_ name: String, from target: Value = .null) -> Bool? {
+        guard var reply = observe([.string("focusRoute"), target, .string(name)]), let takes = reply.byte(), reply.isAtEnd else { return nil }
+        return takes == 1
+    }
     func pageRect(_ id: String, _ skipHidden: Bool, _ layoutOnly: Bool, slide: (Value, Double) = (.null, 0)) -> CGRect? {
         readFrame(layoutOnly ? [.string("frame"), .string(id)] : [.string("rect"), .string(id), .bool(skipHidden), slide.0, .double(slide.1)])
     }

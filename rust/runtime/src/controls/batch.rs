@@ -989,6 +989,9 @@ impl Controls {
                         && let t = scene.targets[hit.instance as usize]
                         && t.takes_press()
                     {
+                        if clicks > 1 && t.table_row_activation && !t.keeps_press() {
+                            continue;
+                        }
                         let state = PointerPress::new(t.control, point, t.checks_window);
                         if t.is_picker {
                             if t.picks_color() {
@@ -1871,25 +1874,15 @@ impl Controls {
                     let focused = self.focus.and_then(|at| Some((at, *scene.targets.get(at as usize)?)));
                     match focused {
                         None => self.scroll_by_key(scene, key),
-                        Some((instance, t))
-                            if t.control.kind == Kind::Segments
-                                && matches!(key, "left" | "right") =>
-                        {
-                            if !t.control.disabled
-                                && !t.control.busy
-                                && let Some(choice) = ChoiceInput::find(scene.choices, instance)
-                                && let Some(index) = choice.neighbour(key == "right")
-                            {
-                                self.changes.push(Change::TouchTitles {
-                                    instance,
-                                    touch: Touch::Reveal(index),
-                                });
-                                self.changes.push(Change::Pick { instance, index });
-                            } else {
-                                self.changes.push(Change::Consumed);
-                            }
-                        }
                         Some((instance, t)) => match focused_key(key, t.control) {
+                            KeyResult::Select(right) => {
+                                if let Some(index) = ChoiceInput::find(scene.choices, instance).and_then(|choice| choice.neighbour(right)) {
+                                    self.changes.push(Change::TouchTitles { instance, touch: Touch::Reveal(index) });
+                                    self.changes.push(Change::Pick { instance, index });
+                                } else {
+                                    self.changes.push(Change::Consumed);
+                                }
+                            }
                             KeyResult::Pass if t.control.kind == Kind::Field => (),
                             KeyResult::Pass => self.scroll_by_key(scene, key),
                             KeyResult::Clear => self.set_focus(None),
@@ -2429,6 +2422,10 @@ impl Controls {
         .is_some_and(|h| !within(h.instance))
     }
 
+    pub(crate) fn wheel_axis(&self) -> Option<super::wheel::Axis> {
+        self.wheel_router.axis
+    }
+
     pub(crate) fn wheel_handler(&mut self, scene: &Scene<'_>, point: Point) -> Option<u32> {
         if scene
             .targets
@@ -2801,7 +2798,7 @@ impl Controls {
                 self.changes.push(Change::Consumed);
             }
         }
-        if moved.is_some() && self.wheel_owner.is_some() && left == 0. && self.changes.len() == before {
+        if self.wheel_owner.is_some() && left == 0. && self.changes.len() == before {
             self.changes.push(Change::Consumed);
         }
         if pulls {

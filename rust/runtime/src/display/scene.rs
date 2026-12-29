@@ -237,6 +237,7 @@ pub struct Scene {
     flat_matrices: Vec<Affine>,
     sprite_notes: Vec<sprite::Note>,
     sprites: Map<InstanceId,sprite::Track>,
+    pub sprite_images: Map<u32, (Arc<str>, Frame)>,
     simulations: Arc<std::sync::Mutex<physics::Simulations>>,
     game: game_art::GameQueries,
     game_pictures: game_art::pictures::Pictures,
@@ -328,6 +329,9 @@ pub struct Scene {
     renumbered: bool,
     keeps: bool,
     records: bool,
+    changing_width: bool,
+    pub resting_rows: usize,
+    pub replayed_rows: usize,
     pictures: usize,
     theme_gen: u64,
     turn: u64,
@@ -760,6 +764,7 @@ impl Scene {
         self.timer_events.clear();
         self.swaps.clear();
         self.sprite_notes.clear();
+        self.sprite_images.clear();
         self.game.clear();
         self.game_pictures.pending = false;
         self.turn_origins.clear();
@@ -1458,7 +1463,7 @@ impl PageLayout {
         }
         into.cleanup = self.entrances.cleanup().into_iter().chain(self.matching.cleanup()).chain(self.content_cleanup()).reduce(f64::min);
         if stage.is_some() {
-            self.begin_motion([viewport.width, viewport.height]);
+            self.begin_motion([viewport.width, viewport.height], grid);
         }
         self.begin_naps(stage);
         self.tilts.begin();
@@ -1466,7 +1471,9 @@ impl PageLayout {
         if self.follow_tabs(stage, grid, into.allows_lenses()) {
             into.wake = Some(into.wake.map_or(FRAME, |wake| wake.min(FRAME)));
         }
-        let quiet = allow_keep
+        into.changing_width = into.shown.is_some_and(|(_, previous, ..)| previous.width != viewport.width);
+        into.resting_rows = 0;
+        let quiet = allow_keep && self.reuses_rows
             && !self.matching.watches()
             && self.row_flights.is_empty()
             && self.row_drag.is_none()
@@ -1494,7 +1501,7 @@ impl PageLayout {
             into.dust_clock.advance(stage.time, stage.active);
         }
         into.remember_living(self);
-        let clip = Frame { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height };
+        let clip = Frame { x: 0.0, y: 0.0, width: viewport.width, height: viewport.height + self.draws_below };
         let clip = if self.overflows_viewport { widened_clip(clip, 32768.) } else { clip };
         if self.root() != NIL {
             self.reaches.resize(self.paints.len(), Reach::UNKNOWN);
@@ -1761,9 +1768,12 @@ impl PageLayout {
         let mut shown = self.model(e, kind, &self.paints[e as usize], fx_ref.unwrap_or(Effects::empty()), own);
         let offset = shown.turn.offset;
         let moved = self.moving_with(e, kind, fx_ref, &mut shown, &stage);
-        if matches!(kind, Kind::Image | Kind::Media) && let Some(motion) = self.movers.motions.get_mut(&e) {
+        if matches!(kind, Kind::Image | Kind::Media) {
             let target = Frame { x: own.x + scope.origin[0] + offset[0], y: own.y + scope.origin[1] + offset[1], ..own };
-            if !moved.active || (own.width, own.height) == (shown.frame.width, shown.frame.height) || touches_margin(target, scope.clip, CULL_MARGIN) {
+            let visible = || self.path_shift(e).and_then(|path| path.around(None, target)).map_or(target, |pose| pose.bounds(target));
+            if (!moved.active || (own.width, own.height) == (shown.frame.width, shown.frame.height) || touches_margin(visible(), scope.clip, CULL_MARGIN))
+                && let Some(motion) = self.movers.motions.get_mut(&e)
+            {
                 motion.picture_size = [own.width, own.height];
             }
         }
@@ -1889,6 +1899,9 @@ impl PageLayout {
     }
 
     fn shows_blank(&self, e: u32, kind: Kind, frame: Frame, clip: Frame) -> bool {
+        if kind == Kind::Media && self.draws_below > 0. && frame.height == 0. && frame.width > 0. {
+            return touches_margin(frame, clip, 0.);
+        }
         kind == Kind::Text && empty(frame) && touches_margin(frame, clip, 0.)
             && if self.native_loops {
                 matches!(self.watched.get(&e), Some(super::Watched::Text { style, .. }) if !style.is_empty() && style.as_ref() != "stream")
@@ -2500,11 +2513,21 @@ impl Traversal<'_> {
             let vy = scope.clip.y - scope.origin[1];
             let view = [vx, vy, vx + scope.clip.width, vy + scope.clip.height];
             let place = [0, 1].map(|at| Place::of([sides, drawn].map(|sides| [sides[at], sides[at + 2]]), [view[at], view[at + 2]]));
-            if into.keeps && let Some(index) = keep::keep_scene_subtree(page, e, scope, scope.grid().density(), content, view, place, into) {
-                page.reaches[e as usize].scene_seen = index;
-                return;
+            let tree = &page.layout.tree;
+            let mut parent = tree.n(e).parent;
+            while parent != NIL && tree.n(parent).kind == Kind::Group {
+                parent = tree.n(parent).parent;
             }
-            if into.records {
+            let row = parent != NIL && tree.n(parent).kind == Kind::ForEach;
+            if row && into.changing_width {
+                into.resting_rows += 1;
+            } else if into.keeps && let Some(index) = keep::keep_scene_subtree(page, e, scope, scope.grid().density(), content, view, place, into) {
+                page.reaches[e as usize].scene_seen = index;
+                if row {
+                    into.replayed_rows = into.replayed_rows.saturating_add(1);
+                }
+                return;
+            } else if into.records {
                 tracked = Some((into.snapshot_mark(&page.movers), content, view, place));
             }
         }
@@ -4461,7 +4484,11 @@ impl Traversal<'_> {
         };
         let inner_pinned = inner.pinned();
         let chosen = scope.chosen();
-        if !copied && !has_tabs && !slides && picked.is_none() && inner_pinned.is_empty() && chosen.is_none() {
+        let list = matches!(kind, Kind::Scroll | Kind::List);
+        if !copied && !has_tabs && !slides && picked.is_none() && inner_pinned.is_empty() && chosen.is_none()
+            && (!list || self.lists_children(e))
+        {
+            into.listed += usize::from(list);
             for at in seen {
                 let child = self.layout.tree.id(kids, at);
                 if !self.paints[child as usize].masks {
@@ -5188,6 +5215,7 @@ impl PageLayout {
         scope: &Scope,
         pen: &mut Pen<'_>,
     ) {
+        let frame = if kind == Kind::Segments { super::list::inset(frame, self.insets(e)) } else { frame };
         if let Some(effects) = effects {
             if let Some(pie) = effects.pie().as_ref() {
                 let inks = super::pie::inks(paint, &self.theme);
@@ -5398,6 +5426,19 @@ impl PageLayout {
             }
         }
         match self.content_op(e, kind, paint, frame, ink, grid) {
+            Some(op @ Op::Text { .. }) if let Some((world, container)) = scope.physics()
+                && let Some(spec) = effects.and_then(|fx| fx.letter_body())
+                && let Some(text) = self.letter_text.get(&e).and_then(|layout| layout.text.as_ref()) =>
+            {
+                let center = container.center(frame);
+                let offset = self.turn(e).offset;
+                let origin = [center[0] - frame.width / 2. + offset[0], center[1] - frame.height / 2. + offset[1]];
+                let sims = pen.into.simulations.clone();
+                let shown = sims.lock().is_ok_and(|mut sims| {
+                    sims.paint_letters(world, self.identity(e), spec, text, origin, frame, op, pen)
+                });
+                if !shown { pen.put(Step::Content(op)); }
+            }
             Some(Op::Text { frame, color, align }) if let Some(letters) = self.movers.letters(e) => {
                 pen.into.breaks += 1;
                 self.put_letters(letters, frame, color, align, pen);
@@ -5407,7 +5448,6 @@ impl PageLayout {
                 pen.put(Step::Content(op));
             }
             Some(op) => pen.put(Step::Content(op)),
-            None if kind == Kind::Segments => pen.put(Step::Control { kind, frame: super::list::inset(frame, self.insets(e)) }),
             None if matches!(kind, Kind::TextField | Kind::SearchField | Kind::TokenField) => {
                 let own = self.layout.tree.n(e).frame;
                 if !pen.into.native_loops && self.search_is_loading(e) {

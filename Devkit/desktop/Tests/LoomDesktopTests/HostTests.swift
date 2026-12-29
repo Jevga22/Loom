@@ -171,13 +171,12 @@ final class HostTests: ScreenTestCase {
     }
 
     func testThemeSwitchReusesPlainTextLayoutAndPreservesSpanColors() throws {
-        let runtime = LoomRuntime(document: try LoomCompiler.compile("""
+        let runtime = LoomTestPage(document: try LoomCompiler.compile("""
         VStack {
             Text("Hello 👋").id("plain")
             Text(spans: [["text": "one", "color": "red"], ["text": "two"]]).id("rich")
         }.font(size: 16).lineHeight(1.25).color(.accent)
         """))
-        _ = runtime.flush()
         var plain: Element?, rich: Element?
         runtime.root.forEachDescendant {
             if $0.style.id == "plain" { plain = $0 }
@@ -208,8 +207,7 @@ final class HostTests: ScreenTestCase {
                                 .record(["text": .string(pieces[1]), "link": .string("target")]),
                                 .record(["text": .string(pieces[2]), "italic": .bool(true)])])
         let document = try LoomCompiler.compile("state runs = []; VStack { Text(spans: runs) }")
-        let runtime = LoomRuntime(document: document, initialState: ["runs": spans])
-        _ = runtime.flush()
+        let runtime = LoomTestPage(document: document, initialState: ["runs": spans])
         var label: Element?
         runtime.root.forEachDescendant { if $0.kind == .text { label = $0 } }
         let type = try Typesetter(palette: Palette(file: nil, name: "Day"), images: Images(icons: nil, media: nil))
@@ -1157,6 +1155,12 @@ final class HostTests: ScreenTestCase {
         XCTAssertEqual(values[2], 160)
     }
 
+    private func pictures(_ screen: Screen, _ names: [String]) throws -> [String: CGRect] {
+        screen.images.wear(icons: nil, pictures: { ([UInt8(names.firstIndex(of: $0) ?? 0), 0, 0, 255], 1, 1) })
+        let drawn = try paintedImages(names) { XCTAssertTrue(try Desktop.run(screen, Options(["pictures.loom", "--shot", temporaryFile(".png").path]))) }
+        return Dictionary(drawn.map { ($0.name, $0.rect) }, uniquingKeysWith: { _, next in next })
+    }
+
     func testAPictureInTextFollowsTheAlignmentOfItsLine() throws {
         let screen = try make("""
         VStack {
@@ -1165,10 +1169,7 @@ final class HostTests: ScreenTestCase {
             }
         }
         """)
-        var pictures: [String: CGRect] = [:]
-        screen.draw { name, _, rect in pictures[name] = rect; return true }
-        let shot = temporaryFile(".png")
-        XCTAssertTrue(try Desktop.run(screen, Options(["pictures.loom", "--shot", shot.path])))
+        let pictures = try pictures(screen, ["start", "center", "end"])
         XCTAssertEqual(try XCTUnwrap(pictures["start"]).minX, 1.25, accuracy: 0.25)
         XCTAssertEqual(try XCTUnwrap(pictures["center"]).midX, size.width / 2 + 1, accuracy: 1)
         XCTAssertEqual(try XCTUnwrap(pictures["end"]).maxX, size.width + 0.5, accuracy: 1)
@@ -1200,7 +1201,7 @@ final class HostTests: ScreenTestCase {
         let screen = try make(label)
         let engine = LoomHostLayout(measurer: screen.type)
         for source in [label, "ZStack { \(label) }"] {
-            let runtime = LoomRuntime(document: try LoomCompiler.compile(source))
+            let runtime = try XCTUnwrap(LoomHeadlessPage.open(document: LoomCompiler.compile(source), trust: .untrusted))
             let natural = engine.measurePage(runtime, CGSize(width: CGFloat.infinity, height: 100))
             let constrained = engine.measurePage(runtime, CGSize(width: natural.width, height: 100))
             XCTAssertEqual(natural.width, 60, source)
@@ -1217,11 +1218,8 @@ final class HostTests: ScreenTestCase {
             }
             HStack { Text(spans: [["image": "fit", "text": "*"]]).firstLineIndent(40); Text(spans: [["image": "next", "text": "*"]]); Spacer() }.spacing(0)
         }
-        """)
-        var pictures: [String: CGRect] = [:]
-        screen.draw { name, canvas, rect in pictures[name] = canvas.t.bounds(rect); return true }
-        let shot = temporaryFile(".png")
-        XCTAssertTrue(try Desktop.run(screen, Options(["indent.loom", "--shot", shot.path])))
+        """, size: CGSize(width: size.width, height: 200))
+        let pictures = try pictures(screen, ["start1", "start2", "center1", "center2", "end1", "end2", "fit", "next"])
         XCTAssertEqual(try XCTUnwrap(pictures["start1"]).minX, 41.25, accuracy: 0.25)
         XCTAssertEqual(try XCTUnwrap(pictures["start2"]).minX, 1.25, accuracy: 0.25)
         XCTAssertEqual(try XCTUnwrap(pictures["center1"]).midX, 21 + size.width / 2, accuracy: 1)

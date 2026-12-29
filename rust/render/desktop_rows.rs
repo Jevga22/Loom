@@ -1125,6 +1125,7 @@ pub(super) fn shape<'a>(
     field_lines: Option<loom_render::page_text::FieldLines>,
     search: Option<&loom_render::search_field::SearchField>,
     scale: f64,
+    mounted: &mut Vec<super::desktop_text::InlineMedia>,
     mut resolve: impl FnMut(&mut loom_render::page_images::PageImages) -> Result<(), Error>,
     missing: impl FnMut(&str, &str) -> Result<(), Error>,
 ) -> Result<(resources::ShapedText, Vec<Span<'a>>), Error> {
@@ -1202,7 +1203,7 @@ pub(super) fn shape<'a>(
         }
         if !emoji.is_empty() {
             let (marks, requests): (Vec<_>, Vec<_>) = emoji.into_iter().unzip();
-            block.inline_pictures(&marks, &bands, &mut pictures, |_, frame| {
+            block.inline_frames(&marks, &bands, &mut pictures, true, |_, frame| {
                 settled(frame, base, None)
             })?;
             let mut shown = pictures.iter().peekable();
@@ -1214,56 +1215,11 @@ pub(super) fn shape<'a>(
                     Some(loom_render::page_paint::ImageRequest { shape, ..request })
                 })
                 .collect();
-            let assets =
-                loom_render::page_images::PageImages::resolve_inline(requests, &mut resolve)?;
-            for (mut picture, asset) in pictures.into_iter().zip(assets) {
-                if let Some(asset) = asset {
-                    (picture.handle, picture.tint) = (asset.handle, asset.tint);
-                    output.emoji(picture)?;
-                }
-            }
+            let ink = loom_render::runtime::packed(request.color, 1.);
+            super::desktop_text::InlineMedia::resolve(mounted, request, ink, &mut pictures, requests, &mut resolve, output)?;
         }
     }
-    if let Some((host, generation)) = super::desktop_text::host_text(request)
-        && let Some(held) = super::desktop_text::host_emoji(&host, generation)
-    {
-        let room = (request.inner.width - held.size[0]).max(0.);
-        let lead = match request.alignment {
-            loom_render::runtime::Align::Center => room / 2.,
-            loom_render::runtime::Align::End => room,
-            _ => 0.,
-        };
-        let origin = [
-            request.inner.x + lead.round(),
-            request.inner.y + ((request.inner.height - held.size[1]) / 2.).max(0.).round(),
-        ];
-        let ink = held.tint.unwrap_or_else(|| loom_render::runtime::packed(request.color, 1.));
-        let (frames, requests): (Vec<_>, Vec<_>) = held
-            .items
-            .iter()
-            .map(|(name, frame, covered)| {
-                let frame = loom_render::Frame { x: origin[0] + frame.x, y: origin[1] + frame.y, ..*frame };
-                (
-                    (frame, if *covered { request.uncovered } else { 1. }),
-                    super::desktop_text::host_emoji_request(request, name, frame, ink),
-                )
-            })
-            .unzip();
-        let assets = loom_render::page_images::PageImages::resolve_inline(requests, &mut resolve)?;
-        for ((frame, shown), asset) in frames.into_iter().zip(assets) {
-            if let Some(asset) = asset {
-                output.emoji(loom_render::list::Picture {
-                    handle: asset.handle,
-                    time: 0.,
-                    shape: loom_render::list::BoxShape { frame, ..Default::default() },
-                    image: frame,
-                    tint: asset.tint,
-                    opacity: shown as f32,
-                    grows: 1.,
-                })?;
-            }
-        }
-    }
+    host_media(request, output, mounted, &mut resolve)?;
     if let Some(reveal) = request.reveal {
         let origin = if quotes.is_some() { request.block_origin(measured.size) } else { measured.origin(request) };
         let reveal_rows = if quotes.is_some() {
@@ -1606,7 +1562,7 @@ mod tests {
                 let mut widths = Vec::new();
                 let width = laid.measured(&mut widths, request.inner.width)?.answer(true).size.width;
                 let cut = laid.rows.iter().any(|row| row.cut.is_some());
-                shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., |_| Ok(()), |_, _| Ok(()))?;
+                shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., &mut Vec::new(), |_| Ok(()), |_, _| Ok(()))?;
                 let [line] = output.written_lines() else { panic!("{} lines", output.written_lines().len()) };
                 let clip = output.current_clip().map(|clip| clip.width);
                 lines.push((request.text.clone(), cut, width, f64::from(line.x) - request.inner.x, clip));
@@ -1679,7 +1635,7 @@ mod tests {
             PageText::default()
                 .prepare_layers(&snapshot, |_, field, request, output| {
                     let mut theme = snapshot.layout.theme.clone();
-                    let (block, _) = shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., |_| Ok(()), |_, _| Ok(()))?;
+                    let (block, _) = shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., &mut Vec::new(), |_| Ok(()), |_, _| Ok(()))?;
                     let place = |line: &loom_render::list::TextLine| {
                         let left = f64::from(line.x) - request.inner.x;
                         Ok([left, left + block.measured_line(line.line, false)?.width])
@@ -1820,7 +1776,7 @@ mod tests {
             .prepare_layers(&snapshot, |_, field, request, output| {
                 let mut theme = snapshot.layout.theme.clone();
                 let resolve = |batch: &mut PageImages| batch.answer_inline(|_| Ok(Some(ImageAsset { ..star }))).map(|_| ());
-                shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., resolve, |_, _| Ok(()))?;
+                shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., &mut Vec::new(), resolve, |_, _| Ok(()))?;
                 let [picture] = output.written_pictures() else { panic!("{}", request.text) };
                 tops.push(picture.image.y - f64::from(output.written_lines()[0].baseline));
                 badges.extend(output.written_backgrounds().iter().map(|badge| badge.frame.height));
@@ -1882,7 +1838,7 @@ mod tests {
                             })
                             .map(|_| ())
                     };
-                    shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., resolve, |_, _| Ok(()))?;
+                    shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., &mut Vec::new(), resolve, |_, _| Ok(()))?;
                     drawn.extend(output.written_pictures().iter().map(|picture| (picture.handle, picture.image, picture.opacity, uncovered)));
                     Ok(())
                 })
@@ -1941,7 +1897,7 @@ mod tests {
                         })
                         .map(|_| ())
                 };
-                shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., resolve, |_, _| Ok(()))?;
+                shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., &mut Vec::new(), resolve, |_, _| Ok(()))?;
                 drawn.extend(output.written_pictures().iter().map(|picture| (picture.handle, picture.tint, picture.image)));
                 Ok(())
             })
@@ -1986,7 +1942,7 @@ mod tests {
                         [request.inner.x, request.inner.y] = [f64::from(step) / 4., f64::from(step) * 0.7];
                         let known = output.written_pictures().len();
                         let resolve = |batch: &mut PageImages| batch.answer_inline(|_| Ok(Some(ImageAsset { ..star }))).map(|_| ());
-                        shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, None, None, 1., resolve, |_, _| Ok(()))?;
+                        shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, None, None, 1., &mut Vec::new(), resolve, |_, _| Ok(()))?;
                         let lead = (f64::from(output.written_lines().last().unwrap().x) - request.inner.x).floor();
                         let places: Vec<_> = output.written_pictures()[known..]
                             .iter()
@@ -2053,4 +2009,38 @@ mod secure_dot_tests {
         assert_eq!(secure_dot_byte(12, 0), 12);
         assert_eq!(secure_dot_byte(12, 3), 15);
     }
+}
+
+pub(super) fn host_media(
+    request: &loom_render::page_text::TextRequest<'_>,
+    output: &mut loom_render::page_text::TextOutput<'_>,
+    mounted: &mut Vec<super::desktop_text::InlineMedia>,
+    mut resolve: impl FnMut(&mut loom_render::page_images::PageImages) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    if let Some((host, generation)) = super::desktop_text::host_text(request)
+        && let Some(held) = super::desktop_text::host_emoji(&host, generation)
+    {
+        let room = (request.inner.width - held.size[0]).max(0.);
+        let lead = match request.alignment {
+            loom_render::runtime::Align::Center => room / 2.,
+            loom_render::runtime::Align::End => room,
+            _ => 0.,
+        };
+        let origin = [
+            request.inner.x + lead.round(),
+            request.inner.y + ((request.inner.height - held.size[1]) / 2.).max(0.).round(),
+        ];
+        let ink = held.tint.unwrap_or_else(|| loom_render::runtime::packed(request.color, 1.));
+        let (mut pictures, requests): (Vec<_>, Vec<_>) = held.items.iter().map(|(name, frame, covered)| {
+            let frame = loom_render::Frame { x: origin[0] + frame.x, y: origin[1] + frame.y, ..*frame };
+            let picture = loom_render::list::Picture {
+                handle: 0, time: 0., shape: loom_render::list::BoxShape { frame, ..Default::default() },
+                image: frame, tint: None, opacity: if *covered { request.uncovered as f32 } else { 1. }, grows: 1.,
+            };
+            (picture, super::desktop_text::host_emoji_request(request, name, frame, ink))
+        }).unzip();
+        super::desktop_text::InlineMedia::resolve(mounted, request, ink, &mut pictures, requests, &mut resolve, output)?;
+        return Ok(true);
+    }
+    Ok(false)
 }

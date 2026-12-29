@@ -935,6 +935,14 @@ impl ExitGroups {
             });
         }
         let known = self.active.len();
+        let lifted: Vec<_> = self.memory.former.iter().filter(|source| changed && source.departure.lifts_out && source.departure.lifts
+            && !page.present(source.element, source.id)
+            && source.parent.is_some_and(|(parent, id)| !page.present(parent, id))
+            && self.memory.former.iter().any(|block| !page.present(block.element, block.id)
+                && block.matched.iter().any(|&(_, element)| element == source.element))
+            && !self.memory.former.iter().any(|block| block.matched.iter().any(|&(_, element)| element == source.element)
+                && page.concealed.sources.iter().any(|id| id.0 == block.id))
+        ).map(|source| source.element).collect();
         for source in self.memory.former.iter_mut().filter(|_| changed) {
             let moved = page.row_moves.leaving(source.id);
             if self.active.len() >= LIMIT
@@ -974,16 +982,17 @@ impl ExitGroups {
                 None => departure.during(page),
             };
             let lifts = departure.lifts;
+            let detached = lifted.contains(&source.element);
             let data = Active {
                 concealed: page.concealed.sources.iter().any(|id| id.0 == source.id),
                 element: source.element,
                 frame: source.frame,
                 anchor: source.anchor,
-                host: source.host,
+                host: source.host.filter(|_| !detached),
                 scale: source.scale.take(),
                 motion: source.motion.take(),
-                parent: source.parent,
-                carrier: source.carrier,
+                parent: source.parent.filter(|_| !detached),
+                carrier: source.carrier.filter(|_| !detached),
                 origin,
                 waves: std::mem::take(&mut source.waves),
                 is_moved: moved.is_some(),
@@ -1018,10 +1027,11 @@ impl ExitGroups {
                 self.active.push(OrderedExit { exit, carried: [0.; 2], since: now, is_front: front.is_some(), under, trail, place: (start, true), order });
                 self.taken.extend(page.matching.taker(source.element).map(|new| (source.id, new)));
                 for &(_, matched) in &source.matched {
-                    if let Some(new) = page.matching.taker(matched)
+                    let taken = page.matching.taker(matched);
+                    if (lifted.contains(&matched) || taken.is_some())
                         && !self.taken_parts.iter().any(|&(id, m, _)| id == source.id && m == matched)
                     {
-                        self.taken_parts.push((source.id, matched, Some(new)));
+                        self.taken_parts.push((source.id, matched, taken));
                     }
                 }
             }
@@ -1258,6 +1268,18 @@ impl ExitGroups {
         self.pending = pending;
         self.chain = chain;
         self.open = open;
+        for index in 0..self.sources.len() {
+            let part = &self.sources[index];
+            if !part.departure.lifts_out || !part.departure.lifts { continue; }
+            let (element, start, end) = (part.element, part.start, part.end);
+            for block in &mut self.sources {
+                if block.element != element && block.start <= start && end <= block.end
+                    && matches!(block.departure.style, ExitStyle::Side(..)) && page.is_inside(element, block.element)
+                {
+                    record_matched(&mut block.matched, start..end, element);
+                }
+            }
+        }
         for &(at, id) in waves {
             let at = at as usize;
             for source in self.sources.iter_mut().filter(|source| (source.start..source.end).contains(&at)) {

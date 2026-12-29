@@ -227,7 +227,7 @@ final class ScrollPathTests: XCTestCase {
         page.down(CGPoint(x: 50, y: 10), button: 0, clicks: 1, modifiers: 0)
         page.move(CGPoint(x: 50, y: 50), held: true)
         for time in [1, 2] { page.frame(Self.size, scale: 1, time: Double(time)) }
-        XCTAssertEqual(page.hostedPage?.pictureClip("a"), CGRect(x: 0, y: 0, width: 100, height: 120))
+        XCTAssertEqual(page.hostedPage?.pictureClip("a", inPage: true), CGRect(x: 0, y: 0, width: 100, height: 120))
     }
 
     func testAPictureIsAskedForInItsNewSizeOnlyWhereThePathShowsIt() throws {
@@ -257,7 +257,8 @@ final class ScrollPathTests: XCTestCase {
         func aim(_ y: CGFloat) throws -> Double {
             page.move(CGPoint(x: 90, y: y), held: false)
             for step in 1 ... 5 { page.frame(Self.size, scale: 1, time: page.clock.now + Double(step)) }
-            return try XCTUnwrap(page.painter.tilts.pose(of: XCTUnwrap(page.element(withId: "layer")))).state.target.x
+            var target = page.hostedPage?.observe([.string("pointerTarget"), .string("layer")])
+            return try XCTUnwrap(target?.double())
         }
         XCTAssertNotEqual(try aim(40), 0)
         XCTAssertEqual(try aim(240), 0)

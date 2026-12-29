@@ -377,16 +377,40 @@ pub(super) fn select_to(live: &mut super::LivePage, point: Point, surface: Surfa
 
 fn follow_press(live: &mut super::LivePage, event: &Control<'_>, surface: Surface, modifiers: u32) -> Option<Vec<u8>> {
     match *event {
-        Control::MovePress { point, .. } => {
+        Control::ClickPress { point, .. } => {
+            live.pressed_search = live.page.search_clear_press(point, surface.grid.factor).ok().flatten();
+        }
+        Control::MovePress { point, .. } if live.pressed_search.is_none() => {
             if !live.page.typing().is_some_and(|field| field.lift_text(point)) {
                 select_to(live, point, surface);
             }
+        }
+        Control::Release { point, cancelled, .. } if live.pressed_search.is_some() => {
+            let identity = live.pressed_search.take()?;
+            if cancelled { return None; }
+            let (_instance, clear) = live.page.search_clear_release(identity, point, surface.grid.factor).ok()??;
+            if clear {
+                if live.page.focused_identity() != Some(identity) {
+                    let place = live.page.search_field_place(identity).ok()??;
+                    type_into(live, Typed::Focus(Some(place), None), surface)?;
+                    if live.page.focused_identity() != Some(identity) { return None; }
+                }
+                let end = live.page.field_edit()?.length();
+                return type_into(live, Typed::Replace { range: [0, end], text: "", marked: None }, surface);
+            }
+            return type_into(live, Typed::Focus(None, None), surface);
         }
         Control::Release { point, .. } if live.page.typing().is_some_and(|field| field.holds_text()) => {
             let flags = ((modifiers & 4) << 17) | ((modifiers & 16) << 16);
             return type_into(live, Typed::Drop { point, offset: None, flags }, surface);
         }
-        Control::Release { .. } | Control::CancelPress => {
+        Control::CancelPress => {
+            live.pressed_search = None;
+            if let Some(typing) = live.page.typing() {
+                typing.release_press();
+            }
+        }
+        Control::Release { .. } => {
             if let Some(typing) = live.page.typing() {
                 typing.release_press();
             }
@@ -545,7 +569,8 @@ pub(crate) fn point_out(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer
 
 pub(super) fn focus_key(live: &mut super::LivePage, identity: i64, key: &str, repeats: bool) -> Option<()> {
     let at = super::queries::instance(&live.page, identity)?;
-    if !live.page.tab_visible(at) || key.len() > 128 { return None }
+    if key.len() > 128 { return None }
+    if !live.page.focus_takes_key(at, key)? { return Some(()) }
     live.page.ring(Some(loom_runtime::identity::InstanceId(identity as u64))).ok()?;
     let time = live.surface.now;
     let keys = [TimedInput { time, event: Control::RepeatsKey }, TimedInput { time, event: Control::Key(key) }, TimedInput { time, event: Control::Focus(None) }];
@@ -607,7 +632,9 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer 
             let mut events = Vec::with_capacity(rows.len() + 2);
             let mut missed = Vec::new();
             let mut press = None;
-            if let [Input::List(row @ [Input::Int(0), .., Input::List([Input::Bool(keep), Input::List(ids)])])] = rows {
+            let mut topmost = false;
+            if let [Input::List(row @ [Input::Int(0), .., Input::List([Input::Bool(keep), Input::List(ids), policy @ ..])])] = rows {
+                topmost = match policy { [] => false, [Input::Bool(enabled)] => *enabled, _ => return None };
                 press = Some(Input::List(row.split_last()?.1));
                 for &id in *ids {
                     let Input::Int(id) = id else { return None };
@@ -716,6 +743,11 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer 
                 }
                 if live.metrics.hosted.is_some() {
                     let by_key = events.iter().any(|input| matches!(input.event, Control::Key(_)));
+                    live.activation = changes.iter().rev().find_map(|change| {
+                        let (Change::Activate { instance, .. } | Change::Pick { instance, .. }) = *change else { return None };
+                        let target = snap.session.instances().get(instance as usize)?;
+                        Some((target.identity.0, target.node.0))
+                    });
                     live.key_calls = changes.iter().filter(|_| by_key).filter_map(|change| super::swipes::key_call(snap.session, change)).collect();
                     live.swipe_calls.extend(changes.iter().filter_map(|change| super::swipes::call(snap.session, change)));
                 }
@@ -734,6 +766,9 @@ pub(crate) fn dispatch(id: u64, data: Option<&[u8]>) -> super::LoomBridgeAnswer 
                 retry = true;
             };
             live.page.keep_measured_changes(false);
+            if topmost {
+                live.page.check_press_target(false, true);
+            }
             let mut w = frame::Writer(Vec::with_capacity(10 + 5 * looks.len()));
             w.put(b"LPU1")?;
             w.byte(consumed as u8)?;
@@ -835,6 +870,13 @@ fn edit_spoken(live: &mut super::LivePage, identity: loom_runtime::identity::Ins
     if live.page.field_edit().is_none() { typed_reply(live, Typed::Unmark, surface, true)?; }
     if live.page.focused_identity() != Some(identity) { return None; }
     if let Some(text) = change {
+        let snapshot = live.page.snapshot().ok()?;
+        let at = snapshot.layout.mounted_instance(identity)?;
+        let line;
+        let text = if snapshot.session.instances().get(at as usize)?.kind == loom_runtime::layout::tree::Kind::SearchField as u8 {
+            line = loom_runtime::controls::text_drag::flattened(text);
+            line.as_ref()
+        } else { text };
         let end = live.page.field_edit()?.length();
         typed_reply(live, Typed::Replace { range: [0, end], text, marked: None }, surface, true)?;
     } else if let Some(range) = selection {
@@ -882,7 +924,19 @@ fn act_spoken(live: &mut super::LivePage, part: u32, mode: u32, args: &[Input<'_
         let row = nodes.iter().position(|n| (n.role == Role::ScrollBar) == item.scroll.is_some() && (n.role == Role::Tokens) == token)?;
         let allowed = |right| item.is_enabled && item.allowed.has(right);
         let segment = kind == Kind::Segments && item.role == ToldRole::RadioButton;
-        let action = match integer::<u32>(request)? {
+        let requested = integer::<u32>(request)?;
+        if let Some(hit) = &item.text_action {
+            let phase = match requested {
+                0 if allowed(Allowed::PRESS) => Some("tap"),
+                1 if allowed(Allowed::MENU) => Some("menu"),
+                6 => None,
+                _ => return None,
+            };
+            if let Some(phase) = phase {
+                return live.page.perform_text_action(hit, phase, &mut live.metrics).ok()?.then_some(());
+            }
+        }
+        let action = match requested {
             0 if item.allowed.has(Allowed::PRESS) => {
                 if segment { Act::Segment(part) }
                 else if token { Act::Token(rows.iter().filter(|r| r.role == ToldRole::Button).position(|r| r.part == part)?.try_into().ok()?) }
@@ -1578,6 +1632,92 @@ mod tests {
         }
     }
 
+    #[test]
+    fn search_clear_respects_the_control_under_the_pointer() {
+        use Input::{Bool, Int, List, Null};
+        for (cover, expected) in [
+            ("", ""),
+            (r##"Rect().fill("#808080").frame(width: 200, height: 30).onTap { emit("tap") }.aboveNatives()"##, "cat"),
+            (r##"Rect().fill("#808080").frame(width: 200, height: 30).onTap { emit("tap") }.aboveNatives().hitThrough(true)"##, ""),
+            (r##"Rect().fill("#808080").frame(width: 200, height: 30).onTap { emit("tap") }"##, ""),
+        ] {
+            let id = open(&format!(r#"
+                state query = "cat"
+                ZStack {{
+                    SearchField("Search", text: $query).frame(width: 200, height: 30)
+                    {cover}
+                }}"#));
+            let surface = [Int(200), Int(100), Int(0), Int(1), Int(1), Int(8), Null, Int(1)];
+            let (x, y) = (Int(183), Int(50));
+            for event in [&[Int(0), x, y, Int(1)][..], &[Int(1), x, y, Null, Bool(false)]] {
+                hosted_input(id, &surface, 183., 50., &[List(event)]).unwrap();
+            }
+            crate::with_page_snapshot(id, |s| {
+                assert_eq!(s.session.values().text(s.session.state()[0]).unwrap(), expected, "{cover}");
+            }).unwrap();
+            assert!(crate::free(id));
+        }
+    }
+
+    #[test]
+    fn search_clear_click_empties_focused_query_then_ends_search() {
+        let id = open(r#"state query = "cat" SearchField("Search", text: $query).frame(width: 300, height: 30)"#);
+        type_field(id, Typed::Focus(Some(0), None));
+        let point = Point { x: 183., y: 50. };
+        for click in 0..2 {
+            let handle = find::<PageHandle>(id).unwrap();
+            let mut guard = handle.lock().unwrap();
+            let live = guard.as_mut().unwrap();
+            let surface = live.surface;
+            follow_press(live, &Control::ClickPress { point, clicks: 1 }, surface, 0);
+            follow_press(live, &Control::Release { point, window_local: None, cancelled: false }, surface, 0);
+            drop(guard);
+            crate::with_page_snapshot(id, |s| {
+                assert_eq!(s.session.values().text(s.session.state()[0]).unwrap(), "");
+                assert_eq!(s.layout.focused_field().is_some(), click == 0, "click {click}");
+            }).unwrap();
+        }
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn search_clear_click_empties_unfocused_query_then_ends_search() {
+        let id = open(r#"state query = "cat" SearchField("Search", text: $query).frame(width: 300, height: 30)"#);
+        let point = Point { x: 183., y: 50. };
+        for click in 0..2 {
+            let handle = find::<PageHandle>(id).unwrap();
+            let mut guard = handle.lock().unwrap();
+            let live = guard.as_mut().unwrap();
+            let surface = live.surface;
+            follow_press(live, &Control::ClickPress { point, clicks: 1 }, surface, 0);
+            follow_press(live, &Control::Release { point, window_local: None, cancelled: false }, surface, 0);
+            drop(guard);
+            crate::with_page_snapshot(id, |s| {
+                assert_eq!(s.session.values().text(s.session.state()[0]).unwrap(), "");
+                assert_eq!(s.layout.focused_field().is_some(), click == 0, "click {click}");
+            }).unwrap();
+        }
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn cancelled_search_clear_press_does_not_consume_next_release() {
+        let id = open(r#"state query = "cat" SearchField("Search", text: $query).frame(width: 300, height: 30)"#);
+        let point = Point { x: 183., y: 50. };
+        let handle = find::<PageHandle>(id).unwrap();
+        let mut guard = handle.lock().unwrap();
+        let live = guard.as_mut().unwrap();
+        let surface = live.surface;
+        follow_press(live, &Control::ClickPress { point, clicks: 1 }, surface, 0);
+        follow_press(live, &Control::CancelPress, surface, 0);
+        follow_press(live, &Control::Release { point, window_local: None, cancelled: false }, surface, 0);
+        drop(guard);
+        crate::with_page_snapshot(id, |s| {
+            assert_eq!(s.session.values().text(s.session.state()[0]).unwrap(), "cat");
+        }).unwrap();
+        assert!(crate::free(id));
+    }
+
     fn open(source: &str) -> u64 {
         let id = test_page(source);
         let handle = find::<PageHandle>(id).unwrap();
@@ -1806,6 +1946,148 @@ mod tests {
         assert!(crate::free(id));
     }
 
+    fn token_field(people: usize, query: &str, more: &str) -> u64 {
+        install_field_host();
+        let people: Vec<_> = (1..=people).map(|id| format!(r#"["id": {id}, "title": "P{id}"]"#)).collect();
+        hosted(&format!(r#"
+            state log = ""
+            state query = "{query}"
+            state people = [{}]
+            VStack(spacing: 0) {{
+                TokenField("Find", text: $query, tokens: people).id("find").frame(width: 180, height: 60)
+                    .onRemove {{ log += "remove " + (id == nil ? "nil" : str(id)) + ", "; people = filter(people, p => p.id != id) }}
+                    .onChange {{ log += "change " + newValue + ", " }}{more}
+                TextField("Name").id("name").frame(width: 180, height: 30)
+            }}
+        "#, people.join(", ")))
+    }
+
+    fn send_to_field(id: u64, event: &[Input<'_>]) -> u8 {
+        field_list_input(id, 0., 0., &[Input::List(event)]).unwrap()[4]
+    }
+
+    fn press_in_field(id: u64, name: &str, flags: u32) -> u8 {
+        send_to_field(id, &[Input::Int(11), Input::Text(name), Input::Null, Input::Int(flags.into())])
+    }
+
+    fn field_state(id: u64) -> (String, String, Option<(std::ops::Range<usize>, Option<i64>)>) {
+        crate::with_page_snapshot(id, |s| {
+            let text = |at: usize| s.session.values().text(s.session.state()[at]).unwrap().to_owned();
+            let field = s.layout.focused_field().map(|(at, field)| (field.edit.selection(), s.layout.chosen_token(at).map(|token| token.id)));
+            (text(0), text(1), field)
+        }).unwrap()
+    }
+
+    #[test]
+    fn a_token_field_takes_the_focus_that_the_page_or_the_app_asks_for() {
+        use Input::{Int, Text};
+
+        let id = token_field(1, "ab", "");
+        let find = crate::with_page_snapshot(id, |s| {
+            let kind = loom_runtime::layout::tree::Kind::TokenField as u8;
+            s.session.instances().iter().find(|node| node.kind == kind).unwrap().identity.0
+        }).unwrap();
+        for target in [Text("find"), Int(find as i64), Text("")] {
+            assert_eq!(send_to_field(id, &[Int(16), Text("name"), Int(0)]), 1);
+            assert_eq!(send_to_field(id, &[Int(16), target, Int(0)]), 1, "{target:?}");
+            assert_eq!(field_state(id).2, Some((2..2, None)), "{target:?}");
+        }
+        assert_eq!(send_to_field(id, &[Int(12), Text("c")]) & 1, 1);
+        assert_eq!(field_state(id), ("change abc, ".into(), "abc".into(), Some((3..3, None))));
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn keys_choose_and_remove_the_tokens_of_a_field_as_in_swift() {
+        use Input::{Bool, Int, Text};
+        use loom_runtime::controls::keyboard::COMMAND;
+
+        type Step<'a> = (&'a str, u32, &'a str, &'a str, std::ops::Range<usize>, Option<i64>);
+        let empty: &[Step<'_>] = &[
+            ("backspace", 0, "", "", 0..0, Some(3)),
+            ("backspace", 0, "remove 3, ", "", 0..0, None),
+            ("left", 0, "", "", 0..0, Some(2)),
+            ("left", 0, "", "", 0..0, Some(1)),
+            ("left", 0, "", "", 0..0, Some(1)),
+            ("backspace", 0, "remove 1, ", "", 0..0, Some(2)),
+            ("right", 0, "", "", 0..0, None),
+            ("left", 0, "", "", 0..0, Some(2)),
+            ("home", 0, "", "", 0..0, None),
+            ("left", 0, "", "", 0..0, Some(2)),
+            ("left", SHIFT, "", "", 0..0, None),
+            ("backspace", COMMAND, "", "", 0..0, None),
+            ("backspace", SHIFT, "", "", 0..0, Some(2)),
+            ("x", 0, "change x, ", "x", 1..1, None),
+            ("backspace", 0, "change , ", "", 0..0, None),
+        ];
+        let filled: &[Step<'_>] = &[
+            ("backspace", 0, "change , ", "", 0..0, None),
+            ("a", 0, "change a, ", "a", 1..1, None),
+            ("b", 0, "change ab, ", "ab", 2..2, None),
+            ("left", 0, "", "ab", 1..1, None),
+            ("home", 0, "", "ab", 0..0, None),
+            ("left", 0, "", "ab", 0..0, Some(3)),
+            ("left", 0, "", "ab", 0..0, Some(2)),
+            ("backspace", 0, "remove 2, ", "ab", 0..0, Some(3)),
+            ("right", 0, "", "ab", 2..2, None),
+            ("c", 0, "change abc, ", "abc", 3..3, None),
+            ("home", 0, "", "abc", 0..0, None),
+            ("backspace", 0, "", "abc", 0..0, Some(3)),
+            ("d", 0, "change dabc, ", "dabc", 1..1, None),
+        ];
+        for (query, steps) in [("", empty), ("abc", filled)] {
+            let id = token_field(3, query, "");
+            send_to_field(id, &[Int(5), Bool(true)]);
+            assert_eq!(field_state(id).2, Some((0..query.len(), None)));
+            let mut seen = 0;
+            for (at, &(key, flags, told, text, ref selection, chosen)) in steps.iter().enumerate() {
+                if key.len() == 1 {
+                    send_to_field(id, &[Int(12), Text(key)]);
+                } else {
+                    press_in_field(id, key, flags);
+                }
+                let (log, query, field) = field_state(id);
+                let news = &log[std::mem::replace(&mut seen, log.len())..];
+                assert_eq!((news, query.as_str(), field), (told, text, Some((selection.clone(), chosen))), "step {at}, {key}");
+            }
+            assert!(crate::free(id));
+        }
+    }
+
+    #[test]
+    fn a_token_field_without_tokens_asks_to_remove_what_stands_before_it() {
+        use Input::{Int, Text};
+        use loom_runtime::controls::keyboard::COMMAND;
+
+        for (more, told) in [("", "remove nil, "), (".busy(true)", "")] {
+            let id = token_field(0, "", more);
+            send_to_field(id, &[Int(5), Input::Bool(true)]);
+            press_in_field(id, "backspace", COMMAND);
+            assert_eq!(field_state(id).0, "");
+            press_in_field(id, "backspace", 0);
+            assert_eq!(field_state(id).0, told);
+            assert!(crate::free(id));
+        }
+        let id = token_field(0, "", "");
+        send_to_field(id, &[Int(5), Input::Bool(true)]);
+        send_to_field(id, &[Int(12), Text("a")]);
+        press_in_field(id, "backspace", 0);
+        assert_eq!(field_state(id).0, "change a, change , ");
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn return_stays_in_a_token_field_with_a_tap_as_in_swift() {
+        for (more, answer) in [("", 17), (r#".onTap { log += "tap, " }"#, 1)] {
+            let id = token_field(2, "", more);
+            send_to_field(id, &[Input::Int(5), Input::Bool(true)]);
+            press_in_field(id, "left", 0);
+            assert_eq!([0, SHIFT].map(|flags| press_in_field(id, "enter", flags)), [answer; 2], "{more}");
+            assert_eq!(field_state(id), (String::new(), String::new(), Some((0..0, Some(2)))));
+            assert!(crate::free(id));
+        }
+    }
+
     #[test]
     fn a_search_opened_by_tab_closes_on_escape_as_in_swift() {
         use Input::{Bool, Int, List, Null, Text};
@@ -1845,6 +2127,170 @@ mod tests {
         assert_eq!(told(&tab(false)), "true true true, ");
         assert_eq!(told(&[Int(12), Text("dogs")]), "find dogs, ");
         assert!(crate::free(id));
+    }
+
+    struct TypedSearch {
+        id: u64,
+        now: f64,
+        seen: usize,
+    }
+
+    impl TypedSearch {
+        fn open(text: &str, taps: &str) -> Self {
+            install_field_host();
+            let id = hosted(&format!(r#"
+                state log = ""
+                state find = ""
+                state name = ""
+                VStack(spacing: 0) {{
+                    SearchField("Search"{text}).id("find").frame(width: 180, height: 30)
+                        .onChange {{ log = "\(log)[\(newValue)]" }}{taps}
+                    TextField("Name", text: $name).id("name").frame(width: 180, height: 30)
+                }}
+            "#));
+            Self { id, now: 2., seen: 0 }
+        }
+
+        fn state(&self, at: usize) -> String {
+            crate::with_page_snapshot(self.id, |s| s.session.values().text(s.session.state()[at]).unwrap().to_owned()).unwrap()
+        }
+
+        fn draw(&mut self) -> [Input<'static>; 8] {
+            use Input::{Double, Int, List, Null, Text};
+            self.now += 0.1;
+            let surface = [Int(200), Int(160), Double(self.now), Int(1), Int(1), Int(8), Null, Int(1)];
+            requested(self.id, &[Text("render"), List(&surface), List(&[])]);
+            surface
+        }
+
+        fn send(&mut self, event: &[Input<'_>]) -> (u8, String) {
+            let surface = self.draw();
+            let answer = hosted_input(self.id, &surface, 0., 0., &[Input::List(event)]).unwrap()[4];
+            self.draw();
+            let log = self.state(0);
+            (answer, log[std::mem::replace(&mut self.seen, log.len())..].to_owned())
+        }
+
+        fn told(&mut self, event: &[Input<'_>]) -> String {
+            self.send(event).1
+        }
+
+        fn typed(&mut self, text: &str) -> String {
+            text.chars().map(|c| self.told(&[Input::Int(12), Input::Text(c.encode_utf8(&mut [0; 4]))])).collect()
+        }
+
+        fn field(&self) -> Option<(String, usize, usize)> {
+            crate::with_page_snapshot(self.id, |s| {
+                let (_, field) = s.layout.focused_field()?;
+                Some((field.edit.text().to_owned(), field.edit.anchor(), field.edit.caret()))
+            }).unwrap()
+        }
+    }
+
+    impl Drop for TypedSearch {
+        fn drop(&mut self) {
+            crate::free(self.id);
+        }
+    }
+
+    fn shown(text: &str, anchor: usize, caret: usize) -> Option<(String, usize, usize)> {
+        Some((text.to_owned(), anchor, caret))
+    }
+
+    #[test]
+    fn a_search_tells_the_page_its_query_as_in_the_swift_recording() {
+        use Input::{Int, Null, Text};
+
+        let mut page = TypedSearch::open(", text: $find", "");
+        page.told(&[Int(16), Text("find"), Int(0)]);
+        assert_eq!((page.typed(" "), page.field()), (String::new(), shown("", 0, 0)));
+        assert_eq!((page.typed("one"), page.field()), ("[o][on][one]".into(), shown("one", 3, 3)));
+        assert_eq!((page.typed(" "), page.field()), (String::new(), shown("one ", 4, 4)));
+        assert_eq!(page.state(1), "one");
+        assert_eq!((page.typed("two"), page.field()), ("[one t][one tw][one two]".into(), shown("one two", 7, 7)));
+        page.told(&[Int(18), Int(4), Int(4)]);
+        assert_eq!(page.told(&[Int(11), Int(51), Null, Int(0)]), "[onetwo]");
+        assert_eq!(page.field(), shown("onetwo", 3, 3));
+        assert_eq!((page.told(&[Int(13), Text("\n")]), page.field()), (String::new(), shown("onetwo", 3, 3)));
+        assert_eq!((page.told(&[Int(13), Text("a\nb")]), page.field()), ("[onea btwo]".into(), shown("onea btwo", 6, 6)));
+        assert_eq!(page.told(&[Int(11), Int(36), Null, Int(0)]), "");
+        assert_eq!((page.told(&[Int(11), Text("escape"), Null, Int(0)]), page.field()), ("[]".into(), None));
+        assert_eq!(page.state(1), "");
+    }
+
+    #[test]
+    fn a_search_left_with_a_space_keeps_it_as_in_the_swift_recording() {
+        use Input::{Bool, Int, List, Text};
+
+        for by_tab in [false, true] {
+            let mut page = TypedSearch::open(", text: $find", "");
+            let find = [Int(16), Text("find"), Int(0)];
+            page.told(&find);
+            assert_eq!((page.typed("one "), page.field()), ("[o][on][one]".into(), shown("one ", 4, 4)));
+            page.told(&if by_tab { vec![Int(5), Bool(true)] } else { vec![Int(16), Text("name"), Int(0)] });
+            assert_eq!(page.field(), shown("", 0, 0));
+            assert_eq!(page.state(1), "one");
+            if by_tab {
+                assert_eq!(page.told(&[Int(5), Bool(false)]), "");
+                assert_eq!(page.field(), shown("one ", 0, 4));
+                continue;
+            }
+            assert_eq!((page.told(&find), page.field()), (String::new(), shown("one ", 4, 4)));
+            assert_eq!((page.typed("x"), page.field()), ("[one x]".into(), shown("one x", 5, 5)));
+            requested(page.id, &[Text("send"), Int(2), List(&[Int(0), Int(1), Text("")])]);
+            page.draw();
+            assert_eq!(page.field(), shown("", 0, 0));
+            assert_eq!((page.typed("y"), page.field()), ("[y]".into(), shown("y", 1, 1)));
+        }
+    }
+
+    #[test]
+    fn a_search_left_open_follows_the_text_the_page_sets() {
+        use Input::{Int, List, Text};
+
+        let mut page = TypedSearch::open(", text: $find", "");
+        let find = [Int(16), Text("find"), Int(0)];
+        page.told(&find);
+        page.typed("one ");
+        page.told(&[Int(16), Text("name"), Int(0)]);
+        requested(page.id, &[Text("send"), Int(2), List(&[Int(0), Int(1), Text("two")])]);
+        page.draw();
+        assert_eq!((page.told(&find), page.field()), (String::new(), shown("two", 3, 3)));
+    }
+
+    #[test]
+    fn a_search_without_a_slot_keeps_its_space_and_an_untouched_one_tells_nothing() {
+        use Input::{Int, List, Text};
+
+        let find = [Int(16), Text("find"), Int(0)];
+        let mut page = TypedSearch::open("", "");
+        page.told(&find);
+        assert_eq!(page.typed("one "), "[o][on][one]");
+        page.told(&[Int(16), Text("name"), Int(0)]);
+        assert_eq!((page.told(&find), page.field()), (String::new(), shown("one ", 4, 4)));
+
+        let mut page = TypedSearch::open(", text: $find", "");
+        requested(page.id, &[Text("send"), Int(2), List(&[Int(0), Int(1), Text(" one")])]);
+        assert_eq!((page.told(&find), page.field()), (String::new(), shown(" one", 4, 4)));
+        assert_eq!((page.typed("s"), page.field()), ("[ones]".into(), shown(" ones", 5, 5)));
+    }
+
+    #[test]
+    fn return_in_a_search_calls_its_action_as_in_swift() {
+        use Input::{Int, Null, Text};
+
+        let enter = [Int(11), Int(36), Null, Int(0)];
+        for (taps, answer, expected) in [
+            (r#".onTap { log = "\(log)tap[\(find)]" }"#, 1, "tap[one]"),
+            (r#".onTap { log = "\(log)tap[\(find)]" }.busy(true)"#, 1, ""),
+            ("", 17, ""),
+        ] {
+            let mut page = TypedSearch::open(", text: $find", taps);
+            page.told(&[Int(16), Text("find"), Int(0)]);
+            page.typed("one ");
+            assert_eq!(page.send(&enter), (answer, expected.to_owned()), "{taps}");
+            assert_eq!(page.field(), shown("one ", 4, 4));
+        }
     }
 
     #[test]
@@ -3622,10 +4068,14 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
         "#);
         let next = super::super::queries::query(id, &[Text("tabStop"), Bool(true), Null]).unwrap();
         let identity = i64::from_le_bytes(next[12..20].try_into().unwrap());
-        let key = |target, repeats| dispatch(id, Some(&[b"LPS1LPI1", &written(&[Text("focusKey"), Int(target), Text("return"), Bool(repeats)])[..]].concat())).state;
-        assert_ne!(key(identity ^ 1, false), crate::DONE);
-        assert_eq!(key(identity, false), crate::DONE);
-        assert_eq!(key(identity, true), crate::DONE);
+        let key = |target, name, repeats| {
+            let bytes = written(&[Text("focusKey"), Int(target), Text(name), Bool(repeats)]);
+            dispatch(id, Some(&[b"LPS1LPI1", &bytes[..]].concat())).state
+        };
+        assert_ne!(key(identity ^ 1, "return", false), crate::DONE);
+        assert_eq!(key(identity, "up", false), crate::DONE);
+        assert_eq!(key(identity, "return", false), crate::DONE);
+        assert_eq!(key(identity, "return", true), crate::DONE);
         crate::with_page_snapshot(id, |snap| {
             assert_eq!(snap.session.values().text(snap.session.state()[0]).unwrap(), "xx");
         }).unwrap();
@@ -4359,6 +4809,14 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
             seen.extend([place(now + 4., 0.), place(now + 5., 25.)]);
         }
         assert_eq!(seen, [40., 40., 0., 25., 40., 40., 0., 25.]);
+        let at = crate::with_page_snapshot(id, |s| s.session.instances().iter().position(|item| item.kind == 12).unwrap()).unwrap();
+        let settle = |now: f64, by: f64| {
+            let shift = List(&[Int(at as i64), Double(by), Double(0.)]);
+            requested(id, &[Text("render"), List(&small_surface(now)), List(&[shift])]);
+            crate::with_page_snapshot(id, |s| s.layout.layout.tree.offset(s.layout.element(at).unwrap()).y).unwrap()
+        };
+        assert_eq!(settle(16., 25.), 25.);
+        assert_eq!(settle(17., 55.), 55.);
         assert!(crate::free(id));
     }
 
@@ -4566,6 +5024,29 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
         assert_eq!((typed("1"), key(51, 0), key(126, 0), press(0), caret()), (String::new(), String::new(), String::new(), String::new(), Some((0., 0))));
         assert_eq!((asked(id, &[Input::Int(11), Input::Int(48), Input::Null, Input::Int(0)])[4], key(53, 0), caret()), (0, String::new(), None));
         assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_busy_code_field_moves_on_tab_and_does_not_send_its_code_again() {
+        for [field, around] in [[".busy(busy)", ""], ["", ".busy(busy)"]] {
+            let id = open(&format!(
+                "state sent = \"\"
+                state code = \"\"
+                state busy = false
+                VStack {{ CodeField(count: 3, code: $code).frame(width: 200, height: 40).onTap {{ sent += \"[\" + code + \"]\"; busy = true }}{field} }}{around}",
+            ));
+            let after = |input| {
+                type_field(id, input);
+                let cell = find::<PageHandle>(id).unwrap().lock().unwrap().as_mut().unwrap().page.code_caret(None).unwrap().0;
+                (crate::with_page_snapshot(id, |s| s.session.values().text(s.session.state()[0]).unwrap().to_string()).unwrap(), cell)
+            };
+            let tab = |flags| Typed::Key { code: 48, letter: None, flags };
+            type_field(id, Typed::Focus(Some(0), None));
+            let steps = [Typed::Text("123"), tab(0), tab(SHIFT), tab(0)].map(after);
+            assert_eq!(steps.each_ref().map(|(sent, _)| sent.as_str()), ["[123]"; 4], "{field}{around}");
+            assert_eq!(steps.map(|(_, cell)| cell), [2, 0, 2, 0]);
+            assert!(crate::free(id));
+        }
     }
 
     #[test]

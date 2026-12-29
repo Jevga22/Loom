@@ -2792,6 +2792,25 @@ final class RustPageChangeTests: XCTestCase {
         ])
     }
 
+    func testFocusedSegmentsKeepArrowsBeforeWindowShortcuts() throws {
+        let (view, _) = try makeHostedView(#"""
+        state tab = 0
+        Segments(titles: ["One", "Two"], binding: $tab).onChange { emit("pick", newValue) }
+        on key(name) { emit("shortcut", name) }
+        """#, state: [:], size: CGSize(width: 200, height: 56))
+        var calls: [String] = []
+        view.routesKeys = true
+        view.onEmit = { name, _ in calls.append(name) }
+        try key(view, 48, "\t")
+        XCTAssertTrue(view.reservesNavigationKey("right"))
+        XCTAssertFalse(view.reservesNavigationKey("up"))
+        try key(view, 124, "\u{f703}")
+        try key(view, 126, "\u{f700}")
+        XCTAssertEqual(calls, ["pick", "shortcut"])
+        XCTAssertEqual(view.runtime.value(of: "tab"), .int(1))
+        XCTAssertEqual(view.rustPage?.isLive, true)
+    }
+
     func testBackTabAndDeletionDoNotChangeKeyRecipients() throws {
         let source = #"""
         state rows = [1, 2, 3]

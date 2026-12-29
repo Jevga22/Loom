@@ -724,8 +724,10 @@ impl Page<'_> {
             && self.is_current(&drag)
             && let Some(place) = self.place(&drag)
         {
-            let from = drag.row.drag.from();
+            let (from, hole) = (drag.row.drag.from(), drag.row.drag.hole());
+            let identity = self.layout.identity(place.list);
             self.shift(&mut drag, &place, from, surface, host)?;
+            self.cancelled_row_move = Some((identity, hole as u32, from as u32));
         }
         self.session.release_order();
         self.show_rows(surface, host, captured)

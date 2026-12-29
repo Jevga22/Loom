@@ -58,7 +58,13 @@ impl Jobs {
                 }
                 early.then_some(id).into_iter().collect()
             }
-            Event::Refused(serial) => self.asked.remove(serial).into_iter().collect(),
+            Event::Refused(serial) => {
+                let id = self.asked.remove(serial);
+                if self.asked.is_empty() {
+                    self.early.clear();
+                }
+                id.into_iter().collect()
+            }
             Event::Finished(handle) => {
                 let id = self.running.remove(handle);
                 if id.is_none() && !self.asked.is_empty() && self.early.len() < COUNT_LIMIT {
@@ -75,6 +81,9 @@ impl Jobs {
 
     fn cancel(&mut self, id: u32) -> Option<u32> {
         self.asked.retain(|_, asked| *asked != id);
+        if self.asked.is_empty() {
+            self.early.clear();
+        }
         let handle = self.running.iter().find(|(_, running)| **running == id).map(|(handle, _)| *handle)?;
         self.running.remove(&handle);
         Some(handle)
@@ -233,6 +242,40 @@ mod tests {
         assert_eq!(jobs.cancel(2), None);
         assert!(jobs.receive(&Event::Accepted(serial(6), 41)).is_empty());
         assert!(jobs.running.is_empty());
+    }
+
+    #[test]
+    fn a_refused_last_job_clears_early_finishes() {
+        let mut jobs = asked(&[(5, 1), (6, 2)]);
+        assert!(jobs.receive(&Event::Finished(40)).is_empty());
+        assert_eq!(jobs.receive(&Event::Refused(serial(5))), [1]);
+        assert_eq!(jobs.early, [40]);
+        assert_eq!(jobs.receive(&Event::Accepted(serial(6), 40)), [2]);
+        assert!(jobs.early.is_empty() && jobs.running.is_empty());
+        jobs.asked.insert(serial(7), 3);
+        assert!(jobs.receive(&Event::Finished(41)).is_empty());
+        assert_eq!(jobs.receive(&Event::Refused(serial(7))), [3]);
+        assert!(jobs.early.is_empty());
+        jobs.asked.insert(serial(8), 4);
+        assert!(jobs.receive(&Event::Accepted(serial(8), 41)).is_empty());
+        assert_eq!(jobs.running.get(&41), Some(&4));
+    }
+
+    #[test]
+    fn a_cancelled_last_job_clears_early_finishes() {
+        let mut jobs = asked(&[(5, 1), (6, 2)]);
+        assert!(jobs.receive(&Event::Finished(40)).is_empty());
+        assert_eq!(jobs.cancel(1), None);
+        assert_eq!(jobs.early, [40]);
+        assert_eq!(jobs.receive(&Event::Accepted(serial(6), 40)), [2]);
+        assert!(jobs.early.is_empty() && jobs.running.is_empty());
+        jobs.asked.insert(serial(7), 3);
+        assert!(jobs.receive(&Event::Finished(41)).is_empty());
+        assert_eq!(jobs.cancel(3), None);
+        assert!(jobs.early.is_empty());
+        jobs.asked.insert(serial(8), 4);
+        assert!(jobs.receive(&Event::Accepted(serial(8), 41)).is_empty());
+        assert_eq!(jobs.running.get(&41), Some(&4));
     }
 
     fn signal(sender: &'static str, member: &'static str) -> zbus::message::Builder<'static> {

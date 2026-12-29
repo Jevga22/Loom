@@ -1272,6 +1272,12 @@ fn page_pointer_color_picker_tracks_the_part_and_reports_changes() {
         page.send(1, [x, 52.], &release);
         assert_eq!(ask(page.0, &[text("read"), int(1)]).unwrap(), text(expected));
     }
+    ask(page.0, &[text("render"), list(&[100, 80, 2, 1, 1, 0, 0, 0].map(int)), list(&[])]).unwrap();
+    crate::with_page_snapshot(page.0, |s| {
+        assert_eq!(s.display.drawing().unwrap().next_wake(), None);
+        assert_eq!(s.session.next_deadline(), None);
+        assert!(!s.moves_on);
+    }).unwrap();
     page.exercise();
 }
 

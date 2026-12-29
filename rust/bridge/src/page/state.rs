@@ -495,13 +495,21 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     let scrolls = list(moved)?
                         .iter()
                         .map(|&entry| {
-                            let &[instance, distance] = list(entry)? else {
-                                return None;
+                            let &[instance, delta, ref origin @ ..] = list(entry)? else { return None };
+                            let instance = integer::<u32>(instance)?;
+                            let distance = match origin {
+                                [] => number(delta)?,
+                                &[start] => {
+                                    let view = live.page.snapshot().ok()?.layout;
+                                    let e = view.element(instance as usize)?;
+                                    let current = view.layout.tree.scroll(e)?;
+                                    let before = live.scrolls.anchor_shifts.get(&view.identity(e)).copied().unwrap_or_default();
+                                    let shifted = current.anchor_shift - before;
+                                    number(delta)? + (number(start)? - current.offset.y) + shifted
+                                }
+                                _ => return None,
                             };
-                            Some(Scroll {
-                                instance: integer(instance)?,
-                                distance: number(distance)?,
-                            })
+                            Some(Scroll { instance, distance })
                         })
                         .collect::<Option<Vec<_>>>()?;
                     let mut surface = surface(settings)?;
@@ -544,13 +552,15 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     live.page.set_host_heights(row_heights(hints)?);
                     return Some(vec![1]);
                 }
-                [Input::Text("rowMoves"), fades, backdrop] => {
+                [Input::Text("rowMoves"), flags, backdrop] => {
                     let backdrop = match backdrop {
                         Input::Text(token) => Some(token),
                         Input::Null => None,
                         _ => return None,
                     };
-                    live.page.follow_row_moves(integer::<u8>(fades)? != 0, backdrop);
+                    let flags = integer::<u8>(flags)?;
+                    live.page.suppress_row_motion(flags & 2 != 0);
+                    live.page.follow_row_moves(flags & 1 != 0, backdrop);
                     return Some(vec![1]);
                 }
                 [Input::Text("swipes"), Input::List(rows)] => {

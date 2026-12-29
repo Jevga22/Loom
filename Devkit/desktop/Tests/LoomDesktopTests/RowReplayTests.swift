@@ -543,9 +543,9 @@ final class RowReplayTests: ScreenTestCase {
             if step == 9 { screen.move(CGPoint(x: 80, y: 90), held: false) }
             return true
         })
-        let rows = screen.painter.rows.values
+        let rows = screen.painter.rows.values; var counts = try XCTUnwrap(screen.hostedPage?.observe([.string("rowReplay")]))
         if reuses, part.contains("still") { XCTAssertEqual(Set(rows.flatMap(\.pictures).map(\.tint)).subtracting([0]).count, 2, "each color of the mask is kept") }
-        return (picture, screen.painter.replayed, rows.filter { $0.setting != nil && $0.record.end > $0.record.start }.count, rows.filter { $0.rests > 0 }.count)
+        return (picture, try XCTUnwrap(counts.count()), rows.filter { $0.setting != nil && $0.record.end > $0.record.start }.count, try XCTUnwrap(counts.count()))
     }
 
     private let raised = #"Rect().fill("red").frame(width: 50, height: 20).zIndex(1) Rect().fill("accent").frame(width: 30, height: 30)"#
@@ -695,11 +695,18 @@ final class RowReplayTests: ScreenTestCase {
     .color(ink).fillWidth().fillHeight()
     """
 
+    private func listing(_ screen: Screen, _ size: CGSize, _ steps: Int, _ listed: Bool, rate: Double = 60, _ act: @escaping (Screen, Int) -> Void) throws -> (picture: Data, listed: Int) {
+        screen.painter.reusesChildren = listed
+        func count() -> Int? { var reply = screen.hostedPage?.observe([.string("listedChildren")]); return reply?.count() }
+        var counts: [Int?] = []
+        let picture = try film(screen, size, 1, steps: steps, rate: rate) { counts.append(count()); act(screen, $0) }
+        return (picture, try (counts + [count()]).reduce(0) { $0 + (try XCTUnwrap($1)) })
+    }
+
     private func nest(steps: Int, motion: Double, listed: Bool) throws -> (picture: Data, listed: Int) {
         let size = CGSize(width: 220, height: 320)
         let screen = try Screen(document: LoomCompiler.compile("meta structuralAnimation = \(motion)\n" + nest), title: "", size: size, state: ["rows": rows(9)])
-        screen.painter.reusesChildren = listed
-        let picture = try film(screen, size, 1, steps: steps, rate: 20) { step in
+        return try listing(screen, size, steps, listed, rate: 20) { screen, step in
             switch step {
             case 1 where motion == 0: screen.move(CGPoint(x: 30, y: 40), held: false)
             case 3: screen.change(0) { $0.set("wide", true) }
@@ -712,7 +719,6 @@ final class RowReplayTests: ScreenTestCase {
             default: break
             }
         }
-        return (picture, screen.painter.listed)
     }
 
     func testListedChildrenLookLikeWalkedOnes() throws {
@@ -774,12 +780,7 @@ final class RowReplayTests: ScreenTestCase {
 
     private func sections(_ source: String, _ rows: Value, steps: Int, listed: Bool, _ act: @escaping (Screen, Int) -> Void) throws -> (picture: Data, listed: Int) {
         let size = CGSize(width: 200, height: 220)
-        let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: size, state: ["rows": rows])
-        screen.painter.reusesChildren = listed
-        let picture = try film(screen, size, 1, steps: steps) { step in
-            act(screen, step)
-        }
-        return (picture, screen.painter.listed)
+        return try listing(Screen(document: LoomCompiler.compile(source), title: "", size: size, state: ["rows": rows]), size, steps, listed, act)
     }
 
     private func sectionRows(_ count: Int, _ isHead: (Int) -> Bool) -> Value {
@@ -851,11 +852,10 @@ final class RowReplayTests: ScreenTestCase {
         for steps in [1, 6, 7, 8, 9, 11, 14, 20] {
             let shown = try [true, false].map { listed -> (picture: Data, covers: [Bool]) in
                 let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: size, state: ["rows": rows])
-                screen.painter.reusesChildren = listed
-                let picture = try film(screen, size, 1, steps: steps) { step in
+                let (picture, count) = try listing(screen, size, steps, listed) { screen, step in
                     screen.scroll(CGPoint(x: 100, y: 100), dx: 0, dy: step < 6 ? -1_300 : 110, precise: true)
                 }
-                XCTAssertEqual(screen.painter.listed > 0, listed)
+                XCTAssertEqual(count > 0, listed)
                 let loop = try XCTUnwrap(screen.runtime.lazyForEaches.first), places = loop.layoutParent?.layoutChildren.compactMap { $0.locals.last?.asInt } ?? []
                 XCTAssertGreaterThan(places.count, 5)
                 XCTAssertLessThan(places.count, 400)
@@ -885,7 +885,7 @@ final class RowReplayTests: ScreenTestCase {
             screen.scroll(CGPoint(x: 60, y: 60), dx: 0, dy: dy, precise: true)
             return step < 16
         })
-        return (picture, screen.painter.replayed)
+        var counts = try XCTUnwrap(screen.hostedPage?.observe([.string("rowReplay")])); return (picture, try XCTUnwrap(counts.count()))
     }
 
     private func slide(_ places: [CGPoint], width: Double = 200, scale: Double, reuses: Bool) throws -> (picture: Data, replays: [Int]) {

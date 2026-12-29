@@ -1319,7 +1319,7 @@ impl PageLayout {
         } else {
             self.effects.get(&e).map(std::sync::Arc::as_ref)
         };
-        let draws_empty = kind == Kind::InfiniteProgress || initial_effects
+        let draws_empty = kind == Kind::InfiniteProgress || kind == Kind::Media && frame.width > 0. || initial_effects
             .and_then(|fx| fx.slider())
             .is_some_and(super::slider::Slider::is_linear);
         let swaps_words = || matches!(self.watched.get(&e), Some(super::Watched::Text { style, .. }) if style.as_ref() != "stream");
