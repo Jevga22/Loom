@@ -56,11 +56,6 @@ public struct MetalGlassVibrant {
         return (value / step).rounded(.toNearestOrEven) * step
     }
 
-    public var shadowTable: Int? {
-        guard boxShadow != nil, let base = shadowBaseSide, base > 0 else { return nil }
-        return MetalGlassGlowTables.shadows.firstIndex(where: { abs($0.baseSide - base) < 1e-6 })
-    }
-
     public func parameters(canvas: CGSize, scale: Double, gamma: Double) -> [Float] {
         var w = GlassProgramWords(uniformCapacity: 64)
         w.vibrant(self)

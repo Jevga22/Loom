@@ -6,6 +6,8 @@ pub mod search;
 pub mod vocabulary;
 
 pub mod lookup;
+mod descriptions;
+pub use descriptions::{Symbol, bullet_names, descriptions};
 
 pub fn lines(text: &str) -> impl Iterator<Item = &str> {
     let mut lines = text.split('\n').peekable();

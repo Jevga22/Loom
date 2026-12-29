@@ -328,8 +328,4 @@ public extension LoomRevealMotion {
         a.beginTime = layer.convertTime(since, from: nil)
         layer.add(a, forKey: flashName)
     }
-
-    static func removeFlashes(in layer: CALayer) {
-        layer.sublayers?.filter { $0.name == flashName }.forEach { $0.removeFromSuperlayer() }
-    }
 }

@@ -34,6 +34,12 @@ mod deliveries;
 mod scenarios;
 mod live;
 mod mockups;
+mod manifest;
+#[cfg(not(feature = "language-server"))]
+#[path = "../../tools/src/profile/manifest.rs"]
+mod schema;
+#[cfg(feature = "language-server")]
+use loom_tools::profile::manifest as schema;
 mod sheets;
 #[cfg(feature = "language-server")]
 use loom_tools::budget;
@@ -153,6 +159,13 @@ pub(crate) fn plan_move(id: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
 
 pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
     crate::bytes(|| {
+        if kind == 2 {
+            return Some(manifest::read(input).unwrap_or_else(|message| {
+                let mut bytes = vec![1];
+                bytes.extend_from_slice(message.as_bytes());
+                bytes
+            }));
+        }
         let result = if kind == 1 {
             use loom_compiler::language::Fields;
             let request = loom_compiler::json::read(input, 2_000_032, 12, true)?;

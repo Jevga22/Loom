@@ -2124,6 +2124,124 @@ fn pie_hover_only_invalidates_pointer_moves_touching_the_chart() {
 }
 
 #[test]
+fn pie_hover_skips_pointer_moves_within_same_sector_and_empty_bounds() {
+    let page = PointerPage::open(
+        r##"
+        state selected = ""
+        PieChart([["id": "a", "count": 1, "color": "#FF0000"],
+                  ["id": "b", "count": 1, "color": "#0000FF"]])
+            .frame(width: 100, height: 100).id("target")
+            .onChange { selected = newValue }
+    "##,
+    );
+    let surface = list(&[100, 100, 2, 1, 1, 4, 0, 0].map(int));
+    ask(page.0, &[text("render"), surface.clone(), list(&[])]).unwrap();
+    let moves = [
+        [2., 2.],
+        [4., 4.],
+        [75., 50.],
+        [78., 54.],
+        [25., 50.],
+        [22., 46.],
+        [50., 50.],
+        [51., 50.],
+        [98., 98.],
+    ];
+    let mut sectors = Vec::new();
+    let changed = moves.map(|point| {
+        let changed = static_pie_hover(&page, point);
+        sectors.push(pie_hovered(&page));
+        changed
+    });
+    assert_eq!(changed, [0, 0, 1, 0, 1, 0, 1, 0, 0]);
+    assert_eq!(
+        sectors.iter().map(Option::as_deref).collect::<Vec<_>>(),
+        [
+            None,
+            None,
+            Some("b"),
+            Some("b"),
+            Some("a"),
+            Some("a"),
+            None,
+            None,
+            None
+        ]
+    );
+    assert_eq!(static_pie_hover(&page, [75., 50.]), 1);
+    ask(page.0, &[text("render"), surface.clone(), list(&[])]).unwrap();
+    assert_eq!(pie_hovered(&page).as_deref(), Some("b"));
+    page.send(0, [75., 50.], &[int(1)]);
+    page.send(1, [75., 50.], &[vec![0], vec![1]]);
+    assert_eq!(ask(page.0, &[text("read"), int(0)]).unwrap(), text("b"));
+    ask(page.0, &[text("render"), surface.clone(), list(&[])]).unwrap();
+    assert_eq!(static_pie_hover(&page, [78., 54.]), 1);
+    ask(page.0, &[text("render"), surface, list(&[])]).unwrap();
+    assert_eq!(static_pie_hover(&page, [79., 55.]), 0);
+}
+
+#[test]
+fn pointer_transform_skips_pointer_moves_outside_its_bounds() {
+    let page = PointerPage::open(
+        r##"
+        HStack(spacing: 0) {
+            Rect().fill("blue").frame(width: 60, height: 60)
+                .pointerTransform(pitch: 15, yaw: 15, perspective: 300).id("target")
+            Rect().frame(width: 40, height: 60).background(.accent)
+        }
+    "##,
+    );
+    let surface = list(&[100, 80, 2, 1, 1, 4, 0, 0].map(int));
+    ask(page.0, &[text("render"), surface, list(&[])]).unwrap();
+    let [x, y] = page.center();
+    let moves = [
+        [x + 40., y],
+        [x + 45., y],
+        [x - 20., y],
+        [x - 10., y],
+        [x + 40., y],
+        [x + 45., y],
+    ];
+    let changed = moves.map(|point| static_pie_hover(&page, point));
+    assert_eq!(changed, [0, 0, 1, 1, 1, 0]);
+}
+
+#[test]
+fn pointer_transform_with_reference_skips_moves_outside_reference_bounds() {
+    let page = PointerPage::open(
+        r##"
+        HStack(spacing: 0) {
+            ZStack {
+                Rect().fill("blue").frame(width: 40, height: 40)
+                    .pointerTransform(reference: "tile", pitch: 15, yaw: 15, perspective: 300)
+            }.frame(width: 60, height: 60).id("tile")
+            Rect().frame(width: 40, height: 60).background(.accent)
+        }
+    "##,
+    );
+    let surface = list(&[100, 80, 2, 1, 1, 4, 0, 0].map(int));
+    ask(page.0, &[text("render"), surface, list(&[])]).unwrap();
+    let frame = {
+        let handle = crate::find::<super::PageHandle>(page.0).unwrap();
+        let mut guard = handle.lock().unwrap();
+        let page = &mut guard.as_mut().unwrap().page;
+        let at = page.named_instance("tile").unwrap();
+        page.control_frame(at).unwrap()
+    };
+    let [x, y] = [frame.x + frame.width * 0.5, frame.y + frame.height * 0.5];
+    let moves = [
+        [x + 40., y],
+        [x + 45., y],
+        [x - 25., y],
+        [x - 20., y],
+        [x + 40., y],
+        [x + 45., y],
+    ];
+    let changed = moves.map(|point| static_pie_hover(&page, point));
+    assert_eq!(changed, [0, 0, 1, 1, 1, 0]);
+}
+
+#[test]
 fn pie_hover_keeps_a_displaced_named_texture_current() {
     use loom_runtime::display::{Display, TextureSource};
 
@@ -3425,6 +3543,28 @@ fn projected_host_writes_compare_the_first_and_last_values_once() {
 }
 
 #[test]
+fn a_segment_press_cannot_resume_when_a_removed_title_returns_before_release() {
+    let page = PointerPage::open(r#"
+        state short = false
+        state at = 0
+        Segments(titles: short ? ["All", "Missed"] : ["All", "Missed", "Outgoing"], binding: $at).id("target")
+    "#);
+    let render = || ask(page.0, &[text("render"), list(&[400, 80, 1, 1, 1, 0, 0, 0].map(int)), list(&[])]).unwrap();
+    render();
+    let middle = page.center();
+    page.send(0, middle, &[int(1)]);
+    for short in [true, false] {
+        ask(page.0, &[text("send"), int(1), list(&[int(0), int(0), vec![1 + u8::from(short)]])]).unwrap();
+        render();
+    }
+    page.send(1, middle, &[vec![0], vec![1]]);
+    assert_eq!(ask(page.0, &[text("read"), int(1)]).unwrap(), int(0));
+    page.send(0, middle, &[int(1)]);
+    page.send(1, middle, &[vec![0], vec![1]]);
+    assert_eq!(ask(page.0, &[text("read"), int(1)]).unwrap(), int(1));
+}
+
+#[test]
 fn segments_first_measured_by_the_host_keep_their_hit_regions() {
     let page = PointerPage::open(r#"
         state show = false
@@ -3763,6 +3903,68 @@ HStack {
     draw(5, 116., false);
     assert_eq!(read(1), text("halftimeout"));
     assert_eq!(read(2), text("halftimeout"));
+}
+
+#[test]
+fn removing_a_shown_fire_timer_cancels_its_wake_and_its_events() {
+    use super::Input;
+    let page = PointerPage::open(r#"
+state deadline = 9999999999.0
+state shown = true
+state heard = ""
+on hide() { shown = false }
+VStack { if shown { FireTimer(deadline: deadline, timeout: 20).frame(width: 16, height: 16).onChange { heard += newValue } } }
+"#);
+    let draw = |now: usize, wall: f64| {
+        super::queries::query(page.0, &[Input::Text("timerWall"), Input::Double(wall)]).unwrap();
+        ask(page.0, &[text("render"), list(&[100, 80, now, 1, 1, 0, 0, 0].map(int)), list(&[])]).unwrap();
+    };
+    let heard = || ask(page.0, &[text("read"), int(2)]).unwrap();
+    let scheduled = || crate::with_page_snapshot(page.0, |s| {
+        let timers = s.session.instances().iter().filter(|i| i.kind == loom_runtime::layout::tree::Kind::FireTimer as u8).count();
+        (timers, s.display.drawing().unwrap().next_wake(), s.session.next_deadline(), s.session.timers().len(), s.moves_on)
+    }).unwrap();
+    ask(page.0, &[text("send"), int(1), list(&[int(0), int(0), int(115)])]).unwrap();
+    draw(2, 100.);
+    let (timers, wake, ..) = scheduled();
+    assert_eq!((timers, heard()), (1, text("")));
+    assert!(wake.is_some());
+    ask(page.0, &[text("send"), int(3), list(&[int(1), text("hide"), list(&[])])]).unwrap();
+    draw(4, 101.);
+    assert_eq!(scheduled(), (0, None, None, 0, false));
+    draw(5, 105.5);
+    draw(6, 115.5);
+    draw(7, 130.);
+    assert_eq!(scheduled(), (0, None, None, 0, false));
+    assert_eq!(heard(), text(""));
+}
+
+#[test]
+fn a_fire_timer_counting_down_normally_wakes_only_at_its_scheduled_steps() {
+    use super::Input;
+    let page = PointerPage::open(r#"
+state deadline = 9999999999.0
+state heard = ""
+FireTimer(deadline: deadline, timeout: 20).frame(width: 16, height: 16).onChange { heard += newValue }
+"#);
+    let draw = |now: usize, wall: f64| {
+        super::queries::query(page.0, &[Input::Text("timerWall"), Input::Double(wall)]).unwrap();
+        ask(page.0, &[text("render"), list(&[100, 80, now, 1, 1, 0, 0, 0].map(int)), list(&[])]).unwrap();
+        crate::with_page_snapshot(page.0, |s| {
+            let scene = s.display.drawing().unwrap();
+            (scene.next_wake(), scene.frame_wake(), s.session.next_deadline())
+        }).unwrap()
+    };
+    ask(page.0, &[text("send"), int(1), list(&[int(0), int(0), int(115)])]).unwrap();
+    let frame = 1. / 60.;
+    for (now, wall, step) in [(2, 95., 0.2), (3, 95.05, 0.15), (4, 95.1, 0.1)] {
+        let (wake, frame_wake, deadline) = draw(now, wall);
+        assert!((wake.unwrap() - step).abs() < 1e-9, "{wake:?}");
+        assert!(wake.unwrap() > frame);
+        assert_eq!((frame_wake, deadline), (wake, None));
+    }
+    assert_eq!(ask(page.0, &[text("read"), int(1)]).unwrap(), text(""));
+    assert_eq!(draw(5, 95.25).0, Some(frame));
 }
 
 #[test]

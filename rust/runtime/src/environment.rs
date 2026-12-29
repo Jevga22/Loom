@@ -39,7 +39,7 @@ pub struct Query<'a> {
     pub arguments: &'a [Value],
 }
 
-pub use crate::builtins::color::{Adjustment, Blend, Color, cube_root_inputs, hsl};
+pub use crate::builtins::color::{Adjustment, Blend, Color, cube_root_inputs, hsl, pack_components};
 pub use crate::builtins::format_batch::FormatBatch;
 pub use crate::builtins::locale_integer::LocaleInteger;
 

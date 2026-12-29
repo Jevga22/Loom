@@ -42,10 +42,7 @@ final class LoomShaderTextures {
     private var scheduled = false
     private var cancelFrames: (() -> Void)?
 
-    let capturesElements: Bool
-    private(set) static var elementCaptures = 0
     private(set) static var composedCaptures = 0
-    private(set) static var captureSeconds = 0.0
 
     init(_ specs: [LoomShaderTextureSpec], state: LoomShaderTextureConsumer, replacing previous: LoomShaderTextures? = nil) {
         self.specs = specs
@@ -53,17 +50,11 @@ final class LoomShaderTextures {
         slots = specs.enumerated().map { index, spec in
             kept.indices.contains(index) && kept[index].spec == spec && kept[index].texture != nil && !kept[index].preparing ? kept[index] : Slot(spec)
         }
-        capturesElements = specs.contains { spec in
-            if case .element = spec.source { return true }
-            return false
-        }
-        if capturesElements { LoomShaderTextures.elementCaptures += 1 }
         self.state = state
     }
 
     deinit {
         cancelFrames?()
-        if capturesElements { LoomShaderTextures.elementCaptures -= 1 }
     }
 
     var bindings: [LoomShaderTexture?] { slots.map(\.texture) }
@@ -179,10 +170,8 @@ final class LoomShaderTextures {
             guard let reservation = LoomTextureReservation(width: width, height: height, mipmapped: slot.spec.mipmapped) else { clear(slot); continue }
             var copy: LoomLayerCopy?
             if let composed {
-                let start = CACurrentMediaTime()
                 guard let made = LoomLayerCopy(composed.layer, presentation: composed.active) else { clear(slot); continue }
                 copy = made
-                Self.captureSeconds += CACurrentMediaTime() - start
                 Self.composedCaptures += 1
             } else if let source {
                 guard let ctx = LoomShaderState.context(width, height) else { clear(slot); continue }

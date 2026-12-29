@@ -1048,6 +1048,10 @@ impl Symbols {
     }
 
     pub fn type_entry(&self, name: &str) -> Option<Entry> {
+        self.type_doc(name).map(|(entry, _)| entry)
+    }
+
+    fn type_doc(&self, name: &str) -> Option<(Entry, String)> {
         let fields = named(&self.types, name)?;
         let list = fields
             .iter()
@@ -1059,20 +1063,45 @@ impl Symbols {
             "Document record type with {count} field{}.",
             if count == 1 { "" } else { "s" }
         );
-        Some(Entry {
+        let shape = format!("{{ {list} }}");
+        Some((Entry {
             insert: Some(name.into()),
-            ..Entry::own(name, "type", format!("type {name} {{ {list} }}"), summary)
-        })
+            ..Entry::own(name, "type", format!("type {name} {shape}"), summary)
+        }, shape))
     }
 
     pub fn enum_entry(&self, name: &str) -> Option<Entry> {
+        self.enum_doc(name).map(|(entry, _)| entry)
+    }
+
+    fn enum_doc(&self, name: &str) -> Option<(Entry, String)> {
         let cases = named(&self.enums, name)?.join(", ");
         let signature = format!("enum {name} {{ {cases} }}");
         let summary = format!("Document enum with cases: {cases}.");
-        Some(Entry {
+        Some((Entry {
             insert: Some(name.into()),
             ..Entry::own(name, "type", signature, summary)
-        })
+        }, cases))
+    }
+
+    pub fn document_entries(&self) -> impl Iterator<Item = (Entry, Option<String>)> {
+        let components = self.components.iter().map(|c| (Self::component_entry(c), None));
+        let functions = self.functions.iter().map(|f| (Self::function_entry(f), None));
+        let states = self.states.iter().map(|s| {
+            (Entry { declaration: Some(s.range.clone()), ..Self::state_entry(s) }, None)
+        });
+        let types = self.type_ranges.iter().filter_map(|(name, range)| {
+            let (entry, shape) = self.type_doc(name)?;
+            Some((Entry { declaration: Some(range.clone()), ..entry }, Some(shape)))
+        });
+        let enums = self.enum_ranges.iter().filter_map(|(name, range)| {
+            let (entry, shape) = self.enum_doc(name)?;
+            Some((Entry { declaration: Some(range.clone()), ..entry }, Some(shape)))
+        });
+        let handlers = self.handlers.iter().map(|h| {
+            (Entry { declaration: Some(h.range.clone()), ..Self::handler_entry(h) }, None)
+        });
+        components.chain(functions).chain(states).chain(types).chain(enums).chain(handlers)
     }
 }
 

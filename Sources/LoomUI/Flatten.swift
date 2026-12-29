@@ -55,7 +55,6 @@ final class FlatLayer: LoomLayer {
     private var scene: GPUIFlatScene? { didSet { if scene !== oldValue { GPUIMirrorChanges.shared.touch(self, .contents) } } }
     override var gpuiDrawing: GPUIDrawing? { scene }
     override var shownContents: AnyObject? { contents as AnyObject? ?? scene }
-    var isPainted: Bool { scene != nil || paintedContents != nil }
 
     private func dropScene() { scene = nil }
 
@@ -78,7 +77,6 @@ final class FlatLayer: LoomLayer {
         LoomLayerTransaction.commit()
     }
     #else
-    var isPainted: Bool { paintedContents != nil }
     private func dropScene() {}
     func show(_ ops: [DrawOp], size: CGSize, scale: CGFloat) -> Bool { false }
     #endif
@@ -124,26 +122,6 @@ final class FlatLayer: LoomLayer {
         }
         while overlays.count > plan.overlays.count {
             overlays.removeLast()?.removeFromSuperlayer()
-        }
-    }
-
-    func orderOverlays(above lifted: [LoomHostLayer?]) {
-        guard !overlays.isEmpty else { return }
-        let chain = lifted.enumerated().flatMap { index, layer in
-            let mounted = layer?.appKitLayer.flatMap { $0.superlayer === self ? $0 : nil }
-            let overlay = index < overlays.count ? overlays[index] : nil
-            return [mounted, overlay].compactMap { $0 }
-        }
-        guard chain.count > 1, let subs = sublayers else { return }
-        var last = subs.firstIndex(of: chain[0]) ?? 0
-        for i in 1..<chain.count {
-            let at = subs.firstIndex(of: chain[i]) ?? -1
-            if at > last && at >= 0 {
-                last = at
-                continue
-            }
-            insertSublayer(chain[i], above: chain[i - 1])
-            return orderOverlays(above: lifted)
         }
     }
 }
@@ -383,11 +361,7 @@ final class FlatRasterizer {
         queue.sync(flags: .barrier) {}
     }
 
-    func endSync() { endSync(useRasterWorkers: false) }
-
-    func endThemeSync() { endSync(useRasterWorkers: true) }
-
-    @inline(__always) private func endSync(useRasterWorkers: Bool) {
+    func endSync() {
         let taken = pictures.endFrame { job in
             job.2.contains {
                 if case .text = $0 { return true }
@@ -400,17 +374,9 @@ final class FlatRasterizer {
             if job.0.generation == job.1 { job.0.contents = image }
             if jobs.isEmpty { return }
         }
-        let images: [CGImage?]
-        if useRasterWorkers, jobs.count >= 8 {
-            images = LoomParallel.mapOnWorkers(jobs.count, queue: queue) { i in
-                let job = jobs[i]
-                return Flattener.draw(job.2, size: job.3, scale: job.4, space: job.5)
-            }
-        } else {
-            images = LoomParallel.map(jobs.count) { i in
-                let job = jobs[i]
-                return Flattener.draw(job.2, size: job.3, scale: job.4, space: job.5)
-            }
+        let images = LoomParallel.map(jobs.count) { i in
+            let job = jobs[i]
+            return Flattener.draw(job.2, size: job.3, scale: job.4, space: job.5)
         }
         for (job, image) in zip(jobs, images) where job.0.generation == job.1 { job.0.contents = image }
     }

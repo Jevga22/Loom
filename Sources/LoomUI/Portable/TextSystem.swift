@@ -1403,7 +1403,7 @@ public final class TextSystem: TextMeasurer {
                                        base: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat),
                                        attrs: LoomCoreTextBackend.Style, sourceLine: LoomShapedLine?) -> TextBox {
         let original = sourceLine ?? attrs.label(k.text).breaker.rest(at: 0)
-        let (line, truncated, truncationSource) = TextSystem.truncate(original, maxWidth: width, truncation: LoomCoreTextBackend.truncation(k.truncation)) {
+        let (line, truncated) = LoomTypesetter.truncate(original, maxWidth: width, truncation: LoomCoreTextBackend.truncation(k.truncation)) {
             truncationToken(font: base.0, attributes: attrs)
         }
         let size = CGSize(width: ceil(LoomTypesetter.lineWidth(line)), height: base.2 + base.3)
@@ -1415,7 +1415,7 @@ public final class TextSystem: TextMeasurer {
         box.string = k.text as NSString
         box.paletteIdentity = theme.identity
         box.truncated = truncated
-        box.truncationSource = truncationSource
+        box.truncationSource = truncated ? original : nil
         return box
     }
 
@@ -1431,7 +1431,7 @@ public final class TextSystem: TextMeasurer {
         let limit = k.lineLimit > 0 ? k.lineLimit : (k.truncates ? 1 : Int.max)
         guard limit == 1, let original = natural.lines.first, width >= base.0.pointSize * 2 else { return nil }
         guard LoomTypesetter.lineWidth(original) > width else { return nil }
-        guard let line = LoomCoreTextBackend.truncated(original, width: width, k.truncation, token: truncationToken(font: base.0, attributes: attrs)) else { return nil }
+        guard let line = LoomTypesetter.truncated(original, width: width, truncation: LoomCoreTextBackend.truncation(k.truncation), token: truncationToken(font: base.0, attributes: attrs)) else { return nil }
         let grid = Self.grid(k, base)
         let lineWidth = LoomTypesetter.lineWidth(line)
         let size = CGSize(width: ceil(min(width, lineWidth)), height: grid.advance)
