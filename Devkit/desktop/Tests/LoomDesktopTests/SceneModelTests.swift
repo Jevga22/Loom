@@ -9,9 +9,11 @@ final class SceneModelTests: XCTestCase {
     private final class Models: LoomModelAssetSource {
         let modelAssetScope = UUID().uuidString
         let payload = DemoCharacter3D.payload().encoded()
+        var requests: [String] = []
 
         func modelPayloadData(named name: String) -> Data? {
-            name == "hero.glb" ? payload : nil
+            requests.append(name)
+            return name == "hero.glb" ? payload : nil
         }
     }
 
@@ -28,6 +30,19 @@ final class SceneModelTests: XCTestCase {
         }.frame(width: 96, height: 96)
         """.write(to: file, atomically: true, encoding: .utf8)
         return file
+    }
+
+    func testRustPageDrawsTheProvidedModelOnce() throws {
+        hold(RustHostedPage.isOn, true) { RustHostedPage.isOn = $0 }
+        let file = try scene(#"Model("hero.glb")"#)
+        var options = try Options([file.path])
+        let source = Models()
+        options.models = source
+        let screen = try Screen(options)
+        let picture = try XCTUnwrap(TestPNG.decode(film(screen, size, 1, steps: 3) { _ in }))
+        XCTAssertTrue(screen.drawsRustPage)
+        XCTAssertNotEqual(Array(picture.rgba[((54 * picture.width + 48) * 4)...].prefix(4)), Array(picture.rgba.prefix(4)))
+        XCTAssertEqual(source.requests, ["hero.glb"])
     }
 
     func testModelsManifestResolvesBesideTheManifestAndDrawsWithoutAClock() throws {

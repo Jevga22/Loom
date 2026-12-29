@@ -43,6 +43,7 @@ pub mod picture_layer;
 pub mod scene_drawing;
 mod path_lens;
 pub mod scene_lens;
+pub mod scene_files;
 pub mod scene_pictures;
 pub mod software;
 pub mod step_fills;

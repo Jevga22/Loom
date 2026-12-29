@@ -1238,15 +1238,7 @@ public enum ModelLibrary {
         }
     }
 
-    private static func trustBucket(_ trust: LoomTrust) -> UInt8 {
-        switch trust {
-        case .untrusted: return 0
-        case .user: return 1
-        case .app: return 2
-        }
-    }
-
-    static func payload(_ name: String) -> Data? {
+    package static func payload(_ name: String) -> Data? {
         lock.lock(); defer { lock.unlock() }
         return registeredPayloads[name]
     }
@@ -1283,7 +1275,7 @@ public enum ModelLibrary {
     }
 
     public static func asset(named name: String, sourceScope: String? = nil, data: Data? = nil, trust: LoomTrust) -> Model3DAsset? {
-        let key = CacheKey(scope: sourceScope, name: name, trust: trustBucket(trust))
+        let key = CacheKey(scope: sourceScope, name: name, trust: trust.rawValue)
         lock.lock()
         if let found = cache[key] {
             lock.unlock()

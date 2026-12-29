@@ -128,7 +128,7 @@ final class Scenes {
         }, redraw: { loom_host_redraw() })
     }
 
-    private var models: LoomModelAssetSource? {
+    var models: LoomModelAssetSource? {
         #if os(macOS)
         screen.models
         #else
@@ -154,6 +154,7 @@ final class Scenes {
         }
         let drivesClock = screen.physicsSimulation?.drivesDocumentClock != true
         for (index, element) in found.enumerated() {
+            shown[index].driver.loadsModels = !screen.drawsRustPage
             shown[index].driver.sync(element, primary: index == 0 && drivesClock)
         }
         panels?.hold(shown.first?.driver, of: found.first)

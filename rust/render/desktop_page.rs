@@ -350,6 +350,7 @@ impl NativePage {
         snapshot: &Snapshot<'_, '_>,
         bound: impl Fn(&str) -> bool,
     ) -> Result<(), Error> {
+        if !self.redacting { self.scenes.request_models(snapshot); }
         self.prepare_resources(snapshot, false)
             .map_err(|(_, error)| error)?;
         const PARTICLES: u16 = 82;
@@ -1220,6 +1221,7 @@ impl DesktopPages {
         let leaving = confirmed(handle, root).ok_or(Error::Resource)?;
         let mut picture = DesktopPage::default();
         picture.root.redacting = true;
+        picture.root.scenes.frames.models.clone_from(&root.scenes.frames.models);
         if leaving && top && !source.protected_history
             && source.children.is_empty() && !source.presenter.reads_below && source.presenter.hides == 0
             && source.last.is_some_and(|(size, _)| size.width == surface.width && size.height == surface.height && size.scale == surface.scale)
@@ -1241,6 +1243,7 @@ impl DesktopPages {
             if confirmed(*id, child).is_none() || !picture.child(name, *id, child.background, child.media_only) { return Err(Error::Resource); }
             let preview = &mut picture.children[picture.used - 1].2;
             preview.redacting = true;
+            preview.scenes.frames.models.clone_from(&child.scenes.frames.models);
             preview.presentation = child.presentation;
             preview.projections.clone_from(&child.projections);
         }
@@ -1534,6 +1537,7 @@ impl DesktopPage {
                 }
             }
             if hides >> planes::BELOW & 1 == 0 || self.ready != Some(stamp.1) {
+                self.root.scenes.owner = handle;
                 self.root.prepare(&snapshot, |name| {
                     self.empty.iter().any(|s| s == name)
                         || self.dust.contains_key(name) || self.blinks.contains_key(name) || keys.contains(&(handle, name))
@@ -1895,6 +1899,7 @@ fn borrow_children(
         } else { snapshot };
         {
             let _child = crate::desktop::media::named_pictures::ChildImages::enter(*handle);
+            page.scenes.owner = *handle;
             page.prepare(&snapshot, |source| find(source).is_some() || empty.iter().any(|s| s == source))?;
         }
         let snapshot = protection::snapshot(&snapshot, page.public.as_ref());

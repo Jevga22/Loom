@@ -14,14 +14,6 @@ struct ScenePhases3D {
     private(set) var cloudsMoving = false
     private(set) var direction = F3(0.94, 0, 0.34)
 
-    func gustWave(_ root: F3, _ time: Float) -> Float {
-        let phase = simd_dot(root, direction) * 0.8
-        let first = Float(2 * Double.pi * 847 / ScenePhases3D.clockWrap)
-        let second = Float(2 * Double.pi * 1890 / ScenePhases3D.clockWrap)
-        let wave = -0.3 / first * cos(first * time - phase) - 0.15 / second * cos(second * time - phase * 1.7 + root.x * 0.3)
-        return Float(wind * gust) * wave
-    }
-
     mutating func advance(_ scene: Scene3DModel, gust target: Float, cloudSpeed: F3? = nil) {
         let flat = F3(scene.wind.x, 0, scene.wind.z)
         let strength = simd_length(flat)

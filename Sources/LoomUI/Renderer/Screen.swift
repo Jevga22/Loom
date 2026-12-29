@@ -42,6 +42,17 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                                        current: Ink(rgba: current), painter: screen.painter, flights: screen.top.flights, media: media)
     }
 
+    func requestModel(_ name: String, _ ticket: UInt64) {
+        func deliver(_ data: Data?) {
+            guard let data, !data.isEmpty, data.count <= 128 << 20,
+                  loom_ca_scene_asset(ticket, 0, 0, [UInt8](data), data.count) else { return }
+            DispatchQueue.main.async { loom_host_redraw() }
+        }
+        if let data = scenes?.models?.modelPayloadData(named: name) { return deliver(data) }
+        guard trust == .app else { return }
+        if let data = ModelLibrary.payload(name) { deliver(data) } else { Loom3D.modelLoader?(name, deliver) }
+    }
+
     private func resourceOwner(_ handle: UInt64) -> Screen? {
         if handle == 0 || hostedPage?.handle == handle { return self }
         return nested.values.lazy.compactMap { $0.resourceOwner(handle) }.first ?? raised.values.first { $0.presented != nil && $0.screen.hostedPage?.handle == handle }?.screen

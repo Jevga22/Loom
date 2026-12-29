@@ -54,6 +54,7 @@ public final class SceneDriver3D {
     private var commandsPending = false
     public internal(set) var needsDraw = true
     public var modelsArrived: (() -> Void)?
+    package var loadsModels = true
     public private(set) var drawMs = 0.0
     public var hoverPaused: Bool { core.config.hoverPaused }
 
@@ -63,14 +64,14 @@ public final class SceneDriver3D {
         scene.portableMaterials = materials
         core.configure(trust: trust, allowsPhysics: trust == .app || models == nil)
         if let models {
-            scene.modelResolver = { ModelLibrary.asset(named: $0, from: models, trust: $1) }
+            scene.modelResolver = { [weak self] in self?.loadsModels == true ? ModelLibrary.asset(named: $0, from: models, trust: $1) : nil }
         } else {
             let requests = ModelRequests3D { [weak self] in
                 guard let self, let container = core.container, scene.refreshPendingModels() else { return }
                 sync(container, primary: primary)
                 modelsArrived?()
             }
-            scene.modelResolver = { requests.asset(named: $0, trust: $1) }
+            scene.modelResolver = { [weak self] in self?.loadsModels == true ? requests.asset(named: $0, trust: $1) : nil }
         }
     }
 

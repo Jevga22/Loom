@@ -13,7 +13,16 @@ use loom_render::{
     scene_pictures::{FillPicture, GlyphAtlas, NamedTexture, PanelTexture, ShaderGlyphAtlas, ShownTexture},
 };
 use loom_render::{runtime::Snapshot, scene_pictures::ScenePictures};
+use safer_ffi::prelude::*;
 use std::sync::Arc;
+
+type ModelSource = extern "C" fn(char_p::Raw, u64);
+thread_local! { static MODEL_SOURCE: std::cell::Cell<Option<ModelSource>> = const { std::cell::Cell::new(None) }; }
+
+#[ffi_export]
+pub fn loom_host_page_model_source(source: Option<ModelSource>) {
+    MODEL_SOURCE.set(source);
+}
 
 const MOST_EFFECT_WORK: f32 = 2e7;
 const MOST_TEXTURE_BYTES: usize = 32 << 20;
@@ -62,6 +71,8 @@ pub(super) struct DesktopScenes {
     assets: Vec<HeldAsset>,
     programs: Vec<Program>,
     pub(super) frames: ScenePictures,
+    pub(super) owner: u64,
+    files: loom_render::scene_files::Files<loom_bridge::scene_files::Ticket>,
     textures: Vec<(DecodedPicture, Arc<[u8]>)>,
     shader_blocks: Vec<ShapedText>,
     uploaded: bool,
@@ -85,6 +96,8 @@ impl DesktopScenes {
         let mut scenes = Self::default();
         scenes.elements.depth = self.elements.depth;
         scenes.frames.models = std::mem::take(&mut self.frames.models);
+        scenes.owner = self.owner;
+        scenes.files = std::mem::take(&mut self.files);
         scenes
     }
 
@@ -121,7 +134,19 @@ impl DesktopScenes {
     }
 
     pub fn assets_changed(&self) -> bool {
-        self.assets.iter().any(|asset| crate::desktop::media::loom_image_stamp(asset.image.0) != asset.image.1)
+        self.files.has_arrived()
+            || self.assets.iter().any(|asset| crate::desktop::media::loom_image_stamp(asset.image.0) != asset.image.1)
+    }
+
+    pub(super) fn request_models(&mut self, snapshot: &Snapshot<'_, '_>) {
+        let owner = self.owner;
+        self.files.prepare(snapshot, &mut self.frames, false, || true, |name, _, file| {
+            let source = MODEL_SOURCE.get()?;
+            let name = char_p::Box::try_from(name.to_owned()).ok()?;
+            let ticket = loom_bridge::scene_files::Ticket::new(owner, file);
+            source(name.as_ref().into(), ticket.id());
+            Some(ticket)
+        });
     }
 
     pub fn prepare(
@@ -889,21 +914,26 @@ mod tests {
         Page::open_bytes(data, Trust::App, &[], &[], surface, &mut DesktopMeasurer::new(1.)).unwrap()
     }
 
-    #[test]
-    fn a_model_given_for_a_picture_is_in_the_picture() {
-        let _guard = exclusive();
+    fn sample_model() -> (Vec<u8>, Vec<u8>) {
         let data = bytes(concat!(
             "4c4f4f4d06000e0009696e74656e73697479046b696e64056c6967687407616d6269656e740561737365740673616d706c65",
             "056d6f64656c0663616d657261046361736508706f736974696f6e0473697a6506746172676574056f7274686f0403010203",
             "020502010804090a0b0c000000000003110001a300080003020503050400020001a30008010506050700180003a200080208",
             "03050d0603030003000308030206030300030003000a0003500b000350020001020000070000",
         ));
-        let page = page(&data, 40.);
-        let snapshot = page.snapshot().unwrap();
         let mut words = vec![0x334d4754, 1, 1, 0, 1, 1f32.to_bits(), 0, 0, 1f32.to_bits(), 0, 0.5f32.to_bits(), u32::MAX, 1, 1, 3, 1, 0, 0];
         words.extend([-1f32, -1., 0., 1., -1., 0., 0., 1., 0.].map(f32::to_bits));
         words.extend([0, 1, 2]);
         let model: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        (data, model)
+    }
+
+    #[test]
+    fn a_model_given_for_a_picture_is_in_the_picture() {
+        let _guard = exclusive();
+        let (data, model) = sample_model();
+        let page = page(&data, 40.);
+        let snapshot = page.snapshot().unwrap();
         let drawn = |mut native: NativePage| {
             native.proof_scene(&snapshot).unwrap();
             let pixels = &native.scenes.frames.images()[0].pixels;
@@ -911,6 +941,43 @@ mod tests {
         };
         assert_eq!(drawn(NativePage::default()), 0);
         assert!(drawn(NativePage::proof_with_model("sample", &model).unwrap()) > 200);
+    }
+
+    #[test]
+    fn a_hosted_model_is_requested_once_per_session_and_only_while_alive() {
+        use loom_bridge::scene_files::deliver;
+        use std::cell::Cell;
+        thread_local! { static ASKED: Cell<(usize, u64)> = const { Cell::new((0, 0)) }; }
+        extern "C" fn ask(_: char_p::Raw, id: u64) {
+            ASKED.set((ASKED.get().0 + 1, id));
+        }
+
+        let _guard = exclusive();
+        let (data, model) = sample_model();
+        let mut native = NativePage::default();
+        let first = page(&data, 40.);
+        let next = page(&data, 40.);
+        let old = MODEL_SOURCE.replace(Some(ask));
+        let snapshot = first.snapshot().unwrap();
+        native.prepare(&snapshot, |_| false).unwrap();
+        let id = ASKED.get().1;
+        native.prepare(&snapshot, |_| false).unwrap();
+        assert_eq!(ASKED.get(), (1, id));
+        assert!(native.scenes.frames.images()[0].pixels.chunks_exact(4).all(|p| p[3] == 0));
+        assert!(deliver(id, 0, 0, &model));
+        assert!(native.scenes.assets_changed());
+        native.prepare(&snapshot, |_| false).unwrap();
+        assert_eq!(native.scenes.frames.models[0].0, "sample");
+        assert!(native.scenes.frames.images()[0].pixels.chunks_exact(4).filter(|p| p[3] == 255).count() > 200);
+        assert_eq!(ASKED.get(), (1, id));
+        native.prepare(&next.snapshot().unwrap(), |_| false).unwrap();
+        MODEL_SOURCE.set(old);
+        assert!(native.scenes.frames.models.is_empty());
+        let (count, late) = ASKED.get();
+        assert_eq!(count, 2);
+        assert_ne!(late, id);
+        drop(native);
+        assert!(!deliver(late, 0, 0, &model));
     }
 
     #[test]

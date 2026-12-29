@@ -1,5 +1,4 @@
-use super::{Node, Sink, keep, send};
-use loom_render::scene_pictures::{
+use crate::scene_pictures::{
     DocumentScene, ModelLibrary, ModelResource, PanelTexture, ScenePictures, Trust,
 };
 use loom_runtime::layout::tree::Kind;
@@ -12,19 +11,23 @@ use std::{
 enum Asset {
     Model(Arc<ModelResource>),
     Sprite(PanelTexture),
+    Taken,
 }
 
-struct Request {
+pub struct Request {
     model: bool,
     trust: Trust,
     item: Mutex<Option<Asset>>,
     left: Arc<Mutex<usize>>,
 }
 
-pub(crate) fn deliver(id: u64, width: usize, height: usize, data: &[u8]) -> bool {
-    let Some(request) = crate::find::<Request>(id) else {
-        return false;
-    };
+impl Request {
+    pub fn new(model: bool, trust: Trust, left: Arc<Mutex<usize>>) -> Self {
+        Self { model, trust, left, item: Mutex::new(None) }
+    }
+}
+
+pub fn deliver(request: &Request, width: usize, height: usize, data: &[u8]) -> bool {
     let Ok(mut item) = request.item.try_lock() else {
         return false;
     };
@@ -69,29 +72,29 @@ pub(crate) fn deliver(id: u64, width: usize, height: usize, data: &[u8]) -> bool
     true
 }
 
-struct Ticket(u64);
-impl Drop for Ticket {
-    fn drop(&mut self) {
-        crate::free(self.0);
-    }
-}
-
 #[derive(Default)]
-pub(super) struct Files {
+pub struct Files<T> {
     session: Option<u64>,
     pub enabled: bool,
-    tickets: HashMap<(bool, String), Option<Ticket>>,
+    tickets: HashMap<(bool, String), Option<(T, Arc<Request>)>>,
     left: Arc<Mutex<usize>>,
     pub sprites: HashMap<String, PanelTexture>,
 }
 
-impl Files {
+impl<T: Default> Files<T> {
+    pub fn has_arrived(&self) -> bool {
+        self.tickets.values().flatten().any(|(_, request)| {
+            request.item.try_lock().is_ok_and(|item| item.is_some())
+        })
+    }
+
     pub fn prepare(
         &mut self,
         s: &Snapshot<'_, '_>,
         pictures: &mut ScenePictures,
-        ctx: usize,
-        sink: Sink,
+        sprites: bool,
+        enable: impl FnOnce() -> bool,
+        mut ask: impl FnMut(&str, bool, Arc<Request>) -> Option<T>,
     ) {
         let trust = match s.session.trust() {
             loom_runtime::model::Trust::App => Trust::App,
@@ -99,7 +102,7 @@ impl Files {
             loom_runtime::model::Trust::Untrusted => Trust::Untrusted,
         };
         if self.session != Some(s.session_id) {
-            pictures.models.clear();
+            if self.session.is_some() { pictures.models.clear(); }
             *self = Self {
                 session: Some(s.session_id),
                 enabled: s
@@ -109,7 +112,7 @@ impl Files {
                     .nodes
                     .iter()
                     .any(|node| node.kind == Kind::Scene3D as u8)
-                    && send(sink, ctx, 20, 0, &Node::default()),
+                    && enable(),
                 left: Arc::new(Mutex::new(trust.payload_limits().payload_bytes)),
                 ..Self::default()
             };
@@ -118,84 +121,35 @@ impl Files {
             return;
         }
         DocumentScene::visit_files(s.session, |name, model| {
-            if !model && !matches!(trust, Trust::App)
+            if !model && (!sprites || !matches!(trust, Trust::App))
                 || name.is_empty()
                 || name.len() > 800
                 || self.tickets.len() >= 64
                 || self.tickets.contains_key(&(model, name.to_owned()))
+                || model && pictures.models.iter().any(|(loaded, _)| loaded == name)
             {
                 return;
             }
-            let ticket = Ticket(
-                keep(
-                    |_| 0,
-                    || {
-                        Some(Request {
-                            model,
-                            trust,
-                            left: self.left.clone(),
-                            item: Mutex::new(None),
-                        })
-                    },
-                )
-                .id,
-            );
-            let node = Node {
-                name: name.to_owned(),
-                ..Node::default()
-            };
-            if send(sink, ctx, if model { 21 } else { 22 }, ticket.0, &node) {
-                self.tickets.insert((model, node.name), Some(ticket));
+            let request = Arc::new(Request::new(model, trust, self.left.clone()));
+            if let Some(ticket) = ask(name, model, request.clone()) {
+                self.tickets.insert((model, name.to_owned()), Some((ticket, request)));
             }
         });
         for ((_, name), ticket) in &mut self.tickets {
-            let Some(request) = ticket.as_ref().and_then(|t| crate::find::<Request>(t.0)) else {
-                continue;
-            };
-            let Some(asset) = request
-                .item
-                .try_lock()
-                .ok()
-                .and_then(|mut item| item.take())
-            else {
-                continue;
-            };
+            let Some((_, request)) = ticket else { continue };
+            let Ok(mut item) = request.item.try_lock() else { continue };
+            let Some(asset) = item.take() else { continue };
+            *item = Some(Asset::Taken);
+            drop(item);
+            pictures.await_sprite();
             match asset {
                 Asset::Model(model) => pictures.models.push((name.clone(), model)),
                 Asset::Sprite(sprite) => {
                     self.sprites.insert(name.clone(), sprite);
                 }
+                Asset::Taken => unreachable!(),
             }
             *ticket = None;
         }
     }
-}
-
-#[test]
-fn only_live_requests_can_consume_the_scene_budget() {
-    let left = Arc::new(Mutex::new(8));
-    let ticket = Ticket(
-        keep(
-            |_| 0,
-            || {
-                Some(Request {
-                    model: false,
-                    trust: Trust::App,
-                    item: Mutex::new(None),
-                    left: left.clone(),
-                })
-            },
-        )
-        .id,
-    );
-    let id = ticket.0;
-    assert!(!deliver(id, usize::MAX, 1, &[255; 4]));
-    assert!(!deliver(id, 2, 1, &[255; 4]));
-    assert!(!deliver(id, 2, 1, &[255; 8]));
-    assert!(deliver(id, 1, 1, &[255; 4]));
-    assert!(!deliver(id, 1, 1, &[255; 4]));
-    assert_eq!(*left.lock().unwrap(), 0);
-    drop(ticket);
-    assert!(crate::find::<Request>(id).is_none());
-    assert!(!deliver(id, 1, 1, &[255; 4]));
 }

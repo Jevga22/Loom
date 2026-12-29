@@ -15,6 +15,7 @@ mod editor_history;
 mod grid_path;
 mod language_server;
 mod mac_display;
+pub mod scene_files;
 mod nav_grid;
 mod markdown;
 mod mixer;

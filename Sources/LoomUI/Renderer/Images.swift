@@ -172,6 +172,9 @@ public final class Images {
         }
         loom_host_page_media_source { Screen.requestImage(String(cString: $0), String(cString: $1), $2, $3, $4, $5, media: true) }
         loom_host_page_image_source { Screen.requestImage(String(cString: $0), String(cString: $1), $2, $3, $4, $5, media: false) }
+        loom_host_page_model_source { name, ticket in
+            Screen.rustResourceOwner?.requestModel(String(cString: name), ticket)
+        }
         #endif
         let isSet = icons?.pathExtension.lowercased() == "lvt"
         iconSet = isSet ? try icons.map(LoomIconCatalog.init(file:)) : nil

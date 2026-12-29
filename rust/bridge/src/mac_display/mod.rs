@@ -19,7 +19,6 @@ mod grid_tests;
 pub(crate) mod slide_tests;
 mod particles;
 pub(crate) mod panels;
-pub(crate) mod files;
 pub(crate) mod fits;
 mod leaving;
 mod places;
@@ -258,7 +257,7 @@ struct Presenter {
     previous: Tree,
     slide: Option<slide::Plan>,
     pictures: loom_render::scene_pictures::ScenePictures,
-    files: files::Files,
+    files: loom_render::scene_files::Files<crate::scene_files::Ticket>,
     panels: panels::Panels,
     in_panel: bool,
     scene: Box<Scene>,
@@ -3567,7 +3566,14 @@ pub(crate) fn present(handle: u64, page: u64, scale: f64, ctx: usize, sink: Sink
         }
         let state = &mut *state;
         if state.stamp.is_none_or(|stamp| stamp.0 != s.session_id) { state.panels = Default::default(); }
-        state.files.prepare(&s, &mut state.pictures, ctx, sink);
+        state.files.prepare(&s, &mut state.pictures, true,
+            || send(sink, ctx, 20, 0, &Node::default()),
+            |name, model, file| {
+                let ticket = crate::scene_files::Ticket::new(page, file);
+                let node = Node { name: name.to_owned(), ..Node::default() };
+                send(sink, ctx, if model { 21 } else { 22 }, ticket.id(), &node).then_some(ticket)
+            },
+        );
         state.panels.begin();
         labels.clear();
         labels.native_rolls = Some(Vec::new());
