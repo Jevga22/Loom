@@ -324,29 +324,6 @@ pub(crate) fn bands(
     bands().is_some()
 }
 
-pub(crate) fn spreads(
-    series: u64,
-    first: usize,
-    end: usize,
-    size: usize,
-    output: &mut [f64],
-) -> bool {
-    let (rows, rest) = output.as_chunks_mut();
-    let Some(series) = kept_series(series).filter(|_| size > 0 && first <= end) else {
-        return false;
-    };
-    let is_whole = rows.len() == (end - first).div_ceil(size) && rest.is_empty();
-    if is_whole {
-        for (row, start) in rows.iter_mut().zip((first..).step_by(size)) {
-            let (low, high) = series
-                .min_max(start..end.min(start.saturating_add(size)))
-                .unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
-            *row = [low, high];
-        }
-    }
-    is_whole
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct LoomChartScale {
@@ -1131,23 +1108,21 @@ mod tests {
     }
 
     #[test]
-    fn spreads_cover_the_last_short_piece() {
-        let id = series(Some(&[4.0, 1.0, 2.0, f64::NAN, 9.0])).id;
-        let ask = |first, end, size, length| {
-            let mut output = vec![0.0; length];
-            spreads(id, first, end, size, &mut output).then_some(output)
+    fn limits_skip_missing_numbers_and_reach_the_last_one() {
+        let row = vec![4.0, 1.0, 2.0, f64::NAN, 9.0];
+        let id = keep_data(&[0.0, 1.0, 2.0, 3.0, 4.0], &[row]);
+        let ask = |first, end| {
+            let mut output = [0.0; 4];
+            limits(id, 0, first, end, false, &[1.0], &mut output).then_some([output[0], output[1]])
         };
-        assert_eq!(ask(0, 5, 2, 6), Some(vec![1.0, 4.0, 2.0, 2.0, 9.0, 9.0]));
-        assert_eq!(ask(1, 5, 4, 2), Some(vec![1.0, 9.0]));
-        assert_eq!(
-            ask(3, 4, usize::MAX, 2),
-            Some(vec![f64::INFINITY, f64::NEG_INFINITY])
-        );
-        assert_eq!(ask(2, 2, 1, 0), Some(vec![]));
-        for (end, size, length) in [(5, 0, 4), (5, 2, 2), (5, 2, 5), (5, 2, 6), (0, 1, 0)] {
-            assert_eq!(ask(1, end, size, length), None);
+        for (first, end) in [(0, 5), (1, 5), (1, usize::MAX)] {
+            assert_eq!(ask(first, end), Some([1.0, 9.0]));
+        }
+        assert_eq!(ask(0, 2), Some([1.0, 4.0]));
+        for (first, end) in [(3, 4), (2, 2), (1, 0), (5, 9)] {
+            assert_eq!(ask(first, end), Some([0.0, 1.0]));
         }
         assert!(free(id));
-        assert_eq!(ask(0, 5, 5, 2), None);
+        assert_eq!(ask(0, 5), None);
     }
 }

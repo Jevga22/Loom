@@ -4574,3 +4574,58 @@ fn tab_elements_find_outermost_items_in_the_named_container() {
         }
     }
 }
+
+#[test]
+fn host_capture_protection_persists_until_released_or_removed() {
+    use loom_runtime::session::Input::{Int, Null, Text};
+    let page = motion_tests::test_page(r##"state wide = false
+        state shown = true
+        VStack {
+            if shown {
+                Rect().fill("#ff0000").frame(width: wide ? 80 : 40, height: 20).id("pins")
+            }
+        }"##);
+    let surface = list(&[120, 60, 1, 1, 1, 0, 0, 0].map(int));
+    let id = || super::with_page_snapshot(page, |s| {
+        s.session.instances().iter().find(|i| {
+            i.properties.slice(s.session.properties()).is_some_and(|props| {
+                props.iter().any(|p| p.key == 48 && p.action.is_none() && s.session.values().string(match p.value { loom_runtime::model::Value::String(id) => id, _ => return false }).ok() == Some("pins"))
+            })
+        }).map(|i| i.identity.0)
+    }).unwrap();
+    let guarded = || {
+        ask(page, &[text("render"), surface.clone(), list(&[])]).unwrap();
+        super::with_page_snapshot(page, |s| s.display.drawing().is_some_and(|d| d.guarded)).unwrap()
+    };
+    let has_key_164 = |bytes: &[u8]| bytes.windows(3).any(|w| w == [164, 0, 2]);
+    let pins = id().unwrap();
+    let first = super::queries::query(page, &[Text("elements"), Null]).unwrap();
+    let mut rev = i64::from_le_bytes(first[16..24].try_into().unwrap());
+    assert!(!has_key_164(&first));
+    assert!(!guarded());
+    assert_eq!(ask(page, &[text("protectFromCapture"), int(pins as usize), vec![2]]), Some(vec![1]));
+    assert_eq!(ask(page, &[text("protectFromCapture"), int(pins as usize), vec![2]]), Some(vec![0]));
+    assert!(guarded());
+    let after_protect = super::queries::query(page, &[Text("elements"), Int(rev)]).unwrap();
+    rev = i64::from_le_bytes(after_protect[16..24].try_into().unwrap());
+    assert!(has_key_164(&after_protect));
+    ask(page, &[text("send"), int(1), list(&[int(0), int(0), vec![2]])]).unwrap();
+    let after_update = super::queries::query(page, &[Text("elements"), Int(rev)]).unwrap();
+    rev = i64::from_le_bytes(after_update[16..24].try_into().unwrap());
+    assert!(has_key_164(&after_update));
+    assert!(guarded());
+    assert_eq!(ask(page, &[text("protectFromCapture"), int(pins as usize), vec![1]]), Some(vec![1]));
+    assert_eq!(ask(page, &[text("protectFromCapture"), int(pins as usize), vec![1]]), Some(vec![0]));
+    let after_release = super::queries::query(page, &[Text("elements"), Int(rev)]).unwrap();
+    rev = i64::from_le_bytes(after_release[16..24].try_into().unwrap());
+    assert!(!has_key_164(&after_release));
+    assert!(!guarded());
+    assert_eq!(ask(page, &[text("protectFromCapture"), int(pins as usize), vec![2]]), Some(vec![1]));
+    ask(page, &[text("send"), int(1), list(&[int(0), int(1), vec![1]])]).unwrap();
+    assert!(id().is_none());
+    let after_remove = super::queries::query(page, &[Text("elements"), Int(rev)]).unwrap();
+    assert!(!has_key_164(&after_remove));
+    assert!(!guarded());
+    assert_eq!(ask(page, &[text("protectFromCapture"), int(pins as usize), vec![1]]), Some(vec![0]));
+    assert!(crate::free(page));
+}

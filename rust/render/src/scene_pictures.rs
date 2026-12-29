@@ -17,7 +17,7 @@ use loom_runtime::{
     session::Session,
     values::Values,
 };
-pub use loom_scene_3d::{Emitter, EmitterSpec, Instance as EmitterInstance, Terrain, demo_model, Submesh};
+pub use loom_scene_3d::{Emitter, EmitterSpec, Instance as EmitterInstance, Terrain, demo_model, voxel_quads, VoxelQuads, Submesh};
 pub type ModelLibrary = loom_scene_3d::Assets<loom_model_poses::Model<'static>>;
 pub use loom_scene_3d::{AtlasCell, FillPicture, GlyphAtlas, ModelResource, DocumentScene, Trust};
 use loom_scene_3d::{Driver, FillPictures, NoPhysics, Rest};

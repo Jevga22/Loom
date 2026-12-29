@@ -9,7 +9,8 @@ private extension AsciiGlyphSet {
 }
 
 struct AsciiBridge3D {
-    private let handle = try? LoomBridgeObject(loom_ascii_3d_new())
+    private var handle: LoomBridgeObject?
+    mutating func clear() { self = Self() }
     private var words: [UInt32] = []
 
     var bytes: Int {
@@ -20,6 +21,7 @@ struct AsciiBridge3D {
     private mutating func render<T: BitwiseCopyable>(_ action: UInt32, _ frame: AsciiInput3D, glyphs: AsciiGlyphSet? = nil,
                                                      width: Int = 0, height: Int = 0, atlas: AsciiMasks3D? = nil, fine: AsciiMasks3D? = nil,
                                                      parent: [AsciiCell3D] = [], detail: [AsciiCell3D] = [], into output: inout [T]) -> Bool {
+        if handle == nil { handle = try? LoomBridgeObject(loom_ascii_3d_new()) }
         guard let handle, !output.isEmpty else { return false }
         let c = frame.config
         let style: UInt32 = (c.edges ? 1 : 0) | (c.animate ? 2 : 0) | (c.crisp ? 4 : 0)
@@ -80,10 +82,8 @@ struct AsciiBridge3D {
         guard frame.valid else { return [] }
         var count = frame.cols * frame.rows
         if let parent {
-            guard (2...4).contains(frame.fineLevel), parent.count == count else { return [] }
-            let marked = parent.count { $0.mode == 0.5 }
-            guard (1...AsciiGrid3D.maxFineCells).contains(marked) else { return [] }
-            count = marked * frame.fineLevel * frame.fineLevel
+            guard parent.count == count else { return [] }
+            count = loom_ascii_3d_detail_count(frame.fineLevel, parent, parent.count * 8)
         }
         var out = [AsciiCell3D](repeating: .zero, count: count)
         return render(parent == nil ? LOOM_ASCII_CELLS : LOOM_ASCII_REFINE, frame, glyphs: glyphs, parent: parent ?? [], into: &out) ? out : []
@@ -115,11 +115,7 @@ struct AsciiCells3D {
 }
 
 struct AsciiEdges3D {
-    struct Scratch {
-        fileprivate var bridge: AsciiBridge3D?
-        var bytes: Int { bridge?.bytes ?? 0 }
-        mutating func clear() { bridge = nil }
-    }
+    typealias Scratch = AsciiBridge3D
     private let frame: AsciiInput3D
     private var scratch = Scratch()
 
@@ -130,8 +126,7 @@ struct AsciiEdges3D {
     }
 
     static func run(_ frame: AsciiInput3D, scratch: inout Scratch, into output: inout [UInt8]) {
-        if scratch.bridge == nil { scratch.bridge = AsciiBridge3D() }
-        scratch.bridge?.edges(frame, into: &output)
+        scratch.edges(frame, into: &output)
     }
 }
 

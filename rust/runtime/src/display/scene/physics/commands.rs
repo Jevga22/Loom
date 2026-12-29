@@ -453,7 +453,7 @@ impl Simulation {
     fn wake_all(&mut self) {
         self.wake_softs();
         for set in self.letters.values() {
-            if let Some(active) = &set.active { active.wake(&mut super::letters::Bodies(&mut self.world)); }
+            if let Some(active) = &set.active { active.wake(&mut super::letters::Bodies(&mut self.world, true)); }
         }
         let dynamic: Vec<i32> = self
             .members

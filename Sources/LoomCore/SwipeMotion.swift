@@ -38,9 +38,9 @@ public struct LoomSwipeMotion {
     fileprivate var driver: LoomBridgeObject?
     package var object: LoomBridgeObject? { driver }
     init() { driver = try? LoomBridgeObject(loom_swipe_open(0)) }
-    init(_ object: LoomBridgeObject) { driver = object }
+    package init(_ object: LoomBridgeObject) { driver = object }
     private var info: LoomSwipeInfo? { driver.map { loom_swipe_info($0.id) } }
-    private mutating func writing() -> UInt64 {
+    mutating func writing() -> UInt64 {
         if !isKnownUniquelyReferenced(&driver) { driver = try? LoomBridgeObject(loom_swipe_open(driver?.id ?? 0)) }
         return driver?.id ?? 0
     }
@@ -182,7 +182,7 @@ public struct LoomSwipeLayout {
     }
 
     public let metrics: LoomSwipeMetrics, buttons: [Button], direction: CGFloat, size: CGSize, scale: CGFloat
-    fileprivate let placed: LoomBridgeObject?
+    package let placed: LoomBridgeObject?
 
     public init(metrics: LoomSwipeMetrics, buttons: [Button], direction: CGFloat, size: CGSize, scale: CGFloat) {
         (self.metrics, self.buttons, self.direction, self.size, self.scale) = (metrics, buttons, direction, size, scale)

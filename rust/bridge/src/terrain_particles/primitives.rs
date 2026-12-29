@@ -13,6 +13,36 @@ pub(crate) fn mesh(primitive: Primitive) -> LoomBridgeAnswer {
 }
 
 #[repr(C)]
+pub(crate) struct LoomVoxelSurface {
+    pub(crate) data: LoomBridgeAnswer,
+    lo: [f32; 3],
+    hi: [f32; 3],
+}
+
+impl LoomVoxelSurface {
+    pub(crate) const fn empty(data: LoomBridgeAnswer) -> Self {
+        Self { data, lo: [0.; 3], hi: [0.; 3] }
+    }
+}
+
+pub(crate) fn voxel_mesh(
+    size: [usize; 3],
+    scale: f32,
+    palette: &[u32],
+    cells: &[u8],
+    shaded: bool,
+) -> LoomVoxelSurface {
+    let Some(surface) = loom_render::scene_pictures::voxel_quads(size, cells, palette, scale, shaded) else {
+        return LoomVoxelSurface::empty(REFUSED_ANSWER);
+    };
+    LoomVoxelSurface {
+        lo: surface.lo,
+        hi: surface.hi,
+        data: crate::keep(|q: &loom_render::scene_pictures::VoxelQuads| q.count(), || Some(surface)),
+    }
+}
+
+#[repr(C)]
 pub(crate) struct LoomVoxelModelAnswer {
     pub(crate) data: LoomBridgeAnswer,
     pub(crate) scale: f32,

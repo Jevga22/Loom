@@ -57,7 +57,6 @@ enum P3WireOp {
     static let sceneMixed: UInt8 = 0x66
 
     static let statelessHeightSamplesPatchRanges: UInt8 = 0x07
-    static let statelessMassOp: UInt8 = 0x11
 }
 
 struct P3WireWriter {
@@ -103,14 +102,8 @@ struct P3WireWriter {
     }
 
     @inline(__always) mutating func u64(_ v: UInt64) {
-        bytes.append(UInt8(truncatingIfNeeded: v))
-        bytes.append(UInt8(truncatingIfNeeded: v >> 8))
-        bytes.append(UInt8(truncatingIfNeeded: v >> 16))
-        bytes.append(UInt8(truncatingIfNeeded: v >> 24))
-        bytes.append(UInt8(truncatingIfNeeded: v >> 32))
-        bytes.append(UInt8(truncatingIfNeeded: v >> 40))
-        bytes.append(UInt8(truncatingIfNeeded: v >> 48))
-        bytes.append(UInt8(truncatingIfNeeded: v >> 56))
+        u32(UInt32(truncatingIfNeeded: v))
+        u32(UInt32(v >> 32))
     }
 
     @inline(__always) mutating func f32(_ v: Float) {
@@ -137,17 +130,6 @@ struct P3WireWriter {
     @inline(__always) mutating func transform(_ xf: P3Transform) {
         v3(xf.p)
         quat(xf.q)
-    }
-
-    @inline(__always) mutating func m3(_ m: M3) {
-        v3(m.columns.0)
-        v3(m.columns.1)
-        v3(m.columns.2)
-    }
-
-    @inline(__always) mutating func aabb(_ b: P3AABB) {
-        v3(b.lower)
-        v3(b.upper)
     }
 
     mutating func limits(_ l: P3Limits) {
@@ -313,12 +295,9 @@ struct P3WireReader {
 
     @inline(__always) mutating func u32() -> UInt32 {
         guard pos + 4 <= end else { pos = end; return 0 }
-        let b0 = UInt32(bytes[pos])
-        let b1 = UInt32(bytes[pos + 1]) << 8
-        let b2 = UInt32(bytes[pos + 2]) << 16
-        let b3 = UInt32(bytes[pos + 3]) << 24
+        let value = p3ReadU32(bytes, at: pos)
         pos += 4
-        return b0 | b1 | b2 | b3
+        return value
     }
 
     @inline(__always) mutating func i32() -> Int32 {
@@ -353,14 +332,6 @@ struct P3WireReader {
 
     @inline(__always) mutating func transform() -> P3Transform {
         P3Transform(p: v3(), q: quat())
-    }
-
-    @inline(__always) mutating func m3() -> M3 {
-        M3(columns: (v3(), v3(), v3()))
-    }
-
-    @inline(__always) mutating func aabb() -> P3AABB {
-        P3AABB(lower: v3(), upper: v3())
     }
 
     mutating func string() -> String {
@@ -402,12 +373,6 @@ struct P3WireReader {
 
 @inline(__always) func p3ReadI32(_ bytes: [UInt8], at offset: Int) -> Int32 {
     Int32(bitPattern: p3ReadU32(bytes, at: offset))
-}
-
-@inline(__always) func p3ReadU64(_ bytes: [UInt8], at offset: Int) -> UInt64 {
-    let lo = UInt64(p3ReadU32(bytes, at: offset))
-    let hi = UInt64(p3ReadU32(bytes, at: offset + 4))
-    return lo | (hi << 32)
 }
 
 @inline(__always) func p3ReadF32(_ bytes: [UInt8], at offset: Int) -> Float {

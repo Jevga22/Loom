@@ -441,7 +441,7 @@ impl PageLayout {
             Some(Element::TextField | Element::SearchField | Element::TokenField)
         ) || props.iter().any(|p| {
             p.action.is_none()
-                && matches!(p.key, 241 | 244)
+                && p.key == crate::controls::field_label::SECRET_TEXT
                 && values.truth(p.value).unwrap_or(true)
         }) {
             self.set_outline(None);

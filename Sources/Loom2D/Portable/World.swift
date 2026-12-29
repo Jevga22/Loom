@@ -1,4 +1,5 @@
 import CLoomBridge
+import Foundation
 import LoomBridge
 
 public enum P2BodyType: UInt8 {
@@ -169,6 +170,28 @@ public final class P2World {
         let changed = useWorld { loom_drive_step($0, &entries, entries.count, scale, step, gliding) } ?? false
         if changed { changedAll() }
         return changed
+    }
+
+    func beginLetters(_ placement: LoomLetterPlacement, _ frames: [CGRect], _ spec: [UInt8]) -> (LoomBridgeObject, [Int32])? {
+        let bounds = frames.map { LoomLetterBounds(x: $0.origin.x, y: $0.origin.y, width: $0.width, height: $0.height) }
+        var ids = Array(repeating: Int32(-1), count: frames.count)
+        let answer = useWorld { loom_physics_2d_letters($0, placement, spec, spec.count, bounds, &ids, frames.count) }
+        changedAll()
+        ask()
+        guard let answer, let handle = try? LoomBridgeObject(answer) else { return nil }
+        for id in ids { added(id, .dynamic) }
+        return (handle, ids)
+    }
+
+    func stepLetters(_ set: inout PortableLetterSet, _ alpha: Float, _ clock: Double) -> Bool {
+        let count = set.poses.count
+        guard let state = useWorld({ world in
+            set.group.use { loom_physics_2d_letter_poses(world, $0, alpha, clock, &set.poses, count) }
+        }) else { return false }
+        if state.changed { changedAll() }
+        if state.ground { _ = groundBody }
+        if state.snapping { set.ids.removeAll() }
+        return state.active
     }
 
     func connect(_ attachment: LoomLinkAttachment, _ bytes: [UInt8]) -> (LoomLinkInstalled, LoomBridgeObject, [Int32], [Int32])? {

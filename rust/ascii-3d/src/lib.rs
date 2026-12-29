@@ -9,10 +9,10 @@ mod image;
 mod uniforms;
 
 pub use cells::{Analyzer, Table};
-pub use color::display_byte;
+pub use color::{byte, display_byte};
 use color::{Rgb, UNIT};
 pub use config::{Config, Glyphs};
-pub use grid::Grid;
+pub use grid::{FineRegion, Grid};
 pub use uniforms::oklab;
 pub use image::{Composer, Image, Masks};
 

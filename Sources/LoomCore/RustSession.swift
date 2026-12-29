@@ -817,6 +817,7 @@ public final class LoomRustSession {
 
     public func protectFromCapture(_ e: Element, _ isProtected: Bool) {
         guard e.storedStyle.preventsCapture != isProtected else { return }
+        if let id = instances.first(where: { $0.value === e })?.key { _ = request([.string("protectFromCapture"), .int(Int(truncatingIfNeeded: id)), .bool(isProtected)]) }
         e.storedStyle.preventsCapture = isProtected
         e.dirty.insert(.paint)
         pending.changed.append(e)

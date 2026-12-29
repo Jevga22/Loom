@@ -13,6 +13,8 @@
 typedef struct { float center, band, blur; } LoomTiltFocus;
 typedef struct { intptr_t top, bottom; } LoomTiltRows;
 LoomTiltFocus loom_tilt_focus(float center, float band, float blur);
+bool loom_tilt_enabled(LoomTiltFocus focus);
+float loom_tilt_sigma(LoomTiltFocus focus, float y, float scale);
 float loom_tilt_ramp(LoomTiltFocus focus, float y);
 LoomTiltRows loom_tilt_rows(LoomTiltFocus focus, intptr_t height);
 float loom_tilt_level(float sigma);
@@ -23,15 +25,20 @@ LoomAsciiLab loom_ascii_3d_lab(float r, float g, float b, bool linear);
 bool loom_ascii_3d_normalize(float *_Nonnull values, size_t length);
 LoomBridgeAnswer loom_ascii_3d_new(void);
 size_t loom_ascii_3d_bytes(uint64_t id);
+uint8_t loom_ascii_3d_byte(float value);
 uint8_t loom_ascii_3d_display(float linear);
 size_t loom_glyph_level_bytes(void);
 uint32_t loom_glyph_levels(const uint8_t *_Nonnull alpha, size_t count,
                            uint8_t *_Nonnull output, size_t length);
 uint32_t loom_ascii_3d_grid(const uint32_t *_Nonnull settings, size_t count, size_t budget,
                             uint32_t *_Nonnull output, size_t length);
+typedef struct { float x, y, left, top; } LoomAsciiProjection;
+LoomAsciiProjection loom_ascii_3d_projection(size_t width, size_t height, size_t w, size_t h);
+size_t loom_ascii_3d_detail_count(size_t level, const void *_Nonnull parents, size_t bytes);
 uint32_t loom_ascii_3d_bounds(const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
-size_t loom_ascii_3d_fine(size_t cw, size_t ch, size_t cols, size_t rows, size_t w, size_t h,
-                          const void *_Nonnull rects, size_t floats, void *_Nonnull output, size_t capacity);
+typedef struct { size_t count, cells, level, slot_x, slot_y, cols, rows, x, y, width, height; } LoomAsciiRegion;
+LoomAsciiRegion loom_ascii_3d_region(intptr_t level, size_t cw, size_t ch, size_t cols, size_t rows, size_t w, size_t h,
+                                     const void *_Nonnull rects, size_t floats, void *_Nonnull output, size_t capacity);
 uint32_t loom_ascii_3d_sample(const uint8_t *_Nonnull pixels, size_t size, size_t width, size_t height,
                               float u, float v, float *_Nonnull output, size_t length);
 uint32_t loom_ascii_3d_render(uint64_t id, const uint32_t *_Nonnull settings, size_t count,

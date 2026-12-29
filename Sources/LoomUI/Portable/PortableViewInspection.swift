@@ -305,7 +305,7 @@ extension LoomView: LoomInteractionHost {
         dropRenderedText()
         LoomHostMotion.requestFrame()
     }
-    func concealElement(_ element: Element, _ hidden: Bool) { surface.conceal(element, hidden) }
+    func concealElement(_ hidden: Bool, id: String) { if let element = interactionElement(id) { surface.conceal(element, hidden) } }
 }
 
 extension Element {

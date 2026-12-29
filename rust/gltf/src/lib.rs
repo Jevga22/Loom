@@ -231,6 +231,7 @@ mod meshopt_tests;
 mod skin;
 mod slerp;
 mod testing;
+pub use testing::{components as writer_components, write_bounds, write_glb};
 mod robot;
 pub use robot::robot;
 mod texture;

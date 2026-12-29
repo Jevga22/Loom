@@ -832,6 +832,11 @@ fn append_rows(
                         w.value(page.values(), p.value, 0)?;
                     }
                 }
+                if page.is_protected(item.identity) {
+                    count = count.checked_add(1)?;
+                    w.put(&164u16.to_le_bytes())?;
+                    w.value(page.values(), Value::Bool(true), 0)?;
+                }
                 for (key, text) in shown.into_iter().flatten() {
                     count = count.checked_add(1)?;
                     w.put(&key.to_le_bytes())?;

@@ -3322,10 +3322,6 @@ final class AsciiRenderer {
 
     static let maxFineRects = AsciiGrid3D.maxFineRects
 
-    func fineCellRects(_ rects: [SIMD4<Float>], target: SIMD2<Int>) -> [SIMD4<Float>] {
-        AsciiGrid3D.fineCellRects(cellPixels: cellPixels, grid: grid, rects, target: target)
-    }
-
     private var bridge = AsciiBridge3D()
 
     func uniforms(_ config: Ascii3DConfig, background: UInt32, fogColor: UInt32, time: Float, target: SIMD2<Int>, fine: [SIMD4<Float>] = [], fineLevel: Int = 1, nodeSets: [F4] = [], nodeTints: [F4] = []) -> [F4] {
@@ -3340,22 +3336,21 @@ final class AsciiRenderer {
 
     func encode(_ commands: MTLCommandBuffer, target: MTLTexture, config: Ascii3DConfig, background: UInt32, fogColor: UInt32, time: Float, fineRects: [SIMD4<Float>] = [], fineLevel: Int = 2, nodeSets: [F4] = [], nodeTints: [F4] = []) -> Int {
         guard let sceneColor, let sceneG, let sceneDepth, let dogTexture, let edgeTexture, let cellA, let cellB, let atlas else { return 0 }
-        let level = max(2, min(4, fineLevel))
-        var fine = fineCellRects(fineRects, target: SIMD2(target.width, target.height))
-        if !fine.isEmpty {
-            if fineA == nil || fineB == nil || fineA?.width != grid.x * level || fineA?.height != grid.y * level {
-                fineA = device.sceneTexture(.rgba8Unorm, grid.x * level, grid.y * level)
-                fineB = device.sceneTexture(.rgba8Unorm, grid.x * level, grid.y * level)
+        let size = SIMD2(target.width, target.height)
+        let (fine, region) = AsciiGrid3D.fineRegion(cellPixels, grid, fineRects, size, fineLevel)
+        if region.cells > 0 {
+            if fineB == nil || fineA?.width != region.cols || fineA?.height != region.rows {
+                fineA = device.sceneTexture(.rgba8Unorm, region.cols, region.rows)
+                fineB = device.sceneTexture(.rgba8Unorm, region.cols, region.rows)
             }
-            let slot = SIMD2(max(2, cellPixels.x / level), max(2, cellPixels.y / level))
+            let slot = SIMD2(region.slot_x, region.slot_y)
             if fineAtlas == nil || fineAtlasKey?.slot != slot || fineAtlasKey?.config.glyphKey != config.glyphKey {
                 fineAtlas = AsciiGlyphAtlas(device: device, slot: slot, config: config)
                 fineAtlasKey = (slot, config)
             }
-            if fineA == nil || fineB == nil || fineAtlas == nil { fine = [] }
         }
-        fineCells = fine.reduce(0) { $0 + Int(($1.z - $1.x) * ($1.w - $1.y)) }
-        let u = uniforms(config, background: background, fogColor: fogColor, time: time, target: SIMD2(target.width, target.height), fine: fine, fineLevel: level, nodeSets: nodeSets, nodeTints: nodeTints)
+        fineCells = fineA != nil && fineB != nil && fineAtlas != nil ? region.cells : 0
+        let u = uniforms(config, background: background, fogColor: fogColor, time: time, target: size, fine: fineCells == 0 ? [] : fine, fineLevel: max(1, region.level), nodeSets: nodeSets, nodeTints: nodeTints)
         guard u.count == AsciiRenderer.uniformCount else { return 0 }
         let length = u.count * MemoryLayout<F4>.stride
         var calls = 0
@@ -3385,13 +3380,9 @@ final class AsciiRenderer {
         if findsEdges { draw(pipelines.dog, to: dogTexture, inputs: [sceneColor]) }
         draw(findsEdges ? pipelines.edge : nil, to: edgeTexture, inputs: [dogTexture, sceneDepth, sceneG])
         draw(pipelines.cell, to: cellA, and: cellB, inputs: [sceneColor, sceneG, edgeTexture], samples: true)
-        if !fine.isEmpty, let fineA, let fineB {
-            let lo = fine.reduce(SIMD2<Float>(repeating: .greatestFiniteMagnitude)) { simd_min($0, SIMD2($1.x, $1.y)) }
-            let hi = fine.reduce(SIMD2<Float>(repeating: 0)) { simd_max($0, SIMD2($1.z, $1.w)) }
-            let x = Int(lo.x) * level, y = Int(lo.y) * level
-            let w = min(Int(hi.x) * level, fineA.width) - x, h = min(Int(hi.y) * level, fineA.height) - y
-            let rect = w > 0 && h > 0 ? MTLScissorRect(x: x, y: y, width: w, height: h) : nil
-            draw(rect == nil ? nil : pipelines.fine, to: fineA, and: fineB, inputs: [sceneColor, sceneG, edgeTexture, cellB], scissor: rect, samples: true)
+        if fineCells > 0, let fineA, let fineB {
+            let rect = MTLScissorRect(x: region.x, y: region.y, width: region.width, height: region.height)
+            draw(pipelines.fine, to: fineA, and: fineB, inputs: [sceneColor, sceneG, edgeTexture, cellB], scissor: rect, samples: true)
         }
         draw(pipelines.compose, to: target, inputs: [cellA, cellB, atlas.texture, sceneColor, fineA ?? cellA, fineB ?? cellB, fineAtlas?.texture ?? atlas.texture, sceneG], samples: true)
         return calls

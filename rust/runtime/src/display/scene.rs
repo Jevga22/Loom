@@ -2112,7 +2112,7 @@ impl PageLayout {
     }
 
     fn hosts_emitter(&self, kind: Kind, emitter: &super::sparks::Emitter) -> bool {
-        self.native_loops && kind == Kind::Particles && self.limits == super::MotionLimits::TRUSTED && emitter.loops_image()
+        self.native_loops && kind == Kind::Particles && self.limits.samples && !self.limits.draws_pins && emitter.loops_image()
     }
 
     pub fn meter_needs_host(&self, element: u32) -> bool {

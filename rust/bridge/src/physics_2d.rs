@@ -21,7 +21,7 @@ pub(crate) mod controller;
 pub(crate) mod camera;
 pub(crate) mod links;
 pub(crate) mod movement;
-pub(crate) mod pixels;
+pub(crate) mod letters;
 pub(crate) mod plans;
 
 mod command {

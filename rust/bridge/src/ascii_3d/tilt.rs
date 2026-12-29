@@ -26,6 +26,14 @@ impl Focus {
         }
     }
 
+    pub(crate) fn enabled(&self) -> bool {
+        self.blur > 0. && (self.center - self.band > 0. || self.center + self.band < 1.)
+    }
+
+    pub(crate) fn sigma(&self, y: f32, scale: f32) -> f32 {
+        self.blur * scale * self.ramp(y)
+    }
+
     pub(crate) fn ramp(&self, y: f32) -> f32 {
         let offset = y - self.center;
         let side = if offset < 0. {
@@ -88,6 +96,11 @@ mod tests {
     #[test]
     fn blur_takes_only_the_rows_and_levels_outside_focus() {
         let focus = Focus::new(0.625, 0.125, 8.);
+        assert!(focus.enabled());
+        assert!(!Focus::new(0.5, 0.5, 4.).enabled());
+        assert!(!Focus::new(0.5, 0.1, 0.).enabled());
+        assert_eq!(focus.sigma(0., 2.), 16.);
+        assert_eq!(focus.sigma(0.625, 2.), 0.);
         assert_eq!(focus.ramp(0.), 1.);
         assert_eq!(focus.ramp(0.75), 0.);
         assert_eq!(focus.ramp(1.), 1.);

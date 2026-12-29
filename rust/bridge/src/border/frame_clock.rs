@@ -1,3 +1,5 @@
+mod swipe;
+
 use super::{Number, guard, lend_written};
 use loom_animation_clock::{
     self as clock, Curve, FramePacer, Kind, Preset, RatePreference, Timing,

@@ -33,18 +33,23 @@ extension AsciiGrid3D {
     }
 
     static func projection(gridPixels: SIMD2<Int>, view: SIMD2<Int>) -> M4 {
-        let sx = Float(view.x) / Float(max(1, gridPixels.x)), sy = Float(view.y) / Float(max(1, gridPixels.y))
-        var m = M4(diagonal: F4(sx, sy, 1, 1))
-        m.columns.3 = F4(sx - 1, 1 - sy, 0, 1)
+        let p = loom_ascii_3d_projection(gridPixels.x, gridPixels.y, view.x, view.y)
+        var m = M4(diagonal: F4(p.x, p.y, 1, 1))
+        m.columns.3 = F4(p.left, p.top, 0, 1)
         return m
     }
 
     static func fineCellRects(cellPixels: SIMD2<Int>, grid: SIMD2<Int>, _ rects: [SIMD4<Float>], target: SIMD2<Int>) -> [SIMD4<Float>] {
-        guard !rects.isEmpty else { return [] }
+        fineRegion(cellPixels, grid, rects, target, 2).0
+    }
+
+    static func fineRegion(_ cell: SIMD2<Int>, _ grid: SIMD2<Int>, _ rects: [SIMD4<Float>], _ target: SIMD2<Int>, _ level: Int) -> ([SIMD4<Float>], LoomAsciiRegion) {
+        guard !rects.isEmpty else { return ([], LoomAsciiRegion()) }
         var result = [SIMD4<Float>](repeating: .zero, count: maxFineRects)
-        let count = loom_ascii_3d_fine(cellPixels.x, cellPixels.y, grid.x, grid.y, target.x, target.y,
-                                       rects, min(rects.count, 32) * 4, &result, maxFineRects * 4)
-        return Array(result.prefix(count))
+        let region = loom_ascii_3d_region(level, cell.x, cell.y, grid.x, grid.y, target.x, target.y,
+                                          rects, min(rects.count, 32) * 4, &result, maxFineRects * 4)
+        result.removeLast(maxFineRects - region.count)
+        return (result, region)
     }
 }
 

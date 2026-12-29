@@ -25,9 +25,7 @@ final class FieldTexts {
         return s.binding == nil && s.onChange == nil && !s.id.isEmpty ? .id(s.id) : nil
     }
 
-    static func value(_ text: String, for e: Element) -> String {
-        e.kind == .codeField ? LoomCodeEntry.sanitized(text, limit: Field.limit(e)) : text
-    }
+    static func value(_ text: String, for e: Element) -> String { e.kind == .codeField ? LoomCodeEntry.sanitized(text, limit: Field.limit(e)) : text }
 
     subscript(key: Key) -> String {
         get { kept[key] ?? "" }
@@ -39,8 +37,7 @@ final class FieldTexts {
     func text(_ e: Element) -> String { search(e)?.text ?? source(e) }
 
     public func search(_ e: Element) -> SearchDraft? {
-        guard e.kind == .searchField, !Field.secret(e) else { return nil }
-        return searches.first { $0.element === e }
+        e.kind == .searchField && !Field.secret(e) ? searches.first { $0.element === e } : nil
     }
 
     func keepSearch(_ field: Field, in runtime: LoomRustSession) {
@@ -206,10 +203,7 @@ public final class Field {
     }
 
     private func matchesSyncedText(_ text: String) -> Bool {
-        if let element, FieldTexts.key(element) != nil {
-            return text.utf16.elementsEqual(synced.utf16)
-        }
-        return text == synced
+        element.flatMap(FieldTexts.key) == nil ? text == synced : text.utf16.elementsEqual(synced.utf16)
     }
 
     func sync(text: String) -> Bool {

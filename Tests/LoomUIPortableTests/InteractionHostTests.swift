@@ -26,9 +26,7 @@ final class InteractionHostTests: XCTestCase {
         var drawn: [String] = []
         var changes = 0
 
-        init(_ source: String) throws {
-            runtime = LoomTestPage(document: try LoomCompiler.compile(source, trust: .app), trust: .app)
-        }
+        init(_ source: String) throws { runtime = LoomTestPage(document: try LoomCompiler.compile(source, trust: .app), trust: .app) }
 
         var interactionRoot: Element { runtime.root }
         func interactionElement(_ id: String) -> Element? { runtime.element(id) }
@@ -36,7 +34,7 @@ final class InteractionHostTests: XCTestCase {
         func interactionRadius(_ element: Element) -> CGFloat { 6 }
         func makeInteractionProxy(_ id: String) -> Proxy { Proxy() }
         func attachInteractionProxy(_ proxy: Proxy) {}
-        func concealElement(_ element: Element, _ hidden: Bool) { concealed.append("\(element.style.id) \(hidden)") }
+        func concealElement(_ hidden: Bool, id: String) { if interactionElement(id) != nil { concealed.append("\(id) \(hidden)") } }
         func interactionPicture(of element: Element) -> LoomInteractionPicture<LoomPixelImage> { pictures[element.style.id] ?? .drawn }
         func drawnPicture(of element: Element, on canvas: LoomInteractionCanvas) -> LoomPixelImage? {
             drawn.append("\(element.style.id) \(canvas.width) \(canvas.height)")

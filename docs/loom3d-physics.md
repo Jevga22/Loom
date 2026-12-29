@@ -166,7 +166,7 @@ LOOM_BENCH=1 swift build -c release --product loom3dphysbench && .build/release/
 
 The table reports avg, median, p95 and max ms, M instructions per step (whole process, so spin-waiting counts), awake bodies and touching contacts at the end, allocations, bytes per body, and for stacks the top height and the largest xz drift. Compare instructions rather than milliseconds on a busy machine.
 
-`swift test --filter Loom3DPhysicsTests` covers:
+`cargo test --manifest-path rust/Cargo.toml -p loom-physics` covers:
 
 - **stacking:** a falling sphere comes to rest; a tower of 20 boxes and a 20-row pyramid stand and sleep;
 - **determinism:** two runs are identical, and 1, 2 and 4 threads give the same result;
@@ -177,7 +177,9 @@ The table reports avg, median, p95 and max ms, M instructions per step (whole pr
 - **continuous collision:** no tunnelling through a 10 cm wall or a single triangle at 250–300 m/s;
 - **events and sleep:** contact and sensor events; islands sleep and wake, including when a heightfield tile changes;
 - **allocations:** none once warm;
-- **robustness:** limits and the watchdog; random world operations with extreme values stay in bounds and every refused create reports a reason (`AdmissionFuzzTests`); destroying a body keeps contacts consistent; the hull builder's mass matches a box, and its hulls match the ones found by trying every triple (`HullBuildTests`).
+- **robustness:** limits and the watchdog; random world operations with extreme values stay in bounds and every refused create reports a reason (`world_fuzz.rs`); destroying a body keeps contacts consistent; the hull builder's mass matches a box, and its hulls match the ones found by trying every triple (`geometry.rs`, `world_tests.rs`).
+
+`swift test --filter Loom3DPhysicsTests` covers the Swift side's cached body reads (`BodySnapshotTests`).
 
 `swift test --filter 'Physics3DFlowTests|Scene3DPhysicsLeakTests'` covers the document side: compile, fall and settle with events and a stopped clock, actions and queries, element removal, static and kinematic following, hinge motors and joints waiting for their target, compounds, trust caps, determinism and leaks.
 

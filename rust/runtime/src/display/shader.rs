@@ -1214,7 +1214,7 @@ impl Shader {
         value: Value,
         kind: Kind,
         theme: &mut Theme,
-        limit: f64,
+        limits: &timing::MotionLimits,
     ) -> Result<Option<Self>> {
         let name = match value {
             Value::String(name) => Some(name),
@@ -1238,7 +1238,8 @@ impl Shader {
             return Ok(None);
         }
         let given = |name| -> Result<bool> { Ok(fields.find(name)?.is_some_and(|v| v != Value::Null)) };
-        let trusted = limit > 64.0;
+        let trusted = limits.app;
+        let limit = limits.argument;
         let has_instances = given("instances")?;
         if !fills && has_instances {
             return Ok(None);
@@ -1729,7 +1730,7 @@ mod tests {
         let values = Values { constants: &constants, arena: &arena };
         let fields = Fields { values, record };
         let mut theme = Theme::standard(false);
-        let mut shader = Shader::read(&fields, record, Kind::Rect, &mut theme, 128.0)
+        let mut shader = Shader::read(&fields, record, Kind::Rect, &mut theme, &timing::MotionLimits { argument: 128.0, ..timing::MotionLimits::TRUSTED })
             .unwrap()
             .unwrap();
         assert_eq!(shader.passes.len(), 1);
@@ -1748,13 +1749,13 @@ mod tests {
     #[test]
     fn builtin_quad_and_atlas_reject_passes_bad_samplers_and_untrusted_limits() {
         let constants = Constants::default();
-        let read = |entries: &[(&str, Input<'_>)], limit: f64| {
+        let read = |entries: &[(&str, Input<'_>)], limits: &timing::MotionLimits| {
             let mut arena = Arena::default();
             let record = Input::Record(entries).value(&constants, &mut arena).unwrap();
             let values = Values { constants: &constants, arena: &arena };
             let fields = Fields { values, record };
             let mut theme = Theme::standard(false);
-            Shader::read(&fields, record, Kind::Rect, &mut theme, limit).unwrap()
+            Shader::read(&fields, record, Kind::Rect, &mut theme, limits).unwrap()
         };
         let bar = Input::Record(&[
             ("x", Input::Double(26.0)),
@@ -1776,7 +1777,7 @@ mod tests {
                 ("passes", Input::List(&[])),
                 ("textures", Input::List(&[])),
             ],
-            1e38,
+            &timing::MotionLimits::TRUSTED,
         );
         assert!(plain_quad.is_some());
         assert!(!plain_quad.unwrap().is_partial);
@@ -1788,7 +1789,7 @@ mod tests {
                 ("instances", Input::List(&[bar])),
                 ("place", Input::Text("spot")),
             ],
-            1e38,
+            &timing::MotionLimits::TRUSTED,
         ).unwrap();
         assert!(placed.is_partial);
         assert!(placed.instances.is_none());
@@ -1800,7 +1801,7 @@ mod tests {
                 ("instances", Input::List(&[bar])),
                 ("passes", Input::List(&[Input::Record(&[("blur", Input::Double(2.0))])])),
             ],
-            1e38,
+            &timing::MotionLimits::TRUSTED,
         );
         assert!(blurred_quad.is_none());
 
@@ -1811,7 +1812,7 @@ mod tests {
                 ("instances", Input::List(&[bar])),
                 ("textures", Input::List(&[Input::Record(&[("glyphs", Input::Text("$"))])])),
             ],
-            1e38,
+            &timing::MotionLimits::TRUSTED,
         );
         assert!(textured_quad.is_none());
 
@@ -1823,7 +1824,7 @@ mod tests {
                     ("fill", Input::Bool(true)),
                     ("instances", Input::List(&too_many)),
                 ],
-                64.0,
+                &timing::MotionLimits::UNTRUSTED,
             )
             .is_none()
         );
@@ -1834,7 +1835,7 @@ mod tests {
                     ("fill", Input::Bool(true)),
                     ("instances", Input::List(&too_many)),
                 ],
-                1e38,
+                &timing::MotionLimits::TRUSTED,
             )
             .is_some()
         );
@@ -1857,7 +1858,7 @@ mod tests {
                     ("instances", Input::List(&[glyph])),
                     ("textures", linear_atlas),
                 ],
-                1e38,
+                &timing::MotionLimits::TRUSTED,
             )
             .is_some()
         );
@@ -1869,7 +1870,7 @@ mod tests {
                     ("instances", Input::List(&[glyph])),
                     ("textures", linear_atlas),
                 ],
-                64.0,
+                &timing::MotionLimits::UNTRUSTED,
             )
             .is_none()
         );
@@ -1881,7 +1882,7 @@ mod tests {
                     ("instances", Input::List(&[glyph])),
                     ("textures", trilinear_atlas),
                 ],
-                1e38,
+                &timing::MotionLimits::TRUSTED,
             )
             .is_none()
         );

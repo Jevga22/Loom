@@ -1486,7 +1486,7 @@ impl Effects {
                 key::SHADOW => plain = or(value.finite(), 0.0),
                 key::SHADOW_STYLE => found.shadow = shadow(&fields, theme)?,
                 key::SHADER => {
-                    let read = Shader::read(&fields, prop.value, kind, theme, limits.argument)?;
+                    let read = Shader::read(&fields, prop.value, kind, theme, limits)?;
                     if read.as_ref().is_some_and(|shader| shader.is_partial) {
                         found.missing = key::SHADER;
                     }
@@ -1919,6 +1919,32 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shader_trust_limits_distinguish_app_user_and_untrusted() {
+        use crate::model::Trust;
+        use crate::session::Input;
+        let constants = crate::binary::Constants::default();
+        let mut arena = crate::values::Arena::default();
+        let value = Input::Record(&[
+            ("value", Input::Text("digits")),
+            ("fill", Input::Bool(true)),
+            ("args", Input::List(&[Input::Int(100)])),
+            ("textures", Input::List(&[Input::Record(&[("glyphs", Input::Text("7"))])])),
+        ]).value(&constants, &mut arena).unwrap();
+        let props = [EvaluatedProperty { key: key::SHADER, value, action: None, binding: None }];
+        let values = Values { constants: &constants, arena: &arena };
+        for (trust, argument, partial, duration) in [
+            (Trust::App, 100., false, 600.),
+            (Trust::User, 64., true, 600.),
+            (Trust::Untrusted, 64., true, 10.),
+        ] {
+            let limits = MotionLimits::of(trust);
+            let effects = Effects::read(values, &mut Theme::standard(false), Kind::Rect, &props, &limits).unwrap().unwrap();
+            let shader = effects.shader().unwrap();
+            assert_eq!((shader.arguments[0][0], shader.is_partial, limits.duration), (argument, partial, duration));
+        }
+    }
 
     #[test]
     fn triggers_skips_null_and_default_effect_values_but_keeps_motion_keys() {

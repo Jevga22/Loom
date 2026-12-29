@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomGeometry
 
@@ -42,7 +43,8 @@ public struct LoomSwipeRun {
     public var isFilling: Bool { motion.state == .filling }
 
     public var idleDelay: Double {
-        min(1 / 30, max(1.5 / Self.frameRate, 1.5 * (samples.lastInterval ?? 1 / 60)))
+        let interval = samples.lastInterval
+        return loom_swipe_idle_delay(interval != nil, interval ?? 0)
     }
 
     public mutating func configure(_ parameters: LoomSwipeParameters, animated: Bool) {
@@ -58,13 +60,9 @@ public struct LoomSwipeRun {
             motion = rest.motion
             reached = rest.time
         }
-        while now - reached > 0.000001, !motion.isAtRest {
-            let step = min(1 / Self.frameRate, now - reached)
-            motion.advance(by: step)
-            reached += step
-        }
-        time = now
         rest = nil
+        if now > reached { loom_swipe_advance_to(motion.writing(), reached, now) }
+        time = now
     }
 
     public mutating func resume(toward direction: CGFloat, at now: Double) -> Resume {

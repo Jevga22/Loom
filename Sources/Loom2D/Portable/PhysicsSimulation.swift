@@ -283,7 +283,7 @@ public class LoomPhysicsSimulation {
         portableLetterSet(id) != nil || deformables.contains { $0.element?.style.id == id } || game.sprites.contains { $0.element.style.id == id }
     }
     func extraTargets(_ id: String) -> [Int32]? {
-        portableLetterSet(id).map { portableLetterSets[$0].snap == nil ? portableLetterSets[$0].ids : [] }
+        portableLetterSet(id).map { portableLetterSets[$0].ids }
     }
     func performExtra(_ name: String, _ args: [Value]) -> Bool {
         guard performDeformable(name, args) else {
@@ -873,7 +873,7 @@ public class LoomPhysicsSimulation {
             let stops = !ticking && !game.wantsClock
             if stops { stop() }
             didRest(stopped: stops)
-            if P2Letters.shouldEmitSettle(sleeping: sleeping, wasAwake: wasAwake, hasHandler: handlers.contains("settle")) {
+            if wasAwake && handlers.contains("settle") {
                 host.handlePhysics("settle", [])
             }
             wasAwake = false

@@ -20,6 +20,14 @@ enum LoomLocaleFormatters {
     }
 }
 
+extension ChartSeries {
+    func minMax(in window: Range<Int>) -> (min: Double, max: Double)? {
+        let shown = values[window.clamped(to: values.indices)].filter { !$0.isNaN }
+        guard let low = shown.min(), let high = shown.max(), low.isFinite, high.isFinite else { return nil }
+        return (low, high)
+    }
+}
+
 public struct LoomRecord: Hashable {
     var fields: [String: Value] = [:]
     subscript(key: String) -> Value? { fields[key] }

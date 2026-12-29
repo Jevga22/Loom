@@ -28,7 +28,7 @@ mod rows;
 pub use rows::HostRows;
 mod settle;
 use crate::identity::{Identities, InstanceId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 mod packed;
 pub(crate) use packed::{Amounts, Snapshot, same_bytes};
@@ -553,6 +553,7 @@ pub struct Session<'a> {
     spare: Tables,
     identities: std::cell::Cell<Option<Identities>>,
     places: HashMap<InstanceId, usize>,
+    protected: HashSet<InstanceId>,
     revision: u64,
     projected_revision: std::cell::Cell<Option<u64>>,
     projected_dirty: Vec<u32>,
@@ -1765,6 +1766,7 @@ impl<'a> Session<'a> {
             spare,
             identities: Default::default(),
             places: HashMap::new(),
+            protected: HashSet::new(),
             revision: 1,
             projected_revision: Default::default(),
             projected_dirty: Vec::new(),
@@ -2028,7 +2030,37 @@ impl<'a> Session<'a> {
         self.frame.row_updates
     }
 
+    pub fn is_protected(&self, id: InstanceId) -> bool {
+        !self.protected.is_empty() && self.protected.contains(&id)
+    }
+
+    pub fn protect(&mut self, id: InstanceId, protected: bool) -> bool {
+        let index = self.frame.instances.iter().position(|item| item.identity == id);
+        let changed = if protected {
+            index.is_some() && self.protected.insert(id)
+        } else {
+            self.protected.remove(&id)
+        };
+        if !changed {
+            return false;
+        }
+        if let Some(index) = index.and_then(|at| u32::try_from(at).ok()) {
+            self.frame.paint_only = true;
+            self.frame.changed = Some(vec![index]);
+            self.frame.altered = Some(vec![index]);
+            self.frame.compact_changes = None;
+            self.frame.rearranged = None;
+            self.frame.kept.clear();
+            self.accept_revision(self.revision + 1);
+        }
+        true
+    }
+
     fn accept_revision(&mut self, revision: u64) {
+        if !self.protected.is_empty() {
+            let instances = &self.frame.instances;
+            self.protected.retain(|id| instances.iter().any(|item| item.identity == *id));
+        }
         let previous = std::mem::replace(&mut self.revision, revision);
         let Some(start) = self.projected_revision.get() else { return };
         if previous == start {
@@ -3117,5 +3149,72 @@ mod reclaim_tests {
             session.values().text(session.properties()[0].value).unwrap(),
             "020"
         );
+    }
+
+    #[test]
+    fn host_protection_survives_updates_and_clears_on_release_or_removal() {
+        let range = |start, count| TableRange { start, count };
+        let doc = Document {
+            title: StringId(0),
+            slots: vec![
+                StateSlot { name: StringId(0), initial: Value::Int(1) },
+                StateSlot { name: StringId(1), initial: Value::Bool(true) },
+            ],
+            functions: Vec::new(),
+            constants: Constants::from_strings(vec!["n", "show"]),
+            program: Program {
+                expressions: vec![range(0, 1), range(1, 1)],
+                instructions: vec![Instruction::Slot(SlotId(0)), Instruction::Slot(SlotId(1))],
+                ..Default::default()
+            },
+            tree: NodeTable {
+                nodes: vec![
+                    Node {
+                        kind: crate::layout::tree::Kind::VStack as u8,
+                        locals: 0,
+                        properties: range(0, 0),
+                        children: range(0, 1),
+                    },
+                    Node {
+                        kind: crate::layout::tree::Kind::Conditional as u8,
+                        locals: 0,
+                        properties: range(0, 1),
+                        children: range(1, 1),
+                    },
+                    Node {
+                        kind: crate::layout::tree::Kind::Rect as u8,
+                        locals: 0,
+                        properties: range(1, 1),
+                        children: range(0, 0),
+                    },
+                ],
+                children: vec![NodeId(1), NodeId(2)],
+                properties: vec![
+                    Property { key: 38, value: PropertyValue::Expression(ExprId(1)) },
+                    Property { key: 10, value: PropertyValue::Expression(ExprId(0)) },
+                ],
+            },
+            sources: Vec::new(),
+            handlers: Vec::new(),
+            root: NodeId(0),
+            meta: Default::default(),
+        };
+        let mut session = Session::open(doc, Trust::App).unwrap();
+        let rect = session.instances().iter().find(|i| i.kind == crate::layout::tree::Kind::Rect as u8).unwrap().identity;
+        assert!(!session.is_protected(rect));
+        assert!(session.protect(rect, true));
+        assert!(!session.protect(rect, true));
+        assert!(session.is_protected(rect));
+        assert!(crate::controls::field_capture::protected_ancestor(&session, 2));
+        session.step(&[Event::Set(SlotId(0), Input::Int(2))]).unwrap();
+        assert!(session.is_protected(rect));
+        assert!(session.protect(rect, false));
+        assert!(!session.protect(rect, false));
+        assert!(!session.is_protected(rect));
+        assert!(!crate::controls::field_capture::protected_ancestor(&session, 2));
+        assert!(session.protect(rect, true));
+        session.step(&[Event::Set(SlotId(1), Input::Bool(false))]).unwrap();
+        assert!(!session.is_protected(rect));
+        assert!(!session.protect(rect, false));
     }
 }

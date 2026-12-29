@@ -218,11 +218,21 @@ extension Screen {
         var answer = LoomRustReader(data, start: offset)
         guard let flags = answer.byte() else { return false }
         rustDragWindow = nil
+        let secret = Self.rustField.shown.isSecret ? rustFieldElement.flatMap { $0.style.secretField.isEmpty ? nil : $0 } : nil
+        if let secret, let text = hostedPage?.secretText(secret.style.secretField) { painter.texts[.secret(secret.style.secretField)] = text }
         if flags & 2 != 0, let text = answer.text(), offset != 4 { _ = Self.copyVisible(text) }
         if flags & 64 != 0 { Self.beep() }
         if flags & 8 != 0 { Self.leaveRustField() } else { publishRustField() }
+        if flags & 4 != 0, answer.count() == nil || answer.text() == nil { return false }
         if flags & 128 != 0, let name = answer.text(), let text = answer.text() { typed?(name, text, Int(Self.rustField.shown.caret)) }
-        if flags & 16 != 0 { returned?() }
+        if let secret, flags & 32 != 0, let count = answer.count() {
+            for _ in 0..<count {
+                guard answer.count() != nil, let kind = answer.byte(), let value = answer.value() else { return false }
+                if kind == 1, let text = value.asString { submitSecret(secret, text) }
+            }
+        }
+        if flags & 16 != 0, let secret, secret.kind != .codeField { submit(secret, painter.texts.text(secret)) }
+        else if flags & 16 != 0 { returned?() }
         return flags & 1 != 0
     }
 }

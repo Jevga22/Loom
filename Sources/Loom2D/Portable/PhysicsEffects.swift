@@ -1,5 +1,6 @@
 import CLoomBridge
 import Foundation
+import LoomBridge
 import LoomCore
 import LoomSIMD
 import LoomUI
@@ -34,13 +35,9 @@ struct PortableLetterSet {
     unowned let element: Element
     let letters: LoomPhysicsLetters
     var ids: [Int32]
-    var joints: [Int32]
-    var rest: [CGPoint]
-    var origin: CGPoint
-    var started: Double
-    var spring: P2Letters.Spring
-    var snap: [P2Letters.Pose]?
-    var snapStart: Double = 0
+    let origin: CGPoint
+    let group: LoomBridgeObject
+    var poses: [LoomLetterPose]
 }
 
 extension LoomPhysicsSimulation {
@@ -112,37 +109,17 @@ extension LoomPhysicsSimulation {
         guard let host, let letterHost = portableLetterHosts.values.first(where: { $0.element.style.id == id }) else { return nil }
         let e = letterHost.element
         guard case let .record(r) = e.style.body, let letters = host.beginPhysicsLetters(e) else { return nil }
-        guard !letters.frames.isEmpty,
-              P2Letters.canBegin(currentBodies: bodies.count + portableLetterBodies, letterCount: letters.frames.count, maxBodies: config.maxBodies) else {
+        let origin = letterHost.origin
+        let placement = LoomLetterPlacement(x: origin.x, y: origin.y, clock: clock, used: bodies.count + portableLetterBodies,
+                                            limit: config.maxBodies, scale: config.scale)
+        let frames = letters.frames
+        guard !frames.isEmpty, frames.count <= config.maxBodies,
+              let (handle, ids) = world.beginLetters(placement, frames, LoomRustPacket(.record(r)).bytes) else {
             letters.end()
             return nil
         }
-        let s = config.scale
-        let spec = P2Letters.Config(r)
-        let sd = spec.shapeDef
-        var bd = spec.bodyDef
-        var ids: [Int32] = []
-        var rest: [CGPoint] = []
-        ids.reserveCapacity(letters.frames.count)
-        rest.reserveCapacity(letters.frames.count)
-        for f in letters.frames {
-            let c = P2Letters.restCenter(for: f, origin: letterHost.origin)
-            bd.position = V2(Float(c.x), Float(c.y)) / s
-            let id = world.createBody(bd)
-            world.addShape(id, P2Letters.boxGeometry(for: f, scale: s), sd)
-            ids.append(id)
-            rest.append(c)
-        }
-        portableLetterSets.append(PortableLetterSet(
-            element: e,
-            letters: letters,
-            ids: ids,
-            joints: [Int32](repeating: -1, count: ids.count),
-            rest: rest,
-            origin: letterHost.origin,
-            started: clock,
-            spring: spec.spring
-        ))
+        portableLetterSets.append(PortableLetterSet(element: e, letters: letters, ids: ids, origin: origin, group: handle,
+                                                     poses: Array(repeating: LoomLetterPose(), count: frames.count)))
         return portableLetterSets.count - 1
     }
 
@@ -158,79 +135,21 @@ extension LoomPhysicsSimulation {
     }
 
     func stepPortableLetters(alpha: Float) -> Int {
-        let s = CGFloat(config.scale)
         var awake = 0
-        var changed = false
-        var k = portableLetterSets.count - 1
-        while k >= 0 {
-            defer { k -= 1 }
-            guard portableLetterSets[k].letters.isActive else {
+        for k in portableLetterSets.indices.reversed() {
+            let letters = portableLetterSets[k].letters
+            guard letters.isActive, world.stepLetters(&portableLetterSets[k], alpha, clock) else {
                 endPortableLetters(at: k)
-                changed = true
                 continue
             }
-            if let from = portableLetterSets[k].snap {
-                switch P2Letters.snapStep(started: portableLetterSets[k].snapStart, clock: clock) {
-                case .finished:
-                    endPortableLetters(at: k)
-                    changed = true
-                    continue
-                case let .active(left):
-                    let letters = portableLetterSets[k].letters
-                    for (i, f) in from.enumerated() {
-                        let pose = P2Letters.snapPose(f, left: left)
-                        letters.setTransform(i, P2LetterTransform(dx: pose.dx, dy: pose.dy, cos: cos(pose.angle), sin: sin(pose.angle)))
-                    }
-                    awake += from.count
-                    changed = true
-                    continue
-                }
+            let poses = portableLetterSets[k].poses
+            for (i, p) in poses.enumerated() {
+                letters.setTransform(i, P2LetterTransform(dx: p.dx, dy: p.dy, cos: p.cosine, sin: p.sine))
             }
-            let age = clock - portableLetterSets[k].started
-            for (i, id) in portableLetterSets[k].ids.enumerated() where portableLetterSets[k].joints[i] < 0 {
-                let y = CGFloat(world.position(id).y) * s
-                if P2Letters.shouldCatch(velocityY: world.linearVelocity(id).y, y: y, restY: portableLetterSets[k].rest[i].y, age: age, catchAfter: portableLetterSets[k].spring.catchAfter) {
-                    let rest = portableLetterSets[k].rest[i]
-                    let spring = portableLetterSets[k].spring
-                    portableLetterSets[k].joints[i] = world.createJoint(
-                        P2Letters.catchJoint(body: id, ground: world.groundBody, rest: rest, scale: config.scale, gravity: world.gravity, spring: spring)
-                    )
-                }
-            }
-            let set = portableLetterSets[k]
-            var motion = P2Letters.Motion()
-            for (i, id) in set.ids.enumerated() {
-                let xf = world.interpolatedTransform(id, alpha: alpha)
-                let dx = CGFloat(xf.p.x) * s - set.rest[i].x
-                let dy = CGFloat(xf.p.y) * s - set.rest[i].y
-                set.letters.setTransform(i, P2LetterTransform(dx: dx, dy: dy, cos: CGFloat(xf.q.x), sin: CGFloat(xf.q.y)))
-                motion.record(caught: set.joints[i] >= 0, dx: dx, dy: dy, cos: xf.q.x, sin: xf.q.y,
-                              velocity: world.linearVelocity(id), angularVelocity: world.angularVelocity(id))
-            }
-            awake += set.ids.count
-            changed = true
-            if motion.shouldBeginSnap(age: age, scale: config.scale) {
-                beginPortableSnap(k)
-            }
+            awake += poses.count
         }
-        if changed { host?.physicsPictureChanged() }
+        if awake > 0 { host?.physicsPictureChanged() }
         return awake
-    }
-
-    func beginPortableSnap(_ k: Int) {
-        let s = CGFloat(config.scale)
-        var from: [P2Letters.Pose] = []
-        from.reserveCapacity(portableLetterSets[k].ids.count)
-        for (i, id) in portableLetterSets[k].ids.enumerated() {
-            let p = world.position(id)
-            from.append(P2Letters.Pose(dx: CGFloat(p.x) * s - portableLetterSets[k].rest[i].x,
-                                       dy: CGFloat(p.y) * s - portableLetterSets[k].rest[i].y,
-                                       angle: CGFloat(world.angle(id))))
-            world.destroyBody(id)
-        }
-        portableLetterSets[k].ids = []
-        portableLetterSets[k].snap = from
-        portableLetterSets[k].snapStart = clock
     }
 
     func wakePortableLetters() {

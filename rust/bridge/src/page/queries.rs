@@ -1601,6 +1601,14 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             if let Some((id, cells)) = code { page.take_code_cells(id, &cells).ok()?; }
             w.byte(1)?;
         }
+        [Input::Text("secretField"), Input::Text(name)] => {
+            let text = page.secret_text(name)?;
+            w.count(text.len())?;
+            w.put(text.as_bytes())?;
+        }
+        [Input::Text("secretField"), Input::Text(name), Input::Text(text)] => {
+            w.byte(page.write_secret_text(name, text).ok()?.into())?;
+        }
         [Input::Text("revealFocus" | "restoreScroll")] => {
             page.reveal_focus_next();
             w.byte(1)?;
@@ -1945,7 +1953,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 let rect = action.frame;
                 w.count(action.index)?;
                 w.floats(&[rect.x, rect.y, rect.width, rect.height])?;
-                let frame = live.page.control_frame(hit.instance).ok()?;
+                let frame = lent_frame(&mut live.page, hit.instance)?;
                 write_lent_target(&live.page, hit.instance, frame, false, &mut w)?;
             }
         }
@@ -3293,8 +3301,12 @@ fn write_page_frame(
 }
 
 fn write_lent_row(page: &mut loom_runtime::page::Page<'_>, at: u32, w: &mut Writer) -> Option<()> {
-    let frame = page.control_frame(at).ok()?;
+    let frame = lent_frame(page, at)?;
     write_lent_target(page, at, frame, false, w)
+}
+
+fn lent_frame(page: &mut loom_runtime::page::Page<'_>, at: u32) -> Option<Frame> {
+    page.control_frame(at).or_else(|_| page.inspected_frame(at)).ok()
 }
 
 fn write_lent_target(page: &loom_runtime::page::Page<'_>, at: u32, frame: loom_runtime::model::Frame, with_path: bool, w: &mut Writer) -> Option<()> {
@@ -4144,6 +4156,9 @@ VStack { Rect().frame(width: 40, height: 30).id("row").disabled(locked) }.disabl
             let target = lend("child").unwrap();
             assert_eq!(&target[17..49], frame.as_slice());
             assert_eq!(target[16] & 4, 4);
+            let identity = i64::from_le_bytes(target[..8].try_into().unwrap());
+            let row = query(id, &[Input::Text("lentRow"), Input::Int(identity)]).expect("a scaled row is lent by its identity too");
+            assert_eq!((&row[..16], &row[17..49]), (&target[..16], frame.as_slice()));
             let path = u32::from_le_bytes(target[49..53].try_into().unwrap());
             assert!(path >= 2 * 42);
             assert_eq!(f64::from_le_bytes(target[79..87].try_into().unwrap()), 60.);

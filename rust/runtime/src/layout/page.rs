@@ -1251,6 +1251,7 @@ impl PageLayout {
 
     pub(crate) fn take_drafts(&mut self, session: &Session<'_>, given: Vec<Draft>) -> bool {
         let is_replaced = |draft: &Draft| match draft.field {
+            DraftField::Private(..) => false,
             DraftField::Named(_) => given.iter().any(|new| new.field == draft.field),
             DraftField::Nameless(id) => self.given_drafts.contains(&id) || given.iter().any(|new| new.field == draft.field),
         };
@@ -2162,6 +2163,15 @@ impl PageLayout {
         if self.removed.is_empty() {
             return;
         }
+        self.drafts.retain(|draft| {
+            if let DraftField::Private(id, _) = draft.field
+                && self.removed.iter().any(|&e| self.bound[e as usize].identity == id)
+            {
+                self.codes.retain(|code| code.identity != id);
+                return false;
+            }
+            true
+        });
         let has_effects = !self.effects.is_empty();
         let has_row_flights = !self.row_flights.is_empty();
         let has_segment_widths = !self.segment_widths.is_empty();
@@ -2290,6 +2300,24 @@ impl PageLayout {
         self.bound.get(e as usize).map(|bound| (bound.identity.0, bound.described))
     }
 
+    fn follow_private_draft(&mut self, id: InstanceId, name: Option<String>) {
+        self.drafts.retain_mut(|draft| {
+            match &draft.field {
+                DraftField::Private(owner, old) if *owner == id && Some(old) != name.as_ref() => {
+                    self.codes.retain(|code| code.identity != id);
+                    return false;
+                }
+                DraftField::Nameless(owner) if *owner == id => {
+                    if let Some(name) = &name {
+                        draft.field = DraftField::Private(id, name.clone());
+                    }
+                }
+                _ => {}
+            }
+            true
+        });
+    }
+
     pub(super) fn refresh(&mut self, session: &Session<'_>, index: usize) -> Result<()> {
         let e = self.elements[index];
         let instance = &session.instances()[index];
@@ -2299,6 +2327,9 @@ impl PageLayout {
             .slice(session.properties())
             .ok_or(Error::InvalidReference)?;
         let kind = self.layout.tree.n(e).kind;
+        if kind.is_input() && !self.drafts.is_empty() {
+            self.follow_private_draft(instance.identity, DraftField::secret_name(session.values(), props));
+        }
         if let Some(fast) = self.templates.describe_fast(
             session,
             &mut self.theme,
@@ -2387,6 +2418,11 @@ impl PageLayout {
     ) -> Result<()> {
         if self.is_pointed {
             self.wear_state(session, instance, e, kind, props, &mut next.paint)?;
+        }
+        if session.is_protected(instance.identity) && next.effects.as_ref().is_none_or(|fx| !fx.guarded) {
+            let mut fx = next.effects.as_deref().cloned().unwrap_or_default();
+            fx.guarded = true;
+            next.effects = Some(std::sync::Arc::new(fx));
         }
         self.bound[e as usize].dynamic_layer = next.dynamic_layer;
         let mut side = self.bound[e as usize].side;

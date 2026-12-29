@@ -67,6 +67,13 @@ LoomBridgeAnswer loom_3d_plane(void);
 LoomBridgeAnswer loom_3d_sphere(intptr_t segments, intptr_t rings);
 LoomBridgeAnswer loom_3d_cylinder(intptr_t segments);
 
+typedef struct { float x, y, z; uint32_t normal, color; } LoomMeshVertex;
+typedef struct { LoomBridgeAnswer data; float lo[3], hi[3]; } LoomVoxelSurface;
+bool loom_3d_voxel_write(uint64_t id, LoomMeshVertex *_Nonnull vertices, size_t vertex_count, uint32_t *_Nonnull indices, size_t index_count);
+LoomVoxelSurface loom_3d_voxel_mesh(size_t sx, size_t sy, size_t sz, float scale,
+                                    const uint32_t *_Nonnull palette, size_t palette_count,
+                                    const uint8_t *_Nonnull cells, size_t cell_count, bool shaded);
+
 typedef struct { LoomBridgeAnswer data; float scale; } LoomVoxelModelAnswer;
 
 LoomVoxelModelAnswer loom_3d_voxels(uint32_t sx, uint32_t sy, uint32_t sz, float scale,

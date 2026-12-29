@@ -80,6 +80,27 @@ pub struct Run<M = SwipeMotion> {
     pub samples: SwipeSamples,
 }
 
+pub fn idle_delay(interval: Option<f64>) -> f64 {
+    swift_min(
+        1. / 30.,
+        swift_max(
+            1.5 / FRAME_RATE,
+            1.5 * interval.unwrap_or(1. / 60.),
+        ),
+    )
+}
+
+pub fn advance_to(motion: &mut impl Motion, mut reached: f64, now: f64) {
+    while now - reached > 0.000001 && !motion.at_rest() {
+        let step = swift_min(1. / FRAME_RATE, now - reached);
+        if reached + step <= reached {
+            break;
+        }
+        motion.advance(step);
+        reached += step;
+    }
+}
+
 impl<M: Motion> Run<M> {
     pub fn new(direction: f64, time: f64, motion: M) -> Self {
         Self {
@@ -93,13 +114,7 @@ impl<M: Motion> Run<M> {
     }
 
     pub fn idle_delay(&self) -> f64 {
-        swift_min(
-            1. / 30.,
-            swift_max(
-                1.5 / FRAME_RATE,
-                1.5 * self.samples.last_interval().unwrap_or(1. / 60.),
-            ),
-        )
+        idle_delay(self.samples.last_interval())
     }
 
     pub fn configure(&mut self, params: M::Parameters, animated: bool) {
@@ -118,14 +133,7 @@ impl<M: Motion> Run<M> {
             self.motion = motion;
             reached = time;
         }
-        while now - reached > 0.000001 && !self.motion.at_rest() {
-            let step = swift_min(1. / FRAME_RATE, now - reached);
-            if reached + step <= reached {
-                break;
-            }
-            self.motion.advance(step);
-            reached += step;
-        }
+        advance_to(&mut self.motion, reached, now);
         self.time = now;
     }
 

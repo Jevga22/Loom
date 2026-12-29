@@ -66,6 +66,25 @@ pub(crate) fn bytes(id: u64) -> Option<usize> {
     Some(pass.analyzer.bytes() + pass.composer.bytes() + pass.coarse.capacity() * size_of::<Cell>())
 }
 
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct Projection {
+    x: f32,
+    y: f32,
+    left: f32,
+    top: f32,
+}
+
+pub(crate) fn projection(width: usize, height: usize, w: usize, h: usize) -> Projection {
+    let [x, y, _, origin] = Grid::project([width, height], [w, h]);
+    Projection { x: x[0], y: y[1], left: origin[0], top: origin[1] }
+}
+
+pub(crate) fn detail_count(level: usize, bytes: &[u8]) -> usize {
+    let (cells, []) = bytes.as_chunks::<8>() else { return 0 };
+    Analyzer::detail_count(level, cells.iter().map(|cell| cell[7]))
+}
+
 pub(crate) fn grid(settings: &[u32], budget: usize, output: &mut [u32]) -> bool {
     let &[width, height, scale, x, y, ref extra @ ..] = settings else {
         return false;
@@ -104,10 +123,11 @@ pub(crate) fn bounds(input: &[f32], output: &mut [f32]) -> bool {
 }
 
 pub(crate) fn fine(
+    level: isize,
     [cw, ch, cols, rows, w, h]: [usize; 6],
     input: &[f32],
     output: &mut [f32],
-) -> Option<usize> {
+) -> Option<loom_ascii_3d::FineRegion> {
     let (rects, rest) = input.as_chunks::<4>();
     let (result, tail) = output.as_chunks_mut::<4>();
     if !rest.is_empty() || !tail.is_empty() || rects.len() > 32 {
@@ -118,7 +138,7 @@ pub(crate) fn fine(
         size: [cols, rows],
         scene: [w, h],
     };
-    Some(grid.fine_rects([w, h], rects, result.try_into().ok()?))
+    Some(grid.fine_region([w, h], rects, level.max(0) as usize, result.try_into().ok()?))
 }
 
 pub(crate) fn sample(

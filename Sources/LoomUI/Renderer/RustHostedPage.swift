@@ -691,6 +691,15 @@ final class RustHostedPage: ElementBodies, HostTextCache {
         return (Int(truncatingIfNeeded: id), LoomSurfaceSearch(text, isOpen: open != 0, isResponder: responder != 0))
     }
 
+    func secretText(_ name: String) -> String? {
+        var reply = observe([.string("secretField"), .string(name)])
+        return reply?.text()
+    }
+
+    func writeSecret(_ text: String, to name: String) {
+        if observe([.string("secretField"), .string(name), .string(text)])?.firstFlag == true { _ = tick() }
+    }
+
     func writeSearch(_ text: String, to id: Int) {
         guard let handle else { return }
         let editor = Value.list([.int(Int(truncatingIfNeeded: handle)), .int(id)])

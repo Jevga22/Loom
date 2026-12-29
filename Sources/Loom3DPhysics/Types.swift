@@ -4,96 +4,17 @@ import LoomSIMD
 public typealias V3 = SIMD3<Float>
 public typealias Quat = simd_quatf
 
-struct M3: Equatable {
-    var columns: (V3, V3, V3)
-
-    init(_ diagonal: Float) {
-        columns = (V3(diagonal, 0, 0), V3(0, diagonal, 0), V3(0, 0, diagonal))
-    }
-
-    init(columns: (V3, V3, V3)) {
-        self.columns = columns
-    }
-
-    init(rows: [V3]) {
-        let r0 = rows[0], r1 = rows[1], r2 = rows[2]
-        columns = (V3(r0.x, r1.x, r2.x), V3(r0.y, r1.y, r2.y), V3(r0.z, r1.z, r2.z))
-    }
-
-    subscript(_ col: Int) -> V3 {
-        get {
-            switch col {
-            case 0: return columns.0
-            case 1: return columns.1
-            default: return columns.2
-            }
-        }
-        set {
-            switch col {
-            case 0: columns.0 = newValue
-            case 1: columns.1 = newValue
-            default: columns.2 = newValue
-            }
-        }
-    }
-
-    var transpose: M3 {
-        let a = columns.0, b = columns.1, c = columns.2
-        return M3(columns: (V3(a.x, b.x, c.x), V3(a.y, b.y, c.y), V3(a.z, b.z, c.z)))
-    }
-
-    var determinant: Float {
-        dot3(columns.0, cross3(columns.1, columns.2))
-    }
-
-    var inverse: M3 {
-        let a = columns.0, b = columns.1, c = columns.2
-        let scale = 1 / determinant
-        return M3(columns: (cross3(b, c) * scale, cross3(c, a) * scale, cross3(a, b) * scale)).transpose
-    }
-
-    static func == (lhs: M3, rhs: M3) -> Bool {
-        lhs.columns.0 == rhs.columns.0 && lhs.columns.1 == rhs.columns.1 && lhs.columns.2 == rhs.columns.2
-    }
-
-    static func += (lhs: inout M3, rhs: M3) {
-        lhs.columns.0 += rhs.columns.0
-        lhs.columns.1 += rhs.columns.1
-        lhs.columns.2 += rhs.columns.2
-    }
-
-    static func * (lhs: M3, rhs: Float) -> M3 {
-        M3(columns: (lhs.columns.0 * rhs, lhs.columns.1 * rhs, lhs.columns.2 * rhs))
-    }
-
-    static func * (lhs: M3, rhs: V3) -> V3 {
-        lhs.columns.0 * rhs.x + lhs.columns.1 * rhs.y + lhs.columns.2 * rhs.z
-    }
-}
-
-extension simd_quatf {
-    init(_ m: M3) {
-        self.init(simd_float3x3(columns: m.columns))
-    }
-}
-
 let p3Identity = Quat(ix: 0, iy: 0, iz: 0, r: 1)
 let p3MaxMagnitude: Float = 1e12
 let p3MaxWorkers = 64
 
 @inline(__always) func p3Valid(_ x: Float) -> Bool { abs(x) <= p3MaxMagnitude }
 @inline(__always) func p3Valid(_ v: V3) -> Bool { all(simd_abs(v) .<= V3(repeating: p3MaxMagnitude)) }
-@inline(__always) func p3Valid(_ q: Quat) -> Bool { all(simd_abs(q.vector) .<= SIMD4(repeating: p3MaxMagnitude)) }
 
 @inline(__always) func dot3(_ a: V3, _ b: V3) -> Float { a.x * b.x + a.y * b.y + a.z * b.z }
-@inline(__always) func cross3(_ a: V3, _ b: V3) -> V3 { V3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
-@inline(__always) func lenSq3(_ a: V3) -> Float { dot3(a, a) }
-@inline(__always) func len3(_ a: V3) -> Float { lenSq3(a).squareRoot() }
-@inline(__always) func vmin3(_ a: V3, _ b: V3) -> V3 { simd_min(a, b) }
-@inline(__always) func vmax3(_ a: V3, _ b: V3) -> V3 { simd_max(a, b) }
 
 @inline(__always) func norm3(_ v: V3) -> V3 {
-    let l = len3(v)
+    let l = dot3(v, v).squareRoot()
     return l < 1e-12 ? V3(0, 0, 0) : V3(v.x / l, v.y / l, v.z / l)
 }
 
@@ -103,16 +24,6 @@ let p3MaxWorkers = 64
     return v + q.real * t + simd_cross(u, t)
 }
 
-@inline(__always) func anyPerpendicular(_ n: V3) -> V3 {
-    let a = abs(n.x) < 0.57735 ? V3(1, 0, 0) : (abs(n.y) < 0.57735 ? V3(0, 1, 0) : V3(0, 0, 1))
-    return simd_normalize(simd_cross(n, a))
-}
-
-@inline(__always) func tangentBasis(_ n: V3) -> (V3, V3) {
-    let t1 = anyPerpendicular(n)
-    return (t1, simd_cross(n, t1))
-}
-
 public struct P3Transform: Equatable {
     public var p: V3
     public var q: Quat
@@ -120,47 +31,12 @@ public struct P3Transform: Equatable {
         self.p = p
         self.q = q
     }
-    @inline(__always) func apply(_ v: V3) -> V3 { p + rotate(q, v) }
-    @inline(__always) func mul(_ b: P3Transform) -> P3Transform { P3Transform(p: apply(b.p), q: q * b.q) }
-}
-
-public struct P3AABB: Equatable {
-    public var lower: V3
-    public var upper: V3
-    public init(lower: V3, upper: V3) {
-        self.lower = lower
-        self.upper = upper
-    }
-    @usableFromInline @inline(__always) package func overlaps(_ b: P3AABB) -> Bool {
-        let a = simd_max(lower, b.lower), c = simd_min(upper, b.upper)
-        return a.x <= c.x && a.y <= c.y && a.z <= c.z
-    }
-    @usableFromInline @inline(__always) package func contains(_ b: P3AABB) -> Bool {
-        lower.x <= b.lower.x && lower.y <= b.lower.y && lower.z <= b.lower.z && b.upper.x <= upper.x && b.upper.y <= upper.y && b.upper.z <= upper.z
-    }
-    @usableFromInline @inline(__always) package func union(_ b: P3AABB) -> P3AABB {
-        P3AABB(lower: simd_min(lower, b.lower), upper: simd_max(upper, b.upper))
-    }
-    @usableFromInline @inline(__always) package var cost: Float {
-        let d = upper - lower
-        return 2 * (d.x * d.y + d.y * d.z + d.z * d.x)
-    }
-    @inline(__always) var center: V3 { (lower + upper) * 0.5 }
-    @inline(__always) var extents: V3 { (upper - lower) * 0.5 }
 }
 
 public enum P3BodyType: UInt8 {
     case `static` = 0
     case kinematic = 1
     case dynamic = 2
-}
-
-public enum P3ShapeKind: UInt8 {
-    case sphere = 0
-    case capsule = 1
-    case poly = 2
-    case triangle = 3
-    case heightfield = 4
 }
 
 public enum P3Geometry {

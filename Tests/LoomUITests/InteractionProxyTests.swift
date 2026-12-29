@@ -11,16 +11,13 @@ final class InteractionProxyTests: XCTestCase {
         return try rendered(source, width: 120, height: 120, theme: theme)
     }
 
-    private func pixels(_ image: CGImage) throws -> Data {
-        try XCTUnwrap(image.dataProvider?.data) as Data
-    }
+    private func pixels(_ image: CGImage) throws -> Data { try XCTUnwrap(image.dataProvider?.data) as Data }
 
     private func reference(_ view: LoomView, _ id: String, scale: CGFloat) throws -> CGImage {
         let frame = view.rect(of: try XCTUnwrap(view.element(id: id)))
         let width = Int((frame.width * scale).rounded(.up)), height = Int((frame.height * scale).rounded(.up))
         let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: LoomBitmap.rowBytes(width),
-                                              space: CGColorSpaceCreateDeviceRGB(),
-                                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: 0, y: frame.height)
         context.scaleBy(x: 1, y: -1)
@@ -49,14 +46,23 @@ final class InteractionProxyTests: XCTestCase {
     }
 
     func testAHiddenElementIsDrawnAndStaysHidden() throws {
-        let view = try makeView(card)
-        let layer = try XCTUnwrap(view.element(id: "card")?.renderObject as? CALayer)
+        let view = try makeView(card), layer = try XCTUnwrap(view.element(id: "card")?.renderObject as? CALayer)
         let shown = try pixels(XCTUnwrap(view.snapshot(id: "card")))
         view.setInteractionHidden(true, id: "card")
         XCTAssertTrue(layer.isHidden)
         XCTAssertEqual(try pixels(XCTUnwrap(view.snapshot(id: "card"))), shown)
         XCTAssertTrue(layer.isHidden)
         view.setInteractionHidden(false, id: "card")
+        XCTAssertFalse(layer.isHidden)
+    }
+
+    func testReleaseRestoresTheLayerAfterItsElementLeaves() throws {
+        let view = try makeView("state shown = true\nVStack { if shown { Rect().frame(width: 40, height: 20).background(.red).id(\"tile\") } }")
+        let layer = try XCTUnwrap(view.attachmentLayers(id: "tile").first)
+        view.setInteractionHidden(true, id: "tile")
+        XCTAssertTrue(layer.isHidden)
+        set(view, "shown", .bool(false))
+        view.setInteractionHidden(false, id: "tile")
         XCTAssertFalse(layer.isHidden)
     }
 
@@ -83,8 +89,7 @@ final class InteractionProxyTests: XCTestCase {
     }
 
     func testAProxyHoldsItsElementWhileItIsHiddenOrTransparent() throws {
-        let view = try makeView(card)
-        let layer = try XCTUnwrap(view.element(id: "card")?.renderObject as? CALayer)
+        let view = try makeView(card), layer = try XCTUnwrap(view.element(id: "card")?.renderObject as? CALayer)
         XCTAssertNotNil(view.interactionView(id: "card"))
         let proxy = try XCTUnwrap(view.interactionProxies["card"])
         XCTAssertFalse(proxy.isHeld)

@@ -90,21 +90,17 @@ impl Writer {
     pub fn bounded(&mut self, values: &[f32], kind: &'static str) -> usize {
         let index = self.floats(values, kind);
         let width = components(kind);
-        let mut lo = vec![f32::MAX; width];
-        let mut hi = vec![f32::MIN; width];
-        for row in values.chunks_exact(width) {
-            for (i, &v) in row.iter().enumerate() {
-                lo[i] = lo[i].min(v);
-                hi[i] = hi[i].max(v);
-            }
-        }
+        let mut ranges = [0.; 32];
+        let ranges = &mut ranges[..width * 2];
+        write_bounds(&values[..values.len() / width * width], ranges);
+        let (lo, hi) = ranges.split_at(width);
         self.targets.insert(self.views.len() - 1, 34962);
         self.bounds.insert(
             index,
             format!(
                 r#","min":{},"max":{}"#,
-                list(&lo.into_iter().map(f64::from).collect::<Vec<_>>()),
-                list(&hi.into_iter().map(f64::from).collect::<Vec<_>>())
+                list(&lo.iter().copied().map(f64::from).collect::<Vec<_>>()),
+                list(&hi.iter().copied().map(f64::from).collect::<Vec<_>>())
             ),
         );
         index
@@ -206,24 +202,63 @@ impl Writer {
     }
 
     pub fn glb(&self) -> Vec<u8> {
-        let mut json = self.document(false).into_bytes();
-        json.resize(json.len().next_multiple_of(4), b' ');
-        let mut body = self.bin.clone();
-        body.resize(body.len().next_multiple_of(4), 0);
-        let total = 20 + json.len() + if body.is_empty() { 0 } else { 8 + body.len() };
-        let mut out = b"glTF".to_vec();
-        for word in [2, total as u32, json.len() as u32] {
-            out.extend(word.to_le_bytes());
-        }
-        out.extend(b"JSON");
-        out.extend(json);
-        if !body.is_empty() {
-            out.extend((body.len() as u32).to_le_bytes());
-            out.extend(b"BIN\0");
-            out.extend(body);
-        }
-        out
+        write_glb(self.document(false).as_bytes(), &self.bin).unwrap_or_default()
     }
+}
+
+pub fn write_bounds(values: &[f32], output: &mut [f32]) -> bool {
+    let width = output.len() / 2;
+    if !(1..=16).contains(&width) || output.len() != width * 2 {
+        return false;
+    }
+    let (lo, hi) = output.split_at_mut(width);
+    lo.fill(f32::MAX);
+    hi.fill(f32::MIN);
+    for row in values.chunks(width) {
+        for (i, &v) in row.iter().enumerate() {
+            lo[i] = lo[i].min(v);
+            hi[i] = hi[i].max(v);
+        }
+    }
+    true
+}
+
+pub fn write_glb(json: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    let text = u32::try_from(json.len()).ok()?.checked_next_multiple_of(4)?;
+    let bin = u32::try_from(body.len()).ok()?.checked_next_multiple_of(4)?;
+    let total = text.checked_add(if bin == 0 { 20 } else { 28 })?.checked_add(bin)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total as usize).ok()?;
+    out.extend(b"glTF");
+    for word in [2, total, text] {
+        out.extend(word.to_le_bytes());
+    }
+    out.extend(b"JSON");
+    out.extend_from_slice(json);
+    out.resize(20 + text as usize, b' ');
+    if bin != 0 {
+        out.extend(bin.to_le_bytes());
+        out.extend(b"BIN\0");
+        out.extend_from_slice(body);
+        out.resize(total as usize, 0);
+    }
+    Some(out)
+}
+
+#[test]
+fn generated_chunks_have_the_declared_lengths_and_padding() {
+    let plain = write_glb(b"{}", &[]).unwrap();
+    assert_eq!(&plain[20..], b"{}  ");
+    assert_eq!(&plain[8..12], &24u32.to_le_bytes());
+    let data = write_glb(b"{}", &[1, 2, 3]).unwrap();
+    assert_eq!(&data[8..12], &36u32.to_le_bytes());
+    assert_eq!(&data[24..28], &4u32.to_le_bytes());
+    assert_eq!(&data[28..], b"BIN\0\x01\x02\x03\0");
+    let mut ranges = [0.; 4];
+    assert!(write_bounds(&[3., 2., -1., 0., 5.], &mut ranges));
+    assert_eq!(ranges, [-1., 0., 5., 2.]);
+    assert!(!write_bounds(&[], &mut []));
+    assert!(!write_bounds(&[], &mut [0.; 3]));
 }
 
 #[cfg(test)]

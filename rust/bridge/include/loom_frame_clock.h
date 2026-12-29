@@ -2,6 +2,7 @@
 #define LOOM_FRAME_CLOCK_H
 
 #include "loom_scroll.h"
+#include "loom_swipe_scene.h"
 
 typedef struct {
     int64_t divisor, transitions;

@@ -2,6 +2,9 @@
 
 #include "loom_bridge.h"
 
+size_t loom_gltf_components(const uint8_t *_Nonnull kind, size_t length);
+uint32_t loom_gltf_bounds(const float *_Nonnull values, size_t count, float *_Nonnull output, size_t length);
+LoomBridgeAnswer loom_gltf_write(const uint8_t *_Nonnull json, size_t length, const uint8_t *_Nonnull bin, size_t size);
 LoomBridgeAnswer loom_gltf_read(const uint8_t *_Nullable model, size_t length, const uint64_t *_Nullable numbers, size_t count,
                                 const uint8_t *_Nullable files, size_t files_length);
 LoomBridgeAnswer loom_gltf_picture(uint64_t id, size_t index);

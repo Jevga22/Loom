@@ -3030,7 +3030,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         painter.field = e.map { Field($0, texts: painter.texts, session: Self.nextSession(), since: clock.now) }
         if let e, let field = painter.field, e.kind == .codeField {
             takeBoundText(field)
-            change(e, field) { $0.focused = $0.restingFocus }
+            placeCode(e, field)
         }
         if let e {
             painter.texts.forgetSearch(e)
@@ -3123,9 +3123,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     static let tabKinds = Field.kinds.union([.timePicker])
 
-    func tabFields(keeping current: Element?) -> [Element] {
-        LoomFocusTraversal.order(in: runtime, keeping: current) { _ in false }
-    }
+    func tabFields(keeping current: Element?) -> [Element] { LoomFocusTraversal.order(in: runtime, keeping: current) { _ in false } }
 
     var hasMultipleFields: Bool {
         if tabFields(keeping: nil).count > 1 { return true }
@@ -3225,15 +3223,16 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     func keep(_ e: Element, _ text: String, kind: String) {
-        if let key = FieldTexts.key(e) { painter.texts[key] = text }
+        if let key = FieldTexts.key(e) { store(key, text) }
         if let slot = e.style.binding { runtime.set(slot: Int(slot), .string(text)) }
-        if let action = e.style.onChange {
-            let change: Value = e.style.secretField.isEmpty ? .record(["code": .string(text), "kind": .string(kind)]) : LoomSecretEdit.report(text, kind: .string(kind))
-            runtime.perform(action: action, on: e, arguments: [change])
-        }
+        guard let action = e.style.onChange else { return }
+        let change: Value = e.style.secretField.isEmpty ? .record(["code": .string(text), "kind": .string(kind)]) : LoomSecretEdit.report(text, kind: .string(kind))
+        runtime.perform(action: action, on: e, arguments: [change])
     }
 
-    func submit(_ e: Element, _ text: String) {
+    func submitSecret(_ e: Element, _ text: String) { submit(e, text, performsTap: false) }
+
+    func submit(_ e: Element, _ text: String, performsTap: Bool = true) {
         guard !e.style.disabled, !isBusy(e) else { return }
         let text = FieldTexts.value(text, for: e)
         guard e.kind != .codeField || text.count == Field.limit(e) else { return shakeEmptyCell(e) }
@@ -3243,12 +3242,15 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             #endif
             submitted?(e.style.secretField, text)
         }
-        if let action = e.style.onTap { runtime.perform(action: action, on: e, arguments: e.style.secretField.isEmpty ? [.string(text)] : [], directInput: true) }
+        if performsTap, let action = e.style.onTap { runtime.perform(action: action, on: e, arguments: e.style.secretField.isEmpty ? [.string(text)] : [], directInput: true) }
     }
 
     func shakeEmptyCell(_ e: Element) {
+        #if LOOM_PORTABLE && !os(Android)
+        if isRustTyping, !e.style.id.isEmpty, findRustField(.string(e.style.id), 2) { return }
+        #endif
         guard !e.style.disabled, let cell = painter.digits(e).entry.firstEmpty, focus(e, selectAll: false), let field = painter.field, field.element === e else { return }
-        change(e, field) { $0.focused = cell }
+        placeCode(e, field, at: cell)
         refresh(field)
         painter.shakes.begin(e, cell: cell, at: clock.now)
     }
@@ -3292,12 +3294,16 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         setText(target, text, caret: caret)
     }
 
+    private func store(_ key: FieldTexts.Key, _ text: String) {
+        painter.texts[key] = text
+        #if LOOM_PORTABLE && !os(Android)
+        if case let .secret(name) = key { hostedPage?.writeSecret(text, to: name) }
+        #endif
+    }
+
     func setText(_ key: FieldTexts.Key, _ text: String, caret: Int? = nil) {
-        if case let .secret(name) = key, shown, let e = input(name, secretOnly: true) {
-            painter.texts[key] = FieldTexts.value(text, for: e)
-        } else {
-            painter.texts[key] = text
-        }
+        if case let .secret(name) = key, shown, let e = input(name, secretOnly: true) { store(key, FieldTexts.value(text, for: e)) }
+        else { painter.texts[key] = text }
         loom_host_redraw()
         guard let field = painter.field, let e = field.element, FieldTexts.key(e) == key else { return }
         _ = field.sync()
@@ -3575,7 +3581,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if kind == 4 || kind == 0 && !text.isEmpty { enter(e, KeyEntry.text(kind == 4 ? "paste" : "insert", text)) }
             return
         }
-        if kind == 4, e.kind == .codeField { return pasteCode(text, into: field, element: e) }
+        if kind == 4, e.kind == .codeField { return typeCode(text, into: field, element: e, pasting: true) }
         takeBoundText(field)
         if e.kind == .codeField { return text.isEmpty ? () : typeCode(text, into: field, element: e) }
         edited(field, pasting: kind == 4) { edit in
@@ -3657,65 +3663,58 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         takeBoundText(field)
         guard !refuses(text, in: field) else { return }
         if let e = field.element, KeyEntry.holds(e) { return enter(e, KeyEntry.text("paste", text)) }
-        if let e = field.element, e.kind == .codeField { return pasteCode(text, into: field, element: e) }
+        if let e = field.element, e.kind == .codeField { return typeCode(text, into: field, element: e, pasting: true) }
         let insert = field.element?.kind == .searchField ? LoomSingleLine.flattened(text) : text
         edited(field, pasting: true) { $0.replace(with: $0.pasted(insert)) }
     }
 
     static func codeCell(of e: Element, at local: CGPoint) -> Int? { LoomCodeCells(count: Field.limit(e), in: e.frame.size).index(at: local) }
 
-    private func change(_ e: Element, _ field: Field, _ body: (inout LoomCodeEntry) -> Void) {
-        let digits = painter.digits(e)
-        body(&digits.entry)
+    private func placeCode(_ e: Element, _ field: Field, at cell: Int? = nil, using edited: CodeDigits? = nil, kind: String? = nil) {
+        let digits = edited ?? painter.digits(e)
+        digits.entry.focused = cell ?? digits.entry.restingFocus
         _ = field.editor.reset(text: digits.entry.code)
         field.edit.place(digits.entry.caret)
+        if let kind {
+            _ = field.unsaved()
+            keep(e, field.edit.text, kind: kind)
+        }
     }
 
     private func pickCell(_ e: Element, _ field: Field, at p: CGPoint) {
         guard let cell = inside(p, of: e).flatMap({ Self.codeCell(of: e, at: $0) }) else { return }
-        change(e, field) { $0.focused = cell }
+        placeCode(e, field, at: cell)
     }
 
     private func focus(_ e: Element, cell: Int) {
         focus(e)
         guard let field = painter.field, field.element === e, cell < Field.limit(e) else { return }
         settle(field)
-        change(e, field) { $0.focused = cell }
+        placeCode(e, field, at: cell)
         refresh(field)
     }
 
-    private func report(_ e: Element, _ field: Field, kind: String) {
-        _ = field.unsaved()
-        keep(e, field.edit.text, kind: kind)
-    }
-
-    private func pasteCode(_ text: String, into field: Field, element e: Element) {
-        guard !e.style.disabled, !isBusy(e), let digits = LoomCodeEntry.pasted([text]), digits.count == Field.limit(e) else { return }
-        change(e, field) {
-            for (cell, digit) in digits.enumerated() { _ = $0.set(digit, at: cell) }
-            $0.focused = digits.count - 1
-        }
-        report(e, field, kind: "paste")
-        submit(e, field.edit.text)
-        refresh(field)
-    }
-
-    private func typeCode(_ text: String, into field: Field, element e: Element) {
+    private func typeCode(_ text: String, into field: Field, element e: Element, pasting: Bool = false) {
         guard !e.style.disabled, !isBusy(e) else { return }
-        let digits = LoomCodeEntry.digits(in: text)
-        if digits.isEmpty { refuse(e) }
-        for digit in digits where painter.field === field {
-            var submits = false
-            change(e, field) {
-                guard let cell = $0.focused else { return }
-                _ = $0.set(digit, at: cell)
-                let next = $0.advance(from: cell)
-                ($0.focused, submits) = (next.focus ?? cell, next.submits)
-            }
-            report(e, field, kind: "type")
-            if submits {
-                submit(e, field.edit.text)
-                break
+        let input = LoomCodeEntry.digits(in: text)
+        if pasting {
+            guard input.count == Field.limit(e) else { return }
+            let digits = painter.digits(e)
+            for (cell, digit) in input.enumerated() { _ = digits.entry.set(digit, at: cell) }
+            placeCode(e, field, at: input.count - 1, using: digits, kind: "paste")
+            submit(e, field.edit.text)
+        } else {
+            if input.isEmpty { refuse(e) }
+            for digit in input where painter.field === field {
+                let digits = painter.digits(e)
+                guard let cell = digits.entry.focused else { break }
+                _ = digits.entry.set(digit, at: cell)
+                let next = digits.entry.advance(from: cell)
+                placeCode(e, field, at: next.focus ?? cell, using: digits, kind: "type")
+                if next.submits {
+                    submit(e, field.edit.text)
+                    break
+                }
             }
         }
         refresh(field)
@@ -3726,20 +3725,15 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func codeKey(_ name: String, _ e: Element, _ field: Field, modifiers: UInt32 = 0) {
         switch LoomCodeFieldKey(Self.documented[name] ?? name, modifiers: Self.flags(modifiers), locked: e.style.disabled, busy: isBusy(e)) {
         case .delete:
-            var deletes = false
-            change(e, field) {
-                guard let cell = $0.focused else { return }
-                deletes = $0.set(nil, at: cell)
-                $0.focused = max(0, cell - 1)
-            }
-            if deletes { report(e, field, kind: "delete") }
+            let digits = painter.digits(e)
+            guard let cell = digits.entry.focused else { return }
+            let deleted = digits.entry.set(nil, at: cell)
+            placeCode(e, field, at: max(0, cell - 1), using: digits, kind: deleted ? "delete" : nil)
         case let .move(right):
-            var submits = false
-            change(e, field) {
-                guard let next = $0.move(right: right) else { return }
-                ($0.focused, submits) = (next.focus, next.submits)
-            }
-            if submits { submit(e, field.edit.text) }
+            let digits = painter.digits(e)
+            guard let next = digits.entry.move(right: right) else { return }
+            placeCode(e, field, at: next.focus, using: digits)
+            if next.submits { submit(e, field.edit.text) }
         case .submit: submit(e, field.edit.text)
         case .refuse: refuse(e)
         case let .leave(forward): return tab(back: !forward)
@@ -4330,13 +4324,8 @@ extension Screen: LoomSecretFieldHost {
         return LoomSurfaceSearch(field?.edit.text ?? painter.texts.text(e), isOpen: field != nil || painter.texts.search(e) != nil, isResponder: field != nil)
     }
 
-    public func setSearchText(_ text: String, in e: Element) {
-        changeSearch(text, in: e, closing: false)
-    }
-
-    public func closeSearch(in e: Element) {
-        changeSearch("", in: e, closing: true)
-    }
+    public func setSearchText(_ text: String, in e: Element) { changeSearch(text, in: e, closing: false) }
+    public func closeSearch(in e: Element) { changeSearch("", in: e, closing: true) }
 
     private func changeSearch(_ text: String, in e: Element, closing: Bool) {
         #if !os(Android)

@@ -317,7 +317,7 @@ fn typed_reply(live: &mut super::LivePage, input: Typed<'_>, surface: Surface, r
     track_editor(live);
     if report {
         live.page.perform_entry_reports(&outcome, surface, &mut live.metrics).ok()?;
-        outcome.reports.clear();
+        outcome.reports.retain(|(at, report)| matches!(report, Report::Submit(_)) && live.page.secret_name(*at).is_some());
         if matches!(outcome.stored, Some((Keeper::Slot(_), _))) || live.page.typing().is_some_and(|field| field.secure()) {
             outcome.stored = None;
         }
@@ -6140,6 +6140,120 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
         assert_eq!([delete; 2].map(&told), ["type 1, no", "delete 0, no"]);
         assert_eq!(told(Typed::Paste("71")), "paste 2, yes");
         assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_secret_code_reports_one_submission_after_the_document_action() {
+        install_field_host();
+        let id = open(r#"state taps = 0
+            CodeField(count: 2).secretField("code").onTap { taps += 1 }"#);
+        type_field(id, Typed::Focus(Some(0), None));
+        let enter = |digit| reported(id, 1., &[Input::List(&[Input::Int(12), Input::Text(digit)])]);
+        assert_eq!(told_things(&enter("4")), "");
+        assert_eq!(told_things(&enter("7")), "0 1 47");
+        crate::with_page_snapshot(id, |s| assert_eq!(s.session.values().integer(s.session.state()[0]).unwrap(), 1)).unwrap();
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_private_code_stops_at_a_change_of_owner_during_input() {
+        install_field_host();
+        for action in ["onChange", "onTap"] {
+            let id = open(&format!(r#"state name = "old"
+                CodeField(count: 2).secretField(name).{action} {{ name = "new" }}"#));
+            type_field(id, Typed::Focus(Some(0), None));
+            let reply = reported(id, 1., &[Input::List(&[Input::Int(12), Input::Text("47")])]);
+            assert_eq!(told_things(&reply), "");
+            let read = |name| crate::page::queries::query(id, &[Input::Text("secretField"), Input::Text(name)]).map(|data| text(&mut &data[..]));
+            assert_eq!(read("old"), None);
+            assert_eq!(read("new").as_deref(), Some(""));
+            assert!(crate::free(id));
+        }
+    }
+
+    #[test]
+    fn private_field_drafts_leave_with_their_owner() {
+        install_field_host();
+        for (field, input) in [(r#"TextField("Word").secure()"#, "sample"), ("CodeField(count: 4)", "123")] {
+            for (state, next, original, body) in [
+                (r#"state name = "held""#, Input::Text("other"), Input::Text("held"), format!(r#"{field}.secretField(name).id("entry")"#)),
+                ("state shown = true", Input::Bool(false), Input::Bool(true), format!(r#"VStack {{ if shown {{ {field}.secretField("held").id("entry") }} }}"#)),
+            ] {
+                let id = open(&format!("{state}\n{body}"));
+                let read = |name| crate::page::queries::query(id, &[Input::Text("secretField"), Input::Text(name)]).map(|data| text(&mut &data[..]));
+                use loom_runtime::controls::typing::InputTarget;
+                let focus = || type_field(id, Typed::Find(InputTarget::Name("entry"), Found::Caret));
+                focus();
+                type_field(id, Typed::Text(input));
+                assert_eq!(read("held").as_deref(), Some(input));
+                update_first_slot(id, next);
+                assert_eq!(read("held"), None);
+                if matches!(next, Input::Text(_)) {
+                    assert_eq!(read("other").as_deref(), Some(""));
+                }
+                update_first_slot(id, original);
+                assert_eq!(read("held").as_deref(), Some(""));
+                focus();
+                type_field(id, Typed::Text("5"));
+                assert_eq!(read("held").as_deref(), Some("5"));
+                assert!(crate::free(id));
+            }
+        }
+    }
+
+    #[test]
+    fn private_field_queries_ignore_public_ids_and_empty_names() {
+        let id = open(r#"state word = "page"
+            VStack {
+                TextField("Ordinary").id("first")
+                TextField("Empty").secretField("")
+                TextField("First").secretField("first")
+                CodeField(count: 4).secretField("second")
+                TextField("Owned", text: $word).id("bound")
+            }"#);
+        let read = |name| crate::page::queries::query(id, &[Input::Text("secretField"), Input::Text(name)]).map(|data| text(&mut &data[..]));
+        let write = |name, value| crate::page::queries::query(id, &[Input::Text("secretField"), Input::Text(name), Input::Text(value)]).unwrap();
+        assert_eq!(read(""), None);
+        assert_eq!(write("", "ignored"), [0]);
+        assert_eq!(write("first", "sample"), [1]);
+        assert_eq!(write("second", "١2a345"), [1]);
+        assert_eq!(write("bound", "ignored"), [0]);
+        assert_eq!(read("bound"), None);
+        assert_eq!(read("first").as_deref(), Some("sample"));
+        assert_eq!(read("second").as_deref(), Some("1234"));
+        assert_eq!(write("first", ""), [1]);
+        assert_eq!(read("second").as_deref(), Some("1234"));
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn the_app_reads_and_clears_a_private_field_by_its_name() {
+        install_field_host();
+        for (field, typed, next) in [("CodeField(count: 2)", "47", "4"), ("TextField(\"Password\").secure()", "pass", "s")] {
+            let id = open(&format!(
+                "state told = 0
+                {field}.secretField(\"held\").frame(width: 200, height: 40).id(\"field\").onChange {{ told += 1 }}"
+            ));
+            let query = |parts: &[Input<'_>]| crate::page::queries::query(id, parts);
+            let read = || query(&[Input::Text("secretField"), Input::Text("held")]).map(|data| text(&mut &data[..])).unwrap();
+            let write = |value| query(&[Input::Text("secretField"), Input::Text("held"), Input::Text(value)]).unwrap();
+            let count = || crate::with_page_snapshot(id, |s| s.session.values().text(s.session.state()[0]).unwrap().to_string()).unwrap();
+            type_field(id, Typed::Focus(Some(0), None));
+            for letter in typed.chars() {
+                type_field(id, Typed::Text(&letter.to_string()));
+            }
+            assert_eq!(read(), typed);
+            let before = count();
+            assert_eq!(write(""), [1]);
+            assert_eq!(read(), "");
+            type_field(id, Typed::Focus(Some(0), None));
+            assert_eq!(count(), before);
+            type_field(id, Typed::Text(next));
+            assert_eq!(read(), next);
+            assert!(query(&[Input::Text("secretField"), Input::Text("other")]).is_none());
+            assert_eq!(query(&[Input::Text("secretField"), Input::Text("other"), Input::Text("x")]).unwrap(), [0]);
+            assert!(crate::free(id));
+        }
     }
 
     #[test]

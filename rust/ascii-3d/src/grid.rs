@@ -7,6 +7,22 @@ pub struct Grid {
     pub scene: [usize; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct FineRegion {
+    pub count: usize,
+    pub cells: usize,
+    pub level: usize,
+    pub slot_x: usize,
+    pub slot_y: usize,
+    pub cols: usize,
+    pub rows: usize,
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
 impl Grid {
     fn fit(drawable: [usize; 2], scale: f32, config: &Config<'_>, budget: u64, pixel: u64) -> (Self, u64) {
         let cell = config.cell.map(|v| ((v * scale).round() as usize).max(2));
@@ -68,7 +84,11 @@ impl Grid {
     }
 
     pub fn projection(&self, view: [usize; 2]) -> [[f32; 4]; 4] {
-        let ratio = |i: usize| view[i] as f32 / self.size[i].saturating_mul(self.cell[i]).max(1) as f32;
+        Self::project([0, 1].map(|i| self.size[i].saturating_mul(self.cell[i])), view)
+    }
+
+    pub fn project(pixels: [usize; 2], view: [usize; 2]) -> [[f32; 4]; 4] {
+        let ratio = |i: usize| view[i] as f32 / pixels[i].max(1) as f32;
         let (x, y) = (ratio(0), ratio(1));
         [[x, 0., 0., 0.], [0., y, 0., 0.], [0., 0., 1., 0.], [x - 1., 1. - y, 0., 1.]]
     }
@@ -90,11 +110,23 @@ impl Grid {
     }
 
     pub fn fine_rects(&self, target: [usize; 2], rects: &[[f32; 4]], out: &mut [[f32; 4]; MAX_FINE_RECTS]) -> usize {
+        self.fine_region(target, rects, 2, out).count
+    }
+
+    pub fn fine_region(
+        &self,
+        target: [usize; 2],
+        rects: &[[f32; 4]],
+        level: usize,
+        out: &mut [[f32; 4]; MAX_FINE_RECTS],
+    ) -> FineRegion {
         let [w, h] = self.cell;
         let [cols, rows] = self.size;
-        if w < 4 || h < 4 || cols == 0 || rows == 0 {
-            return 0;
+        if rects.is_empty() || w < 4 || h < 4 || cols == 0 || rows == 0 || cols > MAX_SIZE || rows > MAX_SIZE {
+            return FineRegion::default();
         }
+        let level = level.clamp(2, 4);
+        let (mut left, mut top, mut right, mut bottom) = (cols, rows, 0, 0);
         let (sx, sy) = (target[0] as f32 / w as f32, target[1] as f32 / h as f32);
         let (mut count, mut area) = (0, 0.);
         for &[l, t, r, b] in rects.iter().take(32) {
@@ -112,6 +144,10 @@ impl Grid {
             let next = (x1 - x0) * (y1 - y0);
             if x1 > x0 && y1 > y0 && area + next <= MAX_FINE_CELLS as f32 {
                 area += next;
+                left = left.min(x0 as usize);
+                top = top.min(y0 as usize);
+                right = right.max(x1 as usize);
+                bottom = bottom.max(y1 as usize);
                 out[count] = [x0, y0, x1, y1];
                 count += 1;
                 if count == out.len() {
@@ -119,13 +155,41 @@ impl Grid {
                 }
             }
         }
-        count
+        if count == 0 {
+            return FineRegion::default();
+        }
+        FineRegion {
+            count,
+            cells: area as usize,
+            level,
+            slot_x: (w / level).max(2),
+            slot_y: (h / level).max(2),
+            cols: cols * level,
+            rows: rows * level,
+            x: left * level,
+            y: top * level,
+            width: (right - left) * level,
+            height: (bottom - top) * level,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fine_pass_clips_the_atlas_and_covers_the_union() {
+        let grid = Grid { cell: [8, 8], size: [32, 32], scene: [192, 256] };
+        let mut out = [[0.; 4]; MAX_FINE_RECTS];
+        let r = grid.fine_region([256, 256], &[[0., 0., 0.25, 0.25], [0.75, 0.5, 1., 0.75]], 3, &mut out);
+        assert_eq!([r.count, r.cells], [2, 171]);
+        assert_eq!([r.cols, r.rows, r.slot_x, r.slot_y], [96, 96, 2, 2]);
+        assert_eq!([r.x, r.y, r.width, r.height], [0, 0, 96, 75]);
+        let r = grid.fine_region([256, 256], &[[0.25, 0.25, 0.5, 0.5]], 8, &mut out);
+        assert_eq!([r.level, r.x, r.y, r.width, r.height], [4, 28, 28, 40, 40]);
+        assert_eq!(grid.fine_region([256, 256], &[], 2, &mut out), FineRegion::default());
+    }
 
     #[test]
     fn surface_caps_each_buffer_using_the_pixel_stride() {

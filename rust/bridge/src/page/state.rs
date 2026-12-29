@@ -456,6 +456,12 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     live.page.with_session(|s| s.lease_lists(nodes)).ok()?;
                     return Some(vec![1]);
                 }
+                [Input::Text("protectFromCapture"), Input::Int(id), Input::Bool(protected)] => {
+                    let changed = live.page.with_session(|s| {
+                        Ok(s.protect(loom_runtime::identity::InstanceId(id as u64), protected))
+                    }).ok()?;
+                    return Some(vec![u8::from(changed)]);
+                }
                 [Input::Text("retireRows"), Input::List(nodes)] => {
                     let nodes = nodes.iter().copied().map(integer).collect::<Option<Vec<u32>>>()?;
                     let gone = live.library.released_rows(session, &nodes)?;

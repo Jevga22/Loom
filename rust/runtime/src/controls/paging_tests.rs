@@ -131,7 +131,13 @@ impl Glide for SamplePlan {
     }
 }
 
-fn flick(dx: f64, dy: f64, rate: f64, moves: usize, rest: Option<f64>) -> (Fling<SamplePlan>, f64) {
+fn tracked<G: Glide>(
+    dx: f64,
+    dy: f64,
+    rate: f64,
+    moves: usize,
+    rest: Option<f64>,
+) -> (Fling<G>, f64) {
     let mut fling = Fling::default();
     let mut now = 10.;
     for _ in 0..moves {
@@ -145,6 +151,11 @@ fn flick(dx: f64, dy: f64, rate: f64, moves: usize, rest: Option<f64>) -> (Fling
         );
     }
     now += rest.unwrap_or(1. / rate);
+    (fling, now)
+}
+
+fn flick(dx: f64, dy: f64, rate: f64, moves: usize, rest: Option<f64>) -> (Fling<SamplePlan>, f64) {
+    let (mut fling, now) = tracked(dx, dy, rate, moves, rest);
     fling.lift(now, 1., |t, v, scale| {
         assert_eq!(scale, 1.);
         if rest.is_none() {
@@ -221,4 +232,85 @@ fn the_plan_speed_uses_both_axes_and_deltas_keep_the_direction() {
         assert!((first.x - 150.).abs() < 1e-9 && (first.y + 200.).abs() < 1e-9);
         assert!((rest.x - 450.).abs() < 1e-9 && (rest.y + 600.).abs() < 1e-9);
     }
+}
+
+fn start_flick(dx: f64, dy: f64, rate: f64, moves: usize, rest: Option<f64>) -> (Fling, f64) {
+    let (mut fling, lifted) = tracked(dx, dy, rate, moves, rest);
+    fling.start(lifted, 1.);
+    (fling, lifted)
+}
+
+fn glide((mut fling, lifted): (Fling, f64), rate: f64) -> (Point, f64, Vec<f64>) {
+    let mut now = lifted;
+    let mut way = Point::default();
+    let mut steps = Vec::new();
+    while let Some(delta) = fling.step(now + 1. / rate) {
+        now += 1. / rate;
+        way.x += delta.x;
+        way.y += delta.y;
+        steps.push(delta.x.hypot(delta.y));
+    }
+    (way, now - lifted, steps)
+}
+
+#[test]
+fn a_flick_travels_the_mac_distance_at_each_input_and_frame_rate() {
+    for speed in [500_f64, 1000., 3000., 8000.] {
+        let distance = 1000. * (speed / 4000.).powf(4. / 3.);
+        for (moves, frames) in [(125., 60.), (125., 144.), (240., 60.)] {
+            let (way, time, _) = glide(start_flick(0., -speed, moves, 12, None), frames);
+            assert!(
+                (way.y + distance).abs() <= 1.5,
+                "{speed} pt/s, {moves} moves, {frames} frames"
+            );
+            assert!(way.x.abs() <= 1e-9);
+            assert!((time - (distance / 1000.).powf(0.25)).abs() <= 1.1 / frames);
+        }
+    }
+}
+
+#[test]
+fn a_flick_slows_to_a_stop() {
+    let (_, _, steps) = glide(start_flick(0., 4000., 125., 12, None), 60.);
+    assert!(steps[0] > 50.);
+    assert!(steps.windows(2).all(|pair| pair[1] <= pair[0] + 1.));
+    assert!(steps[steps.len() - 2] <= 1.);
+}
+
+#[test]
+fn a_diagonal_flick_keeps_its_direction() {
+    let (way, _, _) = glide(start_flick(1800., -2400., 125., 12, None), 60.);
+    let distance = 1000. * 0.75_f64.powf(4. / 3.);
+    assert!((way.x - 0.6 * distance).abs() <= 1.);
+    assert!((way.y + 0.8 * distance).abs() <= 1.);
+}
+
+#[test]
+fn a_real_glide_needs_recent_movement() {
+    assert!(!start_flick(0., 2000., 125., 12, Some(0.06)).0.moving());
+    assert!(start_flick(0., 2000., 125., 12, Some(0.04)).0.moving());
+    assert!(!start_flick(0., 2000., 125., 1, None).0.moving());
+    assert!(!start_flick(0., 0., 125., 12, None).0.moving());
+    assert_eq!(start_flick(0., 2000., 125., 12, None).0.velocity(11.).y, 0.);
+}
+
+#[test]
+fn a_new_touch_or_stop_ends_a_real_glide() {
+    let (mut touched, at) = start_flick(0., 2000., 125., 12, None);
+    assert!(touched.step(at + 0.02).is_some());
+    touched.track(Point { x: 0., y: -4. }, at + 0.03);
+    assert!(touched.step(at + 0.04).is_none());
+    let (mut stopped, at) = start_flick(0., 2000., 125., 12, None);
+    stopped.stop();
+    assert!(!stopped.moving());
+    assert!(stopped.step(at + 0.02).is_none());
+    stopped.start(at + 0.02, 1.);
+    assert!(!stopped.moving());
+}
+
+#[test]
+fn a_late_frame_finishes_the_real_glide() {
+    let (mut fling, lifted) = start_flick(0., 4000., 125., 12, None);
+    assert!((fling.step(lifted + 5.).unwrap().y - 1000.).abs() <= 1.5);
+    assert!(!fling.moving());
 }

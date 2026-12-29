@@ -431,7 +431,7 @@ public final class P3World {
 
     public func userData(_ body: Int32) -> Int32 {
         guard let off = bodyOffset(body) else { return 0 }
-        return Int32(truncatingIfNeeded: p3ReadU64(snapBuf, at: off + 149))
+        return p3ReadI32(snapBuf, at: off + 149)
     }
 
     public func transform(_ body: Int32) -> P3Transform {
@@ -513,8 +513,8 @@ public final class P3World {
         let m11 = p3ReadF32(snapBuf, at: off + 137)
         let m12 = p3ReadF32(snapBuf, at: off + 141)
         let m22 = p3ReadF32(snapBuf, at: off + 145)
-        let iw = M3(columns: (V3(m00, m01, m02), V3(m01, m11, m12), V3(m02, m12, m22)))
-        return dot3(axis, iw * axis)
+        let angular = V3(m00, m01, m02) * axis.x + V3(m01, m11, m12) * axis.y + V3(m02, m12, m22) * axis.z
+        return dot3(axis, angular)
     }
 
     public func applyAngularImpulse(_ body: Int32, _ impulse: V3) {

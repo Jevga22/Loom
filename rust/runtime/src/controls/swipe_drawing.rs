@@ -36,18 +36,30 @@ pub struct Frame<'a> {
 
 impl SwipeDrawing {
     pub fn render(&mut self, run: &mut Run, now: f64) -> Render {
-        self.generation = self.generation.wrapping_add(1);
         run.rest = None;
+        self.request(&run.motion, now, run.idle_delay())
+    }
+
+    pub fn request(&mut self, motion: &SwipeMotion, now: f64, idle_delay: f64) -> Render {
+        self.generation = self.generation.wrapping_add(1);
         self.idle_deadline = None;
-        if run.motion.is_at_rest() {
+        if motion.is_at_rest() {
             Render::Now
-        } else if run.motion.state() == SwipeState::Dragging {
-            let deadline = now + run.idle_delay();
+        } else if motion.state() == SwipeState::Dragging {
+            let deadline = now + idle_delay;
             self.idle_deadline = Some(deadline);
             Render::Drag { deadline }
         } else {
             Render::Deferred(self.generation)
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.idle_deadline.is_some()
     }
 
     pub fn is_current(&self, generation: u64) -> bool {
@@ -87,8 +99,16 @@ impl SwipeDrawing {
     }
 
     pub fn wake(&mut self, run: &mut Run, now: f64, live: bool) -> Wake {
+        let result = self.wake_at(run.motion.state(), run.time, now, live);
+        if result == Wake::Rest {
+            run.catch_up(now.max(run.time));
+        }
+        result
+    }
+
+    pub fn wake_at(&mut self, state: SwipeState, time: f64, now: f64, live: bool) -> Wake {
         if let Some(deadline) = self.idle_deadline {
-            if !live || run.motion.state() != SwipeState::Dragging {
+            if !live || state != SwipeState::Dragging {
                 self.idle_deadline = None;
                 return Wake::Ignore;
             }
@@ -97,12 +117,11 @@ impl SwipeDrawing {
                 return Wake::In(remaining);
             }
             self.idle_deadline = None;
-            return Wake::Draw(run.time);
+            return Wake::Draw(time);
         }
         if !live || self.timer_generation != self.generation {
             return Wake::Ignore;
         }
-        run.catch_up(now.max(run.time));
         Wake::Rest
     }
 }

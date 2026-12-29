@@ -97,11 +97,12 @@ impl Pass {
             .map_err(|_| Error::Resource)?;
         let [cols, rows] = grid.size;
         let mut fine = [[0.; 4]; loom_ascii_3d::MAX_FINE_RECTS];
-        let count = grid.fine_rects(target, &rects, &mut fine);
+        let region = grid.fine_region(target, &rects, level, &mut fine);
+        let count = region.count;
         if count == 0 {
             self.fine = None;
         } else {
-            let slot = grid.cell.map(|v| (v / level).max(2));
+            let slot = [region.slot_x, region.slot_y];
             if self.fine.as_ref().is_none_or(|a| a.slot != slot || a.bold != style.bold || a.names != style.glyphs) {
                 self.fine = Some(Atlas::new(style, slot, mask));
             }
@@ -124,7 +125,7 @@ impl Pass {
             },
             background: scene.view.background,
             fog_color: fog,
-            fine_level: if count == 0 { 1 } else { level },
+            fine_level: region.level.max(1),
             fine_rects: &fine[..count],
             config: loom_ascii_3d::Config {
                 palette: &style.palette,
@@ -133,14 +134,9 @@ impl Pass {
         };
         self.cells
             .resize(cols.checked_mul(rows).ok_or(Error::Limit)?, Cell::default());
-        self.analyzer
-            .analyze_cells(&frame, atlas.glyphs, &mut self.cells)
+        let detail = self.analyzer
+            .analyze_detail(&frame, atlas.glyphs, self.fine.as_ref().map(|a| a.glyphs), &mut self.cells)
             .map_err(|_| Error::Resource)?;
-        let detail = if let Some(atlas) = &self.fine {
-            self.analyzer.refine(&frame, atlas.glyphs, &self.cells).map_err(|_| Error::Resource)?
-        } else {
-            &[]
-        };
         let image = Image {
             frame: &frame,
             atlas: Masks {

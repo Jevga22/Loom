@@ -55,6 +55,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     private(set) var rustMediaSlots = false
     private weak var rustLayoutChecked: LoomRustSession?
     weak var renderLayerHost: CALayer?
+    var concealedInteractionLayers: [String: Set<CALayer>] = [:]
     var interactionProxies: [String: LoomInteractionView] = [:], interactionHidden: Set<String> = []
     var raisedView: LoomRaisedView?, belowView: LoomRaisedView?, scrollRaisedViews: [ObjectIdentifier: LoomRaisedView] = [:]
     @_spi(LoomTools) public var traceFrame: ((LoomView) -> Void)? {
@@ -546,7 +547,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     private var retiredControls: [AnyObject] = []
     var clipOwners: [ObjectIdentifier: [ObjectIdentifier]] = [:], secretFields: [String: LoomSecretField] = [:], fallbackSecrets: [ObjectIdentifier: LoomFieldSecretInput] = [:]
     let followedOpacity = LoomFollowedOpacity(), followedTargets = LoomFollowTargets(), viewportFollowers = NSHashTable<AnyObject>.weakObjects()
-    var followSuppressed: [ObjectIdentifier: CFTimeInterval] = [:], cubeFollowers = Set<ObjectIdentifier>()
+    var followSuppressed: [ObjectIdentifier: CFTimeInterval] = [:], cubeFollowers: [ObjectIdentifier: LoomNativeControl] = [:], cubeProgress: [UInt64: CGFloat] = [:]
     private(set) var nativeStamps: [ObjectIdentifier: LoomHostedStamp] = [:]
     var nativeSnapshots: [ObjectIdentifier: LoomNativeSnapshotState] = [:], overlayState: LoomOverlayEffects?
     public var overlayEffects: LoomOverlayEffectFactory?
@@ -1531,8 +1532,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             let pressedBy = pressedGlass[id]
             var rect = measured
             let scalesNative = nativesFollowAncestorScale && container == nil && raisedSpace == nil && raisedParent == nil && e.kind == .media && hasStaticScale(from: e)
-            let turnsWithCube = e.kind == .media && container == nil && raisedSpace == nil && raisedParent == nil && LoomView.cubeFace(of: e) != nil
-            if scalesNative || turnsWithCube { rect = unposedFrameInRoot(e) }
+            if scalesNative { rect = unposedFrameInRoot(e) }
             if natives[id] == nil, showPreview(e) { continue }
             if releasedNatives.count > 0, natives[id] == nil, releasedNatives.contains(e) { continue }
             liveNative.insert(id)
@@ -1584,7 +1584,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 }
                 if let tokens = control as? LoomTokenFieldControl, let layer = rustPage?.place(of: e) ?? e.renderObject as? CALayer { tokens.field.attach(to: layer, in: control.view.superview ?? self) }
                 if let search = control as? LoomSearchFieldControl, let layer = rustPage?.place(of: e) ?? e.renderObject as? CALayer { search.search.attach(to: layer, in: control.view.superview ?? self) }
-                if turnsWithCube || cubeFollowers.contains(id) { followCube(control, e, id: id) }
                 continue
             }
             if let projected = control as? LoomSceneProjectedControl {
@@ -1624,9 +1623,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                     }
                 }
             }
-            if turnsWithCube || cubeFollowers.contains(id) {
-                followCube(control, e, id: id)
-            } else if followsTransforms {
+            if followsTransforms {
                 followAncestorTransforms(control, e)
             } else if nativesFollowAncestorScale, container == nil, raisedSpace == nil, raisedParent == nil, e.kind == .media {
                 if control.view.layer == nil { control.view.wantsLayer = true }
@@ -1657,8 +1654,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             followFast[id] = nil
         }
         if presentedChanged, !renderer.presentations.isEmpty { orderPresentedNatives() }
-        if !renderer.cubeSettles.isEmpty { renderer.cubeSettles.removeAll() }
-        if !cubeFollowers.isEmpty { cubeFollowers.formIntersection(liveNative) }
         var liveNativeViews: Set<ObjectIdentifier>?
         for (id, n) in natives where !liveNative.contains(id) {
             let exit = nativeExits.removeValue(forKey: id)

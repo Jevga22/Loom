@@ -13,10 +13,19 @@ pub struct Draft {
 pub enum DraftField {
     Named(String),
     Nameless(InstanceId),
+    Private(InstanceId, String),
 }
 
 impl DraftField {
+    pub(crate) fn secret_name(values: Values<'_>, props: &[EvaluatedProperty]) -> Option<String> {
+        let named = props.iter().rev().find(|p| p.key == SECRET_FIELD && p.action.is_none())?;
+        values.text(named.value).ok().filter(|name| !name.is_empty())
+    }
+
     pub fn of(values: Values<'_>, identity: InstanceId, props: &[EvaluatedProperty]) -> Self {
+        if let Some(name) = Self::secret_name(values, props) {
+            return Self::Private(identity, name);
+        }
         let is_kept_elsewhere = props.iter().any(|p| match p.key {
             BINDING => p.binding.is_some(),
             ON_CHANGE => p.action.is_some(),

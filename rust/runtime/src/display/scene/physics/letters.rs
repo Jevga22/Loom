@@ -8,7 +8,7 @@ use loom_scene_2d::{LetterBody, LetterPhysics, LetterSettings, Letters};
 #[derive(Debug, PartialEq)]
 pub(in crate::display) struct Spec {
     pub name: Arc<str>,
-    settings: LetterSettings,
+    pub(super) settings: LetterSettings,
 }
 
 impl Spec {
@@ -35,28 +35,45 @@ impl Spec {
     }
 }
 
-pub(super) struct Bodies<'a>(pub(super) &'a mut World);
+pub struct Bodies<'a>(pub &'a mut World, pub bool);
+
+fn definitions(p: [f32; 2], half: [f32; 2], settings: &LetterSettings, events: bool) -> (BodyDef, Geometry, ShapeDef) {
+    let body = BodyDef {
+        linear_damping: settings.linear_damping,
+        angular_damping: settings.angular_damping,
+        gravity_scale: settings.gravity_scale,
+        ..BodyDef::new(BodyType::Dynamic, V2::new(p[0], p[1]))
+    };
+    let geometry = Geometry::Box {
+        center: V2::ZERO, half_width: half[0], half_height: half[1], angle: 0., radius: 0.,
+    };
+    let shape = ShapeDef {
+        density: settings.density,
+        friction: settings.friction,
+        restitution: settings.restitution,
+        events,
+        category: settings.category(),
+        mask: settings.mask(),
+        ..ShapeDef::default()
+    };
+    (body, geometry, shape)
+}
+
+fn spring(ground: i32, id: i32, anchor: [f32; 2], hertz: f32, damping: f32) -> JointDef {
+    JointDef {
+        local_anchor_a: V2::new(anchor[0], anchor[1]),
+        linear_hertz: hertz,
+        angular_hertz: hertz,
+        damping_ratio: damping,
+        ..JointDef::new(JointType::Weld, ground, id)
+    }
+}
 
 impl LetterPhysics for Bodies<'_> {
     fn create_letter(&mut self, p: [f32; 2], half: [f32; 2], settings: &LetterSettings) -> Option<i32> {
-        let id = self.0.create_body(&BodyDef {
-            linear_damping: settings.linear_damping,
-            angular_damping: settings.angular_damping,
-            gravity_scale: settings.gravity_scale,
-            ..BodyDef::new(BodyType::Dynamic, V2::new(p[0], p[1]))
-        });
+        let (body, geometry, shape) = definitions(p, half, settings, self.1);
+        let id = self.0.create_body(&body);
         if !self.0.is_valid(id) { return None; }
-        let geometry = Geometry::Box {
-            center: V2::ZERO, half_width: half[0], half_height: half[1], angle: 0., radius: 0.,
-        };
-        let shape = ShapeDef {
-            density: settings.density,
-            friction: settings.friction,
-            restitution: settings.restitution,
-            category: settings.category(),
-            mask: settings.mask(),
-            ..ShapeDef::default()
-        };
         if self.0.add_shape(id, &geometry, &shape) < 0 {
             self.destroy(id);
             return None;
@@ -66,13 +83,7 @@ impl LetterPhysics for Bodies<'_> {
 
     fn catch(&mut self, id: i32, anchor: [f32; 2], hertz: f32, damping: f32) -> bool {
         let ground = self.0.ground_body();
-        self.0.create_joint(&JointDef {
-            local_anchor_a: V2::new(anchor[0], anchor[1]),
-            linear_hertz: hertz,
-            angular_hertz: hertz,
-            damping_ratio: damping,
-            ..JointDef::new(JointType::Weld, ground, id)
-        }) >= 0
+        self.0.create_joint(&spring(ground, id, anchor, hertz, damping)) >= 0
     }
 
     fn body(&self, id: i32, alpha: f32) -> Option<LetterBody> {
@@ -152,7 +163,7 @@ impl Simulation {
                 [f.x, f.y, f.width, f.height]
             }).collect();
             set.active = Letters::begin(
-                &mut Bodies(&mut self.world), &frames, set.origin, self.config.scale,
+                &mut Bodies(&mut self.world, true), &frames, set.origin, self.config.scale,
                 used, self.config.limit.min(self.limit), set.spec.settings, self.clock.steps() as f64 * self.clock.dt(),
             );
         }
@@ -164,7 +175,7 @@ impl Simulation {
         let time = self.clock.steps() as f64 * self.clock.dt();
         for set in self.letters.values_mut() {
             if let Some(active) = &mut set.active
-                && active.step(&mut Bodies(&mut self.world), [gravity.x, gravity.y], self.config.scale, self.shown_alpha, time).is_empty()
+                && active.step(&mut Bodies(&mut self.world, true), [gravity.x, gravity.y], self.config.scale, self.shown_alpha, time).is_empty()
             {
                 set.active = None;
             }
@@ -174,7 +185,7 @@ impl Simulation {
     pub(super) fn release_letters(&mut self) {
         self.letters.retain(|_, set| {
             if std::mem::take(&mut set.drawn) { return true; }
-            if let Some(active) = &mut set.active { active.end(&mut Bodies(&mut self.world)); }
+            if let Some(active) = &mut set.active { active.end(&mut Bodies(&mut self.world, true)); }
             false
         });
     }
@@ -199,7 +210,7 @@ impl Simulations {
         });
         set.drawn = true;
         if set.text != *text || set.spec != *spec || set.origin != origin {
-            if let Some(mut active) = set.active.take() { active.end(&mut Bodies(&mut sim.world)); }
+            if let Some(mut active) = set.active.take() { active.end(&mut Bodies(&mut sim.world, true)); }
             (set.text, set.spec, set.origin) = (text.clone(), spec.clone(), origin);
         }
         let Some(active) = &set.active else { return false };
@@ -224,4 +235,26 @@ impl Simulations {
         }
         true
     }
+}
+
+#[test]
+fn letter_collision_and_catch_definitions() {
+    let settings = LetterSettings::default();
+    let (body, geometry, shape) = definitions([0.; 2], [0.001; 2], &settings, false);
+    assert_eq!(body.kind, BodyType::Dynamic);
+    assert_eq!((body.gravity_scale, body.linear_damping, body.angular_damping), (1., 0., 0.05));
+    assert_eq!(geometry, Geometry::Box {
+        half_width: 0.001, half_height: 0.001, center: V2::ZERO, angle: 0., radius: 0.,
+    });
+    assert_eq!((shape.density, shape.friction, shape.restitution), (1., 0.6, 0.));
+    assert_eq!((shape.events, shape.category, shape.mask), (false, 0x2000_0000, 0));
+    let collide = LetterSettings { collide: true, ..settings };
+    let (_, _, shape) = definitions([0.; 2], [1.; 2], &collide, true);
+    assert_eq!((shape.events, shape.mask), (true, !0x2000_0000));
+    let anchor = [2., 4. - 30. / (2. * f32::from_bits(0x40490fda) * 5.).powi(2)];
+    let joint = spring(0, 7, anchor, settings.hertz, settings.damping);
+    assert_eq!((joint.kind, joint.body_a, joint.body_b), (JointType::Weld, 0, 7));
+    assert_eq!(joint.local_anchor_a, V2::new(anchor[0], anchor[1]));
+    assert_eq!((joint.local_anchor_b, joint.reference_angle), (V2::ZERO, 0.));
+    assert_eq!((joint.linear_hertz, joint.angular_hertz, joint.damping_ratio), (5., 5., 0.55));
 }
