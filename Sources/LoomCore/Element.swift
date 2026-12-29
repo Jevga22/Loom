@@ -52,7 +52,6 @@ final class ScrollState {
     weak var headerScroll: Element?
     var headerOffset: CGFloat = 0
     var renderedRange: Range<Int> = 0..<0, createdRange: Range<Int> = 0..<0
-    var createdLo: CGFloat = 0, createdHi: CGFloat = -1
     var scrollOffset: CGPoint = CGPoint.zero
     var lazyRows: [Element?]? = nil
     var realizedLo: Int = .max, realizedHi: Int = -1, realizedKnown = false
@@ -156,17 +155,6 @@ public final class Element {
     }
     public var renderedRange: Range<Int> { get { scroll?.renderedRange ?? 0..<0 } set { scrollState.renderedRange = newValue } }
     public var createdRange: Range<Int> { get { scroll?.createdRange ?? 0..<0 } set { scrollState.createdRange = newValue } }
-    public var createdSpan: ClosedRange<CGFloat>? {
-        get {
-            guard let s = scroll, s.createdLo <= s.createdHi else { return nil }
-            return s.createdLo...s.createdHi
-        }
-        set {
-            let s = scrollState
-            s.createdLo = newValue?.lowerBound ?? 0
-            s.createdHi = newValue?.upperBound ?? -1
-        }
-    }
     public var scrollOffset: CGPoint { get { scroll?.scrollOffset ?? CGPoint.zero } set { scrollState.scrollOffset = newValue } }
 
     public var lazyRows: [Element?]? {

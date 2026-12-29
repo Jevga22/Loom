@@ -7,6 +7,7 @@ pub(crate) mod merge;
 pub(crate) mod document;
 pub(crate) mod style;
 pub(crate) mod expression;
+pub(crate) mod spans;
 mod frame;
 pub(crate) mod keyframes;
 pub(crate) mod flights;

@@ -62,14 +62,18 @@ impl Coverage {
                 if self.guarded.is_empty() { self.guarded.resize(instances.len(), 0); }
                 self.guarded[index] = 3;
             }
-            if secret || redacting && capture {
+            if secret {
                 if self.hidden.is_empty() { self.hidden.resize(instances.len(), 0); }
                 self.hidden[index] = 3;
             }
         }
-        for flags in [&mut self.guarded, &mut self.hidden] {
-            inherit(flags, |i| instances[i].parent)?;
+        if redacting && !self.hidden.is_empty() {
+            for (private, cover) in self.hidden.iter_mut().zip(&self.guarded) {
+                if *cover == 3 { *private = 3; }
+            }
         }
+        inherit(&mut self.hidden, |i| instances[i].parent)?;
+        if redacting { inherit(&mut self.guarded, |i| instances[i].parent)?; }
         self.revision = Some(key);
         Ok(())
     }
@@ -91,9 +95,9 @@ pub(super) fn projection(
 ) -> Result<Protection, Error> {
     if !s.display.is_complete() { return Err(Error::Limit); }
     coverage.update(s, empty_secret_host, redacting)?;
-    let hidden = &coverage.hidden;
     let mut guarded = s.display.drawing().is_some_and(|drawing| drawing.guarded);
-    if !guarded && !coverage.guarded.is_empty() {
+    if !guarded && !coverage.guarded.is_empty() && !s.display.layers.is_empty() {
+        if !redacting { inherit(&mut coverage.guarded, |i| s.session.instances()[i].parent)?; }
         for layer in &s.display.layers {
             if layer.opacity > 0. && *coverage.guarded.get(layer.instance as usize).ok_or(Error::Index)? == 3 {
                 guarded = true;
@@ -102,6 +106,7 @@ pub(super) fn projection(
         }
     }
     if redacting && guarded && coverage.guarded.is_empty() { return Err(Error::Resource); }
+    let hidden = if redacting && coverage.hidden.is_empty() { &coverage.guarded } else { &coverage.hidden };
     let watched = guarded || !coverage.guarded.is_empty() || !hidden.is_empty();
     if hidden.is_empty() {
         return Ok(Protection { public: None, guarded, watched });

@@ -27,9 +27,15 @@ use loom_tools::scenario;
 #[path = "../../tools/src/budget/limits.rs"]
 mod budget;
 mod budgets;
+pub(crate) mod clock;
+#[cfg(not(feature = "language-server"))]
+#[path = "../../tools/src/runner/deliveries.rs"]
+mod deliveries;
 mod scenarios;
 #[cfg(feature = "language-server")]
 use loom_tools::budget;
+#[cfg(feature = "language-server")]
+use loom_tools::runner::deliveries;
 
 #[cfg(not(feature = "language-server"))]
 #[path = "../../tools/src/find/matching.rs"]
@@ -69,32 +75,54 @@ fn matches(request: &loom_compiler::Value) -> Result<String, String> {
     Ok(text)
 }
 
-pub(crate) fn request(_: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
+#[cfg(not(feature = "language-server"))]
+#[path = "../../tools/src/runner/steps.rs"]
+mod steps;
+#[cfg(feature = "language-server")]
+use loom_tools::runner::steps;
+mod fixtures;
+
+#[cfg(not(feature = "language-server"))]
+#[path = "../../tools/src/runner/contract_rules.rs"]
+mod contract_rules;
+#[cfg(feature = "language-server")]
+use loom_tools::runner::contract_rules;
+mod contracts;
+
+pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
     crate::bytes(|| {
-        let result = std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(16 << 20)
-                .spawn_scoped(scope, move || {
-                    use loom_compiler::language::Fields;
-                    let request = loom_compiler::json::read(input, 2_000_032, 52, true)?;
-                    if request.string("operation") == Some("budget") {
-                        return Some(budgets::call(&request));
-                    }
-                    if request.string("operation") == Some("scenario") {
-                        return Some(scenarios::call(&request));
-                    }
-                    if request.string("operation") == Some("matches") {
-                        return Some(matches(&request));
-                    }
-                    #[cfg(feature = "language-server")]
-                    return Some(hosted::call(&request));
-                    #[cfg(not(feature = "language-server"))]
-                    None
-                })
-                .ok()?
-                .join()
-                .ok()?
-        })?;
+        let result = if kind == 2 {
+            let request = loom_compiler::json::read(input, 2_000_032, 12, true)?;
+            contracts::call(&request)
+        } else if kind == 1 {
+            let request = loom_compiler::json::read(input, 2_000_032, 4, true)?;
+            fixtures::call(&request)
+        } else {
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(16 << 20)
+                    .spawn_scoped(scope, move || {
+                        use loom_compiler::language::Fields;
+                        let request = loom_compiler::json::read(input, 2_000_032, 52, true)?;
+                        if request.string("operation") == Some("budget") {
+                            return Some(budgets::call(&request));
+                        }
+                        if request.string("operation") == Some("scenario") {
+                            return Some(scenarios::call(&request));
+                        }
+                        if request.string("operation") == Some("matches") {
+                            return Some(matches(&request));
+                        }
+                        #[cfg(feature = "language-server")]
+                        return Some(hosted::call(&request));
+                        #[cfg(not(feature = "language-server"))]
+                        None
+                    })
+                    .ok()?
+                    .join()
+                    .ok()?
+            })?
+        };
         let (status, body) = match result {
             Ok(body) => (0, body),
             Err(message) => (1, message),

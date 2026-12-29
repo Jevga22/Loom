@@ -1,5 +1,6 @@
 use super::{
     Prepared,
+    deliveries::{self, Queue},
     expression::{ALLOWED, Resolver},
     locale::Formats,
     mocks::Mocks,
@@ -145,8 +146,6 @@ struct ClockDeadline {
 }
 
 struct Pending {
-    time: f64,
-    order: u64,
     target: Target,
     value: Value,
     call: Option<(String, Instant)>,
@@ -223,7 +222,7 @@ pub(super) struct Screen<'a> {
     mocks: &'a Mocks<'a>,
     lookup: std::cell::RefCell<super::lookup::Lookup>,
     cursors: BTreeMap<String, usize>,
-    pending: Vec<Pending>,
+    pending: Queue<Pending>,
     landings: Vec<String>,
     pub(super) settled: bool,
     keyboard: Option<Box<Keyboard>>,
@@ -442,7 +441,7 @@ impl Screen<'_> {
                 mocks: &mocks,
                 lookup: Default::default(),
                 cursors: BTreeMap::new(),
-                pending: vec![],
+                pending: Queue::default(),
                 landings: vec![],
                 settled: false,
                 keyboard: None,
@@ -742,9 +741,7 @@ impl Screen<'_> {
                                     "{name}: publication requires a value and a valid delay"
                                 ));
                             }
-                            self.pending.push(Pending {
-                                time: self.time + delay,
-                                order,
+                            self.pending.push(self.time + delay, order, Pending {
                                 target: Target::Source(slot, generation),
                                 value: publication.field("value").clone(),
                                 call: None,
@@ -785,9 +782,7 @@ impl Screen<'_> {
                             false,
                         ),
                     };
-                    self.pending.push(Pending {
-                        time: self.time + delay,
-                        order,
+                    self.pending.push(self.time + delay, order, Pending {
                         target: Target::Reply(request, branch, failed),
                         value,
                         call: None,
@@ -810,9 +805,7 @@ impl Screen<'_> {
                             } else {
                                 handler.to_owned()
                             };
-                            self.pending.push(Pending {
-                                time: self.time + delay(reply, name)?,
-                                order,
+                            self.pending.push(self.time + delay(reply, name)?, order, Pending {
                                 target: Target::Handler(handler),
                                 value: reply.field("args").clone(),
                                 call: call.clone(),
@@ -829,7 +822,7 @@ impl Screen<'_> {
             if self.journal.is_none() {
                 self.calls.push((name.to_owned(), args))
             }
-            if self.pending.len() > 10000 {
+            if self.pending.count() > deliveries::LIMIT {
                 return Err("too many mock responses".into());
             }
         }
@@ -852,24 +845,15 @@ impl Screen<'_> {
         })
     }
     pub(super) fn advance(&mut self, millis: f64) -> Result<(), String> {
-        if !(0.0..=3_600_000.).contains(&millis) {
-            return Err("advance requires milliseconds between 0 and 3600000".into());
-        }
-        let end = self.time + millis;
-        let delivery_limit = "mock delivery limit exceeded: more than 10000 replies and timer firings in one advance; advance in smaller steps or slow the every(…) timer";
-        let mut remaining = 10_000_usize;
+        let end = deliveries::end(self.time, millis)?;
+        let delivery_limit = deliveries::EXCEEDED;
+        let mut remaining = deliveries::LIMIT;
         loop {
-            let due = self
-                .pending
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.time <= end)
-                .min_by(|a, b| a.1.time.total_cmp(&b.1.time).then(a.1.order.cmp(&b.1.order)))
-                .map(|(i, p)| (i, p.time, p.order));
-            let next = due.map_or(end, |(_, time, _)| time);
+            let due = self.pending.due(end);
+            let next = due.map_or(end, |(time, _)| time);
             let runtime = self.next_runtime_delivery();
             let next = runtime.as_ref().map_or(next, |deadline| deadline.millis.min(next));
-            let before_order = due.filter(|&(_, time, _)| time == next).map(|(_, _, order)| order);
+            let before_order = due.filter(|&(time, _)| time == next).map(|(_, order)| order);
             let runtime_at_next = runtime.filter(|deadline| deadline.millis == next);
             let runtime_due = runtime_at_next
                 .as_ref()
@@ -895,9 +879,9 @@ impl Screen<'_> {
                 self.record()?;
                 continue;
             }
-            let Some((i, _, _)) = due else { return Ok(()) };
+            if due.is_none() { return Ok(()) }
             remaining = remaining.checked_sub(1).ok_or(delivery_limit)?;
-            let pending = self.pending.remove(i);
+            let (_, pending) = self.pending.pop().ok_or("missing mock delivery")?;
             if let (Some(journal), Some(call), Target::Handler(name)) =
                 (&self.journal, &pending.call, &pending.target)
             {

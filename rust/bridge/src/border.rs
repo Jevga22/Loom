@@ -360,6 +360,7 @@ crate::border! {
     answer loom_document_function_uses = crate::page::document::function_uses;
     answer loom_expression_prepare = crate::page::expression::prepare;
     answer loom_markdown_rich = crate::markdown::rich;
+    answer loom_spans_parse = crate::page::spans::parse;
     answer loom_spans_highlight = crate::markdown::highlight;
     answer loom_markdown_template = crate::markdown::template;
     answer loom_markdown_insert = crate::markdown::insert;
@@ -7969,7 +7970,15 @@ fn code_text<R>(text: *const u8, length: usize, failed: R, work: impl FnOnce(&st
     })
 }
 
+use crate::language_server::clock as mock_clock;
+
 control_calls! {
+    fn loom_mock_open() -> LoomBridgeAnswer = FAILED_ANSWER, mock_clock::open();
+    fn loom_mock_schedule(id:u64,time:f64) -> u64 = 0, mock_clock::schedule(id, time);
+    fn loom_mock_cancel(id:u64,token:u64) -> () = (), mock_clock::cancel(id, token);
+    fn loom_mock_end(time:f64,millis:f64) -> f64 = f64::NAN, mock_clock::end(time, millis);
+    fn loom_mock_live(id:u64) -> mock_clock::Due = Default::default(), mock_clock::live(id);
+    fn loom_mock_next(id:u64,end:f64,delivered:usize) -> mock_clock::Due = Default::default(), mock_clock::next(id, end, delivered);
     fn loom_code_copy(id:u64) -> LoomBridgeAnswer = FAILED_ANSWER, code::copy(id);
     fn loom_code_buffer_new(syntax:u8,text:*const u8,length:usize) -> LoomBridgeAnswer = FAILED_ANSWER,
         code_text(text, length, REFUSED_ANSWER, |text| code::buffer(syntax, text));
@@ -10101,22 +10110,11 @@ control_calls! {
     fn loom_text_menu_select(selectable:bool,same:bool) -> bool = false, selectable && !same;
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn loom_flight_inset(sides:*const f64,count:usize)->ControlRect {
-    guard(ControlRect::default(), || {
-        if count!=4 {return ControlRect::default();}
-        lend(sides,count,|values|values.map(flight::target).unwrap_or_default())
-    })
-}
-
 control_calls! {
     fn loom_flight_drop(scale:f64,duration:f64,fade:f64,spring:bool,elapsed:f64) -> flight::DropLook = flight::DropLook::default(), flight::drop_look(scale,duration,fade,spring,elapsed);
     fn loom_flight_visible(frame:ControlRect) -> bool = false, flight::visible(frame);
-    fn loom_flight_content(inset:ControlRect,frame:ControlRect) -> ControlRect = frame, flight::content(inset,frame);
-    fn loom_flight_crop(frame:ControlRect,bounds:ControlRect) -> ControlRect = ControlRect::default(), flight::crop(frame,bounds);
     fn loom_flight_accepts(frame:ControlRect,bounds:ControlRect) -> bool = false, flight::accepts(frame,bounds);
     fn loom_flight_wait(timeout:f64) -> f64 = 0.05, timeout.max(0.05);
-    fn loom_flight_hold(hold:f64) -> f64 = 0.5, if hold.is_finite(){hold.clamp(0.,5.)}else{0.5};
     fn loom_flight_end(since:f64,hold:f64,timeout:f64) -> f64 = since, since+hold+timeout;
     fn loom_flight_poll(empty:bool,polling:bool) -> bool = false, !empty && !polling;
     fn loom_flight_due(now:f64,until:f64) -> bool = false, now>=until;

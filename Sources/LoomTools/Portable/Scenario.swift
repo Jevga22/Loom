@@ -48,12 +48,7 @@ public struct LoomScenario: Equatable {
         self = try Self(LoomScenarioFile.request(["base": fields, "apply": values.mapValues(\.json)]))
     }
 
-    static let testCommands = ["scenario", "set", "tap", "select", "menu", "type", "focus", "key", "scroll", "swipe", "move", "handle", "advance", "expect", "expectEvent", "expectCall"]
     static let testSetupCommands: Set<String> = ["scenario", "fixture"]
-
-    static func unknownTestCommand(_ name: String) -> String {
-        "unknown test command \(name); commands: \(testCommands.joined(separator: ", "))"
-    }
 }
 
 public struct LoomScenarioFile {

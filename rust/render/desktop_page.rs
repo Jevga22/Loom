@@ -505,6 +505,7 @@ impl NativePage {
             let prepared_before = self.prepared.take().filter(|_| self.media.is_empty());
             self.media.clear();
             let session_key = (snapshot.session_id, snapshot.session.revision());
+            let was_filtered = self.public.is_some() && self.resources.text.revision().is_some_and(|r| r.session == snapshot.session_id);
             if self.unprotected == Some(session_key) {
                 if !snapshot.display.is_complete() {
                     return Err(("capture protection".into(), Error::Limit));
@@ -521,7 +522,7 @@ impl NativePage {
             if strict && (self.guarded || self.public.is_some()) {
                 return Err(("protected capture".into(), Error::Resource));
             }
-            if self.public.is_some() {
+            if self.public.is_some() && !was_filtered {
                 self.reported.note(0, Scope::Group, "protected content", log_page_failure);
             }
             let visible = protection::snapshot(snapshot, self.public.as_ref());
@@ -2200,6 +2201,39 @@ mod tests {
             let private = scene.items().iter().any(|item| matches!(&item.shape,
                 Shape::Quad(_, _, super::super::Fill::Solid(color), ..) if *color == super::super::rgba(0xff0000ff).into()));
             assert_eq!(private, !held);
+        }
+        assert!(loom_bridge::loom_bridge_free(handle));
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn guarded_rows_keep_their_viewport_when_scrolling() {
+        use crate::desktop::window::tests::{open_page, page_config};
+        let _guard = exclusive();
+        let handle = open_page(concat!(
+            "4c4f4f4d04000200072366663030303000000002010200050200000308060400030006050005110003110005010a0003",
+            "500b00030800020001a4010101001000022700063c03000302030403060308030a030c030e0310031203140316031803",
+            "1a031c031e03200322032403260328032a032c032e03300332033403360338033a033c033e0340034203440346034803",
+            "4a034c034e03500352035403560358035a035c035e03600362036403660368036a036c036e0370037203740376280100",
+            "01010000010100030001020c000001030400000700",
+        ), 1., false, false);
+        let mut pages = DesktopPages::default();
+        for covered in [false, true, false] {
+            for distance in [20_i64, -20] {
+                let mut config = page_config(1., 0, &[]);
+                config.truncate(config.len() - 5);
+                config.extend([6, 1, 0, 0, 0, 6, 2, 0, 0, 0]);
+                for n in [0, distance] { config.push(3); config.extend(n.to_le_bytes()); }
+                assert_eq!(loom_bridge::loom_page_advance(handle, config.as_ptr(), config.len()).state, 0);
+                pages.frame();
+                pages.confirm_shield(covered);
+                pages.draw(handle, Surface { width: 200., height: 100., scale: 1., effects: false }).unwrap();
+                assert!(pages.is_guarded());
+                let (scene, _) = pages.finish_frame(Scene::default(), |_| None);
+                let shown = scene.items().iter().filter(|item| matches!(&item.shape,
+                    Shape::Quad(_, _, super::super::Fill::Solid(color), ..) if *color == super::super::rgba(0xff0000ff).into())).count();
+                assert_eq!(shown, if covered { 25 } else if distance > 0 { 19 } else { 18 });
+            }
         }
         assert!(loom_bridge::loom_bridge_free(handle));
     }
