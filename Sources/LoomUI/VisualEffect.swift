@@ -465,12 +465,6 @@ enum LoomWindowActivity {
     static let occlusionChange = LoomNativeWindowChanges.occlusion
 }
 
-enum VoiceBlobFrame {
-    static func scheduleStart(_ flush: @escaping () -> Void) {
-        if !LoomFrameCommit.inNextFrame(flush) { DispatchQueue.main.async(execute: flush) }
-    }
-}
-
 #if (DEBUG || LOOM_BENCH) && os(macOS)
 struct GPUIMirrorLayers {
     let model: CALayer

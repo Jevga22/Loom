@@ -65,42 +65,6 @@ protocol LoomPointerLayerHost: LoomEffectHost {
     func applyTransform(_ element: Element, _ layer: LoomLayer, _ style: ElementStyle)
 }
 
-extension LoomPointerLayerHost {
-    func bindPointer(_ layer: LoomLayer, _ element: Element) {
-        guard let view = hostView as? LoomView else { return }
-        let previous = layer.surface?.pointer
-        let plan = LoomPointerBindingPlan.make(for: element, layer: layer, previous: previous, paletteGeneration: themeGeneration) { theme.colorOrNil($0) }
-        switch plan {
-        case let .remove(restoreBackground):
-            unbindPointer(layer)
-            if restoreBackground { restorePointerBackground(layer, element, binding: previous) }
-            applyTransform(element, layer, element.style)
-        case let .update(binding, controls, restoreBackground):
-            if restoreBackground { restorePointerBackground(layer, element, binding: binding) }
-            pointerTransforms?.update(binding, controls)
-        case let .replace(binding, controls, restoreBackground):
-            let driver = pointerTransforms ?? LoomPointerTransforms(view: view)
-            pointerTransforms = driver
-            if restoreBackground { restorePointerBackground(layer, element, binding: previous) }
-            layer.surfaceIfNeeded().pointer = binding
-            driver.bind(binding, controls, to: layer)
-        }
-    }
-
-    private func restorePointerBackground(_ layer: LoomLayer, _ element: Element, binding: LoomPointerBinding?) {
-        guard let restore = LoomPointerBindingPlan<LoomLayer>.backgroundRestore(for: element, hasShader: layer.shader != nil,
-                                                                                shaderBackground: layer.shader?.background, binding: binding) else { return }
-        layer.backgroundColor = restore.defaultToken.map { theme.color(restore.reference, default: $0) } ?? theme.colorOrNil(restore.reference)
-    }
-
-    func unbindPointer(_ layer: LoomLayer) {
-        guard let driver = pointerTransforms else { return }
-        driver.remove(layer)
-        layer.surface?.pointer = nil
-        if driver.isEmpty { pointerTransforms = nil }
-    }
-}
-
 extension LoomPageLayers: LoomPointerLayerHost {
     func applyTransform(_ e: Element, _ l: LoomLayer, _ s: ElementStyle) {
         if let c = composer, let composed = c.transform(e, s, curve: s.animation > 0 ? l.curve : nil) {
