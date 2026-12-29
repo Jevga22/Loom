@@ -25,9 +25,9 @@ extension LoomDocs {
     }
 
     public static func pageSections(_ topics: [String] = pages) -> [LoomDocSection] {
-        let names = Set(LoomDocCatalog.languageViewDocs.keys).union(LoomDocCatalog.languageModifierDocs.keys)
+        let entries = LoomDocCatalog.viewEntries + LoomDocCatalog.modifierEntries
         let pages: [Value] = topics.compactMap { topic in page(topic).map { .list([.string(topic), .string($0)]) } }
-        return sections("languagePages", [.list(pages), .list(names.map(Value.string))])
+        return sections("languagePages", [.list(pages), .list(entries.map { .string($0.qualifiedName) })])
     }
 
     private static func record(_ entry: LoomDocEntry, kind: String) -> Value {
@@ -56,15 +56,19 @@ extension LoomDocs {
         }
     }
 
+    static func libraryRecord(_ library: LoomLibrary, prior: ((String, String) -> Double)? = nil) -> Value {
+        let functions: [Value] = library.functions.map { f in
+            .record(["name": .string(f.name), "signature": .string(f.signature), "summary": .string(f.summary),
+                     "access": .string(f.access.name), "kind": .string(f.kind.name), "permission": f.permission.map(Value.string) ?? .null,
+                     "sensitive": .bool(f.sensitive != nil), "prior": .double(prior?(library.name, qualifiedName(library.name, f.name)) ?? 1)])
+        }
+        return .record(["name": .string(library.name), "summary": .string(library.summary), "functions": .list(functions)])
+    }
+
     public static func librarySections(_ libraries: LoomLibraries, skip: Set<String> = [], kind: String = "library") -> [LoomDocSection] {
         let prior = functionPrior
         return libraries.libraries.values.filter { !skip.contains($0.name) }.sorted { $0.name < $1.name }.flatMap { library in
-            let functions: [Value] = library.functions.map { f in
-                .record(["name": .string(f.name), "signature": .string(f.signature), "summary": .string(f.summary),
-                         "access": .string(f.access.name), "kind": .string(f.kind.name), "permission": f.permission.map(Value.string) ?? .null,
-                         "prior": .double(prior?(library.name, qualifiedName(library.name, f.name)) ?? 1)])
-            }
-            return sections("library", [.string(kind), .record(["name": .string(library.name), "summary": .string(library.summary), "functions": .list(functions)])])
+            sections("library", [.string(kind), libraryRecord(library, prior: prior)])
         }
     }
 

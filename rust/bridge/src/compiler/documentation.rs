@@ -65,6 +65,40 @@ impl Output {
     fn run(&mut self, id: u64, input: Input<'_>) -> Option<()> {
         use Input::{Int, List, Text};
         match input {
+            List([Text("librariesReference"), List(items)]) => {
+                let mut libraries = items.iter().copied().map(Self::value).collect::<Option<Vec<_>>>()?;
+                libraries.sort_by(|a, b| {
+                    let name = |v| loom_strings::canonical(index_sources::get(v, "name"));
+                    name(a).cmp(&name(b))
+                });
+                self.text(&index_sources::libraries_reference(&libraries));
+            }
+            List([Text("reference"), Text(prelude), Text(components), List(fields)]) => {
+                use docs::reference::{Vocabulary, render};
+                let mut groups = fields.iter().map(|field| {
+                    let List(values) = *field else { return None };
+                    values.iter().map(|v| match *v {
+                        Text(s) => Some(s),
+                        _ => None,
+                    }).collect::<Option<Vec<_>>>()
+                });
+                let views = groups.next()??;
+                let properties = groups.next()??;
+                let aliases = groups.next()??.chunks_exact(2).map(|pair| format!("{} → {}", pair[0], pair[1])).collect();
+                let vocabulary = Vocabulary {
+                    views,
+                    properties,
+                    aliases,
+                    functions: groups.next()??,
+                    lambdas: groups.next()??,
+                    keywords: groups.next()??,
+                    colors: groups.next()??,
+                    fonts: groups.next()??,
+                    images: groups.next()??,
+                    capabilities: groups.next()??,
+                };
+                self.text(&render(vocabulary, prelude, components, loom_text_tools::is_word_scalar));
+            }
             List([Text("tokens"), Text(text)]) => {
                 search::scan(text, |word| {
                     self.text(word);
@@ -91,24 +125,15 @@ impl Output {
                 })
             }
             List([Text("languagePages"), List(pages), List(names)]) => {
-                let names: std::collections::HashSet<_> = names
-                    .iter()
-                    .filter_map(|name| match name {
-                        Text(name) => Some(*name),
-                        _ => None,
-                    })
-                    .collect();
-                self.list(
-                    pages.iter().flat_map(|page| match page {
-                        List([Text(topic), Text(text)]) => {
-                            index_sources::language_page(topic, text, |name| {
-                                names.contains(name) || names.contains(format!(".{name}").as_str())
-                            })
-                        }
-                        _ => Vec::new(),
-                    }),
-                    Self::section,
-                );
+                let names = names.iter().filter_map(|name| match name {
+                    Text(name) => Some(*name),
+                    _ => None,
+                });
+                let pages = pages.iter().filter_map(|page| match page {
+                    List([Text(topic), Text(text)]) => Some((*topic, *text)),
+                    _ => None,
+                });
+                self.list(index_sources::language_pages(pages, names), Self::section);
             }
             List([Text("entryText"), entry, Int(limit)]) => self.text(&index_sources::entry_text(
                 &Self::value(*entry)?,
@@ -252,7 +277,35 @@ impl Output {
                     out.0.extend(weight.to_le_bytes());
                 },
             ),
-            List([Text("rank"), Text(query), kinds, Int(limit)]) => {
+            List([Text("size"), Int(bytes)]) => self.text(&search::size(*bytes)),
+            List([Text("excerpt"), Text(text), List(words), Int(width)]) => {
+                let matched = words.iter().filter_map(|word| match word {
+                    Text(text) => Some(*text),
+                    _ => None,
+                }).collect();
+                self.text(&search::excerpt(text, &matched, (*width).try_into().ok()?));
+            }
+            List([Text("page"), Text(text), Text(id), Text(title), Int(part), Int(limit)]) => {
+                let (body, next) = search::page(text, id, title, (*part).try_into().ok()?, (*limit).try_into().ok()?);
+                self.text(&body);
+                self.count(next);
+            }
+            List([Text("contents"), Text(text), Text(title), Int(part), Int(limit)]) => {
+                let (body, next) = search::contents(text, title, (*part).try_into().ok()?, (*limit).try_into().ok()?);
+                self.text(&body);
+                self.count(next);
+            }
+            List([Text("preview"), Int(position), Int(used), Int(budget), Input::Bool(shown)]) => {
+                let index = find::<Index>(id)?;
+                let section = index.sections.get(usize::try_from(*position).ok()?)?;
+                if let Some((text, more)) = search::preview(section, (*used).try_into().ok()?, (*budget).try_into().ok()?, *shown) {
+                    self.text(&text);
+                    if more {
+                        self.text(&section.id);
+                    }
+                }
+            }
+            List([Text(command @ ("rank" | "search")), Text(query), kinds, Int(limit)]) => {
                 let index = find::<Index>(id)?;
                 let hits = index.rank_where(query, (*limit).try_into().ok()?, |kind| match kinds {
                     Input::Null => true,
@@ -261,6 +314,13 @@ impl Output {
                         .any(|n| matches!(n, Text(name) if *name == kind)),
                     _ => false,
                 });
+                if *command == "search" {
+                    let summary = search::summary(query, &hits)?;
+                    self.text(&summary.prefix);
+                    self.text(&summary.suffix);
+                    self.list(summary.previews, Self::count);
+                    return Some(());
+                }
                 self.list(hits, |out, hit| {
                     out.count(hit.position);
                     out.0.extend(hit.score.to_le_bytes());

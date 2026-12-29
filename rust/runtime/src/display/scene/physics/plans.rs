@@ -1,3 +1,5 @@
+pub use super::movement::Drive;
+pub use super::links::{Attachment, Tie, connect};
 use super::{Body, BodyDef, Config, Fields, Geometry, PI, Result, Shape, ShapeDef, V2, flag};
 use crate::{model::Value, values::Values};
 

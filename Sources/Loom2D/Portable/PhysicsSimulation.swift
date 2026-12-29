@@ -1,4 +1,5 @@
 import CLoomBridge
+import LoomBridge
 import Foundation
 import LoomCore
 import LoomDeformables
@@ -17,10 +18,6 @@ public struct LoomChainLine {
 public class LoomPhysicsSimulation {
     typealias Config = P2Configuration
 
-    struct Steering {
-        var target: V2, speed: Float, acceleration: Float
-    }
-
     struct Body {
         var id: Int32
         let element: Element
@@ -28,17 +25,12 @@ public class LoomPhysicsSimulation {
         let collider: LoomPhysicsCollider
         var dynamic: Bool, drag: Bool, shown: Bool
         var joint: Value = .null, jointsBuilt = true, plain = true
-        var drive: Drive?
         var category: UInt32 = 1, mask: UInt32 = .max
         var gravityScale: Float = 1, breakImpulse: Float = 0
         var awakeLast = true
         var brokenJoints: Set<Int> = []
-        var steering: Steering?, facing: Float = 1, walking = false
+        var facing: Float = 1, walking = false
         var stamp: UInt32 = 0, isMirrored = false, syncedAt = 0
-    }
-
-    struct Drive {
-        var destination: V2, steps: Int
     }
 
     struct JointRecord {
@@ -48,7 +40,8 @@ public class LoomPhysicsSimulation {
         var color: Value?, drawing: P2RopeDrawing?
         var localA: V2 = .zero, base: V2 = .zero
         var breakImpulse: Float = 0
-        var coupling: P2Coupling?
+        var coupling: LoomBridgeObject?
+        var impulse: Float = 0
         var slot: Int = 0
         var count: Int { joints.count + (coupling == nil ? 0 : 1) }
     }
@@ -102,6 +95,7 @@ public class LoomPhysicsSimulation {
     var anchors: [String: CGPoint] = [:]
     var watchers: [Int: Watcher] = [:], watcherOrder: [Int] = [], nextWatcher = 0
     var clock: Double = 0, lastTick: Double = 0
+    var motions: [LoomDrive] = []
     var driveCount = 0, steerCount = 0, movingCount = 0
     var arrivals: [String] = []
     var scrollOffsets: [ObjectIdentifier: CGPoint] = [:]
@@ -769,10 +763,36 @@ public class LoomPhysicsSimulation {
         return moving ? movingTotal < game.movingBodies : total - movingTotal < game.staticBodies
     }
 
+    func setMotion(_ i: Int, _ next: LoomDrive) {
+        let old = motions[i]
+        driveCount += Int(next.gliding) - Int(old.gliding)
+        steerCount += Int(next.active) - Int(next.gliding) - Int(old.active) + Int(old.gliding)
+        motions[i] = next
+        bodies[i].walking = next.active != 0 && next.gliding == 0
+    }
+
+    func moveBodies(_ step: Float, gliding: Bool) {
+        guard world.advance(&motions, scale: config.scale, step: step, gliding: gliding) else { return }
+        for i in motions.indices {
+            let motion = motions[i]
+            if motion.arrived != 0 {
+                if gliding { driveCount -= 1 } else { steerCount -= 1 }
+                motions[i] = .init()
+                bodies[i].walking = false
+                if handlers.contains("arrive") { arrivals.append(bodies[i].element.style.id) }
+            } else if !gliding, motion.facing != 0 {
+                bodies[i].facing = motion.facing
+            }
+        }
+    }
+
     func remove(at i: Int) {
         let b = bodies[i]
-        if b.drive != nil { driveCount -= 1 }
-        if b.steering != nil { steerCount -= 1 }
+        if i < motions.count {
+            setMotion(i, .init())
+            let moved = motions.count == bodies.count ? motions.removeLast() : LoomDrive()
+            if i < motions.count { motions[i] = moved }
+        }
         if b.dynamic { movingCount -= 1 }
         stats.movingBodies = movingCount
         if !records.isEmpty { dropJoints(touching: b.id) }
@@ -846,8 +866,8 @@ public class LoomPhysicsSimulation {
             if !fields.isEmpty { applyFields() }
             if hasCouplings { solveCouplings(Float(h)) }
             world.step(Float(h), substeps: config.substeps)
-            if driveCount > 0 { stepDrives() }
-            if steerCount > 0 { stepSteering(Float(h)) }
+            if driveCount > 0 { moveBodies(Float(h), gliding: true) }
+            if steerCount > 0 { moveBodies(Float(h), gliding: false) }
             stepExtras(h)
             steps += 1
             if handlers.contains("sensor") {

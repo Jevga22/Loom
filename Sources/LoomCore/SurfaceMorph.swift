@@ -32,12 +32,10 @@ public struct LoomDampedSpring: Equatable, Sendable {
     public init(_ dampingRatio: Double, _ response: Double) { (self.dampingRatio, self.response) = (dampingRatio, response) }
     init(_ value: LoomMenuMotionSpring) { self.init(value.dampingRatio, value.response) }
     var raw: LoomMenuMotionSpring { LoomMenuMotionSpring(dampingRatio: dampingRatio, response: response) }
-    public func timeScaled(_ factor: Double) -> LoomDampedSpring { LoomDampedSpring(loom_surface_scaled(raw, factor)) }
     public func advance(_ value: inout Double, velocity: inout Double, toward target: Double, by time: Double) {
         let state = loom_surface_spring_step(LoomMenuMotionValue(value: value, velocity: velocity, target: target, spring: raw), time)
         (value, velocity) = (state.value, state.velocity)
     }
-    public func unitStep(at time: Double) -> Double { loom_surface_spring_unit(raw, time) }
 }
 
 public struct LoomMorphKick: Equatable, Sendable {
@@ -142,10 +140,7 @@ public struct LoomMorphFrame: Equatable, Sendable {
         (presence, retention, elevation) = (v.presence, v.retention, v.elevation)
     }
 
-    public var shapeContentOpacity: Double { loom_surface_opacity(progress) }
     public var sourceContentOpacity: Double { loom_surface_opacity(1 - progress) }
-    public var overlayOpacity: Double { loom_surface_opacity(presence) * loom_surface_opacity(retention) }
-    public var inPlaceOpacity: Double { loom_surface_opacity(1 - presence) }
     public func contentCenter(in shape: LoomMorphShape, height: Double) -> CGPoint { loom_surface_shape_content(shape.raw, height, lensScale).point }
 }
 

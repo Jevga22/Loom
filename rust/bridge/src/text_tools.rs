@@ -47,7 +47,14 @@ pub(crate) fn link_batch(text: &[u16], start: usize, answer: &mut [u32]) -> usiz
     let Some((count, ends)) = answer.split_first_mut() else {
         return 0;
     };
-    if u32::try_from(text.len()).is_err() || start >= text.len() || ends.len() < 2 {
+    if u32::try_from(text.len()).is_err() || start > text.len() {
+        return 0;
+    }
+    if start == text.len() {
+        *count = 0;
+        return start;
+    }
+    if ends.len() < 2 {
         return 0;
     }
     write_links(text, start, count, ends, ends.len() / 2)
@@ -451,6 +458,14 @@ mod tests {
         assert_eq!(both, [2, 1, 5, 7, 11]);
         assert_eq!(link_batch(&text, end, &mut one), text.len());
         assert_eq!(one, [1, 13, 17]);
+    }
+
+    #[test]
+    fn a_batch_at_the_text_end_keeps_the_terminal_offset() {
+        let text: Vec<_> = "word".encode_utf16().collect();
+        let mut answer = [u32::MAX; 3];
+        assert_eq!(link_batch(&text, text.len(), &mut answer), text.len());
+        assert_eq!(answer[0], 0);
     }
 
     #[test]

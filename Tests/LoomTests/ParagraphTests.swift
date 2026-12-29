@@ -93,21 +93,6 @@ final class ParagraphTests: XCTestCase {
         return result
     }
 
-    func testBlockLookupMatchesForManyOrUnorderedBlocks() {
-        let ordered = (0 ..< 50).map { block($0 * 10, 7, id: $0) }
-        let shuffled = ordered.reversed() as [LoomParagraphBlock]
-        let fast = LoomParagraphBlocks(ordered)
-        let slow = LoomParagraphBlocks(shuffled)
-        for location in 0 ..< 510 {
-            XCTAssertEqual(fast.block(at: location)?.id, slow.block(at: location)?.id)
-            let range = NSRange(location: location, length: 4)
-            XCTAssertEqual(fast.lastIndex(intersecting: range), ordered.lastIndex { NSIntersectionRange($0.range, range).length > 0 })
-        }
-        let overlapping = LoomParagraphBlocks([block(0, 20, id: 1), block(5, 5, id: 2)])
-        XCTAssertEqual(overlapping.block(at: 6)?.id, 1)
-        XCTAssertEqual(overlapping.lastIndex(intersecting: NSRange(location: 6, length: 2)), 1)
-    }
-
     func testLinesBreakAfterSpacesHyphensAndHardBreaks() {
         XCTAssertEqual(breaks("one two three", width: 75), ["one two ", "three"])
         XCTAssertEqual(breaks("one two", width: 70), ["one two"])

@@ -62,16 +62,20 @@ fn items(source: &str) -> Vec<Value> {
         })
         .collect()
 }
-use index_sources::{functions,get};
+use index_sources::get;
 pub fn with<T>(f: impl FnOnce(&Catalog) -> T) -> T {
     SHARED.with(f)
+}
+
+fn view_or_modifier(entry: &Value) -> bool {
+    matches!(get(entry, "kind"), "view" | "modifier")
 }
 
 impl Catalog {
     fn new() -> Self {
         let mut entries = items(include_str!("../../resources/entries.jsonl"));
         for entry in &mut entries {
-            if !matches!(get(entry, "kind"), "view" | "modifier") {
+            if !view_or_modifier(entry) {
                 continue;
             }
             let detail = DESCRIPTIONS
@@ -115,29 +119,22 @@ impl Catalog {
         }
     }
     pub fn reference(&self) -> &str {
-        self.reference.get_or_init(||{
-        let mut out=String::from(include_str!("../../resources/library-intro.md"));
-        for lib in &self.libraries{
-            out.push_str(&format!("## {}\n\n{}\n\n| Function | Kind | Access | What it does |\n|---|---|---|---|\n",get(lib,"name"),get(lib,"summary")));
-            for f in functions(lib){
-                out.push_str(&format!("| `{}` | {} | {}{} | {} |\n",get(f,"signature"),get(f,"kind"),get(f,"access"),if *f.field("sensitive")==Value::Bool(true){", sensitive"}else{""},get(f,"summary")));
-            }
-            out.push('\n');
-        }
-        out
-    })
+        self.reference.get_or_init(|| index_sources::libraries_reference(&self.libraries))
     }
     pub fn index(&self) -> &Index {
         self.index.get_or_init(|| Index::new(self.sections()))
     }
     fn sections(&self) -> Vec<Section> {
         let mut out: Vec<_> = self.entries.iter().map(index_sources::catalog_entry).collect();
-        for topic in super::topics() {
-            let Some(text) = super::page(topic) else {
-                continue;
-            };
-            out.extend(index_sources::language_page(topic, text, |name| DESCRIPTIONS.contains_key(name)));
-        }
+        let pages = super::topics()
+            .into_iter()
+            .filter_map(|topic| super::page(topic).map(|text| (topic, text)));
+        let names = self
+            .entries
+            .iter()
+            .filter(|entry| view_or_modifier(entry))
+            .map(|entry| get(entry, "name"));
+        out.extend(index_sources::language_pages(pages, names));
         for lib in &self.libraries {
             out.extend(index_sources::library(lib, "library"));
         }

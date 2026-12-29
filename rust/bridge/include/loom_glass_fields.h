@@ -17,6 +17,9 @@ typedef struct {
     uint8_t kind, source, target;
 } LoomGlassFieldStage;
 
+typedef struct { bool enabled, recycle, hostChanged; } LoomGlassGroupUpdate;
+LoomGlassGroupUpdate loom_glass_group_update(double existing, bool present, double spacing, bool factory, bool host);
+
 LoomGlassFieldMargin loom_glass_margin_entry(bool dark, size_t index);
 double loom_glass_margin(double side, bool dark);
 double loom_glass_group_clamp(double side, double spacing, bool dark);

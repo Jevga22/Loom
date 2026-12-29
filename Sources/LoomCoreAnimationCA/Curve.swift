@@ -67,11 +67,6 @@ public extension LoomTiming {
 }
 
 package enum LoomCellAnimations {
-    package static func opacity(_ values: [CGFloat], seconds: Double) -> CAAnimation {
-        let animation = CAKeyframeAnimation("opacity", values: values, seconds: seconds)
-        return animation
-    }
-
     package static func move(_ key: String, from: Any?, curve: LoomCurve) -> CAAnimation {
         curve.animation(keyPath: key, from: from)
     }
@@ -93,22 +88,6 @@ package enum LoomCellAnimations {
         animation.fromValue = from.0
         animation.toValue = from.1
         return animation
-    }
-}
-
-public enum LoomWallpaperFrame {
-    public static func set(_ layer: CALayer, _ frame: CGRect, curve: LoomCurve?) {
-        guard layer.frame != frame else { return }
-        guard let curve, layer.bounds.width > 0, layer.bounds.height > 0 else {
-            layer.frame = frame
-            return
-        }
-        let presented = layer.animation(forKey: "position") != nil || layer.animation(forKey: "bounds") != nil ? (layer.presentation() ?? layer) : layer
-        let position = presented.position
-        let bounds = presented.bounds
-        layer.frame = frame
-        if position != layer.position { layer.add(curve.animation(keyPath: "position", from: NSValue(point: position)), forKey: "position") }
-        if bounds.size != layer.bounds.size { layer.add(curve.animation(keyPath: "bounds", from: NSValue(rect: bounds)), forKey: "bounds") }
     }
 }
 

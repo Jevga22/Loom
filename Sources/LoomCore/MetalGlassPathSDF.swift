@@ -18,16 +18,6 @@ public enum MetalGlassPathSDF {
     public static let normalSigmaPixels = 3.2
     public static let threshold: Float = 0.5
 
-    public static let marginTable: [(t: Double, margin: Double)] = (0..<9).map {
-        let v = loom_glass_margin_entry(false, $0)
-        return (v.x, v.margin)
-    }
-
-    public static let darkMarginTable: [(m: Double, margin: Double)] = (0..<22).map {
-        let v = loom_glass_margin_entry(true, $0)
-        return (v.x, v.margin)
-    }
-
     public static func margin(m: Double, dark: Bool = false) -> Double { loom_glass_margin(m, dark) }
 
     public static func imageRect(box: [Double], dark: Bool = false) -> [Double] {

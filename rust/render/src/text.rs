@@ -1,3 +1,4 @@
+pub mod block_layout;
 pub mod figure;
 pub mod glyph_mask;
 pub mod letters;

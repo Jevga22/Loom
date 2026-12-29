@@ -45,6 +45,7 @@ mod parser;
 pub mod screen_build;
 pub mod service;
 mod skin;
+pub use skin::{layer_contract, probe_declarations};
 pub mod edit;
 pub mod fixture;
 pub mod source_index;

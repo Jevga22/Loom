@@ -14,6 +14,12 @@ use std::{
 
 #[repr(C)]
 #[derive(Default)]
+pub(crate) struct HostTiming {
+    pub points: [f64; 4],
+}
+
+#[repr(C)]
+#[derive(Default)]
 pub(crate) struct ParsedCurve {
     duration: f64,
     delay: f64,

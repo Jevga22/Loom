@@ -172,9 +172,7 @@ final class LoomLensRestingBackdrop {
 }
 
 final class LoomLensSurface {
-    static let renderOutset = LoomGlassLensLayerStack.renderOutset
-
-    private let layers: LoomGlassLensLayerStack
+    fileprivate let layers: LoomGlassLensLayerStack
     var backdrop: CALayer { layers.backdrop }
     var surface: CALayer { layers.surface }
     var unlensedContent: CALayer { layers.unlensedContent }
@@ -196,10 +194,6 @@ final class LoomLensSurface {
             black: CGColor(red: 0, green: 0, blue: 0, alpha: 1)
         ) else { return nil }
         self.layers = layers
-    }
-
-    func update(frame: CGRect, progress: CGFloat, canvasSize: CGSize, scale: CGFloat, animation: LoomLensAnimation) {
-        layers.update(frame: frame, progress: progress, canvasSize: canvasSize, scale: scale, animation: animation)
     }
 
     func remove() {
@@ -300,7 +294,7 @@ final class LoomLensLayers {
         }
         LoomLayerTransaction.begin(animated: false)
         for l in [contentClip, unlensed] { l.frame = bounds }
-        let renderBounds = next.renderBounds(in: bounds, outset: LoomLensSurface.renderOutset)
+        let renderBounds = next.renderBounds(in: bounds, outset: LoomGlassLensLayerStack.renderOutset)
         for l in [backdropHost, surfaceHost] {
             l.frame = renderBounds
             l.bounds = renderBounds
@@ -324,12 +318,12 @@ final class LoomLensLayers {
             backdropHost.addSublayer(surface.backdrop)
             unlensed.addSublayer(surface.unlensedContent)
             surfaceHost.addSublayer(surface.surface)
-            surface.update(frame: change.openingFrame, progress: 0, canvasSize: next.size, scale: next.scale, animation: .immediate)
+            surface.layers.update(frame: change.openingFrame, progress: 0, canvasSize: next.size, scale: next.scale, animation: .immediate)
             contentMask.path = maskPath(frame: change.openingFrame)
             surface.unlensedContent.mask = contentMask
         }
         if let surface {
-            surface.update(frame: next.frame, progress: next.progress, canvasSize: next.size, scale: next.scale, animation: animation)
+            surface.layers.update(frame: next.frame, progress: next.progress, canvasSize: next.size, scale: next.scale, animation: animation)
             animation.update(contentMask, key: "path", value: maskPath(frame: next.frame))
         }
         LoomLayerTransaction.commit()

@@ -114,7 +114,6 @@ extension LoomHostedMediaHost {
             l.hostedKey = key
             if let h = l.hosted {
                 if (hostView as? LoomView)?.rustPage?.isLive != true { l.insertSublayer(h.layer, at: 0) }
-                if let sampling = l.surface?.sampling, LoomHostedLayersPlan.shouldApplySampling(sampling) { LoomSurfaceValues.applySampling(sampling, to: h.layer) }
                 h.mount(in: mediaOwnerView)
                 if h is LoomHostedMotionLayer { motionHosts.add(l) }
                 if let player = h as? LoomHostedPlaybackLayer {
@@ -174,7 +173,6 @@ extension LoomHostedMediaHost {
     private func detachHosted(_ l: LoomLayer) {
         stopHosted(l)
         if let old = l.hosted?.layer, old.superlayer === l {
-            if l.surface?.sampling.isEmpty == false { LoomSurfaceValues.applySampling("", to: old) }
             old.retireFromSuperlayer()
         }
     }

@@ -232,10 +232,7 @@ public final class Painter {
     let rowPins: RowPins?
     let scrollPaths: ScrollPaths?
     var embed: ((String, Element, Canvas, CGRect, Radii, Area) -> Bool)?
-    var scene: ((Element, Canvas, CGRect, Radii, Area) -> Void)?
-    var game: ((Element, Canvas, CGRect, Area) -> Bool)?
     var confetti: ((Element, Canvas) -> Void)?
-    var physicsLetters: ((Element, Typesetter.Placed, Canvas, Area) -> Bool)?
     private(set) var wake: Double?
     private(set) var moves = false, scrollPlaces = 0
     private(set) var paced: Double?
@@ -500,7 +497,12 @@ public final class Painter {
     }
 
     func paintRaised(_ plane: RaisedPlane = .view, on canvas: Canvas) {
-        let parts = held.filter { $0.plane == plane }
+        var current = RaisedPlane.view
+        let parts = held.filter { part in
+            guard part.plane == .view else { return part.plane == plane }
+            defer { if scrollPlanes.contains(.over(ObjectIdentifier(part.element))) { current = .over(ObjectIdentifier(part.element)) } }
+            return current == plane
+        }
         paintingApart(holdingRaised: false) { paint(parts, on: canvas) }
         if isRinged(parts) { paintRing(on: canvas) }
     }
@@ -684,32 +686,11 @@ public final class Painter {
         Affine().inside(e, bodies).then(window(e, bodies, paths))
     }
 
-    func pose(_ e: Element, stableAnchor: CGPoint? = nil) -> Affine {
-        if let stableAnchor {
-            let turned = e.clickTurnFrame
-            let shift = Affine.translation(Double(e.frame.minX - turned.minX), Double(e.frame.minY - turned.minY))
-            if let own = stablePanelPose(e, in: turned, anchor: shift.apply(stableAnchor)) {
-                return shifted(e, turned.origin == e.frame.origin ? own : shift.then(own), in: e.frame)
-            }
-        }
-        return shifted(e, Self.pose(e, bodies), in: e.frame)
-    }
+    func pose(_ e: Element) -> Affine { shifted(e, Self.pose(e, bodies), in: e.frame) }
 
-    func layer(_ e: Element, stableAnchor: CGPoint? = nil) -> Affine {
+    func layer(_ e: Element) -> Affine {
         let frame = e.layerFrame
-        if let stableAnchor, let own = stablePanelPose(e, in: frame, anchor: stableAnchor) { return shifted(e, own, in: frame) }
         return shifted(e, Self.pose(e, in: frame, bodies), in: frame)
-    }
-
-    private func stablePanelPose(_ e: Element, in rect: CGRect, anchor: CGPoint) -> Affine? {
-        #if !LOOM_ANDROID_DEMO
-        guard let panels = bodies as? ScenePanels, !e.style.panel3d.isNull else { return nil }
-        let point = CGPoint(x: anchor.x + swipes.offset(e), y: anchor.y)
-        if let placed = panels.placement(of: e, stableAnchor: point) { return placed.pose(Turn(e), rect) }
-        return Cubes.Face(e)?.pose(rect) ?? Turn(e).pose(rect)
-        #else
-        return nil
-        #endif
     }
 
     static func tilt(_ e: Element, _ look: Look, _ bodies: ElementBodies?) -> Homography? {
@@ -2036,11 +2017,8 @@ public final class Painter {
         case .voiceBlob: voiceBlob(e, c, bounds, visible)
         case .timePicker: timePicker(e, c)
         case .glassWave: if glassWave(e, c, bounds) { again(1.0 / 60) }
-        case .scene3D:
-            if let scene { scene(e, c, bounds, s.clip ? radii : Radii(), visible) } else { Log.note("no drawing for \(e.kind)") }
         default: break
         }
-        if look.isGame, game?(e, c, bounds, visible) == false { again(0) }
     }
 
     private func particles(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ particles: Particles, _ visible: Area = .everywhere) {
@@ -2168,7 +2146,6 @@ public final class Painter {
             }
         }
         if !s.roll.isNull || look.roll != nil, rolls(placed, e, look, c) { return }
-        if physicsLetters?(e, placed, c, visible) == true { return }
         guard let shown = look.changes else { return draw(placed, e, c) }
         if !s.counter.isEmpty { follow(placed, e, shown) }
         if let roll = shown.roll, s.glyphRange.isNull {

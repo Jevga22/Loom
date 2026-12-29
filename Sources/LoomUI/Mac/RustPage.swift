@@ -2034,6 +2034,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
             hasStepped = true
             if let slid, distance != 0, !slide(slid, by: distance) { return false }
             forgetRemoved(); placeHostedLayers(); view.invalidateRenderedText()
+            LoomShaders.refreshElementInputs(after: view.renderer)
         default: break
         }
         if !view.renderer.createdSincePause.isEmpty { view.syncInactivePause() }
@@ -2569,6 +2570,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
         if view.scrollIndex.live == nil { view.scrollIndex.live = { [weak self] in self?.indexedScroll($0) } }
         view.applyScrollInsets()
         (isLive, hasFailed) = (true, false); schedule()
+        LoomShaders.refreshElementInputs(after: view.renderer)
         if !view.renderer.createdSincePause.isEmpty { view.syncInactivePause() }
         if runtime.document.hasScrollPaths, !drawn.isEmpty { view.plugin(LoomScrollPaths.self)?.didRender(view) }
     }

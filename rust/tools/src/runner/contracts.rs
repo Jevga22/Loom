@@ -8,8 +8,8 @@ use crate::{
     scenario::Scenario,
 };
 use loom_compiler::{
-    ActionOp, Document, Lexer, NodeKind, Options, Prelude, PropKey, PropValue, StateSlot,
-    TokenKind, Trust, libraries::Libraries,
+    ActionOp, Document, NodeKind, Options, Prelude, PropKey, PropValue, StateSlot,
+    Trust, libraries::Libraries,
 };
 use loom_strings::canonical;
 use std::{
@@ -93,26 +93,11 @@ pub(super) fn probe_component(name: &str, sample: &str) -> Result<(String, Vec<S
 }
 
 fn probe_state(sample: &str) -> Result<(String, Vec<StateSlot>)> {
-    let mut state = Vec::new();
-    let mut source = String::new();
-    if sample.contains('$') {
-        let tokens = Lexer::new(sample, 0, 1)
-            .tokens()
-            .map_err(|e| e.to_string())?;
-        let mut seen = BTreeSet::new();
-        for pair in tokens.windows(2) {
-            if pair[0].kind == TokenKind::Symbol("$")
-                && let TokenKind::Ident(name) = &pair[1].kind
-                && seen.insert(name)
-            {
-                state.push(StateSlot {
-                    name: name.as_str().into(),
-                    initial: Value::string(""),
-                });
-                source.push_str(&format!("state {name} = \"\"\n"))
-            }
-        }
-    }
+    let (source, names) = loom_compiler::probe_declarations(sample).map_err(|e| e.to_string())?;
+    let state = names.into_iter().map(|name| StateSlot {
+        name: name.as_str().into(),
+        initial: Value::string(""),
+    }).collect();
     Ok((source, state))
 }
 

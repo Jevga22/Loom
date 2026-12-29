@@ -4,6 +4,7 @@ import Foundation
 import LoomCoreAnimation
 
 public enum LoomTiming: Hashable, Sendable {
+    fileprivate static let names = ["", "linear", "easeIn", "easeOut", "easeInOut", "default"]
     case named(String)
     case bezier(Double, Double, Double, Double)
 
@@ -23,11 +24,7 @@ public enum LoomTiming: Hashable, Sendable {
 private extension LoomParsedCurve {
     var timing: LoomTiming? {
         switch kind {
-        case 1: return .named("linear")
-        case 2: return .named("easeIn")
-        case 3: return .named("easeOut")
-        case 4: return .named("easeInOut")
-        case 5: return .named("default")
+        case 1...5: return .named(LoomTiming.names[Int(kind)])
         case 6: return .bezier(a, b, c, d)
         default: return nil
         }
@@ -245,20 +242,17 @@ public struct LoomKeyframes: Hashable {
 }
 
 public struct LoomTimingCurve {
-    let x1: Double, y1: Double, x2: Double, y2: Double
+    private static let points = LoomTiming.names.map { loom_host_timing($0, $0.utf8.count).points }
+    @usableFromInline let x1: Double, y1: Double, x2: Double, y2: Double
 
     public init(_ timing: LoomTiming) {
         switch timing {
         case let .bezier(a, b, c, d): (x1, y1, x2, y2) = (a, b, c, d)
-        case let .named(name): (x1, y1, x2, y2) = (LoomCurve.Preset(rawValue: name) ?? .linear).controlPoints
+        case let .named(name): (x1, y1, x2, y2) = Self.points[LoomTiming.names.firstIndex(of: name) ?? 0]
         }
     }
 
-    public func value(at progress: Double) -> Double {
-        let x = min(1, max(0, progress))
-        if x == 0 || x == 1 || (x1 == y1 && x2 == y2) { return x }
-        return LoomCurve.bezier(x1, y1, x2, y2, x)
-    }
+    @inlinable public func value(at progress: Double) -> Double { loom_timing_value(x1, y1, x2, y2, progress) }
 }
 
 public struct LoomSpringCurve: Hashable {

@@ -3269,6 +3269,95 @@ extern "C" fn loom_pixels_finish(id: u64) -> TileImage {
     guard(TileImage::failed(), || tile_pixels::finish(id).unwrap_or_else(TileImage::failed))
 }
 
+use crate::physics_2d::movement::{self as motion_2d, Motion as Motion2D, Plan as MotionPlan};
+numbers!(Motion2D);
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_drive_plan(world: u64, old: Motion2D, request: MotionPlan) -> Motion2D {
+    guard(old, || motion_2d::plan(world, old, request).unwrap_or(old))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_drive_step(world: u64, entries: *mut Motion2D, count: usize, scale: f32, step: f32, gliding: bool) -> bool {
+    guard(false, || {
+        lend_written(entries, count, |v| motion_2d::advance(world, v?, scale, step, gliding)).unwrap_or_default()
+    })
+}
+
+use crate::physics_2d::links::{self as links_2d, Attachment as LinkAttachment, Installed as LinkInstalled};
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_link_install(world: u64, place: LinkAttachment, spec: *const u8, count: usize) -> LinkInstalled {
+    guard(LinkInstalled::failed(), || {
+        lend(spec, count, |data| links_2d::install(world, place, data?)).unwrap_or_else(LinkInstalled::failed)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_link_ids(id: u64, output: *mut i32, count: usize) -> u32 {
+    guard(FAILED, || {
+        lend_written(output, count, |out| state(out.and_then(|v| links_2d::ids(id, v))))
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_link_solve(world: u64, id: u64, step: f32) -> f32 {
+    guard(0., || links_2d::solve(world, id, step).unwrap_or_default())
+}
+
+use crate::physics_2d::camera::{
+    self as camera_2d, Frame as CameraFrame2D, Motion as CameraMotion2D, Point as CameraPoint2D,
+    Profile as CameraProfile2D,
+};
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_camera2d_open(
+    previous: u64,
+    spec: *const u8,
+    count: usize,
+    width: f64,
+    height: f64,
+    frame: CameraFrame2D,
+    seed: u64,
+    paused: bool,
+) -> CameraProfile2D {
+    guard(CameraProfile2D::failed(), || {
+        lend(spec, count, |bytes| {
+            camera_2d::open(previous, bytes?, [width, height], frame, seed, paused)
+        }).unwrap_or_else(CameraProfile2D::failed)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_camera2d_step(id: u64, frame: CameraFrame2D, dt: f32) -> CameraMotion2D {
+    guard(CameraMotion2D::default(), || camera_2d::step(id, frame, dt))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_camera2d_resize(id: u64, frame: CameraFrame2D, paused: bool) -> CameraMotion2D {
+    guard(CameraMotion2D::default(), || camera_2d::resize(id, frame, paused))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_camera2d_shake(id: u64, amount: f32) -> CameraMotion2D {
+    guard(CameraMotion2D::default(), || camera_2d::shake(id, amount))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_camera2d_show(id: u64, frame: CameraFrame2D, alpha: f32, scale: f64) -> CameraPoint2D {
+    guard(CameraPoint2D::default(), || camera_2d::show(id, frame, alpha, scale))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_camera2d_size(width: f64, height: f64) -> CameraPoint2D {
+    guard(CameraPoint2D::default(), || camera_2d::size(width, height))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_camera2d_measure(id: u64, x: f64, y: f64, scale: f64) -> CameraPoint2D {
+    guard(CameraPoint2D::default(), || camera_2d::measure(id, [x, y], scale))
+}
+
 use crate::physics_2d::controller::{
     self, Opened as ControllerOpened, Input as ControllerInput, Record as ControllerRecord, Setup as ControllerSetup,
     State as ControllerState,
@@ -4257,7 +4346,7 @@ extern "C" fn loom_particle_letters(codes: particle_cloud::Packed, count: usize)
 
 #[unsafe(no_mangle)]
 extern "C" fn loom_particle_budget(trust: u8) -> usize {
-    particle_cloud::budget(trust)
+    guard(0, || particle_cloud::budget(trust))
 }
 
 use crate::terrain_particles::grass::{self, DustState, Field as GrassField};
@@ -8944,6 +9033,12 @@ control_calls! {
             })).flatten().map(|(index, retain)| clock::Selection { index: index + 1, retain }).unwrap_or_default()
         }));
     fn loom_match_taken(id:u64,link:u64) -> bool = false, clock::matches(id, |views| views.is_taken(link)).unwrap_or(false);
+    fn loom_host_timing(name:*const u8,count:usize) -> clock::HostTiming = clock::HostTiming::default(),
+        code_text(name, count, clock::HostTiming::default(), |text| clock::HostTiming {
+            points: loom_motion::Timing::named(text).control_points(),
+        });
+    fn loom_timing_value(a:f64,b:f64,c:f64,d:f64,progress:f64) -> f64 = 0.,
+        loom_motion::TimingCurve::new([a,b,c,d]).value(progress);
     fn loom_host_spring(omega:f64,damping:f64) -> clock::HostSpring = clock::HostSpring::new(loom_motion::SpringCurve::new(0.,1.)),
         clock::HostSpring::new(loom_motion::SpringCurve::new(omega,damping));
     fn loom_host_settling_spring(mass:f64,stiffness:f64,damping:f64,duration:f64) -> clock::HostSpring = clock::HostSpring::new(loom_motion::SpringCurve::new(0.,1.)),
@@ -9167,6 +9262,8 @@ use loom_glass::sdf as glass_sdf;
 numbers!(fields::Stage fields::Member fields::Part fields::Bounds);
 
 control_calls! {
+    fn loom_glass_group_update(existing:f64,present:bool,spacing:f64,factory:bool,host:bool) -> loom_glass::group::Update = Default::default(),
+        loom_glass::group::update(present.then_some(existing), spacing, factory, host);
     fn loom_glass_margin_entry(dark:bool,index:usize) -> fields::Margin = Default::default(), fields::margin(dark, index);
     fn loom_glass_margin(side:f64,dark:bool) -> f64 = 0., glass_sdf::margin(side, dark);
     fn loom_glass_group_clamp(side:f64,spacing:f64,dark:bool) -> f64 = 0., glass_sdf::group_clamp(side, spacing, dark);
@@ -9485,6 +9582,17 @@ extern "C" fn loom_scroll_anchor(name: *const u8, length: usize) -> u32 {
 }
 
 use crate::glass::lens as glass_lens;
+use loom_glass::lens_plan;
+
+control_calls! {
+    fn loom_lens_reading(frame:GlassRect,progress:f64,scale:f64) -> lens_plan::Input = Default::default(), lens_plan::input(frame, progress, scale);
+    fn loom_lens_visible(frame:GlassRect,amount:f64) -> bool = false, lens_plan::visible(frame, amount);
+    fn loom_lens_render_bounds(canvas:GlassRect,frame:GlassRect,outset:f64) -> GlassRect = Default::default(), lens_plan::render_bounds(canvas, frame, outset);
+    fn loom_lens_mask(canvas:GlassRect,frame:GlassRect) -> lens_plan::Mask = Default::default(), lens_plan::mask(canvas, frame);
+    fn loom_lens_advance(stage:lens_plan::Stage,present:bool,progress:f64) -> lens_plan::Stage = Default::default(), stage.advance(present.then_some(progress));
+    fn loom_lens_removal(stage:lens_plan::Stage,duration:f64,has_surface:bool) -> lens_plan::Removal = Default::default(), stage.removal(duration, has_surface);
+    fn loom_lens_removes(stage:lens_plan::Stage,generation:isize) -> bool = false, stage.removes(generation);
+}
 
 numbers!(glass_lens::Pill);
 
@@ -10157,7 +10265,21 @@ extern "C" fn loom_shown_matches(text: *const u8, count: usize, query: *const u8
     })))
 }
 
-use loom_render::text::{line_metrics, stack as label_stack};
+use loom_render::text::{block_layout, line_metrics, stack as label_stack};
+
+numbers!(block_layout::Block block_layout::Flow);
+
+control_calls! {
+    fn loom_block_begin(options:block_layout::Options, blocks:*const block_layout::Block, count:usize)
+        -> block_layout::Flow = block_layout::Flow { done: true, ..Default::default() },
+        lend(blocks, count, |items| block_layout::Flow::new(&options, items.unwrap_or_default()));
+    fn loom_block_advance(flow:*mut block_layout::Flow, options:block_layout::Options,
+                          blocks:*const block_layout::Block, count:usize, length:isize, width:f64, rtl:bool) -> bool = false,
+        edit(blocks, count, flow, 1, |items, output| {
+            output[0].advance(&options, items, length, width, rtl);
+            true
+        }) == DONE;
+}
 
 control_calls! {
     fn loom_label_tabs(clusters:*mut line_fit::Shaped, count:usize, rtl:bool) -> () = (),
@@ -10423,6 +10545,18 @@ control_calls! {
         if overlaps(data,count,out,length) { 0 } else {
             lend(data,count,|data|lend_mut(out,length,|out|data.zip(out).and_then(|(data,out)|crate::page::fonts::merge(data,scalar,out)).unwrap_or(0)))
         };
+    fn loom_text_limits() -> loom_runtime::environment::TextLimits = Default::default(), loom_runtime::environment::LIMITS;
+    fn loom_text_ink_scale(scale:f64) -> f64 = 0., loom_runtime::environment::ink_scale(scale).unwrap_or(0.);
+    fn loom_text_container(width:f64) -> f64 = 0., loom_runtime::environment::positive_width(width)
+        .filter(|w| *w < f64::MAX).map(loom_runtime::environment::container_room).unwrap_or(0.);
+    fn loom_text_width(width:f64) -> f64 = f64::MAX, loom_runtime::environment::positive_width(width).unwrap_or(f64::MAX);
+    fn loom_text_limit(count:i64) -> i64 = 0, loom_runtime::environment::line_limit(count);
+    fn loom_text_outline(x:f64,y:f64,width:f64,height:f64,scale:f64) -> loom_runtime::environment::InkBounds = Default::default(),
+        loom_runtime::environment::outline(x, y, width, height, scale);
+    fn loom_text_measurement(key:*const u8,length:usize,spans:bool,rendered:bool) -> loom_runtime::environment::TextMeasurement = Default::default(),
+        code_text(key, length, Default::default(), |name| loom_runtime::environment::TextMeasurement::new(name, spans, rendered).unwrap_or_default());
+    fn loom_text_answer_width(plan:loom_runtime::environment::TextMeasurement,width:f64,height:f64,lines:i64) -> f64 = -1.,
+        plan.width(width, height, lines).unwrap_or(-1.);
     fn loom_text_font_size(n:f64) -> f64 = 13., crate::page::fonts::size(n);
     fn loom_text_font(n:f64,kern:f64,name:usize,style:usize,markdown:usize,design:*const u8,d:usize,truncation:*const u8,t:usize)
         -> crate::page::fonts::Font = Default::default(),

@@ -27,6 +27,12 @@ use loom_tools::scenario;
 #[path = "../../tools/src/budget/limits.rs"]
 mod budget;
 mod budgets;
+#[cfg(not(feature = "language-server"))]
+#[allow(dead_code)]
+#[path = "../../tools/src/agent/catalog.rs"]
+mod tool_catalog;
+#[cfg(feature = "language-server")]
+use loom_tools::agent::catalog as tool_catalog;
 pub(crate) mod clock;
 #[cfg(not(feature = "language-server"))]
 #[path = "../../tools/src/runner/deliveries.rs"]
@@ -170,6 +176,7 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
             use loom_compiler::language::Fields;
             let request = loom_compiler::json::read(input, 2_000_032, 12, true)?;
             match request.string("operation")? {
+                "toolSpecs" => tool_catalog::host(request.string("scope")?),
                 "profile" => scenarios::profile(&request),
                 "live" => live::call(&request),
                 "mockup" => mockups::call(&request),

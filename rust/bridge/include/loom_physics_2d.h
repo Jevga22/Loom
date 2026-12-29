@@ -91,6 +91,65 @@ typedef struct {
     bool keys;
 } LoomControllerOpened;
 
+typedef struct {
+    int32_t owner, target;
+    float scale, point[2];
+    size_t freeJoints, limit;
+    bool anchored, round, targetRound;
+} LoomLinkAttachment;
+
+typedef struct {
+    LoomBridgeAnswer handle;
+    size_t joints, links;
+    float origin[2], base[2], half, width, strength;
+    bool follows, coupled;
+} LoomLinkInstalled;
+
+typedef struct {
+    int32_t body;
+    uint32_t steps;
+    float x, y, speed, acceleration, facing;
+    uint8_t horizontal, active, gliding, arrived;
+} LoomDrive;
+
+typedef struct {
+    int32_t body;
+    float scale, hz, x, y, speed, acceleration;
+    bool horizontal, glide, automatic;
+} LoomDrivePlan;
+
+LoomDrive loom_drive_plan(uint64_t world, LoomDrive old, LoomDrivePlan request);
+bool loom_drive_step(uint64_t world, LoomDrive *_Nonnull entries, size_t count, float scale, float step, bool gliding);
+
+LoomLinkInstalled loom_link_install(uint64_t world, LoomLinkAttachment attachment, const uint8_t *_Nonnull spec, size_t count);
+uint32_t loom_link_ids(uint64_t id, int32_t *_Nonnull output, size_t count);
+float loom_link_solve(uint64_t world, uint64_t id, float step);
+
+typedef struct {
+    double size[2], target[2];
+    float velocity[2];
+    bool hasTarget;
+} LoomCameraFrame2D;
+
+typedef struct { bool moving, started; } LoomCameraMotion2D;
+typedef struct { double x, y; bool valid; } LoomCameraPoint2D;
+
+typedef struct {
+    LoomBridgeAnswer state;
+    float fixed[2], bounds[4], deadZone[2], lookAhead[2], smoothing, leadSmoothing, shake, decay, zoom;
+    bool hasFixed, bounded;
+    LoomCameraMotion2D motion;
+} LoomCameraProfile2D;
+
+LoomCameraProfile2D loom_camera2d_open(uint64_t previous, const uint8_t *_Nonnull spec, size_t count, double width, double height,
+                                       LoomCameraFrame2D frame, uint64_t seed, bool paused);
+LoomCameraMotion2D loom_camera2d_step(uint64_t id, LoomCameraFrame2D frame, float dt);
+LoomCameraMotion2D loom_camera2d_resize(uint64_t id, LoomCameraFrame2D frame, bool paused);
+LoomCameraMotion2D loom_camera2d_shake(uint64_t id, float amount);
+LoomCameraPoint2D loom_camera2d_show(uint64_t id, LoomCameraFrame2D frame, float alpha, double scale);
+LoomCameraPoint2D loom_camera2d_size(double width, double height);
+LoomCameraPoint2D loom_camera2d_measure(uint64_t id, double x, double y, double scale);
+
 LoomControllerOpened loom_controller_open(LoomControllerSetup setup, const uint8_t *_Nonnull spec, size_t count);
 LoomControllerInput loom_controller_keys(const uint8_t *_Nonnull keys, size_t count);
 LoomControllerState loom_controller_step(uint64_t id, uint64_t world, float dt, bool keys, LoomControllerInput input, LoomControllerInput held);

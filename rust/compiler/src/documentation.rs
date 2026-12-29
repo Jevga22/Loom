@@ -6,6 +6,7 @@ pub mod search;
 pub mod vocabulary;
 
 pub mod lookup;
+pub mod reference;
 mod descriptions;
 pub use descriptions::{Symbol, bullet_names, descriptions};
 
