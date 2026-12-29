@@ -224,7 +224,21 @@ public enum LoomLocaleFormatters {
 
     private static func localizedPattern(_ template: String, locale: Locale) -> String {
         let template = template.contains("w") ? template : template.replacingOccurrences(of: "Y", with: "y")
-        return DateFormatter.dateFormat(fromTemplate: template, options: 0, locale: locale) ?? template
+        return spaced(DateFormatter.dateFormat(fromTemplate: template, options: 0, locale: locale) ?? template)
+    }
+
+    #if canImport(Darwin)
+    static func spaced(_ text: String) -> String { text }
+    #else
+    static func spaced(_ text: String) -> String { text.replacingOccurrences(of: "\u{202F}", with: "\u{A0}") }
+    #endif
+
+    static func formatter(_ locale: Locale, _ timeZone: TimeZone, _ calendar: Calendar? = nil) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = locale
+        if let calendar { f.calendar = calendar }
+        f.timeZone = timeZone
+        return f
     }
 
     static func formatTemplate(_ date: Date, template: String, locale: Locale, timeZone: TimeZone) -> String {
@@ -241,10 +255,7 @@ public enum LoomLocaleFormatters {
         defer { lock.unlock() }
         let key = PatternKey(locale: locale, timeZone: timeZone, pattern: pattern, currentCalendar: currentCalendar, template: template)
         let formatter = patternFormatters.value(for: key) {
-            let f = DateFormatter()
-            f.locale = locale
-            if currentCalendar { f.calendar = calendar(in: timeZone) }
-            f.timeZone = timeZone
+            let f = formatter(locale, timeZone, currentCalendar ? calendar(in: timeZone) : nil)
             f.dateFormat = template ? localizedPattern(pattern, locale: locale) : pattern
             return f
         }

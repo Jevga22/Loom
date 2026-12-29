@@ -123,28 +123,15 @@ final class FormatBuiltinTests: XCTestCase {
             reference.setLocalizedDateFormatFromTemplate("d MMM yyyy")
             for _ in 0 ..< 250 {
                 let seconds = 946_684_800 + generator.next(1_100_000_000)
-                let expected = reference.string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+                let expected = LoomLocaleFormatters.spaced(reference.string(from: Date(timeIntervalSince1970: TimeInterval(seconds))))
                 XCTAssertEqual(try eval("formatDate(\(seconds), \"d MMM yyyy\")", locale: locale, zone: "Asia/Dubai"), .string(expected))
                 XCTAssertEqual(try eval("formatDate(\(seconds), \"d MMM yyyy\", \"\(locale)\", \"Asia/Dubai\")", locale: "fr", zone: "UTC"), .string(expected))
             }
         }
         XCTAssertEqual(try eval("formatDate(1710498030, \"d MMM yyyy\")", locale: "en_GB"), .string("15 Mar 2024"))
-        XCTAssertEqual(try eval("formatDate(1710498030, \"time\", \"en_US\", \"Asia/Tokyo\")"), .string(try XCTUnwrap(
-            { () -> String in
-                let f = DateFormatter()
-                f.locale = Locale(identifier: "en_US")
-                f.timeZone = TimeZone(identifier: "Asia/Tokyo")
-                f.timeStyle = .short
-                return f.string(from: Date(timeIntervalSince1970: 1_710_498_030))
-            }())))
-        XCTAssertEqual(try eval("formatDate(1710498030, \"full\", \"en_US\", \"Asia/Tokyo\")"), .string(try XCTUnwrap(
-            { () -> String in
-                let f = DateFormatter()
-                f.locale = Locale(identifier: "en_US")
-                f.timeZone = TimeZone(identifier: "Asia/Tokyo")
-                f.dateStyle = .full
-                return f.string(from: Date(timeIntervalSince1970: 1_710_498_030))
-            }())))
+        for (style, formatter) in [("time", referenceFormatter("en_US", TimeZone(identifier: "Asia/Tokyo"), time: .short)), ("full", referenceFormatter("en_US", TimeZone(identifier: "Asia/Tokyo"), date: .full))] {
+            XCTAssertEqual(try eval("formatDate(1710498030, \"\(style)\", \"en_US\", \"Asia/Tokyo\")"), .string(formatter.string(from: Date(timeIntervalSince1970: 1_710_498_030))))
+        }
         XCTAssertEqual(try eval("formatDate(1710498030, \"d MMM yyyy\", \"en\", \"No/SuchZone\")"), .null)
         XCTAssertEqual(try eval("formatDate(1710498030, \"d;MMM\")"), .null)
         XCTAssertNotEqual(try eval("formatDate(1710498030)"), .null)
@@ -183,11 +170,7 @@ final class FormatBuiltinTests: XCTestCase {
 
     func testShortTimeAndTheClockFollowTheLocale() throws {
         for locale in ["en_US", "de", "ru", "ja", "fr", "ar", "en_GB"] {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: locale)
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateStyle = .none
-            formatter.timeStyle = .short
+            let formatter = referenceFormatter(locale, TimeZone(secondsFromGMT: 0), time: .short)
             for hour in 0 ..< 24 {
                 for minute in [0, 5, 59] {
                     let expected = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(hour * 3600 + minute * 60)))
