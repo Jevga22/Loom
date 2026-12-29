@@ -164,9 +164,14 @@ func loomClassName(_ type: AnyClass) -> String { NSStringFromClass(type) }
 
 enum LoomHostCommit {
     @discardableResult
-    static func after(repeats: Bool = false, _ action: @escaping () -> Void) -> CFRunLoopObserver? {
-        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue, repeats, 2000001) { _, _ in
-            autoreleasepool { action() }
+    static func after(repeats: Bool = false, order: CFIndex = 2_000_001, _ action: @escaping () -> Void) -> CFRunLoopObserver? {
+        var pending: (() -> Void)? = action
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue, repeats, order) { _, _ in
+            autoreleasepool {
+                let run = pending
+                if !repeats { pending = nil }
+                run?()
+            }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
         return observer

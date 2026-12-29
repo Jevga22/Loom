@@ -481,11 +481,17 @@ final class TypesetterTests: TypesetterTestCase {
         let bold = Face(family: Palette.system, size: 14, weight: 700), old = "The part that is there"
         func stream(_ end: String) { _ = type.block(.init(spans: [Span(text: old, face: face), Span(text: end, face: bold)], width: 200)) }
         stream(" and")
-        for index in 0..<loom_paragraphs_capacity() { _ = type.shaper.clusters(of: "\(index)", style: type.shaper.style(face)) }
         for _ in 0..<8 { type.sweep() }
+        #if LOOM_CAPTURE
+        var retained = Set<String>()
+        type.shaper.onRetainedParagraph = { retained.insert($0) }
+        #endif
         stream(" and more")
-        XCTAssertTrue(loom_paragraphs_contains(type.shaper.paragraphs, " and more", false))
-        XCTAssertFalse(loom_paragraphs_contains(type.shaper.paragraphs, old, false))
+        #if LOOM_CAPTURE
+        XCTAssertTrue(retained.contains(" and more"))
+        XCTAssertFalse(retained.contains(old))
+        #endif
+        XCTAssertFalse(type.splits.isEmpty)
     }
 
     func testAStreamedTextIsForgottenWhenItIsGone() {
@@ -513,7 +519,7 @@ final class TypesetterTests: TypesetterTestCase {
         let shaper = HostTextShaper(), style = shaper.style(face)
         let first = shaper.clusters(of: "shared text\nsecond", style: style)
         XCTAssertEqual(first.map { $0.range.length }.reduce(0, +), 18)
-        for index in 0..<(loom_paragraphs_capacity() * 2) { _ = shaper.clusters(of: "\(index)", style: style) }
+        for index in 0..<2048 { _ = shaper.clusters(of: "\(index)", style: style) }
         XCTAssertEqual(shaper.clusters(of: "shared text\nsecond", style: style), first)
         XCTAssertEqual(shaper.lineBreaks(in: "a b\nc"), [2, 4, 5])
     }

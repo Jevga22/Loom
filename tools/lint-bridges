@@ -1,0 +1,264 @@
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = ROOT / "tools/lint-bridges.baseline.json"
+TARGET = {
+    "loom_bridge_free",
+    "loom_bridge_read",
+    "loom_ca_open_direct",
+    "loom_ca_present",
+    "loom_frames_deliver",
+    "loom_frames_failed",
+    "loom_frames_open_failed",
+    "loom_frames_opened",
+    "loom_host_page_image_source",
+    "loom_host_page_image_versions",
+    "loom_host_page_media_source",
+    "loom_host_page_model_source",
+    "loom_host_page_registered_image_changed",
+    "loom_page_accessibility",
+    "loom_page_accessibility_action",
+    "loom_page_advance",
+    "loom_page_answer",
+    "loom_page_input",
+    "loom_page_motion",
+    "loom_page_observe",
+    "loom_page_open_hosted",
+}
+EXPORT = re.compile(r"\b(no_mangle|export_name|ffi_export)\b")
+SELECTOR = r"(?:mode|op|operation|command|cmd|selector|dispatch)(?:_?(?:code|id|number))?"
+RUST_SELECTOR = re.compile(rf"\b({SELECTOR})\s*:\s*[iu](?:8|16|32|64|128|size)\b", re.I)
+C_SELECTOR = re.compile(rf"\b(?:u?int(?:8|16|32|64|ptr)_t|int|long|short|unsigned|size_t)\s+({SELECTOR})\b", re.I)
+LEXEME = re.compile(r'''//[^\n]*|/\*|(?:br|cr|r)(\#*)"(?s:.*?)"\1|"(?:[^"\\]|\\.)*"|'(?:[^'\\\n]|\\.)' ''', re.X)
+GROUP = {"(": ")", "[": "]", "{": "}"}
+
+
+def code(text):
+    start = 0
+    while match := LEXEME.search(text, start):
+        yield text[start:match.start()]
+        start = match.end()
+        token = match[0]
+        if token == "/*":
+            depth = 1
+            for mark in re.finditer(r"/\*|\*/", text[start:]):
+                depth += 1 if mark[0] == "/*" else -1
+                if not depth:
+                    start += mark.end()
+                    break
+            else:
+                raise ValueError("unclosed block comment")
+        if re.fullmatch(r'"[\w.-]+"', token):
+            yield token
+        else:
+            yield " "
+    yield text[start:]
+
+
+def group(text, start):
+    stack = [GROUP[text[start]]]
+    for match in re.compile(r"[(){}\[\]]").finditer(text, start + 1):
+        if match[0] in GROUP:
+            stack.append(GROUP[match[0]])
+        elif match[0] != stack.pop():
+            raise ValueError(f"unbalanced delimiters near {text[start:start + 48]!r}")
+        elif not stack:
+            return text[start + 1:match.start()], match.end()
+    raise ValueError(f"unclosed group near {text[start:start + 48]!r}")
+
+
+def functions(text):
+    for attr in re.finditer(r"#\s*\[", text):
+        attributes, end = group(text, attr.end() - 1)
+        if not EXPORT.search(re.sub(r'"[^"]*"', "", attributes)):
+            continue
+        naming = r"export_name|rename" if "ffi_export" in attributes else "export_name"
+        name = re.search(rf'\b(?:{naming})\s*=\s*"([^"]+)"', attributes)
+        if not name and re.search(rf"\b(?:{naming})\s*=", attributes):
+            raise ValueError("unsupported export name " + attributes)
+        item = re.compile(r"\b(fn|static|const(?!\s+(?:unsafe|extern|fn)\b)|struct|enum)\b\s+(?:r#)?(\$?\w+)").search(text, end)
+        if not item:
+            raise ValueError("missing exported item after " + attributes)
+        if item[1] != "fn":
+            continue
+        args = group(text, text.index("(", item.end()))[0]
+        yield name[1] if name else item[2], args
+
+
+def macros(text, generators):
+    start = 0
+    for match in re.finditer(r"\bmacro_rules\s*!\s*(\w+)\s*[{(\[]", text):
+        body, end = group(text, match.end() - 1)
+        if not EXPORT.search(body):
+            continue
+        yield text[start:match.start()]
+        start = end
+        for name, args in functions(body):
+            if not name.startswith("$"):
+                generators.setdefault(match[1], set()).add(("", name, args))
+                continue
+            captures = re.findall(r"(\w*)\s*" + re.escape(name) + r"\s*:\s*ident\b", body)
+            if not captures:
+                raise ValueError(f"unsupported export macro {match[1]}!")
+            for prefix in captures:
+                generators.setdefault(match[1], set()).add((prefix, "", args))
+    yield text[start:]
+
+
+def generated(text, calls, generators):
+    for call in calls.finditer(text):
+        body, _ = group(text, call.end() - 1)
+        found = False
+        for prefix, fixed, template in generators[call[1]]:
+            if fixed:
+                yield fixed, template
+                found = True
+                continue
+            if prefix:
+                names = re.finditer(r"\b" + prefix + r"\s+(?:r#)?(\w+)", body)
+            else:
+                if not re.fullmatch(r"[\w#,;\s]*", body):
+                    raise ValueError(f"unsupported export arguments to {call[1]}!")
+                names = re.finditer(r"(?:r#)?(\w+)", body)
+            for name in names:
+                signature = re.compile(r"\s*\(").match(body, name.end())
+                yield name[1], group(body, signature.end() - 1)[0] if signature else template
+                found = True
+        if not found and body.strip():
+            raise ValueError(f"unrecognised export invocation {call[1]}!")
+
+
+def sources(root):
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in ("target", ".git", ".build")]
+        for name in files:
+            if name.endswith(".rs"):
+                yield Path(folder) / name
+
+
+ABI = r'(?:unsafe\s+)?extern\s*(?:"[\w-]+"\s*)?'
+POINTER = ABI + r"fn\s*\("
+
+
+def rust(root, result):
+    generators, files, aliases = {}, {}, {}
+    for path in sorted(sources(root)):
+        raw = path.read_text(encoding="utf-8")
+        interesting = any(word in raw for word in ("extern", "no_mangle", "export_name", "ffi_export"))
+        if not interesting and "!" not in raw and "repr" not in raw:
+            continue
+        files[path] = raw
+        if not interesting:
+            continue
+        text = "".join(code(raw))
+        if "macro_rules" in text:
+            text = "".join(macros(text, generators))
+        files[path] = text
+        for name in re.findall(r"\btype\s+(\w+)\s*=\s*" + POINTER, text):
+            module = path.parent.name if path.stem == "mod" else path.stem
+            aliases.setdefault(name, set()).add(module)
+        for block in re.finditer(ABI + r"\{", text):
+            body, _ = group(text, block.end() - 1)
+            result["imports"].update(re.findall(r"\bfn\s+(\w+)\s*\(", body))
+    calls = re.compile(r"\b(" + "|".join(generators) + r")\s*!\s*[{(\[]") if generators else None
+    for path, text in files.items():
+        invocation = calls and calls.search(text)
+        if not (invocation or "extern" in text or "repr" in text or EXPORT.search(text)):
+            continue
+        text = "".join(code(text))
+        direct = list(functions(text))
+        if invocation:
+            direct.extend(generated(text, calls, generators))
+        types = [POINTER]
+        for name, modules in aliases.items():
+            if name not in text:
+                continue
+            for module in modules:
+                types.append(r"(?:\w+::)*" + re.escape(module) + "::" + name + r"\b")
+            if not re.search(r"\b(?:struct|enum|union)\s+" + name + r"\b", text):
+                types.append(name + r"\b(?!::)")
+        callback = re.compile(r"\b(\w+)\s*:\s*(?:Option\s*<\s*)?(?:" + "|".join(types) + ")")
+        structures = r"#\s*\[\s*repr\s*\(\s*C\b[^]]*\](?:\s*#\s*\[[^]]*\])*\s*(?:pub(?:\(\w+\))?\s+)?struct\s+(\w+)\s*\{"
+        for structure in re.finditer(structures, text):
+            body, _ = group(text, structure.end() - 1)
+            for field in callback.findall(body):
+                result["callbacks"].add(f"{structure[1]}.{field}")
+        for name, args in direct:
+            if name.startswith("$"):
+                raise ValueError(f"unresolved export {name} in {path}")
+            bucket = "test_exports" if "tests" in path.relative_to(root).parts else "exports"
+            result[bucket].add(name)
+            for param in callback.findall(args):
+                result["callbacks"].add(f"{name}.{param}")
+            for param in RUST_SELECTOR.findall(args):
+                result["selectors"].add(f"{name}.{param}")
+
+
+def headers(root, result):
+    for path in root.rglob("*"):
+        if path.suffix not in (".h", ".hpp", ".inc"):
+            continue
+        text = "".join(code(path.read_text(encoding="utf-8").replace("\\\n", "")))
+        text = re.sub(r"^\s*#.*", "", text, flags=re.M)
+        pointers = r"\(\s*\*\s*(?:(?:_Nonnull|_Nullable|const)\s+)*(\w+)\s*\)\s*\("
+        for field in re.findall(pointers, text):
+            result["header_callbacks"].add(f"{path.name}:{field}")
+        for match in re.finditer(r"(?:^|[;{}])\s*(?!typedef\b)(?:\w+[\s*]+)+(\w+)\s*\(", text):
+            name = match[1]
+            args, _ = group(text, match.end() - 1)
+            result["declarations"].add(name)
+            for param in C_SELECTOR.findall(args):
+                result["selectors"].add(f"{name}.{param}")
+
+
+def inventory(root):
+    result = {key: set() for key in ("exports", "test_exports", "declarations", "callbacks", "header_callbacks", "imports", "selectors")}
+    rust(root, result)
+    headers(root / "bridge/include", result)
+    if not result["exports"] or not result["declarations"]:
+        raise ValueError("empty bridge inventory")
+    return result
+
+
+def compare(current, baseline):
+    for key, names in current.items():
+        before = set(baseline[key])
+        added, removed = names - before, before - names
+        print(f"{key}: {len(before)} -> {len(names)} (+{len(added)} -{len(removed)})")
+        if key == "selectors" and added:
+            yield "new integer dispatch parameter: " + ", ".join(sorted(added))
+        elif len(added) > len(removed):
+            yield f"{key} grew: " + ", ".join(sorted(added))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check the Swift/Rust bridge budgets")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ci", action="store_true")
+    mode.add_argument("--update-baseline", action="store_true")
+    mode.add_argument("--list-remaining", action="store_true")
+    options = parser.parse_args()
+    current = inventory(ROOT / "rust")
+    remaining = current["exports"] - TARGET
+    if options.list_remaining:
+        for name in sorted(remaining):
+            print(name)
+        return
+    failures = list(compare(current, json.loads(BASELINE.read_text(encoding="utf-8"))))
+    print(f"host target: {len(current['exports'] & TARGET)} present, {len(remaining)} exports left to retire")
+    if failures:
+        sys.exit("\n".join(failures))
+    if options.update_baseline:
+        BASELINE.write_text(json.dumps(current, default=sorted, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, KeyError, ValueError) as error:
+        sys.exit(str(error))

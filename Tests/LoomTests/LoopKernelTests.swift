@@ -38,15 +38,4 @@ final class LoopKernelTests: XCTestCase {
         }
         XCTAssertEqual(rt.value(of: "ents")?.asList?[3], .record(["x": .int(3), "n": .list([.int(4)])]))
     }
-
-    func testLoopKeepsConditionallyAssignedLocals() throws {
-        let runtime = try testPage("""
-        state items = map(range(40), i => ["id": i, "pinned": i == 30, "title": "t"])
-        state out = []
-        on run(target) { var hit = -1; var name = nil; for m, i in items { if m.id == target { hit = i }; if m.pinned { name = m.title } }; out = [hit, name] }
-        VStack { Text("loops") }
-        """, trust: .app)
-        runtime.handle("run", [.int(20)])
-        XCTAssertEqual(runtime.value(of: "out")?.asList?.first, .int(20))
-    }
 }

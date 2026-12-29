@@ -1,5 +1,5 @@
 use crate::{LoomBridgeAnswer, find, keep};
-use loom_glass::wave::{DiscModel, WaveFields, WaveModel, WaveRandom, WaveSpec};
+use loom_glass::wave::{DiscModel, WaveFields, WaveModel, WaveSpec};
 use std::sync::Mutex;
 
 #[repr(C)]
@@ -75,17 +75,6 @@ fn with_model<T>(id: u64, work: impl FnOnce(&mut Model) -> T) -> Option<T> {
 
 pub fn copy(id: u64) -> LoomBridgeAnswer {
     with_model(id, |model| model.clone()).map_or(crate::REFUSED_ANSWER, store)
-}
-
-#[repr(C)]
-pub struct Draw {
-    pub state: WaveRandom,
-    pub value: f64,
-}
-
-pub fn next(mut state: WaveRandom) -> Draw {
-    let value = state.next_unit();
-    Draw { state, value }
 }
 
 pub fn bar(crests: usize, seed: Option<i64>) -> LoomBridgeAnswer {

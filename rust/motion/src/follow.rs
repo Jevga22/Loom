@@ -159,6 +159,23 @@ impl FollowedMove {
             .filter(|(_, v)| v.abs() >= 0.01)
     }
 }
+fn turn_segment(turn: f64, curves: &[[f64; 4]], i: usize) -> ([f64; 4], bool, usize) {
+    let line = [0., 0., 1., 1.];
+    let curve = curves.get(i).or_else(|| curves.last()).copied().unwrap_or(line);
+    let linear = curve == line;
+    let steps = if turn == 0. {
+        1
+    } else {
+        ((turn.abs() / (std::f64::consts::PI / 48.)).ceil() as usize).clamp(if linear { 2 } else { 8 }, 48)
+    };
+    (curve, linear, steps)
+}
+
+pub fn followed_turn_size(stops: &[f64], curves: &[[f64; 4]]) -> usize {
+    if stops.len() < 2 { return 0; }
+    stops.windows(2).enumerate().try_fold(1usize, |n, (i, v)| n.checked_add(turn_segment(v[1] - v[0], curves, i).2)).unwrap_or(0)
+}
+
 pub fn followed_turn<'a>(
     stops: &'a [f64],
     times: Option<&'a [f64]>,
@@ -175,17 +192,10 @@ pub fn followed_turn<'a>(
     let mut cached = None;
     let mut samples = [0.; 48];
     let segments = stops.windows(2).enumerate().flat_map(move |(i, v)| {
-        let line = [0., 0., 1., 1.];
-        let curve = curves.get(i).or_else(|| curves.last()).copied().unwrap_or(line);
-        let linear = curve == line;
         let turn = v[1] - v[0];
+        let (curve, linear, steps) = turn_segment(turn, curves, i);
         let start = key(i);
         let span = key(i + 1) - start;
-        let steps = if turn == 0. {
-            1
-        } else {
-            ((turn.abs() / (std::f64::consts::PI / 48.)).ceil() as usize).clamp(if linear { 2 } else { 8 }, 48)
-        };
         if !linear && cached != Some((curve, steps)) {
             for (j, sample) in samples.iter_mut().take(steps).enumerate() {
                 *sample = bezier(curve, (j + 1) as f64 / steps as f64);

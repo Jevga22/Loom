@@ -3,40 +3,6 @@ import Foundation
 @testable import LoomUI
 import XCTest
 
-final class SpritePlaybackTests: XCTestCase {
-    func testFieldsRecognizeKindsAndClampStrength() {
-        let kinds: [LoomSpriteFieldPlan.Kind] = [.vortex, .noise, .turbulence, .radialGravity, .drag, .gravity]
-        for kind in kinds {
-            let plan = LoomSpriteFieldPlan(.record(["field": .string(kind.rawValue)]))
-            XCTAssertEqual(plan?.kind, kind)
-            XCTAssertEqual(plan?.strength, 1)
-        }
-        XCTAssertNil(LoomSpriteFieldPlan(.record(["field": .string("unknown")])))
-        XCTAssertNil(LoomSpriteFieldPlan(.null))
-        XCTAssertEqual(LoomSpriteFieldPlan(.record(["field": .string("drag"), "strength": .int(-101)]))?.strength, -100)
-        XCTAssertEqual(LoomSpriteFieldPlan(.record(["field": .string("noise"), "strength": .int(101)]))?.strength, 100)
-    }
-
-    func testPlaybackResetsOnlyFiniteBurstsOnResume() {
-        let paused: Value = .record(["playing": .bool(false)])
-        let burst: Value = .record(["count": .double(0.5)])
-        var playback = LoomSpritePlayback()
-        playback.birthRate = 150
-
-        XCTAssertNil(playback.update(burst, particleCount: 30_000, archived: false))
-        XCTAssertEqual(playback.update(paused, particleCount: 30_000, archived: false), .init(reset: false, birthRate: 0))
-        XCTAssertNil(playback.update(paused, particleCount: 30_000, archived: false))
-        XCTAssertEqual(playback.update(burst, particleCount: 30_000, archived: false), .init(reset: true, birthRate: 150))
-
-        XCTAssertNotNil(playback.update(paused, particleCount: 30_000, archived: false))
-        XCTAssertEqual(playback.update(.null, particleCount: 30_000, archived: false), .init(reset: false, birthRate: 150))
-        XCTAssertNotNil(playback.update(paused, particleCount: 30_000, archived: true))
-        XCTAssertEqual(playback.update(.null, particleCount: 30_000, archived: true), .init(reset: true, birthRate: 150))
-        XCTAssertNotNil(playback.update(paused, particleCount: 0, archived: true))
-        XCTAssertEqual(playback.update(.null, particleCount: 0, archived: true), .init(reset: false, birthRate: 150))
-    }
-}
-
 final class SpriteHostTests: XCTestCase {
     private final class Emitter: SpriteEmitter {
         var particleBirthRate: CGFloat = 500
@@ -58,7 +24,6 @@ final class SpriteHostTests: XCTestCase {
         var field: LoomSpriteFieldPlan?
         var position = CGPoint.zero
         var loads: [String] = []
-        var draws = 0
         var removed = false
 
         init(frame: CGRect) { self.frame = frame }
@@ -75,19 +40,41 @@ final class SpriteHostTests: XCTestCase {
             removed = true
         }
 
-        func update(_ options: LoomRecord = [:], image: String = "", shade: CGFloat = 1) {
-            configure(SpriteParticles(.record(options), image: image, foreground: nil), isDark: false, limit: SpriteLimit(particles: 300),
-                      color: { _ in [shade] }, load: { name in
+        func update(_ options: LoomRecord = [:], image: String = "Fire.sks") {
+            configure(.record(options), image: image, limit: 300) { name in
                 loads.append(name)
                 return name == "Fire.sks" ? Emitter() : nil
-            }, draw: { _ in
-                draws += 1
-                return Emitter()
-            })
+            }
         }
     }
 
-    func testMoveResizeAndPlaybackPreserveTheSceneUntilThePaletteChanges() throws {
+    func testAnEmitterStandsUpsideDown() {
+        let host = Host(frame: CGRect(x: 0, y: 0, width: 200, height: 80))
+        host.update(["x": .double(0.25)])
+        XCTAssertEqual(host.position, CGPoint(x: 50, y: 40))
+        host.update(["y": .double(0.25)])
+        XCTAssertEqual(host.position, CGPoint(x: 100, y: 60))
+    }
+
+    func testFieldsRecognizeKindsAndClampStrength() {
+        let host = Host(frame: .zero)
+        let kinds: [LoomSpriteFieldPlan.Kind] = [.vortex, .noise, .turbulence, .radialGravity, .drag, .gravity]
+        for kind in kinds {
+            host.update(["field": .string(kind.rawValue)])
+            XCTAssertEqual(host.field?.kind, kind)
+            XCTAssertEqual(host.field?.strength, 1)
+        }
+        host.update(["field": .string("unknown")])
+        XCTAssertNil(host.field)
+        host.configure(.null, image: "Fire.sks", limit: 300) { _ in Emitter() }
+        XCTAssertNil(host.field)
+        host.update(["field": .string("drag"), "strength": .int(-101)])
+        XCTAssertEqual(host.field?.strength, -100)
+        host.update(["field": .string("noise"), "strength": .int(101)])
+        XCTAssertEqual(host.field?.strength, 100)
+    }
+
+    func testMoveResizeAndPlaybackPreserveTheSceneUntilAnOptionChanges() throws {
         let view = Host(frame: CGRect(x: 0, y: 0, width: 80, height: 80))
         var options: LoomRecord = ["field": .string("vortex"), "y": .double(0.25)]
         view.update(options)
@@ -102,17 +89,17 @@ final class SpriteHostTests: XCTestCase {
         view.update(options)
         XCTAssertEqual(view.position, CGPoint(x: 50, y: 60))
         XCTAssertEqual(first.particleBirthRate, 0)
-        view.update(options, shade: 0.5)
+        options["strength"] = .double(0.5)
+        view.update(options)
         let second = try XCTUnwrap(view.emitterNode)
         XCTAssertFalse(first === second)
         XCTAssertEqual(second.particleBirthRate, 0)
         options["playing"] = .bool(true)
-        view.update(options, shade: 0.5)
+        view.update(options)
         XCTAssertTrue(view.emitterNode === second)
         XCTAssertEqual(second.particleBirthRate, 150)
-        XCTAssertEqual(second.resets, 0)
-        XCTAssertEqual(view.draws, 2)
-        XCTAssertTrue(view.loads.isEmpty)
+        XCTAssertEqual(second.resets, 1)
+        XCTAssertEqual(view.loads, ["Fire.sks", "Fire.sks"])
     }
 
     func testArchivedBurstResumesOnceAndMissingFileClearsTheScene() throws {
@@ -120,7 +107,7 @@ final class SpriteHostTests: XCTestCase {
         view.update(["playing": .bool(false)], image: "Fire.sks")
         let burst = try XCTUnwrap(view.emitterNode)
         XCTAssertEqual(burst.particleBirthRate, 0)
-        view.update(image: "Fire.sks", shade: 0.5)
+        view.update(image: "Fire.sks")
         view.update(image: "Fire.sks")
         XCTAssertEqual(burst.resets, 1)
         XCTAssertEqual(burst.particleBirthRate, 150)
@@ -128,7 +115,8 @@ final class SpriteHostTests: XCTestCase {
         XCTAssertNil(view.emitterNode)
         XCTAssertNil(view.field)
         XCTAssertEqual(view.loads, ["Fire.sks", "missing.sks"])
-        XCTAssertEqual(view.draws, 0)
+        view.update(image: "dot")
+        XCTAssertEqual(view.loads.count, 2, "only a file is loaded")
     }
 
     func testPauseFollowsWindowVisibilityHiddenStateAndSize() {
@@ -167,7 +155,7 @@ final class SpriteHostTests: XCTestCase {
         XCTAssertEqual(views.count, 1)
         XCTAssertTrue(views.values.first === hosts[2])
         XCTAssertEqual(hosts[2].frame, rect)
-        XCTAssertEqual(hosts[2].draws, 1)
+        XCTAssertEqual(hosts[2].loads.count, 1)
         XCTAssertEqual(attached, 3)
         sync([:])
         XCTAssertTrue(views.isEmpty)

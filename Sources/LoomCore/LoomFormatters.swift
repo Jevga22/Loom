@@ -92,7 +92,6 @@ enum LoomFormatters {
 
     private static let lock = NSLock()
     private static var numberCache = BoundedCache<NumberKey, NumberFormatter>()
-    private static var integerTexts = BoundedCache<Locale, LocaleIntegerText?>()
     private static var durationTexts = BoundedCache<Locale, LocaleDurationText>()
     private static var fileSizeTexts = BoundedCache<Locale, LocaleFileSizeText>()
     private static var fixedDateCache = BoundedCache<FixedDateKey, DateFormatter>()
@@ -121,26 +120,6 @@ enum LoomFormatters {
         lock.lock()
         defer { lock.unlock() }
         return numberFormatter(locale: locale, currencyCode: currencyCode, maxFractionDigits: maxFractionDigits).string(from: number)
-    }
-
-    static func wholeNumber(_ value: Value) -> Int? {
-        switch value {
-        case let .int(integer):
-            return integer.magnitude <= LocaleIntegerText.largest ? integer : nil
-        case let .double(number):
-            guard number.magnitude <= Double(LocaleIntegerText.largest), number.rounded() == number,
-                  number != 0 || number.sign == .plus else { return nil }
-            return Int(number)
-        default: return nil
-        }
-    }
-
-    static func formatInteger(_ value: Int, locale: Locale) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return integerTexts.value(for: locale) {
-            LocaleIntegerText(numberFormatter(locale: locale, currencyCode: nil, maxFractionDigits: nil))
-        }?.text(value)
     }
 
     private static func numberFormatter(locale: Locale, currencyCode: String?, maxFractionDigits: Int?) -> NumberFormatter {
@@ -176,6 +155,9 @@ enum LoomFormatters {
         case .longDateTime: f.dateStyle = .long; f.timeStyle = .short
         case .mediumDateTime, .dateTimeSeconds: f.dateStyle = .medium; f.timeStyle = .medium
         }
+        #if !canImport(Darwin)
+        f.dateFormat = LoomLocaleFormatters.spaced(f.dateFormat)
+        #endif
     }
 
     static func formatDate(_ date: Date, locale: Locale, timeZone: TimeZone, fixed: FixedDate) -> String {
@@ -186,14 +168,9 @@ enum LoomFormatters {
         lock.lock()
         defer { lock.unlock() }
         let formatter = fixedDateCache.value(for: key) {
-            let f = DateFormatter()
-            f.locale = locale
-            if fixed.gregorian {
-                var calendar = Calendar(identifier: .gregorian)
-                calendar.timeZone = timeZone
-                f.calendar = calendar
-            }
-            f.timeZone = timeZone
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let f = LoomLocaleFormatters.formatter(locale, timeZone, fixed.gregorian ? calendar : nil)
             if let pattern = fixed.pattern { f.dateFormat = pattern } else { set(fixed.style, on: f) }
             return f
         }

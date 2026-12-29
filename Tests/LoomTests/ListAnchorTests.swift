@@ -8,9 +8,6 @@ final class ListAnchorTests: XCTestCase {
         for length in 0...7 {
             for pattern in 0..<(1 << (length * 2)) {
                 let values = (0..<length).map { choices[(pattern >> ($0 * 2)) & 3] }
-                let positions = values.map { $0.map { CGFloat($0) * 0.5 - 1 } }
-                let anchor = LoomListAnchor.stablePosition(count: length, at: { positions[$0] })
-                XCTAssertEqual(anchor, reference(values, precedes: <=), "\(values)")
                 XCTAssertEqual(LoomListAnchor.stable(values), reference(values, precedes: <), "\(values)")
             }
         }

@@ -32,7 +32,10 @@ final class HostTextShaper: LoomTextShaper {
     private var cuts: [Cut] = []
     private var metrics: [Metrics] = []
     private var indices: [Cut: Int] = [:]
-    let paragraphs = loom_paragraphs_open()
+    private let paragraphs = loom_paragraphs_open()
+    #if LOOM_CAPTURE
+    var onRetainedParagraph: ((String) -> Void)?
+    #endif
     private var converted: [LoomGlyphCluster] = []
     private var remembers = true
     let measuredTexts = LoomMeasuredTexts()
@@ -88,6 +91,9 @@ final class HostTextShaper: LoomTextShaper {
         let cut = cuts[style.face]
         let result = loom_paragraphs_shape(paragraphs, Self.plain(text), cut.face.family, Float(cut.face.size), Float(cut.face.weight),
                                            Self.flags(cut), Float(style.kern), LoomFontFeatures.tags(of: cut.face.features) ?? "", remembers)
+        #if LOOM_CAPTURE
+        if result.retained { onRetainedParagraph?(text) }
+        #endif
         if result.reused { return converted }
         converted = []
         guard result.count > 0 else { return [] }

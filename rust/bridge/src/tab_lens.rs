@@ -100,18 +100,6 @@ pub(crate) fn start(id: u64, event: Start, clock: Clock, known: &[f64]) -> Queue
 
 #[derive(Default)]
 #[repr(C)]
-pub(crate) struct Spring {
-    response: f64,
-    damping: f64,
-}
-
-pub(crate) fn spring(delta: f64, from: f64, to: f64) -> Spring {
-    let s = lens_motion::spring(delta, from, to);
-    Spring { response: s.response, damping: s.damping_fraction }
-}
-
-#[derive(Default)]
-#[repr(C)]
 pub(crate) struct Sample {
     plain: ControlRect,
     shown: ControlRect,
@@ -170,10 +158,6 @@ pub(crate) fn sample(
         }
         out
     })
-}
-
-pub(crate) fn apply(id: u64, input: ControlRect, time: f64) -> ControlRect {
-    with(id, |s| frame(s.flex().apply(rect(input), time)))
 }
 
 #[derive(Default)]

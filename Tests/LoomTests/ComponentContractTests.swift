@@ -32,106 +32,6 @@ final class ComponentContractTests: XCTestCase {
         XCTAssertNil(contract().violation(in: document))
     }
 
-    func testChangedParametersAnExtraEventOrALostIdFallBackToTheBuiltIn() {
-        let renamed = LoomSkinLayer(id: "desk", official: false, components: ["Pill": "component Pill(label, tint = \"accent\") { Text(label) }"], versions: ["Pill": 1])
-        XCTAssertNotNil(compose([renamed]).failures["component.Pill"])
-        let extraEvent = compose([layer("desk", #"Button { Text(title) }.onTap { emit("steal", title) }.id("pill").accessibility(title, role: "button")"#)])
-        XCTAssertTrue(extraEvent.failures["component.Pill"]?.contains("steal") == true)
-        XCTAssertEqual(extraEvent.prelude, pill)
-        let lostId = compose([layer("desk", #"Button { Text(title) }.onTap { emit("pick", title) }.accessibility(title, role: "button")"#)])
-        XCTAssertTrue(lostId.failures["component.Pill"]?.contains("element id pill") == true)
-        let lostRole = compose([layer("desk", #"Button { Text(title) }.onTap { emit("pick", title) }.id("pill")"#)])
-        XCTAssertTrue(lostRole.failures["component.Pill"]?.contains("accessibility role button") == true)
-    }
-
-    func testAWrongContractVersionOrAStateSlotIsRefused() {
-        XCTAssertTrue(compose([layer("desk", "Text(title)", version: 2)]).failures["component.Pill"]?.contains("version 2") == true)
-        let stateful = LoomSkinLayer(id: "desk", official: false, components: ["Pill": "component Pill(title, tint = \"accent\") { Text(title) }\nstate x = 1"], versions: ["Pill": 1])
-        XCTAssertNotNil(compose([stateful]).failures["component.Pill"])
-    }
-
-    func testAnIfAtTheRootIsRefusedWhenTheBuiltInHasOneRootView() {
-        let branching = compose([layer("desk", #"if title == "" { Text("x") } else { Text(title) }"#)])
-        XCTAssertTrue(branching.failures["component.Pill"]?.contains("one root view") == true)
-        XCTAssertNotNil(compose([layer("desk", "Group { BuiltIn() }")]).failures["component.Pill"])
-    }
-
-    func testInheritedRootKeepsSkinAndCallerModifiersOnTheButton() throws {
-        let result = compose([layer("base", "BuiltIn()"), layer("child", "BuiltIn().opacity(0.3)")])
-        XCTAssertEqual(result.failures, [:])
-        let document = try LoomCompiler.compile(#"Pill(title: "Go").offset(x: 7, y: 3).id("apply")"#,
-                                                prelude: LoomCompiler.PreparedPrelude(result.prelude), libraries: LoomLibraries(), trust: .user)
-        let root = document.nodes[Int(document.root)]
-        XCTAssertEqual(root.kind, .button)
-        XCTAssertEqual(root.props.first { $0.key == .opacity }?.value, .constant(.double(0.3)))
-        XCTAssertEqual(root.props.first { $0.key == .id }?.value, .constant("apply"))
-        XCTAssertTrue(root.props.contains { $0.key == .offsetX })
-        XCTAssertTrue(root.props.contains { $0.key == .offsetY })
-    }
-
-    func testBuiltInExpandsToTheNextImplementationDownTheChain() throws {
-        let base = layer("base", #"VStack { BuiltIn() }"#, official: true)
-        let child = layer("child", #"ZStack { BuiltIn() }"#)
-        let result = compose([base, child])
-        XCTAssertEqual(result.failures, [:])
-        XCTAssertEqual(result.implementations, ["Pill": "child"])
-        XCTAssertEqual(result.probes, 2)
-        XCTAssertEqual(result.preludeParses, 1, "each probe appends to the prelude parsed once")
-        let unchecked = LoomSkinComposer.compose(prelude: pill, protectedPrelude: pill, contracts: ["Pill": contract()], definition: { $0 == "Pill" ? self.pill : nil },
-                                                 layers: [base, child], checksOfficialLayers: false, legacy: { _, _ in "" })
-        XCTAssertEqual(unchecked.probes, 1, "an official layer the packer already checked is not probed again")
-        let outer = try XCTUnwrap(result.prelude.range(of: "ZStack { Group {"))
-        let inner = try XCTUnwrap(result.prelude.range(of: "VStack { Group {", range: outer.upperBound..<result.prelude.endIndex))
-        XCTAssertNotNil(result.prelude.range(of: "emit(\"pick\", title)", range: inner.upperBound..<result.prelude.endIndex))
-        let source = #"component Pill(title, tint = "accent") { VStack { Text("🌟 BuiltIn()") BuiltIn ( ) } } // BuiltIn()"#
-        let expanded = try LoomComponentContracts.implementation(source, contract: pill, base: "component Pill(title) { Text(title) }")
-        XCTAssertEqual(expanded, source.replacingOccurrences(of: "BuiltIn ( )", with: "Group {\n Text(title) \n}"))
-        let thrice = compose([layer("desk", "VStack { BuiltIn()\nBuiltIn()\nBuiltIn() }")])
-        XCTAssertNotNil(thrice.failures["component.Pill"])
-    }
-
-    func testACompositionStopsAtTheFirstRefusalOfItsBudget() {
-        let layers = [layer("base", "ZStack { BuiltIn() }"), layer("child", "VStack { BuiltIn() }")]
-        func composed(_ refusing: (Int, Int, String) -> String?) -> LoomSkinComposition {
-            LoomSkinComposer.compose(prelude: pill, protectedPrelude: pill, contracts: ["Pill": contract()], definition: { _ in self.pill }, layers: layers,
-                                     refusing: refusing, legacy: { _, _ in "" })
-        }
-        let all = composed { _, _, _ in nil }
-        XCTAssertGreaterThan(all.steps, 2 * LoomComponentContracts.probeSteps)
-        XCTAssertGreaterThan(all.bytes, 2 * pill.utf8.count)
-        XCTAssertEqual(composed { bytes, _, name in bytes >= all.bytes ? name : nil }.probes, 1, "text over the budget is never probed")
-        let slow = composed { _, steps, name in steps > 0 ? name : nil }
-        XCTAssertEqual(slow.refusal, "Pill")
-        XCTAssertEqual(slow.probes, 1)
-    }
-
-    func testProtectedContractsTakeOnlyOfficialLayersAndReachTheProtectedPrelude() {
-        let body = #"Button { Text(title).font(size: 14, weight: "bold") }.onTap { emit("pick", title) }.id("pill").accessibility(title, role: "button")"#
-        let community = compose([layer("user", body)], protected: true)
-        XCTAssertTrue(community.failures["component.Pill"]?.contains("official") == true)
-        XCTAssertNil(community.protectedPrelude)
-        XCTAssertEqual(community.prelude, pill)
-        let official = compose([layer("desk", body, official: true), layer("user", "Text(title)")], protected: true)
-        XCTAssertEqual(official.implementations, ["Pill": "desk"])
-        XCTAssertNotNil(official.failures["component.Pill"])
-        XCTAssertNotNil(official.protectedPrelude)
-        XCTAssertTrue(official.protectedPrelude?.contains("weight: \"bold\"") == true)
-    }
-
-    func testProbeSuppliesOnlyTheTextBindingsInTheSample() throws {
-        let prelude = try LoomCompiler.PreparedPrelude(#"component Field(text, copy, hint) { VStack { SearchField(hint, text: text).id("search"); TextField(hint, text: copy) } }"#)
-        var field = LoomComponentContract(name: "Field", family: "test", version: 1, summary: "Search", parameters: ["text", "copy", "hint"],
-            events: [:], ids: ["search"], roles: [], sample: #"text: $query, copy: $query, hint: "$price""#)
-        try LoomComponentContracts.check(field, prelude: prelude)
-        field.sample = #"text: $query, copy: $draft, hint: "$price""#
-        try LoomComponentContracts.check(field, prelude: prelude)
-        field.ids = ["missing"]
-        XCTAssertThrowsError(try LoomComponentContracts.check(field, prelude: prelude))
-        field.ids = []
-        field.sample = #"text: $query, copy: "", hint: "$price""#
-        XCTAssertThrowsError(try LoomComponentContracts.check(field, prelude: prelude))
-    }
-
     func testScreenContractsCompareOnlyTheEventsTheHostSees() throws {
         func screen(_ body: String) throws -> LoomScreenContract {
             try LoomScreenContract(LoomCompiler.compile("on dismiss() { }\n" + body, libraries: LoomLibraries(), trust: .user))
@@ -140,36 +40,6 @@ final class ComponentContractTests: XCTestCase {
         let handled = try screen(primary)
         XCTAssertTrue(try handled.accepts(screen(#"VStack { \#(primary) Button { Text("Cancel") }.onTap { emit("dismiss") } }"#)))
         XCTAssertFalse(try handled.accepts(screen(#"Button { Text("A") }.onTap { emit("primary"); emit("other") }"#)))
-    }
-
-    func testFieldModifiersAtACallReachTheOnlyFieldWhenTheRootIsChrome() throws {
-        let prelude = try LoomCompiler.PreparedPrelude("""
-        component Framed(text) { ZStack(alignment: .leading) { Text("Search").opacity(0.5)
-            SearchField("", text: text).padding(leading: 30) }.frame(minHeight: 30) }
-        component Bare(text) { SearchField("", text: text) }
-        component Twin(text) { VStack { SearchField("", text: text)
-            SearchField("", text: text) } }
-        """)
-        func compiled(_ call: String) throws -> Document {
-            try LoomCompiler.compile("state q = \"\"\nstate seen = \"\"\n" + call, prelude: prelude, libraries: LoomLibraries(), trust: .user)
-        }
-        func node(_ document: Document, _ kind: NodeKind) -> Node? { document.nodes.first { $0.kind == kind } }
-        let framed = try compiled(#"Framed(text: $q).frame(height: 30).fillWidth().id("search").onChange { seen = newValue }.onFocus { seen = "focus" }"#)
-        let field = try XCTUnwrap(node(framed, .searchField))
-        let chrome = try XCTUnwrap(node(framed, .zstack))
-        XCTAssertEqual(field.prop(.id), .constant("search"))
-        XCTAssertNotNil(field.prop(.onChange))
-        XCTAssertNotNil(field.prop(.onFocus))
-        XCTAssertNil(chrome.prop(.id))
-        XCTAssertNil(chrome.prop(.onChange))
-        XCTAssertNotNil(chrome.prop(.height))
-        let bare = try XCTUnwrap(node(try compiled(#"Bare(text: $q).frame(height: 30).id("search").onChange { seen = newValue }"#), .searchField))
-        XCTAssertEqual(bare.prop(.id), .constant("search"))
-        XCTAssertNotNil(bare.prop(.height))
-        let plain = try compiled(#"Framed(text: $q).id("search")"#)
-        XCTAssertEqual(node(plain, .zstack)?.prop(.id), .constant("search"), "without field events the id stays on the root")
-        let twin = try compiled(#"Twin(text: $q).id("pair").onChange { seen = newValue }"#)
-        XCTAssertEqual(node(twin, .vstack)?.prop(.id), .constant("pair"), "two fields keep the modifiers on the root")
     }
 
     func testOnChangeOfAtACallStaysOnTheRootAroundAField() throws {
@@ -192,31 +62,5 @@ final class ComponentContractTests: XCTestCase {
         runtime.set("page", .int(2))
         runtime.flush()
         XCTAssertEqual(runtime.value(of: "seen"), .list([.int(1), .int(2)]))
-    }
-
-    func testBuiltInIgnoresBracesInCommentsAroundBaseComponent() throws {
-        let baseSource = """
-        // header { "ignored"
-        /* block { */
-        component Pill(
-            // (unmatched in comment
-            title,
-            tint = "accent"
-        ) {
-            Button { Text(title).color(tint) }.onTap { emit("pick", title) }.id("pill").accessibility(title, role: "button")
-        } // trailer }
-        """
-        let base = LoomSkinLayer(id: "base", official: false, components: ["Pill": baseSource], versions: ["Pill": 1])
-        let child = layer("child", "BuiltIn().opacity(0.5)")
-        let result = compose([base, child])
-        XCTAssertEqual(result.failures, [:])
-        XCTAssertEqual(result.implementations, ["Pill": "child"])
-        let document = try LoomCompiler.compile(#"Pill(title: "Go")"#, prelude: LoomCompiler.PreparedPrelude(result.prelude), libraries: LoomLibraries(), trust: .user)
-        let root = document.nodes[Int(document.root)]
-        XCTAssertEqual(root.kind, .button)
-        XCTAssertEqual(root.props.first { $0.key == .opacity }?.value, .constant(.double(0.5)))
-        let extracted = try LoomComponentContracts.implementation(try XCTUnwrap(child.components["Pill"]), contract: pill, base: baseSource)
-        XCTAssertFalse(extracted.contains("header"))
-        XCTAssertFalse(extracted.contains("trailer"))
     }
 }

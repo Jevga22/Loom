@@ -70,11 +70,6 @@ void loom_paragraphs_project(const char *_Nonnull source, LoomParagraphLines lin
 static inline void loom_paragraphs_project_lines(const char *_Nonnull source, LoomParagraphLine *_Nonnull data, size_t length) {
     loom_paragraphs_project(source, (LoomParagraphLines){data, length});
 }
-#ifndef __ANDROID__
-bool loom_paragraphs_contains(const LoomParagraphs *_Nonnull cache, const char *_Nonnull text, bool previous);
-size_t loom_paragraphs_capacity(void);
-size_t loom_paragraphs_count(const LoomParagraphs *_Nonnull cache);
-#endif
 uint32_t loom_text_shape(const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, float kern);
 uint32_t loom_text_private_shape(const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, float kern);
 LoomTextCluster loom_text_cluster(uint32_t index);
@@ -189,6 +184,11 @@ void loom_path_trace(LoomVerbs verbs, LoomPoints points, LoomPathPlace place);
 static inline void loom_path_trace_part(const uint8_t *_Nonnull verbs, size_t verb, size_t verb_count, const float *_Nonnull points, size_t point, size_t point_count, LoomPathPlace place) {
     loom_path_trace((LoomVerbs){verbs + verb, verb_count}, (LoomPoints){points + point, point_count}, place);
 }
+typedef struct { const double *_Nonnull data; size_t length; } LoomPathDash;
+bool loom_path_cut(LoomVerbs verbs, LoomPoints points, LoomPathDash dash, size_t verb, size_t count, size_t point, double start, double end, double phase, double scale, LoomPathPlace place);
+static inline bool loom_path_trim(const uint8_t *_Nonnull verbs, size_t n, const float *_Nonnull points, size_t m, const double *_Nonnull dash, size_t d, size_t verb, size_t count, size_t point, double start, double end, double phase, double scale, LoomPathPlace place) {
+    return loom_path_cut((LoomVerbs){verbs, n}, (LoomPoints){points, m}, (LoomPathDash){dash, d}, verb, count, point, start, end, phase, scale, place);
+}
 void loom_path_dash(float length);
 void loom_path_miter(float limit);
 void loom_path_fill(uint32_t color, bool even_odd);
@@ -241,6 +241,9 @@ void loom_cursor(uint32_t kind);
 void loom_cursor_ask(uint32_t kind);
 void loom_cursor_hold(uint32_t kind);
 void loom_cursor_release(void);
+void loom_cursor_set(uint32_t kind);
+void loom_cursor_push(uint32_t kind);
+void loom_cursor_pop(void);
 void loom_cursor_visible(bool visible);
 typedef struct { float dx, dy; } LoomPointerMove;
 bool loom_pointer_lock(void);
@@ -576,7 +579,6 @@ LoomImageSamples *_Nullable loom_samples_open(void);
 void loom_samples_close(LoomImageSamples *_Nonnull cache);
 void loom_samples_begin(LoomImageSamples *_Nonnull cache);
 void loom_samples_discard(LoomImageSamples *_Nonnull cache, uint32_t id);
-size_t loom_samples_nearest_count(const LoomImageSamples *_Nonnull cache, uint32_t id);
 uint32_t loom_samples_get(LoomImageSamples *_Nonnull cache, uint32_t id, bool nearest, double width, double height, uint64_t ticket);
 typedef enum { LoomPicturePending = 0, LoomPictureAbsent = 1, LoomPictureFailed = 2 } LoomPictureMiss;
 typedef struct { uint32_t id; uint8_t miss; bool registered; double width, height; uint64_t ticket; bool is_template; bool has_tint; bool is_hosted; bool is_lent; uint32_t fallback_tint, fallback_end, leaving; double leaving_width, leaving_height, arrival; } LoomPageImage;
@@ -607,6 +609,9 @@ uint64_t loom_host_page_image_child(void);
 typedef uint8_t (*LoomImageRelation)(const char *_Nonnull oldName, const char *_Nonnull newName);
 void loom_host_page_image_relation(LoomImageRelation _Nullable relation);
 void loom_host_page_image_source(LoomPageImageSource _Nullable source);
+typedef void (*LoomPageModelSource)(const char *_Nonnull name, uint64_t ticket);
+void loom_host_page_model_source(LoomPageModelSource _Nullable source);
+bool loom_ca_scene_asset(uint64_t id, size_t width, size_t height, const uint8_t *_Nonnull data, size_t count);
 typedef struct { uint64_t version; uint32_t handle; } LoomRegisteredAsset;
 typedef LoomRegisteredAsset (*LoomPageImageVersion)(const char *_Nonnull name);
 void loom_host_page_image_versions(LoomPageImageVersion _Nullable source);
@@ -768,13 +773,35 @@ bool loom_host_asks(void);
 bool loom_host_watch_main_queue(void);
 bool loom_host_main_queue_waits(void);
 #endif
+typedef struct { uint8_t *_Nonnull data; size_t length; } LoomClipboardBuffer;
+typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomClipboardBytes;
+typedef struct { const uint32_t *_Nonnull data; size_t length; } LoomClipboardFormats;
+size_t loom_clipboard_limit(uint32_t format, const char *_Nullable name);
+bool loom_clipboard_synthesized(LoomClipboardFormats formats);
+bool loom_clipboard_fits(size_t size, LoomClipboardBytes header);
+size_t loom_clipboard_text_size(LoomClipboardBytes text);
+bool loom_clipboard_text(LoomClipboardBytes text, LoomClipboardBuffer bytes);
+static inline bool loom_clipboard_made(const uint32_t *_Nonnull formats, size_t count) {
+    return loom_clipboard_synthesized((LoomClipboardFormats){formats, count});
+}
+static inline bool loom_bitmap_fits(size_t size, const uint8_t *_Nonnull header, size_t length) {
+    return loom_clipboard_fits(size, (LoomClipboardBytes){header, length});
+}
+static inline size_t loom_text_size(const uint8_t *_Nonnull text, size_t length) {
+    return loom_clipboard_text_size((LoomClipboardBytes){text, length});
+}
+static inline bool loom_text_wire(const uint8_t *_Nonnull text, size_t length, uint8_t *_Nonnull bytes, size_t count) {
+    return count > 0 && loom_clipboard_text((LoomClipboardBytes){text, length}, (LoomClipboardBuffer){bytes, count});
+}
+size_t loom_clipboard_file_path(LoomClipboardBytes address, LoomClipboardBuffer path);
+static inline size_t loom_file_path(const uint8_t *_Nonnull address, size_t length, uint8_t *_Nonnull path, size_t count) {
+    return count > 0 ? loom_clipboard_file_path((LoomClipboardBytes){address, length}, (LoomClipboardBuffer){path, count}) : 0;
+}
 #ifdef _WIN32
 #include <stddef.h>
 void loom_host_run_main_queue(void);
 bool loom_host_watch_main_queue(void (*_Nonnull filled)(void));
 void loom_host_hold_main_queue(bool held);
-typedef struct { uint8_t *_Nonnull data; size_t length; } LoomClipboardBuffer;
-typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomClipboardBytes;
 typedef struct {
     int32_t left, top, right, bottom;
     int32_t work_left, work_top, work_right, work_bottom;
@@ -1044,6 +1071,7 @@ static inline bool loom_write_bytes(uint32_t format, const uint8_t *_Nonnull dat
 #if defined(__linux__) && !defined(__ANDROID__)
 bool loom_webkit_start(const char *_Nonnull path, uint64_t generation, void (*_Nonnull event)(uint64_t generation, uint32_t kind, uint32_t page, const char *_Nonnull text));
 bool loom_webkit_send(const char *_Nonnull command);
+uint32_t loom_webkit_stage(const char *_Nonnull name);
 void loom_webkit_open(uint32_t page);
 void loom_webkit_close(uint32_t page);
 bool loom_webkit_show(uint32_t page, uint32_t image);

@@ -1,24 +1,7 @@
 #![forbid(unsafe_code)]
 
-use crate::{LoomBridgeAnswer, find, keep};
+use crate::find;
 use loom_render::picture::PictureBitmap;
-
-pub(crate) fn quote(
-    width: usize,
-    height: usize,
-    points: [f64; 2],
-    radius: f64,
-    bar_width: f64,
-    header_height: f64,
-    fill: u32,
-    header: u32,
-    tint: u32,
-    secondary: u64,
-    tertiary: u64,
-) -> Option<Vec<u8>> {
-    quote_slice(width, height, points, radius, bar_width, header_height, fill, header, tint, secondary, tertiary,
-                [0., 0., points[0], points[1]])
-}
 
 pub(crate) fn quote_slice(
     width: usize,
@@ -143,132 +126,12 @@ pub(crate) fn vector(
     software::vector_pixels(surface, &vector, frame, rgba(current), tint, Trust::App).ok()
 }
 
-pub(crate) fn upload(
-    width: usize,
-    height: usize,
-    stride: usize,
-    data: Option<&[u8]>,
-) -> LoomBridgeAnswer {
-    keep(
-        |bitmap: &PictureBitmap| bitmap.bgra().len(),
-        || {
-            let data = data?;
-            let count = PictureBitmap::byte_count([width, height]).ok()?;
-            let row = width * 4;
-            if stride < row || height.checked_mul(stride)? != data.len() {
-                return None;
-            }
-            let mut pixels = Vec::with_capacity(count);
-            if stride == row {
-                pixels.extend_from_slice(data);
-            } else {
-                for line in data.chunks_exact(stride) {
-                    pixels.extend_from_slice(&line[..row]);
-                }
-            }
-            PictureBitmap::from_bgra(width, height, row, pixels).ok()
-        },
-    )
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct ClipBounds {
-    pub first_column: usize,
-    pub end_column: usize,
-    pub first_row: usize,
-    pub end_row: usize,
-    pub crisp: bool,
-}
-
-pub(crate) enum Destination<'a> {
-    Empty(usize, usize),
-    Clipped(u64, ClipBounds, Option<&'a [f32]>),
-}
-
-pub(crate) fn draw(
-    destination: Destination,
-    opaque: bool,
-    program: Option<&[f64]>,
-    handles: Option<&[u64]>,
-) -> LoomBridgeAnswer {
-    keep(
-        |bitmap: &PictureBitmap| bitmap.bgra().len(),
-        || {
-            let program = program?;
-            let handles = handles?;
-            with_images(handles, |images| match destination {
-                Destination::Empty(w, h) => {
-                    PictureBitmap::draw([w, h], opaque, program, images, None).ok()
-                }
-                Destination::Clipped(id, bounds, mask) => {
-                    let bitmap = find::<PictureBitmap>(id)?;
-                    let [w, h] = bitmap.size();
-                    if bounds.end_column > w
-                        || bounds.first_column > bounds.end_column
-                        || bounds.end_row > h
-                        || bounds.first_row > bounds.end_row
-                        || mask.is_some_and(|m| m.len() != w * h)
-                    {
-                        return None;
-                    }
-                    let clip = loom_render::picture::PictureClip {
-                        columns: bounds.first_column..bounds.end_column,
-                        rows: bounds.first_row..bounds.end_row,
-                        is_crisp: bounds.crisp,
-                        mask,
-                    };
-                    bitmap.painted(opaque, program, images, &clip).ok()
-                }
-            })?
-        },
-    )
-}
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Rows {
     pub width: usize,
     pub height: usize,
     pub stride: usize,
-}
-
-impl Rows {
-    pub(crate) fn holds(self, length: usize) -> bool {
-        PictureBitmap::byte_count([self.width, self.height]).is_ok()
-            && self.stride >= self.width * 4
-            && self.height.checked_mul(self.stride) == Some(length)
-    }
-
-    pub(crate) fn draw(
-        self,
-        opaque: bool,
-        program: &[f64],
-        images: &[loom_render::picture::PictureImage<'_>],
-        output: &mut [u8],
-    ) -> bool {
-        PictureBitmap::draw_into(
-            [self.width, self.height],
-            self.stride,
-            opaque,
-            program,
-            images,
-            output,
-        )
-        .is_ok()
-    }
-}
-
-pub(crate) fn with_images<T>(
-    ids: &[u64],
-    work: impl FnOnce(&[loom_render::picture::PictureImage<'_>]) -> T,
-) -> Option<T> {
-    let owners = ids
-        .iter()
-        .map(|&id| find::<PictureBitmap>(id))
-        .collect::<Option<Vec<_>>>()?;
-    let images: Vec<_> = owners.iter().map(|image| image.image()).collect();
-    Some(work(&images))
 }
 
 pub fn with_decoded_picture<T>(id: u64, read: impl FnOnce(&PictureBitmap) -> T) -> Option<T> {
@@ -284,9 +147,9 @@ mod tests {
     fn quote_background_header_and_stripes_keep_top_left_coordinates_at_both_scales() {
         for scale in [1, 2] {
             let w = 64 * scale;
-            let data = super::quote(
+            let data = super::quote_slice(
                 w, 60 * scale, [64., 60.], 3., 3., 22., 0x00ff0040, 0xff000080, 0x0000ffff,
-                0xff0000ff, u64::MAX,
+                0xff0000ff, u64::MAX, [0., 0., 64., 60.],
             ).unwrap();
             let at = |x: usize, y: usize| &data[(y * w + x) * scale * 4..][..4];
             assert_eq!(at(1, 20), [255, 0, 0, 255]);
@@ -339,8 +202,9 @@ mod tests {
 
     #[test]
     fn quote_rejects_invalid_dimensions_and_handles_monochrome_ink() {
-        let bar = |w, h, points| super::quote(
+        let bar = |w, h, points: [f64; 2]| super::quote_slice(
             w, h, points, 3., 3., 0., 0, 0, 0x0000ffff, 0x0000ff33, 0x00ff00ff,
+            [0., 0., points[0], points[1]],
         );
         assert!(bar(8193, 4, [3., 60.]).is_none());
         assert!(bar(3, 60, [3., f64::NAN]).is_none());
@@ -515,7 +379,7 @@ mod tests {
     #[test]
     fn shared_upload_pins_the_bitmap_for_the_duration_of_the_read() {
         let pixels = [3, 4, 5, 255];
-        let handle = upload(1, 1, 4, Some(&pixels)).id;
+        let handle = crate::keep(|bitmap: &PictureBitmap| bitmap.bgra().len(), || PictureBitmap::from_bgra(1, 1, 4, pixels.to_vec()).ok()).id;
         let read = with_decoded_picture(handle, |bitmap| {
             assert!(crate::free(handle));
             assert_eq!(bitmap.bgra(), pixels);

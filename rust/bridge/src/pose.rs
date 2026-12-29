@@ -1,3 +1,6 @@
+pub(crate) mod mesh;
+pub(crate) mod playback;
+pub(crate) mod project;
 use crate::terrain_particles::rig::{LoomRigMatrix, LoomRigPose, LoomRigVector};
 use crate::{LoomBridgeAnswer, find, keep, with};
 use loom_model_poses::{Bones, BoundPart, Bounds, Clip, Mode, Reaches, Scratch};
@@ -13,13 +16,6 @@ pub struct LoomJointTrack {
     joint: u32,
     keys: u32,
     channels: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct LoomJointKey {
-    time: f32,
-    pose: LoomRigPose,
 }
 
 #[repr(C)]
@@ -100,22 +96,6 @@ pub fn clip(tracks: &[LoomJointTrack], values: &[[u8; 4]]) -> LoomBridgeAnswer {
             )
         },
     )
-}
-
-pub fn keys(id: u64, joint: u32, out: &mut [LoomJointKey]) -> bool {
-    let (Some(clip), Ok(joint)) = (find::<Clip>(id), u16::try_from(joint)) else {
-        return false;
-    };
-    let mut i = 0;
-    clip.track(joint, |time, pose| {
-        if let Some(key) = out.get_mut(i) {
-            *key = LoomJointKey {
-                time,
-                pose: pose.into(),
-            };
-        }
-        i += 1;
-    }) && i == out.len()
 }
 
 fn joint(index: i32) -> Option<Option<usize>> {

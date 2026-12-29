@@ -17,6 +17,11 @@ final class PluginTests: Loom2DTestCase {
         for _ in 0..<Int(seconds * 60) { p.tick(1 / 60.0) }
     }
 
+    func stats(_ v: LoomView) throws -> (worlds: Int, bodies: Int, steps: UInt64, updates: UInt64, held: Bool, running: Bool) {
+        var r = try XCTUnwrap(v.runtime.handle?.observe([.string("physicsStats")]))
+        return try (XCTUnwrap(r.count()), XCTUnwrap(r.count()), XCTUnwrap(r.integer(8)), XCTUnwrap(r.integer(8)), XCTUnwrap(r.byte()) == 1, XCTUnwrap(r.byte()) == 1)
+    }
+
     func testRustPageOwnsBodiesAndBurst() throws {
         let previous = LoomRustPage.isOn, old = getenv("TG_RUST_UI").map { String(cString: $0) }
         setenv("TG_RUST_UI", "1", 1); LoomRustPage.isOn = true
@@ -32,41 +37,34 @@ final class PluginTests: Loom2DTestCase {
         XCTAssertTrue(p.usesPageScene)
         XCTAssertTrue(v.rustDeferredLayout)
         p.perform("p2d.burst", [.double(100), .double(100), .double(20)])
-        XCTAssertNil(p.particleRenderer)
-        XCTAssertTrue(p.bodies.isEmpty)
+        XCTAssertEqual(p.usage.particles, 20)
+        XCTAssertFalse(Mirror(reflecting: p).children.contains { $0.label == "bodies" })
     }
 
-    func testConfettiBurstLandsFadesAndReleasesItsLayer() throws {
-        for forceLayers in [false, true] {
-            Loom2D.forceLayerParticles = forceLayers
-            defer { Loom2D.forceLayerParticles = false }
-            let v = try view("""
-            import p2d
-            state n = 0
-            on settle() { n += 1 }
-            Physics {
-                VStack { Text("Settings"); Button("Go") { p2d.burst(200, 300, 120) } }
-            }.frame(width: 400, height: 600)
-            """, trust: .untrusted)
-            let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-            p.perform("p2d.burst", [.double(200), .double(300), .double(5000)])
-            XCTAssertEqual(p.stats.particles, 300, "untrusted documents get at most 300 pieces")
-            let layer = try XCTUnwrap(p.particleRenderer?.layer)
-            XCTAssertNotNil(layer.superlayer)
-            XCTAssertTrue(p.stats.running)
-            run(p, seconds: 0.5)
-            let ys = (0..<p.particles!.count).map { p.particles!.py[$0] }
-            XCTAssertLessThan(ys.min() ?? 0, 300, "pieces fly up first")
-            if forceLayers { XCTAssertEqual(layer.sublayers?.count, P2LayerParticleRenderer.maxLayers) }
-            run(p, seconds: 5)
-            XCTAssertEqual(p.stats.particles, 0)
-            XCTAssertNil(layer.superlayer, "the particle layer is released once every piece has faded")
-            XCTAssertFalse(p.stats.running)
-            p.perform("p2d.confetti", [])
-            XCTAssertEqual(p.stats.particles, 150)
-            p.perform("p2d.burst", [.double(.nan), .double(1)])
-            XCTAssertEqual(p.stats.particles, 150, "non-finite input is ignored")
-        }
+    func testPageAppliesAnImpulseOnceWithAFixedTickHandler() throws {
+        let v = try view("""
+        import p2d
+        state ticks = 0
+        on fixedTick(dt) { ticks += 1 }
+        on launch() { p2d.push("ball", 100, 0) }
+        on inspect() { let ball = p2d.body("ball") }
+        Physics(gravity: [0, 0]) {
+            Rect().frame(width: 20, height: 20).body(.dynamic, drag: true).id("ball")
+        }.frame(width: 200, height: 200)
+        """)
+        let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
+        XCTAssertTrue(p.usesPageScene)
+        XCTAssertTrue(v.handle("launch"))
+        v.updateNow()
+        guard case let .record(body) = p.query("p2d.body", [.string("ball")]) else { return XCTFail("missing ball") }
+        XCTAssertEqual(try XCTUnwrap(body["vx"]?.asDouble), 100, accuracy: 0.01)
+        let ball = try XCTUnwrap(v.element(id: "ball"))
+        let before = try XCTUnwrap(p.transform(for: ball))
+        for _ in 0..<6 { p.tick(1 / 60) }
+        let after = try XCTUnwrap(p.hitTransform(for: ball))
+        XCTAssertGreaterThan(after.m41, before.m41 + 5)
+        XCTAssertGreaterThan(v.runtime.value(of: "ticks")?.asInt ?? 0, 0)
+        XCTAssertFalse(Mirror(reflecting: p).children.contains { $0.label == "bodies" })
     }
 
     func testResetRebuildsEveryPhysicsContainer() throws {
@@ -77,39 +75,12 @@ final class PluginTests: Loom2DTestCase {
         }
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        let other = try XCTUnwrap(p.secondaries.first)
-        XCTAssertEqual(other.bodies.count, 1)
+        XCTAssertEqual(try stats(v).worlds, 2)
+        XCTAssertNotNil(p.query("p2d.body", [.string("second")]).asRecord)
         p.perform("p2d.reset", [])
-        XCTAssertNotNil(p.body(named: "first"))
-        XCTAssertNotNil(other.body(named: "second"))
-    }
-
-    func testLayerParticlesUpdateColorWhenAHiddenSlotIsReused() throws {
-        let particles = P2Particles(limit: 4)
-        let renderer = P2LayerParticleRenderer()
-        let size = CGSize(width: 100, height: 100)
-        func spawn(_ count: Int, _ rgb: UInt32) {
-            particles.spawn(count, colors: [rgb], random: { 0.1 }) { _ in (50, 50, 0, 0) }
-            renderer.draw(particles, size: size, scale: 1)
-        }
-
-        spawn(2, 0xFF0000)
-        let layers = try XCTUnwrap(renderer.layer.sublayers)
-        XCTAssertEqual(layers[0].backgroundColor?.components, [1, 0, 0, 1])
-        XCTAssertEqual(layers[1].backgroundColor?.components, [1, 0, 0, 1])
-        particles.clear()
-        renderer.draw(particles, size: size, scale: 1)
-        XCTAssertTrue(layers[0].isHidden)
-
-        spawn(1, 0x0000FF)
-        XCTAssertFalse(layers[0].isHidden)
-        XCTAssertTrue(layers[1].isHidden)
-        XCTAssertEqual(layers[0].backgroundColor?.components, [0, 0, 1, 1])
-        particles.step(2.1, gravity: .zero, floor: nil)
-        renderer.draw(particles, size: size, scale: 1)
-        let fading = try XCTUnwrap(layers[0].backgroundColor)
-        XCTAssertLessThan(fading.alpha, 1)
-        XCTAssertGreaterThan(fading.alpha, 0)
+        XCTAssertEqual(try stats(v).worlds, 2)
+        XCTAssertNotNil(p.query("p2d.body", [.string("first")]).asRecord)
+        XCTAssertNotNil(p.query("p2d.body", [.string("second")]).asRecord)
     }
 
     func testDocumentsWithoutPhysicsGetNoPlugin() throws {
@@ -129,22 +100,23 @@ final class PluginTests: Loom2DTestCase {
         }.frame(width: 400, height: 600)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertEqual(p.bodies.count, 2)
+        XCTAssertEqual(try stats(v).bodies - 1, 2)
         let box = try XCTUnwrap(v.element(withId: "box"))
         let frameBefore = box.frame
-        let layer = try XCTUnwrap(box.renderObject as? CALayer)
         run(p, seconds: 4)
         XCTAssertEqual(box.frame, frameBefore, "physics never changes layout")
-        XCTAssertGreaterThan(layer.transform.m42, 400, "the box fell to the floor by transform")
-        XCTAssertLessThan(layer.transform.m42, 600 - 20 - 20 + 1)
-        XCTAssertFalse(p.stats.running, "the world went to sleep and the frame link stopped")
+        let pose = try XCTUnwrap(p.transform(for: box))
+        XCTAssertGreaterThan(pose.m42, 400, "the box fell to the floor by transform")
+        XCTAssertLessThan(pose.m42, 600 - 20 - 20 + 1)
+        XCTAssertFalse(try stats(v).running, "the world went to sleep and the frame link stopped")
         XCTAssertGreaterThanOrEqual(v.runtime.value(of: "hits")?.asInt ?? 0, 1)
         XCTAssertEqual(v.runtime.value(of: "rests")?.asInt, 1)
-        let frames = p.stats.frames
+        let frames = try stats(v)
         v.updateNow()
-        XCTAssertEqual(p.stats.frames, frames, "an update of a sleeping world does no physics work")
+        XCTAssertEqual(try stats(v).updates, frames.updates)
+        XCTAssertEqual(try stats(v).steps, frames.steps, "an update of a sleeping world does no physics work")
         v.handle("ignored")
-        XCTAssertEqual(layer.transform.m42, try XCTUnwrap(box.renderObject as? CALayer).transform.m42, "a re-render keeps the physics transform")
+        XCTAssertEqual(pose.m42, try XCTUnwrap(p.transform(for: box)).m42, "a re-render keeps the physics transform")
     }
 
     func testListRowsSpawnAndDestroyBodies() throws {
@@ -152,16 +124,15 @@ final class PluginTests: Loom2DTestCase {
         state balls = []
         Physics { for b in balls key b { Circle().frame(width: 10, height: 10).offset(x: b * 12, y: 0).body(.dynamic).id("b\\(b)") } }.frame(width: 400, height: 600)
         """)
-        let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertEqual(p.bodies.count, 0)
+        XCTAssertEqual(try stats(v).bodies - 1, 0)
         v.runtime.set("balls", .list((0..<20).map { .int($0) }))
         v.updateNow()
-        XCTAssertEqual(p.bodies.count, 20)
-        XCTAssertTrue(p.stats.running)
+        XCTAssertEqual(try stats(v).bodies - 1, 20)
+        XCTAssertTrue(try stats(v).running)
         v.runtime.set("balls", .list((0..<5).map { .int($0) }))
         v.updateNow()
-        XCTAssertEqual(p.bodies.count, 5)
-        XCTAssertEqual(p.world.bodyCount, 5 + 1, "removed rows destroy their bodies (plus the bounds)")
+        XCTAssertEqual(try stats(v).bodies - 1, 5)
+        XCTAssertEqual(try stats(v).bodies, 5 + 1, "removed rows destroy their bodies (plus the bounds)")
     }
 
     func testUntrustedDocumentsAreCapped() throws {
@@ -169,8 +140,7 @@ final class PluginTests: Loom2DTestCase {
         state n = range(400)
         Physics { for i in n key i { Rect().frame(width: 4, height: 4).offset(x: (i % 80) * 5, y: (i / 80) * 5).body(.dynamic) } }.frame(width: 400, height: 600)
         """, trust: .untrusted)
-        let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertEqual(p.bodies.count, Loom2D.maxBodies[.untrusted])
+        XCTAssertEqual(try stats(v).bodies - 1, 200)
     }
 
     func testActionsMoveBodies() throws {
@@ -183,14 +153,14 @@ final class PluginTests: Loom2DTestCase {
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
         run(p, seconds: 1)
-        XCTAssertFalse(p.stats.running)
+        XCTAssertFalse(try stats(v).running)
         p.perform("p2d.push", [.string("a"), .int(300), .int(0)])
-        XCTAssertTrue(p.stats.running, "an action wakes the world")
+        XCTAssertTrue(try stats(v).running, "an action wakes the world")
         run(p, seconds: 0.5)
-        let layer = try XCTUnwrap(v.element(withId: "a")?.renderObject as? CALayer)
-        XCTAssertGreaterThan(layer.transform.m41, 100)
+        let a = try XCTUnwrap(v.element(withId: "a"))
+        XCTAssertGreaterThan(try XCTUnwrap(p.hitTransform(for: a)).m41, 100)
         p.perform("p2d.reset", [])
-        XCTAssertEqual(p.bodies.count, 1)
+        XCTAssertEqual(try stats(v).bodies - 1, 1)
         p.perform("p2d.push", [.string("missing"), .int(1), .int(1)])
         p.perform("p2d.velocity", [.string("a")])
         p.perform("p2d.gravity", [.string("x"), .null])
@@ -216,50 +186,8 @@ final class PluginTests: Loom2DTestCase {
             guard let v = try? view(src) else { continue }
             guard let p = v.plugin(LoomPhysicsPlugin.self) else { continue }
             run(p, seconds: 0.5)
-            for b in p.bodies {
-                let t = p.world.transform(b.id)
-                XCTAssertTrue(t.p.x.isFinite && t.p.y.isFinite)
-            }
+            p.checkPositions(8)
         }
-    }
-
-    func testWatchdogPausesAWorldOverItsFrameBudget() throws {
-        let v = try view("Physics { Rect().frame(width: 10, height: 10).body(.dynamic) }.frame(width: 300, height: 300)", trust: .untrusted)
-        let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertTrue(p.stats.running)
-        for _ in 0..<(LoomPhysicsPlugin.slowFramesToPause - 1) { XCTAssertFalse(p.overBudget(10, trust: .untrusted)) }
-        XCTAssertFalse(p.overBudget(1, trust: .untrusted), "a fast frame resets the count")
-        for _ in 0..<(LoomPhysicsPlugin.slowFramesToPause - 1) { XCTAssertFalse(p.overBudget(10, trust: .untrusted)) }
-        XCTAssertTrue(p.overBudget(10, trust: .untrusted))
-        XCTAssertTrue(p.stats.paused)
-        XCTAssertFalse(p.stats.running)
-        p.perform("p2d.wake", [])
-        XCTAssertFalse(p.stats.running, "a paused world stays paused")
-    }
-
-    func testWaitingForAParticleDrawableDoesNotCountTowardsTheWatchdog() throws {
-        var now: UInt64 = 1_000_000_000
-        final class SlowRenderer: P2ParticleRenderer {
-            let layer = CALayer()
-            var drawableWaitMs: Double = 0
-            let advance: (UInt64) -> Void
-            init(advance: @escaping (UInt64) -> Void) { self.advance = advance }
-            func draw(_ particles: P2Particles, size: CGSize, scale: CGFloat) {
-                advance(6_000_000)
-                drawableWaitMs = 6
-            }
-        }
-        let v = try view("import p2d\nPhysics { Rect().frame(width: 10, height: 10).body(.dynamic) }.frame(width: 300, height: 300)", trust: .untrusted)
-        let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        p.uptimeNanoseconds = { now }
-        let slow = SlowRenderer { now &+= $0 }
-        p.particleRenderer = slow
-        p.perform("p2d.burst", [.int(150), .int(150), .int(40)])
-        XCTAssertTrue(p.particleRenderer === slow)
-        for _ in 0..<(LoomPhysicsPlugin.slowFramesToPause + 5) { p.tick(1 / 60.0) }
-        XCTAssertGreaterThan(p.stats.drawableWaitMs, 5)
-        XCTAssertLessThan(p.stats.lastFrameMs, 4)
-        XCTAssertFalse(p.stats.paused)
     }
 
     func testRenderedFrameFollowsBodiesAndTheirDescendants() throws {
@@ -276,9 +204,9 @@ final class PluginTests: Loom2DTestCase {
         let rendered = v.renderedFrame(box)
         XCTAssertEqual(rendered.maxY, 500, accuracy: 2, "the box rests on the floor")
         XCTAssertEqual(rendered.width, 80, accuracy: 0.5)
-        XCTAssertLessThan(v.absoluteFrame(box).maxY, 100, "the layout frame stays where the body started")
+        XCTAssertLessThan(try v.unposed("box").maxY, 100, "the layout frame stays where the body started")
         let l = v.renderedFrame(label)
-        XCTAssertEqual(l.minY - rendered.minY, v.absoluteFrame(label).minY - v.absoluteFrame(box).minY, accuracy: 0.5)
+        XCTAssertEqual(l.minY - rendered.minY, try v.unposed("label").minY - v.unposed("box").minY, accuracy: 0.5)
     }
 
     func testRemovingABodyWhileAnotherShrinksToZero() throws {
@@ -293,19 +221,19 @@ final class PluginTests: Loom2DTestCase {
         }.frame(width: 300, height: 200)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertEqual(p.bodies.count, 2)
-        let first = try XCTUnwrap(v.element(withId: "first"))
+        XCTAssertEqual(try stats(v).bodies - 1, 2)
+        XCTAssertNotNil(v.element(withId: "first"))
         v.runtime.set("show", .bool(false))
         v.runtime.set("width", .int(0))
         v.updateNow()
         XCTAssertNil(v.element(withId: "first"))
-        XCTAssertEqual(p.bodies.count, 0)
-        XCTAssertEqual(p.world.bodyCount, 1)
+        XCTAssertEqual(try stats(v).bodies - 1, 0)
+        XCTAssertEqual(try stats(v).bodies, 1)
         v.runtime.set("width", .int(24))
         v.updateNow()
-        XCTAssertNil(p.index[ObjectIdentifier(first)])
-        XCTAssertEqual(p.bodies.count, 1)
-        XCTAssertNotNil(p.body(named: "second"))
+        XCTAssertEqual(p.query("p2d.body", [.string("first")]), .null)
+        XCTAssertEqual(try stats(v).bodies - 1, 1)
+        XCTAssertNotNil(p.query("p2d.body", [.string("second")]).asRecord)
     }
 
     func testRefusedReplacementDoesNotKeepARemovedBodyAtTheLimit() throws {
@@ -318,13 +246,13 @@ final class PluginTests: Loom2DTestCase {
         }.frame(width: 300, height: 200)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        let first = try XCTUnwrap(v.element(withId: "item1"))
+        XCTAssertNotNil(p.query("p2d.body", [.string("item1")]).asRecord)
         v.runtime.set("items", .list([.int(2)]))
         v.updateNow()
-        guard p.index[ObjectIdentifier(first)] == nil else { return XCTFail("Removed body still occupies the only slot") }
-        v.updateNow()
-        XCTAssertEqual(p.bodies.count, 1)
-        XCTAssertNotNil(p.body(named: "item2"))
+        guard p.query("p2d.body", [.string("item1")]) == .null else { return XCTFail("Removed body still occupies the only slot") }
+        p.tick(1 / 60)
+        XCTAssertEqual(try stats(v).bodies - 1, 1)
+        XCTAssertNotNil(p.query("p2d.body", [.string("item2")]).asRecord)
     }
 
     func testResetShowsABrokenBodyAgain() throws {
@@ -334,13 +262,16 @@ final class PluginTests: Loom2DTestCase {
         }.frame(width: 300, height: 300)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        let layer = try XCTUnwrap(v.element(withId: "fragile")?.renderObject as? CALayer)
+        let layer = try XCTUnwrap(v.rustPage?.layers(id: "fragile").first)
         run(p, seconds: 2)
-        XCTAssertNil(p.body(named: "fragile"))
-        XCTAssertEqual(layer.opacity, 0)
+        XCTAssertNil(p.query("p2d.body", [.string("fragile")]).asRecord)
+        XCTAssertNil(layer.superlayer)
+        XCTAssertTrue(try XCTUnwrap(v.rustPage).layers(id: "fragile").isEmpty)
         p.perform("p2d.reset", [])
-        XCTAssertNotNil(p.body(named: "fragile"))
-        XCTAssertEqual(layer.opacity, 1)
+        XCTAssertNotNil(p.query("p2d.body", [.string("fragile")]).asRecord)
+        let restored = try XCTUnwrap(v.rustPage?.layers(id: "fragile").first)
+        XCTAssertNotNil(restored.superlayer)
+        XCTAssertEqual(restored.opacity, 1)
     }
 
     func testUnchangedBodiesStillFollowOffsetsAndJointEdits() throws {
@@ -354,24 +285,24 @@ final class PluginTests: Loom2DTestCase {
         }.frame(width: 400, height: 300)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        let pad = p.bodies[try XCTUnwrap(p.body(named: "pad"))].id
-        let wheel = p.bodies[try XCTUnwrap(p.body(named: "wheel"))].id
-        let lift = p.bodies[try XCTUnwrap(p.body(named: "lift"))].id
-        let start = p.world.position(pad)
-        let liftStart = p.world.position(lift)
-        p.world.setLinearVelocity(wheel, SIMD2<Float>(1, 2))
+        let pad = try XCTUnwrap(v.element(withId: "pad"))
+        let wheel = try XCTUnwrap(v.element(withId: "wheel"))
+        let start = p.sample("pad", "x")
+        let liftStart = p.sample("lift", "x")
+        p.perform("p2d.velocity", [.string("wheel"), .int(100), .int(200)])
         v.runtime.set("x", .int(100))
         v.runtime.set("speed", .int(90))
         v.updateNow()
         v.updateNow()
-        XCTAssertEqual(p.bodies[try XCTUnwrap(p.body(named: "pad"))].id, pad)
-        XCTAssertEqual(p.bodies[try XCTUnwrap(p.body(named: "wheel"))].id, wheel)
-        XCTAssertEqual(p.world.position(pad).x, start.x + 80 / p.config.scale, accuracy: 0.0001)
-        XCTAssertEqual(p.world.position(lift).x, liftStart.x + 80 / p.config.scale, accuracy: 0.0001)
-        XCTAssertEqual(p.world.linearVelocity(wheel), SIMD2<Float>(1, 2))
-        XCTAssertEqual(p.world.jointCount, 1)
+        XCTAssertTrue(v.element(withId: "pad") === pad)
+        XCTAssertTrue(v.element(withId: "wheel") === wheel)
+        XCTAssertEqual(p.sample("pad", "x"), start + 80, accuracy: 0.0001)
+        XCTAssertEqual(p.sample("lift", "x"), liftStart + 80, accuracy: 0.0001)
+        XCTAssertEqual(p.sample("wheel", "vx"), 100)
+        XCTAssertEqual(p.sample("wheel", "vy"), 200)
+        XCTAssertEqual(p.usage.joints, 1)
         run(p, seconds: 0.25)
-        XCTAssertGreaterThan(abs(p.world.angularVelocity(wheel)), 0.5)
+        XCTAssertGreaterThan(abs(p.sample("wheel", "spin")) * .pi / 180, 0.5)
     }
 
     func testAMovedStaticFloorIsRedrawnAndDropsTheRestingBody() throws {
@@ -383,18 +314,16 @@ final class PluginTests: Loom2DTestCase {
         }.frame(width: 400, height: 600)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        let ball = try XCTUnwrap(v.element(withId: "ball"))
-        let floor = try XCTUnwrap(v.element(withId: "floor"))
         run(p, seconds: 3)
-        XCTAssertFalse(p.stats.running)
-        let rest = v.renderedFrame(ball).maxY
-        let top = v.renderedFrame(floor).minY
+        XCTAssertFalse(p.usage.running)
+        let rest = try v.drawn("ball").maxY
+        let top = try v.drawn("floor").minY
         v.runtime.set("level", .int(400))
         v.updateNow()
-        XCTAssertEqual(v.renderedFrame(floor).minY, top + 200, accuracy: 0.5)
-        XCTAssertTrue(p.stats.running)
+        XCTAssertEqual(try v.drawn("floor").minY, top + 200, accuracy: 0.5)
+        XCTAssertTrue(p.usage.running)
         run(p, seconds: 3)
-        XCTAssertEqual(v.renderedFrame(ball).maxY, rest + 200, accuracy: 2)
+        XCTAssertEqual(try v.drawn("ball").maxY, rest + 200, accuracy: 2)
     }
 
     func testReclassifiesTheSameElementWhenItsBodyChangesKind() throws {
@@ -410,9 +339,10 @@ final class PluginTests: Loom2DTestCase {
             v.runtime.set("soft", .bool(soft))
             v.updateNow()
             XCTAssertTrue(shape === v.element(withId: "shape"))
-            XCTAssertEqual(p.bodies.count, soft ? 0 : 1)
-            XCTAssertEqual(p.deformables.count, soft ? 1 : 0)
-            XCTAssertEqual(p.index[ObjectIdentifier(shape)] != nil, !soft)
+            let record = try XCTUnwrap(p.query("p2d.body", [.string("shape")]).asRecord)
+            XCTAssertEqual(try stats(v).bodies - 1, soft ? 0 : 1)
+            XCTAssertEqual(record["measure"] != nil, soft)
+            XCTAssertEqual(record["mass"] != nil, !soft)
         }
     }
 }

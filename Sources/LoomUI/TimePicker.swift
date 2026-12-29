@@ -135,14 +135,6 @@ extension LoomKeyEntryAccessibility {
     var entry: KeyEntryLayer? { target as? KeyEntryLayer }
 }
 
-extension LoomTimePickerAccessibility {
-    var picker: TimePickerLayer? { target as? TimePickerLayer }
-}
-
-extension LoomCodeFieldAccessibility {
-    var field: CodeFieldLayer? { target as? CodeFieldLayer }
-}
-
 final class TimePickerLayer: LoomLayer, LoomKeyFieldLayer, LoomInkedField, LoomFieldGroupTarget, LoomFieldPartTarget {
     typealias Style = LoomTimePickerPalette<CGColor>
 

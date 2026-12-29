@@ -1,3 +1,5 @@
+import CLoomBridge
+import LoomBridge
 import Foundation
 import LoomCompiler
 import LoomCore
@@ -8,18 +10,8 @@ public final class LoomMockSession {
 
     @_spi(LoomDesktop) public typealias Call = (name: String, arguments: [Value], answer: Value?, kind: String)
 
-    private struct Delivery {
-        let due: Double
-        let order: UInt64
-        let run: () -> Void
-        let timer: TimerHandle?
-
-        func precedes(_ other: Delivery) -> Bool {
-            due < other.due || (due == other.due && order < other.order)
-        }
-    }
-
     private final class TimerHandle {
+        var token: UInt64 = 0
         var cancelled = false
     }
 
@@ -30,9 +22,8 @@ public final class LoomMockSession {
 
     private(set) var calls: [Call] = []
     private(set) var errors: [String] = []
-    private var cursors: [String: Int] = [:]
-    private var pending: [Delivery] = []
-    private var nextOrder: UInt64 = 0
+    private lazy var clock = try? LoomBridgeObject(loom_mock_open())
+    private var pending: [UInt64: () -> Void] = [:]
     private(set) var time: Double = 0
     private var automatic = false
     private let recordCalls: Bool
@@ -43,15 +34,23 @@ public final class LoomMockSession {
 
     func startLiveDelivery() {
         automatic = true
-        let deliveries = pending.sorted { $0.order < $1.order }
-        pending.removeAll()
-        for delivery in deliveries { schedule(max(0, delivery.due - time), delivery.run) }
+        guard let clock else { return }
+        while !pending.isEmpty {
+            let next = loom_mock_live(clock.id)
+            guard let work = pending.removeValue(forKey: next.token) else { break }
+            schedule(max(0, next.time - time), work)
+        }
     }
 
     @_spi(LoomDesktop) public func libraries(_ registry: LoomLibraries, document: Document, responses: [String: Value]) -> LoomLibraries {
         let libraries = LoomLibraries().merged(with: registry)
+        let scripts: [String: Script]
+        do { scripts = try Script.bind(responses, live: false) } catch {
+            errors.append(String(describing: error))
+            return libraries
+        }
         for name in document.functions {
-            let scripted = responses[name]
+            let scripted = scripts[name]
             let missing = registry.isUnimplemented(name)
             for kind in registry.functions(named: name).map(\.kind) {
                 switch kind {
@@ -68,14 +67,8 @@ public final class LoomMockSession {
                 case .action where scripted != nil || missing:
                     libraries.implementAction(name) { [weak self] arguments, call in
                         guard let self, let response = self.response(name, kind, arguments, scripted) else { return }
-                        for reply in response.replies {
-                            guard let handler = reply["handler"]?.asString, !handler.isEmpty,
-                                  let delay = self.delay(reply["delayMs"], name) else {
-                                self.errors.append("\(name): reply requires a handler and a valid delay")
-                                continue
-                            }
-                            let args = reply["args"]?.asList ?? []
-                            self.schedule(delay) { call.send(handler == "$event" ? arguments.first?.text ?? "" : handler, args) }
+                        response.messages(arguments, issue: { self.errors.append("\(name): \($0)") }) { delay, event, payload in
+                            self.schedule(delay) { call.send(event, payload.asList ?? []) }
                         }
                     }
                 case .action where recordCalls:
@@ -88,11 +81,7 @@ public final class LoomMockSession {
                         let subscription = Subscription()
                         guard let self, let response = self.response(name, kind, arguments, scripted) else { return {} }
                         if let value = response.value { emit(value) }
-                        for publication in response.publications {
-                            guard let value = publication["value"], let delay = self.delay(publication["delayMs"], name) else {
-                                self.errors.append("\(name): publication requires a value and a valid delay")
-                                continue
-                            }
+                        response.messages(nil, issue: { self.errors.append("\(name): \($0)") }) { delay, _, value in
                             subscription.cancel.append(self.schedule(delay) { [weak subscription] in if subscription?.cancelled == false { emit(value) } })
                         }
                         return { subscription.cancelled = true; subscription.cancel.forEach { $0() } }
@@ -102,16 +91,17 @@ public final class LoomMockSession {
                         guard let self else { return }
                         self.record(name, kind, arguments)
                         call.onCancel { [weak self] in self?.record("await.cancel", kind, [.string(name)] + arguments) }
-                        let milliseconds = arguments.first?.asDouble ?? 0
-                        guard milliseconds.isFinite && milliseconds > 0 else { return call.reply(.bool(true)) }
-                        self.schedule(min(3_600_000, milliseconds)) { call.reply(.bool(true)) }
+                        let milliseconds = loom_mock_sleep(arguments.first?.asDouble ?? 0)
+                        guard milliseconds > 0 else { return call.reply(.bool(true)) }
+                        self.schedule(milliseconds) { call.reply(.bool(true)) }
                     }
                 case .async where scripted != nil || missing:
                     libraries.implementAsync(name) { [weak self] arguments, call in
                         guard let self else { return }
                         let response = self.response(name, kind, arguments, scripted)
                         call.onCancel { [weak self] in self?.record("await.cancel", kind, [.string(name)] + arguments) }
-                        self.schedule(self.delay(response?.delay, name) ?? 0) {
+                        if let response, response.delay == nil { self.errors.append("\(name): delayMs is out of range") }
+                        self.schedule(response?.delay ?? 0) {
                             if let failure = response?.failure { call.fail(failure) } else { call.reply(response?.value ?? .null) }
                         }
                     }
@@ -123,61 +113,85 @@ public final class LoomMockSession {
         return libraries
     }
 
-    struct Response {
-        var value: Value?
-        var failure: Value?
-        var delay: Value?
-        var replies: [[String: Value]] = []
-        var publications: [[String: Value]] = []
+    struct Response: Decodable {
+        struct Message: Decodable {
+            let index: Int
+            let issue, handler: String?
+            let badDelay: Bool?
+            let delay: Double?
+        }
+        let whole: Bool
+        let delay: Double?
+        let replies, publish: [Message]
+        var raw: Value = .null
+        enum CodingKeys: CodingKey { case whole, delay, replies, publish }
+
+        var value: Value? { whole ? raw : raw[mock: "value"] }
+        var failure: Value? { raw[mock: "error"] }
+
+        func messages(_ arguments: [Value]?, issue: ((String) -> Void)? = nil, send: (Double, String, Value) -> Void) {
+            let source = arguments == nil
+            let items = raw[mock: source ? "publish" : "replies"]?.asList ?? []
+            for item in source ? publish : replies {
+                if let problem = item.issue {
+                    if item.badDelay == true { issue?("delayMs is out of range") }
+                    issue?(problem)
+                    continue
+                }
+                guard item.index < items.count else { continue }
+                let fields = item.index < 0 ? raw[mock: "reply"] : items[item.index]
+                send(item.delay ?? 0, item.handler ?? arguments?.first?.text ?? "", fields?[mock: source ? "value" : "args"] ?? .null)
+            }
+        }
+    }
+
+    struct Script: Decodable {
+        var single: Response?
+        var sequence: [Response]?
+        var table: [String: Response]?
+        var raw: Value = .null
+        enum CodingKeys: CodingKey { case single, sequence, table }
+
+        static func bind(_ values: [String: Value], live: Bool) throws -> [String: Script] {
+            guard !values.isEmpty else { return [:] }
+            let input = LoomRustPacket(.list([.bool(live), .record(values)])).bytes
+            let bytes = try loom_mock_bind(0, input, input.count).bytes()
+            var scripts = try JSONDecoder().decode([String: Script].self, from: Data(bytes))
+            guard scripts.count == values.count else { throw LoomBridgeError.failed }
+            for (key, raw) in values { scripts[key]?.raw = raw }
+            return scripts
+        }
+
+        func reply(key: String, clock: LoomBridgeObject?, repeatLast: Bool, advance: Bool = true, arguments: [Value] = []) -> Response? {
+            var reply = single
+            if let sequence {
+                let next = advance ? clock.map { loom_mock_pick($0.id, key, key.utf8.count, sequence.count, repeatLast ? 1 : 0) } ?? 0 : 1
+                guard next > 0, next <= sequence.count, let values = raw[mock: "sequence"]?.asList, next <= values.count else { return nil }
+                reply = sequence[next - 1]
+                reply?.raw = values[next - 1]
+            } else if let table {
+                let argument = arguments.first?.text ?? ""
+                reply = table[argument]
+                reply?.raw = raw[mock: "byArgument"]?[mock: argument] ?? .null
+            } else {
+                reply?.raw = raw
+            }
+            return reply
+        }
     }
 
     private func record(_ name: String, _ kind: LoomFunction.Kind, _ arguments: [Value], answer: Value? = nil) {
         if recordCalls { calls.append((name, arguments, answer, kind.name)) }
     }
 
-    private func response(_ name: String, _ kind: LoomFunction.Kind, _ arguments: [Value], _ script: Value?) -> Response? {
-        var selected = script
-        defer { record(name, kind, arguments, answer: selected) }
-        guard var value = script else { missing?(name); return nil }
-        if case let .record(record) = value, let sequence = record["sequence"] {
-            let index = cursors[name, default: 0]
-            guard let replies = sequence.asList, index < replies.count else {
-                if delivery != nil { return sequence.asList?.last.map(Self.parse) }
-                errors.append("\(name): mock responses exhausted at call \(index + 1)")
-                return nil
-            }
-            value = replies[index]
-            selected = value
-            cursors[name] = index + 1
-        } else if let table = value.fixtureFields?["byArgument"]?.fixtureFields {
-            selected = table[arguments.first?.text ?? ""]
-            return selected.map(Self.parse)
+    private func response(_ name: String, _ kind: LoomFunction.Kind, _ arguments: [Value], _ script: Script?) -> Response? {
+        let response = script?.reply(key: name, clock: clock, repeatLast: delivery != nil, arguments: arguments)
+        if script == nil { missing?(name) }
+        if response == nil, let replies = script?.sequence, delivery == nil {
+            errors.append("\(name): mock responses exhausted at call \(replies.count + 1)")
         }
-        return Self.parse(value)
-    }
-
-    static func parse(_ value: Value) -> Response {
-        guard case let .record(fields) = value else { return Response(value: value) }
-        let failure = fields["error"]
-        let result = fields["value"]
-        let reply = fields["reply"]
-        let replyList = fields["replies"]
-        let publish = fields["publish"]
-        guard result != nil || reply != nil || replyList != nil || publish != nil else {
-            return Response(value: value, failure: failure, delay: failure == nil ? nil : fields["delayMs"])
-        }
-        var replies = replyList?.asList?.compactMap(\.fixtureFields) ?? []
-        if let reply = reply?.fixtureFields { replies.insert(reply, at: 0) }
-        return Response(value: result, failure: failure, delay: fields["delayMs"], replies: replies, publications: publish?.asList?.compactMap(\.fixtureFields) ?? [])
-    }
-
-    private func delay(_ value: Value?, _ name: String) -> Double? {
-        let delay = value.map { $0.asDouble ?? .nan } ?? 0
-        guard (0...3_600_000).contains(delay) else {
-            errors.append("\(name): delayMs is out of range")
-            return nil
-        }
-        return delay
+        record(name, kind, arguments, answer: response?.raw ?? (script?.sequence == nil ? nil : script?.raw))
+        return response
     }
 
     @discardableResult
@@ -197,8 +211,9 @@ public final class LoomMockSession {
         armTimer(handle, interval: (seconds * 1e9).rounded() / 1e6, repeats: kind == .every, fire: fire)
         return { [weak self] in
             handle.cancelled = true
-            if let self, let index = self.pending.firstIndex(where: { $0.timer === handle }) {
-                _ = self.removeDelivery(at: index)
+            if let self, let clock = self.clock {
+                loom_mock_cancel(clock.id, handle.token)
+                self.pending[handle.token] = nil
             }
         }
     }
@@ -217,53 +232,37 @@ public final class LoomMockSession {
     }
 
     private func enqueue(_ delay: Double, timer: TimerHandle? = nil, run: @escaping () -> Void) {
-        pending.append(Delivery(due: time + delay, order: nextOrder, run: run, timer: timer))
-        nextOrder += 1
-        siftUp(from: pending.count - 1)
-    }
-
-    private func siftUp(from index: Int) {
-        var index = index
-        while index > 0 {
-            let parent = (index - 1) / 2
-            guard pending[index].precedes(pending[parent]) else { return }
-            pending.swapAt(index, parent)
-            index = parent
-        }
-    }
-
-    private func removeDelivery(at index: Int) -> Delivery {
-        pending.swapAt(index, pending.count - 1)
-        let removed = pending.removeLast()
-        guard index < pending.count else { return removed }
-        if index > 0, pending[index].precedes(pending[(index - 1) / 2]) {
-            siftUp(from: index)
-            return removed
-        }
-        var parent = index
-        while parent < pending.count / 2 {
-            let left = parent * 2 + 1
-            let right = left + 1
-            let child = right < pending.count && pending[right].precedes(pending[left]) ? right : left
-            guard pending[child].precedes(pending[parent]) else { break }
-            pending.swapAt(parent, child)
-            parent = child
-        }
-        return removed
+        guard let clock else { return }
+        let token = loom_mock_schedule(clock.id, time + delay)
+        pending[token] = run
+        timer?.token = token
     }
 
     func advance(_ milliseconds: Double, settle: () -> Void) throws {
-        guard (0...3_600_000).contains(milliseconds) else { throw LoomToolError("advance requires milliseconds between 0 and 3600000") }
-        let end = time + milliseconds
-        var remaining = 10_000
-        while let next = pending.first, next.due <= end {
-            guard remaining > 0 else { throw LoomToolError("mock delivery limit exceeded: more than 10000 replies and timer firings in one advance; advance in smaller steps or slow the every(…) timer") }
-            remaining -= 1
-            let delivery = removeDelivery(at: 0)
-            time = delivery.due
-            delivery.run()
+        let start = time
+        var delivered = 0
+        guard let clock else { throw LoomBridgeError.failed }
+        while true {
+            let next = loom_mock_next(clock.id, start, milliseconds, delivered)
+            guard next.time.isFinite else { throw LoomToolError("advance requires milliseconds between 0 and 3600000") }
+            if next.token == 0 {
+                time = next.time
+                return
+            }
+            guard let run = pending.removeValue(forKey: next.token) else {
+                throw LoomToolError("mock delivery limit exceeded: more than 10000 replies and timer firings in one advance; advance in smaller steps or slow the every(…) timer")
+            }
+            time = next.time
+            delivered += 1
+            run()
             settle()
         }
-        time = end
+    }
+}
+
+private extension Value {
+    subscript(mock key: String) -> Value? {
+        guard case let .record(record) = self else { return nil }
+        return record[key]
     }
 }

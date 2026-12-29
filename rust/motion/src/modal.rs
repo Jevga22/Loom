@@ -1,3 +1,5 @@
+pub mod presentation;
+
 use crate::curve::{settle, spring_remaining, spring_response};
 use crate::number::{max, min};
 use crate::{Point, Rect, Size};
@@ -6,7 +8,8 @@ pub const SAMPLE_RATE: f64 = 120.;
 pub const MAX_DURATION: f64 = 1.5;
 pub const GEOMETRY_TOLERANCE: f64 = 0.2;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Spring {
     pub omega: f64,
     pub damping: f64,
@@ -60,7 +63,8 @@ pub fn springs(opening: bool) -> Springs {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Channel {
     pub from: f64,
     pub to: f64,
@@ -70,7 +74,10 @@ pub struct Channel {
 }
 impl Channel {
     pub fn value(self, t: f64) -> f64 {
-        self.to + (self.from - self.to) * self.spring.remaining(t) + self.initial_velocity * self.spring.impulse(t)
+        self.at(spring_response(self.spring.omega, self.spring.damping, t))
+    }
+    fn at(self, (remaining, impulse): (f64, f64)) -> f64 {
+        self.to + (self.from - self.to) * remaining + self.initial_velocity * impulse
     }
     pub fn velocity(self, t: f64) -> f64 {
         (self.from - self.to) * self.spring.remaining_velocity(t)
@@ -81,7 +88,8 @@ impl Channel {
     }
 }
 
-#[derive(Clone, Debug)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ModalMotion {
     channels: [Channel; 4],
     pub modal: Rect,
@@ -93,6 +101,9 @@ fn targets(r: Rect) -> [f64; 4] {
     [r.mid_x(), r.mid_y(), r.width(), r.height()]
 }
 impl ModalMotion {
+    pub fn transition(control: Rect, modal: Rect, opening: bool, starting: Option<Rect>) -> Self {
+        Self::new(control, modal, opening, starting, springs(opening))
+    }
     pub fn new(control: Rect, modal: Rect, opening: bool, starting_frame: Option<Rect>, springs: Springs) -> Self {
         let (start, end) = if opening { (control, modal) } else { (starting_frame.unwrap_or(modal), control) };
         Self::build(targets(start), end, [0.; 4], springs, modal, control.size, 0.)
@@ -116,22 +127,19 @@ impl ModalMotion {
             spring: springs[i],
             tolerance: GEOMETRY_TOLERANCE,
         });
-        let duration = settle(MAX_DURATION, 1. / SAMPLE_RATE, |t| {
-            channels.iter().all(|c| (c.value(t) - c.to).abs() <= c.tolerance)
+        let mut motion = Self { channels, duration: 0., modal, start_size, start_fraction };
+        motion.duration = settle(MAX_DURATION, 1. / SAMPLE_RATE, |t| {
+            motion.values(t).into_iter().zip(&motion.channels).all(|(value, c)| (value - c.to).abs() <= c.tolerance)
         });
-        Self { channels, duration, modal, start_size, start_fraction }
+        motion
     }
     pub fn channels(&self) -> &[Channel; 4] {
         &self.channels
     }
     fn values(&self, t: f64) -> [f64; 4] {
         let [x, y, w, h] = self.channels;
-        let response = |c: Channel| spring_response(c.spring.omega, c.spring.damping, t);
-        let value = |c: Channel, (remaining, impulse): (f64, f64)| {
-            c.to + (c.from - c.to) * remaining + c.initial_velocity * impulse
-        };
-        let position = response(x);
-        [value(x, position), value(y, position), value(w, response(w)), value(h, response(h))]
+        let position = spring_response(x.spring.omega, x.spring.damping, t);
+        [x.at(position), y.at(position), w.value(t), h.value(t)]
     }
     pub fn can_retarget(&self, modal: Rect) -> bool {
         modal != self.modal && modal.width() >= 1. && modal.height() >= 1.
@@ -276,6 +284,7 @@ pub struct ModalMorphFrame {
     pub control_size: Size,
     pub control_opacity: f64,
     pub content_position: Point,
+    pub content_size: Size,
     pub content_scale: f64,
     pub content_opacity: f64,
     pub landing_offset: Option<Point>,
@@ -323,6 +332,16 @@ impl Morph {
         convert: impl FnOnce(Point) -> Point,
     ) -> ModalMorphFrame {
         let (rect, p) = motion.sample(fraction);
+        self.sampled_frame(motion.modal, fraction, rect, p, convert)
+    }
+    pub fn sampled_frame(
+        &self,
+        modal: Rect,
+        fraction: f64,
+        rect: Rect,
+        p: f64,
+        convert: impl FnOnce(Point) -> Point,
+    ) -> ModalMorphFrame {
         let (w, h) = (rect.width(), rect.height());
         let s = self.style;
         let landing_offset = self.landing.map(|l| l.offset(convert(Point { x: rect.mid_x(), y: rect.mid_y() })));
@@ -337,7 +356,7 @@ impl Morph {
         let scale = if s.background_alpha == Some(0.) {
             min(w / content.width, h / content.height)
         } else {
-            max(w / motion.modal.width(), h / motion.modal.height())
+            max(w / modal.width(), h / modal.height())
         };
         let (width, height) = (content.width * scale, content.height * scale);
         let limit = min(w, h) / 2.;
@@ -361,6 +380,7 @@ impl Morph {
                 x: (w - width) / 2. + self.anchor.x * width,
                 y: (h - height) / 2. + self.anchor.y * height,
             },
+            content_size: content,
             content_scale: scale,
             content_opacity: if self.landing.is_some() { smoothstep(0.08, 0.5, p) } else { alpha },
             landing_offset,
@@ -380,16 +400,19 @@ pub enum Stop {
     Finishes,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct ModalMorphRun {
     opening: bool,
-    lands_live: bool,
+    removes_bubble: bool,
     finished: bool,
-    motion: Option<ModalMotion>,
+    started: bool,
+    motion: ModalMotion,
     generation: u64,
 }
 impl ModalMorphRun {
     pub fn new(opening: bool, lands_live: bool) -> Self {
-        Self { opening, lands_live, finished: false, motion: None, generation: 0 }
+        Self { opening, removes_bubble: opening || lands_live, ..Self::default() }
     }
     pub fn moves_content(s: Size) -> bool {
         s.width >= 1. && s.height >= 1.
@@ -398,21 +421,31 @@ impl ModalMorphRun {
         !reduced && content && [control, modal].iter().all(|r| r.width() >= 1. && r.height() >= 1.)
     }
     pub fn is_opening(&self) -> bool {
-        self.opening && !self.finished
+        self.opening
+    }
+    pub fn play_segment(&mut self, motion: ModalMotion, scale: f64) -> (f64, usize) {
+        self.play(motion);
+        self.motion.playback(scale)
     }
     pub fn play(&mut self, motion: ModalMotion) -> u64 {
-        self.motion = Some(motion);
+        self.started = true;
+        self.motion = motion;
         self.generation = self.generation.wrapping_add(1);
         self.generation
     }
+    fn motion(&self) -> Option<&ModalMotion> {
+        self.started.then_some(&self.motion)
+    }
+    pub fn can_retarget(&self, modal: Rect) -> bool {
+        self.is_opening() && self.motion().is_some_and(|motion| motion.can_retarget(modal))
+    }
     pub fn retargeted(&self, modal: Rect, springs: Springs, elapsed: impl FnOnce() -> f64) -> Option<ModalMotion> {
-        let m = self.motion.as_ref()?;
-        (self.is_opening() && m.can_retarget(modal)).then(|| m.retargeted(modal, elapsed(), springs))
+        self.can_retarget(modal).then(|| self.motion.retargeted(modal, elapsed(), springs))
     }
     pub fn stopped(&self, generation: u64) -> Stop {
         if generation != self.generation {
             Stop::Outdated
-        } else if self.opening || self.lands_live {
+        } else if self.removes_bubble {
             Stop::Finishes
         } else {
             Stop::Waits
@@ -423,7 +456,7 @@ impl ModalMorphRun {
             return None;
         }
         self.finished = true;
-        Some(Finish { shows_modal: self.opening, removes_bubble: self.opening || self.lands_live })
+        Some(Finish { shows_modal: std::mem::take(&mut self.opening), removes_bubble: self.removes_bubble })
     }
     pub fn cancel(&mut self) -> Option<Finish> {
         self.generation = self.generation.wrapping_add(1);
@@ -468,10 +501,13 @@ impl ModalMorphPlayer {
             landing: viewport.map(|v| Landing::new(control, v)),
         };
         let mut run = ModalMorphRun::new(opening, viewport.is_some());
-        let motion = ModalMotion::new(control, modal, opening, starting, springs(opening));
+        let motion = ModalMotion::transition(control, modal, opening, starting);
         let shown = motion.sample(0.).0;
         run.play(motion);
         Some(Self { morph, run, start: None, shown, playing: true })
+    }
+    pub fn set_shadow_opacity(&mut self, opacity: f64) {
+        self.morph.style.shadow_opacity = opacity;
     }
     pub fn presented_opening_frame(&self) -> Option<Rect> {
         self.run.is_opening().then_some(self.shown)
@@ -480,7 +516,7 @@ impl ModalMorphPlayer {
         self.morph.content_size
     }
     pub fn first(&self) -> Option<ModalMorphFrame> {
-        Some(self.morph.frame(self.run.motion.as_ref()?, 0.))
+        Some(self.morph.frame(self.run.motion()?, 0.))
     }
     pub fn retarget(&mut self, modal: Rect, size: Size, now: f64) -> Option<ModalMorphFrame> {
         let next = self.run.retargeted(modal, springs(true), || self.start.map_or(0., |t| elapsed(now, t, 1.)))?;
@@ -495,7 +531,7 @@ impl ModalMorphPlayer {
         if !self.playing {
             return None;
         }
-        let motion = self.run.motion.as_ref()?;
+        let motion = self.run.motion()?;
         let fraction = min(1., elapsed(now, *self.start.get_or_insert(now), 1.) / motion.playback(1.).0);
         let frame = self.morph.frame(motion, fraction);
         self.shown = frame.rect;

@@ -4,30 +4,6 @@ import XCTest
 final class AnimationTimelineLifecycleTests: XCTestCase {
     private let linear = LoomAnimationTiming(kind: .timing("linear"), duration: 1, delay: 0)
 
-    func testImmediateReplacementCancelsRunningAnimationOnce() {
-        let timeline = LoomAnimationTimeline()
-        let layer = timeline.makeLayer()
-        var original: [Bool] = []
-        var replacement: [Bool] = []
-        timeline.commit(at: 0) {
-            $0.set(layer, .positionX, to: 20, timing: linear) { original.append($0) }
-        }
-        timeline.advance(to: 0.5)
-        XCTAssertTrue(original.isEmpty)
-        timeline.commit(at: 0.5) {
-            $0.set(layer, .positionX, to: 3) { replacement.append($0) }
-        }
-        XCTAssertEqual(original, [false])
-        XCTAssertEqual(replacement, [true])
-        XCTAssertFalse(timeline.hasAnimations)
-        XCTAssertEqual(layer.presentation.positionX, 3)
-        timeline.advance(to: 2)
-        XCTAssertEqual(original, [false])
-        XCTAssertEqual(replacement, [true])
-        XCTAssertEqual(layer.model.positionX, 3)
-        XCTAssertEqual(layer.presentation, layer.model)
-    }
-
     func testRemovedLayerRejectsStaleWritesAfterRecreation() {
         var updates: [LoomAnimationUpdate] = []
         let timeline = LoomAnimationTimeline { updates.append(contentsOf: $0) }

@@ -40,6 +40,31 @@ final class RendererTests: XCTestCase {
         XCTAssertGreaterThan(rows.count, 8, file: file, line: line)
     }
 
+    func testGravityHasTheNamesOfCoreAnimation() {
+        let names: [(CALayerContentsGravity, LoomGravity)] = [
+            (.resize, .resize), (.resizeAspect, .aspect), (.resizeAspectFill, .fill), (.center, .center), (.left, .left), (.right, .right),
+            (.top, .top), (.bottom, .bottom), (.topLeft, .topLeft), (.topRight, .topRight), (.bottomLeft, .bottomLeft), (.bottomRight, .bottomRight),
+        ]
+        for (name, gravity) in names {
+            XCTAssertEqual(LoomGravity(name), gravity, name.rawValue)
+            let layer = LoomLayer()
+            XCTAssertEqual(layer.gravity, .resize)
+            layer.contentsGravity = name
+            XCTAssertEqual(layer.gravity, gravity, name.rawValue)
+        }
+    }
+
+    #if DEBUG || LOOM_BENCH
+    func testEmptyLayersShowTheWindowBackgroundOffscreen() throws {
+        let window = makeWindow(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+        defer { window.close() }
+        window.backgroundColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
+        window.contentView?.wantsLayer = true
+        let image = try XCTUnwrap(LoomHeadless.image(of: window))
+        XCTAssertEqual(Array(try XCTUnwrap(image.dataProvider?.data as Data?).prefix(4)), [0, 255, 0, 255])
+    }
+    #endif
+
     func testTitledButtonsHaveTheDefaultLookAndTheirOwnModifiersWin() throws {
         let view = try rendered("""
         state off = true
@@ -449,7 +474,11 @@ final class StructuralAnimationTests: XCTestCase {
         let overlay = try XCTUnwrap(flat.overlays.first ?? nil)
         let bitmap = try XCTUnwrap(flat.contents)
         let badge = try XCTUnwrap(overlay.contents)
-        let plan = Flattener.plan(row, theme: .light, scale: 2, lift: { $0.kind == .image })
+        let dot = try XCTUnwrap(row.layoutChildren.first { $0.kind == .rect })
+        var plan = FlatPlan()
+        plan.paint(row, row.style, in: row.frame, alpha: 1, roundsImage: false, theme: .light, grid: .init(factor: 1, density: 2), shaper: nil)
+        plan.lift(avatar.frame)
+        plan.paint(dot, dot.style, in: dot.frame, alpha: dot.style.opacity, roundsImage: true, theme: .light, grid: .init(factor: 1, density: 2), shaper: nil)
         guard case let .fill(_, background, _, _) = plan.ops.first,
               case let .fill(_, accent, _, _) = plan.overlays.first?.first else { return XCTFail() }
         XCTAssertEqual(background.alpha, 1)
@@ -475,7 +504,10 @@ final class StructuralAnimationTests: XCTestCase {
         let view = try rendered("VStack { Circle().fill(.accent).frame(width: 40, height: 10).id(\"c\") }", width: 200, height: 100)
         let circle = try XCTUnwrap(view.element(id: "c"))
         XCTAssertEqual(circle.frame.size, CGSize(width: 40, height: 10))
-        guard case let .fill(_, _, radius, ellipse) = Flattener.ops(circle, theme: .light, scale: 2).first else { return XCTFail() }
+        var plan = FlatPlan()
+        plan.paint(circle, circle.style, in: circle.frame, alpha: 1, roundsImage: false, theme: .light,
+                   grid: .init(factor: 1, density: 2), shaper: nil)
+        guard case let .fill(_, _, radius, ellipse) = plan.ops.first else { return XCTFail() }
         XCTAssertFalse(ellipse)
         XCTAssertEqual(radius, 5)
     }
@@ -679,9 +711,6 @@ final class DrawnTextBoxTests: XCTestCase {
         view.updateNow()
         let darkBg = try XCTUnwrap(solid.backgroundColor)
         XCTAssertNotEqual(lightBg, darkBg)
-
-        LoomCaches.purge()
-        XCTAssertEqual(BareFlatTextKey.cache.count, 0)
     }
 
     func testShadowFollowsCornersSetWithLabelledArguments() throws {

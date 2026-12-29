@@ -54,8 +54,35 @@ impl Raster {
     }
 }
 
+pub(in crate::display) struct SpriteLimit {
+    caps: loom_scene_2d::SpriteBudget,
+    shown: usize,
+    pixels: usize,
+    used: Vec<Arc<Atlas>>,
+}
+
+impl SpriteLimit {
+    pub(in crate::display) fn new(caps: loom_scene_2d::SpriteBudget) -> Self {
+        Self { caps, shown: 0, pixels: 0, used: Vec::new() }
+    }
+
+    pub(in crate::display) fn admit(&mut self, sheet: &game::SpriteSheet, image: &Arc<Atlas>) -> bool {
+        let known = self.used.iter().any(|atlas| Arc::ptr_eq(atlas, image) || atlas == image);
+        let [width, height] = image.size();
+        let size = game::PixelArt { width: width as usize, height: height as usize, ..Default::default() };
+        if !self.caps.admits(sheet, Some(&size), self.shown, self.pixels, known) { return false; }
+        self.shown += 1;
+        if !known {
+            self.pixels += size.width * size.height;
+            self.used.push(image.clone());
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 pub(in crate::display) struct Pictures {
+    pub(in crate::display) limit: Option<Box<SpriteLimit>>,
     rasters: HashMap<Key, Raster>,
     maps: HashMap<InstanceId, (Arc<GameArt>, Arc<Mutex<Tiles>>, u64)>,
     atlases: HashMap<InstanceId, (Arc<Atlas>, u64)>,
@@ -82,6 +109,7 @@ impl Pictures {
         options: loom_scene_2d::Options,
         turn: u64,
     ) -> Option<Arc<Mutex<Tiles>>> {
+        if self.limit.is_some() { return None; }
         if let Some((previous, tiles, used)) = self.maps.get_mut(&id) {
             if Arc::ptr_eq(previous, art) || previous == art {
                 *used = turn;
@@ -100,6 +128,11 @@ impl Pictures {
     }
 
     pub(in crate::display) fn finish(&mut self, turn: u64) {
+        if let Some(limit) = &mut self.limit {
+            limit.used.clear();
+            limit.pixels = 0;
+            limit.shown = 0;
+        }
         self.maps.retain(|_, v| v.2 == turn);
         self.atlases.retain(|_, v| v.1 == turn);
         if self.maps.is_empty() && self.atlases.is_empty() {
@@ -244,6 +277,7 @@ pub(super) struct Batch<'a> {
     pub(super) transform: Option<Affine>,
     pub(super) turn: u64,
     pub(super) capture: bool,
+    pub(super) eager: bool,
     pub(super) pictures: &'a mut Pictures,
     pub(super) shown: Vec<Tile>,
     pub(super) pending: Vec<(u64, usize)>,
@@ -269,13 +303,13 @@ impl Batch<'_> {
         entry.turn = self.turn;
         if entry.change == change && entry.size == size {
             entry.waiting = u64::MAX;
-        } else if entry.size == [0; 2] || self.capture {
+        } else if self.capture || self.eager && entry.size == [0; 2] {
             if self.limit > self.pending.len() {
                 self.limit -= 1;
             }
             tile.update(self.pictures, &self.source);
         } else {
-            if entry.change != change || entry.asked == size {
+            if entry.size == [0; 2] || entry.change != change || entry.asked == size {
                 entry.waiting = entry.waiting.min(self.turn);
                 let at = self
                     .pending

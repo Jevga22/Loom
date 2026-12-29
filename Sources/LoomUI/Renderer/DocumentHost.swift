@@ -16,33 +16,26 @@ final class DesktopSecretInput: LoomSecretHolder {
     }
 
     private var mounted: Element? {
-        guard let element, element.style.secretField == name, screen?.fieldIsVisible(element) == true else { return nil }
-        return element
+        element.flatMap { $0.style.secretField == name && screen?.fieldIsVisible($0) == true ? $0 : nil }
     }
 
     var secretText: String { screen?.painter.texts[.secret(name)] ?? "" }
-
-    public func setSecretText(_ text: String) {
-        guard mounted != nil else { return }
-        screen?.setText(.secret(name), text)
-    }
-
-    func submitSecretText() {
-        if let e = mounted { screen?.submit(e, secretText) }
-    }
+    func setSecretText(_ text: String) { if mounted != nil { screen?.setText(.secret(name), text) } }
+    func submitSecretText() { if let e = mounted { screen?.submit(e, secretText) } }
 
     func refresh(canAttach: Bool) {
         guard let screen else { return }
-        if field.isAttached, mounted == nil {
+        let previous = mounted
+        if field.isAttached, previous == nil {
             field.detach(self)
-            element = nil
-            codeLimit = nil
+            (element, codeLimit) = (nil, nil)
             screen.setText(.secret(name), "")
         }
-        guard let current = mounted ?? (canAttach ? screen.input(name, secretOnly: true) : nil) else { return }
+        guard let current = previous ?? (canAttach ? screen.input(name, secretOnly: true) : nil) else { return }
         element = current
-        if current.kind == .codeField, codeLimit != Field.limit(current) {
-            codeLimit = Field.limit(current)
+        let limit = current.kind == .codeField ? Field.limit(current) : nil
+        if limit != codeLimit || previous == nil && !secretText.isEmpty {
+            codeLimit = limit
             screen.setText(.secret(name), secretText)
         }
         guard canAttach, !field.isAttached else { return }

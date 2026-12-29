@@ -1,4 +1,4 @@
-use super::{Id, Snapshot, Surface, Trust};
+use super::{Id, Material, Snapshot, Surface, Trust};
 use loom_raster_3d::{self as raster, Mesh};
 use std::collections::HashMap;
 
@@ -16,21 +16,64 @@ pub(crate) struct Picture {
     ranks: Vec<usize>,
     textures: HashMap<String, raster::Texture>,
     pub(crate) gloss: std::collections::BTreeMap<u64, super::document::gloss::Material>,
-    pub(crate) changed_gloss: Vec<u64>,
+    pub(crate) terrain: std::collections::BTreeSet<u64>,
+    pub(crate) filters: std::collections::BTreeMap<u64, super::document::mesh_filter::MeshFilter>,
+    pub(crate) looks: std::collections::BTreeMap<u64, ModelLook>,
+    names: HashMap<Resource, Vec<String>>,
+    pub(crate) changed_material: Vec<u64>,
     bindings: Vec<Option<Resource>>,
     users: HashMap<Resource, Vec<usize>>,
     reload: Vec<Resource>,
     dirty_slots: Vec<usize>,
 }
+#[derive(Clone, Copy)]
+pub(crate) struct ModelLook {
+    pub casts: bool,
+    pub receives: bool,
+    pub color: u32,
+    pub finish: Option<(Material, u8, u8)>,
+}
+
+impl ModelLook {
+    fn dress(self, part: &mut raster::Instance) {
+        part.color = multiplied(part.color, self.color);
+        part.surface.casts = self.casts;
+        part.surface.receives = self.receives;
+        if let Some((material, roughness, metalness)) = self.finish {
+            let new = raster::Surface::new(material as u8, roughness, metalness);
+            part.surface = raster::Surface {
+                kind: new.kind,
+                metalness: new.metalness,
+                gloss: new.gloss,
+                shininess: new.shininess,
+                highlight_edge: new.highlight_edge,
+                finish_map: None,
+                ..std::mem::take(&mut part.surface)
+            };
+        }
+    }
+}
+
+fn multiplied(a: u32, b: u32) -> u32 {
+    let [a, b] = [a.to_le_bytes(), b.to_le_bytes()];
+    u32::from_le_bytes(std::array::from_fn(|i| (u32::from(a[i]) * u32::from(b[i]) / 255) as u8))
+}
+
+impl Trust {
+    pub fn detail_limits(self) -> raster::DetailLimits {
+        match self {
+            Trust::User => raster::DetailLimits::USER,
+            Trust::App => raster::DetailLimits::APP,
+            Trust::Untrusted => raster::DetailLimits::UNTRUSTED,
+        }
+    }
+}
+
 impl Picture {
     pub fn new(trust: Trust) -> Self {
         let mut scene = raster::Scene::default();
         scene.view.triangles = trust.limits().triangles;
-        scene.detail.limits = match trust {
-            Trust::User => raster::DetailLimits::USER,
-            Trust::App => raster::DetailLimits::APP,
-            Trust::Untrusted => raster::DetailLimits::UNTRUSTED,
-        };
+        scene.detail.limits = trust.detail_limits();
         Self {
             scene,
             meshes: HashMap::new(),
@@ -40,7 +83,11 @@ impl Picture {
             ranks: Vec::new(),
             textures: HashMap::new(),
             gloss: Default::default(),
-            changed_gloss: Vec::new(),
+            terrain: Default::default(),
+            filters: Default::default(),
+            looks: Default::default(),
+            names: HashMap::new(),
+            changed_material: Vec::new(),
             bindings: Vec::new(),
             users: HashMap::new(),
             reload: Vec::new(),
@@ -70,12 +117,40 @@ impl Picture {
         }
     }
     pub fn model(&mut self, id: u32, asset: Option<&super::ModelResource>) {
-        self.replace(Resource::Model(id), asset.map(|r| r.parts.clone()));
+        let id = Resource::Model(id);
+        match asset {
+            Some(asset) => _ = self.names.insert(id, asset.names.clone()),
+            None => _ = self.names.remove(&id),
+        }
+        self.replace(id, asset.map(|r| r.parts.clone()));
+    }
+    pub(crate) fn pose(&mut self, key: u64, slot: usize, asset: &super::ModelResource, skin: &std::sync::Arc<[super::Matrix]>) {
+        let rank = self.rank(slot);
+        let start = self.slots.partition_point(|&i| self.rank(i) < rank);
+        let filter = self.filters.get(&key);
+        let shown = asset.weighted.iter().zip(&asset.names).filter(|(_, name)| !filter.is_some_and(|filter| filter.hides(name)));
+        for ((&owner, item), (&weighted, _)) in self.slots[start..].iter()
+            .zip(&mut self.scene.instances[start..]).zip(shown) {
+            if owner != slot { break; }
+            if weighted && let Ok(mesh) = item.mesh.posed(skin.clone()) {
+                item.mesh = mesh;
+            }
+        }
     }
     pub fn animating_sprites(&self, snapshot: &Snapshot<'_>) -> bool {
         snapshot
             .emitters()
             .any(|(_, e)| e.active() && self.textures.contains_key(&e.spec().image))
+    }
+    pub fn slide(&mut self, snapshot: &Snapshot<'_>, time: f64) -> bool {
+        self.scene.detail.time = time;
+        if !self.scene.view.linear {
+            return false;
+        }
+        let before = self.changed_material.len();
+        let is_shown = |key| snapshot.authored(key).and_then(|id| snapshot.at(id.index as usize)).is_some_and(|(_, p)| p.shown);
+        self.changed_material.extend(self.gloss.iter().filter(|(key, spec)| spec.slides() && is_shown(**key)).map(|(key, _)| *key));
+        self.changed_material.len() > before
     }
     pub fn texture(&mut self, name: &str, texture: Option<&raster::Texture>) {
         if self.trust != Trust::App {
@@ -83,7 +158,7 @@ impl Picture {
         }
         for (&key, material) in &self.gloss {
             if material.names().any(|asset| asset == name) {
-                self.changed_gloss.push(key);
+                self.changed_material.push(key);
             }
         }
         if let Some(t) = texture {
@@ -150,17 +225,26 @@ impl Picture {
         let rank = self.rank(slot);
         let start = self.slots.partition_point(|&i| self.rank(i) < rank);
         let end = start + self.slots[start..].partition_point(|i| *i == slot);
-        let placed = node.filter(|(_, p)| p.shown && p.bounds.is_some());
+        let is_left_out = |id| {
+            self.scene.view.linear && snapshot.key(id).is_some_and(|key| self.terrain.contains(&key))
+        };
+        let placed = node.filter(|&(id, p)| p.shown && p.bounds.is_some() && !is_left_out(id));
         let surface = placed.and_then(|(id, _)| snapshot.surface(id));
         let binding = self.bindings.get(slot).copied().flatten();
-        let material = placed.filter(|_| self.scene.view.linear && !self.gloss.is_empty())
-            .and_then(|(id, _)| self.gloss.get(&snapshot.key(id)?));
-        let gloss = material.and_then(|spec| spec.bind(&self.textures));
+        let key = placed.and_then(|(id, _)| snapshot.key(id));
+        let material = key.filter(|_| self.scene.view.linear).and_then(|key| self.gloss.get(&key));
+        let gloss = material.and_then(|spec| spec.bind(&self.textures, self.scene.detail.time));
         let templates = placed.filter(|_| material.is_none() || gloss.is_some())
             .and_then(|_| binding.and_then(|r| self.meshes.get(&r)))
             .map_or(&[][..], Vec::as_slice);
         let transform = placed.map_or(super::IDENTITY, |(_, p)| p.instance);
-        let instances = templates.iter().map(|part| {
+        let look = key.and_then(|key| self.looks.get(&key));
+        let filter = key.and_then(|key| self.filters.get(&key));
+        let names = binding.filter(|_| filter.is_some()).and_then(|r| self.names.get(&r));
+        let shown = templates.iter().enumerate().filter(|(i, _)| {
+            !names.is_some_and(|names| filter.is_some_and(|filter| filter.hides(&names[*i])))
+        });
+        let instances = shown.map(|(_, part)| {
             let mut v = part.clone();
             v.transform = transform;
             if let Some(Surface {
@@ -178,13 +262,17 @@ impl Picture {
                 v.surface.casts = casts;
                 v.surface.receives = receives;
                 v.surface.linear = gloss.clone();
+            } else if let Some(look) = look {
+                look.dress(&mut v);
+                v.surface.linear = gloss.clone();
             }
             v
-        });
+        }).collect::<Vec<_>>();
+        let count = instances.len();
         self.scene.instances.splice(start..end, instances);
-        if end - start != templates.len() {
+        if end - start != count {
             self.slots
-                .splice(start..end, std::iter::repeat_n(slot, templates.len()));
+                .splice(start..end, std::iter::repeat_n(slot, count));
         }
     }
     pub fn sync(&mut self, snapshot: &Snapshot<'_>) {
@@ -216,7 +304,7 @@ impl Picture {
                 self.dirty_slots.extend_from_slice(users);
             }
         }
-        for key in self.changed_gloss.drain(..) {
+        for key in self.changed_material.drain(..) {
             if let Some(id) = snapshot.authored(key) {
                 self.dirty_slots.push(id.index as usize);
             }

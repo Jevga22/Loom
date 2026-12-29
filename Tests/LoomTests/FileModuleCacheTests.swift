@@ -10,70 +10,6 @@ final class FileModuleCacheTests: XCTestCase {
         return result.compiled
     }
 
-    func testScreenBuildChecksModuleDeclarationsWithoutCountingThePrelude() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).loom")
-        defer { try? FileManager.default.removeItem(at: file) }
-        let prelude = try LoomCompiler.PreparedPrelude(#"component Badge { Text("New") }"#)
-        func compile(_ source: String) throws -> LoomScreenBuild.Compiled {
-            try source.write(to: file, atomically: true, encoding: .utf8)
-            return try LoomScreenBuild.compile(file: file, prelude: prelude, libraries: .standard)
-        }
-
-        let module = "let answer = 42"
-        XCTAssertTrue(LoomCompiler.isModuleSource(module))
-        XCTAssertNil(try compile(module).binary)
-
-        for (source, isModule, diagnostic) in [
-            ("", false, "0:0: error: no views"),
-            ("state answer = 42", false, "0:0: error: no views"),
-            ("component {", false, "1:11: error: expected identifier"),
-            (module + "\nlet answer = 43", true, "2:5: error: duplicate state answer")
-        ] {
-            XCTAssertEqual(LoomCompiler.isModuleSource(source), isModule, source)
-            XCTAssertThrowsError(try compile(source), source) { error in
-                XCTAssertEqual((error as? LoomScreenBuild.Failure)?.description, "\(file.path):\(diagnostic)", source)
-            }
-        }
-    }
-
-    func testFolderBuildKeepsSharedInputRecordsAndRebuildsAfterAChange() throws {
-        let manager = FileManager.default
-        let root = manager.temporaryDirectory.appendingPathComponent("loom-folder-\(UUID().uuidString)")
-        let source = root.appendingPathComponent("Loom")
-        let imports = source.appendingPathComponent("Shared")
-        let output = root.appendingPathComponent("Output")
-        let cache = root.appendingPathComponent("Cache")
-        try manager.createDirectory(at: imports, withIntermediateDirectories: true)
-        defer { try? manager.removeItem(at: root) }
-        let module = imports.appendingPathComponent("title.loom")
-        func setModule(_ title: String) throws {
-            try "component Title { Text(\"\(title)\") }".write(to: module, atomically: true, encoding: .utf8)
-        }
-        try setModule("First")
-        for name in ["left", "right"] {
-            let screen = source.appendingPathComponent(name + ".loom")
-            try "import \(name) from \"./Shared/title.loom\"\n\(name).Title()".write(to: screen, atomically: true, encoding: .utf8)
-        }
-        let prelude = try LoomCompiler.PreparedPrelude("")
-        var diagnostics: [String] = []
-        func build() -> LoomScreenBuild.FolderResult {
-            LoomScreenBuild.buildFolder(source: source, output: output, cache: cache, identity: "test", prelude: { prelude }, libraries: { .standard }, log: { diagnostics.append($0) })
-        }
-        func titles() throws -> [String] {
-            try ["left", "right"].map { name in
-                let data = try Data(contentsOf: output.appendingPathComponent(name + ".loomb"))
-                return LoomTestPage(document: try Document(data: data)).root.style.text
-            }
-        }
-        XCTAssertEqual(build().compiled, ["left.loom", "right.loom"])
-        XCTAssertEqual(try titles(), ["First", "First"])
-        XCTAssertEqual(build().compiled, [])
-        try setModule("Second")
-        XCTAssertEqual(build().compiled, ["left.loom", "right.loom"])
-        XCTAssertEqual(try titles(), ["Second", "Second"])
-        XCTAssertEqual(diagnostics, [])
-    }
-
     func testFolderBuildWritesTheScreenManifestFromDocumentHeaders() throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent("loom-manifest-\(UUID().uuidString)")
@@ -122,16 +58,6 @@ final class FileModuleCacheTests: XCTestCase {
         }
     }
 
-    func testCacheInputsKeepDistinctBytesAndConflictingReads() {
-        let root = LoomScreenBuild.Input(path: "main.loom", text: "Spacer()")
-        let first = LoomScreenBuild.Input(path: "Café.svg", text: "one")
-        let changed = LoomScreenBuild.Input(path: first.path, text: "two")
-        let other = LoomScreenBuild.Input(path: "Cafe\u{301}.svg", text: "one")
-        let recorded = LoomScreenBuild.cacheInputs([root, first, first, other, changed, changed])
-        XCTAssertEqual(recorded, [root, first, other, changed])
-        XCTAssertEqual(recorded.map { Array($0.path.utf8) }, [root, first, other, changed].map { Array($0.path.utf8) })
-    }
-
     func testFolderBuildRecordsSharedLeafOncePerScreen() throws {
         struct Record: Decodable { let inputs: [LoomScreenBuild.Input] }
         let manager = FileManager.default
@@ -173,31 +99,6 @@ final class FileModuleCacheTests: XCTestCase {
                 let binary = try Data(contentsOf: output.appendingPathComponent(name + ".loomb"))
                 XCTAssertEqual(LoomTestPage(document: try Document(data: binary)).root.style.text, caption + caption)
             }
-        }
-    }
-
-    func testFolderBuildRestoresMissingCacheFilesWithEscapedNames() throws {
-        let manager = FileManager.default
-        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let source = root.appendingPathComponent("Loom")
-        let output = root.appendingPathComponent("Output")
-        let cache = root.appendingPathComponent("Cache")
-        try manager.createDirectory(at: source, withIntermediateDirectories: true)
-        defer { try? manager.removeItem(at: root) }
-        let name = "demo.100% #é"
-        let entry = name + ".loom"
-        let binary = name + ".loomb"
-        try #"Text("Current")"#.write(to: source.appendingPathComponent(entry), atomically: true, encoding: .utf8)
-        let prelude = try LoomCompiler.PreparedPrelude("")
-        func build() -> [String] { compiled(source, output, cache, prelude) }
-        XCTAssertEqual(build(), [entry])
-        let expected = try Data(contentsOf: output.appendingPathComponent(binary))
-        for file in [binary, name + ".inputs", "identity"] {
-            XCTAssertEqual(build(), [])
-            XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent(binary)), expected)
-            try manager.removeItem(at: cache.appendingPathComponent(file))
-            XCTAssertEqual(build(), [entry])
-            XCTAssertEqual(try Data(contentsOf: cache.appendingPathComponent(binary)), expected)
         }
     }
 

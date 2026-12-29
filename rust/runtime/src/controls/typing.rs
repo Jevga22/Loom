@@ -158,35 +158,8 @@ impl TextGeometry for Rows {
                 .get(i + 1)
                 .is_some_and(|next| self.rows[i].units.end == next.units.start)
         };
-        let edge = |mut i: usize, end: bool| {
-            if end {
-                while continues(i) {
-                    i += 1;
-                }
-            } else {
-                while i > 0 && continues(i - 1) {
-                    i -= 1;
-                }
-            }
-            i
-        };
-        let forward = right != row.right_to_left;
-        let next = if forward && continues(i) {
-            i + 1
-        } else if !forward && i > 0 && continues(i - 1) {
-            i - 1
-        } else {
-            let later = right != crate::builtins::text::starts_right_to_left(text);
-            let last = edge(i, later);
-            let other = match (later, last) {
-                (true, _) => last + 1,
-                (false, 0) => return Some(from),
-                (false, _) => last - 1,
-            };
-            let Some(target) = self.rows.get(other) else {
-                return Some(from);
-            };
-            edge(other, right == target.right_to_left)
+        let Some(next) = super::field_spot::adjacent_line(i, self.rows.len(), right, text, continues, |line| self.rows[line].right_to_left) else {
+            return Some(from);
         };
         let row = &self.rows[next];
         let stops = row.places.stops();

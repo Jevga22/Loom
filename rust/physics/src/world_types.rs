@@ -610,9 +610,15 @@ pub enum JointType {
     Slider = 3,
     Distance = 4,
     Wheel = 5,
+    Gear = 6,
+    Pulley = 7,
 }
 
 impl JointType {
+    pub fn coupled(self) -> bool {
+        matches!(self, Self::Gear | Self::Pulley)
+    }
+
     #[inline(always)]
     pub const fn from_u8(v: u8) -> Self {
         match v {
@@ -621,6 +627,8 @@ impl JointType {
             3 => Self::Slider,
             4 => Self::Distance,
             5 => Self::Wheel,
+            6 => Self::Gear,
+            7 => Self::Pulley,
             _ => Self::Ball,
         }
     }
@@ -628,6 +636,7 @@ impl JointType {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct JointDef {
+    pub ratio: f32,
     pub joint_type: JointType,
     pub body_a: i32,
     pub body_b: i32,
@@ -654,6 +663,7 @@ impl JointDef {
     pub const fn new(joint_type: JointType, body_a: i32, body_b: i32) -> Self {
         Self {
             joint_type,
+            ratio: 1.,
             body_a,
             body_b,
             world_anchor: None,
@@ -719,7 +729,7 @@ impl Joint {
 impl IslandJoint for Joint {
     #[inline(always)]
     fn alive(&self) -> bool {
-        self.alive
+        self.alive && !self.joint_type.coupled()
     }
 }
 

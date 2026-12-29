@@ -46,14 +46,6 @@ final class ScrollGlidePlanTests: XCTestCase {
         }
     }
 
-    func testTheTimeOfAPlaceIsTheTimeWhenTheGlideIsThere() {
-        let plan = plan(velocity: 3000), half = (plan.anchor + plan.rest) / 2, time = plan.time(reaching: half)
-        XCTAssertTrue(time > 10 && time < plan.finish)
-        XCTAssertEqual(plan.offset(at: time), half, accuracy: 1)
-        XCTAssertEqual(plan.time(reaching: 400), 10)
-        XCTAssertEqual(plan.time(reaching: plan.rest + 1), .infinity)
-    }
-
     func testAMovedGlideKeepsItsCourse() {
         let first = plan(velocity: 3000), moved = first.translated(by: 300, maxY: 100_300)
         XCTAssertEqual(moved.finish, first.finish)
@@ -84,13 +76,6 @@ final class ScrollGlidePlanTests: XCTestCase {
         XCTAssertEqual(LoomLayerScrolling.wheelDistance(InputEventStub(dy: -2)), 2)
         XCTAssertEqual(LoomLayerScrolling.wheelDistance(InputEventStub(dy: -2, precise: false)), 48)
         XCTAssertEqual(LoomLayerScrolling.wheelDistance(InputEventStub(dx: -7), strip: nil), 0)
-    }
-
-    func testATrackingBlendFadesLinearly() {
-        let blend = LoomTrackingBlend(from: 10, begin: 1, duration: 0.5)
-        XCTAssertEqual(blend.remaining(at: 0), 10)
-        XCTAssertEqual(blend.remaining(at: 1.25), 5, accuracy: 0.0001)
-        XCTAssertEqual(blend.remaining(at: 2), 0)
     }
 
     func testAPageStepLeavesASliverOfTheOldPageAndFollowsTheAxis() {

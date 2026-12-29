@@ -2,9 +2,10 @@ use super::{Fields, InstanceId, Result, Simulation, V2, flag, number, pair};
 use crate::display::outline::Tracer;
 use loom_physics::{
     deformables::{
-        ParticleBody, ParticleBodySpec, ParticleCollider, ParticleKind, ParticleObstacles, ParticleSurface,
-        ParticleSurfaces,
+        ParticleBody, ParticleBodySpec, ParticleCollider, ParticleKind, ParticleObstacles, ParticleSensor,
+        ParticleSensorTracker, ParticleSurface, ParticleSurfaces,
     },
+    fields::acceleration,
     math::{Quat, V3},
 };
 use std::sync::Arc;
@@ -82,6 +83,7 @@ pub(super) struct Soft {
     spec: Arc<Spec>,
     size: [f64; 2],
     body: ParticleBody,
+    inside: ParticleSensorTracker,
     center: V3,
     shown: Vec<[f64; 2]>,
 }
@@ -241,7 +243,7 @@ impl Simulation {
         });
         body.gravity_scale = spec.gravity;
         (body.category, body.mask) = spec.sides.bits(&mut self.names);
-        Some(Soft { id, drawn: true, shift: [0.; 2], spec: spec.clone(), size, body, center: V3::ZERO, shown: Vec::new() })
+        Some(Soft { id, drawn: true, shift: [0.; 2], spec: spec.clone(), size, body, inside: Default::default(), center: V3::ZERO, shown: Vec::new() })
     }
 
     pub(super) fn step_softs(&mut self, elapsed: f64) {
@@ -256,7 +258,8 @@ impl Simulation {
         let steps = ((self.soft_time / STEP) as usize).min(8);
         self.soft_time = (self.soft_time - steps as f64 * STEP) % STEP;
         self.soft_alpha = (self.soft_time / STEP) as f32;
-        let colliders = self.colliders();
+        let tracks = self.heard.has("physicsSensorEnter") || self.heard.has("physicsSensorExit");
+        let (colliders, sensors) = self.colliders(tracks);
         let mut surfaces: Vec<_> = if self.softs.len() > 1 {
             self.softs.iter().map(|soft| ParticleSurface::new(&soft.body)).collect()
         } else {
@@ -265,12 +268,15 @@ impl Simulation {
         let gravity = self.world.def().gravity * self.config.scale;
         let gravity = V3::new(gravity.x, gravity.y, 0.);
         let [width, height] = self.size.map(|side| side as f32);
+        let regions = self.config.regions.clone();
+        let regions = regions.as_deref().unwrap_or_default();
         for at in 0..self.softs.len() {
             let body = &mut self.softs[at].body;
             if body.sleeping {
                 continue;
             }
             let meets = |category: u32, mask: u32| category & body.mask != 0 && mask & body.category != 0;
+            let (weight, category) = (gravity * body.gravity_scale, body.category);
             let (lower, upper) = body.bounds();
             let near = surfaces.iter().enumerate().filter_map(|(other, surface)| {
                 let surface = surface.as_ref().filter(|_| other != at)?;
@@ -281,10 +287,11 @@ impl Simulation {
             let met: Vec<_> = colliders.iter().filter(|c| meets(c.category, c.mask)).copied().collect();
             let near = ParticleSurfaces::new(near, body.radius);
             let met = ParticleObstacles::new(&met, body.radius);
+            let mut torn = 0;
             for _ in 0..steps {
                 body.step_with(
                     gravity,
-                    |_, _| V3::ZERO,
+                    |point, velocity| acceleration(regions, point, velocity, weight, category),
                     |point, previous, radius| {
                         let mut p = near.project(met.project(point, previous));
                         if self.config.bounds {
@@ -294,16 +301,35 @@ impl Simulation {
                         p
                     },
                 );
+                torn += std::mem::take(&mut body.torn);
+            }
+            if tracks {
+                let mut passed = Vec::new();
+                let soft = &mut self.softs[at];
+                soft.inside.track(&soft.body, &sensors, |sensor, entered| passed.push((Arc::from(sensor), entered)));
+                for (sensor, entered) in passed {
+                    let event = if entered { "physicsSensorEnter" } else { "physicsSensorExit" };
+                    self.report(event, |sim| vec![sensor, sim.softs[at].spec.name.clone()], None);
+                }
+            }
+            if torn > 0 {
+                let id = self.softs[at].spec.name.clone();
+                self.report("physicsBreak", |_| vec![id, "edge".into()], Some(torn as f64));
+            }
+            if self.softs[at].body.sleeping {
+                let id = self.softs[at].spec.name.clone();
+                self.report("physicsSleep", |_| vec![id], None);
             }
         }
         surfaces.clear();
     }
 
-    fn colliders(&self) -> Vec<ParticleCollider> {
+    fn colliders(&self, tracks: bool) -> (Vec<ParticleCollider>, Vec<ParticleSensor>) {
         let scale = self.config.scale;
-        let mut bodies: Vec<_> = self.members.values().filter(|m| !m.body.sensor).collect();
+        let mut bodies: Vec<_> = self.members.values().filter(|m| tracks || !m.body.sensor).collect();
         bodies.sort_unstable_by_key(|m| m.order);
-        let solid = bodies.into_iter().take(64).filter_map(|member| {
+        let (mut solid, mut sensors) = (Vec::new(), Vec::new());
+        let shapes = bodies.into_iter().take(64).filter_map(|member| {
             let mut half = V3::ZERO;
             let rounded = if let loom_physics_2d::geometry::Geometry::Circle { radius, .. } = member.geometry {
                 radius * scale
@@ -323,9 +349,16 @@ impl Simulation {
             collider.rounded = rounded;
             (collider.category, collider.mask) = member.sides;
             collider.one_way = member.body.one_way;
-            Some(collider)
+            Some((member, collider))
         });
-        solid.collect()
+        for (member, collider) in shapes {
+            if member.body.sensor {
+                sensors.push(ParticleSensor::new(member.id, member.label.as_deref().unwrap_or(""), collider));
+            } else {
+                solid.push(collider);
+            }
+        }
+        (solid, sensors)
     }
 
     pub(super) fn softs_move(&self) -> bool {
@@ -333,11 +366,16 @@ impl Simulation {
     }
 
     pub(super) fn wake_softs(&mut self) {
-        for soft in &mut self.softs {
-            if soft.body.sleeping {
-                soft.body.wake();
+        for at in 0..self.softs.len() {
+            if self.softs[at].body.sleeping {
+                self.report_wake(at);
+                self.softs[at].body.wake();
             }
         }
+    }
+
+    fn report_wake(&mut self, at: usize) {
+        self.report("physicsWake", |sim| vec![sim.softs[at].spec.name.clone()], None);
     }
 
     pub(super) fn soft_named(&self, name: &str) -> Option<usize> {
@@ -376,8 +414,10 @@ impl Simulation {
         let at = self.soft_at(p.x, p.y)?;
         let soft = &mut self.softs[at];
         if !soft.spec.drag { return None; }
+        let (id, slept) = (soft.id, soft.body.sleeping);
         let offset = soft.body.begin_grab(V3::new(p.x, p.y, 0.), f32::MAX)?;
-        Some((soft.id, offset))
+        if slept { self.report_wake(at); }
+        Some((id, offset))
     }
 
 
@@ -428,6 +468,7 @@ impl Simulation {
 
     pub(super) fn perform_soft(&mut self, name: &str, action: &str, value: V3) {
         let Some(index) = self.soft_named(name) else { return };
+        if self.softs[index].body.sleeping { self.report_wake(index); }
         let soft = &mut self.softs[index];
         if action == "p2d.place" {
             let delta = value - soft.body.center();

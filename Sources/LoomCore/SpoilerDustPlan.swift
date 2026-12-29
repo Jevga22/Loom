@@ -1,25 +1,18 @@
+import CLoomBridge
 import Foundation
 
 public enum SpoilerDustPlan {
-    public static let speckleAlpha: [UInt8] = [
-        73, 230, 230, 73,
-        230, 255, 255, 230,
-        230, 255, 255, 231,
-        74, 231, 228, 74
-    ]
-
-    public static let speckleGray: [UInt8] = [
-        255, 254, 254, 255,
-        254, 255, 255, 254,
-        254, 255, 255, 254,
-        255, 254, 255, 255
-    ]
+    public static func specklePixels() -> [UInt8] {
+        [255, 73, 254, 230, 254, 230, 255, 73,
+         254, 230, 255, 255, 255, 255, 254, 230,
+         254, 230, 255, 255, 255, 255, 254, 231,
+         255, 74, 254, 231, 255, 228, 255, 74]
+    }
 
     public static let maxBirthRate = 100000.0
     public static let wordDensity = 0.35
     public static let wordInset: CGFloat = 2
     public static let fadeDuration = 0.2
-    public static let attractorFalloffFactor: CGFloat = -0.5
 
     public static let shimmerInitialLocations: [Double] = [0.0, 0.15, 0.3]
     public static let shimmerFromLocations: [Double] = [-0.6, -0.3, 0.0]
@@ -30,35 +23,21 @@ public enum SpoilerDustPlan {
         case resetBeforeResume(pausedOffset: Double, speed: Float, timeOffset: Double, beginTime: Double)
     }
 
-    public static func specklePixels(gray: [UInt8] = speckleGray, alpha: [UInt8] = speckleAlpha) -> [UInt8] {
-        let count = min(gray.count, alpha.count)
-        var data = [UInt8](repeating: 0, count: count * 2)
-        for i in 0..<count {
-            data[i * 2] = gray[i]
-            data[i * 2 + 1] = alpha[i]
-        }
-        return data
-    }
-
     public static func wordUpdate(for rect: CGRect) -> (wordRect: CGRect, birthRate: Float) {
-        let word = CGRect(origin: .zero, size: rect.size).insetBy(dx: wordInset, dy: wordInset)
-        let area = word.isNull ? 0 : Double(word.width * word.height)
-        return (word.isNull ? .zero : word, Float(min(maxBirthRate, area * wordDensity)))
+        let e = loom_dust_emitter(rect.width, rect.height)
+        return (CGRect(x: e.rect.x, y: e.rect.y, width: e.rect.width, height: e.rect.height), e.rate)
     }
 
     public static func attractor(for size: CGSize) -> (radius: CGFloat, falloff: CGFloat) {
-        let radius = max(size.width, size.height)
-        return (radius, radius * attractorFalloffFactor)
+        let e = loom_dust_emitter(size.width, size.height)
+        return (CGFloat(e.radius), CGFloat(e.falloff))
     }
 
     public static func mediaBirthRate(size: CGSize, density: Double, cap: Float?, lifetime: Float) -> Double {
-        min(maxBirthRate, Double(size.width * size.height) * density, cap.map { Double($0) / Double(lifetime) } ?? .infinity)
+        loom_dust_births(size.width, size.height, density, Double(cap ?? .infinity), Double(lifetime))
     }
 
-    @inlinable
-    public static func twinkle(at age: Double) -> Double {
-        age < 0.25 ? 0 : age < 0.5 ? (age - 0.25) * 4 : 1 - (age - 0.5) * 4
-    }
+    public static func twinkle(at age: Double) -> Double { loom_dust_twinkle(age) }
 
     public static func freezeStep(
         frozen: Bool,

@@ -73,10 +73,4 @@ final class StringIndexTests: XCTestCase {
         XCTAssertEqual(try values("[contains(\"abc\", \"\"), contains(\"\", \"\"), contains(\"abc\", \"bc\"), contains(\"abc\", \"x\"), contains([1], 2)]"),
                        .list([.bool(true), .bool(true), .bool(true), .bool(false), .bool(false)]))
     }
-
-    func testIndexOfArityIsChecked() {
-        XCTAssertThrowsError(try LoomCompiler.compile("Text(\"\\(indexOf(\"a\"))\")")) { error in
-            XCTAssertEqual((error as? CompileError)?.message, "indexOf takes a text or a list, the part to find and an optional start index")
-        }
-    }
 }

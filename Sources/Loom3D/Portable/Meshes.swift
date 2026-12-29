@@ -4,10 +4,12 @@ import LoomBridge
 import LoomSIMD
 import LoomWireBytes
 
-public struct Vertex3D: Equatable {
-    public var x: Float, y: Float, z: Float
-    public var normal: UInt32
-    public var color: UInt32
+public typealias Vertex3D = LoomMeshVertex
+
+extension LoomMeshVertex: @retroactive Equatable {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.position == rhs.position && lhs.normal == rhs.normal && lhs.color == rhs.color
+    }
 
     @inline(__always)
     init(_ p: F3, _ n: F3, _ color: UInt32) {
@@ -23,9 +25,7 @@ public struct Vertex3D: Equatable {
 
     @inline(__always)
     init(at p: F3, normal: UInt32, color: UInt32) {
-        x = p.x; y = p.y; z = p.z
-        self.normal = normal
-        self.color = color
+        self.init(x: p.x, y: p.y, z: p.z, normal: normal, color: color)
     }
 
     public var position: F3 { F3(x, y, z) }

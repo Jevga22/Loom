@@ -281,6 +281,9 @@ extension LoomGlassHost {
         member.pendingPlacement?.work.cancel()
         member.pendingPlacement = nil
         member.placed = frame
+        if let resize = layer.animation(forKey: "loom.resize.bounds") as? CABasicAnimation {
+            return place(frame, LoomGlassTransition(duration: resize.duration, timingFunction: resize.timingFunction ?? CAMediaTimingFunction(name: .easeOut)))
+        }
         if layer.superlayer === group, layer.animationKeys()?.isEmpty != false { return place(frame) }
         let clock = glassPlacementClock, now = clock()
         guard let placement = LoomGlassPlacementMotion.placement(from: layer, to: group, joining: held == nil,

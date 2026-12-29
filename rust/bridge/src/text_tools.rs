@@ -14,17 +14,6 @@ pub fn follow_drag(start: usize, count: usize, location: usize, length: usize, d
     isize::try_from(next.start).ok()
 }
 
-pub(crate) fn links(text: &[u16], answer: &mut [u32]) -> bool {
-    let Some((count, ends)) = answer.split_first_mut() else {
-        return false;
-    };
-    if u32::try_from(text.len()).is_err() {
-        return false;
-    }
-    write_links(text, 0, count, ends, usize::MAX);
-    true
-}
-
 fn write_links(
     text: &[u16],
     start: usize,
@@ -47,7 +36,14 @@ pub(crate) fn link_batch(text: &[u16], start: usize, answer: &mut [u32]) -> usiz
     let Some((count, ends)) = answer.split_first_mut() else {
         return 0;
     };
-    if u32::try_from(text.len()).is_err() || start >= text.len() || ends.len() < 2 {
+    if u32::try_from(text.len()).is_err() || start > text.len() {
+        return 0;
+    }
+    if start == text.len() {
+        *count = 0;
+        return start;
+    }
+    if ends.len() < 2 {
         return 0;
     }
     write_links(text, start, count, ends, ends.len() / 2)
@@ -69,6 +65,15 @@ impl From<loom_text_tools::Window> for LoomTextWindow {
             old_end: found.old.end,
             new_start: found.new.start,
             new_end: found.new.end,
+        }
+    }
+}
+
+impl From<LoomTextWindow> for loom_text_tools::Window {
+    fn from(window: LoomTextWindow) -> Self {
+        Self {
+            old: window.old_start..window.old_end,
+            new: window.new_start..window.new_end,
         }
     }
 }
@@ -445,6 +450,14 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_at_the_text_end_keeps_the_terminal_offset() {
+        let text: Vec<_> = "word".encode_utf16().collect();
+        let mut answer = [u32::MAX; 3];
+        assert_eq!(link_batch(&text, text.len(), &mut answer), text.len());
+        assert_eq!(answer[0], 0);
+    }
+
+    #[test]
     fn the_number_of_links_comes_first_and_the_links_that_fit() {
         let text: Vec<u16> = "a.de (b.de) c.de".encode_utf16().collect();
         for (room, expected) in [
@@ -454,9 +467,10 @@ mod tests {
             (9, vec![3, 0, 4, 6, 10, 12, 16, 0, 0]),
         ] {
             let mut answer = vec![0; room];
-            assert!(links(&text, &mut answer));
+            let (count, ends) = answer.split_first_mut().unwrap();
+            assert_eq!(write_links(&text, 0, count, ends, usize::MAX), text.len());
             assert_eq!(answer, expected);
         }
-        assert!(!links(&text, &mut []));
+        assert_eq!(link_batch(&text, 0, &mut []), 0);
     }
 }

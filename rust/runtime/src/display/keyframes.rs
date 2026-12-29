@@ -1,3 +1,5 @@
+pub mod host;
+
 use super::effects::{Shades, in_order};
 use super::letters::{self, Fall, Letters, Moment, ShownLetters, Timeline};
 use super::theme::{Ink, Rgba, Theme};
@@ -86,7 +88,27 @@ impl Channel {
     pub(crate) fn is_line(self) -> bool {
         matches!(self, Self::StrokeStart | Self::StrokeEnd | Self::DashPhase | Self::LineWidth)
     }
+
+    #[inline(always)]
+    pub(crate) const fn bit(self) -> u32 {
+        1_u32 << (self as u8)
+    }
 }
+
+pub(crate) const LINE_MASK: u32 =
+    Channel::StrokeStart.bit() | Channel::StrokeEnd.bit() | Channel::DashPhase.bit() | Channel::LineWidth.bit();
+pub(crate) const MOVES_LINE_MASK: u32 =
+    Channel::StrokeStart.bit() | Channel::StrokeEnd.bit() | Channel::DashPhase.bit();
+pub(crate) const MOVES_MASK: u32 = Channel::Scale.bit()
+    | Channel::ScaleX.bit()
+    | Channel::ScaleY.bit()
+    | Channel::Rotation.bit()
+    | Channel::X.bit()
+    | Channel::Y.bit()
+    | Channel::Width.bit()
+    | Channel::Height.bit()
+    | Channel::CornerRadius.bit()
+    | Channel::ShadowOpacity.bit();
 
 #[derive(Clone, Debug, PartialEq)]
 struct Numbers {
@@ -180,6 +202,13 @@ impl TextReveal {
     }
 }
 
+const KF_FOLLOWS: u8 = 1 << 0;
+const KF_KEEPS_AWAKE: u8 = 1 << 1;
+const KF_SIMPLE_TRACKS: u8 = 1 << 2;
+const KF_IS_CONSTANT: u8 = 1 << 3;
+const KF_HAS_REST: u8 = 1 << 4;
+const KF_SAME_SEGMENTS: u8 = 1 << 5;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Keyframes {
     options: KeyframeOptions,
@@ -196,16 +225,62 @@ pub struct Keyframes {
     letters: Option<Box<Letters>>,
     pub(super) timeline: Option<Box<Timeline>>,
     pub(super) is_sampled: bool,
-    follows: bool,
-    keeps_awake: bool,
     pub(crate) is_partial: bool,
     pub(crate) drives_control: bool,
-    simple_tracks: bool,
+    flags: u8,
+    channel_mask: u32,
 }
 
 impl Keyframes {
+    #[inline(always)]
+    fn has_flag(&self, bit: u8) -> bool {
+        self.flags & bit != 0
+    }
+
+    #[inline(always)]
+    fn set_flag(&mut self, bit: u8, value: bool) {
+        if value {
+            self.flags |= bit;
+        } else {
+            self.flags &= !bit;
+        }
+    }
+
+    fn compute_flags(&mut self) {
+        let mut mask = 0_u32;
+        let mut has_rest = self.numbers.is_empty();
+        for n in &self.numbers {
+            mask |= n.channel.bit();
+            if !has_rest {
+                let keys = n.segments.keys();
+                if n.values.len() != keys.len()
+                    || keys.len() < 2
+                    || keys[0] != 0.0
+                    || keys[keys.len() - 1] != 1.0
+                    || keys.windows(2).any(|w| !(w[0] <= w[1]))
+                    || n.values.windows(2).any(|w| w[0] == w[1])
+                {
+                    has_rest = true;
+                }
+            }
+        }
+        self.channel_mask = mask;
+        self.set_flag(KF_HAS_REST, has_rest);
+        let same_segments = self.numbers.len() <= 1
+            || self.numbers[1..].iter().all(|n| n.segments == self.numbers[0].segments);
+        self.set_flag(KF_SAME_SEGMENTS, same_segments);
+        let is_constant = self.compute_is_constant();
+        self.set_flag(KF_IS_CONSTANT, is_constant);
+    }
+
     pub(super) fn repeats(&self) -> bool {
-        self.options.repeat_count > 1.0 && !self.turns() && !self.is_partial && !self.keeps_awake
+        self.options.repeat_count > 1.0 && !self.turns() && !self.is_partial && !self.has_flag(KF_KEEPS_AWAKE)
+    }
+
+    pub(super) fn turns_picture(&self) -> bool {
+        matches!(&*self.numbers, [Numbers { channel: Channel::Rotation, values, .. }] if values.len() == 2 && values[0] != values[1])
+            && self.colors.is_empty() && self.gradients.is_none() && self.letters.is_none()
+            && self.options.repeat_count == f32::INFINITY && self.is_only_numbers() && self.plays_plainly()
     }
 
     pub(super) fn loops_forever(&self) -> bool {
@@ -226,7 +301,7 @@ impl Keyframes {
     }
 
     pub(super) fn plays_plainly(&self) -> bool {
-        self.simple_tracks && !self.keeps_awake
+        self.has_flag(KF_SIMPLE_TRACKS) && !self.has_flag(KF_KEEPS_AWAKE)
             && self.path.as_ref().is_none_or(|path| path.segments.covers_all())
             && self.gradients.as_ref().is_none_or(|tracks| {
                 tracks.colors.as_ref().is_none_or(|row| row.segments.covers_all())
@@ -244,16 +319,16 @@ impl Keyframes {
     }
 
     pub(super) fn moves_shape(&self) -> bool {
-        self.path.is_some() || self.numbers.iter().any(|numbers| numbers.channel.is_line())
+        self.path.is_some() || self.channel_mask & LINE_MASK != 0
     }
 
     pub(super) fn follows_timeline(&self) -> bool {
-        self.follows
+        self.has_flag(KF_FOLLOWS)
     }
 
     pub(super) fn only_drives_control(&self) -> bool {
-        let bends = |numbers: &Numbers| matches!(numbers.channel, Channel::LineWidth | Channel::DashPhase | Channel::StartAngle);
-        self.drives_control && !self.is_partial && self.gradients.is_none() && !self.numbers.iter().any(bends)
+        const BENDS_MASK: u32 = Channel::LineWidth.bit() | Channel::DashPhase.bit() | Channel::StartAngle.bit();
+        self.drives_control && !self.is_partial && self.gradients.is_none() && self.channel_mask & BENDS_MASK == 0
     }
 
     pub(super) fn shades(&self) -> bool {
@@ -261,7 +336,7 @@ impl Keyframes {
     }
 
     pub(super) fn shades_angle(&self) -> bool {
-        self.numbers.iter().any(|n| n.channel == Channel::StartAngle)
+        self.channel_mask & Channel::StartAngle.bit() != 0
     }
 
     pub(super) fn reveals(&self) -> bool {
@@ -270,6 +345,8 @@ impl Keyframes {
 
     pub(super) fn drop_letters(&mut self) {
         self.letters = None;
+        let is_constant = self.compute_is_constant();
+        self.set_flag(KF_IS_CONSTANT, is_constant);
     }
 
     pub(super) fn masks(&self) -> bool {
@@ -277,10 +354,15 @@ impl Keyframes {
     }
 
     pub(super) fn is_only_numbers(&self) -> bool {
-        self.simple_tracks && !self.turns() && !self.masks() && self.path.is_none() && self.reveal.is_none() && !self.shades() && !self.shades_angle()
+        self.has_flag(KF_SIMPLE_TRACKS) && !self.turns() && !self.masks() && self.path.is_none() && self.reveal.is_none() && !self.shades() && !self.shades_angle()
     }
 
+    #[inline(always)]
     pub(super) fn is_constant(&self) -> bool {
+        self.has_flag(KF_IS_CONSTANT)
+    }
+
+    fn compute_is_constant(&self) -> bool {
         !self.is_partial
             && self.letters.is_none()
             && self.matrices.is_none()
@@ -307,25 +389,21 @@ impl Keyframes {
         self.numbers.iter().map(|n| (n.channel, n.peak))
     }
 
+    #[inline]
     pub(super) fn animates_size(&self) -> bool {
-        self.numbers
-            .iter()
-            .any(|n| matches!(n.channel, Channel::Width | Channel::Height))
+        self.channel_mask & (Channel::Width.bit() | Channel::Height.bit()) != 0
     }
 
+    #[inline]
     pub(super) fn animates_opacity(&self) -> bool {
-        self.numbers.iter().any(|n| n.channel == Channel::Opacity)
+        self.channel_mask & Channel::Opacity.bit() != 0
     }
 
+    #[inline]
     pub(super) fn paints(&self) -> bool {
-        !self.colors.is_empty()
-            || self.path.is_some()
-            || self.numbers.iter().any(|n| {
-                matches!(
-                    n.channel,
-                    Channel::LineWidth | Channel::ShadowOpacity | Channel::Blur | Channel::StartAngle
-                )
-            })
+        const PAINTS_MASK: u32 =
+            Channel::LineWidth.bit() | Channel::ShadowOpacity.bit() | Channel::Blur.bit() | Channel::StartAngle.bit();
+        !self.colors.is_empty() || self.path.is_some() || self.channel_mask & PAINTS_MASK != 0
     }
 
     pub(crate) fn read(values: Values<'_>, theme: &mut Theme, value: Value, limits: &MotionLimits) -> Option<Self> {
@@ -334,12 +412,7 @@ impl Keyframes {
             Some(Value::List(range)) => values.list(range).ok(),
             _ => None,
         };
-        let alias = |name: &'static str| match name {
-            "lineDashPhase" => "dashPhase",
-            "foreground" => "color",
-            _ => name,
-        };
-        let frames = |name| field(&found, name).map_or_else(|| list(alias(name)), |_| list(name));
+        let frames = |name| host::frames(values, &found, name);
         let mut count = 0;
         let mut numbers = Vec::new();
         let mut masks = Vec::new();
@@ -354,15 +427,7 @@ impl Keyframes {
             count = texts.len();
         }
         for name in NAMES {
-            let given = || -> Option<Vec<f64>> {
-                Some(frames(name)?.iter().take(MOST_FRAMES).filter_map(|&v| values.double(v)).collect())
-            };
-            let fallen = fall.as_mut().and_then(|fall| match name {
-                "opacity" => Some(std::mem::take(&mut fall.opacity)),
-                "y" => Some(std::mem::take(&mut fall.y)),
-                _ => None,
-            });
-            let Some(played) = fallen.or_else(given) else { continue };
+            let Some(played) = host::numbers(values, &found, name, &mut fall) else { continue };
             if played.len() < 2 {
                 continue;
             }
@@ -401,12 +466,10 @@ impl Keyframes {
                 shades |= matches!(name, "gradientColors" | "gradientStops");
             }
         }
-        let has = |name: &str| field(&found, name).is_some_and(|value| value != Value::Null);
         let mut drives_control = false;
         if let Some(params) = field(&found, "params").and_then(|params| fields(values, params)) {
             for (_, value) in params {
-                let frames = letters::list(values, Some(value)).unwrap_or_default().iter().take(MOST_FRAMES);
-                let kept = frames.filter_map(|&v| values.double(v)).filter(|v| v.is_finite()).count();
+                let kept = host::parameters(values, value).count();
                 if kept >= 2 {
                     count = count.max(kept);
                     drives_control = true;
@@ -414,46 +477,16 @@ impl Keyframes {
             }
         }
         drives_control |= list("events").unwrap_or_default().iter().take(MOST_FRAMES).any(|&event| {
-            fields(values, event).is_some_and(|event| field(&event, "name").is_some_and(|name| text(values, name).is_some()))
+            host::event(values, event).is_some()
         });
         let timeline = field(&found, "timeline").and_then(|timeline| Timeline::read(values, timeline));
         if count == 0 && !drives_control && timeline.is_none() {
             return None;
         }
-        let number = |name: &str| field(&found, name).and_then(|value| values.double(value));
-        let finite = |name: &str| number(name).filter(|v| v.is_finite() && *v > 0.0);
-        let curve = |name: &str| field(&found, name).and_then(|value| timing(values, value));
-        let times = fall
-            .as_mut()
-            .map(|fall| std::mem::take(&mut fall.times))
-            .or_else(|| list("times").map(|list| list.iter().filter_map(|&v| values.double(v)).collect::<Vec<_>>()));
-        let since = finite("since");
-        let phase = field(&found, "phase").and_then(|value| text(values, value));
-        let bound = |v: f64, low: f64, high: f64| if v.is_nan() { high } else { v.clamp(low, high) };
-        let mut options = KeyframeOptions {
-            times: times
-                .filter(|times| times.len() == count)
-                .map(|times| times.iter().map(|&t| bound(t, 0.0, 1.0)).collect()),
-            duration: bound(number("duration").unwrap_or(1.0), 0.01, 60.0),
-            repeat_count: match field(&found, "repeat") {
-                Some(Value::Bool(true)) => f32::INFINITY,
-                Some(Value::Bool(false)) | None => 0.0,
-                Some(value) => values.double(value).unwrap_or(0.0).clamp(0.0, 1e6) as f32,
-            },
-            autoreverse: field(&found, "autoreverse").is_some_and(|value| truthy(values, value)),
-            delay: number("delay").filter(|delay| *delay > 0.0).unwrap_or(0.0),
-            timing: curve("curve").unwrap_or(Timing::LINEAR),
-            curves: list("curves").map_or(Vec::new(), |list| {
-                let each = list.iter().take(MOST_FRAMES);
-                each.map(|&value| timing(values, value).unwrap_or(Timing::LINEAR)).collect()
-            }),
-            since,
-            is_global: since.is_none() && phase == Some("global"),
-            offset: finite("offset").map_or(0.0, |offset| offset.min(3600.0)),
-        };
+        let (mut options, settle) = host::options(values, &found, &mut fall, count);
         let turns = list("matrix").unwrap_or_default().iter().take(MOST_FRAMES);
         let turns: Vec<_> = turns.filter_map(|&frame| matrix(values, frame)).collect();
-        let settle = finite("settle").map_or(0.0, |settle| settle.min(60.0).min(limits.duration));
+        let settle = settle.min(limits.duration);
         let is_sampled = limits.samples
             && field(&found, "sampled").is_some_and(|value| truthy(values, value))
             && (options.since.is_some() || options.delay == 0.0)
@@ -461,12 +494,7 @@ impl Keyframes {
             && settle == 0.0
             && turns.len() < 2;
         limits.options(&mut options);
-        let own_curve = |name: &'static str| {
-            curve(&format!("{name}Curve")).or_else(|| match alias(name) {
-                other if other != name && !has(&format!("{name}Curve")) => curve(&format!("{other}Curve")),
-                _ => None,
-            })
-        };
+        let own_curve = |name| host::own_curve(values, &found, name);
         let segments = |name, count| Segments::new(count, &options, own_curve(name));
         let overshoot = |curve: Timing| {
             let [_, a, _, b] = curve.control_points();
@@ -574,10 +602,19 @@ impl Keyframes {
         }) && colors.is_empty() && !is_partial && !drives_control
             && rect_mask.as_ref().is_none_or(|mask| mask.can_play() && reveal.is_none())
             && round_mask.as_ref().is_none_or(|mask| mask.can_play() && reveal.is_none() && rect_mask.is_none());
-        Some(Self {
-            simple_tracks: plain && letters.is_none() && timeline.is_none() && !is_sampled,
-            follows: is_sampled && options.repeat_count == 0.0 && !options.autoreverse,
-            keeps_awake: ["params", "events", "copies", "timeline"].into_iter().any(has),
+        let mut flags = 0_u8;
+        if plain && letters.is_none() && timeline.is_none() && !is_sampled {
+            flags |= KF_SIMPLE_TRACKS;
+        }
+        if is_sampled && options.repeat_count == 0.0 && !options.autoreverse {
+            flags |= KF_FOLLOWS;
+        }
+        if ["params", "events", "copies", "timeline"].into_iter().any(|key| {
+            field(&found, key).is_some_and(|value| value != Value::Null)
+        }) {
+            flags |= KF_KEEPS_AWAKE;
+        }
+        let mut made = Self {
             letters: letters.map(Box::new),
             timeline: timeline.map(Box::new),
             is_sampled,
@@ -594,7 +631,11 @@ impl Keyframes {
             reveal,
             path: path.map(Box::new),
             restart,
-        })
+            flags,
+            channel_mask: 0,
+        };
+        made.compute_flags();
+        Some(made)
     }
 }
 
@@ -613,12 +654,14 @@ impl Playing {
     pub(super) fn tween(channel: Channel, values: [f64; 2], start: f64, options: KeyframeOptions) -> Self {
         let segments = Segments::new(2, &options, None);
         let peak = values[0].abs().max(values[1].abs());
-        let source = Arc::new(Keyframes {
+        let mut made = Keyframes {
             numbers: Box::new([Numbers { channel, values: values.into(), segments, peak }]),
             options,
-            simple_tracks: true,
+            flags: KF_SIMPLE_TRACKS,
             ..Keyframes::default()
-        });
+        };
+        made.compute_flags();
+        let source = Arc::new(made);
         Self::new(&source, channel.is_line(), channel == Channel::DashPhase, start, 0., |t| t)
     }
 
@@ -700,7 +743,7 @@ impl Playing {
 
     pub fn next_letter(&self, own: Option<f64>, now: f64) -> Option<f64> {
         let source = &self.source;
-        let quiet = !source.follows && source.numbers.is_empty() && source.colors.is_empty() && !source.shades() && !source.reveals();
+        let quiet = !source.has_flag(KF_FOLLOWS) && source.numbers.is_empty() && source.colors.is_empty() && !source.shades() && !source.reveals();
         let letters = source.letters.as_ref().filter(|_| quiet)?;
         self.clock.wait(letters.next(own?), self.pause.time(now))
     }
@@ -719,18 +762,26 @@ impl Playing {
     ) -> bool {
         let mut seen_any = false;
         let mut seen_mask = 0_u32;
+        let same_segments = self.source.has_flag(KF_SAME_SEGMENTS);
+        let mut shared_segment = None;
         for numbers in &self.source.numbers {
             let channel = numbers.channel;
             if !self.plays(channel) || !sees(channel) {
                 continue;
             }
             seen_any = true;
-            let bit = 1_u32 << (channel as u8);
+            let bit = channel.bit();
             if seen_mask & bit != 0 {
                 continue;
             }
             seen_mask |= bit;
-            let value = Track { values: &numbers.values, segments: &numbers.segments }.value(progress);
+            let track = Track { values: &numbers.values, segments: &numbers.segments };
+            let value = if same_segments {
+                let seg = *shared_segment.get_or_insert_with(|| numbers.segments.sample(progress));
+                track.value_in(seg)
+            } else {
+                track.value(progress)
+            };
             if value.is_finite() {
                 visit(channel, value);
             }
@@ -738,12 +789,14 @@ impl Playing {
         seen_any
     }
 
+    #[inline]
     pub fn matrix(&self, progress: f64) -> Option<Matrix> {
         let Matrices { frames, segments, .. } = self.source.matrices.as_deref()?;
         let part = segments.sample(progress)?;
         Some(frames[part.from].interpolated(frames[part.to], part.fraction))
     }
 
+    #[inline]
     pub(super) fn slide_with_matrix(&self, turn: &mut super::motion::Turn, progress: f64) {
         let Some(Matrices { offsets, segments, .. }) = self.source.matrices.as_deref() else { return };
         for (offset, values) in turn.offset.iter_mut().zip(offsets) {
@@ -753,6 +806,7 @@ impl Playing {
         }
     }
 
+    #[inline]
     pub fn window(&self, progress: Option<f64>, size: [f64; 2]) -> Option<super::rect_mask::Window> {
         match &self.source.round_mask {
             Some(mask) => Some(mask.sample(progress, size)),
@@ -760,9 +814,20 @@ impl Playing {
         }
     }
 
+    #[inline]
     pub fn reveal(&self, progress: Option<f64>) -> Option<TextReveal> {
         let &[from, to] = self.source.reveal.as_deref()?;
         Some(TextReveal { from, to, progress: progress.unwrap_or(1.0) })
+    }
+
+    #[inline(always)]
+    pub fn has_channel(&self, channel: Channel) -> bool {
+        self.source.channel_mask & channel.bit() != 0
+    }
+
+    #[inline(always)]
+    pub fn has_any_mask(&self, mask: u32) -> bool {
+        self.source.channel_mask & mask != 0
     }
 
     pub fn has(&self, seen: impl Fn(Channel) -> bool) -> bool {
@@ -854,38 +919,71 @@ impl Playing {
         Some(())
     }
 
+    #[inline(always)]
     pub fn has_colors(&self, is_shape: bool) -> bool {
-        self.source.colors.iter().any(|colors| !colors.is_foreground || is_shape)
+        !self.source.colors.is_empty() && self.source.colors.iter().any(|colors| !colors.is_foreground || is_shape)
     }
 
+    #[inline(always)]
     pub fn moves(&self) -> bool {
         let source = &self.source;
-        !source.is_sampled && !source.turns() && !self.is_still() && (self.moves_line() || self.has(|channel| matches!(channel,
-            Channel::Scale | Channel::ScaleX | Channel::ScaleY | Channel::Rotation | Channel::X | Channel::Y | Channel::Width | Channel::Height
-                | Channel::CornerRadius | Channel::ShadowOpacity)))
+        !source.is_sampled && !source.turns() && !self.is_still()
+            && (source.channel_mask & MOVES_MASK != 0 || self.moves_line())
     }
 
+    #[inline(always)]
     pub fn moves_line(&self) -> bool {
-        self.has(|channel| self.plays(channel) && matches!(channel, Channel::StrokeStart | Channel::StrokeEnd | Channel::DashPhase))
+        if !self.has_line {
+            return false;
+        }
+        let mask = if self.has_dash {
+            MOVES_LINE_MASK
+        } else {
+            Channel::StrokeStart.bit() | Channel::StrokeEnd.bit()
+        };
+        self.source.channel_mask & mask != 0
     }
 
+    #[inline(always)]
     pub fn is_still(&self) -> bool {
         self.source.is_constant() && self.clock.end().is_infinite()
     }
 
-    pub fn rest(&self, now: f64, seen: impl Fn(Channel) -> bool) -> Option<f64> {
-        let now = self.pause.time(now);
+    #[cfg(test)]
+    fn rest_reference(&self, now: f64, seen: impl Fn(Channel) -> bool) -> Option<f64> {
+        let time = self.pause.time(now);
         if self.source.is_constant() && self.clock.end().is_finite() {
-            return Some((self.clock.end() - now).max(0.0));
+            return Some((self.clock.end() - time).max(0.0));
         }
-        let elapsed = self.clock.elapsed(now);
+        let elapsed = self.clock.elapsed(time);
         if !self.source.is_partial && elapsed < 0.0 && elapsed.is_finite() {
             return Some(-elapsed);
         }
+        let progress = self.clock.progress(time)?;
+        self.rest_with_progress(time, progress, seen)
+    }
+
+    #[inline(always)]
+    pub fn rest_at(&self, now: f64, progress: f64, seen: impl Fn(Channel) -> bool) -> Option<f64> {
+        let time = self.pause.time(now);
+        if self.source.is_constant() && self.clock.end().is_finite() {
+            return Some((self.clock.end() - time).max(0.0));
+        }
+        let elapsed = self.clock.elapsed(time);
+        if !self.source.is_partial && elapsed < 0.0 && elapsed.is_finite() {
+            return Some(-elapsed);
+        }
+        if !self.source.has_flag(KF_HAS_REST) && progress >= 0.0 && progress < 1.0 {
+            return None;
+        }
+        self.rest_with_progress(time, progress, seen)
+    }
+
+    #[inline(never)]
+    fn rest_with_progress(&self, now: f64, progress: f64, seen: impl Fn(Channel) -> bool) -> Option<f64> {
         if !self.source.is_only_numbers() || !self.source.numbers.iter().all(|numbers| self.plays(numbers.channel) && seen(numbers.channel)) {
             return None;
         }
-        let progress = self.progress(now)?;
         let mut end = 1.0_f64;
         for numbers in &self.source.numbers {
             let track = Track { values: &numbers.values, segments: &numbers.segments };
@@ -991,8 +1089,9 @@ pub struct ExitOpacity {
 }
 
 impl ExitOpacity {
-    pub(super) fn capture(track: Playing, time: f64) -> Option<Self> {
-        Self::going_on(Fading::Keys(track), time)
+    pub(super) fn capture_ref(track: &Playing, time: f64) -> Option<Self> {
+        let initial = track.value(Channel::Opacity, track.progress(time)?)?.clamp(0., 1.);
+        (initial > 0.001).then(|| Self { track: Fading::Keys(track.clone()), initial })
     }
 
     pub(super) fn eased(track: super::motion::Track<f64>, time: f64) -> Option<Self> {
@@ -1021,12 +1120,13 @@ pub struct ExitScale {
 }
 
 impl ExitScale {
-    pub(super) fn capture(track: Playing, time: f64, center: [f64; 2]) -> Option<Self> {
-        if !center.iter().all(|v| v.is_finite()) || track.has(|c| matches!(c, Channel::ScaleX | Channel::ScaleY)) {
+    pub(super) fn capture_ref(track: &Playing, time: f64, center: [f64; 2]) -> Option<Self> {
+        const SCALE_AXES: u32 = Channel::ScaleX.bit() | Channel::ScaleY.bit();
+        if !center.iter().all(|v| v.is_finite()) || track.has_any_mask(SCALE_AXES) {
             return None;
         }
         let initial = track.value(Channel::Scale, track.progress(time)?)?;
-        (initial > 0.).then_some(Self { track, initial, center })
+        (initial > 0.).then(|| Self { track: track.clone(), initial, center })
     }
 
     pub fn sample(&self, time: f64) -> Option<(f64, [f64; 2])> {
@@ -1036,10 +1136,66 @@ impl ExitScale {
     }
 }
 
+#[cfg(test)]
+fn read_tracks(fields: &[(&str, crate::session::Input<'_>)], limits: &MotionLimits) -> Keyframes {
+    let constants = crate::binary::Constants::default();
+    let mut arena = crate::values::Arena::default();
+    let value = crate::session::Input::Record(fields).value(&constants, &mut arena).unwrap();
+    let values = Values { constants: &constants, arena: &arena };
+    Keyframes::read(values, &mut Theme::standard(false), value, limits).unwrap()
+}
+
+#[test]
+fn played_tracks_apply_their_limits_and_skip_empty_values() {
+    use crate::session::Input::{Int, List, Text};
+
+    let fields = [
+        ("x", List(&[Int(0), Int(4)])),
+        ("xCurve", Text("easeIn")),
+        ("y", List(&[Int(1), Int(2), Int(3)])),
+        ("blur", List(&[Int(-4), Int(900)])),
+        ("lineWidth", List(&[Int(-2), Int(7)])),
+        ("strokeEnd", List(&[Int(-2), Int(7)])),
+        ("lineDashPhase", List(&[Int(-2), Int(7)])),
+        ("opacity", List(&[])),
+    ];
+    let frames = read_tracks(&fields, &MotionLimits::TRUSTED);
+    let track = |channel| {
+        frames.tracks().find(|t| t.0 == channel).map(|(_, values, segments)| Track { values, segments })
+    };
+    assert_eq!(track(Channel::X).unwrap().values, [0., 4.]);
+    assert_eq!(track(Channel::Y).unwrap().values, [1., 2., 3.]);
+    assert_eq!(track(Channel::Blur).unwrap().values, [0., 200.]);
+    assert_eq!(track(Channel::LineWidth).unwrap().values, [0., 7.]);
+    assert_eq!(track(Channel::StrokeEnd).unwrap().values, [0., 1.]);
+    assert_eq!(track(Channel::DashPhase).unwrap().values, [-2., 7.]);
+    assert_eq!(track(Channel::Y).unwrap().value(0.25), 1.5);
+    assert!(track(Channel::Opacity).is_none());
+    assert!(track(Channel::Scale).is_none());
+    assert!(track(Channel::X).unwrap().value(0.5) < 1.5);
+    assert_eq!(track(Channel::Blur).unwrap().value(0.5), 100.);
+    let limited = read_tracks(&fields, &MotionLimits { blur: 30., ..MotionLimits::TRUSTED });
+    assert_eq!(limited.tracks().find(|t| t.0 == Channel::Blur).unwrap().1, [0., 30.]);
+}
+
+#[test]
+fn matrices_take_only_the_offsets_with_the_same_number_of_values() {
+    use crate::session::Input::{Int, List};
+
+    let identity = List(&[Int(1), Int(0), Int(0), Int(1), Int(0), Int(0)]);
+    let frames = read_tracks(&[
+        ("x", List(&[Int(0), Int(4)])),
+        ("y", List(&[Int(1), Int(2), Int(3)])),
+        ("matrix", List(&[identity, identity])),
+    ], &MotionLimits::TRUSTED);
+    assert!(!frames.tracks().any(|t| t.0 == Channel::X));
+    assert_eq!(frames.tracks().find(|t| t.0 == Channel::Y).unwrap().1, [1., 2., 3.]);
+}
+
 #[test]
 fn departing_opacity_continues_from_the_captured_phase() {
     let playing = departure_track(Channel::Opacity);
-    let fade = ExitOpacity::capture(playing, 11.).unwrap();
+    let fade = ExitOpacity::capture_ref(&playing, 11.).unwrap();
     assert_eq!(fade.factor(11.), 1.);
     assert_eq!(fade.factor(11.5), 0.5);
     assert_eq!(fade.factor(12.5), 1.5);
@@ -1055,8 +1211,8 @@ fn departure_track(channel: Channel) -> Playing {
 fn departing_scale_keeps_the_original_pivot_and_clock() {
     let center = [49.5, 33.];
     let track = departure_track(Channel::Scale);
-    assert!(ExitScale::capture(track.clone(), 11., [f64::NAN, 0.]).is_none());
-    let zoom = ExitScale::capture(track, 11., center).unwrap();
+    assert!(ExitScale::capture_ref(&track, 11., [f64::NAN, 0.]).is_none());
+    let zoom = ExitScale::capture_ref(&track, 11., center).unwrap();
     assert_eq!(zoom.sample(11.), Some((1., center)));
     assert_eq!(zoom.sample(11.5), Some((0.5, center)));
     assert_eq!(zoom.sample(12.5), Some((1.5, center)));
@@ -1078,4 +1234,154 @@ fn text_reveal_counts_match_swift_stride_steps() {
     assert_eq!(TextReveal { from: 0., to: 600., progress: 0.0 }.count(600), 0);
     assert_eq!(TextReveal { from: 0., to: 600., progress: 0.5 }.count(600), 300);
     assert_eq!(TextReveal { from: 0., to: 600., progress: 1.0 }.count(600), 600);
+}
+
+#[test]
+fn rest_at_matches_reference_for_continuous_flat_and_constant_tracks() {
+    let continuous_opts = KeyframeOptions {
+        duration: 1.2,
+        repeat_count: f32::INFINITY,
+        delay: 0.2,
+        ..Default::default()
+    };
+    let continuous = Playing::tween(Channel::Opacity, [0.3, 1.0], 10.0, continuous_opts);
+    assert!(!continuous.source.has_flag(KF_HAS_REST));
+    assert!(continuous.has_channel(Channel::Opacity));
+    assert!(!continuous.has_channel(Channel::Scale));
+    for time in [10.0, 10.1, 10.2, 10.5, 11.399, 11.4, 12.0] {
+        if let Some(progress) = continuous.progress(time) {
+            assert_eq!(
+                continuous.rest_at(time, progress, |_| true),
+                continuous.rest_reference(time, |_| true),
+                "mismatch at time {time}"
+            );
+        }
+    }
+
+    let flat_opts = KeyframeOptions { duration: 2.0, repeat_count: 1.0, ..Default::default() };
+    let segments = Segments::new(3, &flat_opts, None);
+    let mut flat_keys = Keyframes {
+        numbers: Box::new([Numbers {
+            channel: Channel::Scale,
+            values: vec![0.5, 0.5, 1.0],
+            segments,
+            peak: 1.0,
+        }]),
+        options: flat_opts,
+        flags: KF_SIMPLE_TRACKS,
+        ..Keyframes::default()
+    };
+    flat_keys.compute_flags();
+    assert!(flat_keys.has_flag(KF_HAS_REST));
+    let flat = Playing::new(&Arc::new(flat_keys), false, false, 5.0, 0.0, |t| t);
+    for time in [5.0, 5.25, 6.0, 6.5, 7.0] {
+        if let Some(progress) = flat.progress(time) {
+            assert_eq!(
+                flat.rest_at(time, progress, |_| true),
+                flat.rest_reference(time, |_| true),
+                "flat mismatch at time {time}"
+            );
+        }
+    }
+
+    let const_opts = KeyframeOptions { duration: 1.0, repeat_count: 2.0, ..Default::default() };
+    let constant = Playing::tween(Channel::Opacity, [0.8, 0.8], 2.0, const_opts);
+    assert!(constant.source.is_constant());
+    let progress = constant.progress(2.5).unwrap();
+    assert_eq!(constant.rest_at(2.5, progress, |_| true), constant.rest_reference(2.5, |_| true));
+}
+
+#[test]
+fn visit_values_shared_segment_matches_per_channel_value() {
+    let opts = KeyframeOptions {
+        duration: 1.0,
+        timing: Timing::Preset(loom_motion::Preset::EaseInOut),
+        ..Default::default()
+    };
+    let shared_seg = Segments::new(3, &opts, None);
+    let mut shared_keys = Keyframes {
+        numbers: Box::new([
+            Numbers { channel: Channel::Opacity, values: vec![0.2, 1.0, 0.4], segments: shared_seg.clone(), peak: 1.0 },
+            Numbers { channel: Channel::Scale, values: vec![0.8, 1.2, 0.9], segments: shared_seg, peak: 1.2 },
+        ]),
+        options: opts.clone(),
+        flags: KF_SIMPLE_TRACKS,
+        ..Keyframes::default()
+    };
+    shared_keys.compute_flags();
+    assert!(shared_keys.has_flag(KF_SAME_SEGMENTS));
+    let playing = Playing::new(&Arc::new(shared_keys), false, false, 0.0, 0.0, |t| t);
+    for progress in [0.0, 0.13, 0.5, 0.77, 1.0] {
+        let mut visited = Vec::new();
+        assert!(playing.visit_values(progress, |_| true, |c, v| visited.push((c, v))));
+        assert_eq!(visited.len(), 2);
+        for (channel, value) in visited {
+            assert_eq!(value.to_bits(), playing.value(channel, progress).unwrap().to_bits());
+        }
+    }
+
+    let diff_seg_a = Segments::new(2, &opts, None);
+    let diff_seg_b = Segments::new(3, &opts, None);
+    let mut diff_keys = Keyframes {
+        numbers: Box::new([
+            Numbers { channel: Channel::Opacity, values: vec![0.2, 1.0], segments: diff_seg_a, peak: 1.0 },
+            Numbers { channel: Channel::Scale, values: vec![0.8, 1.2, 0.9], segments: diff_seg_b, peak: 1.2 },
+        ]),
+        options: opts,
+        flags: KF_SIMPLE_TRACKS,
+        ..Keyframes::default()
+    };
+    diff_keys.compute_flags();
+    assert!(!diff_keys.has_flag(KF_SAME_SEGMENTS));
+    let diff_playing = Playing::new(&Arc::new(diff_keys), false, false, 0.0, 0.0, |t| t);
+    for progress in [0.0, 0.37, 0.81, 1.0] {
+        let mut visited = Vec::new();
+        assert!(diff_playing.visit_values(progress, |_| true, |c, v| visited.push((c, v))));
+        for (channel, value) in visited {
+            assert_eq!(value.to_bits(), diff_playing.value(channel, progress).unwrap().to_bits());
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn settling_from_tracks(tracks: &[&str], settle: f64, maximum_duration: f64) -> Option<Settling> {
+    use crate::session::Input;
+
+    let samples = [Input::Int(0), Input::Int(1)];
+    let mut fields = vec![("settle", Input::Double(settle)), ("duration", Input::Double(1.0))];
+    for &track in tracks {
+        fields.push((track, Input::List(&samples)));
+    }
+    let limits = MotionLimits { duration: maximum_duration, ..MotionLimits::TRUSTED };
+    let frames = read_tracks(&fields, &limits);
+    Settling::leaving(&frames, 0.0)
+}
+
+#[test]
+fn only_transform_and_opacity_tracks_settle() {
+    let tracks = ["y", "width", "opacity", "cornerRadius", "scaleX"];
+    let settling = settling_from_tracks(&tracks, 0.5, f64::INFINITY).unwrap();
+    let moving: Vec<_> = Settling::CHANNELS.into_iter().filter(|&channel| settling.moves(channel)).collect();
+    assert_eq!(moving, [Channel::Opacity, Channel::ScaleX, Channel::Y]);
+    assert!(settling.moves(Channel::ScaleX));
+    assert!(!settling.moves(Channel::Width));
+}
+
+#[test]
+fn nothing_settles_without_time_or_a_matching_track() {
+    assert!(settling_from_tracks(&["x"], 0.0, f64::INFINITY).is_none());
+    assert!(settling_from_tracks(&["x"], -1.0, f64::INFINITY).is_none());
+    assert!(settling_from_tracks(&["width", "blur"], 1.0, f64::INFINITY).is_none());
+    let limited = settling_from_tracks(&["x"], 1.0, 0.0);
+    assert_eq!(limited.and_then(|settling| settling.share(0.0)), None);
+}
+
+#[test]
+fn settling_takes_the_limited_time_and_returns_linearly() {
+    let settling = settling_from_tracks(&["x"], 4.0, 2.0).unwrap();
+    assert_eq!(settling.duration, 2.0);
+    assert_eq!(settling.share(-1.0), Some(0.0));
+    assert_eq!(settling.share(0.0), Some(0.0));
+    assert_eq!(settling.share(0.5), Some(0.25));
+    assert_eq!(settling.share(2.0), None);
 }

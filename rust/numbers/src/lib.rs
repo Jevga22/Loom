@@ -68,6 +68,81 @@ impl Number {
     }
 }
 
+pub fn parse_hex(hex: &str, negative: bool, windows: bool) -> Option<f64> {
+    let sign = u64::from(negative) << 63;
+    let (digits, power) = hex.split_once(['p', 'P']).unwrap_or((hex, "0"));
+    let exponent_digits = power.strip_prefix(['+', '-']).unwrap_or(power);
+    if exponent_digits.is_empty() || !exponent_digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let magnitude = exponent_digits
+        .bytes()
+        .fold(0i32, |n, c| (10 * n + i32::from(c - b'0')).min(8_388_608));
+    let power = if power.starts_with('-') {
+        -magnitude
+    } else {
+        magnitude
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    let mut significant = 0i32;
+    let mut top = 0u64;
+    let mut sticky = false;
+    for digit in whole.chars().chain(fraction.chars()) {
+        let nibble = digit.to_digit(16)?;
+        for bit in (0..4).rev() {
+            let one = (nibble >> bit) & 1;
+            if significant == 0 && one == 0 {
+                continue;
+            }
+            significant += 1;
+            if significant <= 54 {
+                top = top << 1 | u64::from(one);
+            } else {
+                sticky |= one != 0;
+            }
+        }
+    }
+    if significant == 0 {
+        return Some(f64::from_bits(sign));
+    }
+    if windows && magnitude > 5200 {
+        return Some(f64::from_bits(
+            sign | if power > 0 { 0x7ff0_0000_0000_0000 } else { 0 },
+        ));
+    }
+    let high = power - 4 * i32::try_from(fraction.len()).ok()? + significant - 1;
+    if high < -1075 {
+        return Some(f64::from_bits(sign));
+    }
+    if high > 1023 {
+        return Some(f64::from_bits(sign | (0x7ff << 52)));
+    }
+    let places = 53.min(high + 1075);
+    let available = significant.min(54);
+    let mantissa = if places >= available {
+        top << (places - available)
+    } else {
+        let discard = available - places;
+        let retained = top >> discard;
+        let round = 1u64 << (discard - 1);
+        retained
+            + u64::from(top & round != 0 && (top & (round - 1) != 0 || sticky || retained & 1 != 0))
+    };
+    if windows && high == -1023 && mantissa == 1 << 52 {
+        let extra = if significant <= 53 {
+            0
+        } else {
+            1 + (significant - 54) % 4
+        };
+        return Some(f64::from_bits(sign | ((extra as u64) << 52)));
+    }
+    let biased = (high + 1022).max(0) as u64;
+    Some(f64::from_bits(sign | ((biased << 52) + mantissa)))
+}
+
 pub fn even_tie(value: f64, scientific: &mut String) {
     let Some(end) = scientific.find('e') else {
         return;

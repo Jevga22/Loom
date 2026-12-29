@@ -1,0 +1,432 @@
+@@ argument brackets
+state base = ["title": "Old", "note": "kept"]
+component Row(item) { Text(item.title + " " + item.note) }
+Row(item: [...base, "title": "New"])
+
+@@ argument named
+state base = ["title": "Old", "note": "kept"]
+component Row(item) { Text(item.title + " " + item.note) }
+Row(item: { ...base, title: "New" })
+
+@@ argument positional
+state base = ["title": "Old", "note": "kept"]
+component Row(item) { Text(item.title + " " + item.note) }
+Row({ ...base, title: "New" })
+
+@@ base64
+state result = nil
+on decode(input) { result = base64Decode(input) }
+Text("")
+
+@@ builtin shadows
+func format(n) = n * 2
+func parseInt(text) = text + "!"
+func unique(list) = count(list)
+func twice(n: int) -> int = format(n)
+func loud(text: string) -> string = parseInt(text)
+func size(list: [string]) -> int = unique(list)
+VStack {
+    Text(str(twice(2)))
+    Text(loud("hey"))
+    Text(str(size(["a", "a"])))
+}
+
+@@ closure bindings
+state name = "Hi"
+state shown = "state"
+func decorate(label: string, format: fn) {
+    let shown: string = label + "!"
+    return format(shown)
+}
+VStack {
+    Text(decorate(name, x => "[" + x + "]"))
+    Text(decorate("Bye", x => x + x))
+}
+
+@@ closure parameter
+state total = 2
+component Tag(value, caption) { Text(caption(value)) }
+VStack {
+    let label = n => "#" + str(n)
+    Tag(value: total, caption: label)
+}
+
+@@ closure types
+type User { name: string, age: int? }
+enum Tab { all, unread }
+func title(user: User) = user.name
+func label(tab: Tab) = tab == .unread ? "Unread" : "All"
+func badge(user: User, tab: Tab, format: fn) = format(title(user) + ": " + label(tab))
+func apply(value: any, format: fn) = format(value)
+state owner: User = ["name": "Bo"]
+func pick<T>(items: [T], tab: Tab, format: fn) = format(items[0]) + label(tab)
+VStack {
+    Text(badge(["name": "Ann"], .unread, x => "[" + x + "]"))
+    Text(pick(["a"], .all, x => x + " "))
+    Text(apply(owner, u => title(u)))
+}
+
+@@ component defaults
+enum Tone { plain, accent }
+state name = "First"
+on change() { name = "Next" }
+component Label(title: string = "Default", tone: Tone = .plain, gap: int = 2, suffix: string = "!",
+                tags: [string] = [], caption = title + suffix, width = gap + 1 + count(tags)) {
+    Text(caption + str(width) + (tone == .plain ? "P" : "A"))
+}
+VStack {
+    Label()
+    Label(title: name, tone: .accent, gap: 4)
+    Label(suffix: "?", tags: ["x"], caption: "Custom")
+}
+
+@@ count and first
+state rows = [["done": false, "name": "Ada"], ["done": true, "name": "Bo"]]
+VStack {
+    Text(str(count(rows, "done")))
+    Text(first(rows, "done").name)
+    Text(str(rows.count("done")))
+}
+
+@@ declared records
+type Message { id: string, text: string }
+type Day { year: int, month: int, day: int }
+enum Tab { all, unread }
+state message: Message = ["id": "1", "text": "Hello"]
+state latest: Message? = nil
+state votes: [string: int] = ["up": 3, "down": 1]
+state names: [int: string] = [:]
+state tab: Tab = .all
+state details: record = [:]
+func fields(item: record) -> string = join(keys(item), ",")
+func framed(message: Message, format: fn) = format(message.typo)
+on inspect() { details = message }
+VStack {
+    let day: Day? = dateParts(0, "UTC")
+    Text(str(day?.year))
+    Text(fields(votes))
+    Text(fields(details))
+}
+
+@@ default lambdas
+enum Badge { number(int), none }
+state rows = [["id": "a", "max": 3], ["id": "b", "max": 1]]
+component Row(row, badge: Badge = Badge.none,
+              below = filter([0, 1, 2, 3], x => x < row.max),
+              label = match(badge, Badge.number, n => "\(row.id)\(n)", row.id)) {
+    Text(join(below, ","))
+    Text(label)
+}
+VStack {
+    for row, index in rows key row.id { Row(row: row, badge: Badge.number(index)) }
+}
+
+@@ empty lists
+type Note { text: string }
+func orElse<T>(value: T?, fallback: T) -> T = value ?? fallback
+func second<T>(a: T, b: T) -> T = b
+state names: [string]? = nil
+state groups: [string: [int]] = ["a": [1]]
+state notes: [Note] = [["text": "One"]]
+VStack {
+    Text("\(orElse(names, []))")
+    Text("\(orElse([], ["b"]))")
+    Text("\(orElse(groups.a, []))")
+    Text(second([], notes)[0].text)
+}
+
+@@ enum comparisons
+enum Tab { all, unread }
+state tab: Tab = .unread
+VStack { Text(tab == .unread ? "yes" : "no"); Text(.all != tab ? "yes" : "no") }
+
+@@ format limits
+state words = split("a,,b", ",")
+state chunks = chunk([1, 2, 3], 2)
+state padding = padStart("1", 4, "ab")
+state replaced = replace("aaaa", "aa", "b")
+state number = clamp(12, 0, 5)
+state encoded = base64Decode(base64("héllo"))
+state identifier = uuid("inbox:42")
+state regex = regexMatches("é23", "^(é|a)[0-9]+$")
+state oversized = regexMatches(padEnd("a", 5000), "a")
+state patternLimit = regexMatches("a", padEnd("a", 129, "a"))
+Text(format("{0}:{1}:%%", count(words), replaced))
+
+@@ format order
+state output = []
+on render(template, first, second) {
+    output = [format(template, first, second), l10n(template, first, second)]
+}
+Text("")
+
+@@ groupBy fallback
+state rows = [["section": "a"], ["title": "y"]]
+state groups = nil
+state text = ""
+on run {
+    groups = groupBy(rows, r => r.section) ?? ["other": rows]
+    text = "Sections: " + count(groupBy(rows, r => r.section))
+}
+Text("")
+
+@@ logical operators
+type User { nick: string?, name: string }
+state user: User = ["nick": "", "name": "Ada"]
+state retries: int = 0
+func label(user: User) -> string = user.nick || user.name || "Anonymous"
+func shown(user: User) -> string = user.name && "Hi, " + user.name
+func attempts(n: int) -> int = n || 3
+func ready(n: int, user: User) -> bool = n > 1 && user.name != "" || n == 0
+VStack {
+    Text(label(user))
+    Text(shown(user))
+    Text(str(attempts(retries)))
+    Text(str(ready(retries, user)))
+}
+
+@@ mergeRecord
+type User { name: string }
+state user: User = ["name": "Ann"]
+func mergeRecord(users, options) = users[options.index]
+on pick() { user = mergeRecord([["name": "Bo"], ["name": "Cy"]], ["index": 1]) }
+Text("")
+
+@@ mixed literals
+func ends<T>(items: [T]) -> [T] = [items[0], last(items)]
+func total<T>(groups: [[T]]) -> int = sum(groups, group => count(group))
+func names<T>(values: [string: T]) -> [string] = keys(values)
+VStack {
+    Text(join(ends([1, 2, 2.5]), " to "))
+    Text(join(ends(["none", 3]), " to "))
+    Text(str(total([[1, 2.5], ["a"]])))
+    Text(join(names(["a": 1, "b": "two"]), " "))
+}
+
+@@ mixed sort
+state result = []
+on sortInput(input) { result = sort(input) }
+Text("")
+
+@@ named slots
+state number = 4
+component Panel(label = "Default", suffix = label + "!") {
+    VStack {
+        slot header { Text(suffix) }
+        slot row(number + 1)
+        content
+    }
+}
+VStack {
+    let label = "Caller"
+    Panel {
+        slot row(value) { Text(label + str(value)) }
+        Text(label)
+    }
+    Panel(label: "Custom") {
+        slot header { Text(label) }
+        slot row(value) { Text(value) }
+    }
+}
+
+@@ nil sort
+state result = []
+on sortValues(values) { result = sort(values) }
+on sortField(rows) { result = sort(rows, "rank") }
+on sortLambda(rows) { result = sortBy(rows, r => r.rank) }
+Text("")
+
+@@ optional collections
+type Row { name: string, note: string? }
+state tags: [string] = ["a", "b"]
+state sizes: [string: int] = ["x": 1]
+state rows: [Row] = [["name": "Ann"]]
+func shown(notes: [string?]) -> string = join(map(notes, n => n ?? "-"), ",")
+func total(sizes: [string: int?]) -> number = sum(sizes, e => e.value ?? 0)
+func names(rows: [Row]) -> [string?] = map(rows, r => r.name)
+VStack {
+    let blanks = [nil, nil]
+    Text(shown(tags))
+    Text(shown(splitWhitespace("c d")))
+    Text(shown(blanks))
+    Text(shown(names(rows)))
+    Text(str(total(sizes)))
+}
+
+@@ record lambdas
+state firstMatch = nil
+state firstIndex = -1
+state names = []
+state ranked = []
+on process(rows, value) {
+    firstMatch = find(rows, entry => entry.value == value)
+    firstIndex = findIndex(rows, entry => entry.value == value)
+    names = map(rows, entry => entry.key)
+    ranked = sortBy(rows, entry => entry.value)
+}
+Text("")
+
+@@ regex
+state result = nil
+on matches(text, pattern) { result = regexMatches(text, pattern) }
+on capture(text, pattern) { result = regexFindAll(text, pattern, 4, 1) }
+Text("")
+
+@@ shadowed enum
+enum Tab { all, unread }
+state Tab = ["all": "From state"]
+Text(Tab.all)
+
+@@ sort by field
+state result = []
+on sortRows(rows, key) { result = sort(rows, key) }
+Text("")
+
+@@ split
+state result = []
+on separate(input, separator) { result = split(input, separator) }
+Text("")
+
+@@ spread braces
+state base = ["title": "Old", "note": "kept"]
+Text({...base, title: "New",}.title)
+
+@@ spread brackets
+state base = ["title": "Old", "note": "kept"]
+Text([...base, title: "New",].title)
+
+@@ spread limit
+state base = ["title": "Old", "note": "kept"]
+Text([...base, ...base, ...base, ...base, ...base, ...base, ...base, ...base, ...base, ...base, ...base, ...base, ...base, ...base, ...base, ...base].title)
+
+@@ spread ordered
+state base = ["title": "Old", "note": "kept"]
+Text([title: "A", ...base, title: "New"].title)
+
+@@ spread replacement
+state output = ["done": false]
+on update(base, patch) { output = { ...base, ...patch } }
+Text(output)
+
+@@ stdlib
+state grouped = groupBy([1, 2, 3], x => x % 2)
+state distinct = unique([3, 1, 3, 2])
+state pairs = zip([1, 2], ["a"])
+state hash = sha256("abc")
+state regex = regexMatches("wallet42", "^[a-z]+[0-9]+$")
+state bounded = regexMatches("aaaa!", "(a+)+$")
+state rejected = regexMatches("aaaa!", "(?=a)")
+Text(hash)
+
+@@ substring
+state result = []
+on slice(input, from, to) {
+    result = [substring(input, from, to), substring(input, from)]
+}
+Text("")
+
+@@ sum
+state total = 0
+on addValues(values) { total = sum(values) }
+on addFields(values) { total = sum(values, "count") }
+Text(total)
+
+@@ sum by field
+state votes = ["yes": 3, "no": 5, "blank": 0.5]
+state empty = [:]
+VStack {
+    Text(str(sum(votes, "value")))
+    Text(str(votes.sum("value") - sum(votes, e => e.value)))
+    Text(str(sum(empty, "value")) + str(sum(nil, "value")) + str(sum([["value": 2], ["value": 3]], "value")))
+}
+
+@@ typed actions
+type Item { title: string }
+state title = ""
+func open(item: Item) { title = item.title }
+async func load(item: Item) { title = item.title }
+on go() { open(["title": "One"]); await load(["title": "Two"]) }
+Text(title)
+
+@@ typed lambdas
+type Message { text: string, date: int? }
+enum Tab { all, unread }
+state tab: Tab = Tab.all
+state messages: [Message] = [["text": "Hello", "date": nil]]
+Text(join(map(messages, item => item.text), ","))
+
+@@ typed records
+type Message { id: string, text: string, date: int? }
+enum Tab { all, unread, archived }
+state messages: [Message] = [["id": "1", "text": "Hello"]]
+state tab: Tab = .unread
+func title(message: Message) -> string = message.text
+VStack { for message in messages key message.id { Text(title(message)) }; Text(Tab.unread == tab ? "Unread" : "Other") }
+
+@@ typed subscript
+type Message { text: string }
+type Envelope { message: Message }
+state envelope: Envelope = ["message": ["text": "Hello"]]
+Text(envelope["message"].text)
+
+@@ unannotated locals
+type Message { id: string, text: string, date: int? }
+state messages: [Message] = [["id": "1", "text": "Hello"]]
+state drafts: [string: Message] = [:]
+component Row(message: Message) { Text(message.text) }
+component Card(item) { Row(message: item) }
+func sample(text) -> Message {
+    let message = ["id": "0", "text": text]
+    return message
+}
+func store(message: Message) { messages.append(message) }
+on add(text) {
+    let message = ["id": "2", "text": text]
+    messages.append(message)
+}
+on addAll(texts) {
+    for text in texts {
+        let message = ["id": str(count(messages) + 1), "text": text]
+        store(message)
+    }
+}
+on replace(text) {
+    let edited = [["id": "1", "text": text]]
+    messages = edited
+}
+on save(text) {
+    var draft = ["id": "9"]
+    draft = [...draft, "text": text]
+    let entry = ["reply": draft]
+    drafts = entry
+}
+VStack {
+    let total = ["id": "0", "text": "\(count(messages)) in total"]
+    Row(message: total)
+    Card(item: ["id": "0", "text": "Forwarded"])
+    for item in [["id": "0", "text": "Listed"]] key item.id { Row(message: item) }
+    Text(sample("Sample").text)
+    for message in messages key message.id { Row(message: message) }
+}
+
+@@ wider type
+state progress: double = 1.5
+state limit: int = 1
+state sizes: [int] = [4, 8]
+state reply: any = nil
+func bounded<T>(value: T, low: T, high: T) -> T = value < low ? low : (value > high ? high : value)
+func orElse<T>(value: T?, fallback: T) -> T = value ?? fallback
+func at<T>(rows: [T], index: int, fallback: T) -> T = rows[index] ?? fallback
+func shown<T>(low: T, value: T, format: fn) {
+    let kept: T = value < low ? low : value
+    return format(kept)
+}
+func half(n: int) -> double = n / 2
+VStack {
+    Text(str(bounded(progress, 0, limit)))
+    Text(str(bounded(limit, 0, progress)))
+    Text(str(orElse(parseDouble("2.5"), 0)))
+    Text(str(at(sizes, 2, 0.5)))
+    Text(str(orElse(reply, 0)))
+    Text(shown(0, progress, x => "\(x) pt"))
+}

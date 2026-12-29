@@ -20,6 +20,7 @@ pub enum Role {
     CodeField,
     TimePicker,
     Tokens,
+    ScrollArea,
 }
 
 impl Role {

@@ -138,3 +138,186 @@ pub(super) fn named(page: Snapshot<'_, '_>, args: &[Input<'_>]) -> Option<Vec<u8
     }
     Some(writer.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{LivePage, Output, PageHandle, find, motion_tests::test_page, perform};
+    use super::{command, named};
+    use loom_runtime::{
+        model::{SlotId, Value},
+        session::{
+            Event,
+            Input::{self, Bool, Int, Text},
+        },
+    };
+
+    const PLATFORMER: &str = r#"
+import p2d
+state held = []
+on key(code, down) { held = p2d.keys() }
+on keyUp(code) {}
+Physics(gravity: [0, 1500], bounds: false) {
+    Rect().frame(width: 400, height: 20).offset(x: 0, y: 300).body(.static)
+    Rect().frame(width: 20, height: 40).offset(x: 40, y: 260).body(.platformer, speed: 100).id("hero")
+}.frame(width: 400, height: 600)
+"#;
+
+    fn game(doc: &str, check: impl FnOnce(&mut LivePage)) {
+        let id = test_page(doc);
+        let handle = find::<PageHandle>(id).unwrap();
+        let mut guard = handle.lock().unwrap();
+        let live = guard.as_mut().unwrap();
+        live.surface.renders_frames = true;
+        live.surface.app_active = true;
+        check(live);
+        drop(guard);
+        assert!(crate::free(id));
+    }
+
+    fn key(game: &LivePage, args: &[Input<'_>]) -> Vec<u8> {
+        command(game.page.snapshot().unwrap(), "p2d.keys", args).unwrap()
+    }
+
+    fn run(game: &mut LivePage, n: u32) {
+        for _ in 0..n {
+            game.surface.now += 1. / 60.;
+            perform(game, game.surface, &[], &[], Output::Advance).unwrap();
+        }
+    }
+
+    fn place(game: &LivePage) -> [f32; 2] {
+        let i = game.page.named_instance("hero").unwrap();
+        let page = game.page.snapshot().unwrap();
+        let id = page.session.instances()[i as usize].identity;
+        let body = page.display.drawing().unwrap().body_state(id).unwrap();
+        body.position.map(|x| x * body.scale)
+    }
+
+    fn held(game: &LivePage) -> Vec<String> {
+        let s = game.page.snapshot().unwrap().session;
+        let v = s.values();
+        let Value::List(list) = s.state()[0] else {
+            panic!()
+        };
+        v.list(list)
+            .unwrap()
+            .iter()
+            .map(|&n| {
+                let Value::String(id) = n else { panic!() };
+                v.string(id).unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_platformer_walks_while_a_key_is_held_and_stops_after_its_release() {
+        game(PLATFORMER, |g| {
+            run(g, 30);
+            let start = place(g);
+            assert_eq!(
+                key(g, &[Int(124), Text("right"), Bool(false), Bool(true)]),
+                [2]
+            );
+            perform(
+                g,
+                g.surface,
+                &[Event::Handler("key", &[Text("right"), Bool(true)])],
+                &[],
+                Output::Advance,
+            )
+            .unwrap();
+            assert_eq!(held(g), ["right"]);
+            for _ in 0..10 {
+                assert_eq!(
+                    key(g, &[Int(124), Text("right"), Bool(true), Bool(true)]),
+                    [2]
+                );
+                run(g, 6);
+            }
+            let walked = place(g);
+            assert!((walked[0] - start[0] - 100.).abs() <= 8.);
+            assert!((walked[1] - start[1]).abs() <= 0.5);
+            let released = named(g.page.snapshot().unwrap(), &[Text("right")]).unwrap();
+            assert_eq!(released,b"\x01\x05\0\0\0keyUp\x01\0\0\0\x05\x05\0\0\0right\x03\0\0\0key\x02\0\0\0\x05\x05\0\0\0right\x01");
+            perform(
+                g,
+                g.surface,
+                &[
+                    Event::Handler("keyUp", &[Text("right")]),
+                    Event::Handler("key", &[Text("right"), Bool(false)]),
+                ],
+                &[],
+                Output::Advance,
+            )
+            .unwrap();
+            assert!(held(g).is_empty());
+            run(g, 18);
+            let stopped = place(g)[0];
+            assert!(stopped - walked[0] < 6.);
+            run(g, 30);
+            assert!((place(g)[0] - stopped).abs() <= 0.05);
+            assert_eq!(key(g, &[Int(124)]), [0]);
+            assert_eq!(key(g, &[Int(0), Text("a"), Bool(false), Bool(true)]), [2]);
+            assert_eq!(
+                key(g, &[Int(49), Text("space"), Bool(false), Bool(true)]),
+                [2]
+            );
+            run(g, 6);
+            assert!(place(g)[0] < stopped);
+            assert!(place(g)[1] < start[1] - 10.);
+        });
+    }
+
+    #[test]
+    fn a_platformer_takes_escape_only_for_the_handler_of_the_document() {
+        game(PLATFORMER, |g| {
+            let press = [Int(53), Text("escape"), Bool(false), Bool(true)];
+            assert_eq!(key(g, &press), [1]);
+            assert_eq!(key(g, &[Int(53), Bool(false)]), [0]);
+            assert_eq!(key(g, &[Int(53)]), [0]);
+            assert_eq!(key(g, &[]), [6, 0, 0, 0, 0]);
+            assert_eq!(key(g, &press), [1]);
+            assert_eq!(key(g, &[Int(53)]), b"\x05\x06\0\0\0escape");
+            assert_eq!(key(g, &[Int(12), Text("q"), Bool(false), Bool(false)]), [2]);
+        });
+    }
+
+    #[test]
+    fn a_platformer_with_its_own_keys_or_out_of_sight_leaves_them_to_the_document() {
+        game(
+            &PLATFORMER.replace("speed: 100", "speed: 100, keys: false"),
+            |g| {
+                run(g, 30);
+                let start = place(g)[0];
+                assert_eq!(
+                    key(g, &[Int(124), Text("right"), Bool(false), Bool(false)]),
+                    [1]
+                );
+                run(g, 30);
+                assert!((place(g)[0] - start).abs() <= 0.05);
+            },
+        );
+        game(
+            r#"state shown = false
+if shown { Physics { Rect().frame(width: 20, height: 40).body(.platformer) }.frame(width: 400, height: 600) }"#,
+            |g| {
+                let press = [Text("right"), Int(0)];
+                assert!(
+                    named(g.page.snapshot().unwrap(), &press)
+                        .is_none_or(|answer| answer.is_empty())
+                );
+                assert_eq!(key(g, &[]), [6, 0, 0, 0, 0]);
+                perform(
+                    g,
+                    g.surface,
+                    &[Event::Set(SlotId(0), Bool(true))],
+                    &[],
+                    Output::Advance,
+                )
+                .unwrap();
+                assert_eq!(named(g.page.snapshot().unwrap(), &press).unwrap(), [1, 0]);
+                assert_eq!(key(g, &[]), b"\x06\x01\0\0\0\x05\x05\0\0\0right");
+            },
+        );
+    }
+}

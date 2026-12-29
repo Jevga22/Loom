@@ -1,0 +1,1 @@
+ScrollView { List(spacing: 0) { for i in range(0, 12) key i { Rect().frame(width: 200, height: i % 2 == 0 ? 0 : 20) } } }

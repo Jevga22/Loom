@@ -18,12 +18,6 @@ final class PieChartTotalTests: XCTestCase {
         XCTAssertEqual(line.fontSize, 15)
     }
 
-    func testWideDigitsKeepTheirOwnWidth() {
-        XCTAssertEqual(total("42", digitWidth: 6).size.width, 16)
-        XCTAssertEqual(total("42", digitWidth: 11).size.width, 22)
-        XCTAssertEqual(total("AB", digitWidth: 11).size.width, 16)
-    }
-
     func testEachCharacterGetsTheWidthThatIsLeft() {
         let line = total("1a. b", width: 50, digitWidth: 9, widths: ["1": 5, ".": 3, " ": 12])
         XCTAssertEqual(line.cells.map(\.glyph), [50, 43, 37, 35, 25])
@@ -64,16 +58,5 @@ final class PieChartTotalTests: XCTestCase {
         XCTAssertEqual(smaller.total.fontSize, 12)
         XCTAssertEqual(smaller.total.size, CGSize(width: 120, height: 12))
         XCTAssertTrue(smaller.widths.allSatisfy { $0 == .greatestFiniteMagnitude })
-    }
-
-    func testTinyTextIsCutAndNeverSmallerThanOnePoint() {
-        let tiny = fit(40, perPoint: 1)
-        XCTAssertEqual(tiny.total.fontSize, 4)
-        XCTAssertEqual(tiny.widths.suffix(3), [.greatestFiniteMagnitude, 36, 36])
-
-        let least = fit(8, perPoint: 1)
-        XCTAssertEqual(least.tries.count, 15)
-        XCTAssertEqual(least.total.fontSize, 1)
-        XCTAssertEqual(least.total.size.width, 10)
     }
 }

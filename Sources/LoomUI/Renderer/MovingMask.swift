@@ -1,25 +1,25 @@
+import CLoomBridge
 import CLoomHost
 import Foundation
 import LoomCore
 
-struct MaskStrip {
+typealias MaskStrip = LoomMaskStrip
+
+extension LoomMaskStrip {
     static let steps = 12
 
-    let area: Area
-    let alpha: Double
+    var area: Area { Area(left: left, top: top, right: right, bottom: bottom) }
 
-    static func cut(_ mask: LoomMovingMask, _ area: Area, scale: Double, x: (Double) -> Double, place: (Double) -> Double) -> [MaskStrip] {
-        guard !area.isEmpty else { return [] }
-        let center = Double(mask.center), reach = Double(mask.reach)
-        var edges = [area.left]
-        for i in 0...2 * steps {
-            let edge = (place(center + reach * (Double(i) / Double(steps) - 1)) * scale).rounded() / scale
-            if edge > edges[edges.count - 1], edge < area.right { edges.append(edge) }
-        }
-        edges.append(area.right)
-        return zip(edges, edges.dropFirst()).map { left, right in
-            MaskStrip(area: Area(left: left, top: area.top, right: right, bottom: area.bottom), alpha: Double(mask.alpha(at: CGFloat(x((left + right) / 2)))))
-        }
+    init(area: Area, alpha: Double) {
+        self.init(left: area.left, top: area.top, right: area.right, bottom: area.bottom, alpha: alpha)
+    }
+
+    static func cut(_ mask: LoomMovingMask, _ area: Area, scale: Double, by: Double = 1, from: Double = 0) -> [MaskStrip] {
+        let capacity = steps * 2 + 2
+        var strips = [MaskStrip](repeating: MaskStrip(), count: capacity)
+        let count = loom_mask_strips(mask, MaskStrip(area: area, alpha: 0), scale, by, from, &strips, capacity)
+        strips.removeLast(capacity - count)
+        return strips
     }
 }
 
@@ -32,7 +32,7 @@ extension Painter {
         let origin = Double(frame.minX), t = c.t
         var area = t.area(frame)
         if !shimmers { (area.left, area.right) = (min(area.left, 0), max(area.right, Double(screen.width))) }
-        return MaskStrip.cut(mask, area, scale: Double(max(1, scale)), x: { ($0 - t.tx) / t.a - origin }, place: { ($0 + origin) * t.a + t.tx })
+        return MaskStrip.cut(mask, area, scale: Double(max(1, scale)), by: t.a, from: origin * t.a + t.tx)
     }
 }
 

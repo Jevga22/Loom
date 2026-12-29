@@ -348,8 +348,7 @@ pub fn command(args: &[String], fonts: Fonts) -> Result<String, String> {
     let file = crate::files::screen(configured.root.as_deref(), parsed.words[0])
         .ok_or_else(|| format!("screen or path not found: {}", parsed.words[0]))?;
     let value = |name: &str| parsed.values.get(name).copied();
-    let tokens = value("--tokens").map(str::parse::<i64>).transpose();
-    let tokens = tokens.map_err(|_| "--tokens takes an integer")?;
+    let tokens = parsed.integer("--tokens")?;
     let element = value("--element");
     let question = value("--question");
     let query = Query::new(element, question, tokens.unwrap_or(TOKENS));

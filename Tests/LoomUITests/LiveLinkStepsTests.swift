@@ -67,7 +67,9 @@ import XCTest
     }
 
     private func steps(_ spring: MetalGlassSpring, remaining: Double) -> Int? {
-        let misses = (0..<400).map { n in (n, abs(abs(spring.evaluate(d0: 1, v0: 0, tau: (Double(n) + 0.5) / 300).d) - remaining)) }.sorted { $0.1 < $1.1 }
+        var sample = MetalGlassSpringValue(1)
+        sample.retarget(0, spring: spring, at: 0)
+        let misses = (0..<400).map { n in (n, abs(abs(sample.displacement(tau: (Double(n) + 0.5) / 300)) - remaining)) }.sorted { $0.1 < $1.1 }
         return misses[0].1 < 0.05 * misses[1].1 ? misses[0].0 : nil
     }
 
@@ -89,16 +91,9 @@ import XCTest
         return tally
     }
 
-    private func segments() throws -> (LoomGlassSegmentedControl, SegmentsLayer, LoomView, NSWindow) {
-        let source = """
-        ZStack(alignment: .topLeading) {
-            Rect().fill("#FFFFFF").frame(width: 420, height: 160)
-            Segments(titles: ["One", "Two", "Three"], selected: 0, glassSize: "xl").offset(x: 100, y: 40).id("seg")
-        }.frame(width: 420, height: 160)
-        """
-        let (view, window) = try mount(source)
-        let layer = try XCTUnwrap(view.element(id: "seg")?.renderObject as? SegmentsLayer)
-        return (try XCTUnwrap(layer.native), layer, view, window)
+    private func segments() throws -> (LoomGlassSegmentedControl, NSWindow) {
+        let (_, window) = try mount("Rect().frame(width: 420, height: 160)")
+        return (LoomGlassSegmentedControl(labels: ["One", "Two", "Three"], size: .extraLarge, selected: 0), window)
     }
 
     private func mount(_ source: String) throws -> (LoomView, NSWindow) {
@@ -122,18 +117,18 @@ import XCTest
         let recording = try recorded()
         var total = Tally()
         for phase in 0..<8 {
-            let (c, seg, _, window) = try segments()
+            let (c, window) = try segments()
             defer { window.close() }
             log = []
             let k = 6 + phase
             recording[0...k].forEach(deliver)
             host = recording[k].timestamp + 0.0006
             let down = host
-            seg.press(at: point(c, 1))
+            c.press(at: point(c, 1))
             let lift = play(c, recording[(k + 1)...(k + 180)]) { 1 - $0.p }
             host = recording[k + 180].timestamp + 0.0006
             let up = host
-            XCTAssertEqual(seg.release(at: point(c, 1))?.index, 1)
+            XCTAssertEqual(c.release(at: point(c, 1)), 1)
             let drop = play(c, recording[(k + 181)...(k + 330)]) { $0.p }
             for t in [try score(lift, start: updateFrame(after: down, 2), spring: .move), try score(drop.filter { $0.1 < 1 }, start: updateFrame(after: up, 2), spring: .drop)] {
                 total.frames += t.frames
@@ -152,7 +147,7 @@ import XCTest
     func testFirstPressAfterIdleStartsOnTheNewLinksFrames() throws {
         let recording = try recorded()
         for (gap, warmup) in [(5.0, 1), (7.3, 1), (31.0, 4)] {
-            let (c, seg, _, window) = try segments()
+            let (c, window) = try segments()
             defer { window.close() }
             log = []
             let old = synthetic(from: recording[0].timestamp - gap - 0.0021, rate: 160, count: 12)
@@ -160,7 +155,7 @@ import XCTest
             log = []
             host = recording[0].timestamp - 0.004
             let down = host
-            seg.press(at: point(c, 0))
+            c.press(at: point(c, 0))
             let lift = play(c, recording[(warmup - 1)..<(warmup + 150)]) { 1 - $0.p }
             let vsync = recording[0].target
             let start = try XCTUnwrap(log.first { $0.target > vsync + 2 * 0.00625 - 0.003 })
@@ -185,7 +180,7 @@ import XCTest
 
     func testHoverAfterIdleShowsOnTheFirstNewFrame() throws {
         for phase in 0..<8 {
-            let (c, _, _, window) = try segments()
+            let (c, window) = try segments()
             defer { window.close() }
             log = []
             let before = synthetic(from: 100, rate: 160, count: 20)
@@ -204,15 +199,15 @@ import XCTest
 
     func testADragUpdatesTheStretchOncePerDeliveredFrame() throws {
         func widest(_ list: [Frame]) throws -> [Double] {
-            let (c, seg, _, window) = try segments()
+            let (c, window) = try segments()
             defer { window.close() }
             log = []
             list[0..<10].forEach(deliver)
-            seg.press(at: point(c, 0))
+            c.press(at: point(c, 0))
             list[10..<80].forEach(deliver)
             var out: [Double] = []
             for (i, f) in list[80...].enumerated() {
-                if i < 20 { seg.drag(to: CGPoint(x: 24.5 + (f.timestamp - list[80].timestamp) * 600, y: 18)) }
+                if i < 20 { c.drag(to: CGPoint(x: 24.5 + (f.timestamp - list[80].timestamp) * 600, y: 18)) }
                 deliver(f)
                 out.append(Double(c.model.state(at: c.modelTime()).lensScale.width))
             }
@@ -229,14 +224,14 @@ import XCTest
 
     func testPressUnderAThrottledLinkUsesTheDisplaysPeriod() throws {
         let recording = try recorded()
-        let (c, seg, _, window) = try segments()
+        let (c, window) = try segments()
         defer { window.close() }
         for i in stride(from: 0, through: 9, by: 3) {
             deliver(Frame(timestamp: recording[i].timestamp, target: recording[i + 2].target))
         }
         XCTAssertEqual(frames.vsyncPeriod, 0.00625)
         host = recording[9].timestamp + 0.0085
-        seg.press(at: point(c, 1))
+        c.press(at: point(c, 1))
         let lift = play(c, recording[11...160]) { 1 - $0.p }
         XCTAssertEqual(c.model.pressTxTime, recording[13].target)
         _ = try score(lift, start: recording[13], spring: .move)
@@ -244,14 +239,14 @@ import XCTest
 
     func testStepsStayOnTheLinkAcrossAPeriodChange() throws {
         for (before, after) in [(160.0, 60.0), (60, 160), (120, 60), (60, 120)] {
-            let (c, seg, _, window) = try segments()
+            let (c, window) = try segments()
             defer { window.close() }
             log = []
             let first = synthetic(from: 628_300, rate: before, count: 14)
             first.forEach(deliver)
             host = first[13].timestamp + 0.0006
             let down = host
-            seg.press(at: point(c, 2))
+            c.press(at: point(c, 2))
             var frames = synthetic(from: first[13].target, rate: before, count: 9)
             frames += synthetic(from: frames[8].target + 0.0013, rate: after, count: 90)
             let lift = play(c, frames[...]) { 1 - $0.p }
@@ -264,11 +259,11 @@ import XCTest
 
     func testASkippedStartFrameMovesTheStartToTheNextCallback() throws {
         let recording = try recorded()
-        let (c, seg, _, window) = try segments()
+        let (c, window) = try segments()
         defer { window.close() }
         recording[0...8].forEach(deliver)
         host = recording[8].timestamp + 0.0006
-        seg.press(at: point(c, 1))
+        c.press(at: point(c, 1))
         let lift = play(c, recording[9...9] + recording[13...160]) { 1 - $0.p }
         XCTAssertEqual(c.model.pressTxTime, recording[13].target)
         _ = try score(lift, start: recording[13], spring: .move)
@@ -277,15 +272,15 @@ import XCTest
     func testALostFrameAfterTheReleaseIsCountedOnce() throws {
         let recording = try recorded()
         for lost in [[], [202]] {
-            let (c, seg, _, window) = try segments()
+            let (c, window) = try segments()
             defer { window.close() }
             log = []
             recording[0...8].forEach(deliver)
             host = recording[8].timestamp + 0.0006
-            seg.press(at: point(c, 0))
+            c.press(at: point(c, 0))
             _ = play(c, recording[9...200]) { $0.p }
             host = recording[200].timestamp + 0.0015
-            _ = seg.release(at: point(c, 0))
+            _ = c.release(at: point(c, 0))
             let kept = (201...230).filter { !lost.contains($0) }
             let drop = play(c, kept.map { recording[$0] }[...]) { $0.p }
             let first = try XCTUnwrap(drop.first { $0.1 < 0.995 })
@@ -295,11 +290,11 @@ import XCTest
 
     func testCancelAndAnimatedSelectionStartOnFrames() throws {
         let recording = try recorded()
-        let (c, seg, _, window) = try segments()
+        let (c, window) = try segments()
         defer { window.close() }
         recording[0...8].forEach(deliver)
         host = recording[8].timestamp + 0.0006
-        seg.press(at: point(c, 0))
+        c.press(at: point(c, 0))
         _ = play(c, recording[9...170]) { $0.p }
         host = recording[170].timestamp + 0.003
         c.cancel()
@@ -322,7 +317,7 @@ import XCTest
             }.frame(width: 420, height: 160)
             """)
             defer { window.close() }
-            let l = try XCTUnwrap(view.element(id: "press")?.renderObject as? LoomLayer)
+            let l = try XCTUnwrap(view.mountedLayer("press"))
             let m = try XCTUnwrap(l.surface?.metalGlass)
             if idle {
                 synthetic(from: recording[8].timestamp - 9.0017, rate: 160, count: 4).forEach(deliver)
@@ -333,6 +328,8 @@ import XCTest
             }
             view.renderer.metalPress(l, local: CGPoint(x: 100, y: 30), tracking: true)
             let spring = MetalGlassSpring.flex(width: 200), depth = 2.25 / 200
+            var sample = MetalGlassSpringValue(-depth)
+            sample.retarget(0, spring: spring, at: 0)
             var checked = 0
             for i in 9...70 {
                 deliver(recording[i])
@@ -340,7 +337,7 @@ import XCTest
                 let shown = recording[i + 1]
                 guard shown.target > recording[11].target, let st = m.pressState else { continue }
                 let n = Int(((shown.target - recording[10].target) * 300 + 0.001).rounded(.down)) + 10
-                let expected = 1 + depth + spring.evaluate(d0: -depth, v0: 0, tau: (Double(n) + 0.5) / 300).d
+                let expected = 1 + depth + sample.displacement(tau: (Double(n) + 0.5) / 300)
                 guard abs(st.scale - 1 - depth) > depth * 0.02 else { continue }
                 XCTAssertEqual(st.scale, expected, accuracy: 1e-9, "idle \(idle) frame \(i)")
                 checked += 1
@@ -376,7 +373,7 @@ import XCTest
 
     func testTheTimerFallbackKeepsTheFixedLatencies() throws {
         let recording = try recorded()
-        let (c, seg, _, window) = try segments()
+        let (c, window) = try segments()
         defer { window.close() }
         let lens = LoomMetalLens(in: CALayer())
         defer { lens.remove() }
@@ -387,7 +384,7 @@ import XCTest
         XCTAssertEqual(c.modelTime(), host)
         XCTAssertNil(c.model.frameGrid)
         let down = host
-        seg.press(at: point(c, 1))
+        c.press(at: point(c, 1))
         lens.update(frame: CGRect(x: 0, y: 0, width: 60, height: 30), progress: 0, scale: 2, restingTint: nil, animation: .immediate)
         lens.update(frame: CGRect(x: 0, y: 0, width: 60, height: 30), progress: 1, scale: 2, restingTint: nil, animation: .spring(duration: 0.3))
         var last: CGFloat = 0
@@ -404,7 +401,7 @@ import XCTest
 
     func testTheToolClockWinsOverTheScreenFrames() throws {
         let recording = try recorded()
-        let (c, _, _, window) = try segments()
+        let (c, window) = try segments()
         defer { window.close() }
         recording[0...8].forEach(deliver)
         XCTAssertEqual(c.modelTime(), recording[8].target)

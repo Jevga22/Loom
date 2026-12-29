@@ -20,17 +20,6 @@ final class TextDropTests: XCTestCase {
         XCTAssertEqual(LoomTextDrop.action(offer: LoomTextDropOffer(move: true), fromSelf: false), .none)
     }
 
-    func testTextMovesOnlyWhileItsRangeExists() {
-        XCTAssertEqual(LoomTextDrop.movable(word, action: .move, length: 7), word)
-        XCTAssertNil(LoomTextDrop.movable(word, action: .move, length: 6))
-        XCTAssertNil(LoomTextDrop.movable(word, action: .copy, length: 7))
-        XCTAssertNil(LoomTextDrop.movable(nil, action: .move, length: 7))
-    }
-
-    func testThePlaceShiftsOnlyBehindTheRemovedText() {
-        XCTAssertEqual([0, 4, 7, 10].map { LoomTextDrop.index($0, afterRemoving: word) }, [0, 4, 4, 7])
-    }
-
     func testTheDraggedTextGoesAwayOnlyWhenItWasMoved() {
         XCTAssertEqual(LoomTextDrop.removedAtTheEnd(word, movedAway: true, length: 7), word)
         XCTAssertNil(LoomTextDrop.removedAtTheEnd(word, movedAway: false, length: 7))

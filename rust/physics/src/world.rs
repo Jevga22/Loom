@@ -399,6 +399,7 @@ pub struct World {
     pub solver_ws: SolverWorkspace,
     pub joint_ws: JointWorkspace,
     pub joints: Vec<Joint>,
+    pub(crate) couplings: Vec<crate::joints::Coupling>,
     pub free_joints: Vec<i32>,
     pub island_parent: BodyIslands,
     pub solved_contacts: Vec<i32>,
@@ -497,6 +498,7 @@ impl World {
             solver_ws: SolverWorkspace::new(),
             joint_ws: JointWorkspace::new(),
             joints: Vec::with_capacity(16),
+            couplings: Vec::new(),
             free_joints: Vec::with_capacity(4),
             island_parent: BodyIslands::new(),
             solved_contacts: Vec::with_capacity(64),
@@ -608,6 +610,7 @@ impl World {
             (
                 "joints",
                 self.joints.capacity() * core::mem::size_of::<Joint>()
+                    + self.couplings.capacity() * core::mem::size_of::<crate::joints::Coupling>()
                     + self.joint_ws.active_joints.capacity() * core::mem::size_of::<i32>(),
             ),
             ("islands", self.island_parent.bytes()),
@@ -2150,6 +2153,9 @@ impl World {
         } else {
             None
         };
+        if !self.couplings.is_empty() {
+            self.advance_couplings(dt);
+        }
         self.step_count += 1;
         let t0 = if self.profiling {
             Some(Instant::now())

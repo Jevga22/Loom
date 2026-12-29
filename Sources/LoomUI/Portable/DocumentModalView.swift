@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomNavigation
@@ -30,7 +31,11 @@ public final class LoomDocumentModalView: LoomDocumentModalBase {
     public let contentView: LoomPlatformView
     let contentControl: LoomViewSlot
     public var isOverlay = false
-    public var redirectsMouse = false
+    private var input = loom_modal_presentation(false, false, false, false, false)
+    public var redirectsMouse: Bool {
+        get { input.redirectsMouse }
+        set { input = loom_modal_presentation(false, false, newValue, false, false) }
+    }
     var isPassivePreview = false
     public var isMorphing = false
     public var onEvent: ((String, [Value]) -> Void)?
@@ -94,7 +99,7 @@ public final class LoomDocumentModalView: LoomDocumentModalBase {
     #else
     public override var retainWhilePresented: Bool { true }
     public override var passive: Bool { isPassivePreview }
-    public override var blocksScroll: Bool { LoomDocumentModalViewPolicy.blocksScroll(redirectsMouse: redirectsMouse) }
+    public override var blocksScroll: Bool { input.blocksScroll }
 
     public override func resize(from previous: CGSize) {
         parentDidResize()
@@ -106,7 +111,7 @@ public final class LoomDocumentModalView: LoomDocumentModalBase {
         return LoomWindowCover.hides(loomView.bounds, by: loomView.runtime.root, frame: { loomView.rect(of: $0) }, alpha: { loomView.theme.color($0, default: "clear").alpha })
     }
 
-    func passesThrough(hit: LoomPlatformView?) -> Bool { redirectsMouse && (hit === view || hit === loomView) }
+    func passesThrough(hit: LoomPlatformView?) -> Bool { !input.acceptsChrome && (hit === view || hit === loomView) }
 
     private func parentDidResize() {
         let newSize = bounds.size
@@ -197,7 +202,7 @@ public final class LoomDocumentModalView: LoomDocumentModalBase {
     func fly(_ flying: LoomPlatformLayer, from rect: CGRect, of source: LoomPlatformView, to destination: CGRect) {
         guard let layer else { return }
         let start = layerRect(source.convert(rect, to: view)), end = layerRect(destination)
-        guard LoomDocumentModalDismissAction.shouldFlyLayer(oldRect: start) else { return }
+        guard LoomDocumentModal.Closing.shouldFlyLayer(oldRect: start) else { return }
         LoomLayerTransaction.begin(animated: false)
         flying.removeFromSuperlayer()
         flying.anchorPoint = .zero

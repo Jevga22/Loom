@@ -1,5 +1,7 @@
 use super::*;
+use crate::layout::page::{HintChange, PreviousHints};
 use crate::document::Instruction;
+use std::hash::{Hash, Hasher};
 
 const SECTION: u16 = 198;
 const STICKY: u16 = 136;
@@ -17,6 +19,7 @@ pub struct RowFacts {
     pub sticky_nodes: Vec<u32>,
     pub fixed: bool,
     pub linked: bool,
+    watched: u64,
 }
 
 fn height_hint(value: Option<f64>) -> f64 {
@@ -192,30 +195,67 @@ impl FastExpr {
     fn needs_scope(self) -> bool {
         matches!(self, Self::RowCalculation(_) | Self::General(_))
     }
-
-    fn ties(self) -> Ties {
-        match self {
-            Self::Ordinal => Ties { place: true, ..Ties::default() },
-            Self::PrevFieldNeq { slot, .. } => Ties { before: Some(slot), ..Ties::default() },
-            Self::General(_) => Ties { free: true, ..Ties::default() },
-            _ => Ties::default(),
-        }
-    }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Ties {
     free: bool,
     place: bool,
     before: Option<SlotId>,
+    reads: Vec<(SlotId, Vec<StringId>)>,
 }
 
 impl Ties {
-    fn add(&mut self, expr: FastExpr) {
-        let more = expr.ties();
-        self.free |= more.free || matches!((self.before, more.before), (Some(a), Some(b)) if a != b);
-        self.place |= more.place;
-        self.before = self.before.or(more.before);
+    fn add(&mut self, doc: &Document<'_>, item: Option<u8>, expr: FastExpr) -> Result<()> {
+        match expr {
+            FastExpr::Ordinal => self.place = true,
+            FastExpr::PrevFieldNeq { slot, .. } => self.free |= *self.before.get_or_insert(slot) != slot,
+            FastExpr::General(value) => {
+                self.free |= match (item, value) {
+                    (Some(item), PropertyValue::Expression(expr)) => !self.follow(doc, item, expr)?,
+                    _ => true,
+                };
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, doc: &Document<'_>, item: u8, expr: ExprId) -> Result<bool> {
+        let mut seen = HashSet::new();
+        let mut left = vec![(expr, true)];
+        while let Some((expr, own)) = left.pop() {
+            if !seen.insert((expr, own)) {
+                continue;
+            }
+            let code = kept_rows::Uses::code(doc, expr)?;
+            for (at, op) in code.iter().enumerate() {
+                match *op {
+                    Instruction::Slot(slot) => {
+                        let path = code[at + 1..].iter().map_while(|op| match op {
+                            Instruction::Field(field) => Some(*field),
+                            _ => None,
+                        });
+                        let read = (slot, path.collect());
+                        if !self.reads.contains(&read) {
+                            self.reads.push(read);
+                        }
+                    }
+                    Instruction::Local(at) if own && at != item => {
+                        if item.checked_add(1) != Some(at) {
+                            return Ok(false);
+                        }
+                        self.place = true;
+                    }
+                    Instruction::Apply(body, _) => left.push((body, false)),
+                    Instruction::Each(..) | Instruction::Frame(_) | Instruction::Store(_) if own => return Ok(false),
+                    Instruction::Each(_, body, _) => left.push((body, false)),
+                    Instruction::Host(..) | Instruction::Call(crate::vm::IMAGE_SIZE, _) => return Ok(false),
+                    _ => {}
+                }
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -358,6 +398,11 @@ impl HeaderPlan {
         plan.links.extend(root_ids);
         plan.roots = start..plan.links.len();
         plan.has_headed = any;
+        if fast {
+            for value in [row_key(doc, list)?, property(doc, list, ROW_HEIGHT)].into_iter().flatten() {
+                plan.ties.add(doc, item_local, FastExpr::classify(doc, item_local, value))?;
+            }
+        }
         Ok(plan)
     }
 
@@ -409,7 +454,7 @@ impl HeaderPlan {
                     cond = FastExpr::RowCalculation(cond_prop);
                 }
                 self.needs_scope |= cond.needs_scope();
-                self.ties.add(cond);
+                self.ties.add(doc, item_local, cond)?;
                 let idx = self.steps.len() as u32;
                 self.steps.push(HeaderStep::If {
                     cond,
@@ -487,7 +532,7 @@ impl HeaderPlan {
                 self.needs_scope |= sticky.is_some_and(FastExpr::needs_scope)
                     || section.is_some_and(FastExpr::needs_scope);
                 for expr in [sticky, section].into_iter().flatten() {
-                    self.ties.add(expr);
+                    self.ties.add(doc, item_local, expr)?;
                 }
                 let idx = self.steps.len() as u32;
                 self.steps.push(HeaderStep::Leaf { sticky, section });
@@ -495,6 +540,11 @@ impl HeaderPlan {
             }
         }
     }
+}
+
+fn row_key(doc: &Document<'_>, node: &Node) -> Result<Option<PropertyValue>> {
+    let props = node.properties.slice(&doc.tree.properties).ok_or(Error::InvalidReference)?;
+    Ok(props.iter().find(|p| p.key == KEY).map(|p| p.value))
 }
 
 fn property(doc: &Document<'_>, node: &Node, key: u16) -> Option<PropertyValue> {
@@ -1712,9 +1762,28 @@ impl Session<'_> {
     pub fn row_facts(&mut self, id: InstanceId) -> Result<RowFacts> {
         let mut facts = RowFacts::default();
         let pending = self.frame.lists.get_mut(&id).ok_or(Error::InvalidReference)?.pending_touched.take();
-        let result = self.follow_facts(id, &mut facts, None);
+        let result = self.follow_facts(id, &mut facts, None, &mut PreviousHints::new());
         self.frame.lists.get_mut(&id).ok_or(Error::InvalidReference)?.pending_touched = pending;
         result.map(|_| facts)
+    }
+
+    fn watched(&self, reads: &[(SlotId, Vec<StringId>)]) -> Result<u64> {
+        let mut hasher = std::hash::DefaultHasher::new();
+        for (slot, path) in reads {
+            let mut value = *self.frame.slots.get(slot.0 as usize).ok_or(Error::InvalidReference)?;
+            for &field in path {
+                if !matches!(value, Value::Record(_)) {
+                    break;
+                }
+                let field = self.document.constants.string(field).ok_or(Error::InvalidReference)?;
+                value = self.values().lookup(value, field)?;
+            }
+            match value {
+                Value::Record(_) | Value::List(_) => (true, self.slot_revision(*slot)).hash(&mut hasher),
+                _ => (false, crate::layout::page::fingerprint(self.values(), value)?).hash(&mut hasher),
+            }
+        }
+        Ok(hasher.finish())
     }
 
     pub(crate) fn follow_facts(
@@ -1722,6 +1791,7 @@ impl Session<'_> {
         id: InstanceId,
         known: &mut RowFacts,
         edit: Option<Edit>,
+        previous_heights: &mut PreviousHints,
     ) -> Result<bool> {
         let list = self.frame.lists.get_mut(&id).ok_or(Error::InvalidReference)?;
         let (count, items, list_instance) = (list.count, list.items, list.instance);
@@ -1735,13 +1805,7 @@ impl Session<'_> {
         let item_local = Some(node.locals);
         let height = property(&self.document, &node, ROW_HEIGHT)
             .map(|v| FastExpr::classify(&self.document, item_local, v));
-        let key_prop = node
-            .properties
-            .slice(&self.document.tree.properties)
-            .ok_or(Error::InvalidReference)?
-            .iter()
-            .find(|p| p.key == KEY)
-            .map(|p| p.value);
+        let key_prop = row_key(&self.document, &node)?;
         let key_plan = match key_prop {
             Some(PropertyValue::Expression(expr)) => {
                 FastExpr::classify(&self.document, item_local, PropertyValue::Expression(expr))
@@ -1756,10 +1820,8 @@ impl Session<'_> {
         let instance_locals = instance.locals;
         let header_plan = self.header_plan(instance.node, &node)?;
         let mut facts = RowFacts { sticky_nodes: header_plan.sticky_nodes.clone(), ..Default::default() };
-        let mut ties = header_plan.ties;
-        for expr in [Some(key_plan), height].into_iter().flatten() {
-            ties.add(expr);
-        }
+        let ties = &header_plan.ties;
+        facts.watched = self.watched(&ties.reads)?;
         facts.linked = ties.before.is_none_or(|slot| self.frame.slots.get(slot.0 as usize) == Some(&items));
         let edit = edit.filter(|edit| {
             let sticks = known.sticky.partition_point(|&row| row < edit.start)
@@ -1767,10 +1829,17 @@ impl Session<'_> {
             !ties.free
                 && known.linked
                 && facts.linked
+                && known.watched == facts.watched
                 && (!ties.place || edit.old_end == edit.new_end)
                 && !(known.fixed && sticks)
                 && known.keys.len() + edit.new_end == count as usize + edit.old_end
         });
+        if edit.is_some_and(|e| !e.is_nothing())
+            && let PreviousHints::Changes(changes) = previous_heights
+            && !changes.is_empty()
+        {
+            previous_heights.refresh(&mut known.heights.clone());
+        }
         if let (Some(edit), Some(mut touched)) = (edit, pending_touched)
             && edit.old_end == edit.new_end
             && known.keys.len() == count as usize
@@ -1848,6 +1917,9 @@ impl Session<'_> {
                         let value = turn.eval_fast(height, &mut row)?;
                         let h = height_hint(turn.values().double(value));
                         if known.heights[idx] != h {
+                            if let PreviousHints::Changes(changes) = previous_heights {
+                                changes.push(HintChange::Row(idx, known.heights[idx]));
+                            }
                             known.heights[idx] = h;
                             changed = true;
                         }
@@ -1983,10 +2055,21 @@ impl Session<'_> {
         self.frame.arena.rewind(mark);
         result?;
         Ok(match edit {
-            Some(edit) => known.follow(edit, facts),
+            Some(edit) => {
+                if height.is_some() && let PreviousHints::Changes(changes) = previous_heights {
+                    let old = &known.heights[edit.start..edit.old_end];
+                    if old != facts.heights {
+                        changes.push(HintChange::Range(edit, old.to_vec()));
+                    }
+                }
+                known.follow(edit, facts)
+            }
             None => {
-                known.linked = facts.linked;
+                (known.linked, known.watched) = (facts.linked, facts.watched);
                 let changed = *known != facts;
+                if changed && height.is_some() {
+                    previous_heights.refresh(&mut known.heights);
+                }
                 *known = facts;
                 changed
             }

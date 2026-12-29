@@ -7,8 +7,6 @@ public final class LoomWindowFrames: LoomFrameScreen {
     public static var current: () -> LoomWindowFrames? = { nil }
     public static var driving: (LoomHostWindow?) -> LoomWindowFrames? = { _ in nil }
     private static let patience = 0.09
-    private static let pull = 0.2
-    private static let wakesEarly = 0.004
     private static let soon = 0.02
 
     private final class Link: LoomDisplayLink {
@@ -45,6 +43,7 @@ public final class LoomWindowFrames: LoomFrameScreen {
     private var beat = -Double.infinity
     private var target = -Double.infinity
     private var refresh: Double?
+    private var period: Double { refresh ?? 1 / Double(frameRate) }
     private var asked = (at: -Double.infinity, wait: 0.0)
     private var promised: (() -> Void)?
     public private(set) var frameRate = 60
@@ -52,22 +51,19 @@ public final class LoomWindowFrames: LoomFrameScreen {
     public init(now: @escaping () -> Double = { LoomHostClock.now }, request: @escaping (Double) -> Void) { (self.now, self.request) = (now, request) }
     deinit { watch?.cancel() }
 
-    private var links: [Link] { references.compactMap(\.link).filter(\.isValid) }
-    public var isRunning: Bool { !links.isEmpty }
-    private var period: Double { refresh ?? 1 / Double(frameRate) }
-
-    static func spacing(of rate: LoomFrameRatePreference?, at screenRate: Int) -> Int {
-        guard let rate, rate.preferred > 0 else { return 1 }
-        let ratio = Double(screenRate) / Double(rate.preferred), whole = ratio.rounded()
-        if rate.minimum == rate.maximum, whole >= 1, abs(ratio - whole) < 1e-3 { return Int(whole) }
-        let least = max(1, Int((ratio * 0.9 - 1e-9).rounded(.up)))
-        return least > 1 && Float(screenRate) / Float(least) < rate.minimum * 0.95 ? least - 1 : least
-    }
+    private var links: [Link] { references.compactMap { $0.link.flatMap { $0.isValid ? $0 : nil } } }
+    public var isRunning: Bool { references.contains { $0.link?.isValid == true } }
 
     private func gap(after link: Link) -> Double {
-        let spacing = Self.spacing(of: link.rate, at: frameRate)
-        guard spacing > 1, let rate = link.rate else { return 0 }
-        return refresh.map { (Double(spacing) - 0.5) * $0 } ?? 0.9 / Double(rate.preferred) + 1e-7
+        guard let rate = link.rate, rate.preferred > 0 else { return 0 }
+        let ratio = Double(frameRate) / Double(rate.preferred)
+        let whole = ratio.rounded()
+        let least = min(Double(Int.max), (ratio * 0.9 - 1e-9).rounded(.up))
+        let steady = rate.minimum == rate.maximum && whole >= 1 && abs(ratio - whole) < 1e-3
+        let tooSlow = least > 1 && Float(frameRate) / Float(least) < rate.minimum * 0.95
+        let spacing = steady ? min(whole, Double(Int.max)) : tooSlow ? least - 1 : least
+        guard spacing > 1 else { return 0 }
+        return refresh.map { (spacing - 0.5) * $0 } ?? 0.9 / Double(rate.preferred) + 1e-7
     }
 
     public func makeDisplayLink(_ step: @escaping (LoomFrameTick) -> Void) -> LoomDisplayLink? {
@@ -79,24 +75,26 @@ public final class LoomWindowFrames: LoomFrameScreen {
 
     public func step(at time: Double, refresh told: Double = 0) {
         promised = nil
-        refresh = told > 0 && told.isFinite ? told : nil
-        let rate = refresh.map { max(1, Int((1 / $0).rounded())) } ?? frameRate
-        if rate != frameRate {
-            frameRate = rate
+        let rate = told > 0 && told.isFinite ? Int(exactly: (1 / told).rounded()) : nil
+        refresh = rate == nil ? nil : told
+        if let rate, frameRate != max(1, rate) {
+            frameRate = max(1, rate)
             LoomPlatformScreens.changed()
         }
         refresh = refresh.map { max($0, 1 / Double(frameRate)) }
         deliver(time, even: refresh.map { even(time, $0) } ?? time)
     }
 
+    public static func currentChanged() { LoomPlatformScreens.changed() }
+
     private func even(_ time: Double, _ period: Double) -> Double {
-        guard time - beat < 1 else { return time }
-        let next = beat + max(1, ((time - beat) / period + 0.2).rounded()) * period * (1 + 1e-6), late = time - next
-        let even = late > 0 ? next + late * Self.pull : late < period * -0.4 ? next - period * 0.08 : next
+        let elapsed = time - beat
+        guard elapsed < 1 else { return time }
+        let next = beat + max(1, (elapsed / period + 0.2).rounded()) * period * (1 + 1e-6)
+        let late = time - next
+        let even = late > 0 ? next + late * 0.2 : late < period * -0.4 ? next - period * 0.08 : next
         return even - time < period ? even : max(beat, time)
     }
-
-    public static func currentChanged() { LoomPlatformScreens.changed() }
 
     private func deliver(_ time: Double, even: Double) {
         (stepped, beat, target) = (time, even, max(target, even + period))
@@ -109,7 +107,7 @@ public final class LoomWindowFrames: LoomFrameScreen {
             link.step(LoomFrameTick(timestamp: min(previous, target), target: target, duration: period))
         }
         isStepping = false
-        ask(from: time)
+        settle(after: time)
     }
 
     func brings(_ draw: @escaping () -> Void) -> Bool {
@@ -118,47 +116,33 @@ public final class LoomWindowFrames: LoomFrameScreen {
         return true
     }
 
-    private func settle() {
+    private func settle(after time: Double? = nil) {
         guard !isStepping else { return }
-        prune()
-        guard isRunning else { return rest() }
-        observe()
-        ask(for: 0)
-    }
-
-    private func ask(from time: Double) {
-        prune()
-        let waits = links.map { link in
-            let wanted = gap(after: link)
-            return wanted == 0 ? 0 : max(0, link.last + wanted - (refresh ?? 0) * 0.1 + Self.wakesEarly - time)
+        references.removeAll { $0.link?.isValid != true }
+        guard !references.isEmpty else {
+            defer { promised.take()?() }
+            guard let watch else { return }
+            watch.cancel()
+            self.watch = nil
+            return request(.infinity)
         }
-        guard let wait = waits.min() else { return rest() }
-        ask(for: wait)
-    }
-
-    private func ask(for wait: Double) {
+        if watch == nil {
+            stepped = now()
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            timer.schedule(deadline: .now() + Self.patience, repeating: Self.patience, leeway: .milliseconds(5))
+            timer.setEventHandler { [weak self] in self?.stepWithoutFrames() }
+            timer.resume()
+            watch = timer
+        }
+        var wait = 0.0
+        if let time {
+            wait = links.reduce(Double.infinity) { earliest, link in
+                let gap = self.gap(after: link)
+                return gap == 0 ? 0 : min(earliest, max(0, link.last + gap - (refresh ?? 0) * 0.1 + 0.004 - time))
+            }
+        }
         asked = (now(), wait)
         request(wait)
-    }
-
-    private func prune() { references.removeAll { $0.link?.isValid != true } }
-
-    private func rest() {
-        defer { promised.take()?() }
-        guard let watch else { return }
-        watch.cancel()
-        self.watch = nil
-        request(.infinity)
-    }
-
-    private func observe() {
-        guard watch == nil else { return }
-        stepped = now()
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + Self.patience, repeating: Self.patience, leeway: .milliseconds(5))
-        timer.setEventHandler { [weak self] in self?.stepWithoutFrames() }
-        timer.resume()
-        watch = timer
     }
 
     func stepWithoutFrames() {

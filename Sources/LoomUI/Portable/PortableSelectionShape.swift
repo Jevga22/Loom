@@ -1,4 +1,5 @@
 #if LOOM_PORTABLE
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomGeometry
@@ -34,7 +35,23 @@ public struct LoomShapePath: Equatable {
 public extension LoomSelectionShape {
     static func path(_ rects: [CGRect], radius: CGFloat) -> LoomShapePath {
         var path = LoomShapePath()
-        for group in groups(rects) { append(outline(group), outerRadius: radius, innerRadius: radius, to: &path) }
+        guard (1...1_048_576).contains(rects.count) else { return path }
+        let lines = rects.map(LoomControlRect.init)
+        var steps = Array(repeating: LoomInkPathStep(), count: min(lines.count * 10, 4096))
+        let count = loom_ink_selection(lines, lines.count, radius, &steps, steps.count)
+        if count > steps.count {
+            steps = Array(repeating: LoomInkPathStep(), count: count)
+            guard loom_ink_selection(lines, lines.count, radius, &steps, count) == count else { return path }
+        }
+        path.elements = steps.prefix(count).map { step in
+            let point = CGPoint(x: step.x, y: step.y)
+            switch step.kind {
+            case 0: return .move(point)
+            case 1: return .line(point)
+            case 2: return .curve(CGPoint(x: step.ax, y: step.ay), CGPoint(x: step.bx, y: step.by), point)
+            default: return .close
+            }
+        }
         return path
     }
 
@@ -51,81 +68,17 @@ public extension LoomSelectionShape {
 
     static func blockImage(_ rects: [CGRect], color: LoomColor, scale: CGFloat, space: LoomColorSpace, outerRadius: CGFloat, innerRadius: CGFloat, flipped: Bool) -> (origin: CGPoint, image: LoomPixelImage)? {
         let frame = rects.reduce(CGRect.null) { $0.union($1) }
-        guard !frame.isEmpty, scale > 0, outerRadius.isFinite, innerRadius.isFinite, let parts = LoomTheme.srgbComponents(color)?.map({ CGFloat($0) }) else { return nil }
-        let width = Int((frame.width * scale).rounded(.up)), height = Int((frame.height * scale).rounded(.up))
-        guard width > 0, height > 0, max(width, height) <= 8192 else { return nil }
-        var coverage = [CGFloat](repeating: 0, count: width * height)
-        for rect in rects {
-            let box = CGRect(x: (rect.minX - frame.minX) * scale, y: (rect.minY - frame.minY) * scale, width: rect.width * scale, height: rect.height * scale)
-            for row in max(0, Int(box.minY)) ..< min(height, Int(box.maxY.rounded(.up))) {
-                let tall = min(box.maxY, CGFloat(row + 1)) - max(box.minY, CGFloat(row))
-                for column in max(0, Int(box.minX)) ..< min(width, Int(box.maxX.rounded(.up))) {
-                    let wide = min(box.maxX, CGFloat(column + 1)) - max(box.minX, CGFloat(column))
-                    coverage[row * width + column] = min(1, coverage[row * width + column] + max(0, tall) * max(0, wide))
-                }
-            }
-        }
-        let corners = LoomBlockCorner.all(rects, outerRadius: outerRadius, innerRadius: innerRadius)
-        for corner in corners {
-            let box = corner.square.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            for row in max(0, Int(box.minY * scale)) ..< max(max(0, Int(box.minY * scale)), min(height, Int((box.maxY * scale).rounded(.up)))) {
-                for column in max(0, Int(box.minX * scale)) ..< max(max(0, Int(box.minX * scale)), min(width, Int((box.maxX * scale).rounded(.up)))) {
-                    coverage[row * width + column] = sampled(row, column, rects, corners, frame.origin, scale)
-                }
-            }
-        }
-        var pixels: [UInt8] = []
-        pixels.reserveCapacity(width * height * 4)
-        for row in 0 ..< height {
-            for column in 0 ..< width {
-                let alpha = coverage[(flipped ? row : height - 1 - row) * width + column] * parts[3]
-                for part in [parts[2], parts[1], parts[0], 1] { pixels.append(UInt8((max(0, min(1, part * alpha)) * 255).rounded())) }
-            }
-        }
+        let w = (frame.width * scale).rounded(.up), h = (frame.height * scale).rounded(.up)
+        guard !frame.isEmpty, scale > 0, (1...8192).contains(w), (1...8192).contains(h),
+              outerRadius.isFinite, innerRadius.isFinite, rects.count <= 1_048_576,
+              let color = LoomTheme.srgbComponents(color) else { return nil }
+        let width = Int(w), height = Int(h)
+        var params = [frame.minX, frame.minY, scale, outerRadius, innerRadius, flipped ? 1 : 0]
+        params.append(contentsOf: color.map { CGFloat($0) })
+        for r in rects { params.append(contentsOf: [r.minX, r.minY, r.width, r.height]) }
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard LoomPixelEffect.block.draw(&pixels, width: width, height: height, rowBytes: width * 4, params) else { return nil }
         return LoomBitmap.image(pixels, width: width, height: height, bytesPerRow: width * 4, space: space).map { (frame.origin, $0) }
-    }
-
-    private static func sampled(_ row: Int, _ column: Int, _ rects: [CGRect], _ corners: [LoomBlockCorner], _ origin: CGPoint, _ scale: CGFloat) -> CGFloat {
-        let steps = 4
-        var hits = 0
-        for y in 0 ..< steps {
-            for x in 0 ..< steps {
-                let point = CGPoint(x: origin.x + (CGFloat(column) + (CGFloat(x) + 0.5) / CGFloat(steps)) / scale, y: origin.y + (CGFloat(row) + (CGFloat(y) + 0.5) / CGFloat(steps)) / scale)
-                var inside = rects.contains { $0.contains(point) }
-                for corner in corners {
-                    if corner.square.contains(point) { inside = corner.isInner }
-                    if hypot(point.x - corner.center.x, point.y - corner.center.y) < corner.radius { inside = !corner.isInner }
-                }
-                if inside { hits += 1 }
-            }
-        }
-        return CGFloat(hits) / CGFloat(steps * steps)
-    }
-
-    private static func append(_ points: [CGPoint], outerRadius: CGFloat, innerRadius: CGFloat, to path: inout LoomShapePath) {
-        let reach: CGFloat = 0.5522847498
-        var pen = CGPoint.zero
-        func toward(_ point: CGPoint, from corner: CGPoint, by distance: CGFloat) -> CGPoint {
-            let length = hypot(point.x - corner.x, point.y - corner.y)
-            guard length > 0 else { return corner }
-            return CGPoint(x: corner.x + (point.x - corner.x) / length * distance, y: corner.y + (point.y - corner.y) / length * distance)
-        }
-        for segment in LoomSelectionShapeModel.segments(points, outerRadius: outerRadius, innerRadius: innerRadius) {
-            switch segment {
-            case let .move(point):
-                path.elements.append(.move(point))
-                pen = point
-            case let .line(point):
-                path.elements.append(.line(point))
-                pen = point
-            case let .arc(corner, next, radius):
-                let start = toward(pen, from: corner, by: radius), end = toward(next, from: corner, by: radius)
-                if start != pen { path.elements.append(.line(start)) }
-                path.elements.append(.curve(toward(corner, from: start, by: radius * reach), toward(corner, from: end, by: radius * reach), end))
-                pen = end
-            case .close: path.elements.append(.close)
-            }
-        }
     }
 }
 #endif

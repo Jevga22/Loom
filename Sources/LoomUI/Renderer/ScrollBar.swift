@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -7,20 +8,7 @@ final class ScrollBar {
     private(set) weak var shown: Element?
     private(set) weak var held: Element?
     private(set) var isPressed = false
-    private var grab: CGFloat = 0
-    var pointer = CGPoint.zero
     var isFrozen = false
-
-    struct Hits {
-        private(set) var scroll: (element: Element, local: CGPoint)?
-        private(set) var cover: Element?
-
-        mutating func found(_ e: Element, _ local: CGPoint) -> Bool {
-            if scroll == nil, ScrollBar.scrolls(e), e.maxScrollOffset > 0 { scroll = (e, local) }
-            if cover == nil, scroll != nil || ScrollBar.covers(e) { cover = e }
-            return scroll != nil
-        }
-    }
 
     var canShow: Bool {
         #if LOOM_ANDROID_DEMO
@@ -30,23 +18,9 @@ final class ScrollBar {
         #endif
     }
 
-    func target(at p: CGPoint, in screen: Screen) -> (element: Element, track: Track, at: CGPoint)? {
-        canShow ? target(screen.barHits(at: p), in: screen) : nil
-    }
-
-    func target(_ hits: Hits, in screen: Screen) -> (element: Element, track: Track, at: CGPoint)? {
-        guard let (e, at) = hits.scroll, let front = hits.cover, let track = Track(e), track.contains(at), !screen.isBusy(e), !screen.isBusy(front) else { return nil }
-        return sequence(first: front, next: \.parent).contains { $0 === e } ? (e, track, at) : nil
-    }
-
     static func scrolls(_ e: Element) -> Bool { e.kind == .scroll || e.kind == .tokenField && !e.style.disabled }
 
     static func style(for e: Element) -> LoomScrollIndicator.Style? { e.kind == .scroll ? LoomScrollIndicator.style : nil }
-
-    static func covers(_ e: Element) -> Bool {
-        let s = e.style
-        return Screen.interactive(e) || e.kind == .media || s.onDrag != nil || s.background != nil || s.backdrop != .null || s.swallowsScroll
-    }
 
     func show(_ e: Element?) -> Element? {
         guard shown !== e else { return nil }
@@ -54,24 +28,14 @@ final class ScrollBar {
         return shown
     }
 
-    func press(at p: CGPoint, jumps: Bool, in screen: Screen) -> (element: Element, offset: CGFloat)? {
+    func press(in screen: Screen) -> Element? {
         release()
-        guard let (e, track, at) = target(at: p, in: screen) else { return nil }
-        let knob = track.knob
-        (isPressed, pointer) = (true, p)
-        switch LoomScrollerPress(at: at.y, knob: knob.minY, length: knob.height, jumps: jumps, page: e.pageDistance) {
-        case let .holds(fraction, moves):
-            (held, grab) = (e, fraction)
-            return (e, moves ? track.offset(at: at.y, grab: fraction) : e.scrollOffset.y)
-        case let .pages(distance):
-            return (e, e.clampedScrollOffset(e.scrollOffset.y + distance))
-        }
-    }
-
-    func offset(at y: CGFloat) -> CGFloat? {
-        guard let held, let track = Track(held) else { return nil }
-        let offset = track.offset(at: y, grab: grab)
-        return abs(offset - held.scrollOffset.y) > 0.01 ? offset : nil
+        guard screen.drawsRustPage, var reply = screen.runtime.request([.string("pressedBar")], observing: true),
+              let id = reply.integer(8), let node = reply.count(), let grabs = reply.byte(),
+              let e = screen.runtime.projectedElement(instance: id), e.node == Int32(truncatingIfNeeded: node) else { return nil }
+        isPressed = true
+        held = grabs != 0 ? e : nil
+        return e
     }
 
     func letGo() { held = nil }

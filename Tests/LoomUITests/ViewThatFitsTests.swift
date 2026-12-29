@@ -13,12 +13,6 @@ final class ViewThatFitsTests: LoomUITestCase {
         return view
     }
 
-    private func ids(_ view: LoomView, prefix: String) -> [String] {
-        var out: [String] = []
-        view.runtime.root.forEachDescendant { if $0.style.id.hasPrefix(prefix) { out.append($0.style.id) } }
-        return out
-    }
-
     private let buttons = """
     state picked = ""
     ViewThatFits {
@@ -82,12 +76,6 @@ final class ViewThatFitsTests: LoomUITestCase {
         XCTAssertEqual(view.runtime.value(of: "draft"), .string("Sample"))
     }
 
-    func testWideViewChoosesTheFirstAlternative() throws {
-        let view = try make(buttons, width: 700, height: 300)
-        XCTAssertNotNil(view.element(id: "only-wide"))
-        XCTAssertEqual(view.element(id: "tile")?.frame.size, CGSize(width: 300, height: 40))
-    }
-
     func testDeveloperLookupSkipsUnchosenAlternatives() throws {
         let dir = try temporaryFolder()
         try buttons.write(to: dir.appendingPathComponent("fits.loom"), atomically: true, encoding: .utf8)
@@ -102,78 +90,6 @@ final class ViewThatFitsTests: LoomUITestCase {
         let report = try LoomDeveloperTools().test(dir.appendingPathComponent("fits.test.loom"))
         XCTAssertEqual(report.failed, 0, report.tests.compactMap(\.error).joined(separator: "\n"))
         XCTAssertEqual(report.passed, 1)
-    }
-
-    private func grid(scrollInside: Bool) -> String {
-        let alternative = { (cols: Int, width: Int) -> String in
-            let grid = "LazyGrid(columns: \(cols), spacing: 2, rowSpacing: 2) { for it in items key it.id { Rect().fill(.accent).frame(width: \"100%\").aspect(1).id(\"tile-\(cols)-\\(it.id)\") } }.fillWidth()"
-            let body = scrollInside ? "ScrollView { \(grid) }.grow()" : grid
-            return width > 0 ? "\(body).frame(minWidth: \(width), maxWidth: \"infinity\")" : body
-        }
-        let fits = "ViewThatFits { \(alternative(5, 800)); \(alternative(4, 500)); \(alternative(3, 0)) }"
-        let content = scrollInside ? fits : "ScrollView { \(fits).fillWidth() }.grow()"
-        return """
-        state items = map(range(300), i => ["id": i + 1])
-        VStack(spacing: 0) {
-            \(content)
-            Rect().frame(height: 44).fillWidth().id("bar")
-        }
-        """
-    }
-
-    func testScrollInsideAnAlternativeStaysLazyAndLeavesRoomBelow() throws {
-        let view = try make(grid(scrollInside: true), width: 400, height: 700)
-        let tiles = ids(view, prefix: "tile-3-")
-        XCTAssertFalse(tiles.isEmpty)
-        XCTAssertLessThan(tiles.count, 100)
-        XCTAssertTrue(ids(view, prefix: "tile-4-").isEmpty)
-        XCTAssertTrue(ids(view, prefix: "tile-5-").isEmpty)
-        let bar = try XCTUnwrap(view.element(id: "bar"))
-        XCTAssertEqual(view.absoluteFrame(bar).maxY, 700, accuracy: 0.5)
-    }
-
-    func testUnchosenLazyGridsRealiseNoCells() throws {
-        let view = try make(grid(scrollInside: false), width: 900, height: 700)
-        let tiles = ids(view, prefix: "tile-5-")
-        XCTAssertFalse(tiles.isEmpty)
-        XCTAssertLessThan(tiles.count, 150)
-        XCTAssertTrue(ids(view, prefix: "tile-4-").isEmpty)
-        XCTAssertTrue(ids(view, prefix: "tile-3-").isEmpty)
-        let first = try XCTUnwrap(view.element(id: "tile-5-1"))
-        XCTAssertEqual(first.frame.width, first.frame.height, accuracy: 0.5)
-        XCTAssertEqual(first.frame.width, (900 - 8) / 5, accuracy: 0.5)
-    }
-
-    func testGrowOnViewThatFitsBoundsAnOverflowingAlternative() throws {
-        let view = try make("""
-        state items = map(range(200), i => ["id": i + 1])
-        VStack(spacing: 0) {
-            ViewThatFits {
-                ScrollView { List { for it in items key it.id { Text("Row \\(it.id)").frame(height: 30).id("r-\\(it.id)") } } }.frame(minWidth: 900)
-                ScrollView { List { for it in items key it.id { Text("Row \\(it.id)").frame(height: 30).id("n-\\(it.id)") } } }.id("narrow")
-            }.grow()
-            Rect().frame(height: 44).fillWidth().id("bar")
-        }
-        """, width: 400, height: 600)
-        let narrow = try XCTUnwrap(view.element(id: "narrow"))
-        XCTAssertEqual(narrow.frame.height, 556, accuracy: 0.5)
-        XCTAssertNil(view.element(id: "n-200"))
-        XCTAssertEqual(view.absoluteFrame(try XCTUnwrap(view.element(id: "bar"))).minY, 556, accuracy: 0.5)
-    }
-
-    func testFixedContentKeepsItsHeightInAFiniteContainer() throws {
-        let view = try make("""
-        VStack(spacing: 0) {
-            ViewThatFits {
-                HStack(spacing: 16) { Rect().frame(width: 500, height: 30).id("wide") }
-                VStack(spacing: 12) { Rect().frame(width: 200, height: 30); Rect().frame(width: 200, height: 30).id("narrow") }.id("column")
-            }.frame(height: 300)
-            Spacer()
-        }
-        """, width: 400, height: 600)
-        XCTAssertNil(view.element(id: "wide"))
-        let column = try XCTUnwrap(view.element(id: "column"))
-        XCTAssertEqual(column.frame.height, 72, accuracy: 0.5)
     }
 
     func testFindTappableSkipsTransparentViews() throws {

@@ -125,7 +125,7 @@ impl Payload {
         &self.samples[start..start + frames]
     }
 
-    pub fn validate(&self, limits: Limits) -> Result<(), Error> {
+    fn validate_layout(&self, limits: Limits) -> Result<(), Error> {
         let frames = usize::try_from(self.frames).map_err(|_| Error::BadFormat)?;
         let channels = usize::try_from(self.channels).map_err(|_| Error::BadFormat)?;
         if !limits.allows_format(self.rate, channels)
@@ -135,6 +135,11 @@ impl Payload {
             return Err(Error::BadFormat);
         }
         limits.payload_size(self.rate, channels, frames)?;
+        Ok(())
+    }
+
+    pub fn validate(&self, limits: Limits) -> Result<(), Error> {
+        self.validate_layout(limits)?;
         if self
             .samples
             .iter()
@@ -271,7 +276,7 @@ fn copy_words(input: &[[u8; 4]], output: &mut [f32]) {
 }
 
 pub fn decode_file(input: &[u8], limits: Limits) -> Result<Payload, Error> {
-    open_file(input, limits)?.payload(input)
+    open_file(input, limits)?.checked_payload(input, limits)
 }
 
 pub fn open_file(input: &[u8], limits: Limits) -> Result<Sound, Error> {

@@ -1,0 +1,14 @@
+test "a slow load times out" {
+    handle("load", args: [3000])
+    advance(1999)
+    expect(element("status").text == "loading")
+    advance(1)
+    expect(element("status").text == "timeout")
+    advance(5000)
+    expect(element("status").text == "timeout")
+}
+test "a quick load does not" {
+    handle("load", args: [1000])
+    advance(5000)
+    expect(element("status").text == "loaded")
+}

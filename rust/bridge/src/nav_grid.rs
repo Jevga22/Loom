@@ -6,16 +6,16 @@ use std::sync::Mutex;
 
 #[repr(C)]
 pub struct LoomNavFrame {
-    origin_x: f32,
-    origin_z: f32,
-    size_x: f32,
-    size_z: f32,
-    cell: f32,
-    max_cells: i64,
-    shape_cells: i64,
-    columns: i64,
-    rows: i64,
-    state: u32,
+    pub(crate) origin_x: f32,
+    pub(crate) origin_z: f32,
+    pub(crate) size_x: f32,
+    pub(crate) size_z: f32,
+    pub(crate) cell: f32,
+    pub(crate) max_cells: i64,
+    pub(crate) shape_cells: i64,
+    pub(crate) columns: i64,
+    pub(crate) rows: i64,
+    pub(crate) state: u32,
 }
 
 impl Default for LoomNavFrame {
@@ -37,11 +37,11 @@ impl Default for LoomNavFrame {
 
 #[repr(C)]
 pub struct LoomNavSegment {
-    from_x: f32,
-    from_z: f32,
-    to_x: f32,
-    to_z: f32,
-    radius: f32,
+    pub(crate) from_x: f32,
+    pub(crate) from_z: f32,
+    pub(crate) to_x: f32,
+    pub(crate) to_z: f32,
+    pub(crate) radius: f32,
 }
 
 impl LoomNavSegment {
@@ -52,18 +52,18 @@ impl LoomNavSegment {
 
 #[repr(C)]
 pub struct LoomNavAnswer {
-    work: i64,
-    expanded: i64,
-    version: i64,
-    updated: i64,
-    ignored: i64,
-    count: usize,
-    x: f32,
-    z: f32,
-    to_x: f32,
-    to_z: f32,
-    is_true: bool,
-    state: u32,
+    pub(crate) work: i64,
+    pub(crate) expanded: i64,
+    pub(crate) version: i64,
+    pub(crate) updated: i64,
+    pub(crate) ignored: i64,
+    pub(crate) count: usize,
+    pub(crate) x: f32,
+    pub(crate) z: f32,
+    pub(crate) to_x: f32,
+    pub(crate) to_z: f32,
+    pub(crate) is_true: bool,
+    pub(crate) state: u32,
 }
 
 impl Default for LoomNavAnswer {

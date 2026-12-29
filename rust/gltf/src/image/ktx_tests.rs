@@ -1,12 +1,13 @@
 use super::{Image, Options, ktx};
+use crate::checks::on_a_small_stack;
 use loom_model_payload::Limits;
 use loom_wire_bytes::{crc32, decode_base64};
 
-struct Sample {
+pub struct Sample {
     name: &'static str,
-    width: usize,
-    height: usize,
-    data: Vec<u8>,
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<u8>,
 }
 
 fn samples() -> Vec<Sample> {
@@ -29,7 +30,7 @@ fn samples() -> Vec<Sample> {
     samples
 }
 
-fn sample(name: &str) -> Sample {
+pub fn sample(name: &str) -> Sample {
     samples().into_iter().find(|s| s.name == name).unwrap()
 }
 
@@ -42,15 +43,6 @@ fn read_with(data: &[u8], pixels: usize, side: usize, alpha: bool) -> Option<Ima
 
 fn read(data: &[u8], pixels: usize) -> Option<Image> {
     read_with(data, pixels, usize::MAX, true)
-}
-
-fn on_a_small_stack(body: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(512 << 10)
-        .spawn(body)
-        .unwrap()
-        .join()
-        .unwrap();
 }
 
 #[test]

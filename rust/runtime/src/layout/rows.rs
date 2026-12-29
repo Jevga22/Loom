@@ -15,6 +15,11 @@ pub fn stored(height: f64) -> f64 {
 }
 
 #[inline(always)]
+pub(super) fn from_hint(height: f64) -> f64 {
+    if height >= 0. { stored(height) } else { 0. }
+}
+
+#[inline(always)]
 pub fn is_measured(height: f64) -> bool {
     height.to_bits() != 0
 }
@@ -178,6 +183,19 @@ impl Rows {
         in_place: bool,
         hint: impl Fn(usize) -> f64,
     ) {
+        self.follow_with_hints(known, keys, count, edit, in_place, hint, &[]);
+    }
+
+    pub(super) fn follow_with_hints(
+        &mut self,
+        known: &[u64],
+        keys: &[u64],
+        count: usize,
+        edit: Option<Edit>,
+        in_place: bool,
+        hint: impl Fn(usize) -> f64,
+        previous: &[f64],
+    ) {
         if let Some(anchor) = &mut self.anchor
             && known.len() == self.elements.len() && keys.len() == count
         {
@@ -193,16 +211,39 @@ impl Rows {
         }
         let laid = self.offsets.len() == self.heights.len() && self.valid;
         let steady = laid && self.heights.len() == known.len() && !known.is_empty() && count > 0;
+        let refresh = !previous.is_empty() && keys.len() == count;
+        let changed = |old: usize, after: f64| {
+            previous.len() != known.len() || from_hint(previous[old]).to_bits() != after.to_bits()
+        };
         let middle = edit
-            .filter(|edit| steady && keys.len() == count && (in_place || edit.is_local(known.len(), count)))
+            .filter(|edit| !refresh && steady && keys.len() == count && (in_place || edit.is_local(known.len(), count)))
             .is_some_and(|edit| self.splice(known, keys, edit, in_place, &hint));
-        if !middle {
-            let sources = self.sources(known, 0..known.len(), keys, in_place);
-            let heights = (0..count).map(|at| {
-                let old = sources.get(at).copied().flatten();
-                old.and_then(|old| self.heights.get(old).copied()).unwrap_or_else(|| hint(at))
-            });
-            self.heights = heights.collect();
+        if refresh && steady && known == keys {
+            for at in 0..count {
+                let height = self.heights[at];
+                let after = hint(at);
+                if after.to_bits() != height.to_bits() && changed(at, after) {
+                    if self.elements[at] != NIL {
+                        self.placed = false;
+                    }
+                    self.heights[at] = after;
+                    self.request_reflow(at, at, false);
+                }
+            }
+        } else if !middle {
+            let sources = self.sources(known, 0..known.len(), keys, in_place || refresh);
+            let retained = |at: usize| {
+                let old = sources.get(at).copied().flatten()?;
+                let &height = self.heights.get(old)?;
+                if refresh {
+                    let after = hint(at);
+                    if changed(old, after) {
+                        return Some(after);
+                    }
+                }
+                Some(height)
+            };
+            self.heights = (0..count).map(|at| retained(at).unwrap_or_else(|| hint(at))).collect();
             self.offsets.clear();
             self.valid = false;
             self.placed = false;
@@ -237,8 +278,8 @@ impl Rows {
             .map(|(at, source)| {
                 let hinted = hint(at);
                 match source {
-                    Some(old) if hinted <= 0.0 => self.heights[old],
-                    Some(old) if self.heights[old] != hinted => {
+                    Some(old) if !is_measured(hinted) => self.heights[old],
+                    Some(old) if self.heights[old].to_bits() != hinted.to_bits() => {
                         self.placed = false;
                         hinted
                     }
@@ -516,6 +557,40 @@ mod hint_tests {
         };
         rows.reflow(from, start, through, 0.0);
         rows.clear_reflow();
+    }
+
+    #[test]
+    fn a_collapsed_row_replaces_an_unknown_height_even_when_the_key_stays() {
+        let mut rows = Rows::default();
+        rows.elements = vec![NIL; 3];
+        rows.heights = vec![10., 0., 30.];
+        rows.offsets = vec![0., 10., 54.];
+        rows.estimate = 44.;
+        rows.total = 84.;
+        rows.valid = true;
+        rows.placed = true;
+        let keys = [1, 2, 3];
+        rows.follow(&keys, &keys, 3, Some(Edit { start: 1, old_end: 2, new_end: 2 }), true, |at| {
+            assert_eq!(at, 1);
+            stored(0.)
+        });
+        apply_reflow(&mut rows);
+        assert!(is_measured(rows.heights[1]));
+        assert_eq!(rows.offsets, [0., 10., 10.]);
+        assert_eq!(rows.total, 40.);
+    }
+
+    #[test]
+    fn refreshed_hints_follow_keys_and_keep_unrelated_measurements() {
+        let mut rows = Rows::default();
+        rows.elements = vec![NIL; 3];
+        rows.heights = vec![30., stored(0.), 20.];
+        rows.offsets = vec![0., 30., 30.];
+        rows.valid = true;
+        let hints = [20., 25., 20.];
+        rows.follow_with_hints(&[1, 2, 3], &[2, 3, 1], 3, None, true, |i| hints[i], &[20.; 3]);
+        assert_eq!(rows.heights, [0., 25., 30.]);
+        assert!(is_measured(rows.heights[0]));
     }
 
     #[test]

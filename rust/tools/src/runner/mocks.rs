@@ -18,13 +18,10 @@ use std::{
     time::Instant,
 };
 
-fn field<'a>(value: Input<'a>, name: &str) -> Option<Input<'a>> {
-    let Input::Record(entries) = value else {
-        return None;
-    };
-    entries
-        .iter()
-        .find_map(|&(key, v)| (key == name).then_some(v))
+use super::deliveries::Script;
+
+fn answer(v: Input<'_>) -> Option<Input<'_>> {
+    v.get("value").or_else(|| v.envelope().whole.then_some(v))
 }
 
 #[derive(Default)]
@@ -60,22 +57,20 @@ impl<'a> Mocks<'a> {
     }
     fn script(&self, name: &str, args: &[Value], trace: &mut Trace) -> Option<Input<'a>> {
         let script = self.scripts.get(name).copied()?;
-        if let Some(sequence) = field(script, "sequence") {
+        if let Some(sequence) = script.get("sequence") {
             let cursor = trace.cursors.entry(name.to_owned()).or_default();
-            let entry = if let Input::List(items) = sequence {
-                items.get(*cursor)
-            } else {
-                None
+            let items = match sequence {
+                Input::List(items) => items,
+                _ => &[],
             };
-            if entry.is_some() {
-                *cursor += 1
-            } else {
+            let entry = super::deliveries::select(cursor, items.len(), false).and_then(|i| items.get(i));
+            if entry.is_none() {
                 let message = format!("{name}: mock responses exhausted at call {}", *cursor + 1);
                 trace.failure.get_or_insert(message);
             }
             entry.copied()
-        } else if let Some(table @ Input::Record(_)) = field(script, "byArgument") {
-            field(table, &args.first().map(Value::text).unwrap_or_default())
+        } else if let Some(table @ Input::Record(_)) = script.get("byArgument") {
+            table.get(&args.first().map(Value::text).unwrap_or_default())
         } else {
             Some(script)
         }
@@ -144,14 +139,7 @@ impl PureHost for Mocks<'_> {
             .collect::<Result<Vec<_>>>()?;
         let mut trace = self.trace.lock().map_err(|_| Error::InvalidReference)?;
         let v = self.script(name, &args, &mut trace).unwrap_or(Input::Null);
-        let wrapped = ["reply", "replies", "publish"]
-            .iter()
-            .any(|k| field(v, k).is_some());
-        Ok(Some(field(v, "value").unwrap_or(if wrapped {
-            Input::Null
-        } else {
-            v
-        })))
+        Ok(Some(answer(v).unwrap_or(Input::Null)))
     }
 }
 impl SourceHost for Mocks<'_> {
@@ -170,11 +158,6 @@ impl SourceHost for Mocks<'_> {
             .collect::<Result<Vec<_>>>()?;
         let mut trace = self.trace.lock().map_err(|_| Error::InvalidReference)?;
         let script = self.script(name, &args, &mut trace);
-        Ok(script.and_then(|v| {
-            field(v, "value").or_else(|| {
-                let wrapped = ["reply", "replies", "publish"];
-                (!wrapped.iter().any(|k| field(v, k).is_some())).then_some(v)
-            })
-        }))
+        Ok(script.and_then(answer))
     }
 }

@@ -199,39 +199,6 @@ final class RigPoseTests: XCTestCase {
         XCTAssertEqual(bits(unbound.player.globalPose), bits(try composed(unbound.player)))
     }
 
-    func testEachSpringLinkPointsAtItsTail() throws {
-        for shape in RandomRig3D.Shape.allCases {
-            for seed: UInt64 in 1 ... 12 {
-                var random = try RandomRig3D(seed: seed, shape: shape, modifiers: [.springs], uniformScale: true)
-                for (frame, dt) in RandomRig3D.steps.enumerated() {
-                    random.step(dt)
-                    let chain = try XCTUnwrap(random.rig.chains.last)
-                    XCTAssertGreaterThan(chain.tails.count, 0)
-                    for (k, tail) in chain.tails.enumerated() where dt == 0 || (dt > 1.0 / 120 && dt < 0.5) {
-                        let end = RigMath.point(random.rig.instance, RigMath.translation(random.player.globalPose[chain.joints[k + 1]]))
-                        XCTAssertLessThan(simd_distance(end, tail), 2e-3, "\(shape) \(seed) \(frame) \(k)")
-                    }
-                }
-            }
-        }
-    }
-
-    func testSubtreesHoldEachJointWithItsDescendants() throws {
-        for shape in RandomRig3D.Shape.allCases {
-            let asset = try RandomRig3D(seed: 7, shape: shape, modifiers: []).asset
-            let joints = try XCTUnwrap(asset.skeleton).joints
-            for j in joints.indices {
-                let inside = joints.indices.filter { i in
-                    var i = i
-                    while i >= 0, i != j { i = joints[i].parentIndex }
-                    return i == j
-                }
-                XCTAssertEqual(asset.subtree(of: j).sorted(), inside)
-                XCTAssertEqual(asset.subtree(of: j).first, j)
-            }
-        }
-    }
-
     func testSkeletonsWithACycleOrAMissingParentAreRefused() {
         for parents: [Int32] in [[0], [1, 0], [-1, 5], [-2], [1, 2, 0]] {
             let joints = parents.enumerated().map { ModelPreviewPayload.Joint(name: "j\($0.offset)", parentIndex: $0.element) }

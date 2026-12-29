@@ -5,10 +5,9 @@ import XCTest
 final class ModalMorphRunTests: XCTestCase {
     private let control = CGRect(x: 10, y: 20, width: 40, height: 30)
     private let modal = CGRect(x: 100, y: 50, width: 300, height: 400)
-    private let springs: ModalMotion.Springs = (.init(omega: 20, damping: 1), .init(omega: 20, damping: 1), .init(omega: 20, damping: 1))
 
     private func motion(opening: Bool = true) -> ModalMotion {
-        ModalMotion(control: control, modal: modal, opening: opening, springs: springs)
+        ModalMotion(control: control, modal: modal, opening: opening)
     }
 
     func testAMorphNeedsMotionContentAndBothPlaces() {
@@ -32,7 +31,9 @@ final class ModalMorphRunTests: XCTestCase {
 
     func testAnOpeningMorphFinishesOnceAndShowsTheModal() {
         var run = ModalMorphRun(opening: true, landsLive: false)
-        let generation = run.play(motion())
+        let playback = run.play(motion(), scale: 2)
+        XCTAssertEqual(playback.duration, motion().duration * 2)
+        let generation = run.generation
         XCTAssertTrue(run.isOpening)
         XCTAssertEqual(run.stopped(generation), .finishes)
         XCTAssertEqual(run.finish(), .init(showsModal: true, removesBubble: true))
@@ -43,7 +44,8 @@ final class ModalMorphRunTests: XCTestCase {
 
     func testAClosingMorphKeepsItsLastFrameUntilTheOwnerRemovesIt() {
         var run = ModalMorphRun(opening: false, landsLive: false)
-        let generation = run.play(motion(opening: false))
+        _ = run.play(motion(opening: false), scale: 1)
+        let generation = run.generation
         XCTAssertFalse(run.isOpening)
         XCTAssertEqual(run.stopped(generation), .waits)
         XCTAssertEqual(run.cancel(), .init(showsModal: false, removesBubble: false))
@@ -51,45 +53,50 @@ final class ModalMorphRunTests: XCTestCase {
 
     func testAMorphOntoALiveControlRemovesTheBubble() {
         var run = ModalMorphRun(opening: false, landsLive: true)
-        let generation = run.play(motion(opening: false))
+        _ = run.play(motion(opening: false), scale: 1)
+        let generation = run.generation
         XCTAssertEqual(run.stopped(generation), .finishes)
         XCTAssertEqual(run.finish(), .init(showsModal: false, removesBubble: true))
     }
 
     func testAnAnimationReplacedByARetargetDoesNotFinishTheMorph() throws {
         var run = ModalMorphRun(opening: true, landsLive: false)
-        let first = run.play(motion())
+        let original = motion()
+        _ = run.play(original, scale: 1)
+        let first = run.generation
         let target = modal.insetBy(dx: 10, dy: 20)
-        let next = try XCTUnwrap(run.retargeted(to: target, springs: springs) { 0.1 })
+        let next = try XCTUnwrap(run.retargeted(to: target) { (0.2, 0, 2) })
         XCTAssertEqual(next.modal, target)
-        XCTAssertEqual(next.sample(at: 0).rect.midX, motion().channels[0].value(at: 0.1), accuracy: 0.0001)
-        let second = run.play(next)
+        XCTAssertEqual(next.sample(at: 0).rect.midX, original.sample(at: 0.1 / original.duration).rect.midX, accuracy: 0.0001)
+        _ = run.play(next, scale: 1)
+        let second = run.generation
         XCTAssertEqual(run.stopped(first), .outdated)
         XCTAssertEqual(run.stopped(second), .finishes)
     }
 
     func testACancelledMorphIgnoresItsAnimation() {
         var run = ModalMorphRun(opening: true, landsLive: false)
-        let generation = run.play(motion())
+        _ = run.play(motion(), scale: 1)
+        let generation = run.generation
         XCTAssertEqual(run.cancel(), .init(showsModal: true, removesBubble: true))
         XCTAssertEqual(run.stopped(generation), .outdated)
     }
 
     func testOnlyARunningOpeningMorphIsRetargeted() {
         let target = modal.insetBy(dx: 10, dy: 20)
-        func time() -> Double {
+        func time() -> ModalMotion.Timing {
             XCTFail("The time of a morph that cannot be retargeted is not read")
-            return 0
+            return (0, 0, 1)
         }
         var opening = ModalMorphRun(opening: true, landsLive: false)
-        XCTAssertNil(opening.retargeted(to: target, springs: springs, elapsed: time))
-        _ = opening.play(motion())
-        XCTAssertNil(opening.retargeted(to: modal, springs: springs, elapsed: time))
-        XCTAssertNil(opening.retargeted(to: CGRect(x: 0, y: 0, width: 0, height: 9), springs: springs, elapsed: time))
+        XCTAssertNil(opening.retargeted(to: target, timing: time))
+        XCTAssertEqual(opening.play(motion(), scale: 0).count, 2)
+        XCTAssertNil(opening.retargeted(to: modal, timing: time))
+        XCTAssertNil(opening.retargeted(to: CGRect(x: 0, y: 0, width: 0, height: 9), timing: time))
         _ = opening.finish()
-        XCTAssertNil(opening.retargeted(to: target, springs: springs, elapsed: time))
+        XCTAssertNil(opening.retargeted(to: target, timing: time))
         var closing = ModalMorphRun(opening: false, landsLive: false)
-        _ = closing.play(motion(opening: false))
-        XCTAssertNil(closing.retargeted(to: target, springs: springs, elapsed: time))
+        _ = closing.play(motion(opening: false), scale: 1)
+        XCTAssertNil(closing.retargeted(to: target, timing: time))
     }
 }

@@ -133,6 +133,158 @@ fn a_sidecar_without_its_screen_does_not_block_a_neighbor() {
     );
 }
 #[test]
+fn certain_repairs_are_written() {
+    let dir = Folder::new();
+    let state = "state items = [[\"id\": 1, \"size\": 2]]\nstate open = false\n";
+    for (source, expected) in [
+        (
+            r#"HStack { Text("a").keyframes(opacity: [1, 0], duration: 0.2); Text("b").keyframes(opacity: [1, 0], scale: [1, 0.5], duration: 0.2) }
+"#,
+            r#"HStack { Text("a").opacity(0).keyframes(opacity: [1, 0], duration: 0.2); Text("b").opacity(0).scale(0.5).keyframes(opacity: [1, 0], scale: [1, 0.5], duration: 0.2) }
+"#,
+        ),
+        (
+            r#"ScrollView {
+    List {
+        for row in items key row.id {
+            Text("\(row.size / sum(items, x => x.size))")
+            Text(str(sum(items, x => x.size)))
+        }
+    }
+}
+"#,
+            r#"ScrollView {
+    List {
+        let sharedSum = sum(items, x => x.size)
+        for row in items key row.id {
+            Text("\(row.size / sharedSum)")
+            Text(str(sharedSum))
+        }
+    }
+}
+"#,
+        ),
+        (
+            r#"func total() = sum(items, x => x.size)
+ScrollView {
+    List {
+        for row in items key row.id {
+            let items = [row]
+            Text(str(total())).id("\(count(items))")
+        }
+    }
+}
+"#,
+            r#"func total() = sum(items, x => x.size)
+ScrollView {
+    List {
+        let sharedTotal = total()
+        for row in items key row.id {
+            let items = [row]
+            Text(str(sharedTotal)).id("\(count(items))")
+        }
+    }
+}
+"#,
+        ),
+        (
+            r#"func own() = any(items, x => x.id == 1) ? 1 : 0
+func rest() {
+    let first = filter(items, x => x.id == own()) + filter(items, x => x.id != own())
+    return map(first, x => x.id)
+}
+VStack {
+    let mine = find(items, x => x.id == own())
+    Text(str(count(rest())) + str(mine.id))
+}
+"#,
+            r#"func own() = any(items, x => x.id == 1) ? 1 : 0
+func rest() {
+    let sharedOwn = own()
+    let first = filter(items, x => x.id == sharedOwn) + filter(items, x => x.id != sharedOwn)
+    return map(first, x => x.id)
+}
+VStack {
+    let sharedOwn2 = own()
+    let mine = find(items, x => x.id == sharedOwn2)
+    Text(str(count(rest())) + str(mine.id))
+}
+"#,
+        ),
+        (
+            r#"func shown() = filter(items, x => x.id != 0)
+ScrollView { List {
+    for row, i in shown() key row.id {
+        Text(row.id)
+        if i < count(shown()) - 1 { Divider() }
+    }
+} }
+"#,
+            r#"func shown() = filter(items, x => x.id != 0)
+ScrollView { List {
+    let sharedShown = shown()
+    for row, i in sharedShown key row.id {
+        Text(row.id)
+        if i < count(sharedShown) - 1 { Divider() }
+    }
+} }
+"#,
+        ),
+        (
+            r#"import time
+state now = 0 from time.tick(1)
+Text("a")
+"#,
+            r#"import time
+Text("a")
+"#,
+        ),
+    ] {
+        let file = dir.write("screen.loom", &format!("{state}{source}"));
+        let report = Environment::default().run(&file, true, false).unwrap();
+        let text = report.text(true, false);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("{state}{expected}"),
+            "{text}"
+        );
+        assert!(text.contains("0 errors, 0 warnings"), "{text}");
+    }
+}
+
+#[test]
+fn findings_without_a_certain_repair_are_only_shown() {
+    let dir = Folder::new();
+    let state = "import time\nstate items = [[\"id\": 1, \"size\": 2]]\nstate on = false\n";
+    for source in [
+        r#"VStack { Text("a").opacity(0.5).keyframes(opacity: [1, 0], duration: 0.2) }"#,
+        r#"VStack { Text("a").keyframes(opacity: on ? [1, 0] : [], duration: 0.2) }"#,
+        r#"component Ghost(t) { Text(t).keyframes(opacity: [1, 0], duration: 0.2) }
+VStack { Ghost(t: "a") }"#,
+        r#"ScrollView { List { for row in items key row.id { Text(str(count(items, x => x.size == row.id))) } } }"#,
+        r#"ScrollView { List { for row in items key row.id {
+let all = items
+Text(str(sum(all, x => x.size))) } } }"#,
+        r#"func own(id) = any(items, x => x.id == id) ? id : 0
+VStack {
+    let rows = map([1, 2], n => count(filter(items, x => x.id == own(n))))
+    Text(str(rows[0]))
+}"#,
+        r#"func own() = any(items, x => x.id == 1) ? 1 : 0
+func rest() = filter(items, x => x.id == own())
+VStack { Text(str(count(rest()))) }"#,
+        r#"state now = 0 from time.tick(1)
+Text("a").id("now")"#,
+    ] {
+        let source = format!("{state}{source}");
+        let file = dir.write("screen.loom", &source);
+        let report = Environment::default().run(&file, true, false).unwrap();
+        let text = report.text(true, false);
+        assert!(text.contains("0 errors, 1 warnings"), "{source}\n{text}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    }
+}
+#[test]
 fn json_names_what_was_repaired() {
     use loom_tools::{Value, json, protocol::Fields};
     let dir = Folder::new();
@@ -168,6 +320,22 @@ fn stale_or_outside_changes_are_rejected() {
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), "new text");
 }
+#[test]
+fn a_read_only_directory_blocks_the_repair_even_if_the_os_allows_renames() {
+    let dir = Folder::new();
+    let file = dir.write("outside.loom", FADE);
+    let original = fs::metadata(&dir.0).unwrap().permissions();
+    let mut permissions = original.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(&dir.0, permissions).unwrap();
+    let report = Environment::default().run(&file, true, false);
+    fs::set_permissions(&dir.0, original).unwrap();
+    let report = report.unwrap();
+    assert!(!report.ok());
+    assert!(report.text(true, false).contains("read-only"));
+    assert_eq!(fs::read_to_string(file).unwrap(), FADE);
+}
+
 #[cfg(unix)]
 #[test]
 fn links_out_of_the_folder_and_read_only_folders_refuse_changes() {

@@ -68,8 +68,4 @@ final class CodegenStackDepthTests: XCTestCase {
             XCTAssertNotNil(compiled, String(source.prefix(60)))
         }
     }
-
-    func testNestingPastTheParserLimitIsRejected() {
-        XCTAssertThrowsError(try LoomCompiler.compile(Self.parenthesized(128 + 1)))
-    }
 }

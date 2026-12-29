@@ -39,12 +39,18 @@ fn push_folded(out: &mut String, letter: char) {
         'ς' => "σ",
         'ſ' => "s",
         'ŉ' => "\u{2bc}n",
+        '\u{587}' => "եւ",
         '\u{fb00}' => "ff",
         '\u{fb01}' => "fi",
         '\u{fb02}' => "fl",
         '\u{fb03}' => "ffi",
         '\u{fb04}' => "ffl",
         '\u{fb05}' | '\u{fb06}' => "st",
+        '\u{fb13}' => "մն",
+        '\u{fb14}' => "մե",
+        '\u{fb15}' => "մի",
+        '\u{fb16}' => "վն",
+        '\u{fb17}' => "մխ",
         _ => "",
     };
     if folded.is_empty() {

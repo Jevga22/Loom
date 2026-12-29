@@ -271,3 +271,6 @@ fn faded([x, y, _]: [f32; 3], share: f32) -> f32 {
     let border = at_most(at_most(x, side - x), at_most(y, side - y));
     1. + (share - 1.) * at_most(border * (24. / side), 1.)
 }
+
+#[cfg(test)]
+mod tests;

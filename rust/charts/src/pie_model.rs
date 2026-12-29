@@ -508,3 +508,6 @@ pub fn tracks() -> &'static [Track] {
     });
     &TRACKS
 }
+
+#[cfg(test)]
+mod tests;

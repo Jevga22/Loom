@@ -31,6 +31,23 @@ extension TextSystem: LoomRustMeasurer {
                 baseline = self.firstBaseline(leaf)
             }
             return baseline.map { LoomRustPacket.size(CGSize(width: 0, height: $0)) }
+        case 25:
+            var style = Style()
+            guard let area = request.rect(), let bytes = request.counts(), bytes.count.isMultiple(of: 2),
+                  let leaf = request.readLeaf(into: &style) else { return nil }
+            let box = box(style, font: leaf.font, foreground: leaf.foreground, maxWidth: area.width)
+            guard LoomGlyphAtlas.supports(box) else { return nil }
+            let text = box.string as String
+            let ends = bytes.compactMap { text.utf8.index(text.startIndex, offsetBy: $0, limitedBy: text.endIndex)?.utf16Offset(in: text) }
+            guard ends.count == bytes.count else { return nil }
+            let ranges = stride(from: 0, to: ends.count, by: 2).map { NSRange(location: ends[$0], length: max(0, ends[$0 + 1] - ends[$0])) }
+            let origin = TextLayer.origin(box, bounds: CGRect(origin: .zero, size: area.size), inset: Insets(), align: style.textAlign)
+            var line = 0
+            return LoomRustPacket(.list(zip(ranges, box.embeddedRects(ranges)).map { range, rect in
+                while line < box.lines.count && NSMaxRange(box.lines[line].characterRange) <= range.location { line += 1 }
+                guard let rect, line < box.lines.count else { return .null }
+                return .list([.int(line), .double(origin.x + rect.minX), .double(origin.y + rect.minY), .double(rect.width), .double(rect.height)])
+            })).bytes
         default: return nil
         }
     }

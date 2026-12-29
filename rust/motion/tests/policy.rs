@@ -325,6 +325,23 @@ fn testTimedWorkRunsInTheOrderItIsDue() {
     assert_eq!(v, ["next", "after"])
 }
 #[test]
+fn equal_deadlines_stay_ordered_across_a_restored_prefix() {
+    let mut scheduler = Scheduler::default();
+    scheduler.begin_frames();
+    scheduler.restore(vec![Timed { due: 7., work: 0 }, Timed { due: 3., work: 1 }]);
+    for (work, due) in [(2, 2.), (3, 3.), (4, 9.), (5, 1.)] {
+        assert!(scheduler.schedule(due, work));
+    }
+    assert_eq!(scheduler.take_due(3.), [5, 2, 1, 3]);
+    assert_eq!(scheduler.timed_count(), 2);
+    assert!(scheduler.take_due(6.).is_empty());
+    let pending = scheduler.end_frames().timed;
+    assert_eq!(pending, [Timed { due: 7., work: 0 }, Timed { due: 9., work: 4 }]);
+    scheduler.begin_frames();
+    assert!(scheduler.schedule(6., 6));
+    assert_eq!(scheduler.take_due(6.), [6]);
+}
+#[test]
 fn testTickBracketingLatch() {
     let mut a = Scheduler::default();
     assert!(!a.should_bracket_tick(false));

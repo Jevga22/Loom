@@ -5,6 +5,46 @@ import XCTest
 @testable import LoomUI
 
 final class KeyframeTrackTests: XCTestCase {
+    func testPairedScaleTracksKeepTheTwoPixelAxesIndependent() throws {
+        for (x, y) in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            let view = try loomView("""
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Rect().fill("#ff0000").frame(width: 16, height: 16)
+                    Rect().fill("#00ff00").frame(width: 16, height: 16)
+                }
+                Rect().fill("#0000ff").frame(width: 32, height: 16)
+            }.frame(width: 32, height: 32)
+             .scale(x: \(x == y ? 0.5 : 1), y: \(x == y ? 1.5 : 1))
+             .keyframes(x: [4, 6], y: [4, 6], scaleX: [\(x), \(x * 2)], scaleY: [\(y), \(y * 2)], duration: 10, curve: "linear")
+            """, width: 32, height: 32, theme: x < 0 ? .dark : .light, trust: .app)
+            let window = makeWindow(frame: view.frame)
+            defer { window.close() }
+            let parent = try XCTUnwrap(window.contentView)
+            parent.wantsLayer = true
+            parent.addSubview(view)
+            view.updateNow()
+            view.rustPage?.flushPendingSync()
+            CATransaction.flush()
+            let root = try XCTUnwrap(parent.layer)
+            if root.presentation() == nil { _ = try? coreAnimationImage(of: root) }
+            let shown = try XCTUnwrap(root.presentation())
+            for scale in [1, 2] {
+                let size = 32 * scale
+                let context = try XCTUnwrap(CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                shown.render(in: context)
+                let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+                func pixel(_ dx: Int, _ dy: Int) throws -> NSColor {
+                    try XCTUnwrap(bitmap.colorAt(x: (20 + dx * x) * scale, y: (20 + dy * y) * scale)?.usingColorSpace(.sRGB))
+                }
+                XCTAssertGreaterThan(try pixel(-8, -8).redComponent, 0.9, "x=\(x), y=\(y)")
+                XCTAssertGreaterThan(try pixel(8, -8).greenComponent, 0.9, "x=\(x), y=\(y)")
+                XCTAssertGreaterThan(try pixel(8, 8).blueComponent, 0.9, "x=\(x), y=\(y)")
+            }
+        }
+    }
+
     func testSpringFunctionsMatchTheAnalyticCurvesTheyReplace() throws {
         typealias Oracle = CallWindowTransitionOracle
         let springs: [Oracle.Spring] = [.position, .width, .height, .openness, .collapse, .reveal, .bounce]

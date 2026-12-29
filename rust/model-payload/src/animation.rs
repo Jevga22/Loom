@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use super::{Error, Reader, SignedLimits, Words, consume, exceeds, valid_index};
+use super::{
+    Error, Reader, Rule, SignedLimits, Words, consume, exceeds, rules::quaternion, valid_index,
+};
 use Error::{LimitExceeded, Malformed};
 
 #[derive(Debug)]
@@ -78,23 +80,7 @@ pub(super) fn valid_name(name: &str) -> bool {
 }
 
 pub(super) fn valid_times(times: Words<'_>, duration: f32) -> bool {
-    let mut previous = 0.0;
-    times.floats().all(|t| {
-        let valid = previous <= t && t <= duration + 0.01;
-        previous = t;
-        valid
-    })
-}
-
-fn quaternion(words: &[[u8; 4]]) -> bool {
-    let [x, y, z, w] = words else { return false };
-    let [x, y, z, w] = [x, y, z, w].map(|b| f32::from_le_bytes(*b));
-    let squares = [x * x, y * y, z * z, w * w];
-    #[cfg(target_vendor = "apple")]
-    let squared = (squares[0] + squares[2]) + (squares[1] + squares[3]);
-    #[cfg(not(target_vendor = "apple"))]
-    let squared = squares.into_iter().sum::<f32>();
-    (0.96..=1.04).contains(&squared)
+    times.holds(Rule::Times(duration))
 }
 
 pub(super) fn joints<'a>(
@@ -110,7 +96,7 @@ pub(super) fn joints<'a>(
         if !valid_index(parent, count) {
             return Err(Malformed);
         }
-        let transform = reader.words(26, 4)?;
+        let transform = reader.row(26)?;
         *valid &= valid_name(name) && transform.finite() && quaternion(&transform.0[3..7]);
         joints.push(Joint {
             name,
@@ -195,7 +181,7 @@ pub(super) fn clips<'a>(
                 && valid_times(times, duration)
                 && translations.finite()
                 && scales.finite()
-                && rotations.0.chunks_exact(4).all(quaternion);
+                && rotations.holds(Rule::Rotations);
             tracks.push(Track {
                 joint,
                 times,

@@ -1,4 +1,6 @@
-use super::{Options, Result, encoded_payload};
+#[cfg(test)]
+use super::{Options, Result};
+#[cfg(test)]
 use loom_model_payload::Limits;
 
 #[derive(Clone)]
@@ -22,13 +24,18 @@ pub struct Writer {
     pub scene_nodes: Vec<usize>,
     pub extra: Vec<String>,
     pub bin: Vec<u8>,
+    pub details: std::collections::BTreeMap<usize, String>,
+    pub strides: std::collections::BTreeMap<usize, usize>,
+    pub targets: std::collections::BTreeMap<usize, u32>,
 }
 
 pub fn components(kind: &str) -> usize {
     match kind {
         "VEC2" => 2,
         "VEC3" => 3,
-        "VEC4" => 4,
+        "VEC4" | "MAT2" => 4,
+        "MAT3" => 9,
+        "MAT4" => 16,
         _ => 1,
     }
 }
@@ -64,7 +71,7 @@ impl Writer {
         self.views.len() - 1
     }
 
-    fn accessor(
+    pub(crate) fn accessor(
         &mut self,
         bytes: &[u8],
         component: usize,
@@ -81,6 +88,25 @@ impl Writer {
         self.accessors.len() - 1
     }
 
+    pub fn bounded(&mut self, values: &[f32], kind: &'static str) -> usize {
+        let index = self.floats(values, kind);
+        let width = components(kind);
+        let mut ranges = [0.; 32];
+        let ranges = &mut ranges[..width * 2];
+        write_bounds(&values[..values.len() / width * width], ranges);
+        let (lo, hi) = ranges.split_at(width);
+        self.targets.insert(self.views.len() - 1, 34962);
+        self.details.insert(
+            index,
+            format!(
+                r#","min":{},"max":{}"#,
+                list(&lo.iter().copied().map(f64::from).collect::<Vec<_>>()),
+                list(&hi.iter().copied().map(f64::from).collect::<Vec<_>>())
+            ),
+        );
+        index
+    }
+
     pub fn floats(&mut self, values: &[f32], kind: &'static str) -> usize {
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         self.accessor(&bytes, 5126, values.len(), kind)
@@ -91,6 +117,7 @@ impl Writer {
         self.accessor(&bytes, 5123, values.len(), "SCALAR")
     }
 
+    #[cfg(test)]
     pub fn triangle(indices: bool) -> Self {
         let mut w = Self::default();
         let positions = w.floats(&[0., 0., 0., 1., 0., 0., 0., 1., 0., 1., 1., 0.], "VEC3");
@@ -108,19 +135,26 @@ impl Writer {
     }
 
     pub fn document(&self, uri: bool) -> String {
+        let generator = if self.targets.is_empty() {
+            ""
+        } else {
+            r#","generator":"Loom GLTFWriter""#
+        };
         let mut out = format!(
-            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":{}}}]"#,
+            r#"{{"asset":{{"version":"2.0"{generator}}},"scene":0,"scenes":[{{"nodes":{}}}]"#,
             list(&self.scene_nodes)
         );
         let accessors: Vec<_> = self
             .accessors
             .iter()
-            .map(|a| {
+            .enumerate()
+            .map(|(i, a)| {
+                let details = self.details.get(&i).map_or("", String::as_str);
                 let view = a
                     .view
                     .map_or(String::new(), |v| format!(r#""bufferView":{v},"#));
                 format!(
-                    r#"{{{view}"componentType":{},"count":{},"type":"{}"}}"#,
+                    r#"{{{view}"componentType":{},"count":{},"type":"{}"{details}}}"#,
                     a.component, a.count, a.kind
                 )
             })
@@ -128,7 +162,18 @@ impl Writer {
         let views: Vec<_> = self
             .views
             .iter()
-            .map(|(at, len)| format!(r#"{{"buffer":0,"byteOffset":{at},"byteLength":{len}}}"#))
+            .enumerate()
+            .map(|(i, (at, len))| {
+                let target = self
+                    .targets
+                    .get(&i)
+                    .map_or_else(String::new, |t| format!(r#","target":{t}"#));
+                let stride = self
+                    .strides
+                    .get(&i)
+                    .map_or_else(String::new, |s| format!(r#","byteStride":{s}"#));
+                format!(r#"{{"buffer":0,"byteOffset":{at},"byteLength":{len}{target}{stride}}}"#)
+            })
             .collect();
         for (key, values) in [
             ("nodes", &self.nodes),
@@ -162,30 +207,72 @@ impl Writer {
     }
 
     pub fn glb(&self) -> Vec<u8> {
-        let mut json = self.document(false).into_bytes();
-        json.resize(json.len().next_multiple_of(4), b' ');
-        let mut body = self.bin.clone();
-        body.resize(body.len().next_multiple_of(4), 0);
-        let total = 20 + json.len() + if body.is_empty() { 0 } else { 8 + body.len() };
-        let mut out = b"glTF".to_vec();
-        for word in [2, total as u32, json.len() as u32] {
-            out.extend(word.to_le_bytes());
-        }
-        out.extend(b"JSON");
-        out.extend(json);
-        if !body.is_empty() {
-            out.extend((body.len() as u32).to_le_bytes());
-            out.extend(b"BIN\0");
-            out.extend(body);
-        }
-        out
+        write_glb(self.document(false).as_bytes(), &self.bin).unwrap_or_default()
     }
 }
 
+pub fn write_bounds(values: &[f32], output: &mut [f32]) -> bool {
+    let width = output.len() / 2;
+    if !(1..=16).contains(&width) || output.len() != width * 2 {
+        return false;
+    }
+    let (lo, hi) = output.split_at_mut(width);
+    lo.fill(f32::MAX);
+    hi.fill(f32::MIN);
+    for row in values.chunks(width) {
+        for (i, &v) in row.iter().enumerate() {
+            lo[i] = lo[i].min(v);
+            hi[i] = hi[i].max(v);
+        }
+    }
+    true
+}
+
+pub fn write_glb(json: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    let text = u32::try_from(json.len()).ok()?.checked_next_multiple_of(4)?;
+    let bin = u32::try_from(body.len()).ok()?.checked_next_multiple_of(4)?;
+    let total = text.checked_add(if bin == 0 { 20 } else { 28 })?.checked_add(bin)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total as usize).ok()?;
+    out.extend(b"glTF");
+    for word in [2, total, text] {
+        out.extend(word.to_le_bytes());
+    }
+    out.extend(b"JSON");
+    out.extend_from_slice(json);
+    out.resize(20 + text as usize, b' ');
+    if bin != 0 {
+        out.extend(bin.to_le_bytes());
+        out.extend(b"BIN\0");
+        out.extend_from_slice(body);
+        out.resize(total as usize, 0);
+    }
+    Some(out)
+}
+
+#[test]
+fn generated_chunks_have_the_declared_lengths_and_padding() {
+    let plain = write_glb(b"{}", &[]).unwrap();
+    assert_eq!(&plain[20..], b"{}  ");
+    assert_eq!(&plain[8..12], &24u32.to_le_bytes());
+    let data = write_glb(b"{}", &[1, 2, 3]).unwrap();
+    assert_eq!(&data[8..12], &36u32.to_le_bytes());
+    assert_eq!(&data[24..28], &4u32.to_le_bytes());
+    assert_eq!(&data[28..], b"BIN\0\x01\x02\x03\0");
+    let mut ranges = [0.; 4];
+    assert!(write_bounds(&[3., 2., -1., 0., 5.], &mut ranges));
+    assert_eq!(ranges, [-1., 0., 5., 2.]);
+    assert!(!write_bounds(&[], &mut []));
+    assert!(!write_bounds(&[], &mut [0.; 3]));
+}
+
+#[cfg(test)]
 pub fn standard() -> Options {
     Limits::STANDARD.into()
 }
 
+#[cfg(test)]
+#[track_caller]
 pub fn payload(data: &[u8]) -> Result<Vec<u8>> {
-    encoded_payload(data, standard(), None)
+    super::checks::read(data, standard())
 }

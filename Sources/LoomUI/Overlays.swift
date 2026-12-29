@@ -15,17 +15,7 @@ public final class LoomOverlayWindow: LoomOverlayPanel {
         LoomOverlayFrame.onScreen(spanning: rects, margin: margin, screens: screens ?? LoomScreens.frames)
     }
 
-    public static func beforeNextWait(_ body: @escaping () -> Void) {
-        var pending: (() -> Void)? = body
-        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue, false, 1_999_999) { _, _ in
-            autoreleasepool {
-                let run = pending
-                pending = nil
-                run?()
-            }
-        }
-        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-    }
+    public static func beforeNextWait(_ body: @escaping () -> Void) { LoomHostCommit.after(order: 1_999_999, body) }
 
     public init(document: Document, screenFrame: CGRect, level: Level = LoomOverlayPanel.standardLevel, theme: LoomTheme = .light,
                 initialState: [String: Value] = [:], images: LoomImageSource? = nil, media: LoomNativeControlFactory? = nil,

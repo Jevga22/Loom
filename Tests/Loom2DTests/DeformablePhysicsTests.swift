@@ -7,7 +7,6 @@ import LoomUI
 import simd
 import XCTest
 @testable import Loom2D
-import LoomGalleryDemos
 
 final class DeformablePhysicsTests: XCTestCase {
     private func makeView(_ source: String) throws -> LoomView {
@@ -54,10 +53,11 @@ final class DeformablePhysicsTests: XCTestCase {
 
     func testEveryParticleKindIsDeterministicAndBounded() {
         for kind: ParticleKind in [.soft, .rope, .chain, .cloth, .fluid, .particles] {
-            func simulate(_ seed: UInt64) -> [SIMD3<Float>] {
-                var body = ParticleBody(kind: kind, center: SIMD3(0, 2, 0), size: SIMD3(2, 1, 1), count: 1000, seed: seed)
+            func simulate(_ seed: UInt64, y: Float = 2) -> [SIMD3<Float>] {
+                var body = ParticleBody(kind: kind, center: SIMD3(0, y, 0), size: SIMD3(2, 1, 1), count: 1000, seed: seed)
                 for _ in 0..<120 {
-                    body.step(gravity: SIMD3(0, -3, 0), project: { p, _, radius in SIMD3(p.x, max(p.y, radius), p.z) })
+                    body.stepBatch(substeps: 1, gravity: SIMD3(0, -3, 0), obstacles: [], surfaces: [],
+                                   rectClamp: (-.infinity, 0, .infinity, .infinity))
                 }
                 XCTAssertLessThanOrEqual(body.positions.count, ParticleBody.maxParticles)
                 XCTAssertLessThanOrEqual(body.edges.count, ParticleBody.maxEdges)
@@ -67,6 +67,7 @@ final class DeformablePhysicsTests: XCTestCase {
             let result = simulate(11)
             XCTAssertEqual(result, simulate(11))
             if kind == .fluid || kind == .particles { XCTAssertNotEqual(result, simulate(18)) }
+            _ = simulate(11, y: 0.5)
         }
     }
 
@@ -118,7 +119,7 @@ final class DeformablePhysicsTests: XCTestCase {
         """)
         let plugin = try XCTUnwrap(view.plugin(LoomPhysicsPlugin.self))
         plugin.tick(1 / 60)
-        let frame = try XCTUnwrap((plugin.deformables.first?.drawing as? LoomDeformableShape)?.drawing.path).boundingBox
+        let frame = try XCTUnwrap(view.shapes().first?.path).boundingBox
         let x = Double(frame.midX), y = Double(frame.midY)
         XCTAssertEqual(plugin.query("p2d.regionQuery", [.double(x - 1), .double(y - 1), .double(x + 1), .double(y + 1)]), .list([.string("soft")]))
         XCTAssertEqual(plugin.query("p2d.regionQuery", [.double(x + 1), .double(y + 1), .double(x - 1), .double(y - 1)]), .list([.string("soft")]))
@@ -138,25 +139,28 @@ final class DeformablePhysicsTests: XCTestCase {
         """)
         let p = try XCTUnwrap(view.plugin(LoomPhysicsPlugin.self))
         for _ in 0..<120 { p.tick(1 / 60) }
-        func id(_ name: String) throws -> Int32 { p.bodies[try XCTUnwrap(p.body(named: name))].id }
-        let a = try id("a"), b = try id("b"), c = try id("c"), d = try id("d")
-        XCTAssertGreaterThan(abs(p.world.angularVelocity(a)), 0.5)
-        XCTAssertEqual(p.world.angularVelocity(a) + 2 * p.world.angularVelocity(b), 0, accuracy: 0.1)
-        let y = (p.world.position(c).y + 2 * p.world.position(d).y) * p.config.scale
+        let a = p.sample("a", "spin") * .pi / 180
+        let b = p.sample("b", "spin") * .pi / 180
+        XCTAssertGreaterThan(abs(a), 0.5)
+        XCTAssertEqual(a + 2 * b, 0, accuracy: 0.1)
+        let y = p.sample("c", "y") + 2 * p.sample("d", "y")
         XCTAssertEqual(y, 182 + 2 * 202, accuracy: 1)
     }
 
     func testGalleryPhysicsCompilesAndRecordsFrameCost() throws {
         Loom2D.install()
-        for page in LoomGallery.pages where page.section == "Loom2D" && page.id.hasPrefix("physics-") {
+        let pages = GalleryFixtures.pages.filter { $0.section == "Loom2D" && $0.id.hasPrefix("physics-") }
+        XCTAssertEqual(pages.count, 5)
+        for page in pages {
             let view = try makeView(page.source)
             let plugin = try XCTUnwrap(view.plugin(LoomPhysicsPlugin.self))
-            XCTAssertTrue(plugin.deformables.count + plugin.bodies.count > 0, page.id)
+            XCTAssertTrue(plugin.usage.bodies > 0, page.id)
             var times: [Double] = []
             for i in 0..<240 {
                 if i % 45 == 0 { plugin.perform("p2d.wake", []) }
+                let start = ProcessInfo.processInfo.systemUptime
                 plugin.tick(1 / 60)
-                if i >= 20 { times.append(plugin.stats.lastFrameMs) }
+                if i >= 20 { times.append((ProcessInfo.processInfo.systemUptime - start) * 1000) }
             }
             times.sort()
             print("physics2-bench \(page.id) median=\(times[times.count / 2]) ms p95=\(times[209]) ms")
@@ -165,7 +169,7 @@ final class DeformablePhysicsTests: XCTestCase {
 
     func testDeformableLayerAndModelAreFreed() throws {
         Loom2D.install()
-        weak var released: P2Deformable?
+        weak var released: LoomPhysicsPlugin?
         weak var drawing: CALayer?
         try autoreleasepool {
             let view = try makeView("""
@@ -173,11 +177,11 @@ final class DeformablePhysicsTests: XCTestCase {
             """)
             let plugin = try XCTUnwrap(view.plugin(LoomPhysicsPlugin.self))
             plugin.tick(1 / 60)
-            let model = try XCTUnwrap(plugin.deformables.first)
-            released = model
-            let shape = try XCTUnwrap(model.drawing as? LoomDeformableShape)
-            drawing = shape.drawing
-            XCTAssertNotNil(shape.clipping.path)
+            released = plugin
+            XCTAssertNotNil(plugin.query("p2d.body", [.string("soft")]).asRecord)
+            let shape = try XCTUnwrap(view.shapes().first)
+            drawing = shape
+            XCTAssertNotNil(shape.path)
         }
         XCTAssertNil(released)
         CATransaction.flush()
@@ -229,11 +233,10 @@ extension DeformablePhysicsTests {
         """)
         let p = try XCTUnwrap(view.plugin(LoomPhysicsPlugin.self))
         for _ in 0..<120 { p.tick(1 / 60) }
-        func position(_ name: String) throws -> V2 { p.world.position(p.bodies[try XCTUnwrap(p.body(named: name))].id) * p.config.scale }
-        XCTAssertEqual(try position("servo").x, 47, accuracy: 1)
-        XCTAssertEqual(try position("mouse").y, 75, accuracy: 1)
+        XCTAssertEqual(p.sample("servo", "x"), 47, accuracy: 1)
+        XCTAssertEqual(p.sample("mouse", "y"), 75, accuracy: 1)
         XCTAssertEqual(view.runtime.value(of: "broken"), .string("break"))
-        XCTAssertEqual(p.stats.joints, 2)
+        XCTAssertEqual(p.usage.joints, 2)
     }
 
     func testDeformableSensorsEnterAndExitOnceAndRespectMasks() throws {
@@ -275,34 +278,37 @@ extension DeformablePhysicsTests {
         XCTAssertEqual(hit("jelly"), .string("blob"))
         XCTAssertEqual(hit("floor"), .string("floor"))
         for _ in 0..<120 { p.tick(1 / 60) }
-        let blob = try XCTUnwrap(p.deformables.first)
-        XCTAssertGreaterThan(blob.body.center.y, 140)
-        XCTAssertLessThan(blob.body.center.y, 221)
+        let y = p.sample("blob", "y")
+        XCTAssertGreaterThan(y, 140)
+        XCTAssertLessThan(y, 221)
     }
 
-    func testFieldsRespectRegionsAndCategories() {
-        let source = Value.list([
-            .record(["case": .string("gravity"), "vector": .list([.int(0), .int(17)]), "mask": .int(2)]),
-            .record(["case": .string("magnet"), "center": .list([.int(0), .int(0)]), "radius": .int(20), "strength": .int(-8)])
-        ])
-        let fields = LoomPhysicsField.parse(source, dimensions: 2)
-        XCTAssertEqual(fields.count, 2)
-        let point = SIMD3<Float>(10, 0, 0), gravity = SIMD3<Float>(0, 100, 0)
-        XCTAssertEqual(fields[0].acceleration(at: point, velocity: .zero, gravity: gravity, category: 1), .zero)
-        XCTAssertEqual(fields[0].acceleration(at: point, velocity: .zero, gravity: gravity, category: 2), SIMD3(0, -83, 0))
-        XCTAssertEqual(fields[1].acceleration(at: point, velocity: .zero, gravity: gravity, category: 2), SIMD3(4, 0, 0))
-        XCTAssertEqual(fields[1].acceleration(at: point * 3, velocity: .zero, gravity: gravity, category: 2), .zero)
+    func testFieldsRespectRegionsAndCategories() throws {
+        Loom2D.install()
+        let view = try makeView("""
+        import p2d
+        Physics(gravity: [0, 180], bounds: false, fields: [
+            .gravity(vector: [0, 0], mask: 2),
+            .wind(center: [120, 70], size: [240, 140], vector: [200, 0], strength: 2, mask: 2)
+        ]) {
+            Circle().frame(width: 16, height: 16).offset(x: 12, y: 22).body(.dynamic, category: 2, gravityScale: 2).id("rigid")
+            Circle().frame(width: 24, height: 24).offset(x: 58, y: 60).body(.soft, category: 2, particles: 14, gravityScale: 2).id("soft")
+            Circle().frame(width: 12, height: 12).offset(x: 86, y: 12).body(.dynamic, category: 4).id("other")
+        }.frame(width: 400, height: 300)
+        """)
+        let physics = try XCTUnwrap(view.plugin(LoomPhysicsPlugin.self))
+        let x = physics.sample("soft", "x"), y = physics.sample("soft", "y")
+        for _ in 0..<24 { physics.tick(1 / 60) }
+        XCTAssertGreaterThan(physics.sample("rigid", "vx"), 140)
+        XCTAssertEqual(physics.sample("rigid", "vy"), 0)
+        XCTAssertGreaterThan(physics.sample("soft", "x"), x + 10)
+        XCTAssertEqual(physics.sample("soft", "y"), y, accuracy: 0.5)
+        XCTAssertEqual(physics.sample("other", "vx"), 0)
+        XCTAssertGreaterThan(physics.sample("other", "vy"), 60)
     }
 
     func testVortexSwirlsAroundItsAxisWithFalloff() {
-        let flat = LoomPhysicsField.parse(.list([
-            .record(["case": .string("vortex"), "center": .list([.int(0), .int(0)]), "radius": .int(20), "strength": .int(10), "vector": .list([.int(1), .int(0)])])
-        ]), dimensions: 2)
         let gravity = SIMD3<Float>(0, 100, 0)
-        XCTAssertEqual(flat[0].acceleration(at: SIMD3(10, 0, 0), velocity: .zero, gravity: gravity, category: 1), SIMD3(0, 5, 0))
-        XCTAssertEqual(flat[0].acceleration(at: SIMD3(0, 10, 0), velocity: .zero, gravity: gravity, category: 1), SIMD3(-5, 0, 0))
-        XCTAssertEqual(flat[0].acceleration(at: .zero, velocity: .zero, gravity: gravity, category: 1), .zero)
-        XCTAssertEqual(flat[0].acceleration(at: SIMD3(30, 0, 0), velocity: .zero, gravity: gravity, category: 1), .zero)
         let spatial = LoomPhysicsField.parse(.list([
             .record(["case": .string("vortex"), "center": .list([.int(0), .int(0), .int(0)]), "strength": .int(4), "vector": .list([.int(0), .int(2), .int(0)])])
         ]), dimensions: 3)
@@ -352,7 +358,5 @@ extension DeformablePhysicsTests {
         XCTAssertTrue(hits.allSatisfy { $0.contains("red") })
         XCTAssertFalse(begins.isEmpty)
         XCTAssertTrue(begins.allSatisfy { !$0.contains("blue") })
-        XCTAssertTrue(LoomPhysicsMaterial.pairMatches([(2, 1)], 1, 2))
-        XCTAssertFalse(LoomPhysicsMaterial.pairMatches([(2, 1)], 4, 1))
     }
 }

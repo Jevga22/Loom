@@ -4,6 +4,8 @@ import Foundation
 import LoomCore
 
 final class RowPins {
+    private struct TwinKey: Hashable { let node: Int32; let pin: Value }
+
     private struct Move {
         let start: Double
         let duration: Double
@@ -25,24 +27,35 @@ final class RowPins {
     private(set) var moved = false
     private var cancelRest: () -> Void = {}
     private var held: [Element] = []
+    private var heldIds: Set<ObjectIdentifier> = []
+    private var twins: [ObjectIdentifier: Element] = [:]
+    private var twinStamp: (ObjectIdentifier, Int, Int)?
+    private var treeStamp = (0, 0)
 
     var isFollowing: Bool { source != nil }
     var lags: Bool { source != nil && seen != list.map { LoomRowPinScrollView($0.pins) } }
 
     private func placed(_ e: Element) -> Element {
-        guard !held.isEmpty, e.style.rowPin != .null, !held.contains(where: { $0 === e }) else { return e }
-        let isTwin = { (other: Element) in other.node == e.node && other.style.rowPin == e.style.rowPin }
-        var pins: [LoomRowPinEntry] = []
-        LoomRowPinPlan.collect(in: Array(sequence(first: e, next: \.parent)).last ?? e, into: &pins)
-        let twins = held.filter(isTwin), place = pins.map(\.element).filter(isTwin).firstIndex { $0 === e }
-        return place.flatMap { twins.indices.contains($0) ? twins[$0] : nil } ?? e
+        let id = ObjectIdentifier(e)
+        guard !held.isEmpty, e.style.rowPin != .null, !heldIds.contains(id) else { return e }
+        let root = Array(sequence(first: e, next: \.parent)).last ?? e
+        let stamp = (ObjectIdentifier(root), treeStamp.0, treeStamp.1)
+        if twinStamp == nil || twinStamp! != stamp {
+            var pins: [LoomRowPinEntry] = []
+            LoomRowPinPlan.collect(in: root, into: &pins)
+            let byKey = Dictionary(grouping: held) { TwinKey(node: $0.node, pin: $0.style.rowPin) }
+            let matched = Dictionary(grouping: pins.map(\.element)) { TwinKey(node: $0.node, pin: $0.style.rowPin) }
+            twins = Dictionary(matched.flatMap { key, items in zip(items.map(ObjectIdentifier.init), byKey[key] ?? []) }, uniquingKeysWith: { first, _ in first })
+            twinStamp = stamp
+        }
+        return twins[id] ?? e
     }
 
     func shift(of e: Element) -> CGFloat? { state.shift(for: placed(e), following: source != nil) }
 
     func pose(of e: Element, at time: Double) -> (shift: CGFloat, moves: Bool)? {
         let e = placed(e)
-        guard let shift = shift(of: e) else { return nil }
+        guard let shift = state.shift(for: e, following: source != nil) else { return nil }
         let active = moves[ObjectIdentifier(e)]?.filter { time < $0.start + $0.duration } ?? []
         return (active.reduce(shift) { $0 + $1.value(at: time) }, !active.isEmpty)
     }
@@ -65,7 +78,7 @@ final class RowPins {
     }
 
     func update(_ screen: Screen) {
-        (moved, held) = (false, [])
+        (moved, held, heldIds, twinStamp) = (false, [], [], nil)
         for pass in 0...4 {
             state.collect(in: screen.runtime.root)
             guard place(screen), pass < 4 else { return }
@@ -76,6 +89,7 @@ final class RowPins {
     #if LOOM_PORTABLE && !os(Android)
     func update(_ screen: Screen, on page: RustHostedPage, again: () -> Bool) -> Bool {
         moved = false
+        treeStamp = (screen.runtime.childGeneration, screen.runtime.changeCount)
         var window = state.window
         if state.before == nil, moves.isEmpty, let ((scroll, rows), way) = list, way.isEmpty, let old = seen, old.height == scroll.frame.height, old.rows == rows,
            old.offset != scroll.scrollOffset.y, (!screen.runtime.hasHandler("rowPinRows") || window.moved(over: rows, at: scroll.scrollOffset.y, viewport: old.height) == nil),
@@ -89,10 +103,12 @@ final class RowPins {
         for pass in 0...4 {
             guard let entries = page.pinEntries() else { return false }
             state.collect(entries)
-            held = entries.map(\.element)
+            let next = entries.map(\.element)
+            if !next.elementsEqual(held, by: ===) { (held, heldIds, twinStamp) = (next, Set(next.map(ObjectIdentifier.init)), nil) }
             guard place(screen), pass < 4 else { break }
             guard again() else { return false }
         }
+        treeStamp = (screen.runtime.childGeneration, screen.runtime.changeCount)
         let time = screen.clock.advanced
         var moves = false
         let placed = page.placePins(state, scale: screen.painter.scale) { element in

@@ -1,3 +1,4 @@
+pub mod catalog;
 mod editing;
 pub mod task;
 
@@ -28,90 +29,15 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const CATALOG: &str = include_str!("../../resources/agent.json");
 type Result<T> = std::result::Result<T, String>;
 type Screens = BTreeMap<String, PathBuf>;
 
 fn specs() -> Vec<Value> {
-    let all = json::parse(CATALOG).unwrap();
-    all.as_list()
-        .unwrap()
-        .iter()
-        .filter(|v| {
-            cfg!(target_os = "macos")
-                || matches!(
-                    v.string("name"),
-                    Some(
-                        "loom_docs"
-                            | "loom_strings"
-                            | "loom_list_screens"
-                            | "loom_read_screen"
-                            | "loom_check"
-                            | "loom_graph"
-                            | "loom_write_screen"
-                            | "loom_edit_screen"
-                            | "loom_revert_screen"
-                            | "loom_history"
-                            | "loom_undo"
-                            | "loom_redo"
-                            | "loom_goto"
-                            | "loom_read_components"
-                            | "loom_ast"
-                            | "loom_budget"
-                            | "loom_contract_test"
-                            | "loom_diff"
-                            | "loom_task"
-                            | "loom_previews"
-                            | "loom_render"
-                            | "loom_query"
-                            | "loom_tree"
-                            | "loom_why"
-                            | "loom_write_components"
-                            | "loom_revert_components"
-                    )
-                )
-        })
-        .cloned()
-        .collect()
+    catalog::specs(catalog::Scope::Command)
 }
 
 fn schemas(extra: &str) -> Value {
-    Value::list(
-        specs()
-            .into_iter()
-            .map(|spec| {
-                let properties = spec
-                    .field("parameters")
-                    .as_list()
-                    .unwrap()
-                    .iter()
-                    .map(|entry| {
-                        let values = entry.as_list().unwrap();
-                        (
-                            values[0].as_str().unwrap().into(),
-                            object([
-                                ("type", values[1].clone()),
-                                ("description", values[2].clone()),
-                            ]),
-                        )
-                    });
-                let schema = object([
-                    ("type", Value::string("object")),
-                    ("properties", Value::Record(Record::from_pairs(properties))),
-                    ("required", spec.field("required").clone()),
-                ]);
-                let mut description = spec.string("description").unwrap().to_string();
-                if spec.string("name") == Some("loom_docs") {
-                    description.push_str(extra)
-                }
-                object([
-                    ("name", spec.field("name").clone()),
-                    ("description", Value::string(&description)),
-                    ("input_schema", schema),
-                ])
-            })
-            .collect(),
-    )
+    catalog::schemas(specs(), extra)
 }
 
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
@@ -162,22 +88,6 @@ fn constants(source: &str) -> impl Iterator<Item = (&str, &str)> {
 pub(super) struct Baseline {
     pub(super) state: Vec<(String, Value)>,
     pub(super) sensitive: bool,
-}
-
-fn runtime_truthy(
-    constants: &loom_runtime::binary::Constants<'_>,
-    value: loom_runtime::model::Value,
-) -> bool {
-    use loom_runtime::model::Value as Runtime;
-    match value {
-        Runtime::Null | Runtime::Spans(_) => false,
-        Runtime::Bool(b) => b,
-        Runtime::Int(i) => i != 0,
-        Runtime::Double(d) => d != 0.0,
-        Runtime::String(id) => constants.string(id).is_some_and(|s| !s.is_empty()),
-        Runtime::List(range) => range.count > 0,
-        Runtime::Record(id) => constants.record(id).is_some_and(|(keys, _)| !keys.is_empty()),
-    }
 }
 
 fn runtime_value(
@@ -240,25 +150,14 @@ impl Baseline {
             let initial = runtime_value(&doc.constants, slot.initial, 0, &mut remaining)?;
             state.push((name, initial));
         }
-        let sensitive = match doc.meta {
-            Some(loom_runtime::model::Value::Record(id)) => doc
-                .constants
-                .record(id)
-                .and_then(|(keys, values)| {
-                    keys.iter()
-                        .zip(values)
-                        .find(|(key, _)| doc.constants.string(**key) == Some("sensitive"))
-                        .map(|(_, value)| runtime_truthy(&doc.constants, *value))
-                })
-                .unwrap_or(false),
-            _ => false,
-        };
+        let sensitive = crate::live::baseline::sensitive(doc);
         Some(Self { state, sensitive })
     }
 }
 
 struct Host {
     config: Configured,
+    libraries: Vec<Value>,
     overrides: PathBuf,
     bundled: Screens,
     changes: Screens,
@@ -619,17 +518,11 @@ impl Host {
                 out.set("state", list(doc.state.iter().map(|s| &*s.name)));
                 if let Some(id) = id {
                     let base = self.baseline(id).ok_or_else(|| format!("no screen {id}"))?;
-                    let missing = base
-                        .state
-                        .iter()
-                        .filter(|(name, _)| !doc.state.iter().any(|s| &*s.name == name))
-                        .map(|(name, _)| name.as_str())
-                        .collect::<Vec<_>>();
-                    if !missing.is_empty() {
-                        out.set(
-                            "contract",
-                            Value::string(&format!("missing state: {}", missing.join(", "))),
-                        )
+                    if let Some(message) = crate::live::baseline::missing(
+                        base.state.iter().map(|(name, _)| name.as_str()),
+                        doc.state.iter().map(|slot| &*slot.name),
+                    ) {
+                        out.set("contract", Value::string(&message));
                     }
                 }
             }
@@ -691,31 +584,23 @@ impl Host {
 
     fn docs(&self, args: &Value) -> Result<Value> {
         let mut topics = docs::topics();
-        if let Some(host) = &self.config.profile {
-            topics.extend(host.docs.keys().map(String::as_str))
-        }
+        let pages = match &self.config.profile {
+            Some(host) => docs::host_pages(host, &mut topics),
+            None => Default::default(),
+        };
         let Some(topic) = args.string("topic").filter(|s| !s.is_empty()) else {
             return Ok(object([("topics", list(topics.into_iter()))]));
         };
-        let host = self.config.profile.as_ref();
-        let page = host.and_then(|h| {
-            if topic == "prelude" {
-                h.prelude_docs.as_deref()
-            } else {
-                h.docs.get(topic).map(String::as_str)
-            }
-        });
-        let text = page
-            .map(|s| docs::bounded(topic, s, 1))
-            .or_else(|| {
-                let prelude = self.config.prelude.as_ref().map_or("", |(_, s)| s.as_str());
-                let vocab = if topic.split_whitespace().next() == Some("reference") {
-                    self.host_vocabulary()
-                } else {
-                    docs::HostVocabulary::default()
-                };
-                docs::lookup_with_host(topic, true, prelude, || self.components(), &vocab)
-            })
+        let found = if topic.split_whitespace().next() == Some("reference") {
+            let prelude = self.config.prelude.as_ref().map_or("", |(_, s)| s.as_str());
+            let vocabulary = self.host_vocabulary();
+            docs::lookup_with_host(topic, true, prelude, || self.components(), &vocabulary)
+                .map(|text| text.into_owned())
+        } else {
+            let count = self.libraries.len();
+            docs::custom(topic, true, &pages, None, &self.libraries, count)
+        };
+        let text = found
             .ok_or_else(|| format!("nothing named {topic} in the docs; \"search {topic}\" finds lines that mention it. Topics: {}; also a view, modifier or function name, \"<topic> <heading>\" or \"search <words>\"",topics.join(", ")))?;
         Ok(object([("text", Value::string(&text))]))
     }
@@ -1326,25 +1211,14 @@ pub(crate) fn command_with_captures(
         &[],
     )?;
     parsed.require(cmd, if cmd == "tools" { 0..=0 } else { 1..=2 })?;
-    let config = parsed.runtime_environment()?;
+    let mut libraries = Vec::new();
+    let config = parsed.runtime_environment_with(|library, manifest| {
+        libraries.push(docs::document(library, manifest))
+    })?;
     if cmd == "tools" {
-        let mut extra = String::new();
-        if let Some(p) = &config.profile
-            && !p.docs.is_empty()
-        {
-            let topics = p
-                .docs
-                .iter()
-                .map(|(topic, page)| {
-                    if let Some(title) = page.lines().find_map(|s| s.strip_prefix("# ")) {
-                        format!("{topic} ({title})")
-                    } else {
-                        topic.to_string()
-                    }
-                })
-                .collect::<Vec<_>>();
-            extra = format!(" Host topics: {}.", topics.join(", "));
-        }
+        let extra = catalog::topics(config.profile.iter().flat_map(|profile| {
+            profile.docs.iter().map(|(topic, page)| (topic.as_str(), page.as_str()))
+        }));
         return Ok((pretty(&schemas(&extra)), true));
     }
     let name = parsed.words[0];
@@ -1388,6 +1262,7 @@ pub(crate) fn command_with_captures(
         }
         let mut host = Host {
             config,
+            libraries,
             overrides,
             changes,
             bundled,

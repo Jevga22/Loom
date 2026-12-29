@@ -99,6 +99,58 @@ where
     }
 }
 
+pub fn sprite_count(count: u64, cap: usize) -> u64 {
+    if cap >= 1000 {
+        return count;
+    }
+    let most = cap as u64 * 100;
+    if count == 0 { most } else { count.min(most) }
+}
+
+pub fn sprite_rate(rate: f64, lifetime: f64, cap: f64) -> f64 {
+    rate * rate_scale(rate * lifetime.max(SHORTEST_LIFE), cap)
+}
+
+pub fn sprite_strength(value: f64) -> f32 {
+    value.clamp(-100., 100.) as f32
+}
+
+pub fn sprite_playback(playing: bool, next: bool, count: u64, requested: f64, archived: bool, rate: f64) -> Option<(bool, f64)> {
+    (playing != next).then_some((next && count > 0 && (archived || requested > 0.), if next { rate } else { 0. }))
+}
+
+#[test]
+fn sprite_limits_lower_the_rate_of_long_lives_and_count_of_untrusted_ones() {
+    assert_eq!(sprite_rate(20., 2., 5000.), 20.);
+    assert!((sprite_rate(1000., 3., 300.) - 100.).abs() < 1e-9);
+    assert!((sprite_rate(60000., 0., 300.) - 30000.).abs() < 1e-6);
+    assert_eq!(sprite_count(0, 5000), 0);
+    assert_eq!(sprite_count(900000, 5000), 900000);
+    assert_eq!(sprite_count(0, 300), 30000);
+    assert_eq!(sprite_count(20, 300), 20);
+    assert_eq!(sprite_count(900000, 300), 30000);
+}
+
+#[test]
+fn sprite_playback_resets_only_finite_bursts_on_resume() {
+    let mut playing = true;
+    let mut update = |next, count, requested, archived| {
+        let change = sprite_playback(playing, next, count, requested, archived, 150.);
+        playing = next;
+        change
+    };
+    assert_eq!(update(true, 30000, 0.5, false), None);
+    assert_eq!(update(false, 30000, 0., false), Some((false, 0.)));
+    assert_eq!(update(false, 30000, 0., false), None);
+    assert_eq!(update(true, 30000, 0.5, false), Some((true, 150.)));
+    assert_eq!(update(false, 30000, 0., false), Some((false, 0.)));
+    assert_eq!(update(true, 30000, 0., false), Some((false, 150.)));
+    assert_eq!(update(false, 30000, 0., true), Some((false, 0.)));
+    assert_eq!(update(true, 30000, 0., true), Some((true, 150.)));
+    assert_eq!(update(false, 0, 0., true), Some((false, 0.)));
+    assert_eq!(update(true, 0, 0., true), Some((false, 150.)));
+}
+
 pub fn rate_scale(live: f64, limit: f64) -> f64 {
     rate_scale_for(live, limit)
 }

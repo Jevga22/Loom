@@ -18,7 +18,7 @@ final class FieldTests: DesktopTextTestCase {
     }
 
     private func type(_ text: String, into field: Field, _ session: LoomLayoutSession) {
-        _ = field.editor.commitText(text, newCursorPosition: 1, session: 1)
+        _ = field.editor.event(.commitText, text, cursor: 1, session: 1)
         if let saved = field.unsaved(), let element = field.element { session.runtime.writeBinding(element, .string(saved)) }
         _ = session.layout(in: CGSize(width: 300, height: 100))
         _ = field.sync()
@@ -1152,13 +1152,13 @@ final class FieldTests: DesktopTextTestCase {
         field.edit.place(0)
         for _ in 0..<12 { screen.key("right", modifiers: 0) }
         _ = try caret(screen, field)
-        let block = FieldLayout(try XCTUnwrap(field.element), screen.type, field: field, texts: screen.painter.texts).block
-        XCTAssertEqual(block.caretPlaces.count, 1)
+        let original = FieldLayout(try XCTUnwrap(field.element), screen.type, field: field, texts: screen.painter.texts)
+        XCTAssertEqual(original.measuredLines, 1)
         screen.type("x")
         screen.key("right", modifiers: 0)
-        let typed = FieldLayout(try XCTUnwrap(field.element), screen.type, field: field, texts: screen.painter.texts).block
-        XCTAssertFalse(typed === block)
-        XCTAssertEqual(typed.caretPlaces.count, 1)
+        let typed = FieldLayout(try XCTUnwrap(field.element), screen.type, field: field, texts: screen.painter.texts)
+        XCTAssertFalse(typed.block === original.block)
+        XCTAssertEqual(typed.measuredLines, 1)
     }
 
     func testAHostSetsTheInsetOfSingleLineFields() throws {

@@ -1,0 +1,32 @@
+import time
+
+state saves = 0
+state refreshes = 0
+state sends = 0
+
+exclusive on save() {
+    saves += 1
+    await time.sleep(2000)
+}
+
+on refresh() {
+    await time.sleep(2000)
+}
+
+VStack {
+    Button("Yes") { emit("save") }
+    Button("No") { emit("save") }
+    Button("Refresh", exclusive: true) {
+        refreshes += 1
+        emit("refresh")
+    }
+    Button("First", exclusive: true) {
+        sends += 1
+        emit("refresh")
+        await time.sleep(2000)
+    }
+    Button("Second", exclusive: true) {
+        sends += 1
+        await time.sleep(2000)
+    }
+}

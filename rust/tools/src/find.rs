@@ -5,10 +5,10 @@ use crate::{
     protocol::{encode, object},
     runner::strings,
 };
-use loom_compiler::{Lexer, TokenKind};
-use loom_strings::{canonical, order};
+use loom_compiler::{Lexer, Token, TokenKind};
+use loom_strings::canonical;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -60,81 +60,38 @@ impl Quoted {
     }
 }
 
-pub(crate) fn matching<'a>(
-    query: &str,
-    table: &'a HashMap<String, String>,
-    limit: usize,
-) -> Vec<(&'a str, &'a str)> {
-    let compact = canonical(&query.to_lowercase()).into_owned();
-    let words: Vec<_> = compact
-        .split([' ', '.'])
-        .filter(|s| !s.is_empty())
-        .collect();
-    if words.is_empty() || limit == 0 {
-        return vec![];
-    }
-    let mut strong = 0;
-    let mut matches = vec![];
-    'entry: for (name, text) in table {
-        let lower = name.to_lowercase();
-        let key = canonical(&lower);
-        let prefix = key.starts_with(&compact);
-        let mut value = None;
-        for &word in &words {
-            if !key.contains(word) {
-                if strong >= limit && !prefix {
-                    continue 'entry;
-                }
-                let body =
-                    value.get_or_insert_with(|| canonical(&text.to_lowercase()).into_owned());
-                if !body.contains(word) {
-                    continue 'entry;
+mod matching;
+pub use matching::matching;
+
+const MAX_INTERPOLATION_DEPTH: usize = 128;
+
+fn collect_plural_keys(tokens: &[Token], depth: usize, keys: &mut HashSet<String>) {
+    for (index, token) in tokens.iter().enumerate() {
+        if let TokenKind::String(text) = &token.kind
+            && depth < MAX_INTERPOLATION_DEPTH
+        {
+            for (part, position) in text.split('\u{1}').skip(1).zip(&token.interpolations) {
+                let expression = part.split('\u{2}').next().unwrap_or_default();
+                if expression.contains("l10nPlural")
+                    && let Ok(inner) = Lexer::new(expression, 0, position.line).tokens()
+                {
+                    collect_plural_keys(&inner, depth + 1, keys);
                 }
             }
         }
-        let rank = if prefix {
-            0
-        } else if value.is_none() {
-            1
-        } else {
-            2
+        let [name, open, literal, end, ..] = &tokens[index..] else {
+            continue;
         };
-        if rank < 2 {
-            strong += 1
-        }
-        matches.push((
-            rank,
-            canonical(name).chars().count(),
-            name.as_str(),
-            text.as_str(),
-        ))
-    }
-    let by_rank = |a: &(usize, usize, &str, &str), b: &(usize, usize, &str, &str)| {
-        (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| order(a.2, b.2))
-    };
-    if matches.len() > limit {
-        matches.select_nth_unstable_by(limit, by_rank);
-        matches.truncate(limit)
-    }
-    matches.sort_unstable_by(by_rank);
-    matches.into_iter().map(|(_, _, k, v)| (k, v)).collect()
-}
-fn plural(source: &str, base: &str) -> bool {
-    source.match_indices("l10nPlural").any(|(offset, name)| {
-        if source[..offset]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c == '_' || c.is_alphanumeric())
+        if matches!(&name.kind, TokenKind::Ident(name) if name == "l10nPlural")
+            && (index == 0 || tokens[index - 1].kind != TokenKind::Symbol("."))
+            && open.kind == TokenKind::Symbol("(")
+            && matches!(end.kind, TokenKind::Symbol(")" | ","))
+            && literal.interpolations.is_empty()
+            && let TokenKind::String(key) = &literal.kind
         {
-            return false;
+            keys.insert(key.clone());
         }
-        source[offset + name.len()..]
-            .trim_start()
-            .strip_prefix('(')
-            .and_then(|s| s.trim_start().strip_prefix('"'))
-            .and_then(|s| s.strip_prefix(base))
-            .is_some_and(|s| s.starts_with('"'))
-    })
+    }
 }
 struct Screen {
     id: String,
@@ -222,6 +179,31 @@ pub fn find(
     host_paths: &[&str],
     json: bool,
 ) -> Result<(String, bool), String> {
+    search(root, query, table, host_paths, if json { Format::Json } else { Format::Text })
+}
+
+pub fn hosted(
+    root: &Path,
+    query: &str,
+    table: &HashMap<String, String>,
+    host_paths: &[&str],
+) -> Result<String, String> {
+    search(root, query, table, host_paths, Format::Hosted).map(|(report, _)| report)
+}
+
+enum Format {
+    Text,
+    Json,
+    Hosted,
+}
+
+fn search(
+    root: &Path,
+    query: &str,
+    table: &HashMap<String, String>,
+    host_paths: &[&str],
+    format: Format,
+) -> Result<(String, bool), String> {
     let found = matching(query, table, 15);
     let ok = !found.is_empty();
     let mut screens = vec![];
@@ -244,22 +226,44 @@ pub fn find(
         );
         let mut packages = BTreeMap::<PathBuf, Vec<usize>>::new();
         for (id, file) in files::screens(root, true) {
-            let Ok(source) = fs::read_to_string(&file) else {
+            let Some(source) = fs::read(&file)
+                .ok()
+                .and_then(|bytes| files::module_text(bytes).ok())
+            else {
                 continue;
             };
             let hits = quoted.found(&source);
             let mut keys = (0..found.len()).filter(|&i| hits[i]).collect::<Vec<_>>();
-            for (&(i, base), &hit) in plurals.iter().zip(&hits[found.len()..]) {
-                if hit && !hits[i] && plural(&source, base) {
-                    keys.push(i)
+            let mut plural_candidates = plurals
+                .iter()
+                .zip(&hits[found.len()..])
+                .filter_map(|(&(i, base), &hit)| (hit && !hits[i]).then_some((i, base)))
+                .peekable();
+            let has_plural_candidates =
+                plural_candidates.peek().is_some() && source.contains("l10nPlural");
+            if keys.is_empty() && !has_plural_candidates {
+                continue;
+            }
+            let tokens = Lexer::new(&source, 0, 1).tokens();
+            if has_plural_candidates {
+                let mut plural_keys = HashSet::new();
+                match &tokens {
+                    Ok(tokens) => collect_plural_keys(tokens, 0, &mut plural_keys),
+                    Err(_) if keys.is_empty() => {
+                        let prefix = Lexer::new(&source, 0, 1).tokens_before_error();
+                        collect_plural_keys(&prefix, 0, &mut plural_keys);
+                    }
+                    Err(error) => return Err(error.to_string()),
                 }
+                keys.extend(
+                    plural_candidates
+                        .filter_map(|(i, base)| plural_keys.contains(base).then_some(i)),
+                );
             }
             if keys.is_empty() {
                 continue;
             }
-            let tokens = Lexer::new(&source, 0, 1)
-                .tokens()
-                .map_err(|e| e.to_string())?;
+            let tokens = tokens.map_err(|e| e.to_string())?;
             let imports = tokens
                 .windows(2)
                 .filter_map(|pair| match (&pair[0].kind, &pair[1].kind) {
@@ -304,8 +308,8 @@ pub fn find(
     let mut matches = vec![];
     for (i, (key, text)) in found.into_iter().enumerate() {
         let linked = screens.iter().filter(|s| s.keys.contains(&i));
-        if json {
-            let rows = linked
+        if !matches!(format, Format::Text) {
+            let rows = linked.clone()
                 .map(|s| {
                     object([
                         ("id", Value::string(&s.id)),
@@ -321,7 +325,8 @@ pub fn find(
                 ("text", Value::string(text)),
                 ("screens", Value::list(rows)),
             ]))
-        } else {
+        }
+        if !matches!(format, Format::Json) {
             lines.push(format!("{key} — {text}"));
             for s in linked {
                 lines.push(format!("  {}", s.file));
@@ -334,15 +339,15 @@ pub fn find(
             }
         }
     }
-    let text = if json {
-        encode(&object([
+    let message = || if ok { lines.join("\n") } else { "No localization matches".into() };
+    let text = match format {
+        Format::Text => message(),
+        Format::Json => encode(&object([("matches", Value::list(matches)), ("ok", Value::Bool(ok))])),
+        Format::Hosted => encode(&object([
             ("matches", Value::list(matches)),
             ("ok", Value::Bool(ok)),
-        ]))
-    } else if ok {
-        lines.join("\n")
-    } else {
-        "No localization matches".into()
+            ("message", Value::string(&message())),
+        ])),
     };
     Ok((text, ok))
 }
@@ -573,6 +578,35 @@ mod tests {
                 "spaced",
                 r#"Text("\(l10nPlural( "Chat.Members", 3)) online")"#,
             ),
+            (
+                "commented",
+                r#"Text(l10nPlural /* translation */ (/* count */ "Chat.Members", 3))"#,
+            ),
+            (
+                "commented-interpolation",
+                r#"Text("\(l10nPlural(/* count */ "Chat.Members", 3)) online")"#,
+            ),
+            (
+                "line-comment",
+                "Text(l10nPlural(// count\n\"Chat.Members\", 3))",
+            ),
+            (
+                "comment-only",
+                "// l10nPlural(\"Chat.Members\", 3)\nText(\"Unrelated\")",
+            ),
+            (
+                "key-in-comment",
+                r#"Text(l10nPlural(/* "Chat.Members" */ "Other", 3))"#,
+            ),
+            (
+                "identifier-suffix",
+                r#"Text(l10nPluralCustom("Chat.Members", 3))"#,
+            ),
+            (
+                "qualified-call",
+                r#"Text(sample.l10nPlural("Chat.Members", 3))"#,
+            ),
+            ("invalid-gap", r#"Text(l10nPlural # ("Chat.Members", 3))"#),
             ("full", r#"Text(l10nPlural("Chat.Members_other", 3))"#),
             ("title", r#"Text(l10n("Chat.Members"))"#),
             ("longer", r#"Text(l10nPlural("Chat.MembersOnline", 3))"#),
@@ -582,7 +616,13 @@ mod tests {
         let data = json::parse(&lookup("member", true).0).unwrap();
         let matches = data.field("matches").as_list().unwrap();
         assert_eq!(matches.len(), 2);
-        for (i, expected) in ["plural,spaced", "full,plural,spaced"].iter().enumerate() {
+        for (i, expected) in [
+            "commented,commented-interpolation,line-comment,plural,spaced",
+            "commented,commented-interpolation,full,line-comment,plural,spaced",
+        ]
+        .iter()
+        .enumerate()
+        {
             assert_eq!(
                 matches[i]
                     .field("screens")
@@ -594,6 +634,17 @@ mod tests {
                     .join(","),
                 *expected
             )
+        }
+        for source in [
+            "Text(\"Chat.Members_other\")\nText(\"first\nsecond\")\n#",
+            "Text(l10nPlural(/* count */ \"Chat.Members\", 3))\n#",
+        ] {
+            fs::write(loom.join("broken.loom"), source).unwrap();
+            let error = Lexer::new(source, 0, 1).tokens().unwrap_err();
+            assert_eq!(
+                find(&root, "member", &strings, &["App"], true).unwrap_err(),
+                error.to_string()
+            );
         }
         fs::remove_dir_all(root).unwrap()
     }

@@ -76,4 +76,13 @@ public struct ModelPreviewLimits: Equatable {
         maxNameBytes: 128,
         maxAnimationDuration: 300
     )
+
+    package var words: [UInt64] {
+        [UInt64(clamping: maxFileSize), UInt64(clamping: maxMeshes), UInt64(clamping: maxMaterials),
+         UInt64(clamping: maxTextures), UInt64(clamping: maxVertices), UInt64(clamping: maxTriangles),
+         UInt64(clamping: maxTextureDimension), UInt64(clamping: maxTextureBytes), UInt64(clamping: maxPayloadBytes),
+         UInt64(clamping: maxJoints), UInt64(clamping: maxAnimationClips), UInt64(clamping: maxKeyframesPerTrack),
+         UInt64(clamping: maxTotalKeyframes), UInt64(clamping: maxEventsPerClip), UInt64(clamping: maxNameBytes),
+         UInt64(maxAnimationDuration.bitPattern)]
+    }
 }

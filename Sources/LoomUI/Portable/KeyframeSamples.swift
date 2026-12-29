@@ -19,14 +19,4 @@ enum LoomKeyframeSamples {
         }
         return samples
     }
-
-    static func roundedRects(_ widths: [Double]?, _ heights: [Double]?, _ radii: [Double]?, bounds: CGRect, radius: CGFloat) -> [(rect: CGRect, radius: CGFloat)]? {
-        let lists = [widths, heights, radii].compactMap { $0 }
-        guard let count = lists.first?.count, lists.allSatisfy({ $0.count == count }) else { return nil }
-        return (0..<count).map { index in
-            let width = max(0, CGFloat(widths?[index] ?? Double(bounds.width))), height = max(0, CGFloat(heights?[index] ?? Double(bounds.height)))
-            return (CGRect(x: bounds.minX, y: bounds.minY, width: width, height: height),
-                    max(0, min(CGFloat(radii?[index] ?? Double(radius)), width / 2, height / 2)))
-        }
-    }
 }

@@ -7,11 +7,6 @@ private extension LoomCornerRadii {
 }
 
 public final class LoomContextInk {
-    private enum Mask {
-        case none
-        case alpha([Paint])
-    }
-
     private struct Gradient {
         enum Axis {
             case linear(CGPoint, CGPoint)
@@ -50,9 +45,7 @@ public final class LoomContextInk {
             guard let image = image(LoomInkPicture.rasterScale(context.userSpaceToDeviceSpaceTransform)), image.width > 0, image.height > 0 else { return }
             let rect = LoomInkPicture.rect(pixels: CGSize(width: image.width, height: image.height), in: bounds, mode: mode, imageScale: imageScale)
             context.saveGState()
-            if let clip {
-                clip.addClip(in: context)
-            }
+            clip?.addClip(in: context)
             context.interpolationQuality = .high
             context.translateBy(x: rect.minX, y: rect.maxY)
             context.scaleBy(x: 1, y: -1)
@@ -402,30 +395,20 @@ public final class LoomContextInk {
         let frame = element.frame.offsetBy(dx: origin.x + style.offsetX, dy: origin.y + style.offsetY)
         guard let turn = LoomInkTurn(style, frame: frame) else { return nil }
         guard turn != .vanished else { return [] }
-        return unrotated(element, origin: origin, theme: theme, fonts: fonts).map { Paint.turning($0, by: turn) }
-    }
-
-    private static func unrotated(_ element: Element, origin: CGPoint, theme: LoomTheme, fonts: TextSources) -> [Paint]? {
-        let style = element.style
-        guard style.opacity == 1,
-              style.rotation3D == .null,
-              style.shader == .null else { return nil }
+        guard style.opacity == 1, style.rotation3D == .null, style.shader == .null else { return nil }
         let shadowed = LoomInkShadow.isNeeded(by: style)
         if element.kind.isTransparent {
             guard style.gradient == .null, style.mask == .null, !shadowed else { return nil }
-            return children(element, origin: origin, theme: theme, fonts: fonts)
+            return children(element, origin: origin, theme: theme, fonts: fonts).map { Paint.turning($0, by: turn) }
         }
-        let frame = element.frame.offsetBy(dx: origin.x + style.offsetX, dy: origin.y + style.offsetY)
-        guard style.mask != .null else {
-            guard let content = unmasked(element, frame: frame, theme: theme, fonts: fonts) else { return nil }
-            return shadowed ? shadow(element, frame: frame, theme: theme, content: content) : content
-        }
-        guard !shadowed, !style.preventsCapture, let content = unmasked(element, frame: frame, theme: theme, fonts: fonts),
-              let mask = mask(element, frame: frame, theme: theme, fonts: fonts) else { return nil }
-        switch mask {
-        case .none: return content
-        case let .alpha(paints): return Paint.masking(content, with: paints, in: frame)
-        }
+        let masked = style.mask != .null
+        guard !masked || (!shadowed && !style.preventsCapture),
+              let content = unmasked(element, frame: frame, theme: theme, fonts: fonts) else { return nil }
+        let result: [Paint]?
+        if shadowed { result = shadow(element, frame: frame, theme: theme, content: content) }
+        else if masked { result = mask(content, by: element, frame: frame, theme: theme, fonts: fonts) }
+        else { result = content }
+        return result.map { Paint.turning($0, by: turn) }
     }
 
     private static func shadow(_ element: Element, frame: CGRect, theme: LoomTheme, content: [Paint]) -> [Paint]? {
@@ -445,7 +428,8 @@ public final class LoomContextInk {
         return Paint.shadowing(content, with: shadow, reaching: plan.extent(of: shadow.box(of: content)))
     }
 
-    private static func mask(_ element: Element, frame bounds: CGRect, theme: LoomTheme, fonts: TextSources) -> Mask? {
+    private static func mask(_ content: [Paint], by element: Element, frame bounds: CGRect, theme: LoomTheme, fonts: TextSources) -> [Paint]? {
+        func apply(_ mask: [Paint]) -> [Paint] { Paint.masking(content, with: mask, in: bounds) }
         let mask = element.style.mask
         let black = CGColor.black
         let shape: String
@@ -456,41 +440,41 @@ public final class LoomContextInk {
                 guard let childPaint = paint(child, origin: bounds.origin, theme: theme, fonts: fonts) else { return nil }
                 operations.append(contentsOf: childPaint)
             }
-            return .alpha(operations)
+            return apply(operations)
         case LoomRasterSpace.group, LoomRasterSpace.thumb, .string("shimmer"), .string("pending"), .string("thinking"):
             return nil
         case let .string(name): shape = name
         case let .record(r):
             if let data = r["path"]?.asString {
-                guard let source = LoomPathData.path(data) else { return Mask.none }
+                guard let source = LoomPathData.path(data) else { return content }
                 var transform = CGAffineTransform(translationX: bounds.minX, y: bounds.minY)
                 let outline = LoomEffects.outline(r)
                 guard let path = (outline?.path(around: source) ?? source).copy(using: &transform) else { return nil }
-                let width = outline == nil ? max(0, LoomGradientPlan.number(r["stroke"]) ?? 0) : 0
+                let width = outline == nil ? max(0, r["stroke"]?.asCoordinate ?? 0) : 0
                 let cap = LoomSurfaceValues.lineCap(r["cap"]?.asString ?? "")
                 let join = LoomSurfaceValues.lineJoin(r["join"]?.asString ?? "")
                 let lineCap: CGLineCap = cap == .round ? .round : cap == .square ? .square : .butt
                 let lineJoin: CGLineJoin = join == .round ? .round : join == .bevel ? .bevel : .miter
-                return .alpha([.item(.vector(Vector(path: path, fill: width > 0 ? nil : black, stroke: width > 0 ? black : nil,
+                return apply([.item(.vector(Vector(path: path, fill: width > 0 ? nil : black, stroke: width > 0 ? black : nil,
                                        width: width, lineCap: lineCap, lineJoin: lineJoin,
                                        fillRule: r["fillRule"]?.asString == "evenOdd" ? .evenOdd : .winding)), bounds)])
             }
             if let name = r["image"]?.text {
                 guard r["slice"] == nil else { return nil }
-                guard let image = theme.images?(name) else { return Mask.none }
-                return .alpha([.item(.picture(Picture(bounds: bounds, mode: "", imageScale: 1, clip: nil, image: { _ in image })), bounds)])
+                guard let image = theme.images?(name) else { return content }
+                return apply([.item(.picture(Picture(bounds: bounds, mode: "", imageScale: 1, clip: nil, image: { _ in image })), bounds)])
             }
             shape = r["value"]?.text ?? ""
-        default: return Mask.none
+        default: return content
         }
         switch shape {
         case "circle":
             let side = min(bounds.width, bounds.height)
-            return .alpha([fill(Shape(CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side), radius: 0, ellipse: true), black)])
+            return apply([fill(Shape(CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side), radius: 0, ellipse: true), black)])
         case "capsule":
-            return .alpha([fill(Shape(bounds, radius: min(bounds.width, bounds.height) / 2, ellipse: false), black)])
+            return apply([fill(Shape(bounds, radius: min(bounds.width, bounds.height) / 2, ellipse: false), black)])
         default:
-            return Mask.none
+            return content
         }
     }
 
@@ -572,16 +556,11 @@ public final class LoomContextInk {
         guard let made = CGGradient(colorsSpace: LoomRasterSpace.sRGB, colors: colors as CFArray, locations: locations) else { return nil }
         let box = shape.bounds
         func point(_ unit: CGPoint) -> CGPoint { CGPoint(x: box.minX + unit.x * box.width, y: box.minY + unit.y * box.height) }
-        if type == "radial" {
-            let (center, edge) = LoomGradientPlan.radialPoints(g)
-            let radii = CGSize(width: abs(edge.x - center.x) * box.width, height: abs(edge.y - center.y) * box.height)
-            return Gradient(shape: shape, gradient: made, axis: .radial(point(center), radii))
-        }
-        let start: CGPoint, end: CGPoint
-        if let a = LoomGradientPlan.unitPoint(g["start"]), let b = LoomGradientPlan.unitPoint(g["end"]) {
-            (start, end) = (a, b)
-        } else {
-            (start, end) = LoomGradientPlan.gradientPoints(angle: LoomGradientPlan.number(g["angle"]) ?? 90)
+        let plan = LoomGradientPlan(g, colorCount: items.count)
+        let start = plan.startPoint, end = plan.endPoint
+        if plan.kind == .radial {
+            let radii = CGSize(width: abs(end.x - start.x) * box.width, height: abs(end.y - start.y) * box.height)
+            return Gradient(shape: shape, gradient: made, axis: .radial(point(start), radii))
         }
         return Gradient(shape: shape, gradient: made, axis: .linear(point(start), point(end)))
     }

@@ -17,7 +17,7 @@ public enum LoomLabelAlignment: Int {
 }
 
 public enum LoomLabelLineBreak: Int {
-    case byWordWrapping, byCharWrapping, byClipping, byTruncatingHead, byTruncatingTail, byTruncatingMiddle
+    case byWordWrapping, byCharWrapping, byClipping, byTruncatingTail = 4, byTruncatingMiddle
 }
 
 public struct LoomLabelAttachment {}

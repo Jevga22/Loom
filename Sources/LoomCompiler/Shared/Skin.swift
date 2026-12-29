@@ -7,7 +7,7 @@ public struct LoomThemeVocabulary {
     }
 }
 
-public struct LoomSkinLayer {
+public struct LoomSkinLayer: Encodable {
     public var id: String, official: Bool, components: [String: String]
     public var versions: [String: Int]
 
@@ -17,7 +17,7 @@ public struct LoomSkinLayer {
     }
 }
 
-public struct LoomSkinComposition: Equatable {
+public struct LoomSkinComposition: Decodable, Equatable {
     public var prelude: String
     public var protectedPrelude: String?
     public var failures: [String: String]

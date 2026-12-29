@@ -111,9 +111,9 @@ cargo clippy --all-targets -- -D warnings
 python3 -B compare.py ./scratch --bridge
 ```
 
-The driver reads the pre-switch ASCII files from Git at d39f8946, including
-the neutral-gray tint and cropped vignette fixes from #4019. A shallow checkout
-needs that commit. With --bridge it also compiles the current
+The driver reads the pre-switch ASCII files and their Swift tests from Git at
+d39f8946, including the neutral-gray tint and cropped vignette fixes from #4019.
+A shallow checkout needs that commit. With --bridge it also compiles the current
 Swift callers, compares the complete stream byte for byte and checks
 500 combined draws against separate analysis and composition.
 It captures inputs while running the cell, fast path and reference tests.

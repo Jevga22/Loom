@@ -119,3 +119,33 @@ pub fn press(
         _ => 7,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_and_sensitive_controls_are_filtered_before_native_hosts() {
+        let field = Kind::TextField as u8;
+        let segments = Kind::Segments as u8;
+        assert_eq!(part(segments, true, false, true, true, true, false, false), 0);
+        assert_eq!(part(segments, false, true, false, true, true, false, false), 1);
+        assert_eq!(part(field, false, true, false, true, true, false, false), 0);
+        assert_eq!(part(field, false, true, true, true, true, false, false), 1);
+        assert_eq!(part(field, false, true, true, false, true, false, false), 2);
+        let scroll = Kind::Scroll as u8;
+        assert_eq!(part(scroll, false, false, false, false, false, true, true), 3);
+        assert_eq!(part(scroll, false, false, false, false, false, false, true), 5);
+        assert_eq!(part(scroll, false, false, false, false, false, false, false), 6);
+    }
+
+    #[test]
+    fn a_reveal_uses_the_nearer_edge_and_keeps_an_oversize_item_at_its_start() {
+        assert!(distance(10., 90., 10., 90.).is_nan());
+        assert_eq!(distance(5., 20., 10., 90.), -5.);
+        assert_eq!(distance(80., 95., 10., 90.), 5.);
+        assert_eq!(distance(20., 150., 10., 90.), 10.);
+        assert_eq!(distance(10., 150., 10., 90.), 0.);
+        assert_eq!(distance(5., 150., 10., 90.), -5.);
+    }
+}

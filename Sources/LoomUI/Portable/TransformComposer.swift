@@ -53,11 +53,11 @@ final class LoomTransformComposer {
 
     func hasTween(for id: ObjectIdentifier) -> Bool { tweens[id] != nil }
 
-    private func contributions(_ e: Element, replacing plugin: AnyObject?, with own: LoomTransform3D?) -> (LoomTransform3D, Bool)? {
+    private func contributions(_ e: Element, hitting: Bool = false, replacing plugin: AnyObject? = nil, with own: LoomTransform3D? = nil) -> (LoomTransform3D, Bool)? {
         var acc: LoomTransform3D?
         var owns = false
-        for p in transformers {
-            let t = p.plugin === plugin ? own : p.transform(e)
+        for p in hitting ? hitters : transformers {
+            let t = hitting ? p.hitTransform(e) : (p.plugin === plugin ? own : p.transform(e))
             guard let t else { continue }
             acc = acc.map { $0.concatenating(t) } ?? t
             if p.ownsPose() { owns = true }
@@ -75,7 +75,7 @@ final class LoomTransformComposer {
     }
 
     func transform(_ e: Element, _ s: ElementStyle, curve: LoomCurve?) -> LoomTransform3D? {
-        let contributed = contributions(e, replacing: nil, with: nil)
+        let contributed = contributions(e)
         let id = ObjectIdentifier(e)
         guard s.animation > 0 || curve != nil else {
             guard let (c, owns) = contributed else { return nil }
@@ -109,14 +109,7 @@ final class LoomTransformComposer {
     }
 
     func hitTransform(_ e: Element) -> LoomTransform3D? {
-        var acc: LoomTransform3D?
-        var owns = false
-        for p in hitters {
-            guard let t = p.hitTransform(e) else { continue }
-            acc = acc.map { $0.concatenating(t) } ?? t
-            if p.ownsPose() { owns = true }
-        }
-        guard let c = acc else { return nil }
+        guard let (c, owns) = contributions(e, hitting: true) else { return nil }
         return applying(c, to: local(e, e.style, owns: owns))
     }
 
@@ -133,7 +126,7 @@ final class LoomTransformComposer {
             guard let e = t.element else { done.append(id); continue }
             let finished = now >= t.start + t.curve.delay + t.curve.duration
             if finished { done.append(id) }
-            guard e.renderObject != nil, let (c, _) = contributions(e, replacing: nil, with: nil) else { continue }
+            guard e.renderObject != nil, let (c, _) = contributions(e) else { continue }
             host?.setTransform(applying(c, to: finished ? t.to : value(t, at: now)), of: e)
         }
         for id in done { tweens[id] = nil }
@@ -148,9 +141,5 @@ final class LoomTransformComposer {
         let k = CGFloat(t.curve.progress(at: now - t.start))
         if k >= 1 { return t.to }
         return t.from.interpolated(to: t.to, by: k)
-    }
-
-    static func bezier(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, _ x: Double) -> Double {
-        LoomCurve.bezier(x1, y1, x2, y2, x)
     }
 }

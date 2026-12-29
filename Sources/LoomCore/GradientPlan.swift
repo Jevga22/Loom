@@ -1,8 +1,8 @@
+import CLoomBridge
 import Foundation
-import LoomGeometry
 
 public struct LoomGradientPlan: Equatable {
-    public enum Kind: Equatable {
+    public enum Kind: UInt8 {
         case axial, radial, conic
     }
 
@@ -19,33 +19,18 @@ public struct LoomGradientPlan: Equatable {
         } else {
             locations = nil
         }
-        switch record["type"]?.text {
-        case "radial":
-            kind = .radial
-            (startPoint, endPoint) = Self.radialPoints(record)
-            conicAngle = 0
-        case "conic":
-            kind = .conic
-            let center = Self.unitPoint(record["center"]) ?? Self.unitPoint(record["start"]) ?? CGPoint(x: 0.5, y: 0.5)
-            startPoint = center
-            if record["startAngle"] == nil, let end = Self.unitPoint(record["end"]) {
-                (endPoint, conicAngle) = (end, atan2(Double(end.y - center.y), Double(end.x - center.x)))
-            } else {
-                let angle = Self.normalizedConicAngle(record["startAngle"]?.asDouble ?? 0)
-                (endPoint, conicAngle) = (Self.conicEnd(center, angle: CGFloat(angle)), angle)
-            }
-        default:
-            kind = .axial
-            if let a = Self.unitPoint(record["start"]), let b = Self.unitPoint(record["end"]) {
-                (startPoint, endPoint) = (a, b)
-            } else {
-                (startPoint, endPoint) = Self.gradientPoints(angle: Self.number(record["angle"]) ?? 90)
-            }
-            conicAngle = 0
+        func point(_ key: String) -> LoomVectorPoint {
+            let p = Self.unitPoint(record[key])
+            return LoomVectorPoint(x: Double(p?.x ?? .nan), y: Double(p?.y ?? .nan))
         }
+        let type = record["type"]?.text ?? "", turn = record["startAngle"]
+        let plan = loom_gradient_shape(type, type.utf8.count, point("start"), point("end"), point("center"),
+                                       record["angle"]?.asCoordinate ?? 90, turn != nil, turn?.asDouble ?? 0)
+        kind = Kind(rawValue: plan.kind) ?? .axial
+        startPoint = CGPoint(x: plan.start.x, y: plan.start.y)
+        endPoint = CGPoint(x: plan.end.x, y: plan.end.y)
+        conicAngle = plan.angle
     }
-
-    public static func number(_ value: Value?) -> CGFloat? { value?.asCoordinate }
 
     public static func unitPoint(_ value: Value?) -> CGPoint? {
         guard case let .list(xy)? = value, xy.count == 2,
@@ -54,22 +39,7 @@ public struct LoomGradientPlan: Equatable {
         return CGPoint(x: x, y: y)
     }
 
-    public static func radialPoints(_ record: LoomRecord) -> (CGPoint, CGPoint) {
-        (unitPoint(record["start"]) ?? CGPoint(x: 0.5, y: 0.5), unitPoint(record["end"]) ?? CGPoint(x: 1, y: 1))
-    }
-
-    public static func normalizedConicAngle(_ angle: Double) -> Double {
-        angle.isFinite && angle.truncatingRemainder(dividingBy: 2 * .pi) != 0 ? atan2(sin(angle), cos(angle)) : 0
-    }
-
-    public static func conicEnd(_ center: CGPoint, angle: CGFloat) -> CGPoint {
-        CGPoint(x: center.x + cos(angle) / 2, y: center.y + sin(angle) / 2)
-    }
-
-    public static func gradientPoints(angle: CGFloat) -> (CGPoint, CGPoint) {
-        let r = angle * .pi / 180, dx = cos(r) / 2, dy = sin(r) / 2
-        return (CGPoint(x: 0.5 - dx, y: 0.5 - dy), CGPoint(x: 0.5 + dx, y: 0.5 + dy))
-    }
+    public static func normalizedConicAngle(_ angle: Double) -> Double { loom_gradient_turn(angle) }
 
     public static func orderedStops<Color>(stops: [Double]?, colors: [Color]) -> (stops: [Double], colors: [Color]) {
         var resolved = colors.count == 1 ? [colors[0], colors[0]] : colors

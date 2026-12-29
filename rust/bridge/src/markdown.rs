@@ -2,7 +2,7 @@
 
 use crate::{LoomBridgeAnswer, bytes, find, keep};
 use loom_text_tools::{
-    Mark, MarkdownSearch, Template, each_mark_with_edges, each_run, parse_marked_text, single_bold,
+    MarkdownSearch, Template, each_run, parse_marked_text, single_bold,
 };
 use std::ops::Range;
 use std::sync::Mutex;
@@ -15,8 +15,6 @@ fn text(input: &[u8]) -> Option<&str> {
 struct Output<'a>(&'a mut [u8]);
 
 impl Output<'_> {
-    const MARK_BYTES: usize = 5 * size_of::<u32>();
-
     fn number(&mut self, value: usize) {
         self.put(&(value as u32).to_le_bytes());
     }
@@ -31,21 +29,6 @@ impl Output<'_> {
         self.put(text.as_bytes());
     }
 
-    fn mark(&mut self, mark: Mark) {
-        let (place, rest) = std::mem::take(&mut self.0).split_at_mut(Self::MARK_BYTES);
-        let fields = place.as_chunks_mut::<4>().0;
-        for (field, value) in fields.iter_mut().zip([
-            mark.open,
-            mark.close,
-            mark.target.start,
-            mark.target.len(),
-            mark.end,
-        ]) {
-            *field = (value as u32).to_le_bytes();
-        }
-        self.0 = rest;
-    }
-
     fn put(&mut self, bytes: &[u8]) {
         let (place, rest) = std::mem::take(&mut self.0).split_at_mut(bytes.len());
         place.copy_from_slice(bytes);
@@ -53,7 +36,7 @@ impl Output<'_> {
     }
 }
 
-fn search(options: u64) -> MarkdownSearch {
+pub(crate) fn search(options: u64) -> MarkdownSearch {
     if options & 2 != 0 {
         MarkdownSearch::Unicode17
     } else if options & 4 != 0 {
@@ -170,53 +153,6 @@ pub(crate) fn runs(keep_brackets: u64, input: &[u8], output: &mut [u8]) -> bool 
     });
     out.put(&[0]);
     true
-}
-
-pub(crate) fn links(text: &[u16], code: &[usize], output: &mut [u8]) -> bool {
-    let (pairs, rest) = code.as_chunks::<2>();
-    if !rest.is_empty() || u32::try_from(text.len()).is_err() {
-        return false;
-    }
-    let mut from = 0;
-    for &[start, end] in pairs {
-        if start < from || start > end || end > text.len() {
-            return false;
-        }
-        from = end;
-    }
-    let Some((header, data)) = output.split_at_mut_checked(size_of::<u32>()) else {
-        return false;
-    };
-    let mut out = Output(data);
-    let mut count = 0;
-    let max_marks = text.len() / b"[]()".len();
-    if max_marks <= out.0.len() / Output::MARK_BYTES {
-        each_mark_with_edges(text, pairs, |mark| {
-            out.mark(mark);
-            count += 1;
-        });
-    } else {
-        let Some(written) = write_bounded_marks(text, pairs, &mut out) else {
-            return false;
-        };
-        count = written;
-    }
-    Output(header).number(count);
-    true
-}
-
-#[cold]
-fn write_bounded_marks(text: &[u16], pairs: &[[usize; 2]], out: &mut Output<'_>) -> Option<usize> {
-    let mut marks = Vec::new();
-    each_mark_with_edges(text, pairs, |mark| marks.push(mark));
-    let count = marks.len();
-    if count > out.0.len() / Output::MARK_BYTES {
-        return None;
-    }
-    for mark in marks {
-        out.mark(mark);
-    }
-    Some(count)
 }
 
 pub(crate) fn rich(_: u64, input: &[u8]) -> LoomBridgeAnswer {
@@ -381,29 +317,32 @@ mod tests {
     }
 
     #[test]
-    fn refuses_invalid_text_and_code_ranges() {
+    fn refuses_invalid_text() {
         assert!(!parse(1, &[0xff], &mut [0; 16]));
-        for code in [&[0][..], &[0, 2], &[1, 0], &[0, 1, 0, 1]] {
-            assert!(!links(&[0], code, &mut [0; 4]));
-        }
     }
 
     #[test]
     fn link_marks_fit_without_touching_the_unused_bytes() {
         let text = b"[]()[]()".map(u16::from);
-        let mut output = [0xa5; 48];
-        assert!(!links(&text, &[], &mut output[..43]));
-        assert_eq!(output, [0xa5; 48]);
-
-        assert!(links(&text, &[], &mut output));
-        let expected = [2_u32, 0, 1, 3, 0, 3, 4, 5, 7, 0, 7].map(u32::to_le_bytes);
-        assert_eq!(&output[..44], expected.as_flattened());
-        assert_eq!(&output[44..], &[0xa5; 4]);
-
-        let mut one = [0xa5; 24];
-        assert!(links(&text, &[0, 4], &mut one));
-        let expected = [1_u32, 4, 5, 7, 0, 7].map(u32::to_le_bytes);
-        assert_eq!(&one, expected.as_flattened());
+        let marks = |code: &[[usize; 2]]| {
+            let mut fields = Vec::new();
+            loom_text_tools::each_mark_with_edges(&text, code, |mark| {
+                fields.push([mark.open, mark.close, mark.target.start, mark.target.len(), mark.end]);
+            });
+            fields
+        };
+        assert_eq!(marks(&[]), [[0, 1, 3, 0, 3], [4, 5, 7, 0, 7]]);
+        assert_eq!(marks(&[[0, 4]]), [[4, 5, 7, 0, 7]]);
+        let mut output = [0xa5; 32];
+        assert!(!parse(1, b"[ab](cd)", &mut output[..27]));
+        assert_eq!(output, [0xa5; 32]);
+        assert!(parse(1, b"[ab](cd)", &mut output));
+        assert_eq!(&output[..4], &2_u32.to_le_bytes());
+        assert_eq!(&output[4..6], b"ab");
+        let fields = [0_u32, 1, 0, 2, 2].map(u32::to_le_bytes);
+        assert_eq!(&output[6..26], fields.as_flattened());
+        assert_eq!(&output[26..28], b"cd");
+        assert_eq!(&output[28..], &[0xa5; 4]);
     }
 
     #[test]
@@ -416,5 +355,14 @@ mod tests {
         assert_eq!(find::<Vec<u8>>(value.id).unwrap().as_slice(), b"**x**");
         assert!(free(marker.id) && free(value.id) && free(handle.id));
         assert_eq!(insert(handle.id, b"x").state, REFUSED);
+    }
+}
+
+pub(crate) fn may_hold(bytes: &[u8], rich: bool, bold: bool) -> bool {
+    if rich {
+        bytes.iter().copied().any(loom_runtime::span_storage::marker)
+            || bytes.windows(3).any(|w| w == "\u{1fef}".as_bytes())
+    } else {
+        bytes.contains(&b'[') || bold && bytes.contains(&b'*')
     }
 }

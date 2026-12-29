@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::{
-    Error, Mesh, Reader, SignedLimits, Words,
+    Error, Mesh, Reader, Rule, SignedLimits, Words,
     animation::{clip_key, valid_name, valid_times},
     consume, exceeds,
 };
@@ -28,7 +28,7 @@ pub struct MorphClip<'a> {
 }
 
 fn valid_weights(weights: Words<'_>) -> bool {
-    weights.floats().all(|v| v.abs() <= 1000.0)
+    weights.holds(Rule::Within(1000.0))
 }
 
 pub(super) fn targets<'a>(
@@ -56,10 +56,8 @@ pub(super) fn targets<'a>(
         let positions = reader.words(vertices, if flags & 1 != 0 { 12 } else { 0 })?;
         let normal_deltas = reader.words(vertices, if flags & 2 != 0 { 12 } else { 0 })?;
         *valid &= (normals || flags & 2 == 0)
-            && positions
-                .floats()
-                .chain(normal_deltas.floats())
-                .all(|v| v.abs() <= 1e9);
+            && positions.holds(Rule::Within(1e9))
+            && normal_deltas.holds(Rule::Within(1e9));
         targets.push(Target {
             positions,
             normals: normal_deltas,
@@ -122,10 +120,10 @@ pub(super) fn validate(
 ) -> Result<(), Error> {
     let mut words_left = limits.payload_bytes / 4;
     for mesh in meshes {
-        consume(&mut words_left, mesh.morph_weights.0.len())?;
+        consume(&mut words_left, mesh.morph_weights.len())?;
         for target in &mesh.targets {
-            consume(&mut words_left, target.positions.0.len())?;
-            consume(&mut words_left, target.normals.0.len())?;
+            consume(&mut words_left, target.positions.len())?;
+            consume(&mut words_left, target.normals.len())?;
         }
     }
     let mut names = HashSet::new();
@@ -139,12 +137,12 @@ pub(super) fn validate(
         }
         let mut seen = vec![false; meshes.len()];
         for track in &clip.tracks {
-            if std::mem::replace(&mut seen[track.mesh as usize], true) || track.times.0.is_empty() {
+            if std::mem::replace(&mut seen[track.mesh as usize], true) || track.times.is_empty() {
                 return Err(Malformed);
             }
-            consume(&mut limits.total_keys, track.times.0.len())?;
-            consume(&mut words_left, track.times.0.len())?;
-            consume(&mut words_left, track.weights.0.len())?;
+            consume(&mut limits.total_keys, track.times.len())?;
+            consume(&mut words_left, track.times.len())?;
+            consume(&mut words_left, track.weights.len())?;
             if !valid_times(track.times, clip.duration) || !valid_weights(track.weights) {
                 return Err(Malformed);
             }

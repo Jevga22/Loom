@@ -7,7 +7,7 @@ use super::{
 use crate::{layout::page::PageLayout, model::Frame, session::Session, values::Result};
 use loom_motion::{SwipeLayout, SwipeMotion};
 
-fn hit(layout: &SwipeLayout, motion: &SwipeMotion, point: Point) -> Option<usize> {
+pub fn hit(layout: &SwipeLayout, motion: &SwipeMotion, point: Point) -> Option<usize> {
     let header = layout.header(motion);
     let strip = header.strip;
     let point = Point {

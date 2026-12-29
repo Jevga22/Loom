@@ -69,15 +69,16 @@ final class SceneDriverPartTests: XCTestCase {
 
     func testPartTransformsOnlyItsReferencedVerticesInEachSubmesh() throws {
         for scattered in [false, true] {
-            let model = try asset(quads: 256, scattered: scattered)
-            let driver = try draw(model, #".part("entry.c")"#)
-            var view = SceneView3D()
-            view.viewProj = M3D.ortho(halfWidth: 2, halfHeight: 2, near: 0.1, far: 20) * M3D.lookAt(eye: F3(0, 8, 0), target: .zero)
-            var frame = RasterFrame3D()
-            frame.begin(view, width: 100, height: 100)
-            frame.add(driver.scene, view, RasterMaterials3D(), nil, nil)
-            XCTAssertEqual(frame.drawnTriangles, 6)
-            XCTAssertEqual(frame.vertices.count, 12, "Four plane vertices and four per part piece, scattered: \(scattered)")
+            let model = try asset(quads: 256, scattered: scattered), part = try XCTUnwrap(model.part(named: "entry.c"))
+            XCTAssertEqual(part.triangles, 4)
+            XCTAssertEqual(part.pieces.count, 2)
+            for piece in part.pieces {
+                let mesh = model.submeshes[piece.submesh]
+                var vertices = 0
+                let indices = mesh.compact(piece.indexStart..<piece.indexStart + piece.indexCount, mesh.vertices) { _ in vertices += 1 }
+                XCTAssertEqual(indices, [0, 1, 2, 0, 2, 3])
+                XCTAssertEqual(vertices, 4, "scattered: \(scattered)")
+            }
         }
     }
 

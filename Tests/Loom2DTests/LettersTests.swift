@@ -54,11 +54,11 @@ final class LettersTests: Loom2DTestCase {
     func testNothingExistsAtRest() throws {
         let v = try view(bubble("Hello there"))
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertEqual(p.stats.bodies, 0)
-        XCTAssertFalse(p.stats.running)
-        XCTAssertEqual(p.activeLetterSets, 0)
+        XCTAssertEqual(p.usage.bodies, 0)
+        XCTAssertFalse(p.usage.running)
+        XCTAssertEqual(try p.letters().sets, 0)
         XCTAssertNil(v.activeLetters(try text(v)))
-        XCTAssertEqual(p.world.bodyCount, 1, "only the walls")
+        XCTAssertEqual(try p.solver().bodies, 1, "only the walls")
         #if DEBUG
         XCTAssertEqual(LoomLetters.live, 0)
         #endif
@@ -96,23 +96,23 @@ final class LettersTests: Loom2DTestCase {
         let v = try view(bubble("Hover me and watch the letters jump"))
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
         let before = pixels(v)
-        let restBodies = p.world.bodyCount
+        let restBodies = try p.solver().bodies
         p.perform("p2d.jump", [.string("msg")])
-        XCTAssertEqual(p.activeLetterSets, 1)
-        XCTAssertGreaterThan(p.letterBodies, 20)
-        XCTAssertTrue(p.stats.running)
+        XCTAssertEqual(try p.letters().sets, 1)
+        XCTAssertGreaterThan(try p.letters().bodies, 20)
+        XCTAssertTrue(p.usage.running)
         for _ in 0..<12 { p.tick(1 / 120) }
         XCTAssertGreaterThan(differing(before, pixels(v)), 50, "letters are in the air")
         var frames = 0
-        while p.stats.running && frames < 120 * 10 {
+        while p.usage.running && frames < 120 * 10 {
             p.tick(1 / 120)
             frames += 1
         }
-        XCTAssertFalse(p.stats.running, "frames stop once the letters are back")
+        XCTAssertFalse(p.usage.running, "frames stop once the letters are back")
         XCTAssertLessThan(frames, 120 * 7)
-        XCTAssertEqual(p.activeLetterSets, 0)
-        XCTAssertEqual(p.letterBodies, 0)
-        XCTAssertEqual(p.world.bodyCount, restBodies + 1, "only the static ground body the springs used stays")
+        XCTAssertEqual(try p.letters().sets, 0)
+        XCTAssertEqual(try p.letters().bodies, 0)
+        XCTAssertEqual(try p.solver().bodies, restBodies + 1, "only the static ground body the springs used stays")
         XCTAssertNil(v.activeLetters(try text(v)))
         XCTAssertEqual(v.runtime.value(of: "settled")?.asDouble, 1)
         v.updateNow()
@@ -123,12 +123,12 @@ final class LettersTests: Loom2DTestCase {
         let v = try view(bubble("Push"))
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
         p.perform("p2d.push", [.string("msg"), .double(0), .double(-300)])
-        XCTAssertEqual(p.activeLetterSets, 1)
+        XCTAssertEqual(try p.letters().sets, 1)
         for _ in 0..<6 { p.tick(1 / 120) }
         p.perform("p2d.spin", [.string("msg"), .double(200)])
         p.perform("p2d.toss", [.string("msg")])
-        for _ in 0..<(120 * 8) where p.stats.running { p.tick(1 / 120) }
-        XCTAssertEqual(p.activeLetterSets, 0)
+        for _ in 0..<(120 * 8) where p.usage.running { p.tick(1 / 120) }
+        XCTAssertEqual(try p.letters().sets, 0)
     }
 
     func testTextChangeEndsTheLetters() throws {
@@ -138,16 +138,16 @@ final class LettersTests: Loom2DTestCase {
         Physics { Text(t).letters().id("msg") }.frame(width: 300, height: 200)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        let restBodies = p.world.bodyCount
+        let restBodies = try p.solver().bodies
         p.perform("p2d.jump", [.string("msg")])
-        XCTAssertEqual(p.activeLetterSets, 1)
+        XCTAssertEqual(try p.letters().sets, 1)
         p.tick(1 / 120)
         v.runtime.set("t", .string("Two words"))
         v.updateNow()
         p.tick(1 / 120)
-        XCTAssertEqual(p.activeLetterSets, 0, "a new text ends the letters at once")
-        XCTAssertEqual(p.letterBodies, 0)
-        XCTAssertLessThanOrEqual(p.world.bodyCount, restBodies + 1, "the letters' bodies are gone (a static ground body may stay)")
+        XCTAssertEqual(try p.letters().sets, 0, "a new text ends the letters at once")
+        XCTAssertEqual(try p.letters().bodies, 0)
+        XCTAssertLessThanOrEqual(try p.solver().bodies, restBodies + 1, "the letters' bodies are gone (a static ground body may stay)")
     }
 
     func testUnsupportedTextsDoNothing() throws {
@@ -155,7 +155,7 @@ final class LettersTests: Loom2DTestCase {
             let v = try view(bubble(modifiers == ".markdown(.rich)" ? "secret ||spoiler|| here" : "plain", modifiers: modifiers))
             let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
             p.perform("p2d.jump", [.string("msg")])
-            XCTAssertEqual(p.activeLetterSets, 0, modifiers)
+            XCTAssertEqual(try p.letters().sets, 0, modifiers)
         }
     }
 
@@ -164,17 +164,18 @@ final class LettersTests: Loom2DTestCase {
         let v = try view(bubble(long), trust: .untrusted, size: CGSize(width: 360, height: 300))
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
         p.perform("p2d.jump", [.string("msg")])
-        XCTAssertEqual(p.activeLetterSets, 0, "250 letters exceed the 200 bodies an untrusted world may hold")
+        XCTAssertEqual(try p.letters().sets, 0, "250 letters exceed the 200 bodies an untrusted world may hold")
     }
 
     func testLettersAndViewAreFreed() throws {
         weak var weakView: LoomView?
-        weak var weakLetters: LoomLetters?
+        weak var weakLetters: LoomRustSession?
         try autoreleasepool {
             let v = try view(bubble("Free me"))
             let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
             p.perform("p2d.jump", [.string("msg")])
-            weakLetters = v.activeLetters(try text(v))
+            XCTAssertEqual(try p.letters().sets, 1)
+            weakLetters = v.runtime.pageSession
             XCTAssertNotNil(weakLetters)
             p.tick(1 / 120)
             weakView = v
@@ -195,17 +196,24 @@ final class LettersTests: Loom2DTestCase {
         v.updateNow()
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
         p.perform("p2d.jump", [.string("m2")])
-        XCTAssertEqual(p.activeLetterSets, 1)
+        XCTAssertEqual(try p.letters().sets, 1)
         v.updateNow()
-        XCTAssertEqual(p.activeLetterSets, 1, "a render pass keeps them")
+        XCTAssertEqual(try p.letters().sets, 1, "a render pass keeps them")
         for _ in 0..<20 { p.tick(1 / 120) }
-        XCTAssertEqual(p.activeLetterSets, 1, "still flying after 20 frames")
+        XCTAssertEqual(try p.letters().sets, 1, "still flying after 20 frames")
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertEqual(p.activeLetterSets, 1, "still flying after a run loop turn")
+        XCTAssertEqual(try p.letters().sets, 1, "still flying after a run loop turn")
     }
 
     func testCompilerRejectsUnknownLetterArguments() {
         XCTAssertThrowsError(try LoomCompiler.compile("Physics { Text(\"x\").letters(bounce: 1) }"))
         XCTAssertNoThrow(try LoomCompiler.compile("Physics { Text(\"x\").letters(hertz: 4, damping: 0.3, gravityScale: 0.5, collide: true) }"))
+    }
+}
+
+private extension LoomPhysicsPlugin {
+    func letters() throws -> (sets: Int, bodies: Int) {
+        var r = try XCTUnwrap(view?.runtime.handle?.observe([.string("letterStats")]))
+        return (try XCTUnwrap(r.count()), try XCTUnwrap(r.count()))
     }
 }

@@ -1,7 +1,7 @@
 use crate::{Error, Limits, Payload, Sound, pcmfile::Encoding};
 
 pub fn decode_wave(input: &[u8], limits: Limits) -> Result<Payload, Error> {
-    open_wave(input, limits)?.payload(input)
+    open_wave(input, limits)?.checked_payload(input, limits)
 }
 
 pub fn open_wave(input: &[u8], limits: Limits) -> Result<Sound, Error> {

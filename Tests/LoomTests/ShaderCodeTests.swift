@@ -4,35 +4,6 @@ import XCTest
 @testable import LoomCore
 
 final class ShaderCodeTests: XCTestCase {
-    func testLargestArgumentIndexIsCappedInsteadOfOverflowing() throws {
-        for read in ["u.args[\(Int.max)].x", "loom_arg(u, \(Int.max), 1.0)"] {
-            let metal = "LOOM_COLOR_EFFECT(tint) { return color * half(\(read)); }"
-            let source = """
-            shader tint \"\"\"
-            \(metal)
-            \"\"\"
-            Text("a").colorEffect("tint", 1)
-            """
-            XCTAssertNoThrow(try LoomCompiler.compile(source), read)
-            XCTAssertThrowsError(try LoomCompiler.compile(source, trust: .untrusted), read)
-        }
-    }
-
-    func testArgumentsReadInALoopCountAsAllEight() throws {
-        func compile(_ body: String, _ call: String) throws {
-            _ = try LoomCompiler.compile("shader fill \"\"\"\nLOOM_FILL(fill) {\n\(body)\n}\n\"\"\"\n\(call)", trust: .app)
-        }
-        let numbers = "    float sum = 0;\n    for (int i = 0; i < 3; i++) sum += loom_arg(u, i, 0);\n    return half4(sum);"
-        let subscripts = "    float sum = 0;\n    for (int i = 0; i < 3; i++) sum += u.args[i + 1].x;\n    return half4(sum);"
-        let colors = "    half4 sum = half4(0);\n    for (int i = 0; i < 2; i++) sum += 0.5h * loom_color(u.args[i]);\n    return sum;"
-        XCTAssertNoThrow(try compile(numbers, "MetalView(\"fill\", 0.1, 0.2, 0.3)"))
-        XCTAssertNoThrow(try compile(subscripts, "MetalView(\"fill\", 0.1, 0.2, 0.3)"))
-        XCTAssertNoThrow(try compile(colors, "MetalView(\"fill\", \"#ff0000\", \"#0000ff\")"))
-        XCTAssertNoThrow(try compile(numbers, "MetalView(\"fill\", passes: [[\"shader\": \"fill\", \"args\": [0.1, 0.2, 0.3]]])"))
-        XCTAssertThrowsError(try compile(numbers, "MetalView(\"fill\", \"#ff0000\")"))
-        XCTAssertThrowsError(try compile("    return half4(loom_arg(u, 0, 0));", "MetalView(\"fill\", 0.1, 0.2)"))
-    }
-
     func testShadersInMetaAndValueRoundTrip() {
         let a = LoomShaderInfo(name: "alpha", kind: "fill", argCount: 2, colorArgs: [0, 1], source: "LOOM_FILL(alpha) {}", line: 4)
         let b = LoomShaderInfo(name: "beta", kind: "color", argCount: 1, colorArgs: [], source: "LOOM_COLOR_EFFECT(beta) {}", line: 9)
@@ -84,40 +55,5 @@ final class ShaderCodeTests: XCTestCase {
             let expected = LoomShaderInfo(name: "tint", kind: "fill", argCount: 0, colorArgs: [0, 2], source: "s", line: 1)
             XCTAssertEqual(LoomShaderCode.shaders(in: document.meta), [expected], number)
         }
-    }
-
-    func testProgramFormatsHeaderAndLineDirectives() {
-        let s = LoomShaderInfo(name: "glow", kind: "fill", argCount: 0, colorArgs: [], source: "LOOM_FILL(glow) { return half4(1); }", line: 5)
-        let program = LoomShaderCode.program([s], file: "card.loom")
-        XCTAssertTrue(program.hasPrefix(LoomShaderCode.header + "\n"))
-        XCTAssertTrue(program.hasSuffix("#line 5 \"card.loom\"\nLOOM_FILL(glow) { return half4(1); }\n"))
-    }
-
-    func testFirstErrorParsesDiagnosticsAndEscapesFilenames() {
-        let log = """
-        screen.loom:3:1: warning: unused parameter
-        other.loom:4:2: error: wrong file
-        screen.loom:12:7: error: use of undeclared identifier 'x'
-        screen.loom:20:1: error: second error
-        """
-        let err = LoomShaderCode.firstError(log, file: "screen.loom")
-        XCTAssertEqual(err?.line, 12)
-        XCTAssertEqual(err?.column, 7)
-        XCTAssertEqual(err?.message, "use of undeclared identifier 'x'")
-
-        let specialFile = "a+b.(test)[1].loom"
-        let specialErr = LoomShaderCode.firstError("prefix \(specialFile):99:4: error: boom", file: specialFile)
-        XCTAssertEqual(specialErr?.line, 99)
-        XCTAssertEqual(specialErr?.column, 4)
-        XCTAssertEqual(specialErr?.message, "boom")
-
-        let emptyMsg = LoomShaderCode.firstError("screen.loom:2:3: error: \nnext", file: "screen.loom")
-        XCTAssertEqual(emptyMsg?.line, 2)
-        XCTAssertEqual(emptyMsg?.column, 3)
-        XCTAssertEqual(emptyMsg?.message, "")
-
-        XCTAssertNil(LoomShaderCode.firstError("screen.loom:1:1: warning: only warning", file: "screen.loom"))
-        XCTAssertNil(LoomShaderCode.firstError("screen.loom:x:1: error: non-numeric", file: "screen.loom"))
-        XCTAssertNil(LoomShaderCode.firstError("", file: "screen.loom"))
     }
 }

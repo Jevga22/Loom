@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomGeometry
 
@@ -10,11 +11,13 @@ public struct OverlayEffectPlan: Equatable {
 
         public init(from: CGPoint, to: CGPoint, elevation: CGFloat, scale: Double) { (self.from, self.to, self.elevation, self.scale) = (from, to, elevation, scale) }
 
+        fileprivate var raw: LoomOverlayFlight {
+            LoomOverlayFlight(ax: from.x, ay: from.y, bx: to.x, by: to.y, elevation: elevation, scale: scale)
+        }
+
         public func pose(at progress: Double) -> (center: CGPoint, scale: CGFloat) {
-            let path = LoomParabola.points(from: from, to: to, elevation: elevation)
-            let place = progress * Double(path.count - 1), leg = min(path.count - 2, Int(place)), along = CGFloat(place - Double(leg))
-            return (CGPoint(x: path[leg].x + (path[leg + 1].x - path[leg].x) * along, y: path[leg].y + (path[leg + 1].y - path[leg].y) * along),
-                    CGFloat(1 + (scale - 1) * (1 - abs(progress * 2 - 1))))
+            let p = loom_overlay_pose(raw, progress, true)
+            return (CGPoint(x: p.x, y: p.y), CGFloat(p.scale))
         }
     }
 
@@ -22,30 +25,31 @@ public struct OverlayEffectPlan: Equatable {
     public let duration: Double
     public let flight: Flight?
 
-    private init?(size: CGSize, center: CGPoint, duration: Double, flight: Flight? = nil) {
-        guard size.width > 0, size.height > 0 else { return nil }
-        frame = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
-        self.duration = duration
-        self.flight = flight
+    private init?(_ start: CGRect?, _ target: CGRect, _ options: LoomOverlayOptions, _ rtl: Bool) {
+        let p = loom_overlay_plan(options.bytes, options.bytes.count, LoomControlRect(start ?? .zero), LoomControlRect(target), start != nil, rtl)
+        guard p.frame.width > 0 else { return nil }
+        frame = p.frame.overlayRect
+        duration = p.duration
+        let f = p.flight
+        flight = start.map { _ in Flight(from: CGPoint(x: f.ax, y: f.ay), to: CGPoint(x: f.bx, y: f.by), elevation: CGFloat(f.elevation), scale: f.scale) }
     }
 
     public static func play(at target: CGRect, _ options: LoomOverlayOptions, rightToLeft: Bool) -> OverlayEffectPlan? {
-        OverlayEffectPlan(size: options.size(fallback: target.size), center: options.center(in: target, rightToLeft: rightToLeft), duration: options.duration(fallback: 3))
+        OverlayEffectPlan(nil, target, options, rightToLeft)
     }
 
     public static func fly(from start: CGRect, to target: CGRect, _ options: LoomOverlayOptions) -> OverlayEffectPlan? {
-        let duration = options.duration(fallback: 0.2), end = CGPoint(x: target.midX, y: target.midY)
-        guard duration > 0 else { return nil }
-        return OverlayEffectPlan(size: options.size(fallback: target.size), center: end, duration: duration,
-                                 flight: Flight(from: CGPoint(x: start.midX, y: start.midY), to: end, elevation: options.elevation, scale: options.scale))
+        OverlayEffectPlan(start, target, options, false)
     }
 
-    public static func limit(for trust: LoomTrust) -> Int { trust == .app ? 64 : 8 }
+    public static func limit(for trust: LoomTrust) -> Int { loom_overlay_limit(trust == .app) }
 
     public func frame(at elapsed: Double) -> CGRect {
-        guard let flight, duration > 0 else { return frame }
-        let (center, scale) = flight.pose(at: min(1, max(0, elapsed / duration)))
-        let size = CGSize(width: frame.width * scale, height: frame.height * scale)
-        return CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
+        guard let flight else { return frame }
+        return loom_overlay_frame(LoomOverlayPlan(frame: LoomControlRect(frame), duration: duration, flight: flight.raw), elapsed).overlayRect
     }
+}
+
+private extension LoomControlRect {
+    var overlayRect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }

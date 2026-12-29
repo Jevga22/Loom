@@ -32,28 +32,6 @@ final class HostedDocumentTests: XCTestCase {
         super.tearDown()
     }
 
-    func testFramesCountEveryParentAndItsScrollOffset() throws {
-        let page = try Page("""
-        ZStack(alignment: .topLeading) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    Rect().frame(width: 40, height: 60)
-                    Rect().frame(width: 40, height: 300).id("row")
-                }
-            }.frame(width: 100, height: 100).margin(leading: 30, top: 20).id("scroll")
-        }.frame(width: 200, height: 200).id("root")
-        """)
-        let row = try XCTUnwrap(page.document.element(id: "row"))
-        let start = row.layoutFrameInRoot
-        XCTAssertEqual(start.minY, 80)
-        try XCTUnwrap(page.document.element(id: "scroll")).scrollOffset.y = 25
-        XCTAssertEqual(row.layoutFrameInRoot, start.offsetBy(dx: 0, dy: -25))
-        XCTAssertTrue(page.document.element(id: "root") === page.session.runtime.root)
-        XCTAssertNil(page.document.element(id: "missing"))
-        XCTAssertTrue(page.document.hit(CGPoint(x: start.midX, y: 60)) { $0.style.id == "row" }?.element === row)
-        XCTAssertNil(page.document.hit(CGPoint(x: start.midX, y: 40)) { $0.style.id == "row" })
-    }
-
     func testTheTopmostClickableElementTakesTheClick() throws {
         let page = try Page("""
         state hit = "none"
@@ -95,60 +73,6 @@ final class HostedDocumentTests: XCTestCase {
             }
         }
         XCTAssertEqual(page.value("taps"), .int(2))
-    }
-
-    func testAClickReportsItsPointInTheElementAndTheDocument() throws {
-        let page = try Page("""
-        state points = []
-        ZStack(alignment: .topLeading) {
-            Rect().frame(width: 40, height: 40).margin(leading: 30, top: 50).onTap { points = [x, y, rootX, rootY] }
-        }.frame(width: 200, height: 200)
-        """)
-        XCTAssertTrue(page.document.click(at: CGPoint(x: 35, y: 62)))
-        XCTAssertEqual(page.value("points")?.asList?.map { $0.asDouble }, [5, 12, 35, 62])
-    }
-
-    func testPosesShapesAndEscapingChildrenDecideWhatIsHit() throws {
-        let page = try Page("""
-        ZStack(alignment: .topLeading) {
-            Rect().frame(width: 40, height: 40).hitShape("circle").id("round")
-            ZStack(alignment: .topLeading) { Rect().frame(width: 20, height: 20).id("inner") }.frame(width: 20, height: 20).margin(leading: 60).id("box")
-        }.frame(width: 200, height: 200)
-        """)
-        let inner = try XCTUnwrap(page.document.element(id: "inner"))
-        func hit(_ x: CGFloat, _ y: CGFloat) -> String? { page.document.hit(CGPoint(x: x, y: y)) { !$0.style.id.isEmpty }?.element.style.id }
-        XCTAssertEqual(hit(20, 20), "round")
-        XCTAssertNil(hit(2, 2))
-        XCTAssertEqual(hit(70, 10), "inner")
-        Poses.poses["inner"] = LoomTransform3D.identity.translatedBy(x: 0, y: 100, z: 0)
-        Poses.notePose(inner, true)
-        XCTAssertEqual(hit(70, 110), "inner")
-        XCTAssertNil(hit(70, 60))
-        XCTAssertEqual(hit(70, 10), "box")
-    }
-
-    func testAHeaderThatStaysAtTheTopTakesTheClickAndNotTheRowBehindIt() throws {
-        let page = try Page("""
-        state taps = []
-        ScrollView {
-            List(spacing: 0) {
-                for i in range(12) key i { Rect().frame(width: 200, height: 40).sticky(i % 6 == 0).onTap { taps = taps + [i] }.id("r\\(i)") }
-            }
-        }.frame(width: 200, height: 200).id("list")
-        """, visibleRowsOnly: true)
-        func hit(_ y: CGFloat) -> String? { page.document.hit(CGPoint(x: 10, y: y)) { $0.style.onTap != nil }?.element.style.id }
-        XCTAssertEqual([10, 50, 110].map(hit), ["r0", "r1", "r2"])
-        let list = try XCTUnwrap(page.document.element(id: "list"))
-        for (offset, expected) in [(90, ["r0", "r3", "r5"]), (210, ["r0", "r6", "r8"]), (250, ["r6", "r7", "r9"]), (0, ["r0", "r1", "r2"])] as [(CGFloat, [String])] {
-            list.scrollOffset.y = offset
-            page.layout()
-            XCTAssertEqual([5, 50, 110].map(hit), expected, "\(offset)")
-        }
-        list.scrollOffset.y = 90
-        page.layout()
-        XCTAssertTrue(page.document.click(at: CGPoint(x: 10, y: 20)))
-        XCTAssertTrue(page.document.click(at: CGPoint(x: 10, y: 45)))
-        XCTAssertEqual(page.value("taps"), .list([.int(0), .int(3)]))
     }
 
     func testABusyElementTakesTheClickWithoutActing() throws {
@@ -209,20 +133,5 @@ final class HostedDocumentTests: XCTestCase {
             XCTAssertEqual(document.pageOffset.flatMap { LoomScrollPath(view)?.change(at: $0)?.opacity } ?? 1, opacity)
             XCTAssertEqual(document.pageOffset.flatMap { LoomScrollPath(child)?.change(at: $0)?.opacity } ?? 0.5, 0.5)
         }
-    }
-
-    func testAPathScalesBeforeTheOwnPoseOfTheViewAndMovesAfterIt() throws {
-        let page = try Page("""
-        ZStack(alignment: .topLeading) {
-            ZStack(alignment: .topLeading) { Rect().frame(width: 10, height: 10).id("child") }.frame(width: 40, height: 40)
-                .scrollPath(offset: 0, at: [0, 100], x: [0, 30], scale: [1, 0.5]).id("view")
-        }.frame(width: 200, height: 200)
-        """)
-        let view = try XCTUnwrap(page.document.element(id: "view")), child = try XCTUnwrap(page.document.element(id: "child"))
-        Poses.poses["view"] = LoomTransform3D(affine: CGAffineTransform(scaleX: -1, y: 1))
-        Poses.notePose(view, true)
-        var document = page.document
-        document.pageOffset = 100
-        XCTAssertEqual(document.posedFrame(of: child), CGRect(x: 65, y: 0, width: 5, height: 5))
     }
 }

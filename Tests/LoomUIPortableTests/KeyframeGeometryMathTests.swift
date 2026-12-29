@@ -23,30 +23,6 @@ final class KeyframeGeometryMathTests: XCTestCase {
         XCTAssertNil(LoomKeyframeGeometryMath.maskRects(k))
     }
 
-    func testPolygonClipIdentityAndSingularMatrix() {
-        let bounds = CGRect(x: 0, y: 0, width: 100, height: 50)
-        let clipRect = CGRect(x: 10, y: 5, width: 40, height: 20)
-        let pts = LoomKeyframeGeometryMath.polygon(clipRect, bounds: bounds, anchor: CGPoint(x: 50, y: 25), matrix: .identity)
-        XCTAssertEqual(pts.count, 4)
-        XCTAssertEqual(pts.map(\.x).min() ?? -1, 10, accuracy: 0.001)
-        XCTAssertEqual(pts.map(\.x).max() ?? -1, 50, accuracy: 0.001)
-        XCTAssertEqual(pts.map(\.y).min() ?? -1, 5, accuracy: 0.001)
-        XCTAssertEqual(pts.map(\.y).max() ?? -1, 25, accuracy: 0.001)
-
-        var singular = LoomPlanarMatrix.identity
-        singular.m11 = 0
-        XCTAssertTrue(LoomKeyframeGeometryMath.polygon(clipRect, bounds: bounds, anchor: CGPoint(x: 50, y: 25), matrix: singular).isEmpty)
-    }
-
-    func testPaddedVerticesShiftsAndPadsToLimit() {
-        let empty = LoomKeyframeGeometryMath.paddedVertices([], origin: CGPoint(x: 10, y: 20))
-        XCTAssertEqual(empty.count, LoomKeyframeGeometryMath.maxVertices)
-        XCTAssertEqual(empty.first, .zero)
-
-        let shifted = LoomKeyframeGeometryMath.paddedVertices([CGPoint(x: 15, y: 25), CGPoint(x: 30, y: 40)], origin: CGPoint(x: 10, y: 20), limit: 4)
-        XCTAssertEqual(shifted, [CGPoint(x: 5, y: 5), CGPoint(x: 20, y: 20), CGPoint(x: 20, y: 20), CGPoint(x: 20, y: 20)])
-    }
-
     func testConjugatedMatrixScalesAndConjugatesAroundPivot() {
         let identity = LoomKeyframeGeometryMath.conjugated(.identity, pivot: CGPoint(x: 10, y: 20), scaleX: 2, scaleY: 4)
         XCTAssertEqual(identity.m11, 1, accuracy: 1e-9)
@@ -84,50 +60,5 @@ final class KeyframeGeometryMathTests: XCTestCase {
         XCTAssertEqual(result.m41, -17.2, accuracy: 1e-9)
         XCTAssertEqual(result.m42, -39.275, accuracy: 1e-9)
         XCTAssertEqual(result.m44, 1.255, accuracy: 1e-9)
-    }
-
-    func testBatchMaskFramesMatchSingleFrameCalls() {
-        let bounds = CGRect(x: 4, y: 8, width: 100, height: 60)
-        let anchor = CGPoint(x: 54, y: 38)
-        let tilted = LoomPlanarMatrix(
-            m11: 0.8, m12: 0.1, m14: 0.001,
-            m21: -0.2, m22: 0.7, m24: -0.0014,
-            m41: 12, m42: -6, m44: 1
-        )
-        let singular = LoomPlanarMatrix(
-            m11: 0, m12: 0, m14: 0,
-            m21: 0, m22: 1, m24: 0,
-            m41: 0, m42: 0, m44: 1
-        )
-        let rects = [
-            CGRect(x: 10, y: 12, width: 40, height: 24),
-            CGRect(x: -1000, y: 30, width: 2000, height: 1000),
-            CGRect(x: 500, y: 500, width: 20, height: 20)
-        ]
-        let matrices = [LoomPlanarMatrix.identity, tilted, singular]
-        var rings: [[CGPoint]] = []
-        LoomKeyframeGeometryMath.forEachMaskFrame(rects, bounds: bounds, anchor: anchor, matrices: matrices, origin: bounds.origin) { ring in
-            rings.append(ring)
-        }
-        XCTAssertEqual(rings.count, rects.count)
-        for index in rects.indices {
-            let expected = LoomKeyframeGeometryMath.paddedVertices(
-                LoomKeyframeGeometryMath.polygon(rects[index], bounds: bounds, anchor: anchor, matrix: matrices[index]),
-                origin: bounds.origin
-            )
-            XCTAssertEqual(rings[index], expected)
-        }
-        var shared: [[CGPoint]] = []
-        LoomKeyframeGeometryMath.forEachMaskFrame(rects, bounds: bounds, anchor: anchor, matrices: [tilted], origin: bounds.origin) { ring in
-            shared.append(ring)
-        }
-        XCTAssertEqual(shared.count, rects.count)
-        for index in rects.indices {
-            let expected = LoomKeyframeGeometryMath.paddedVertices(
-                LoomKeyframeGeometryMath.polygon(rects[index], bounds: bounds, anchor: anchor, matrix: tilted),
-                origin: bounds.origin
-            )
-            XCTAssertEqual(shared[index], expected)
-        }
     }
 }

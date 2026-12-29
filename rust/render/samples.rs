@@ -259,15 +259,6 @@ pub fn loom_samples_discard(cache: &mut Opaque<Samples>, id: u32) {
 }
 
 #[ffi_export]
-pub fn loom_samples_nearest_count(cache: &Opaque<Samples>, id: u32) -> usize {
-    if id == 0 {
-        cache.entries.values().map(|entry| entry.nearest.len()).sum()
-    } else {
-        cache.entries.get(&id).map_or(0, |entry| entry.nearest.len())
-    }
-}
-
-#[ffi_export]
 pub fn loom_samples_get(cache: &mut Opaque<Samples>, id: u32, nearest: bool, w: f64, h: f64, ticket: u64) -> u32 {
     let sampling = if nearest { Sampling::Nearest } else { Sampling::Trilinear };
     if ticket == 0 {

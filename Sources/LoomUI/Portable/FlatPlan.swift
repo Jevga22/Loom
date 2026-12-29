@@ -33,34 +33,16 @@ package enum FlatOp<Theme: FlatTheme> {
 
     var rect: CGRect {
         switch self {
-        case let .fill(r, _, _, _), let .drawnFill(r, _, _), let .stroke(r, _, _, _), let .text(r, _, _, _, _), let .image(r, _, _, _, _, _), let .vector(r, _, _, _, _): return r
-        case let .translucent(r, _, _): return r
-        }
-    }
-
-    func offsetBy(dx: CGFloat, dy: CGFloat) -> FlatOp {
-        switch self {
-        case let .fill(r, c, radius, ellipse): return .fill(r.offsetBy(dx: dx, dy: dy), c, radius, ellipse: ellipse)
-        case let .drawnFill(r, c, corners): return .drawnFill(r.offsetBy(dx: dx, dy: dy), c, corners)
-        case let .stroke(r, c, w, radius): return .stroke(r.offsetBy(dx: dx, dy: dy), c, w, radius)
-        case let .text(r, box, c, inset, align): return .text(r.offsetBy(dx: dx, dy: dy), box, c, inset, align)
-        case let .image(r, img, mode, imgScale, alpha, radius): return .image(r.offsetBy(dx: dx, dy: dy), img, mode, scale: imgScale, opacity: alpha, radius: radius)
-        case let .vector(r, v, prepared, current, tint): return .vector(r.offsetBy(dx: dx, dy: dy), v, prepared, current, tint)
-        case let .translucent(r, alpha, ops):
-            return .translucent(r.offsetBy(dx: dx, dy: dy), alpha, ops.map { $0.offsetBy(dx: dx, dy: dy) })
+        case let .fill(r, _, _, _), let .drawnFill(r, _, _), let .stroke(r, _, _, _), let .text(r, _, _, _, _), let .image(r, _, _, _, _, _), let .vector(r, _, _, _, _), let .translucent(r, _, _): return r
         }
     }
 
     static func usedWidth(_ ops: [FlatOp], size: CGSize) -> CGFloat {
-        var maxX: CGFloat = 0
-        for op in ops {
+        let maxX = ops.reduce(CGFloat.zero) { edge, op in
             switch op {
-            case let .text(r, box, _, inset, align):
-                maxX = max(maxX, align == .start ? r.minX + inset.leading + box.size.width + 2 : r.maxX)
-            case let .translucent(_, _, content):
-                maxX = max(maxX, usedWidth(content, size: size))
-            default:
-                maxX = max(maxX, op.rect.maxX)
+            case let .text(r, box, _, inset, .start): return max(edge, r.minX + inset.leading + box.size.width + 2)
+            case let .translucent(_, _, content): return max(edge, usedWidth(content, size: size))
+            default: return max(edge, op.rect.maxX)
             }
         }
         return min(size.width, ceil(maxX))
@@ -76,73 +58,32 @@ package struct FlatDrawing<Theme: FlatTheme> {
 
     package init() {}
 
-    init(_ e: Element, theme: Theme, grid: LoomInterfaceScale, shaper: Theme.Shaper?, isLifted: (Element) -> Bool, skipRootBackground: Bool = false) {
-        visit(e, origin: CGPoint(x: -e.frame.minX, y: -e.frame.minY), theme: theme, grid: grid, shaper: shaper, isLifted: isLifted, root: true, skipBackground: skipRootBackground)
-    }
-
-    func overlay(_ index: Int, scale: CGFloat) -> (box: CGRect, ops: [Op])? {
-        let ops = overlays[index]
-        guard let first = ops.first else { return nil }
-        var u = first.rect
-        for op in ops.dropFirst() { u = u.union(op.rect) }
-        let aligned = LoomGPUIFlatScenePlan.alignedDrawBounds(minX: u.minX, minY: u.minY, maxX: u.maxX, maxY: u.maxY, scale: scale)
-        let box = CGRect(x: aligned.left, y: aligned.top, width: aligned.width, height: aligned.height)
-        return (box, ops.map { $0.offsetBy(dx: -box.minX, dy: -box.minY) })
-    }
-
     mutating func lift(_ r: CGRect) {
         levels.lift(r)
     }
 
     mutating func append(_ op: Op) {
         let level = levels.level(of: op.rect)
-        if level == 0 {
-            ops.append(op)
-            return
-        }
+        guard level > 0 else { return ops.append(op) }
         while overlays.count < level { overlays.append([]) }
         overlays[level - 1].append(op)
     }
 
-    private mutating func visit(_ e: Element, origin: CGPoint, theme: Theme, grid: LoomInterfaceScale, shaper: Theme.Shaper?, isLifted: (Element) -> Bool, root: Bool = false, skipBackground: Bool = false) {
-        let s = e.style
-        if s.hidden { return }
-        if isLifted(e) {
-            lift(e.frame.offsetBy(dx: origin.x, dy: origin.y))
-            return
-        }
-        if e.kind.isTransparent {
-            for c in e.children { visit(c, origin: origin, theme: theme, grid: grid, shaper: shaper, isLifted: isLifted) }
-            return
-        }
-        let frame = e.frame.offsetBy(dx: origin.x, dy: origin.y)
-        let r = e.kind == .image ? frame.inset(by: s.padding) : frame
-        let alpha = root ? 1 : s.opacity
-        if alpha < 1, e.children.isEmpty, e.kind == .svg || e.kind == .text || s.borderWidth > 0 {
-            var content = FlatDrawing()
-            content.paint(e, s, in: r, alpha: 1, roundsImage: r != frame, theme: theme, grid: grid, shaper: shaper, skipBackground: skipBackground)
-            if !content.ops.isEmpty { append(.translucent(r, alpha, content.ops)) }
-            return
-        }
-        paint(e, s, in: r, alpha: alpha, roundsImage: !root || r != frame, theme: theme, grid: grid, shaper: shaper, skipBackground: skipBackground)
-        let childOrigin = CGPoint(x: r.minX, y: r.minY)
-        for c in e.children { visit(c, origin: childOrigin, theme: theme, grid: grid, shaper: shaper, isLifted: isLifted) }
-    }
-
-    package mutating func paint(_ e: Element, _ s: ElementStyle, in r: CGRect, alpha: CGFloat, roundsImage: Bool, theme: Theme, grid: LoomInterfaceScale, shaper: Theme.Shaper?, skipBackground: Bool = false, surface: (color: LoomColor, radius: CGFloat)? = nil) {
+    package mutating func paint(_ e: Element, _ s: ElementStyle, in r: CGRect, alpha: CGFloat, roundsImage: Bool, theme: Theme, grid: LoomInterfaceScale, shaper: Theme.Shaper?, surface: (color: LoomColor, radius: CGFloat)? = nil) {
         if e.kind == .searchField, s.stripWheel { return }
         func color(_ c: LoomColor) -> LoomColor { alpha < 1 ? Theme.faded(c, by: alpha) : c }
         switch e.kind {
-        case .circle:
-            if !skipBackground, let c = theme.colorOrNil(s.background ?? s.foreground) { append(.fill(r, color(c), min(r.width, r.height) / 2, ellipse: r.width == r.height)) }
-        case .rect:
-            if !skipBackground, let c = theme.colorOrNil(s.background ?? s.foreground) { append(.fill(r, color(c), s.cornerRadius, ellipse: false)) }
+        case .circle, .rect:
+            if let c = theme.colorOrNil(s.background ?? s.foreground) {
+                let circle = e.kind == .circle
+                append(.fill(r, color(c), circle ? min(r.width, r.height) / 2 : s.cornerRadius, ellipse: circle && r.width == r.height))
+            }
         case .divider:
             let slot = r.inset(by: s.padding)
             let ink = grid.divider(slot, slot: slot.size, vertical: e.isInRow)
             append(.fill(ink, color(theme.color(s.foreground ?? s.background, default: "separator")), 0, ellipse: false))
         default:
-            if !skipBackground, let c = surface?.color ?? theme.colorOrNil(s.background) {
+            if let c = surface?.color ?? theme.colorOrNil(s.background) {
                 if let corners = Theme.drawnCorners(s) {
                     append(.drawnFill(r, color(c), corners))
                 } else {

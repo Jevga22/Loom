@@ -147,6 +147,10 @@ pub fn quote(text: &str) -> String {
 
 pub(crate) use reference::HostVocabulary;
 
+fn is_section_id(name: &str) -> bool {
+    name.contains(['/', '.', '#'])
+}
+
 pub fn lookup(query: &str, desktop: bool) -> Option<Cow<'static, str>> {
     lookup_with_components(query, desktop, "", String::new)
 }
@@ -192,8 +196,7 @@ pub(crate) fn lookup_with_host(
             .map(Cow::Owned)
         }
         [id] | [id, _]
-            if (id.contains('/') || id.contains('.'))
-                && (words.len() == 1 || words[1].parse::<i64>().is_ok()) =>
+            if is_section_id(id) && (words.len() == 1 || words[1].parse::<i64>().is_ok()) =>
         {
             let part = words
                 .get(1)
@@ -224,9 +227,11 @@ pub(crate) fn lookup_with_host(
             page(topic)?,
             number.parse::<i64>().ok()?.max(1) as usize,
         )),
-        [topic, rest @ ..] if !rest.is_empty() => {
-            sections::section(page(topic)?, &rest.join(" ")).map(Cow::Owned)
+        [topic, rest @ ..] => match page(topic) {
+            Some(text) => sections::section(text, &rest.join(" ")),
+            None => catalog::symbol(query),
         }
+        .map(Cow::Owned),
         _ => None,
     }
 }
@@ -236,11 +241,33 @@ pub mod reference;
 mod sections;
 
 mod command;
-pub(crate) use command::run;
+pub(crate) use command::{custom, document, host_pages, run};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handlers_and_signatures_with_spaces_resolve_as_symbols() {
+        for name in [
+            "on key",
+            "on fieldKey",
+            "on paste",
+            "on swipe",
+            "on liveScroll",
+            "on windowInput",
+        ] {
+            assert!(
+                lookup(name, false).is_some_and(|text| text.contains(&format!("`{name}("))),
+                "{name}"
+            );
+        }
+        let toggle = lookup("Toggle", false).unwrap();
+        assert_eq!(lookup("Toggle(isOn: $flag)", false).unwrap(), toggle);
+        let section = lookup("input on key", false).unwrap();
+        assert!(section.starts_with("### on key"));
+        assert!(lookup("state themeKey", false).is_none());
+    }
 
     #[test]
     fn reference_default_host_vocabulary_matches_builtins() {

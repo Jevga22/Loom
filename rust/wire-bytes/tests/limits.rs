@@ -280,3 +280,22 @@ fn deflate_copies_from_at_most_32768_bytes_back() {
         assert!(run(32_768, after) && !run(32_767, after), "{after}");
     }
 }
+
+#[test]
+fn adler32_of_long_input_follows_the_rule_for_single_bytes() {
+    let plain = |bytes: &[u8]| {
+        let (low, high) = bytes.iter().fold((1, 0), |(low, high), &byte| {
+            let low = (low + u32::from(byte)) % 65521;
+            (low, (high + low) % 65521)
+        });
+        high << 16 | low
+    };
+    for count in [0u64, 1, 5551, 5552, 5553, 11104, 11105, 200_000] {
+        let full = vec![255; count as usize];
+        assert_eq!(adler32(&full), plain(&full), "{count}");
+        let mixed: Vec<u8> = (0..count)
+            .map(|i| ((i * 2_654_435_761) >> 13) as u8)
+            .collect();
+        assert_eq!(adler32(&mixed), plain(&mixed), "{count}");
+    }
+}

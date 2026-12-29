@@ -704,6 +704,58 @@ fn a_raised_switch_is_drawn_by_the_lens_program_and_its_knob_fades() {
 }
 
 #[test]
+fn a_tab_marker_and_a_raised_switch_keep_their_glass_past_the_width_of_their_page() {
+    use super::super::super as host;
+    use loom_render::drawing::{Command as SceneCommand, Scene, Shell, Step, SwitchLook, TabLook, ThumbGlass};
+    use loom_render::list::Trust;
+    use loom_render::runtime::{Page, PageSurface, Size};
+    let hex = include_str!("../runtime/tests/fixtures/tab-group.txt").trim();
+    let data: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let mut measure = DesktopMeasurer::new(1.);
+    let surface = PageSurface { viewport: Size { width: 200., height: 100. }, now: 0., ..PageSurface::default() };
+    let page = Page::open_bytes(&data, Trust::App, &[], &[], surface, &mut measure).unwrap();
+    let snapshot = page.snapshot().unwrap();
+    let frame = Frame { x: 24., y: 14., width: 98., height: 40. };
+    let bar = Frame { x: 20., y: 10., width: 160., height: 48. };
+    let look = TabLook {
+        command: 0, frame, bar, size: [98., 40.], optics: 0., lift: 0., opacity: 1.,
+        dark: false, whole: false, row: bar, on_glass: true, picked: false,
+    };
+    for is_switch in [false, true] {
+        let mut scene = Scene::default();
+        let shell = Shell { frame, radii: [20.; 4], smooth: true };
+        let command = |step| SceneCommand { element: 0, instance: 0, step };
+        if is_switch {
+            scene.commands.push(command(Step::Shadow { shell, offset: [0., 0.5], radius: 0.5, color: [0., 0., 0., 0.12] }));
+        }
+        scene.commands.push(command(Step::Fill { shell, color: [0., 0., 0., 0.08] }));
+        if is_switch {
+            scene.raised_switches.push(SwitchLook { command: 0, glass: ThumbGlass { frame, lift: 1., opacity: 0. } });
+        } else {
+            scene.tabs.push(look);
+        }
+        let mut right = |x: f64| {
+            let mut local = Stage::default();
+            host::swap(&mut local);
+            host::begin(rect(0., 0., 700., 100.), 1.);
+            let mut batch = Batch::new(DisplayList::default(), true);
+            let frame = RuntimeFrame { display: snapshot.display, resources: &Fixture::default() };
+            let place = Affine { tx: x, ..Affine::IDENTITY };
+            scene_batch::page(&mut batch, frame, &scene, place, 1.).unwrap();
+            let built = host::end();
+            host::swap(&mut local);
+            built.items().iter().find_map(|item| match &item.shape {
+                Shape::Glass(glass) => Some((glass.effect.bounds.origin.x + glass.effect.bounds.size.width).as_f32()),
+                _ => None,
+            })
+        };
+        let near = right(100.).unwrap();
+        assert!(near > 200., "{near}");
+        assert_eq!(right(400.), Some(near + 300.), "{is_switch}");
+    }
+}
+
+#[test]
 fn flat_glass_respects_the_view_corners_and_force_blur_tint() {
     use loom_render::{glass::Panel, runtime::Theme};
     let _guard = media::tests::exclusive();

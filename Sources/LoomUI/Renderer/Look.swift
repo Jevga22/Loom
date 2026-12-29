@@ -45,7 +45,6 @@ public final class Look {
     let cuts: Bool
     let groups: Bool
     let draws: Bool
-    let isGame: Bool
     let clips: Bool
     let guarded: Bool
     let holdsBody: Bool
@@ -65,7 +64,6 @@ public final class Look {
     let isFrameOnly: Bool
     let hasStateColor: Bool
     let hasMatrix: Bool
-    let repeats: Bool
     let turnsExactly: Bool
     private let posed: Bool
     private let rounded: Bool
@@ -110,8 +108,7 @@ public final class Look {
         cuts = Blend.cuts(blending) && !s.hidden && !s.maskContent
         skipped = s.hidden || s.maskContent || cuts || e.layoutParent?.style.displacesBackdrop == true
         groups = s.glassGroup >= 0
-        isGame = !s.game.isNull
-        draws = isGame || Self.draws(e.kind)
+        draws = Self.draws(e.kind)
         let backdrop = s.backdrop, clipsChildren = (s.clip || e.kind == .infiniteProgress) && !GlassLook.isGlass(backdrop) && !GlassLook.isBaked(backdrop)
         clips = (clipsChildren || scrolls) && s.shadow == 0 && s.pathData.isEmpty
         bounded = s.clip || scrolls
@@ -136,7 +133,6 @@ public final class Look {
         rounded = s.cornerRadius != 0 || !s.corners.isNull
         let isSimple = path == nil && s.gradient.fields?["space"] == nil && blur == 0 && blend == nil && !guarded && !hasParticleOverlay && !isShaded && !groups && !cuts && !scrolls && s.rotation3D.isNull && !hasMatrix
             && s.ripple == nil && s.checkmark.isEmpty && s.scrub == nil && !s.contentMode.hasPrefix("viewport") && s.secretText.isEmpty
-        repeats = isSimple && scrollPath == nil && s.replicate.isNull && s.mask.asString != "content" && (backdrop.isNull || GlassLook.isBaked(backdrop))
         turnsExactly = isSimple && !hasMask && backdrop.isNull && shadow == nil && !holdsBody && (s.pathData.isEmpty ? isFrameOnly : !draws && !e.hasChildren && !clips)
     }
 

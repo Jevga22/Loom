@@ -37,6 +37,19 @@ impl Confetti {
         }
     }
 
+    pub(super) fn clear(&mut self) {
+        self.pending.clear();
+        self.particles = Particles::default();
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.particles.items().len()
+    }
+
+    pub(super) fn cap(&mut self, limit: usize) {
+        self.limit = self.limit.min(limit);
+    }
+
     pub(super) fn active(&self) -> bool {
         !self.particles.items().is_empty() || !self.pending.is_empty()
     }
@@ -109,6 +122,11 @@ impl Simulations {
         theme: &Theme,
         pen: &mut Pen<'_>,
     ) {
+        let room = self.surface.as_ref().map(|s| {
+            let used = self.worlds.iter().filter(|(key, _)| **key != id)
+                .map(|(_, sim)| sim.confetti.particles.items().len()).sum();
+            s.limits.particles.saturating_sub(used)
+        });
         let Some(sim) = self.worlds.get_mut(&id) else {
             return;
         };
@@ -124,7 +142,7 @@ impl Simulations {
                 .collect::<Vec<_>>();
             fx.particles.spawn(
                 e.count,
-                fx.limit,
+                room.map_or(fx.limit, |limit| limit.min(fx.limit)),
                 &palette(&colors),
                 &mut || particle_random(&mut fx.seed),
                 |_, r| match e.at {

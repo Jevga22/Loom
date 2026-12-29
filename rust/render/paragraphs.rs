@@ -466,29 +466,6 @@ pub fn loom_paragraphs_read(
     true
 }
 
-#[cfg(feature = "capture")]
-#[ffi_export]
-pub fn loom_paragraphs_contains(cache: &Opaque<HostParagraphs>, source: char_p::Ref<'_>, previous: bool) -> bool {
-    let generation = if previous { &cache.paragraphs.kept } else { &cache.paragraphs.known };
-    let matches = |entry: &Entry| entry.source.as_ref() == source.to_str();
-    generation.entries.values().any(|bucket| match bucket {
-        Bucket::One(entry) => matches(entry),
-        Bucket::Many(entries) => entries.iter().any(matches),
-    })
-}
-
-#[cfg(feature = "capture")]
-#[ffi_export]
-pub fn loom_paragraphs_capacity() -> usize {
-    CAPACITY
-}
-
-#[cfg(feature = "capture")]
-#[ffi_export]
-pub fn loom_paragraphs_count(cache: &Opaque<HostParagraphs>) -> usize {
-    cache.paragraphs.known.count
-}
-
 #[cfg(all(test, feature = "capture"))]
 #[path = "paragraph_tests.rs"]
 mod tests;

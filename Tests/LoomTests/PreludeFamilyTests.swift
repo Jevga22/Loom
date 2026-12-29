@@ -13,6 +13,21 @@ final class PreludeFamilyTests: XCTestCase {
         LoomPreludeBundle(core: core, families: [.init(name: "chat", text: chat), .init(name: "stars", text: stars)])
     }
 
+    func testLargePreludeChangesPropagateThroughCyclesAndIgnoreEquivalentSpelling() throws {
+        let first = String(repeating: " ", count: 1 << 20) + "\nlet title = \"café\"\n"
+        let base = first + "func a() { b() }\nfunc b() { a(); c() }\nfunc c() { title }\n//@family 🐈\ncomponent Card() { Text(a()) }"
+        let result = LoomSkinComposer.compose(prelude: base, protectedPrelude: core, contracts: [:], definition: { _ in nil },
+                                               layers: [], legacy: { _, text in text })
+        XCTAssertNil(result.refusal)
+        XCTAssertEqual(result.prelude, base)
+        XCTAssertEqual(try XCTUnwrap(LoomPreludeBundle(base)).families.first?.name, "🐈")
+        let after = base.replacingOccurrences(of: "é", with: "e\u{301}").replacingOccurrences(of: "func c() { title }", with: "  ")
+        let changes = LoomPreludeChanges(base: base, prelude: after)
+        XCTAssertEqual(changes.changed, ["c"])
+        XCTAssertTrue(changes.affects("Card()"))
+        XCTAssertFalse(changes.affects("title"))
+    }
+
     func testTheBundleTextRoundTripsAndStaysOneLoomFile() throws {
         let made = bundle()
         XCTAssertEqual(LoomPreludeBundle(made.text), made)
@@ -35,61 +50,30 @@ final class PreludeFamilyTests: XCTestCase {
         XCTAssertEqual(LoomPreludeNames.words(in: String(repeating: "one ", count: 500)), ["one"])
     }
 
-    func testAFilterKeepsEveryWordItKnows() {
-        let known = (0..<700).map { "Known\($0)" } + ["a", "_", "k\u{f6}ln"]
-        let text = (0..<9000).map { "Known\($0 * 31 % 900)(\($0), other\($0 % 4001): _ a)" }.joined(separator: " ")
-        for source in [text, "", "a", "k\u{f6}ln", "Known1Known2 Known1"] {
-            let words = LoomWordScan(source).words().map(\.text)
-            let kept = LoomWordScan(source).words(in: LoomWordFilter(known)).map(\.text)
-            XCTAssertEqual(kept.filter(known.contains), words.filter(known.contains))
-            XCTAssertEqual(words.filter(Set(kept).contains), kept)
-        }
-        XCTAssertLessThan(Set(LoomWordScan(text).words(in: LoomWordFilter(known)).map(\.text)).count, 1400)
-        XCTAssertTrue(LoomWordScan(text).words(in: LoomWordFilter([])).isEmpty)
-    }
-
-    func testOnlyTheFamiliesADocumentNamesAreParsed() throws {
-        let broken = bundle(stars: "component StarBadge(count) { Text(")
-        XCTAssertNoThrow(try LoomCompiler.compile("Card(title: \"x\")", prelude: broken.text))
-        XCTAssertNoThrow(try LoomCompiler.compile("ChatBubble(text: \"x\")", prelude: broken.text))
-        XCTAssertThrowsError(try LoomCompiler.compile("StarBadge(count: 1)", prelude: broken.text))
-    }
-
-    func testAFamilyComponentReachesAnotherFamilyAndTheCore() throws {
-        let made = bundle(chat: "component ChatBubble(text) { HStack { Card(title: text); StarBadge(count: 2) } }")
-        let prepared = try LoomCompiler.PreparedPrelude(made.text)
-        XCTAssertEqual(prepared.families(referencing: ["ChatBubble(text: \"x\")"]).map(\.name), ["chat", "stars"])
-        XCTAssertEqual(prepared.families(referencing: ["Card(title: \"x\")"]).map(\.name), [])
-        XCTAssertEqual(prepared.families(referencing: ["Text(\"\\(starInk)\")"]).map(\.name), ["stars"])
-        let document = try LoomCompiler.compile("ChatBubble(text: \"x\")", prelude: prepared)
-        let monolithic = try LoomCompiler.compile("ChatBubble(text: \"x\")", prelude: made.text.replacingOccurrences(of: LoomPreludeBundle.marker, with: "// "))
-        XCTAssertEqual(document.encoded(), monolithic.encoded())
-    }
-
-    func testAModuleThatCallsAFamilyComponentLoadsTheFamily() throws {
-        let modules: LoomModuleResolver = { path, _ in
-            LoomModuleSource(id: path, text: "component Row(n) { StarBadge(count: n) }")
-        }
-        let document = try LoomCompiler.compile("import rows from \"./rows.loom\"\nrows.Row(n: 4)", prelude: bundle().text, modules: modules)
-        XCTAssertEqual(LoomTestPage(document: document).root.style.text, "4")
+    private func compose(_ base: String, _ definition: String, declaring name: String) -> String {
+        let layer = LoomSkinLayer(id: "custom", official: false, components: [name: definition], versions: [:])
+        let result = LoomSkinComposer.compose(prelude: base, protectedPrelude: base, contracts: [:], definition: { _ in base }, layers: [layer], legacy: { _, text in text })
+        XCTAssertNil(result.refusal)
+        XCTAssertTrue(result.failures.isEmpty)
+        return result.prelude
     }
 
     func testTheComposerReplacesAComponentInsideItsFamily() throws {
-        let composed = LoomPreludeComposition(bundle().text).appending("component StarBadge(count) { Text(\"★\") }", declaring: "StarBadge")
-        let result = try XCTUnwrap(LoomPreludeBundle(composed.text))
+        let composed = compose(bundle().text, "component StarBadge(count) { Text(\"★\") }", declaring: "StarBadge")
+        let result = try XCTUnwrap(LoomPreludeBundle(composed))
         XCTAssertEqual(result.core, core)
         XCTAssertEqual(result.families[0], bundle().families[0])
         XCTAssertTrue(result.families[1].text.hasSuffix("component StarBadge(count) { Text(\"★\") }\n"))
-        let document = try LoomCompiler.compile("StarBadge(count: 1)", prelude: composed.text)
+        let document = try LoomCompiler.compile("StarBadge(count: 1)", prelude: composed)
         XCTAssertEqual(LoomTestPage(document: document).root.style.text, "★")
-        let plain = LoomPreludeComposition(core).appending("component Card(title) { Text(\"y\") }", declaring: "Card")
-        XCTAssertEqual(plain.text, core + "\ncomponent Card(title) { Text(\"y\") }\n")
+        let plain = compose(core, "component Card(title) { Text(\"y\") }", declaring: "Card")
+        XCTAssertEqual(plain, core + "\ncomponent Card(title) { Text(\"y\") }\n")
     }
 
     func testChangesReachTheComponentsThatCallAChangedOne() {
         let base = bundle(chat: "component ChatBubble(text) { HStack { Card(title: text); StarBadge(count: 2) } }")
-        let skinned = LoomPreludeComposition(base.text).appending("component StarBadge(count) { Text(\"★\") }", declaring: "StarBadge")
-        let changes = LoomPreludeChanges(base: base.text, prelude: skinned.text)
+        let skinned = compose(base.text, "component StarBadge(count) { Text(\"★\") }", declaring: "StarBadge")
+        let changes = LoomPreludeChanges(base: base.text, prelude: skinned)
         XCTAssertEqual(changes.changed, ["StarBadge"])
         XCTAssertTrue(changes.affects("ChatBubble(text: \"x\")"))
         XCTAssertTrue(changes.affects("StarBadge(count: 1)"))
@@ -173,7 +157,7 @@ final class PreludeFamilyTests: XCTestCase {
     func testAppendingToAFamilyPreludeMatchesTheComposedText() throws {
         let override = "component StarBadge(count) { HStack { Text(\"★\"); ChatBubble(text: \"in\") } }"
         let appended = try LoomCompiler.PreparedPrelude(bundle().text).appending(override)
-        let composed = LoomPreludeComposition(bundle().text).appending(override, declaring: "StarBadge").text
+        let composed = compose(bundle().text, override, declaring: "StarBadge")
         let incremental = try LoomCompiler.compile("StarBadge(count: 1)", prelude: appended)
         let reparsed = try LoomCompiler.compile("StarBadge(count: 1)", prelude: composed)
         XCTAssertEqual(incremental.encoded(), reparsed.encoded())

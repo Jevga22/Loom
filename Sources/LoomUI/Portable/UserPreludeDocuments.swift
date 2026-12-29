@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -40,48 +41,45 @@ extension LoomUserPrelude {
         var maxCount = 16
         var maxCost = 3 << 20
         var epoch = 0
-        private(set) var cost = 0
-        private var documents: [String: Resolved] = [:]
-        private var order: [String] = []
+        private var documents: [(id: String, memo: Resolved)] = []
         private var prewarming: Set<String> = []
         private var settledScans: [String: SettledScan] = [:]
 
         var count: Int { documents.count }
+        var cost: Int { documents.reduce(0) { $0 + $1.memo.cost } }
 
-        subscript(id: String) -> Resolved? { documents[id] }
+        subscript(id: String) -> Resolved? { documents.last { $0.id == id }?.memo }
 
         mutating func find(_ id: String, key: String, use: Use) -> Resolved? {
-            guard let memo = documents[id], memo.key == key else { return nil }
-            if !use.isPrewarm, let index = order.lastIndex(of: id), index != order.count - 1 {
-                order.remove(at: index)
-                order.append(id)
+            guard let index = documents.lastIndex(where: { $0.id == id }), documents[index].memo.key == key else { return nil }
+            let entry = documents[index]
+            if !use.isPrewarm, index != count - 1 {
+                documents.remove(at: index)
+                documents.append(entry)
             }
-            return memo
+            return entry.memo
         }
 
         mutating func keep(_ memo: Resolved, id: String, use: Use) -> Resolved {
-            if let existing = documents[id], existing.key == memo.key { return existing }
-            if case .prewarm(evicting: false) = use, order.count >= maxCount || cost + memo.cost > maxCost { return memo }
-            drop(id)
-            guard memo.cost <= maxCost, maxCount > 0 else { return memo }
-            documents[id] = memo
-            order.append(id)
-            cost += memo.cost
-            while order.count > maxCount || cost > maxCost, let oldest = order.first, oldest != id { drop(oldest) }
+            let old = documents.lastIndex { $0.id == id }
+            if let old, documents[old].memo.key == memo.key { return documents[old].memo }
+            let plan = loom_prelude_retain(documents.map { Int64($0.memo.cost) }, count, old ?? -1,
+                                           Int64(memo.cost), maxCount, Int64(maxCost), use != .prewarm(evicting: false))
+            if plan.replace, let old { documents.remove(at: old) }
+            documents.removeFirst(plan.evictions)
+            epoch &+= plan.evictions + (plan.replace ? 1 : 0)
+            if plan.retain { documents.append((id, memo)) }
             return memo
         }
 
         mutating func drop(_ id: String) {
-            guard let memo = documents.removeValue(forKey: id) else { return }
-            cost -= memo.cost
-            order.removeAll { $0 == id }
+            guard let index = documents.lastIndex(where: { $0.id == id }) else { return }
+            documents.remove(at: index)
             epoch &+= 1
         }
 
         mutating func dropAll() {
-            documents = [:]
-            order = []
-            cost = 0
+            documents = []
             settledScans = [:]
             epoch &+= 1
         }
@@ -94,10 +92,10 @@ extension LoomUserPrelude {
         mutating func startPrewarming(_ children: [String], of id: String, document token: AnyObject, entries: [String: Entry]) -> [String] {
             var picked: [String] = []
             for child in children where child != id && !prewarming.contains(child) && picked.count < Self.prewarmedChildren {
-                guard let entry = entries[child], entry.compiled == .file || entry.compiled.isMemory, documents[child]?.key != entry.key else { continue }
+                guard let entry = entries[child], entry.compiled.hasDocument, self[child]?.key != entry.key else { continue }
                 picked.append(child)
             }
-            guard !picked.isEmpty, order.count + picked.count <= maxCount else {
+            guard !picked.isEmpty, count + picked.count <= maxCount else {
                 settledScans[id] = SettledScan(document: token, epoch: epoch)
                 return []
             }

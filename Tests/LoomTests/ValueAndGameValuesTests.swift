@@ -1,3 +1,4 @@
+import LoomCompiler
 import XCTest
 @testable import LoomCore
 import LoomGame
@@ -34,42 +35,36 @@ final class ValueAndGameValuesTests: XCTestCase {
     }
 
     func testGameValuesTilemapRoundTripSortsTileIdsAndClampsFloats() throws {
-        XCTAssertEqual(LoomGameValues.float(.double(2e8), 7), 1e7)
-        XCTAssertEqual(LoomGameValues.float(.double(-2e8), 7), -1e7)
-        XCTAssertEqual(LoomGameValues.float(.double(.nan), 7), 7)
-        XCTAssertEqual(LoomGameValues.float(.double(.infinity), 7), 7)
-        XCTAssertEqual(LoomGameValues.float(nil, 7), 7)
-        XCTAssertEqual(LoomGameValues.float(.string("4.5"), 7), 4.5)
-
-        let tiles: [UInt32: LoomTileInfo] = [
-            9: LoomTileInfo(collision: .solid, shapes: [], trigger: "exit"),
-            2: LoomTileInfo(collision: .oneWay, shapes: [LoomTilePolygon([SIMD2(0, 0), SIMD2(1, 0), SIMD2(1, 1)])], trigger: nil),
-            5: LoomTileInfo(collision: .none, shapes: [], trigger: "coin")
-        ]
-        let tileset = LoomTileset(firstGid: 1, image: "sheet.png", imageWidth: 64, imageHeight: 64, tileWidth: 16, tileHeight: 16, columns: 4, tileCount: 16, margin: 0, spacing: 0, tiles: tiles)
-        let layer = LoomTileLayer(name: "ground", width: 2, height: 2, gids: [1, 2, 0, 5], visible: true, opacity: 0.75, collides: true, offset: SIMD2(1, 2), parallax: SIMD2(1, 1))
-        let object = LoomMapObject(id: 3, name: "spawn", type: "player", x: 10, y: 20, width: 16, height: 16, properties: ["role": "hero"])
-        let map = LoomTilemap(width: 2, height: 2, tileWidth: 16, tileHeight: 16, tilesets: [tileset], layers: [layer], objects: [object])
-
-        let encoded = LoomGameValues.tilemap(map)
-        guard case let .record(root) = encoded,
-              let encodedTilesets = root["tilesets"]?.asList,
-              case let .record(firstSet)? = encodedTilesets.first,
-              let encodedTiles = firstSet["tiles"]?.asList else {
-            return XCTFail("expected encoded tileset tiles")
-        }
-        XCTAssertEqual(encodedTiles.compactMap { $0.asList?.first?.asInt }, [2, 5, 9])
-
-        let decoded = try XCTUnwrap(LoomGameValues.tilemap(encoded))
-        XCTAssertEqual(decoded.map.width, 2)
-        XCTAssertEqual(decoded.map.height, 2)
-        XCTAssertEqual(decoded.map.tilesets.count, 1)
-        XCTAssertEqual(decoded.map.tilesets[0].tiles.keys.sorted(), [2, 5, 9])
-        XCTAssertEqual(decoded.map.tilesets[0].tiles[9]?.trigger, "exit")
-        XCTAssertEqual(decoded.map.tilesets[0].tiles[2]?.shapes.count, 1)
-        XCTAssertEqual(decoded.map.layers.count, 1)
-        XCTAssertEqual(decoded.map.layers[0].gids, [1, 2, 0, 5])
-        XCTAssertEqual(decoded.map.objects.first?.properties["role"], "hero")
+        let values: [Value?] = [.double(2e8), .double(-2e8), .double(.nan), .double(.infinity), nil, .string("4.5")]
+        XCTAssertEqual(values.map { $0?.clampedFloat(limit: 1e7) ?? 7 }, [1e7, -1e7, 7, 7, 7, 4.5])
+        let source = #"""
+        tilemap m(tiled: """
+        {"width":2,"height":2,"tilewidth":16,"tileheight":16,
+         "layers":[{"type":"tilelayer","name":"ground","data":[1,2,0,5],"opacity":0.75,"offsetx":1,"offsety":2},
+                   {"type":"objectgroup","objects":[{"id":3,"name":"spawn","type":"player","x":10,"y":20,"width":16,"height":16,"properties":[{"name":"role","value":"hero"}]}]}],
+         "tilesets":[{"firstgid":1,"image":"sheet.png","imagewidth":64,"imageheight":64,"tilewidth":16,"tileheight":16,"columns":4,"tilecount":16,
+                      "tiles":[{"id":9,"type":"solid","properties":[{"name":"trigger","value":"exit"}]},
+                               {"id":2,"type":"oneWay","objectgroup":{"objects":[{"polygon":[{"x":0,"y":0},{"x":16,"y":0},{"x":16,"y":16}]}]}},
+                               {"id":5,"properties":[{"name":"trigger","value":"coin"}]}]}]}
+        """)
+        Tilemap("m")
+        """#
+        let prop = try XCTUnwrap(LoomCompiler.compile(source).nodes.flatMap(\.props).first { $0.key == .game })
+        guard case let .constant(.record(game)) = prop.value else { return XCTFail("expected tilemap") }
+        let map = try LoomRecordFields(game["map"])
+        XCTAssertEqual(try map.integer("w"), 2)
+        XCTAssertEqual(try map.integer("h"), 2)
+        let sets = try map.list("tilesets") { try LoomRecordFields($0) }
+        XCTAssertEqual(sets.count, 1)
+        let tiles = try XCTUnwrap(sets.first).list("tiles") { try XCTUnwrap($0.asList) }
+        XCTAssertEqual(tiles.compactMap { $0.first?.asInt }, [2, 5, 9])
+        XCTAssertEqual(tiles.last?[2].asString, "exit")
+        XCTAssertEqual(tiles.first?[3].asList?.count, 1)
+        let layers = try map.list("layers") { try LoomRecordFields($0) }
+        XCTAssertEqual(layers.count, 1)
+        XCTAssertEqual(LoomTilemap.canonicalGids(try XCTUnwrap(layers.first).text("gids"), count: 4), [1, 2, 0, 5])
+        let objects = try map.list("objects") { try LoomRecordFields($0) }
+        XCTAssertEqual(try LoomRecordFields(objects.first?["props"]).text("role"), "hero")
     }
 
     func testCustomCollidersFollowTheTileSizeInsideMapCells() {

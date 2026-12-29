@@ -29,6 +29,23 @@ fn literal_prefix_truncates_lists_and_sorted_records() {
 }
 
 #[test]
+fn literal_prefix_reads_the_editor_window_packets() {
+    let list = b"LPI1\x06\x02\0\0\0\x05\x05\0\0\0alpha\x03\x02\0\0\0\0\0\0\0";
+    let fields = b"LPI1\x07\x02\0\0\0\x01\0\0\0a\x05\x01\0\0\0x\x01\0\0\0b\x03\x02\0\0\0\0\0\0\0";
+    for (packet, limit, expected) in [
+        (list.as_slice(), 12, "[\"alpha\", 2]"),
+        (list.as_slice(), 5, "[\"alp"),
+        (fields.as_slice(), 14, "[\"a\": \"x\", \"b\""),
+        (b"LPI1\x03\x2a\0\0\0\0\0\0\0".as_slice(), 0, ""),
+    ] {
+        assert_eq!(
+            packet_literal(packet, limit).as_deref(),
+            Some(expected.as_bytes())
+        );
+    }
+}
+
+#[test]
 fn hex_parsing_and_formatting_match_editor_rules() {
     assert_eq!(
         parse_hex("#12AB34"),
@@ -75,6 +92,58 @@ fn entry(name: &str, kind: &str, access: Option<Access>) -> BrowserEntry {
         qualified_name: name.into(),
         insert_template: None,
     }
+}
+
+#[test]
+fn browser_rows_tell_headers_from_entries() {
+    let header = |library: Option<&str>, imported| Row::Header {
+        title: "Feed".into(),
+        count: 1,
+        imported,
+        library_name: library.map(Into::into),
+    };
+    assert_eq!(
+        header(Some("Feed"), true).badge(),
+        Some(Badge {
+            text: "imported".into(),
+            tint: Tint::Green,
+        })
+    );
+    assert_eq!(header(Some("Feed"), false).badge(), None);
+    assert_eq!(header(None, true).badge(), None);
+
+    let mut load = entry("load", "pure", None);
+    load.doc.summary = "Loads rows".into();
+    load.qualified_name = "feed.load".into();
+    let row = Row::Entry {
+        entry: load,
+        library_name: Some("Feed".into()),
+        imported: true,
+    };
+    assert_eq!(row.badge(), None);
+    assert_eq!(
+        [header(None, false).is_header(), row.is_header()],
+        [true, false]
+    );
+    assert_eq!(insert_title(None), "Insert");
+    assert_eq!(insert_title(Some("Feed")), "Insert + import Feed");
+}
+
+#[test]
+fn a_filter_without_a_tab_keeps_the_chosen_tab() {
+    let mut browser = LibraryBrowserState::default();
+    assert_eq!(browser.filter_tab(), Some(0));
+    assert!(!browser.clear_search());
+    assert!(browser.select_filter(2));
+    assert_eq!(browser.filter, Filter::Prelude);
+    assert!(!browser.select_filter(-1));
+    assert!(!browser.select_filter(FILTER_TABS.len() as i64));
+    browser.filter = Filter::Timers;
+    assert_eq!(browser.filter_tab(), None);
+    browser.query = "load".into();
+    assert!(browser.clear_search());
+    assert_eq!(browser.filter, Filter::All);
+    assert_eq!(browser.query, "");
 }
 
 fn section(

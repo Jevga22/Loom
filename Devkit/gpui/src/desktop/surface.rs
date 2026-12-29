@@ -96,6 +96,7 @@ pub fn recycle() {
     shader::reset();
     field::reset();
     drops::reset();
+    super::pointer::reset();
     access::reset();
     stage::reset();
     window::forget();

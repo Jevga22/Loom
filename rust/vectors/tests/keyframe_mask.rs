@@ -85,3 +85,28 @@ fn batched_frames_match_single_frame_polygon() {
     assert!(!mask_frames_with(&rects, &bounds, anchor, &[], origin, batch.len(), |_, _| {}));
     assert!(!mask_frames_with(&rects, &bounds, anchor, &matrices, origin, MAX_VERTICES, |_, _| {}));
 }
+
+#[test]
+fn clipped_and_singular_masks_preserve_their_place_in_the_batch() {
+    let bounds = Rect { x: 0., y: 0., width: 100., height: 50. };
+    let rects = [
+        Rect { x: 10., y: 5., width: 40., height: 20. },
+        Rect { x: 200., y: 200., width: 10., height: 10. },
+    ];
+    let anchor = [50., 25.];
+    let origin = [0., 0.];
+    let singular = Planar { m11: 0., ..Planar::IDENTITY };
+    let (poly, count) = Planar::IDENTITY.polygon_points(&rects[0], &bounds, anchor);
+    assert_eq!(count, 4);
+    assert_eq!(singular.polygon_points(&rects[0], &bounds, anchor).1, 0);
+    let first = pad::<MAX_VERTICES>(&poly[..count], origin);
+    let mut batch = [[f64::NAN; 2]; MAX_VERTICES * 2];
+    assert!(!mask_frames_with(&rects, &bounds, anchor, &[Planar::IDENTITY], origin, MAX_VERTICES, |_, _| panic!()));
+    assert!(!mask_frames_with(&rects, &bounds, anchor, &[], origin, batch.len(), |_, _| panic!()));
+    for matrices in [&[Planar::IDENTITY][..], &[Planar::IDENTITY, singular][..]] {
+        batch.fill([f64::NAN; 2]);
+        assert!(mask_frames_with(&rects, &bounds, anchor, matrices, origin, batch.len(), |i, p| batch[i] = p));
+        assert_eq!(batch[..MAX_VERTICES], first);
+        assert_eq!(batch[MAX_VERTICES..], [[0.; 2]; MAX_VERTICES]);
+    }
+}

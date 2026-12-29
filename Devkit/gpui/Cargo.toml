@@ -78,6 +78,8 @@ tiny-skia-path = "0.12"
 
 [dev-dependencies]
 gpui_renderer_cpu = { git = "https://github.com/TelegramMessenger/gpui", rev = "c6f931bb883ef322298628c2870fe50f75e1fe10", features = ["headless-renderer"] }
+loom-compiler = { path = "../../rust/compiler" }
+loom-wire-bytes = { path = "../../rust/wire-bytes" }
 naga = { version = "31.0.1", features = ["wgsl-in"] }
 
 [lib]

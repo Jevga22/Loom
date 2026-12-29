@@ -2,10 +2,11 @@
 
 import argparse
 import filecmp
-import os
 from pathlib import Path
 import shutil
 import tempfile
+
+from catalog_files import link_or_copy
 
 
 def prepare(resources, destination):
@@ -28,7 +29,7 @@ def prepare(resources, destination):
                 else:
                     shutil.copyfile(source, target)
                 if source.parent == resources / "tgs/menu":
-                    os.link(target, menu / source.name)
+                    link_or_copy(target, menu / source.name)
         if not any(root.glob("*.tgs")):
             raise ValueError("no bundled animations")
         root.rename(destination)

@@ -380,3 +380,55 @@ fn time_cancel_awaits_inside_exclusive_handler_preserves_its_own_lock() {
         ] if args.is_empty()
     ));
 }
+
+const EMITTED: &str = include_str!("fixtures/emitted-waits.txt");
+
+#[test]
+fn a_handler_called_by_a_button_waits_on_its_own() {
+    let hex = EMITTED.trim();
+    let bytes: Vec<_> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let binding = Binding {
+        name: "time.sleep",
+        kind: Kind::Async,
+        access: Trust::App,
+        min_arguments: 1,
+        max_arguments: 1,
+        replies: &[],
+    };
+    let press = |s: &mut Session<'_>, button: usize| {
+        let tapped = |i: &loom_runtime::session::Instance| {
+            let properties = i.properties.slice(s.properties()).unwrap();
+            properties.iter().any(|p| p.key == 35 && p.action.is_some())
+        };
+        let mut buttons = (0..).zip(s.instances()).filter(|(_, i)| tapped(i));
+        let instance = buttons.nth(button).unwrap().0;
+        s.step(&[Event::Activate { instance, property: 35 }]).unwrap();
+        s.effects().len()
+    };
+    let answer = |s: &mut Session<'_>, request| {
+        s.step(&[Event::Reply { request, branch: 0, answer: Ok(Input::Null) }]).unwrap();
+    };
+    let counts = |s: &Session<'_>| [0, 1, 2].map(|slot| s.values().text(s.state()[slot]).unwrap());
+    let document = decode(&bytes, DecodeProfile::Bundled).unwrap();
+    let mut s = Session::open_with_host(document, Trust::App, &[], &[binding]).unwrap();
+
+    assert_eq!([0, 1, 0].map(|button| press(&mut s, button)), [1, 0, 0]);
+    assert_eq!(counts(&s), ["1", "0", "0"]);
+    answer(&mut s, 1);
+    assert_eq!(press(&mut s, 1), 1);
+    assert_eq!(counts(&s), ["2", "0", "0"]);
+
+    assert_eq!([2, 2].map(|button| press(&mut s, button)), [1, 1]);
+    assert_eq!(counts(&s), ["2", "2", "0"]);
+
+    assert_eq!([3, 4, 3, 4].map(|button| press(&mut s, button)), [2, 1, 0, 0]);
+    assert_eq!(counts(&s), ["2", "2", "2"]);
+    answer(&mut s, 5);
+    assert_eq!(press(&mut s, 3), 0);
+    answer(&mut s, 6);
+    assert_eq!(press(&mut s, 3), 2);
+    assert_eq!(counts(&s), ["2", "2", "3"]);
+}

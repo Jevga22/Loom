@@ -30,12 +30,8 @@ final class FitsChoiceResetTests: XCTestCase {
         let engine = LoomHostLayout(measurer: Measurer())
         let size = CGSize(width: 90, height: 800)
         engine.placePage(runtime, in: size)
-        func fits(_ e: Element) -> Element? {
-            if e.kind == .fits { return e }
-            for c in e.children { if let f = fits(c) { return f } }
-            return nil
-        }
-        let view = try XCTUnwrap(fits(runtime.root))
+        let view = try XCTUnwrap(runtime.root.layoutChildren.first)
+        XCTAssertEqual(view.kind, .fits)
         XCTAssertEqual(view.fitsChoice, 1)
         runtime.set("c0", .int(0))
         _ = runtime.flush()

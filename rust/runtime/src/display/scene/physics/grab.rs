@@ -43,7 +43,7 @@ impl super::super::Scene {
         }
         for key in sims.order.iter().rev() {
             let Some(sim) = sims.worlds.get_mut(key) else { continue };
-            if !down && sim.grab.is_none() {
+            if sim.blocked || !down && sim.grab.is_none() {
                 continue;
             }
             let Some([x, y]) = origin(*key) else {

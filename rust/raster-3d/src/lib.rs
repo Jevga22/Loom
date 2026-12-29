@@ -15,6 +15,7 @@ mod lighting;
 mod material;
 mod materials;
 pub mod math;
+pub mod metal;
 mod model;
 mod panel;
 #[cfg(test)]
@@ -25,7 +26,10 @@ mod shadow;
 pub use shader::{MaterialPoint, MaterialShader};
 mod terrain;
 mod texture;
+#[cfg(test)]
+mod views;
 mod vignette;
+pub use vignette::Vignette;
 mod water;
 
 use geometry::{Frame, Projected, Triangle};
@@ -78,6 +82,8 @@ pub struct Vertex {
 
 #[derive(Debug)]
 struct MeshData {
+    id: u64,
+    center: std::sync::OnceLock<[f32; 3]>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     model: Option<Vec<Binding>>,
@@ -94,7 +100,7 @@ impl Mesh {
         let flat_color = vertices.first().map(|v| v.color).filter(|color| {
             vertices.iter().all(|v| v.color == *color && v.position.iter().chain(&v.normal).all(|c| c.abs() <= 1e12))
         });
-        Ok(Self(Arc::new(MeshData { vertices, indices, model: None, cards: false, flat_color }), None))
+        Ok(Self(Arc::new(MeshData { id: metal::next_resource(), center: Default::default(), vertices, indices, model: None, cards: false, flat_color }), None))
     }
     fn validate(vertices: &[Vertex], indices: &[u32]) -> Result<(), Error> {
         if vertices.len() > MAX_TRIANGLES * 3 || indices.len() > MAX_TRIANGLES * 3 {

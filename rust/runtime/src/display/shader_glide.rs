@@ -184,3 +184,53 @@ fn retargeted_shader_instances_follow_keys_and_keep_the_new_glyph_and_cell() {
     assert_eq!(track.value(1.).0.as_deref().unwrap(), &[item("a", 10., 1)]);
     assert_eq!(track.value(1.5), last);
 }
+
+#[test]
+fn blend_and_pass_shape_rules() {
+    let mut from = ShaderArguments::default();
+    let mut to = ShaderArguments::default();
+    from[0] = [0.0, 10.0, 20.0, 30.0];
+    to[0] = [10.0, 20.0, 30.0, 40.0];
+    assert_eq!(from.blended(to, 0.5)[0], [5.0, 15.0, 25.0, 35.0]);
+
+    let blur_a = ShaderPass {
+        name: None,
+        arguments: ShaderArguments::default(),
+        scale: [1.0, 1.0],
+        pointer: None,
+        blur: Some(FillBlur { radius: [0.005, 0.005], scale: [1.0, 1.0], flags: 0, within: [0.0; 4] }),
+    };
+    let blur_b = ShaderPass {
+        blur: Some(FillBlur { radius: [4.0, 4.0], scale: [1.0, 1.0], flags: 0, within: [0.0; 4] }),
+        ..blur_a.clone()
+    };
+    let swap = ShaderPass {
+        name: Some(Arc::from("swap")),
+        arguments: ShaderArguments::default(),
+        scale: [1.0, 1.0],
+        pointer: None,
+        blur: None,
+    };
+    assert!(blur_a.is_like(&blur_b));
+    assert!(swap.is_like(&swap));
+    assert!(!blur_a.is_like(&swap));
+}
+
+#[test]
+fn spring_handles_invalid_and_extreme_frame_times() {
+    let defaults = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let mut end_values = defaults;
+    end_values[0] = 24.0;
+    let start = Instances(Some(Arc::from([ShaderInstance { key: None, values: defaults, cell: 0, glyph: None }])));
+    let end = Instances(Some(Arc::from([ShaderInstance { key: None, values: end_values, cell: 0, glyph: None }])));
+    let curve = loom_motion::Curve::spring(0.3, 0.2, 0.0);
+    let mut track = Track::new(start.clone());
+    track.aim(end.clone(), Some(Pace::new(curve, 0.0)), false, 0.0);
+    for invalid in [f64::NAN, -1.0] {
+        assert_eq!(track.value(invalid), start);
+    }
+    assert_eq!(track.value(f64::INFINITY), end);
+    assert_eq!(track.value(f64::from(f32::MAX)), end);
+    assert_eq!(track.aim(end.clone(), None, false, f64::from(f32::MAX)), end);
+    assert!(!track.runs());
+}

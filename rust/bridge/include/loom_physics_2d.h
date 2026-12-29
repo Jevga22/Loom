@@ -2,18 +2,54 @@
 #define LOOM_PHYSICS_2D_H
 
 #include "loom_bridge.h"
+#include "loom_scroll.h"
 
-typedef struct { float x, y; } LoomPhysicsPoint;
+typedef struct { double ax, ay, bx, by, elevation, scale; } LoomOverlayFlight;
+typedef struct { LoomControlRect frame; double duration; LoomOverlayFlight flight; } LoomOverlayPlan;
+typedef struct { double x, y, scale; } LoomOverlayPose;
+typedef struct { double x, y; } LoomOverlayPoint;
+typedef struct { LoomOverlayPoint points[10]; } LoomOverlayPath;
+LoomOverlayPath loom_overlay_path(LoomOverlayFlight flight);
+LoomOverlayPose loom_overlay_pose(LoomOverlayFlight flight, double progress, bool interpolated);
+LoomOverlayPlan loom_overlay_plan(const uint8_t *_Nonnull bytes, size_t count, LoomControlRect start, LoomControlRect target, bool flies, bool rtl);
+LoomControlRect loom_overlay_frame(LoomOverlayPlan plan, double time);
+size_t loom_overlay_limit(bool app);
+
 
 typedef struct {
-    LoomPhysicsPoint origin, turn, center, center_before, turn_before, local_center, velocity;
-    float spin, mass, inertia;
-    uint32_t flags;
-} LoomPhysicsBody;
+    size_t bodies, joints, particles, containers;
+    double seconds, fps, milliseconds;
+    size_t slowFrames, steps;
+    double hz;
+    size_t moving, fixed;
+    double gameFPS, gameHz;
+    size_t gameSteps;
+    double cpu;
+    size_t overSeconds;
+    double idle;
+    size_t sprites, pixels, frames;
+    bool games;
+} LoomPhysicsBudget;
+typedef struct { uint64_t actions; bool focused, visible; } LoomPhysicsBudgetInput;
 
-LoomBridgeAnswer loom_physics_2d_open(void);
-uint32_t loom_physics_2d_run(uint64_t id, const uint32_t *_Nonnull commands, size_t count, uint32_t *_Nonnull answer, size_t length);
-uint32_t loom_physics_2d_bodies(uint64_t id, const uint32_t *_Nonnull commands, size_t count, LoomPhysicsBody *_Nonnull bodies, size_t slots);
-LoomBridgeAnswer loom_physics_2d_list(uint64_t id, uint32_t what);
+enum { LoomPhysicsLive, LoomPhysicsFocus, LoomPhysicsIdle, LoomPhysicsCPU, LoomPhysicsLimit };
+typedef struct {
+    size_t runs, refused;
+    double seconds, cpu;
+    size_t frames, steps;
+    uint8_t pause;
+} LoomPhysicsRunStats;
+typedef struct {
+    size_t bodies, moving, joints, particles;
+    int64_t hz, maxSteps;
+    int32_t substeps;
+    double fps;
+    size_t worlds, awake, steps, sprites, steering, gliding, left, games, reads, refused;
+    bool running, paused, continuous;
+} LoomPhysicsUsage;
+
+bool loom_page_physics_budget(uint64_t page, bool enabled, LoomPhysicsBudget limits, LoomPhysicsBudgetInput input);
+LoomPhysicsRunStats loom_page_physics_run(uint64_t page, bool game);
+LoomPhysicsUsage loom_page_physics_usage(uint64_t page);
 
 #endif

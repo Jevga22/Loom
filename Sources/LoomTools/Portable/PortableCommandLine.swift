@@ -13,7 +13,7 @@ import LoomCore
 import LoomUI
 
 public struct LoomPortableCommandLine {
-    public struct Result: Equatable {
+    public struct Result: Equatable, Decodable {
         public let exitCode: Int32
         public let stdout: String
         public let stderr: String
@@ -25,12 +25,24 @@ public struct LoomPortableCommandLine {
         }
     }
 
-    package struct ParsedArguments {
+    package struct ParsedArguments: Decodable {
         let wantsJSON: Bool
+        let usage: Bool
         package let positionals: [String]
         package let values: [String: String]
         let libraries: [String]
         package let flags: Set<String>
+        private let integers: [String: Int], doubleBits: [String: Int64], issues: [String: String]
+
+        package func integer(_ name: String) throws -> Int? {
+            if let issue = issues[name] { throw LoomToolError(issue) }
+            return integers[name]
+        }
+
+        package func number(_ name: String) throws -> Double? {
+            if let issue = issues[name] { throw LoomToolError(issue) }
+            return doubleBits[name].map { Double(bitPattern: UInt64(bitPattern: $0)) }
+        }
     }
 
     package struct ResolvedEnvironment {
@@ -50,6 +62,14 @@ public struct LoomPortableCommandLine {
         package let plainOutput: String?
         package let isStderr: Bool
 
+        init(report: Data) throws {
+            guard var payload = try JSONSerialization.jsonObject(with: report) as? [String: Any],
+                  let ok = payload.removeValue(forKey: "ok") as? Bool else { throw LoomToolError("Invalid command report") }
+            let text = payload.removeValue(forKey: "message") as? String ?? LoomPortableCommandLine.jsonString(payload["changes"] ?? payload)
+            let code = (payload.removeValue(forKey: "exitCode") as? NSNumber)?.int32Value
+            self.init(ok: ok, message: text, payload: payload, exitCode: code, isStderr: code == 2)
+        }
+
         package init(ok: Bool = true, message: String, payload: [String: Any], exitCode: Int32? = nil, plainOutput: String? = nil, isStderr: Bool = false) {
             self.ok = ok
             self.message = message
@@ -63,25 +83,7 @@ public struct LoomPortableCommandLine {
     public static let noPreludeText = "No host profile is loaded, so there are no prelude components. The built-in views are listed in `loomc docs reference`. A host's prelude comes with its profile: pass `--profile <dir>`, a folder written by `loomc export-profile`, or use the host's own loomc.\n"
 
     public static func usage(command: String = "loomc", preludeFlags: [String] = ["--host-prelude"]) -> String {
-        let flags = preludeFlags.map { "[\($0)]" }.joined(separator: " ")
-        return """
-        usage:
-          \(command) input.loom [-o output.loomb] \(flags) [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]... [--dump] [--skip-modules]
-          \(command) check [screen|file|dir] [--fix [--dry-run]] [--repo <dir>] [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]... [--trust untrusted|user|app] [--json]
-          \(command) contract-test [component] [--profile <dir>] [--contracts <file.json>] [--prelude <file.loom>] [--reference <file.loom>] [--json]
-          \(command) graph <screen|component|lib.fn> [--offset n] [--limit n] [--repo <dir>] [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]... [--trust untrusted|user|app] [--json]
-          \(command) diff <before.json> <after.json> [--points n] [--color n] [--json]
-          \(command) find <visible text> [--repo <dir>] [--profile <dir>] [--json]
-          \(command) ast <screen> '<JSON edit array>' [--output path] [--repo <dir>] [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]... [--trust untrusted|user|app] [--json]
-          \(command) tools [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]...
-          \(command) tool <name> ['<json args>'] [--repo <dir>] [--overrides <dir>] [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]...
-          \(command) fuzz [--seconds N] [--seed S] [--targets decoder,compiler,vm,runtime,json,regex,date,modelPayload,audioPayload,gltf,shader,spelling] [--out dir] [--repo <dir>]
-          \(command) new <screen|component|plugin> [path] [--json]
-          \(command) export-profile <dir> \(flags) [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]...
-          \(command) lsp [--repo <dir>] [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]... [--trust untrusted|user|app]
-          \(command) docs [topic|Name|search text|grep text|id] [--repo <dir>] [--profile <dir>] [--prelude <file.loom>] [--library <manifest.json>]... [--json]
-
-        """
+        LoomToolRequest.usage(command, preludeFlags, developer: false)
     }
 
     public static func option(_ name: String, in args: [String]) -> String? {
@@ -182,176 +184,56 @@ public struct LoomPortableCommandLine {
         }
     }
 
-    private static func wouldOverwriteSource(_ input: URL, with output: URL) throws -> Bool {
-        let destination = output.resolvedFile
-        if input == destination { return true }
-        let files = FileManager.default
-        guard files.fileExists(atPath: destination.path) else { return false }
-        let source = try files.attributesOfItem(atPath: input.path)
-        let target = try files.attributesOfItem(atPath: destination.path)
-        guard let inode = source[.systemFileNumber] as? NSNumber, inode.uint64Value != 0,
-              let device = source[.systemNumber] as? NSNumber else { return false }
-        return inode == (target[.systemFileNumber] as? NSNumber) && device == (target[.systemNumber] as? NSNumber)
-    }
-
     public static func compileDocument(args: [String], profile: LoomHostProfile, usesPrelude: Bool, theme: LoomThemeVocabulary? = nil, currentDirectory: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)) -> Result {
-        let outputFlags = args.dropFirst(2).indices.filter { args[$0] == "-o" }
-        let outputArgument = outputFlags.first.flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
-        if !outputFlags.isEmpty && (outputFlags.count != 1 || outputArgument?.isEmpty != false || outputArgument?.hasPrefix("-") == true) {
-            return Result(exitCode: 2, stderr: "-o requires exactly one output path\n")
-        }
-
-        let inputArgument = args[1]
-        let input = resolvePath(inputArgument, relativeTo: currentDirectory).resolvedFile
-        var warningsOutput = ""
         do {
-            guard let source = try? String(contentsOf: input, encoding: .utf8) else {
-                return Result(exitCode: 1, stderr: "\(inputArgument): cannot read the source\n")
-            }
-            let base = input.deletingLastPathComponent()
-            let modules = LoomModules.fileResolver(root: LoomScreenBuild.moduleRoot(from: base))
-            var doc: Document
-            do {
-                doc = try LoomCompiler.compileForBuild(
-                    source,
-                    prelude: usesPrelude ? try profile.prelude.map(LoomCompiler.PreparedPrelude.init) : nil,
-                    libraries: usesPrelude ? profile.libraries() : nil,
-                    resources: LoomSVG.fileResolver(base: base),
-                    modules: modules,
-                    sourceID: input.path,
-                    theme: theme,
-                    warnings: { warningsOutput += "\($0.file ?? inputArgument):\($0) (warning)\n" }
-                )
-            } catch let error as CompileError where error.isViewlessModule && args.contains("--skip-modules") {
-                return Result(exitCode: 0, stdout: "\(inputArgument): module\n", stderr: warningsOutput)
-            }
-            try LoomShaderBuild.embedLibrary(&doc, file: inputArgument)
-            let data = doc.encoded()
-            do {
-                _ = try Document(data: data, limits: .bundled)
-            } catch {
-                return Result(exitCode: 1, stderr: warningsOutput + "\(inputArgument): does not decode with the bundled limits (maxDepth \(DecodeLimits.bundled.maxDepth)): \(error)\n")
-            }
-            if let outputArgument {
-                let output = resolvePath(outputArgument, relativeTo: currentDirectory)
-                guard try !wouldOverwriteSource(input, with: output) else {
-                    return Result(exitCode: 2, stderr: warningsOutput + "the output path would overwrite the input source\n")
-                }
-                do { try data.write(to: output) }
-                catch { return Result(exitCode: 1, stderr: warningsOutput + "\(outputArgument): cannot write the output\n") }
-            }
-            var stdout = ""
-            if args.contains("--dump") {
-                stdout += "title: \(doc.title)\n"
-                for (i, s) in doc.state.enumerated() { stdout += "state[\(i)] \(s.name) = \(s.initial.text)\n" }
-                for (i, e) in doc.exprs.enumerated() { stdout += "expr[\(i)] deps=\(e.deps.slots) \(e.code)\n" }
-                for (i, a) in doc.actions.enumerated() { stdout += "action[\(i)] \(a.ops)\n" }
-                for (i, n) in doc.nodes.enumerated() { stdout += "node[\(i)] \(n.kind) children=\(n.children) props=\(n.props.map { "\($0.key)=\($0.value)" })\n" }
-            }
-            stdout += "\(inputArgument): \(doc.nodes.count) nodes, \(doc.exprs.count) exprs, \(doc.actions.count) actions, \(data.count) bytes\n"
-            return Result(exitCode: 0, stdout: stdout, stderr: warningsOutput)
-        } catch let error as CompileError {
-            let excerpt = error.file == nil ? (try? String(contentsOf: input, encoding: .utf8)).flatMap { error.excerpt(in: $0) } : nil
-            return Result(exitCode: 1, stderr: warningsOutput + "\(error.file ?? inputArgument):\(error)\n\(excerpt.map { $0 + "\n" } ?? "")")
+            let request = try LoomToolRequest.environment(usesPrelude ? profile.libraries() : .standard, prelude: usesPrelude ? profile.prelude : nil)
+            let data = try LoomToolRequest.run("compile", request.merging(["arguments": Array(args.dropFirst()), "directory": currentDirectory.path]) { _, new in new })
+            return try JSONDecoder().decode(Result.self, from: data)
         } catch {
-            return Result(exitCode: 1, stderr: warningsOutput + "\(inputArgument):\(error)\n")
+            return Result(exitCode: 1, stderr: "\(error)\n")
         }
-    }
-
-    private static let macOnlyCommands: [String: String] = [
-        "test": "--test", "shot": "--shot", "tree": "--inspect, or --shot with --tree", "query": "--query", "validate": "--validate",
-        "run": "--journal", "profile": "--profile", "budget": "--budget", "record": "--record", "previews": "--previews",
-        "task": "", "bench": ""
-    ]
-
-    private static func isFile(_ url: URL) -> Bool {
-        var directory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) && !directory.boolValue
     }
 
     public static func run(_ arguments: [String], host: LoomHostProfile = .current, command: String = "loomc", preludeFlags: [String] = ["--host-prelude"], currentDirectory: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)) -> Result {
-        guard arguments.count >= 2 else {
-            return Result(exitCode: 2, stderr: usage(command: command, preludeFlags: preludeFlags))
-        }
-        let subcommand = arguments[1]
-        if let option = macOnlyCommands[subcommand], !isFile(resolvePath(subcommand, relativeTo: currentDirectory)) {
-            let desktop = option.isEmpty ? "" : ". On Linux and Windows use LoomDesktop \(option) from Devkit/desktop"
-            return failureResult(LoomToolError("\(command) \(subcommand) is only in the macOS \(command)\(desktop)"), wantsJSON: arguments.contains("--json"), exitCode: 2)
-        }
-        let tail = Array(arguments.dropFirst(2))
         let wantsJSON = arguments.contains("--json")
-        if ["help", "--help", "-h"].contains(subcommand) {
-            return Result(exitCode: 0, stdout: usage(command: command, preludeFlags: preludeFlags))
-        }
+        let tail = Array(arguments.dropFirst(2))
+        let subcommand = arguments.dropFirst().first ?? ""
         do {
+            let launch = try LoomToolRequest.run("launch", ["command": command, "flags": preludeFlags, "arguments": arguments, "directory": currentDirectory.path])
+            if let result = try JSONDecoder().decode(Result?.self, from: launch) { return result }
             if let outcome = try runShared(subcommand, arguments: tail, host: host, command: command, preludeFlags: preludeFlags, currentDirectory: currentDirectory, usageOnBadNewArgs: !wantsJSON) {
                 return format(outcome, wantsJSON: wantsJSON)
             }
         } catch {
             return failureResult(error, wantsJSON: wantsJSON)
         }
-        switch subcommand {
-        case "tools", "tool":
+        if subcommand == "tools" || subcommand == "tool" {
             return runTool(subcommand, tail, host: host, command: command, preludeFlags: preludeFlags, currentDirectory: currentDirectory)
-        case "export-profile":
-            guard arguments.count >= 3, !arguments[2].hasPrefix("-") else {
-                return Result(exitCode: 2, stderr: usage(command: command, preludeFlags: preludeFlags))
+        }
+        do {
+            let selection = try applyProfileOptions(args: arguments, base: host, preludeFlags: preludeFlags, currentDirectory: currentDirectory)
+            if subcommand == "export-profile", let directory = tail.first {
+                return exportProfile(to: directory, profile: selection.profile, currentDirectory: currentDirectory)
             }
-            do {
-                let selection = try applyProfileOptions(args: arguments, base: host, preludeFlags: preludeFlags, currentDirectory: currentDirectory)
-                return exportProfile(to: arguments[2], profile: selection.profile, currentDirectory: currentDirectory)
-            } catch {
-                return Result(exitCode: 1, stderr: "\(error)\n")
-            }
-        default:
-            do {
-                let selection = try applyProfileOptions(args: arguments, base: host, preludeFlags: preludeFlags, currentDirectory: currentDirectory)
-                let previous = LoomHostProfile.current
-                LoomHostProfile.current = selection.profile
-                defer { LoomHostProfile.current = previous }
-                let root = option("--repo", in: arguments).map { resolvePath($0, relativeTo: currentDirectory) } ?? selection.profile.tooling.repositoryRoot(from: currentDirectory, levels: 8)
-                let theme = LoomDeveloperTools.themeVocabulary(root: root, profile: selection.profile)
-                return compileDocument(args: arguments, profile: selection.profile, usesPrelude: selection.usesPrelude, theme: theme, currentDirectory: currentDirectory)
-            } catch {
-                return Result(exitCode: 1, stderr: "\(error)\n")
-            }
+            let previous = LoomHostProfile.current
+            LoomHostProfile.current = selection.profile
+            defer { LoomHostProfile.current = previous }
+            return compileDocument(args: arguments, profile: selection.profile, usesPrelude: selection.usesPrelude, currentDirectory: currentDirectory)
+        } catch {
+            return Result(exitCode: 1, stderr: "\(error)\n")
         }
     }
 
     package static func parseSubcommand(
         _ subcommand: String,
         arguments: [String],
-        allowed: Set<String>,
+        allowed: Set<String>? = nil,
         flags: Set<String> = [],
-        repeatable: Set<String> = ["--library"],
         command: String
     ) throws -> ParsedArguments {
-        let wantsJSON = arguments.contains("--json")
-        var positionals: [String] = []
-        var values: [String: String] = [:]
-        var libraries: [String] = []
-        var seenFlags: Set<String> = []
-        var args = arguments.filter { $0 != "--json" }[...]
-        while let arg = args.popFirst() {
-            if flags.contains(arg) {
-                seenFlags.insert(arg)
-            } else if allowed.contains(arg) {
-                let isRepeatable = repeatable.contains(arg)
-                guard (isRepeatable || values[arg] == nil), let value = args.popFirst(), !value.hasPrefix("--") else {
-                    throw LoomToolError("\(arg) requires one value")
-                }
-                if arg == "--library" {
-                    libraries.append(value)
-                } else {
-                    values[arg] = value
-                }
-            } else if arg.hasPrefix("-") {
-                throw LoomToolError("unknown option \(arg) for \(command) \(subcommand)")
-            } else {
-                positionals.append(arg)
-            }
-        }
-        return ParsedArguments(wantsJSON: wantsJSON, positionals: positionals, values: values, libraries: libraries, flags: seenFlags)
+        var fields: [String: Any] = ["command": subcommand, "program": command, "arguments": arguments, "flags": Array(flags)]
+        fields["allowed"] = allowed.map(Array.init)
+        return try JSONDecoder().decode(ParsedArguments.self, from: LoomToolRequest.run("arguments", fields))
     }
 
     package static func resolveEnvironment(
@@ -359,17 +241,16 @@ public struct LoomPortableCommandLine {
         host: LoomHostProfile,
         currentDirectory: URL
     ) throws -> ResolvedEnvironment {
-        let trust = try parsed.values["--trust"].map { name in
-            guard let value = LoomTrust.allCases.first(where: { $0.name == name }) else {
-                throw LoomToolError("--trust takes untrusted, user or app")
-            }
-            return value
-        } ?? .app
+        guard let raw = try parsed.integer("--trust"), let trust = LoomTrust(rawValue: UInt8(clamping: raw)) else {
+            throw LoomToolError("Invalid trust level")
+        }
         let (profile, libraries) = try loadProfile(host, directory: parsed.values["--profile"], prelude: parsed.values["--prelude"], manifests: parsed.libraries, in: currentDirectory)
         let root = parsed.values["--repo"].map { resolvePath($0, relativeTo: currentDirectory).standardizedFile }
             ?? profile.tooling.repositoryRoot(from: currentDirectory)
         return ResolvedEnvironment(profile: profile, libraries: libraries, trust: trust, root: root)
     }
+
+    package static let sharedCommands: Set<String> = ["new", "check", "contract-test", "graph", "diff", "find", "ast", "docs"]
 
     package static func runShared(
         _ subcommand: String,
@@ -380,34 +261,18 @@ public struct LoomPortableCommandLine {
         currentDirectory: URL,
         usageOnBadNewArgs: Bool = false
     ) throws -> CommandOutcome? {
-        func require(_ range: ClosedRange<Int>, in parsed: ParsedArguments) throws {
-            guard range.contains(parsed.positionals.count) else {
-                throw LoomToolError("wrong number of arguments for \(command) \(subcommand). Run \(command) help.")
-            }
+        guard sharedCommands.contains(subcommand) else { return nil }
+        if subcommand == "new" || subcommand == "diff" {
+            return try CommandOutcome(report: LoomToolRequest.run(subcommand, ["directory": currentDirectory.path, "arguments": arguments, "program": command, "usage": usageOnBadNewArgs]))
         }
+        let parsed = try parseSubcommand(subcommand, arguments: arguments, flags: subcommand == "docs" ? Set(preludeFlags) : [], command: command)
         switch subcommand {
-        case "new":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo"], command: command)
-            if usageOnBadNewArgs, !(1...2).contains(parsed.positionals.count) {
-                return CommandOutcome(ok: false, message: "Usage: \(command) new <screen|component|plugin> [path] [--json]\n", payload: [:], exitCode: 2, isStderr: true)
-            }
-            try require(1...2, in: parsed)
-            let paths = try LoomScaffold.create(kind: parsed.positionals[0], path: parsed.positionals.dropFirst().first, in: currentDirectory)
-            let folder = paths[0].deletingLastPathComponent()
-            let shown = folder.standardizedFile.path == currentDirectory.standardizedFile.path ? paths.map(\.lastPathComponent) : paths.map(\.path)
-            return CommandOutcome(message: "Created \(shown.joined(separator: ", "))", payload: ["files": paths.map(\.path)])
         case "check":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile", "--prelude", "--library", "--trust"], flags: ["--fix", "--dry-run"], command: command)
-            try require(0...1, in: parsed)
-            let dryRun = parsed.flags.contains("--dry-run")
-            guard !dryRun || parsed.flags.contains("--fix") else { throw LoomToolError("--dry-run needs --fix") }
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             let path = try parsed.positionals.first.map { try LoomPortableCheck.resolveScreen($0, root: env.root, currentDirectory: currentDirectory) }
-            let report = try LoomPortableCheck.check(path: path, root: env.root, currentDirectory: currentDirectory, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme, fix: parsed.flags.contains("--fix"), dryRun: dryRun)
+            let report = try LoomPortableCheck.check(path: path, root: env.root, currentDirectory: currentDirectory, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme, fix: parsed.flags.contains("--fix"), dryRun: parsed.flags.contains("--dry-run"))
             return CommandOutcome(ok: report.ok, message: report.message, payload: report.payload)
         case "contract-test":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile", "--contracts", "--prelude", "--reference"], command: command)
-            guard parsed.positionals.count <= 1 else { throw LoomToolError("Expected at most one component name") }
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             var catalog = try parsed.values["--contracts"].map { try LoomHostProfileFile.loadContracts(resolvePath($0, relativeTo: currentDirectory)) } ?? env.profile.previewContracts
             if let name = parsed.positionals.first {
@@ -418,34 +283,20 @@ public struct LoomPortableCommandLine {
             let report = try LoomContractTests.run(catalog, prelude: env.profile.prelude ?? "", reference: reference)
             return CommandOutcome(ok: report["passed"] as? Bool == true, message: jsonString(report), payload: report)
         case "graph":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile", "--prelude", "--library", "--trust", "--limit", "--offset"], command: command)
-            try require(1...1, in: parsed)
-            guard let limit = Int(parsed.values["--limit"] ?? "80") else { throw LoomToolError("--limit takes an integer") }
-            guard let offset = Int(parsed.values["--offset"] ?? "0") else { throw LoomToolError("--offset takes an integer") }
+            let limit = try parsed.integer("--limit") ?? 80
+            let offset = try parsed.integer("--offset") ?? 0
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             guard let root = env.root else { throw LoomToolError("A project root is required") }
             let graph = try LoomProjectGraph.graph(parsed.positionals[0], root: root, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme, limit: limit, offset: offset)
             return CommandOutcome(message: jsonString(graph), payload: graph)
-        case "diff":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--points", "--color"], repeatable: [], command: command)
-            try require(2...2, in: parsed)
-            guard let points = Double(parsed.values["--points"] ?? "0"), points.isFinite, points >= 0 else { throw LoomToolError("--points takes a finite nonnegative number") }
-            guard let color = Int(parsed.values["--color"] ?? "0"), color >= 0 else { throw LoomToolError("--color takes a nonnegative integer") }
-            let before = resolvePath(parsed.positionals[0], relativeTo: currentDirectory).standardizedFile
-            let after = resolvePath(parsed.positionals[1], relativeTo: currentDirectory).standardizedFile
-            let changes = try LoomPortableDiff.compare(before: before, after: after, points: points, color: color)
-            return CommandOutcome(message: jsonString(changes), payload: ["changes": changes])
         case "find":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile"], repeatable: [], command: command)
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             guard !parsed.positionals.isEmpty, let root = env.root else { throw LoomToolError("\(command) find requires visible text and a repository") }
             let strings = env.profile.tooling.stringsPath.map { LoomPortableCheck.loadStrings(root.appendingPathComponent($0)) } ?? [:]
-            let matches = try LoomPortableFind.find(parsed.positionals.joined(separator: " "), at: root, strings: strings, hostSources: env.profile.tooling.hostSourceDirectories)
-            let lines = matches.map(\.formattedText)
-            return CommandOutcome(ok: !matches.isEmpty, message: lines.isEmpty ? "No localization matches" : lines.joined(separator: "\n"), payload: ["matches": matches.map(\.dictionary)])
+            let data = try LoomToolRequest.run("find", ["directory": root.path, "query": parsed.positionals.joined(separator: " "),
+                                                        "strings": strings, "sources": env.profile.tooling.hostSourceDirectories])
+            return try CommandOutcome(report: data)
         case "ast":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--output", "--repo", "--profile", "--prelude", "--library", "--trust"], command: command)
-            try require(2...2, in: parsed)
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             let file = try LoomPortableCheck.resolveScreen(parsed.positionals[0], root: env.root, currentDirectory: currentDirectory)
             let edits = try JSONDecoder().decode([[String: String]].self, from: Data(parsed.positionals[1].utf8))
@@ -453,7 +304,6 @@ public struct LoomPortableCommandLine {
             let edited = try LoomPortableAST.edit(file: file, edits: edits, output: output, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme)
             return CommandOutcome(message: edited.diff, payload: ["diff": edited.diff, "source": edited.source])
         case "docs":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--overrides", "--out", "--profile", "--prelude", "--library"], flags: Set(preludeFlags + ["--help"]), command: command)
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             let topic = parsed.positionals.isEmpty ? nil : parsed.positionals.joined(separator: " ")
             return try docsOutcome(topic: topic, profile: env.profile, repositoryRoot: env.root, extraLibraries: env.libraries)
@@ -486,13 +336,8 @@ public struct LoomPortableCommandLine {
 
     private static func runTool(_ subcommand: String, _ arguments: [String], host: LoomHostProfile, command: String, preludeFlags: [String], currentDirectory: URL) -> Result {
         do {
-            let parsed = try parseSubcommand(
-                subcommand,
-                arguments: arguments,
-                allowed: ["--repo", "--overrides", "--profile", "--prelude", "--library"],
-                command: command
-            )
-            guard (subcommand == "tools" ? 0...0 : 1...2).contains(parsed.positionals.count) else {
+            let parsed = try parseSubcommand(subcommand, arguments: arguments, command: command)
+            if parsed.usage {
                 return Result(exitCode: 2, stderr: usage(command: command, preludeFlags: preludeFlags))
             }
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)

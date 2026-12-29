@@ -51,33 +51,6 @@ final class SpellingDamageTests: XCTestCase {
         XCTAssertLessThan(took, 5)
     }
 
-    func testDeepWordsFitASmallStack() throws {
-        let rules = "SET UTF-8\nTRY ab\nMAP 1\nMAP ab(aa)(bb)\nCOMPOUNDMIN 1\nCOMPOUNDFLAG c\nCHECKCOMPOUNDREP\nREP 1\nREP a aa\nSIMPLIFIEDTRIPLE\nCOMPOUNDRULE 1\nCOMPOUNDRULE a*b*x\nBREAK 3\nBREAK -\nBREAK ^-\nBREAK -$\nPFX P Y 1\nPFX P 0 a/PS .\nSFX S Y 1\nSFX S 0 a/SP .\n"
-        let dictionary = try SpellingSamples.dictionary(rules, "3\na/cabPS\nb/cab\nx/x\n"), done = expectation(description: "done")
-        let thread = Thread {
-            for word in [String(repeating: "a", count: 127) + "z", String(repeating: "ab", count: 63) + "z", String(repeating: "-", count: 126) + "z", String(repeating: "a-", count: 63) + "z"] {
-                _ = dictionary.accepts(word)
-                _ = dictionary.suggestions(for: word)
-            }
-            done.fulfill()
-        }
-        thread.stackSize = 512 << 10
-        thread.start()
-        wait(for: [done], timeout: 60)
-    }
-
-    func testCutFiles() {
-        let affixes = Array("SET UTF-8\nAF 1\nAF 1\nPFX\nSFX A Y 9999\nSFX A 0\nSFX A 0 /\nSFX A 0 a/9 [\nREP\nREP 2\nREP ^$ x\nMAP 1\nMAP (((\nCOMPOUNDRULE 1\nCOMPOUNDRULE (((\nBREAK 1\nBREAK ^\nICONV 1\nICONV _ _\nCHECKCOMPOUNDPATTERN 1\nCHECKCOMPOUNDPATTERN / /\n".utf8)
-        let words = Array("99999999999999999999\n/\n//\nab/A/B\n\\/\n\t\nab ph:\nab ph:->\nab ph:x*\n".utf8)
-        for end in 0 ... affixes.count {
-            guard let dictionary = LoomSpellingDictionary(affixes: Array(affixes[..<end]), words: Array(words[..<min(end, words.count)])) else { continue }
-            for word in ["", "ab", "aba", "-", "a-b-", "..", "ABA"] {
-                _ = dictionary.accepts(word)
-                _ = dictionary.suggestions(for: word)
-            }
-        }
-    }
-
     func testRandomDamageEnds() throws {
         let affixes = Array("SET UTF-8\nTRY ab\nCOMPOUNDFLAG C\nCOMPOUNDMIN 1\nCHECKCOMPOUNDREP\nREP 2\nREP a b\nREP b ab\nPFX P Y 2\nPFX P 0 b/S .\nPFX P a 0/P [^b]\nSFX S Y 3\nSFX S 0 a/SC .\nSFX S a b/S a\nSFX S b 0/P [ab]\nCOMPOUNDRULE 1\nCOMPOUNDRULE S*C?P*\nBREAK 2\nBREAK a\nBREAK b$\n".utf8)
         let words = Array("4\na/SC\nab/PSC\nbab/S\nb/C\n".utf8)

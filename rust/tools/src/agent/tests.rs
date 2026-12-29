@@ -199,6 +199,43 @@ fn docs_reference_pages_include_the_user_library() {
 }
 
 #[test]
+fn docs_know_the_functions_and_the_pages_of_the_host() {
+    let repo = Repo::new("docs-host");
+    let text = |topic: &str| {
+        let result = repo.tool("docs", &format!(r#"{{"topic":"{topic}"}}"#));
+        result.string("text").unwrap_or_default().to_owned()
+    };
+    for (topic, found) in [
+        ("library/shop.buy", "Buys an item."),
+        ("search returns item", "shop.refund"),
+        ("search show currency", "checkout"),
+        ("libraries", "\n- shop\n"),
+        ("library/format.number", "An integer"),
+        ("Toggle", "Toggle"),
+    ] {
+        let text = text(topic);
+        assert!(text.contains(found), "{topic}: {text}");
+    }
+    assert_eq!(text("checkout"), "# Checkout guide\n\nShow the currency.\n");
+    assert!(text("prelude").starts_with("No host profile is loaded"));
+    assert!(text("library/shop.sell").is_empty());
+
+    let parcel = repo.0.join("parcel.json");
+    fs::write(&parcel, r#"{"name":"parcel","summary":"Parcel tracking","functions":[{"name":"parcel.track","parameters":["code"],"optional":0,"kind":"action","access":"public","summary":"Follows a zeppelin shipment."}]}"#).unwrap();
+    let (found, ok) = command(
+        "tool",
+        &[
+            "loom_docs".into(),
+            r#"{"topic":"search zeppelin shipment"}"#.into(),
+            "--library".into(),
+            parcel.display().to_string(),
+        ],
+    )
+    .unwrap();
+    assert!(ok && found.contains("parcel.track"), "{found}");
+}
+
+#[test]
 fn reads_overrides_but_preserves_bundled_state_contracts() {
     let repo = Repo::new("read");
     let found = repo.tool("list_screens", "{}");

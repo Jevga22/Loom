@@ -8,6 +8,7 @@ public final class LoomLetters {
     let container: LetterLayer
     let layers: [LetterLayer]
     weak var host: TextLayer?
+    fileprivate weak var ink: CALayer?
     var ended = false
 
     private let box: UInt64
@@ -34,6 +35,8 @@ public final class LoomLetters {
         ended = true
         host = nil
         container.removeFromSuperlayer()
+        ink?.isHidden = false
+        ink?.setValue(nil, forKey: "loomLetters")
     }
 
     func matches(_ box: TextBox, _ color: CGColor, _ size: CGSize, _ scale: CGFloat, _ inset: Insets, _ align: Align) -> Bool {
@@ -90,12 +93,30 @@ public final class LoomLetters {
 }
 
 extension LoomView {
+    private func letterInk(_ element: Element) -> CALayer? {
+        guard element.kind == .text, let page = rustPage else { return nil }
+        return page.layers(of: [element])[ObjectIdentifier(element)]?.last
+    }
+
     public func beginLetters(_ element: Element) -> LoomLetters? {
-        guard let t = element.renderObject as? TextLayer else { return nil }
-        return t.beginLetters()
+        if let t = element.renderObject as? TextLayer { return t.beginLetters() }
+        guard let ink = letterInk(element), let parent = ink.superlayer else { return nil }
+        if let letters = ink.value(forKey: "loomLetters") as? LoomLetters { return letters }
+        guard !ink.isHidden, let box = rustPage?.drawnText(element.style.id) ?? textBox(element),
+              let letters = LoomLetters(box: box, color: theme.color(element.effectiveForeground, default: "text"),
+                                        bounds: ink.bounds, scale: themeScale, inset: Insets(), align: element.style.textAlign,
+                                        space: pipeline.renderer.space) else { return nil }
+        LoomLayerTransaction.begin(animated: false)
+        letters.container.frame = ink.frame
+        parent.insertSublayer(letters.container, above: ink)
+        ink.isHidden = true
+        ink.setValue(letters, forKey: "loomLetters")
+        letters.ink = ink
+        LoomLayerTransaction.commit()
+        return letters
     }
 
     public func activeLetters(_ element: Element) -> LoomLetters? {
-        (element.renderObject as? TextLayer)?.letters
+        (element.renderObject as? TextLayer)?.letters ?? letterInk(element)?.value(forKey: "loomLetters") as? LoomLetters
     }
 }

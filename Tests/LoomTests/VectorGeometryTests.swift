@@ -47,6 +47,22 @@ final class VectorGeometryTests: XCTestCase {
         XCTAssertEqual(unit.maxY, diag, accuracy: 1e-4)
     }
 
+    func testPathBoundsStopAtTheNodeOrTheFirstIncompleteStep() {
+        var content = VectorContent(), node = VectorNode()
+        content.verbs = [1, 0, 1, 4, 1, 0, 3]
+        content.points = [80, 90, 2, 3, 4, 5, 6, 8, 10, 12, 100, 100]
+        node.verbStart = 1
+        node.pointStart = 2
+        node.verbCount = 1
+        XCTAssertTrue(content.pathBounds(node).isNull)
+        node.verbCount = 4
+        XCTAssertEqual(content.pathBounds(node, moves: true), CGRect(x: 2, y: 3, width: 4, height: 5))
+        node.verbCount = 6
+        XCTAssertEqual(content.pathBounds(node, moves: true), CGRect(x: 2, y: 3, width: 8, height: 9))
+        content.verbs[4] = 255
+        XCTAssertEqual(content.pathBounds(node), CGRect(x: 2, y: 3, width: 2, height: 2))
+    }
+
     func testPathBoundsAndGradientTransform() throws {
         let svg = """
         <svg viewBox='0 0 100 100'>

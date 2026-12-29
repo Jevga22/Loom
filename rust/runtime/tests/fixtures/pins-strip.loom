@@ -1,0 +1,5 @@
+state items = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+ScrollView(.horizontal) { HStack(spacing: 0) {
+    Rect().frame(width: 15, height: 20)
+    HList(spacing: 0) { for item in items key item { Rect().frame(width: 40 + item * 2, height: 20) } }.padding(leading: 10, trailing: 25)
+} }

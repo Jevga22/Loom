@@ -4,10 +4,6 @@ import LoomGeometry
 import LoomCoreAnimation
 import QuartzCore
 
-public enum LoomPlainLayer {
-    public static func make() -> CALayer { CALayer() }
-}
-
 public final class LoomLinearLayer: CALayer {
     private var layoutState = LoomLinearLayerState()
 
@@ -56,17 +52,6 @@ public final class LoomLinearLayer: CALayer {
         animation.isAdditive = false
         if let begin { animation.beginTime = begin }
         add(animation, forKey: key)
-    }
-}
-
-public enum LoomColorPickerPart {
-    private static let noActions: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "contents": NSNull(), "contentsScale": NSNull(), "opacity": NSNull(), "backgroundColor": NSNull(), "sublayers": NSNull(), "hidden": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
-
-    public static func make() -> CALayer {
-        let layer = CALayer()
-        layer.actions = noActions
-        layer.anchorPoint = .zero
-        return layer
     }
 }
 
@@ -143,15 +128,10 @@ public final class LoomScrollBend {
 
 public final class LoomWallpaperPart: LoomActionlessCALayer {}
 
-public final class LoomWallpaperLinear: LoomActionlessGradient {
-    public var key: [CGFloat] = []
-}
+public final class LoomWallpaperLinear: LoomActionlessGradient {}
 
 public final class LoomWallpaperLayer: LoomActionlessCALayer {
-    public var colors: [[Float]] = []
     public var phase: Int?
-    public var pixelSize: CGSize = .zero
-    public let pattern = LoomWallpaperPattern()
 
     public override init() {
         super.init()
@@ -166,18 +146,6 @@ public final class LoomWallpaperLayer: LoomActionlessCALayer {
 
     public var linear: LoomWallpaperLinear? {
         sublayers?.first(where: { $0 is LoomWallpaperLinear }) as? LoomWallpaperLinear
-    }
-
-    public var tiles: [LoomWallpaperPart] {
-        (sublayers ?? []).compactMap { $0 as? LoomWallpaperPart }
-    }
-
-    public func animateContents(_ images: [CGImage], duration: Double) {
-        guard let last = images.last else { return }
-        contents = last
-        let a = CAKeyframeAnimation("contents", values: images, seconds: duration)
-        removeAnimation(forKey: "contents")
-        add(a, forKey: "contents")
     }
 }
 
@@ -324,58 +292,6 @@ public final class LoomBackdropDisplacement {
         LoomLayerTransaction.still {
             layer.removeFromSuperlayer()
             host.filters = nil
-        }
-    }
-}
-
-extension LoomAnimationTransaction {
-    public func commit(_ changes: () -> Void) {
-        LoomLayerTransaction.begin()
-        changes()
-        LoomLayerTransaction.commit()
-    }
-
-    public func animate(_ track: LoomScalarTrack, on layer: CALayer, key: String, completion: (() -> Void)? = nil) {
-        guard track.isValid else {
-            completion?()
-            return
-        }
-        let path: String
-        switch track.property {
-        case .rotation: path = "transform.rotation.z"
-        case .opacity: path = "opacity"
-        case .strokeStart: path = "strokeStart"
-        case .strokeEnd: path = "strokeEnd"
-        }
-        let animation: CAPropertyAnimation
-        switch track.values {
-        case let .tween(from, to):
-            let basic = CABasicAnimation(path, from: from, to: to)
-            animation = basic
-        case let .keyframes(keys):
-            let frames = CAKeyframeAnimation(path, values: keys.map { $0.value }, times: keys.map { NSNumber(value: $0.at) })
-            animation = frames
-        }
-        let timing: CAMediaTimingFunctionName
-        switch track.curve {
-        case .linear: timing = .linear
-        case .easeOut: timing = .easeOut
-        case .easeInOut: timing = .easeInEaseOut
-        }
-        animation.timingFunction = CAMediaTimingFunction(name: timing)
-        animation.duration = track.duration
-        if track.repeats { animation.repeatCount = .infinity }
-        if let targetTime {
-            animation.beginTime = layer.convertTime(targetTime, from: nil)
-            animation.fillMode = .backwards
-        }
-        if let completion {
-            commit {
-                CATransaction.setCompletionBlock(completion)
-                layer.add(animation, forKey: key)
-            }
-        } else {
-            layer.add(animation, forKey: key)
         }
     }
 }

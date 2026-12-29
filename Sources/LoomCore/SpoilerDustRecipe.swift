@@ -79,22 +79,3 @@ package struct MediaDustHoles {
         }
     }
 }
-
-extension LoomPendingSweep {
-    package struct Track: Equatable {
-        package let bounds: CGRect
-        package let position: CGPoint
-        package let stops: [Double]
-        package let travel: CGFloat
-    }
-
-    package func track(over host: CGRect) -> Track {
-        let band = max(1, self.band)
-        let travel = host.width + band
-        let width = host.width + 2 * travel
-        let dip = width > 0 ? Double(band / 2 / width) : 0
-        return Track(bounds: CGRect(x: 0, y: 0, width: width, height: host.height),
-                     position: CGPoint(x: host.minX - band / 2, y: host.minY + host.height / 2),
-                     stops: [0.5 - dip, 0.5, 0.5 + dip], travel: travel)
-    }
-}

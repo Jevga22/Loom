@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimationCA
@@ -42,10 +43,11 @@ final class LoomShaderTextures {
     private var scheduled = false
     private var cancelFrames: (() -> Void)?
 
-    let capturesElements: Bool
-    private(set) static var elementCaptures = 0
+    private(set) lazy var capturesElements = specs.contains { spec in
+        if case .element = spec.source { return true }
+        return false
+    }
     private(set) static var composedCaptures = 0
-    private(set) static var captureSeconds = 0.0
 
     init(_ specs: [LoomShaderTextureSpec], state: LoomShaderTextureConsumer, replacing previous: LoomShaderTextures? = nil) {
         self.specs = specs
@@ -53,17 +55,11 @@ final class LoomShaderTextures {
         slots = specs.enumerated().map { index, spec in
             kept.indices.contains(index) && kept[index].spec == spec && kept[index].texture != nil && !kept[index].preparing ? kept[index] : Slot(spec)
         }
-        capturesElements = specs.contains { spec in
-            if case .element = spec.source { return true }
-            return false
-        }
-        if capturesElements { LoomShaderTextures.elementCaptures += 1 }
         self.state = state
     }
 
     deinit {
         cancelFrames?()
-        if capturesElements { LoomShaderTextures.elementCaptures -= 1 }
     }
 
     var bindings: [LoomShaderTexture?] { slots.map(\.texture) }
@@ -179,10 +175,8 @@ final class LoomShaderTextures {
             guard let reservation = LoomTextureReservation(width: width, height: height, mipmapped: slot.spec.mipmapped) else { clear(slot); continue }
             var copy: LoomLayerCopy?
             if let composed {
-                let start = CACurrentMediaTime()
                 guard let made = LoomLayerCopy(composed.layer, presentation: composed.active) else { clear(slot); continue }
                 copy = made
-                Self.captureSeconds += CACurrentMediaTime() - start
                 Self.composedCaptures += 1
             } else if let source {
                 guard let ctx = LoomShaderState.context(width, height) else { clear(slot); continue }
@@ -280,11 +274,11 @@ final class LoomShaderTextures {
         h.combine(ObjectIdentifier(layer)); h.combine(layer.shownContents.map(ObjectIdentifier.init))
         h.combine(layer.backgroundColor); h.combine(layer.borderColor); h.combine(layer.borderWidth)
         h.combine(layer.cornerRadius); h.combine(layer.opacity); h.combine(layer.isHidden)
+        (layer.filters as? [NSObject])?.forEach { h.combine(ObjectIdentifier($0)) }
         let bounds = layer.bounds
         h.combine(bounds.origin.x); h.combine(bounds.origin.y); h.combine(bounds.width); h.combine(bounds.height)
         if let loom = layer as? LoomLayer {
             h.combine(loom.owner?.styleStamp)
-            if let morphology = loom.surface?.morphology { h.combine(morphology.tint) }
             if loom.modelShadowOpacity > 0 { h.combine(loom.shadowColor) }
             if loom.hostedPlaying { playing = true }
         }
@@ -325,23 +319,16 @@ final class LoomShaderTextures {
 
     private static func make(_ spec: LoomShaderTextureSpec, image rawImage: CGImage?, layout: LoomGlyphAtlasLayout?, width: Int, height: Int, device: MTLDevice, reservation: LoomTextureReservation) -> LoomShaderTexture? {
         guard let sampler = sampler(spec, device: device) else { return nil }
-        func makeTexture(_ format: MTLPixelFormat) -> MTLTexture? {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: spec.mipmapped)
-            d.usage = .shaderRead
-            d.storageMode = device.loomUnifiedMemory ? .shared : .managed
-            return device.makeTexture(descriptor: d)
-        }
-
         let region = MTLRegionMake2D(0, 0, width, height)
         let texture: MTLTexture
         switch spec.source {
         case let .noise(seed, _, _):
-            guard let made = makeTexture(.r8Unorm) else { return nil }
+            guard let made = LoomShaders.shared.makeTexture(width: width, height: height, format: .r8Unorm, mipmapped: spec.mipmapped) else { return nil }
             texture = made
             let bytes = LoomShaderTextureSpec.noise(seed: seed, count: width * height)
             texture.replace(region: region, mipmapLevel: 0, withBytes: bytes, bytesPerRow: width)
         case let .values(numbers, _, _):
-            guard let made = makeTexture(.r32Float) else { return nil }
+            guard let made = LoomShaders.shared.makeTexture(width: width, height: height, format: .r32Float, mipmapped: spec.mipmapped) else { return nil }
             texture = made
             texture.replace(region: region, mipmapLevel: 0, withBytes: numbers, bytesPerRow: width * MemoryLayout<Float>.stride)
         case .asset, .element, .glyphs:
@@ -349,7 +336,7 @@ final class LoomShaderTextures {
             ctx.setBlendMode(.copy)
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             guard let raster = ctx.makeImage(), let data = raster.dataProvider?.data, CFDataGetLength(data) == raster.bytesPerRow * height,
-                  let made = makeTexture(.bgra8Unorm) else { return nil }
+                  let made = LoomShaders.shared.makeTexture(width: width, height: height, format: .bgra8Unorm, mipmapped: spec.mipmapped) else { return nil }
             texture = made
             let bytes = Array(data as Data)
             texture.replace(region: region, mipmapLevel: 0, withBytes: bytes, bytesPerRow: raster.bytesPerRow)
@@ -630,20 +617,20 @@ enum LoomShaderChain {
             if inputs.contains(where: { $0 != nil }) { buffer.addCompletedHandler { _ in withExtendedLifetime(inputs) {} } }
             return buffer
         }
-        let plan = LoomShaderChainPlan(steps.map(\.pass), target: .init(width: pw, height: ph), size: size, scale: scale)
-        for step in plan.draws {
-            guard let output = step.intoTarget ? target : frame.take(step.size.width, step.size.height) else { return fail() }
+        for step in LoomShaderChainPlan.draws(steps.map(\.pass), width: pw, height: ph, size: size, scale: scale) {
+            guard let output = step.flags & LOOM_SHADER_CHAIN_INTO_TARGET != 0 ? target : frame.take(step.width, step.height) else { return fail() }
             let pipeline: MTLRenderPipelineState?
             var args = noArgs, blur: [Float]?, sampled: MTLTexture?, bound: [LoomShaderTexture?] = []
             switch step.kind {
-            case .shader(let index):
-                (pipeline, args, sampled, bound) = (steps[index].pipeline, steps[index].pass.args, source, inputs)
-            case .copy:
+            case Int(LOOM_SHADER_CHAIN_BLUR):
+                blur = LoomShaderChainPlan.uniform(step)
+                pipeline = blur == nil ? nil : builtins.blur
+            case Int(LOOM_SHADER_CHAIN_COPY):
                 pipeline = builtins.copy
-            case .blur(let pass):
-                (pipeline, blur) = (builtins.blur, pass.uniform)
+            default:
+                (pipeline, args, sampled, bound) = (steps[step.index].pipeline, steps[step.index].pass.args, source, inputs)
             }
-            guard let pipeline, draw(buffer, pipeline, into: output, uniforms: uniforms(size: size, scale: step.scale, time: time, args: args, contentScale: step.contentScale, sourceScale: scale, target: output), content: current, source: sampled, inputs: bound, blur: blur) else { return fail() }
+            guard let pipeline, draw(buffer, pipeline, into: output, uniforms: uniforms(size: size, scale: CGFloat(step.scale), time: time, args: args, contentScale: CGFloat(step.content_scale), sourceScale: scale, target: output), content: current, source: sampled, inputs: bound, blur: blur) else { return fail() }
             frame.give(current)
             current = output
         }

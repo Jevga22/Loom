@@ -1,20 +1,20 @@
 import LoomCore
 import LoomGeometry
 import LoomCoreAnimation
-import LoomGeometry
 @testable import LoomNavigation
 import XCTest
 
 final class ModalMorphFramesTests: XCTestCase {
     private let control = CGRect(x: 10, y: 20, width: 40, height: 30)
     private let modal = CGRect(x: 100, y: 50, width: 300, height: 400)
-    private let spring = ModalMotion.Spring(omega: 20, damping: 1)
 
     private func motion(opening: Bool = true) -> ModalMotion {
-        ModalMotion(control: control, modal: modal, opening: opening, springs: (spring, spring, spring))
+        var motion = ModalMotion(control: control, modal: modal, opening: opening)
+        motion.tracks.2.spring = .init(omega: 20, damping: 1)
+        return motion
     }
 
-    private func style(corners: ModalMorphCorners<Bool> = .all, background: CGFloat? = 1) -> ModalMorphStyle {
+    private func style(corners: UInt = 0b1111, background: CGFloat? = 1) -> ModalMorphStyle {
         ModalMorphStyle(cornerRadius: 18, controlCornerRadius: 8, controlCorners: corners, borderWidth: 2, backgroundAlpha: background, hasControl: true)
     }
 
@@ -62,20 +62,20 @@ final class ModalMorphFramesTests: XCTestCase {
     func testTheControlNeverGrowsPastItsOwnSizeOrTheFrame() throws {
         XCTAssertEqual(frames().last?.controlBounds, CGRect(x: 0, y: 0, width: 40, height: 30))
         let narrow = CGRect(x: 0, y: 0, width: 12, height: 400)
-        let motion = ModalMotion(control: control, modal: narrow, opening: true, springs: (spring, spring, spring))
+        let motion = ModalMotion(control: control, modal: narrow, opening: true)
         let last = try XCTUnwrap(motion.morph(from: control, count: 2, style: style(), contentSize: narrow.size, contentAnchor: .zero).last)
         XCTAssertEqual(last.controlSize, CGSize(width: 12, height: 30))
     }
 
     func testOnlyTheRoundCornersOfTheControlFollowItsRadius() throws {
-        let corners = ModalMorphCorners(bottomLeft: true, bottomRight: false, topRight: false, topLeft: true)
+        let corners: UInt = 0b0101
         let frames = frames(style: style(corners: corners))
         let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
         XCTAssertEqual(first.radii, ModalMorphCorners(bottomLeft: 8, bottomRight: 0, topRight: 0, topLeft: 8))
         XCTAssertEqual(last.radii, ModalMorphCorners(bottomLeft: 18, bottomRight: 18, topRight: 18, topLeft: 18))
         let round = try XCTUnwrap(self.frames().first)
         XCTAssertEqual(round.radii, ModalMorphCorners(bottomLeft: 8, bottomRight: 8, topRight: 8, topLeft: 8))
-        XCTAssertNotEqual(corners, .all)
+        XCTAssertNotEqual(style(corners: corners).corners, style().corners)
     }
 
     func testTheShadowFadesWithATransparentBackground() throws {
@@ -103,19 +103,6 @@ final class ModalMorphFramesTests: XCTestCase {
         }
         XCTAssertEqual(frames.first?.landingOffset, CGPoint(x: 220, y: 215))
         XCTAssertEqual(frames.last?.landingOffset, .zero)
-    }
-
-    func testCoverageIsTheVisiblePartOfTheLandingPlace() {
-        let landing = ModalMorphLanding(frame: CGRect(x: 0, y: 0, width: 40, height: 20), viewport: CGRect(x: 0, y: 0, width: 100, height: 100))
-        XCTAssertEqual(landing.coverage(at: .zero), 1)
-        XCTAssertEqual(landing.coverage(at: CGPoint(x: 80, y: 0)), 0.5)
-        XCTAssertEqual(landing.coverage(at: CGPoint(x: 80, y: 90)), 0.25)
-        XCTAssertEqual(landing.coverage(at: CGPoint(x: 400, y: 0)), 0)
-        let clipped = ModalMorphLanding(frame: CGRect(x: -20, y: 0, width: 40, height: 20), viewport: CGRect(x: 0, y: 0, width: 100, height: 100))
-        XCTAssertEqual(clipped.area, 400)
-        XCTAssertEqual(clipped.coverage(at: .zero), 1)
-        let hidden = ModalMorphLanding(frame: CGRect(x: 500, y: 0, width: 40, height: 20), viewport: CGRect(x: 0, y: 0, width: 100, height: 100))
-        XCTAssertEqual(hidden.coverage(at: CGPoint(x: 900, y: 0)), 1)
     }
 
     func testContentIsAtLeastOnePointLarge() {

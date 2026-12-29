@@ -43,6 +43,17 @@ fn number(values: Values<'_>, value: Value) -> Option<f32> {
         .map(|x| scalar(x, 0.))
 }
 
+fn rotation(values: Values<'_>, value: Value) -> Option<[f32; 4]> {
+    let Value::List(list) = value else { return None };
+    let parts = values.list(list).ok()?.get(..4)?;
+    let mut turn = [0.; 4];
+    for (part, &value) in turn.iter_mut().zip(parts) {
+        *part = values.double(value).map(|n| n as f32).filter(|n| n.is_finite())?;
+    }
+    let length = turn.iter().map(|n| n * n).sum::<f32>().sqrt();
+    (length > 1e-6 && length.is_finite()).then(|| turn.map(|n| n / length))
+}
+
 fn point(values: Values<'_>, value: Value) -> Option<Point> {
     let Value::List(r) = value else { return None };
     let l = values.list(r).ok()?;
@@ -177,7 +188,7 @@ impl DocumentScene {
         use loom_runtime::host::SceneEvent;
         let reports = &mut self.driver.scene.bodies().reports;
         let settled = std::mem::take(&mut reports.settled);
-        if reports.collisions.is_empty() && reports.sensors.is_empty() && reports.arrivals.is_empty() {
+        if reports.collisions.is_empty() && reports.sensors.is_empty() && reports.arrivals.is_empty() && reports.broken.is_empty() {
             return if settled { vec![SceneEvent::Settled] } else { Vec::new() };
         }
         let mut reports = std::mem::take(reports);
@@ -191,6 +202,9 @@ impl DocumentScene {
         }
         for (a, b) in reports.sensors.drain(..) {
             events.push(SceneEvent::Sensor(self.name_of(&snapshot, a).into(), self.name_of(&snapshot, b).into()));
+        }
+        for (owner, amount) in reports.broken.drain(..) {
+            events.push(SceneEvent::JointBreak(self.name_of(&snapshot, owner).into(), f64::from(amount)));
         }
         for id in reports.arrivals.drain(..) {
             events.push(SceneEvent::Arrive(self.name_of(&snapshot, id).into()));
@@ -341,6 +355,10 @@ impl DocumentScene {
                     Some(GameCommand::Shake(amount)) => self.driver.camera.shake(amount),
                     _ => return false,
                 }
+                if let Some((projection, size)) = &mut self.driver.view {
+                    let snapshot = self.driver.scene.snapshot();
+                    *projection = self.driver.camera.preview(&snapshot, 0., None).project(size.map(|v| v as f32));
+                }
                 true
             }
             "g3d.gravity" => {
@@ -371,11 +389,19 @@ impl DocumentScene {
                 let Some((_, key)) = self.grid_sources.names.first(id) else {
                     return false;
                 };
+                if name == "g3d.orient" {
+                    let Some(turn) = args.get(1).and_then(|&v| rotation(values, v)) else { return false };
+                    return self.driver.scene.bodies().orient(key, turn);
+                }
                 if name == "g3d.navigate" {
                     let Some(GameCommand::Navigate { target, speed, .. }) = GameCommand::read(name, args, values, |_| Some(0)) else { return false };
                     let driver = &mut self.driver;
                     driver.scene.update_navigation(&mut driver.navigation);
                     return driver.scene.bodies().navigate(key, &mut driver.navigation, target, speed);
+                }
+                if name == "g3d.motor" {
+                    let Some(speed) = args.get(1).and_then(|&v| number(values, v)) else { return false };
+                    return self.driver.scene.bodies().motor(key, speed);
                 }
                 if name == "g3d.jump" {
                     return self.driver.scene.bodies().jump(key, args.get(1).and_then(|&v| number(values, v)));
@@ -403,6 +429,10 @@ impl DocumentScene {
                 ) {
                     let Some(v) = components(1) else { return false };
                     v
+                } else if name == "g3d.walk" {
+                    let arg = |i: usize| args.get(i).and_then(|v| number(values, *v));
+                    let (Some(x), Some(z)) = (arg(1), arg(2)) else { return false };
+                    [x, 0., z]
                 } else if name == "g3d.drive" {
                     let arg = |i: usize| args.get(i).and_then(|v| number(values, *v));
                     let Some(throttle) = arg(1) else { return false };

@@ -1,44 +1,33 @@
 #if LOOM_PORTABLE
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomNavigation
 
-public final class LoomDustLayer: SimpleLayer {
-    @_spi(LoomDesktop) public struct Word: Equatable {
-        public let rect: CGRect
-        public let births: Double
-        public let seed: Int
-        public let from: Double
-        public internal(set) var until = Double.infinity
+extension LoomDustWord: @retroactive Equatable {
+    public var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+    public var seed: Int { Int(truncatingIfNeeded: stream) }
+    public static func == (a: Self, b: Self) -> Bool {
+        a.stream == b.stream && a.from == b.from && a.until == b.until && a.births == b.births && a.rect == b.rect
     }
+}
+
+public final class LoomDustLayer: SimpleLayer {
+    @_spi(LoomDesktop) public typealias Word = LoomDustWord
 
     @_spi(LoomDesktop) public static var drawsSpecks: ((LoomDustLayer, Double, (CGRect, Double) -> Void) -> Void)?
-    private static let limit = 6000.0
     private static let pictures = 30.0
     @_spi(LoomDesktop) public private(set) var words: [Word] = []
-    private var isFilled = false
-    private var made = 0
+    private var state = LoomDustUpdate()
+    private var clock = LoomDustClock()
     private var asksFreeze = false
-    private var speed: Float = 1
-    private var timeOffset = 0.0
-    private var beginTime = 0.0
     private var still: (step: Int, words: [Word], size: CGSize, scale: CGFloat, image: LoomPixelImage?)?
 
-    private var localTime: Double { (LoomHostMotion.now() - beginTime) * Double(speed) + timeOffset }
-
-    @_spi(LoomDesktop) public var isFrozen: Bool { speed == 0 }
+    @_spi(LoomDesktop) public var isFrozen: Bool { clock.frozen }
 
     @_spi(LoomDesktop) public func time() -> Double {
-        if let step = SpoilerDustPlan.freezeStep(frozen: asksFreeze || LoomPortableInput.shared.reducesMotion, currentlyFrozen: isFrozen, currentLocalTime: localTime, currentOffset: timeOffset) {
-            switch step {
-            case let .pause(speed, timeOffset):
-                (self.speed, self.timeOffset) = (speed, timeOffset)
-            case let .resetBeforeResume(pausedOffset, speed, timeOffset, beginTime):
-                (self.speed, self.timeOffset, self.beginTime) = (speed, timeOffset, beginTime)
-                self.beginTime = SpoilerDustPlan.resumedBeginTime(localTimeAfterReset: localTime, pausedOffset: pausedOffset)
-            }
-        }
-        return localTime
+        clock = loom_dust_clock(clock, LoomHostMotion.now(), asksFreeze || LoomPortableInput.shared.reducesMotion)
+        return clock.local
     }
 
     func freeze(_ frozen: Bool) {
@@ -49,30 +38,14 @@ public final class LoomDustLayer: SimpleLayer {
     }
 
     func update(_ rects: [CGRect], birthRate: Double) {
-        let now = time(), rects = rects.filter { $0.width > 0 && $0.height > 0 }
-        let area = rects.reduce(0) { $0 + Double($1.width * $1.height) }
-        let density = area > 0 ? max(0, min(birthRate, Self.limit)) / area : 0
-        let shown = words.filter { $0.until == .infinity }, next = density > 0 ? rects : []
-        func stays(_ word: Word, _ rect: CGRect) -> Bool {
-            let births = Double(rect.width * rect.height) * density
-            return word.rect == rect && abs(word.births - births) <= births * 1e-3
-        }
-        let head = zip(shown, next).prefix { stays($0, $1) }.count
-        let tail = zip(shown.dropFirst(head).reversed(), next.dropFirst(head).reversed()).prefix { stays($0, $1) }.count
-        guard head + tail < max(shown.count, next.count) else { return }
-        let isWhole = isFrozen || !isFilled
-        let fading = isWhole ? [] : words.filter { $0.until < .infinity && $0.until > now - 1 } + shown[head ..< shown.count - tail].compactMap { word in
-            guard (now * word.births).rounded(.down) > (max(word.from, now - 1) * word.births).rounded(.down) else { return nil }
-            var word = word
-            word.until = now
-            return word
-        }
-        let fresh = next[head ..< next.count - tail].map { rect in
-            made += 1
-            return Word(rect: rect, births: Double(rect.width * rect.height) * density, seed: made, from: isWhole ? -.infinity : now)
-        }
-        words = fading + shown.prefix(head) + fresh + shown.suffix(tail)
-        isFilled = isFilled || !next.isEmpty
+        _ = time()
+        let boxes = rects.map(LoomControlRect.init)
+        var buffer = [Word](repeating: Word(), count: words.count + boxes.count)
+        let count = buffer.count
+        state = loom_dust_words(state, words, words.count, boxes, boxes.count, birthRate, clock, &buffer, count)
+        guard state.changed else { return }
+        buffer.removeLast(count - state.count)
+        words = buffer
         changed()
     }
 

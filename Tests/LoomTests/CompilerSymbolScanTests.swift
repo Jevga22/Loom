@@ -27,8 +27,6 @@ final class CompilerSymbolScanTests: XCTestCase {
             Text(str(title))
         }
         """
-        let symbols = DocumentSymbols.scan(source)
-        XCTAssertEqual(symbols.locals.map(\.name), ["title", "title", "title"])
         let text = source as NSString
         let data = LoomCompletionData()
         let identifierLength = "title".utf16.count
@@ -72,8 +70,6 @@ final class CompilerSymbolScanTests: XCTestCase {
             Text(str(title))
         }
         """
-        let symbols = DocumentSymbols.scan(source)
-        XCTAssertEqual(symbols.locals.map(\.name), ["label", "suffix"])
         let text = source as NSString
         let reference = text.range(of: "title))").location
         let declaration = text.range(of: "title: int").location
@@ -111,16 +107,6 @@ final class CompilerSymbolScanTests: XCTestCase {
         XCTAssertEqual(valueHover.doc.sourceLocation, .document(NSRange(location: localDeclaration, length: "Row".utf16.count)))
     }
 
-    func testHoverAfterAColonInAOneLineComponentUsesTheParameter() throws {
-        let source = """
-        enum tab { all, unread }
-        component Title(tab) { Text(tab == "all" ? "All chats" : tab) }
-        """
-        let reference = (source as NSString).range(of: "tab)", options: .backwards).location
-        let hover = try XCTUnwrap(LoomCompletion.documentation(source, at: reference, data: LoomCompletionData()))
-        XCTAssertEqual(hover.doc.signature, "let tab")
-    }
-
     func testOneLineDeclarationsCompleteLikeWrappedOnes() {
         var data = LoomCompletionData()
         data.enableDocumentSymbolCaching()
@@ -146,21 +132,6 @@ final class CompilerSymbolScanTests: XCTestCase {
         }
     }
 
-    func testAnnotationsInOneLineDeclarationsOfferTypes() {
-        let data = LoomCompletionData()
-        for annotation in [
-            "func f(a: ", "func f(a: int, b: [string: ", "func f<T, U>(a: T, b: ", "func f(a: int) -> [", "async func f(a) -> ",
-            "component C(a: int = max(0, 1), b: ", "component C(a = color(.text, opacity: 1), b: ", #"component C(a = ")", b: ["#,
-            "component C(a: int = 1) { let b: ", "component C { let a: int = 1; let b: [string: ", "func f(a: int) { var b: ",
-        ] {
-            for (before, after) in [("", ""), ("Text(\"Unclosed)\n", " = 1 }\nText(\"Unclosed)")] {
-                let start = before + annotation + "st"
-                let items = LoomCompletion.complete(start + after, cursor: start.utf16.count, data: data).items
-                XCTAssertEqual(items.map(\.label), ["string"], start + after)
-            }
-        }
-    }
-
     func testHoverFollowsActionVarAfterInitializer() throws {
         let source = """
         state total: int = 1
@@ -176,33 +147,6 @@ final class CompilerSymbolScanTests: XCTestCase {
             let definition = text.range(of: declaration).location
             let hover = try XCTUnwrap(LoomCompletion.documentation(source, at: use + 1, data: data))
             XCTAssertEqual(hover.doc.sourceLocation, .document(NSRange(location: definition, length: "total".utf16.count)))
-        }
-    }
-
-    func testHoverFindsATimerHandleInsideItsOwnBody() throws {
-        let source = """
-        state ticks = 0
-        on start(delay) {
-            let ticker = every(1) {
-                ticks += 1
-                if ticks > 3 { ticker.cancel() }
-            }
-            let delay = after(delay + 1) { delay.cancel() }
-        }
-        Text("")
-        """
-        _ = try LoomCompiler.compile(source)
-        let text = source as NSString
-        let data = LoomCompletionData()
-        for (reference, declaration, name) in [
-            ("ticker.cancel()", "ticker = every", "ticker"),
-            ("delay + 1", "delay) {", "delay"),
-            ("delay.cancel()", "delay = after", "delay"),
-        ] {
-            let use = text.range(of: reference).location
-            let definition = text.range(of: declaration).location
-            let hover = try XCTUnwrap(LoomCompletion.documentation(source, at: use + 1, data: data), reference)
-            XCTAssertEqual(hover.doc.sourceLocation, .document(NSRange(location: definition, length: name.utf16.count)), reference)
         }
     }
 
@@ -230,69 +174,6 @@ final class CompilerSymbolScanTests: XCTestCase {
         }
     }
 
-    func testLocalVisibilityAcrossCompletedNestedSiblingAndOpenScopes() throws {
-        let source = """
-        state entries: [string] = ["A"]
-        async func refresh(seed: int) {
-            for entry, position in entries {
-                let label = str(position)
-                emit inside(label)
-            }
-            emit outside(seed)
-        }
-        VStack {
-            let outer = "A"
-            HStack {
-                let inner = outer
-                Text(insideView)
-            }
-            Text(afterSibling)
-        }
-        VStack {
-            let unfinished = "B"
-            Text(atEnd)
-        """
-        let symbols = DocumentSymbols.scan(source)
-        let text = source as NSString
-        func visible(_ marker: String) -> Set<String> {
-            Set(symbols.localsInScope(at: text.range(of: marker).location).map(\.name))
-        }
-        XCTAssertEqual(visible("inside(label)"), ["seed", "entry", "position", "label"])
-        XCTAssertEqual(visible("outside(seed)"), ["seed"])
-        XCTAssertEqual(visible("insideView"), ["outer", "inner"])
-        XCTAssertEqual(visible("afterSibling"), ["outer"])
-        XCTAssertEqual(visible("atEnd"), ["unfinished"])
-        XCTAssertEqual(try XCTUnwrap(symbols.locals.first { $0.name == "unfinished" }).scopeEnd, text.length)
-    }
-
-    func testFunctionParametersAreVisibleOnlyInTheirExpression() {
-        let source = """
-        import kit from "./kit.loom"
-        func area(width: int, height) -> kit.Size = kit.size(width, inExpression)
-
-        func caption(card: kit.Card, limit: int?) -> [kit.Card]? =
-            limit > 3 ? card : onTheNextLine
-        func open(value) = max(value,
-        func next(other) { return afterOpenCall }
-        func empty() = withoutParameters
-        Text(afterBodies)
-        """
-        let symbols = DocumentSymbols.scan(source)
-        let text = source as NSString
-        func visible(at offset: Int) -> [String] {
-            symbols.localsInScope(at: offset).map { symbols.localDoc($0).signature }
-        }
-        let expressionEnd = NSMaxRange(text.range(of: "inExpression)"))
-        XCTAssertEqual(visible(at: expressionEnd), ["let width: int", "let height"])
-        XCTAssertEqual(visible(at: expressionEnd + 1), [])
-        for (marker, signatures) in [
-            ("inExpression", ["let width: int", "let height"]), ("onTheNextLine", ["let card: kit.Card", "let limit: int?"]),
-            ("afterOpenCall", ["let other"]), ("withoutParameters", []), ("afterBodies", []),
-        ] {
-            XCTAssertEqual(visible(at: text.range(of: marker).location), signatures, marker)
-        }
-    }
-
     func testFunctionParametersAreOfferedWhileTheExpressionIsTyped() {
         var data = LoomCompletionData()
         data.enableDocumentSymbolCaching()
@@ -310,12 +191,6 @@ final class CompilerSymbolScanTests: XCTestCase {
                 }
             }
         }
-    }
-
-    func testComparingAFunctionParameterOffersTheCasesOfItsEnum() {
-        let source = "enum Tab { all, unread }\nfunc isUnread(tab: Tab) = tab == ."
-        let items = LoomCompletion.complete(source, cursor: source.utf16.count, data: LoomCompletionData()).items
-        XCTAssertEqual(items.map(\.label), ["all", "unread"])
     }
 
     func testPreludeEntriesScanTypedAndNestedDefaultParameters() {
@@ -382,85 +257,6 @@ final class CompilerSymbolScanTests: XCTestCase {
         }
     }
 
-    func testDocumentSymbolsScanComponentsFunctionsTypesAndDeepestScope() {
-        let source = """
-        type Row {
-            id: string,
-            meta: [string: int]?
-        }
-        enum Status { idle, busy }
-        state items: [Row] = []
-        func helper(a: [string], b: int?) -> string {
-            return "ok"
-        }
-        component Badge(label: string, config: [string: any] = ["n": fn(1, 2), "k": [3, 4]], active: bool = true) {
-            VStack {
-                Text(label).onTap {
-                    let tapped = active
-                }
-            }
-        }
-        VStack {
-            Badge(label: "hi")
-        }
-        """
-        let symbols = DocumentSymbols.scan(source)
-
-        XCTAssertEqual(symbols.types["Row"]?.fields.map(\.0), ["id", "meta"])
-        XCTAssertEqual(symbols.types["Row"]?.fields.map(\.1), ["string", "[string: int]?"])
-        XCTAssertEqual(symbols.enums["Status"]?.cases, ["idle", "busy"])
-        XCTAssertEqual(symbols.functions.map(\.name), ["helper"])
-        XCTAssertEqual(symbols.functions[0].params.map(\.type), ["[string]", "int?"])
-        XCTAssertEqual(symbols.functions[0].returnType, "string")
-
-        XCTAssertEqual(symbols.components.count, 1)
-        let badge = symbols.components[0]
-        XCTAssertEqual(badge.name, "Badge")
-        XCTAssertEqual(badge.params.count, 3)
-        XCTAssertEqual(badge.params[0].name, "label")
-        XCTAssertEqual(badge.params[0].type, "string")
-        XCTAssertNil(badge.params[0].defaultValue)
-        XCTAssertEqual(badge.params[1].name, "config")
-        XCTAssertEqual(badge.params[1].type, "[string: any]")
-        XCTAssertEqual(badge.params[1].defaultValue, "[\"n\": fn(1, 2), \"k\": [3, 4]]")
-        XCTAssertEqual(badge.params[2].name, "active")
-        XCTAssertEqual(badge.params[2].type, "bool")
-        XCTAssertEqual(badge.params[2].defaultValue, "true")
-
-        let ns = source as NSString
-        let actionOffset = ns.range(of: "let tapped").location
-        let viewOffset = ns.range(of: "Text(label)").location
-        XCTAssertEqual(symbols.scope(at: actionOffset), .action)
-        XCTAssertEqual(symbols.scope(at: viewOffset), .view)
-        XCTAssertEqual(symbols.scope(at: 0), .topLevel)
-
-        let nestedScopes = """
-        state x: string
-        state y from store.
-        VStack {
-            Text {
-                Span("hi")
-            }
-            Scene3D {
-                Box()
-            }
-        }
-        """
-        let nestedSymbols = DocumentSymbols.scan(nestedScopes)
-        let nestedNS = nestedScopes as NSString
-        XCTAssertEqual(nestedSymbols.scope(at: nestedNS.range(of: "string").location + 3), .typeAnnotation)
-        XCTAssertEqual(nestedSymbols.scope(at: nestedNS.range(of: "store.").location + 6), .source)
-        XCTAssertEqual(nestedSymbols.scope(at: nestedNS.range(of: "Span").location), .textSpans)
-        XCTAssertEqual(nestedSymbols.scope(at: nestedNS.range(of: "Box").location), .scene3D)
-    }
-
-    func testCompletionOffersGenericFunctions() {
-        let source = "func identity<T>(value: T) -> T = value\nText(iden)"
-        let cursor = (source as NSString).range(of: "iden)").location + 4
-        let items = LoomCompletion.complete(source, cursor: cursor, data: LoomCompletionData()).items
-        XCTAssertEqual(items.first { $0.label == "identity" }?.signature, "func identity(value: T) -> T")
-    }
-
     func testFunctionBodiesCompleteLikeEventHandlers() {
         var data = LoomCompletionData()
         data.enableDocumentSymbolCaching()
@@ -479,30 +275,6 @@ final class CompilerSymbolScanTests: XCTestCase {
             for text in ["", "e", "scroll.", "scroll.to", "unread.", "await ", "await time.", "if unread > 0 { scroll."] {
                 XCTAssertEqual(labels(in: declaration, typing: text), labels(in: handler, typing: text), "\(declaration) { \(text)")
             }
-        }
-    }
-
-    func testFunctionBelowAnUnclosedBlockKeepsParametersAndActions() {
-        let start = "VStack {\n    Text(\"Chat\")\nfunc open(chat) {\n    "
-        let labels = LoomCompletion.complete(start + "\n}", cursor: start.utf16.count, data: LoomCompletionData()).items.map(\.label)
-        XCTAssertEqual(labels.first, "chat")
-        XCTAssertTrue(labels.contains("emit"))
-        XCTAssertFalse(labels.contains("VStack"))
-    }
-
-    func testHoverFindsParametersOfFunctionsWithReturnTypes() throws {
-        let source = """
-        import kit from "./kit.loom"
-        func join(first: string, last: kit.Name?) -> kit.Name {
-            return kit.name(first + " ", last)
-        }
-        """
-        let text = source as NSString
-        for (reference, declaration, signature) in [("first +", "first:", "let first: string"), ("last)", "last:", "let last: kit.Name?")] {
-            let use = text.range(of: reference).location
-            let hover = try XCTUnwrap(LoomCompletion.documentation(source, at: use, data: LoomCompletionData()))
-            XCTAssertEqual(hover.doc.signature, signature)
-            XCTAssertEqual(hover.doc.sourceLocation, .document(NSRange(location: text.range(of: declaration).location, length: hover.range.length)))
         }
     }
 
@@ -574,19 +346,20 @@ final class CompilerSymbolScanTests: XCTestCase {
     }
 
     private func assertFresh(_ updated: CompletionTokenSnapshot, _ source: String) {
-        let fresh = DocumentSymbols.scan(source).tokens
-        XCTAssertEqual(updated.tokens.count, fresh.count, source)
-        for (token, expected) in zip(updated.tokens, fresh) {
-            XCTAssertEqual(token.kind, expected.kind, source)
-            XCTAssertEqual(token.loc.offset, expected.loc.offset, source)
-            XCTAssertEqual(token.loc.line, expected.loc.line, source)
-            XCTAssertEqual(token.loc.column, expected.loc.column, source)
-            XCTAssertEqual(token.end, expected.end, source)
-            XCTAssertEqual(token.contentLine, expected.contentLine, source)
-            XCTAssertEqual(token.interpolations.map(\.offset), expected.interpolations.map(\.offset), source)
-            XCTAssertEqual(token.interpolations.map(\.line), expected.interpolations.map(\.line), source)
-            XCTAssertEqual(token.interpolations.map(\.column), expected.interpolations.map(\.column), source)
-        }
+        do {
+            let scan = try CompilerReply.request(["operation": "lex", "source": source])
+            let fresh = try scan.lexFailure == nil ? XCTUnwrap(scan.tokens) :
+                XCTUnwrap(CompilerReply.request(["operation": "syntax", "source": source]).tokens).filter { $0.kind != "end" }
+            let tokens = try XCTUnwrap(updated.tokens)
+            XCTAssertEqual(tokens, fresh, source)
+        } catch { XCTFail("\(source): \(error)") }
+    }
+
+    func testIncrementalTokensLargerThanTheSmallJSONLimit() {
+        let source = String(repeating: "Text(\"🧩\")\n", count: 400)
+        let first = CompletionTokenSnapshot.scan(source)
+        let next = source + "Text(\"end\")"
+        assertFresh(CompletionTokenSnapshot.scan(next, previousSource: source, previous: first), next)
     }
 
     func testIncrementalCompletionTokensMatchFreshLexingThroughRandomEdits() {
@@ -672,25 +445,6 @@ final class CompilerSymbolScanTests: XCTestCase {
         }
     }
 
-    func testCompletionOffersEnumCasesWithoutTheirPayloadTypes() {
-        let selection = """
-        import parts from "./parts.loom"
-        type Ticket { title: string }
-        enum Selection { empty, date(date), ticket(Ticket?), tile(parts.Tile), notes([string: Ticket]), closed }
-
-        """
-        let selectionCases = ["empty", "date", "ticket", "tile", "notes", "closed"]
-        for (source, cases) in [
-            (selection + "Text(Selection.", selectionCases),
-            (selection + "state selection: Selection = .", selectionCases),
-            ("enum Tab { all, unread(int, archived }\nText(Tab.", ["all", "unread", "archived"]),
-            ("enum Tab { all, unread(int) archived }\nText(Tab.", ["all", "unread", "archived"]),
-        ] {
-            let completion = LoomCompletion.complete(source, cursor: source.utf16.count, data: LoomCompletionData())
-            XCTAssertEqual(completion.items.map(\.label), cases, source)
-        }
-    }
-
     func testHoverAndLibraryBrowserListEnumCasesWithoutTheirPayloadTypes() {
         let source = """
         type Ticket { title: string }
@@ -706,53 +460,6 @@ final class CompilerSymbolScanTests: XCTestCase {
         XCTAssertEqual(browser.first { $0.name == "Selection" }?.summary, summary)
         let payloadType = NSMaxRange(text.range(of: "Selection.Ticket")) - 1
         XCTAssertNotEqual(LoomCompletion.documentation(source, at: payloadType, data: data)?.doc.kind, .enumCase)
-    }
-
-    func testMemberProbeRequiresTheSameBytesOffsetAndCompilerInputs() {
-        var cached = LoomCompletionData()
-        cached.enableDocumentSymbolCaching()
-        var calls = 0
-        func lookup(_ data: LoomCompletionData, _ probe: String = "Café", _ offset: Int = 0) {
-            _ = data.typedMembers(for: probe, at: offset) { _ in
-                calls += 1
-                return TypeCompletion(fields: [("value", "string")], isEnum: false)
-            }
-        }
-        lookup(cached)
-        lookup(cached)
-        XCTAssertEqual(calls, 1)
-        lookup(cached, "Cafe\u{301}")
-        lookup(cached, "Cafe\u{301}", 1)
-        lookup(cached)
-        XCTAssertEqual(calls, 4)
-        var copy = cached
-        copy.prelude = "let rate = 3"
-        lookup(copy)
-        copy.sourceID = "main.loom"
-        lookup(copy)
-        copy.libraries = []
-        lookup(copy)
-        copy.trust = .user
-        lookup(copy)
-        lookup(copy)
-        lookup(cached)
-        XCTAssertEqual(calls, 8)
-    }
-
-    func testMemberProbeRetriesFailedAndResourceDependentLookups() {
-        var data = LoomCompletionData()
-        data.enableDocumentSymbolCaching()
-        var calls = 0
-        for expected in [nil, "first", "second"] {
-            let result = data.typedMembers(for: "probe", at: 0) { resources in
-                calls += 1
-                guard let expected else { return nil }
-                XCTAssertNil(resources?("icon.svg"))
-                return TypeCompletion(fields: [(expected, "string")], isEnum: false)
-            }
-            XCTAssertEqual(result?.fields.first?.0, expected)
-        }
-        XCTAssertEqual(calls, 3)
     }
 
     func testTypedMemberCompletionResolvesAnImportAgainForEachRequest() {
@@ -813,77 +520,6 @@ final class CompilerSymbolScanTests: XCTestCase {
         let broken = prefix + "¿\nimport \"./two.loom\"\nText(captionFor("
         XCTAssertNil(LoomCompletion.signatureHelp(broken, cursor: broken.utf16.count, data: data))
         XCTAssertNil(LoomCompletion.documentation(broken, at: broken.utf16.count - 2, data: data))
-    }
-
-    func testTypeValidationAndModuleRemappingPinRecordEnumAndImportSemantics() throws {
-        let validSource = """
-        type Card {
-            title: string,
-            subtitle: string?
-        }
-        enum Kind { plain, accent }
-        state kind: Kind = Kind.plain
-        state card: Card = ["title": "Hello"]
-        VStack {
-            Text(card.title)
-        }
-        """
-        _ = try LoomCompiler.compile(validSource, trust: .app)
-
-        let missingField = """
-        type Card {
-            title: string,
-            count: int
-        }
-        state card: Card = ["title": "Hello"]
-        VStack { Text(card.title) }
-        """
-        XCTAssertThrowsError(try LoomCompiler.compile(missingField, trust: .app)) { error in
-            XCTAssertTrue("\(error)".contains("missing field count"))
-        }
-
-        let unknownField = """
-        type Card { title: string }
-        state card: Card = ["title": "Hello", "extra": 1]
-        VStack { Text(card.title) }
-        """
-        XCTAssertThrowsError(try LoomCompiler.compile(unknownField, trust: .app)) { error in
-            XCTAssertTrue("\(error)".contains("unknown field extra"))
-        }
-
-        let unknownEnumCase = """
-        enum Kind { plain, accent }
-        state kind: Kind = Kind.missing
-        VStack { Text("x") }
-        """
-        XCTAssertThrowsError(try LoomCompiler.compile(unknownEnumCase, trust: .app)) { error in
-            XCTAssertTrue("\(error)".contains("unknown case missing"))
-        }
-
-        let moduleSource = """
-        type Box { label: string }
-        let defaultLabel: string = "FromModule"
-        func formatLabel(box: Box) -> string {
-            return box.label
-        }
-        component Pill(box: Box) {
-            Text(formatLabel(box))
-        }
-        """
-        let mainSource = """
-        import m from "./mod.loom"
-        state item: m.Box = ["label": m.defaultLabel]
-        VStack {
-            m.Pill(box: item)
-        }
-        """
-        let doc = try LoomCompiler.compile(mainSource, trust: .app, modules: { path, _ in
-            XCTAssertEqual(path, "./mod.loom")
-            return LoomModuleSource(id: "mod.loom", text: moduleSource)
-        })
-        let rt = LoomTestPage(document: try Document(data: doc.encoded()), trust: .app)
-        rt.flush()
-        XCTAssertEqual(rt.value(of: "item"), Value.record(["label": .string("FromModule")]))
     }
 
     func testSyntaxTokensPreserveValidMultilinePrefixWhenALaterLineHasAnError() {

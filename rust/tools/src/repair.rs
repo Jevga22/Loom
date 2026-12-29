@@ -159,6 +159,52 @@ mod tests {
         assert_eq!(indices, [0]);
     }
 
+    #[derive(Clone, Debug, PartialEq)]
+    struct Found {
+        fix: Option<Fix>,
+        error: bool,
+    }
+
+    impl Findings for Vec<Found> {
+        fn total(&self) -> usize {
+            self.len()
+        }
+        fn has_error(&self) -> bool {
+            self.iter().any(|found| found.error)
+        }
+        fn fixes(&self) -> Vec<&Fix> {
+            self.iter().filter_map(|found| found.fix.as_ref()).collect()
+        }
+    }
+
+    #[test]
+    fn a_repair_that_brings_an_error_or_changes_nothing_is_not_taken() {
+        let warning = |offset, old, new| Found {
+            fix: Some(Fix(vec![edit(offset, old, new)])),
+            error: false,
+        };
+        let good = warning(0, "a", "x");
+        let bad = warning(1, "b", "y");
+        let (text, report, repaired) = repair("ab", vec![good.clone(), bad.clone()], |text| {
+            let mut found = Vec::new();
+            if text.contains('a') {
+                found.push(good.clone());
+            }
+            found.push(if text.contains('y') {
+                Found {
+                    fix: None,
+                    error: true,
+                }
+            } else {
+                bad.clone()
+            });
+            found
+        });
+        assert_eq!(text, "xb");
+        assert_eq!(repaired, [good.fix.unwrap()]);
+        assert_eq!(report, [bad]);
+    }
+
     #[test]
     fn invalid_utf16_offsets_reject_the_whole_fix() {
         let valid = Fix(vec![edit(4, "z", "k")]);
@@ -262,6 +308,14 @@ impl Change {
                 "it is a link that leads out of {}",
                 folder.display()
             ));
+        }
+        let parent = target.parent().ok_or("missing target directory")?;
+        if fs::metadata(parent)
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .readonly()
+        {
+            return Err(format!("{} is read-only", parent.display()));
         }
         let stale = "it changed during the check";
         let same = || fs::read(&target).is_ok_and(|v| v == self.before.as_bytes());

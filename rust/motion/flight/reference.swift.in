@@ -139,7 +139,7 @@ func compare(_ d: [Double]) {
         var tracker = LoomSwipeTracker(fingerDelta:d[13],at:0)
         tracker.track(fingerDelta:d[13],at:0.01)
         tracker.track(fingerDelta:d[14],at:0.02)
-        let commit = tracker.shouldCommit(width:b.width,at:d[10],cancelled:i%6 == 0,flings:i%2 == 1)
+        let commit = tracker.ending(width:b.width,at:d[10],cancelled:i%6 == 0,flings:i%2 == 1).phase == .committed
         emit([g.slotWidth,g.scaled(d[10]),t.incomingFrom,t.incomingTo,t.outgoingFrom,t.outgoingTo,plan.activeRestX,plan.previousRestX,f.activeX,f.previousX,Double(f.activeOpacity),f.travelled,tracker.distance,tracker.velocity,commit ? 1:0])
         return
     }

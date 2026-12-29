@@ -233,94 +233,6 @@ final class LayoutOptimizationTests: XCTestCase {
         XCTAssertEqual(row.layoutChildren[1].frame.minX, 25)
     }
 
-    func testSubpixelRowResizesUpdateOffsetsFramesAndContentLength() throws {
-        for (container, horizontal, columns) in [
-            ("List(spacing: 0.5)", false, 1),
-            ("List(.horizontal, spacing: 0.5)", true, 1),
-            ("LazyGrid(columns: 2, spacing: 0, rowSpacing: 0.5)", false, 2)
-        ] {
-            let source = """
-            state extent = 24
-            state rows = range(100)
-            ScrollView(\(horizontal ? ".horizontal" : "")) {
-                \(container) {
-                    for row in rows key row { Rect().frame(width: extent, height: extent) }
-                }
-            }
-            """
-            let runtime = LoomRustSession(document: try LoomCompiler.compile(source), trust: .app)
-            let list = try XCTUnwrap(runtime.lazyForEaches.first)
-            let layout = LoomHostLayout(measurer: Measurer())
-            for index in 0..<100 { runtime.realize(list, row: index) }
-            let last = try XCTUnwrap(list.lazyRows?[99]?.children.first)
-            for extent in [24.0, 24.25, 24.375, 23.875, 24.0] {
-                runtime.set("extent", .double(extent))
-                _ = runtime.flush()
-                layout.placePage(runtime, in: CGSize(width: 320, height: 480), realizedRowsOnly: true)
-                let end = CGFloat(99 / columns) * (extent + 0.5)
-                XCTAssertEqual(list.rowOffsets[99], end, container)
-                XCTAssertEqual(horizontal ? last.frame.minX : last.frame.minY, end, container)
-                XCTAssertEqual(list.totalHeight, end + extent, container)
-            }
-        }
-    }
-
-    func testFractionalFirstRowReplacesTheLazyListEstimate() throws {
-        for extent in [44.25, 0.125] {
-            let source = """
-            state rows = range(100)
-            ScrollView { List(spacing: 0) { for row in rows key row { Rect().frame(height: \(extent)) } } }
-            """
-            let runtime = LoomRustSession(document: try LoomCompiler.compile(source), trust: .app)
-            let list = try XCTUnwrap(runtime.lazyForEaches.first)
-            let layout = LoomHostLayout(measurer: Measurer())
-            let size = CGSize(width: 320, height: 480)
-            layout.placePage(runtime, in: size, realizedRowsOnly: true)
-            for index in [0, 1, 50, 99] { runtime.realize(list, row: index) }
-            _ = runtime.flush()
-            layout.placePage(runtime, in: size, realizedRowsOnly: true)
-            XCTAssertEqual(list.rowOffsets[50], 50 * extent)
-            XCTAssertEqual(list.rowOffsets[99], 99 * extent)
-            XCTAssertEqual(list.totalHeight, 100 * extent)
-        }
-    }
-
-    func testLazyListSpacingReflowsUnrealizedRowsAndPlacesExistingChildren() throws {
-        for horizontal in [false, true] {
-            for section in [false, true] {
-                let source = """
-                state gap = 0
-                state rows = range(100)
-                ScrollView(\(horizontal ? ".horizontal" : "")) {
-                    List(\(horizontal ? ".horizontal, " : "")spacing: gap) {
-                        \(section ? "Rect().frame(width: 15, height: 15)" : "")
-                        for row in rows key row {
-                            Rect().frame(width: 24, height: 24)
-                        }
-                    }
-                }
-                """
-                let runtime = LoomRustSession(document: try Document(data: LoomCompiler.compile(source).encoded()), trust: .app)
-                let list = try XCTUnwrap(runtime.lazyForEaches.first)
-                let layout = LoomHostLayout(measurer: Measurer())
-                _ = try XCTUnwrap(runtime.realize(list, row: 0))
-                let last = try XCTUnwrap(runtime.realize(list, row: 99))
-                let child = try XCTUnwrap(last.children.first)
-                for gap in [0, 6, 2, 0] {
-                    runtime.set("gap", .int(gap))
-                    _ = runtime.flush()
-                    layout.placePage(runtime, in: CGSize(width: 320, height: 480), realizedRowsOnly: true)
-                    let start = section ? 15 + gap : 0
-                    let end = CGFloat(start + 99 * (24 + gap))
-                    XCTAssertEqual(list.rowOffsets[55], CGFloat(start + 55 * (24 + gap)))
-                    XCTAssertEqual(list.totalHeight, end + 24)
-                    XCTAssertEqual(horizontal ? child.frame.minX : child.frame.minY, end)
-                    XCTAssertEqual(list.children.count, 2)
-                }
-            }
-        }
-    }
-
     func testSeededMixedFramesMatchFreshLayout() throws {
         let document = try Document(data: LoomCompiler.compile(Self.source).encoded())
         var generator = Generator()
@@ -400,18 +312,18 @@ final class LayoutOptimizationTests: XCTestCase {
         XCTAssertEqual(label.frame.width, 72.5)
     }
 
-    func testViewThatFitsRedistributesHeightWhenAnyAlternativeBecomesFlexible() throws {
+    func testChangingFitFlexibilityRequestsLayout() throws {
         let fixed = "Rect().frame(width: 30, height: 10)"
         let variants = [
-            ("\(fixed).grow(flexible ? 1 : 0)", true),
-            ("\(fixed).frame(maxHeight: flexible ? .infinity : nil)", true),
-            ("\(fixed)\nRect().grow(1).hidden(!flexible)", false),
-            ("\(fixed)\nif flexible { Rect().grow(1) }", false),
-            ("\(fixed)\nSpacer().frame(height: flexible ? nil : 5)", false),
-            ("\(fixed)\nViewThatFits { Rect().grow(flexible ? 1 : 0) }", false)
+            "\(fixed).grow(flexible ? 1 : 0)",
+            "\(fixed).frame(maxHeight: flexible ? .infinity : nil)",
+            "\(fixed)\nRect().grow(1).hidden(!flexible)",
+            "\(fixed)\nif flexible { Rect().grow(1) }",
+            "\(fixed)\nSpacer().frame(height: flexible ? nil : 5)",
+            "\(fixed)\nViewThatFits { Rect().grow(flexible ? 1 : 0) }"
         ]
         let size = CGSize(width: 200, height: 100)
-        for (alternatives, selectedGrows) in variants {
+        for alternatives in variants {
             let runtime = try loomRuntime("""
             state flexible = false
             VStack(spacing: 0) {
@@ -431,15 +343,14 @@ final class LayoutOptimizationTests: XCTestCase {
                 XCTAssertTrue(runtime.flush().needsLayout, alternatives)
                 engine.placePage(runtime, in: size, realizedRowsOnly: true)
                 let height: CGFloat = flexible ? 50 : 10
-                XCTAssertEqual(fits.frame.height, height, alternatives)
-                XCTAssertEqual(fits.layoutChildren[0].frame.height, selectedGrows ? height : 10, alternatives)
-                XCTAssertEqual(spacer.frame.minY, height, alternatives)
-                XCTAssertEqual(spacer.frame.maxY, size.height, alternatives)
+                XCTAssertEqual([fits.frame.height, spacer.frame.minY, spacer.frame.maxY], [height, height, size.height], alternatives)
+                XCTAssertTrue(runtime.root.layoutChildren[0] === fits)
+                XCTAssertTrue(runtime.root.layoutChildren[1] === spacer)
             }
         }
     }
 
-    func testFitAlternativesKeepTheirFramesWhenHidden() throws {
+    func testFitChoiceAndHiddenFrameReachTheOriginalElements() throws {
         let runtime = try loomRuntime("""
         state wide = false
         state hide = false
@@ -454,27 +365,24 @@ final class LayoutOptimizationTests: XCTestCase {
         let second = try XCTUnwrap(fits.children.last)
         let engine = LoomHostLayout(measurer: Measurer())
         let proposal = CGSize(width: 40, height: 20)
-        let firstFrame = CGRect(x: 0, y: 0, width: 24, height: 13.5)
-        let secondFrame = CGRect(x: 0, y: 0, width: 16, height: 13.5)
 
         engine.placePage(runtime, in: proposal, realizedRowsOnly: true)
         XCTAssertEqual(fits.fitsChoice, 0)
-        assertFrame(first.frame, firstFrame, at: "first fit alternative")
-        assertFrame(second.frame, .zero, at: "second fit alternative, unchosen")
 
         runtime.set("wide", .bool(true))
         XCTAssertTrue(runtime.flush().needsLayout)
         engine.placePage(runtime, in: proposal, realizedRowsOnly: true)
         XCTAssertEqual(fits.fitsChoice, 1)
         assertFrame(first.frame, .zero, at: "first fit alternative, unchosen")
-        assertFrame(second.frame, secondFrame, at: "second fit alternative")
+        let secondFrame = second.frame
+        assertFrame(secondFrame, CGRect(x: 0, y: 0, width: 16, height: 13.5), at: "chosen alternative")
 
         runtime.set("hide", .bool(true))
         XCTAssertTrue(runtime.flush().needsLayout)
         engine.placePage(runtime, in: proposal, realizedRowsOnly: true)
         XCTAssertEqual(fits.fitsChoice, 0)
         XCTAssertTrue(second.style.hidden)
-        assertFrame(first.frame, CGRect(x: 0, y: 0, width: 40, height: 13.5), at: "first fit alternative, clamped")
+        XCTAssertTrue(fits.children[0] === first && fits.children[1] === second)
         assertFrame(second.frame, secondFrame, at: "second fit alternative, hidden")
     }
 

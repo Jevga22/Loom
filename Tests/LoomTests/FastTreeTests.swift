@@ -14,27 +14,6 @@ final class FastTreeTests: XCTestCase {
         }
     }
 
-    func testRuntimeKeepsResultsAfterWarmUp() throws {
-        let doc = try LoomCompiler.compile("""
-        state phase = 0
-        VStack(spacing: 2) {
-            for i in range(400) {
-                Text("\\((phase + i) % 3 == 0 ? "on" : "off") \\(i)")
-            }
-        }
-        """)
-        let rt = LoomTestPage(document: doc)
-        for p in 1...12 {
-            rt.set("phase", .int(p))
-            rt.flush()
-            let fresh = LoomTestPage(document: doc, initialState: ["phase": .int(p)])
-            var a: [String] = [], b: [String] = []
-            rt.root.forEachDescendant { if $0.kind == .text { a.append($0.style.text) } }
-            fresh.root.forEachDescendant { if $0.kind == .text { b.append($0.style.text) } }
-            XCTAssertEqual(a, b, "phase \(p)")
-        }
-    }
-
     func testRowsFollowEveryOuterBindingAfterWarmUp() throws {
         let document = try LoomCompiler.compile("""
         state rows = []
@@ -84,24 +63,6 @@ final class FastTreeTests: XCTestCase {
                 XCTAssertEqual(shown.map(\.text), expected.map(\.text), "step \(step)")
                 XCTAssertEqual(shown, expected, "step \(step)")
             }
-        }
-    }
-
-    func testAppExpressionsKeepTheirStepBudgetAfterWarmUp() throws {
-        let rt = try testPage("""
-        state kind = "none"
-        on scan(text) {
-            kind = regexMatches(text, "[0-9]+ (USD|EUR|GBP)$") ? "price" : regexMatches(text, "[a-z]+@[a-z]+[.]com$") ? "mail" : "text"
-        }
-        VStack { Text(kind) }
-        """, trust: .app)
-        rt.flush()
-        let message = Value.string(String(repeating: "Lorem ipsum dolor sit amet. ", count: 90) + "write to someone@example.com")
-        for round in 0..<400 {
-            rt.handle("scan", [message])
-            XCTAssertEqual(rt.value(of: "kind"), .string("mail"), "round \(round)")
-            rt.handle("scan", [.string("12 USD")])
-            XCTAssertEqual(rt.value(of: "kind"), .string("price"), "round \(round)")
         }
     }
 }

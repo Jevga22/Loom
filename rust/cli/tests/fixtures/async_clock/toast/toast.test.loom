@@ -1,0 +1,8 @@
+test "the message hides after half a second" {
+    handle("save")
+    advance(499)
+    expect(element("status").text == "saved")
+    advance(1)
+    expect(element("status").text == "idle")
+    expectCall("time.sleep", args: [500])
+}

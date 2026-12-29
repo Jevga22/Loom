@@ -61,7 +61,16 @@ fn nan_spelling(answers: &str) -> &str {
 
 #[test]
 fn answers_are_the_ones_that_swift_gave() {
-    let recorded = include_str!("recorded.txt").lines().map(|line| line.rsplit_once(" = ").expect("answer"));
+    replay(include_str!("recorded.txt"));
+}
+
+#[test]
+fn labels_tooltips_and_keys_answer_as_swift_did() {
+    replay(include_str!("recorded_more.txt"));
+}
+
+fn replay(file: &str) {
+    let recorded = file.lines().map(|line| line.rsplit_once(" = ").expect("answer"));
     let cases = recorded.clone().map(|(case, _)| case.split(' ').map(whole).collect::<Vec<_>>().join(" "));
     let answers = compare::answers(&cases.collect::<Vec<_>>().join("\n"));
     assert_eq!(answers.lines().count(), recorded.clone().count());

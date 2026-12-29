@@ -23,7 +23,6 @@ public final class LoomCaptureMask: AVSampleBufferDisplayLayer {
         q.maxConcurrentOperationCount = 4
         return q
     }()
-    private static var requestKey = 0
 
     package static var isAvailable: Bool {
         if #available(macOS 10.15, *) { return opaqueSample != nil }
@@ -52,29 +51,8 @@ public final class LoomCaptureMask: AVSampleBufferDisplayLayer {
         queue.waitUntilAllOperationsAreFinished()
     }
 
-    private static var hasRequests = false
-
     package static func request(on layer: CALayer) -> Request? {
-        guard hasRequests else { return nil }
-        return objc_getAssociatedObject(layer, &requestKey) as? Request
-    }
-
-    package static func setRequest(_ request: Request?, on layer: CALayer) {
-        if request == nil {
-            guard hasRequests, objc_getAssociatedObject(layer, &requestKey) != nil else { return }
-            objc_setAssociatedObject(layer, &requestKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-            return
-        }
-        hasRequests = true
-        objc_setAssociatedObject(layer, &requestKey, request, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    }
-
-    package static func host(of layer: CALayer) -> CALayer { (layer.mask as? LoomCaptureMask) ?? layer }
-
-    package static func install(_ mask: CALayer, on layer: CALayer) {
-        let host = host(of: layer)
-        mask.frame = host === layer ? layer.bounds : layer.bounds.offsetBy(dx: -host.frame.minX, dy: -host.frame.minY)
-        if !(host.mask is Placeholder), host.mask !== mask { host.mask = mask }
+        nil
     }
 
     public override func action(forKey event: String) -> CAAction? {

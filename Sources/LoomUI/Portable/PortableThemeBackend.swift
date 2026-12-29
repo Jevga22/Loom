@@ -9,12 +9,12 @@ extension LoomTheme {
     }
 
     static func brightness(_ c: LoomColor, _ amount: CGFloat) -> LoomColor? {
-        srgbComponents(c).map { LoomColor.loomSRGB(ColorRef.scaledBrightness(SIMD4($0), Double(amount))) }
+        c.srgbComponents.map { LoomColor.loomSRGB(ColorRef.scaledBrightness($0, Double(amount))) }
     }
 
     static func mixed(_ from: LoomColor, _ to: LoomColor, _ fraction: CGFloat) -> LoomColor? {
-        guard let a = srgbComponents(from), let b = srgbComponents(to) else { return nil }
-        return .loomSRGB(ColorRef.blendedComponents(SIMD4(a), SIMD4(b), Double(fraction)))
+        guard let a = from.srgbComponents, let b = to.srgbComponents else { return nil }
+        return .loomSRGB(ColorRef.blendedComponents(a, b, Double(fraction)))
     }
 
     static func mixedHSB(_ from: SIMD4<Double>, _ to: SIMD4<Double>, _ fraction: Double) -> LoomColor? {

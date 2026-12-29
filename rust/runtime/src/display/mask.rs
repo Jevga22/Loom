@@ -40,7 +40,8 @@ impl MaskOperand {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MaskBand {
     pub center: f64,
     pub reach: f64,
@@ -58,6 +59,22 @@ impl MaskBand {
     }
 }
 impl MaskOperand {
+    pub fn moving(name: &str, band: Option<f64>, alpha: Option<f64>, period: Option<f64>) -> Option<Self> {
+        match name {
+            "shimmer" => Some(Self::Shimmer),
+            "pending" | "thinking" => {
+                let thinking = name == "thinking";
+                Some(Self::Sweep {
+                    thinking,
+                    band: band.filter(|x| x.is_finite() && *x > 0.),
+                    alpha: alpha.filter(|x| x.is_finite()).unwrap_or(if thinking { 0.6 } else { 0.3 }),
+                    period: period.filter(|x| x.is_finite()).unwrap_or(1.),
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn at(&self, width: f64, time: f64) -> Option<MaskBand> {
         use loom_motion::{Preset, TimingCurve};
         let phase = |period, curve: Preset| {
@@ -175,5 +192,32 @@ impl MaskKind {
             radii: [frame.width.min(frame.height) / 2.; 4],
             smooth: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod moving_tests {
+    use super::*;
+
+    #[test]
+    fn pending_and_thinking_read_their_options() {
+        let sample = |name, width| {
+            let mask = MaskOperand::moving(name, None, None, None)?;
+            let MaskOperand::Sweep { thinking, alpha, period, .. } = mask else { return None };
+            Some((thinking, mask.at(width, 0.)?.reach * 2., alpha, period))
+        };
+        assert_eq!(sample("pending", 200.), Some((false, 80., 0.3, 1.)));
+        assert_eq!(sample("thinking", 200.), Some((true, 200., 0.6, 1.)));
+        assert_eq!(sample("thinking", 20.), Some((true, 80., 0.6, 1.)));
+        let mask = MaskOperand::moving("pending", Some(-4.), Some(1.5), Some(2.)).unwrap();
+        assert_eq!(mask, MaskOperand::Sweep { thinking: false, band: None, alpha: 1.5, period: 2. });
+        assert_eq!(mask.at(50., 0.).unwrap().reach * 2., 80.);
+        let clamped = MaskOperand::moving("pending", None, Some(1.5), Some(0.)).unwrap();
+        assert_eq!(clamped.at(50., 0.).unwrap().middle, 1.);
+        assert_eq!(clamped.at(50., 0.05), clamped.at(50., 0.));
+        assert_ne!(clamped.at(50., 0.025), clamped.at(50., 0.));
+        for name in ["shimmer", "circle", ""] {
+            assert_eq!(sample(name, 50.), None);
+        }
     }
 }

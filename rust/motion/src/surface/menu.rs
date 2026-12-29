@@ -162,7 +162,7 @@ impl Menu {
         self.glow_opacity.move_to(0., self.settings.highlight_fade_spring);
         self.schedule_start();
     }
-    fn select(&mut self, row: isize) {
+    pub fn select(&mut self, row: isize) {
         if !self.presented || row < 0 || row >= self.row_count {
             return;
         }
@@ -171,7 +171,7 @@ impl Menu {
         self.highlight_opacity.place(0.);
         self.dismiss();
     }
-    fn down(&mut self, p: Point) {
+    pub fn down(&mut self, p: Point) {
         self.cancel();
         self.finger = p;
         self.touch_origin = p;
@@ -197,7 +197,7 @@ impl Menu {
             }
         }
     }
-    fn moved(&mut self, p: Point) {
+    pub fn moved(&mut self, p: Point) {
         let before = self.finger;
         self.finger = p;
         match self.touch {
@@ -238,7 +238,7 @@ impl Menu {
             _ => (),
         }
     }
-    fn up(&mut self, p: Point) {
+    pub fn up(&mut self, p: Point) {
         self.finger = p;
         let ended = self.touch;
         self.touch = IDLE;
@@ -274,7 +274,7 @@ impl Menu {
             _ => (),
         }
     }
-    fn cancel(&mut self) {
+    pub fn cancel(&mut self) {
         if self.touch == IDLE {
             return;
         }
@@ -288,7 +288,7 @@ impl Menu {
         self.release();
         self.glow_opacity.move_to(0., self.settings.highlight_fade_spring);
     }
-    fn advance(&mut self, delta: f64) {
+    pub fn advance(&mut self, delta: f64) {
         let end = self.time + max(0., delta);
         while self.scheduled != 0 {
             let mut next = None;
@@ -504,31 +504,15 @@ impl Menu {
         self.menu_give.release(self.settings.stretch_release_spring);
         self.source_give.release(self.settings.source_stretch_release_spring);
     }
-    pub fn act(&mut self, action: u8, p: Point, row: isize, delta: f64) {
-        self.opened = false;
-        self.dismissed = false;
-        self.selection = -1;
-        match action {
-            0 => self.present(false),
-            1 => self.dismiss(),
-            2 => {
-                if self.presented {
-                    self.dismiss();
-                } else {
-                    self.present(false);
-                }
-            }
-            3 => self.select(row),
-            4 => self.down(p),
-            5 => self.moved(p),
-            6 => self.up(p),
-            7 => self.cancel(),
-            8 if delta.is_finite() => self.advance(delta),
-            _ => (),
+    pub fn update(&mut self, presented: bool, delta: f64) {
+        if presented {
+            self.present(false);
+        } else {
+            self.dismiss();
         }
-    }
-    pub fn touching(&self) -> bool {
-        self.touch != IDLE
+        if delta.is_finite() && delta > 0. {
+            self.advance(delta);
+        }
     }
     pub fn frame(&self) -> MenuFrame {
         let menu = self.destination;

@@ -3,13 +3,79 @@
 use crate::{DONE, FAILED, LoomBridgeAnswer, REFUSED_ANSWER, bytes, find, keep, with};
 use loom_vectors::{
     effect_pixels::apply,
-    geometry::{Rect, Transform},
-    keyframe_mask::{Planar, mask_frames_with, pad_with},
+    geometry::Transform,
     table::{self, Entry, MAX_ENTRIES, Scaling, TableIndex, is_valid_name, scaling_of_svg},
     text_path::{Cluster, TextPath},
     vector::{Clip, Error, Floats, Gradient, Limits, Node, Paint, Picture, word_digest},
     vector_effect::{VectorEffect, VectorEffectBudget, VectorShadow},
 };
+
+use loom_render::stroke::{Stroke, StrokeOutlines, Trim};
+use std::sync::Mutex;
+
+#[repr(C)]
+pub struct StrokePart {
+    verb: usize,
+    count: usize,
+    point: usize,
+    start: f64,
+    end: f64,
+    phase: f64,
+    scale: f64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct StrokeSize {
+    verbs: usize,
+    points: usize,
+    cached: usize,
+    complete: bool,
+}
+
+#[derive(Default)]
+struct Tracer {
+    outlines: StrokeOutlines,
+    path: Stroke,
+}
+
+pub(crate) fn new_tracer() -> LoomBridgeAnswer {
+    keep(|_| StrokeOutlines::CAPACITY, || Some(Mutex::new(Tracer::default())))
+}
+
+pub(crate) fn stroke_box(id: u64, frame: loom_render::Frame, inset: f64, corners: [f64; 4], verbs: &mut [u8], points: &mut [f32]) -> Option<usize> {
+    let tracer = find::<Mutex<Tracer>>(id)?;
+    let path = &mut tracer.lock().ok()?.path;
+    path.verbs.clear();
+    path.points.clear();
+    loom_render::border::stroke_contour(path, frame, corners, inset);
+    verbs.get_mut(..path.verbs.len())?.copy_from_slice(&path.verbs);
+    points.get_mut(..path.points.len())?.copy_from_slice(&path.points);
+    Some(path.verbs.len())
+}
+
+pub(crate) fn trace(
+    id: u64,
+    part: StrokePart,
+    verbs: &[u8],
+    points: &[f32],
+    dash: &[f64],
+    commands: &mut [u8],
+    coordinates: &mut [f32],
+) -> Option<StrokeSize> {
+    let verbs = verbs.get(part.verb..)?.get(..part.count)?;
+    let points = points.get(part.point..)?;
+    let trim = Trim { start: part.start, end: part.end, phase: part.phase, scale: part.scale, dash };
+    let tracer = find::<Mutex<Tracer>>(id)?;
+    let Tracer { outlines, path } = &mut *tracer.lock().ok()?;
+    let complete = outlines.trace_part(verbs, points, trim, path).ok()?;
+    let (v, p) = (path.verbs.len(), path.points.len());
+    if let (Some(verbs), Some(points)) = (commands.get_mut(..v), coordinates.get_mut(..p)) {
+        verbs.copy_from_slice(&path.verbs);
+        points.copy_from_slice(&path.points);
+    }
+    Some(StrokeSize { verbs: v, points: p, cached: outlines.count(), complete })
+}
 
 pub(crate) fn effect(source: &[u8], numbers: &[f64], output: &mut [u8]) -> bool {
     let Some(([width, height, a, b, c, d, blur, kind], shadows)) = numbers.split_first_chunk()
@@ -114,69 +180,6 @@ pub(crate) fn plan(
 pub(crate) struct LoomVectorPoint {
     pub(crate) x: f64,
     pub(crate) y: f64,
-}
-
-impl LoomVectorPoint {
-    fn array(self) -> [f64; 2] {
-        [self.x, self.y]
-    }
-
-    fn from_array(point: [f64; 2]) -> Self {
-        Self {
-            x: point[0],
-            y: point[1],
-        }
-    }
-}
-
-pub(crate) fn mask_frames(
-    rects: &[Rect],
-    bounds: Rect,
-    anchor: LoomVectorPoint,
-    matrices: &[Planar],
-    origin: LoomVectorPoint,
-    output: &mut [LoomVectorPoint],
-) -> bool {
-    mask_frames_with(
-        rects,
-        &bounds,
-        anchor.array(),
-        matrices,
-        origin.array(),
-        output.len(),
-        |place, point| output[place] = LoomVectorPoint::from_array(point),
-    )
-}
-
-pub(crate) fn mask_polygon(
-    rect: Rect,
-    bounds: Rect,
-    anchor: LoomVectorPoint,
-    matrix: Planar,
-    output: &mut [LoomVectorPoint],
-) -> usize {
-    let (points, count) = matrix.polygon_points(&rect, &bounds, anchor.array());
-    if output.len() < count {
-        return 0;
-    }
-    for (out, point) in output.iter_mut().zip(&points[..count]) {
-        *out = LoomVectorPoint::from_array(*point);
-    }
-    count
-}
-
-pub(crate) fn pad_vertices(
-    points: &[LoomVectorPoint],
-    origin: LoomVectorPoint,
-    output: &mut [LoomVectorPoint],
-) -> bool {
-    pad_with(
-        output.len(),
-        |place| points.get(place).map(|point| point.array()),
-        origin.array(),
-        |place, point| output[place] = LoomVectorPoint::from_array(point),
-    );
-    true
 }
 
 #[repr(C)]
@@ -948,95 +951,6 @@ mod tests {
         numbers[1] = 1536.0;
         let length = 2048 * 1536 * 4;
         assert!(effect(&source[..length], &numbers, &mut large[..length]));
-    }
-
-    #[test]
-    fn keyframe_mask_frames_batch_and_reject_bad_lengths() {
-        use loom_vectors::keyframe_mask::MAX_VERTICES;
-        let bounds = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 100.0,
-            height: 50.0,
-        };
-        let rects = [
-            Rect {
-                x: 10.0,
-                y: 5.0,
-                width: 40.0,
-                height: 20.0,
-            },
-            Rect {
-                x: 200.0,
-                y: 200.0,
-                width: 10.0,
-                height: 10.0,
-            },
-        ];
-        let anchor = LoomVectorPoint { x: 50.0, y: 25.0 };
-        let origin = LoomVectorPoint { x: 0.0, y: 0.0 };
-        let mut output = [LoomVectorPoint::default(); MAX_VERTICES * 2];
-        assert!(!mask_frames(
-            &rects,
-            bounds,
-            anchor,
-            &[Planar::IDENTITY],
-            origin,
-            &mut output[..MAX_VERTICES]
-        ));
-        assert!(!mask_frames(
-            &rects,
-            bounds,
-            anchor,
-            &[],
-            origin,
-            &mut output
-        ));
-        assert!(mask_frames(
-            &rects,
-            bounds,
-            anchor,
-            &[Planar::IDENTITY],
-            origin,
-            &mut output
-        ));
-        assert_eq!(
-            output[MAX_VERTICES..],
-            [LoomVectorPoint::default(); MAX_VERTICES]
-        );
-        let mut poly = [LoomVectorPoint::default(); 19];
-        assert_eq!(
-            mask_polygon(rects[0], bounds, anchor, Planar::IDENTITY, &mut poly),
-            4
-        );
-        assert_eq!(
-            mask_polygon(rects[0], bounds, anchor, Planar::IDENTITY, &mut poly[..3]),
-            0
-        );
-        let mut padded = [LoomVectorPoint::default(); MAX_VERTICES];
-        assert!(pad_vertices(&poly[..4], origin, &mut padded));
-        assert_eq!(output[..MAX_VERTICES], padded);
-        let singular = Planar {
-            m11: 0.0,
-            ..Planar::IDENTITY
-        };
-        assert_eq!(
-            mask_polygon(rects[0], bounds, anchor, singular, &mut poly),
-            0
-        );
-        assert!(mask_frames(
-            &rects,
-            bounds,
-            anchor,
-            &[Planar::IDENTITY, singular],
-            origin,
-            &mut output
-        ));
-        assert_eq!(output[..MAX_VERTICES], padded);
-        assert_eq!(
-            output[MAX_VERTICES..],
-            [LoomVectorPoint::default(); MAX_VERTICES]
-        );
     }
 
     fn take_answer(answer: LoomBridgeAnswer) -> Vec<u8> {

@@ -1,4 +1,6 @@
 #if DEBUG
+import CLoomBridge
+import LoomBridge
 import Foundation
 import LoomCore
 import LoomUI
@@ -23,7 +25,7 @@ public final class LoomLiveStubs {
         }
 
         public var json: [String: Any] {
-            var out: [String: Any] = ["function": function, "kind": LoomLiveStubs.kindName(kind), "arguments": arguments.map(\.json), "line": line]
+            var out: [String: Any] = ["function": function, "kind": kind.name, "arguments": arguments.map(\.json), "line": line]
             if let screen { out["screen"] = screen }
             if let mock { out["mock"] = mock }
             if let warning { out["warning"] = warning }
@@ -33,7 +35,7 @@ public final class LoomLiveStubs {
 
     private struct Mocks {
         let file: String
-        let libraries: [String: Value]
+        let libraries: [String: LoomMockSession.Script]
         let problem: String?
     }
 
@@ -61,8 +63,7 @@ public final class LoomLiveStubs {
     private let lock = NSLock()
     private var built: (declarations: LoomLibraries, stubs: LoomLibraries)?
     private var mockCache: [String: Mocks?] = [:]
-    private var cursors: [String: Int] = [:]
-    private var reported: Set<String> = []
+    private let clock = try? LoomBridgeObject(loom_mock_open())
     private var subscriptions: [Subscription] = []
     private var history: [Event] = []
     private var observers: [LoomLiveRevisions.Subscription] = []
@@ -96,17 +97,12 @@ public final class LoomLiveStubs {
         return stubs
     }
 
-    public var events: [Event] {
-        lock.lock()
-        defer { lock.unlock() }
-        return history
-    }
+    public var events: [Event] { lock.withLock { history } }
 
     public func mocksChanged() {
         lock.lock()
         mockCache = [:]
-        cursors = [:]
-        reported = []
+        if let clock { loom_mock_reset(clock.id, 1) }
         subscriptions.removeAll { $0.cancelled }
         let live = subscriptions
         lock.unlock()
@@ -114,9 +110,7 @@ public final class LoomLiveStubs {
     }
 
     private func forgetReports() {
-        lock.lock()
-        reported = []
-        lock.unlock()
+        if let clock { lock.withLock { loom_mock_reset(clock.id, 0) } }
     }
 
     private func makeStubs(_ declarations: LoomLibraries) -> LoomLibraries {
@@ -128,15 +122,20 @@ public final class LoomLiveStubs {
             for function in library.functions {
                 switch function.kind {
                 case .pure:
-                    stubs.implement(function.name) { [weak self] arguments in self?.pure(function, arguments) ?? .null }
+                    let empty = Self.empty(function.returnType)
+                    stubs.implement(function.name) { [weak self] arguments in
+                        guard let self else { return .null }
+                        return self.response(function, arguments, screen: nil, call: nil)?.value ?? empty
+                    }
                 case .action:
                     stubs.implementAction(function.name) { [weak self] arguments, call in self?.action(function, arguments, call) }
                 case .source:
                     stubs.implementSource(function.name) { [weak self] arguments, call, emit in self?.source(function, arguments, call, emit) ?? {} }
                 case .async:
+                    let empty = Self.empty(function.returnType)
                     stubs.implementAsync(function.name) { [weak self] arguments, call in
                         guard let self else { return call.reply(.null) }
-                        self.async(function, arguments, call)
+                        self.async(function, arguments, call, empty)
                     }
                 }
             }
@@ -145,31 +144,23 @@ public final class LoomLiveStubs {
     }
 
     private func mocks(of id: String) -> Mocks? {
-        lock.lock()
-        if let cached = mockCache[id] {
-            lock.unlock()
-            return cached
-        }
-        lock.unlock()
+        if let cached = lock.withLock({ mockCache[id] }) { return cached }
         let loaded: Mocks?
         if let url = mockURL(id) {
             do {
                 let screen = url.deletingPathExtension().deletingPathExtension().appendingPathExtension("loom")
-                let scenario = try LoomScenarioFile.load(beside: screen).resolve(nil)
-                loaded = Mocks(file: url.lastPathComponent, libraries: scenario.libraries, problem: nil)
+                loaded = try Mocks(file: url.lastPathComponent, libraries: LoomMockSession.Script.bind(LoomScenarioFile.defaultLibraries(beside: screen), live: true), problem: nil)
             } catch {
                 loaded = Mocks(file: url.lastPathComponent, libraries: [:], problem: "\(url.lastPathComponent) is invalid: \(error)")
             }
         } else {
             loaded = nil
         }
-        lock.lock()
-        mockCache[id] = loaded
-        lock.unlock()
+        lock.withLock { mockCache[id] = loaded }
         return loaded
     }
 
-    private func lookup(_ name: String, screen: String?) -> (script: Value?, screen: String?, mock: String?, warning: String?) {
+    private func lookup(_ name: String, screen: String?) -> (script: LoomMockSession.Script?, screen: String?, mock: String?, warning: String?) {
         if let screen {
             guard let mocks = mocks(of: screen) else { return (nil, screen, nil, "no \(screen).mock.json") }
             if let problem = mocks.problem { return (nil, screen, mocks.file, problem) }
@@ -183,23 +174,11 @@ public final class LoomLiveStubs {
         return (nil, nil, nil, "no open screen's mock.json has \(name) in libraries")
     }
 
-    private func response(_ name: String, screen: String?, script: Value, advance: Bool) -> LoomMockSession.Response? {
-        guard case let .record(record) = script, let sequence = record["sequence"] else { return LoomMockSession.parse(script) }
-        guard let replies = sequence.asList, !replies.isEmpty else { return nil }
-        guard advance else { return LoomMockSession.parse(replies[0]) }
-        let key = (screen ?? "") + "\u{1}" + name
-        lock.lock()
-        let index = cursors[key, default: 0]
-        cursors[key] = index + 1
-        lock.unlock()
-        return LoomMockSession.parse(replies[min(index, replies.count - 1)])
-    }
-
     private func emitReport(_ event: Event, call: LoomCall?, once: Bool) {
         lock.lock()
         if once {
-            let key = [Self.kindName(event.kind), event.screen ?? "", event.function, event.warning ?? ""].joined(separator: "\u{1}")
-            guard reported.insert(key).inserted else {
+            let key = [event.kind.name, event.screen ?? "", event.function, event.warning ?? ""].joined(separator: "\u{1}")
+            guard let clock, loom_mock_report(clock.id, key, key.utf8.count) != 0 else {
                 lock.unlock()
                 return
             }
@@ -210,25 +189,19 @@ public final class LoomLiveStubs {
         report(event, call)
     }
 
-    private func pure(_ function: LoomFunction, _ arguments: [Value]) -> Value {
-        let found = lookup(function.name, screen: nil)
-        let value = found.script.flatMap { response(function.name, screen: found.screen, script: $0, advance: false) }?.value
-        emitReport(Event(function: function.name, kind: .pure, arguments: arguments, screen: found.screen, mock: found.mock, warning: found.warning), call: nil, once: true)
-        return value ?? Self.empty(function.returnType)
+    private func response(_ function: LoomFunction, _ arguments: [Value], screen: String?, call: LoomCall?) -> LoomMockSession.Response? {
+        let found = lookup(function.name, screen: screen)
+        let warning = function.kind == .action ? nil : found.warning
+        let event = Event(function: function.name, kind: function.kind, arguments: arguments, screen: found.screen, mock: found.mock, warning: warning)
+        emitReport(event, call: call, once: warning != nil || function.kind == .pure || function.kind == .source)
+        let key = (found.screen ?? "") + "\u{1}" + function.name
+        return found.script?.reply(key: key, clock: clock, repeatLast: true, advance: function.kind != .pure)
     }
 
     private func action(_ function: LoomFunction, _ arguments: [Value], _ call: LoomCall) {
-        let screen = screenID(call)
-        let found = lookup(function.name, screen: screen)
-        emitReport(Event(function: function.name, kind: .action, arguments: arguments, screen: found.screen, mock: found.mock, warning: nil), call: call, once: false)
-        guard let script = found.script, let response = response(function.name, screen: found.screen, script: script, advance: true) else { return }
-        for reply in response.replies {
-            guard let handler = reply["handler"]?.asString, !handler.isEmpty else { continue }
-            let delay = reply["delayMs"]?.asDouble ?? 0
-            guard (0...3_600_000).contains(delay) else { continue }
-            let replyArguments = reply["args"]?.asList ?? []
-            let event = handler == "$event" ? arguments.first?.text ?? "" : handler
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay / 1000) { call.send(event, replyArguments) }
+        guard let response = response(function, arguments, screen: screenID(call), call: call) else { return }
+        response.messages(arguments) { delay, event, payload in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay / 1000) { call.send(event, payload.asList ?? []) }
         }
     }
 
@@ -245,55 +218,28 @@ public final class LoomLiveStubs {
     private func deliver(_ subscription: Subscription, call: LoomCall?) {
         subscription.delivery += 1
         let delivery = subscription.delivery
-        let name = subscription.function.name
-        let found = lookup(name, screen: subscription.screen)
-        emitReport(Event(function: name, kind: .source, arguments: subscription.arguments, screen: found.screen, mock: found.mock, warning: found.warning), call: call, once: true)
-        guard let script = found.script, let response = response(name, screen: found.screen, script: script, advance: true) else { return }
+        guard let response = response(subscription.function, subscription.arguments, screen: subscription.screen, call: call) else { return }
         if let value = response.value { subscription.emit(value) }
-        for publication in response.publications {
-            guard let value = publication["value"] else { continue }
-            let delay = publication["delayMs"]?.asDouble ?? 0
-            guard (0...3_600_000).contains(delay) else { continue }
+        response.messages(nil) { delay, _, value in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay / 1000) {
                 if !subscription.cancelled, subscription.delivery == delivery { subscription.emit(value) }
             }
         }
     }
 
-    private func async(_ function: LoomFunction, _ arguments: [Value], _ call: LoomCall) {
-        let screen = screenID(call)
-        let found = lookup(function.name, screen: screen)
-        emitReport(Event(function: function.name, kind: .async, arguments: arguments, screen: found.screen, mock: found.mock, warning: found.warning), call: call, once: found.warning != nil)
-        let response = found.script.flatMap { self.response(function.name, screen: found.screen, script: $0, advance: true) }
-        let empty = Self.empty(function.returnType)
-        let requestedDelay = response?.delay?.asDouble ?? 0
-        let delay = (0...3_600_000).contains(requestedDelay) ? requestedDelay : 0
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay / 1000) {
-            if let failure = response?.failure {
-                call.fail(failure)
-            } else {
-                call.reply(response?.value ?? empty)
-            }
+    private func async(_ function: LoomFunction, _ arguments: [Value], _ call: LoomCall, _ empty: Value) {
+        let response = response(function, arguments, screen: screenID(call), call: call)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (response?.delay ?? 0) / 1000) {
+            if let failure = response?.failure { call.fail(failure) } else { call.reply(response?.value ?? empty) }
         }
     }
+
+    private static let defaults: [Value] = [.null, .string(""), .int(0), .double(0), .bool(false), .list([]), .record(LoomRecord())]
 
     public static func empty(_ type: String?) -> Value {
-        guard let type = type?.trimmingCharacters(in: .whitespaces), !type.isEmpty, !type.hasSuffix("?") else { return .null }
-        switch type.lowercased() {
-        case "string", "text": return .string("")
-        case "int", "integer": return .int(0)
-        case "double", "number", "float": return .double(0)
-        case "bool", "boolean": return .bool(false)
-        case "list", "array": return .list([])
-        case "record", "object", "map": return .record(LoomRecord())
-        default:
-            if type.hasPrefix("[") { return .list([]) }
-            if type.hasPrefix("{") { return .record(LoomRecord()) }
-            return .null
-        }
+        guard let type else { return .null }
+        return defaults[Int(loom_mock_empty(type, type.utf8.count))]
     }
-
-    static func kindName(_ kind: LoomFunction.Kind) -> String { kind.name }
 
     static func describe(_ value: Value) -> String {
         let object = value.json

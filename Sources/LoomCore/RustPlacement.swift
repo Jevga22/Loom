@@ -57,7 +57,7 @@ public final class LoomHostLayout {
         var surface: [Value] = [.double(size.width), .double(size.height), .double(runtime.windowClock?.now() ?? LoomHostClock.now), .double(interfaceScale), .double(scale / interfaceScale), .int(rightToLeft ? 2 : 0), rowKeep.map { .double(Double($0)) } ?? .null, .int(runtime.layoutRevision &+ mediaGeneration)]
         var rows: [Value] = []
         var deferRetirement = false
-        defer { if deferRetirement { runtime.retirePageRows() } }
+        defer { if deferRetirement { runtime.retirePageRows(afterProjection: true) } }
         if runtime.hasLazyRowResources {
             guard let nodes = runtime.pageResourceLists, runtime.leasePageRows(nodes) else { return false }
             deferRetirement = true
@@ -146,7 +146,7 @@ extension LoomRustSession {
 
     package func adoptFrames(_ runtime: LoomRustSession, placed: Bool = false) -> Bool {
         guard var frames = handle?.observe([.string(placed ? "placedFrames" : "hostFrames")]), runtime.readElements(projectingRows: true) else { return false }
-        if !placed { _ = runtime.flush() }
+        if placed { _ = runtime.takeAnimation() } else { _ = runtime.flush() }
         return runtime.root.adoptPageFrames(&frames, runtime: runtime, placed: placed) && frames.isAtEnd
     }
 }

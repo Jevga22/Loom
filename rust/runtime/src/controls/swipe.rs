@@ -2,7 +2,8 @@ use super::{Point, gesture::SwipeSamples, swift_max, swift_min};
 use crate::{model::Frame, session::Input};
 use loom_motion::{SwipeMotion, SwipeParameters, SwipeState};
 
-pub const FRAME_RATE: f64 = 120.;
+pub use super::row_press::hit as hit_button;
+pub use loom_motion::swipe_scene::FRAME_RATE;
 pub const FILL_HOLD: f64 = 0.3;
 pub const UPDATE_TIMEOUT: f64 = 0.5;
 
@@ -80,6 +81,27 @@ pub struct Run<M = SwipeMotion> {
     pub samples: SwipeSamples,
 }
 
+pub fn idle_delay(interval: Option<f64>) -> f64 {
+    swift_min(
+        1. / 30.,
+        swift_max(
+            1.5 / FRAME_RATE,
+            1.5 * interval.unwrap_or(1. / 60.),
+        ),
+    )
+}
+
+fn advance_to(motion: &mut impl Motion, mut reached: f64, now: f64) {
+    while now - reached > 0.000001 && !motion.at_rest() {
+        let step = swift_min(1. / FRAME_RATE, now - reached);
+        if reached + step <= reached {
+            break;
+        }
+        motion.advance(step);
+        reached += step;
+    }
+}
+
 impl<M: Motion> Run<M> {
     pub fn new(direction: f64, time: f64, motion: M) -> Self {
         Self {
@@ -93,13 +115,7 @@ impl<M: Motion> Run<M> {
     }
 
     pub fn idle_delay(&self) -> f64 {
-        swift_min(
-            1. / 30.,
-            swift_max(
-                1.5 / FRAME_RATE,
-                1.5 * self.samples.last_interval().unwrap_or(1. / 60.),
-            ),
-        )
+        idle_delay(self.samples.last_interval())
     }
 
     pub fn configure(&mut self, params: M::Parameters, animated: bool) {
@@ -118,14 +134,7 @@ impl<M: Motion> Run<M> {
             self.motion = motion;
             reached = time;
         }
-        while now - reached > 0.000001 && !self.motion.at_rest() {
-            let step = swift_min(1. / FRAME_RATE, now - reached);
-            if reached + step <= reached {
-                break;
-            }
-            self.motion.advance(step);
-            reached += step;
-        }
+        advance_to(&mut self.motion, reached, now);
         self.time = now;
     }
 
@@ -150,8 +159,12 @@ impl<M: Motion> Run<M> {
     }
 
     pub fn begin(&mut self) {
-        self.motion.begin();
-        self.samples.clear();
+        Self::begin_gesture(&mut self.motion, &mut self.samples);
+    }
+
+    pub fn begin_gesture(motion: &mut M, samples: &mut SwipeSamples) {
+        motion.begin();
+        samples.clear();
     }
 
     pub fn drag(
@@ -394,15 +407,16 @@ pub fn button(
     point: Point,
     mut shown: impl FnMut(usize) -> (Frame, f64, f64),
 ) -> Option<usize> {
-    drawing_order(direction, count).rfind(|&i| {
-        let (f, opacity, scale) = shown(i);
-        opacity > 0.1
-            && scale > 0.3
-            && point.x >= f.x
-            && point.x < f.x + f.width
-            && point.y >= f.y
-            && point.y < f.y + f.height
-    })
+    drawing_order(direction, count).rfind(|&i| accepts_button(point, shown(i)))
+}
+
+pub fn accepts_button(point: Point, (f, opacity, scale): (Frame, f64, f64)) -> bool {
+    opacity > 0.1
+        && scale > 0.3
+        && point.x >= f.x
+        && point.x < f.x + f.width
+        && point.y >= f.y
+        && point.y < f.y + f.height
 }
 
 pub fn edge_claims(edge: Option<f64>, place: impl FnOnce() -> (f64, f64)) -> bool {

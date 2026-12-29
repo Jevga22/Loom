@@ -76,10 +76,10 @@ Source paths below are relative to the repository root.
 | Tiled JSON import (used by the compiler) | `LoomTiledImport` | `Sources/LoomTiledImport` |
 | Asset records and runtime libraries | `LoomCore` | `Sources/LoomCore/GameValues.swift`, `Library.swift` |
 | Asset syntax, physics and scene code generation, file imports | `LoomCompiler` | `Sources/LoomCompiler/GameCodegen.swift`, `Codegen.swift`, `Codegen3D.swift`, `Modules.swift` |
-| 2D game runtime and rigid-body solver | `Loom2D` | `Sources/Loom2D/Game2D.swift`, `PhysicsPlugin.swift`, `Portable/PhysicsSimulation.swift`, `Portable/GameRules2D.swift`, `Portable/World.swift`, `Portable/GameQueries2D.swift`, `Portable/GameActions2D.swift`, `Portable/GamePictures2D.swift`, `Portable/Camera2D.swift`, `Portable/Controllers2D.swift`, `Portable/Sprites2D.swift`, `Portable/Tilemaps2D.swift`, `Portable/Tiles2D.swift`, `Portable/Geometry.swift` |
+| 2D game runtime and rigid-body solver | Rust page | `rust/runtime/src/display/scene/physics.rs`, `rust/physics-2d`, `rust/scene-2d` |
 | 3D game runtime and rigid-body solver | `Loom3D`, `Loom3DPhysics` | `Sources/Loom3D/Game3D.swift`, `ScenePlugin.swift`, `Portable/GameCommands3D.swift`, `Portable/Physics3D.swift`, `Sources/Loom3DPhysics` |
-| Game core gallery | `LoomTools` | `Sources/LoomTools/Gallery/GalleryGameCore.swift` |
-| Tests | `LoomGameTests`, `Loom2DPortableTests`, `Loom2DTests`, `Loom3DTests` | `Tests/LoomGameTests`, `Tests/Loom2DPortableTests/PhysicsSimulationTests.swift`, `Tests/Loom2DTests/GameCoreTests.swift`, `Tests/Loom3DTests/GameCore3DTests.swift` |
+| Game core gallery | Demo documents | [Loom-demo](https://github.com/TelegramMessenger/Loom-demo) |
+| Tests | `LoomGameTests`, `loom-render`, `Loom2DTests`, `Loom3DTests` | `Tests/LoomGameTests`, `rust/render/tests/scene_2d/host.rs`, `Tests/Loom2DTests/GameCoreTests.swift`, `Tests/Loom3DTests/GameCore3DTests.swift` |
 
 ## Game loop
 
@@ -211,7 +211,7 @@ Sprite("heroSheet").offset(x: 40, y: 100)
     .id("hero")
 ```
 
-- A kinematic box moved by collide-and-slide casts (`P2World.castBox`), not by forces: no jitter, no sliding on slopes, exact ground snapping.
+- The platformer moves a kinematic box with collide-and-slide casts in `rust/runtime/src/display/scene/physics/platformer.rs`. Ground snapping keeps the box on slopes.
 - Coyote time (`coyote:` seconds after leaving a ledge a jump still works), jump buffer (`buffer:` seconds a press before landing is remembered), variable jump height (releasing jump early applies `lowJumpGravity:` × gravity; falling uses `fallGravity:`; `maxFall:` caps the speed), `jumpHeight:` in points sets the jump speed from gravity, `airJumps:` for double jumps.
 - Walks up and down slopes up to `slope:` degrees at constant speed, slides off steeper ones, snaps down steps up to `snap:` points, stands on one-way platforms and drops through them with down + jump, rides moving kinematic platforms, and stops at walls and ceilings.
 - `keys: true` (default) reads arrows / WASD / space directly; `p2d.input(id, move, jump, down)` drives it from code (touch buttons, AI). `p2d.velocity` and `p2d.push` set or add velocity (springs, knock-back).
@@ -295,7 +295,7 @@ The Loom Demo page Loom3D → Flight puts these together. Tests: `Tests/Loom3DTe
 - Tile colliders and bitmaps are built per 16 × 16 chunk, so `p2d.setTile` rebuilds one chunk. Chunks on the same tilemap reuse the tileset collision lookup.
 - While building the navmesh, Loom groups polygons connected by portals. Routes between disconnected groups return before A* search.
 - A world with nothing awake, no platformer, no `fixedTick` handler, no playing sprite and a settled camera costs nothing per frame.
-- Engine solver costs are measured with `loom2dbench` and `loom3dphysbench` ([Loom2D](loom2d.md#benchmarks-and-profiling), [Loom3D physics](loom3d-physics.md#bench-and-tests)).
+- Engine solver costs are measured with `rust/physics-2d/world_bench.py` and the `bench_3d` example of `rust/physics` ([Loom2D](loom2d.md#benchmarks-and-profiling), [Loom3D physics](loom3d-physics.md#bench-and-tests)).
 
 ## Security
 

@@ -1,5 +1,7 @@
 mod editor;
+pub use editor::token_values;
 mod fixtures;
+mod composition;
 use crate::{
     CompileError, Compiled, DocumentFunction, ModuleSource, Options, Prelude, Record, SourceMap, SourceSite,
     ThemeVocabulary, Trust, Value,
@@ -112,7 +114,7 @@ fn encode(value: &Value) -> Vec<u8> {
     text.into_bytes()
 }
 
-fn module(ask: Ask, path: &str, importer: Option<&str>) -> Result<(ModuleSource, Option<Vec<u8>>), String> {
+pub fn module(ask: Ask, path: &str, importer: Option<&str>) -> Result<(ModuleSource, Option<Vec<u8>>), String> {
     let input = record([("path", path.into()), ("importer", optional(importer))]);
     let failure = || format!("cannot resolve {path}");
     let mut bytes = ask(1, encode(&input)).ok_or_else(failure)?;
@@ -131,7 +133,7 @@ thread_local! {
     static PRELUDES: RefCell<Vec<(String, Rc<Prelude>)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn prelude(source: &str) -> Result<Rc<Prelude>, CompileError> {
+pub fn prelude(source: &str) -> Result<Rc<Prelude>, CompileError> {
     PRELUDES.with_borrow_mut(|cache| {
         if let Some(i) = cache.iter().position(|(text, _)| text == source) {
             let item = cache.remove(i);
@@ -150,7 +152,7 @@ fn prelude(source: &str) -> Result<Rc<Prelude>, CompileError> {
     })
 }
 
-fn libraries(data: Option<&Value>) -> Result<Libraries, CompileError> {
+pub fn libraries(data: Option<&Value>) -> Result<Libraries, CompileError> {
     let Some(data) = data else { return Ok(Libraries::standard()) };
     let mut out = Libraries::default();
     for item in data.as_list().ok_or_else(|| CompileError::new("invalid libraries", 1, 1))? {
@@ -235,6 +237,11 @@ impl Output {
                 self.fields.push(("text", Value::string(&result)));
                 return Ok(());
             }
+            "compose" => return self.compose(request, ask),
+            "checkContract" => {
+                let contract = request.get("contract").and_then(Value::as_record).ok_or_else(input)?;
+                return composition::check(contract, prelude(source)?.as_ref(), &mut self.spent, ask);
+            }
             "implementation" | "layout" => {
                 let definition = text("definition").ok_or_else(input)?;
                 let implementation = if text("operation") == Some("layout") {
@@ -245,8 +252,13 @@ impl Output {
                 self.fields.push(("text", Value::string(&implementation)));
                 return Ok(());
             }
-            "bindings" => {
-                let names = crate::skin::bindings(source)?;
+            "bindings" | "probe" => {
+                let (mut probe, names) = crate::probe_declarations(source)?;
+                if text("operation") == Some("probe") {
+                    let name = text("name").ok_or_else(input)?;
+                    probe.push_str(&format!("{name}({source})"));
+                    self.fields.push(("text", Value::string(&probe)));
+                }
                 self.fields.push(("bindings", list(names, |name| Value::string(&name))));
                 return Ok(());
             }
@@ -263,7 +275,14 @@ impl Output {
                 return Ok(());
             }
             "prepare" => {
-                let prepared = prelude(source)?;
+                let appended;
+                let prepared = if let Some(definition) = text("append") {
+                    appended = codegen::Bundle::appending(source, definition);
+                    self.fields.push(("text", Value::string(&appended)));
+                    prelude(&appended)?
+                } else {
+                    prelude(source)?
+                };
                 self.fields.push(("families", list(prepared.build_sections().skip(1), |(name, _)| name.into())));
                 return Ok(());
             }

@@ -204,12 +204,10 @@ final class LayerStageTests: LayerWindowTestCase {
     }
 
     func testAPressAndADragMoveAZoomedPicture() throws {
-        let content = LoomHostView(frame: .zero), zoom = LoomMagnifyView(content, contentSize: CGSize(width: 100, height: 100))
+        let (zoom, content) = try picture()
         var released = 0
         zoom.onRelease = { _ in released += 1 }
         zoom.maxMagnify = 8
-        zoom.frame = CGRect(x: 100, y: 50, width: 200, height: 200)
-        try show(zoom)
         zoom.add(magnify: 3, for: CGPoint(x: 100, y: 100))
         let before = content.frame.origin
         XCTAssertTrue(stage.takesMouse(1, CGPoint(x: 200, y: 150), button: 0))
@@ -243,18 +241,12 @@ final class LayerStageTests: LayerWindowTestCase {
 
     func testCtrlAndTheWheelZoomAPictureAroundThePointer() throws {
         let (zoom, content) = try picture(), notch = Float(Screen.wheelNotchLines * Screen.wheelLineHeight)
-        scroll(200, 150, 0, notch, false, modifiers: 18)
-        XCTAssertEqual(zoom.magnify, exp(0.15), accuracy: 1e-6)
-        scroll(200, 150, 0, -notch, false, modifiers: 18)
-        XCTAssertEqual(zoom.magnify, 1)
-        for _ in 0..<8 { scroll(200, 150, 0, notch / 8, false, modifiers: 18) }
-        XCTAssertEqual(zoom.magnify, exp(0.15), accuracy: 1e-6)
-        scroll(200, 150, 0, -notch, false, modifiers: 18)
-        XCTAssertEqual(zoom.magnify, 1)
-        scroll(200, 150, 0, 800, false, modifiers: 18)
-        XCTAssertEqual(zoom.magnify, exp(0.15), accuracy: 1e-6)
-        scroll(200, 150, 0, -800, false, modifiers: 18)
-        XCTAssertEqual(zoom.magnify, 1)
+        for (parts, delta) in [(1, notch), (8, notch), (1, 800)] as [(Int, Float)] {
+            for _ in 0..<parts { scroll(200, 150, 0, delta / Float(parts), false, modifiers: 18) }
+            XCTAssertEqual(zoom.magnify, exp(0.15), accuracy: 1e-6, "\(parts) of \(delta)")
+            scroll(200, 150, 0, -delta, false, modifiers: 18)
+            XCTAssertEqual(zoom.magnify, 1, "\(parts) of \(delta)")
+        }
         scroll(200, 150, 0, -10, true, modifiers: 18)
         XCTAssertEqual(zoom.magnify, exp(0.1), accuracy: 1e-6)
         zoom.add(magnify: 3, for: CGPoint(x: 100, y: 100))
@@ -405,13 +397,7 @@ final class LayerStageTests: LayerWindowTestCase {
         }
         pattern.masksToBounds = false
         film.layer.addSublayer(pattern)
-        let source = """
-        ZStack(alignment: .topLeading) {
-            Rect().fill("#3399cc").frame(width: 400, height: 300)
-            Media("film").frame(width: 100, height: 80).margin(leading: 100, top: 50)
-        }
-        """
-        let page = try page(source) { _ in film }
+        let page = try page(filmUnderASquare("#3399cc", square: false)) { _ in film }
         try show(page)
         XCTAssertTrue(mixes.isEmpty, "the document draws its hosted layer itself")
         let ink = [0.0, 0, 0], picture = try captured()
@@ -613,9 +599,8 @@ final class LayerStageTests: LayerWindowTestCase {
             }.cornerRadius(30).clip().margin(leading: 100 + shift, top: 50)
         }
         """
-        let film = LoomHostedArtwork(), page = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(origin: .zero, size: size), trust: .app)
+        let film = LoomHostedArtwork(), page = try self.page(source) { $0.kind == .media ? film : nil }
         film.layer.backgroundColor = LoomColor.loomSRGB(red: 0, green: 0, blue: 1, alpha: 1)
-        page.hostedLayers = { $0.kind == .media ? film : nil }
         try show(page)
         XCTAssertEqual(try colors([(125, 65), (150, 90), (102, 52), (198, 128)]), ["blue", "green", "clear", "clear"])
         film.layer.backgroundColor = red
@@ -630,21 +615,49 @@ final class LayerStageTests: LayerWindowTestCase {
         XCTAssertEqual(try colors([(300, 90)]), ["green"])
     }
 
-    func testAFilmIsCutByTheCornersOfItsPlayer() throws {
-        let source = """
+    private func press(_ x: Float, _ y: Float, button: UInt32 = 0) {
+        mouse(1, x, y, button, 1, 0)
+        mouse(2, x, y, button, 1, 0)
+    }
+
+    func testAPictureTheAppPutsOnAnElementLeavesTheGroundAndThePressToThePage() throws {
+        let handlers = ".onTap { taps += 1 }.onMenu { menus += 1 }", state = "state taps = 0\nstate menus = 0\n"
+        let source = state + "ZStack(alignment: .topLeading) { Rect().fill(\"#ff0000\").frame(width: 400, height: 300); Media(\"film\").frame(width: 100, height: 80).margin(leading: 100, top: 50)\(handlers); Media(\"card\").frame(width: 60, height: 40).margin(leading: 300, top: 200) }.onTap { taps += 10 }"
+        let film = LoomHostedArtwork(), badge = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+        badge.backgroundColor = LoomColor.loomSRGB(red: 0, green: 0, blue: 1, alpha: 1)
+        film.layer.addSublayer(badge)
+        let page = try page(source) { $0.style.image == "film" ? film : nil }
+        let card = try self.page(state + "Rect().fill(\"#0000ff\")" + handlers) { _ in nil }
+        card.passesThroughNonInteractive = true
+        page.media = { element, _ in element.style.image == "card" ? LoomViewSlot(card) : nil }
+        try show(page)
+        XCTAssertEqual(try colors([(110, 60), (190, 120)]), ["blue", "red"])
+        press(190, 120)
+        press(50, 250)
+        press(330, 220)
+        press(190, 120, button: 1)
+        press(330, 220, button: 1)
+        XCTAssertEqual([page, card].flatMap { view in ["taps", "menus"].map { (view.surface as? Screen)?.runtime.value(of: $0)?.asDouble } }, [11, 1, 1, 1])
+    }
+
+    private func filmUnderASquare(_ ground: String = "#ffffff", square: Bool = true) -> String {
+        let overlay = ##"Rect().fill("#00ff00").frame(width: 20, height: 20).margin(leading: 140, top: 80)"##
+        return """
         ZStack(alignment: .topLeading) {
-            Rect().fill("#ffffff").frame(width: 400, height: 300)
+            Rect().fill("\(ground)").frame(width: 400, height: 300)
             Media("film").frame(width: 100, height: 80).margin(leading: 100, top: 50)
-            Rect().fill("#00ff00").frame(width: 20, height: 20).margin(leading: 140, top: 80)
+            \(square ? overlay : "")
         }
         """
-        let film = LoomHostedArtwork(), page = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(origin: .zero, size: size), trust: .app)
+    }
+
+    func testAFilmIsCutByTheCornersOfItsPlayer() throws {
+        let film = LoomHostedArtwork(), page = try self.page(filmUnderASquare()) { $0.kind == .media ? film : nil }
         let player = SimpleLayer(), picture = SimpleLayer(), bounds = CGRect(x: 0, y: 0, width: 100, height: 80)
         (player.frame, picture.frame) = (bounds, bounds)
         picture.backgroundColor = LoomColor.loomSRGB(red: 0, green: 0, blue: 1, alpha: 1)
         player.addSublayer(picture)
         film.layer.addSublayer(player)
-        page.hostedLayers = { $0.kind == .media ? film : nil }
         try show(page)
         let corners = [(102, 52), (197, 52), (102, 127), (197, 127)], inside = [(150, 90), (125, 65)]
         XCTAssertEqual(try colors(corners + inside), ["blue", "blue", "blue", "blue", "green", "blue"])
@@ -722,13 +735,12 @@ final class LayerStageTests: LayerWindowTestCase {
             on move(left, top) { x = left y = top }
             ZStack(alignment: .topLeading) { ZStack { Media("film").frame(width: 100, height: 100) }.frame(width: 100, height: 100)\(clip).offset(x: x, y: y) }.frame(width: 400, height: 300, alignment: .topLeading)
             """
-            let film = LoomHostedArtwork(), page = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(origin: .zero, size: size), trust: .app)
+            let film = LoomHostedArtwork(), page = try self.page(source) { $0.kind == .media ? film : nil }
             let player = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 100, height: 100)), picture = SimpleLayer(frame: player.bounds)
             if isPicture { picture.contents = try redPicture() } else { picture.backgroundColor = red }
             player.addSublayer(picture)
             if clip.isEmpty { (player.cornerRadius, player.masksToBounds) = (50, true) }
             film.layer.addSublayer(player)
-            page.hostedLayers = { $0.kind == .media ? film : nil }
             try stays(page, name, isPicture: isPicture) { page.handle("move", [.double(Double($0.x)), .double(Double($0.y))]) }
         }
     }
@@ -1045,19 +1057,11 @@ final class LayerStageTests: LayerWindowTestCase {
 
     func testAHostedLayerStaysAtItsPlaceWhileItsBoundsPlay() throws {
         try staged { back, pass in
-            let source = """
-            ZStack(alignment: .topLeading) {
-                Rect().fill("#ffffff").frame(width: 400, height: 300)
-                Media("film").frame(width: 100, height: 80).margin(leading: 100, top: 50)
-                Rect().fill("#00ff00").frame(width: 20, height: 20).margin(leading: 140, top: 80)
-            }
-            """
-            let film = LoomHostedArtwork(), page = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(origin: .zero, size: size), trust: .app)
+            let film = LoomHostedArtwork(), page = try self.page(filmUnderASquare()) { $0.kind == .media ? film : nil }
             let child = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 100, height: 80)), curve = LoomCurve(kind: .timing("linear"), duration: 1, delay: 0)
             child.backgroundColor = LoomColor.loomSRGB(red: 0, green: 0, blue: 1, alpha: 1)
             film.layer.addSublayer(child)
             (film.layer.cornerRadius, film.layer.masksToBounds, film.layer.backgroundColor) = (24, true, red)
-            page.hostedLayers = { $0.kind == .media ? film : nil }
             back.addSubview(page)
             pass(0)
             let points = [(102, 52), (198, 52), (150, 47), (110, 90), (150, 90), (150, 128)]
@@ -1083,10 +1087,6 @@ final class LayerStageTests: LayerWindowTestCase {
             back.addSubview(below)
             let surface = LoomPopoverSurface(card, in: back, frame: below.frame, corner: 0, background: red)
             func state(_ view: LoomView) -> [Double?] { ["taps", "at"].map { (view.surface as? Screen)?.runtime.value(of: $0)?.asDouble } }
-            func press(_ x: Float, _ y: Float) {
-                mouse(1, x, y, 0, 1, 0)
-                mouse(2, x, y, 0, 1, 0)
-            }
             surface.appear(.bottomRight, from: below.bounds, of: below) { _ in }
             pass(0)
             pass(0.02)

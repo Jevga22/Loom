@@ -3,7 +3,7 @@ use loom_model_payload::Limits;
 use loom_wire_bytes::crc32;
 
 const RED: [u8; 8] = [0, 248, 0, 0, 0, 0, 0, 0];
-const BLUE: [u8; 8] = [31, 0, 0, 0, 0, 0, 0, 0];
+pub const BLUE: [u8; 8] = [31, 0, 0, 0, 0, 0, 0, 0];
 const GREEN: [u8; 8] = [224, 7, 0, 0, 0, 0, 0, 0];
 
 fn file(
@@ -34,7 +34,7 @@ fn file(
     data
 }
 
-fn old(payload: &[u8], code: &[u8; 4]) -> Vec<u8> {
+pub fn old(payload: &[u8], code: &[u8; 4]) -> Vec<u8> {
     file(payload, code, None, 4, 4, 1)
 }
 

@@ -4,7 +4,6 @@ import LoomCore
 import LoomNavigation
 
 public enum LoomHostedKeyframes {
-    public static let tracks: [String] = LoomHostedKeyframePlan.tracks
     public static let strokeMaskName = LoomHostedKeyframePlan.strokeMaskName
 
     @discardableResult

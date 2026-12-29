@@ -203,7 +203,7 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
             Role::Slider => ToldRole::Slider,
             Role::LevelIndicator => ToldRole::Meter,
             Role::ProgressIndicator => ToldRole::Progress,
-            Role::Group => ToldRole::Group,
+            Role::Group | Role::ScrollArea => ToldRole::Group,
             Role::Row => ToldRole::Row,
             Role::MenuItem => ToldRole::MenuItem,
             Role::TabGroup => ToldRole::TabGroup,
@@ -492,7 +492,7 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
 
     fn wait(&self, row: &mut Told, kind: Kind) {
         row.is_enabled = false;
-        row.allowed = Allowed::default();
+        row.allowed = row.allowed.only(&[Allowed::MENU]);
         row.actions.clear();
         let tells = row.range.is_none() || kind == Kind::StepSlider || row.part == 0 && !row.value.is_empty();
         if row.on.is_none() && tells && self.places.is_interactive(row.instance) {
@@ -561,7 +561,7 @@ fn name_by_headings(rows: &mut [Told]) {
 
 pub(crate) fn label_controls(rows: &mut [AccessNode]) {
     let names = rows.iter().map(|row| {
-        let control = !matches!(row.role, Role::StaticText | Role::Link | Role::Group);
+        let control = !matches!(row.role, Role::StaticText | Role::Link | Role::Group | Role::ScrollArea);
         (row.parent, row.label.as_str(), control, row.role == Role::StaticText)
     });
     for (index, label) in heading_labels(names) {

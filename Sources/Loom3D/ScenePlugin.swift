@@ -44,7 +44,6 @@ public struct LoomSceneStats {
 
 public final class LoomScenePlugin: LoomPage3D {
     package let usesPageScene: Bool
-    typealias Camera = SceneCamera3D
 
     public static func applies(to document: Document) -> Bool { document.uses(.scene3d) }
 

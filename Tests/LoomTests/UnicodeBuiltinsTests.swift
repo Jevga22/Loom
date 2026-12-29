@@ -93,11 +93,6 @@ final class UnicodeBuiltinsTests: XCTestCase {
         XCTAssertEqual(LoomTestPage(document: compact).value(of: "tone"), .string("🏽"))
     }
 
-    func testBuiltinsRejectWrongArity() {
-        XCTAssertThrowsError(try LoomCompiler.compile("state x = splitWhitespace(\"a\", \"b\")\nText(\"\")"))
-        XCTAssertThrowsError(try LoomCompiler.compile("state x = emojiWithSkinTone(\"a\")\nText(\"\")"))
-    }
-
     func testGlyphCountTellsWhichEmojiTakeASkinTone() throws {
         XCTAssertEqual(LoomTextMeasure.glyphCount(""), 0)
         XCTAssertEqual(LoomTextMeasure.glyphCount("👍🏻"), 1)

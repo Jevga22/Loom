@@ -37,8 +37,6 @@ public enum LoomShaderCode {
     public static let curated: Set<String> = ["identity", "grayscale", "tint", "shimmer", "wave", "pixellate", "mosaic", "ripple", "aurora", "meshGradient", "blob", "glow", "noise", "gradient", "atlas", "quad", "scatter"]
     public static let instanced: Set<String> = ["atlas", "quad"]
     public static let scattered: Set<String> = ["scatter"]
-    public static let maxScatterBlocks = 65536
-    public static let maxAppScatterBlocks = 1_048_576
     public static let maxUntrustedArgument: Float = 64
     public static let maxInstances = 512
     public static let maxAppInstances = 16384
@@ -97,10 +95,6 @@ public struct LoomScatterGrid: Equatable {
     private init?(_ grid: LoomShaderGrid) {
         guard grid.columns > 0 else { return nil }
         (columns, rows, block) = (grid.columns, grid.rows, grid.block)
-    }
-
-    public init?(width: Double, height: Double, block: Double, limit: Int) {
-        self.init(loom_shader_grid(width, height, block, max(0, limit)))
     }
 
     public init?(name: String, width: Double, height: Double, block: Double, requestedLimit: Float, trusted: Bool) {

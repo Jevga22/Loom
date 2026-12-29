@@ -353,24 +353,6 @@ final class PostponedImagesTests: XCTestCase {
         XCTAssertEqual(loaded, [])
     }
 
-    func testTheTimeInTheWindowFollowsTheGlide() {
-        for velocity in [12_000.0, -12_000] {
-            let plan = LoomGlidePlan(at: 50, from: 10_000, velocity: velocity, maxY: 20_000, clipHeight: 400, bounceTop: false, bounceBottom: false, scale: 2)
-            let course = LoomScrollCourse.glide(plan)
-            let sign: CGFloat = velocity > 0 ? 1 : -1
-            for travel in stride(from: CGFloat(500), to: abs(plan.rest - 10_000) - 500, by: 700) {
-                let top = 10_000 + sign * travel, bottom = top + 100
-                let enters = plan.time(reaching: sign > 0 ? top - 400 : top + 100), leaves = plan.time(reaching: sign > 0 ? top + 100 : top - 400)
-                XCTAssertEqual(plan.offset(at: enters), sign > 0 ? top - 400 : top + 100, accuracy: 2)
-                XCTAssertEqual(plan.offset(at: leaves), sign > 0 ? top + 100 : top - 400, accuracy: 2)
-                XCTAssertEqual(course.stay(from: top, to: bottom, in: 400, at: 50), leaves - enters, accuracy: 1e-9)
-                XCTAssertEqual(course.stay(from: top, to: bottom, in: 400, at: leaves + 0.01), 0)
-            }
-            XCTAssertEqual(course.stay(from: plan.rest, to: plan.rest + 100, in: 400, at: 50), .infinity)
-            XCTAssertEqual(course.stay(from: plan.rest + sign * 2000, to: plan.rest + sign * 2000 + 100, in: 400, at: 50), .infinity)
-        }
-    }
-
     func testTheTimeInTheWindowFollowsTheFingers() {
         let down = LoomScrollCourse.drag(from: 1000, velocity: 5000), up = LoomScrollCourse.drag(from: 1000, velocity: -5000)
         XCTAssertEqual(down.stay(from: 1200, to: 1300, in: 400, at: 7), 0.06, accuracy: 1e-9)

@@ -1,10 +1,13 @@
 mod ascii;
 pub use ascii::AsciiStyle;
+pub(super) use ascii::AsciiNode;
 mod deformed_mesh;
 mod geometry;
 pub(crate) mod gloss;
+pub(crate) mod mesh_filter;
 pub(crate) mod glyphs;
 mod rigid;
+pub use rigid::{BodySetup, InstalledBody, InstalledJoint};
 pub(crate) mod soft_scene;
 pub(crate) mod material;
 mod navigation;
@@ -20,6 +23,12 @@ use loom_runtime::values::Values;
 use loom_terrain_particles::{Mesh, primitives::Primitive};
 pub use navigation::GameAnswer;
 use std::collections::HashMap;
+
+impl EmitterSpec {
+    pub fn from_value(values: Values<'_>, value: Value) -> Self {
+        Record::new(values, value).emitter()
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Record<'a> {
@@ -183,7 +192,15 @@ impl<'a> Record<'a> {
         spec.seed = self.float("seed", 1.) as i32 as u32;
         spec
     }
+    fn finish(self, material: Record<'_>) -> [u8; 2] {
+        let part = |name, fallback| (material.float(name, fallback).clamp(0., 1.) * 255.) as u8;
+        let is_record = matches!(self.get("material"), Some(Value::Record(_)));
+        [if is_record { part("roughness", 0.5) } else { 128 }, part("metalness", 0.)]
+    }
     fn color(self, value: Option<Value>, fallback: u32) -> u32 {
+        self.packed(value, fallback, 0)
+    }
+    fn packed(self, value: Option<Value>, fallback: u32, clear: u32) -> u32 {
         let Some(value) = value else { return fallback };
         let rgb = if let Value::String(id) = value {
             let Ok(name) = self.values.string(id) else {
@@ -191,7 +208,7 @@ impl<'a> Record<'a> {
             };
             let name = name.strip_prefix('#').unwrap_or(name);
             match name {
-                "clear" => return 0,
+                "clear" => return clear,
                 "white" => 0xffffff,
                 "black" => 0,
                 "red" => 0xe5484d,
@@ -320,6 +337,61 @@ impl DocumentScene {
         }
         found
     }
+    pub fn tilt_shift(session: &Session<'_>, index: usize, scale: f32) -> Option<[f32; 4]> {
+        let props = session.instances().get(index)?.properties.slice(session.properties())?;
+        let r = Record::new(session.values(), property(props, key::SCENE3D));
+        let &[focus, band, blur] = r.list("tiltShift")? else { return None };
+        let focus = r.number(Some(focus), 0.5).clamp(0., 1.);
+        let band = r.number(Some(band), 0.1).clamp(0., 0.5);
+        let blur = r.number(Some(blur), 0.).clamp(0., 24.);
+        (blur > 0. && (focus > band || focus + band < 1.)).then_some([focus, band, blur, scale])
+    }
+
+    pub fn supports_native(session: &Session<'_>, supports_ascii: bool) -> bool {
+        let mut ascii = false;
+        let mut models = false;
+        let mut count = 0;
+        let mut glyphs = 0;
+        let mut linear = false;
+        for n in session.instances() {
+            let Some(props) = n.properties.slice(session.properties()) else { continue };
+            let config = property(props, key::SCENE3D);
+            if config != Value::Null {
+                let r = Record::new(session.values(), config);
+                count += 1;
+                linear |= r.boolean("linear", false);
+                ascii |= r.ascii_style().is_some();
+                if count > Driver::MAX_SCENES || (ascii && !supports_ascii) {
+                    return false;
+                }
+            }
+            let value = property(props, key::NODE3D);
+            if value == Value::Null { continue; }
+            let node = Record::new(session.values(), value);
+            match node.text("kind") {
+                Some("mesh" | "voxels" | "terrain") => {
+                    let material = Record::new(node.values, node.get("material").unwrap_or(Value::Null));
+                    match material.text("case").or_else(|| node.text("material")) {
+                        Some("shader" | "gloss" | "water") => return false,
+                        Some("glyphs") => glyphs += 1,
+                        _ => (),
+                    }
+                }
+                Some("model") => {
+                    models = true;
+                    if ["material", "mix", "locomotion", "events", "part", "lookAt", "ik", "spring"]
+                        .iter().any(|k| node.get(k).is_some()) {
+                        return false;
+                    }
+                }
+                Some("group" | "light" | "navgrid") => (),
+                _ => return false,
+            }
+        }
+        count > 0 && glyphs <= 128 && (!linear || glyphs == 0)
+            && (!ascii || (!models && !linear && glyphs == 0))
+    }
+
     pub fn visit_files(session: &Session<'_>, mut request: impl FnMut(&str, bool)) {
         for n in session.instances() {
             let Some(props) = n.properties.slice(session.properties()) else { continue };
@@ -589,7 +661,7 @@ impl DocumentScene {
         } else {
             self.driver.scene.bodies().specs.remove(&element.key);
         }
-        if let style @ 1.. = r.ascii_node() {
+        if let Some(style) = r.ascii_node() {
             self.driver.ascii_nodes.insert(element.key, style);
         } else {
             self.driver.ascii_nodes.remove(&element.key);
@@ -598,11 +670,16 @@ impl DocumentScene {
         self.driver.lettering.remove(&element.key);
         self.driver.clouds.remove(&element.key);
         self.driver.materials.remove(&element.key);
+        self.driver.picture.filters.remove(&element.key);
+        self.driver.picture.looks.remove(&element.key);
         if self.driver.picture.gloss.remove(&element.key).is_some() {
-            self.driver.picture.changed_gloss.push(element.key);
+            self.driver.picture.changed_material.push(element.key);
         }
+        self.driver.picture.terrain.remove(&element.key);
         self.driver.sprites.remove(&element.key);
-        match r.text("kind").unwrap_or("group") {
+        let kind = r.text("kind").unwrap_or("group");
+        if kind != "model" { self.driver.play(element.key, None); }
+        match kind {
             "sprites" => {
                 let r = Record::new(r.values, r.get("sprites").unwrap_or(Value::Null));
                 if let Some(spec) =
@@ -653,6 +730,24 @@ impl DocumentScene {
                             .map_err(|_| DocumentError::InvalidGeometry)?,
                     );
                 }
+                self.dress(element.key, r, color);
+                if let Some(filter) = mesh_filter::MeshFilter::read(Record::new(r.values, r.get("meshes").unwrap_or(Value::Null))) {
+                    self.driver.picture.filters.insert(element.key, filter);
+                }
+                self.driver.picture.changed_material.push(element.key);
+                let requested = item.model.and_then(|asset| {
+                    let spec = Record::new(r.values, r.get("play")?);
+                    let clip = spec.text("clip").or_else(|| r.text("play"))?;
+                    Some((asset, Play {
+                        clip: clip.to_owned(),
+                        looped: spec.boolean("loop", true),
+                        blend: spec.float("blend", 0.),
+                        speed: r.float("speed", spec.float("speed", 1.)),
+                        start: r.get("time").or_else(|| spec.get("time")).map(|v| r.number(Some(v), 0.)),
+                        stopped: r.boolean("stop", false),
+                    }))
+                });
+                self.driver.play(element.key, requested);
             }
             kind @ ("voxels" | "mesh" | "terrain") => {
                 let geometry = if kind == "voxels" {
@@ -661,6 +756,7 @@ impl DocumentScene {
                         Record::new(r.values, r.get("model").unwrap_or(Value::Null)),
                     )
                 } else if kind == "terrain" {
+                    self.driver.picture.terrain.insert(element.key);
                     let terrain = Record::new(r.values, r.get("terrain").unwrap_or(Value::Null));
                     let mesh = terrain::terrain(terrain, self.trust)
                         .ok_or(DocumentError::InvalidGeometry)?;
@@ -692,11 +788,11 @@ impl DocumentScene {
                     self.driver.lettering.insert(element.key, glyphs::material(mat, &mut self.driver.glyphs));
                 } else if kind == "gloss" {
                     self.driver.picture.gloss.insert(element.key, gloss::Material::read(mat));
-                    self.driver.picture.changed_gloss.push(element.key);
+                    self.driver.picture.changed_material.push(element.key);
                 } else if kind == "water" {
                     return Err(DocumentError::Unsupported(kind.to_owned()));
                 }
-                let has_record = matches!(r.get("material"), Some(Value::Record(_)));
+                let [roughness, metalness] = r.finish(mat);
                 item.surface = Some(Surface {
                     casts: r.boolean("castShadow", true),
                     receives: r.boolean("receiveShadow", true),
@@ -704,12 +800,8 @@ impl DocumentScene {
                     material: Material::resolve(kind, "", false, self.trust),
                     shader: None,
                     color: r.color(mat.get("_0").or_else(|| mat.get("color")), color),
-                    roughness: if has_record {
-                        (mat.float("roughness", 0.5).clamp(0., 1.) * 255.) as u8
-                    } else {
-                        128
-                    },
-                    metalness: (mat.float("metalness", 0.).clamp(0., 1.) * 255.) as u8,
+                    roughness,
+                    metalness,
                 });
             }
             "light" => {
@@ -751,33 +843,33 @@ impl DocumentScene {
         }
         Ok(item)
     }
+    fn dress(&mut self, key: u64, r: Record<'_>, color: u32) {
+        if ["material", "color", "castShadow", "receiveShadow"].iter().all(|name| r.get(name).is_none()) {
+            return;
+        }
+        let mat = Record::new(r.values, r.get("material").unwrap_or(Value::Null));
+        let kind = mat.text("case").or_else(|| r.text("material"));
+        if mat.text("case") == Some("gloss") {
+            self.driver.picture.gloss.insert(key, gloss::Material::read(mat));
+        }
+        let look = crate::raster::ModelLook {
+            casts: r.boolean("castShadow", true),
+            receives: r.boolean("receiveShadow", true),
+            color: r.color(mat.get("_0").or_else(|| mat.get("color")), color),
+            finish: kind.filter(|kind| !matches!(*kind, "glyphs" | "water" | "shader")).map(|kind| {
+                let [roughness, metalness] = r.finish(mat);
+                (Material::resolve(kind, "", false, self.trust), roughness, metalness)
+            }),
+        };
+        self.driver.picture.looks.insert(key, look);
+    }
     fn configure(&mut self, r: Record<'_>, camera: Record<'_>, target: Option<u64>, follow: bool) {
         let d = &mut self.driver;
         let kind = camera
             .text("case")
             .or_else(|| r.text("camera"))
             .unwrap_or("perspective");
-        let ortho = kind == "ortho";
-        let mut c = Camera::default();
-        c.target = camera.vector("target", [0.; 3]);
-        c.position = camera.vector("position", if ortho { [10.; 3] } else { c.position });
-        c.fov = camera
-            .number(
-                camera.get("fov").or_else(|| camera.get("_0")),
-                if follow { 45. } else { 50. },
-            )
-            .clamp(1., 170.);
-        if ortho || follow && camera.get("size").is_some() {
-            c.ortho_size = Some(
-                camera
-                    .number(camera.get("size").or_else(|| camera.get("_0")), 10.)
-                    .max(0.01),
-            );
-        }
-        if let Some(l) = camera.list("shift").filter(|l| l.len() == 2) {
-            c.shift = std::array::from_fn(|i| camera.number(Some(l[i]), 0.).clamp(-4., 4.));
-        }
-        d.camera.camera = c;
+        d.camera.camera = camera.lens(kind == "ortho", follow);
         d.follow_instance = follow.then(|| {
             (
                 target,
@@ -788,31 +880,12 @@ impl DocumentScene {
         if !follow {
             d.camera.follow = None;
         }
-        let rig = &mut d.camera.rig;
-        let vector = |name| camera.get(name).and_then(|v| camera.camera_vector(v));
-        let dead_zone = vector("deadZone");
-        let look_ahead = vector("lookAhead").or_else(|| {
-            let n = camera.values.double(camera.get("lookAhead")?)?;
-            n.is_finite().then(|| [n.clamp(0., 10.) as f32; 3])
-        });
-        let bounds = camera.list("bounds").and_then(|pair| {
-            let [a, b] = pair else { return None };
-            let a = camera.camera_vector(*a)?;
-            let b = camera.camera_vector(*b)?;
-            Some(([0, 1, 2].map(|i| a[i].min(b[i])), [0, 1, 2].map(|i| a[i].max(b[i]))))
-        });
-        (rig.bounds_min, rig.bounds_max) = bounds.unzip();
-        rig.dead_zone = dead_zone.unwrap_or_default().map(f32::abs);
-        rig.look_ahead = look_ahead.unwrap_or_default();
-        rig.look_ahead_smoothing = camera.float("lookAheadSmoothing", 0.3).clamp(0., 5.);
-        rig.shake_amplitude = [camera.float("shake", 0.25).clamp(0., 100.); 3];
-        rig.shake_decay = camera.float("shakeDecay", 1.6).clamp(0.01, 20.);
-        d.camera.rigged = follow && (dead_zone.is_some() || look_ahead.is_some() || bounds.is_some());
+        d.camera.configure_rig(camera, follow);
         d.ascii = r.ascii_style();
         let cfg = &mut d.config;
         cfg.ascii = d.ascii.is_some();
         cfg.seed = r.get("seed").and_then(|v| r.values.double(v)).unwrap_or(1.);
-        rig.seed(cfg.effective(60.).seed as u64);
+        d.camera.rig.seed(cfg.effective(60.).seed as u64);
         cfg.background = r.color(r.get("background"), 0);
         cfg.fog_color = r.get("fogColor").map(|v| r.color(Some(v), u32::MAX));
         cfg.fog = r
@@ -1096,9 +1169,13 @@ impl DocumentScene {
             bodies.forms.retain(|k, _| next.contains_key(k));
             bodies.specs.retain(|k, _| next.contains_key(k));
             self.driver.deformables.retain(&next);
+            self.driver.retain_players(|key| next.contains_key(key));
             self.driver.ascii_nodes.retain(|k, _| next.contains_key(k));
             self.driver.materials.retain(|k, _| next.contains_key(k));
             self.driver.picture.gloss.retain(|k, _| next.contains_key(k));
+            self.driver.picture.terrain.retain(|k| next.contains_key(k));
+            self.driver.picture.filters.retain(|k, _| next.contains_key(k));
+            self.driver.picture.looks.retain(|k, _| next.contains_key(k));
             self.driver.sprites.retain(|k, _| next.contains_key(k));
             self.driver.grass.retain(|k| next.contains_key(&k));
             self.driver.lettering.retain(|k, _| next.contains_key(k));
@@ -1137,5 +1214,84 @@ impl DocumentScene {
         Ok(self
             .driver
             .frame_layout(layout, elapsed, size, &changes, physics, poses))
+    }
+}
+
+
+impl Record<'_> {
+    fn lens(self, ortho: bool, follow: bool) -> Camera {
+        let camera = self;
+        let mut c = Camera::default();
+        c.target = camera.vector("target", [0.; 3]);
+        c.position = camera.vector("position", if ortho { [10.; 3] } else { c.position });
+        c.fov = camera
+            .number(
+                camera.get("fov").or_else(|| camera.get("_0")),
+                if follow { 45. } else { 50. },
+            )
+            .clamp(1., 170.);
+        if ortho || follow && camera.get("size").is_some() {
+            c.ortho_size = Some(
+                camera
+                    .number(camera.get("size").or_else(|| camera.get("_0")), 10.)
+                    .max(0.01),
+            );
+        }
+        if let Some(l) = camera.list("shift").filter(|l| l.len() == 2) {
+            c.shift = std::array::from_fn(|i| camera.number(Some(l[i]), 0.).clamp(-4., 4.));
+        }
+        c
+    }
+}
+
+impl GameCamera {
+    fn configure_rig(&mut self, camera: Record<'_>, follow: bool) {
+        let rig = &mut self.rig;
+        let vector = |name| camera.get(name).and_then(|v| camera.camera_vector(v));
+        let dead_zone = vector("deadZone");
+        let look_ahead = vector("lookAhead").or_else(|| {
+            let n = camera.values.double(camera.get("lookAhead")?)?;
+            n.is_finite().then(|| [n.clamp(0., 10.) as f32; 3])
+        });
+        let bounds = camera.list("bounds").and_then(|pair| {
+            let [a, b] = pair else { return None };
+            let a = camera.camera_vector(*a)?;
+            let b = camera.camera_vector(*b)?;
+            Some(([0, 1, 2].map(|i| a[i].min(b[i])), [0, 1, 2].map(|i| a[i].max(b[i]))))
+        });
+        (rig.bounds_min, rig.bounds_max) = bounds.unzip();
+        rig.dead_zone = dead_zone.unwrap_or_default().map(f32::abs);
+        rig.look_ahead = look_ahead.unwrap_or_default();
+        rig.look_ahead_smoothing = camera.float("lookAheadSmoothing", 0.3).clamp(0., 5.);
+        rig.shake_amplitude = [camera.float("shake", 0.25).clamp(0., 100.); 3];
+        rig.shake_decay = camera.float("shakeDecay", 1.6).clamp(0.01, 20.);
+        self.rigged = follow && (dead_zone.is_some() || look_ahead.is_some() || bounds.is_some());
+    }
+
+    pub fn configure_follow(&mut self, values: Values<'_>, value: Value, seed: u64, active: bool, reset: bool) {
+        if reset {
+            let previous = self.override_view;
+            *self = Self::default();
+            self.override_view = previous;
+        }
+        let camera = Record::new(values, value);
+        let ortho = camera.text("case") == Some("ortho")
+            || matches!(value, Value::String(index) if values.string(index) == Ok("ortho"));
+        let follow = camera.text("case") == Some("follow");
+        self.camera = camera.lens(ortho, follow);
+        if ortho {
+            self.camera.fov = Camera::default().fov;
+        } else if follow {
+            self.camera.position = Camera::default().position;
+        }
+        let settings = if follow { camera } else { Record::new(values, Value::Null) };
+        self.configure_rig(settings, active);
+        self.rig.seed(seed);
+        self.rig.smoothing = settings.float("smoothing", 0.15).clamp(0., 5.);
+        self.follow = active.then(|| Follow {
+            id: Id { index: 0, generation: 0 },
+            offset: camera.vector("offset", [0., 7., 7.]),
+            smoothing: self.rig.smoothing,
+        });
     }
 }

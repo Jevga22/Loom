@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 @testable import LoomNavigation
@@ -9,35 +10,33 @@ final class PageTransitionStagingTests: XCTestCase {
     }
 
     func testAPushFadesTheIncomingBackdropInAndAPopFadesTheOutgoingOneOut() {
-        let push = LoomTransitionStaging(isPush: true, interactive: false, duration: 0.3)
-        XCTAssertEqual(push.incomingBackdrop, 0)
-        XCTAssertEqual(push.outgoingBackdrop, 1)
-        XCTAssertEqual(push.fade.page, .incoming)
-        XCTAssertEqual(push.fade.opacity, 1)
-        XCTAssertEqual(push.fade.duration, 0.1, accuracy: 0.00001)
-        let pop = LoomTransitionStaging(isPush: false, interactive: false, duration: 0.6)
-        XCTAssertEqual(pop.incomingBackdrop, 1)
-        XCTAssertEqual(pop.outgoingBackdrop, 1)
-        XCTAssertEqual(pop.fade.page, .outgoing)
-        XCTAssertEqual(pop.fade.opacity, 0)
-        XCTAssertEqual(pop.fade.duration, 0.2, accuracy: 0.00001)
+        let push = loom_nav_stage(true, false, 0.3)
+        XCTAssertEqual(push.incoming, 0)
+        XCTAssertEqual(push.outgoing, 1)
+        XCTAssertTrue(push.enter)
+        XCTAssertEqual(push.alpha, 1)
+        XCTAssertEqual(push.duration, 0.1, accuracy: 0.00001)
+        let pop = loom_nav_stage(false, false, 0.6)
+        XCTAssertEqual(pop.incoming, 1)
+        XCTAssertEqual(pop.outgoing, 1)
+        XCTAssertFalse(pop.enter)
+        XCTAssertEqual(pop.alpha, 0)
+        XCTAssertEqual(pop.duration, 0.2, accuracy: 0.00001)
     }
 
     func testAnInteractiveTurnLeavesTheBackdropsWhereTheFingerPutThem() {
         for isPush in [true, false] {
-            let staging = LoomTransitionStaging(isPush: isPush, interactive: true, duration: 0.3)
-            XCTAssertNil(staging.incomingBackdrop)
-            XCTAssertNil(staging.outgoingBackdrop)
-            XCTAssertEqual(staging.fade.page, isPush ? .incoming : .outgoing)
+            let staging = loom_nav_stage(isPush, true, 0.3)
+            XCTAssertEqual(staging.incoming, -1)
+            XCTAssertEqual(staging.outgoing, -1)
+            XCTAssertEqual(staging.enter, isPush)
         }
     }
 
     func testOnlyANewPushedPageIsParkedBeforeItIsAttached() {
-        let push = LoomTransitionStaging(isPush: true, interactive: false, duration: 1)
-        let pop = LoomTransitionStaging(isPush: false, interactive: false, duration: 1)
-        XCTAssertTrue(push.parksBeforeAttach(isAttached: false))
-        XCTAssertFalse(push.parksBeforeAttach(isAttached: true))
-        XCTAssertFalse(pop.parksBeforeAttach(isAttached: false))
+        XCTAssertTrue(loom_nav_park(true, false))
+        XCTAssertFalse(loom_nav_park(true, true))
+        XCTAssertFalse(loom_nav_park(false, false))
     }
 
     func testAPageFrameIsKeptPlacedOrAnimated() {

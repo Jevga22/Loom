@@ -6,11 +6,8 @@ public enum LoomCaches {
 
     public static var textBytes: Int { TextRasterizer.shared.cacheBytes }
     public static var imageBytes: Int {
-        let bytes = ImageLayer.cache.bytes + ImageLayer.placeholders.bytes + LoomDrawnBox.cache.bytes + FlatImageKey.cache.bytes + BareFlatTextKey.cache.bytes + LoomImagePipeline.cachedBytes
-            + RadialRaster.cache.bytes + BarLayer.knobs.bytes
-        return bytes
+        ImageLayer.cache.bytes + ImageLayer.placeholders.bytes + LoomDrawnBox.cache.bytes + FlatImageKey.cache.bytes + LoomImagePipeline.cachedBytes
     }
-    public static var vectorBytes: Int { LoomVectorRender.cache.bytes + LoomIconRaster.shared.statistics.bytes }
 
     public static func purge() {
         TextRasterizer.shared.purge()
@@ -21,19 +18,11 @@ public enum LoomCaches {
         ImageLayer.placeholders.removeAll()
         LoomDrawnBox.cache.removeAll()
         FlatImageKey.cache.removeAll()
-        BareFlatTextKey.cache.removeAll()
-        #if (DEBUG || LOOM_BENCH) && os(macOS)
-        BareFlatTextKey.purgeScenes()
-        GPUIText.purge()
-        #endif
         LoomImagePipeline.purge()
         LoomVectorRender.cache.removeAll()
         LoomIconRaster.shared.removeAll()
-        RadialRaster.cache.removeAll()
-        BarLayer.knobs.removeAll()
         SpinnerLayer.purgeFrames()
         LoomWallpaperGradient.purgeImages()
-        FireTimerPainter.masks.removeAll()
         LoomShaderSurfacePool.shared.removeAll()
         LoomDocumentCache.purge()
         LoomUserPrelude.purgeRetained()
@@ -50,11 +39,7 @@ public enum LoomCaches {
     }
 
     static func relievesAllocator(closedLayers: Int) -> Bool {
-        #if (DEBUG || LOOM_BENCH) && os(macOS)
-        return LoomAllocatorRelief.paysOff(closedLayers: closedLayers, drawsWithGPUI: LoomGPUIHost.enabled)
-        #else
-        return LoomAllocatorRelief.paysOff(closedLayers: closedLayers, drawsWithGPUI: false)
-        #endif
+        LoomAllocatorRelief.paysOff(closedLayers: closedLayers)
     }
 
     static func watchMemoryPressure() {

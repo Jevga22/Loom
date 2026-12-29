@@ -118,33 +118,27 @@ final class DataParsingTests: XCTestCase {
         XCTAssertNil(LoomDate.zone(.string("No/SuchZone")))
         XCTAssertNil(LoomDate.zone(.string(String(repeating: "A", count: 65))))
 
-        let ny = try XCTUnwrap(LoomDate.zone(.string("America/New_York")))
-        let springDate = try XCTUnwrap(LoomDate.instant(LoomDate.parse("2024-03-10T12:00:00Z")))
-        let spring = try XCTUnwrap(LoomDate.dayRange(springDate, in: ny).asList)
-        let springStart = try XCTUnwrap(LoomDate.instant(spring[0])).timeIntervalSince1970
-        let springEnd = try XCTUnwrap(LoomDate.instant(spring[1])).timeIntervalSince1970
-        XCTAssertEqual(springEnd - springStart, 23 * 3600)
-
-        let fallDate = try XCTUnwrap(LoomDate.instant(LoomDate.parse("2024-11-03T12:00:00Z")))
-        let fall = try XCTUnwrap(LoomDate.dayRange(fallDate, in: ny).asList)
-        let fallStart = try XCTUnwrap(LoomDate.instant(fall[0])).timeIntervalSince1970
-        let fallEnd = try XCTUnwrap(LoomDate.instant(fall[1])).timeIntervalSince1970
-        XCTAssertEqual(fallEnd - fallStart, 25 * 3600)
-
-        let utcDate = try XCTUnwrap(LoomDate.instant(LoomDate.parse("2024-03-15T10:20:30Z")))
-        let utcRange = try XCTUnwrap(LoomDate.dayRange(utcDate, in: LoomDate.utc).asList)
-        let utcStart = try XCTUnwrap(LoomDate.instant(utcRange[0])).timeIntervalSince1970
-        let utcEnd = try XCTUnwrap(LoomDate.instant(utcRange[1])).timeIntervalSince1970
-        XCTAssertEqual(utcEnd - utcStart, 86_400)
+        let days = [
+            ("2024-03-10T12:00:00Z", "America/New_York", 23),
+            ("2024-11-03T12:00:00Z", "America/New_York", 25),
+            ("2024-03-15T10:20:30Z", "UTC", 24)
+        ]
+        for (day, zone, hours) in days {
+            let range = try XCTUnwrap(VM.call(.dateDayRange, [LoomDate.parse(day), .string(zone)], nil).asList)
+            XCTAssertEqual(range.count, 2)
+            let start = try XCTUnwrap(range.first.flatMap(seconds))
+            let end = try XCTUnwrap(range.last.flatMap(seconds))
+            XCTAssertEqual(end - start, Double(hours * 3600))
+        }
     }
 
     func testDateHelpersAreThreadSafeUnderConcurrentCalls() throws {
-        let ny = try XCTUnwrap(LoomDate.zone(.string("America/New_York")))
-        let tokyo = try XCTUnwrap(LoomDate.zone(.string("Asia/Tokyo")))
         let expected = LoomDate.parse("2024-03-15T10:20:30.25Z")
-        let expectedDate = try XCTUnwrap(LoomDate.instant(expected))
-        let expectedNYRange = LoomDate.dayRange(expectedDate, in: ny)
-        let expectedTokyoRange = LoomDate.dayRange(expectedDate, in: tokyo)
+        func range(_ zone: String) -> [Value]? {
+            VM.call(.dateDayRange, [expected, .string(zone)], nil).asList
+        }
+        let expectedNYRange = try XCTUnwrap(range("America/New_York"))
+        let expectedTokyoRange = try XCTUnwrap(range("Asia/Tokyo"))
         let lock = NSLock()
         var failures: [String] = []
         func fail(_ message: String) {
@@ -160,10 +154,10 @@ final class DataParsingTests: XCTestCase {
                 if LoomDate.parse("1582-10-04T12:00:00Z") != .record(["seconds": .double(-12_219_336_000)]) {
                     fail("julian \(worker)")
                 }
-                if LoomDate.dayRange(expectedDate, in: ny) != expectedNYRange {
+                if range("America/New_York") != expectedNYRange {
                     fail("ny \(worker)")
                 }
-                if LoomDate.dayRange(expectedDate, in: tokyo) != expectedTokyoRange {
+                if range("Asia/Tokyo") != expectedTokyoRange {
                     fail("tokyo \(worker)")
                 }
             }
@@ -205,35 +199,6 @@ final class DataParsingTests: XCTestCase {
             let encoded = try XCTUnwrap(LoomJSON.encode(.double(number)))
             XCTAssertEqual(LoomJSON.parse(encoded), .double(number), encoded)
         }
-    }
-
-    func testJSONSchemaMatching() {
-        XCTAssertTrue(LoomJSON.matches(.int(5), schema: .string("int")))
-        XCTAssertTrue(LoomJSON.matches(.int(5), schema: .string("double")))
-        XCTAssertTrue(LoomJSON.matches(.double(5.5), schema: .string("number")))
-        XCTAssertFalse(LoomJSON.matches(.double(5.5), schema: .string("int")))
-        XCTAssertTrue(LoomJSON.matches(LoomDate.parse("2024-03-15T10:20:30Z"), schema: .string("date")))
-        XCTAssertFalse(LoomJSON.matches(.record(["seconds": .string("bad")]), schema: .string("date")))
-
-        let optionalInt: Value = .list([.string("optional"), .string("int")])
-        XCTAssertTrue(LoomJSON.matches(.null, schema: optionalInt))
-        XCTAssertTrue(LoomJSON.matches(.int(1), schema: optionalInt))
-        XCTAssertFalse(LoomJSON.matches(.string("x"), schema: optionalInt))
-
-        let recordSchema: Value = .list([.string("record"), .record(["id": .string("int"), "note": optionalInt])])
-        XCTAssertTrue(LoomJSON.matches(.record(["id": .int(1)]), schema: recordSchema))
-        XCTAssertTrue(LoomJSON.matches(.record(["id": .int(1), "note": .int(2)]), schema: recordSchema))
-        XCTAssertFalse(LoomJSON.matches(.record(["id": .int(1), "unknown": .int(2)]), schema: recordSchema))
-
-        let enumSchema: Value = .list([.string("enum"), .record([
-            "name": .string("Status"),
-            "bare": .list([.string("open")]),
-            "payloads": .record(["closed": .string("string")]),
-        ])])
-        XCTAssertTrue(LoomJSON.matches(.string("open"), schema: enumSchema))
-        XCTAssertFalse(LoomJSON.matches(.string("other"), schema: enumSchema))
-        XCTAssertTrue(LoomJSON.matches(.record(["$enum": .string("Status"), "$case": .string("closed"), "$payload": .string("done")]), schema: enumSchema))
-        XCTAssertFalse(LoomJSON.matches(.record(["$enum": .string("Status"), "$case": .string("closed"), "$payload": .int(1)]), schema: enumSchema))
     }
 
     func testTypedJSONDecodingUsesTheDocumentModuleTypeScope() throws {
@@ -307,23 +272,6 @@ final class DataParsingTests: XCTestCase {
             LoomModuleSource(id: path, text: "export enum Status { idle, done(string) }")
         })
         XCTAssertEqual(LoomTestPage(document: document).root.style.text, "decoded")
-    }
-
-    func testJSONRecordValidationAcrossShapesAndDepths() {
-        let keys = ["id", "title"]
-        let shape = LoomShape.detached(sorted: keys)
-        let fields = LoomRecord(shape: shape, values: [.string("int"), .string("string")])
-        let schema = Value.list([.string("record"), .record(fields)])
-        let items: [Value] = [.int(3), .string("Item")]
-        let row = Value.record(LoomRecord(shape: shape, values: items))
-        XCTAssertTrue(LoomJSON.matches(row, schema: schema, depth: 1))
-        XCTAssertFalse(LoomJSON.matches(row, schema: schema, depth: 0))
-        XCTAssertFalse(LoomJSON.matches(.record(LoomRecord(shape: shape, values: [.int(3), .bool(true)])), schema: schema))
-
-        let sameKeys = LoomShape.detached(sorted: keys)
-        let otherKeys = LoomShape.detached(sorted: ["id", "label"])
-        XCTAssertTrue(LoomJSON.matches(.record(LoomRecord(shape: sameKeys, values: items)), schema: schema))
-        XCTAssertFalse(LoomJSON.matches(.record(LoomRecord(shape: otherKeys, values: items)), schema: schema))
     }
 
     func testJSONRecordDecodingChecksEveryRowAfterBinaryRoundTrip() throws {

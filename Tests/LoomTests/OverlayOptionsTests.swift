@@ -2,60 +2,11 @@
 import XCTest
 
 final class OverlayOptionsTests: XCTestCase {
-    private let row = CGRect(x: 10, y: 100, width: 200, height: 30)
-
-    func testMissingOptionsUseTheDefaults() {
+    func testOnlyANonemptyNameInstallsAHandler() {
         for value in [Value.null, .string("x"), .record([:]), .record(["then": .string("")])] {
-            let options = LoomOverlayOptions(value)
-            XCTAssertNil(options.then)
-            XCTAssertEqual(options.elevation, 50)
-            XCTAssertEqual(options.scale, 2)
-            XCTAssertEqual(options.duration(fallback: 3), 3)
-            XCTAssertEqual(options.size(fallback: row.size), row.size)
-            XCTAssertEqual(options.center(in: row, rightToLeft: false), CGPoint(x: 110, y: 115))
+            XCTAssertNil(LoomOverlayOptions(value).then)
         }
-        let options = LoomOverlayOptions(.record(["then": .string("land"), "elevation": .int(20), "scale": .double(1.5), "duration": .int(-1)]))
-        XCTAssertEqual(options.then, "land")
-        XCTAssertEqual(options.elevation, 20)
-        XCTAssertEqual(options.scale, 1.5)
-        XCTAssertEqual(options.duration(fallback: 3), 0)
-    }
-
-    func testASizeIsOneNumberOrTwoSides() {
-        func size(_ value: Value) -> CGSize { LoomOverlayOptions(.record(["size": value])).size(fallback: CGSize(width: 30, height: 20)) }
-        XCTAssertEqual(size(.int(80)), CGSize(width: 80, height: 80))
-        XCTAssertEqual(size(.int(-8)), .zero)
-        XCTAssertEqual(size(.list([.int(40), .int(10)])), CGSize(width: 40, height: 10))
-        XCTAssertEqual(size(.list([.int(40)])), CGSize(width: 40, height: 40))
-        XCTAssertEqual(size(.list([.string("wide"), .int(10)])), CGSize(width: 30, height: 10))
-        XCTAssertEqual(size(.list([])), CGSize(width: 30, height: 30))
-        XCTAssertEqual(size(.string("big")), CGSize(width: 30, height: 20))
-        XCTAssertEqual(size(.null), CGSize(width: 30, height: 20))
-    }
-
-    func testNumbersThatAreNotFiniteFallBackToTheDefaults() {
-        for bad in [Value.double(.nan), .double(.infinity), .double(-.infinity), .string("inf")] {
-            let options = LoomOverlayOptions(.record(["size": bad, "inset": bad, "anchor": .string("leading"), "elevation": bad, "scale": bad]))
-            XCTAssertEqual(options.size(fallback: row.size), row.size)
-            XCTAssertEqual(options.center(in: row, rightToLeft: false), CGPoint(x: 10, y: 115))
-            XCTAssertEqual(options.elevation, 50)
-            XCTAssertEqual(options.scale, 2)
-            XCTAssertEqual(LoomOverlayOptions(.record(["size": .list([bad, .int(12)])])).size(fallback: row.size), CGSize(width: 200, height: 12))
-            XCTAssertEqual(LoomOverlayOptions(.record(["size": .list([.int(12), bad])])).size(fallback: row.size), CGSize(width: 12, height: 12))
-        }
-    }
-
-    func testTheAnchorFollowsTheReadingDirection() {
-        func center(_ anchor: String, rightToLeft: Bool = false) -> CGPoint {
-            LoomOverlayOptions(.record(["anchor": .string(anchor), "inset": .int(14)])).center(in: row, rightToLeft: rightToLeft)
-        }
-        XCTAssertEqual(center("leading"), CGPoint(x: 24, y: 115))
-        XCTAssertEqual(center("trailing"), CGPoint(x: 196, y: 115))
-        XCTAssertEqual(center("leading", rightToLeft: true), CGPoint(x: 196, y: 115))
-        XCTAssertEqual(center("trailing", rightToLeft: true), CGPoint(x: 24, y: 115))
-        XCTAssertEqual(center("top"), CGPoint(x: 110, y: 114))
-        XCTAssertEqual(center("bottom"), CGPoint(x: 110, y: 116))
-        XCTAssertEqual(center("elsewhere"), CGPoint(x: 110, y: 115))
+        XCTAssertEqual(LoomOverlayOptions(.record(["then": .string("land")])).then, "land")
     }
 
     func testARectangleNeedsFourFiniteNumbers() {

@@ -101,49 +101,6 @@ public enum LoomJSON {
             return result
         }
     }
-
-    static func matches(_ value: Value, schema: Value, depth: Int = depthLimit) -> Bool {
-        guard depth >= 0 else { return false }
-        if let name = schema.asString {
-            switch (name, value) {
-            case ("any", _), ("value", _), ("int", .int), ("double", .double), ("number", .int), ("number", .double),
-                 ("double", .int), ("string", .string), ("bool", .bool), ("record", .record): return true
-            case ("date", .record): return LoomDate.instant(value) != nil
-            default: return false
-            }
-        }
-        guard let parts = schema.asList, parts.count == 2, let kind = parts[0].asString else { return false }
-        let member = parts[1]
-        switch kind {
-        case "optional":
-            return value.isNull || matches(value, schema: member, depth: depth - 1)
-        case "list":
-            return value.asList?.allSatisfy { matches($0, schema: member, depth: depth - 1) } ?? false
-        case "dictionary":
-            return value.jsonRecord?.values.allSatisfy { matches($0, schema: member, depth: depth - 1) } ?? false
-        case "enum":
-            guard let definition = member.jsonRecord else { return false }
-            if value.asString != nil { return definition["bare"]?.asList?.contains(value) ?? false }
-            guard let record = value.jsonRecord, record.count == 3, record["$enum"] == definition["name"],
-                  let tag = record["$case"]?.asString, let payload = record["$payload"],
-                  let type = definition["payloads"]?.jsonRecord?[tag] else { return false }
-            return matches(payload, schema: type, depth: depth - 1)
-        case "record":
-            guard let fields = member.jsonRecord, let values = value.jsonRecord else { return false }
-            if values.shape === fields.shape {
-                for i in fields.values.indices {
-                    guard matches(values.values[i], schema: fields.values[i], depth: depth - 1) else { return false }
-                }
-                return true
-            }
-            guard values.keys.allSatisfy({ fields[$0] != nil }) else { return false }
-            return fields.allSatisfy { key, type in
-                guard let value = values[key] else { return type.asList?.first?.asString == "optional" }
-                return matches(value, schema: type, depth: depth - 1)
-            }
-        default: return false
-        }
-    }
 }
 
 package enum LoomDate {
@@ -157,7 +114,7 @@ package enum LoomDate {
     }()
 
     static func instant(_ value: Value) -> Date? {
-        guard let record = value.jsonRecord, record.count == 1, let timestamp = record["seconds"] else { return nil }
+        guard case let .record(record) = value, record.count == 1, let timestamp = record["seconds"] else { return nil }
         let seconds: Double
         switch timestamp {
         case let .int(value): seconds = Double(value)
@@ -280,21 +237,5 @@ package enum LoomDate {
     static func format(_ date: Date, in zone: TimeZone) -> Value {
         let fractional = date.timeIntervalSince1970.rounded(.towardZero) != date.timeIntervalSince1970
         return .string(LoomFormatters.formatISO8601(date, in: zone, fractionalSeconds: fractional))
-    }
-
-    static func dayRange(_ date: Date, in zone: TimeZone) -> Value {
-        var calendar = Calendar(identifier: .iso8601)
-        calendar.timeZone = zone
-        guard let interval = calendar.dateInterval(of: .day, for: date) else { return .null }
-        let start = value(interval.start), end = value(interval.end)
-        guard !start.isNull, !end.isNull else { return .null }
-        return .list([start, end])
-    }
-}
-
-private extension Value {
-    var jsonRecord: LoomRecord? {
-        if case let .record(record) = self { return record }
-        return nil
     }
 }

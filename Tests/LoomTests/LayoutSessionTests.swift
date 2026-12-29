@@ -384,34 +384,6 @@ final class LayoutSessionTests: XCTestCase {
         }
     }
 
-    func testRowsStayInPlaceWhenRowsAboveAreMeasured() throws {
-        let size = CGSize(width: 200, height: 400)
-        let session = try makeSession(Self.chat, ["messages": .list(Self.messages(2_000))])
-        let scroll = try first(.scroll, session.layout(in: size))
-        scroll.scrollOffset.y = 20_000
-        _ = session.layout(in: size)
-        for step in 0..<20 {
-            let before = visibleRows(scroll)
-            scroll.scrollOffset.y -= 70
-            _ = session.layout(in: size)
-            let after = visibleRows(scroll)
-            let shared = before.keys.filter { after[$0] != nil }
-            XCTAssertFalse(shared.isEmpty)
-            for id in shared { XCTAssertEqual(try XCTUnwrap(after[id]).minY, try XCTUnwrap(before[id]).minY + 70, accuracy: 0.01, "step \(step), row \(id)") }
-        }
-    }
-
-    func testBottomAnchoredListOpensAndStaysAtTheEnd() throws {
-        let size = CGSize(width: 200, height: 400)
-        let session = try makeSession(Self.chat.replacingOccurrences(of: "ScrollView {", with: "ScrollView(anchor: .bottom) {"), ["messages": .list(Self.messages(3_000))])
-        let scroll = try first(.scroll, session.layout(in: size))
-        XCTAssertEqual(try XCTUnwrap(visibleRows(scroll)["2999"]).maxY, 400, accuracy: 0.01)
-        session.runtime.set("messages", .list(Self.messages(3_005)))
-        _ = session.layout(in: size)
-        XCTAssertEqual(try XCTUnwrap(visibleRows(scroll)["3004"]).maxY, 400, accuracy: 0.01)
-        XCTAssertLessThan(try XCTUnwrap(session.runtime.lazyForEaches.first).children.count, 120)
-    }
-
     func testKeptElementsOutliveTheirVisibility() throws {
         let size = CGSize(width: 200, height: 400)
         let session = try makeSession(Self.chat, ["messages": .list(Self.messages(2_000))])
@@ -489,34 +461,6 @@ final class LayoutSessionTests: XCTestCase {
         }
     }
 
-    func testGridWithAStaticCellBuildsEveryLoopCell() throws {
-        let source = """
-        ScrollView { LazyGrid(columns: 4, spacing: 3, cellHeight: 40) { Text("first"); for i in range(90) key i { Text("cell") } } }
-        """
-        let size = CGSize(width: 400, height: 200)
-        let lazy = try makeSession(source, [:]).layout(in: size), full = try makeSession(source, [:], visibleRowsOnly: false).layout(in: size)
-        func frames(_ root: Element) -> [CGRect] {
-            var found: [CGRect] = []
-            root.forEachDescendant { if $0.kind == .text { found.append($0.frame) } }
-            return found
-        }
-        XCTAssertEqual(frames(full).count, 91)
-        XCTAssertEqual(frames(lazy), frames(full))
-    }
-
-    func testTranslatedListBuildsTheRowsInView() throws {
-        let source = """
-        state shift = 0
-        List(spacing: 0) { for i in range(500) key i { Text("row").id(str(i)) } }.offset(y: shift)
-        """
-        let session = try makeSession(source, ["shift": .int(-3_200)])
-        let root = session.layout(in: CGSize(width: 200, height: 400))
-        var built = Set<String>()
-        root.forEachDescendant { if $0.kind == .text { built.insert($0.style.id) } }
-        XCTAssertTrue(built.isSuperset(of: (200..<225).map(String.init)))
-        XCTAssertFalse(built.contains("499"))
-    }
-
     func testHiddenListBuildsNoRowsWhileItsScrollMoves() throws {
         let source = """
         state shut = false
@@ -535,47 +479,6 @@ final class LayoutSessionTests: XCTestCase {
         scroll.scrollOffset.y = 6_000
         _ = session.layout(in: size)
         XCTAssertEqual(session.rowGeneration, generation)
-    }
-
-    func testRowsAddedInSeparateUpdatesWhileHiddenDoNotOverlap() throws {
-        let source = """
-        state items = [3, 4, 5]
-        state shown = true
-        ScrollView { VStack(spacing: 0) {
-            VStack(spacing: 0) { List(spacing: 0) { for i in items key i { Rect().frame(height: 20) } } }.hidden(!shown)
-            Rect().frame(height: 5)
-        } }
-        """
-        let size = CGSize(width: 100, height: 300)
-        for (earlier, later) in [([2, 3, 4, 5], [1, 2, 3, 4, 5]), ([3, 4, 5, 6], [2, 3, 4, 5, 6])] {
-            let session = try makeSession(source, [:])
-            let scroll = try first(.scroll, session.layout(in: size))
-            let rows = try XCTUnwrap(session.runtime.lazyForEaches.first)
-            session.runtime.set("shown", .bool(false))
-            _ = session.layout(in: size)
-            for items in [earlier, later] {
-                session.runtime.set("items", .list(items.map { .int($0) }))
-                _ = session.layout(in: size)
-            }
-            session.runtime.set("shown", .bool(true))
-            _ = session.layout(in: size)
-            let tops = (rows.lazyRows ?? []).compactMap { $0?.layoutChildren.first?.frame.minY }
-            XCTAssertEqual(tops, [0, 20, 40, 60, 80])
-            XCTAssertEqual(scroll.contentSize.height, 105)
-        }
-    }
-
-    func testRevealedItemIsBuiltInsideANewRow() throws {
-        let source = """
-        ScrollView { List(spacing: 0) { for r in range(40) key r {
-            ScrollView(.horizontal, reveal: "item 300") { List(.horizontal, spacing: 0) { for i in range(500) key i { Text("item").id("item \\(i)") } } }.frame(height: 20)
-        } } }
-        """
-        let session = try makeSession(source, [:])
-        let strip = try first(.hscroll, session.layout(in: CGSize(width: 200, height: 400)))
-        XCTAssertGreaterThan(strip.scrollOffset.x, 0)
-        let shown = visibleRows(strip)
-        XCTAssertNotNil(shown["item 300"])
     }
 
     func testAllRowsOfAMatchingListAreBuiltOnRequest() throws {
@@ -609,77 +512,6 @@ final class LayoutSessionTests: XCTestCase {
         XCTAssertTrue(try first(.hscroll, scroll) === strip)
         XCTAssertEqual(strip.scrollOffset.x, 700)
         XCTAssertLessThan(try XCTUnwrap(session.runtime.lazyForEaches.first).children.count, 90)
-    }
-
-    func testListAboveTheViewBuildsNoRows() throws {
-        let source = """
-        ScrollView { VStack(spacing: 0) {
-            List(spacing: 0) { for i in range(300) key i { Text("row") } }
-            Rect().frame(width: 10, height: 9000)
-        } }
-        """
-        let size = CGSize(width: 200, height: 400)
-        let session = try makeSession(source, [:])
-        let scroll = try first(.scroll, session.layout(in: size))
-        scroll.scrollOffset.y = 9_000
-        _ = session.layout(in: size)
-        XCTAssertEqual(session.runtime.lazyForEaches.first?.children.count, 0)
-    }
-
-    func testStripTakesItsHeightFromTheBuiltItems() throws {
-        let source = """
-        ScrollView { VStack(spacing: 0) {
-            ScrollView(.horizontal) { List(.horizontal, spacing: 0) { for i in range(300) key i { Text("item") } } }
-            Text("below")
-        } }
-        """
-        let session = try makeSession(source, [:])
-        let strip = try first(.hscroll, session.layout(in: CGSize(width: 200, height: 400)))
-        XCTAssertEqual(strip.frame.height, 16)
-        strip.scrollOffset.x = 3_000
-        _ = session.layout(in: CGSize(width: 200, height: 400))
-        XCTAssertEqual(strip.frame.height, 16)
-    }
-
-    func testContentBelowAListStaysInPlaceWhenItsLastRowsAreMeasured() throws {
-        let source = """
-        ScrollView { VStack(spacing: 0) {
-            List(spacing: 0) { for i in range(100) key i { Rect().frame(width: 10, height: i > 97 ? 300 : 20) } }
-            Text("footer").id("footer")
-            Rect().frame(width: 10, height: 5000)
-        } }
-        """
-        let size = CGSize(width: 200, height: 400)
-        let session = try makeSession(source, [:])
-        let scroll = try first(.scroll, session.layout(in: size))
-        var footer: Element?
-        scroll.forEachDescendant { if $0.style.id == "footer" { footer = $0 } }
-        let label = try XCTUnwrap(footer)
-        scroll.scrollOffset.y = label.frame.minY
-        _ = session.layout(in: size)
-        XCTAssertEqual(scroll.scrollOffset.y, label.frame.minY, accuracy: 0.01)
-        XCTAssertGreaterThan(label.frame.minY, 2_200)
-    }
-
-    func testRightToLeftStripKeepsItsLeadingOffsetWhenResized() throws {
-        let session = try makeSession("""
-        ScrollView(.horizontal) {
-            for i in range(10) key i { Rect().frame(width: 100, height: 20) }
-        }
-        """, [:])
-        session.engine.rightToLeft = true
-        session.engine.visibleResizeOnly = true
-        let strip = try first(.hscroll, session.layout(in: CGSize(width: 400, height: 100)))
-        XCTAssertEqual(strip.scrollOffset.x, 600)
-        _ = session.layout(in: CGSize(width: 300, height: 100))
-        XCTAssertEqual(strip.scrollOffset.x, 700)
-        strip.scrollOffset.x -= 80
-        _ = session.layout(in: CGSize(width: 500, height: 100))
-        XCTAssertEqual(strip.scrollOffset.x, 420)
-        _ = session.layout(in: CGSize(width: 1100, height: 100))
-        XCTAssertEqual(strip.scrollOffset.x, 0)
-        _ = session.layout(in: CGSize(width: 300, height: 100))
-        XCTAssertEqual(strip.scrollOffset.x, 700)
     }
 
     func testAViewThatTurnsInPlaceMarksTheViewsAroundIt() throws {
@@ -870,39 +702,6 @@ final class LayoutSessionTests: XCTestCase {
         }
     }
 
-    func testRowsAfterACollapsedRowStartAtItsEnd() throws {
-        let source = """
-        state rows = []
-        ScrollView { List(spacing: 0) { for r in rows key r.id { Text("row").frame(width: 10, height: r.height).id(str(r.id)) } } }
-        """
-        let session = try makeSession(source, ["rows": .list([Self.box(0, 0)])])
-        let scroll = try first(.scroll, session.layout(in: Self.chatSize))
-        session.runtime.set("rows", .list([Self.box(1, 20), Self.box(0, 20), Self.box(2, 20)]))
-        for _ in 0..<2 {
-            _ = session.layout(in: Self.chatSize)
-            XCTAssertEqual(visibleRows(scroll).mapValues(\.minY), ["1": 0, "0": 20, "2": 40])
-            XCTAssertEqual(scroll.contentSize.height, 60)
-        }
-    }
-
-    func testScrollingUpFromTheBottomIsNotUndoneWhenRowsAboveAreMeasured() throws {
-        let source = """
-        ScrollView(anchor: .bottom) { List(spacing: 0) { for i in range(600) key i { Rect().frame(width: 10, height: i > 560 ? 90 : 20) } } }
-        """
-        let size = CGSize(width: 200, height: 400)
-        let session = try makeSession(source, [:])
-        let scroll = try first(.scroll, session.layout(in: size))
-        _ = session.layout(in: size)
-        for distance in stride(from: 40, through: 4_000, by: 40) as StrideThrough<CGFloat> {
-            scroll.scrollOffset.y -= 40
-            scroll.sticksToBottom = false
-            _ = session.layout(in: size)
-            _ = session.layout(in: size)
-            XCTAssertFalse(scroll.sticksToBottom)
-            XCTAssertEqual(scroll.maxScrollOffset - scroll.scrollOffset.y, distance, accuracy: 0.5)
-        }
-    }
-
     func testScrollingUpFromTheBottomIsKeptOverRowsShorterThanTheEstimate() throws {
         let source = """
         ScrollView(anchor: .bottom) { List(spacing: 0) { for i in range(600) key i { Rect().frame(width: 10, height: i > 597 || i == 0 ? 300 : i % 3 == 0 ? 12 : 90) } } }
@@ -921,48 +720,6 @@ final class LayoutSessionTests: XCTestCase {
             _ = full.layout(in: size)
             XCTAssertFalse(scroll.sticksToBottom)
             XCTAssertEqual(scroll.maxScrollOffset - scroll.scrollOffset.y, expected.maxScrollOffset - expected.scrollOffset.y, accuracy: 0.5)
-        }
-    }
-
-    func testContentAppearingAboveAListPushesItDown() throws {
-        let source = """
-        state banner = false
-        ScrollView { VStack(spacing: 0) {
-            if banner { Rect().frame(width: 10, height: 80) }
-            List(spacing: 0) { for i in range(300) key i { Rect().frame(width: 10, height: 20) } }
-        } }
-        """
-        let size = CGSize(width: 200, height: 400)
-        let session = try makeSession(source, [:])
-        let scroll = try first(.scroll, session.layout(in: size))
-        _ = session.layout(in: size)
-        session.runtime.set("banner", .bool(true))
-        _ = session.layout(in: size)
-        XCTAssertEqual(scroll.scrollOffset.y, 0)
-    }
-
-    func testRowsStayInOrderWhenOneChangesAfterAResize() throws {
-        let row = "Text(i % 2 == 0 ? status : \"See you tomorrow and bring the slides from the long meeting please\").id(str(i))"
-        for list in ["List { for i in range(6) key i { \(row) } }",
-                     "List { Text(\"Today\"); for i in range(6) key i { \(row) } }"] {
-            for content in ["ScrollView { \(list) }.grow()", "ScrollView { VStack { \(list) } }"] {
-                let document = try LoomCompiler.compile("state status = \"online\"\nVStack(spacing: 0) { Text(status); \(content) }")
-                for (first, last) in [(240, 600), (600, 240)] {
-                    let session = LoomLayoutSession(document: document, measurer: FixedMeasurer(), visibleRowsOnly: true)
-                    _ = session.layout(in: CGSize(width: first, height: 400))
-                    _ = session.layout(in: CGSize(width: last, height: 400))
-                    for status in ["offline", "away"] {
-                        session.runtime.set("status", .string(status))
-                        let root = session.layout(in: CGSize(width: last, height: 400))
-                        var rows: [CGRect] = []
-                        root.forEachDescendant { if Int($0.style.id) != nil { rows.append($0.frame) } }
-                        XCTAssertEqual(rows.count, 6)
-                        for (above, below) in zip(rows, rows.dropFirst()) {
-                            XCTAssertEqual(below.minY, above.maxY, "\(content) from \(first) to \(last), \(status)")
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -1002,60 +759,6 @@ final class LayoutSessionTests: XCTestCase {
         XCTAssertLessThan(scroll.maxScrollOffset, extent - 100)
         XCTAssertFalse(scroll.sticksToBottom)
         XCTAssertEqual(scroll.maxScrollOffset - scroll.scrollOffset.y, 37.5 + CGFloat(appended) * 30, accuracy: 0.5)
-    }
-
-    func testVisibleRowsStayInPlaceWhenOtherRowsChange() throws {
-        let changes: [(String, ([Value]) -> [Value])] = [
-            ("insert above", { Self.messages(3_100).suffix(100) + $0 }),
-            ("remove above", { Array($0.dropFirst(120)) }),
-            ("move from below to the top", { Array($0[1_500..<1_510] + $0[..<1_500] + $0[1_510...]) }),
-            ("move from above to the bottom", { Array($0.dropFirst(50) + $0.prefix(50)) }),
-            ("append", { $0 + Self.messages(3_100).suffix(100) }),
-        ]
-        for container in ["ScrollView", "ScrollView(anchor: .bottom)"] {
-            for (name, change) in changes {
-                let messages = Self.messages(2_000)
-                let (session, scroll) = try scrolledChat(container, messages)
-                let before = visibleRows(scroll)
-                XCTAssertGreaterThan(before.count, 2)
-                session.runtime.set("messages", .list(change(messages)))
-                _ = session.layout(in: Self.chatSize)
-                XCTAssertEqual(visibleRows(scroll).mapValues(\.minY), before.mapValues(\.minY), "\(container), \(name)")
-            }
-        }
-    }
-
-    func testNeighboursStayInPlaceWhenTheTopVisibleRowMovesOrGoes() throws {
-        for keepsRow in [true, false] {
-            let messages = Self.messages(2_000)
-            let (session, scroll) = try scrolledChat("ScrollView", messages)
-            let before = visibleRows(scroll)
-            let top = try XCTUnwrap(before.min { $0.value.minY < $1.value.minY }?.key)
-            let next = try XCTUnwrap(before.filter { $0.key != top }.min { $0.value.minY < $1.value.minY })
-            var changed = messages
-            let row = changed.remove(at: try XCTUnwrap(Int(top)))
-            if keepsRow { changed.append(row) }
-            session.runtime.set("messages", .list(changed))
-            _ = session.layout(in: Self.chatSize)
-            XCTAssertEqual(try XCTUnwrap(visibleRows(scroll)[next.key]).minY, next.value.minY, accuracy: 0.01)
-        }
-    }
-
-    func testTheNextRowsStayInPlaceWhenAListOperationMovesTheTopVisibleOnes() throws {
-        for container in ["ScrollView", "ScrollView(anchor: .bottom)"] {
-            for (count, target) in [(1, 0), (2, 0), (1, 1_999), (2, 1_999)] {
-                let (session, scroll) = try scrolledChat(container, Self.messages(2_000))
-                let before = visibleRows(scroll).sorted { $0.value.minY < $1.value.minY }
-                XCTAssertGreaterThan(before.count, count)
-                let moves = try before.prefix(count).map { LoomListOp.move(key: .int(try XCTUnwrap(Int($0.key))), to: target) }
-                XCTAssertTrue(session.runtime.applyListOps("messages", moves))
-                _ = session.layout(in: Self.chatSize)
-                let after = visibleRows(scroll)
-                for (id, frame) in before.dropFirst(count) {
-                    XCTAssertEqual(try XCTUnwrap(after[id]).minY, frame.minY, accuracy: 0.01, "\(container), \(count) to \(target), row \(id)")
-                }
-            }
-        }
     }
 
     func testVisibleRowsStayInPlaceWhenAnEarlierListInTheScrollGrows() throws {
@@ -1112,33 +815,6 @@ final class LayoutSessionTests: XCTestCase {
                 XCTAssertNotEqual(scroll.scrollOffset.y, offset, "\(container), \(name)")
                 XCTAssertEqual(visibleRows(scroll).mapValues(\.minY), before.mapValues(\.minY), "\(container), \(name)")
             }
-        }
-    }
-
-    func testGridCellsStayInPlaceWhenAHeaderGrowsAsTheirOwnRowsChange() throws {
-        let source = """
-        state header = 100
-        state photos = []
-        ScrollView { VStack(spacing: 0) {
-            Rect().frame(width: 10, height: header)
-            LazyGrid(columns: 3, spacing: 0, rowSpacing: 0) { for m in photos key m.id { Text(m.text).frame(width: 10, height: 50).id(str(m.id)) } }
-        } }
-        """
-        let photos = Self.messages(900)
-        let changes: [(String, [Value], CGFloat)] = [
-            ("two rows inserted above", Self.messages(906).suffix(6) + photos, 180),
-            ("two rows removed above", Array(photos.dropFirst(6)), -20),
-            ("rows appended", photos + Self.messages(906).suffix(6), 80),
-        ]
-        for (name, changed, shift) in changes {
-            let session = try makeSession(source, ["photos": .list(photos)])
-            let scroll = try scrolled(session, to: 1_010)
-            let before = visibleRows(scroll)
-            session.runtime.set("header", .int(180))
-            session.runtime.set("photos", .list(changed))
-            for _ in 0..<2 { _ = session.layout(in: Self.chatSize) }
-            XCTAssertEqual(scroll.scrollOffset.y, 1_010 + shift, name)
-            XCTAssertEqual(visibleRows(scroll).mapValues(\.minY), before.mapValues(\.minY), name)
         }
     }
 
@@ -1309,36 +985,6 @@ final class LayoutSessionTests: XCTestCase {
         XCTAssertEqual(updated.filter { $0.key != "60" }, afterBoundary.filter { $0.key != "60" })
     }
 
-    func testAGridScrolledToItsTopIsPushedDownByAHeader() throws {
-        let session = try makeSession("""
-        state header = 100
-        state photos = []
-        ScrollView { VStack(spacing: 0) {
-            Rect().frame(width: 10, height: header)
-            LazyGrid(columns: 3, spacing: 0, rowSpacing: 0) { for m in photos key m.id { Text(m.text).frame(width: 10, height: 50).id(str(m.id)) } }
-        } }
-        """, ["photos": .list(Self.messages(900))])
-        let scroll = try scrolled(session, to: 0)
-        session.runtime.set("header", .int(180))
-        _ = session.layout(in: Self.chatSize)
-        XCTAssertEqual(scroll.scrollOffset.y, 0)
-        XCTAssertEqual(try XCTUnwrap(visibleRows(scroll)["0"]).minY, 180)
-    }
-
-    func testNeighboursStayInPlaceWhenATallerRowReplacesTheTopVisibleRow() throws {
-        try checkRowKeepsItsPlace("301", in: "ScrollView", at: 6_010) { $0[300] = Self.box(9_000, 100) }
-    }
-
-    func testNeighboursStayInPlaceWhenATallerRowReplacesEverythingAbove() throws {
-        try checkRowKeepsItsPlace("302", in: "ScrollView", at: 6_010) { $0.replaceSubrange(0...301, with: [Self.box(9_000, 100)]) }
-    }
-
-    func testReplacingTheLastRowDoesNotPinAListScrolledOffTheBottom() throws {
-        let scroll = try checkRowKeepsItsPlace("590", in: "ScrollView(anchor: .bottom)", at: 11_670, lastHeight: 100) { $0[599] = Self.box(9_000, 100) }
-        XCTAssertFalse(scroll.sticksToBottom)
-        XCTAssertEqual(scroll.scrollOffset.y, 11_670)
-    }
-
     func testOnlyRowsWithANewLetterAreMeasuredAgainAndAllStayInTheirPlaceWhenAFontArrives() throws {
         final class Measurer: TextMeasurer, LoomSpanTextLayout {
             var height: CGFloat = 20, asked: Set<String> = [], isAnswerOutdated = true
@@ -1381,56 +1027,7 @@ final class LayoutSessionTests: XCTestCase {
 
     private static func box(_ id: Int, _ height: Int) -> Value { .record(["id": .int(id), "height": .int(height)]) }
 
-    @discardableResult
-    private func checkRowKeepsItsPlace(_ id: String, in container: String, at offset: CGFloat, lastHeight: Int = 20, _ change: (inout [Value]) -> Void) throws -> Element {
-        let source = """
-        state boxes = []
-        \(container) { List(spacing: 0) { for b in boxes key b.id { Text("x").frame(width: 10, height: b.height).id(str(b.id)) } } }
-        """
-        var boxes = (0..<600).map { Self.box($0, $0 == 599 ? lastHeight : 20) }
-        let session = try makeSession(source, ["boxes": .list(boxes)])
-        let scroll = try scrolled(session, to: offset)
-        XCTAssertEqual(scroll.scrollOffset.y, offset)
-        let before = try XCTUnwrap(visibleRows(scroll)[id])
-        change(&boxes)
-        session.runtime.set("boxes", .list(boxes))
-        _ = session.layout(in: Self.chatSize)
-        XCTAssertEqual(try XCTUnwrap(visibleRows(scroll)[id]).minY, before.minY)
-        return scroll
-    }
-
-    func testTranslatingAListMovesItsRows() throws {
-        let source = """
-        state shift = 0
-        state messages = []
-        ScrollView { List(spacing: 2) { for m in messages key m.id { Text(m.text).id(str(m.id)) } }.offset(y: shift) }
-        """
-        let session = try makeSession(source, ["messages": .list(Self.messages(500))])
-        let scroll = try scrolled(session)
-        let offset = scroll.scrollOffset.y, before = visibleRows(scroll)
-        XCTAssertGreaterThan(before.count, 2)
-        session.runtime.set("shift", .int(80))
-        _ = session.layout(in: Self.chatSize)
-        XCTAssertEqual(scroll.scrollOffset.y, offset)
-        XCTAssertEqual(visibleRows(scroll).mapValues(\.minY), before.mapValues(\.minY))
-    }
-
-    func testNewRowsPushTheListDownAtItsTop() throws {
-        let messages = Self.messages(200)
-        let session = try makeSession(Self.chat, ["messages": .list(messages)])
-        let scroll = try first(.scroll, session.layout(in: Self.chatSize))
-        session.runtime.set("messages", .list(Self.messages(210).suffix(10) + messages))
-        _ = session.layout(in: Self.chatSize)
-        XCTAssertEqual(scroll.scrollOffset.y, 0)
-        XCTAssertEqual(try XCTUnwrap(visibleRows(scroll)["200"]).minY, 0)
-    }
-
     private static let chatSize = CGSize(width: 200, height: 400)
-
-    private func scrolledChat(_ container: String, _ messages: [Value]) throws -> (LoomLayoutSession, Element) {
-        let session = try makeSession(Self.chat.replacingOccurrences(of: "ScrollView", with: container), ["messages": .list(messages)])
-        return (session, try scrolled(session, to: 20_000))
-    }
 
     private func scrolled(_ session: LoomLayoutSession, to offset: CGFloat = 5_000) throws -> Element {
         let scroll = try first(.scroll, session.layout(in: Self.chatSize))

@@ -100,26 +100,21 @@ final class CodeEditorChangeTests: XCTestCase {
         for seed in 1...3 { checkChanges(Self.json, .json, Self.jsonParts, seed: UInt64(seed), count: 400) }
     }
 
-    func testChangesKeepTheMatchesOfAWholeSearch() {
-        for (seed, query) in ["total", "T", "e", "\"", "漢", "\n", "5%"].enumerated() {
-            var dice = Dice(state: UInt64(seed)), code = CodeBuffer(String(repeating: Self.loom, count: 4)), matches = CodeMatches(query, in: code)
-            for step in 0..<150 {
-                change(&code, Self.loomParts, &dice)
-                if let change = code.takeChange() { matches.replace(change, in: code) }
-                XCTAssertEqual(matches.ranges, CodeMatches(query, in: code).ranges)
-                if hasFailed { return XCTFail("\(query), step \(step)") }
-            }
-        }
-        var code = CodeBuffer(String(repeating: "a", count: 5002)), matches = CodeMatches("a", in: code)
-        XCTAssertEqual(matches.ranges.count, 5000)
-        code.insert("", replacing: NSRange(location: 0, length: 3))
-        if let change = code.takeChange() { matches.replace(change, in: code) }
-        XCTAssertEqual(matches.ranges.count, 4999)
-        for (range, text) in [(NSRange(location: 0, length: 0), "aaa"), (NSRange(location: 3, length: 1), ""), (NSRange(location: 9, length: 7), "b")] {
-            code.insert(text, replacing: range)
-            if let change = code.takeChange() { matches.replace(change, in: code) }
-            XCTAssertEqual(matches.ranges, CodeMatches("a", in: code).ranges)
-        }
+    func testJSONHighlightAndBridgedSearchUseTheSameUTF16Offsets() throws {
+        let source = String(repeating: "{\"key\": true}\n", count: 40) + "{\"label\":\"漢\"}\n"
+        var code = CodeBuffer(source, syntax: .json), matches = CodeMatches("漢", in: code)
+        var tokens = CodeTokenPages(source, syntax: .json, libraries: [])
+        let at = (source as NSString).range(of: "漢").location
+        XCTAssertEqual(matches.ranges, [NSRange(location: at, length: 1)])
+        let before = NSRange(location: at, length: 0)
+        code.insert("😀", replacing: before)
+        let change = try XCTUnwrap(code.takeChange())
+        matches.replace(change, in: code)
+        let repaint = tokens.replace(before, with: change.inserted, in: code.text)
+        XCTAssertEqual(matches.ranges, [NSRange(location: at + 2, length: 1)])
+        XCTAssertTrue(NSLocationInRange(at + 2, repaint.range))
+        XCTAssertEqual(tokens.kind(at: at + 2), .string)
+        XCTAssertEqual(tokens.tokens(), LoomCodeToken.classify(code.text, syntax: .json, libraries: []))
     }
 
     func testAWholePassFollowsTheTokensOfTheLanguage() {

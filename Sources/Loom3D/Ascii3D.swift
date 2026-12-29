@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomGeometry
@@ -62,7 +63,7 @@ final class GlyphCanvas3D {
     let context: CGContext
 
     init?(width: Int, height: Int) {
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
         context.setShouldAntialias(true)
         context.setShouldSmoothFonts(false)
@@ -80,6 +81,7 @@ final class GlyphCanvas3D {
     func pixels() -> [UInt8]? {
         guard let image = context.makeImage(), let data = image.dataProvider?.data as Data?,
               image.bytesPerRow >= width, data.count >= image.bytesPerRow * height else { return nil }
+        if image.bytesPerRow == width { return Array(data.prefix(width * height)) }
         var pixels: [UInt8] = []
         pixels.reserveCapacity(width * height)
         for y in 0 ..< height {
@@ -135,17 +137,7 @@ extension GlyphAtlas3D {
     static let weights = 3
     static let ascii: [UInt32] = (0..<UInt32(count)).map { UInt32(first) + $0 }
 
-    static func bytes(glyphs: Int) -> Int {
-        let w = slot.x, h = slot.y
-        var total = 0, lw = w, lh = h
-        while true {
-            total += lw * lh
-            if lw == 1 && lh == 1 { break }
-            lw = max(1, lw / 2)
-            lh = max(1, lh / 2)
-        }
-        return total * glyphs * weights
-    }
+    static func bytes(glyphs: Int) -> Int { Int(LOOM_GLYPH_ALPHA_BYTES) * glyphs * weights }
 
     static func face(size: CGFloat, weight: Int) -> GlyphFace3D {
         GlyphFace3D(size: size, weight: weight == 0 ? .medium : (weight == 1 ? .bold : .heavy), legacyBold: weight != 0)

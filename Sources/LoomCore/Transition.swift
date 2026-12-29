@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 
 public struct LoomTransition {
@@ -45,43 +46,20 @@ public struct LoomTransition {
         public let lifts: Bool
         public let isImmediate: Bool
 
-        init(_ text: Substring) {
-            let (motion, effects) = text.cut(at: "+")
-            let (kind, timing) = motion.cut(at: "/")
-            let (name, scale) = kind.cut(at: "@")
-            let (duration, curve) = timing?.cut(at: "/") ?? ("", nil)
-            self.name = name
-            self.scale = scale.flatMap { Double($0) }.map { CGFloat($0) }
-            self.duration = Double(duration)
-            self.curve = curve.flatMap { Curve(rawValue: String($0)) }
-            isImmediate = text == "none"
+        private static let curves: [Curve?] = [nil, .linear, .easeIn, .easeOut, .easeInOut, nil, .easeOutCirc, .spring]
 
-            var offset: CGPoint?
-            var blurRadius: Double?
-            var blurDuration: Double?
-            var sinks = false
-            var lifts = false
-            for effect in effects?.split(separator: "+") ?? [] {
-                if effect == "below" {
-                    sinks = true
-                } else if effect.hasPrefix("lift") {
-                    lifts = true
-                } else if effect.hasPrefix("blur") {
-                    let (radius, duration) = effect.dropFirst(4).cut(at: "/")
-                    blurRadius = Double(radius)
-                    if let duration { blurDuration = Double(duration) }
-                } else if let axis = effect.first, axis == "x" || axis == "y", let value = Double(effect.dropFirst()), value.isFinite {
-                    let clamped = CGFloat(max(-100_000, min(100_000, value)))
-                    var moved = offset ?? .zero
-                    if axis == "x" { moved.x = clamped } else { moved.y = clamped }
-                    offset = moved
-                }
-            }
-            self.offset = offset
-            self.blurRadius = blurRadius.map { CGFloat(max(0, $0)) }
-            self.blurDuration = blurDuration.map { max(0, $0) }
-            sinksBelowSiblings = sinks
-            self.lifts = lifts
+        init(_ text: Substring) {
+            let raw = loom_transition_side(String(text), text.utf8.count)
+            name = text[..<text.utf8.index(text.startIndex, offsetBy: raw.name)]
+            scale = raw.hasScale ? raw.scale : nil
+            duration = raw.hasDuration ? raw.duration : nil
+            curve = Self.curves[Int(raw.curve)]
+            offset = raw.hasOffset ? CGPoint(x: raw.x, y: raw.y) : nil
+            blurRadius = raw.hasBlur ? raw.blur : nil
+            blurDuration = raw.hasBlurDuration ? raw.blurDuration : nil
+            sinksBelowSiblings = raw.sinks
+            lifts = raw.lifts
+            isImmediate = raw.immediate
         }
     }
 }

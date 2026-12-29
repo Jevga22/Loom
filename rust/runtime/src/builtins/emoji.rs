@@ -272,7 +272,7 @@ fn is_only_emoji(character: &str) -> bool {
     !needs_variation_selector
 }
 
-pub(super) fn without_native(source: &str) -> Option<std::string::String> {
+pub fn without_native(source: &str) -> Option<std::string::String> {
     if source.is_ascii() {
         return None;
     }

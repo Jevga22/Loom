@@ -29,18 +29,6 @@ private struct GlassWaveStorage {
     }
 }
 
-public struct LoomGlassWaveRandom {
-    private var state: UInt64
-
-    public init(seed: Int? = nil) { state = loom_wave_random(Int64(seed ?? 0), seed != nil) }
-
-    public mutating func next() -> Double {
-        let draw = loom_wave_next(state)
-        state = draw.state
-        return draw.value
-    }
-}
-
 public struct LoomGlassWaveSpec: Equatable {
     public static let shadowBlur = 6.0
     public static let shadowDrop = 2.0
@@ -97,7 +85,6 @@ public struct LoomGlassWaveModel {
     public var level: CGFloat { CGFloat(storage.state.level) }
     public mutating func setLevel(_ value: CGFloat) { storage.setLevel(value) }
     public mutating func advance(by seconds: CGFloat) { storage.advance(seconds) }
-    public static func ease(_ x: CGFloat) -> CGFloat { CGFloat(loom_wave_ease(Double(x))) }
 
     public func parameters(width: CGFloat, spec: LoomGlassWaveSpec) -> [Float] {
         storage.parameters(width, spec.settings, flat: spec.flat, count: 3 * (Self.pointCount * 4 + 2) + 4)

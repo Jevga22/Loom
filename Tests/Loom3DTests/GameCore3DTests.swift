@@ -8,7 +8,6 @@ import LoomCore
 import LoomGame
 import LoomTools
 @testable import Loom2D
-import LoomGalleryDemos
 
 final class GameCore3DTests: Headless3DTestCase {
     func make(_ source: String, trust: LoomTrust = .user) throws -> (LoomView, LoomScenePlugin) { try loadScene(source, trust: trust) }
@@ -118,21 +117,30 @@ final class GameCore3DTests: Headless3DTestCase {
     }
 
     func testFollowCameraDeadZoneBoundsAndShake() throws {
+        let wasOn = LoomRustPage.isOn
+        LoomRustPage.isOn = false
+        defer { LoomRustPage.isOn = wasOn }
         let source = """
         import g3d
         Scene3D(camera: .follow("hero", offset: [0, 5, 5], smoothing: 0, deadZone: [2, 0, 2], bounds: [[-5, 0, -5], [5, 0, 5]])) {
             Mesh(.box).size([1, 1, 1]).position([0, 0, 0]).id("hero")
         }.frame(height: 300)
         """
-        let (_, p) = try make(source)
+        let (view, p) = try make(source)
+        defer { withExtendedLifetime(view) {} }
+        p.size = view.bounds.size
         p.tick(1 / 60)
         XCTAssertEqual(p.eye, F3(0, 5, 5))
-        p.game.rig.step(target: F3(0.5, 0, 0), velocity: .zero, dt: 1 / 60)
-        XCTAssertEqual(p.game.rig.position.x, 0, accuracy: 1e-5, "inside the dead zone")
-        p.game.rig.step(target: F3(3, 0, 0), velocity: .zero, dt: 1 / 60)
-        XCTAssertEqual(p.game.rig.position.x, 2, accuracy: 1e-5)
-        p.game.rig.step(target: F3(30, 0, 0), velocity: .zero, dt: 1 / 60)
-        XCTAssertEqual(p.game.rig.position.x, 5, accuracy: 1e-5, "clamped to bounds")
+        let hero = try XCTUnwrap(p.scene.node("hero"))
+        func track(_ x: Float) -> Float {
+            hero.world.columns.3.x = x
+            p.updateCamera(dt: 1 / 60)
+            return p.lookTarget.x
+        }
+        XCTAssertEqual(track(0.5), 0, accuracy: 1e-5, "inside the dead zone")
+        XCTAssertEqual(track(3), 2, accuracy: 1e-5)
+        XCTAssertEqual(track(30), 5, accuracy: 1e-5, "clamped to bounds")
+        hero.world.columns.3.x = 0
         for _ in 0..<60 { p.tick(1 / 60) }
         XCTAssertEqual(p.eye.x, 1, accuracy: 1e-4, "the dead zone keeps the camera 1 unit behind the target")
         let before = p.eye
@@ -278,7 +286,7 @@ final class GameCoreGalleryTests: XCTestCase {
     }
 
     func testEveryGameCorePageCompilesAndRuns() throws {
-        let pages = LoomGallery.pages.filter { $0.section == "Game core" }
+        let pages = GalleryFixtures.pages.filter { $0.section == "Game core" }
         XCTAssertEqual(pages.count, 8)
         for page in pages {
             let doc: Document
@@ -304,7 +312,7 @@ final class GameCoreGalleryTests: XCTestCase {
         Loom3D.install()
         Loom3D.headless = true
         defer { Loom3D.headless = false }
-        let page = try XCTUnwrap(LoomGallery.page("game-glide"))
+        let page = try XCTUnwrap(GalleryFixtures.page("game-glide"))
         let v = LoomView(document: try LoomCompiler.compile(page.source), frame: NSRect(x: 0, y: 0, width: 640, height: 500), trust: .app)
         v.updateNow()
         v.handle("tap3d", [.string("glider"), .double(3), .double(2), .double(0)])
@@ -320,7 +328,7 @@ final class GameCoreGalleryTests: XCTestCase {
         Loom3D.install()
         Loom3D.headless = true
         defer { Loom3D.headless = false }
-        let page = try XCTUnwrap(LoomGallery.page("g3d-joints"))
+        let page = try XCTUnwrap(GalleryFixtures.page("g3d-joints"))
         let v = LoomView(document: try LoomCompiler.compile(page.source), frame: NSRect(x: 0, y: 0, width: 640, height: 600), trust: .app)
         v.updateNow()
         v.handle("key", [.string("right"), .bool(true)])
@@ -332,7 +340,7 @@ final class GameCoreGalleryTests: XCTestCase {
     }
 
     func testPlatformerPageHeroRunsAndCollectsCoins() throws {
-        let page = try XCTUnwrap(LoomGallery.page("gamecore-platformer"))
+        let page = try XCTUnwrap(GalleryFixtures.page("gamecore-platformer"))
         let v = LoomView(document: try LoomCompiler.compile(page.source), frame: NSRect(x: 0, y: 0, width: 720, height: 600), trust: .user)
         v.startSources()
         v.updateNow()
@@ -353,11 +361,13 @@ final class GameCoreGalleryTests: XCTestCase {
         }
         XCTAssertEqual(v.runtime.value(of: "coins"), .int(1))
         XCTAssertEqual(p.query("p2d.tile", [.double(200), .double(104)]), .int(0))
-        XCTAssertNotEqual(p.game.cameraShown.x, 360 / 1.25)
+        let camera = try XCTUnwrap(p.query("p2d.camera", []).recordValue)
+        let center = try XCTUnwrap(camera["x"]?.asDouble) + XCTUnwrap(camera["w"]?.asDouble) / 2
+        XCTAssertNotEqual(center, 360 / 1.25)
     }
 
     func testPathfindingPageFindsARoute() throws {
-        let page = try XCTUnwrap(LoomGallery.page("gamecore-pathfinding"))
+        let page = try XCTUnwrap(GalleryFixtures.page("gamecore-pathfinding"))
         let v = LoomView(document: try LoomCompiler.compile(page.source), frame: NSRect(x: 0, y: 0, width: 720, height: 600), trust: .user)
         v.startSources()
         v.updateNow()

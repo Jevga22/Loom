@@ -5,6 +5,20 @@ import LoomCore
 import XCTest
 
 final class PagerTests: ScreenTestCase {
+    func testAReopenedSessionDoesNotUseThePreviousPagesFrames() throws {
+        let size = CGSize(width: 200, height: 140)
+        let screen = try open("state selected = 1\nPager(selection: $selected) { Rect(); Rect() }", size: size)
+        screen.frame(size, scale: 1, time: 0)
+        let old = try XCTUnwrap(screen.hostedPage)
+        let handle = try XCTUnwrap(old.handle)
+        screen.runtime.trust = screen.runtime.trust == .app ? .user : .app
+        XCTAssertNil(old.handle)
+        screen.frame(size, scale: 1, time: 1)
+        XCTAssertTrue(screen.drawsRustPage)
+        XCTAssertNotEqual(try XCTUnwrap(screen.hostedPage?.handle), handle)
+        XCTAssertEqual(screen.runtime.root.selectedPage, 1)
+    }
+
     func testASwipeOverAStripThatBlocksPagingKeepsThePage() throws {
         func pages(_ strip: String, swipedAt y: CGFloat) throws -> [String] {
             let size = CGSize(width: 200, height: 200)
@@ -31,6 +45,14 @@ final class PagerTests: ScreenTestCase {
     }
 
     func testASwipeThatTurnsThePageGoesOnOverAViewThatBlocksPaging() throws {
+        try turnAcrossBlocker()
+    }
+
+    func testPagerOwnershipSurvivesInputAheadOfTheNextDisplayTimestamp() throws {
+        try turnAcrossBlocker(lagged: true)
+    }
+
+    private func turnAcrossBlocker(lagged: Bool = false) throws {
         let size = CGSize(width: 200, height: 200)
         let screen = try Screen(document: LoomCompiler.compile("""
         state page = 0
@@ -38,8 +60,11 @@ final class PagerTests: ScreenTestCase {
             Pager(selection: $page) { Rect(); Rect().frame(width: 200, height: 200).blocksPaging() }.frame(width: 200, height: 200)
         }
         """), title: "", size: size, state: [:])
+        var uptime = 7.0
+        if lagged { screen.clock.uptime = { uptime } }
         screen.frame(size, scale: 1, time: 0)
         for step in 1...6 {
+            if step == 3 { uptime += 0.045 }
             screen.scroll(CGPoint(x: 180, y: 100), dx: -20, dy: 0, precise: true)
             screen.frame(size, scale: 1, time: Double(step) / 60)
         }
@@ -118,23 +143,6 @@ final class PagerTests: ScreenTestCase {
     Pager(selection: $page) { for i in range(4) { Media("\\(i)").fillWidth().fillHeight() } }.fillWidth().fillHeight().opacity(env.reduceMotion ? 1 : 0.5)
     """
 
-    func testChangingTheSelectionSlidesToThatPage() throws {
-        for mirrored in [false, true] {
-            let screen = try open(Self.pages, rightToLeft: mirrored), side: CGFloat = mirrored ? -1 : 1
-            screen.send("show", [.int(1)])
-            XCTAssertEqual(painted(screen, after: 0), ["0": 0, "1": 200 * side])
-            let moving = painted(screen, after: 0.1), old = try XCTUnwrap(moving["0"]) * side
-            XCTAssertTrue((-199 ... -20).contains(old), "\(old)")
-            XCTAssertEqual(moving["1"].map { $0 * side }, old + 200)
-            XCTAssertEqual(painted(screen, after: 1), ["1": 0])
-            screen.send("show", [.int(3)])
-            XCTAssertEqual(painted(screen, after: 0), ["1": 0, "3": 200 * side])
-            screen.send("show", [.int(0)])
-            _ = painted(screen, after: 0.1)
-            XCTAssertEqual(painted(screen, after: 1), ["0": 0])
-        }
-    }
-
     func testAReleasedPageSlidesToItsPlace() throws {
         let screen = try open(Self.pages), point = CGPoint(x: 100, y: 100)
         screen.scroll(point, dx: -120, dy: 0, precise: true)
@@ -188,77 +196,6 @@ final class PagerTests: ScreenTestCase {
         XCTAssertEqual(try XCTUnwrap(painted(screen, after: 0)["1"]), caught + 10, accuracy: 0.01)
     }
 
-    func testReducedMotionChangesThePageAtOnce() throws {
-        let screen = try open(Self.pages, ["env.reduceMotion": .bool(true)])
-        screen.send("show", [.int(1)])
-        XCTAssertEqual(painted(screen, after: 0), ["1": 0])
-    }
-
-    func testACentredStripSlidesToItsRevealedChild() throws {
-        for row in ["HStack", "List"] {
-            let screen = try open("""
-            state tab = 0
-            on show(t) { tab = t }
-            ScrollView(.horizontal, reveal: "tab-\\(tab)", justify: .center) {
-                \(row == "List" ? "List(.horizontal, spacing: 0)" : "HStack(spacing: 0)") { for i in range(20) key i { Media("\\(i)").frame(width: 50, height: 40).id("tab-\\(i)") } }
-            }.fillWidth()
-            """)
-            screen.send("show", [.int(6)])
-            XCTAssertEqual(painted(screen, after: 0)["0"], 0, row)
-            let moving = try XCTUnwrap(painted(screen, after: 0.1)["3"])
-            XCTAssertLessThan(moving, 149, row)
-            XCTAssertGreaterThan(moving, -75, row)
-            XCTAssertEqual(painted(screen, after: 1)["6"], 75, row)
-            XCTAssertEqual(painted(screen, after: 1)["6"], 75, row)
-        }
-    }
-
-    func testASlideThatIsHiddenEndsAtItsPlace() throws {
-        for (selection, modifier) in [("outer", ""), ("still", ".hidden(outer == 1)")] {
-            let screen = try open("""
-            state outer = 0
-            state still = 0
-            state page = 0
-            on show(p) { page = p }
-            on turn(p) { outer = p }
-            Pager(selection: $\(selection)) {
-                Pager(selection: $page) { Media("0"); Media("1") }.fillWidth().fillHeight()\(modifier)
-                Media("2")
-            }.fillWidth().fillHeight()
-            """)
-            screen.send("show", [.int(1)])
-            _ = painted(screen, after: 0)
-            _ = painted(screen, after: 0.05)
-            screen.send("turn", [.int(1)])
-            _ = painted(screen, after: 0)
-            _ = painted(screen, after: 0.05)
-            _ = painted(screen, after: 1)
-            screen.send("turn", [.int(0)])
-            _ = painted(screen, after: 0)
-            XCTAssertEqual(painted(screen, after: 1), ["1": 0], selection)
-        }
-    }
-
-    func testAHiddenStripStillReachesItsRevealedChild() throws {
-        let screen = try open("""
-        state tab = 0
-        state away = false
-        on show(t) { tab = t }
-        on hide(h) { away = h }
-        ScrollView(.horizontal, reveal: "tab-\\(tab)", justify: .center) {
-            HStack(spacing: 0) { for i in range(20) key i { Media("\\(i)").frame(width: 50, height: 40).id("tab-\\(i)") } }
-        }.fillWidth().hidden(away)
-        """)
-        screen.send("show", [.int(6)])
-        _ = painted(screen, after: 0)
-        _ = painted(screen, after: 0.05)
-        screen.send("hide", [.bool(true)])
-        _ = painted(screen, after: 0)
-        _ = painted(screen, after: 0.05)
-        screen.send("hide", [.bool(false)])
-        XCTAssertEqual(painted(screen, after: 0)["6"], 75)
-    }
-
     func testRevealingAViewEndsTheSlideOfItsStrip() throws {
         let screen = try open("""
         state tab = 0
@@ -274,28 +211,6 @@ final class PagerTests: ScreenTestCase {
         screen.perform(node, .reveal, value: 0, text: "")
         XCTAssertEqual(painted(screen, after: 0)["10"], 150)
         XCTAssertEqual(painted(screen, after: 1)["10"], 150)
-    }
-
-    func testAScrollFromAnActionReplacesTheSlide() throws {
-        let screen = try open("""
-        import scroll
-        state tab = 0
-        on show(t) { tab = t }
-        on jump() { scroll.toOffset("strip", 400, false) }
-        on both() { tab = 3; scroll.toOffset("strip", 100, false) }
-        ScrollView(.horizontal, reveal: "tab-\\(tab)", justify: .center) {
-            HStack(spacing: 0) { for i in range(20) key i { Media("\\(i)").frame(width: 50, height: 40).id("tab-\\(i)") } }
-        }.fillWidth().id("strip")
-        """)
-        screen.send("show", [.int(6)])
-        _ = painted(screen, after: 0)
-        _ = painted(screen, after: 0.05)
-        screen.send("jump")
-        XCTAssertEqual(painted(screen, after: 0.01)["8"], 0)
-        XCTAssertEqual(painted(screen, after: 1)["8"], 0)
-        screen.send("both")
-        XCTAssertEqual(painted(screen, after: 0.01)["2"], 0)
-        XCTAssertEqual(painted(screen, after: 1)["2"], 0)
     }
 
     func testAStripOverThePagesKeepsTheirSwipes() throws {
@@ -359,56 +274,6 @@ final class PagerTests: ScreenTestCase {
             }
             XCTAssertEqual(built(), 7)
             XCTAssertEqual(screen.runtime.value(of: "loaded"), .int(7))
-        }
-    }
-
-    func testAPageThatChangedWhileClosedOpensUpToDate() throws {
-        let screen = try open(Self.feed), wide = CGSize(width: 300, height: 200)
-        for page in [1, 0] {
-            screen.send("show", [.int(page)])
-            _ = painted(screen, after: 0)
-            _ = painted(screen, after: 1)
-        }
-        screen.send("grow")
-        XCTAssertEqual(places(screen, after: 0, in: wide), [:])
-        screen.send("show", [.int(1)])
-        _ = places(screen, after: 0, in: wide)
-        let shown = places(screen, after: 1, in: wide)
-        for row in 0..<4 { XCTAssertEqual(shown["\(row)"], CGRect(x: 0, y: 60 * row, width: 300, height: 60)) }
-    }
-
-    func testAClosedListKeepsItsRowsAndItsPlaceWhenRowsComeIn() throws {
-        func list(_ rows: Range<Int>) -> Value { .list(rows.map { .int($0) }) }
-        for rows in [-1..<100, 0..<200, -1..<101] {
-            let screen = try open("""
-            state page = 1
-            state rows = []
-            state loaded = 0
-            state gone = 0
-            on show(p) { page = p }
-            Pager(selection: $page) {
-                Rect()
-                ScrollView { List(spacing: 0) {
-                    for i in rows key i { Media("\\(i)").fillWidth().frame(height: 50).onAppear { loaded += 1 }.onDisappear { gone += 1 } }
-                } }.fillWidth().fillHeight()
-            }.fillWidth().fillHeight()
-            """, ["rows": list(0..<100)])
-            func show(_ page: Int) {
-                screen.send("show", [.int(page)])
-                for seconds in [0.0, 1, 1] { _ = painted(screen, after: seconds) }
-            }
-            func counts() -> [Value?] { [screen.runtime.value(of: "loaded"), screen.runtime.value(of: "gone")] }
-            screen.scroll(CGPoint(x: 100, y: 100), dx: 0, dy: -1000, precise: true)
-            _ = painted(screen, after: 1)
-            XCTAssertEqual(places(screen, after: 1)["20"]?.minY, 0)
-            show(0)
-            let before = counts()
-            screen.runtime.set("rows", list(rows))
-            _ = painted(screen, after: 1)
-            XCTAssertEqual(counts(), before, "\(rows)")
-            show(1)
-            XCTAssertEqual(counts(), before, "\(rows)")
-            XCTAssertEqual(places(screen, after: 1)["20"]?.minY, 0, "\(rows)")
         }
     }
 

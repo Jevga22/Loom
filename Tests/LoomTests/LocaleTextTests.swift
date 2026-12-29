@@ -13,28 +13,16 @@ final class LocaleTextTests: XCTestCase {
     func testWholeNumbersReadAsTheSystemWritesThem() {
         let sizes = [0, 1, 9, 10, 99, 100, 999, 1_000, 1_001, 9_999, 10_000, 99_999, 100_000, 1_234_567, 98_765_432_109, 1 << 53]
         for locale in locales {
+            let digits = LocaleIntegerText(LoomStandardLibrary.groupingFormatter(locale: locale))
             for value in sizes + sizes.map({ -$0 }) {
-                guard let text = LoomFormatters.formatInteger(value, locale: locale) else { continue }
+                guard let text = digits?.text(value) else { continue }
                 let system = LoomFormatters.formatNumber(NSNumber(value: Int64(value)), locale: locale, currencyCode: nil, maxFractionDigits: nil)
                 XCTAssertEqual(text, system, "\(locale.identifier) \(value)")
             }
         }
         for name in ["en_US", "ru_RU", "de_CH", "es_ES", "hi_IN", "ar_EG", "fa_IR", "ja_JP"] {
-            XCTAssertNotNil(LoomFormatters.formatInteger(1, locale: Locale(identifier: name)), name)
+            XCTAssertNotNil(LocaleIntegerText(LoomStandardLibrary.groupingFormatter(locale: Locale(identifier: name))), name)
         }
-    }
-
-    func testOnlyWholeNumbersTakeTheShortWay() {
-        XCTAssertEqual(LoomFormatters.wholeNumber(.int(1 << 53)), 1 << 53)
-        XCTAssertNil(LoomFormatters.wholeNumber(.int(1 << 53 + 1)))
-        XCTAssertNil(LoomFormatters.wholeNumber(.int(.min)))
-        XCTAssertEqual(LoomFormatters.wholeNumber(.double(-12)), -12)
-        XCTAssertEqual(LoomFormatters.wholeNumber(.double(0)), 0)
-        XCTAssertNil(LoomFormatters.wholeNumber(.double(-0.0)))
-        XCTAssertNil(LoomFormatters.wholeNumber(.double(0.5)))
-        XCTAssertNil(LoomFormatters.wholeNumber(.double(1e16)))
-        XCTAssertNil(LoomFormatters.wholeNumber(.double(.nan)))
-        XCTAssertNil(LoomFormatters.wholeNumber(.string("1")))
     }
 
     func testDurationsReadAsTheSystemWritesThem() {

@@ -4,64 +4,6 @@ import LoomGame
 @testable import LoomCompiler
 
 final class CompilerDocAndSyntaxTests: XCTestCase {
-    func testTilemapRowsPreserveBlankLinesAndMarkersWithCRLF() throws {
-        let source = #"""
-        tilemap level(tileset: "tiles.png", tile: [8, 8], columns: 1, legend: ["#": 0], markers: ["P": "player"], data: """
-        #.
-
-        .P
-        """)
-        Tilemap("level")
-        """#
-        for ending in ["\n", "\r\n"] {
-            let document = try LoomCompiler.compile(source.replacingOccurrences(of: "\n", with: ending))
-            let prop = try XCTUnwrap(document.nodes.flatMap(\.props).first { $0.key == .game })
-            guard case let .constant(.record(game)) = prop.value else { return XCTFail("expected tilemap") }
-            let map = try XCTUnwrap(LoomGameValues.tilemap(game["map"])).map
-            XCTAssertEqual(map.width, 2)
-            XCTAssertEqual(map.height, 3)
-            XCTAssertEqual(map.layers.first?.gids, [1, 0, 0, 0, 0, 0])
-            XCTAssertEqual(map.objects.first?.x, 8)
-            XCTAssertEqual(map.objects.first?.y, 16)
-        }
-    }
-
-    func testTilemapLayersKeepTheirBlankEdgeRows() throws {
-        let document = try LoomCompiler.compile(#"""
-        tilemap level(tileset: "tiles.png", tile: [8, 8], columns: 1, legend: ["#": 0], markers: ["P": "player"], layers: ["back": """
-        ##
-        ##
-        ##
-        """, "front": """
-
-        P#
-
-        """])
-        Tilemap("level")
-        """#)
-        let prop = try XCTUnwrap(document.nodes.flatMap(\.props).first { $0.key == .game })
-        guard case let .constant(.record(game)) = prop.value else { return XCTFail("expected tilemap") }
-        let map = try XCTUnwrap(LoomGameValues.tilemap(game["map"])).map
-        XCTAssertEqual(map.width, 2)
-        XCTAssertEqual(map.height, 3)
-        let front = try XCTUnwrap(map.layers.first { $0.name == "front" })
-        XCTAssertEqual(front.gids, [0, 0, 0, 1, 0, 0])
-        XCTAssertEqual(map.objects.count, 1)
-        XCTAssertEqual(map.objects[0].x, 0)
-        XCTAssertEqual(map.objects[0].y, 8)
-    }
-
-    func testTilemapDropsTheIndentedLineOfTheClosingQuotes() throws {
-        for (last, height) in [("", 3), ("  ", 3), ("\n  ", 4)] {
-            let document = try LoomCompiler.compile("tilemap level(tileset: \"tiles.png\", tile: 8, columns: 1, legend: [\"#\": 0], data: \"\"\"\n  \n##\n  \n\(last)\"\"\")\nTilemap(\"level\")")
-            let prop = try XCTUnwrap(document.nodes.flatMap(\.props).first { $0.key == .game })
-            guard case let .constant(.record(game)) = prop.value else { return XCTFail("expected tilemap") }
-            let map = try XCTUnwrap(LoomGameValues.tilemap(game["map"])).map
-            XCTAssertEqual(map.height, height, "closing line \(last.debugDescription)")
-            XCTAssertEqual(Array(try XCTUnwrap(map.layers.first).gids.prefix(4)), [0, 0, 1, 1])
-        }
-    }
-
     func testIntegerValuesAndLocationsAcrossLexerStorageModes() throws {
         let input = "0, 007, 999999999999999, 1000000000000000, 9007199254740993, 1_024, 12.5, 05%, 7%3"
         let values: [Value] = [
@@ -218,23 +160,6 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         }
     }
 
-    func testShaderPassRejectsInstanceAndMaterialShaders() {
-        for kind in ["INSTANCE", "MATERIAL"] {
-            let source = """
-            shader wash \"\"\"
-            LOOM_COLOR_EFFECT(wash) { return color; }
-            \"\"\"
-            shader other \"\"\"
-            LOOM_\(kind)(other) { return half4(1); }
-            \"\"\"
-            Text("hi").colorEffect("wash", passes: [["shader": "other"]])
-            """
-            XCTAssertThrowsError(try LoomCompiler.compile(source), kind) { error in
-                XCTAssertTrue("\(error)".contains("other is a LOOM_\(kind) shader"), "\(error)")
-            }
-        }
-    }
-
     func testRepeatedShaderCallsKeepTheirOwnDiagnosticsAndTrustChecks() throws {
         let block = """
         shader wash \"\"\"
@@ -268,37 +193,6 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         }
     }
 
-    func testShaderMaterialChecksArgumentCountAndTypes() {
-        let block = """
-        shader gem \"\"\"
-        LOOM_MATERIAL(gem) { return loom_color(u.args[0]); }
-        \"\"\"
-
-        """
-        for (args, expected) in [
-            (##"["#ff0000", 1]"##, "reads 1 argument but gets 2"),
-            ("[0.5]", "is a colour"),
-        ] {
-            let source = block + "Scene3D { Mesh(.box).material(.shader(\"gem\", args: \(args))) }"
-            XCTAssertThrowsError(try LoomCompiler.compile(source), args) { error in
-                XCTAssertTrue("\(error)".contains(expected), "\(error)")
-            }
-        }
-    }
-
-    func testShaderDeclarationStillRequiresItsExactMetalSpellingAfterACall() {
-        let source = """
-        shader \u{212A} \"\"\"
-        LOOM_COLOR_EFFECT(K) { return color; }
-        \"\"\"
-        Text("Label").colorEffect("K")
-        """
-        XCTAssertThrowsError(try LoomCompiler.compile(source)) { error in
-            XCTAssertEqual((error as? CompileError)?.line, 2)
-            XCTAssertTrue("\(error)".contains("must define LOOM_COLOR_EFFECT"), "\(error)")
-        }
-    }
-
     func testSpriteHoldsMustMatchTheFramesAndStayInRange() throws {
         func source(_ holds: String) -> String {
             """
@@ -325,20 +219,13 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
             return XCTFail("expected the clip holds in the game prop")
         }
         XCTAssertEqual(holds.compactMap(\.asDouble), [0.5, 0.125])
-        let parsed = LoomGameValues.spriteSheet(sprite["sheet"])
-        XCTAssertEqual(parsed?.sheet.clips.first?.holds, [0.5, 0.125])
-        XCTAssertEqual(parsed?.sheet.clips.first?.fps, 10)
-        for clips in [[LoomSpriteClip(name: "run", frames: [0, 1], holds: [0.5, 0.125])], [LoomSpriteClip(name: "run", frames: [0, 1])]] {
-            let written = LoomGameValues.spriteSheet(LoomSpriteSheet(image: "hero", frameWidth: 8, frameHeight: 8, columns: 2, clips: clips), pixels: nil)
-            guard case let .record(record) = written else { return XCTFail("expected a record") }
-            XCTAssertEqual(record["clips"]?.asList?.first?.asList?.count, clips[0].holds.isEmpty ? 6 : 7)
-            XCTAssertEqual(LoomGameValues.spriteSheet(written)?.sheet.clips, clips)
-        }
-        let legacy = Value.record(LoomRecord(pairs: [
-            ("image", .string("hero")), ("fw", .int(8)), ("fh", .int(8)), ("cols", .int(2)),
-            ("clips", .list([.list([.string("run"), .list([.int(0), .int(1)]), .double(10), .bool(true), .string(""), .list([])])])),
-        ]))
-        XCTAssertEqual(LoomGameValues.spriteSheet(legacy)?.sheet.clips.first?.holds, [])
+        XCTAssertEqual(clips.first?.asList?[2].asDouble, 10)
+        XCTAssertEqual(clips.first?.asList?.count, 7)
+        let simple = source("[]").replacingOccurrences(of: ", \"holds\": []", with: "")
+        let classic = try XCTUnwrap(LoomCompiler.compile(simple).nodes.flatMap(\.props).first { $0.key == .game })
+        guard case let .constant(.record(legacy)) = classic.value else { return XCTFail("missing sprite") }
+        let plain = try LoomRecordFields(legacy["sheet"])
+        XCTAssertEqual(plain["clips"]?.asList?.first?.asList?.count, 6)
         for holds in ["[0.5]", "[0.5, 0.125, 0.1]", "0.5"] {
             XCTAssertThrowsError(try LoomCompiler.compile(source(holds)), holds) { error in
                 XCTAssertTrue("\(error)".contains("clip run holds: is one duration in seconds for each of its 2 frames"), "\(holds): \(error)")
@@ -348,102 +235,6 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
             XCTAssertThrowsError(try LoomCompiler.compile(source(holds)), holds) { error in
                 XCTAssertTrue("\(error)".contains("clip run holds: are durations above 0 and at most 3600 seconds"), "\(holds): \(error)")
             }
-        }
-    }
-
-    func testGameCodegenAtlasSpanAndUnknownArgumentDiagnostics() throws {
-        let validSource = """
-        pixels heroArt(
-            palette: ["x": "#ff0000"],
-            size: [14, 10],
-            data: \"\"\"
-            xxxxxxxxxxxxxx
-            xxxxxxxxxxxxxx
-            xxxxxxxxxxxxxx
-            xxxxxxxxxxxxxx
-            xxxxxxxxxxxxxx
-            xxxxxxxxxxxxxx
-            xxxxxxxxxxxxxx
-            xxxxxxxxxxxxxx
-            xxxxxxxxxxxxxx
-            xxxxxxxxxxxxxx
-            \"\"\"
-        )
-        spritesheet hero(
-            image: "heroArt",
-            frame: [4, 4],
-            margin: 1,
-            spacing: 2,
-            clips: ["idle": ["frames": [0], "fps": 8]]
-        )
-        tilemap level(
-            tileset: "heroArt",
-            tile: [4, 2],
-            margin: 1,
-            spacing: 2,
-            legend: ["#": 0],
-            data: \"\"\"
-            ##
-            \"\"\"
-        )
-        VStack {
-            Sprite("hero", clip: "idle")
-            Tilemap("level")
-        }
-        """
-        let doc = try LoomCompiler.compile(validSource)
-        let gameProps = doc.nodes.flatMap(\.props).filter { $0.key == .game }
-        XCTAssertEqual(gameProps.count, 2)
-        if case let .constant(.record(sprite)) = gameProps[0].value,
-           case let .record(sheet)? = sprite["sheet"] {
-            XCTAssertEqual(sheet["cols"]?.asInt, 2)
-        } else {
-            XCTFail("expected constant sprite game prop")
-        }
-        if case let .constant(.record(tilemap)) = gameProps[1].value,
-           case let .record(map)? = tilemap["map"],
-           let tilesets = map["tilesets"]?.asList,
-           case let .record(ts)? = tilesets.first {
-            XCTAssertEqual(ts["cols"]?.asInt, 2)
-            XCTAssertEqual(ts["count"]?.asInt, 4)
-        } else {
-            XCTFail("expected constant tilemap game prop")
-        }
-
-        let badCamera = """
-        Physics(camera: .follow("hero", bogus: 1)) {
-            Text("a")
-        }
-        """
-        XCTAssertThrowsError(try LoomCompiler.compile(badCamera)) { error in
-            XCTAssertTrue("\(error)".contains("unknown camera argument bogus"), "\(error)")
-        }
-
-        let badClip = """
-        spritesheet hero(
-            image: "atlas.png",
-            frame: 8,
-            columns: 2,
-            clips: ["idle": ["frames": [0], "bogus": 1]]
-        )
-        VStack { Sprite("hero") }
-        """
-        XCTAssertThrowsError(try LoomCompiler.compile(badClip)) { error in
-            XCTAssertTrue("\(error)".contains("unknown clip argument bogus"), "\(error)")
-        }
-
-        let badTilemap = """
-        tilemap level(
-            tileset: "atlas.png",
-            columns: 2,
-            legend: ["#": 0],
-            bogus: 1,
-            data: "#"
-        )
-        VStack { Tilemap("level") }
-        """
-        XCTAssertThrowsError(try LoomCompiler.compile(badTilemap)) { error in
-            XCTAssertTrue("\(error)".contains("unknown tilemap argument bogus"), "\(error)")
         }
     }
 
@@ -461,11 +252,14 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         }
         let prop = try XCTUnwrap(LoomCompiler.compile(source()).nodes.flatMap(\.props).first { $0.key == .game })
         guard case let .constant(.record(game)) = prop.value else { return XCTFail("expected tilemap") }
-        let map = try XCTUnwrap(LoomGameValues.tilemap(game["map"])).map
-        let tileset = try XCTUnwrap(map.tilesets.first)
-        XCTAssertEqual([map.tileWidth, map.tileHeight, tileset.tileWidth, tileset.tileHeight], [1024, 1024, 1024, 1024])
-        XCTAssertEqual([tileset.margin, tileset.spacing, tileset.columns], [1024, 1024, 4096])
-        XCTAssertEqual(map.colliders().polygons.count, 8)
+        let map = try LoomRecordFields(game["map"])
+        let tileset = try XCTUnwrap(map.list("tilesets") { try LoomRecordFields($0) }.first)
+        XCTAssertEqual(try [map.integer("tw"), map.integer("th"), tileset.integer("tw"), tileset.integer("th")], [1024, 1024, 1024, 1024])
+        XCTAssertEqual(try [tileset.integer("margin"), tileset.integer("spacing"), tileset.integer("cols")], [1024, 1024, 4096])
+        let layer = try XCTUnwrap(map.list("layers") { try LoomRecordFields($0) }.first)
+        let count = try map.integer("w") * map.integer("h")
+        XCTAssertEqual(try XCTUnwrap(LoomTilemap.canonicalGids(layer.text("gids"), count: count)), [5])
+        XCTAssertEqual(tileset["tiles"]?.asList?.first?.asList?[3].asList?.count, 8)
 
         for (oversized, message) in [
             (source(grid: (1025, 16)), "tilewidth is 1025, limit 1024"),

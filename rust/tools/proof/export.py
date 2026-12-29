@@ -20,6 +20,20 @@ def compare(swift,rust,profile):
     cases = [["result", *args] for args in options]
     cases.extend([[], ["--json"], ["--drive"], ["--profile","base","result"], ["--host-prelude","result"]])
 
+    manifest = ("profile.json",)
+    library = ("libraries/shop.json",)
+    prelude = ("prelude.loom",)
+    profile_files = manifest + prelude + ("reference.loom", "docs/shop.md", "contracts.json")
+    required = {
+        ("result",): manifest,
+        ("result", "--prelude", "skin.loom"): manifest + prelude,
+        ("result", "--library", "extra.json"): manifest + library,
+        ("result", "--profile", "base"): profile_files,
+        ("result", "--profile", "base", "--prelude", "skin.loom"): profile_files,
+        ("result", "--profile", "base", "--library", "extra.json", "--prelude", "skin.loom"): profile_files + library,
+        ("result", "--profile", "base", "--library", "extra.json", "--library", "extra.json"): profile_files + library,
+    }
+
     def run(program,args):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -39,7 +53,7 @@ def compare(swift,rust,profile):
             for _ in range(2):
                 p=subprocess.run([program,"export-profile",*args],cwd=root,capture_output=True,timeout=60)
                 out=root/"result"
-                files={str(f.relative_to(out)):f.read_bytes() if f.is_file() else None for f in out.rglob("*")}
+                files={f.relative_to(out).as_posix():f.read_bytes() if f.is_file() else None for f in out.rglob("*")}
                 result.append((p.returncode,p.stdout,p.stderr,files))
             return result
 
@@ -47,9 +61,13 @@ def compare(swift,rust,profile):
     for args in cases:
         for a,b in zip(run(swift,args),run(rust,args)):
             total+=1
-            if a==b:
+            expected = required.get(tuple(args))
+            complete = expected is None or all(r[0] == 0 and all(r[-1].get(name) for name in expected) for r in (a, b))
+            if a==b and complete:
                 equal+=1
                 files+=sum(v is not None for v in a[-1].values())
+            elif a==b:
+                print(args, "required export unsuccessful or incomplete")
             else:
                 print(args,a[:3],b[:3],sorted(k for k in set(a[-1])|set(b[-1]) if a[-1].get(k)!=b[-1].get(k))[:8])
     print(f"{equal}/{total} identical export-profile results, including {files} file comparisons")

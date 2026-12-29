@@ -14,10 +14,6 @@ extension LoomView {
         }
     }
 
-    public func outline(_ elements: [Element], color: LoomColor, fill: LoomColor? = nil) {
-        outline([(elements, color, fill)])
-    }
-
     public func outline(_ groups: [(elements: [Element], border: LoomColor, fill: LoomColor?)]) {
         drawInspectionOutlines(groups)
     }

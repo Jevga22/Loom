@@ -151,7 +151,8 @@ fn fit_surface(live: &mut LivePage, surface: &mut Surface, reason: &mut Reason) 
 pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
     reply(id, |guard, reason| {
         let live = guard.as_mut()?;
-        packet(data, |root| {
+        let mut restore_missed = false;
+        let result = packet(data, |root| {
             let request = list(root)?;
             let snap = live.page.snapshot().ok()?;
             let session = snap.session;
@@ -244,13 +245,11 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     }
                     return Some(out.0);
                 }
-                [Input::Text(mode @ ("eval" | "evalShared" | "evalProfile")), index, args] => {
+                [Input::Text(mode @ ("eval" | "evalShared")), index, args] => {
                     let expression = ExprId(integer(index)?);
                     let args = list(args)?;
                     let state = if mode == "evalShared" { session.state().to_vec() } else { Vec::new() };
-                    #[cfg(feature = "language-server")]
-                    let probe = (mode == "evalProfile").then(loom_runtime::probe::Probe::start);
-                    let result = live
+                    return live
                         .page
                         .with_session(|s| {
                             s.evaluate(expression, args, |values, value| {
@@ -269,14 +268,7 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                                 Ok(out.value(values, value, 0).map(|()| out.0))
                             })
                         })
-                        .ok()??;
-                    #[cfg(feature = "language-server")]
-                    if let Some(probe) = probe {
-                        let mut out = frame::Writer(result);
-                        out.profile(probe)?;
-                        return Some(out.0);
-                    }
-                    return Some(result);
+                        .ok()?;
                 }
                 [Input::Text("holdRow"), owner, ref position @ ..] => {
                     let (key, offset, once) = match *position {
@@ -310,7 +302,10 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                 }
                 [Input::Text(command @ ("pointer" | "pointerWithRipples" | "pointerDown")), event, wx, wy, mods, now, Input::Bool(buttons), threshold, age, ref external @ ..] if matches!(external, [] | [Input::Bool(_)]) => {
                     use loom_runtime::controls::{Point, actions::Tap, batch::{Change, Input as Control, TimedInput}, page::PointerRoute};
-                    let parts = list(event)?;
+                    let (parts, missed) = match list(event)? {
+                        [parts @ .., Input::List(ids)] if matches!(parts, [Input::Int(0), ..]) => (parts, super::interaction::missed_layers(ids)?),
+                        parts => (parts, Vec::new()),
+                    };
                     let mut policy = None;
                     let mut fired = false;
                     let mut event = match *parts {
@@ -322,8 +317,10 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                             fired = true;
                             Control::CheckHold { point: Point { x: number(x)?, y: number(y)? }, window_hit: shown, shown }
                         }
-                        _ => super::interaction::control(event)?,
+                        _ => super::interaction::control(Input::List(parts))?,
                     };
+                    restore_missed = !missed.is_empty();
+                    live.page.miss_layers(missed);
                     if live.page.checks_window() {
                         match &mut event {
                             Control::Release { point, window_local, cancelled: false } => *window_local = live.page.window_press_local(*point).ok()?,
@@ -347,7 +344,9 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                         Some(p) => live.pointer_target(p, matches!(event, Control::ClickPress { .. }), command == "pointer")?,
                         None => (PointerRoute::Page, None),
                     };
-                    if route == PointerRoute::Platform && point.is_some() { return None; }
+                    if route == PointerRoute::Platform && point.is_some() {
+                        return None;
+                    }
                     let glass = if let Control::ClickPress { point, .. } = event {
                         let (glass, opening) = live.page.press_targets(point).ok()?;
                         if command == "pointerDown" {
@@ -417,9 +416,10 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     let handled = match event {
                         Control::Wheel { .. } => changes.iter().any(|change| matches!(change, Change::Consumed)),
                         Control::Pinch { .. } => changes.iter().any(|change| matches!(change, Change::Pinch { .. })),
-                        Control::DragMove { .. } | Control::DragEnd { .. } => changes.iter().any(|change| matches!(change, Change::Drag { .. })),
+                        Control::DragMove { .. } | Control::DragEnd { .. } => changes.iter().any(|change| matches!(change, Change::Drag { .. } | Change::LeaveDragged(_))),
                         _ => false,
                     };
+                    live.page.miss_layers(Vec::new());
                     if let Some((window, topmost)) = policy {
                         live.page.check_press_target(window, topmost);
                     }
@@ -464,6 +464,12 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     let nodes = nodes.iter().copied().map(integer).collect::<Option<Vec<u32>>>()?;
                     live.page.with_session(|s| s.lease_lists(nodes)).ok()?;
                     return Some(vec![1]);
+                }
+                [Input::Text("protectFromCapture"), Input::Int(id), Input::Bool(protected)] => {
+                    let changed = live.page.with_session(|s| {
+                        Ok(s.protect(loom_runtime::identity::InstanceId(id as u64), protected))
+                    }).ok()?;
+                    return Some(vec![u8::from(changed)]);
                 }
                 [Input::Text("retireRows"), Input::List(nodes)] => {
                     let nodes = nodes.iter().copied().map(integer).collect::<Option<Vec<u32>>>()?;
@@ -559,9 +565,11 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                                     let view = live.page.snapshot().ok()?.layout;
                                     let e = view.element(instance as usize)?;
                                     let current = view.layout.tree.scroll(e)?;
-                                    let before = live.scrolls.anchor_shifts.get(&view.identity(e)).copied().unwrap_or_default();
-                                    let shifted = current.anchor_shift - before;
-                                    number(delta)? + (number(start)? - current.offset.y) + shifted
+                                    let start = number(start)?;
+                                    let before = live.scrolls.anchors.get(&view.identity(e)).map_or(0., |anchor| {
+                                        if start == anchor.origin { anchor.placed.unwrap_or(anchor.shift) } else { anchor.shift }
+                                    });
+                                    number(delta)? + (start - current.offset.y) + (current.anchor_shift - before)
                                 }
                                 _ => return None,
                             };
@@ -877,6 +885,10 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
             }
 
             Some(reply)
-        })
+        });
+        if restore_missed && result.is_none() {
+            live.page.miss_layers(Vec::new());
+        }
+        result
     })
 }

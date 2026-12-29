@@ -16,15 +16,7 @@ final class FramePacingModeTests: XCTestCase {
         XCTAssertNil(LoomFrameRateMode(setting: nil))
     }
 
-    func testDivisorAndSampleDefaults() {
-        XCTAssertNil(LoomFrameRateMode.auto.divisor(top: 120))
-        XCTAssertEqual(LoomFrameRateMode.native.divisor(top: 120), 1)
-        XCTAssertEqual(LoomFrameRateMode.fixed(60).divisor(top: 120), 2)
-        XCTAssertEqual(LoomFrameRateMode.fixed(40).divisor(top: 120), 3)
-        XCTAssertEqual(LoomFrameRateMode.fixed(24).divisor(top: 120), 5)
-        XCTAssertEqual(LoomFrameRateMode.fixed(10).divisor(top: 120), 5)
-        XCTAssertEqual(LoomFrameRateMode.fixed(200).divisor(top: 120), 1)
-
+    func testSampleDefaults() {
         let sample = LoomFrameSample(timestamp: 1.0, target: 1.016, start: 1.001, end: 1.008, nativeRate: 60, divisor: 1)
         XCTAssertEqual(sample.reason, "none")
         XCTAssertEqual(sample.missedFrames, 0)
@@ -38,10 +30,7 @@ final class FramePacingModeTests: XCTestCase {
     func testNonFiniteAndExtremeRatesDoNotTrap() {
         XCTAssertNil(LoomFrameRateMode(setting: "inf"))
         XCTAssertNil(LoomFrameRateMode(setting: "nan"))
-        XCTAssertEqual(LoomFrameRateMode(setting: "1e-20")?.divisor(top: 120), LoomFramePacer.lowest)
-        XCTAssertEqual(LoomFrameRateMode(setting: "1e-320")?.divisor(top: 120), LoomFramePacer.lowest)
-        XCTAssertEqual(LoomFrameRateMode.fixed(0).divisor(top: 120), 1)
-        XCTAssertEqual(LoomFrameRateMode.fixed(.nan).divisor(top: 120), 1)
-        XCTAssertEqual(LoomFrameRateMode.fixed(60).divisor(top: .infinity), 1)
+        XCTAssertEqual(LoomFrameRateMode(setting: "1e-20"), .fixed(1e-20))
+        XCTAssertEqual(LoomFrameRateMode(setting: "1e-320"), .fixed(1e-320))
     }
 }

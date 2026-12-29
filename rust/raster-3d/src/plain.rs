@@ -385,3 +385,24 @@ fn quick_floors_and_bytes_match_the_library() {
         assert_eq!(packed([x; 3]), pack([x; 3]));
     }
 }
+
+#[test]
+fn four_samples_are_averaged_by_channel() {
+    let mut state = 7_u32;
+    let mut byte = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        match state >> 28 {
+            0 => 255,
+            1 => 0,
+            _ => (state >> 20) as u8,
+        }
+    };
+    for i in 0..4000 {
+        let mut samples: [[u8; 4]; 4] = std::array::from_fn(|_| std::array::from_fn(|_| byte()));
+        (1..4).filter(|s| i >> s & 1 == 1).for_each(|s| samples[s] = samples[s - 1]);
+        let expected = std::array::from_fn(|channel| {
+            ((samples.iter().map(|sample| u32::from(sample[channel])).sum::<u32>() + 2) / 4) as u8
+        });
+        assert_eq!(lane::average(samples.map(u32::from_le_bytes)).to_le_bytes(), expected);
+    }
+}

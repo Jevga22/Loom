@@ -42,42 +42,6 @@ final class Morph3DTests: XCTestCase {
         for (a, b) in zip(weights, expected) { XCTAssertEqual(a, b, accuracy: 1e-5, file: file, line: line) }
     }
 
-    func testWeightsInterpolateAndClampOutsideTheKeys() throws {
-        let player = try player(payload([clip("smile", [1, 3], [0, 10, 4, 20], duration: 4)], meshes: [mesh(rest: [0, 0])]))
-        player.play(clip: "smile", loop: false)
-        for (time, weights): (Float, [Float]) in [(-5, [0, 10]), (0, [0, 10]), (1, [0, 10]), (2, [2, 15]), (2.5, [3, 17.5]), (3, [4, 20]), (99, [4, 20])] {
-            player.setTime(time)
-            check(player, weights)
-        }
-    }
-
-    func testWeightsLoop() throws {
-        let player = try player(payload([clip("smile", [0, 2], [0, 1], duration: 2)]))
-        player.play(clip: "smile")
-        player.setTime(2.5)
-        check(player, [0.25])
-        player.setTime(-0.5)
-        check(player, [0.75])
-        player.setTime(0)
-        player.advance(dt: 5)
-        check(player, [0.5])
-    }
-
-    func testCrossfadesStartFromTheCurrentWeights() throws {
-        let player = try player(payload([clip("open", [1]), clip("shut", [0]), clip("half", [0.25])]))
-        player.play(clip: "open")
-        check(player, [1])
-        player.play(clip: "shut", blend: 1)
-        player.advance(dt: 0.25)
-        check(player, [0.75])
-        player.play(clip: "half", blend: 1)
-        check(player, [0.75])
-        player.advance(dt: 0.5)
-        check(player, [0.5])
-        player.advance(dt: 0.6)
-        check(player, [0.25])
-    }
-
     func testClipsWithoutATrackReturnToTheRestWeights() throws {
         let player = try player(payload([clip("one", [1]), clip("two", [0.5], mesh: 1)], meshes: [mesh(rest: [0.2]), mesh(rest: [0.4])]))
         check(player, [0.2])
@@ -89,42 +53,6 @@ final class Morph3DTests: XCTestCase {
         check(player, [0.5], submesh: 1)
         XCTAssertTrue(player.morphWeights(submesh: 2).isEmpty)
         XCTAssertTrue(player.morphWeights(submesh: -1).isEmpty)
-    }
-
-    func testLayersMixAndAdd() throws {
-        let clips = [clip("base", [0.5]), clip("shut", [0]), clip("nod", [0, 1], [0.2, 0.6])]
-        let player = try player(payload(clips))
-        player.play(clip: "base")
-        player.setLayers([.init(clip: "shut", weight: 0.5)])
-        check(player, [0.25])
-        player.setLayers([.init(clip: "shut", weight: 1)])
-        check(player, [0])
-        player.setLayers([.init(clip: "nod", weight: 0.5, additive: true)])
-        check(player, [0.5])
-        player.advance(dt: 0.5)
-        check(player, [0.6])
-        player.setLayers([.init(clip: "shut", joint: "nobody")])
-        check(player, [0.5])
-    }
-
-    func testJointLayersOnlyMoveMeshesBelowTheJoint() throws {
-        let both = Payload.MorphClip(name: "smile", duration: 1, tracks: [
-            .init(meshIndex: 0, times: [0], weights: [1]), .init(meshIndex: 1, times: [0], weights: [1]),
-        ])
-        let player = try player(payload([both], meshes: [mesh(joint: 0), mesh(joint: 1)], joints: ["foot", "head"]))
-        player.setLayers([.init(clip: "smile", joint: "head")])
-        check(player, [0])
-        check(player, [1], submesh: 1)
-    }
-
-    func testMorphClipsJoinTheJointClipOfTheSameName() throws {
-        let walk = Payload.AnimationClip(name: "walk", duration: 1, tracks: [.init(jointIndex: 0, times: [0, 1], translations: [0, 0, 0, 1, 0, 0])])
-        let player = try player(payload([clip("walk", [0, 2], [0, 1], duration: 2)], meshes: [mesh(joint: 0)], joints: ["root"], animations: [walk]))
-        XCTAssertEqual(player.asset.clips.map(\.duration), [2])
-        player.play(clip: "walk")
-        player.setTime(1.5)
-        check(player, [0.75])
-        XCTAssertEqual(player.globalPose[0].columns.3.x, 1)
     }
 
     func testDeltasMovePositionsAndNormalsFromTheRestShape() throws {
@@ -202,21 +130,6 @@ final class Morph3DTests: XCTestCase {
                 XCTAssertEqual(try? Payload.decode(read.encoded(), limits: .standard), read, "\(at) \(word)")
             }
         }
-    }
-
-    func testBoundsCoverTheWholeMotion() throws {
-        let clips = [clip("out", [0, 1], [0, 3]), clip("back", [0, 1], [-2, 0])]
-        for joint: UInt16? in [nil, 0] {
-            let joints = joint == nil ? [] : ["root"]
-            let asset = try Model3DAsset(id: "face", payload: payload(clips, meshes: [mesh(joint: joint)], joints: joints))
-            XCTAssertLessThanOrEqual(asset.lo.z, -3)
-            XCTAssertGreaterThanOrEqual(asset.hi.z, 7)
-            XCTAssertEqual(asset.submeshes[0].lo.z, -3)
-            XCTAssertEqual(asset.submeshes[0].hi.z, 7)
-            XCTAssertEqual(asset.submeshes[0].hi.x, 1)
-        }
-        let still = try Model3DAsset(id: "face", payload: payload([clip("rest", [0])]))
-        XCTAssertEqual(still.hi.z, 1)
     }
 
     func testMorphedVerticesAreKeptUntilTheWeightsChange() throws {

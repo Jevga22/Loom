@@ -1,4 +1,4 @@
-use super::{Batch, Canvas, Frame, GlassStyle, Kind, Painter, Step, scaled, stage};
+use super::{Batch, Canvas, GlassStyle, Kind, Painter, Step, scaled};
 use crate::desktop::glass;
 use loom_render::scene_lens::{Coverage, has_segment_size, segment_program_with_slots};
 
@@ -66,15 +66,7 @@ impl Painter<'_> {
         let Some((titles, _)) = page.segment_titles(command.element) else {
             return false;
         };
-        let Some((size, _)) = self.frame.display.surface() else {
-            return false;
-        };
-        let viewport = Frame {
-            width: size.width,
-            height: size.height,
-            ..Default::default()
-        };
-        let scale = stage(|s| f64::from(s.scale));
+        let Some((viewport, scale)) = self.lens_target() else { return false };
         let unzoomed = if zoom == 1. {
             canvas.t
         } else {
@@ -116,7 +108,7 @@ mod tests {
                 let resources = LayoutRef(snapshot.layout);
                 let mut batch = Batch::new(DisplayList::default(), true);
                 page(&mut batch, RuntimeFrame { display: snapshot.display, resources: &resources }, snapshot.display.drawing()?, Affine::IDENTITY, 1.).ok()?;
-                super::stage(|s| {
+                super::super::stage(|s| {
                     let shape = &s.frame.items.last()?.shape;
                     let host::Shape::Glass(glass) = shape else { return None };
                     let scale = *glass_uniforms(shape)?.get(129)?;
@@ -139,5 +131,30 @@ mod tests {
             seen.iter().all(|&entry| matches!(entry, Some((scale, offset)) if (scale - 1.25).abs() < 1e-5 && (offset + 1.).abs() < 1e-5)),
             "{seen:?}"
         );
+    }
+
+    #[test]
+    fn segments_of_a_page_inside_another_page_keep_their_glass_past_the_width_of_their_page() {
+        let _guard = crate::desktop::media::tests::exclusive();
+        let right = |x: f64| with_page(ZOOMED_SEGMENTS, 256., 128., |doc| {
+            let snapshot = doc.snapshot().ok()?;
+            let resources = LayoutRef(snapshot.layout);
+            let frame = RuntimeFrame { display: snapshot.display, resources: &resources };
+            let mut local = host::Stage::default();
+            host::swap(&mut local);
+            host::begin(host::rect(0., 0., 900., 128.), 1.);
+            let mut batch = Batch::new(DisplayList::default(), true);
+            let place = Affine { tx: x, ..Affine::IDENTITY };
+            page(&mut batch, frame, snapshot.display.drawing()?, place, 1.).ok()?;
+            let built = host::end();
+            host::swap(&mut local);
+            built.items().iter().find_map(|item| match &item.shape {
+                host::Shape::Glass(glass) => Some((glass.effect.bounds.origin.x + glass.effect.bounds.size.width).as_f32()),
+                _ => None,
+            })
+        });
+        let near = right(100.).unwrap();
+        assert!(near > 256., "{near}");
+        assert_eq!(right(400.), Some(near + 300.));
     }
 }

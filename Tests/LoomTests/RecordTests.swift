@@ -3,6 +3,12 @@ import XCTest
 @testable import LoomCore
 
 final class RecordTests: XCTestCase {
+    func testShapeReusePreservesCanonicallyEquivalentKeyBytes() {
+        let plain = LoomRecord(pairs: [("K", 1)])
+        XCTAssertFalse(plain.shape === LoomRecord(["K": 1]).shape)
+        XCTAssertFalse(plain.shape === LoomRecord(pairs: [("K", 1)]).shape)
+    }
+
     func testEveryConstructionPathSharesOneShapeAndCompares() {
         let a: Value = .record(["b": 2, "a": 1])
         let b: Value = ["a": 1, "b": 2]
@@ -421,21 +427,6 @@ final class RecordTests: XCTestCase {
             XCTAssertTrue(runtime.handle("calc"))
             XCTAssertEqual(runtime.value(of: "total"), 540)
         }
-    }
-
-    func testRecordLiteralsAndSetFieldUseShapes() throws {
-        let doc = try LoomCompiler.compile("""
-        state rows = [["id": 1, "on": false]]
-        state last = ["k": 0]
-        Text("\\(last)")
-        on flip(i) { rows[i].on = true; last = ["k": rows[i].id, "j": i]; last["z"] = 3 }
-        """)
-        let runtime = LoomRustSession(document: try Document(data: doc.encoded()))
-        _ = runtime.root
-        XCTAssertTrue(runtime.handle("flip", [0]))
-        _ = runtime.flush()
-        XCTAssertEqual(runtime.value(of: "last"), ["k": 1, "j": 0, "z": 3])
-        XCTAssertEqual(runtime.value(of: "rows"), [["id": 1, "on": true]])
     }
 
     func testOldFormatVersionsStillDecode() throws {

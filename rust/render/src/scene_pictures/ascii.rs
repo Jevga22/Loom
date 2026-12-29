@@ -66,6 +66,7 @@ impl Atlas {
 #[derive(Default)]
 pub(super) struct Pass {
     atlas: Option<Atlas>,
+    fine: Option<Atlas>,
     analyzer: Analyzer,
     composer: Composer,
     cells: Vec<Cell>,
@@ -81,7 +82,7 @@ impl Pass {
         ascii: AsciiFrame<'_>,
         mask: GlyphMask,
     ) -> Result<Arc<[u8]>, Error> {
-        let AsciiFrame { style, grid, fog } = ascii;
+        let AsciiFrame { style, grid, fog, rects, level } = ascii;
         if self
             .atlas
             .as_ref()
@@ -95,6 +96,17 @@ impl Pass {
             .draw(scene, width, height)
             .map_err(|_| Error::Resource)?;
         let [cols, rows] = grid.size;
+        let mut fine = [[0.; 4]; loom_ascii_3d::MAX_FINE_RECTS];
+        let region = grid.fine_region(target, &rects, level, &mut fine);
+        let count = region.count;
+        if count == 0 {
+            self.fine = None;
+        } else {
+            let slot = [region.slot_x, region.slot_y];
+            if self.fine.as_ref().is_none_or(|a| a.slot != slot || a.bold != style.bold || a.names != style.glyphs) {
+                self.fine = Some(Atlas::new(style, slot, mask));
+            }
+        }
         let frame = Frame {
             width,
             height,
@@ -113,8 +125,8 @@ impl Pass {
             },
             background: scene.view.background,
             fog_color: fog,
-            fine_level: 1,
-            fine_rects: &[],
+            fine_level: region.level.max(1),
+            fine_rects: &fine[..count],
             config: loom_ascii_3d::Config {
                 palette: &style.palette,
                 ..style.config.clone()
@@ -122,8 +134,8 @@ impl Pass {
         };
         self.cells
             .resize(cols.checked_mul(rows).ok_or(Error::Limit)?, Cell::default());
-        self.analyzer
-            .analyze_cells(&frame, atlas.glyphs, &mut self.cells)
+        let detail = self.analyzer
+            .analyze_detail(&frame, atlas.glyphs, self.fine.as_ref().map(|a| a.glyphs), &mut self.cells)
             .map_err(|_| Error::Resource)?;
         let image = Image {
             frame: &frame,
@@ -132,8 +144,8 @@ impl Pass {
                 alpha: &atlas.alpha,
             },
             coarse: &self.cells,
-            fine: None,
-            detail: &[],
+            fine: self.fine.as_ref().map(|a| Masks { slot: a.slot, alpha: &a.alpha }),
+            detail,
         };
         let [w, h] = target;
         self.pixels.resize(

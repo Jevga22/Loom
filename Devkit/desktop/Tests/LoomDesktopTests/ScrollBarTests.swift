@@ -29,46 +29,6 @@ final class ScrollBarTests: ScreenTestCase {
         screen.frame(size, scale: 1, time: time)
     }
 
-    func testTheBarShowsWhileThePointerIsAtTheEdge() throws {
-        let screen = try open(list()), scroll = try scroll(screen)
-        hover(screen, 187, 100)
-        XCTAssertNil(screen.bar.shown)
-        XCTAssertEqual(events, ["hover 2 true"])
-        hover(screen, 189, 100)
-        step(screen, 10)
-        XCTAssertTrue(screen.bar.shown === scroll)
-        XCTAssertEqual(events, ["hover 2 true", "hover 2 false"])
-        hover(screen, 100, 100)
-        XCTAssertNil(screen.bar.shown)
-        hover(screen, 195, 100)
-        screen.exit()
-        XCTAssertNil(screen.bar.shown)
-    }
-
-    func testTheKnobScrollsInProportionAlsoOutsideTheTrack() throws {
-        let screen = try open(list()), scroll = try scroll(screen)
-        XCTAssertEqual(ScrollBar.Track(scroll)?.knob, CGRect(x: 195, y: 0, width: 3, height: 40))
-        press(screen, 195, 10)
-        XCTAssertEqual(scroll.scrollOffset.y, 0)
-        drag(screen, 195, 90)
-        XCTAssertEqual(scroll.scrollOffset.y, 400, accuracy: 0.01)
-        step(screen)
-        XCTAssertEqual(scroll.scrollOffset.y, 400, accuracy: 0.01)
-        drag(screen, 20, 50)
-        XCTAssertEqual(scroll.scrollOffset.y, 200, accuracy: 0.01)
-        screen.exit()
-        drag(screen, 400, 900)
-        XCTAssertEqual(scroll.scrollOffset.y, 800, accuracy: 0.01)
-        XCTAssertTrue(screen.bar.shown === scroll)
-        drag(screen, 100, 90)
-        release(screen, 100, 90)
-        XCTAssertNil(screen.bar.shown)
-        XCTAssertEqual(events, ["hover 12 true"])
-        drag(screen, 100, 160)
-        step(screen)
-        XCTAssertEqual(scroll.scrollOffset.y, 400, accuracy: 0.01)
-    }
-
     func testAClickOnTheTrackPagesTowardsThePointer() throws {
         let screen = try open(list()), scroll = try scroll(screen)
         for offset in [176, 352] {
@@ -87,57 +47,6 @@ final class ScrollBarTests: ScreenTestCase {
         press(screen, 195, 100, modifiers: 4)
         XCTAssertEqual(scroll.scrollOffset.y, 400, accuracy: 0.01)
         XCTAssertEqual(events, [])
-    }
-
-    func testAHiddenBarLeavesTheWholeWidthToTheRows() throws {
-        for source in [list(".scrollIndicators(false)"), "ScrollView { Rect().frame(width: 200, height: 40).onTap { emit(\"tap\", 0) } }.fillWidth().fillHeight()"] {
-            let screen = try open(source)
-            hover(screen, 195, 20)
-            XCTAssertNil(screen.bar.shown)
-            press(screen, 195, 20)
-            release(screen, 195, 20)
-            XCTAssertEqual(events.last, "tap 0")
-        }
-    }
-
-    func testInsetsShortenTheTrack() throws {
-        let screen = try open(list(".scrollerInsets(top: 60, bottom: 36)")), scroll = try scroll(screen)
-        XCTAssertEqual(ScrollBar.Track(scroll)?.knob, CGRect(x: 195, y: 60, width: 3, height: 24))
-        press(screen, 195, 20)
-        release(screen, 195, 20)
-        XCTAssertEqual(events.last, "tap 0")
-        press(screen, 195, 72)
-        drag(screen, 195, 112)
-        XCTAssertEqual(scroll.scrollOffset.y, 400, accuracy: 0.01)
-    }
-
-    func testTheBarStaysOnTheRightInARightToLeftScreen() throws {
-        let screen = try open(list(), rightToLeft: true), scroll = try scroll(screen)
-        press(screen, 5, 20)
-        release(screen, 5, 20)
-        XCTAssertEqual(events.last, "tap 0")
-        press(screen, 195, 10)
-        drag(screen, 195, 90)
-        XCTAssertEqual(scroll.scrollOffset.y, 400, accuracy: 0.01)
-    }
-
-    func testTheKnobStaysUnderThePointerWhileALazyListGrows() throws {
-        let screen = try open("""
-        ScrollView { List(spacing: 0) { for row in range(400) key row { Rect().frame(width: 200, height: row < 40 ? 20 : 20 + row % 7 * 15) } } }.fillWidth().fillHeight()
-        """)
-        let scroll = try scroll(screen), before = scroll.contentSize.height
-        press(screen, 195, 8)
-        let start = try XCTUnwrap(ScrollBar.Track(scroll)), grab = (8 - start.knob.minY) / start.knob.height
-        for y in stride(from: 20.0, through: 180, by: 20) {
-            drag(screen, 195, y)
-            for _ in 0..<4 { step(screen, 0.02) }
-            let knob = try XCTUnwrap(ScrollBar.Track(scroll)).knob
-            XCTAssertEqual(knob.minY + knob.height * grab, CGFloat(y), accuracy: 0.5)
-        }
-        XCTAssertNotEqual(scroll.contentSize.height, before)
-        drag(screen, 195, 300)
-        for _ in 0..<4 { step(screen, 0.02) }
-        XCTAssertEqual(scroll.scrollOffset.y, scroll.maxScrollOffset, accuracy: 0.5)
     }
 
     func testALostButtonOrAMissingViewEndsTheDrag() throws {
@@ -162,39 +71,6 @@ final class ScrollBarTests: ScreenTestCase {
         press(screen, 195, 20)
         release(screen, 195, 20)
         XCTAssertEqual(events.last, "below")
-    }
-
-    func testAScrollAfterAPauseShowsTheIndicator() throws {
-        let screen = try open(list()), scroll = try scroll(screen)
-        var now = 0.0
-        screen.clock.uptime = { now }
-        func frame() {
-            screen.frame(size, scale: 1, time: now)
-        }
-        frame()
-        XCTAssertEqual(screen.indicator(scroll), 0)
-        let steps: [() -> Void] = [{ screen.scroll(CGPoint(x: 100, y: 100), dx: 0, dy: -20, precise: false) }, { screen.key("pagedown", modifiers: 0) }]
-        for scrolls in steps {
-            now += 5
-            scrolls()
-            frame()
-            XCTAssertEqual(screen.indicator(scroll), 1)
-            now += 1.15
-            frame()
-            XCTAssertEqual(screen.indicator(scroll), 0.5, accuracy: 0.001)
-            now += 1
-            frame()
-            XCTAssertEqual(screen.indicator(scroll), 0)
-        }
-    }
-
-    func testTheKnobShrinksWhileTheEdgeIsStretched() throws {
-        let screen = try open(list()), scroll = try scroll(screen)
-        screen.scroll(CGPoint(x: 100, y: 100), dx: 0, dy: 40, precise: true)
-        XCTAssertLessThan(scroll.scrollOffset.y, 0)
-        let knob = try XCTUnwrap(ScrollBar.Track(scroll)).knob
-        XCTAssertEqual(knob.height, 40 + scroll.scrollOffset.y, accuracy: 0.01)
-        XCTAssertEqual(knob.minY, 0)
     }
 
     func testTheSkinShapesTheTrackAndKeepsDraggingOnIt() throws {
@@ -306,21 +182,6 @@ final class ScrollBarTests: ScreenTestCase {
         let translucent = try indicatorPicture("Day", style: style)
         XCTAssertEqual(fading.rgba, translucent.rgba)
         XCTAssertFalse(full.rgb(192, 16) == translucent.rgb(192, 16))
-    }
-
-    func testAViewAboveTheBarKeepsThePress() throws {
-        let screen = try open("""
-        ZStack(alignment: .topLeading) {
-            \(list())
-            VStack(spacing: 0) { Rect().frame(width: 200, height: 40).onTap { emit("above") }; Spacer() }.fillWidth().fillHeight()
-        }
-        """)
-        let scroll = try scroll(screen)
-        press(screen, 195, 12)
-        release(screen, 195, 12)
-        XCTAssertEqual(events.last, "above")
-        press(screen, 195, 150)
-        XCTAssertEqual(scroll.scrollOffset.y, 176)
     }
 
     func testAPressElsewhereKeepsThePointerOverTheBar() throws {

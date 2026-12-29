@@ -14,7 +14,7 @@ final class MovingMaskTests: XCTestCase {
     func testStripsCoverTheViewOnWholePixels() throws {
         let area = Area(left: 10.3, top: 5, right: 110.3, bottom: 25)
         let mask = try XCTUnwrap(LoomMovingMask("shimmer", width: 100, at: 0.8))
-        let strips = MaskStrip.cut(mask, area, scale: 2, x: { $0 - 10.3 }, place: { $0 + 10.3 })
+        let strips = MaskStrip.cut(mask, area, scale: 2, from: 10.3)
         XCTAssertEqual(strips.first?.area.left, 10.3)
         XCTAssertEqual(strips.last?.area.right, 110.3)
         XCTAssertEqual(strips.first?.area.right, 30.5)
@@ -26,8 +26,8 @@ final class MovingMaskTests: XCTestCase {
         }
         XCTAssertEqual(try XCTUnwrap(strips.first).alpha, 0.35, accuracy: 1e-6)
         XCTAssertGreaterThan(try XCTUnwrap(strips.map(\.alpha).max()), 0.95)
-        XCTAssertTrue(MaskStrip.cut(mask, Area(left: 5, top: 5, right: 5, bottom: 25), scale: 1, x: { $0 }, place: { $0 }).isEmpty)
-        let narrow = MaskStrip.cut(try XCTUnwrap(LoomMovingMask("shimmer", width: 6, at: 0.8)), Area(left: 0, top: 0, right: 6, bottom: 6), scale: 1, x: { $0 }, place: { $0 })
+        XCTAssertTrue(MaskStrip.cut(mask, Area(left: 5, top: 5, right: 5, bottom: 25), scale: 1).isEmpty)
+        let narrow = MaskStrip.cut(try XCTUnwrap(LoomMovingMask("shimmer", width: 6, at: 0.8)), Area(left: 0, top: 0, right: 6, bottom: 6), scale: 1)
         XCTAssertLessThanOrEqual(narrow.count, 6)
     }
 

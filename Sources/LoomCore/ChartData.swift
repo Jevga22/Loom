@@ -16,8 +16,6 @@ struct ChartObject: Equatable {
 }
 
 public struct ChartSeries: Equatable {
-    public static let blockSize = 64
-
     public let id: String
     public let name: String
     public let color: ColorRef?
@@ -32,21 +30,6 @@ public struct ChartSeries: Equatable {
         self.darkColor = darkColor
         self.values = values
         kept = ChartObject(values.isEmpty ? nil : loom_charts_series(values, values.count))
-    }
-
-    public var blockMins: [Double] { blocks.map(\.x) }
-    public var blockMaxs: [Double] { blocks.map(\.y) }
-    private var blocks: [LoomChartPoint] { values.count > 256 ? spreads(values.indices, size: Self.blockSize) : [] }
-
-    public func minMax(in window: Range<Int>) -> (min: Double, max: Double)? {
-        let window = window.clamped(to: values.indices)
-        return spreads(window, size: max(1, window.count)).first.flatMap { $0.x <= $0.y ? ($0.x, $0.y) : nil }
-    }
-
-    private func spreads(_ window: Range<Int>, size: Int) -> [LoomChartPoint] {
-        var spreads = [LoomChartPoint](repeating: LoomChartPoint(), count: (window.count + size - 1) / size)
-        _ = kept.fill(&spreads) { loom_charts_spreads($0, window.lowerBound, window.upperBound, size, &$1, $1.count) }
-        return spreads
     }
 }
 

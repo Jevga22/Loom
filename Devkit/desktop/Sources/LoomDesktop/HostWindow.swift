@@ -87,11 +87,17 @@ final class HostWindow: LoomRenderWindow {
 
     private var time: Double { screen?.clock.now ?? 0 }
 
-    func scrolled(_ p: CGPoint, dx: Double, dy: Double, precise: Bool) {
-        guard precise else { return fling.stop() }
+    func scrolled(_ p: CGPoint, dx: Double, dy: Double, precise: Bool, handling: () -> Bool = { true }) {
+        guard precise else {
+            fling.stop()
+            _ = handling()
+            return
+        }
         stopGlide()
         flung = p
-        fling.track(dx: dx, dy: dy, at: time)
+        let now = time
+        let handled = handling()
+        fling.track(dx: dx, dy: dy, at: now, handled: handled)
     }
 
     func lift() -> Bool {
@@ -113,11 +119,11 @@ final class HostWindow: LoomRenderWindow {
         if fling.isMoving { loom_host_redraw() } else { screen.endGlide() }
     }
 
-    func stopGlide() {
+    func stopGlide(keepingSamples: Bool = true) {
         screen?.stopWheel()
-        guard fling.isMoving else { return }
-        fling.stop()
-        screen?.endGlide()
+        let moving = fling.isMoving
+        if moving || !keepingSamples { fling.stop() }
+        if moving { screen?.endGlide() }
     }
 
     func open(_ title: String, size: CGSize, at place: WindowPlace?, minimumSize: CGSize?) {

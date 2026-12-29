@@ -1,10 +1,13 @@
-use super::{page::PageLayout, style::flag, tree::Kind as Element};
+use std::borrow::Cow;
+use super::{page::PageLayout, style::flag, tree::{Kind as Element, bit}};
 use crate::controls::{
+    Point,
     code_entry::{CodeEntry, TypedCode},
     field::TextEdit,
     field_display::{ActiveField, Blink, FieldUpdate},
     field_label::mask,
     input_keys::System,
+    search::{Layout as SearchLayout, Search, query},
     typing::Typing,
     pickers::{TimeKey, TimePicker, TimeValue, time_key_name},
     token_input::{TokenKey, takes_removal, token_keys},
@@ -158,8 +161,7 @@ impl PageLayout {
         if !self.codes.iter().any(|code| code.identity == identity) {
             self.codes.push(TypedCode { identity, entry: CodeEntry::default(), is_draft: false, is_focused: false });
         }
-        self.follow_code(session, instance)?;
-        Ok(self.codes.iter().find(|code| code.identity == identity).map(|code| code.entry.clone()).unwrap_or_default())
+        Ok(self.follow_code(session, instance)?.cloned().unwrap_or_default())
     }
 
     pub(crate) fn keep_code(&mut self, session: &Session<'_>, instance: u32, entry: &CodeEntry) {
@@ -170,23 +172,23 @@ impl PageLayout {
         self.redraw();
     }
 
-    fn follow_code(&mut self, session: &Session<'_>, instance: u32) -> Result<Option<(String, usize)>> {
+    fn follow_code(&mut self, session: &Session<'_>, instance: u32) -> Result<Option<&CodeEntry>> {
         let node = &session.instances()[instance as usize];
         let Some(at) = self.codes.iter().position(|code| code.identity == node.identity) else { return Ok(None) };
         let props = node.properties.slice(session.properties()).ok_or(crate::values::Error::InvalidReference)?;
         let is_bound = props.iter().any(|p| p.key == 37 && p.binding.is_some());
-        let text = self.content(session, instance)?.0;
+        let text = (is_bound || !self.codes[at].is_focused).then(|| self.content(session, instance)).transpose()?;
         let count = self.element(instance as usize).map_or(1, |e| self.layout.tree.style(e).columns.max(1));
         let TypedCode { entry, is_focused, .. } = &mut self.codes[at];
         let is_active = std::mem::replace(is_focused, true);
         let _ = entry.resize(i32::from(count));
-        if is_bound || !is_active {
+        if let Some((text, _)) = text {
             let _ = entry.show(&DecimalCharacters, &text);
         }
         if !is_active || entry.focused.is_none() {
             entry.focused = Some(entry.resting_focus());
         }
-        Ok(Some((entry.code(), entry.caret())))
+        Ok(Some(entry))
     }
 
     pub fn closes_field(&self, controls: &ControlPage, instance: u32) -> bool {
@@ -218,6 +220,43 @@ impl PageLayout {
     pub(crate) fn search_focus(&self, instance: u32, identity: InstanceId) -> (bool, Option<&ActiveField>) {
         let active = self.active_field(instance);
         (active.is_some() || self.open_searches.contains(&identity), active)
+    }
+
+    pub(crate) fn search_contents(&self, session: &Session<'_>, instance: u32, identity: InstanceId) -> Result<(Cow<'_, str>, bool, bool)> {
+        let (open, active) = self.search_focus(instance, identity);
+        let text = match active {
+            Some(field) => field.edit.text().into(),
+            None => self.content(session, instance)?.0.into(),
+        };
+        Ok((text, open, active.is_some()))
+    }
+
+    pub(crate) fn search_point(&self, session: &Session<'_>, instance: u32, e: u32, mut local: Point) -> Result<(Search, SearchLayout, Point)> {
+        let (text, focused, _) = self.search_contents(session, instance, self.identity(e))?;
+        let has_query = !query(&text).is_empty();
+        let (node, style) = (self.layout.tree.n(e), self.layout.tree.style(e));
+        let bare = style.has(flag::BARE_SEARCH);
+        if node.has(bit::RTL) {
+            local.x = node.frame.width - local.x;
+        }
+        let layout = SearchLayout {
+            size: Point { x: node.frame.width, y: node.frame.height },
+            clear_size: Point { x: 16., y: 16. },
+            left: has_query,
+            bare_insets: bare.then_some((style.padding.leading, style.padding.trailing)),
+            ..Default::default()
+        };
+        let search = Search { focused, text: has_query, loading: self.search_is_loading(e), bare, ..Default::default() };
+        Ok((search, layout, local))
+    }
+
+    pub(crate) fn is_on_field_button(&self, session: &Session<'_>, instance: u32, local: Point, scale: f64) -> bool {
+        let Some(e) = self.element(instance as usize) else { return false };
+        match self.layout.tree.n(e).kind {
+            Element::SearchField => self.search_point(session, instance, e, local).is_ok_and(|(search, layout, local)| search.presses_clear(local, layout, scale)),
+            Element::TokenField => self.token_at(session, instance, local).is_ok_and(|token| token.is_some()),
+            _ => false,
+        }
     }
 
     pub fn search_is_loading(&self, e: u32) -> bool {
@@ -407,28 +446,23 @@ impl PageLayout {
             let identity = node.identity;
             let secret = props.iter().any(|p| p.action.is_none() && p.key == 241 && values.truth(p.value).unwrap_or(true));
             let update = update.filter(|u| u.identity == identity);
-            let typed = if update.is_none() { self.follow_code(session, instance)? } else { None };
+            let typed = if update.is_none() {
+                self.follow_code(session, instance)?.map(|e| (e.code(), e.caret()))
+            } else { None };
             let old = match self.outline.as_ref() {
                 Some(FocusOutline::Code { identity: old_id, text, caret, .. }) if *old_id == identity => Some((text.as_str(), *caret)),
                 _ => None,
             };
-            let text = if let Some(u) = update {
-                u.edit.committed_text().to_owned()
-            } else if let Some((text, _)) = &typed {
-                text.clone()
-            } else if secret && let Some((old_text, _)) = old {
-                old_text.to_owned()
+            let (text, caret) = if let Some(u) = update {
+                (u.edit.committed_text().to_owned(), u.edit.selection().start)
+            } else if let Some(current) = typed {
+                current
+            } else if secret && let Some((text, caret)) = old {
+                (text.to_owned(), caret)
             } else {
-                self.content(session, instance)?.0
-            };
-            let caret = if let Some(u) = update {
-                u.edit.selection().start
-            } else if let Some((_, caret)) = typed {
-                caret
-            } else if let Some((old_text, old_caret)) = old && old_text == text {
-                old_caret
-            } else {
-                text.encode_utf16().count()
+                let text = self.content(session, instance)?.0;
+                let caret = old.filter(|(value, _)| *value == text).map_or_else(|| text.encode_utf16().count(), |(_, caret)| caret);
+                (text, caret)
             };
             if self.active_code(instance).is_some_and(|(t, c)| t == text && c == caret) {
                 return Ok(());
@@ -441,7 +475,7 @@ impl PageLayout {
             Some(Element::TextField | Element::SearchField | Element::TokenField)
         ) || props.iter().any(|p| {
             p.action.is_none()
-                && matches!(p.key, 241 | 244)
+                && p.key == crate::controls::field_label::SECRET_TEXT
                 && values.truth(p.value).unwrap_or(true)
         }) {
             self.set_outline(None);
@@ -473,15 +507,17 @@ impl PageLayout {
             known.is_none() && dots.starts_with('•') && mask(&typed).is_ok_and(|mask| mask == dots)
         });
         let mut edit = if let Some(edit) = known {
-            if secure { edit.masked()? } else { edit.for_display() }
+            if secure { Cow::Owned(edit.masked()?) }
+            else if source.is_none() { Cow::Borrowed(edit) }
+            else { Cow::Owned(edit.for_display()) }
         } else if let Some(edit) = hidden {
-            if secure { edit.for_display() } else { edit.unmasked(&typed) }
+            if secure { Cow::Borrowed(edit) } else { Cow::Owned(edit.unmasked(&typed)) }
         } else {
             let multiline = props
                 .iter()
                 .any(|p| p.key == 27 && values.integer(p.value).unwrap_or(1) > 1);
             let masked = secure.then(|| mask(&typed)).transpose()?;
-            TextEdit::new(masked.as_deref().unwrap_or(&typed), 0, multiline)
+            Cow::Owned(TextEdit::new(masked.as_deref().unwrap_or(&typed), 0, multiline))
         };
         let waiting = self.tokens.waiting.take_if(|(field, _)| *field == identity).map(|(_, token)| token);
         let held = old.filter(|old| old.edit.stands_as(&edit)).and_then(|old| old.token);
@@ -490,7 +526,7 @@ impl PageLayout {
             None => None,
         };
         if waiting.is_some() {
-            edit.select(0, 0);
+            edit.to_mut().select(0, 0);
         }
         let refilled = |typing: &Typing| {
             update.is_none() && !typed.is_empty() && typing.editor.edit.text().is_empty()
@@ -508,7 +544,7 @@ impl PageLayout {
         let hold = self.field_hold.map(|(_, hold)| hold).unwrap_or_default();
         let blink = match old {
             Some(old) if old.key_window != key_window => Blink::new(time),
-            Some(old) if old.edit == edit && old.hold.pressed == hold.pressed => old.blink,
+            Some(old) if old.edit == *edit && old.hold.pressed == hold.pressed => old.blink,
             _ => Blink::new(hold.pressed.unwrap_or(time)),
         };
         let string = |key| {
@@ -526,7 +562,7 @@ impl PageLayout {
         let caret = string(285).and_then(|name| self.theme.resolve_color(name));
         if self.active_field(instance).is_some_and(|f| {
             f.identity == identity
-                && f.edit == edit
+                && f.edit == *edit
                 && f.key_window == key_window
                 && f.prefix == prefix
                 && f.caret == caret
@@ -535,6 +571,7 @@ impl PageLayout {
         }) {
             return Ok(());
         }
+        let edit = edit.into_owned();
         let is_pressed = self.tokens.pressed.take_if(|field| *field == identity).is_some();
         let is_edited = self.active_field(instance).is_some_and(|f| f.identity == identity && f.edit != edit);
         if (is_pressed || is_edited) && self.has_tokens(session, instance) {

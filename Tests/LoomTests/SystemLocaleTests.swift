@@ -57,7 +57,9 @@ final class SystemLocaleTests: XCTestCase {
             formatter.timeZone = TimeZone(secondsFromGMT: 0)
             XCTAssertEqual(formatter.string(from: date).lowercased(), shown, name + " " + time)
             guard let locale else { continue }
-            XCTAssertEqual(LoomLocaleFormatters.shortTime(hour: 15, minute: 0, locale: locale).lowercased(), shown, name + " " + time)
+            for text in [LoomLocaleFormatters.shortTime(hour: 15, minute: 0, locale: locale), LoomFormatters.formatDate(date, locale: locale, timeZone: LoomDate.utc, style: .time)] {
+                XCTAssertEqual(text.lowercased(), shown.replacingOccurrences(of: "\u{202F}", with: "\u{A0}"), name + " " + time)
+            }
             XCTAssertEqual(VM.call(.uses12HourClock, [], FixedEnvironment(locale: locale.identifier, zone: "UTC")), .bool(!shown.contains("15") && !shown.contains("١٥")), name + " " + time)
         }
         for name in ["", "qps-ploc"] { XCTAssertNil(SystemLocale.windows(name, time: "HH:mm"), name) }
@@ -72,7 +74,10 @@ final class SystemLocaleTests: XCTestCase {
                 XCTAssertEqual(LoomFormatters.formatDate(date, locale: clocked, timeZone: utc, style: style), LoomFormatters.formatDate(date, locale: plain, timeZone: utc, style: style), name)
             }
             XCTAssertEqual(LoomLocaleFormatters.templatePattern("MMMd", locale: clocked), LoomLocaleFormatters.templatePattern("MMMd", locale: plain), name)
-            XCTAssertEqual(LoomFormatters.formatInteger(1_234_567, locale: clocked), LoomFormatters.formatInteger(1_234_567, locale: plain), name)
+            func number(_ locale: Locale) -> Value {
+                VM.call(.formatNumber, [.int(1_234_567)], FixedEnvironment(locale: locale.identifier, zone: "UTC"))
+            }
+            XCTAssertEqual(number(clocked), number(plain), name)
             XCTAssertEqual(LoomLocaleFormatters.percent(0.256, maxFractionDigits: 1, locale: clocked), LoomLocaleFormatters.percent(0.256, maxFractionDigits: 1, locale: plain), name)
             XCTAssertEqual(LoomLocaleFormatters.usesFahrenheit(clocked), LoomLocaleFormatters.usesFahrenheit(plain), name)
         }

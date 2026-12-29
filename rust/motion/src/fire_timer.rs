@@ -3,6 +3,7 @@ use crate::number::{max, min};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct FireTimerGeometry {
     pub side: f64,
     pub origin: Point,
@@ -43,35 +44,41 @@ pub fn fire_longitude(angle: f64) -> f64 {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
 pub struct Countdown {
-    pause_start: Option<f64>,
+    pause_start: f64,
+    paused: bool,
     paused_total: f64,
 }
 
 impl Countdown {
     pub fn retime(&mut self, paused: bool, now: f64) {
         self.paused_total = 0.0;
-        self.pause_start = paused.then_some(now);
+        self.paused = paused;
+        self.pause_start = if paused { now } else { 0. };
     }
 
     pub fn set_paused(&mut self, paused: bool, now: f64) {
         if paused {
-            self.pause_start = Some(now);
-        } else if let Some(start) = self.pause_start.take() {
-            self.paused_total += now - start;
+            self.pause_start = now;
+        } else if self.paused {
+            self.paused_total += now - self.pause_start;
+            self.pause_start = 0.;
         }
+        self.paused = paused;
     }
 
     pub fn remaining(&self, deadline: f64, timeout: f64, now: f64) -> f64 {
         if !deadline.is_finite() {
             return timeout;
         }
-        let held = self.paused_total + self.pause_start.map_or(0.0, |start| now - start);
+        let held = self.paused_total + if self.paused { now - self.pause_start } else { 0. };
         min(timeout, max(0.0, deadline - now + held))
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct PaceInput {
     pub remaining: f64,
     pub timeout: f64,
@@ -105,12 +112,14 @@ pub fn fire_delay(input: &PaceInput) -> Option<f64> {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
 pub struct FireTimerEvents {
     pub half: bool,
     pub timeout: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct FireTimerWake {
     pub now: f64,
     pub deadline: f64,
@@ -145,6 +154,7 @@ impl FireTimerWake {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
 pub struct FireTimer {
     deadline: f64,
     timeout: f64,
@@ -242,13 +252,16 @@ impl FireTimerBlend {
     }
 
     pub fn at(&self, progress: f64) -> (usize, Option<[f64; 4]>) {
-        let count = self.components.len();
+        Self::sample(progress, self.components.len(), |i| self.components[i])
+    }
+
+    pub fn sample(progress: f64, count: usize, component: impl Fn(usize) -> Option<[f64; 4]>) -> (usize, Option<[f64; 4]>) {
         if count < 2 {
-            return (0, self.components.first().copied().flatten());
+            return (0, if count == 0 { None } else { component(0) });
         }
         let place = max(0.0, min(1.0, progress)) * (count - 1) as f64;
         let index = (place as usize).min(count - 2);
-        let (Some(from), Some(to)) = (self.components[index], self.components[index + 1]) else {
+        let (Some(from), Some(to)) = (component(index), component(index + 1)) else {
             return (index, None);
         };
         let t = place - index as f64;
@@ -265,6 +278,7 @@ const SPREAD: f64 = 140.0 * PI / 180.0;
 const FADE: f64 = 1.12;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct Spark {
     pub position: Point,
     pub opacity: f64,
@@ -276,29 +290,35 @@ pub fn spark_diameter(line_width: f64) -> f64 {
 
 pub fn sparks(geometry: &FireTimerGeometry, timeout: f64, remaining: f64, sparks: &mut Vec<Spark>) {
     sparks.clear();
-    if !(timeout > 0.0 && remaining > 0.0 && remaining <= 0.99 * timeout) {
-        return;
-    }
-    let elapsed = timeout - remaining;
-    let oldest = max(0.01 * timeout, elapsed - LIFETIME - LIFETIME_RANGE);
-    let (Some(first), Some(last)) = (whole((oldest * RATE).ceil()), whole((elapsed * RATE).floor())) else {
-        return;
-    };
-    for index in first..=last {
-        let birth = index as f64 / RATE;
-        let age = elapsed - birth;
-        let opacity = 1.0 - FADE * age;
-        let mut seed = Seed(index);
-        let is_alive = age <= LIFETIME + LIFETIME_RANGE * seed.signed() && opacity > 0.0;
-        if !is_alive {
-            continue;
+    Spark::emit(geometry, timeout, remaining, |spark| sparks.push(spark));
+}
+
+impl Spark {
+    pub fn emit(geometry: &FireTimerGeometry, timeout: f64, remaining: f64, mut receive: impl FnMut(Self)) {
+        if !(timeout > 0.0 && remaining > 0.0 && remaining <= 0.99 * timeout) {
+            return;
         }
-        let angle = fire_angle(fire_share(timeout - birth, timeout));
-        let head = geometry.head(angle);
-        let direction = fire_longitude(angle) + SPREAD / 2.0 * seed.signed();
-        let distance = (SPEED + SPEED_RANGE * seed.signed()) * age;
-        let position = Point { x: head.x + direction.cos() * distance, y: head.y + direction.sin() * distance };
-        sparks.push(Spark { position, opacity });
+        let elapsed = timeout - remaining;
+        let oldest = max(0.01 * timeout, elapsed - LIFETIME - LIFETIME_RANGE);
+        let (Some(first), Some(last)) = (whole((oldest * RATE).ceil()), whole((elapsed * RATE).floor())) else {
+            return;
+        };
+        for index in first..=last {
+            let birth = index as f64 / RATE;
+            let age = elapsed - birth;
+            let opacity = 1.0 - FADE * age;
+            let mut seed = Seed(index);
+            let is_alive = age <= LIFETIME + LIFETIME_RANGE * seed.signed() && opacity > 0.0;
+            if !is_alive {
+                continue;
+            }
+            let angle = fire_angle(fire_share(timeout - birth, timeout));
+            let head = geometry.head(angle);
+            let direction = fire_longitude(angle) + SPREAD / 2.0 * seed.signed();
+            let distance = (SPEED + SPEED_RANGE * seed.signed()) * age;
+            let position = Point { x: head.x + direction.cos() * distance, y: head.y + direction.sin() * distance };
+            receive(Spark { position, opacity });
+        }
     }
 }
 
@@ -319,6 +339,7 @@ impl Seed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct FireTimerSpark {
     pub position: Point,
     pub velocity: Point,
@@ -327,6 +348,37 @@ pub struct FireTimerSpark {
 }
 
 impl FireTimerSpark {
+    pub fn begin<T: Copy>(
+        particles: &mut [T], time: f64, previous: Option<f64>, remainder: &mut f64,
+        mut spark: impl FnMut(&mut T) -> &mut Self,
+    ) -> (usize, usize) {
+        let elapsed = previous.map_or(1.0 / RATE, |last| time - last);
+        let step = min(1.0 / 20.0, max(0.0, elapsed));
+        let mut kept = 0;
+        for i in 0..particles.len() {
+            let mut row = particles[i];
+            let particle = spark(&mut row);
+            if time - particle.birth > particle.lifetime { continue; }
+            particle.position.x += particle.velocity.x * step;
+            particle.position.y += particle.velocity.y * step;
+            particles[kept] = row;
+            kept += 1;
+        }
+        *remainder += step * RATE;
+        let births = *remainder as usize;
+        *remainder -= births as f64;
+        (kept, births)
+    }
+
+    pub fn born(time: f64, head: Point, angle: f64, turn: u32, speed: u32, life: u32) -> Self {
+        let offset = (f64::from(turn) - 40.0) * PI / 180.0;
+        let direction = angle - FRAC_PI_2 + offset;
+        let speed = (20.0 + f64::from(speed) / f64::from(u32::MAX) * 4.0) * 0.3;
+        let lifetime = 0.4 + f64::from(life) * 0.01;
+        let velocity = Point { x: direction.cos() * speed, y: direction.sin() * speed };
+        Self { position: head, velocity, birth: time, lifetime }
+    }
+
     pub fn opacity(self, time: f64) -> f64 {
         let remaining = max(0.0, 1.0 - (time - self.birth) / self.lifetime);
         remaining * remaining
@@ -349,47 +401,20 @@ impl FireTimerSparksSimulation {
         mut random: impl FnMut(u32) -> u32,
         mut speed_random: impl FnMut() -> u32,
     ) {
-        let elapsed = self.previous_time.map_or(1.0 / 60.0, |previous| time - previous);
-        let step = min(1.0 / 20.0, max(0.0, elapsed));
+        self.update(time, || FireTimerSpark::born(time, head, angle, random(140), speed_random(), random(100)));
+    }
+
+    fn update(&mut self, time: f64, emit: impl FnMut() -> FireTimerSpark) {
+        let (kept, births) = FireTimerSpark::begin(&mut self.particles, time, self.previous_time, &mut self.birth_remainder, |p| p);
         self.previous_time = Some(time);
-        self.particles.retain(|particle| time - particle.birth <= particle.lifetime);
-        for particle in &mut self.particles {
-            particle.position.x += particle.velocity.x * step;
-            particle.position.y += particle.velocity.y * step;
-        }
-        self.birth_remainder += step * 60.0;
-        let births = self.birth_remainder as usize;
-        self.birth_remainder -= births as f64;
-        for _ in 0..births {
-            let offset = (f64::from(random(140)) - 40.0) * PI / 180.0;
-            let direction = angle - FRAC_PI_2 + offset;
-            let speed = (20.0 + f64::from(speed_random()) / f64::from(u32::MAX) * 4.0) * 0.3;
-            let lifetime = 0.4 + f64::from(random(100)) * 0.01;
-            let velocity = Point { x: direction.cos() * speed, y: direction.sin() * speed };
-            self.particles.push(FireTimerSpark { position: head, velocity, birth: time, lifetime });
-        }
+        self.particles.truncate(kept);
+        self.particles.extend(std::iter::repeat_with(emit).take(births));
     }
 
     pub fn advance_unit(&mut self, time: f64, head: Point, angle: f64, mut unit: impl FnMut() -> f64) {
-        let elapsed = self.previous_time.map_or(1.0 / 60.0, |previous| time - previous);
-        let step = min(1.0 / 20.0, max(0.0, elapsed));
-        self.previous_time = Some(time);
-        self.particles.retain(|particle| time - particle.birth <= particle.lifetime);
-        for particle in &mut self.particles {
-            particle.position.x += particle.velocity.x * step;
-            particle.position.y += particle.velocity.y * step;
-        }
-        self.birth_remainder += step * 60.0;
-        let births = self.birth_remainder as usize;
-        self.birth_remainder -= births as f64;
-        for _ in 0..births {
-            let offset = (f64::from((unit() * 140.0) as u32) - 40.0) * PI / 180.0;
-            let direction = angle - FRAC_PI_2 + offset;
-            let speed = (20.0 + f64::from((unit() * 4_294_967_296.0) as u32) / f64::from(u32::MAX) * 4.0) * 0.3;
-            let lifetime = 0.4 + f64::from((unit() * 100.0) as u32) * 0.01;
-            let velocity = Point { x: direction.cos() * speed, y: direction.sin() * speed };
-            self.particles.push(FireTimerSpark { position: head, velocity, birth: time, lifetime });
-        }
+        self.update(time, || FireTimerSpark::born(
+            time, head, angle, (unit() * 140.) as u32, (unit() * 4_294_967_296.) as u32, (unit() * 100.) as u32,
+        ));
     }
 }
 

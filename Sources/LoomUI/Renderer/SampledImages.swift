@@ -11,12 +11,6 @@ final class SampledImages {
 
     func discard(_ id: UInt32) { if let cache { loom_samples_discard(cache, id) } }
 
-    var keptNearestCount: Int { keptNearestCount(of: 0) }
-
-    func keptNearestCount(of id: UInt32) -> Int {
-        cache.map { loom_samples_nearest_count($0, id) } ?? 0
-    }
-
     func picture(_ id: UInt32, _ sampling: LoomImageSampling, shown: CGSize, registered: LoomLottieImage? = nil) -> UInt32 {
         guard sampling != .linear, let cache else { return id }
         if let registered, registered.id != id || registered.ticket == 0 { return id }

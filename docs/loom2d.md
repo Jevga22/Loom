@@ -1,9 +1,6 @@
 # Loom2D
 
-How the Loom2D rigid-body engine runs `Physics { … }` containers: installation, the per-view runtime and clock, the solver, confetti particles, trust limits and the bench.
-Read it when a physics document behaves or costs more than expected, or when you embed Loom2D in a host. The syntax (`Physics`, `.body`, `.joint`, `p2d.*`) is in the [physics](../Sources/LoomCompiler/Docs/physics.md) topic (`loomc docs physics`).
-
-Related pages: [Physics in Loom](physics.md) (deformables, joint kinds, fields, events, queries), [Game core](game-core.md) (fixed-step loop, camera, tilemaps, sprites, platformer, pathfinding), [Loom3D physics](loom3d-physics.md) (the 3D solver).
+A Rust page owns each visible `Physics` world. It steps the solver, processes commands, delivers events and draws the scene into the same display list as the rest of the page. For the document language see [Physics](../Sources/LoomCompiler/Docs/physics.md), [Physics in Loom](physics.md) and [Game core](game-core.md).
 
 ## Example
 
@@ -25,37 +22,25 @@ Physics(gravity: [0, 1600]) {
 Button("Shake") { p2d.shake(900) }
 ```
 
-Spawn a body by appending a row to the list a `for` draws, and remove it by removing the row. Celebrations need no bodies: `Physics { content }` plus `p2d.burst(x, y, count)` or `p2d.confetti(count)`.
+Spawn a body by appending a row to the list a `for` draws, and remove it by removing the row. Celebrations work without bodies. Use `Physics { content }` plus `p2d.burst(x, y, count)` or `p2d.confetti(count)`.
 
 ## Installation and isolation
 
-- `Loom2D` is its own SwiftPM target in this package. It depends on LoomCore, LoomUI, LoomGame, LoomDeformables and the Rust library behind LoomBridge, which holds the world of bodies (`rust/physics-2d`), and no library target depends on it. A host that wants physics links it and calls `Loom2D.install()` once at launch; every document and the editor can then use physics.
-- LoomCore knows only data: `PropKey.physics` (a `Physics` container is a `ZStack` with that property) and `PropKey.body`, both stored in `Style`'s rare box, plus the `p2d` library declaration. Its actions forward to `LoomStandardLibrary.pluginActions`, which stay empty until Loom2D installs them.
-- LoomUI has one generic plugin point, `LoomPlugins.register { view, document in plugin? }`, shared with Loom3D (see "Composite transforms" in [loom3d.md](loom3d.md)). Documents that don't use physics pay almost nothing for it:
-  - the factories run once per document load, and only when at least one is registered;
-  - a view with no plugin pays one `isEmpty` check per update and per mouse event;
-  - the renderer pays one optional check per `applyTransform` call. That pointer (the transform composer) is nil unless a plugin declares `needs: .transforms`; `LoomPhysicsPlugin` does only when the document has a `.body`, so a confetti-only `Physics` keeps stack culling.
+On macOS call `Loom2D.install()` before creating views. It registers a `LoomPhysicsPlugin` for documents that use physics or games. The plugin forwards keys, pointer phases, focus changes and explicit calls to the page. It can read the current transform for a host that needs one. The page presents its layers through the Core Animation backend.
+
+On Linux and Windows the desktop renderer hosts the same Rust page. `Screen.bodyPointer` sends pointer input to that page and `Screen.setPhysicsBudget` passes the window state and limits. The desktop product needs only the renderer for 2D.
 
 ## Runtime
 
-- `LoomPhysicsPlugin` keeps one `P2World` per view. After every render it walks only the `Physics` container's subtree. It creates a body for each new element with `.body`, destroys bodies whose elements are gone, and moves static and kinematic bodies that the layout moved. Dynamic bodies own their position after creation.
-- A body starts at its element's layout frame, plus `.offset` and `.rotation`. From then on its layer gets `transform = local · rotate(angle) · translate(body - layout centre)`, where `local` is the element's own scale, rotation3D and matrix, composed (and tweened) by `LoomView.composedTransform`. Frames, layout and contents never change, so there is no relayout and no repaint per frame. The renderer asks the plugin for the transform whenever it re-applies the element's geometry, so a re-render never snaps a body back.
-- **Clock.** `LoomView.loomFrames`, the shared visible-only display link (no frames while hidden, occluded or minimised; at most 30 fps for untrusted documents). It runs a fixed 120 Hz step, at most 4 steps per frame (time beyond that is dropped), and interpolates between the last two steps. All awake bodies are written in one `CATransaction` with actions disabled. When every body is asleep it writes the final transforms, runs `on settle()` and unsubscribes, so an idle world costs no CPU. Actions, drags, new bodies and container resizes start the clock again.
-- **Input.** `mouseDown` over a body with `drag: true` creates a mouse joint (6 Hz, damping 0.7, force 1000·m·g). A body with `onTap` gets the tap. Without either, `on tap(x, y)` gets the click in container coordinates (also when the document has `on drag`: a press on such a body that doesn't move runs `on tap` on release).
-- **Events.** Begin-touch events go to `on collide(a, b, speed)` and sensor entries to `on sensor(sensor, visitor)`, at most 16 of each per frame, after the frame's transforms are written.
-- **Joints** (`.joint(...)`, `PropKey.joint`, a list of records compiled from every `.joint` modifier of an element). After each render's body walk, the joints of bodies whose spec is new are built once every `to:` id resolves: a body, or an element with that id whose laid-out centre is recorded during the walk (ids are recorded only in documents that use joints). Removing a body destroys its own joints and those of bodies jointed to it, which are rebuilt when the target comes back. A world-anchored joint (no `to:`, or a non-body element) moves its anchor when the layout moves. Joints between two non-dynamic bodies are refused. A `.rope` with `links:` is n dynamic capsule links (category bit 31, so links don't collide with each other) pinned by revolute joints, plus a max-length rope from end to end so the chain can't stretch. It is drawn as one `CAShapeLayer` path behind the bodies, rebuilt only while a link is awake.
-- **Scroll inertia.** When a scroll view that contains the container moves, every jointed dynamic body is shifted by `inertia · Δoffset` (at most 40 pt per event), so `Physics(inertia:)` makes hanging views wobble on fast scrolls.
-- **Read-back.** `p2d.position/angle/positions` are sources. A watcher emits after the frame's transforms, at most every `everyMs` of the plugin's clock (the sum of frame times, so tests are deterministic), and once more on the frame the world settles; the runtime drops unchanged values, so a body at rest costs nothing. Values are rounded to 0.1 pt and 0.1°.
-- **Queries.** `p2d.body`, `p2d.pointQuery` and `p2d.raycast` are pure library functions that read the world of the view whose mouse, key or frame event is running handlers.
-- **Game input.** `on key(code, down)` / `on keyUp(code)` run before focus handling; a click in the container makes the view first responder when the document has key handlers. `on drag/drop` come from the plugin's own press tracking (bodies with `drag: true` through the mouse joint, other bodies and empty space by pointer). `on tick(dt)` runs at the end of a frame at most `Loom2D.maxTicksPerSecond` (15 / 30 / 60 by trust) times per second; a document with `on tick` keeps the clock running (the world itself still sleeps, so a step costs only the pair update).
-- **Hit testing.** Points are mapped through the inverse of the body transform about the element's centre, so taps, press and hover states land on moved and rotated bodies. A view without plugins pays one nil check per walked element.
+1. `Page::step` in [page.rs](../rust/runtime/src/page.rs) advances the session. [Physics events](../rust/runtime/src/display/scene/physics/events.rs) drive the fixed clock, call document handlers and update subscribed state. A page with no motion or other pending work can stop asking for frames.
+2. During display traversal [the simulation](../rust/runtime/src/display/scene/physics.rs) admits containers in document order and matches bodies by instance. It reuses unchanged bodies, follows moving static and kinematic views and releases removed members. A page admits up to 16 worlds, subject to its surface budget.
+3. [Commands](../rust/runtime/src/display/scene/physics/commands.rs) act on that world. Use `p2d.body` for an immediate reading. The `p2d.position`, `p2d.angle` and `p2d.positions` sources publish at their configured intervals and send the last sample at rest. Use stable element IDs for commands, events, joints and queries.
+4. The display pass uses the interpolated pose. Hit testing, dragging and positional audio use the page camera. Tile chunks, sprites, soft outlines, rope paths, letters and confetti appear in the page drawing.
 
 ## Solver
 
-The design follows Box2D v3, written anew in Rust (`rust/physics-2d`): the bodies, shapes, contacts, joints, solver and queries are all there, without a dependency or a line of `unsafe`. `P2World` in `Sources/Loom2D/Portable/World.swift` is the same world for Swift: it sends commands through `rust/bridge` (`src/physics_2d.rs`) and reads the answers. That folder also holds the game rules for the camera, controllers and tile maps, and `LoomPhysicsSimulation`, which connects a world to a document: arguments, shapes, the fixed-step clock, events, joints, the pointer, `p2d` functions and limits, and the camera, sprites and tile maps of a game. It imports no Apple framework, and its tests also run on Linux and Windows. `LoomPhysicsPlugin` is the subclass for LoomUI on macOS. It adds layers, deformables, the layers of sprites and tiles, letters, confetti and one-shot runs. Another host implements `LoomPhysicsHost`, calls `sync()` after each layout and places its views with `pose(of:)` and `camera(of:)`. It draws a game from `sprite(of:)` and `tilemap(of:)`, which give the atlas, the part of it to show and the tiles as premultiplied pixels. LoomDesktop does this in `ScreenPhysics.swift` and `GamePictures.swift`. Keys go through `pressKey` and `releaseKey` on every host. `LoomGameKeys` in LoomUI, which `Scene3D` uses too, remembers which keys are held and which of them the document took.
+[The Rust solver](../rust/physics-2d) holds the bodies, shapes, contacts and joints. The runtime calls it directly. Solver storage stays inside Rust across steps. The Swift host reads page results through LoomBridge.
 
-- **Border.** A call into Rust takes a list of commands and fills one buffer. Changes that need no answer, such as an impulse or a new velocity, wait in the list and go with the next question or step, so a hundred of them cost one call. Every answer starts with the counts of the world (bodies, awake bodies, contacts, joints, events), which Swift keeps. Bodies are read 32 at a time: the first question about one after a step brings its whole page, and the rest are answered without a call. A change of the world makes the pages old, an impulse only the velocity of its body. A command that Rust can't read, or a panic, ends the world: it answers with nothing from then on, and `lastAdmissionError` says so.
-- **Storage.** Every buffer grows when a count first passes its capacity and is reused by every later step, so a world holds about what its peak contact count needs. Steps make no allocations once the world has reached its contact count (`testNoAllocationsPerStep`). Bodies are split into a hot `BodyState` (velocity, flags, delta position and rotation: 32 bytes, all the solver touches) and a cold `BodySim`. `memoryReport` names every buffer, those on the Swift side too.
 - **Broadphase.** Two dynamic AABB trees, one static and one moving, with fat AABBs (0.1 m margin, plus two steps of displacement on the side a moving body travels to). A moving body gets a new fat box as soon as its tight box, enlarged by the speculative distance, no longer fits in the old one, so anything near enough for a contact has its pair in the next step. Only moved proxies query, and pairs persist in an open-addressing pair map. A moving proxy that leaves its fat box keeps its leaf: the leaf takes the new box and its ancestors grow to contain it. Every step the enlarged part of the moving tree is rebuilt top-down on one worker while the others run the narrowphase.
 - **Narrowphase.** Circles; polygons with a radius cover rounded boxes, capsules (2 vertices) and segments. SAT with reference-face clipping and rounded-corner segment distance, speculative contacts (4 linear slops), and feature ids that carry warm-start impulses across steps. A contact with a static shape that is new or still has a gap is left out while the same shape touches another static shape whose face is level with it or higher, up to a tenth of a slop, and the step would press it at most one slop deeper into that one. Bodies therefore slide over the joint between two level floor boxes as over one floor. A left-out contact still counts as touching for events, waking and one-way platforms, but it gets no impulse and its begin event reports speed 0. The sweep below skips such a shape for the same reason if the body is above that level at both ends of the step. Moving and kinematic floors keep every contact.
 - **Soft step.** Sub-steps (default 4), each running integrate velocities → warm start → solve with bias → integrate positions → relax, then a restitution pass (threshold 1 m/s). Friction, optional rolling resistance, and stiffer softness against static bodies. Contact hertz is 30 (capped at a quarter of the sub-step rate), damping ratio 10, push-out capped at 3 m/s.
@@ -70,72 +55,29 @@ The design follows Box2D v3, written anew in Rust (`rust/physics-2d`): the bodie
 
 ## Particles
 
-`p2d.burst` and `p2d.confetti` (`Particles.swift`) are a UI effect, not rigid bodies:
-
-- **Simulation.** Struct-of-arrays buffers (position, velocity, angle, spin, flutter phase, life, size, colour, shape), grown only when a burst needs more room. Each frame integrates gravity (the container's), air drag, a sideways sway, spin and a flip (the y axis scaled by the cosine of the phase, which reads as a piece turning in 3D). Pieces bounce once off the bottom edge when `bounds` is on and fade over their last 0.6 s.
-- **Metal batcher.** One `CAMetalLayer` over the container. Every live piece is a 32-byte instance, and a frame is one instanced draw of a 4-vertex strip, with rectangles and circles anti-aliased in the fragment shader. The pipeline is compiled once per process. Instance buffers are triple-buffered behind a semaphore that never blocks: a frame with no free buffer is skipped. Drawables are capped at 24 MB in total by lowering the layer's scale for huge containers.
-- **Drawable wait.** The time `nextDrawable` blocks (vsync) is reported as `stats.drawableWaitMs` and is not counted in the frame time, so the watchdog never pauses a world for waiting on the display.
-- **Cost when idle.** The particles share the physics frame clock, which stops when the last piece has faded and every body sleeps. The layer, its drawables and its buffers are released at that moment.
-- **Fallback.** Without a Metal device (or with `Loom2D.forceLayerParticles`), up to 300 pooled `CALayer`s draw the first 300 pieces.
+[The confetti effect](../rust/runtime/src/display/scene/physics/confetti.rs) drains pending emissions, resolves theme colors, applies the remaining surface allowance and draws clipped transforms and fills. Once the particles expire they no longer keep the clock running. [Letters](../rust/runtime/src/display/scene/physics/letters.rs) use the glyphs the page received from text layout. They use the world's solver during an effect and return to static text at rest.
 
 ## Limits
 
-| Trust | Bodies and joints | Live particles | Clock |
-|---|---|---|---|
-| untrusted | 200 bodies, 100 joints | 300 | 30 fps, 15 ticks/s, read-back ≥ 100 ms |
-| user | 1000 bodies, 1000 joints | 2000 | display rate, 30 ticks/s, read-back ≥ 16 ms |
-| app | 4000 bodies, 4000 joints | 6000 | display rate, 60 ticks/s, read-back every frame allowed |
+[Surface budgets](../rust/runtime/src/display/scene/physics/budget.rs) constrain the whole document. The host passes visibility, focus and the input counter. The page owns the duration, step, frame and CPU limits. A one-shot run can start on first use or following user input. A continuous game also needs focus and can stop on inactivity or sustained CPU use. The watchdog tracks consecutive slow frames.
 
-All trust levels also share these limits:
+| Trust | Bodies per world | Joints per world | Maximum ticks per second | Minimum read interval |
+|---|---:|---:|---:|---:|
+| Untrusted | 200 | 100 | 15 | 100 ms |
+| User | 1,000 | 1,000 | 30 | 16 ms |
+| App | 4,000 | 4,000 | 60 | 0 ms |
 
-- at most 4 steps per frame, and at most 16 events of each kind per frame;
-- parameters are clamped (density 0.001…1000, restitution 0…1.5, friction 0…10, speeds ±20000 pt/s, scale 1…1000);
-- non-finite input is ignored;
-- the solver refuses a body, shape or joint with a coordinate or parameter that is not finite or exceeds 10¹² in magnitude, a polygon of more than 256 input points (an accepted polygon keeps a convex hull of at most 8 vertices), and anything past a world's capacity (2²² shapes, 2²⁴ polygon vertex rows, 2²⁰ joints; no contact is created past 2²²). A refused create returns -1 and sets `P2World.lastAdmissionError`; an element whose body or shape is refused gets no body, and Debug and diagnostics builds record an `invalid input` diagnostic for it;
-- a watchdog pauses the world, and drops its particles, after 30 consecutive frames over the frame budget (4 ms untrusted, 8 ms user, 12 ms app). It stays paused until the document changes its `Physics` arguments.
-
-A view with an effect budget (`LoomView.effectBudget`; Telegram sets `LoomEffectBudget.plugin` on plugin pages, panels and tabs) runs physics only in one-shot runs, whatever its trust:
-
-- a run ends by itself after 2 s of visible time, 240 solver steps or 240 ms of frame time, or after 8 frames in a row over 4 ms; the world then freezes (no steps, particles released) instead of pausing for good. Debug builds run the solver unoptimized (about 30–60× slower: 280 falling boxes take about 1 ms a frame in Release and 35–60 ms in Debug), so there the two frame-time limits are 16× larger (`LoomPhysicsPlugin.unoptimizedSlowdown`); the time, step, frame and size limits are the same;
-- each run needs a user action handled by that view (`LoomRustSession.userActions` counts clicks, keys and commands; the plugin counts drags on bodies). The first run of a view is free, and a user action during a run starts a fresh run in its place. `LoomUserActionGate` holds the credit;
-- at most 300 bodies, 100 joints, 300 live particles, 30 fps, a 120 Hz solver, 4 substeps, 4 steps per frame and `timeScale` ≤ 1;
-- Core Animation emitters in the same view are one-shot (0.5 s of emission, lifetime ≤ 2 s, 300 particles per burst, 4 bursts per user action). `BoundedPhysicsTests` and `BoundedEmitterTests` cover both.
-
-`PluginTests.testRandomBodySpecsNeverCrash` fuzzes the runtime values, and `Physics2DAdmissionFuzzTests` drives the solver and documents with extreme values and checks that every refused create reports a reason.
+The document may set a lower body limit. The solver checks inputs at [admission](../rust/physics-2d/src/admission.rs). The tests in `rust/physics-2d/tests/page_admission.rs` exercise invalid and extreme values. The Mac `Physics2DAdmissionFuzzTests` exercise document updates and commands.
 
 ## Benchmarks and profiling
 
-Static bodies skip mass and extent recomputation as shapes are attached. A tilemap chunk can add many shapes to one static body, so registration inserts each collider into the broad phase without walking the body's existing shapes.
+Measure the Rust solver in Release from the Loom root. The comparison tool builds a historical Swift reference from the revision pinned in `rust/physics-2d/build_reference.py`, runs the same inputs through both solvers and checks their final positions.
 
 ```sh
-LOOM_BENCH=1 swift build -c release --product loom2dbench && .build/release/loom2dbench
+python3 -B rust/physics-2d/world_bench.py "$TMPDIR/loom-physics" --workers 1 --repeats 5
 ```
 
-The scenes mirror Box2D's samples: large pyramid, many bodies, tumbler and joint grid. Options:
-
-| Option | Effect |
-|---|---|
-| `--threads N` | Worker threads (default 1) |
-| `--quick` | Shorter runs |
-| `--only <name part>` | Run matching scenes only |
-| `--steps N` | Steps per scene |
-| `--repeat N` | Run each scene N times, for profiling |
-| `--phases` | Per-phase ms from `P2World.profile` |
-| `--trace N` | Awake bodies and contacts every N steps |
-| `--memory` | Bytes per buffer |
-| `--stats` | Touching and one-point contacts, bundles |
-
-The table has avg, median, min, p95 and max ms, instructions per step (whole process, from `proc_pid_rusage`), allocations during timed steps and during their last half, bytes per body, and instructions per awake body-step. Instructions are the number to compare on a busy machine. When a scene falls asleep at a different step in two builds, compare instructions per awake body-step.
-
-For readable profiles, build with debug info and a dSYM, then record with xctrace:
-
-```sh
-LOOM_BENCH=1 swift build -c release --product loom2dbench -Xswiftc -g
-dsymutil .build/release/loom2dbench -o .build/release/loom2dbench.dSYM
-xctrace record --template 'Time Profiler' --output pyr.trace --launch -- .build/release/loom2dbench --only "100 rows" --threads 1
-```
-
-Without the dSYM the release binary's frames stay unsymbolicated; with it, inlined frames appear too.
+For a page, time the full step and draw data preparation at the same display cadence. Compare the visible frames, contact events and the motion reply once the bodies settle.
 
 ## Demos
 
@@ -143,11 +85,6 @@ The Demo gallery ([tools/demo.md](tools/demo.md)) has Loom2D pages for particles
 
 ## Rules and pitfalls
 
-- The host must call `Loom2D.install()`. Without it a `Physics` container is an ordinary `ZStack` and `p2d.*` actions do nothing.
-- A dynamic body owns its pose once created: later `.offset` or `.rotation` changes don't move it. Use `p2d.place`, `p2d.velocity` or `p2d.reset()`. Static and kinematic bodies follow layout.
-- Give bodies an `.id(...)`: events report `""` for bodies without one, and actions, joints and read-back sources address bodies by id.
-- Elements with a zero-size frame don't become bodies, and bodies past the trust cap (200 / 1000 / 4000, or a lower `maxBodies:`) are silently not created. At most 16 `.joint` modifiers per element are used.
-- Parameters outside their ranges are clamped and non-finite values ignored, without a diagnostic. A body the solver refuses ([Limits](#limits)) is not created; Debug and diagnostics builds record an `invalid input` diagnostic for it. A world over its frame budget for 30 frames is paused until its `Physics` arguments change.
-- `on tick` keeps the frame clock running while the view is visible; set `paused:` when the game isn't running. `on tick` is capped at 15 / 30 / 60 calls per second by trust, so scale motion by `dt`. For deterministic game logic use `on fixedTick` ([Game core](game-core.md)).
-- Read-back sources (`p2d.position`, `p2d.angle`, `p2d.positions`) cost a relayout of every view that reads the slot; prefer the pure `p2d.body(id)` query inside actions.
-- Physics is in points with Y down; the solver works in metres through `scale:` (default 50 points per metre).
+- Give a body a nonzero layout size. Use `p2d.place`, `p2d.velocity` or `p2d.reset()` to move a dynamic body after creation.
+- Set `paused:` when a game with tick handlers should stop. The page tracks activity for each container.
+- To check a change, run `cargo test --manifest-path rust/Cargo.toml -p loom-render --test scene_2d` for the page and `cargo test --manifest-path rust/Cargo.toml -p loom-runtime --lib display::scene::physics` for the integration with the solver.

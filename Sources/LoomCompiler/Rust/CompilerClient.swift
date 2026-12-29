@@ -7,12 +7,15 @@ struct CompilerReply: Decodable {
     struct Reference: Decodable { let key: String, line: Int }
     let strings: [Reference]?, imports: [String]?
     let blocks: [FixtureBlock]?, fixtureError: String?
-    let exports: [ModuleExport]?
-    let lexFailure: Diagnostic?, spanning: [[Int]]?, tokens: [EditorToken]?, comments: [[Int]]?, points: [[Int]]?, end: Int?, timer: Bool?
+    struct EditorToken: Decodable, Equatable {
+        let kind: String, value: String?, start: [Int], end: Int, contentLine: Int, interpolations: [[Int]]
+    }
+
+    let lexFailure: Diagnostic?, tokens: [EditorToken]?, end: Int?, timer: Bool?
     struct Diagnostic: Decodable {
         struct Edit: Decodable { let offset: Int, old: String, new: String }
         let message: String, line: Int, column: Int, file: String?, strict: Bool, module: Bool
-        let edits: [Edit]?, fields: [[String]]?, isEnum: Bool?
+        let edits: [Edit]?
 
         var error: CompileError {
             let fix = edits.map { LoomSourceFix($0.map { .init(offset: $0.offset, old: $0.old, new: $0.new) }) }
@@ -34,6 +37,7 @@ struct CompilerReply: Decodable {
         }
     }
 
+    let composition: LoomSkinComposition?
     let failure: Diagnostic?, warnings: [Diagnostic]?, families: [String]?, sections: [[String]]?, result: Bool?, spent: Int
     let symbols: Symbols?, map: [Int32: Range<Int>]?
     let text: String?, bindings: [String]?
@@ -45,9 +49,24 @@ struct CompilerReply: Decodable {
     }
 
     static func request(_ input: [String: Any], fixture: (([UInt8]) -> [UInt8]?)? = nil, modules: LoomModuleResolver? = nil, resources: ((String) -> String?)? = nil, warnings: ((CompileError) -> Void)? = nil, usedFamilies: ([String]) -> Void = { _ in }, spent: (Int) -> Void = { _ in }) throws -> Self {
-        let request = try JSONSerialization.data(withJSONObject: input)
+        try request(JSONSerialization.data(withJSONObject: input), fixture: fixture, modules: modules, resources: resources, warnings: warnings, usedFamilies: usedFamilies, spent: spent)
+    }
+
+    static func request(_ request: Data, fixture: (([UInt8]) -> [UInt8]?)? = nil, modules: LoomModuleResolver? = nil, resources: ((String) -> String?)? = nil, warnings: ((CompileError) -> Void)? = nil, usedFamilies: ([String]) -> Void = { _ in }, spent: (Int) -> Void = { _ in }) throws -> Self {
+        let packet = try run(Array(request), fixture: fixture, modules: modules, resources: resources)
+        guard let split = packet.firstIndex(of: 10) else { throw LoomBridgeError.failed }
+        var reply = try JSONDecoder().decode(Self.self, from: Data(packet[..<split]))
+        spent(reply.spent)
+        usedFamilies(reply.families ?? [])
+        if let warnings { reply.warnings?.forEach { warnings($0.error) } }
+        if let failure = reply.failure { throw failure.error }
+        reply.document = Data(packet[(split + 1)...])
+        return reply
+    }
+
+    static func run(_ request: [UInt8], fixture: (([UInt8]) -> [UInt8]?)? = nil, modules: LoomModuleResolver? = nil, resources: ((String) -> String?)? = nil, build: Bool = false) throws -> [UInt8] {
         let resolve: (UInt32, [UInt8]) -> [UInt8]? = { kind, bytes in
-            if kind == 0 { return Array(request) }
+            if kind == 0 { return request }
             if kind == 3 { return fixture?(bytes) }
             if kind == 2 { return resources?(String(decoding: bytes, as: UTF8.self)).map { Array($0.utf8) } }
             guard kind == 1, let query = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any], let path = query["path"] as? String else { return nil }
@@ -61,25 +80,13 @@ struct CompilerReply: Decodable {
         let thread = Thread.current.threadDictionary, key = "LoomCompiler.resolve", previous = thread[key]
         thread[key] = resolve
         defer { thread[key] = previous }
-        let packet = try loom_compiler_run { _, kind, request, length in
+        let execute = build ? loom_compiler_build : loom_compiler_run
+        return try execute { _, kind, request, length in
             var question = [UInt8](repeating: 0, count: length)
             guard let resolve = Thread.current.threadDictionary["LoomCompiler.resolve"] as? (UInt32, [UInt8]) -> [UInt8]?,
                   loom_bridge_read(request, &question, length), let bytes = resolve(kind, question) else { return }
             _ = loom_page_answer(request, bytes, bytes.count)
         }.bytes()
-        guard let split = packet.firstIndex(of: 10) else { throw LoomBridgeError.failed }
-        var reply = try JSONDecoder().decode(Self.self, from: Data(packet[..<split]))
-        spent(reply.spent)
-        usedFamilies(reply.families ?? [])
-        if let warnings { reply.warnings?.forEach { warnings($0.error) } }
-        if let failure = reply.failure {
-            if let fields = failure.fields, let isEnum = failure.isEnum {
-                throw TypeCompletion(fields: fields.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }, isEnum: isEnum)
-            }
-            throw failure.error
-        }
-        reply.document = Data(packet[(split + 1)...])
-        return reply
     }
 }
 
@@ -92,7 +99,7 @@ extension LoomCompiler {
         try CompilerReply.request(["operation": "loadsOnlyModules", "source": source, "id": sourceID as Any], modules: resolver).result == true
     }
 
-    private static func declarations(_ libraries: LoomLibraries) -> [[String: Any]] {
+    static func declarations(_ libraries: LoomLibraries) -> [[String: Any]] {
         libraries.libraries.values.map { library in
             let functions: [[String: Any]] = library.functions.map { f in
                 ["name": f.name, "kind": f.kind.name, "parameters": f.parameters, "optional": f.optional,
@@ -135,13 +142,9 @@ extension LoomCompiler.PreparedPrelude {
     init(_ bundle: LoomPreludeBundle) throws { try self.init(bundle.text) }
 
     public func appending(_ source: String) throws -> Self {
-        if var bundle = LoomPreludeBundle(text) {
-            let owners = bundle.owners()
-            let names = LoomPreludeNames.declared(in: source)
-            bundle.append(source, toFamily: names.first.flatMap { owners[$0] })
-            return try Self(bundle)
-        }
-        return try Self(text + "\n" + source)
+        let reply = try CompilerReply.request(["operation": "prepare", "source": text, "append": source])
+        guard let text = reply.text, let families = reply.families else { throw LoomBridgeError.failed }
+        return Self(text: text, familyNames: families)
     }
 
     public func families(referencing texts: [String]) -> [(name: String, text: String)] {

@@ -1214,7 +1214,7 @@ impl Shader {
         value: Value,
         kind: Kind,
         theme: &mut Theme,
-        limit: f64,
+        limits: &timing::MotionLimits,
     ) -> Result<Option<Self>> {
         let name = match value {
             Value::String(name) => Some(name),
@@ -1238,7 +1238,8 @@ impl Shader {
             return Ok(None);
         }
         let given = |name| -> Result<bool> { Ok(fields.find(name)?.is_some_and(|v| v != Value::Null)) };
-        let trusted = limit > 64.0;
+        let trusted = limits.app;
+        let limit = limits.argument;
         let has_instances = given("instances")?;
         if !fills && has_instances {
             return Ok(None);
@@ -1511,6 +1512,18 @@ mod tests {
     use crate::{binary::Constants, session::Input, values::Arena};
 
     #[test]
+    fn scatter_grid_keeps_the_block_until_the_limit_then_grows_it() {
+        let grid = scatter_dimensions(1400., 900., 2., 480_000);
+        assert_eq!(grid, scatter_dimensions(1400., 900., 2., 1_000_000));
+        assert_eq!(grid, Some((700, 450, 2.)));
+        let (columns, rows, block) = scatter_dimensions(2560., 1440., 2., 480_000).unwrap();
+        assert_eq!(block, 3.);
+        assert!(columns * rows <= 480_000);
+        assert_eq!(scatter_dimensions(0., 10., 2., 10), None);
+        assert_eq!(scatter_dimensions(10., 10., f64::NAN, 100).unwrap().2, 2.);
+    }
+
+    #[test]
     fn scatter_grid_expands_block_size_to_stay_within_limit() {
         assert_eq!(scatter_grid(100., 50., 2., 0., true), Some([50., 25., 2., 0.]));
         let capped = scatter_grid(100., 100., 1., 100., true).unwrap();
@@ -1729,7 +1742,7 @@ mod tests {
         let values = Values { constants: &constants, arena: &arena };
         let fields = Fields { values, record };
         let mut theme = Theme::standard(false);
-        let mut shader = Shader::read(&fields, record, Kind::Rect, &mut theme, 128.0)
+        let mut shader = Shader::read(&fields, record, Kind::Rect, &mut theme, &timing::MotionLimits { argument: 128.0, ..timing::MotionLimits::TRUSTED })
             .unwrap()
             .unwrap();
         assert_eq!(shader.passes.len(), 1);
@@ -1748,13 +1761,13 @@ mod tests {
     #[test]
     fn builtin_quad_and_atlas_reject_passes_bad_samplers_and_untrusted_limits() {
         let constants = Constants::default();
-        let read = |entries: &[(&str, Input<'_>)], limit: f64| {
+        let read = |entries: &[(&str, Input<'_>)], limits: &timing::MotionLimits| {
             let mut arena = Arena::default();
             let record = Input::Record(entries).value(&constants, &mut arena).unwrap();
             let values = Values { constants: &constants, arena: &arena };
             let fields = Fields { values, record };
             let mut theme = Theme::standard(false);
-            Shader::read(&fields, record, Kind::Rect, &mut theme, limit).unwrap()
+            Shader::read(&fields, record, Kind::Rect, &mut theme, limits).unwrap()
         };
         let bar = Input::Record(&[
             ("x", Input::Double(26.0)),
@@ -1776,7 +1789,7 @@ mod tests {
                 ("passes", Input::List(&[])),
                 ("textures", Input::List(&[])),
             ],
-            1e38,
+            &timing::MotionLimits::TRUSTED,
         );
         assert!(plain_quad.is_some());
         assert!(!plain_quad.unwrap().is_partial);
@@ -1788,7 +1801,7 @@ mod tests {
                 ("instances", Input::List(&[bar])),
                 ("place", Input::Text("spot")),
             ],
-            1e38,
+            &timing::MotionLimits::TRUSTED,
         ).unwrap();
         assert!(placed.is_partial);
         assert!(placed.instances.is_none());
@@ -1800,7 +1813,7 @@ mod tests {
                 ("instances", Input::List(&[bar])),
                 ("passes", Input::List(&[Input::Record(&[("blur", Input::Double(2.0))])])),
             ],
-            1e38,
+            &timing::MotionLimits::TRUSTED,
         );
         assert!(blurred_quad.is_none());
 
@@ -1811,7 +1824,7 @@ mod tests {
                 ("instances", Input::List(&[bar])),
                 ("textures", Input::List(&[Input::Record(&[("glyphs", Input::Text("$"))])])),
             ],
-            1e38,
+            &timing::MotionLimits::TRUSTED,
         );
         assert!(textured_quad.is_none());
 
@@ -1823,7 +1836,7 @@ mod tests {
                     ("fill", Input::Bool(true)),
                     ("instances", Input::List(&too_many)),
                 ],
-                64.0,
+                &timing::MotionLimits::UNTRUSTED,
             )
             .is_none()
         );
@@ -1834,7 +1847,7 @@ mod tests {
                     ("fill", Input::Bool(true)),
                     ("instances", Input::List(&too_many)),
                 ],
-                1e38,
+                &timing::MotionLimits::TRUSTED,
             )
             .is_some()
         );
@@ -1857,7 +1870,7 @@ mod tests {
                     ("instances", Input::List(&[glyph])),
                     ("textures", linear_atlas),
                 ],
-                1e38,
+                &timing::MotionLimits::TRUSTED,
             )
             .is_some()
         );
@@ -1869,7 +1882,7 @@ mod tests {
                     ("instances", Input::List(&[glyph])),
                     ("textures", linear_atlas),
                 ],
-                64.0,
+                &timing::MotionLimits::UNTRUSTED,
             )
             .is_none()
         );
@@ -1881,9 +1894,246 @@ mod tests {
                     ("instances", Input::List(&[glyph])),
                     ("textures", trilinear_atlas),
                 ],
-                1e38,
+                &timing::MotionLimits::TRUSTED,
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn limits_and_instance_clamping() {
+        let constants = Constants::default();
+        assert_eq!(timing::MotionLimits::UNTRUSTED.argument, 64.0);
+        assert_eq!(timing::MotionLimits::USER.argument, 64.0);
+        assert_eq!(BUILTIN_ARGUMENT, 1e6);
+        assert_eq!(timing::MotionLimits::TRUSTED.argument, f32::MAX as f64);
+        assert_eq!(MAX_INSTANCES, 512);
+        assert_eq!(MAX_APP_INSTANCES, 16_384);
+
+        let read_arg0 = |name: &str, fill: bool, value: f64, limits: &timing::MotionLimits| {
+            let mut arena = Arena::default();
+            let record = Input::Record(&[
+                ("value", Input::Text(name)),
+                ("fill", Input::Bool(fill)),
+                ("args", Input::List(&[Input::Double(value)])),
+            ])
+            .value(&constants, &mut arena)
+            .unwrap();
+            let values = Values { constants: &constants, arena: &arena };
+            let fields = Fields { values, record };
+            let mut theme = Theme::standard(false);
+            Shader::read(&fields, record, Kind::Rect, &mut theme, limits)
+                .unwrap()
+                .unwrap()
+                .arguments[0][0]
+        };
+        assert_eq!(read_arg0("gradient", true, 1e30, &timing::MotionLimits::UNTRUSTED), 64.0);
+        assert_eq!(read_arg0("custom", true, 1e30, &timing::MotionLimits::UNTRUSTED), 64.0);
+        assert_eq!(read_arg0("gradient", true, 1e30, &timing::MotionLimits::TRUSTED), 1e6);
+        assert_eq!(read_arg0("custom", true, 1e30, &timing::MotionLimits::TRUSTED), 1e30_f32);
+        assert_eq!(read_arg0("custom", true, 1e300, &timing::MotionLimits::TRUSTED), f32::MAX);
+    }
+
+    #[test]
+    fn pack_clamps_in_double_precision_before_float() {
+        let constants = Constants::default();
+        let mut arena = Arena::default();
+        let list_values = [
+            Input::Double(1e300),
+            Input::Double(-1e300),
+            Input::Double(f64::NAN),
+            Input::Double(f64::INFINITY),
+            Input::Bool(true),
+            Input::List(&[
+                Input::Double(1e300),
+                Input::Double(f64::NAN),
+                Input::Int(3),
+                Input::Double(-99.0),
+                Input::Int(999),
+            ]),
+            Input::Text("#1a334dff"),
+            Input::Int(7),
+            Input::Int(8),
+        ];
+        let record = Input::Record(&[("args", Input::List(&list_values))])
+            .value(&constants, &mut arena)
+            .unwrap();
+        let values = Values { constants: &constants, arena: &arena };
+        let fields = Fields { values, record };
+        let mut theme = Theme::standard(false);
+
+        let packed = arguments(&fields, &mut theme, timing::MotionLimits::UNTRUSTED.argument).unwrap();
+        assert_eq!(packed.len(), 8);
+        assert_eq!(packed[0], [64.0, 0.0, 0.0, 0.0]);
+        assert_eq!(packed[1], [-64.0, 0.0, 0.0, 0.0]);
+        assert_eq!(packed[2], [0.0; 4]);
+        assert_eq!(packed[3], [0.0; 4]);
+        assert_eq!(packed[4], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(packed[5], [64.0, 0.0, 3.0, -64.0]);
+        assert_eq!(packed[6], [0x1a as f32 / 255.0, 0x33 as f32 / 255.0, 0x4d as f32 / 255.0, 1.0]);
+        assert_eq!(packed[7], [7.0, 0.0, 0.0, 0.0]);
+
+        let builtin = arguments(&fields, &mut theme, BUILTIN_ARGUMENT).unwrap();
+        assert_eq!(builtin[0][0], 1e6);
+        assert_eq!(builtin[1][0], -1e6);
+        assert_eq!(builtin[2][0], 0.0);
+        assert_eq!(builtin[3][0], 0.0);
+    }
+
+    #[test]
+    fn spec_scatter_pass_and_mosaic_rules() {
+        let constants = Constants::default();
+        let mut arena = Arena::default();
+        let record = Input::Record(&[
+            ("value", Input::Text("wave")),
+            ("fill", Input::Bool(true)),
+            ("still", Input::Bool(true)),
+            ("animatesArgs", Input::Bool(true)),
+            ("fps", Input::Double(300.0)),
+        ])
+        .value(&constants, &mut arena)
+        .unwrap();
+        let values = Values { constants: &constants, arena: &arena };
+        let fields = Fields { values, record };
+        let mut theme = Theme::standard(false);
+        let spec = Shader::read(&fields, record, Kind::Rect, &mut theme, &timing::MotionLimits::TRUSTED)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&*spec.name, "wave");
+        assert!(spec.fills && spec.still && spec.animates_arguments);
+
+        let bare = Input::Text("tint").value(&constants, &mut arena).unwrap();
+        let bare_fields = Fields { values: Values { constants: &constants, arena: &arena }, record: bare };
+        let tint = Shader::read(&bare_fields, bare, Kind::Rect, &mut theme, &timing::MotionLimits::TRUSTED)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&*tint.name, "tint");
+        assert!(!tint.fills);
+
+        assert_eq!((3602.5_f64 % LOOP) as f32, 2.5);
+
+        let grid = scatter_grid(100.0, 100.0, 2.0, 100.0, false).unwrap();
+        assert_eq!(grid[0] * grid[1], 100.0);
+
+        let wide_items: Vec<Input<'_>> = vec![Input::Double(0.5); 300];
+        let wide = Input::List(&[Input::Record(&[
+            ("values", Input::List(&wide_items)),
+            ("width", Input::Int(300)),
+            ("height", Input::Int(1)),
+        ])])
+        .value(&constants, &mut arena)
+        .unwrap();
+        let bad = Input::List(&[Input::Record(&[
+            ("values", Input::List(&[Input::Text("bad")])),
+            ("width", Input::Int(1)),
+            ("height", Input::Int(1)),
+        ])])
+        .value(&constants, &mut arena)
+        .unwrap();
+        let values = Values { constants: &constants, arena: &arena };
+        assert_eq!(mosaic_values(values, wide, true).unwrap().map(|(_, cols)| cols), Some(300));
+        assert_eq!(mosaic_values(values, wide, false).unwrap(), None);
+        assert_eq!(mosaic_values(values, bad, true).unwrap(), None);
+    }
+
+    #[test]
+    fn instance_parses_defaults_and_clamps_numeric_and_argument_bounds() {
+        let constants = Constants::default();
+        let mut arena = Arena::default();
+        let empty = Input::Record(&[]).value(&constants, &mut arena).unwrap();
+        let defaults = read_instance(Values { constants: &constants, arena: &arena }, empty)
+            .unwrap()
+            .unwrap();
+        assert_eq!(defaults.values, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(defaults.cell, 0);
+        assert_eq!(defaults.glyph, None);
+        assert_eq!(defaults.key, None);
+
+        let raw = Input::Record(&[
+            ("x", Input::Double(5_000_000.0)),
+            ("y", Input::Double(-5_000_000.0)),
+            ("opacity", Input::Double(2.5)),
+            ("args", Input::List(&[Input::Double(20_000_000.0), Input::Double(-20_000_000.0), Input::Double(3.0)])),
+            ("cell", Input::Double(70_000.0)),
+            ("glyph", Input::Text("A")),
+            ("key", Input::Text("star")),
+        ])
+        .value(&constants, &mut arena)
+        .unwrap();
+        let clamped = read_instance(Values { constants: &constants, arena: &arena }, raw)
+            .unwrap()
+            .unwrap();
+        assert_eq!(clamped.values[0], INSTANCE_LIMIT as f32);
+        assert_eq!(clamped.values[1], -(INSTANCE_LIMIT as f32));
+        assert_eq!(clamped.values[6], 1.0);
+        assert_eq!(clamped.values[7], INSTANCE_ARG_LIMIT as f32);
+        assert_eq!(clamped.values[8], -(INSTANCE_ARG_LIMIT as f32));
+        assert_eq!(clamped.values[9], 3.0);
+        assert_eq!(clamped.values[10], 0.0);
+        assert_eq!(clamped.cell, 65535);
+        assert_eq!(clamped.glyph.as_deref(), Some("A"));
+        assert_eq!(clamped.key.as_deref(), Some("star"));
+    }
+
+    #[test]
+    fn trail_keeps_atlas_cells_and_counts_copies_against_the_limit() {
+        let constants = Constants::default();
+        let mut arena = Arena::default();
+        let input = Input::List(&[Input::Record(&[
+            ("glyph", Input::Text("$")),
+            ("cell", Input::Int(3)),
+            ("x", Input::Int(8)),
+            ("opacity", Input::Double(0.5)),
+            ("args", Input::List(&[Input::Int(8), Input::Int(64), Input::Int(1)])),
+            ("trail", Input::Record(&[("move", Input::List(&[Input::Double(1.5), Input::Int(0)]))])),
+        ])])
+        .value(&constants, &mut arena)
+        .unwrap();
+        let values = Values { constants: &constants, arena: &arena };
+        assert_eq!(read_instances(values, input, 2).unwrap(), None);
+        let copies = read_instances(values, input, 3).unwrap().unwrap();
+        let xs: Vec<f32> = copies.iter().map(|c| c.values[0]).collect();
+        assert_eq!(xs, [6.5, 7.25, 8.0]);
+        assert!(copies.iter().all(|c| c.glyph.as_deref() == Some("$") && c.cell == 3));
+        let total_opacity: f32 = copies.iter().map(|c| c.values[6]).sum();
+        assert!((total_opacity - 0.5).abs() <= 0.00001);
+    }
+
+    #[test]
+    fn instance_rejects_invalid_inputs() {
+        let constants = Constants::default();
+        let mut arena = Arena::default();
+        let long = "a".repeat(33);
+        let cases = [
+            Input::Int(1),
+            Input::Record(&[("x", Input::Double(f64::NAN))]),
+            Input::Record(&[("args", Input::List(&[Input::Int(1), Input::Int(2), Input::Int(3), Input::Int(4), Input::Int(5)]))]),
+            Input::Record(&[("cell", Input::Double(f64::INFINITY))]),
+            Input::Record(&[("glyph", Input::Text(&long))]),
+            Input::Record(&[("glyph", Input::Int(42))]),
+        ];
+        for input in cases {
+            let value = input.value(&constants, &mut arena).unwrap();
+            assert_eq!(read_instance(Values { constants: &constants, arena: &arena }, value).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn inject_updates_valid_slot_and_ignores_out_of_bounds() {
+        let constants = Constants::default();
+        let mut arena = Arena::default();
+        let record = Input::Record(&[("value", Input::Text("tint"))]).value(&constants, &mut arena).unwrap();
+        let values = Values { constants: &constants, arena: &arena };
+        let fields = Fields { values, record };
+        let mut theme = Theme::standard(false);
+        let mut shader = Shader::read(&fields, record, Kind::Rect, &mut theme, &timing::MotionLimits::TRUSTED)
+            .unwrap()
+            .unwrap();
+        assert!(shader.needs_argument(1, [1.0, 2.0, 3.0, 4.0]));
+        shader.set_argument(1, [1.0, 2.0, 3.0, 4.0]);
+        assert!(!shader.needs_argument(1, [1.0, 2.0, 3.0, 4.0]));
+        assert_eq!(shader.arguments[1], [1.0, 2.0, 3.0, 4.0]);
+        shader.set_argument(8, [9.0, 9.0, 9.0, 9.0]);
+        assert_eq!(shader.arguments[1], [1.0, 2.0, 3.0, 4.0]);
     }
 }

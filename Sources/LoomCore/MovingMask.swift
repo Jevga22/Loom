@@ -1,82 +1,29 @@
+import CLoomBridge
 import Foundation
 
-public struct LoomPendingSweep: Equatable {
-    public enum Curve: String {
-        case linear, easeOut, easeInOut
-    }
+public typealias LoomMovingMask = LoomMaskBand
 
-    public static let band: CGFloat = 80
-
-    public var band: CGFloat
-    public var alpha: CGFloat
-    public var period: Double
-    public var curve: Curve
-
-    public init(band: CGFloat = LoomPendingSweep.band, alpha: CGFloat = 0.3, period: Double = 1, curve: Curve = .easeOut) {
-        self.band = band
-        self.alpha = alpha
-        self.period = period
-        self.curve = curve
-    }
-
-    public init?(_ mask: Value, width: CGFloat) {
-        switch LoomMovingMask.name(mask) {
-        case "pending": self.init()
-        case "thinking": self.init(band: max(Self.band, width), alpha: 0.6, curve: .easeInOut)
-        default: return nil
-        }
-        guard case let .record(fields) = mask else { return }
-        if let value = fields["period"]?.asDouble, value.isFinite { period = value }
-        if let value = fields["alpha"]?.asDouble, value.isFinite { alpha = CGFloat(value) }
-        if let value = fields["band"]?.asDouble, value.isFinite, value > 0 { band = CGFloat(value) }
-    }
-
-    public var duration: Double { max(0.05, min(60, period)) }
-    public var middle: CGFloat { max(0, min(1, alpha)) }
-}
-
-public enum LoomTextShimmer {
-    public static let rest: CGFloat = 0.35
-    public static let duration: Double = 1.6
-}
-
-public struct LoomMovingMask: Equatable {
-    public let center: CGFloat
-    public let reach: CGFloat
-    public let middle: CGFloat
-    public let rest: CGFloat
-
-
-    static func name(_ mask: Value) -> String? {
+extension LoomMaskBand {
+    public static func isShimmer(_ mask: Value) -> Bool {
         switch mask {
-        case let .string(name): return name
-        case let .record(fields): return fields["value"]?.text
-        default: return nil
+        case let .string(name): return name == "shimmer"
+        case let .record(fields): return fields["value"]?.text == "shimmer"
+        default: return false
         }
     }
-
-    public static func isShimmer(_ mask: Value) -> Bool { name(mask) == "shimmer" }
 
     public init?(_ mask: Value, width: CGFloat, at time: Double) {
-        func way(_ duration: Double, _ curve: LoomPendingSweep.Curve) -> CGFloat {
-            let passed = time.truncatingRemainder(dividingBy: duration)
-            return CGFloat(LoomTimingCurve(.named(curve.rawValue)).value(at: (passed < 0 ? passed + duration : passed) / duration))
+        switch mask {
+        case let .string(name):
+            self = loom_mask_sample(name, name.utf8.count, width, time, .nan, .nan, .nan)
+        case let .record(fields):
+            guard let name = fields["value"]?.text else { return nil }
+            self = loom_mask_sample(name, name.utf8.count, width, time,
+                                    fields["band"]?.asDouble ?? .nan, fields["alpha"]?.asDouble ?? .nan, fields["period"]?.asDouble ?? .nan)
+        default: return nil
         }
-        if Self.isShimmer(mask) {
-            let passed = way(LoomTextShimmer.duration, .easeInOut)
-            let stops = zip(SpoilerDustPlan.shimmerFromLocations, SpoilerDustPlan.shimmerToLocations).map { width * (CGFloat($0) + CGFloat($1 - $0) * passed) }
-            (center, reach, middle, rest) = (stops[1], stops[2] - stops[1], 1, LoomTextShimmer.rest)
-        } else if let sweep = LoomPendingSweep(mask, width: width) {
-            let band = max(1, sweep.band)
-            center = (width + band) * way(sweep.duration, sweep.curve) - band / 2
-            (reach, middle, rest) = (band / 2, sweep.middle, 1)
-        } else {
-            return nil
-        }
+        if rest == 0 { return nil }
     }
 
-    public func alpha(at x: CGFloat) -> CGFloat {
-        guard reach > 0 else { return rest }
-        return middle + (rest - middle) * min(1, abs(x - center) / reach)
-    }
+    public func alpha(at x: CGFloat) -> CGFloat { loom_mask_alpha(self, x) }
 }

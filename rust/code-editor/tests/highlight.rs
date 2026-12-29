@@ -2,7 +2,8 @@ mod common;
 
 use common::{Dice, units};
 use loom_code_editor::{
-    CodeBuffer, CodeHighlight, CodeLayout, CodeTokenPages, CodeToken, LineOffsetIndex, Move, NsRange, Syntax, classify, syntax_ranges,
+    CodeBuffer, CodeHighlight, CodeLayout, CodeMatches, CodeToken, CodeTokenPages, LineOffsetIndex, Move, NsRange,
+    Syntax, classify, syntax_ranges,
 };
 use std::collections::HashSet;
 
@@ -104,11 +105,51 @@ const JSON_PARTS: [&str; 18] = [
     "a", "\"", "\\", ":", ",", "1", "-", "true", "null", "\n", "\\\n", "\r\n", " ", "漢", "👩‍👩‍👧", "\u{301}", "שלום", "{\"a\": 1,\n\"b\": [2]}\n",
 ];
 
-fn change(code: &mut CodeBuffer, parts: &[&str], dice: &mut Dice) {
-    let at = dice.range(0, code.length());
-    let cap = if dice.range(0, 19) == 0 { 700 } else { 12 };
-    let length = if dice.flip() { 0 } else { dice.range(0, cap.min(code.length() - at)) };
-    match dice.range(0, 15) {
+enum EditDice {
+    Modulo(Dice),
+    Swift(Dice),
+}
+
+impl EditDice {
+    fn index(&mut self, count: usize) -> usize {
+        match self {
+            Self::Modulo(dice) => dice.range(0, count - 1),
+            Self::Swift(dice) => {
+                let count = count as u64;
+                loop {
+                    let product = u128::from(dice.next()) * u128::from(count);
+                    if product as u64 >= count.wrapping_neg() % count {
+                        return (product >> 64) as usize;
+                    }
+                }
+            }
+        }
+    }
+
+    fn flip(&mut self) -> bool {
+        const SWIFT_BOOL_MASK: u64 = 1 << 17;
+        match self {
+            Self::Modulo(dice) => dice.flip(),
+            Self::Swift(dice) => dice.next() & SWIFT_BOOL_MASK == 0,
+        }
+    }
+
+    fn removal(&mut self, available: usize) -> usize {
+        if matches!(self, Self::Swift(_)) && self.flip() {
+            return 0;
+        }
+        let cap = if self.index(20) == 0 { 700 } else { 12 };
+        if matches!(self, Self::Modulo(_)) && self.flip() {
+            return 0;
+        }
+        self.index(available.min(cap) + 1)
+    }
+}
+
+fn change(code: &mut CodeBuffer, parts: &[&str], dice: &mut EditDice) {
+    let at = dice.index(code.length() + 1);
+    let length = dice.removal(code.length() - at);
+    match dice.index(16) {
         0 => code.undo(),
         1 => code.redo(),
         2 | 3 => {
@@ -126,15 +167,15 @@ fn change(code: &mut CodeBuffer, parts: &[&str], dice: &mut Dice) {
         7..=9 => {
             code.select(NsRange::new(at, 0));
             for _ in 0..3 {
-                code.type_text(dice.pick(parts));
+                code.type_text(parts[dice.index(parts.len())]);
             }
         }
-        _ => code.insert(dice.pick(parts), Some(NsRange::new(at, length))),
+        _ => code.insert(parts[dice.index(parts.len())], Some(NsRange::new(at, length))),
     }
 }
 
-fn check_changes(source: &str, syntax: Syntax, parts: &[&str], seed: u64, count: usize) {
-    let mut dice = Dice(seed);
+fn check_changes(source: &str, syntax: Syntax, parts: &[&str], seed: u64, count: usize, draw: fn(Dice) -> EditDice) {
+    let mut dice = draw(Dice(seed));
     let mut code = CodeBuffer::new(&source.repeat(6), syntax);
     let ui = libraries(&["ui"]);
     let mut tokens = CodeTokenPages::new(code.units(), syntax, ui.clone());
@@ -171,23 +212,64 @@ fn check_changes(source: &str, syntax: Syntax, parts: &[&str], seed: u64, count:
 #[test]
 fn changes_colour_and_place_loom_like_a_whole_pass() {
     for seed in 1..=6 {
-        check_changes(LOOM, Syntax::Loom, &LOOM_PARTS, seed, 250);
+        check_changes(LOOM, Syntax::Loom, &LOOM_PARTS, seed, 250, EditDice::Modulo);
+        check_changes(LOOM, Syntax::Loom, swift_loom_parts(), seed, 250, EditDice::Swift);
     }
 }
 
 #[test]
 fn changes_colour_and_place_json_like_a_whole_pass() {
     for seed in 1..=3 {
-        check_changes(JSON, Syntax::Json, &JSON_PARTS, seed, 400);
+        check_changes(JSON, Syntax::Json, &JSON_PARTS, seed, 400, EditDice::Modulo);
+        check_changes(JSON, Syntax::Json, &JSON_PARTS, seed, 400, EditDice::Swift);
+    }
+}
+
+fn swift_loom_parts() -> &'static [&'static str] {
+    LOOM_PARTS.strip_suffix(&["x"]).unwrap()
+}
+
+#[test]
+fn swift_edits_keep_the_matches_of_a_whole_search() {
+    for (seed, query) in ["total", "T", "e", "\"", "漢", "\n", "5%"].into_iter().enumerate() {
+        let mut dice = EditDice::Swift(Dice(seed as u64));
+        let mut code = CodeBuffer::new(&LOOM.repeat(4), Syntax::Loom);
+        let mut matches = CodeMatches::new(query, &code);
+        for step in 0..150 {
+            change(&mut code, swift_loom_parts(), &mut dice);
+            if let Some(change) = code.take_change() {
+                matches.replace(change, &code);
+            }
+            assert_eq!(matches.ranges(), CodeMatches::new(query, &code).ranges(), "{query} step {step}");
+        }
+    }
+}
+
+#[test]
+fn search_resumes_below_the_limit_after_deletion() {
+    let mut code = CodeBuffer::new(&"a".repeat(5002), Syntax::Loom);
+    let mut matches = CodeMatches::new("a", &code);
+    assert_eq!(matches.ranges().len(), 5000);
+    code.insert("", Some(NsRange::new(0, 3)));
+    matches.replace(code.take_change().unwrap(), &code);
+    assert_eq!(matches.ranges().len(), 4999);
+    for (at, removed, text) in [(0, 0, "aaa"), (3, 1, ""), (9, 7, "b")] {
+        code.insert(text, Some(NsRange::new(at, removed)));
+        matches.replace(code.take_change().unwrap(), &code);
+        assert_eq!(matches.ranges(), CodeMatches::new("a", &code).ranges());
     }
 }
 
 #[test]
 fn a_whole_pass_follows_the_tokens_of_the_language() {
-    let mut dice = Dice(7);
+    check_language(&LOOM_PARTS, EditDice::Modulo(Dice(7)));
+    check_language(swift_loom_parts(), EditDice::Swift(Dice(7)));
+}
+
+fn check_language(parts: &[&str], mut dice: EditDice) {
     let mut code = CodeBuffer::new(&LOOM.repeat(4), Syntax::Loom);
     for _ in 0..300 {
-        change(&mut code, &LOOM_PARTS, &mut dice);
+        change(&mut code, parts, &mut dice);
         let (expected, names) = syntax_ranges(code.units());
         let names: HashSet<(usize, usize)> = names.iter().map(|r| (r.location, r.length)).collect();
         let found: Vec<NsRange> = classify(code.units(), Syntax::Loom, &libraries(&[]))

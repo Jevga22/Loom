@@ -1,0 +1,11 @@
+import api
+state status = "initial"
+on refresh() {
+    try {
+        let reply = await api.fetch()
+        status = "reply: " + str(reply)
+    } catch cause {
+        status = "error: " + str(cause)
+    }
+}
+Text(status).id("status")

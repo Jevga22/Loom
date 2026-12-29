@@ -6,9 +6,9 @@ import LoomUI
 #endif
 
 extension Screen {
-    var pointerCursorKind: UInt32 { shownCursors.first ?? 0 }
+    var pointerCursorKind: UInt32 { frontCursor ?? 0 }
 
-    private var shownCursors: [UInt32] { underPointer.flatMap(\.shownCursors) + [shownCursor ?? nil].compactMap { $0 } }
+    private var frontCursor: UInt32? { hoveredChild?.frontCursor ?? hoveredHolders.lazy.compactMap(\.frontCursor).first ?? shownCursor ?? nil }
 
     var tooltip: (text: String, at: CGPoint, palette: Palette)? {
         if let drag = painter.textDrag, drag.isActive { return (drag.label, placement.apply(drag.pointer), painter.palette) }
@@ -59,6 +59,7 @@ extension Screen {
 
     func lookAgain(at p: CGPoint?) {
         stirred = false
+        if let p, usesWheelFrames, nested.isEmpty, hoveredChild == nil { return followCursor(p, scrolling: true) }
         let child = p.flatMap { self.child($0) }, holders = child.map(self.holders) ?? []
         if child !== hoveredChild || !holders.elementsEqual(hoveredHolders, by: ===) {
             let previous = underPointer
@@ -124,7 +125,6 @@ extension Screen {
         if !whileScrolling {
             endScrollRoute(.cancelled)
             scrollRouter.reset()
-            titleWheel = TitleWheel()
             endRustWheel(16)
             painter.swipes.lift(cancelled: true)
         }
@@ -133,11 +133,14 @@ extension Screen {
         painter.ripples.end(at: clock.now)
     }
 
-    func hoverAfterScroll(_ p: CGPoint, inSwift: Bool = true) {
+    func hoverAfterScroll(_ p: CGPoint) {
+        if usesWheelFrames, nested.isEmpty, hoveredChild == nil {
+            if parent?.hoveredHolders.contains(where: { $0 === self }) == true { parent?.movesUnderPointer = true }
+            return followCursor(p, scrolling: true)
+        }
         parent?.movesUnderPointer = true
         stirred = false
         if frameRoot?.drawing != true { drawnPlaces.2 = nil }
-        guard inSwift else { return }
         if let parent, parent.hoveredChild !== self { return parent.pressedChild == nil && parent.hoveredHolders.contains { $0 === self } ? hover(p) : () }
         if let child = child(p) {
             #if LOOM_PORTABLE && !os(Android)
@@ -145,7 +148,7 @@ extension Screen {
             #endif
             enterChild(child, at: p)
             let moved = movesUnderPointer
-            if child.drawsRustPage { child.lookAfterRustScroll(child.local(p)) } else { child.hoverAfterScroll(child.local(p)) }
+            child.hoverAfterScroll(child.local(p))
             movesUnderPointer = moved
             hoverAround(p, cause: .content)
         } else {

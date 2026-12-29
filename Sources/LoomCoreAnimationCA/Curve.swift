@@ -1,3 +1,4 @@
+import CLoomBridge
 import LoomCore
 import LoomCoreAnimation
 import LoomGeometry
@@ -42,24 +43,19 @@ public extension CAKeyframeAnimation {
     }
 }
 
-private extension LoomAnimationTiming.Preset {
-    var mediaName: CAMediaTimingFunctionName {
-        switch self {
-        case .linear: return .linear
-        case .easeIn: return .easeIn
-        case .easeOut: return .easeOut
-        case .easeInOut: return .easeInEaseOut
-        case .default: return .default
-        }
-    }
-}
-
 public extension LoomTiming {
+    private static func built(_ name: String) -> CAMediaTimingFunction {
+        let curve = loom_curve_name(name, name.utf8.count, true)
+        return CAMediaTimingFunction(controlPoints: Float(curve.a), Float(curve.b), Float(curve.c), Float(curve.d))
+    }
+
+    private static let standard = built("default")
+    private static let functions = Dictionary(uniqueKeysWithValues: ["linear", "easeIn", "easeOut", "easeInOut"].map { ($0, built($0)) })
+
     var function: CAMediaTimingFunction {
         switch self {
         case let .named(name):
-            let preset = LoomAnimationTiming.Preset(rawValue: name) ?? .default
-            return CAMediaTimingFunction(name: preset.mediaName)
+            return Self.functions[name] ?? Self.standard
         case let .bezier(a, b, c, d):
             return CAMediaTimingFunction(controlPoints: Float(a), Float(b), Float(c), Float(d))
         }
@@ -67,11 +63,6 @@ public extension LoomTiming {
 }
 
 package enum LoomCellAnimations {
-    package static func opacity(_ values: [CGFloat], seconds: Double) -> CAAnimation {
-        let animation = CAKeyframeAnimation("opacity", values: values, seconds: seconds)
-        return animation
-    }
-
     package static func move(_ key: String, from: Any?, curve: LoomCurve) -> CAAnimation {
         curve.animation(keyPath: key, from: from)
     }
@@ -83,32 +74,6 @@ package enum LoomCellAnimations {
 
     package static func additiveMove(_ key: String, from: Any?, curve: LoomCurve) -> CAAnimation {
         curve.animation(keyPath: key, from: from, to: NSValue(point: .zero), additive: true)
-    }
-
-    package static func moveTo(_ key: String, from: (Any, Any), curve: LoomCurve) -> CAAnimation {
-        curve.animation(keyPath: key, from: from.0, to: from.1)
-    }
-
-    package static func reuseTo(_ animation: CABasicAnimation, from: (Any, Any)) -> CAAnimation {
-        animation.fromValue = from.0
-        animation.toValue = from.1
-        return animation
-    }
-}
-
-public enum LoomWallpaperFrame {
-    public static func set(_ layer: CALayer, _ frame: CGRect, curve: LoomCurve?) {
-        guard layer.frame != frame else { return }
-        guard let curve, layer.bounds.width > 0, layer.bounds.height > 0 else {
-            layer.frame = frame
-            return
-        }
-        let presented = layer.animation(forKey: "position") != nil || layer.animation(forKey: "bounds") != nil ? (layer.presentation() ?? layer) : layer
-        let position = presented.position
-        let bounds = presented.bounds
-        layer.frame = frame
-        if position != layer.position { layer.add(curve.animation(keyPath: "position", from: NSValue(point: position)), forKey: "position") }
-        if bounds.size != layer.bounds.size { layer.add(curve.animation(keyPath: "bounds", from: NSValue(rect: bounds)), forKey: "bounds") }
     }
 }
 
@@ -180,11 +145,7 @@ public extension CATransform3D {
 
 public enum LoomBlobLayers {
     public static func settlingDuration(mass: CGFloat, stiffness: CGFloat, damping: CGFloat) -> Double {
-        let a = CASpringAnimation()
-        a.mass = mass
-        a.stiffness = stiffness
-        a.damping = damping
-        return a.settlingDuration
+        LoomCurve.settlingDuration(mass: Double(mass), stiffness: Double(stiffness), damping: Double(damping))
     }
 
     public static func animateSpring(
@@ -202,71 +163,6 @@ public enum LoomBlobLayers {
         a.isRemovedOnCompletion = removeOnCompletion
         a.fillMode = .forwards
         layer.add(a, forKey: "transform")
-    }
-}
-
-package enum LoomFireTimerLayers {
-    package typealias Emitter = CAEmitterLayer
-
-    package static let noActions: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "transform": NSNull(), "backgroundColor": NSNull(), "cornerRadius": NSNull(), "hidden": NSNull(), "frame": NSNull(), "anchorPoint": NSNull(), "emitterPosition": NSNull(), "emitterCells": NSNull(), "birthRate": NSNull(), "contents": NSNull(), "contentsScale": NSNull(), "sublayers": NSNull(), "speed": NSNull(), "timeOffset": NSNull(), "beginTime": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
-
-    package static func makeEmitter() -> Emitter {
-        let emitter = CAEmitterLayer()
-        emitter.actions = noActions
-        emitter.emitterShape = .point
-        emitter.emitterSize = .zero
-        emitter.renderMode = .unordered
-        emitter.birthRate = 0
-        return emitter
-    }
-
-    package static func configure(_ emitter: Emitter, spark: CGImage?, color: CGColor, scale: CGFloat) {
-        let cell = CAEmitterCell()
-        cell.name = "spark"
-        cell.birthRate = Float(FireTimerEmitter.rate)
-        cell.lifetime = Float(FireTimerEmitter.lifetime)
-        cell.lifetimeRange = Float(FireTimerEmitter.lifetimeRange)
-        cell.velocity = FireTimerEmitter.velocity
-        cell.velocityRange = FireTimerEmitter.velocityRange
-        cell.emissionRange = FireTimerEmitter.spread
-        cell.alphaSpeed = Float(-FireTimerEmitter.fade)
-        cell.contents = spark
-        cell.color = color
-        cell.scale = scale
-        emitter.emitterCells = [cell]
-    }
-
-    package static func follow(_ em: Emitter, geometry g: FireTimerGeometry, from: CGFloat, duration: Double) {
-        let begin = em.convertTime(CACurrentMediaTime(), from: nil)
-        let to = FireTimerTiming.angle(0)
-        let path = CGMutablePath()
-        path.addArc(center: g.center, radius: g.radius, startAngle: from, endAngle: to, clockwise: false)
-        let follow = CAKeyframeAnimation(keyPath: "emitterPosition")
-        follow.path = path
-        follow.calculationMode = .paced
-        let turn = CABasicAnimation("emitterCells.spark.emissionLongitude", from: FireTimerTiming.longitude(from), to: FireTimerTiming.longitude(to))
-        let births = CABasicAnimation("birthRate", from: 1, to: 1)
-        for a in [follow, turn, births] as [CAPropertyAnimation] {
-            a.beginTime = begin
-            a.duration = duration
-            a.fillMode = a === births ? .removed : .both
-            a.isRemovedOnCompletion = a === births
-            em.add(a, forKey: a.keyPath)
-        }
-    }
-
-    package static func stop(_ emitter: Emitter?) {
-        guard let em = emitter else { return }
-        em.removeAllAnimations()
-        em.birthRate = 0
-        em.speed = 1
-        em.timeOffset = 0
-        em.beginTime = 0
-        em.isHidden = true
-    }
-
-    package static func tint(_ emitter: Emitter?, color: CGColor) {
-        emitter?.setValue(color, forKeyPath: "emitterCells.spark.color")
     }
 }
 
@@ -364,8 +260,6 @@ package enum LoomCubeTurn {
 }
 
 public extension LoomRevealMotion {
-    static func position(near: Bool) -> CABasicAnimation { curve(near: near).basic(keyPath: "position") }
-
     static func flash(frame: CGRect, color: CGColor?, delay: Double, in host: CALayer) -> CALayer {
         let flash = CALayer()
         flash.actions = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "backgroundColor": NSNull()]
@@ -392,9 +286,5 @@ public extension LoomRevealMotion {
         a.autoreverses = true
         a.beginTime = layer.convertTime(since, from: nil)
         layer.add(a, forKey: flashName)
-    }
-
-    static func removeFlashes(in layer: CALayer) {
-        layer.sublayers?.filter { $0.name == flashName }.forEach { $0.removeFromSuperlayer() }
     }
 }

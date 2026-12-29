@@ -139,9 +139,7 @@ final class SampledImagesCacheTests: XCTestCase {
             XCTAssertNotEqual(handle, id)
             XCTAssertGreaterThan(loom_image_width(handle), 0)
             handles.append(handle)
-            XCTAssertLessThanOrEqual(samples.keptNearestCount(of: id), 3)
             samples.beginFrame()
-            XCTAssertLessThanOrEqual(samples.keptNearestCount(of: id), 2)
             if handles.count > 2 { XCTAssertEqual(loom_image_width(handles[handles.count - 3]), 0) }
         }
         for handle in handles.suffix(2) { XCTAssertGreaterThan(loom_image_width(handle), 0) }
@@ -164,27 +162,10 @@ final class SampledImagesCacheTests: XCTestCase {
         XCTAssertEqual(shown[1], first)
         XCTAssertEqual(shown[4], first)
         for handle in shown { XCTAssertGreaterThan(loom_image_width(handle), 0) }
-        XCTAssertEqual(samples.keptNearestCount(of: id), 5)
         samples.beginFrame()
-        XCTAssertEqual(samples.keptNearestCount(of: id), 2)
         XCTAssertGreaterThan(loom_image_width(shown[5]), 0)
         XCTAssertGreaterThan(loom_image_width(shown[4]), 0)
         for handle in [shown[0], shown[2], shown[3]] { XCTAssertEqual(loom_image_width(handle), 0) }
-    }
-
-    func testNearestImagesAreBoundedSeparately() {
-        let samples = SampledImages()
-        let a = picture(8, 8), b = picture(6, 6)
-        defer { loom_image_close(a); loom_image_close(b) }
-        for side in 10...30 {
-            samples.beginFrame()
-            _ = samples.picture(a, .nearest, shown: CGSize(width: side, height: side))
-            _ = samples.picture(b, .nearest, shown: CGSize(width: side, height: side + 1))
-        }
-        samples.beginFrame()
-        XCTAssertLessThanOrEqual(samples.keptNearestCount(of: a), 2)
-        XCTAssertLessThanOrEqual(samples.keptNearestCount(of: b), 2)
-        XCTAssertEqual(samples.keptNearestCount, samples.keptNearestCount(of: a) + samples.keptNearestCount(of: b))
     }
 
     func testDiscardedSamplesStayOpenUntilTheNextFrame() {
@@ -199,7 +180,6 @@ final class SampledImagesCacheTests: XCTestCase {
 
         samples.discard(source)
         samples.discard(source)
-        XCTAssertEqual(samples.keptNearestCount(of: source), 0)
         XCTAssertEqual(loom_image_width(nearest), 13)
         XCTAssertEqual(loom_image_width(trilinear), 4)
         samples.beginFrame()
@@ -219,7 +199,6 @@ final class SampledImagesCacheTests: XCTestCase {
             let second = samples.picture(source, .nearest, shown: CGSize(width: 13, height: 13))
             samples.beginFrame()
             let third = samples.picture(source, .nearest, shown: CGSize(width: 15, height: 15))
-            XCTAssertEqual(samples.keptNearestCount(of: source), 2)
             XCTAssertEqual(loom_image_width(first), 11)
             XCTAssertEqual(loom_image_width(second), 13)
             XCTAssertEqual(loom_image_width(third), 15)

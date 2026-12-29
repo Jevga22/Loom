@@ -5,63 +5,6 @@ import XCTest
 @testable import LoomCore
 
 final class CoreAndCompilerFixesTests: XCTestCase {
-    func testMockConstantReportsIdentifierNameAndLocation() throws {
-        let source = """
-        scenario "default" {
-            state(text: "", status: "idle")
-        }
-        scenario "night" {
-            theme(dark)
-        }
-        """
-        let blocks = try LoomFixtureBlock.parse(source, keyword: "scenario")
-        let argument = blocks[1].steps[0].arguments[0].expression
-        XCTAssertThrowsError(try argument.constant()) { error in
-            guard let compile = error as? CompileError else {
-                return XCTFail("expected CompileError, got \(error)")
-            }
-            XCTAssertEqual(compile.message, "expected a constant, got dark")
-            XCTAssertEqual(compile.line, 5)
-            XCTAssertEqual(compile.column, 11)
-        }
-
-        let bindingBlocks = try LoomFixtureBlock.parse("scenario \"b\" { state(rows: items) }", keyword: "scenario")
-        XCTAssertThrowsError(try bindingBlocks[0].steps[0].arguments[0].expression.constant()) { error in
-            guard let compile = error as? CompileError else {
-                return XCTFail("expected CompileError, got \(error)")
-            }
-            XCTAssertEqual(compile.message, "expected a constant, got items")
-            XCTAssertEqual(compile.line, 1)
-            XCTAssertEqual(compile.column, 28)
-        }
-    }
-
-    func testFixtureExpressionChecksBuiltinArity() throws {
-        let resolve: (String, [Value]) throws -> Value = { name, args in
-            guard name == "state", let slot = args.first?.asString else {
-                throw LoomFixtureError("unknown \(name)")
-            }
-            if slot == "title" { return .string("Draft") }
-            return .null
-        }
-
-        XCTAssertThrowsError(try LoomFixtureExpression.parse("contains(state(\"title\"))").evaluate(resolve: resolve)) { error in
-            guard let compile = error as? CompileError else {
-                return XCTFail("expected CompileError, got \(error)")
-            }
-            XCTAssertEqual(compile.message, "contains takes two arguments")
-            XCTAssertEqual(compile.line, 1)
-        }
-
-        XCTAssertThrowsError(try LoomFixtureExpression.parse("round(1.25, 1)").evaluate(resolve: resolve)) { error in
-            guard let compile = error as? CompileError else {
-                return XCTFail("expected CompileError, got \(error)")
-            }
-            XCTAssertEqual(compile.message, "round takes one argument")
-            XCTAssertEqual(compile.line, 1)
-        }
-    }
-
     func testSVGEmAndExLengthsFollowFontSize() throws {
         let icon = try LoomSVG.compile("""
         <svg font-size="24" width="1em" height="1em" viewBox="0 0 24 24">

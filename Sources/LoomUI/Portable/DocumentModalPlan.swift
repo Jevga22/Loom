@@ -3,11 +3,7 @@ import LoomCore
 import LoomLayoutPlans
 
 extension LoomDocumentModal {
-    public enum KeyResult {
-        case invoked
-        case rejected
-        case invokeNext
-    }
+    public typealias KeyResult = KeyHandlerResult
 
     public struct Traits {
         public var handlesEvents = true

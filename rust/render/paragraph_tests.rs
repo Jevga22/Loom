@@ -174,6 +174,7 @@ fn split_lines_keep_utf16_offsets_and_crlf_pairs() {
     let mut cache = Paragraphs::default();
     cache.clusters("a\r\nb", face(), 0., true).unwrap();
     assert_eq!(cache.known.count, 1);
+    assert!(cache.known.get(face().family, Style::new(face(), 0.), "a\r\nb").is_some());
     let space = cache.clusters(" ", face(), 0., true).unwrap()[0].advance;
     for (source, parts) in [
         ("", vec![""]),
@@ -268,13 +269,35 @@ fn private_paragraphs_skip_both_generations_and_clear_cluster_scratch() {
         let mut output = vec![Cluster::default(); result.count];
         assert!(loom_paragraphs_read(&mut cache, output.as_mut_slice().into()));
         assert_eq!(output.iter().map(|c| c.length).sum::<u32>(), 5);
-        assert_eq!(loom_paragraphs_contains(&cache, c"hello".into(), false), !previous);
-        assert_eq!(loom_paragraphs_contains(&cache, c"hello".into(), true), previous);
+        let style = Style::new(face(), 0.);
+        assert_eq!(cache.paragraphs.known.get(face().family, style, "hello").is_some(), !previous);
+        assert_eq!(cache.paragraphs.kept.get(face().family, style, "hello").is_some(), previous);
     }
     loom_paragraphs_close(cache);
     if borrowed {
         text::loom_ink_end();
     }
+}
+
+#[test]
+fn private_lines_and_counters_never_enter_either_generation() {
+    let mut cache = loom_paragraphs_open();
+    let source = c"e\u{301}\nسري\n🙂\n你好";
+    for text in [source, c"private", c"abandon", c"1234", c"1734", c"7"] {
+        let result = loom_paragraphs_shape(
+            &mut cache, text.into(), c".SystemUIFont".into(), 14., 400., 0, 0., c"".into(), false,
+        );
+        assert!(result.count > 0 && !result.retained && !result.reused);
+        assert_eq!((cache.paragraphs.known.count, cache.paragraphs.kept.count), (0, 0));
+    }
+    loom_paragraphs_shape(
+        &mut cache, source.into(), c".SystemUIFont".into(), 14., 400., 0, 0., c"".into(), true,
+    );
+    let style = Style::new(face(), 0.);
+    for part in ["e\u{301}", "سري", "🙂", "你好", " "] {
+        assert!(cache.paragraphs.known.get(face().family, style, part).is_some());
+    }
+    loom_paragraphs_close(cache);
 }
 
 #[test]

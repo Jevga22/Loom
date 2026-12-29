@@ -19,6 +19,13 @@ Run the tests with `swift test`.
 
 **One open pull request per person in this repository**, also while it waits for our review (since 24 December 2026). Open the next one when it is merged or closed. Requests that were already open that day stay. Put small fixes that belong together into one request.
 
+## Fewer bridges between Swift and Rust
+
+Move a unit together with its callers. Exports, header declarations and callbacks may only stay level or fall. Never hide several operations behind an integer or a byte packet.
+Keep frame, row, element, glyph and hit-test work in Rust. The host opens pages, sets values, receives actions, supplies media and starts windows.
+Run `python3 -B tools/lint-bridges --ci` and report the counts before and after. Run `python3 -B tools/lint-bridges --update-baseline` to record removals and `python3 -B tools/test_lint_bridges.py` to test the check.
+Use `python3 -B tools/lint-bridges --list-remaining` to see the exports outside the proposed page, media and window host boundary. The target grants no extra budget.
+
 ## Less Swift with every request
 
 Since 26 December 2026, 02:10 UTC, for every request opened after that:

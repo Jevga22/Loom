@@ -57,12 +57,7 @@ public struct GLTFImportOptions {
     public static let untrusted = GLTFImportOptions(limits: .untrusted)
 
     var words: [UInt64] {
-        [UInt64(clamping: limits.maxFileSize), UInt64(clamping: limits.maxMeshes), UInt64(clamping: limits.maxMaterials),
-         UInt64(clamping: limits.maxTextures), UInt64(clamping: limits.maxVertices), UInt64(clamping: limits.maxTriangles),
-         UInt64(clamping: limits.maxTextureDimension), UInt64(clamping: limits.maxTextureBytes), UInt64(clamping: limits.maxPayloadBytes),
-         UInt64(clamping: limits.maxJoints), UInt64(clamping: limits.maxAnimationClips), UInt64(clamping: limits.maxKeyframesPerTrack),
-         UInt64(clamping: limits.maxTotalKeyframes), UInt64(clamping: limits.maxEventsPerClip), UInt64(clamping: limits.maxNameBytes),
-         UInt64(limits.maxAnimationDuration.bitPattern),
+        limits.words + [
          UInt64(clamping: maxJSONBytes), UInt64(clamping: min(maxJSONDepth, 128)), UInt64(clamping: maxNodes), UInt64(clamping: maxAccessors),
          UInt64(clamping: maxBufferViews), UInt64(clamping: maxBuffers), UInt64(clamping: maxImages), UInt64(clamping: maxAnimations),
          UInt64(clamping: maxChannels), UInt64(clamping: maxNodeDepth), UInt64(clamping: maxMorphTargets), UInt64(clamping: maxMorphBytes),
@@ -81,25 +76,13 @@ public enum GLTFImporter {
     public static func payload(from data: Data, options: GLTFImportOptions = .standard) throws -> ModelPreviewPayload {
         var buffer = GLTFReadBuffer.shared.take()
         defer { GLTFReadBuffer.shared.give(buffer) }
-        var length = try read(data, options: options, apart: true, into: &buffer)
-        let blocks = GLTFBlocks(try LoomBridgeObject(LoomBridgeAnswer(id: number(buffer[(length - 8)..<length]), length: 0, state: LOOM_BRIDGE_DONE)))
-        length -= 8
-        let count = Int(number(buffer[(length - 4)..<length]))
-        let pictures = try LoomBridgeObject(LoomBridgeAnswer(id: number(buffer[(length - 12)..<(length - 4)]), length: count, state: LOOM_BRIDGE_DONE))
-        length -= 12
-        let sides = buffer[(length - 8 * count)..<length].map { $0 }
-        length -= 8 * count
+        let length = try read(data, options: options, apart: true, into: &buffer)
+        let kept = try LoomBridgeObject(LoomBridgeAnswer(id: number(buffer[(length - 8)..<length]), length: 0, state: LOOM_BRIDGE_DONE))
+        let count = Int(number(buffer[(length - 16)..<(length - 8)]))
+        if buffer.count > GLTFReadBuffer.largestKept { buffer = [] }
         do {
-            let head = Data(buffer[..<length])
-            if buffer.count > GLTFReadBuffer.largestKept { buffer = [] }
-            var payload = try ModelPreviewPayload.decode(head, limits: options.limits, blocks: blocks)
-            if count > 0 {
-                payload.textures = try (0..<count).map { i in
-                    let pixels = try pictures.use { try loom_gltf_picture($0, i).bytes() }
-                    return .init(width: Int(number(sides[(8 * i)..<(8 * i + 4)])), height: Int(number(sides[(8 * i + 4)..<(8 * i + 8)])), pixels: Data(pixels))
-                }
-                try payload.validate(limits: options.limits)
-            }
+            let payload = try ModelPreviewPayload(table: count, from: kept)
+            try payload.validate(limits: options.limits)
             return payload
         } catch ModelPreviewPayloadError.limitExceeded {
             throw GLTFError.limitExceeded("model exceeds the payload limits")
@@ -204,43 +187,6 @@ public enum GLTFImporter {
 
     private static func append(_ value: UInt64, to bytes: inout [UInt8]) {
         for shift in stride(from: 0, to: 64, by: 8) { bytes.append(UInt8(truncatingIfNeeded: value >> shift)) }
-    }
-}
-
-private final class GLTFBlocks: ModelPreviewBlocks {
-    private let kept: LoomBridgeObject
-    private var next = 0
-
-    init(_ kept: LoomBridgeObject) {
-        self.kept = kept
-    }
-
-    func floats(_ count: Int) throws -> [Float] {
-        var values = [Float](repeating: 0, count: count)
-        guard kept.use({ loom_gltf_floats($0, next, &values, count) }) else { throw ModelPreviewPayloadError.malformed }
-        next += 1
-        return values
-    }
-
-    func indices(_ count: Int) throws -> [UInt32] {
-        var values = [UInt32](repeating: 0, count: count)
-        guard kept.use({ loom_gltf_indices($0, next, &values, count) }) else { throw ModelPreviewPayloadError.malformed }
-        next += 1
-        return values
-    }
-
-    func joints(_ count: Int) throws -> [UInt16] {
-        var values = [UInt16](repeating: 0, count: count)
-        guard kept.use({ loom_gltf_joints($0, next, &values, count) }) else { throw ModelPreviewPayloadError.malformed }
-        next += 1
-        return values
-    }
-
-    func colors(_ count: Int) throws -> [UInt8] {
-        var values = [UInt8](repeating: 0, count: count)
-        guard kept.use({ loom_gltf_colors($0, next, &values, count) }) else { throw ModelPreviewPayloadError.malformed }
-        next += 1
-        return values
     }
 }
 

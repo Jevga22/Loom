@@ -227,6 +227,29 @@ fn each_button_lights_up_and_goes_out_as_in_a_window_painted_whole() {
 }
 
 #[test]
+fn only_the_left_button_can_complete_a_press_on_close() {
+    with_window(PLAIN, |stand| {
+        let close = stand.position(Button(Close));
+        let page = stand.position(Page);
+        let modifiers = Modifiers::default();
+        stand
+            .0
+            .simulate_mouse_down(close, MouseButton::Left, modifiers);
+        for other in [MouseButton::Right, MouseButton::Middle] {
+            stand.0.simulate_mouse_down(close, other, modifiers);
+            stand.0.simulate_mouse_up(close, other, modifiers);
+            assert_eq!(stand.0.cx.update(|cx| cx.windows().len()), 1);
+            assert!(matches!(HELD.get(), Some((Part::Button(Close), _))));
+        }
+        stand
+            .0
+            .simulate_mouse_up(page, MouseButton::Left, modifiers);
+        assert!(HELD.get().is_none());
+        assert_eq!(stand.0.cx.update(|cx| cx.windows().len()), 1);
+    });
+}
+
+#[test]
 fn a_press_that_leaves_its_button_closes_nothing_and_paints_only_the_bar() {
     with_window(PLAIN, |stand| {
         stand.go(Button(Close));

@@ -1,14 +1,13 @@
 #![forbid(unsafe_code)]
 
-use crate::{LoomBridgeAnswer, bytes, find, keep};
+use crate::{DONE, LoomBridgeAnswer, REFUSED_ANSWER, bytes, find, free, keep};
 use loom_gltf::{
     Block, Error, Options, Picture, ask_for_buffers, encoded_payload, payload_with_pictures_apart,
 };
-use loom_model_payload::Limits;
+use loom_model_payload::{Limits, Rule, Step, Walk};
 use std::cell::RefCell;
 use std::sync::{Mutex, PoisonError};
 
-type Pictures = Mutex<Vec<Option<Vec<u8>>>>;
 type Blocks = Mutex<Vec<Option<Block>>>;
 
 const PAYLOAD: u8 = 0;
@@ -19,16 +18,16 @@ const UNSUPPORTED: u8 = 4;
 const NEEDS: u8 = 5;
 
 const NUMBERS: usize = 33;
+const LIMIT_NUMBERS: usize = 16;
 const STAND_IN: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
     0, 0, 31, 21, 196, 137, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 248, 15, 4, 0, 9, 251, 3,
     253, 251, 94, 107, 43, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 
-fn options(numbers: &[u64]) -> Option<(Options, bool)> {
-    let numbers: &[u64; NUMBERS] = numbers.try_into().ok()?;
+fn limits(numbers: &[u64]) -> Option<Limits> {
     let size = |index: usize| usize::try_from(numbers[index]).unwrap_or(usize::MAX);
-    let limits = Limits {
+    Some(Limits {
         file_bytes: size(0),
         meshes: size(1),
         materials: size(2),
@@ -45,7 +44,13 @@ fn options(numbers: &[u64]) -> Option<(Options, bool)> {
         events: size(13),
         name_bytes: size(14),
         duration: f32::from_bits(u32::try_from(numbers[15]).ok()?),
-    };
+    })
+}
+
+fn options(numbers: &[u64]) -> Option<(Options, bool)> {
+    let numbers: &[u64; NUMBERS] = numbers.try_into().ok()?;
+    let size = |index: usize| usize::try_from(numbers[index]).unwrap_or(usize::MAX);
+    let limits = limits(numbers)?;
     let options = Options {
         limits,
         json_bytes: size(16),
@@ -181,21 +186,130 @@ fn with_repeats(mut payload: Vec<u8>, files: &[(&str, Option<&[u8]>)], uses: &[u
     payload
 }
 
-fn handed_over(mut payload: Vec<u8>, pictures: Vec<Picture>, blocks: Vec<Block>) -> Vec<u8> {
-    let count = pictures.len();
-    let mut pixels = Vec::with_capacity(count);
-    for picture in pictures {
-        payload.extend((picture.width as u32).to_le_bytes());
-        payload.extend((picture.height as u32).to_le_bytes());
-        pixels.push(Some(picture.pixels));
+fn kept_blocks(table: Vec<u32>, blocks: impl Iterator<Item = Block>) -> LoomBridgeAnswer {
+    let count = table.len();
+    let blocks = std::iter::once(Block::U32(table)).chain(blocks);
+    let blocks = blocks.map(Some).collect();
+    keep(|_| count, || Some(Blocks::new(blocks)))
+}
+
+fn handed_over(table: Vec<u8>, pictures: Vec<Picture>, blocks: Vec<Block>) -> Vec<u8> {
+    let words = table.as_chunks::<4>().0.iter();
+    let words: Vec<u32> = words.map(|word| u32::from_le_bytes(*word)).collect();
+    let count = words.len() as u64;
+    let pictures = pictures.into_iter().map(|picture| picture.pixels);
+    let pictures = pictures.filter(|pixels| !pixels.is_empty()).map(Block::U8);
+    let id = kept_blocks(words, pictures.chain(blocks)).id;
+    [count.to_le_bytes(), id.to_le_bytes()].concat()
+}
+
+fn refusal(error: loom_model_payload::Error) -> u8 {
+    match error {
+        loom_model_payload::Error::Malformed => 1,
+        loom_model_payload::Error::LimitExceeded => 2,
+        loom_model_payload::Error::Empty => 3,
     }
-    let id = keep(|_| count, || Some(Pictures::new(pixels))).id;
-    payload.extend(id.to_le_bytes());
-    payload.extend((count as u32).to_le_bytes());
-    let blocks = blocks.into_iter().map(Some).collect();
-    let id = keep(|_| 0, || Some(Blocks::new(blocks))).id;
-    payload.extend(id.to_le_bytes());
-    payload
+}
+
+#[repr(C)]
+pub struct LoomModelStep {
+    pub answer: LoomBridgeAnswer,
+    pub start: u64,
+    pub end: u64,
+}
+
+fn stopped(answer: LoomBridgeAnswer) -> LoomModelStep {
+    LoomModelStep {
+        answer,
+        start: 0,
+        end: 0,
+    }
+}
+
+pub(crate) const WALK_FAILED: LoomModelStep = LoomModelStep {
+    answer: crate::FAILED_ANSWER,
+    start: 0,
+    end: 0,
+};
+
+fn started(base: u64, total: usize, numbers: Option<&[u64]>) -> Option<Mutex<Walk>> {
+    let numbers = numbers.filter(|numbers| numbers.len() == LIMIT_NUMBERS)?;
+    Walk::new(base, total, limits(numbers)?.into()).map(Mutex::new)
+}
+
+pub(crate) fn walk(
+    id: u64,
+    window: Option<&[u8]>,
+    base: u64,
+    total: usize,
+    numbers: Option<&[u64]>,
+) -> LoomModelStep {
+    let id = match id {
+        0 => keep(|_| 0, || started(base, total, numbers)).id,
+        id => id,
+    };
+    let Some(walk) = find::<Mutex<Walk>>(id) else {
+        return stopped(REFUSED_ANSWER);
+    };
+    let Some(window) = window else {
+        free(id);
+        return stopped(REFUSED_ANSWER);
+    };
+    let step = walk
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .step(window);
+    match step {
+        Ok(Step::Need(start, end)) => LoomModelStep {
+            answer: LoomBridgeAnswer {
+                id,
+                length: 0,
+                state: DONE,
+                reason: 0,
+            },
+            start,
+            end,
+        },
+        Ok(Step::Done(table, blocks)) => {
+            free(id);
+            stopped(kept_blocks(table, blocks.into_iter()))
+        }
+        Err(error) => {
+            free(id);
+            stopped(kept_blocks(
+                vec![u32::from(refusal(error))],
+                std::iter::empty(),
+            ))
+        }
+    }
+}
+
+pub(crate) struct Lent {
+    pub(crate) bytes: usize,
+    rules: Vec<Rule>,
+}
+
+impl Lent {
+    pub(crate) fn holds(&self, values: Option<&[u8]>) -> bool {
+        values.is_some_and(|values| self.rules.iter().all(|rule| rule.holds(values)))
+    }
+}
+
+fn agrees(block: &Block, count: usize, length: usize) -> bool {
+    let Block::Lent { size, count: lent, .. } = block else {
+        return false;
+    };
+    *lent == count && lent.checked_mul(*size) == Some(length)
+}
+
+pub(crate) fn lent(id: u64, index: usize, count: usize, length: usize) -> Option<Lent> {
+    let blocks = find::<Blocks>(id)?;
+    let mut blocks = blocks.lock().unwrap_or_else(PoisonError::into_inner);
+    let slot = blocks.get_mut(index)?;
+    let Some(Block::Lent { rules, .. }) = slot.take_if(|block| agrees(block, count, length)) else {
+        return None;
+    };
+    Some(Lent { bytes: length, rules })
 }
 
 fn handed<T: Copy>(
@@ -275,14 +389,6 @@ pub(crate) fn range(id: u64, offset: usize, output: Option<&mut [u8]>) -> bool {
     true
 }
 
-pub(crate) fn picture(id: u64, index: usize) -> LoomBridgeAnswer {
-    bytes(|| {
-        let pictures = find::<Pictures>(id)?;
-        let mut pictures = pictures.lock().unwrap_or_else(PoisonError::into_inner);
-        pictures.get_mut(index)?.take()
-    })
-}
-
 pub(crate) fn read(
     model: Option<&[u8]>,
     numbers: Option<&[u64]>,
@@ -294,6 +400,142 @@ pub(crate) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn limit_numbers() -> Vec<u64> {
+        let mut numbers = vec![1 << 20; LIMIT_NUMBERS];
+        numbers[15] = u64::from(3600f32.to_bits());
+        numbers
+    }
+
+    fn triangle() -> Vec<u8> {
+        let one = 1.0f32.to_bits();
+        let words = [
+            0x334d4754,
+            1,
+            0,
+            0,
+            1,
+            3,
+            1,
+            0,
+            u32::MAX,
+            0,
+            0,
+            0,
+            one,
+            0,
+            0,
+            0,
+            one,
+            0,
+            0,
+            1,
+            2,
+        ];
+        words.into_iter().flat_map(u32::to_le_bytes).collect()
+    }
+
+    fn walked(bytes: &[u8], numbers: &[u64]) -> LoomBridgeAnswer {
+        let mut step = walk(0, Some(&[]), 0, bytes.len(), Some(numbers));
+        while step.end > step.start {
+            let window = &bytes[step.start as usize..step.end as usize];
+            step = walk(step.answer.id, Some(window), 0, bytes.len(), Some(numbers));
+        }
+        step.answer
+    }
+
+    fn refused(payload: &[u8], numbers: &[u64]) -> u32 {
+        let answer = walked(payload, numbers);
+        let mut word = [0u32];
+        assert_eq!(answer.length, 1);
+        assert!(indices(answer.id, 0, Some(&mut word)));
+        word[0]
+    }
+
+    #[test]
+    fn a_walk_names_each_refusal_of_a_payload() {
+        let bytes = triangle();
+        let numbers = limit_numbers();
+        for length in 0..bytes.len() {
+            assert_eq!(refused(&bytes[..length], &numbers), 1, "{length}");
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert_eq!(refused(&longer, &numbers), 1);
+        let mut small = numbers.clone();
+        small[4] = 2;
+        assert_eq!(refused(&bytes, &small), 2);
+        small = numbers.clone();
+        small[8] = bytes.len() as u64 - 1;
+        assert_eq!(refused(&bytes, &small), 2);
+        let mut empty = bytes[..20].to_vec();
+        empty[16] = 0;
+        assert_eq!(refused(&empty, &numbers), 3);
+        assert_eq!(walked(&bytes, &numbers[..15]).id, 0);
+        let mut bad = numbers.clone();
+        bad[15] = u64::MAX;
+        assert_eq!(walked(&bytes, &bad).id, 0);
+        assert_eq!(walk(0, None, 0, bytes.len(), Some(&numbers)).answer.id, 0);
+        assert_eq!(walk(0, Some(&[]), 0, bytes.len(), None).answer.id, 0);
+        assert_eq!(walk(0, Some(&[]), u64::MAX, bytes.len(), Some(&numbers)).answer.id, 0);
+    }
+
+    #[test]
+    fn a_walked_model_hands_a_table_and_lends_its_arrays_once_for_their_rules() {
+        let bytes = triangle();
+        let numbers = limit_numbers();
+        let answer = walked(&bytes, &numbers);
+        let mut table = vec![0u32; answer.length];
+        assert!(indices(answer.id, 0, Some(&mut table)));
+        assert_eq!(
+            table,
+            [
+                0, 0, 1, 0, 0, 0, u32::MAX, 0, 9, 36, 0, 72, 0, 0, 0, 0, 0, 0, 0, 0, 3, 72, 0, 84,
+                0
+            ]
+        );
+        assert!(lent(answer.id, 1, 8, 32).is_none());
+        let positions = lent(answer.id, 1, 9, 36).unwrap();
+        assert_eq!(positions.bytes, 36);
+        assert!(positions.holds(Some(&bytes[36..72])));
+        assert!(!positions.holds(None));
+        let mut damaged = bytes[36..72].to_vec();
+        damaged[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(!positions.holds(Some(&damaged)));
+        assert!(lent(answer.id, 1, 9, 36).is_none());
+        let corners = lent(answer.id, 2, 3, 12).unwrap();
+        assert_eq!(corners.bytes, 12);
+        assert!(corners.holds(Some(&bytes[72..84])));
+        let mut outside = bytes[72..84].to_vec();
+        outside[0] = 3;
+        assert!(!corners.holds(Some(&outside)));
+        assert!(lent(answer.id, 3, 3, 12).is_none());
+        assert!(lent(answer.id, 0, answer.length, answer.length * 4).is_none());
+    }
+
+    #[test]
+    fn a_lent_array_shorter_than_its_count_is_refused_and_stays_for_the_right_length() {
+        let bytes = triangle();
+        let answer = walked(&bytes, &limit_numbers());
+        assert!(lent(answer.id, 1, 9, 35).is_none());
+        assert!(lent(answer.id, 1, 9, 32).is_none());
+        assert!(lent(answer.id, 1, 9, 0).is_none());
+        assert!(lent(answer.id, 1, 9, 37).is_none());
+        assert!(lent(answer.id, 1, usize::MAX, 36).is_none());
+        assert!(lent(answer.id, 1, 9, 36).is_some());
+    }
+
+    #[test]
+    fn a_lent_array_of_another_element_type_is_refused() {
+        let bytes = triangle();
+        let answer = walked(&bytes, &limit_numbers());
+        assert!(lent(answer.id, 1, 9, 9 * size_of::<u16>()).is_none());
+        assert!(lent(answer.id, 1, 9, 9 * size_of::<u8>()).is_none());
+        assert!(lent(answer.id, 1, 9, 9 * size_of::<f64>()).is_none());
+        assert!(lent(answer.id, 2, 3, 3 * size_of::<u16>()).is_none());
+        assert!(lent(answer.id, 1, 9, 9 * size_of::<f32>()).is_some());
+        assert!(lent(answer.id, 2, 3, 3 * size_of::<u32>()).is_some());
+    }
 
     fn numbers(resolver: bool) -> Vec<u64> {
         let mut numbers = vec![1 << 20; NUMBERS];

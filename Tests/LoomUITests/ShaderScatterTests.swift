@@ -29,15 +29,6 @@ final class ShaderScatterTests: XCTestCase {
     private func alpha(_ pixels: [UInt8], width: Int, _ x: Int, _ y: Int) -> UInt8 { pixels[(y * width + x) * 4 + 3] }
 
     func testTheGridKeepsTheBlockUntilTheLimitAndThenGrowsIt() {
-        XCTAssertEqual(LoomScatterGrid(width: 1400, height: 900, block: 2, limit: 480_000), LoomScatterGrid(width: 1400, height: 900, block: 2, limit: 1_000_000))
-        let grid = LoomScatterGrid(width: 1400, height: 900, block: 2, limit: 480_000)
-        XCTAssertEqual(grid?.columns, 700)
-        XCTAssertEqual(grid?.rows, 450)
-        let big = LoomScatterGrid(width: 2560, height: 1440, block: 2, limit: 480_000)
-        XCTAssertEqual(big?.block, 3)
-        XCTAssertLessThanOrEqual(big?.count ?? .max, 480_000)
-        XCTAssertNil(LoomScatterGrid(width: 0, height: 10, block: 2, limit: 10))
-        XCTAssertEqual(LoomScatterGrid(width: 10, height: 10, block: .nan, limit: 100)?.block, 2)
         XCTAssertTrue(LoomShaderCode.curated.contains("scatter"))
         XCTAssertNoThrow(try LoomCompiler.compile(#"Rect().fill("red").layerEffect("scatter", [2], [0.4, 0.1, 0.1], [-1, 0], [60, 0.4], [0, -40, 0.8, 4], [0.3, 0.6], animated: true)"#, trust: .user))
     }

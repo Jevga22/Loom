@@ -180,92 +180,6 @@ final class LazyGridLayoutTests: XCTestCase {
         }
     }
 
-    func testMixedSectionAndStickyRowsKeepBothHeaderKinds() throws {
-        let (rt, engine) = try runtime("""
-        state items = []
-        ScrollView {
-            LazyGrid(columns: 2) {
-                for item in items key item.id {
-                    Rect().frame(height: 24).sticky(item.head).section(item.id == 1)
-                }
-            }
-        }
-        """, items: [cell(0, head: true), cell(1), cell(2)])
-        let rows = try forEach(rt)
-        XCTAssertEqual(try rt.headers(rows).sticky, [0])
-        XCTAssertEqual(rows.sectionRows, [0, 1])
-        XCTAssertTrue(rt.applyListOps("items", [.patch(key: 2, fields: ["head": true])]))
-        realiseAll(rt, engine)
-        XCTAssertEqual(try rt.headers(rows).sticky, [0, 2])
-        XCTAssertEqual(rows.sectionRows, [0, 1, 2])
-    }
-
-    func testSectionBehindRowBindingsSpansGridAndTracksEdits() throws {
-        let source = """
-        state items = []
-        state enabled = true
-        ScrollView {
-            LazyGrid(columns: 4, spacing: 8, rowSpacing: 12) {
-                for item in items key item.id {
-                    let isHeader = enabled && item.head
-                    let height = isHeader ? 24 : item.h
-                    Rect().frame(height: height).section(isHeader)
-                }
-            }
-        }
-        """
-        let items = [cell(0), cell(1, head: true), cell(2), cell(3)]
-        let (rt, engine) = try runtime(source, items: items)
-        let rows = try forEach(rt)
-        XCTAssertEqual(rows.sectionRows, [1])
-        XCTAssertEqual(rows.gridCellRect(1), CGRect(x: 0, y: 62, width: 320, height: 24))
-        XCTAssertEqual(rows.rowOffsets, [0, 62, 98, 98])
-        rt.set("enabled", false)
-        realiseAll(rt, engine)
-        XCTAssertEqual(rows.sectionRows, [])
-        XCTAssertEqual(rows.rowOffsets, [0, 0, 0, 0])
-        rt.set("enabled", true)
-        realiseAll(rt, engine)
-        XCTAssertEqual(rows.sectionRows, [1])
-        rt.applyListOps("items", [.patch(key: 2, fields: ["head": true])])
-        realiseAll(rt, engine)
-        XCTAssertEqual(rows.sectionRows, [1, 2])
-        XCTAssertEqual(rows.rowOffsets, [0, 62, 98, 134])
-    }
-
-    func testStickyBindingFollowsIndexThroughConditionalAndInsert() throws {
-        let source = """
-        state items = []
-        state show = true
-        ScrollView {
-            List {
-                for item, i in items key item.id {
-                    let even = i % 2 == 0
-                    let visible = even && show
-                    if visible {
-                        let mode = item.head ? "fixed" : true
-                        Rect().frame(height: 24).sticky(mode)
-                    } else {
-                        Rect().frame(height: 40)
-                    }
-                }
-            }
-        }
-        """
-        let (rt, engine) = try runtime(source, items: [cell(0, head: true), cell(1), cell(2), cell(3)])
-        let rows = try forEach(rt)
-        XCTAssertEqual(try rt.headers(rows).sticky, [0, 2])
-        XCTAssertTrue(try rt.headers(rows).fixed)
-        XCTAssertEqual(try header(rt, rows, at: 70).row, 2)
-        XCTAssertTrue(rt.applyListOps("items", [.insert(at: 0, record: cell(4))]))
-        realiseAll(rt, engine)
-        XCTAssertEqual(try rt.headers(rows).sticky, [0, 2, 4])
-        XCTAssertFalse(try rt.headers(rows).fixed)
-        rt.set("show", false)
-        realiseAll(rt, engine)
-        XCTAssertEqual(try rt.headers(rows).sticky, [])
-    }
-
     func testSingleIndexHeadersOnlyEvaluateTheCandidateRow() throws {
         for condition in ["i == 2", "2 == i"] {
             let document = try LoomCompiler.compile("""
@@ -293,24 +207,6 @@ final class LazyGridLayoutTests: XCTestCase {
             XCTAssertNil(try rt.headers(rows).sticky)
             XCTAssertEqual(rows.sectionRows, [2])
         }
-    }
-
-    func testIndexHeaderDoesNotHideOtherSections() throws {
-        let document = try LoomCompiler.compile("""
-        state items = range(5)
-        ScrollView {
-            List {
-                for item, i in items key item {
-                    if i == 1 { Text("Header").sticky() } else { Text("Other").section(i == 3) }
-                    Text("Row").section(i == 1)
-                }
-            }
-        }
-        """)
-        let rt = LoomRustSession(document: document, trust: .app)
-        let rows = try forEach(rt)
-        XCTAssertEqual(try rt.headers(rows).sticky, [1])
-        XCTAssertEqual(rows.sectionRows, [1, 3])
     }
 
     func testPrefixedRowKeysReadTheItemFieldWithoutEvaluatingEveryRow() throws {
@@ -397,42 +293,6 @@ final class LazyGridLayoutTests: XCTestCase {
         }
     }
 
-    func testGridReflowsWhenAnInsertionMakesThePreviousCellASection() throws {
-        let doc = try LoomCompiler.compile("""
-        state items = []
-        ScrollView {
-            LazyGrid(columns: 3, spacing: 8, rowSpacing: 8, cellHeight: 40) {
-                for item, i in items key item.id {
-                    Rect().frame(height: 40).section(items[i + 1].head)
-                }
-            }
-        }
-        """)
-        for useOps in [true, false] {
-            var items = (0..<12).map { cell($0) }
-            let rt = LoomRustSession(document: doc, initialState: ["items": .list(items)], trust: .app)
-            let engine = LoomHostLayout(measurer: FixedMeasurer())
-            realiseAll(rt, engine)
-            let rows = try forEach(rt)
-            XCTAssertEqual(rows.rowOffsets[4], 48)
-            items.insert(cell(12, head: true), at: 5)
-            if useOps {
-                XCTAssertTrue(rt.applyListOps("items", [.insert(at: 5, record: items[5])]))
-            } else {
-                rt.set("items", .list(items))
-            }
-            _ = rt.flush()
-            engine.placePage(rt, in: CGSize(width: 320, height: 480), realizedRowsOnly: true)
-            XCTAssertEqual(rows.sectionRows, [4])
-            XCTAssertEqual(rows.rowOffsets[4], 96)
-            XCTAssertEqual(rows.rowOffsets[5], 144)
-            XCTAssertEqual(rows.totalHeight, 280)
-            let header = try XCTUnwrap(rows.lazyRows?[4]?.layoutChildren.first)
-            XCTAssertEqual(header.frame.minY, 96)
-            XCTAssertEqual(header.frame.width, 320)
-        }
-    }
-
     func testHeaderScanSkipsUnrelatedBindingsUntilRowIsRealized() throws {
         let libraries = LoomLibraries([LoomLibrary(name: "probe", summary: "Row content", functions: [
             LoomFunction("title", ["index"], kind: .pure, access: .public, summary: "Row title")
@@ -462,43 +322,6 @@ final class LazyGridLayoutTests: XCTestCase {
         XCTAssertEqual(reads, 0)
         rt.realize(rows, row: 5)
         XCTAssertEqual(reads, 1)
-    }
-
-    func testGeometryForFixedAndAdaptiveColumns() throws {
-        let (rt, _) = try runtime(source, items: (0..<5).map { cell($0) })
-        let g = try XCTUnwrap(try forEach(rt).gridGeometry)
-        XCTAssertEqual(g.columns, 4)
-        XCTAssertEqual(g.cellWidth, 74)
-        XCTAssertEqual(g.x(column: 3), 246)
-        let (rt2, _) = try runtime(source.replacingOccurrences(of: "columns: 4", with: "minCellWidth: 100"), items: (0..<5).map { cell($0) })
-        XCTAssertEqual(try forEach(rt2).gridGeometry?.columns, 3)
-        let (rt3, _) = try runtime(source.replacingOccurrences(of: "columns: 4", with: "minCellWidth: 400"), items: (0..<5).map { cell($0) })
-        XCTAssertEqual(try forEach(rt3).gridGeometry?.columns, 1)
-    }
-
-    func testAdaptiveColumnsStayBoundedForTinyOrCancelledCellPitch() throws {
-        let adaptive = """
-        state items = []
-        state minimum = 100
-        state gap = 0
-        ScrollView {
-            LazyGrid(minCellWidth: minimum, spacing: gap, rowSpacing: 8) {
-                for item in items key item.id { Rect().frame(height: 20) }
-            }
-        }
-        """
-        let (rt, engine) = try runtime(adaptive, items: (0..<65).map { cell($0) })
-        let list = try forEach(rt)
-        XCTAssertEqual(list.gridGeometry?.columns, 3)
-        rt.set("minimum", .double(1e-30))
-        realiseAll(rt, engine)
-        XCTAssertEqual(list.gridGeometry?.columns, 64)
-        XCTAssertEqual(list.gridCellRect(64), CGRect(x: 0, y: 28, width: 5, height: 20))
-        rt.set("minimum", .int(20))
-        rt.set("gap", .int(-20))
-        realiseAll(rt, engine)
-        XCTAssertEqual(list.gridGeometry?.columns, 1)
-        XCTAssertEqual(list.gridCellRect(1), CGRect(x: 0, y: 28, width: 320, height: 20))
     }
 
     func testGridHitAboveFirstRowPreservesTheTargetColumn() throws {
@@ -532,30 +355,6 @@ final class LazyGridLayoutTests: XCTestCase {
         XCTAssertEqual(fe.gridCellRect(5), CGRect(x: 82, y: 82, width: 74, height: 50))
     }
 
-    func testShorterCellEditsKeepOffsetsUntilTheRowHeightChanges() throws {
-        var items = [cell(0, head: true), cell(1, h: 80), cell(2), cell(3, head: true), cell(4, h: 120), cell(5)]
-        let (rt, engine) = try runtime(source, items: items)
-        let rows = try forEach(rt)
-        func edit(_ index: Int, _ height: Double, reflows: Bool) throws {
-            let walks = engine.listWalks
-            items[index] = cell(index, h: height)
-            XCTAssertTrue(rt.applyListOps("items", [.patch(key: .int(index), fields: ["h": .double(height)])]))
-            _ = rt.flush()
-            engine.placePage(rt, in: CGSize(width: 320, height: 480), realizedRowsOnly: true)
-            XCTAssertEqual(engine.listWalks > walks, reflows)
-            let (fresh, _) = try runtime(source, items: items)
-            let expected = try forEach(fresh)
-            XCTAssertEqual(rows.rowOffsets, expected.rowOffsets)
-            XCTAssertEqual(rows.totalHeight, expected.totalHeight)
-            XCTAssertEqual(rows.children.flatMap(\.layoutChildren).map(\.frame), expected.children.flatMap(\.layoutChildren).map(\.frame))
-        }
-        try edit(2, 80, reflows: false)
-        try edit(1, 40, reflows: false)
-        try edit(2, 70, reflows: true)
-        try edit(5, 90, reflows: false)
-        try edit(5, 130, reflows: true)
-    }
-
     func testUnmeasuredStickyHeadersUseTheGridHeaderHeight() throws {
         let sticky = source.replacingOccurrences(of: ".section()", with: ".section().sticky()")
         let rt = LoomRustSession(document: try LoomCompiler.compile(sticky))
@@ -585,22 +384,6 @@ final class LazyGridLayoutTests: XCTestCase {
         XCTAssertEqual(fe.gridIndex(at: CGPoint(x: 200, y: 100)), 3)
     }
 
-    func testIncrementalEditReflowsFollowingCellsIntoNewColumns() throws {
-        let src = source
-        let (rt, engine) = try runtime(src, items: (0..<10).map { cell($0) })
-        let fe = try forEach(rt)
-        XCTAssertEqual(fe.rowOffsets[8], 124)
-        rt.set("items", .list((1..<10).map { cell($0) }))
-        _ = rt.flush()
-        realiseAll(rt, engine)
-        XCTAssertEqual(fe.rowOffsets, [0, 0, 0, 0, 62, 62, 62, 62, 124])
-        XCTAssertEqual(fe.totalHeight, 174)
-        rt.set("items", .list([cell(100)] + (1..<10).map { cell($0) }))
-        _ = rt.flush()
-        realiseAll(rt, engine)
-        XCTAssertEqual(fe.rowOffsets, [0, 0, 0, 0, 62, 62, 62, 62, 124, 124])
-    }
-
     func testAChangedCellMovesTheSettledRowsBelowItAndLeavesTheOthers() throws {
         var items = (0..<20).map { cell($0) }
         let (rt, engine) = try runtime(source, items: items)
@@ -618,77 +401,6 @@ final class LazyGridLayoutTests: XCTestCase {
         XCTAssertFalse(fe.children.contains { $0.subtreeNeedsLayout })
         engine.placePage(rt, in: CGSize(width: 320, height: 480), realizedRowsOnly: true)
         XCTAssertEqual(frames(), after)
-    }
-
-    func testPartialReflowsKeepShortRowsAndConsecutiveHeadersAligned() throws {
-        let items = [
-            cell(0, h: 10), cell(1, h: 22.5), cell(2, head: true), cell(3, head: true),
-            cell(4), cell(5, h: 70), cell(6), cell(7), cell(8, h: 12), cell(9, head: true)
-        ]
-        let (rt, engine) = try runtime(source, items: items)
-        let rows = try forEach(rt)
-        XCTAssertNotNil(rows.gridGeometry)
-        for i in items.indices {
-            guard case let .record(cell) = items[i], let h = cell["h"] else { return XCTFail() }
-            XCTAssertTrue(rt.applyListOps("items", [.patch(key: .int(i), fields: ["h": .int(130)], at: i)]))
-            engine.placePage(rt, in: CGSize(width: 320, height: 480), realizedRowsOnly: true)
-            XCTAssertTrue(rt.applyListOps("items", [.patch(key: .int(i), fields: ["h": h], at: i)]))
-            engine.placePage(rt, in: CGSize(width: 320, height: 480), realizedRowsOnly: true)
-            XCTAssertEqual(rows.rowOffsets, [0, 0, 34.5, 70.5, 106.5, 106.5, 106.5, 106.5, 188.5, 212.5])
-            XCTAssertEqual(rows.totalHeight, 236.5)
-        }
-    }
-
-    func testCellsWithoutAHeightFillTheCellHeight() throws {
-        let cells = [
-            "VStack(spacing: 2) { Text(\"Title\"); Text(\"Price\") }.padding(4).background(.card).id(\"card\")",
-            "Text(\"Own\").frame(height: 24).id(\"own\")",
-            "Rect().frame(maxHeight: 30).id(\"limited\")",
-            "Text(\"Half\").frame(height: \"50%\").id(\"half\")"
-        ]
-        let loop = """
-        for i in items key i {
-            if i == 0 { \(cells[0]) } else if i == 1 { \(cells[1]) } else if i == 2 { \(cells[2]) } else { \(cells[3]) }
-        }
-        """
-        for (lazy, body) in [(true, loop), (false, cells.joined(separator: "\n"))] {
-            let rt = try loomRuntime("""
-            state items = range(4)
-            ScrollView { LazyGrid(columns: 2, spacing: 4, cellHeight: 60) { \(body) } }
-            """)
-            XCTAssertEqual(rt.lazyForEaches.isEmpty, !lazy)
-            realiseAll(rt, LoomHostLayout(measurer: FixedMeasurer()))
-            let frames = try ["card", "own", "limited", "half"].map { try XCTUnwrap(rt.root.layoutDescendant(id: $0)).frame }
-            XCTAssertEqual(frames, [
-                CGRect(x: 0, y: 0, width: 158, height: 60),
-                CGRect(x: 162, y: 0, width: 158, height: 24),
-                CGRect(x: 0, y: 64, width: 158, height: 30),
-                CGRect(x: 162, y: 64, width: 158, height: 30)
-            ])
-        }
-    }
-
-    func testCellsWithAPercentageKeepTheirShareOfTheColumn() throws {
-        let cells = [
-            "Rect().frame(width: \"50%\", height: 20).id(\"half\")",
-            "Rect().frame(width: \"100%\", height: 20).id(\"whole\")",
-            "Rect().frame(height: 20).id(\"free\")"
-        ]
-        let loop = "for i in items key i { if i == 0 { \(cells[0]) } else if i == 1 { \(cells[1]) } else { \(cells[2]) } }"
-        for (lazy, body) in [(true, loop), (false, cells.joined(separator: "\n"))] {
-            let rt = try loomRuntime("""
-            state items = range(3)
-            ScrollView { LazyGrid(columns: 3, spacing: 10) { \(body) } }
-            """)
-            XCTAssertEqual(rt.lazyForEaches.isEmpty, !lazy)
-            realiseAll(rt, LoomHostLayout(measurer: FixedMeasurer()))
-            let frames = try ["half", "whole", "free"].map { try XCTUnwrap(rt.root.layoutDescendant(id: $0)).frame }
-            XCTAssertEqual(frames, [
-                CGRect(x: 0, y: 0, width: 50, height: 20),
-                CGRect(x: 110, y: 0, width: 100, height: 20),
-                CGRect(x: 220, y: 0, width: 100, height: 20)
-            ])
-        }
     }
 
     func testUniformGridUsesItsCellHeightBeforeRealizationAndReflowsTheFirstHeader() throws {
@@ -730,18 +442,6 @@ final class LazyGridLayoutTests: XCTestCase {
         XCTAssertEqual(rows.gridIndex(at: point), 1)
     }
 
-    func testUniformSectionsWithPartialRowsOnColumnChange() throws {
-        let grid = "state cols = 3\n" + source.replacingOccurrences(of: "columns: 4", with: "columns: cols, cellHeight: 50")
-        let (rt, engine) = try runtime(grid, items: (0..<10).map { cell($0, head: [4, 5, 9].contains($0)) })
-        let rows = try forEach(rt)
-        XCTAssertEqual(rows.rowOffsets, [0, 0, 0, 62, 124, 160, 196, 196, 196, 258])
-        rt.set("cols", .int(2))
-        _ = rt.flush()
-        engine.placePage(rt, in: CGSize(width: 320, height: 480), realizedRowsOnly: true)
-        XCTAssertEqual(rows.rowOffsets, [0, 0, 62, 62, 124, 160, 196, 196, 258, 320])
-        XCTAssertEqual(rows.totalHeight, 344)
-    }
-
     func testUniformGridResizesEvictedCellsWithoutMovingTheSectionWhenTheyReturn() throws {
         let (rt, engine) = try runtime("""
         state items = []
@@ -772,20 +472,6 @@ final class LazyGridLayoutTests: XCTestCase {
         realiseAll(rt, engine)
         XCTAssertEqual(rows.rowOffsets, offsets)
         XCTAssertEqual(header.frame.minY, 68)
-    }
-
-    func testUniformCellHeightIsArithmetic() throws {
-        let (rt, _) = try runtime("""
-        state items = []
-        ScrollView {
-            LazyGrid(columns: 3, spacing: 4, cellHeight: 40) {
-                for item in items key item.id { Rect().frame(height: 999) }
-            }
-        }
-        """, items: (0..<3001).map { cell($0) })
-        let fe = try forEach(rt)
-        XCTAssertEqual(fe.rowOffsets, (0..<3001).map { CGFloat($0 / 3) * 44 })
-        XCTAssertEqual(fe.totalHeight, 1001 * 44 - 4)
     }
 
     func testGridLookupBoundariesAndAxisUnchangedResize() throws {
@@ -1115,142 +801,6 @@ final class LazyGridLayoutTests: XCTestCase {
         _ = rt.flush()
         engine.placePage(rt, in: size, realizedRowsOnly: true)
         XCTAssertEqual(scroll.scrollOffset.y, 0)
-    }
-
-    func testSectionedGridFlingSkipsFillGridWalksAfterFirstHeader() throws {
-        let itemsPerSection = 50
-        var items: [Value] = []
-        for i in 0..<1_000 {
-            items.append(cell(i, h: 120, head: i % itemsPerSection == 0))
-        }
-        let rt = LoomRustSession(document: try LoomCompiler.compile(source))
-        rt.set("items", .list(items))
-        _ = rt.flush()
-        let grid = try forEach(rt)
-        let engine = LoomHostLayout(measurer: FixedMeasurer())
-        let size = CGSize(width: 320, height: 480)
-
-        for i in 0..<12 { rt.realize(grid, row: i) }
-        _ = rt.flush()
-        engine.placePage(rt, in: size, realizedRowsOnly: true)
-        let walksAfterFirstSection = engine.listWalks
-
-        for section in 1...10 {
-            let sectionHeaderIndex = section * itemsPerSection
-            for i in sectionHeaderIndex..<(sectionHeaderIndex + 8) { rt.realize(grid, row: i) }
-            _ = rt.flush()
-            engine.placePage(rt, in: size, realizedRowsOnly: true)
-        }
-        XCTAssertEqual(engine.listWalks, walksAfterFirstSection)
-        XCTAssertEqual(grid.gridCellRect(50)?.height, 24)
-        XCTAssertEqual(grid.gridCellRect(500)?.height, 24)
-        XCTAssertEqual(grid.gridCellRect(501)?.height, 120)
-    }
-
-    func testAspectGridColumnChangeResetsStaleUnrealizedRowHeightsAndEstimate() throws {
-        let gridSource = """
-        state items = []
-        state columns = 6
-        ScrollView {
-            LazyGrid(columns: columns, spacing: 2) {
-                for item in items key item.id {
-                    if item.head {
-                        Rect().frame(height: 24).section()
-                    } else {
-                        Rect().frame(width: "100%").aspect(1)
-                    }
-                }
-            }
-        }
-        """
-        let doc = try LoomCompiler.compile(gridSource)
-        let items = (0..<300).map { cell($0, head: $0 % 40 == 0) }
-        let rt = LoomRustSession(document: doc, initialState: ["items": .list(items)])
-        let engine = LoomHostLayout(measurer: FixedMeasurer())
-        let rows = try forEach(rt)
-        let size = CGSize(width: 320, height: 480)
-
-        for i in 0..<60 { _ = rt.realize(rows, row: i) }
-        _ = rt.flush()
-        engine.placePage(rt, in: size, realizedRowsOnly: true)
-        let sixColHeight = rows.estimatedRowHeight
-        XCTAssertGreaterThan(sixColHeight, 45)
-
-        for i in 0..<30 { rt.unrealize(rows, row: i) }
-        rt.set("columns", .int(14))
-        for i in 30..<90 where !rows.isLazyRowRealized(i) { _ = rt.realize(rows, row: i) }
-        _ = rt.flush()
-        engine.placePage(rt, in: size, realizedRowsOnly: true)
-        let fourteenColHeight = rows.estimatedRowHeight
-        XCTAssertLessThan(fourteenColHeight, 25)
-        for i in 1..<30 where i % 40 != 0 {
-            XCTAssertEqual(rows.rowHeights[i], 0, "unrealized cell \(i) cleared stale height")
-        }
-
-        let fresh14 = LoomRustSession(document: doc, initialState: ["items": .list(items), "columns": .int(14)])
-        let fresh14Rows = try forEach(fresh14)
-        for i in 30..<90 { _ = fresh14.realize(fresh14Rows, row: i) }
-        _ = fresh14.flush()
-        LoomHostLayout(measurer: FixedMeasurer()).placePage(fresh14, in: size, realizedRowsOnly: true)
-        XCTAssertEqual(rows.rowOffsets, fresh14Rows.rowOffsets)
-        XCTAssertEqual(rows.totalHeight, fresh14Rows.totalHeight)
-
-        for i in 60..<90 { rt.unrealize(rows, row: i) }
-        rt.set("columns", .int(6))
-        _ = rt.flush()
-        engine.placePage(rt, in: size, realizedRowsOnly: true)
-        XCTAssertEqual(rows.estimatedRowHeight, sixColHeight)
-        for i in 60..<90 where i % 40 != 0 {
-            XCTAssertEqual(rows.rowHeights[i], 0)
-        }
-    }
-
-    func testIdealBoxMeasureCacheReusesMarginBadgeAcrossSizeChanges() throws {
-        let badgeSource = """
-        state w = 200
-        state h = 200
-        ZStack(align: .bottomTrailing) {
-            Rect().fill("#3366cc").frame(width: "100%").aspect(1)
-            Rect().fill("#222222").frame(width: "50%", height: "50%")
-            Rect().fill("#444444").fillWidth().fillHeight()
-            HStack(spacing: 3) {
-                Rect().fill("#ffffff").frame(width: 8, height: 8)
-                Text("0:44").font(size: 11)
-            }.padding(h: 4, v: 2).margin(5).id("badge")
-        }.frame(width: w, height: h)
-        """
-        let doc = try LoomCompiler.compile(badgeSource)
-        let rt = LoomRustSession(document: doc)
-        let engine = LoomHostLayout(measurer: FixedMeasurer())
-        let rootSize = CGSize(width: 300, height: 300)
-        engine.placePage(rt, in: rootSize, realizedRowsOnly: true)
-        let badge = try XCTUnwrap(rt.root.layoutDescendant(id: "badge"))
-        let badgeBefore = badge.frame.size
-
-        func collectFrames(_ e: Element, _ out: inout [CGRect]) {
-            out.append(e.frame)
-            for c in e.children { collectFrames(c, &out) }
-        }
-
-        let dims: [(CGFloat, CGFloat)] = [(160, 160), (120, 90), (220, 140), (95, 180), (40, 20), (180, 180)]
-        for (idx, (w, h)) in dims.enumerated() {
-            rt.set("w", .double(Double(w)))
-            rt.set("h", .double(Double(h)))
-            _ = rt.flush()
-            let measuresBefore = engine.measureCount
-            engine.placePage(rt, in: rootSize, realizedRowsOnly: true)
-            if idx < 4 {
-                XCTAssertEqual(badge.frame.size, badgeBefore)
-                XCTAssertLessThanOrEqual(engine.measureCount - measuresBefore, 6)
-            }
-            var live: [CGRect] = []
-            collectFrames(rt.root, &live)
-            let fresh = LoomRustSession(document: doc, initialState: ["w": .double(Double(w)), "h": .double(Double(h))])
-            LoomHostLayout(measurer: FixedMeasurer()).placePage(fresh, in: rootSize, realizedRowsOnly: true)
-            var cold: [CGRect] = []
-            collectFrames(fresh.root, &cold)
-            XCTAssertEqual(live, cold, "step \(idx) (\(w)x\(h))")
-        }
     }
 
     func testParkedLazyRowsSurviveNonStructuralStateChangeAndDiscardOnStructuralChange() throws {

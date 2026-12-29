@@ -2,6 +2,10 @@ use loom_code_editor::{
     Access, CompletionItem, CompletionList, DocEntry, EditorEntryRow, EditorPopupLayout, ItemKind, NsRange, ParameterDoc, Point, Rect, Size,
     Title, popup_summary,
 };
+use loom_compiler::{
+    Trust,
+    language::entries::{Entry, Parameter},
+};
 
 fn size(width: f64, height: f64) -> Size {
     Size { width, height }
@@ -55,7 +59,8 @@ fn panels_use_the_parent_margins_when_there_is_no_screen() {
 #[test]
 fn completion_size_includes_details_even_for_a_later_row_and_shows_at_most_seven_rows() {
     let plain = item("title", ItemKind::Field, None);
-    let view = item("Text", ItemKind::View, Some(doc("Text", "view")));
+    let documentation = DocEntry { summary: "Render text".into(), ..doc("Text", "view") };
+    let view = item("Text", ItemKind::View, Some(documentation.clone()));
     let none = CompletionList::new(vec![], NsRange::default(), "");
     assert_eq!(none.row(-1, 1), None);
     assert_eq!(CompletionList::new(vec![plain.clone()], NsRange::default(), "").size(), size(450.0, 48.0));
@@ -63,7 +68,7 @@ fn completion_size_includes_details_even_for_a_later_row_and_shows_at_most_seven
     assert_eq!(items.size(), size(811.0, 210.0));
     assert_eq!(items.item(-1), None);
     assert_eq!(items.item(2), None);
-    assert_eq!(items.item(1).and_then(|item| item.doc.as_ref()), view.doc.as_ref());
+    assert_eq!(items.item(1).and_then(|item| item.doc.as_ref()), Some(&documentation));
     assert_eq!(items.row(1, -10), Some(0));
     assert_eq!(items.row(0, 20), Some(1));
     assert_eq!(items.row(1, i64::MAX), Some(1));
@@ -81,7 +86,7 @@ fn completion_and_browser_keep_their_own_labels_and_share_permission_precedence(
     let library = DocEntry {
         name: "📐Size".into(),
         kind: "component".into(),
-        parameters: vec![parameter],
+        parameters: vec![parameter.clone()],
         return_type: Some("Rect".into()),
         access: Some(Access::App),
         permission: Some("draw".into()),
@@ -106,6 +111,21 @@ fn completion_and_browser_keep_their_own_labels_and_share_permission_precedence(
     assert_eq!(browser.badge, "component");
     assert_eq!(browser.summary, library.summary);
     assert_eq!(browser.trust_label().as_deref(), Some("draw"));
+    let documentation = Entry {
+        parameters: vec![Parameter {
+            name: parameter.name,
+            ty: parameter.type_name,
+            default: parameter.default_value,
+            is_optional: parameter.optional,
+            summary: parameter.summary,
+        }],
+        returns: library.return_type,
+        access: Some(Trust::App),
+        permission: library.permission,
+        ..Entry::new(&library.name, "component", "Geometry", "full", library.summary)
+    };
+    let markdown = documentation.markdown();
+    assert!(markdown.lines().any(|line| line == "*component · draw · app · Geometry*"), "{markdown}");
 }
 
 #[test]
@@ -128,13 +148,13 @@ fn compact_signatures_and_access_without_permission() {
         value.permission = Some(String::new());
         EditorEntryRow::for_item(&value, "different")
     };
-    let suffix = |kind| match row(kind, Access::Public).title {
-        Title::Completion { suffix, .. } => suffix,
-        Title::Name(_) => String::new(),
-    };
-    assert_eq!(suffix(ItemKind::Field), ": String");
-    assert_eq!(suffix(ItemKind::Function), "() -> String");
-    assert_eq!(suffix(ItemKind::Modifier), "");
+    let cases = [(ItemKind::Field, ": String"), (ItemKind::Function, "() -> String"), (ItemKind::Modifier, "")];
+    for (kind, suffix) in cases {
+        assert_eq!(
+            row(kind, Access::Public).title,
+            Title::Completion { matched: String::new(), remaining: "value".into(), suffix: suffix.into() }
+        );
+    }
     assert_eq!(row(ItemKind::Field, Access::Public).trust_label(), None);
     assert_eq!(row(ItemKind::Field, Access::User).trust_label().as_deref(), Some("user"));
 }

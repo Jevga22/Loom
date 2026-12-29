@@ -30,23 +30,6 @@ final class TextRollTests: XCTestCase {
         XCTAssertEqual(playback.phase(spec(["at": .double(11), "duration": .double(0)]), at: 11, media: 11, on: { $0 }), .text)
     }
 
-    func testTheStartIsReadOnTheClockOfTheView() {
-        var playback = TextRollPlayback()
-        XCTAssertEqual(playback.phase(spec(["at": .double(100)]), at: 1.5, media: 100.5, on: { $0 - 99 }), .rolling(0.25))
-        XCTAssertEqual(playback.phase(spec(["at": .double(50)]), at: 1.5, media: 100.5, on: { _ in 1.5 }), .text)
-    }
-
-    func testOnlySeparateDigitsRoll() {
-        func found(_ text: String, _ pictures: [Range<Int>] = []) -> [[Int]] {
-            TextRollModel.digits(in: text, outside: pictures).map { [$0.value, $0.byte, $0.unit] }
-        }
-        XCTAssertEqual(found("$1,2"), [[1, 1, 1], [2, 3, 3]])
-        XCTAssertEqual(found("👋 7"), [[7, 5, 3]])
-        XCTAssertEqual(found("1\u{fe0f}\u{20e3}3"), [[3, 7, 3]])
-        XCTAssertEqual(found("45", [0..<1]), [[5, 1, 1]])
-        XCTAssertEqual(found("٣ x"), [])
-    }
-
     func testPlanBuildsStillSlicesRespectsUnitExclusionsAndTriggerReplaysOnReset() throws {
         let plan = try XCTUnwrap(TextRollModel.plan(in: "$1\u{fe0f}\u{20e3}23!", outsideUnits: [0..<1], turns: 1))
         XCTAssertEqual(plan.digits.map { [$0.digit.value, $0.digit.unit, $0.steps] }, [[2, 4, 2], [3, 5, 13]])

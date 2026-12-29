@@ -1,8 +1,9 @@
-use super::*;
 #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 use super::apple_math::inverse;
+use super::*;
 use loom_raster_3d::ShadowProjection;
 
+#[inline(always)]
 pub fn look_at(eye: V, target: V, up: V) -> Matrix {
     let delta = sub(target, eye);
     let l = length(delta);
@@ -25,7 +26,19 @@ pub fn look_at(eye: V, target: V, up: V) -> Matrix {
         [-dot(s, eye), -dot(t, eye), dot(f, eye), 1.],
     ]
 }
-fn ortho(w: f32, h: f32, near: f32, far: f32) -> Matrix {
+#[inline(always)]
+pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Matrix {
+    let y = 1. / (fov_y * 0.5).tan();
+    let z = far / (near - far);
+    [
+        [y / aspect, 0., 0., 0.],
+        [0., y, 0., 0.],
+        [0., 0., z, -1.],
+        [0., 0., z * near, 0.],
+    ]
+}
+#[inline(always)]
+pub fn ortho(w: f32, h: f32, near: f32, far: f32) -> Matrix {
     let z = 1. / (near - far);
     [
         [1. / w, 0., 0., 0.],
@@ -34,12 +47,19 @@ fn ortho(w: f32, h: f32, near: f32, far: f32) -> Matrix {
         [0., 0., near * z, 1.],
     ]
 }
+#[inline(always)]
 pub fn planes(m: Matrix) -> [V4; 6] {
-    let [x, y, z, w] = std::array::from_fn::<_, 4, _>(|i| m.map(|v| v[i]));
-    [add(w, x), sub(w, x), add(w, y), sub(w, y), z, sub(w, z)].map(|p| {
+    let row = |i| [m[0][i], m[1][i], m[2][i], m[3][i]];
+    let (x, y, z, w) = (row(0), row(1), row(2), row(3));
+    let normalize = |p: V4| {
         let l = length(xyz(p));
-        if l > 0. { p.map(|x| x / l) } else { p }
-    })
+        if l > 0. { [p[0] / l, p[1] / l, p[2] / l, p[3] / l] } else { p }
+    };
+    [
+        normalize(add(w, x)), normalize(sub(w, x)),
+        normalize(add(w, y)), normalize(sub(w, y)),
+        normalize(z), normalize(sub(w, z)),
+    ]
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
@@ -63,6 +83,7 @@ impl Default for Camera {
     }
 }
 impl Camera {
+    #[inline(always)]
     pub fn lens(self, distance: f32, aspect: f32) -> Matrix {
         let mut m = if let Some(size) = self.ortho_size {
             let h = size.max(0.01) / 2.;
@@ -70,14 +91,7 @@ impl Camera {
         } else {
             let near = (distance * 0.02).max(0.05);
             let far = distance * 6. + 120.;
-            let y = 1. / (self.fov.clamp(1., 170.) * PI / 180. * 0.5).tan();
-            let z = far / (near - far);
-            [
-                [y / aspect, 0., 0., 0.],
-                [0., y, 0., 0.],
-                [0., 0., z, -1.],
-                [0., 0., z * near, 0.],
-            ]
+            perspective(self.fov.clamp(1., 170.) * PI / 180., aspect, near, far)
         };
         if self.shift != [0.; 2] {
             for col in &mut m {
@@ -88,6 +102,7 @@ impl Camera {
         }
         m
     }
+    #[inline(always)]
     pub fn project(self, [w, h]: [f32; 2]) -> Projection {
         let turn = look_at(self.position, self.target, self.up);
         let distance = length(sub(self.position, self.target)).max(0.1);
@@ -111,13 +126,16 @@ pub struct Projection {
     pub distance: f32,
     pub ortho: bool,
 }
+#[inline(always)]
 fn line(inv: Matrix, x: f32, y: f32, epsilon: f32) -> Option<(V, V, f32)> {
-    let unproject = |z| {
-        let p = transform(inv, [x, y, z, 1.]);
-        (p[3].abs() > epsilon).then(|| xyz(p).map(|a| a / p[3]))
-    };
-    let a = unproject(0.)?;
-    let d = sub(unproject(1.)?, a);
+    let near = transform(inv, [x, y, 0., 1.]);
+    let far = transform(inv, [x, y, 1., 1.]);
+    if !(near[3].abs() > epsilon && far[3].abs() > epsilon) {
+        return None;
+    }
+    let divide = |[x, y, z, w]: V4| [x / w, y / w, z / w];
+    let a = divide(near);
+    let d = sub(divide(far), a);
     let l = length(d);
     (l > 0. && l.is_finite()).then(|| (a, d.map(|v| v / l), l))
 }

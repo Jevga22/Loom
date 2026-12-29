@@ -1,0 +1,6 @@
+state rows = [1, 2, 3]
+state more = [11, 12, 13, 14]
+ScrollView { VStack(alignment: .leading, spacing: 0) {
+    List(spacing: 0) { for row in rows key row { Rect().frame(width: 200, height: 20) } }
+    List(spacing: 0) { for row in more key row { Rect().frame(width: 200, height: 30) } }
+} }

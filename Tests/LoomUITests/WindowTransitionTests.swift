@@ -385,6 +385,28 @@ final class WindowTransitionTests: LoomUITestCase {
         XCTAssertTrue(window.isVisible)
     }
 
+    func testAPageHeldForACommitGoesWithItsParentBeforeAnyEvent() {
+        final class Page {
+            let parent = NSView(), list = NSView()
+            init() { parent.addSubview(list) }
+            deinit { list.removeFromSuperview() }
+        }
+        let window = keepWindow(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        weak var parent: NSView?
+        var isAlive = true
+        autoreleasepool {
+            autoreleasepool {
+                let page = Page()
+                parent = page.parent
+                window.contentView?.addSubview(page.parent)
+                LoomHostCommit.after { page.parent.removeFromSuperview() }
+            }
+            CFRunLoopRunInMode(.defaultMode, 0.05, false)
+            isAlive = parent != nil
+        }
+        XCTAssertFalse(isAlive)
+    }
+
     func testBeforeNextWaitRunsOnceAfterTheCurrentTurn() {
         var runs = 0
         LoomOverlayWindow.beforeNextWait { runs += 1 }

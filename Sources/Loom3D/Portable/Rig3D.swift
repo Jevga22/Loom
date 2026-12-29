@@ -56,106 +56,54 @@ struct RigSpec: Equatable {
     static let maxChainJoints = 12
     static let maxLookJoints = 4
 
-    static func float(_ v: Value?, _ fallback: Float, _ range: ClosedRange<Float>) -> Float {
-        guard let d = v?.asDouble, d.isFinite else { return fallback }
-        return Float(d).clamped(range)
-    }
+    private static let lock = NSLock()
+    private static var recent: [(bytes: [UInt8], spec: RigSpec)] = []
 
-    static func names(_ v: Value?, limit: Int) -> [String] {
-        if let s = v?.asString, !s.isEmpty { return [String(s.prefix(64))] }
-        return (v?.asList ?? []).prefix(limit).compactMap { $0.asString.map { String($0.prefix(64)) } }.filter { !$0.isEmpty }
-    }
-
-    static func vector(_ v: Value?) -> F3? {
-        guard let l = v?.asList, l.count == 3, let x = l[0].asDouble, let y = l[1].asDouble, let z = l[2].asDouble,
-              x.isFinite, y.isFinite, z.isFinite else { return nil }
-        return F3(Float(x), Float(y), Float(z)).clamped(lowerBound: F3(repeating: -1e5), upperBound: F3(repeating: 1e5))
-    }
-
-    static func record(_ v: Value?, positional: String) -> LoomRecord? {
-        guard let v, v != .null else { return nil }
-        if case let .record(r) = v { return r }
-        return LoomRecord([positional: v])
-    }
-
-    static func parse(_ r: LoomRecord) -> RigSpec? {
+    static func parse(_ record: LoomRecord) -> RigSpec? {
+        let fields = ["footIK", "lookAt", "springs", "locomotion"].map { record[$0] ?? .null }
+        guard fields.contains(where: { $0 != .null }) else { return nil }
+        let packet = LoomRustPacket(.list(fields), compact: true).bytes
+        if let hit = lock.withLock({ recent.first { $0.bytes == packet }?.spec }) { return hit }
+        let result = loom_rig_settings(packet, packet.count)
+        guard let data = try? result.names.bytes() else { return nil }
+        var reader = LoomRustReader(data)
+        func names() -> [String] {
+            reader.items { $0.text().map { String($0.prefix(64)) } } ?? []
+        }
+        func optional(_ limit: Int) -> String? {
+            reader.value()?.asString.map { String($0.prefix(limit)) }
+        }
         var spec = RigSpec()
-        if let f = record(r["footIK"], positional: "feet") {
-            var ik = RigFootIK()
-            ik.feet = names(f["feet"] ?? f["_0"], limit: maxFeet)
-            ik.weight = float(f["weight"], 1, 0...1)
-            ik.maxStep = float(f["maxStep"], 0.45, 0...5)
-            if let a = f["align"] { ik.align = a.isTruthy }
-            if let e = f["events"] { ik.events = e.isTruthy }
-            if let d = f["dust"], d != .null, d != .bool(false) { ik.dust = SceneColor3D.packed(d, 0xFF8A_B4C9) }
-            ik.tilt = float(f["tilt"], 35, 0...80)
-            if !ik.feet.isEmpty { spec.footIK = ik }
+        let p = result.options
+        if p.foot {
+            spec.footIK = RigFootIK(feet: names(), weight: p.footWeight, maxStep: p.step, align: p.align,
+                                    events: p.events, tilt: p.tilt, dust: p.hasDust ? p.dust : nil)
         }
-        if let l = record(r["lookAt"], positional: "target") {
-            var look = RigLookAt()
-            let target = l["target"] ?? l["_0"]
-            look.point = vector(target)
-            look.node = target?.asString.map { String($0.prefix(200)) }
-            let joints = names(l["joints"], limit: maxLookJoints)
-            if !joints.isEmpty { look.joints = joints }
-            look.eyes = names(l["eyes"], limit: 2)
-            look.weight = float(l["weight"], 1, 0...1)
-            if let lim = l["limits"]?.asList, lim.count == 2 {
-                look.limits = SIMD2(float(lim[0], 70, 0...179), float(lim[1], 40, 0...89))
-            } else if l["limits"]?.asDouble != nil {
-                let a = float(l["limits"], 70, 0...179)
-                look.limits = SIMD2(a, min(a, 89))
-            }
-            look.smoothing = float(l["smoothing"], 0.15, 0...5)
-            if look.point != nil || look.node != nil { spec.lookAt = look }
+        if p.look {
+            spec.lookAt = RigLookAt(point: p.hasPoint ? p.point.vector : nil, node: optional(200), joints: names(), eyes: names(),
+                                    weight: p.lookWeight, limits: SIMD2(p.limits.0, p.limits.1), smoothing: p.smoothing)
         }
-        if let list = r["springs"]?.asList {
-            #if DEBUG
-            if list.count > maxChains { print("Loom3D: .springBones keeps \(maxChains) chains per model, got \(list.count); the rest are ignored") }
-            #endif
-            for item in list.prefix(maxChains) {
-                guard let s = record(item, positional: "joints") else { continue }
-                var chain = RigSpring()
-                chain.joints = names(s["joints"] ?? s["_0"], limit: maxChainJoints)
-                chain.stiffness = float(s["stiffness"], 0.6, 0...20)
-                chain.damping = float(s["damping"], 0.2, 0...1)
-                if let g = vector(s["gravity"]) {
-                    chain.gravity = g.clamped(lowerBound: F3(repeating: -50), upperBound: F3(repeating: 50))
-                } else if s["gravity"]?.asDouble != nil {
-                    chain.gravity = F3(0, -float(s["gravity"], 0.6, -50...50), 0)
-                }
-                if let w = vector(s["wind"]) {
-                    chain.wind = w.clamped(lowerBound: F3(repeating: -50), upperBound: F3(repeating: 50))
-                } else if let w = s["wind"] {
-                    chain.sceneWind = w.isTruthy
-                }
-                if chain.joints.count >= 2 { spec.springs.append(chain) }
+        if p.chains > 0 {
+            let c = p.springs
+            spec.springs = [c.0, c.1, c.2, c.3, c.4, c.5, c.6, c.7].prefix(p.chains).map {
+                RigSpring(joints: names(), stiffness: $0.stiffness, damping: $0.damping, gravity: $0.gravity.vector,
+                          sceneWind: $0.scene_wind != 0, wind: $0.wind.vector)
             }
         }
-        if let m = record(r["locomotion"], positional: "walk") {
-            var loco = RigLocomotion()
-            loco.walk = String((m["walk"] ?? m["_0"])?.asString?.prefix(64) ?? "")
-            loco.run = m["run"]?.asString.map { String($0.prefix(64)) }
-            loco.idle = m["idle"]?.asString.map { String($0.prefix(64)) }
-            if let sp = m["speeds"]?.asList, sp.count == 2 {
-                let walk = float(sp[0], 1.2, 0.05...100)
-                loco.speeds = SIMD2(walk, max(walk + 0.05, float(sp[1], 2.8, 0.05...100)))
-            } else if m["speeds"]?.asDouble != nil {
-                let walk = float(m["speeds"], 1.2, 0.05...100)
-                loco.speeds = SIMD2(walk, walk * 2.3)
-            }
-            if let lean = m["lean"], case let .record(lr) = lean {
-                loco.lean = float(lr["amount"] ?? lr["_0"], 1, 0...3)
-                loco.leanJoint = lr["joint"]?.asString
-            } else {
-                loco.lean = float(m["lean"], 1, 0...3)
-            }
-            if let f = m["face"] { loco.face = f.isTruthy }
-            loco.turn = float(m["turn"], 10, 0.5...60)
-            loco.blend = float(m["blend"], 0.25, 0...2)
-            if !loco.walk.isEmpty { spec.locomotion = loco }
+        if p.locomotion {
+            guard let walk = reader.text() else { return nil }
+            spec.locomotion = RigLocomotion(walk: String(walk.prefix(64)), run: optional(64), idle: optional(64),
+                                            speeds: SIMD2(p.speeds.0, p.speeds.1), lean: p.lean, leanJoint: reader.value()?.asString,
+                                            face: p.face, turn: p.turn, blend: p.blend)
         }
-        return spec.footIK == nil && spec.lookAt == nil && spec.springs.isEmpty && spec.locomotion == nil ? nil : spec
+        guard reader.isAtEnd else { return nil }
+        if packet.count <= 4096 {
+            lock.withLock {
+                if recent.count == 4 { recent.removeFirst() }
+                recent.append((packet, spec))
+            }
+        }
+        return spec
     }
 }
 
@@ -163,7 +111,7 @@ extension F3 {
     func clamped(lowerBound: F3, upperBound: F3) -> F3 { simd_min(simd_max(self, lowerBound), upperBound) }
 }
 
-private extension LoomRigMatrix {
+extension LoomRigMatrix {
     init(_ matrix: M4) {
         self.init(columns: (.init(matrix[0]), .init(matrix[1]), .init(matrix[2]), .init(matrix[3])))
     }
@@ -214,26 +162,18 @@ struct RigNode3D {
 
 final class CharacterRig3D {
     struct Leg {
-        var foot: Int
-        var knee: Int
-        var hip: Int
         var name: String
         var offset: Float = 0
         var normal = F3(0, 1, 0)
-        var ankle: Float = 0
         var contact = true
-        var settled = false
     }
 
     struct Chain {
         var joints: [Int]
-        var axes: [F3]
-        var lengths: [Float]
         var tails: [F3] = []
         var previous: [F3] = []
         var rootWorld = F3.zero
         var spec: RigSpring
-        var source: Int
     }
 
     struct GroundHit {
@@ -247,7 +187,7 @@ final class CharacterRig3D {
     private var object: LoomBridgeObject?
     private var springSources: [Int] = []
     private(set) var legs: [Leg] = []
-    private var boundChains: [Chain] = []
+    private var boundSprings: [RigSpring] = []
     private var pelvisOffset: Float = 0
     private var lookYaw: Float = 0
     private var lookPitch: Float = 0
@@ -264,11 +204,9 @@ final class CharacterRig3D {
     private var idleClip = -1
 
     private var poseOutput: [LoomRigPose] = []
-    private var globalOutput: [LoomRigMatrix] = []
     private var hitInput: [LoomRigHit] = []
 
     var instance = M4(diagonal: F4(1, 1, 1, 1))
-    var inverse: M4 { instance.inverse }
     var pendingDt: Float = 0
     var time: Float = 0
     var sceneWind = F3.zero
@@ -280,16 +218,19 @@ final class CharacterRig3D {
     init(spec: RigSpec) { self.spec = spec }
 
     var chains: [Chain] {
+        guard let object, !boundSprings.isEmpty else { return [] }
+        var bindings = [LoomRigSpringBinding](repeating: .init(), count: RigSpec.maxChains)
         var states = [LoomRigChain](repeating: .init(), count: RigSpec.maxChains)
-        guard let object, object.use({ loom_rig_chains($0, &states, states.count) }) == LOOM_BRIDGE_DONE else { return boundChains }
-        return zip(boundChains, states).map { bound, state in
-            var chain = bound
+        guard object.use({ loom_rig_spring_bindings($0, &bindings, bindings.count) == LOOM_BRIDGE_DONE &&
+                           loom_rig_chains($0, &states, states.count) == LOOM_BRIDGE_DONE }) else { return [] }
+        return zip(bindings, states).compactMap { binding, state in
+            guard binding.link_count > 0 else { return nil }
+            let b = binding.links
+            let joints = [b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7, b.8, b.9, b.10].prefix(Int(binding.link_count)).map { Int($0.joint) }
             let l = state.links
             let links = [l.0, l.1, l.2, l.3, l.4, l.5, l.6, l.7, l.8, l.9, l.10].prefix(Int(state.link_count))
-            chain.rootWorld = state.root.vector
-            chain.tails = links.map(\.tail.vector)
-            chain.previous = links.map(\.previous.vector)
-            return chain
+            return Chain(joints: joints + [Int(binding.end)], tails: links.map(\.tail.vector), previous: links.map(\.previous.vector),
+                         rootWorld: state.root.vector, spec: boundSprings[Int(binding.source)])
         }
     }
 
@@ -305,7 +246,7 @@ final class CharacterRig3D {
         } else if springsChanged, boundAsset != nil, let object {
             let springs = springSources.map { LoomRigSpring(next.springs[$0]) }
             if withExtendedLifetime(object, { loom_rig_update_springs(object.id, springs, springs.count) == LOOM_BRIDGE_DONE }) {
-                for i in boundChains.indices { boundChains[i].spec = next.springs[boundChains[i].source] }
+                boundSprings = springSources.map { next.springs[$0] }
             }
         }
     }
@@ -315,7 +256,7 @@ final class CharacterRig3D {
         guard boundAsset != id else { return }
         boundAsset = nil
         legs = []
-        boundChains = []
+        boundSprings = []
         springSources = []
         walkClip = -1
         runClip = -1
@@ -324,88 +265,44 @@ final class CharacterRig3D {
         let skeleton = asset.skeleton
         let joints = skeleton?.joints ?? []
         func named(_ name: String) -> Int? { skeleton?.jointIndex(named: name) }
-        func parent(_ j: Int) -> Int { joints.indices.contains(j) ? joints[j].parentIndex : -1 }
-        if let ik = spec.footIK {
-            for name in ik.feet.prefix(RigSpec.maxFeet) {
-                guard let foot = named(name) else { continue }
-                let knee = parent(foot), hip = parent(knee)
-                guard knee >= 0, hip >= 0 else { continue }
-                legs.append(Leg(foot: foot, knee: knee, hip: hip, name: joints[foot].name))
-            }
+        let pelvis = ["hips", "pelvis", "Hips", "Pelvis", "mixamorig:Hips"].lazy.compactMap(named).first
+        let loco = spec.locomotion
+        let spine = ["spine_1", "spine", "spine1", "Spine", "chest", "torso", "mixamorig:Spine"]
+        let lean = loco.map { $0.leanJoint.flatMap(named) ?? spine.lazy.compactMap(named).first ?? -1 }
+        let feet = (spec.footIK?.feet ?? []).prefix(RigSpec.maxFeet)
+        let look = (spec.lookAt?.joints ?? []).prefix(RigSpec.maxLookJoints)
+        let eyes = (spec.lookAt?.eyes ?? []).prefix(2)
+        let targets = LoomRigTargets(pelvis: Int32(pelvis ?? -1), lean_joint: Int32(lean ?? -1), locomotion: loco == nil ? 0 : 1,
+                                     foot_count: UInt32(feet.count), look_count: UInt32(look.count), eye_count: UInt32(eyes.count))
+        func index(_ name: String) -> UInt32 { named(name).map(UInt32.init) ?? .max }
+        var indices = feet.map(index) + look.map(index) + eyes.map(index)
+        let springs = spec.springs.prefix(RigSpec.maxChains).map { spring in
+            let path = spring.joints.prefix(RigSpec.maxChainJoints)
+            indices.append(contentsOf: path.map(index))
+            return LoomRigSpringInput(joint_count: UInt32(path.count), spring: .init(spring))
         }
-        let pelvisFromLeg = legs.first.map { parent($0.hip) } ?? -1
-        let pelvis = pelvisFromLeg >= 0 ? pelvisFromLeg :
-            (["hips", "pelvis", "Hips", "Pelvis", "mixamorig:Hips"].lazy.compactMap(named).first ?? skeleton?.order.first ?? -1)
-        var root = pelvis
-        while parent(root) >= 0 { root = parent(root) }
-        var lean = -1
-        if let loco = spec.locomotion, skeleton != nil {
-            walkClip = asset.clipIndexByName[loco.walk] ?? -1
-            runClip = loco.run.flatMap { asset.clipIndexByName[$0] } ?? -1
-            idleClip = loco.idle.flatMap { asset.clipIndexByName[$0] } ?? -1
-            let spine = ["spine_1", "spine", "spine1", "Spine", "chest", "torso", "mixamorig:Spine"]
-            lean = loco.leanJoint.flatMap(named) ?? spine.lazy.compactMap(named).first ?? pelvis
+        let result = withExtendedLifetime((object, asset)) {
+            loom_rig_attach(object?.id ?? 0, asset.poses?.id ?? 0, targets, indices, indices.count, springs, springs.count)
         }
-        let look = spec.lookAt?.joints.prefix(RigSpec.maxLookJoints).reversed().compactMap(named) ?? []
-        let eyes = spec.lookAt?.eyes.prefix(2).compactMap(named) ?? []
-        var paths: [[Int]] = []
-        for (source, spring) in spec.springs.prefix(RigSpec.maxChains).enumerated() {
-            var path: [Int] = []
-            for name in spring.joints.prefix(RigSpec.maxChainJoints) {
-                guard let j = named(name) else { break }
-                if let last = path.last, parent(j) != last { break }
-                path.append(j)
-            }
-            if path.count >= 2 {
-                paths.append(path)
-                springSources.append(source)
-            }
-        }
-        let binding = LoomRigBinding(pelvis: Int32(pelvis), root: Int32(root), lean_joint: Int32(lean),
-                                     foot_count: UInt32(legs.count), look_count: UInt32(look.count), eye_count: UInt32(eyes.count))
-        let encodedJoints = joints.map { joint in
-            LoomRigJoint(parent: Int32(joint.parentIndex),
-                         pose: .init(translation: .init(joint.bindTranslation), rotation: .init(joint.bindRotation), scale: .init(joint.bindScale)))
-        }
-        let indices = legs.map { UInt32($0.foot) } + look.map(UInt32.init) + eyes.map(UInt32.init) + paths.flatMap { $0.map(UInt32.init) }
-        let springs = zip(paths, springSources).map { path, source in
-            LoomRigSpringInput(joint_count: UInt32(path.count), spring: .init(spec.springs[source]))
-        }
-        let didBind: Bool
-        if let object {
-            didBind = withExtendedLifetime(object) {
-                loom_rig_rebind(object.id, binding, encodedJoints, encodedJoints.count, indices, indices.count, springs, springs.count)
-            } == LOOM_BRIDGE_DONE
-        } else {
-            let answer = loom_rig_make(binding, encodedJoints, encodedJoints.count, indices, indices.count, springs, springs.count)
-            object = try? LoomBridgeObject(answer)
-            didBind = object != nil
-        }
-        guard didBind, let object, readBindings(object) else {
-            legs = []
+        guard result.object.state == LOOM_BRIDGE_DONE else {
             pendingDt = 0
             active = false
             return
         }
+        if object == nil { object = try? LoomBridgeObject(result.object) }
+        let f = result.feet
+        legs = [f.0, f.1, f.2, f.3].prefix(Int(result.foot_count)).map { Leg(name: joints[Int($0)].name) }
+        springSources = springs.indices.filter { result.sources & (1 << $0) != 0 }
+        if let loco, skeleton != nil {
+            walkClip = asset.clipIndexByName[loco.walk] ?? -1
+            runClip = loco.run.flatMap { asset.clipIndexByName[$0] } ?? -1
+            idleClip = loco.idle.flatMap { asset.clipIndexByName[$0] } ?? -1
+        }
         pelvisOffset = 0
         springClock = 0
         poseOutput = [LoomRigPose](repeating: .init(), count: joints.count)
-        globalOutput = [LoomRigMatrix](repeating: .init(), count: joints.count)
+        boundSprings = springSources.map { spec.springs[$0] }
         boundAsset = id
-    }
-
-    private func readBindings(_ object: LoomBridgeObject) -> Bool {
-        var bindings = [LoomRigSpringBinding](repeating: .init(), count: RigSpec.maxChains)
-        let state = withExtendedLifetime(object) { loom_rig_spring_bindings(object.id, &bindings, bindings.count) }
-        guard state == LOOM_BRIDGE_DONE else { return false }
-        for binding in bindings where binding.link_count > 0 {
-            let source = springSources[Int(binding.source)]
-            let l = binding.links
-            let links = Array([l.0, l.1, l.2, l.3, l.4, l.5, l.6, l.7, l.8, l.9, l.10].prefix(Int(binding.link_count)))
-            boundChains.append(Chain(joints: links.map { Int($0.joint) } + [Int(binding.end)], axes: links.map { $0.axis.vector },
-                                     lengths: links.map(\.length), spec: spec.springs[source], source: source))
-        }
-        return true
     }
 
     func step(node: RigNode3D, player: AnimationPlayer3D, dt: Float, docClip: String?) {
@@ -485,7 +382,8 @@ final class CharacterRig3D {
         }
         guard result.state == LOOM_BRIDGE_DONE else { return false }
         readPose(result, player, dt: dt)
-        return object.use { loom_rig_globals($0, &globalOutput, globalOutput.count) == LOOM_BRIDGE_DONE && player.readGlobals(globalOutput) }
+        let count = player.globalPose.count
+        return object.use { loom_rig_globals($0, &player.globalPose, count) == LOOM_BRIDGE_DONE }
     }
 
     private func preparePose(dt: Float) -> LoomRigFrame {
@@ -512,9 +410,7 @@ final class CharacterRig3D {
         for (i, leg) in zip(legs.indices, [l.0, l.1, l.2, l.3]) {
             legs[i].offset = leg.offset
             legs[i].normal = leg.normal.vector
-            legs[i].ankle = leg.ankle
             legs[i].contact = leg.contact != 0
-            legs[i].settled = leg.settled != 0
             if moving, dt > 0, leg.has_landed != 0, let ik = spec.footIK {
                 if ik.events, player.pendingEvents.count < 16 { player.pendingEvents.append(("footstep", legs[i].name)) }
                 if ik.dust != nil, footsteps.count < 8 { footsteps.append(leg.landed.vector) }

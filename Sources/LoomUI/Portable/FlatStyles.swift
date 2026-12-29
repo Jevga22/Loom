@@ -4,14 +4,13 @@ extension Flattener {
     enum Scope {
         case row
         case drawnRoot
-        case bareRoot
         case child
     }
 
     static func hasFlatStyles(_ e: Element, scope: Scope, drawsItself: (Element) -> Bool) -> Bool {
         if e.hasExtendedStyle {
             let s = e.style
-            if needsOwnLayer(s, isDrawnShape: scope == .drawnRoot || scope == .bareRoot, entersAlone: scope == .bareRoot) || s.flipsForRightToLeft { return false }
+            if needsOwnLayer(s, isDrawnShape: scope == .drawnRoot) || s.flipsForRightToLeft { return false }
             if s.hasStateContent || s.crossfade > 0 || s.hardEdges || s.aboveNatives || s.belowNatives { return false }
             switch e.kind {
             case .text:

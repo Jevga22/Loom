@@ -5,14 +5,7 @@ import XCTest
 
 final class ReturnKeyTests: XCTestCase {
     func testReturnAndEscapeInAFieldOfAPage() throws {
-        let document = try LoomCompiler.compile("""
-        state note = ""
-        state draft = ""
-        VStack(spacing: 10) {
-            TextField("Note", text: $note).fillWidth().id("note")
-            TextField("Draft", text: $draft).lineLimit(4).fillWidth().id("draft")
-        }
-        """)
+        let document = try LoomCompiler.compile(twoFields)
         let size = CGSize(width: 300, height: 160)
         let screen = try Screen(document: document, title: "", size: size, state: [:])
         var returns = 0

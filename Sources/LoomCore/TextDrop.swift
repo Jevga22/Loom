@@ -34,14 +34,6 @@ public enum LoomTextDrop {
         LoomTextDropAction(rawValue: loom_drop_action(offer.copy, offer.move, offer.generic, fromSelf)) ?? .none
     }
 
-    public static func movable(_ dragged: NSRange?, action: LoomTextDropAction, length: Int) -> NSRange? {
-        removedAtTheEnd(dragged, movedAway: action == .move, length: length)
-    }
-
-    public static func index(_ index: Int, afterRemoving dragged: NSRange) -> Int {
-        loom_drop_after(index, dragged.location, dragged.length)
-    }
-
     public static func removedAtTheEnd(_ dragged: NSRange?, movedAway: Bool, length: Int) -> NSRange? {
         loom_drop_removed(dragged?.location ?? -1, dragged?.length ?? 0, movedAway, length) ? dragged : nil
     }

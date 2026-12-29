@@ -101,8 +101,11 @@ impl Track {
             .chain(std::iter::once((self.count - 1, self.last)))
     }
     pub fn key_times(&self, duration: usize) -> impl Iterator<Item = f64> + '_ {
+        self.timed_values(duration).map(|(time, _)| time)
+    }
+    pub fn timed_values(&self, duration: usize) -> impl Iterator<Item = (f64, Value)> + '_ {
         let duration = duration.max(1) as f64;
-        self.keyframes().map(move |(step, _)| step as f64 / duration)
+        self.keyframes().map(move |(step, value)| (step as f64 / duration, value))
     }
     pub fn key_path(&self) -> &'static str {
         if self.scalar {
@@ -206,9 +209,38 @@ impl Scene<'_> {
             put(Part::Title(i), Opacity, number(g.title_opacity));
         }
     }
-    pub fn simulate(&self, mut motion: SwipeMotion, horizon: usize, icons: &[usize], playing: &[bool]) -> Simulation {
-        let mut tracks = Vec::new();
-        self.emit(&motion, |p, k, v| tracks.push(Track::new(p, k, v)));
+    pub fn max_tracks(buttons: usize) -> usize {
+        5 + 12 * buttons
+    }
+
+    pub fn simulate(&self, motion: SwipeMotion, horizon: usize, icons: &[usize], playing: &[bool]) -> Simulation {
+        self.simulate_with(motion, horizon, icons, playing, Vec::new())
+    }
+
+    pub fn simulate_with(
+        &self,
+        mut motion: SwipeMotion,
+        horizon: usize,
+        icons: &[usize],
+        playing: &[bool],
+        mut tracks: Vec<Track>,
+    ) -> Simulation {
+        let mut count = 0;
+        if tracks.is_empty() {
+            tracks.reserve(Self::max_tracks(self.layout.buttons.len()));
+        }
+        self.emit(&motion, |p, k, v| {
+            let mut track = Track::new(p, k, v);
+            if let Some(old) = tracks.get_mut(count) {
+                old.kept.clear();
+                track.kept = std::mem::take(&mut old.kept);
+                *old = track;
+            } else {
+                tracks.push(track);
+            }
+            count += 1;
+        });
+        tracks.truncate(count);
         let mut playing = playing.to_vec();
         let mut changes = Vec::new();
         let mut steps = 0;

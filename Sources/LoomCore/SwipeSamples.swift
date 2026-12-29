@@ -1,51 +1,50 @@
+import CLoomBridge
 import Foundation
+import LoomBridge
 
 public struct LoomSwipeSamples {
-    static let window: TimeInterval = 0.1
     private static let reportShape = LoomShape.of(sorted: ["phase", "progress", "translation", "velocity"])
 
-    private var samples: [(time: TimeInterval, translation: CGFloat)] = []
+    private var driver: LoomBridgeObject?
+    var history: LoomSwipeHistory { loom_swipe_history(driver?.id ?? 0, 0) }
 
     public init() {}
 
     init?(_ value: Value) {
-        guard case let .list(items) = value, items.count % 2 == 0 else { return nil }
-        for at in stride(from: 0, to: items.count, by: 2) {
-            guard let time = items[at].asDouble, let translation = items[at + 1].asDouble else { return nil }
-            samples.append((time, CGFloat(translation)))
-        }
+        guard case let .list(items) = value else { return nil }
+        let fields = items.compactMap(\.asDouble)
+        guard fields.count == items.count, let object = try? LoomBridgeObject(loom_swipe_samples(0, fields, fields.count)) else { return nil }
+        driver = object
     }
 
-    var value: Value { .list(samples.flatMap { [.double($0.time), .double(Double($0.translation))] }) }
+    var value: Value {
+        var fields = Array(repeating: 0.0, count: count * 2)
+        guard !fields.isEmpty, loom_swipe_samples_copy(driver?.id ?? 0, &fields, fields.count) else { return .list([]) }
+        return .list(fields.map(Value.double))
+    }
 
-    package var count: Int { samples.count }
-    public var translation: CGFloat { samples.last?.translation ?? 0 }
+    mutating func writing() -> UInt64 {
+        if !isKnownUniquelyReferenced(&driver) { driver = try? LoomBridgeObject(loom_swipe_samples(driver?.id ?? 0, nil, 0)) }
+        return driver?.id ?? 0
+    }
+
+    package var count: Int { history.count }
+    public var translation: CGFloat { history.translation }
 
     public var lastInterval: TimeInterval? {
-        samples.count >= 2 ? samples[samples.count - 1].time - samples[samples.count - 2].time : nil
+        let h = history
+        return h.count < 2 ? nil : h.interval
     }
 
     public mutating func add(_ translation: CGFloat, at time: TimeInterval) {
-        samples.append((time, translation))
-        samples.removeAll { time - $0.time > Self.window }
+        loom_swipe_samples_add(writing(), translation, time)
     }
 
-    public func velocity(at time: TimeInterval) -> CGFloat {
-        guard let first = samples.first, let last = samples.last, time - last.time <= Self.window else { return 0 }
-        let elapsed = last.time - first.time
-        guard elapsed > 0.008 else { return 0 }
-        return (last.translation - first.translation) / CGFloat(elapsed)
-    }
+    public func velocity(at time: TimeInterval) -> CGFloat { loom_swipe_history(driver?.id ?? 0, time).velocity }
 
     public static func report(phase: String, translation: CGFloat, velocity: CGFloat, width: CGFloat, rightToLeft: Bool) -> Value {
-        let sign: CGFloat = rightToLeft ? -1 : 1
-        let progress = width > 0 ? min(1, max(-1, translation * sign / width)) : 0
-        return report([
-            .string(phase),
-            .double(Double(progress)),
-            .double(Double(translation * sign)),
-            .double(Double(velocity * sign)),
-        ])
+        let r = loom_swipe_report(translation, velocity, width, rightToLeft)
+        return report([.string(phase), .double(r.progress), .double(r.translation), .double(r.velocity)])
     }
 
     static func report(_ values: [Value]) -> Value { .record(LoomRecord(shape: reportShape, values: values)) }

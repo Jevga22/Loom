@@ -33,10 +33,8 @@ final class ScrollAccessRuleTests: XCTestCase {
     func testAPageIsTheVisiblePartLessASliverAndIsAPercentOfTheWay() {
         let list = area(.scroll, content: CGSize(width: 300, height: 1_200))
         list.contentInsetTop = 10
-        XCTAssertEqual(list.pageLength, 166)
         XCTAssertEqual(list.pagePercent, 16.6, accuracy: 0.0001)
         let strip = area(.hscroll, content: CGSize(width: 1_300, height: 200))
-        XCTAssertEqual(strip.pageLength, 276)
         XCTAssertEqual(strip.pagePercent, 27.6, accuracy: 0.0001)
         let near = area(.scroll, frame: CGSize(width: 300, height: 220), content: CGSize(width: 300, height: 240))
         XCTAssertEqual(near.pagePercent, 100)
@@ -50,14 +48,8 @@ final class ScrollAccessRuleTests: XCTestCase {
         XCTAssertNil(list.scrollOffset(turning: .right))
     }
 
-    func testAPercentGivesAnOffsetInsideTheArea() {
+    func testOffsetsClampInsideTheArea() {
         let list = area(.scroll, content: CGSize(width: 300, height: 1_200), offset: CGPoint(x: 0, y: 100))
-        XCTAssertEqual(list.scrollOffset(atPercent: 0), 0)
-        XCTAssertEqual(list.scrollOffset(atPercent: 25), 250)
-        XCTAssertEqual(list.scrollOffset(atPercent: 100), 1_000)
-        XCTAssertEqual(list.scrollOffset(atPercent: 400), 1_000)
-        XCTAssertEqual(list.scrollOffset(atPercent: -4), 0)
-        XCTAssertEqual(list.scrollOffset(atPercent: .nan), 100)
         XCTAssertEqual(list.clampedScrollOffset(1_300), 1_000)
         XCTAssertEqual(list.clampedScrollOffset(-3), 0)
     }

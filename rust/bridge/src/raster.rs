@@ -8,6 +8,16 @@ struct Window {
     scene: Arc<Scene>,
 }
 
+pub fn gains() -> LoomBridgeAnswer {
+    keep(|_| 0, || Some(Mutex::new(Vignette::default())))
+}
+
+pub fn vignette(id: u64, strength: f32, w: usize, h: usize, pixels: &mut [u8]) -> Option<usize> {
+    let cache = find::<Mutex<Vignette>>(id)?;
+    let mut gains = cache.lock().ok()?;
+    gains.apply(strength, w, h, pixels).then(|| gains.used_bytes())
+}
+
 pub fn renderer() -> LoomBridgeAnswer {
     keep(|_| 0, || Some(Mutex::new(Window::default())))
 }

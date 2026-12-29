@@ -56,45 +56,12 @@ pub fn description(d: f64) -> String {
 pub fn parse_double(text: &str) -> Option<f64> {
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
     if let Some(hex) = unsigned.strip_prefix("0x").or_else(|| unsigned.strip_prefix("0X")) {
-        let value = parse_hex(hex)?;
-        return Some(if text.starts_with('-') { -value } else { value });
+        return loom_numbers::parse_hex(hex, text.starts_with('-'), cfg!(windows));
     }
     if unsigned.starts_with(['+', '-']) {
         return None;
     }
     text.parse().ok()
-}
-
-fn parse_hex(text: &str) -> Option<f64> {
-    let (body, power) = match text.split_once(['p', 'P']) {
-        Some((body, power)) => {
-            let digits = power.strip_prefix(['+', '-']).unwrap_or(power);
-            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let magnitude = digits.parse::<i64>().unwrap_or(i64::MAX).min(100_000);
-            (body, if power.starts_with('-') { -magnitude } else { magnitude })
-        }
-        None => (text, 0),
-    };
-    let (whole, fraction) = body.split_once('.').unwrap_or((body, ""));
-    if whole.is_empty() && fraction.is_empty() {
-        return None;
-    }
-    let mut mantissa: u64 = 0;
-    let mut exponent = power;
-    for (index, c) in whole.chars().chain(fraction.chars()).enumerate() {
-        let digit = c.to_digit(16)? as u64;
-        if mantissa >> 60 == 0 {
-            mantissa = mantissa << 4 | digit;
-            if index >= whole.len() {
-                exponent -= 4;
-            }
-        } else if index < whole.len() {
-            exponent += 4;
-        }
-    }
-    Some(mantissa as f64 * 2f64.powi(exponent.clamp(-2000, 2000) as i32))
 }
 
 pub fn parse_int(text: &str) -> Option<i64> {

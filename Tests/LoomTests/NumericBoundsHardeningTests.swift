@@ -3,17 +3,6 @@ import XCTest
 @testable import LoomCore
 
 final class NumericBoundsHardeningTests: XCTestCase {
-    func testWallpaperMorphStepsRejectNonFiniteAndCapHugeDurations() {
-        XCTAssertEqual(LoomWallpaperGradient.morphSteps(duration: .nan), [])
-        XCTAssertEqual(LoomWallpaperGradient.morphSteps(duration: .infinity), [])
-        XCTAssertEqual(LoomWallpaperGradient.morphSteps(duration: -.infinity), [])
-        XCTAssertEqual(LoomWallpaperGradient.morphSteps(duration: -10), [])
-        let capped = LoomWallpaperGradient.morphSteps(duration: 1e20)
-        XCTAssertEqual(capped.count, 3600)
-        XCTAssertEqual(capped.first, 0)
-        XCTAssertEqual(capped.last, 1)
-    }
-
     func testWallpaperLayoutPointsStayFiniteForDegenerateSizesAndRotations() {
         let sizes = [
             CGSize.zero,

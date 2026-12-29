@@ -4,7 +4,6 @@ import AppKit
 @testable import LoomUI
 import LoomCompiler
 import LoomCore
-import LoomGalleryDemos
 import LoomTools
 
 final class GameTests: Loom2DTestCase {
@@ -17,7 +16,7 @@ final class GameTests: Loom2DTestCase {
     }
 
     func testShardBreakerKeepsLivesAfterTheWallIsCleared() throws {
-        let page = try XCTUnwrap(LoomGallery.page("game-breaker"))
+        let page = try XCTUnwrap(GalleryFixtures.page("game-breaker"))
         let v = try view(page.source)
         v.runtime.set("shards", .list([["id": "s0", "x": 16, "y": 56, "hue": 190]]))
         v.runtime.set("ready", .bool(false))
@@ -29,7 +28,7 @@ final class GameTests: Loom2DTestCase {
 
     func testDemoResetReturnsTheMotorSlidersToTheMotors() throws {
         for (id, button, state, start) in [("native2d-controls", "n2d.reset", "motor", 90.0), ("p2d-joints", "joints.reset", "lift", 60.0)] {
-            let v = try view(try XCTUnwrap(LoomGallery.page(id)).source, size: CGSize(width: 700, height: 700))
+            let v = try view(try XCTUnwrap(GalleryFixtures.page(id)).source, size: CGSize(width: 700, height: 700))
             v.runtime.set(state, .double(-100))
             v.updateNow()
             let reset = try XCTUnwrap(v.elements(where: { $0.style.id == button }, limit: 1).first)
@@ -48,9 +47,7 @@ final class GameTests: Loom2DTestCase {
     }
 
     func center(_ p: LoomPhysicsPlugin, _ id: String) -> CGPoint {
-        let b = p.bodies.first { $0.element.style.id == id }!
-        let v = p.world.position(b.id) * p.config.scale
-        return CGPoint(x: CGFloat(v.x), y: CGFloat(v.y))
+        CGPoint(x: p.sample(id, "x"), y: p.sample(id, "y"))
     }
 
     func testJointSyntaxCompilesToAListAndChecksLabels() throws {
@@ -82,7 +79,7 @@ final class GameTests: Loom2DTestCase {
         for walls in [true, false, true] {
             v.runtime.set("walls", .bool(walls))
             v.updateNow()
-            XCTAssertEqual(p.boundsBody >= 0, walls)
+            XCTAssertEqual(try p.solver().bodies == 2, walls)
         }
         run(p, seconds: 3)
         XCTAssertLessThanOrEqual(center(p, "box").y, 600)
@@ -96,7 +93,7 @@ final class GameTests: Loom2DTestCase {
         }.frame(width: 400, height: 600)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertEqual(p.records.count, 1)
+        XCTAssertEqual(p.usage.joints, 1)
         let home = center(p, "card")
         p.perform("p2d.push", [.string("card"), .int(900), .int(-400)])
         run(p, seconds: 0.15)
@@ -104,7 +101,7 @@ final class GameTests: Loom2DTestCase {
         run(p, seconds: 6)
         XCTAssertEqual(center(p, "card").x, home.x, accuracy: 2, "the spring pulls it back")
         XCTAssertEqual(center(p, "card").y, home.y, accuracy: 2)
-        XCTAssertFalse(p.stats.running, "and the world sleeps")
+        XCTAssertFalse(p.usage.running, "and the world sleeps")
     }
 
     func testJointsToBodiesFollowIdsAndDieWithThem() throws {
@@ -119,19 +116,19 @@ final class GameTests: Loom2DTestCase {
         }.frame(width: 400, height: 600)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertEqual(p.records.count, 1, "the joint to a missing id waits")
-        XCTAssertTrue(p.pendingJoints)
+        XCTAssertEqual(p.usage.joints, 1, "the joint to a missing id waits")
+        XCTAssertTrue(p.sample("orphan", "x").isFinite)
         run(p, seconds: 0.5)
         let hook = center(p, "hook"), bob = center(p, "bob")
         XCTAssertEqual(hypot(bob.x - hook.x, bob.y - hook.y), hypot(105, 5), accuracy: 2, "a rigid distance joint keeps the laid-out distance")
         XCTAssertGreaterThan(bob.y, hook.y + 20, "the pendulum swings down")
         v.runtime.set("on", .bool(false))
         v.updateNow()
-        XCTAssertEqual(p.records.count, 0)
-        XCTAssertEqual(p.stats.joints, 0)
+        XCTAssertEqual(p.query("p2d.body", [.string("bob")]), .null)
+        XCTAssertEqual(p.usage.joints, 0)
         v.runtime.set("on", .bool(true))
         v.updateNow()
-        XCTAssertEqual(p.records.count, 1, "a respawned body gets its joint again")
+        XCTAssertEqual(p.usage.joints, 1, "a respawned body gets its joint again")
     }
 
     func testAMissingOrRemovedJointTargetKeepsTheBodysOtherJoints() throws {
@@ -148,15 +145,19 @@ final class GameTests: Loom2DTestCase {
         }.frame(width: 400, height: 600)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        let post = try XCTUnwrap(p.bodies.first { $0.element.style.id == "post" }).id
-        XCTAssertEqual(p.records.count, 2, "the joints with existing targets build while the missing one waits")
+        let post = center(p, "post")
+        XCTAssertEqual(p.usage.joints, 2, "the joints with existing targets build while the missing one waits")
         v.runtime.set("hasHook", .bool(false))
         v.updateNow()
-        XCTAssertEqual(p.records.count, 1, "removing one target keeps the body's other joint")
-        XCTAssertEqual(try XCTUnwrap(p.records.first?.target), post)
+        XCTAssertEqual(p.usage.joints, 1, "removing one target keeps the body's other joint")
+        let bob = center(p, "bob")
+        p.perform("p2d.push", [.string("bob"), .int(0), .int(300)])
+        run(p, seconds: 0.5)
+        let swung = center(p, "bob")
+        XCTAssertEqual(hypot(swung.x - post.x, swung.y - post.y), hypot(bob.x - post.x, bob.y - post.y), accuracy: 1)
         v.runtime.set("hasHook", .bool(true))
         v.updateNow()
-        XCTAssertEqual(p.records.count, 2, "a returning target builds its joint again")
+        XCTAssertEqual(p.usage.joints, 2, "a returning target builds its joint again")
     }
 
     func testEveryJointKindBuilds() throws {
@@ -167,10 +168,12 @@ final class GameTests: Loom2DTestCase {
         }
         let v = try view("Physics {\nRect().frame(width: 400, height: 20).offset(x: 0, y: 200).body(.static).id(\"base\")\n\(rows)}.frame(width: 400, height: 600)")
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertEqual(p.records.count, kinds.count)
-        XCTAssertEqual(p.world.jointCount, kinds.count)
+        XCTAssertEqual(p.usage.joints, kinds.count)
+        XCTAssertEqual(p.usage.bodies, kinds.count + 1)
         run(p, seconds: 2)
-        for b in p.bodies { XCTAssertTrue(p.world.position(b.id).x.isFinite) }
+        for id in ["base"] + kinds.indices.map({ "k\($0)" }) {
+            XCTAssertTrue(p.sample(id, "x").isFinite)
+        }
     }
 
     func testWheelRoverDrivesUprightWhicheverBodyDeclaresTheJoints() throws {
@@ -187,13 +190,12 @@ final class GameTests: Loom2DTestCase {
         for rover in [wheels, chassis] {
             let v = try view("Physics(gravity: [0, 1200]) {\nRect().frame(width: 1200, height: 20).offset(x: 0, y: 380).body(.static, friction: 0.9)\n\(rover)\n}.frame(width: 1200, height: 400)", size: CGSize(width: 1200, height: 400))
             let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-            XCTAssertEqual(p.world.jointCount, 2)
-            let body = try XCTUnwrap(p.bodies.first { $0.element.style.id == "chassis" }).id
+            XCTAssertEqual(p.usage.joints, 2)
             let start = center(p, "chassis")
             var tilt: Float = 0
             for _ in 0..<120 {
                 p.tick(1 / 60)
-                tilt = max(tilt, abs(p.world.angle(body)))
+                tilt = max(tilt, Float(abs(p.sample("chassis", "angle")) * .pi / 180))
                 let c = center(p, "chassis"), l = center(p, "wl"), r = center(p, "wr")
                 XCTAssertLessThan(max(l.y, r.y) - c.y, 30, "the wheels stay on their suspension below the chassis")
                 XCTAssertEqual(r.x - l.x, 84, accuracy: 4, "the wheels keep their places along the chassis")
@@ -211,10 +213,11 @@ final class GameTests: Loom2DTestCase {
         }.frame(width: 400, height: 600)
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        let rec = try XCTUnwrap(p.records.first)
-        XCTAssertEqual(rec.links.count, 12)
-        XCTAssertEqual(rec.joints.count, 14, "12 links + 1 end + 1 max-length rope")
-        let rope = try XCTUnwrap(rec.rope).layer
+        XCTAssertEqual(try p.solver().bodies - 2, 12)
+        XCTAssertEqual(p.usage.joints, 14, "12 links + 1 end + 1 max-length rope")
+        let ropes = v.shapes().filter { $0.lineWidth == 3 }
+        XCTAssertEqual(ropes.count, 1)
+        let rope = try XCTUnwrap(ropes.first)
         XCTAssertNotNil(rope.superlayer)
         let start = hypot(center(p, "ball").x - center(p, "hook").x, center(p, "ball").y - center(p, "hook").y)
         var lowest: CGFloat = 0, longest: CGFloat = 0
@@ -227,50 +230,45 @@ final class GameTests: Loom2DTestCase {
         XCTAssertNotNil(rope.path)
         XCTAssertGreaterThan(lowest, 150, "the ball swings down on the chain")
         XCTAssertLessThan(longest, start * 1.03, "the chain doesn't stretch")
-        let bodies = p.world.bodyCount
+        let bodies = try p.solver().bodies
         p.perform("p2d.reset", [])
-        XCTAssertEqual(p.world.bodyCount, bodies, "a reset rebuilds the chain without leaking links")
-        XCTAssertNil(rope.superlayer, "the old rope layer is gone")
+        XCTAssertEqual(try p.solver().bodies, bodies, "a reset rebuilds the chain without leaking links")
+        XCTAssertEqual(v.shapes().filter { $0.lineWidth == 3 }.count, 1, "a reset keeps one chain drawing")
     }
 
     func testReadBackUsesRegistrationOrderAcrossCallbackEdits() throws {
         let v = try view("""
         import p2d
+        state observing = true
+        state switched = false
+        state delivered = []
+        state first = [] from p2d.position(observing ? "ball" : "", 0)
+        state second = [] from p2d.position(observing && !switched ? "ball" : "", 0)
+        state third = [] from p2d.position(observing ? "ball" : "", 0)
+        state fourth = [] from p2d.position(observing && switched ? "ball" : "", 0)
         Physics(gravity: [0, 0], bounds: false) {
             Circle().frame(width: 20, height: 20).body(.dynamic).id("ball")
         }.frame(width: 80, height: 80)
+        .onChange(of: first) {
+            delivered = delivered + [1]
+            switched = true
+        }
+        .onChange(of: second) { delivered = delivered + [2] }
+        .onChange(of: third) { delivered = delivered + [3] }
+        .onChange(of: fourth) { delivered = delivered + [4] }
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        let args: [Value] = [.string("ball"), .int(0)]
-        var delivered: [Int] = []
-        var recording = false
-        var removeSecond: (() -> Void)?
-        var removeNew: (() -> Void)?
-        let removeFirst = p.watch("p2d.position", args) { _ in
-            guard recording else { return }
-            delivered.append(1)
-            removeSecond?()
-            if removeNew == nil {
-                removeNew = p.watch("p2d.position", args) { _ in delivered.append(4) }
-            }
-        }
-        removeSecond = p.watch("p2d.position", args) { _ in
-            if recording { delivered.append(2) }
-        }
-        let removeThird = p.watch("p2d.position", args) { _ in
-            if recording { delivered.append(3) }
-        }
-        recording = true
-        p.readBack(final: true)
-        XCTAssertEqual(delivered, [1, 4, 3])
-        delivered.removeAll()
-        p.readBack(final: true)
-        XCTAssertEqual(delivered, [1, 3, 4])
-        removeFirst()
-        removeSecond?()
-        removeThird()
-        removeNew?()
-        XCTAssertTrue(p.watchers.isEmpty)
+        p.tick(1 / 60)
+        XCTAssertEqual(v.runtime.value(of: "delivered"), .list([.int(1), .int(4), .int(3)]))
+        v.runtime.set("delivered", .list([]))
+        p.perform("p2d.velocity", [.string("ball"), .int(60), .int(0)])
+        p.tick(1 / 60)
+        XCTAssertEqual(v.runtime.value(of: "delivered"), .list([.int(1), .int(3), .int(4)]))
+        v.runtime.set("observing", .bool(false))
+        v.runtime.set("delivered", .list([]))
+        v.updateNow()
+        p.tick(1 / 60)
+        XCTAssertEqual(v.runtime.value(of: "delivered"), .list([]))
     }
 
     func testPositionsReadBackIsThrottledAndFinalOnSettle() throws {
@@ -286,10 +284,11 @@ final class GameTests: Loom2DTestCase {
         """)
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
         run(p, seconds: 1, fps: 120)
-        XCTAssertLessThanOrEqual(p.stats.readBacks, 3 * 11 + 3, "100 ms / 100 ms / 250 ms sources over one second at 120 fps")
+        XCTAssertGreaterThan(p.usage.reads, 0)
+        XCTAssertLessThanOrEqual(p.usage.reads, 3 * 11 + 3, "100 ms / 100 ms / 250 ms sources over one second at 120 fps")
         XCTAssertGreaterThan(v.runtime.value(of: "pos")?.asList?[1].asDouble ?? 0, 100)
         run(p, seconds: 5)
-        XCTAssertFalse(p.stats.running)
+        XCTAssertFalse(p.usage.running)
         let y = try XCTUnwrap(v.runtime.value(of: "pos")?.asList?[1].asDouble)
         XCTAssertEqual(y, 585, accuracy: 1, "the value at rest is delivered")
         XCTAssertEqual(rec(v.runtime.value(of: "all"))?["ball"]?.asList?[1].asDouble ?? 0, 585, accuracy: 1)
@@ -348,7 +347,7 @@ final class GameTests: Loom2DTestCase {
             Physics { }.frame(width: 100, height: 100)
             """, trust: trust)
             let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-            XCTAssertTrue(p.stats.running, "a document with on tick runs the clock without bodies")
+            XCTAssertTrue(p.usage.running, "a document with on tick runs the clock without bodies")
             run(p, seconds: 2, fps: 120)
             let n = v.runtime.value(of: "n")?.asInt ?? 0
             XCTAssertEqual(Double(n), Double(rate * 2), accuracy: 2, "\(trust)")
@@ -379,7 +378,7 @@ final class GameTests: Loom2DTestCase {
         XCTAssertEqual(v.runtime.value(of: "keys"), .list([.string("left:true"), .string("left:false"), .string("a:true")]))
         let down = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         XCTAssertTrue(p.mouseDown(v, at: CGPoint(x: 200, y: 300), event: down))
-        XCTAssertGreaterThanOrEqual(p.mouseJoint, 0)
+        XCTAssertTrue(try p.solver().held)
         for i in 1...10 {
             _ = p.mouseDragged(v, at: CGPoint(x: 200 + i * 10, y: 300))
             p.tick(1 / 60)
@@ -400,14 +399,13 @@ final class GameTests: Loom2DTestCase {
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
         let down = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         XCTAssertTrue(p.mouseDown(v, at: CGPoint(x: 200, y: 300), event: down))
-        XCTAssertGreaterThanOrEqual(p.mouseJoint, 0)
+        XCTAssertTrue(try p.solver().held)
         p.perform("p2d.reset", [])
-        XCTAssertEqual(p.mouseJoint, -1)
+        XCTAssertFalse(try p.solver().held)
         _ = p.mouseDragged(v, at: CGPoint(x: 220, y: 300))
         _ = p.mouseUp(v, at: CGPoint(x: 220, y: 300))
         for _ in 0..<180 { p.tick(1 / 60) }
-        let body = try XCTUnwrap(p.body(named: "box"))
-        XCTAssertEqual(Double(p.world.position(p.bodies[body].id).y * p.config.scale), 300, accuracy: 60)
+        XCTAssertEqual(center(p, "box").y, 300, accuracy: 60)
     }
 
     func testClickOnABodyRunsTapWhenTheDocumentAlsoHandlesDrag() throws {
@@ -465,18 +463,17 @@ final class GameTests: Loom2DTestCase {
         let rows = (0..<30).map { "Text(\"Row \($0)\").frame(height: 44).fillWidth().body(.dynamic, gravityScale: 0, fixedRotation: true, collide: false).joint(kind: .spring, hertz: 4).id(\"r\($0)\")" }.joined(separator: "\n")
         let v = try view("ScrollView { Physics(gravity: [0, 0], bounds: false, inertia: 0.3) { VStack(spacing: 0) {\n\(rows)\n} } }.frame(width: 400, height: 600)")
         let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
-        XCTAssertEqual(p.records.count, 30)
+        XCTAssertEqual(p.usage.joints, 30)
         run(p, seconds: 0.5)
         let before = center(p, "r3").y
         var found: Element?
         if v.runtime.root.kind.isScroll { found = v.runtime.root }
         v.runtime.root.forEachDescendant { if found == nil, $0.kind.isScroll { found = $0 } }
         let scroll = try XCTUnwrap(found)
-        p.didScroll(v, scroll)
-        scroll.scrollOffset.y = 100
-        p.didScroll(v, scroll)
+        v.scroll(scroll, by: 100)
+        v.updateNow()
         XCTAssertEqual(center(p, "r3").y - before, 30, accuracy: 0.5, "the row keeps 30 % of its place on screen")
-        XCTAssertTrue(p.stats.running)
+        XCTAssertTrue(p.usage.running)
         run(p, seconds: 5)
         XCTAssertEqual(center(p, "r3").y, before, accuracy: 1, "and springs back")
     }
@@ -508,11 +505,18 @@ final class GameTests: Loom2DTestCase {
             run(p, seconds: 0.4)
             p.perform("p2d.reset", [])
             run(p, seconds: 0.2)
-            for b in p.bodies {
-                let t = p.world.transform(b.id)
-                if !(t.p.x.isFinite && t.p.y.isFinite) { try? src.write(toFile: NSTemporaryDirectory() + "loom-physics-fuzz.loom", atomically: true, encoding: .utf8) }
-                XCTAssertTrue(t.p.x.isFinite && t.p.y.isFinite)
-            }
+            p.checkPositions(6)
         }
+    }
+}
+
+extension LoomView {
+    func shapes(in root: CALayer? = nil) -> [CAShapeLayer] {
+        let layer = root ?? self.layer ?? contentLayer
+        var result: [CAShapeLayer] = []
+        if let shape = layer as? CAShapeLayer, shape.path != nil { result.append(shape) }
+        for child in layer.sublayers ?? [] { result += shapes(in: child) }
+        if let mask = layer.mask { result += shapes(in: mask) }
+        return result
     }
 }

@@ -161,41 +161,4 @@ final class ContextInkPlanTests: XCTestCase {
         XCTAssertNil(shadow(["y": .double(.infinity)]))
         XCTAssertNil(shadow([:]) { $0.clip = true })
     }
-
-    func testAShadowRasterCoversWholePixels() throws {
-        let shadow = try XCTUnwrap(LoomInkShadow(style { $0.shadowStyle = .record(LoomRecord(["radius": .int(2), "x": .int(3), "y": .int(-1)])) }))
-        let box = CGRect(x: 10, y: 10, width: 20.25, height: 10)
-        XCTAssertEqual(shadow.extent(of: box), CGRect(x: 7, y: 3, width: 32.25, height: 22))
-        let raster = try XCTUnwrap(shadow.raster(of: box, scale: 2))
-        XCTAssertEqual(raster.pixels, CGRect(x: 14, y: 6, width: 65, height: 44))
-        XCTAssertEqual(raster.area, CGRect(x: 7, y: 3, width: 32.5, height: 22))
-        XCTAssertEqual(raster.away, 71)
-        XCTAssertEqual(raster.offset, CGSize(width: 148, height: 2))
-        XCTAssertEqual(raster.blur, 8)
-        XCTAssertNil(shadow.raster(of: box, scale: 0))
-        XCTAssertNil(shadow.raster(of: CGRect(x: 0, y: 0, width: 9000, height: 10), scale: 1))
-        XCTAssertNil(shadow.raster(of: CGRect(x: 1e10, y: 0, width: 10, height: 10), scale: 1))
-    }
-
-    func testAPictureIsRasterizedInQuarterSteps() {
-        func scale(_ a: CGFloat, _ b: CGFloat = 0, _ c: CGFloat = 0, _ d: CGFloat? = nil) -> CGFloat {
-            LoomInkPicture.rasterScale(CGAffineTransform(a: a, b: b, c: c, d: d ?? a, tx: 0, ty: 0))
-        }
-        XCTAssertEqual(scale(2), 2)
-        XCTAssertEqual(scale(1.2), 1.25)
-        XCTAssertEqual(scale(0.4), 1)
-        XCTAssertEqual(scale(1, 0, 0, -3), 3)
-        XCTAssertEqual(scale(0, 2, -2, 0), 2)
-        XCTAssertEqual(LoomInkPicture.deviceScale(CGAffineTransform(a: 3, b: 4, c: 0, d: 1, tx: 0, ty: 0)), 5)
-    }
-
-    func testPictureModes() {
-        let bounds = CGRect(x: 10, y: 0, width: 40, height: 20), pixels = CGSize(width: 40, height: 40)
-        func rect(_ mode: String) -> CGRect { LoomInkPicture.rect(pixels: pixels, in: bounds, mode: mode, imageScale: 2) }
-        for mode in ["stretch", "resize"] { XCTAssertEqual(rect(mode), bounds, mode) }
-        XCTAssertEqual(rect("center"), CGRect(x: 20, y: 0, width: 20, height: 20))
-        for mode in ["fill", "aspectFill"] { XCTAssertEqual(rect(mode), CGRect(x: 10, y: -10, width: 40, height: 40), mode) }
-        for mode in ["fit", "aspect", "", "original"] { XCTAssertEqual(rect(mode), CGRect(x: 20, y: 0, width: 20, height: 20), mode) }
-        XCTAssertEqual(LoomInkPicture.rect(pixels: pixels, in: bounds, mode: "center", imageScale: 1), CGRect(x: 10, y: -10, width: 40, height: 40))
-    }
 }

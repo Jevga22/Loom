@@ -363,6 +363,7 @@ final class TimePickerTests: XCTestCase {
         let fields = (p.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }
         XCTAssertEqual(fields.map { $0.accessibilityLabel() }, ["Hours", "Minutes"])
         XCTAssertTrue(fields.allSatisfy { $0.accessibilityRole() == .incrementor })
+        XCTAssertTrue(fields.allSatisfy { view.accessibilityHitTest(NSPoint(x: $0.accessibilityFrame().midX, y: $0.accessibilityFrame().midY)) as AnyObject === $0 })
         XCTAssertTrue(fields[0].accessibilityPerformIncrement())
         XCTAssertTrue(fields[1].accessibilityPerformDecrement())
         view.updateNow()

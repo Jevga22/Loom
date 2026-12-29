@@ -13,11 +13,14 @@ public struct LoomMenuMotion: Equatable {
     }
 }
 
-public struct LoomMenuBubble {
-    public struct Frame: Equatable {
-        package let fraction: Double
-        public let scale: CGFloat, opacity: CGFloat, radius: CGFloat
+extension LoomBubbleFrame: @retroactive Equatable {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        (lhs.fraction, lhs.scale, lhs.opacity, lhs.radius) == (rhs.fraction, rhs.scale, rhs.opacity, rhs.radius)
     }
+}
+
+public struct LoomMenuBubble {
+    public typealias Frame = LoomBubbleFrame
 
     public static let appearScale: CGFloat = 0.42, fadeDuration = 0.2
     package static let fadeStart = 0.1
@@ -25,25 +28,15 @@ public struct LoomMenuBubble {
     package let frames: [Frame], morphsCorner: Bool
 
     package init(fromScale: CGFloat, restingRadius: CGFloat, size: CGSize) {
-        let pillRadius = Self.pillRadius(restingRadius, size), openness = Self.openness
-        morphsCorner = pillRadius > restingRadius
-        frames = openness.enumerated().map { index, open in
-            Self.frame(open, fraction: Double(index) / Double(openness.count - 1), fromScale: fromScale, pillRadius: pillRadius, restingRadius: restingRadius)
-        }
-    }
-
-    private static func pillRadius(_ restingRadius: CGFloat, _ size: CGSize) -> CGFloat {
-        loom_bubble_pill(restingRadius, size.width, size.height)
-    }
-
-    private static func frame(_ open: CGFloat, fraction: Double, fromScale: CGFloat, pillRadius: CGFloat, restingRadius: CGFloat) -> Frame {
-        let key = loom_bubble_key(open, fraction, fromScale, pillRadius, restingRadius)
-        return Frame(fraction: key.fraction, scale: key.scale, opacity: key.opacity, radius: key.radius)
+        let pill = loom_bubble_pill(restingRadius, size.width, size.height)
+        morphsCorner = pill > restingRadius
+        let steps = Double(Self.openness.count - 1)
+        frames = Self.openness.enumerated().map { loom_bubble_key($1, Double($0) / steps, fromScale, pill, restingRadius) }
     }
 
     public static func frame(at time: Double, fromScale: CGFloat = appearScale, restingRadius: CGFloat, size: CGSize) -> Frame? {
         let key = loom_bubble_frame(time, fromScale, restingRadius, size.width, size.height)
-        return key.fraction < 0 ? nil : Frame(fraction: key.fraction, scale: key.scale, opacity: key.opacity, radius: key.radius)
+        return key.fraction < 0 ? nil : key
     }
 
     public static func fadeOpacity(at time: Double) -> Double? {
@@ -58,9 +51,9 @@ public struct LoomMenuBubble {
 
     package static let duration = loom_bubble_duration()
 
-    package static let openness: [CGFloat] = {
+    package static let openness: [Double] = {
         let count = loom_menu_frames(duration, 0)
-        return (0 ..< count).map { CGFloat(loom_bubble_open($0, count)) }
+        return (0 ..< count).map { loom_bubble_open($0, count) }
     }()
 
     package static func opacity(_ openness: CGFloat) -> CGFloat {
@@ -69,20 +62,18 @@ public struct LoomMenuBubble {
 }
 
 package struct LoomMenuReveal: Equatable {
-    private let samples: [[Double]]
+    private let samples: [Double]
     package let band: Double
 
     package init(_ reveal: Value?) {
         if case let .record(plan)? = reveal, case let .list(frames)? = plan["frames"], let height = plan["band"]?.asFiniteDouble {
-            let values = frames.compactMap { frame -> [Double]? in
-                guard case let .list(row) = frame, row.count == 4 else { return nil }
-                let numbers = row.compactMap(\.asFiniteDouble)
-                return numbers.count == 4 ? numbers : nil
+            let values = frames.flatMap { frame -> [Double] in
+                guard case let .list(row) = frame, row.count == 4 else { return [] }
+                return row.compactMap(\.asFiniteDouble)
             }
-            if values.count == frames.count {
-                let flat = values.flatMap { $0 }
-                let ok = loom_menu_reveal_valid(flat, flat.count, height)
-                if ok { (samples, band) = (values, height); return }
+            if values.count == frames.count * 4, loom_menu_reveal_valid(values, values.count, height) {
+                (samples, band) = (values, height)
+                return
             }
         }
         (samples, band) = ([], 0)
@@ -105,18 +96,18 @@ package struct LoomMenuReveal: Equatable {
     }
 
     package func frameCount(duration: Double) -> Int {
-        loom_menu_frames(duration, samples.count)
+        loom_menu_frames(duration, samples.count / 4)
     }
 
     package func frame(at index: Int, count: Int, shape: CGRect, leading: Bool, upper: Bool) -> (fraction: Double, rect: CGRect, opacity: Double) {
-        let sample = samples.isEmpty ? nil : samples[index]
-        let frame = loom_menu_reveal(index, count, .init(shape), leading, upper, sample != nil, sample.map { .init(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } ?? .init())
-        return (frame.fraction, CGRect(x: frame.rect.x, y: frame.rect.y, width: frame.rect.width, height: frame.rect.height), frame.opacity)
+        let i = index * 4
+        let sample = samples.isEmpty ? LoomControlRect() : LoomControlRect(x: samples[i], y: samples[i + 1], width: samples[i + 2], height: samples[i + 3])
+        let frame = loom_menu_reveal(index, count, .init(shape), leading, upper, !samples.isEmpty, sample)
+        return (frame.fraction, frame.rect.tokenRect, frame.opacity)
     }
 
     package func fade(at index: Int, upper: Bool) -> (start: CGPoint, end: CGPoint) {
-        let position = samples[index][3]
-        let f = loom_menu_fade(position, upper, band)
+        let f = loom_menu_fade(samples[index * 4 + 3], upper, band)
         return (CGPoint(x: f.x, y: f.y), CGPoint(x: f.width, y: f.height))
     }
 

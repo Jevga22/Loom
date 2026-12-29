@@ -21,10 +21,6 @@ extension LoomAudioPayload {
             throw LoomAudioPayloadError(rawValue: result.error) ?? .badFormat
         }
         let rate = Int(result.rate), channels = Int(result.channels), count = result.samples.length
-        guard rate >= limits.minSampleRate, rate <= limits.maxSampleRate, channels > 0, channels <= limits.maxChannels,
-              count > 0, count % channels == 0 else { throw LoomAudioPayloadError.badFormat }
-        guard limits.maxPayloadBytes >= headerSize, count <= (limits.maxPayloadBytes - headerSize) / 4,
-              count / channels <= limits.maxFrames(sampleRate: rate) else { throw LoomAudioPayloadError.limitExceeded }
         var samples = [Float](repeating: 0, count: count)
         guard kept.use({ loom_audio_copy_samples($0, &samples, count) }) else { throw LoomAudioPayloadError.badSamples }
         return LoomAudioPayload(sampleRate: rate, channels: channels, frames: count / channels, samples: samples)

@@ -13,33 +13,9 @@ final class HostCursorTests: XCTestCase {
         func unhide() { calls.append("unhide") }
     }
 
-    private let open = UInt32(LOOM_CURSOR_OPEN_HAND), closed = UInt32(LOOM_CURSOR_CLOSED_HAND), arrow = UInt32(LOOM_CURSOR_ARROW)
-
-    func testAPushedCursorIsHeldUntilTheLastPop() {
-        var changes: [HostCursor.Change] = []
-        let cursor = HostCursor(base: Base()) { changes.append($0) }
-        cursor.set(.openHand)
-        cursor.push(.closedHand)
-        cursor.push(.crosshair)
-        cursor.pop()
-        cursor.pop()
-        cursor.pop()
-        XCTAssertEqual(changes, [.ask(open), .hold(closed), .hold(UInt32(LOOM_CURSOR_CROSSHAIR)), .hold(closed), .release])
-    }
-
-    func testACursorSetDuringAPushReplacesThePushedOne() {
-        var changes: [HostCursor.Change] = []
-        let cursor = HostCursor(base: Base()) { changes.append($0) }
-        cursor.push(.closedHand)
-        cursor.set(.arrow)
-        cursor.push(.openHand)
-        cursor.pop()
-        XCTAssertEqual(changes, [.hold(closed), .hold(arrow), .hold(open), .hold(arrow)])
-    }
-
     func testHidingComesFromTheCursorUnderneath() {
         let base = Base()
-        let cursor = HostCursor(base: base) { _ in XCTFail("no change") }
+        let cursor = HostCursor(over: base)
         cursor.hide()
         cursor.unhide()
         XCTAssertEqual(base.calls, ["hide", "unhide"])

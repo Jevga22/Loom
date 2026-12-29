@@ -104,7 +104,6 @@ open class LoomOverlayPanel {
 }
 
 public enum LoomWindowPop {
-    public static let scale = WindowPopScale.away
     package static let key = "loom.windowPop"
     package static var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private static let motion = WindowPopMotion<NSWindow>()
@@ -156,13 +155,6 @@ extension NSWindow: WindowPopHost {
     package func endPop(_ content: NSView?) {
         alphaValue = 1
         content?.layer?.removeAnimation(forKey: LoomWindowPop.key)
-    }
-}
-
-public extension LoomHostWindow {
-    func cover(with overlay: LoomHost) {
-        guard let overlay = overlay.appKitView else { return }
-        (self as? NSWindow)?.contentView?.addSubview(overlay)
     }
 }
 

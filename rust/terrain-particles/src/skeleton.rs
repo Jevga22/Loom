@@ -51,6 +51,10 @@ impl Skeleton {
         })
     }
 
+    pub fn parents(&self) -> &[Option<usize>] {
+        &self.parent
+    }
+
     pub fn parent(&self, joint: usize) -> Option<usize> {
         self.parent[joint]
     }

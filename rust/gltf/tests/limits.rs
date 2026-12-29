@@ -239,6 +239,15 @@ fn texture_bytes() {
         [(5, 5)]
     );
     assert_eq!(pictures(&data, set(|o| o.limits.texture_bytes = 99)), []);
+    let two = textured(2);
+    assert_eq!(
+        pictures(&two, set(|o| o.limits.texture_bytes = 200)).len(),
+        2
+    );
+    assert_eq!(
+        pictures(&two, set(|o| o.limits.texture_bytes = 199)).len(),
+        1
+    );
 }
 
 #[test]

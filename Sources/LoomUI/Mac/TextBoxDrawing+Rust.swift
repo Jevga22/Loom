@@ -12,8 +12,16 @@ extension TextBox {
     func draw(in ctx: CGContext, color: CGColor, height: CGFloat, backingScale: CGFloat = 1, selection: (range: NSRange, color: CGColor)? = nil, spoiler: SpoilerMode = .hidden, isolated: Bool = false, onEmptyCanvas: Bool = false, within visible: ClosedRange<CGFloat>? = nil) {
         let plan = LoomTextPaint(hosted: key.host != nil, isolated: isolated, selection: selection != nil, quotes: !quotes.isEmpty, backgrounds: !backgrounds.isEmpty,
                                 spoilers: !spoilers.isEmpty, shown: spoiler == .shown, only: spoiler == .only, piece: piece != nil, strikes: !legacyStrikes.isEmpty, underlined: underlined, images: !images.isEmpty)
-        var steps = Array(repeating: UInt32(0), count: Int(LOOM_TEXT_STEP_LIMIT))
-        let count = loom_text_steps(plan, &steps, steps.count)
+        let colors = plan.hosted ? [] : colorRanges, ranges = colors.map { LoomPaintRange(start: $0.range.location, length: $0.range.length) }
+        let spans = visible == nil || plan.hosted || plan.piece ? [] : inkSpans()
+        let inputs: [LoomPaintLine] = plan.hosted || plan.piece ? [] : lines.enumerated().map { i, line in
+            let span = i < spans.count ? spans[i] : (top: -CGFloat.infinity, bottom: CGFloat.infinity)
+            return LoomPaintLine(span: LoomPaintRange(start: line.characterRange.location, length: line.characterRange.length), top: span.top, bottom: span.bottom,
+                                 min_y: Double(visible?.lowerBound ?? -.infinity), max_y: Double(visible?.upperBound ?? .infinity),
+                                 drifts: Self.drifts(line), truncated: truncated && i == lines.count - 1, recolor: inkColors != nil, native_inks: usesNativeFont && !inks.isEmpty)
+        }
+        var steps = Array(repeating: UInt32(0), count: Int(LOOM_TEXT_STEP_LIMIT)), ops = Array(repeating: LoomLinePaint(), count: inputs.count)
+        let count = loom_text_steps(plan, &steps, steps.count, inputs, inputs.count, ranges, ranges.count, &ops)
         for step in steps.prefix(count) {
             switch step {
             case LOOM_TEXT_SAVE: ctx.saveGState()
@@ -39,7 +47,7 @@ extension TextBox {
                     if shown.lowerBound == 0 { ctx.setStrokeColor(color) }
                     for i in shown { for run in lines[i].glyphRuns { drawHostRun(run, at: origins[i], in: ctx) } }
                 }
-            case LOOM_TEXT_LINES: drawGlyphs(ctx, color, visible)
+            case LOOM_TEXT_LINES: drawGlyphs(ctx, color, colors, ops)
             case LOOM_TEXT_STRIKES: drawLegacyStrikes(color: color, in: ctx)
             case LOOM_TEXT_UNDERLINES:
                 ctx.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height))
@@ -68,10 +76,9 @@ extension TextBox {
         }
     }
 
-    private func drawGlyphs(_ ctx: CGContext, _ color: CGColor, _ visible: ClosedRange<CGFloat>?) {
+    private func drawGlyphs(_ ctx: CGContext, _ color: CGColor, _ colors: [(range: NSRange, color: LoomColor)], _ ops: [LoomLinePaint]) {
         ctx.setFillColor(color)
         ctx.setStrokeColor(color)
-        let colors = colorRanges, ranges = colors.map { LoomPaintRange($0.range) }, spans = visible == nil ? [] : inkSpans()
         for (i, (line, o)) in zip(lines, origins).enumerated() {
             if let piece {
                 for run in line.glyphRuns {
@@ -86,11 +93,7 @@ extension TextBox {
                 }
                 continue
             }
-            let span = i < spans.count ? spans[i] : (top: -CGFloat.infinity, bottom: CGFloat.infinity)
-            let input = LoomPaintLine(span: LoomPaintRange(line.characterRange), top: span.top, bottom: span.bottom,
-                                      min_y: Double(visible?.lowerBound ?? -.infinity), max_y: Double(visible?.upperBound ?? .infinity),
-                                      drifts: Self.drifts(line), truncated: truncated && i == lines.count - 1, recolor: inkColors != nil, native_inks: usesNativeFont && !inks.isEmpty)
-            let op = loom_text_line_paint(input, ranges, ranges.count)
+            let op = ops[i]
             if op.save { ctx.saveGState() }
             switch op.mode {
             case LOOM_TEXT_LINE: line.draw(in: ctx, at: o)
@@ -122,10 +125,6 @@ extension TextBox {
     static func fillBlock(_ rects: [CGRect], color: CGColor, in ctx: CGContext) {
         LoomSelectionShape.fillBlock(rects, color: color, outerRadius: LoomBackgroundFigure.blockOuterRadius(rects), innerRadius: LoomBackgroundFigure.blockInnerRadius, in: ctx)
     }
-}
-
-private extension LoomPaintRange {
-    init(_ range: NSRange) { self.init(start: range.location, length: range.length) }
 }
 
 private extension CGContext {

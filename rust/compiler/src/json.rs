@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::{Record, Value};
@@ -28,7 +30,7 @@ struct Reader<'a> {
     unique_keys: bool,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
     fn byte(&self) -> Option<u8> {
         self.bytes.get(self.cursor).copied()
     }
@@ -59,7 +61,7 @@ impl Reader<'_> {
         self.nodes -= 1;
         self.skip_whitespace();
         match self.byte()? {
-            b'"' => Some(Value::String(self.string()?.into())),
+            b'"' => Some(Value::String(Rc::from(self.string()?.as_ref()))),
             b'-' | b'0'..=b'9' => self.number(),
             b'[' => Some(Value::list(self.array(depth)?)),
             b'{' => Some(Value::Record(self.record(depth)?)),
@@ -103,17 +105,26 @@ impl Reader<'_> {
         self.cursor += 1;
         self.skip_whitespace();
         let mut fields: Vec<(Rc<str>, Value)> = Vec::new();
+        let mut canonical_keys = None;
         while !self.take(b'}') {
             let key = self.string()?;
             self.skip_whitespace();
             self.expect(b':')?;
             let value = self.value(depth - 1)?;
-            if fields.iter().any(|(k, _)| **k == *key) {
+            let repeated = if key.is_ascii() && canonical_keys.is_none() {
+                fields.iter().any(|(k, _)| **k == *key)
+            } else {
+                let keys = canonical_keys.get_or_insert_with(|| {
+                    fields.iter().map(|(key, _)| key.to_string()).collect::<HashSet<_>>()
+                });
+                !keys.insert(loom_strings::canonical(&key).into_owned())
+            };
+            if repeated {
                 if self.unique_keys {
                     return None;
                 }
             } else {
-                fields.push((key.into(), value));
+                fields.push((Rc::from(key.as_ref()), value));
             }
             self.skip_whitespace();
             if self.take(b'}') {
@@ -125,17 +136,20 @@ impl Reader<'_> {
         Some(Record::from_pairs(fields))
     }
 
-    fn string(&mut self) -> Option<String> {
+    fn string(&mut self) -> Option<Cow<'a, str>> {
         self.expect(b'"')?;
         let mut start = self.cursor;
         let mut output: Option<Vec<u8>> = None;
         while let Some(byte) = self.byte() {
             match byte {
                 b'"' => {
-                    let mut bytes = output.unwrap_or_default();
-                    bytes.extend_from_slice(&self.bytes[start..self.cursor]);
+                    let tail = &self.bytes[start..self.cursor];
                     self.cursor += 1;
-                    return Some(String::from_utf8_lossy(&bytes).into_owned());
+                    let Some(mut bytes) = output else {
+                        return Some(String::from_utf8_lossy(tail));
+                    };
+                    bytes.extend_from_slice(tail);
+                    return Some(Cow::Owned(String::from_utf8_lossy(&bytes).into_owned()));
                 }
                 b'\\' => {
                     let out = output.get_or_insert_with(Vec::new);
@@ -410,7 +424,7 @@ fn write_double(d: f64, out: &mut String) {
     }
 }
 
-pub(crate) fn write_value(value: &Value, out: &mut String) {
+pub fn write_value(value: &Value, out: &mut String) {
     write_with(value, out, write_double)
 }
 
@@ -519,6 +533,16 @@ mod tests {
         assert_eq!(parse("-9223372036854775808"), Some(Value::Int(i64::MIN)));
         assert_eq!(parse("1e400"), None);
         assert_eq!(parse("01"), None);
+    }
+
+    #[test]
+    fn escaped_keys_and_values_match_unescaped_text() {
+        let value = parse(r#"{"key":"café😀"}"#);
+        assert!(value.is_some());
+        assert_eq!(value, parse(r#"{"k\u0065y":"caf\u00e9\ud83d\ude00"}"#));
+        assert!(read(br#"{"key":1,"k\u0065y":2}"#, 10, 4, true).is_none());
+        assert!(parse(r#""partial\ud83d""#).is_none());
+        assert_eq!(read(b"\"a\\n\xff\"", 1, 1, true), parse("\"a\\n�\""));
     }
 
     #[test]

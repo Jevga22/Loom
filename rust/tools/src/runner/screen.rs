@@ -1,6 +1,7 @@
 use super::{
     Prepared,
-    expression::{ALLOWED, Resolver},
+    deliveries::{self, Queue, Script},
+    expression::Resolver,
     locale::Formats,
     mocks::Mocks,
     run::Log,
@@ -13,7 +14,7 @@ use crate::{
     scenario::{Scenario, state_slot},
     theme_export,
 };
-use loom_compiler::{Builtin, Document, Instr, PropKey, Trust as Access, libraries::FunctionKind};
+use loom_compiler::{Document, Instr, PropKey, Trust as Access, libraries::FunctionKind};
 use loom_runtime::{
     binary::DecodeProfile,
     controls::{
@@ -23,11 +24,11 @@ use loom_runtime::{
         caret_places::{CaretPlaces, Letter},
         choice::ChoiceInput,
         editing::FieldActions,
+        focus::focused_slot,
         hit::HitWalk,
         input_keys::{self, System},
         keyboard::{COMMAND, CONTROL, KeyChord, OPTION, SHIFT},
         page::ControlPage,
-        reorder,
         typing::{Row, Rows, Segmented, Typed, Typing},
         widgets::Kind as ControlKind,
     },
@@ -37,10 +38,10 @@ use loom_runtime::{
     host::{Binding, Effect, Kind, TextStyles},
     identity::InstanceId,
     journal::Recording,
-    layout::tree::{Kind as LayoutKind, NIL},
+    layout::tree::Kind as LayoutKind,
     letters::letter_has_one_spelling,
     model::{Frame, SlotId, Trust},
-    session::{EvaluatedProperty, Event, Input, Instance, Session},
+    session::{EvaluatedProperty, Event, Input, Session},
 };
 use std::{
     collections::BTreeMap,
@@ -94,27 +95,6 @@ fn slot(doc: &Document, name: &str) -> Result<SlotId, String> {
         .map(|i| SlotId(i as u32))
         .ok_or_else(|| format!("unknown state slot {name}"))
 }
-fn answer(v: &Value) -> &Value {
-    if ["value", "reply", "replies", "publish"]
-        .iter()
-        .any(|k| v.contains(k))
-    {
-        v.field("value")
-    } else {
-        v
-    }
-}
-
-fn delay(v: &Value, name: &str) -> Result<f64, String> {
-    if !v.contains("delayMs") {
-        return Ok(0.);
-    }
-    v.field("delayMs")
-        .as_double()
-        .filter(|n| (0.0..=3_600_000.).contains(n))
-        .ok_or_else(|| format!("{name}: delayMs is out of range"))
-}
-
 fn records(value: &Value) -> impl Iterator<Item = &Value> {
     value
         .as_list()
@@ -145,8 +125,6 @@ struct ClockDeadline {
 }
 
 struct Pending {
-    time: f64,
-    order: u64,
     target: Target,
     value: Value,
     call: Option<(String, Instant)>,
@@ -158,6 +136,7 @@ struct Keyboard {
     controls: Controls,
     actions: Actions,
     held: CapturedInstances,
+    revision: Option<u64>,
     typing: Option<Typing>,
 }
 
@@ -182,10 +161,12 @@ impl Keyboard {
             .get_or_insert_with(|| Typing::new(identity, text, false, 0, Self::SYSTEM))
     }
 
-    fn follow(&mut self, instances: &[Instance]) {
+    fn follow(&mut self, session: &mut Session<'_>) -> Option<InstanceId> {
         let held = std::mem::take(&mut self.held);
-        self.controls.rebind_instances(held, instances);
-        self.held = self.controls.capture_instances(instances)
+        let previous = held.focused();
+        self.controls.rebind_instances(held, session.instances());
+        self.held = self.controls.capture(session);
+        previous.filter(|_| self.controls.focus.is_none())
     }
 }
 
@@ -207,6 +188,7 @@ pub(super) struct Surface {
     pub scale: Option<f64>,
     pub palette: Option<Vec<(String, loom_runtime::display::Rgba)>>,
     pub rows: RowWindow,
+    pub suspend_sources: bool,
 }
 
 pub(super) struct Screen<'a> {
@@ -219,16 +201,16 @@ pub(super) struct Screen<'a> {
     pub runtime: Session<'a>,
     pub events: Vec<(String, Vec<Value>)>,
     pub calls: Vec<(String, Vec<Value>)>,
+    record_calls: bool,
     scenario: &'a Scenario,
     mocks: &'a Mocks<'a>,
     lookup: std::cell::RefCell<super::lookup::Lookup>,
     cursors: BTreeMap<String, usize>,
-    pending: Vec<Pending>,
+    pending: Queue<Pending>,
     landings: Vec<String>,
     pub(super) settled: bool,
     keyboard: Option<Box<Keyboard>>,
     journal: Option<Rc<Log>>,
-    simulate_mocks: bool,
     active: Option<InstanceId>,
     time: f64,
     pub opened: std::time::Instant,
@@ -309,7 +291,7 @@ impl Screen<'_> {
         let styles = project.and_then(|theme| theme.fonts.as_ref());
         host.set_text_styles(styles);
         let palette = surface.palette.or_else(|| Some(project?.palette()));
-        let simulate_mocks = p.simulate_mocks || p.journal.is_some();
+        let simulate_mocks = !surface.suspend_sources && (p.simulate_mocks || p.journal.is_some());
         let mut values = scenario.state.values().collect::<Vec<_>>();
         let slots = scenario
             .state
@@ -438,16 +420,17 @@ impl Screen<'_> {
                 runtime,
                 events: vec![],
                 calls: vec![],
+                record_calls: p.journal.is_none()
+                    || scenario.actions.iter().any(|a| a.contains("expectCall")),
                 scenario,
                 mocks: &mocks,
                 lookup: Default::default(),
                 cursors: BTreeMap::new(),
-                pending: vec![],
+                pending: Queue::default(),
                 landings: vec![],
                 settled: false,
                 keyboard: None,
                 journal: p.journal.clone(),
-                simulate_mocks,
                 active: None,
                 time: 0.,
                 opened: std::time::Instant::now(),
@@ -465,8 +448,10 @@ impl Screen<'_> {
             let turned = slot(doc, "env.rtl")
                 .ok()
                 .filter(|_| screen.viewport.page.layout.right_to_left);
-            if let Some(slot) = turned {
+            if surface.suspend_sources || turned.is_some() {
                 screen.runtime.suspend_sources();
+            }
+            if let Some(slot) = turned {
                 screen
                     .runtime
                     .step(&[Event::Set(slot, Input::Bool(true))])
@@ -477,7 +462,7 @@ impl Screen<'_> {
             if simulate_mocks {
                 mocks.start()
             }
-            if simulate_mocks || turned.is_some() {
+            if !surface.suspend_sources && (simulate_mocks || turned.is_some()) {
                 screen.runtime.start_sources().map_err(|e| error(doc, e))?
             }
             screen.collect()?;
@@ -564,14 +549,40 @@ impl Screen<'_> {
                     self.collect()?;
                     continue;
                 }
-                if let Some(keyboard) = &mut self.keyboard {
-                    keyboard.follow(self.runtime.instances())
+                if !self.follow_focus()? {
+                    return Ok(());
                 }
-                return Ok(());
             }
             self.collect()?;
         }
         Err("too many appearance updates".into())
+    }
+    fn follow_focus(&mut self) -> Result<bool, String> {
+        let Some(keyboard) = &mut self.keyboard else {
+            return Ok(false);
+        };
+        let revision = self.runtime.revision();
+        if keyboard.revision.replace(revision) == Some(revision) {
+            return Ok(false);
+        }
+        if let Some(removed) = keyboard.follow(&mut self.runtime) {
+            keyboard.typing = None;
+            if self.active == Some(removed) {
+                self.active = None;
+            }
+            let mut events = vec![Event::LeaveFocused];
+            if let Some(slot) = focused_slot(&self.runtime).map_err(reason)? {
+                events.push(Event::Set(slot, Input::Text("")));
+            }
+            self.runtime.step(&events).map_err(|e| error(self.doc, e))?;
+            return Ok(true);
+        }
+        if let Some((i, _)) = self.focused_field()
+            && self.ancestors(i).any(|n| self.flag(n, PropKey::Hidden))
+        {
+            self.controls(ControlInput::Focus(None))?;
+        }
+        Ok(false)
     }
     fn record(&mut self) -> Result<(), String> {
         self.collect()?;
@@ -711,13 +722,11 @@ impl Screen<'_> {
             let mut script = self.scenario.libraries.get(name);
             if let Some(sequence) = script.and_then(|v| v.field("sequence").as_list()) {
                 let index = self.cursors.entry(name.to_owned()).or_default();
-                script = sequence.get(*index);
+                script = super::deliveries::select(index, sequence.len(), false).and_then(|i| sequence.get(i));
                 if script.is_none() {
                     let message =
                         format!("{name}: mock responses exhausted at call {}", *index + 1);
                     self.fault(message)?
-                } else {
-                    *index += 1
                 }
             } else if let Some(table) = script.and_then(|v| v.field("byArgument").as_record()) {
                 script = table.get(&args.first().map(Value::text).unwrap_or_default());
@@ -727,24 +736,19 @@ impl Screen<'_> {
                     self.pending
                         .retain(|p| !matches!(p.target,Target::Source(s,_) if s == slot));
                     if let Some(script) = script {
-                        if self.journal.is_none()
-                            && (script.contains("value")
-                                || !["publish", "reply", "replies"]
-                                    .iter()
-                                    .any(|k| script.contains(k)))
-                        {
-                            immediate.push((slot, generation, answer(script).clone()));
+                        if self.journal.is_none() {
+                            let plan = script.envelope();
+                            if plan.immediate {
+                                let value = if plan.whole { script } else { script.field("value") };
+                                immediate.push((slot, generation, value.clone()));
+                            }
                         }
                         for publication in records(script.field("publish")) {
-                            let delay = delay(publication, name)?;
-                            if !publication.contains("value") {
-                                return Err(format!(
-                                    "{name}: publication requires a value and a valid delay"
-                                ));
+                            let plan = publication.reply(true, false);
+                            if let Some(issue) = plan.first_error() {
+                                return Err(format!("{name}: {issue}"));
                             }
-                            self.pending.push(Pending {
-                                time: self.time + delay,
-                                order,
+                            self.pending.push(self.time + plan.delay, order, Pending {
                                 target: Target::Source(slot, generation),
                                 value: publication.field("value").clone(),
                                 call: None,
@@ -761,33 +765,28 @@ impl Screen<'_> {
                 Some(Target::Reply(request, branch, _)) => {
                     let (delay, value, failed) = match script {
                         None if name == "time.sleep" => (
-                            args.first()
-                                .and_then(Value::as_finite_double)
-                                .filter(|&ms| ms > 0.)
-                                .map_or(0., |ms| ms.min(3_600_000.)),
+                            deliveries::sleep(args.first().and_then(Value::as_double).unwrap_or(0.)),
                             Value::Bool(true),
                             false,
                         ),
                         None => (0., Value::Null, false),
-                        Some(s) if s.contains("error") => {
-                            (delay(s, name)?, s.field("error").clone(), true)
-                        }
-                        Some(s) => (
-                            if ["value", "reply", "replies", "publish"]
-                                .iter()
-                                .any(|k| s.contains(k))
-                            {
-                                delay(s, name)?
+                        Some(s) => {
+                            let plan = s.envelope();
+                            let failed = s.contains("error");
+                            let value = if failed {
+                                s.field("error")
+                            } else if plan.whole {
+                                s
                             } else {
-                                0.
-                            },
-                            answer(s).clone(),
-                            false,
-                        ),
+                                s.field("value")
+                            };
+                            let delay = if plan.delayed {
+                                deliveries::delay(s.millis(false)).ok_or_else(|| format!("{name}: delayMs is out of range"))?
+                            } else { 0. };
+                            (delay, value.clone(), failed)
+                        }
                     };
-                    self.pending.push(Pending {
-                        time: self.time + delay,
-                        order,
+                    self.pending.push(self.time + delay, order, Pending {
                         target: Target::Reply(request, branch, failed),
                         value,
                         call: None,
@@ -799,20 +798,13 @@ impl Screen<'_> {
                         let call = call.map(|_| (name.to_owned(), Instant::now()));
                         let single = Some(s.field("reply")).filter(|v| v.as_record().is_some());
                         for reply in single.into_iter().chain(records(s.field("replies"))) {
-                            let handler = reply
-                                .string("handler")
-                                .filter(|s| !s.is_empty())
-                                .ok_or_else(|| {
-                                    format!("{name}: reply requires a handler and a valid delay")
-                                })?;
-                            let handler = if handler == "$event" {
-                                args.first().map(Value::text).unwrap_or_default()
-                            } else {
-                                handler.to_owned()
-                            };
-                            self.pending.push(Pending {
-                                time: self.time + delay(reply, name)?,
-                                order,
+                            let plan = reply.reply(false, false);
+                            if let Some(issue) = plan.first_error() {
+                                return Err(format!("{name}: {issue}"));
+                            }
+                            let handler = plan.handler.map(str::to_owned)
+                                .unwrap_or_else(|| args.first().map(Value::text).unwrap_or_default());
+                            self.pending.push(self.time + plan.delay, order, Pending {
                                 target: Target::Handler(handler),
                                 value: reply.field("args").clone(),
                                 call: call.clone(),
@@ -826,10 +818,10 @@ impl Screen<'_> {
                 }
                 Some(Target::Handler(_)) => unreachable!(),
             }
-            if self.journal.is_none() {
+            if self.record_calls {
                 self.calls.push((name.to_owned(), args))
             }
-            if self.pending.len() > 10000 {
+            if self.pending.count() > deliveries::LIMIT {
                 return Err("too many mock responses".into());
             }
         }
@@ -852,24 +844,15 @@ impl Screen<'_> {
         })
     }
     pub(super) fn advance(&mut self, millis: f64) -> Result<(), String> {
-        if !(0.0..=3_600_000.).contains(&millis) {
-            return Err("advance requires milliseconds between 0 and 3600000".into());
-        }
-        let end = self.time + millis;
-        let delivery_limit = "mock delivery limit exceeded: more than 10000 replies and timer firings in one advance; advance in smaller steps or slow the every(…) timer";
-        let mut remaining = 10_000_usize;
+        let end = deliveries::end(self.time, millis)?;
+        let delivery_limit = deliveries::EXCEEDED;
+        let mut remaining = deliveries::LIMIT;
         loop {
-            let due = self
-                .pending
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.time <= end)
-                .min_by(|a, b| a.1.time.total_cmp(&b.1.time).then(a.1.order.cmp(&b.1.order)))
-                .map(|(i, p)| (i, p.time, p.order));
-            let next = due.map_or(end, |(_, time, _)| time);
+            let due = self.pending.due(end);
+            let next = due.map_or(end, |(time, _)| time);
             let runtime = self.next_runtime_delivery();
             let next = runtime.as_ref().map_or(next, |deadline| deadline.millis.min(next));
-            let before_order = due.filter(|&(_, time, _)| time == next).map(|(_, _, order)| order);
+            let before_order = due.filter(|&(time, _)| time == next).map(|(_, order)| order);
             let runtime_at_next = runtime.filter(|deadline| deadline.millis == next);
             let runtime_due = runtime_at_next
                 .as_ref()
@@ -895,9 +878,9 @@ impl Screen<'_> {
                 self.record()?;
                 continue;
             }
-            let Some((i, _, _)) = due else { return Ok(()) };
+            if due.is_none() { return Ok(()) }
             remaining = remaining.checked_sub(1).ok_or(delivery_limit)?;
-            let pending = self.pending.remove(i);
+            let (_, pending) = self.pending.pop().ok_or("missing mock delivery")?;
             if let (Some(journal), Some(call), Target::Handler(name)) =
                 (&self.journal, &pending.call, &pending.target)
             {
@@ -1531,14 +1514,7 @@ impl Screen<'_> {
     }
 
     pub fn prop(&self, index: usize, key: PropKey) -> Option<&EvaluatedProperty> {
-        self.runtime
-            .instances()
-            .get(index)?
-            .properties
-            .slice(self.runtime.properties())?
-            .iter()
-            .rev()
-            .find(|p| p.key == key as u16)
+        super::steps::property(&self.runtime, index, key)
     }
     pub fn fonts(&self, index: usize) -> impl Iterator<Item = (PropKey, Value)> + '_ {
         const KEYS: [PropKey; 8] = [
@@ -1585,89 +1561,17 @@ impl Screen<'_> {
         self.runtime.instances()[index].parent.map(|i| i as usize)
     }
     pub(super) fn reorder(&self, i: usize) -> Option<(usize, u32)> {
-        let (owner, row) = self.reorderable_row(i)?;
+        let (owner, row) = self.rows().reorderable_row(i)?;
         Some((owner, self.runtime.instances()[row].row_index?))
     }
-    fn reorderable_row(&self, i: usize) -> Option<(usize, usize)> {
-        let instances = self.runtime.instances();
-        let mut row = i;
-        while let Some(parent) = instances[row].parent {
-            let parent = parent as usize;
-            if reorder::row_group(instances[row].kind, instances[parent].kind)
-                && self
-                    .prop(parent, PropKey::OnMove)
-                    .is_some_and(|p| p.action.is_some())
-            {
-                return Some((parent, row));
-            }
-            row = parent;
-        }
-        None
-    }
-    fn is_movable_element(&self, e: u32) -> bool {
-        let page = &self.viewport.page;
-        let tree = &page.layout.tree;
-        if page
-            .instance(e)
-            .is_some_and(|inst| self.flag(inst as usize, PropKey::MoveDisabled))
-        {
-            return false;
-        }
-        tree.children(e).iter().all(|&child| {
-            if reorder::descends(tree.n(child).kind) {
-                self.is_movable_element(child)
-            } else {
-                !page
-                    .instance(child)
-                    .is_some_and(|inst| self.flag(inst as usize, PropKey::MoveDisabled))
-            }
-        })
-    }
-    fn movable_range(&self, owner: usize, from: usize) -> Option<std::ops::RangeInclusive<usize>> {
-        let e = self.viewport.page.element(owner)?;
-        let tree = &self.viewport.page.layout.tree;
-        let lazy = tree.is_lazy(e).then(|| tree.rows(e));
-        let rows = lazy.map_or(tree.children(e), |rows| &rows.elements);
-        let headers = lazy.map(|rows| rows.headers.as_slice());
-        reorder::movable_range(from, rows.len(), usize::MAX, headers, |index| {
-            let row = rows.get(index).copied().filter(|&row| row != NIL)?;
-            Some(self.is_movable_element(row))
-        })
+    fn rows(&self) -> super::steps::Rows<'_, '_> {
+        super::steps::Rows { runtime: &self.runtime, page: &self.viewport.page }
     }
     pub(super) fn move_row(&mut self, i: usize, id: &str, index: i64) -> Result<(), String> {
-        if self.ancestors(i).any(|p| self.flag(p, PropKey::Busy)) {
-            return Err(format!("cannot move #{id}: it is busy"));
-        }
-        let Some((owner, row)) = self.reorderable_row(i) else {
-            return Err(format!(
-                "cannot move #{id}: neither it nor a row around it is in a loop with .onMove {{ … }}"
-            ));
-        };
-        let Some(from) = self.runtime.instances()[row].row_index else {
-            return Err(format!(
-                "cannot move #{id}: its row is not realised; scroll(…) to it first"
-            ));
-        };
-        let Some(range) = self.movable_range(owner, from as usize) else {
-            return Err(format!(
-                "cannot move #{id}: its row cannot move (.moveDisabled)"
-            ));
-        };
-        if !usize::try_from(index).is_ok_and(|target| range.contains(&target)) {
-            return Err(format!(
-                "cannot move #{id}: index {index} is outside {}…{}, where its row can move",
-                range.start(),
-                range.end()
-            ));
-        }
-        if index == from as i64 {
+        let Some((instance, from)) = self.rows().plan(i, index).map_err(|reason| format!("cannot move #{id}: {reason}"))? else {
             return Ok(());
-        }
-        self.step(&[Event::Move {
-            instance: owner as u32,
-            from,
-            to: index as u32,
-        }])
+        };
+        self.step(&[Event::Move { instance, from, to: index as u32 }])
     }
     pub(super) fn control_value(&self, i: usize) -> Value {
         self.property(i, PropKey::Binding)
@@ -1807,62 +1711,26 @@ impl Screen<'_> {
     }
 
     fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        use loom_compiler::DocumentFunction as Function;
-        match self.function(name) {
-            Some(Function::Pure { index, arity }) => {
-                if args.len() != arity {
-                    let plural = if arity == 1 { "" } else { "s" };
-                    return Err(format!(
-                        "{name} takes {arity} argument{plural}, the test passes {}",
-                        args.len()
-                    ));
-                }
-                let value = with_inputs(&args.iter().collect::<Vec<_>>(), |a| {
-                    self.runtime
-                        .evaluate(loom_runtime::model::ExprId(index as u32), a, |values, v| {
-                            Ok(export(values, v))
-                        })
-                        .map_err(|e| {
-                            format!("{name} could not run in this test: {}", error(self.doc, e))
-                        })?
-                })?;
-                self.mocks.take(&mut self.calls)?;
-                Ok(value)
-            }
-            Some(Function::Action { asynchronous: true }) => Err(format!(
-                "{name} is an async func, and a test expression calls only pure functions; mock its library calls in the mock file, run the on handler that awaits it with handle(…), advance(ms), then expect the state it sets"
-            )),
-            Some(Function::Action {
-                asynchronous: false,
-            }) => Err(format!(
-                "{name} is an action function (it assigns state, emits or calls actions), and a test expression calls only pure functions; run it through its on handler with handle(…) and expect the state it sets, or move the value it computes into a pure func"
-            )),
-            Some(Function::HigherOrder) => Err(format!(
-                "{name} takes a function argument, which a test expression cannot hold; test the pure function that calls it"
-            )),
-            None => match name {
-                _ if self.doc.handlers.iter().any(|h| &*h.name == name) => Err(format!(
-                    "{name} is an on handler, and a test expression calls only pure functions; run it with handle(\"{name}\", args: […]) and expect the state it sets"
-                )),
-                _ if name.contains('.') => Err(format!(
-                    "{name} is a library function, and a test expression calls only the document's pure functions; mock it under \"libraries\" in the mock file and call the document function that uses it"
-                )),
-                _ => Err(format!(
-                    "unknown function {name} in a test: the document has no func {name}. {ALLOWED}"
-                )),
-            },
-        }
+        let index = super::steps::invocation(name, args.len(), self.function(name), || {
+            self.doc.handlers.iter().any(|h| &*h.name == name)
+        })?;
+        let value = with_inputs(&args.iter().collect::<Vec<_>>(), |a| {
+            self.runtime
+                .evaluate(loom_runtime::model::ExprId(index as u32), a, |values, v| {
+                    Ok(export(values, v))
+                })
+                .map_err(|e| {
+                    format!("{name} could not run in this test: {}", error(self.doc, e))
+                })?
+        })?;
+        self.mocks.take(&mut self.calls)?;
+        Ok(value)
     }
 
     fn resolve(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         match name {
             "element" | "state" => {
-                if args.len() != 1 {
-                    return Err(format!("{name} expects 1 positional arguments"));
-                }
-                let id = args[0]
-                    .as_str()
-                    .ok_or_else(|| format!("{name} argument 1 must be a string"))?;
+                let id = super::steps::identifier(name, args, &[], false)?;
                 if name == "element" {
                     return self.element(id);
                 }
@@ -1872,23 +1740,13 @@ impl Screen<'_> {
                 )
             }
             "call" => {
-                let Some(function) = args
-                    .first()
-                    .and_then(Value::as_str)
-                    .filter(|_| args.len() <= 2)
-                else {
-                    return Err("call takes a function name and a list of arguments: call(\"statusText\", [[\"count\": 3]])".into());
-                };
-                let values = if args.len() == 1 {
-                    &[][..]
-                } else {
-                    args[1].as_list().ok_or_else(||format!("the arguments of call(\"{function}\", …) must be a list: call(\"{function}\", [first, second])"))?
-                };
-                self.invoke(function, values)
+                let function = super::steps::identifier(name, args, &[], false)?;
+                self.invoke(function, args.get(1).and_then(Value::as_list).unwrap_or_default())
             }
-            "imageSize" if self.function(name).is_none() => Builtin::ImageSize
-                .check_count(name, args.len())
-                .map(|()| Value::Null),
+            "imageSize" if self.function(name).is_none() => {
+                super::steps::identifier(name, args, &[], false)?;
+                Ok(Value::Null)
+            }
             _ => self.invoke(name, args),
         }
     }

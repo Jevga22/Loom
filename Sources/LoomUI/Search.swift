@@ -52,7 +52,7 @@ open class LoomSearchFieldBase: LoomSearchEditor {
         clearElement.setAccessibilityParent(presentation)
         _ = makeInput()
         if let scroll = releaseScroll() {
-            loomEditor = LoomSearchEditorControl(view: scroll) { [weak self] size in self?.sizeEditor(for: size) }
+            loomEditor = LoomSearchEditorControl(view: scroll, owner: self)
         }
         presentation.hostAccessibilityChildren = { [weak self, weak presentation] defaults in
             guard let self, let field, let presentation else { return defaults() }
@@ -335,18 +335,21 @@ extension LoomView {
 
 private final class LoomSearchEditorControl: LoomNativeMotionControl, LoomHostProvider {
     let nativeHost: LoomHost
-    private let resize: (CGSize) -> Void
+    private weak var owner: LoomSearchFieldBase?
+    private var slot = ""
 
-    init(view: LoomHost, resize: @escaping (CGSize) -> Void) {
+    init(view: LoomHost, owner: LoomSearchFieldBase) {
         nativeHost = view
-        self.resize = resize
+        self.owner = owner
     }
 
     func update(_ element: Element, theme: LoomTheme, animated: Bool) {
-        resize(element.frame.size)
+        slot = element.style.id
+        owner?.sizeEditor(for: element.frame.size)
     }
 
     func move(to frame: CGRect, curve: LoomCurve?) {
-        nativeHost.slideDocument(to: frame, curve: curve)
+        let page = (owner?.presentation as? LoomView)?.rustPage
+        nativeHost.slideDocument(to: frame, curve: curve, following: curve == nil ? nil : page?.layers(id: slot).first)
     }
 }

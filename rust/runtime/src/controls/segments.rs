@@ -85,7 +85,7 @@ impl Style {
     fn available(self) -> f64 {
         swift_max(0., self.size.x - self.inset() * 2.)
     }
-    fn height(self) -> f64 {
+    pub fn height(self) -> f64 {
         if self.fills_height {
             return self.size.y;
         }
@@ -126,7 +126,7 @@ impl Layout {
             );
         } else {
             self.widths.extend(labels.iter().map(|w| w + 32.));
-            fit_widths(&mut self.widths, space, &mut self.scratch);
+            fit_widths(&mut self.widths, space, 6., &mut self.scratch);
         }
         self.maximum = swift_max(0., self.widths.iter().fold(0., |a, b| a + b) - space);
     }
@@ -218,11 +218,14 @@ impl Layout {
     }
 }
 
-fn fit_widths(widths: &mut [f64], space: f64, scratch: &mut Vec<f64>) {
+pub fn fit_widths(widths: &mut [f64], space: f64, allowance: f64, scratch: &mut Vec<f64>) -> bool {
     let count = widths.len();
     let total = widths.iter().fold(0., |a, b| a + b);
-    if count == 0 || total > space + 6. {
-        return;
+    if count == 0 {
+        return true;
+    }
+    if total > space + allowance {
+        return false;
     }
     if total > space {
         let reduce = (total - space) / count as f64;
@@ -254,6 +257,21 @@ fn fit_widths(widths: &mut [f64], space: f64, scratch: &mut Vec<f64>) {
         *w = next - edge;
         edge = next;
     }
+    true
+}
+
+pub fn selection_in(slots: &[Frame], position: f64) -> Option<Frame> {
+    let last = slots.len().checked_sub(1)?;
+    let clamped = swift_min(swift_max(position, 0.), last as f64);
+    let lower = clamped.floor() as usize;
+    let a = *slots.get(lower)?;
+    let b = slots.get(lower + 1).copied().unwrap_or(a);
+    let progress = clamped - lower as f64;
+    Some(Frame {
+        x: a.x + (b.x - a.x) * progress,
+        width: a.width + (b.width - a.width) * progress,
+        ..a
+    })
 }
 
 fn pixel(value: f64, scale: f64) -> f64 {
@@ -323,13 +341,14 @@ pub struct Movement {
     pub fades_labels: bool,
 }
 
-struct Press {
-    start: Point,
-    index: usize,
-    offset: f64,
-    can_scroll: bool,
-    position: f64,
-    moved: bool,
+pub struct Press {
+    pub start: Point,
+    pub index: usize,
+    pub title_count: usize,
+    pub offset: f64,
+    pub can_scroll: bool,
+    pub position: f64,
+    pub moved: bool,
 }
 
 pub struct Segments {
@@ -339,11 +358,11 @@ pub struct Segments {
     pub scroll_offset: f64,
     pub position: Option<f64>,
     pub highlighted: Option<i64>,
-    settles_at: f64,
-    viewport: f64,
-    tracking: Option<Press>,
-    pressed_slots: Vec<Frame>,
-    options: Option<u64>,
+    pub settles_at: f64,
+    pub viewport: f64,
+    pub tracking: Option<Press>,
+    pub pressed_slots: Vec<Frame>,
+    pub options: Option<u64>,
 }
 
 impl Default for Segments {
@@ -377,6 +396,9 @@ impl Segments {
     pub fn tracking(&self) -> bool {
         self.tracking.is_some()
     }
+    pub(super) fn follow_title_count(&mut self, count: usize) {
+        self.follow(self.options, self.layout.style.overlapping, self.choice.index, count);
+    }
     pub fn drop_tracking(&mut self) {
         self.tracking = None;
     }
@@ -402,9 +424,12 @@ impl Segments {
             self.choice.requested_id = None;
             return (true, self.cancel());
         }
-        if self.tracking() && count < self.layout.count() {
-            self.choice.followed_position = None;
-            return (false, self.cancel());
+        if let Some(press) = &mut self.tracking {
+            if count < press.title_count {
+                self.choice.followed_position = None;
+                return (false, self.cancel());
+            }
+            press.title_count = count;
         }
         (false, Change::None)
     }
@@ -559,6 +584,7 @@ impl Segments {
         self.tracking = Some(Press {
             start: p,
             index,
+            title_count: self.pressed_slots.len(),
             offset: self.scroll_offset,
             can_scroll: self.layout.maximum > 0.,
             position: index as f64,

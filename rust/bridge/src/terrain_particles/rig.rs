@@ -1,9 +1,11 @@
+pub(crate) mod settings;
+
 use std::sync::Mutex;
 
 use loom_terrain_particles::{
     rig::{
         Binding, ChainBinding, FootIk, GroundHit, LocalPose, Locomotion, LocomotionFrame, LookAt,
-        Playback, PoseFrame, Rig, Spring,
+        Playback, PoseFrame, Rig, Spring, Targets,
     },
     rig_math::{self, Mat4, Quat, Vec3},
 };
@@ -60,16 +62,19 @@ pub(crate) struct LoomRigMatrix {
 }
 
 impl From<Mat4> for LoomRigMatrix {
-    fn from(m: Mat4) -> Self {
+    #[inline]
+    fn from([a, b, c, d]: Mat4) -> Self {
         Self {
-            columns: m.map(Into::into),
+            columns: [a.into(), b.into(), c.into(), d.into()],
         }
     }
 }
 
 impl From<LoomRigMatrix> for Mat4 {
+    #[inline]
     fn from(m: LoomRigMatrix) -> Self {
-        m.columns.map(Into::into)
+        let [a, b, c, d] = m.columns;
+        [a.into(), b.into(), c.into(), d.into()]
     }
 }
 
@@ -140,17 +145,6 @@ impl TryFrom<LoomRigSpring> for Spring {
 pub(crate) struct LoomRigSpringInput {
     pub joint_count: u32,
     pub spring: LoomRigSpring,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct LoomRigBinding {
-    pub pelvis: i32,
-    pub root: i32,
-    pub lean_joint: i32,
-    pub foot_count: u32,
-    pub look_count: u32,
-    pub eye_count: u32,
 }
 
 #[repr(C)]
@@ -411,20 +405,79 @@ fn optional_index(index: i32) -> Option<Option<usize>> {
     }
 }
 
-fn bind<T>(
-    layout: LoomRigBinding,
-    joints: &[LoomRigJoint],
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LoomRigTargets {
+    pub pelvis: i32,
+    pub lean_joint: i32,
+    pub locomotion: u32,
+    pub foot_count: u32,
+    pub look_count: u32,
+    pub eye_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct LoomRigAttachment {
+    pub object: crate::LoomBridgeAnswer,
+    pub foot_count: u32,
+    pub feet: [u32; MAX_FEET],
+    pub sources: u32,
+}
+
+impl LoomRigAttachment {
+    pub fn empty(object: crate::LoomBridgeAnswer) -> Self {
+        Self {
+            object,
+            foot_count: 0,
+            feet: [0; MAX_FEET],
+            sources: 0,
+        }
+    }
+}
+
+pub(crate) fn attach(
+    id: u64,
+    poses: u64,
+    input: LoomRigTargets,
     indices: &[u32],
     springs: &[LoomRigSpringInput],
-    work: impl FnOnce(&[Option<usize>], &[LocalPose], Binding<'_>) -> Option<T>,
+) -> Option<LoomRigAttachment> {
+    if input.locomotion > 1 {
+        return None;
+    }
+    with_targets(input, indices, springs, |targets| {
+        crate::pose::mesh::with_skeleton(poses, |skeleton, pose| {
+            skeleton.resolve(targets, |binding, sources| {
+                let mut out = LoomRigAttachment::empty(crate::LoomBridgeAnswer::empty(crate::DONE));
+                out.sources = sources;
+                out.foot_count = binding.feet.len() as u32;
+                for (&foot, slot) in binding.feet.iter().zip(&mut out.feet) {
+                    *slot = foot as u32;
+                }
+                if id == 0 {
+                    out.object = make_bound(skeleton.parents(), pose, binding);
+                } else {
+                    rebind_bound(id, skeleton.parents(), pose, binding)?;
+                }
+                Some(out)
+            })
+        })
+    })
+}
+
+fn with_targets<T>(
+    layout: LoomRigTargets,
+    indices: &[u32],
+    springs: &[LoomRigSpringInput],
+    work: impl FnOnce(Targets<'_>) -> Option<T>,
 ) -> Option<T> {
     let (feet, look, eyes) = (
         layout.foot_count as usize,
         layout.look_count as usize,
         layout.eye_count as usize,
     );
-    if joints.len() > u16::MAX as usize
-        || feet > MAX_FEET
+    if feet > MAX_FEET
         || look > 4
         || eyes > 2
         || springs.len() > MAX_CHAINS
@@ -432,11 +485,6 @@ fn bind<T>(
     {
         return None;
     }
-    let parent = joints
-        .iter()
-        .map(|j| optional_index(j.parent))
-        .collect::<Option<Vec<_>>>()?;
-    let local: Vec<_> = joints.iter().map(|j| j.pose.into()).collect();
     let indices: Vec<_> = indices.iter().map(|&i| i as usize).collect();
     let (feet, rest) = indices.split_at_checked(feet)?;
     let (look_joints, rest) = rest.split_at_checked(look)?;
@@ -444,7 +492,7 @@ fn bind<T>(
     let mut chains = Vec::with_capacity(springs.len());
     for input in springs {
         let count = input.joint_count as usize;
-        if !(2..=MAX_LINKS + 1).contains(&count) {
+        if count > MAX_LINKS + 1 {
             return None;
         }
         let (joints, next) = rest.split_at_checked(count)?;
@@ -457,30 +505,26 @@ fn bind<T>(
     if !rest.is_empty() {
         return None;
     }
-    let binding = Binding {
+    work(Targets {
         pelvis: optional_index(layout.pelvis)?,
-        root: optional_index(layout.root)?,
         lean_joint: optional_index(layout.lean_joint)?,
+        locomotion: layout.locomotion != 0,
         feet,
         look_joints,
         eyes,
         chains: &chains,
-    };
-    work(&parent, &local, binding)
+    })
 }
 
-pub(crate) fn make(
-    layout: LoomRigBinding,
-    joints: &[LoomRigJoint],
-    indices: &[u32],
-    springs: &[LoomRigSpringInput],
+fn make_bound(
+    parent: &[Option<usize>],
+    pose: &[LocalPose],
+    binding: Binding<'_>,
 ) -> crate::LoomBridgeAnswer {
     crate::keep(
         |_| 0,
         || {
-            let rig = bind(layout, joints, indices, springs, |parent, pose, binding| {
-                Rig::new(parent, pose, binding).ok()
-            })?;
+            let rig = Rig::new(parent, pose, binding).ok()?;
             Some(Mutex::new(BoundRig {
                 rig,
                 animated: Vec::new(),
@@ -496,21 +540,17 @@ fn with_rig<T>(id: u64, work: impl FnOnce(&mut BoundRig) -> Option<T>) -> Option
     work(&mut object)
 }
 
-pub(crate) fn rebind(
+fn rebind_bound(
     id: u64,
-    layout: LoomRigBinding,
-    joints: &[LoomRigJoint],
-    indices: &[u32],
-    springs: &[LoomRigSpringInput],
-) -> bool {
+    parent: &[Option<usize>],
+    pose: &[LocalPose],
+    binding: Binding<'_>,
+) -> Option<()> {
     with_rig(id, |object| {
-        bind(layout, joints, indices, springs, |parent, pose, binding| {
-            object.rig.rebind(parent, pose, binding).ok()
-        })?;
+        object.rig.rebind(parent, pose, binding).ok()?;
         object.pending_hits = None;
         Some(())
     })
-    .is_some()
 }
 
 pub(crate) fn update_springs(id: u64, input: &[LoomRigSpring]) -> bool {
@@ -778,27 +818,12 @@ mod tests {
         [0.0, -0.5, -0.15],
         [0.0, 0.1, 0.25],
     ];
-    const LAYOUT: LoomRigBinding = LoomRigBinding {
-        pelvis: 0,
-        root: 0,
-        lean_joint: 1,
-        foot_count: 1,
-        look_count: 1,
-        eye_count: 0,
-    };
     const INDICES: [u32; 4] = [3, 1, 1, 4];
 
     fn poses() -> [LocalPose; 5] {
         OFFSETS.map(|translation| LocalPose {
             translation,
             ..LocalPose::default()
-        })
-    }
-
-    fn joints() -> [LoomRigJoint; 5] {
-        std::array::from_fn(|i| LoomRigJoint {
-            parent: PARENTS[i].map_or(-1, |parent| parent as i32),
-            pose: poses()[i].into(),
         })
     }
 
@@ -816,8 +841,24 @@ mod tests {
         }]
     }
 
+    fn with_layout<T>(springs: &[LoomRigSpringInput], work: impl FnOnce(&[LocalPose], Binding<'_>) -> Option<T>) -> Option<T> {
+        let targets = LoomRigTargets { pelvis: 0, lean_joint: 1, locomotion: 0, foot_count: 1, look_count: 1, eye_count: 0 };
+        with_targets(targets, &INDICES, springs, |t| {
+            let Targets { pelvis, lean_joint, feet, look_joints, eyes, chains, .. } = t;
+            work(&poses(), Binding { pelvis, root: Some(0), lean_joint, feet, look_joints, eyes, chains })
+        })
+    }
+
+    fn make(springs: &[LoomRigSpringInput]) -> crate::LoomBridgeAnswer {
+        with_layout(springs, |pose, binding| Some(make_bound(&PARENTS, pose, binding))).unwrap_or(crate::REFUSED_ANSWER)
+    }
+
+    fn rebind(id: u64, parents: &[Option<usize>], springs: &[LoomRigSpringInput]) -> bool {
+        with_layout(springs, |pose, binding| rebind_bound(id, parents, pose, binding)).is_some()
+    }
+
     fn make_rig() -> u64 {
-        let answer = make(LAYOUT, &joints(), &INDICES, &springs());
+        let answer = make(&springs());
         assert_eq!(answer.state, crate::DONE);
         answer.id
     }
@@ -1036,19 +1077,16 @@ mod tests {
     }
 
     #[test]
-    fn rig_rebind_rejects_bad_topology_and_preserves_the_previous_binding() {
+    fn a_refused_rebind_keeps_the_previous_binding() {
         let id = make_rig();
-        let mut broken = joints();
-        broken[0].parent = 0;
-        assert!(!rebind(id, LAYOUT, &broken, &INDICES, &springs()));
+        let mut broken = PARENTS;
+        broken[0] = Some(0);
+        assert!(!rebind(id, &broken, &springs()));
         let mut bindings = [LoomRigSpringBinding::default(); MAX_CHAINS];
         assert!(spring_bindings(id, &mut bindings));
         let b = bindings[0];
-        assert_eq!(
-            (b.source, b.link_count, b.end, b.links[0].joint),
-            (0, 1, 4, 1)
-        );
-        assert!(rebind(id, LAYOUT, &joints(), &INDICES, &springs()));
+        assert_eq!((b.source, b.link_count, b.end, b.links[0].joint), (0, 1, 4, 1));
+        assert!(rebind(id, &PARENTS, &springs()));
         assert!(crate::free(id));
     }
 
@@ -1058,10 +1096,10 @@ mod tests {
         let mut bad_springs = springs();
         bad_springs[0].spring.scene_wind = 2;
         assert_eq!(
-            make(LAYOUT, &joints(), &INDICES, &bad_springs).state,
+            make(&bad_springs).state,
             crate::REFUSED
         );
-        assert!(!rebind(id, LAYOUT, &joints(), &INDICES, &bad_springs));
+        assert!(!rebind(id, &PARENTS, &bad_springs));
         assert!(!update_springs(id, &[bad_springs[0].spring]));
 
         let valid = LoomRigLocomotion {

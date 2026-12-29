@@ -345,6 +345,67 @@ pub(super) fn with_forms(
 mod tests {
     use super::*;
 
+    fn accepts(input: &str, schema: &str, depth: i32) -> bool {
+        let constants = Constants::default();
+        let decode = |arena: &mut Arena, source: &str| {
+            let text = arena.string(source.to_owned()).unwrap();
+            call(&constants, arena, 62, &[text]).unwrap()
+        };
+        let mut data = Arena::default();
+        let mut types = Arena::default();
+        let value = decode(&mut data, input);
+        let ty = decode(&mut types, schema);
+        assert!(value != Null || input == "null");
+        assert_ne!(ty, Null);
+        matches(
+            Values { constants: &constants, arena: &data },
+            value,
+            Values { constants: &constants, arena: &types },
+            ty,
+            depth,
+            &Forms::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn json_schema_matching() {
+        let optional = r#"["optional","int"]"#;
+        let record = r#"["record",{"id":"int","note":["optional","int"]}]"#;
+        let status = r#"["enum",{"name":"Status","bare":["open"],"payloads":{"closed":"string"}}]"#;
+        for (input, schema, expected) in [
+            ("5", r#""int""#, true),
+            ("5", r#""double""#, true),
+            ("5.5", r#""number""#, true),
+            ("5.5", r#""int""#, false),
+            (r#"{"seconds":1710498030}"#, r#""date""#, true),
+            (r#"{"seconds":"bad"}"#, r#""date""#, false),
+            ("null", optional, true),
+            ("1", optional, true),
+            (r#""x""#, optional, false),
+            (r#"{"id":1}"#, record, true),
+            (r#"{"id":1,"note":2}"#, record, true),
+            (r#"{"id":1,"unknown":2}"#, record, false),
+            (r#""open""#, status, true),
+            (r#""other""#, status, false),
+            (r#"{"$enum":"Status","$case":"closed","$payload":"done"}"#, status, true),
+            (r#"{"$enum":"Status","$case":"closed","$payload":1}"#, status, false),
+        ] {
+            assert_eq!(accepts(input, schema, 24), expected, "{input} against {schema}");
+        }
+    }
+
+    #[test]
+    fn json_record_validation_checks_keys_types_and_depth() {
+        let schema = r#"["record",{"id":"int","title":"string"}]"#;
+        let row = r#"{"id":3,"title":"Item"}"#;
+        assert!(accepts(row, schema, 1));
+        assert!(!accepts(row, schema, 0));
+        assert!(!accepts(r#"{"id":3,"title":true}"#, schema, 24));
+        assert!(accepts(r#"{"title":"Item","id":3}"#, schema, 24));
+        assert!(!accepts(r#"{"id":3,"label":"Item"}"#, schema, 24));
+    }
+
     #[test]
     fn json_limits() {
         let c = Constants::default();

@@ -18,8 +18,10 @@ public extension LoomView {
         if rustDeferredLayout, !id.isEmpty { return rustPage?.lendRow([.string(id)]) }
         if !id.isEmpty, rustPage?.excludesElement(id, built: true) == true { return nil }
         if LoomSwiftTrial.enabled { prepareInput(id: id) } else { wakeSwiftLayout(id: id) }
-        #endif
         return element(id: id, within: runtime.root)
+        #else
+        return element(id: id, within: runtime.root) ?? (id.isEmpty ? nil : pageSlots.mounts.values.first { $0.element.style.id == id }?.element)
+        #endif
     }
 
     func element(id: String, within root: Element) -> Element? {

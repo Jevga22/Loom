@@ -593,7 +593,7 @@ fn group_joints(ws: &mut JointWorkspace, states: &[BodyState], joints: &[Joint])
     ws.active_joints.clear();
     ws.joint_sort.clear();
     for (j, jt) in joints.iter().enumerate() {
-        if !jt.alive {
+        if !jt.alive || jt.joint_type.coupled() {
             continue;
         }
         let a = jt.body_a as usize;
@@ -861,7 +861,7 @@ fn place_bundle_special(
         on.u2 = u2;
     }
     match on.joint_type {
-        JointType::Ball | JointType::Fixed => {}
+        JointType::Ball | JointType::Fixed | JointType::Gear | JointType::Pulley => {}
         JointType::Distance => {
             let len = d.dot(d).sqrt();
             let n = V3W::new(d.x / len, d.y / len, d.z / len);
@@ -1229,7 +1229,7 @@ fn bundle_warm_pl_other(bundle: &JointBundle, impulses: &[F4]) -> (V3W, V3W) {
             p = linear.x * u1 + linear.y * u2 + (lower - upper + spring) * axis;
             l = angular.x * u1 + angular.y * u2 + axial * axis;
         }
-        JointType::Ball | JointType::Hinge => {}
+        JointType::Ball | JointType::Hinge | JointType::Gear | JointType::Pulley => {}
     }
     (p, l)
 }

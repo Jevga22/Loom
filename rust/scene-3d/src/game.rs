@@ -175,11 +175,14 @@ impl GameCamera {
         self.settled = false
     }
     pub fn look(&mut self, scene: &Snapshot<'_>, dt: f64, velocity: Option<V>) -> Camera {
+        let position = self.follow.and_then(|f| scene.get(f.id)).map(|n| xyz(n.world[3]));
+        self.look_at_target(position, dt, |id| velocity.or_else(|| scene.body(id).map(|body| body.velocity)))
+    }
+    pub fn look_at_target(&mut self, position: Option<V>, dt: f64, velocity: impl FnOnce(Id) -> Option<V>) -> Camera {
         let mut c = self.camera;
         self.settled = true;
         if let Some(f) = self.follow {
-            if let Some(n) = scene.get(f.id) {
-                let want = xyz(n.world[3]);
+            if let Some(want) = position {
                 let mut next = want;
                 if self.rigged {
                     self.rig.smoothing = f.smoothing.clamp(0., 5.);
@@ -188,8 +191,7 @@ impl GameCamera {
                         self.rig.reset(want);
                         self.last_want = None
                     }
-                    let velocity = velocity.or_else(|| scene.body(f.id).map(|body| body.velocity));
-                    let velocity = velocity.unwrap_or_else(|| {
+                    let velocity = velocity(f.id).unwrap_or_else(|| {
                         self.last_want
                             .filter(|_| dt > 0.)
                             .map_or([0.; 3], |v| sub(want, v).map(|n| n / dt as f32))

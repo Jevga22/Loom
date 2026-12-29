@@ -1,8 +1,11 @@
+use super::checks::read;
 use super::meshopt::decode;
 use super::testing::{base64, payload, standard};
-use super::{Error, read_buffers};
+use super::{Error, Options, read_buffers};
 use loom_wire_bytes::{crc32, decode_base64};
+use std::collections::BTreeMap;
 
+const URI: &str = "data:application/octet-stream;base64,";
 const POSITIONS: &[u8] = b"oAAAAT8AAAD///8BPwAAAH59fgAAAQwAAAD/AQwAAAB+AAAAAQMAAAB+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const TRIANGLES: &[u8] = b"4fAQAHaHVmd4qYZliWiYAWkAAA==";
 
@@ -148,7 +151,7 @@ fn copy_uri() -> String {
     let floats = [0f32, 0., 0., 1., 0., 0., 0., 1., 0., 1., 1., 0.5];
     let mut data: Vec<u8> = floats.iter().flat_map(|v| v.to_le_bytes()).collect();
     data.extend([0u16, 1, 2, 2, 1, 3].iter().flat_map(|v| v.to_le_bytes()));
-    format!("data:application/octet-stream;base64,{}", base64(&data))
+    format!("{URI}{}", base64(&data))
 }
 
 fn quad(buffers: &str, views: &str, extensions: &str) -> Vec<u8> {
@@ -158,14 +161,18 @@ fn quad(buffers: &str, views: &str, extensions: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-#[test]
-fn compressed_models_give_the_payload_of_plain_ones() {
-    let plain = quad(
+fn plain() -> Vec<u8> {
+    let data = quad(
         &format!(r#"{{"byteLength":60,"uri":"{}"}}"#, copy_uri()),
         r#"{"buffer":0,"byteLength":48},{"buffer":0,"byteOffset":48,"byteLength":12}"#,
         "",
     );
-    let plain = payload(&plain).unwrap();
+    payload(&data).unwrap()
+}
+
+#[test]
+fn compressed_models_give_the_payload_of_plain_ones() {
+    let plain = plain();
     let positions = decode_base64(POSITIONS).unwrap();
     let triangles = decode_base64(TRIANGLES).unwrap();
     let packed = [&positions[..], &triangles].concat();
@@ -196,5 +203,279 @@ fn compressed_models_give_the_payload_of_plain_ones() {
             let json = quad(&format!("{first},{second}"), &views, &extensions);
             assert_eq!(payload(&json).unwrap(), plain, "{name} {second}");
         }
+    }
+}
+
+const ALL: usize = 1 << 27;
+const INT: usize = i32::MAX as usize;
+const LONG: usize = i64::MAX as usize;
+
+type Fields = BTreeMap<&'static str, String>;
+
+struct Quad {
+    packed: Fields,
+    length: usize,
+    triangles: String,
+    first: Fields,
+    second: Fields,
+    more: String,
+    is_required: bool,
+}
+
+fn object(fields: &Fields) -> String {
+    let members: Vec<_> = fields.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
+    format!("{{{}}}", members.join(","))
+}
+
+fn compressed(at: usize, length: usize, packed: &Fields) -> String {
+    format!(
+        r#"{{"buffer":1,"byteOffset":{at},"byteLength":{length},"extensions":{{"EXT_meshopt_compression":{}}}}}"#,
+        object(packed)
+    )
+}
+
+fn packed(from: usize, length: usize, [count, stride]: [usize; 2], mode: &str) -> Fields {
+    [
+        ("buffer", 0),
+        ("byteOffset", from),
+        ("byteLength", length),
+        ("count", count),
+        ("byteStride", stride),
+    ]
+    .map(|(key, value)| (key, value.to_string()))
+    .into_iter()
+    .chain([("mode", format!("\"{mode}\""))])
+    .collect()
+}
+
+fn buffer(data: &[u8]) -> Fields {
+    let uri = format!("\"{URI}{}\"", base64(data));
+    [("byteLength", data.len().to_string()), ("uri", uri)].into()
+}
+
+fn stored() -> [Vec<u8>; 2] {
+    [POSITIONS, TRIANGLES].map(|text| decode_base64(text).unwrap())
+}
+
+impl Quad {
+    fn new() -> Self {
+        let [positions, triangles] = stored();
+        let order = packed(positions.len(), triangles.len(), [6, 2], "TRIANGLES");
+        Self {
+            packed: packed(0, positions.len(), [4, 12], "ATTRIBUTES"),
+            length: 48,
+            triangles: compressed(48, 12, &order),
+            first: buffer(&[positions, triangles].concat()),
+            second: [("byteLength", "60".into())].into(),
+            more: String::new(),
+            is_required: true,
+        }
+    }
+
+    fn with_copy() -> Self {
+        let mut quad = Self::new();
+        quad.is_required = false;
+        quad.second.insert("uri", format!("\"{}\"", copy_uri()));
+        quad
+    }
+
+    fn with_packed(mut self, key: &'static str, value: impl ToString) -> Self {
+        self.packed.insert(key, value.to_string());
+        self
+    }
+
+    fn first(mut self, key: &'static str, value: impl ToString) -> Self {
+        self.first.insert(key, value.to_string());
+        self
+    }
+
+    fn second(mut self, key: &'static str, value: impl ToString) -> Self {
+        self.second.insert(key, value.to_string());
+        self
+    }
+
+    fn data(&self) -> Vec<u8> {
+        let lists: &[&str] = if self.is_required {
+            &["Used", "Required"]
+        } else {
+            &["Used"]
+        };
+        let extensions: String = lists
+            .iter()
+            .map(|list| format!(r#""extensions{list}":["EXT_meshopt_compression"],"#))
+            .collect();
+        quad(
+            &format!("{},{}", object(&self.first), object(&self.second)),
+            &format!(
+                "{},{}{}",
+                compressed(0, self.length, &self.packed),
+                self.triangles,
+                self.more
+            ),
+            &extensions,
+        )
+    }
+
+    fn read(&self) -> Result<Vec<u8>, Error> {
+        payload(&self.data())
+    }
+
+    #[track_caller]
+    fn assert_refused(&self, options: Options, is_limit: bool) {
+        let error = read(&self.data(), options).unwrap_err();
+        let expected = match error {
+            Error::Malformed(_) => !is_limit,
+            Error::LimitExceeded(_) => is_limit,
+            _ => false,
+        };
+        assert!(expected, "{error:?}");
+    }
+}
+
+#[test]
+fn the_copy_is_read_when_the_extension_is_optional() {
+    let plain = plain();
+    let damaged = base64(&vec![0; stored().concat().len()]);
+    let tagged = r#"{"EXT_meshopt_compression":{"fallback":true}}"#;
+    let mut silent = Quad::with_copy();
+    silent.first.remove("uri");
+    for (name, quad) in [
+        ("intact", Quad::with_copy()),
+        (
+            "damaged",
+            Quad::with_copy().first("uri", format!("\"{URI}{damaged}\"")),
+        ),
+        (
+            "unknown filter",
+            Quad::with_copy().with_packed("filter", r#""FUTURE""#),
+        ),
+        (
+            "missing file",
+            Quad::with_copy().first("uri", r#""packed.bin""#),
+        ),
+        ("no data", silent),
+        (
+            "tagged copy",
+            Quad::with_copy().second("extensions", tagged),
+        ),
+    ] {
+        assert_eq!(quad.read().as_ref(), Ok(&plain), "{name}");
+    }
+}
+
+#[test]
+fn missing_data_is_an_error_where_it_is_needed() {
+    let missing = r#""packed.bin""#;
+    let mut silent = Quad::new();
+    silent.first.remove("uri");
+    let mut alone = Quad::with_copy();
+    alone.second.remove("uri");
+    assert!(alone.read().is_ok());
+    let mut shared = Quad::with_copy().first("uri", missing);
+    shared.more = r#",{"buffer":0,"byteLength":4}"#.into();
+    for (name, quad) in [
+        ("packed file", Quad::new().first("uri", missing)),
+        ("no data", silent),
+        ("copy", Quad::with_copy().second("uri", r#""copy.bin""#)),
+        ("neither", alone.first("uri", missing)),
+        ("used by another view", shared),
+    ] {
+        assert!(quad.read().is_err(), "{name}");
+    }
+}
+
+#[test]
+fn compressed_views_that_do_not_fit_are_refused() {
+    for (key, value) in [
+        ("byteLength", "4000"),
+        ("byteOffset", "4000"),
+        ("count", "3"),
+        ("byteStride", "16"),
+        ("byteStride", "0"),
+        ("buffer", "1"),
+        ("buffer", "2"),
+        ("mode", r#""POINTS""#),
+        ("filter", r#""OCTAHEDRAL""#),
+        ("filter", "1"),
+    ] {
+        Quad::new()
+            .with_packed(key, value)
+            .assert_refused(standard(), false);
+    }
+    let mut plain = Quad::new();
+    plain.triangles = r#"{"buffer":1,"byteOffset":48,"byteLength":12}"#.into();
+    plain.assert_refused(standard(), false);
+    let short = Quad::new().second("byteLength", 59);
+    short.assert_refused(standard(), false);
+}
+
+#[test]
+fn the_size_after_decompression_is_limited_before_reading() {
+    let count = 1 << 24;
+    let mut large = Quad::new()
+        .with_packed("count", count)
+        .second("byteLength", count * 12);
+    large.length = count * 12;
+    large.triangles = large
+        .triangles
+        .replace(r#""byteOffset":48"#, r#""byteOffset":0"#);
+    large.assert_refused(standard(), true);
+    let mut options = standard();
+    options.buffer_bytes = stored().concat().len() + 59;
+    Quad::new().assert_refused(options, true);
+    options.buffer_bytes += 1;
+    assert!(read(&Quad::new().data(), options).is_ok());
+}
+
+#[test]
+fn wrong_sizes_are_refused_in_every_field() {
+    let stored = stored()[0].len();
+    let values = [0, 1, stored, stored + 1, ALL, ALL + 1, INT, INT + 1, LONG];
+    for value in values {
+        for key in ["count", "byteStride", "byteLength", "byteOffset"] {
+            if (key, value) != ("byteOffset", 0) && (key, value) != ("byteLength", stored) {
+                Quad::new()
+                    .with_packed(key, value)
+                    .assert_refused(standard(), false);
+            }
+        }
+        if value < 60 || value == LONG {
+            let quad = Quad::new().second("byteLength", value);
+            quad.assert_refused(standard(), false);
+        }
+        let mut quad = Quad::new()
+            .second("byteLength", INT)
+            .with_packed("count", value);
+        quad.length = if value > LONG / 12 { value } else { value * 12 };
+        quad.assert_refused(standard(), (ALL..=INT / 12).contains(&value));
+    }
+    for value in [60, ALL + 1, INT] {
+        assert!(
+            Quad::new().second("byteLength", value).read().is_ok(),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn many_views_of_one_piece_share_the_limit_of_the_file() {
+    let count = 1 << 16;
+    let size = count * 4;
+    let mut zeros = vec![0xA1];
+    zeros.resize(1 + count / 256, 0xAA);
+    zeros.resize(zeros.len() + 24, 0);
+    let mut options = standard();
+    options.buffer_bytes = 4 * size + 1000;
+    let model = |copies: usize| {
+        let data = stored().concat();
+        let view = packed(data.len(), zeros.len(), [count, 4], "ATTRIBUTES");
+        let mut quad = Quad::new().second("byteLength", size);
+        quad.first = buffer(&[&data[..], &zeros].concat());
+        quad.more = format!(",{}", compressed(0, size, &view)).repeat(copies);
+        quad
+    };
+    assert!(read(&model(4).data(), options).is_ok());
+    for copies in [5, 1000] {
+        model(copies).assert_refused(options, true);
     }
 }

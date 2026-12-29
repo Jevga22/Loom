@@ -858,3 +858,6 @@ fn projection_preserves_the_residual_of_a_nearly_cancelled_translation() {
     assert_eq!(matrix[3][0], -f32::EPSILON * f32::EPSILON);
     assert_eq!(matrix[3][3], 1.);
 }
+
+#[cfg(test)]
+mod tests;

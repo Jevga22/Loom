@@ -60,21 +60,6 @@ enum LoomLayerSnapshotPlan {
     }
 
     static func extractAlphaChannel(from source: [UInt8], width: Int, height: Int, bytesPerRow: Int) -> [UInt8]? {
-        guard width > 0, height > 0 else { return nil }
-        let (rowBytes, rowOverflow) = width.multipliedReportingOverflow(by: 4)
-        guard !rowOverflow, bytesPerRow >= rowBytes else { return nil }
-        let (sourceSize, sourceOverflow) = bytesPerRow.multipliedReportingOverflow(by: height)
-        guard !sourceOverflow, source.count >= sourceSize else { return nil }
-        let (pixelCount, countOverflow) = width.multipliedReportingOverflow(by: height)
-        guard !countOverflow else { return nil }
-        var alpha = [UInt8](repeating: 0, count: pixelCount)
-        for y in 0 ..< height {
-            let row = y * bytesPerRow
-            let outRow = y * width
-            for x in 0 ..< width {
-                alpha[outRow + x] = source[row + x * 4 + 3]
-            }
-        }
-        return alpha
+        LoomPixelEffect.alpha.packed(source, width: width, height: height, stride: bytesPerRow)
     }
 }

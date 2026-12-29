@@ -283,3 +283,56 @@ fn testGrowthPreservesNormalExpiryAndSwapRemoval() {
     assert_eq!(p.items()[0].color(), 0xffff0000);
     close(p.items()[0].life, 0.7, 1e-5);
 }
+
+#[test]
+fn seeded_emissions_share_the_simulation_and_the_next_random_draw() {
+    let mut rng = 1;
+    let mut seeded = rng;
+    let mut live = Particles::default();
+    let mut replay = Particles::default();
+    let palette = [0x00ff12, 0xff3400, 0x770055];
+    let mut n = 0;
+    for blast in [false, true] {
+        let start = |draw: &mut dyn FnMut() -> f32| {
+            let mut next = || draw();
+            if blast {
+                burst(375., 120., 900., &mut next)
+            } else {
+                confetti(375., &mut next)
+            }
+        };
+        let mut draw = || particle_random(&mut rng);
+        let seeds: Vec<(_, [f32; 8])> = (0..37)
+            .map(|_| (start(&mut draw), std::array::from_fn(|_| draw())))
+            .collect();
+        live.spawn(37, 300, &palette, &mut || particle_random(&mut seeded), |_, draw| start(draw));
+        assert_eq!(seeded, rng);
+        let mut draws = seeds.iter().flat_map(|s| s.1);
+        replay.spawn(37, 300, &palette, &mut || draws.next().unwrap(), |i, _| seeds[i].0);
+        assert!(draws.next().is_none());
+        n += 37;
+        assert_eq!(live.items().len(), n);
+        assert_eq!(replay.items().len(), n);
+    }
+    for _ in 0..144 {
+        for batch in [&mut live, &mut replay] {
+            batch.step(1. / 60., [2., 980.], Some(250.));
+            assert_eq!(batch.items().len(), n);
+        }
+        for (piece, other) in live.items().iter().zip(replay.items()) {
+            assert_eq!(piece.sample(), other.sample());
+            assert_eq!(piece.sample().color(), other.color());
+        }
+    }
+    live.clear();
+    assert!(live.items().is_empty());
+}
+
+#[test]
+fn particle_limits_follow_trust_and_budget() {
+    for (trust, cap) in [(Trust::Untrusted, 300), (Trust::User, 2000), (Trust::App, 6000)] {
+        assert_eq!(particle_limit(trust, None), cap);
+        assert_eq!(particle_limit(trust, Some(300)), 300);
+        assert_eq!(particle_limit(trust, Some(12)), 12);
+    }
+}

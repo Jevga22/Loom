@@ -1,6 +1,9 @@
+import CLoomBridge
 import Foundation
 
-public struct MediaDustPlayback {
+public typealias MediaDustPlayback = LoomDustPlayback
+
+extension LoomDustPlayback {
     package enum Change: Equatable {
         case none
         case cut(opacity: Float)
@@ -8,42 +11,27 @@ public struct MediaDustPlayback {
         case fadeIn(duration: Double)
     }
 
-    public static let revealDuration: Double = 0.3
-    public static let hideDuration: Double = 0.4
+    package var frozen: Bool { loom_dust_frozen(self) }
 
-    package private(set) var revealed = false
-    package private(set) var windowFrozen = false
-    package private(set) var generation: UInt64 = 0
-    private var fadedOut = false
-
-    package init() {}
-
-    package var frozen: Bool { fadedOut || windowFrozen }
-
-    package mutating func freezeWindow(_ next: Bool) -> Bool {
-        guard next != windowFrozen else { return false }
-        windowFrozen = next
-        return true
+    private mutating func update(_ action: UInt8, _ value: Bool, _ animated: Bool = false, _ generation: UInt64 = 0) -> LoomDustDecision {
+        let step = loom_dust_change(self, action, value, animated, generation)
+        self = step.state
+        return step
     }
+
+    package mutating func freezeWindow(_ next: Bool) -> Bool { update(0, next).kind != 0 }
 
     package mutating func setRevealed(_ next: Bool, animated: Bool) -> Change {
-        guard next != revealed else { return .none }
-        revealed = next
-        generation &+= 1
-        guard animated else {
-            fadedOut = next
-            return .cut(opacity: next ? 0 : 1)
+        let step = update(1, next, animated)
+        switch step.kind {
+        case 1: return .cut(opacity: step.opacity)
+        case 2: return .fadeOut(duration: step.duration, stopsAfter: step.until)
+        case 3: return .fadeIn(duration: step.duration)
+        default: return .none
         }
-        if next { return .fadeOut(duration: Self.revealDuration, stopsAfter: Self.revealDuration + 0.05) }
-        fadedOut = false
-        return .fadeIn(duration: Self.hideDuration)
     }
 
-    package mutating func fadeEnded(_ ended: UInt64) -> Bool {
-        guard revealed, generation == ended else { return false }
-        fadedOut = true
-        return true
-    }
+    package mutating func fadeEnded(_ ended: UInt64) -> Bool { update(2, false, false, ended).kind != 0 }
 }
 
 package enum MediaDustWander {

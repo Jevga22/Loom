@@ -1,20 +1,16 @@
 import argparse
 import json
-import re
+import shutil
 import tempfile
-import textwrap
 from pathlib import Path
 from test_suite import run
 
 
 def cases(folder):
-    path = Path(__file__).resolve().parents[3] / 'Tests/LoomTests/LoomAsyncMockSequenceTests.swift'
-    for case in path.read_text().split('    func test')[1:]:
-        files = re.findall(r'try """\n(.*?)\n        """.write.*?appendingPathComponent\("([^"]+)"', case, re.S)
-        directory = folder / Path(files[0][1]).stem
-        directory.mkdir()
-        for source, name in files:
-            (directory / name).write_text(textwrap.dedent(source))
+    fixtures = Path(__file__).resolve().parents[2] / 'cli/tests/fixtures/async_clock'
+    for name in ('status', 'picker', 'toast', 'load'):
+        directory = folder / name
+        shutil.copytree(fixtures / name, directory)
         library = directory / "api.json"
         yield [directory] + (["--library", library] if library.exists() else [])
     directory = folder / 'mixed'
@@ -71,8 +67,9 @@ if __name__ == "__main__":
             for flags in [[], ["--json"]]:
                 a, b = [run(binary, args + flags) for binary in (opts.swift, opts.rust)]
                 total += 1
-                equal += a == b
-                if a != b or a[0]:
+                matched = a[0] == b[0] == 0 and a == b
+                equal += matched
+                if not matched:
                     print(args[0], str(a)[:500], str(b)[:500])
     print(f"{equal}/{total} equal mock transcripts")
     raise SystemExit(equal != total)

@@ -49,7 +49,6 @@ final class LayerTransitionsTests: XCTestCase {
         XCTAssertEqual(clamped.scale, 0.3, accuracy: 1e-6)
         XCTAssertEqual(clamped.opacity, 0, accuracy: 1e-6)
 
-        XCTAssertEqual(TextRollModel.digitSteps(digits: [1, 2, 3], turns: 2), [1, 12, 23])
         XCTAssertEqual(TextRollModel.sampleCount(duration: 0.001), 2)
         XCTAssertEqual(TextRollModel.sampleCount(duration: 0.5), 60)
     }

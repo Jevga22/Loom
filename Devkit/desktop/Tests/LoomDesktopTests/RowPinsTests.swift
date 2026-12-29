@@ -211,9 +211,33 @@ final class RowPinsTests: XCTestCase {
         pair.set(rows: [0, 1, 2, 4, 3] + Array(5..<39) + [100])
         pair.frame()
         check(pair.tops(["p3", "p4"]), [200, 150])
-        let generation = pair.list.runtime.childGeneration
-        for offset in stride(from: 0, through: 1700, by: 20) { pair.scroll(to: CGFloat(offset)) }
-        XCTAssertEqual(pair.list.runtime.childGeneration, generation)
+        var keyCalls = 0
+        let libraries = LoomLibraries([LoomLibrary(name: "probe", summary: "Count", functions: [LoomFunction("key", ["x"], kind: .pure, access: .public, summary: "Key")])])
+        libraries.implement("probe.key") { args in keyCalls += 1; return args.first ?? .null }
+        let doc = try LoomCompiler.compile("""
+        import probe
+        state rows = range(40)
+        state salt = 0
+        ScrollView { List(spacing: 0) { for row in rows key probe.key(row + salt) { Rect().frame(height: 50).fillWidth() }.rowHeight(50) } }.fillWidth().fillHeight()
+        """, libraries: libraries)
+        let screen = try Screen(document: doc, title: "", size: Self.size, state: [:], libraries: libraries), runtime = screen.runtime
+        func place() { _ = runtime.flush(); XCTAssertTrue(screen.session.engine.placePage(runtime, in: Self.size)) }
+        place()
+        let scroll = try XCTUnwrap(runtime.root.firstScrollDescendant)
+        var cache = LoomRowPinState().rowCache
+        func read() throws -> (rows: LoomPinRows, calls: Int) { let before = keyCalls; return (try XCTUnwrap(cache.rows(of: scroll, in: runtime)), keyCalls - before) }
+        XCTAssertEqual(try read().calls, 40)
+        runtime.set("rows", .list(([0, 1, 2, 4, 3] + Array(5..<40)).map(Value.int)))
+        place()
+        let swapped = try read()
+        XCTAssertEqual([swapped.calls, swapped.rows.index(of: .int(3)) ?? -1, swapped.rows.index(of: .int(4)) ?? -1], [40, 4, 3])
+        var scrollCalls = 0
+        for offset in stride(from: 0, through: 1700, by: 20) { scroll.settleScroll(at: CGFloat(offset)); place(); scrollCalls += try read().calls }
+        XCTAssertEqual(scrollCalls, 0)
+        runtime.set("salt", .int(10))
+        place()
+        let salted = try read()
+        XCTAssertEqual([salted.calls, salted.rows.index(of: .int(13)) ?? -1, salted.rows.index(of: .int(14)) ?? -1], [40, 4, 3])
     }
 
     func testTheDocumentHearsWhenTheListScrollsAndRests() throws {

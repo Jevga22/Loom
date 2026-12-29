@@ -22,17 +22,6 @@ public struct LoomPhysicsMaterial {
         return UInt32(clamping: Int64(min(max(n, 0), Double(UInt32.max))))
     }
 
-    public static func pairs(_ value: Value?) -> [(UInt32, UInt32)] {
-        value?.asList?.prefix(16).compactMap { pair in
-            guard let p = pair.asList, p.count == 2 else { return nil }
-            return (bits(p[0], default: 0), bits(p[1], default: 0))
-        } ?? []
-    }
-
-    public static func pairMatches(_ pairs: [(UInt32, UInt32)], _ a: UInt32, _ b: UInt32) -> Bool {
-        pairs.contains { (a & $0.0 != 0 && b & $0.1 != 0) || (a & $0.1 != 0 && b & $0.0 != 0) }
-    }
-
     public static func number(_ value: Value?, _ fallback: Float, _ range: ClosedRange<Float>) -> Float {
         guard let n = value?.asDouble, n.isFinite else { return fallback }
         return min(max(Float(n), range.lowerBound), range.upperBound)

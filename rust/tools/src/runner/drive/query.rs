@@ -47,9 +47,7 @@ pub fn command(args: &[String], fonts: Fonts) -> Result<String, String> {
         everything(screen, true)
     })?;
     let rows = rows.into_iter().map(|row| row.fields).collect::<Vec<_>>();
-    let tokens = parsed.values.get("--tokens").map(|value| value.parse());
-    let tokens = tokens.transpose();
-    let tokens = tokens.map_err(|_| "--tokens takes an integer")?;
+    let tokens = parsed.integer("--tokens")?;
     let mut answer = find(&rows, parsed.words[1], tokens.unwrap_or(TOKENS))?;
     if parsed.json {
         answer.set("ok", Value::Bool(true))

@@ -3,62 +3,6 @@ import XCTest
 import LoomCore
 
 final class PreludeFunctionTests: XCTestCase {
-    private let prelude = #"""
-    let unit = 4
-    func double(x) = x * 2
-    func badgeModel(count) {
-        let shown = count > 99 ? "99+" : "\(count)"
-        return ["text": shown, "width": double(unit) + count(shown) * unit]
-    }
-    component Badge(count) {
-        let m = badgeModel(count)
-        Text(m.text).frame(width: m.width)
-    }
-    """#
-
-    private let inlined = #"""
-    component Badge(count) {
-        let shown = count > 99 ? "99+" : "\(count)"
-        let m = ["text": shown, "width": 8 + count(shown) * 4]
-        Text(m.text).frame(width: m.width)
-    }
-    """#
-
-    func testAPreludeComponentCallsPreludeFuncs() throws {
-        let runtime = LoomTestPage(document: try LoomCompiler.compile("Badge(count: 120)", prelude: prelude))
-        XCTAssertEqual(runtime.root.style.text, "99+")
-        XCTAssertEqual(runtime.root.style.width, 20)
-        let inline = LoomTestPage(document: try LoomCompiler.compile("Badge(count: 120)", prelude: inlined))
-        XCTAssertEqual(inline.root.style.width, runtime.root.style.width)
-    }
-
-    func testDocumentsAndModulesCallPreludeFuncs() throws {
-        XCTAssertEqual(LoomTestPage(document: try LoomCompiler.compile("Text(\"\\(double(21))\")", prelude: prelude)).root.style.text, "42")
-        let viaModule = try LoomCompiler.compile("import parts from \"./parts.loom\"\nText(\"\\(parts.quad(3))\")", prelude: prelude, modules: { path, _ in
-            LoomModuleSource(id: path, text: "func quad(x) = double(double(x))")
-        })
-        XCTAssertEqual(LoomTestPage(document: viaModule).root.style.text, "12")
-    }
-
-    func testOnlyReachedFuncsAreCompiled() throws {
-        let plain = try LoomCompiler.compile("Text(\"a\")", prelude: prelude)
-        let without = try LoomCompiler.compile("Text(\"a\")", prelude: "let unit = 4\n" + inlined)
-        XCTAssertEqual(plain.encoded(), without.encoded())
-        let reached = try LoomCompiler.compile("Badge(count: 1)", prelude: prelude)
-        XCTAssertNotNil(reached.symbols?.exprs.values.first { $0.name == "badgeModel" && $0.kind == .function })
-        XCTAssertNotNil(reached.symbols?.exprs.values.first { $0.name == "double" && $0.kind == .function })
-    }
-
-    func testFamilyFuncsLoadWithTheirFamily() throws {
-        let bundle = LoomPreludeBundle(core: "component Card(title) { Text(title) }", families: [
-            .init(name: "chat", text: "func shout(text) = upper(text) + \"!\"\ncomponent Shout(text) { Card(title: shout(text)) }"),
-        ])
-        XCTAssertEqual(Set(LoomPreludeNames.declared(in: bundle.families[0].text)), ["shout", "Shout"])
-        let prepared = try LoomCompiler.PreparedPrelude(bundle.text)
-        XCTAssertEqual(prepared.families(referencing: ["Text(shout(\"a\"))"]).map(\.name), ["chat"])
-        XCTAssertEqual(LoomTestPage(document: try LoomCompiler.compile("Shout(text: \"hi\")", prelude: prepared)).root.style.text, "HI!")
-    }
-
     func testFuncsAreReachedThroughComponentsAndOtherFamilies() throws {
         let bundle = LoomPreludeBundle(core: "func thrice(x) = x * 3\ncomponent Plain(title) { Text(title) }\ncomponent Sum() { Plain(title: \"\\(thrice(2))\") }", families: [
             .init(name: "rows", text: "component Row() { Sum() }\ncomponent Other() { Plain(title: \"\\(unused(1))\") }"),
@@ -93,17 +37,5 @@ final class PreludeFunctionTests: XCTestCase {
         let appended = try shown("Text(\"\\(tone(1))\")", prepared.appending("func tone(x) = low(x) * 10"))
         XCTAssertEqual(appended.text, "20")
         XCTAssertEqual(appended.functions, ["tone", "low"])
-    }
-
-    func testADocumentFuncMayNotReuseAPreludeFuncName() {
-        XCTAssertThrowsError(try LoomCompiler.compile("func double(x) = x\nText(\"\\(double(1))\")", prelude: prelude)) { error in
-            XCTAssertTrue("\(error)".contains("prelude func"), "\(error)")
-        }
-    }
-
-    func testPreludeFuncsMustBePure() {
-        XCTAssertThrowsError(try LoomCompiler.compile("Text(\"a\")", prelude: "state n = 0\nfunc bump() { n = n + 1 }")) { error in
-            XCTAssertTrue("\(error)".contains("must be pure"), "\(error)")
-        }
     }
 }

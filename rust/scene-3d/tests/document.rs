@@ -157,6 +157,48 @@ Scene3D(shadows: false) {
     assert!(f.picture.instances.is_empty());
 }
 
+#[test]
+fn a_linear_scene_leaves_out_terrain_and_fog() {
+    let nodes = r##"Light(.ambient, intensity: 1) Mesh(.box).size(1).material(.unlit("#336699"))"##;
+    let ground = "Terrain(size: [16, 16], cell: 1, height: .flat(-1))";
+    let camera = "camera: .perspective(fov: 45, position: [0, 0, 5], target: [0, 0, 0]), shadows: false";
+    let draw = |scene: &mut DocumentScene, session: &Session<'_>| {
+        let root = DocumentScene::containers(session, 0, None, 4)[0];
+        let frame = scene
+            .frame_session(session, 1, root, 0., [40.; 2], &mut NoPhysics, &mut Rest)
+            .unwrap();
+        loom_raster_3d::Renderer::default().draw(frame.picture, 80, 80).unwrap().pixels.to_vec()
+    };
+    let shot = |nodes: &str, arguments: &str| {
+        let bytes = compile(&format!(
+            "state is_linear = true
+            Scene3D({camera}, linear: is_linear{arguments}) {{ {nodes} }}.frame(width: 40, height: 40)"
+        ));
+        let mut session = Session::open(
+            decode(&bytes, DecodeProfile::Bundled).unwrap(),
+            loom_runtime::model::Trust::App,
+        )
+        .unwrap();
+        let mut scene = DocumentScene::new(Trust::App);
+        [true, false, true].map(|is_linear| {
+            session.step(&[Event::Set(SlotId(0), Input::Bool(is_linear))]).unwrap();
+            draw(&mut scene, &session)
+        })
+    };
+    let plain = shot(nodes, "");
+    let at = (40 * 80 + 40) * 4;
+    assert_eq!(plain[0][at..at + 4], [0x33, 0x66, 0x99, 255]);
+    assert_eq!(plain[0][..4], [0; 4]);
+    let with_ground = shot(&format!("{nodes} {ground}"), "");
+    let with_fog = shot(nodes, r##", fog: [1, 2], fogColor: "#ff0000""##);
+    for i in [0, 2] {
+        assert!(with_ground[i] == plain[i], "terrain, picture {i}");
+        assert!(with_fog[i] == plain[i], "fog, picture {i}");
+    }
+    assert!(with_ground[1] != plain[1]);
+    assert!(with_fog[1] != plain[1]);
+}
+
 fn emitter_stage(nodes: &str, trust: Trust) -> (Vec<u8>, DocumentScene) {
     let source = format!(
         r##"Scene3D(camera: .ortho(size: 4, position: [0, 0, 10], target: [0, 0, 0]), background: "#0000ff", shadows: false) {{
@@ -257,6 +299,142 @@ fn testOnlyAppScenesAskTheHostForPictures() {
         let center = (48 * 96 + 48) * 4;
         assert_eq!(&pixels[center..center + 4], &[0, 0, 255, 255]);
     }
+}
+
+const SIGN: [[u8; 4]; 4] = [[200, 0, 0, 255], [0, 200, 0, 255], [0, 0, 0, 255], [200, 200, 200, 255]];
+
+fn card(texels: [[u8; 4]; 4], double_sided: bool) -> Vec<u8> {
+    let floats = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    let mut words = vec![0x334d_4754, 1, 1, 1, 1];
+    words.extend(floats(&[1., 1., 1., 1., 0., 1.]));
+    words.extend([0, 1, u32::from(double_sided), 2, 2]);
+    words.extend(texels.map(u32::from_le_bytes));
+    words.extend([4, 2, 3, 0]);
+    words.extend(floats(&[-1., -1., 0., 1., -1., 0., 1., 1., 0., -1., 1., 0.]));
+    words.extend(floats(&[0., 0., 1.].repeat(4)));
+    words.extend(floats(&[0., 0., 1., 0., 1., 1., 0., 1.]));
+    words.extend([0, 1, 2, 0, 2, 3]);
+    words.into_iter().flat_map(u32::to_le_bytes).collect()
+}
+
+fn model_picture(payload: &[u8], arguments: &str, nodes: &str) -> impl Fn(usize, usize) -> [u8; 4] + use<> {
+    let camera = "camera: .perspective(fov: 45, position: [0, 0, 5], target: [0, 0, 0])";
+    let bytes = compile(&format!("Scene3D({camera}{arguments}) {{ {nodes} }}.frame(width: 40, height: 40)"));
+    let session = Session::open(
+        decode(&bytes, DecodeProfile::Bundled).unwrap(),
+        loom_runtime::model::Trust::App,
+    )
+    .unwrap();
+    let root = DocumentScene::containers(&session, 0, None, 4)[0];
+    let mut scene = DocumentScene::new(Trust::App);
+    let model = loom_model_payload::decode(payload, Trust::App.payload_limits()).unwrap();
+    let asset = loom_scene_3d::ModelAsset::prepare(&model, Trust::App).unwrap();
+    scene.model_asset("sign", Some(asset)).unwrap();
+    let half = (0..32 * 32).flat_map(|i| if i % 32 < 16 { [255, 0, 0, 255] } else { [0, 0, 255, 255] });
+    let half = loom_raster_3d::Texture::sprite(32, 32, half.collect()).unwrap();
+    scene.driver.texture("half", Some(&half));
+    let frame = scene
+        .frame_session(&session, 1, root, 0., [40.; 2], &mut NoPhysics, &mut Rest)
+        .unwrap();
+    let pixels = loom_raster_3d::Renderer::default().draw(frame.picture, 80, 80).unwrap().pixels.to_vec();
+    move |x, y| pixels[(y * 80 + x) * 4..][..4].try_into().unwrap()
+}
+
+fn assert_near(a: [u8; 4], b: [u8; 4], gap: u8) {
+    assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= gap), "{a:?} is not {b:?}");
+}
+
+#[test]
+fn a_model_keeps_its_material_and_texture() {
+    let nodes = r#"Light(.ambient, intensity: 1) Model("sign")"#;
+    for (arguments, gap) in [(", shadows: false, linear: true", 30), (", shadows: false", 60)] {
+        let at = model_picture(&card(SIGN, false), arguments, nodes);
+        assert_near(at(30, 30), [200, 0, 0, 255], gap);
+        assert_near(at(49, 30), [0, 200, 0, 255], gap);
+    }
+}
+
+#[test]
+fn a_gloss_on_a_model_replaces_its_texture() {
+    let at = model_picture(
+        &card(SIGN, false),
+        ", shadows: false, linear: true",
+        r##"Light(.ambient, intensity: 1) Model("sign").material(.gloss("#ffffff", texture: "half"))"##,
+    );
+    assert_near(at(32, 40), [255, 0, 0, 255], 1);
+    assert_near(at(48, 40), [0, 0, 255, 255], 1);
+    let at = model_picture(
+        &card(SIGN, false),
+        ", shadows: false, linear: true",
+        r##"Light(.ambient, intensity: 1) Model("sign").material(.gloss("#ffffff", texture: "late"))"##,
+    );
+    assert_eq!(at(40, 40), [0; 4]);
+}
+
+#[test]
+fn a_material_and_a_color_on_a_model_change_every_piece() {
+    let draw = |arguments: &str, look: &str| {
+        let nodes = format!(r##"Light(.ambient, intensity: 0.5) Model("sign"){look}"##);
+        model_picture(&card(SIGN, false), arguments, &nodes)
+    };
+    for arguments in [", shadows: false", ", shadows: false, linear: true"] {
+        let own = draw(arguments, "")(30, 30);
+        let unlit = draw(arguments, ".material(.unlit)")(30, 30);
+        assert!(own[0] > 50 && unlit[0] > own[0] + 30, "{own:?} {unlit:?}");
+        let tinted = draw(arguments, r##".material(.unlit("#80ffff"))"##)(30, 30);
+        assert!(tinted[0] < unlit[0] - 40 && tinted[1..] == unlit[1..], "{unlit:?} {tinted:?}");
+        assert_eq!(draw(arguments, r##".color("#80ffff").material(.unlit)"##)(30, 30), tinted);
+        assert_eq!(draw(arguments, r##".color("#ffffff")"##)(30, 30), own);
+    }
+}
+
+#[test]
+fn a_model_and_a_mesh_with_the_same_material_look_the_same() {
+    for (turn, finish) in [
+        (0, "roughness: 0.3"),
+        (0, "roughness: 1"),
+        (0, "roughness: 0.5, metalness: 0.6"),
+        (80, "roughness: 0.1, metalness: 1"),
+        (80, "roughness: 0.4"),
+    ] {
+        let shot = |node: &str| {
+            let nodes = format!(
+                r##"Light(.ambient, intensity: 0.6) Light(.directional, intensity: 0.4, direction: [0.1, -0.2, -1])
+                Group {{ {node}.material(.pbr("#c08040", {finish})) }}.rotation([0, {turn}, 0])"##
+            );
+            model_picture(&card([[255; 4]; 4], false), ", shadows: false", &nodes)
+        };
+        let (model, mesh) = (shot(r#"Model("sign")"#), shot("Mesh(.plane).size(2).rotation([90, 0, 0])"));
+        for (x, y) in (39..41).flat_map(|x| (24..56).map(move |y| (x, y))) {
+            assert!(model(x, y)[3] == 255);
+            assert_near(model(x, y), mesh(x, y), 1);
+        }
+    }
+}
+
+#[test]
+fn a_model_casts_and_receives_a_shadow_only_when_it_should() {
+    let shot = |look: &str| {
+        let nodes = format!(
+            r##"Light(.directional, intensity: 1, direction: [-0.5, 0, -1])
+            Mesh(.box).size([6, 6, 0.1]).position([0, 0, -1]).color("#ffffff")
+            Mesh(.box).size([0.4, 0.4, 0.1]).position([1.5, 0, 1]).color("#ffffff")
+            Model("sign").scale(0.4).position([1, 0, 0]){look}"##
+        );
+        model_picture(&card(SIGN, true), "", &nodes)
+    };
+    let own = shot("");
+    let changed = |look: &str| {
+        let other = shot(look);
+        let points = (0..80 * 80).map(|i| (i % 80, i / 80)).filter(|&(x, y)| own(x, y) != other(x, y));
+        points.partition::<Vec<_>, _>(|&(x, y)| (52..68).contains(&x) && (31..49).contains(&y))
+    };
+    let (on_model, on_ground) = changed(".castShadow(true).receiveShadow(true)");
+    assert!(on_model.is_empty() && on_ground.is_empty());
+    let (on_model, on_ground) = changed(".castShadow(false)");
+    assert!(on_model.is_empty() && on_ground.len() > 20, "{on_model:?} {on_ground:?}");
+    let (on_model, on_ground) = changed(".receiveShadow(false)");
+    assert!(on_model.len() > 20 && on_ground.is_empty(), "{on_model:?} {on_ground:?}");
 }
 
 #[test]
@@ -1023,6 +1201,58 @@ fn scene_clock_drives_bodies_and_retires_their_old_handles() {
 }
 
 #[test]
+fn a_motor_command_turns_joints_back_to_their_lower_limit() {
+    use loom_scene_3d::GameAnswer;
+    let document = compile(
+        r#"state lift = "lift"
+        state arm = "arm"
+        state motorArm = "motorArm"
+        state down = -1
+        state back = -90
+        state wall = "wall"
+        Scene3D(camera: .ortho(size: 10), gravity: [0, 0, 0]) {
+            Mesh(.box).size([1, 4, 1]).position([-3, 0, 0]).body3d(.static).id("rail")
+            Mesh(.box).size(0.5).position([-3, 0, 0]).body3d(.dynamic).joint3d(to: "rail", kind: .slider, axis: [0, 1, 0], lower: -0.5, upper: 1.5, motor: 1, force: 500).id("lift")
+            Mesh(.box).size([3, 0.2, 0.5]).position([3, 0, 0]).body3d(.dynamic).joint3d(kind: .hinge, axis: [0, 0, 1], lower: -30, upper: 45, motor: 90, force: 500).id("arm")
+            Mesh(.box).size([3, 0.2, 0.5]).position([3, 4, 0]).body3d(.dynamic).joint3d(kind: .motor, axis: [0, 0, 1], lower: -30, upper: 45, motor: 90, force: 500).id("motorArm")
+        }.frame(width: 96, height: 96)"#,
+    );
+    let session = Session::open(
+        decode(&document, DecodeProfile::Bundled).unwrap(),
+        loom_runtime::model::Trust::App,
+    )
+    .unwrap();
+    let root = session.instances().iter().position(|e| e.kind == 24).unwrap();
+    let mut scene = DocumentScene::new(Trust::App);
+    let args = session.state();
+    let values = session.values();
+    let run = |scene: &mut DocumentScene, frames: usize| {
+        for _ in 0..frames {
+            scene.frame_session(&session, 1, root, 1. / 60., [96.; 2], &mut NoPhysics, &mut Rest).unwrap();
+        }
+        let body = |scene: &mut DocumentScene, id: usize| {
+            let Some(GameAnswer::Body(body)) = scene.world_query(values, "g3d.body", &args[id..=id]) else { panic!() };
+            body
+        };
+        let angle = |body: loom_scene_3d::BodyState| 2. * body.rotation[2].atan2(body.rotation[3]);
+        let lift = body(scene, 0).position[1];
+        [lift, angle(body(scene, 1)), angle(body(scene, 2))]
+    };
+    let near = |found: [f32; 3], expected: [f32; 3]| {
+        assert!(found.iter().zip(expected).all(|(a, b)| (a - b).abs() <= 0.05), "{found:?}");
+    };
+    let degrees = std::f32::consts::PI / 180.;
+    run(&mut scene, 30);
+    near(run(&mut scene, 120), [1.5, 45. * degrees, 45. * degrees]);
+    assert!(scene.world_action(values, "g3d.motor", &[args[0], args[3]]));
+    assert!(scene.world_action(values, "g3d.motor", &[args[1], args[4]]));
+    assert!(scene.world_action(values, "g3d.motor", &[args[2], args[4]]));
+    near(run(&mut scene, 180), [-0.5, -30. * degrees, -30. * degrees]);
+    assert!(!scene.world_action(values, "g3d.motor", &args[..1]));
+    assert!(!scene.world_action(values, "g3d.motor", &[args[5], args[3]]));
+}
+
+#[test]
 fn suspension_uses_the_chassis_pose_and_releases_removed_wheels() {
     use loom_scene_3d::GameAnswer;
     let document = compile(
@@ -1067,6 +1297,55 @@ fn suspension_uses_the_chassis_pose_and_releases_removed_wheels() {
 }
 
 #[test]
+fn page_drives_a_gear_and_pulley_and_reports_a_broken_link_once() {
+    use loom_runtime::host::SceneEvent;
+    use loom_scene_3d::GameAnswer;
+    let document = compile(
+        r#"state a = "driver"
+        state b = "driven"
+        state c = "left"
+        state d = "right"
+        Scene3D(gravity: [0, 0, 0]) {
+            Mesh(.sphere).size(0.5).position([-2, 2, 0]).body3d(.dynamic).joint3d(kind: .wheel, axis: [0, 1, 0], motor: 60, force: 15, hertz: 5).id("driver")
+            Mesh(.sphere).size(0.5).position([-1, 2, 0]).body3d(.dynamic).joint3d(kind: .hinge, axis: [0, 1, 0]).joint3d(to: "driver", kind: .gear, axis: [0, 1, 0], ratio: 2).id("driven")
+            Mesh(.sphere).size(0.4).position([1, 2, 0]).body3d(.dynamic, velocity: [0, -0.3, 0]).id("left")
+            Mesh(.sphere).size(0.4).position([3, 2, 0]).body3d(.dynamic).joint3d(to: "left", kind: .pulley, anchor: [1, 4, 0], pulleyAnchor: [3, 4, 0], ratio: 2).id("right")
+            Mesh(.sphere).position([5, 2, 0]).body3d(.static).id("pin")
+            Mesh(.sphere).position([7, 2, 0]).body3d(.dynamic, velocity: [0, -5, 0]).joint3d(to: "pin", kind: .pulley, breakImpulse: 0.0001).id("weight")
+        }.frame(width: 96, height: 96)"#,
+    );
+    let session = Session::open(
+        decode(&document, DecodeProfile::Bundled).unwrap(),
+        loom_runtime::model::Trust::App,
+    ).unwrap();
+    let root = session.instances().iter().position(|e| e.kind == 24).unwrap();
+    let mut scene = DocumentScene::new(Trust::App);
+    let mut breaks = 0;
+    for _ in 0..120 {
+        scene.frame_session(&session, 1, root, 1. / 60., [96.; 2], &mut NoPhysics, &mut Rest).unwrap();
+        for event in scene.take_events() {
+            if let SceneEvent::JointBreak(name, impulse) = event {
+                assert_eq!(name, "weight");
+                assert!(impulse >= 0.0001);
+                breaks += 1;
+            }
+        }
+    }
+    assert_eq!(breaks, 1);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|i| {
+        let args = &session.state()[i..=i];
+        let Some(GameAnswer::Body(body)) = scene.world_query(session.values(), "g3d.body", args) else {
+            panic!("missing coupled body {i}");
+        };
+        body
+    });
+    assert!(a.spin[1].abs() > 0.5);
+    assert!((a.spin[1] + 2. * b.spin[1]).abs() <= 0.2);
+    assert!(c.position[1] < 1.8);
+    assert!((c.position[1] + 2. * d.position[1] - 6.).abs() <= 0.04);
+}
+
+#[test]
 fn joint_waits_for_its_named_body_and_releases_it_on_removal() {
     let document = compile(
         r#"state pinned = true
@@ -1098,6 +1377,37 @@ fn joint_waits_for_its_named_body_and_releases_it_on_removal() {
         height(&session);
     }
     assert!(height(&session) < 0.9);
+}
+
+#[test]
+fn picks_after_a_camera_command_see_the_new_view_without_a_step() {
+    use loom_scene_3d::GameAnswer;
+    let bytes = compile(
+        r#"state eye = [20, 0, 10]
+        state target = [20, 0, 0]
+        state x = 48
+        state y = 48
+        Scene3D(camera: .perspective(fov: 45, position: [0, 0, 10], target: [0, 0, 0])) {
+            Mesh(.box).id("start")
+            Mesh(.box).position([20, 0, 0]).id("next")
+        }.frame(width: 96, height: 96)"#,
+    );
+    let session = Session::open(
+        decode(&bytes, DecodeProfile::Bundled).unwrap(),
+        loom_runtime::model::Trust::App,
+    ).unwrap();
+    let root = session.instances().iter().position(|e| e.kind == 24).unwrap();
+    let mut scene = DocumentScene::new(Trust::App);
+    scene.frame_session(&session, 1, root, 0., [96.; 2], &mut NoPhysics, &mut Rest).unwrap();
+    let args = session.state();
+    let pick = |scene: &mut DocumentScene| scene.world_query(session.values(), "g3d.pick", &args[2..]);
+    assert_eq!(pick(&mut scene), Some(GameAnswer::Node("start".into())));
+    assert!(scene.world_action(session.values(), "g3d.setCamera", &args[..2]));
+    for _ in 0..2 {
+        assert_eq!(pick(&mut scene), Some(GameAnswer::Node("next".into())));
+    }
+    assert!(scene.world_action(session.values(), "g3d.setCamera", &[]));
+    assert_eq!(pick(&mut scene), Some(GameAnswer::Node("start".into())));
 }
 
 #[test]
@@ -1144,6 +1454,54 @@ fn scene_camera_and_ray_queries_use_live_shapes_and_declared_layers() {
     assert_eq!(next.picture.view.eye, [2., 1., 6.]);
     assert!(scene.world_action(session.values(), "g3d.setCamera", &[]));
     assert!(scene.driver.camera.override_view.is_none());
+}
+
+#[test]
+fn a_character_walks_a_step_up_and_stops_at_the_wall() {
+    use loom_scene_3d::GameAnswer;
+    let document = compile(
+        r#"state hero = "hero"
+        state x = 3
+        state z = 0
+        state still = 0
+        state box = "step"
+        Scene3D(camera: .perspective(fov: 50, position: [0, 6, 10])) {
+            Mesh(.plane).size([40, 1, 40]).body3d(.static).id("floor")
+            Mesh(.box).size([2, 0.2, 4]).position([3, 0.1, 0]).body3d(.static).id("step")
+            Mesh(.box).size([1, 3, 4]).position([9, 1.5, 0]).body3d(.static).id("wall")
+            Mesh(.box).size([0.6, 1.8, 0.6]).position([0, 2, 0]).body3d(.character, step: 0.3, jump: 5).id("hero")
+        }.frame(width: 96, height: 96)"#,
+    );
+    let session = Session::open(
+        decode(&document, DecodeProfile::Bundled).unwrap(),
+        loom_runtime::model::Trust::App,
+    )
+    .unwrap();
+    let root = session.instances().iter().position(|e| e.kind == 24).unwrap();
+    let mut scene = DocumentScene::new(Trust::App);
+    let values = session.values();
+    let args = session.state();
+    let run = |scene: &mut DocumentScene, frames: usize| {
+        for _ in 0..frames {
+            scene.frame_session(&session, 1, root, 1. / 60., [96.; 2], &mut NoPhysics, &mut Rest).unwrap();
+        }
+        let Some(GameAnswer::Body(b)) = scene.world_query(values, "g3d.body", &args[..1]) else { panic!() };
+        b.position
+    };
+    let near = |a: f32, b: f32, accuracy: f32| (a - b).abs() <= accuracy;
+    assert!(near(run(&mut scene, 90)[1], 0.9, 0.06));
+    assert!(scene.world_action(values, "g3d.walk", &args[..3]));
+    let step = run(&mut scene, 72);
+    assert!(step[0] > 2.4 && near(step[1], 1.1, 0.08), "{step:?}");
+    let wall = run(&mut scene, 180);
+    assert!(wall[0] > 8. && wall[0] < 8.25 && near(wall[1], 0.9, 0.08), "{wall:?}");
+    assert!(scene.world_action(values, "g3d.walk", &[args[0], args[2], args[1]]));
+    assert!(run(&mut scene, 60)[2] > 2.4);
+    assert!(scene.world_action(values, "g3d.walk", &[args[0], args[2], args[3]]));
+    let still = run(&mut scene, 1);
+    assert!(near(run(&mut scene, 30)[2], still[2], 0.01));
+    assert!(!scene.world_action(values, "g3d.walk", &args[..2]));
+    assert!(!scene.world_action(values, "g3d.walk", &[args[4], args[1], args[2]]));
 }
 
 #[test]
@@ -1203,6 +1561,49 @@ fn scene_motion_queries_return_swept_hits_contacts_and_fixed_time() {
     assert!(scene.world_action(values, "g3d.applyImpulse", &[args[8], args[10]]));
     assert!(matches!(scene.world_query(values, "g3d.body", ball),
         Some(GameAnswer::Body(b)) if b.velocity[0] > 1.));
+}
+
+#[test]
+fn a_body_turns_to_the_orientation_the_page_asks_for() {
+    use loom_scene_3d::GameAnswer;
+    let document = compile(
+        r#"state cube = "cube"
+        state x = 0
+        state y = 0
+        state z = 0
+        state straight = [0, 0, 0, 1]
+        state side = [0, 5, 0, 5]
+        state nothing = [0, 0, 0, 0]
+        state short = [0, 1, 0]
+        Scene3D(gravity: [0, 0, 0]) {
+            Mesh(.box).size([3, 0.4, 0.4]).position([2, 1, 0]).rotation([0, 0, 90]).body3d(.dynamic).id("cube")
+        }.frame(width: 96, height: 96)"#,
+    );
+    let session = Session::open(
+        decode(&document, DecodeProfile::Bundled).unwrap(),
+        loom_runtime::model::Trust::App,
+    )
+    .unwrap();
+    let root = session.instances().iter().position(|e| e.kind == 24).unwrap();
+    let mut scene = DocumentScene::new(Trust::App);
+    let step = |scene: &mut DocumentScene| {
+        let frame = scene
+            .frame_session(&session, 1, root, 1. / 60., [96.; 2], &mut NoPhysics, &mut Rest)
+            .unwrap();
+        frame.picture.instances[0].transform.map(|row| row.map(|n| (n * 100.).round() / 100.))
+    };
+    let args = session.state();
+    let values = session.values();
+    let orient = |scene: &mut DocumentScene, turn: usize| scene.world_action(values, "g3d.orient", &[args[0], args[turn]]);
+    assert_eq!(step(&mut scene)[0], [0., 3., 0., 0.]);
+    assert!(scene.world_action(values, "g3d.place", &args[..4]));
+    assert!(orient(&mut scene, 4));
+    assert_eq!(step(&mut scene), [[3., 0., 0., 0.], [0., 0.4, 0., 0.], [0., 0., 0.4, 0.], [0., 0., 0., 1.]]);
+    assert!(orient(&mut scene, 5));
+    assert!(matches!(scene.world_query(values, "g3d.body", &args[..1]),
+        Some(GameAnswer::Body(b)) if (b.forward[0] + 1.).abs() < 1e-4 && b.position == [0.; 3]));
+    assert!(!orient(&mut scene, 6) && !orient(&mut scene, 7));
+    assert_eq!(step(&mut scene)[0], [0., 0., -3., 0.]);
 }
 
 #[test]

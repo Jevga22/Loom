@@ -1,5 +1,3 @@
-import Foundation
-
 public struct LoomAnimationTimingTrack: Equatable, Sendable {
     public let repeatCount: Double
     public let repeatDuration: Double
@@ -38,6 +36,8 @@ public struct LoomFrameCommitScheduler {
             self.needed = needed
             self.work = work
         }
+
+        public func callAsFunction() { if needed() { work() } }
     }
 
     public struct EndResult {
@@ -56,6 +56,8 @@ public struct LoomFrameCommitScheduler {
     private var refreshesShaders = false
     private var frameWork: [() -> Void] = []
     private var timedWork: [TimedWork] = []
+    private var queued = 0
+    private var nextDue = Double.infinity
     private var frames = 0
     private var drainScheduled = false
     private var steppedSinceTick = false
@@ -65,31 +67,26 @@ public struct LoomFrameCommitScheduler {
 
     public var defers: Bool { frames > 0 }
     public var inFrame: Bool { depth > 0 }
-    public var hasPending: Bool { !deliveries.isEmpty || !frameWork.isEmpty || !hostWork.isEmpty }
+    public var hasPending: Bool { queued > 0 }
     public var pendingTimedCount: Int { timedWork.count }
 
     public func queuesHostWork(isMainThread: Bool) -> Bool {
         isMainThread && ((frames > 0 && depth == 0) || !hostWork.isEmpty)
     }
 
-    public mutating func beginFrames() {
-        frames += 1
-    }
+    public mutating func beginFrames() { frames += 1 }
 
     public mutating func endFrames() -> EndResult {
         frames -= 1
-        var released = false
-        var takenTimed: [TimedWork] = []
-        if frames == 0 {
-            released = true
-            swap(&takenTimed, &timedWork)
+        let released = frames == 0
+        let drain = released && hasPending && !drainScheduled
+        if drain { drainScheduled = true }
+        var work: [TimedWork] = []
+        if released && !timedWork.isEmpty {
+            swap(&work, &timedWork)
+            nextDue = .infinity
         }
-        var shouldScheduleDrain = false
-        if frames == 0, hasPending, !drainScheduled {
-            drainScheduled = true
-            shouldScheduleDrain = true
-        }
-        return EndResult(releaseRetired: released, timedWork: takenTimed, shouldScheduleDrain: shouldScheduleDrain)
+        return EndResult(releaseRetired: released, timedWork: work, shouldScheduleDrain: drain)
     }
 
     public mutating func finishScheduledDrain() -> Bool {
@@ -99,88 +96,85 @@ public struct LoomFrameCommitScheduler {
 
     public mutating func enqueueDelivery(refreshingShaders: Bool = false, _ action: @escaping () -> Void) -> Bool {
         guard frames > 0 || !deliveries.isEmpty else { return false }
-        deliveries.append(action)
         if refreshingShaders { refreshesShaders = true }
-        return true
+        return Self.append(action, to: &deliveries, count: &queued)
     }
 
     public mutating func enqueueHostWork(isMainThread: Bool, _ action: @escaping () -> Void) -> Bool {
         guard queuesHostWork(isMainThread: isMainThread) else { return false }
-        hostWork.append(action)
-        return true
+        return Self.append(action, to: &hostWork, count: &queued)
     }
 
     public mutating func deferWork(_ work: @escaping () -> Void) -> Bool {
         guard frames > 0 else { return false }
-        frameWork.append(work)
-        return true
+        return Self.append(work, to: &frameWork, count: &queued)
     }
 
     public mutating func scheduleInNextFrame(now: Double, if needed: @escaping () -> Bool = { true }, _ work: @escaping () -> Void) -> Bool {
         guard frames > 0 else { return false }
+        let item = TimedWork(due: now, if: needed, work: work)
         var index = timedWork.endIndex
-        while index > timedWork.startIndex, timedWork[index - 1].due > now { index -= 1 }
-        timedWork.insert(TimedWork(due: now, if: needed, work: work), at: index)
+        while index > 0, timedWork[index - 1].due > now { index -= 1 }
+        if index == timedWork.endIndex { timedWork.append(item) }
+        else { timedWork.insert(item, at: index) }
+        nextDue = min(nextDue, now)
         return true
     }
 
     public mutating func restore(_ work: [TimedWork]) {
         timedWork = work + timedWork
+        nextDue = work.reduce(nextDue) { min($0, $1.due) }
     }
 
-    public mutating func takeDueWork(now: Double) -> [() -> Void] {
-        guard !timedWork.isEmpty else { return [] }
-        var due: [() -> Void] = []
+    public mutating func takeDueWork(now: Double) -> [TimedWork] {
+        guard nextDue <= now, !timedWork.isEmpty else { return [] }
+        nextDue = .infinity
+        if timedWork.count == 1, timedWork[0].due <= now { return [timedWork.removeLast()] }
+        var due: [TimedWork] = []
+        due.reserveCapacity(timedWork.count)
         timedWork.removeAll { item in
-            guard item.due <= now else { return false }
-            due.append { if item.needed() { item.work() } }
-            return true
+            let ready = item.due <= now
+            if ready { due.append(item) }
+            else { nextDue = min(nextDue, item.due) }
+            return ready
         }
         return due
     }
 
     public mutating func enterFrame(bracket: Bool = false, drains: Bool = true) -> FrameDecision {
-        guard depth == 0, drains else {
-            depth += 1
-            return .nested
-        }
-        steppedSinceTick = true
         depth += 1
+        guard depth == 1, drains else { return .nested }
+        steppedSinceTick = true
         return .topLevel(shouldBracket: bracket || hasPending)
     }
 
-    public mutating func exitFrame() {
-        depth -= 1
-    }
+    public mutating func exitFrame() { depth -= 1 }
 
     public func shouldBracketTick(active: Bool) -> Bool {
         active || (!steppedSinceTick && hasPending)
     }
 
-    public mutating func finishTick() {
-        steppedSinceTick = false
+    public mutating func finishTick() { steppedSinceTick = false }
+
+    private static func append(_ action: @escaping () -> Void, to work: inout [() -> Void], count: inout Int) -> Bool {
+        if work.isEmpty { work.reserveCapacity(8) }
+        work.append(action)
+        count += 1
+        return true
     }
 
-    public mutating func takeFrameWork() -> [() -> Void] {
-        guard !frameWork.isEmpty else { return [] }
-        var taken: [() -> Void] = []
-        swap(&taken, &frameWork)
-        return taken
+    private static func take(_ work: inout [() -> Void], _ count: inout Int) -> [() -> Void] {
+        count -= work.count
+        defer { work = [] }
+        return work
     }
 
-    public mutating func takeHostWork() -> [() -> Void] {
-        guard !hostWork.isEmpty else { return [] }
-        var taken: [() -> Void] = []
-        swap(&taken, &hostWork)
-        return taken
-    }
+    public mutating func takeFrameWork() -> [() -> Void] { Self.take(&frameWork, &queued) }
+
+    public mutating func takeHostWork() -> [() -> Void] { Self.take(&hostWork, &queued) }
 
     public mutating func takeDeliveries() -> (deliveries: [() -> Void], refreshesShaders: Bool) {
-        guard !deliveries.isEmpty else { return ([], false) }
-        var taken: [() -> Void] = []
-        swap(&taken, &deliveries)
-        let shaders = refreshesShaders
-        refreshesShaders = false
-        return (taken, shaders)
+        defer { refreshesShaders = false }
+        return (Self.take(&deliveries, &queued), refreshesShaders)
     }
 }

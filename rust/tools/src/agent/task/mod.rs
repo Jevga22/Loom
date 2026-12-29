@@ -1,4 +1,4 @@
-mod goal;
+pub mod goal;
 mod variants;
 
 use super::{list, read, required};
@@ -282,27 +282,7 @@ impl<'a> Task<'a> {
             .map_err(|_| "Save any draft first and select a screen with source")?
             .text;
         let goal = Goal::new(request.goal, request.element)?;
-        if request.variants.len() > 12 {
-            return Err("Use at most twelve candidate variants".into());
-        }
-        let mut options = request
-            .variants
-            .iter()
-            .map(|variant| {
-                variant
-                    .as_record()
-                    .and_then(|v| v.get("edits"))
-                    .filter(|edits| {
-                        edits.as_list().is_some_and(|e| {
-                            !e.is_empty()
-                                && e.iter()
-                                    .all(|e| e.as_record().is_some_and(|e| e.get("op").is_some()))
-                        })
-                    })
-                    .cloned()
-                    .ok_or("Each variant needs structural edits")
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut options = goal::options(&request.variants)?;
         let mut report = Report {
             rule: goal.rule,
             before: 0,
@@ -339,7 +319,7 @@ impl<'a> Task<'a> {
                 options = issues
                     .iter()
                     .take(64)
-                    .map(|issue| goal.proposals(self.id, issue))
+                    .map(|issue| goal.proposals(self.id, issue.source.as_deref(), &issue.element, &issue.detail))
                     .find(|found| !found.is_empty())
                     .unwrap_or_default();
             }
@@ -444,7 +424,7 @@ impl<'a> Task<'a> {
 
 fn relevant(preview: Preview, goal: &Goal) -> Vec<Finding> {
     let mut issues = preview.issues;
-    issues.retain(|issue| goal.covers(issue));
+    issues.retain(|issue| goal.covers(issue.rule, Some(&issue.element)));
     issues
 }
 

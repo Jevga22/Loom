@@ -31,8 +31,7 @@ public extension LoomHostView {
 
 public extension LoomView {
     func protectFromCapture(element id: String, _ isProtected: Bool) {
-        guard let element = element(id: id) else { return }
-        runtime.protectFromCapture(element, isProtected)
+        if let element = element(id: id) { runtime.protectFromCapture(element, isProtected) }
     }
 }
 #endif

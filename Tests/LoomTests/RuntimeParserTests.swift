@@ -1,4 +1,5 @@
 import Foundation
+import LoomGame
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
@@ -63,7 +64,7 @@ final class RuntimeParserTests: XCTestCase {
 
     func testGIDsRefuseMalformedAndOverBudgetRuns() {
         func decode(_ bytes: [UInt8], count: Int = 1) -> [UInt32]? {
-            LoomGIDPayload.decode(Data(bytes).base64EncodedString(), count: count)
+            LoomTilemap.canonicalGids(Data(bytes).base64EncodedString(), count: count)
         }
         XCTAssertEqual(decode([2, 255, 255, 255, 255, 15], count: 2), [UInt32.max, UInt32.max])
         XCTAssertEqual(decode([1, 0, 2, 12], count: 3), [0, 12, 12])
@@ -72,14 +73,14 @@ final class RuntimeParserTests: XCTestCase {
         for bytes: [UInt8] in [[], [0, 1], [2, 1], [1, 128], [1, 128, 128, 128, 128, 16], [1, 3, 1, 4], [1, 0, 0]] {
             XCTAssertNil(decode(bytes))
         }
-        XCTAssertNil(LoomGIDPayload.decode("AAA=", count: Int.max))
+        XCTAssertNil(LoomTilemap.canonicalGids("AAA=", count: Int.max))
     }
 
     func testShortGIDPayloadsKeepTheirRuns() {
         for runs in 1...10 {
             let gids = (1...runs).map { UInt8($0) }
             let bytes = Data(gids.flatMap { [2, $0] })
-            XCTAssertEqual(LoomGIDPayload.decode(bytes.base64EncodedString(), count: runs * 2), gids.flatMap { [UInt32($0), UInt32($0)] }, "\(bytes.count) bytes")
+            XCTAssertEqual(LoomTilemap.canonicalGids(bytes.base64EncodedString(), count: runs * 2), gids.flatMap { [UInt32($0), UInt32($0)] }, "\(bytes.count) bytes")
         }
     }
 

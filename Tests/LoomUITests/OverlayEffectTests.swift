@@ -120,6 +120,9 @@ final class OverlayEffectTests: XCTestCase {
         let path = LoomParabola.points(from: CGPoint(x: 30, y: 270), to: CGPoint(x: target.midX, y: target.midY), elevation: 50)
         XCTAssertGreaterThan(path[4].y, 270, "a flight to a target above bends down first, as the reaction flight does")
         for _ in 0..<6 { clock.advance() }
+        if effect.layer.presentation() == nil, let root = view.layer {
+            _ = try? coreAnimationImage(of: root)
+        }
         let presented = try XCTUnwrap(effect.layer.presentation())
         let t = 6.0 / 60.0 / 0.2 * 9
         let i = Int(t), f = CGFloat(t - Double(i))

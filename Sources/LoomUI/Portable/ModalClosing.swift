@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -48,7 +49,7 @@ enum ModalClosing: Equatable {
     init(_ request: Request, hasLayer: Bool) {
         switch request {
         case let .after(delay):
-            self = ModalInteractionPolicy.shouldDelayCloseFinish(duration: delay) ? .later(delay) : .now
+            self = loom_modal_delays_close(delay) ? .later(delay) : .now
         case .common, .withoutMorph:
             self = hasLayer ? .fade(flight: nil) : .now
         case let .flight(target):
@@ -56,8 +57,8 @@ enum ModalClosing: Equatable {
         }
     }
 
-    static func dropsContent(anchored: Bool, preservesFocus: Bool, isInside: Bool) -> Bool {
-        (anchored || preservesFocus) && isInside
+    static func dropsContent(preservesFocus: Bool, isInside: Bool) -> Bool {
+        preservesFocus && isInside
     }
 }
 
@@ -75,35 +76,29 @@ struct ModalMorphClosing: Equatable {
 
 struct ModalResize: Equatable {
     enum Place: Equatable {
-        case anchored
         case sheet(edge: String)
         case centered
     }
 
     enum Outcome: Equatable {
-        case dismiss
         case keep
         case move(ModalContainerLayout, duration: Double?)
     }
 
     let content: CGSize
     let bordered: Bool
-    let footerHeight: CGFloat
     let place: Place
 
-    func outcome(from current: CGRect, in bounds: CGSize, animated: Bool, morphing: Bool, anchor: (CGSize) -> CGRect?) -> Outcome {
+    func outcome(from current: CGRect, in bounds: CGSize, animated: Bool, morphing: Bool) -> Outcome {
         let size = ModalContainerLayout.containerSize(content, bordered: bordered)
         let target: CGRect
         switch place {
-        case .anchored:
-            guard let frame = anchor(size) else { return .dismiss }
-            target = frame
         case let .sheet(edge):
             target = ModalContainerLayout.sheet(size, in: bounds, edge: edge)
         case .centered:
             target = ModalContainerLayout.centered(size, in: bounds)
         }
         guard target != current else { return .keep }
-        return .move(ModalContainerLayout(container: target, bordered: bordered, footerHeight: footerHeight), duration: animated && !morphing ? 0.2 : nil)
+        return .move(ModalContainerLayout(container: target, bordered: bordered), duration: animated && !morphing ? 0.2 : nil)
     }
 }

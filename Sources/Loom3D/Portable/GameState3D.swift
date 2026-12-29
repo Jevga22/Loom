@@ -9,9 +9,8 @@ struct P3NavAgent {
 }
 
 final class Scene3DGame {
-    var rig = LoomCameraRig(), rigged = false
-    var lastTarget: F3?, followTarget: F3?, followSettled = true
-    var cameraOverride: (eye: F3, target: F3, up: F3, fov: Float?)?
+    let rig = SceneCameraRig()
+    var followSettled = true
     var nav: LoomNavMesh?, navSignature = 0
     var navPolygons: [[F3]] = [], path: [F3] = []
     var fixedTicking = false, budget = LoomTickBudget()
@@ -20,12 +19,6 @@ final class Scene3DGame {
 
 extension Scene3DModel {
     static func rounded(_ v: Float) -> Value { .double((Double(v) * 1000).rounded() / 1000) }
-
-    static func vecOrNil(_ v: Value?) -> F3? {
-        guard let l = v?.asList, l.count == 3 else { return nil }
-        let f = F3(float(l[0], .nan), float(l[1], .nan), float(l[2], .nan))
-        return f.x.isFinite && f.y.isFinite && f.z.isFinite ? f : nil
-    }
 }
 
 extension ScenePhysics {
@@ -33,7 +26,7 @@ extension ScenePhysics {
 
     func stepNavAgents(_ h: Float) {
         for body in navAgents.keys.sorted() {
-            guard var a = navAgents[body], world.isValid(body), characters[body] != nil else {
+            guard var a = navAgents[body], world.isValid(body), characters.contains(body) else {
                 navAgents[body] = nil
                 continue
             }

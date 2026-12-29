@@ -5,7 +5,7 @@ import Foundation
 public typealias LoomAccessibilityText = (string: NSString, links: [(range: NSRange, target: String)])
 
 public enum LoomAccessibilityRole: UInt8 {
-    case button, checkBox, radioButton, toggle, staticText, link, image, slider, levelIndicator, progressIndicator, group, row, menuItem, tabGroup, textField, radioGroup, scrollBar, codeField, timePicker, tokens
+    case button, checkBox, radioButton, toggle, staticText, link, image, slider, levelIndicator, progressIndicator, group, row, menuItem, tabGroup, textField, radioGroup, scrollBar, codeField, timePicker, tokens, scrollArea
 
     static func decoded(_ code: UInt8) -> Self? { Self(rawValue: code) }
     public init?(named name: String) {

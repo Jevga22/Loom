@@ -62,41 +62,6 @@ final class LoomSwipeTrackerTests: XCTestCase {
         XCTAssertEqual(swipe.ending(width: 400, at: 0.03, cancelled: true, flings: true).phase, .cancelled)
     }
 
-    func testDistancePastAQuarterCommitsAndACancelNeverFlings() {
-        var swipe = LoomSwipeTracker(fingerDelta: 4, at: 0)
-        swipe.track(fingerDelta: 4, at: 0.2)
-        swipe.track(fingerDelta: 210, at: 0.4)
-        XCTAssertTrue(swipe.shouldCommit(width: 800, at: 0.41, cancelled: false, flings: true))
-        XCTAssertFalse(swipe.shouldCommit(width: 800, at: 0.41, cancelled: true, flings: true))
-        XCTAssertTrue(swipe.shouldCommit(width: 800, at: 0.41, cancelled: true, flings: false))
-        swipe.settle(at: 150)
-        XCTAssertFalse(swipe.shouldCommit(width: 800, at: 0.41, cancelled: false, flings: false))
-    }
-
-    func testAFastShortSwipeFlingsOnlyRightAfterItsLastMove() {
-        var swipe = LoomSwipeTracker(fingerDelta: 4, at: 0)
-        swipe.track(fingerDelta: 4, at: 0.008)
-        swipe.track(fingerDelta: 30, at: 0.016)
-        swipe.track(fingerDelta: 30, at: 0.024)
-        XCTAssertEqual(swipe.distance, 60)
-        XCTAssertGreaterThan(swipe.velocity, LoomSwipeTracker.flingMinimumVelocity)
-        XCTAssertTrue(swipe.shouldCommit(width: 800, at: 0.03, cancelled: false, flings: true))
-        XCTAssertFalse(swipe.shouldCommit(width: 800, at: 0.2, cancelled: false, flings: true))
-        XCTAssertFalse(swipe.shouldCommit(width: 800, at: 0.03, cancelled: false, flings: false))
-    }
-
-    func testFlingProjectsIntoTheRequestedDirectionAndRequiresAStage() {
-        for sign: CGFloat in [-1, 1] {
-            var swipe = LoomSwipeTracker(fingerDelta: sign * 4, at: 0)
-            swipe.track(fingerDelta: sign * 4, at: 0.008)
-            swipe.track(fingerDelta: sign * 30, at: 0.016)
-            swipe.track(fingerDelta: sign * 30, at: 0.024)
-            XCTAssertTrue(swipe.shouldCommit(width: 800, at: 0.03, cancelled: false, flings: true))
-            XCTAssertFalse(swipe.shouldCommit(width: 0, at: 0.03, cancelled: false, flings: false))
-            XCTAssertFalse(swipe.shouldCommit(width: 800, at: 0.03, cancelled: true, flings: true))
-        }
-    }
-
     func testPreloadedStackShowsOnlyTheFinalPageWithoutMotion() {
         let root = NSObject(), first = NSObject(), second = NSObject(), last = NSObject()
         let navigation = LoomNavigationController(root: root)
@@ -126,7 +91,6 @@ final class LoomSwipeTrackerTests: XCTestCase {
         swipe.track(fingerDelta: 160, at: 0.02)
         let frame = LoomNavigationStage.swipePosition(delta: swipe.distance, width: 480, activeX: 0, previousX: -160, fullSlide: false)
         swipe.settle(at: frame.position)
-        XCTAssertTrue(swipe.shouldCommit(width: 480, at: 0.03, cancelled: false, flings: true))
         let plan = LoomTransitionPlan(isPush: false, geometry: LoomStageGeometry(width: 480), incoming: .init(), outgoing: .init(),
                                       outgoingX: frame.position, interactiveX: frame.previous)
         XCTAssertEqual(plan.incomingFrom, frame.previous)
@@ -134,14 +98,5 @@ final class LoomSwipeTrackerTests: XCTestCase {
         XCTAssertTrue(navigation.pop() === child)
         XCTAssertNil(navigation.pop())
         XCTAssertTrue(navigation.screens.first === root)
-    }
-
-    func testAPauseResetsTheVelocity() {
-        var swipe = LoomSwipeTracker(fingerDelta: 4, at: 0)
-        swipe.track(fingerDelta: 4, at: 0.008)
-        swipe.track(fingerDelta: 40, at: 0.016)
-        swipe.track(fingerDelta: 1, at: 0.5)
-        XCTAssertEqual(swipe.velocity, 0)
-        XCTAssertFalse(swipe.shouldCommit(width: 800, at: 0.51, cancelled: false, flings: true))
     }
 }

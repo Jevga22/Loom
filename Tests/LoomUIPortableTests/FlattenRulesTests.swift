@@ -44,59 +44,10 @@ final class FlattenRulesTests: XCTestCase {
         ], false, Flattener.isTextBox)
     }
 
-    private func cellKind(_ cell: String, in container: String = "LazyGrid(columns: 3, cellHeight: 40)", margin: CGSize = .zero) throws -> Flattener.TextCellKind {
-        let runtime = try XCTUnwrap(LoomHeadlessPage.open(document: LoomCompiler.compile("ScrollView { \(container) { for n in [1] key n { \(cell) } } }"), trust: .app))
-        for rows in runtime.lazyForEaches { runtime.realize(rows, row: 0) }
-        _ = runtime.flush()
-        LoomHostLayout(measurer: FixedTextMeasurer(text: CGSize(width: 10, height: 10), image: CGSize(width: 10, height: 10))).placePage(runtime, in: CGSize(width: 200, height: 400))
-        func find(_ e: Element) -> Element? { e.style.id == "cell" ? e : e.children.lazy.compactMap(find).first }
-        return try withExtendedLifetime(runtime) { Flattener.textCellKind(try XCTUnwrap(find(XCTUnwrap(runtime.root)), cell), margin: margin) { $0 != .token("surface") } }
-    }
-
-    func testACellThatOnlyHoldsTextIsBare() throws {
-        let text = #"ZStack { Text("a") }.id("cell")"#
-        for style in [#".transition("pop").background("clear").cornerRadius(10)"#, #".background("clear").cornerRadius(10).transition("pop")"#, #".background(.surface).transition("pop")"#, #".transition("pop")"#, #".transition("fade")"#, #".fillWidth().fillHeight().transition("scale")"#] {
-            XCTAssertEqual(try cellKind(text + style), .bare, style)
-        }
-        for style in [".background(.accent)", ".opacity(0.5)", ".border(.separator, 1)", ".border(bottom: 1)", ".clip()", #".transition("grow|shrink")"#, ".pressColor(.accent)", #".matchedGeometry("a")"#] {
-            XCTAssertEqual(try cellKind(text + style), .none, style)
-        }
-        XCTAssertEqual(try cellKind(#"ZStack { Text("a"); Rect() }.id("cell")"#), .none)
-        XCTAssertEqual(try cellKind(#"ZStack { Text("a").opacity(0.5) }.id("cell")"#), .none)
-        XCTAssertEqual(try cellKind(#"Text("a").id("cell")"#), .none)
-        XCTAssertEqual(try cellKind(text, in: "List"), .none, "a row of a list has its own rules")
-    }
-
-    func testACellWithSolidBackgroundAndUniformCornersIsSolidText() throws {
-        let text = #"ZStack { Text("a") }.id("cell")"#
-        for style in [#".background("accent@0.1").cornerRadius(10).transition("pop")"#, #".background(.accent).transition("fade")"#, #".fillWidth().fillHeight().background(.accent).cornerRadius(8).transition("scale")"#] {
-            XCTAssertEqual(try cellKind(text + style), .solid, style)
-        }
-        for style in [#".background(.accent).cornerRadius(8, curve: "drawn").transition("pop")"#, #".background(.accent).cornerRadius(topLeading: 8).transition("pop")"#, #".background(.accent).clip().transition("pop")"#, #".background(.accent).border(.separator, 1).transition("pop")"#, #".background(.accent).opacity(0.5).transition("pop")"#, #".background(.accent).pressColor(.surface).transition("pop")"#, #".background(.accent).transition("grow|shrink")"#] {
-            XCTAssertEqual(try cellKind(text + style), .none, style)
-        }
-        XCTAssertEqual(try cellKind(text + #".background(.accent).transition("pop")"#, in: "List"), .none)
-    }
-
-    func testTextThatDoesNotFitItsCellKeepsItsOwnLayer() throws {
-        func cell(_ size: Int, _ text: String = #"Text("a")"#) -> String { "ZStack { \(text) }.frame(width: \(size), height: \(size)).transition(\"pop\").id(\"cell\")" }
-        let margin = CGSize(width: 2, height: 3)
-        XCTAssertEqual(try cellKind(cell(10)), .bare)
-        XCTAssertEqual(try cellKind(cell(9)), .none)
-        XCTAssertEqual(try cellKind(cell(16), margin: margin), .bare)
-        XCTAssertEqual(try cellKind(cell(15), margin: margin), .none)
-        XCTAssertEqual(try cellKind(cell(15, #"if true { Text("a") }"#), margin: margin), .none)
-    }
-
-    func testATransitionOfABareCellIsNoReasonForAnotherLayer() throws {
+    func testATransitionKeepsADrawnTextBoxInItsOwnLayer() throws {
         try root(#"ZStack { Text("a") }.transition("pop")"#) { cell in
             XCTAssertTrue(Flattener.needsOwnLayer(cell.style, isDrawnShape: true))
-            XCTAssertFalse(Flattener.needsOwnLayer(cell.style, isDrawnShape: true, entersAlone: true))
             XCTAssertFalse(Flattener.hasFlatStyles(cell, scope: .drawnRoot) { _ in false })
-            XCTAssertTrue(Flattener.hasFlatStyles(cell, scope: .bareRoot) { _ in false })
-        }
-        for style in [".shadow()", ".animation(0.3)", ".blur(2)", ".zIndex(1)"] {
-            XCTAssertFalse(try root(#"ZStack { Text("a") }.transition("pop")"# + style) { Flattener.hasFlatStyles($0, scope: .bareRoot) { _ in false } }, style)
         }
     }
 

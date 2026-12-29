@@ -1,11 +1,16 @@
 import base64
+import errno
 import gzip
 import json
+import os
+import shutil
 from pathlib import Path, PureWindowsPath
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from catalog_files import link_unavailable
 from picture_catalog import catalog_for, prepare, prepare_recording
 from first_causes import page_name
 
@@ -36,6 +41,55 @@ class PictureCatalogTests(unittest.TestCase):
                     expected = 2 if (bundle, scale, mode) == ("12", 1, "day") else 1
                     self.assertEqual(image.read_bytes()[-2], expected)
         self.assertEqual((self.shared / "day" / self.key).read_bytes(), self.packet)
+
+    def test_shared_variants_and_repeated_packets(self):
+        rows = {"12": [self.entry], "13": [dict(self.entry, scale=2)]}
+        try:
+            os.link(self.folder / "host", self.folder / "probe")
+        except OSError as error:
+            if not link_unavailable(error):
+                raise
+            supported = False
+        else:
+            supported = True
+        for forced in (False, True):
+            with self.subTest(forced=forced):
+                output = self.folder / str(forced)
+                if forced:
+                    with patch("os.link", side_effect=OSError(errno.ENOTSUP, "unsupported")):
+                        prepare(output, [self.shared], self.folder, rows)
+                else:
+                    prepare(output, [self.shared], self.folder, rows)
+                first = catalog_for(output, Path("12"), 1)
+                second = catalog_for(output, Path("13"), 2)
+                for mode, original in (("day", first / "day"), ("night", output / "night")):
+                    image = second / mode / self.key
+                    expected = (self.folder / "host").read_bytes() if mode == "day" else self.packet
+                    self.assertEqual(image.read_bytes(), expected)
+                    self.assertEqual(image.samefile(original / self.key), supported and not forced)
+                    if forced:
+                        image.write_bytes(b"changed")
+                    self.assertEqual((original / self.key).read_bytes(), expected)
+                self.assertEqual((output / "day" / self.key).read_bytes(), self.packet)
+                self.assertEqual((first / "night" / self.key).read_bytes(), self.packet)
+
+    def test_failed_packet_copy_discards_staging(self):
+        rows = {"12": [self.entry], "13": [self.entry]}
+        before = set(self.folder.iterdir())
+        copy = shutil.copyfileobj
+
+        def fail_alias(data, output, *args, **kwargs):
+            if Path(output.name).parents[2].name == "13":
+                output.write(data.read(1))
+                raise OSError(errno.ENOSPC, "full")
+            return copy(data, output, *args, **kwargs)
+
+        with patch("os.link", side_effect=PermissionError(errno.EPERM, "denied")), \
+                patch("shutil.copyfileobj", side_effect=fail_alias):
+            with self.assertRaises(OSError) as caught:
+                prepare(self.output, [], self.folder, rows)
+        self.assertEqual(caught.exception.errno, errno.ENOSPC)
+        self.assertEqual(set(self.folder.iterdir()), before)
 
     def test_same_bitmap_requested_at_two_layout_sizes_has_one_binding(self):
         data = (self.folder / "host").read_bytes()

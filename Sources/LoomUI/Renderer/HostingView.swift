@@ -4,6 +4,7 @@ import LoomCore
 @_spi(LoomDesktop) import LoomUI
 
 extension Screen {
+    func missedLayers(_ p: CGPoint) -> [Value] { hostingView?.missedLayers(at: p) ?? [] }
     func hostInHitShape(_ e: Element, _ p: CGPoint) -> Bool { hostingView?.inHitShape(e, p) ?? e.inHitShape(p) }
     var allowsPressScaling: Bool { LoomView.allowsPressScaling }
     var ignoresPointer: Bool { hostingView.map { $0.window == nil || sequence(first: $0 as LoomHostView, next: \.superview).contains { !$0.userInteractionEnabled } } == true }
@@ -51,6 +52,7 @@ extension LoomHostView {
 }
 #else
 extension Screen {
+    func missedLayers(_ p: CGPoint) -> [Value] { [] }
     func hostInHitShape(_ e: Element, _ p: CGPoint) -> Bool { e.inHitShape(p) }
     var allowsPressScaling: Bool { true }
     var ignoresPointer: Bool { false }

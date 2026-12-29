@@ -147,7 +147,6 @@ LoomImageSamples *loom_samples_open(void) { return NULL; }
 void loom_samples_close(LoomImageSamples *cache) {}
 void loom_samples_begin(LoomImageSamples *cache) {}
 void loom_samples_discard(LoomImageSamples *cache, uint32_t id) {}
-size_t loom_samples_nearest_count(const LoomImageSamples *cache, uint32_t id) { return 0; }
 uint32_t loom_samples_get(LoomImageSamples *cache, uint32_t id, bool nearest, double width, double height, uint64_t ticket) { return id; }
 LoomDerivedImage loom_image_derive(LoomPixels bgra, uint32_t width) { return (LoomDerivedImage){0, 0}; }
 bool loom_image_derived_exists(LoomDerivedImage image) { return false; }

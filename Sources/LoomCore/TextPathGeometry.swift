@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomGeometry
 
@@ -40,47 +41,21 @@ public struct LoomTextPathSpec: Equatable {
 public struct LoomRoundedRectPath {
     public let rect: CGRect
     public let radius: CGFloat
-    private let segments: [CGFloat]
     public let length: CGFloat
 
     public init(rect: CGRect, radius: CGFloat) {
-        let r = max(0, min(radius, rect.width / 2, rect.height / 2))
+        let path = loom_text_path_measure(rect.pathVectorRect, radius)
         self.rect = rect
-        self.radius = r
-        let w = rect.width - 2 * r, h = rect.height - 2 * r, arc = CGFloat.pi * r / 2
-        segments = [w, arc, h, arc, w, arc, h, arc]
-        length = segments.reduce(0, +)
+        self.radius = path.radius
+        length = path.length
     }
 
     public func point(at distance: CGFloat) -> (point: CGPoint, angle: CGFloat) {
-        guard length > 0 else { return (CGPoint(x: rect.midX, y: rect.midY), 0) }
-        var d = distance.truncatingRemainder(dividingBy: length)
-        if d < 0 { d += length }
-        let r = radius
-        let corners = [CGPoint(x: rect.maxX - r, y: rect.minY + r), CGPoint(x: rect.maxX - r, y: rect.maxY - r), CGPoint(x: rect.minX + r, y: rect.maxY - r), CGPoint(x: rect.minX + r, y: rect.minY + r)]
-        let starts = [CGPoint(x: rect.minX + r, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY + r), CGPoint(x: rect.maxX - r, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY - r)]
-        let directions: [CGFloat] = [0, .pi / 2, .pi, .pi * 3 / 2]
-        for side in 0..<4 {
-            let straight = segments[side * 2]
-            if d <= straight {
-                let a = directions[side]
-                return (CGPoint(x: starts[side].x + cos(a) * d, y: starts[side].y + sin(a) * d), a)
-            }
-            d -= straight
-            let arc = segments[side * 2 + 1]
-            if d <= arc || side == 3 {
-                let swept = r > 0 ? min(d, arc) / r : 0
-                let a = directions[side] + swept
-                let c = corners[side]
-                return (CGPoint(x: c.x + r * sin(a), y: c.y - r * cos(a)), a)
-            }
-            d -= arc
-        }
-        return (starts[0], 0)
+        point(at: distance, inset: 0)
     }
+
     public func point(at distance: CGFloat, inset: CGFloat) -> (point: CGPoint, angle: CGFloat) {
-        let at = point(at: distance)
-        guard inset != 0 else { return at }
-        return (CGPoint(x: at.point.x - sin(at.angle) * inset, y: at.point.y + cos(at.angle) * inset), at.angle)
+        let at = loom_text_path_place(rect.pathVectorRect, radius, distance, inset)
+        return (CGPoint(x: at.point.0, y: at.point.1), at.angle)
     }
 }

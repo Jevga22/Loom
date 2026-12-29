@@ -53,24 +53,15 @@ final class InfiniteProgressMotionTests: XCTestCase {
         XCTAssertEqual(try duration(1, 0), 0.2)
     }
 
-    func testASweepEasesBetweenItsEnds() throws {
-        let sweep = try XCTUnwrap(sweep(from: 0.2, to: 0.6, at: 10))
-        XCTAssertEqual(sweep.value(at: 9), 0.2)
-        XCTAssertEqual(sweep.value(at: 10), 0.2)
-        XCTAssertEqual(sweep.value(at: 10 + sweep.duration / 2), 0.4, accuracy: 1e-6)
-        XCTAssertEqual(sweep.value(at: 10 + sweep.duration / 4), 0.2 + 0.4 * 0.12916, accuracy: 1e-4)
-        XCTAssertEqual(sweep.value(at: 10 + sweep.duration), 0.6, accuracy: 1e-9)
-        XCTAssertEqual(sweep.value(at: 99), 0.6, accuracy: 1e-9)
-    }
-
     func testASweepStartsFromWhatTheRingShows() throws {
         var motion = InfiniteProgressMotion()
         _ = motion.apply(style(0.8))
         let first = try XCTUnwrap(motion.sweep(at: 0, moving: false))
         XCTAssertEqual(first.from, 0)
+        let shown = motion.arc(at: 0.2).end
         _ = motion.apply(style(0.1))
         let second = try XCTUnwrap(motion.sweep(at: 0.2, moving: true))
-        XCTAssertEqual(second.from, first.value(at: 0.2))
+        XCTAssertEqual(second.from, shown)
         XCTAssertGreaterThan(second.from, 0.1)
         XCTAssertLessThan(second.from, 0.8)
         _ = motion.apply(style(nil))

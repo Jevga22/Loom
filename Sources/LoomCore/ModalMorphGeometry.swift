@@ -1,20 +1,17 @@
+import CLoomBridge
 import Foundation
-import LoomGeometry
 
 public enum LoomModalMorphGeometry {
     public static let blankSampleSide = 8
     public static let blankAlphaThreshold: UInt8 = 8
 
     public static func cgScreenRect(nsRect: CGRect, primaryScreenHeight: CGFloat?) -> CGRect {
-        let primaryHeight = primaryScreenHeight ?? nsRect.maxY
-        return CGRect(x: nsRect.minX, y: primaryHeight - nsRect.maxY, width: nsRect.width, height: nsRect.height)
+        loom_modal_screen_rect(.init(nsRect), primaryScreenHeight != nil, primaryScreenHeight ?? 0).tokenRect
     }
 
     public static func snapshotPixelSize(boundsSize: CGSize, scale: CGFloat) -> (width: Int, height: Int)? {
-        let width = Int((boundsSize.width * scale).rounded())
-        let height = Int((boundsSize.height * scale).rounded())
-        guard width > 0, height > 0 else { return nil }
-        return (width, height)
+        let size = loom_modal_pixels(boundsSize.width, boundsSize.height, scale)
+        return size.width == 0 ? nil : (size.width, size.height)
     }
 
     public static func isMostlyBlank(
@@ -24,16 +21,7 @@ public enum LoomModalMorphGeometry {
         bytesPerRow: Int,
         alphaThreshold: UInt8 = blankAlphaThreshold
     ) -> Bool {
-        guard width > 0, height > 0, bytesPerRow >= width * 4 else { return false }
-        let needed = (height - 1) * bytesPerRow + width * 4
-        guard pixels.count >= needed else { return false }
-        for row in 0..<height {
-            let start = row * bytesPerRow
-            for col in 0..<width where pixels[start + col * 4 + 3] >= alphaThreshold {
-                return false
-            }
-        }
-        return true
+        loom_modal_blank(Array(pixels), pixels.count, width, height, bytesPerRow, alphaThreshold)
     }
 
     public static func largestCornerRadius<Layer>(

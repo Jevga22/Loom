@@ -16,6 +16,7 @@ fn phases_wrap_around_the_eight_places() {
 
 #[test]
 fn a_picture_fits_sixteen_pixels() {
+    assert_eq!(picture_size([200.0, 100.0]), [16.0, 8.0]);
     assert_eq!(picture_size([240.0, 120.0]), [16.0, 8.0]);
     assert_eq!(picture_size([100.0, 300.0]), [6.0, 16.0]);
     assert_eq!(picture_size([10.7, 16.0]), [10.0, 16.0]);
@@ -102,4 +103,40 @@ fn separate_instances_share_cached_mesh_pictures() {
     let (b, _) = second.picture(&COLORS, 2, 0.5, size, Some(0.0)).unwrap();
     assert!(Arc::ptr_eq(&a, &b));
     assert_eq!(a.as_ref(), &picture(picture_size(size), &COLORS, places(2)));
+}
+
+#[test]
+fn morph_steps_reject_nonfinite_input_and_cap_huge_durations() {
+    for duration in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -10.] {
+        assert_eq!(steps(duration), 0);
+    }
+    let count = steps(1e20);
+    assert_eq!(count, 3600);
+    assert_eq!(step(0, count), 0.);
+    assert_eq!(step(count - 1, count), 1.);
+    for x in [0., 1.] {
+        assert_eq!(snapping_bezier(0.23, 1., 0.32, 1., x), x);
+    }
+}
+
+#[test]
+fn morphing_interpolates_each_point() {
+    let start = [[0., 1.]; 4];
+    let end = [[1., 0.]; 4];
+    assert_eq!(blended(start, end, 0.), start);
+    assert_eq!(blended(start, end, 0.25), [[0.25, 0.75]; 4]);
+    assert_eq!(blended(start, end, 1.), end);
+}
+
+#[test]
+fn animation_requires_a_clock_and_a_finite_duration_above_the_threshold() {
+    assert!(Pixels::animates(0.5));
+    for duration in [0.001, f64::INFINITY, f64::NAN] {
+        assert!(!Pixels::animates(duration));
+    }
+    let mut picture = Pixels::animator();
+    let size = [320., 480.];
+    assert!(!picture(&COLORS, 0, 0.5, size, Some(0.)).unwrap().1);
+    assert!(picture(&COLORS, 1, 0.5, size, Some(1.)).unwrap().1);
+    assert!(!picture(&COLORS, 2, 0.5, size, None).unwrap().1);
 }

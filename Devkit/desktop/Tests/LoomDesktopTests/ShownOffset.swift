@@ -23,8 +23,4 @@ extension Screen {
     func shownPull(of element: Element) -> CGFloat {
         shownPlace(of: element)?.pull ?? element.overscrollY
     }
-
-    var glidesInRustPage: Bool {
-        drawsRustPage && glideOwner.map { $0.kind == .page && $0.time != nil } == true
-    }
 }

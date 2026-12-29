@@ -1,4 +1,5 @@
 use super::*;
+use crate::checks::assert_limited;
 use crate::testing::{Writer, payload, standard};
 use crate::{encoded_payload, read_buffers};
 use loom_wire_bytes::decode_base64;
@@ -433,4 +434,53 @@ fn a_hundred_thousand_nested_metadata_levels_are_refused() {
         Mesh::decode(&bytes, 1, 3, 16),
         Err(LimitExceeded(_))
     ));
+}
+
+#[test]
+fn a_tiny_file_cannot_unpack_more_than_a_finished_model_holds() {
+    const FACES: usize = 35_000;
+    const POINTS: usize = 25_000;
+    const EXTRAS: u8 = 6;
+    fn count(mut value: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while value >= 128 {
+            bytes.push(value as u8 | 128);
+            value >>= 7;
+        }
+        bytes.push(value as u8);
+        bytes
+    }
+    let zeros = [1, 1, 1, 1, 64, 1, 0];
+    let mut bytes = [&b"DRACO"[..], &[2, 2, 1, 0, 0, 0]].concat();
+    bytes.extend([count(FACES), count(POINTS)].concat());
+    bytes.push(0);
+    bytes.extend(zeros);
+    bytes.extend([1, EXTRAS + 1, 0, 9, 3, 0, 0]);
+    for id in 1..=EXTRAS {
+        bytes.extend([4, 9, 16, 0, id]);
+    }
+    bytes.extend([2; EXTRAS as usize + 1]);
+    for _ in 0..=EXTRAS {
+        bytes.extend([0xFE, 1]);
+        bytes.extend(zeros);
+    }
+    for id in 0..=EXTRAS {
+        bytes.resize(bytes.len() + if id == 0 { 12 } else { 64 }, 0);
+        bytes.extend([0, 0, 128, 63, 11]);
+    }
+    assert!(bytes.len() < 600);
+
+    let mut w = Writer::default();
+    w.implicit(POINTS, "VEC3", "");
+    let order = w.implicit(FACES * 3, "SCALAR", "");
+    w.accessors[order].component = 5125;
+    let view = w.view(&bytes);
+    w.meshes = vec![format!(
+        r#"{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"extensions":{{"{NAME}":{{"bufferView":{view},"attributes":{{"POSITION":0}}}}}}}}]}}"#
+    )];
+    w.nodes = vec![r#"{"mesh":0}"#.into()];
+    w.scene_nodes = vec![0];
+    w.extra = vec![format!(r#""extensionsRequired":["{NAME}"]"#)];
+    let untrusted = loom_model_payload::Limits::UNTRUSTED.into();
+    assert_limited(w.document(true).as_bytes(), untrusted, "budget");
 }

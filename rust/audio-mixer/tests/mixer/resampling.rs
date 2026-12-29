@@ -1,23 +1,35 @@
-use crate::{Scene, level, peak, tone};
-use loom_audio_mixer::resampler::{Pace, REACH};
+use crate::{Scene, assert_close, level, peak, side, tone, two_channels};
+use loom_audio_mixer::resampler::{FASTEST, Pace, REACH, WHOLE};
 use loom_audio_mixer::{Clip, Kind};
 use std::f64::consts::{PI, SQRT_2};
 use std::sync::Arc;
 
 fn play(clip: &Arc<Clip>, loops: bool, frames: usize, pitch: impl Fn(usize) -> f32) -> Vec<f32> {
+    play_as(Kind::Spatial, false, clip, loops, frames, pitch)
+}
+
+fn play_as(
+    kind: Kind,
+    is_binaural: bool,
+    clip: &Arc<Clip>,
+    loops: bool,
+    frames: usize,
+    pitch: impl Fn(usize) -> f32,
+) -> Vec<f32> {
     let mut scene = Scene::new();
-    let player = scene.player(Kind::Spatial);
+    let player = scene.player(kind);
+    scene.control.set_binaural(player, is_binaural);
     scene.control.set_rate(player, pitch(0));
     scene.start(player, clip, loops);
+    let gain = if kind == Kind::Spatial {
+        SQRT_2 as f32
+    } else {
+        1.0
+    };
     let mut heard = Vec::new();
     while heard.len() < frames {
         scene.control.set_rate(player, pitch(heard.len()));
-        heard.extend(
-            scene
-                .render(480)
-                .iter()
-                .map(|frame| frame[0] * SQRT_2 as f32),
-        );
+        heard.extend(scene.render(480).iter().map(|frame| frame[0] * gain));
     }
     heard
 }
@@ -57,15 +69,25 @@ fn tones_keep_their_level_and_shape_at_every_rate() {
         (11_025, 3_700.0),
         (22_050, 7_500.0),
         (44_100, 1_000.0),
+        (44_100, 5_000.0),
+        (44_100, 10_000.0),
         (44_100, 15_000.0),
         (96_000, 5_000.0),
         (96_000, 15_000.0),
     ];
     for (rate, hertz) in tones {
-        let clip = tone(hertz, rate, rate as usize / 2);
-        let (level, wrong) = split(&play(&clip, false, 12_000, |_| 1.0), hertz);
-        assert!(level.abs() < 0.05, "{hertz} Hz at {rate}: {level}");
-        assert!(wrong < -80.0, "{hertz} Hz at {rate}: {wrong}");
+        let mono = tone(hertz, rate, rate as usize / 2);
+        for clip in [
+            mono.clone(),
+            two_channels(hertz, hertz, rate, rate as usize / 2),
+        ] {
+            for kind in [Kind::Stereo, Kind::Spatial, Kind::Music] {
+                let sound = play_as(kind, false, &clip, false, 12_000, |_| 1.0);
+                let (level, wrong) = split(&sound, hertz);
+                assert!(level.abs() < 0.05, "{hertz} Hz at {rate}: {level}");
+                assert!(wrong < -80.0, "{hertz} Hz at {rate}: {wrong}");
+            }
+        }
     }
 }
 
@@ -74,6 +96,7 @@ fn a_pitched_tone_keeps_its_level_and_shape() {
     let tones = [
         (1_000.0, 0.25),
         (15_000.0, 0.9),
+        (10_000.0, 1.1),
         (10_000.0, 1.5),
         (7_500.0, 2.0),
         (3_500.0, 4.0),
@@ -91,12 +114,20 @@ fn nothing_that_folds_below_twenty_kilohertz_is_heard() {
     let clips = [
         (96_000, 1.0),
         (48_000, 1.3),
+        (48_000, 1.5),
         (48_000, 2.0),
+        (48_000, 3.3),
         (48_000, 4.0),
+        (96_000, 1.1),
+        (96_000, 2.0),
+        (176_400, 1.0),
         (192_000, 4.0),
     ];
+    let landings = [
+        28_000.0, 28_500.0, 31_000.0, 40_000.0, 47_000.0, 63_000.0, 76_500.0,
+    ];
     for (rate, pitch) in clips {
-        for landing in [28_000.0, 31_000.0, 47_000.0, 76_500.0] {
+        for landing in landings {
             let hertz = landing / f64::from(pitch);
             if hertz < f64::from(rate) / 2.0 {
                 let frames = 6_500.0 * f64::from(rate) / 48_000.0 * f64::from(pitch);
@@ -114,19 +145,71 @@ fn nothing_that_folds_below_twenty_kilohertz_is_heard() {
 
 #[test]
 fn a_rising_pitch_leaves_out_what_would_fold_from_its_first_frame() {
-    let clip = tone(16_000.0, 48_000, 48_000);
-    let sound = play(
-        &clip,
-        false,
-        4_800,
-        |frame| if frame < 480 { 1.0 } else { 2.0 },
-    );
-    assert!(decibels(f64::from(peak(&sound[480..]))) < -80.0);
+    for (hertz, slow, fast) in [
+        (16_000.0, 1.0, 2.0),
+        (16_000.0, 0.5, 2.0),
+        (9_000.0, 1.1, 3.5),
+    ] {
+        let clip = tone(hertz, 48_000, 48_000);
+        let sound = play(
+            &clip,
+            false,
+            4_800,
+            |frame| if frame < 480 { slow } else { fast },
+        );
+        assert!(decibels(f64::from(peak(&sound[480..]))) < -80.0, "{hertz}");
+    }
     let clip = tone(9_000.0, 48_000, 48_000);
     let sound = play(&clip, false, 4_800, |frame| {
         [2.5, 1.0, 3.5][(frame / 480).min(2)]
     });
     assert!(decibels(f64::from(peak(&sound[960..]))) < -80.0);
+}
+
+#[test]
+fn a_tiny_pitch_keeps_high_tones() {
+    for pitch in [0.998, 1.00001, 1.001, 1.0025] {
+        let sound = play(&tone(17_000.0, 48_000, 13_000), false, 12_000, |_| pitch);
+        let (level, _) = split(&sound, 17_000.0 * f64::from(pitch));
+        assert!(level.abs() < 0.05, "{pitch}: {level}");
+    }
+}
+
+#[test]
+fn both_channels_of_a_converted_clip_stay_apart() {
+    let mut scene = Scene::new();
+    let clip = two_channels(1_000.0, 5_000.0, 44_100, 30_000);
+    scene.playing(Kind::Stereo, &clip, false);
+    let heard = scene.render(12_000);
+    for (channel, hertz) in [(0, 1_000.0), (1, 5_000.0)] {
+        let (level, wrong) = split(&side(&heard, channel), hertz);
+        assert!(level.abs() < 0.01, "{hertz}: {level}");
+        assert!(wrong < -80.0, "{hertz}: {wrong}");
+    }
+}
+
+#[test]
+fn a_converted_clip_starts_exactly_where_it_is_asked() {
+    for kind in [Kind::Stereo, Kind::Spatial] {
+        let mut scene = Scene::new();
+        let clip = tone(3_000.0, 44_100, 20_000);
+        let player = scene.playing(kind, &clip, false);
+        let whole = scene.render(9_600);
+        scene.control.stop(player);
+        scene.render(600);
+        scene.control.load(player, &clip, false, 0.1);
+        scene.control.play(player);
+        let again = scene.render(4_800);
+        assert_close(&again, &whole[4_800..], 1e-5);
+    }
+}
+
+#[test]
+fn a_binaural_voice_reads_the_same_filter() {
+    let clip = tone(10_000.0, 44_100, 30_000);
+    let sound = play_as(Kind::Spatial, true, &clip, false, 12_000, |_| 1.0);
+    let (level, wrong) = split(&sound, 10_000.0);
+    assert!(wrong - level < -80.0, "{level} {wrong}");
 }
 
 #[test]
@@ -159,7 +242,13 @@ fn loops_of_every_length_have_no_seam() {
         (5_000, 700.0),
     ];
     for (frames, turns) in loops {
-        for (rate, pitch) in [(44_100, 1.0), (22_050, 1.0), (96_000, 1.0), (48_000, 1.7)] {
+        for (rate, pitch) in [
+            (44_100, 1.0),
+            (22_050, 1.0),
+            (96_000, 1.0),
+            (48_000, 1.7),
+            (44_100, 3.0),
+        ] {
             let hertz = turns / frames as f64 * f64::from(rate);
             let out = hertz * f64::from(pitch);
             if out < 15_000.0 && hertz < 0.33 * f64::from(rate) {
@@ -214,5 +303,32 @@ fn broken_and_extreme_rates_stay_in_range() {
             let sound = play(&clip, true, 4_800, |_| pitch);
             assert!(sound.iter().all(|value| value.abs() <= 1.5), "{pitch}");
         }
+    }
+}
+
+#[test]
+fn broken_and_extreme_ratios_stay_in_range() {
+    for ratio in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, -0.0, 0.0] {
+        for rate in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -1.0,
+            0.0,
+            1.0,
+            4.0,
+            100.0,
+        ] {
+            let pace = Pace::new(ratio, rate);
+            assert_eq!(pace.step(), 0.0, "ratio={ratio}, rate={rate}");
+            assert!(pace.step().is_sign_positive(), "ratio={ratio}, rate={rate}");
+            assert_eq!(pace.stride(), 0, "ratio={ratio}, rate={rate}");
+            assert_eq!(pace.filter().number(), 0, "ratio={ratio}, rate={rate}");
+        }
+    }
+    for ratio in [100.0, f64::MAX] {
+        let pace = Pace::new(ratio, 2.0);
+        assert_eq!(pace.step(), FASTEST, "ratio={ratio}");
+        assert_eq!(pace.stride(), FASTEST as i64 * WHOLE, "ratio={ratio}");
     }
 }

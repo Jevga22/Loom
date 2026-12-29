@@ -12,6 +12,53 @@ pub(crate) fn mesh(primitive: Primitive) -> LoomBridgeAnswer {
     })
 }
 
+pub(crate) fn raster_mesh_data(id: u64) -> LoomBridgeAnswer {
+    crate::bytes(|| {
+        let mesh = crate::find::<loom_raster_3d::Mesh>(id)?;
+        let mut data = loom_terrain_particles::Mesh {
+            vertices: mesh
+                .vertices()
+                .iter()
+                .map(|v| loom_terrain_particles::Vertex::new(v.position, v.normal, v.color))
+                .collect(),
+            indices: mesh.indices().to_vec(),
+            ..Default::default()
+        };
+        data.compute_bounds();
+        to_bytes(mesh_words(&data)?)
+    })
+}
+
+#[repr(C)]
+pub(crate) struct LoomVoxelSurface {
+    pub(crate) data: LoomBridgeAnswer,
+    lo: [f32; 3],
+    hi: [f32; 3],
+}
+
+impl LoomVoxelSurface {
+    pub(crate) const fn empty(data: LoomBridgeAnswer) -> Self {
+        Self { data, lo: [0.; 3], hi: [0.; 3] }
+    }
+}
+
+pub(crate) fn voxel_mesh(
+    size: [usize; 3],
+    scale: f32,
+    palette: &[u32],
+    cells: &[u8],
+    shaded: bool,
+) -> LoomVoxelSurface {
+    let Some(surface) = loom_render::scene_pictures::voxel_quads(size, cells, palette, scale, shaded) else {
+        return LoomVoxelSurface::empty(REFUSED_ANSWER);
+    };
+    LoomVoxelSurface {
+        lo: surface.lo,
+        hi: surface.hi,
+        data: crate::keep(|q: &loom_render::scene_pictures::VoxelQuads| q.count(), || Some(surface)),
+    }
+}
+
 #[repr(C)]
 pub(crate) struct LoomVoxelModelAnswer {
     pub(crate) data: LoomBridgeAnswer,

@@ -439,6 +439,7 @@ pub enum ChartMark<'a> {
 #[derive(Default)]
 pub struct ChartPlot {
     shown: Option<scale_motion::Shown>,
+    hovered: Option<usize>,
     layout: loom_charts::PlotLayout,
 }
 
@@ -503,7 +504,7 @@ impl ChartPlot {
             left: self.shown.map_or(left.range(), |s| s.left),
             right: self.shown.map_or(right, |s| s.right),
             weights: &selection.weights,
-            hovered: None,
+            hovered: self.hovered,
             preview: false,
         };
         self.layout

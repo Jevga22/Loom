@@ -12,7 +12,7 @@ public struct LoomScrollRequest: Equatable, Sendable {
         (self.id, self.target, self.animated) = (id, target, animated)
     }
 
-    package func enqueue(_ jump: (String, UInt8, String, CGFloat, Bool) -> Bool) -> Bool {
+    package func enqueue<Result>(_ jump: (String, UInt8, String, CGFloat, Bool) -> Result) -> Result {
         switch target {
         case let .anchor(name, offset): jump(id, 0, name, offset, animated)
         case let .reveal(gap): jump(id, 1, "", gap, animated)
@@ -43,27 +43,4 @@ public struct LoomScrollRequest: Equatable, Sendable {
 
 extension LoomControlRect {
     package init(_ rect: CGRect) { self.init(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height) }
-}
-
-public enum LoomScrollTargeting {
-    private static func code(_ anchor: String) -> UInt32 { loom_scroll_anchor(Array(anchor.utf8.prefix(9)), anchor.utf8.prefix(9).count) }
-
-    public static func clampedOffset(_ offset: CGFloat, contentLength: CGFloat, viewportLength: CGFloat) -> CGFloat {
-        loom_scroll_offset(offset, contentLength, viewportLength)
-    }
-
-    public static func isEndAnchor(_ anchor: String) -> Bool { code(anchor) == 3 }
-
-    public static func revealRowOffset(rowFrame: CGRect, viewportFrame: CGRect, scrollOffsetY: CGFloat, insetTop: CGFloat, insetBottom: CGFloat, gap: CGFloat) -> CGFloat? {
-        let y = loom_scroll_reveal(.init(rowFrame), .init(viewportFrame), scrollOffsetY, insetTop, insetBottom, gap)
-        return y.isNaN ? nil : y
-    }
-
-    public static func elementTargetOffset(elementFrame: CGRect, viewportFrame: CGRect, scrollOffset: CGPoint, viewportSize: CGSize,
-                                           insetTop: CGFloat, insetBottom: CGFloat, horizontal: Bool, rightToLeft: Bool, isPager: Bool,
-                                           anchor: String, offset: CGFloat) -> CGFloat? {
-        let content = LoomControlRect(x: scrollOffset.x, y: scrollOffset.y, width: viewportSize.width, height: viewportSize.height)
-        let value = loom_scroll_target(.init(elementFrame), .init(viewportFrame), content, insetTop, insetBottom, horizontal, rightToLeft, isPager, code(anchor), offset)
-        return value.isNaN ? nil : value
-    }
 }

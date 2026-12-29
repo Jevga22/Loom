@@ -13,3 +13,6 @@ path = "src/main.rs"
 [dependencies]
 loom-compiler = { path = "../compiler" }
 loom-tools = { path = "../tools" }
+
+[dev-dependencies]
+loom-strings = { path = "../strings" }

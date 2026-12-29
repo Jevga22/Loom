@@ -45,10 +45,6 @@ package struct LoomGlidePlan {
         bounceTime = result.bounce.isNaN ? nil : result.bounce
     }
 
-    package func time(reaching offset: CGFloat) -> TimeInterval {
-        rust?.use { loom_glide_arrival($0, offset) } ?? .infinity
-    }
-
     package func translated(by moved: CGFloat, maxY newMaxY: CGFloat) -> LoomGlidePlan {
         guard let result = rust?.use({ loom_glide_translate($0, moved, newMaxY) }), result.plan.state == LOOM_BRIDGE_DONE else { return self }
         return LoomGlidePlan(anchorTime, frames, result)

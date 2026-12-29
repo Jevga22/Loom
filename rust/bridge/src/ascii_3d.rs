@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub(crate) mod tilt;
+
 use crate::{LoomBridgeAnswer, find, keep, read};
 use loom_ascii_3d::{
     Analyzer, Cell, Composer, Config, Frame, Glyphs, Grid, Image, MAX_FINE_CELLS, Masks,
@@ -13,6 +15,47 @@ struct Pass {
     coarse: Vec<Cell>,
 }
 
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct Lab {
+    pub(crate) l: f32,
+    pub(crate) a: f32,
+    pub(crate) b: f32,
+}
+
+pub(crate) fn normalize(v: &mut [f32]) -> bool {
+    if v.len() != 20 {
+        return false;
+    }
+    let c = Config {
+        cell: if v[19].is_finite() { Config::scalar_cell(v[19]) } else { [v[0], v[1]] },
+        stars: v[2],
+        hue_shift: v[3],
+        fog: Some([v[4], v[5]]),
+        shade: v[6],
+        exposure: v[7],
+        edge_threshold: v[8],
+        glow: v[9],
+        vignette: v[10],
+        quiet: v[11],
+        outline: v[12],
+        focus: v[13],
+        ground_dim: v[14],
+        aerial: v[15],
+        aerial_range: Some([v[16], v[17]]),
+        levels: if v[18].is_finite() { v[18] as u8 } else { 0 },
+        ..Config::default()
+    }.normalized();
+    let [near, far] = c.fog.unwrap_or([f32::NAN; 2]);
+    let [start, end] = c.aerial_range.unwrap_or([f32::NAN; 2]);
+    v[..19].copy_from_slice(&[
+        c.cell[0], c.cell[1], c.stars, c.hue_shift, near, far, c.shade, c.exposure,
+        c.edge_threshold, c.glow, c.vignette, c.quiet, c.outline, c.focus, c.ground_dim,
+        c.aerial, start, end, f32::from(c.levels),
+    ]);
+    true
+}
+
 pub(crate) fn make() -> LoomBridgeAnswer {
     keep(|_| 0, || Some(Mutex::new(Pass::default())))
 }
@@ -23,30 +66,86 @@ pub(crate) fn bytes(id: u64) -> Option<usize> {
     Some(pass.analyzer.bytes() + pass.composer.bytes() + pass.coarse.capacity() * size_of::<Cell>())
 }
 
-pub(crate) fn grid(settings: &[u32], budget: usize, output: &mut [u32]) -> bool {
-    let &[width, height, scale, x, y] = settings else {
-        return false;
-    };
-    let config = Config {
-        cell: [x, y].map(f32::from_bits),
-        ..Config::default()
-    };
-    let Some(grid) = Grid::desktop(
-        [width as usize, height as usize],
-        f32::from_bits(scale),
-        &config,
-        budget,
-    )
-    .filter(|_| output.len() == 6) else {
-        return false;
-    };
-    for (dst, src) in output
-        .iter_mut()
-        .zip([grid.cell, grid.size, grid.scene].into_iter().flatten())
-    {
-        *dst = src as u32;
+#[derive(Default)]
+#[repr(C)]
+struct Viewport {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    scale_x: f32,
+    scale_y: f32,
+    left: f32,
+    top: f32,
+}
+
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct Layout {
+    cell: [usize; 2],
+    size: [usize; 2],
+    scene: [usize; 2],
+    cell_bytes: usize,
+    scene_bytes: usize,
+    viewport: Viewport,
+}
+
+impl Layout {
+    pub(crate) fn new(grid: Grid, view: [usize; 2], pixel: usize) -> Self {
+        let [x, y, _, origin] = grid.projection(view);
+        let [width, height] = view;
+        Self {
+            cell: grid.cell,
+            size: grid.size,
+            scene: grid.scene,
+            cell_bytes: grid.size[0] * grid.size[1] * 8,
+            scene_bytes: grid.scene[0] * grid.scene[1] * pixel,
+            viewport: Viewport {
+                x: grid.size[0] * grid.cell[0],
+                y: grid.size[1] * grid.cell[1],
+                width,
+                height,
+                scale_x: x[0],
+                scale_y: y[1],
+                left: origin[0],
+                top: origin[1],
+            },
+        }
     }
+}
+
+pub(crate) fn detail_count(level: usize, bytes: &[u8]) -> usize {
+    let (cells, []) = bytes.as_chunks::<8>() else { return 0 };
+    Analyzer::detail_count(level, cells.iter().map(|cell| cell[7]))
+}
+
+pub(crate) fn bounds(input: &[f32], output: &mut [f32]) -> bool {
+    let ([x, y, z, w, low, high], []) = input.as_chunks::<4>() else { return false };
+    let [l, t, r, b] = output else { return false };
+    let Some(rect) = Grid::detail_rect(&[*x, *y, *z, *w], [low[0], low[1], low[2]], [high[0], high[1], high[2]]) else {
+        return false;
+    };
+    [*l, *t, *r, *b] = rect;
     true
+}
+
+pub(crate) fn fine(
+    level: isize,
+    [cw, ch, cols, rows, w, h]: [usize; 6],
+    input: &[f32],
+    output: &mut [f32],
+) -> Option<loom_ascii_3d::FineRegion> {
+    let (rects, rest) = input.as_chunks::<4>();
+    let (result, tail) = output.as_chunks_mut::<4>();
+    if !rest.is_empty() || !tail.is_empty() || rects.len() > 32 {
+        return None;
+    }
+    let grid = Grid {
+        cell: [cw, ch],
+        size: [cols, rows],
+        scene: [w, h],
+    };
+    Some(grid.fine_region([w, h], rects, level.max(0) as usize, result.try_into().ok()?))
 }
 
 pub(crate) fn sample(
@@ -151,7 +250,7 @@ pub(crate) fn render(
     let ns = vectors(&mut words, ns, &mut sets)?;
     let nt = vectors(&mut words, nt, &mut tints)?;
     let nr = vectors(&mut words, nr, &mut rects)?;
-    if words.len() > 16 || levels > 64 || flags > 511 || !(1..=4).contains(&level) || action > 4 {
+    if words.len() > 16 || levels > 64 || flags > 511 || !(1..=4).contains(&level) || action > 5 {
         return None;
     }
     let config = Config {
@@ -202,10 +301,21 @@ pub(crate) fn render(
         fine_rects: &rects[..nr],
         config,
     };
-    frame.validate().ok()?;
-    let main = glyphs(main)?;
-    let fine = if fine == 0 { None } else { Some(glyphs(fine)?) };
     let pass = find::<Mutex<Pass>>(id)?;
+    let main = glyphs(main)?;
+    if action == 5 {
+        let block = frame.uniforms(main, [w, h]);
+        let (bytes, tail) = output.as_chunks_mut::<4>();
+        if !tail.is_empty() || bytes.len() != block.len() * 4 {
+            return None;
+        }
+        for (dst, value) in bytes.iter_mut().zip(block.into_iter().flatten()) {
+            *dst = value.to_ne_bytes();
+        }
+        return Some(());
+    }
+    frame.validate().ok()?;
+    let fine = if fine == 0 { None } else { Some(glyphs(fine)?) };
     let mut pass = pass.lock().ok()?;
     let Pass {
         analyzer,

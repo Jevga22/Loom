@@ -1,3 +1,5 @@
+mod coupling;
+pub(crate) use coupling::Coupling;
 use crate::admission::{valid_f32, valid_v3};
 use crate::joint_solver::joint_impulse_magnitude;
 use crate::math::{Quat, V3, inv_rotate, rotate};
@@ -18,6 +20,7 @@ impl World {
         if !self.is_valid(d.body_a)
             || !self.is_valid(d.body_b)
             || d.body_a == d.body_b
+            || (d.joint_type.coupled() && !d.ratio.is_finite())
             || self.joint_count >= self.def.limits.max_joints
         {
             return self.reject_admission("Invalid joint definition, body reference or joint limit reached");
@@ -74,7 +77,7 @@ impl World {
         let j = Joint {
             joint_type: d.joint_type,
             alive: true,
-            collide_connected: d.collide_connected,
+            collide_connected: d.collide_connected || d.joint_type.coupled(),
             body_a: d.body_a,
             body_b: d.body_b,
             next_a: -1,
@@ -110,6 +113,10 @@ impl World {
         self.joints[index as usize].next_b = self.sims[b_idx].first_joint;
         self.sims[b_idx].first_joint = index;
         self.joint_count += 1;
+        if d.joint_type.coupled() {
+            self.couplings.push(Coupling::new(index, d, self));
+            return index;
+        }
         if !d.collide_connected {
             if let Some(listed) = self.listed_contacts(d.body_a) {
                 for i in listed.into_iter().rev() {
@@ -148,6 +155,10 @@ impl World {
         self.joints[j as usize].alive = false;
         self.free_joints.push(j);
         self.joint_count -= 1;
+        if jt.joint_type.coupled() {
+            self.couplings.retain(|c| c.id != j);
+            return;
+        }
         self.wake(jt.body_a);
         self.wake(jt.body_b);
         for body in [jt.body_a, jt.body_b] {
@@ -191,6 +202,7 @@ impl World {
         if j < 0
             || (j as usize) >= self.joints.len()
             || !self.joints[j as usize].alive
+            || self.joints[j as usize].joint_type.coupled()
             || !valid_f32(speed)
         {
             return;

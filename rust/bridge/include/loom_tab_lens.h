@@ -27,7 +27,6 @@ typedef struct {
     double progress, optics, height, opacity, magnification, drop, blur, shadow;
 } LoomTabAppearance;
 
-typedef struct { double response, damping; } LoomTabSpring;
 typedef struct { intptr_t x, y, width, height; } LoomTabPixels;
 
 intptr_t loom_tab_reordered_index(intptr_t index, intptr_t source, intptr_t destination, intptr_t count);
@@ -41,8 +40,6 @@ void loom_tab_motion_remove(uint64_t id);
 bool loom_tab_motion_until(uint64_t id, double time);
 bool loom_tab_motion_settled(uint64_t id, double time);
 LoomTabQueue loom_tab_motion_start(uint64_t id, LoomTabStart start, LoomTabClock clock, const double *_Nullable known, size_t count);
-LoomTabSpring loom_tab_motion_spring(double delta, double from, double to);
-double loom_tab_motion_hold(void);
 
 #define LOOM_TAB_FRAME 0u
 #define LOOM_TAB_PROGRESS 1u
@@ -54,11 +51,7 @@ double loom_tab_motion_hold(void);
 
 LoomTabSample loom_tab_motion_sample(uint64_t id, uint32_t mode, double time, LoomControlRect frame, LoomTabClock clock,
                                      const double *_Nullable known, size_t count, const double *_Nullable links, size_t length);
-void loom_tab_motion_follow(uint64_t id, double center, double start, double width, double height, bool lifted, double time, double period);
 void loom_tab_motion_centers(uint64_t id, double center, double start, double progress, double time, double period, bool has_period);
-LoomControlRect loom_tab_motion_apply(uint64_t id, LoomControlRect frame, double time);
-double loom_tab_motion_soft(double value, double lower, double upper);
-bool loom_tab_flex_settled(uint64_t id, double time);
 
 double loom_tab_lift(void);
 LoomTabAppearance loom_tab_appearance(double height, double optics, double progress);

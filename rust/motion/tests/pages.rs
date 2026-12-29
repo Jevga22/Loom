@@ -267,7 +267,7 @@ fn testHeadersStackBelowWhatTheyReserveAndWhatTheyCover() {
 }
 #[test]
 fn testDismissedHeaderTravelsAboveTheStage() {
-    for (y, v) in [(10., Some(50.)), (-10., Some(30.)), (-40., None)] {
+    for (y, v) in [(10., Some(50.)), (-10., Some(30.)), (-40., None), (-41., Some(-1.))] {
         assert_eq!(HeaderRows::dismissal(y, 40.), v)
     }
 }

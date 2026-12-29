@@ -2,8 +2,8 @@ import CLoomBridge
 import Foundation
 import LoomGeometry
 
-private extension CGRect {
-    var vectorRect: LoomVectorRect { LoomVectorRect(x: origin.x, y: origin.y, width: size.width, height: size.height) }
+extension CGRect {
+    var pathVectorRect: LoomVectorRect { LoomVectorRect(x: origin.x, y: origin.y, width: size.width, height: size.height) }
 }
 
 public enum LoomTextPathLayout {
@@ -91,7 +91,7 @@ public enum LoomTextPathLayout {
         let box = LoomVectorTextBox(lines: Int64(lineCount), height: boxHeight, origin: (atlasOrigin.x, atlasOrigin.y), is_centered: centered)
         let keys = pens.map { LoomVectorPen(line: Int64($0.key.line), location: Int64($0.key.location), x: $0.value.x,
                                             advance: $0.value.advance, line_start: $0.value.lineStart) }
-        let inputs = glyphs.map { LoomVectorGlyph(line: Int64($0.line), location: Int64($0.location), frame: $0.frame.vectorRect,
+        let inputs = glyphs.map { LoomVectorGlyph(line: Int64($0.line), location: Int64($0.location), frame: $0.frame.pathVectorRect,
                                                  origin: ($0.origin.x, $0.origin.y)) }
         var layouts = [LoomVectorLayout](repeating: .init(), count: glyphs.count)
         let count = loom_vector_layouts(box, keys, keys.count, inputs, inputs.count, tracking, &layouts, layouts.count)
@@ -108,9 +108,7 @@ public enum LoomTextPathLayout {
     }
 
     public static func animationSteps(pathLength: CGFloat) -> Int {
-        guard pathLength > 0 else { return 8 }
-        guard pathLength.isFinite else { return 4096 }
-        return Int(max(8, min(4096, (pathLength / 2).rounded(.up))))
+        loom_text_path_steps(pathLength)
     }
 
     public struct State: Equatable {
@@ -127,14 +125,13 @@ public enum LoomTextPathLayout {
 
         public mutating func place(spec: LoomTextPathSpec, bounds: CGRect, animate: Bool, carried incomingCarried: CGFloat, now: @autoclosure () -> Double, clusters: [ClusterSpec]) -> PlacementPlan? {
             guard placed != spec else { return nil }
-            let path = LoomRoundedRectPath(rect: spec.rect ?? CGRect(origin: .zero, size: bounds.size), radius: spec.radius)
-            let moving = animate && spec.speed > 0 && path.length > 0
-            let steps = moving ? animationSteps(pathLength: path.length) : 0
-            let input = LoomVectorTextPath(rect: path.rect.vectorRect, radius: spec.radius, offset: spec.offset,
+            let rect = spec.rect ?? CGRect(origin: .zero, size: bounds.size)
+            let input = LoomVectorTextPath(rect: rect.pathVectorRect, radius: spec.radius, offset: spec.offset,
                                            speed: spec.speed, inset: spec.inset, copies: Int64(spec.copies))
+            let frames = loom_text_path_frames(input, animate)
             let letters = clusters.map { LoomVectorCluster(distance: $0.distance, copy: Int64($0.copy)) }
-            var samples = [LoomVectorSample](repeating: .init(), count: letters.count + (moving ? steps + 1 : 0))
-            let plan = loom_vector_plan(input, letters, letters.count, moving, incomingCarried, &samples, samples.count)
+            var samples = [LoomVectorSample](repeating: .init(), count: letters.count + frames)
+            let plan = loom_vector_plan(input, letters, letters.count, animate, incomingCarried, &samples, samples.count)
             guard plan.state == LOOM_BRIDGE_DONE else { return nil }
             placed = spec
             carried = plan.carried
@@ -142,12 +139,12 @@ public enum LoomTextPathLayout {
             let places = samples.prefix(letters.count)
             let placements = places.map { StaticPlacement(point: CGPoint(x: $0.point.0, y: $0.point.1), angle: $0.angle) }
             var animation: AnimationPlan?
-            if moving {
-                let frames = samples.dropFirst(letters.count)
-                let points = frames.map { CGPoint(x: $0.point.0, y: $0.point.1) }
-                let angles = frames.map { $0.angle }, times = frames.map { $0.time }
+            if frames > 0 {
+                let track = samples.dropFirst(letters.count)
+                let points = track.map { CGPoint(x: $0.point.0, y: $0.point.1) }
+                let angles = track.map { $0.angle }, times = track.map { $0.time }
                 animatedFrom = now()
-                animation = AnimationPlan(steps: steps, duration: plan.duration, points: points, angles: angles,
+                animation = AnimationPlan(steps: frames - 1, duration: plan.duration, points: points, angles: angles,
                                           keyTimes: times, timeOffsets: places.map { $0.time })
             }
             return PlacementPlan(carried: self.carried, placements: placements, animation: animation)

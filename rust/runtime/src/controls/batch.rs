@@ -3,7 +3,7 @@ use super::{
     pickers::ColorTouch,
     segments::Touch,
     Point,
-    gesture::{DragGesture, DragReport, FingerDrag, FingerEvent, FingerStep, Reach},
+    gesture::{DragGesture, DragReport, DragShape, FingerDrag, FingerEvent, FingerStep, Reach},
     hit::{Hit, HitTree, HitWalk, NativeCover},
     keyboard::{FocusOrder, KeyResult, focused_key, scroll_step},
     links::LinkPress,
@@ -145,6 +145,7 @@ pub struct Target {
     pub scroller_reach: f64,
     pub hides_indicators: bool,
     pub covers: bool,
+    pub code_cells: u8,
 }
 
 impl Target {
@@ -224,6 +225,15 @@ struct PinchTarget {
     instance: Option<u32>,
 }
 
+#[derive(Default)]
+pub struct PointerLook {
+    pub held: bool,
+    pub changed: bool,
+    pub color: Option<InstanceId>,
+    pub content: Option<InstanceId>,
+    pub tooltip: Option<(InstanceId, u32)>,
+}
+
 pub struct Scene<'a> {
     pub sliders: &'a mut [SliderInput],
     pub choices: &'a [ChoiceInput],
@@ -258,7 +268,7 @@ pub enum Input<'a> {
     Press {
         point: Point,
     },
-    HostPress { missed: &'a [u64], keeps_focus: bool },
+    HostPress { keeps_focus: bool },
     ClickPress {
         point: Point,
         clicks: u32,
@@ -538,6 +548,8 @@ pub enum Change {
         local: Option<Point>,
     },
     LeaveHovered,
+    LeavePressed,
+    LeaveDragged(DragReport),
     SearchHoverAgain,
     HoverColor(Option<u32>),
     HoverContent(Option<u32>),
@@ -635,7 +647,9 @@ pub struct Controls {
     pinch_point: Point,
     pinches: [PinchTarget; 2],
     drag: Option<DragGesture>,
-    press_handler: Option<(u32, Point)>,
+    removed_drag: Option<DragGesture>,
+    press_handler: Option<(u32, Point, Point)>,
+    press_is_removed: bool,
     finger: FingerDrag,
     pub focus: Option<u32>,
     pub(crate) focus_is_removed: bool,
@@ -671,6 +685,12 @@ pub(super) fn pressed(walk: &mut HitWalk, scene: &Scene<'_>, p: Point) -> Option
         let Some(t) = scene.targets.get(hit.instance as usize) else {
             return false;
         };
+        if t.code_cells != 0 {
+            let frame = crate::model::Frame { x: 0., y: 0., ..scene.tree.nodes[hit.instance as usize].frame };
+            if super::code_entry::CodeCells::new(frame, t.code_cells).index(hit.point).is_none() {
+                return false;
+            }
+        }
         if cover.hides(scene.tree.nodes, scene.targets, hit.instance, |_| true) {
             return false;
         }
@@ -685,6 +705,13 @@ pub(super) fn pressed(walk: &mut HitWalk, scene: &Scene<'_>, p: Point) -> Option
 }
 
 impl Scene<'_> {
+    fn drag_shape(&self, instance: u32) -> DragShape {
+        let (Some(target), Some(node)) = (self.targets.get(instance as usize), self.tree.nodes.get(instance as usize)) else {
+            return DragShape::default();
+        };
+        DragShape { threshold: target.drag_threshold, width: node.frame.width, rtl: target.rtl }
+    }
+
     fn slider_hit(&self, hit: Hit) -> Option<(usize, Point)> {
         let index = self.sliders.binary_search_by_key(&hit.instance, |s| s.instance).ok()?;
         let control = self.targets[hit.instance as usize].control;
@@ -703,6 +730,25 @@ impl Scene<'_> {
         if let Some((scroll, place)) = place {
             self.tree.nodes[scroll as usize].scroll_offset = Some(place);
         }
+    }
+
+    pub(super) fn set_scroll_offset(
+        &mut self,
+        instance: u32,
+        position: ScrollPosition,
+    ) -> Option<(u32, Option<Point>)> {
+        if self.targets[instance as usize].tokens.is_some() {
+            return None;
+        }
+        let node = self.tree.nodes.get_mut(instance as usize)?;
+        let before = node.scroll_offset;
+        let offset = node.scroll_offset.get_or_insert_default();
+        if position.horizontal {
+            offset.x = position.value;
+        } else {
+            offset.y = position.value;
+        }
+        Some((instance, before))
     }
 }
 
@@ -773,11 +819,12 @@ impl Controls {
     }
 
     pub(crate) fn drags(&self) -> bool {
-        self.drag.as_ref().is_some_and(|drag| drag.active)
+        self.drag.as_ref().or(self.removed_drag.as_ref()).is_some_and(|drag| drag.active)
     }
 
     pub(crate) fn forget_drag(&mut self) {
         self.drag = None;
+        self.removed_drag = None;
     }
 
     pub(crate) fn holds_link(&self) -> bool {
@@ -878,7 +925,6 @@ impl Controls {
         self.pending_field = None;
         self.bar_time = events.first().map_or(self.bar_time, |input| input.time);
         self.follow_steps(scene, events);
-        let mut missed = Vec::new();
         let mut keeps_focus = false;
         let mut is_held = false;
         for (position, input) in events.iter().enumerate() {
@@ -1354,16 +1400,13 @@ impl Controls {
                     });
                 }
                 Input::DragBegin { point } => {
-                    self.drag = None;
+                    self.forget_drag();
                     if let Some(hit) = self.drag_hit(scene, point)
                         && !pressed(&mut self.walk, scene, point).is_some_and(|p| scene.targets[p.instance as usize].keeps_drag())
                     {
-                        self.drag = Some(DragGesture::new(
-                            hit.instance,
-                            point,
-                            hit.point,
-                            Some(input.time),
-                        ));
+                        let mut drag = DragGesture::new(hit.instance, point, hit.point, Some(input.time));
+                        drag.shape = scene.drag_shape(hit.instance);
+                        self.drag = Some(drag);
                     }
                 }
                 Input::DragMove {
@@ -1379,17 +1422,11 @@ impl Controls {
                     let ended = matches!(input.event, Input::DragEnd { .. });
                     if let Some(drag) = &mut self.drag
                         && let Some(t) = scene.targets.get(drag.instance as usize)
-                        && let Some(node) = scene.tree.nodes.get(drag.instance as usize)
                         && let Some(action) = t.on_drag
-                        && let Some(report) = drag.sample(
-                            point,
-                            t.drag_threshold.unwrap_or(threshold),
-                            ended,
-                            input.time,
-                            node.frame.width,
-                            t.rtl,
-                            modifiers,
-                        )
+                        && let Some(report) = {
+                            drag.shape = scene.drag_shape(drag.instance);
+                            drag.sample(point, threshold, ended, input.time, modifiers)
+                        }
                     {
                         self.changes.push(Change::Drag {
                             instance: drag.instance,
@@ -1404,23 +1441,16 @@ impl Controls {
                             }
                         }
                     }
+                    if let Some(drag) = &mut self.removed_drag
+                        && let Some(report) = drag.sample(point, threshold, ended, input.time, modifiers)
+                    {
+                        self.changes.push(Change::LeaveDragged(report));
+                    }
                     if ended {
-                        self.drag = None;
+                        self.forget_drag();
                     }
                 }
-                Input::HostPress { missed: ids, keeps_focus: keep } => {
-                    keeps_focus = keep;
-                    if ids.is_empty() { continue }
-                    for (i, target) in scene.targets.iter().enumerate() {
-                        if ids.binary_search(&target.identity.0).is_ok()
-                            && let Some(node) = scene.tree.nodes.get_mut(i)
-                            && !node.hidden
-                        {
-                            missed.push(i);
-                            node.hidden = true;
-                        }
-                    }
-                }
+                Input::HostPress { keeps_focus: keep } => keeps_focus = keep,
                 Input::PressHandlerBegin { point, replacing } => {
                     if self.press_handler.is_some() && !replacing {
                         continue;
@@ -1438,7 +1468,7 @@ impl Controls {
                         let local =
                             self.walk
                                 .press_point(scene, hit.instance, point, Some(hit.point));
-                        self.press_handler = Some((hit.instance, point));
+                        self.press_handler = Some((hit.instance, point, local));
                         self.changes.push(Change::PressHandler {
                             instance: hit.instance,
                             action,
@@ -1451,7 +1481,7 @@ impl Controls {
                 Input::DoubleTap { point, clicks } => {
                     let pressed = self.press.as_ref().and_then(|press| scene.targets.get(press.instance as usize));
                     if clicks == 2
-                        && !self.drag.as_ref().is_some_and(|drag| drag.active)
+                        && !self.drags()
                         && !self.press.as_ref().is_some_and(|press| press.state.travel.is_drag)
                         && !pressed.is_some_and(|t| t.control.keeps_double_click())
                         && scene.bar_at(&mut self.walk, point).is_none()
@@ -1514,7 +1544,7 @@ impl Controls {
                 }
                 Input::ForgetScrub => self.scrub.clear_active(),
                 Input::CancelPress => {
-                    self.drag = None;
+                    self.forget_drag();
                     self.cancel_tracking(scene);
                 }
                 Input::Hover {
@@ -1672,7 +1702,11 @@ impl Controls {
                         continue;
                     }
                     let mut route = std::mem::take(&mut self.scroll);
-                    let (target, resolved, owner, _) = route.bindings();
+                    let (target, resolved, mut owner, _) = route.bindings();
+                    if self.host_wheel && momentum != Phase::None && target.is_some() {
+                        route.route(Phase::Ended, Phase::None, || None);
+                        owner = target;
+                    }
                     let implicit = self.host_wheel && precise && phase == Phase::None && momentum == Phase::None;
                     if momentum == Phase::None && let Some(last) = self.handler_glide.take()
                         && let ScrollOutcome::Deliver { instance, phase, momentum } = route.route(Phase::None, Phase::Ended, || None)
@@ -1764,6 +1798,7 @@ impl Controls {
                                 }
                             }
                         }
+                        ScrollOutcome::Swallow if self.host_wheel && momentum != Phase::None => self.stop_glide(),
                         ScrollOutcome::Swallow => self.changes.push(Change::Consumed),
                         ScrollOutcome::Deliver {
                             instance,
@@ -1775,13 +1810,15 @@ impl Controls {
                                 && let Some(action) = t.on_scroll
                             {
                                 self.glide = None;
-                                if self.host_wheel { self.changes.push(Change::Consumed); }
                                 let Some(mut local) =
                                     self.walk
                                         .local_point(&scene.tree, scene.root, instance, point)
                                 else {
                                     continue;
                                 };
+                                if self.host_wheel && !matches!(phase, Phase::Ended | Phase::Cancelled) {
+                                    self.changes.push(Change::Consumed);
+                                }
                                 if t.rtl && !t.mirrored_coordinates {
                                     local.x =
                                         scene.tree.nodes[instance as usize].frame.width - local.x;
@@ -1925,7 +1962,7 @@ impl Controls {
                     }
                     if self
                         .press_handler
-                        .is_some_and(|(instance, _)| instance == id)
+                        .is_some_and(|(instance, ..)| instance == id)
                     {
                         self.press_handler = None;
                     }
@@ -1963,7 +2000,6 @@ impl Controls {
                 }
             }
         }
-        for i in missed { scene.tree.nodes[i].hidden = false; }
         self.follow_bar(scene, Input::ReportSteps);
         &self.changes
     }
@@ -2213,6 +2249,10 @@ impl Controls {
         }
     }
 
+    pub(crate) fn pressed_bar(&self) -> Option<u32> {
+        self.press.as_ref().filter(|_| self.holds_bar()).map(|press| press.instance)
+    }
+
     pub(crate) fn holds_thumb(&self) -> bool {
         matches!(&self.press, Some(p) if matches!(p.tracking, Tracking::Bar(Some(_), _)))
     }
@@ -2277,11 +2317,15 @@ impl Controls {
         }
     }
 
+    pub(crate) fn bar_at(&mut self, scene: &Scene<'_>, point: Point) -> Option<InstanceId> {
+        scene.bar_at(&mut self.walk, point).map(|bar| scene.targets[bar.0 as usize].identity)
+    }
+
     fn show_bar(&mut self, scene: &Scene<'_>, point: Option<Point>) {
         if !self.holds_bar() {
             let point = point.filter(|_| !self.bars_are_frozen);
-            let found = point.and_then(|point| scene.bar_at(&mut self.walk, point));
-            self.bars.show(found.map(|bar| scene.targets[bar.0 as usize].identity), self.bar_time);
+            let found = point.and_then(|point| self.bar_at(scene, point));
+            self.bars.show(found, self.bar_time);
         }
     }
 
@@ -2366,7 +2410,10 @@ impl Controls {
     }
 
     fn end_press_handler(&mut self, scene: &Scene<'_>, point: Option<Point>) {
-        let Some((instance, start)) = self.press_handler.take() else {
+        let Some((instance, start, _)) = self.press_handler.take() else {
+            if std::mem::take(&mut self.press_is_removed) {
+                self.changes.push(Change::LeavePressed);
+            }
             return;
         };
         if let Some(action) = scene
@@ -2437,6 +2484,48 @@ impl Controls {
 
     pub(crate) fn wheel_axis(&self) -> Option<super::wheel::Axis> {
         self.wheel_router.axis
+    }
+
+    pub(crate) fn wheel_targets(&mut self, scene: &Scene<'_>, point: Point, dx: f64, dy: f64, paging: Option<PagerInput>) -> WheelTargets {
+        let tokens = self.tokens_under(scene, point, dx, dy).is_some();
+        let container = self.hit(scene, point, |_, t| t.scroll.is_some())
+            .map(|hit| hit.instance).filter(|&at| !scene.targets[at as usize].control.busy);
+        let handler = self.wheel_handler(scene, point).filter(|&at| !scene.targets[at as usize].control.busy);
+        let above = self.swallower(scene, point);
+        let pager = paging.filter(|_| !tokens && handler.is_none() && above.is_none()).and_then(|input| {
+            let start = if let Some(id) = input.owner {
+                scene.targets.iter().position(|t| t.identity == id)? as u32
+            } else {
+                let start = container?;
+                if self.paging_blocked(scene, point) || !scene.choices.is_empty() && self.hit(scene, point, |id, t| {
+                    t.control.kind == Kind::Segments && ChoiceInput::find(scene.choices, id).is_some_and(|c| c.overflow() > 0.)
+                }).is_some() { return None }
+                start
+            };
+            use super::{chain, wheel::Axis};
+            let mut pagers = Vec::new();
+            for at in scene.above(start) {
+                let target = &scene.targets[at as usize];
+                let Some(scroll) = target.scroll.filter(|s| s.horizontal) else { continue };
+                if target.scroll_policy.pager {
+                    if !target.control.disabled {
+                        pagers.push(chain::Target::new(target.identity, at, Axis::Horizontal, scroll.value, scroll.furthest));
+                    }
+                } else if scroll.furthest > 0. {
+                    break;
+                }
+            }
+            if pagers.is_empty() { return None }
+            let mut route = chain::Router::default();
+            if input.locked && input.precise {
+                route.axis = Some(Axis::Horizontal);
+                route.owner = input.owner;
+            }
+            let mut steps = Vec::new();
+            let (_, rest) = route.turn(&pagers, Point { x: dx, y: dy }, input.precise, |step| steps.push(step));
+            Some(PagerTurn { owner: route.owner, locked: route.axis.is_some(), consumed: !steps.is_empty() || route.owner.is_some() && rest == 0., steps })
+        });
+        WheelTargets { targets: [container, handler, above], tokens, pager }
     }
 
     pub(crate) fn wheel_handler(&mut self, scene: &Scene<'_>, point: Point) -> Option<u32> {
@@ -2857,16 +2946,7 @@ impl Controls {
         if !s.horizontal {
             self.bars.scrolled = Some((scene.targets[instance as usize].identity, self.bar_time));
         }
-        if scene.targets[instance as usize].tokens.is_none()
-            && let Some(node) = scene.tree.nodes.get_mut(instance as usize)
-        {
-            let offset = node.scroll_offset.get_or_insert_default();
-            if s.horizontal {
-                offset.x = s.value;
-            } else {
-                offset.y = s.value;
-            }
-        }
+        scene.set_scroll_offset(instance, s);
         self.changes.push(Change::Scroll {
             instance,
             offset: s.value,
@@ -2968,7 +3048,7 @@ impl Controls {
     }
 
     fn is_free(&self) -> bool {
-        self.press.is_none() && self.drag.as_ref().is_none_or(|drag| !drag.active)
+        self.press.is_none() && !self.drags()
     }
 
     pub(crate) fn look_again(&mut self, scene: &Scene<'_>, p: Point, time: f64) -> bool {
@@ -3008,6 +3088,31 @@ impl Controls {
         targets
     }
 
+    pub(crate) fn pointer_look(&mut self, scene: &Scene<'_>, point: Point) -> PointerLook {
+        if !self.is_free() {
+            return PointerLook { held: true, ..Default::default() };
+        }
+        let questions = scene.targets[scene.root as usize].hover_questions.unwrap_or(u8::MAX);
+        let [action, color, content, scrub, _, _, tip] = self.hover_targets(scene, point, questions).targets;
+        let identity = |hit: super::pointer::HoverCandidate| scene.targets[hit.instance as usize].identity;
+        let changed = self.hover_changed(scene, action)
+            || color.map(|h| h.instance) != self.hover_color
+            || content.map(|h| h.instance) != self.hover_content
+            || scrub.is_some() || self.scrub.has_hover();
+        PointerLook {
+            held: false,
+            changed,
+            color: color.map(identity),
+            content: content.map(identity),
+            tooltip: tip.map(|h| (identity(h), h.instance)),
+        }
+    }
+
+    fn hover_changed(&self, scene: &Scene<'_>, next: Option<super::pointer::HoverCandidate>) -> bool {
+        self.hover_is_removed || next.map(|h| h.instance) != self.hover
+            || next.is_some_and(|h| scene.targets[h.instance as usize].hover_point && h.local != self.hover_point)
+    }
+
     pub(crate) fn hears_hover(&self, scene: &Scene<'_>) -> bool {
         self.hover.is_some()
             || self.hover_is_removed
@@ -3021,8 +3126,7 @@ impl Controls {
         let place = scene.slide(slide);
         let next = self.hover_targets(scene, p, 1).targets[0];
         scene.put_back(place);
-        next.map(|h| h.instance) != self.hover
-            || next.is_some_and(|h| scene.targets[h.instance as usize].hover_point && h.local != self.hover_point)
+        self.hover_changed(scene, next)
     }
 
     fn leave_removed(&mut self) {
@@ -3129,22 +3233,46 @@ impl Controls {
     }
 
     pub(crate) fn tracks_instances(&self) -> bool {
-        self.press.is_some() || self.press_handler.is_some() || self.drag.is_some()
+        self.press.is_some() || self.press_handler.is_some() || self.drag.is_some() || self.removed_drag.is_some()
             || self.focus.is_some() || self.hover.is_some() || self.hover_color.is_some()
             || self.hover_content.is_some() || self.pinches.iter().any(|p| p.instance.is_some())
     }
 
-    pub(crate) fn capture(&self, session: &mut crate::session::Session<'_>) -> CapturedInstances {
+    pub fn capture(&self, session: &mut crate::session::Session<'_>) -> CapturedInstances {
         if self.keeps_hovered {
             session.hold_hovered(self.hover, self.hover_point);
         }
+        if self.removed_drag.is_none() && !self.changes.iter().any(|change| matches!(change, Change::LeaveDragged(_))) {
+            session.hold_dragged(self.drag.as_ref().map(|drag| drag.instance));
+        }
+        session.hold_pressed(self.press_handler.map(|(instance, _, local)| (instance, local)));
         session.hold_focused(self.focus);
         self.capture_instances(session.instances())
     }
 
     pub(crate) fn rebind(&mut self, captured: CapturedInstances, session: &mut crate::session::Session<'_>) {
-        let hovered = self.hover.is_some();
+        let (hovered, dragged) = (self.hover.is_some(), self.drag.is_some());
+        let pressed = self.press_handler.is_some();
         self.rebind_instances(captured, session.instances());
+        if pressed && self.press_handler.is_none() {
+            self.press_is_removed = session.lose_pressed();
+        }
+        if dragged && self.drag.is_none() && !session.lose_dragged() {
+            self.removed_drag = None;
+        }
+        if let Some(Press { instance, tracking: Tracking::Titles(titles), .. }) = &mut self.press {
+            let steps = session.instances().get(*instance as usize)
+                .and_then(|i| i.properties.slice(session.properties()))
+                .and_then(|props| props.iter().rev().find(|p| p.key == crate::layout::page::STEPS && p.action.is_none()));
+            let count = match steps.map(|p| p.value) {
+                Some(crate::model::Value::List(items)) => items.count as usize,
+                _ => 0,
+            };
+            titles.follow_title_count(count);
+            if !titles.tracking() {
+                self.press = None;
+            }
+        }
         if let Some(Press { instance, tracking: Tracking::Color, .. }) = self.press
             && !crate::access::can_adjust(session, instance).unwrap_or(false)
         {
@@ -3279,13 +3407,13 @@ impl Controls {
         }
         if let Some((d, id)) = self.drag.as_mut().zip(drag) {
             d.instance = id;
-        } else {
-            self.drag = None;
+        } else if let Some(drag) = self.drag.take() {
+            self.removed_drag = Some(drag);
         }
         self.press_handler = self
             .press_handler
             .zip(handler)
-            .map(|((_, point), id)| (id, point));
+            .map(|((_, point, local), id)| (id, point, local));
         self.scroll.rebind(scroll, momentum);
         self.dynamics.rebind(instances);
     }
@@ -3294,3 +3422,22 @@ impl Controls {
 #[cfg(test)]
 #[path = "pinch_tests.rs"]
 mod pinch_tests;
+
+pub struct PagerInput {
+    pub owner: Option<InstanceId>,
+    pub locked: bool,
+    pub precise: bool,
+}
+
+pub struct PagerTurn {
+    pub owner: Option<InstanceId>,
+    pub locked: bool,
+    pub consumed: bool,
+    pub steps: Vec<super::chain::Step>,
+}
+
+pub struct WheelTargets {
+    pub targets: [Option<u32>; 3],
+    pub tokens: bool,
+    pub pager: Option<PagerTurn>,
+}

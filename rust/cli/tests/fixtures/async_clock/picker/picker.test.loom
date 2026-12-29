@@ -1,0 +1,12 @@
+test "the awaited twin answers from the mock" {
+    handle("open")
+    advance(0)
+    expect(element("picked").text == "b")
+    expectCall("api.pick", args: [["a", "b"]], count: 1)
+}
+test "a nil answer resumes the await" {
+    scenario("closed")
+    handle("open")
+    advance(0)
+    expect(element("picked").text == "closed")
+}

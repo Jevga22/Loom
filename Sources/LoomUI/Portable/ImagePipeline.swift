@@ -58,10 +58,6 @@ public final class LoomImagePipeline: LoomImageSource {
         loadImage(name, size: size, scale: scale, options: LoomImageOptions(), update: update)
     }
 
-    public static func key(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions) -> String {
-        LoomImageTransformOptionsPlan.cacheKey(name: name, size: size, scale: scale, optionsKey: options.key)
-    }
-
     public static var cachedBytes: Int { cache.bytes + partial.bytes }
 
     public static func purge() {

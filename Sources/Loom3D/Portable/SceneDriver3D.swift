@@ -54,8 +54,6 @@ public final class SceneDriver3D {
     private var commandsPending = false
     public internal(set) var needsDraw = true
     public var modelsArrived: (() -> Void)?
-    public private(set) var drawMs = 0.0
-    public var hoverPaused: Bool { core.config.hoverPaused }
 
     public init(trust: LoomTrust, materials: [String: LoomShaderProgram] = [:], models: LoomModelAssetSource? = nil, tick: ((Double) -> Void)? = nil) {
         self.tick = tick
@@ -119,7 +117,6 @@ public final class SceneDriver3D {
 
     public var wantsClock: Bool { scene.hasTerrainWork || raster.isRough || runs }
 
-    public var movesAlone: Bool { !(ticks && core.config.ticks) && physics == nil && panels == nil && elements.isEmpty && !scene.hasTerrainWork && core.handlers.isDisjoint(with: ["animationEvent", "hover3d"]) }
 
     private var runs: Bool {
         !core.config.paused && (ticks && core.config.ticks || isLively || wantsPhysics || view.linear && scene.picturesSlide)
@@ -134,7 +131,7 @@ public final class SceneDriver3D {
     private var animatingSprites: Bool {
         !sprites.isEmpty && scene.emitterNodes.contains { node in
             guard node.shown, let emitter = node.emitter, emitter.isActive else { return false }
-            return sprites[emitter.spec.image] != nil
+            return sprites[emitter.image] != nil
         }
     }
 
@@ -321,8 +318,8 @@ public final class SceneDriver3D {
             return image
         }
         for node in scene.emitterNodes where node.shown {
-            guard let emitter = node.emitter, emitter.isActive || !emitter.particles.isEmpty else { continue }
-            _ = load(emitter.spec.image)
+            guard let emitter = node.emitter, emitter.isActive || emitter.count > 0 else { continue }
+            _ = load(emitter.image)
         }
         if view.linear {
             for node in scene.nodes where node.shown {
@@ -342,7 +339,6 @@ public final class SceneDriver3D {
     public func draw(width: Int, height: Int, element: (String) -> SceneSprite3D? = { _ in nil }, sprite: (String) -> SceneSprite3D? = { _ in nil }) -> Bool {
         let allowed = 1...SceneRaster3D.maxSide
         guard core.size.width >= 1, core.size.height >= 1, allowed.contains(width), allowed.contains(height) else { return false }
-        let start = DispatchTime.now().uptimeNanoseconds
         scene.scale = min(Float(width) / Float(core.size.width), Float(height) / Float(core.size.height))
         defer { core.dispatchModelEvents(handle) }
         updateWorld()
@@ -365,7 +361,6 @@ public final class SceneDriver3D {
             guard raster.draw(scene, view, width: width, height: height, panels: quads, sprites: sprites, points: SIMD2(Float(core.size.width), Float(core.size.height)), sharpens: sharpens) else { return false }
         }
         needsDraw = false
-        drawMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         return true
     }
 

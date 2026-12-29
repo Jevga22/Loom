@@ -11,6 +11,7 @@ extension Screen {
 }
 
 final class SecretTextTests: DesktopTextTestCase {
+    private var retained = Set<String>()
     override var size: CGSize { CGSize(width: 400, height: 200) }
 
     private func open(_ source: String = """
@@ -19,7 +20,11 @@ final class SecretTextTests: DesktopTextTestCase {
         Text("plain").id("plain")
     }
     """) throws -> Screen {
-        try super.open(source)
+        let screen = try super.open(source)
+        #if LOOM_CAPTURE
+        screen.type.shaper.onRetainedParagraph = { [weak self] in self?.retained.insert($0) }
+        #endif
+        return screen
     }
 
     private func drawn(_ screen: Screen, _ id: String) throws -> String {
@@ -28,11 +33,10 @@ final class SecretTextTests: DesktopTextTestCase {
     }
 
     private func holds(_ screen: Screen, _ text: String) -> Bool {
-        let type = screen.type, paragraphs = type.shaper.paragraphs
+        let type = screen.type
         return (Array(type.blocks.keys) + type.layouts.keys).contains { $0.spans.contains { $0.text == text } }
             || type.splits.values.joined().contains { $0.spans.contains { $0.text == text } }
-            || loom_paragraphs_contains(paragraphs, text, false)
-            || loom_paragraphs_contains(paragraphs, text, true)
+            || retained.contains(text)
     }
 
     private func set(_ screen: Screen, _ text: String?, at time: Double = 0) {

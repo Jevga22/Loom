@@ -1108,3 +1108,6 @@ impl PageLayout {
         result
     }
 }
+
+#[cfg(test)]
+mod pin_tests;

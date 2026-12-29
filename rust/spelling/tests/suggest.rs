@@ -218,6 +218,13 @@ fn conversion_that_makes_hyphens_ends() {
 }
 
 #[test]
+fn similarity_with_a_single_candidate() {
+    let dict = dictionary("SET UTF-8\n", "1\nabcdefghijklm\n");
+    assert_eq!(dict.suggestions("xbcdefyhijklm", 1), ["abcdefghijklm"]);
+    assert!(dict.suggestions("xbcdefyhijkzm", 1).is_empty());
+}
+
+#[test]
 fn limit_holds() {
     let dict = english();
     assert!(dict.suggestions("wrold", 0).is_empty());

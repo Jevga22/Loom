@@ -6,6 +6,7 @@ pub mod coloring;
 pub mod contact_ends;
 pub mod deformables;
 pub mod distance;
+pub mod fields;
 pub mod heightfield;
 pub mod heightfield_collision;
 pub mod hull_lanes;

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 pub trait ModelPoses {
     fn evaluate(&mut self, dt: f32, models: &[(Id, u32)], changes: &mut Vec<(Id, Bounds)>);
 }
+#[derive(Default)]
 pub struct Rest;
 impl ModelPoses for Rest {
     fn evaluate(&mut self, _: f32, _: &[(Id, u32)], _: &mut Vec<(Id, Bounds)>) {}
@@ -125,32 +126,14 @@ impl<'a> ModelAsset<'a> {
                 return Err(Error::LimitExceeded);
             }
             let bounds = |i, p| vertex_bounds(mesh_index, i, p);
-            let mut cards = m.cards.floats();
-            let has_cards = cards.len() == m.positions.floats().len() / 3 * 2
-                && m.cards.floats().any(|x| x != 0.);
-            let mut packed = Vec::new();
-            let mut sub = Submesh::with_bounds(
+            let mut sub = Submesh::with_cards(
                 tuples(m.positions.floats()),
                 tuples(m.normals.floats()),
                 m.indices.integers().collect(),
+                || m.cards.floats(),
                 trust,
-                |i, p| {
-                    let b = bounds(i, p);
-                    if !has_cards {
-                        return b;
-                    }
-                    let [x, y] = std::array::from_fn(|_| cards.next().unwrap_or_default());
-                    let [u, v] = [x, y]
-                        .map(|v| (v * 1024.).round().clamp(-32767., 32767.) as i16 as u16 as u32);
-                    packed.push(u | (v << 16));
-                    let side = [x.abs().max(y.abs()); 3];
-                    b.union(Bounds {
-                        lo: super::sub(b.lo, side),
-                        hi: add(b.hi, side),
-                    })
-                },
+                bounds,
             )?;
-            sub.cards = packed;
             sub.material = m.material;
             sub.name = m.name;
             sub.colors = m.colors;
@@ -177,6 +160,36 @@ impl Submesh<'_> {
         })
     }
 
+    pub fn with_cards<I: ExactSizeIterator<Item = f32>>(
+        positions: Vec<V>,
+        normals: Vec<V>,
+        indices: Vec<u32>,
+        values: impl Fn() -> I,
+        trust: Trust,
+        bounds: impl Fn(usize, V) -> Bounds,
+    ) -> Result<Self, Error> {
+        let mut cards = values();
+        let has_cards = cards.len() == positions.len() * 2 && values().any(|x| x != 0.);
+        let mut packed = Vec::new();
+        let mut sub = Self::with_bounds(positions, normals, indices, trust, |i, p| {
+            let b = bounds(i, p);
+            if !has_cards {
+                return b;
+            }
+            let [x, y] = std::array::from_fn(|_| cards.next().unwrap_or_default());
+            let [u, v] =
+                [x, y].map(|v| (v * 1024.).round().clamp(-32767., 32767.) as i16 as u16 as u32);
+            packed.push(u | (v << 16));
+            let side = [x.abs().max(y.abs()); 3];
+            b.union(Bounds {
+                lo: super::sub(b.lo, side),
+                hi: add(b.hi, side),
+            })
+        })?;
+        sub.cards = packed;
+        Ok(sub)
+    }
+
     fn with_bounds(
         positions: Vec<V>,
         mut normals: Vec<V>,
@@ -189,17 +202,7 @@ impl Submesh<'_> {
         if n > limits.vertices || indices.len() > limits.triangles * 3 {
             return Err(Error::LimitExceeded);
         }
-        let sequential = indices.len() == n
-            && indices
-                .iter()
-                .enumerate()
-                .fold(0u32, |difference, (i, &index)| {
-                    difference | (index ^ i as u32)
-                })
-                == 0;
-        if indices.len() % 3 != 0 || (!sequential && indices.iter().any(|i| *i as usize >= n)) {
-            return Err(Error::Malformed);
-        }
+        let sequential = triangle_order(&indices, n)?;
         let mut bounds = Bounds {
             lo: [f32::MAX; 3],
             hi: [-f32::MAX; 3],
@@ -226,8 +229,7 @@ impl Submesh<'_> {
                 }
             }
         } else {
-            normals = smooth(&positions, &indices, sequential)
-                .unwrap_or_else(|| precise(&positions, &indices))
+            normals = generated_normals(&positions, &indices, sequential)
         }
         Ok(Self {
             parts: vec![],
@@ -246,6 +248,25 @@ impl Submesh<'_> {
         })
     }
 }
+fn triangle_order(indices: &[u32], n: usize) -> Result<bool, Error> {
+    let sequential = indices.len() == n
+        && indices
+            .iter()
+            .enumerate()
+            .fold(0u32, |difference, (i, &index)| {
+                difference | (index ^ i as u32)
+            })
+            == 0;
+    if indices.len() % 3 != 0 || (!sequential && indices.iter().any(|i| *i as usize >= n)) {
+        return Err(Error::Malformed);
+    }
+    Ok(sequential)
+}
+
+fn generated_normals(positions: &[V], indices: &[u32], sequential: bool) -> Vec<V> {
+    smooth(positions, indices, sequential).unwrap_or_else(|| precise(positions, indices))
+}
+
 fn smooth(p: &[V], indices: &[u32], sequential: bool) -> Option<Vec<V>> {
     if sequential {
         let mut normals = Vec::with_capacity(p.len());
@@ -389,6 +410,22 @@ pub struct Part {
     pub bounds: Bounds,
 }
 impl ModelAsset<'_> {
+    pub fn take_rig(&mut self) -> Result<ModelAsset<'static>, Error> {
+        let empty = Skeleton::new(&[]).map_err(|_| Error::Malformed)?;
+        Ok(ModelAsset {
+            skeleton: std::mem::replace(&mut self.skeleton, empty),
+            by_name: std::mem::take(&mut self.by_name).into_iter()
+                .map(|(key, id)| (std::borrow::Cow::Owned(key.into_owned()), id)).collect(),
+            bounds: self.bounds,
+            clip_names: vec![],
+            joint_names: vec![],
+            materials: vec![],
+            textures: vec![],
+            meshes: vec![],
+            triangles: 0,
+        })
+    }
+
     pub fn skeleton(&self) -> &Skeleton {
         &self.skeleton
     }
@@ -447,7 +484,11 @@ impl Submesh<'_> {
         &self.parts
     }
 
-    fn sort(&mut self, skeleton: &Skeleton, bounds: impl Fn(usize, V) -> Bounds) {
+    pub fn triangle_offsets(&self) -> impl Iterator<Item = u32> + '_ {
+        self.offsets.iter().map(|n| (n / 3) as u32)
+    }
+
+    pub fn sort(&mut self, skeleton: &Skeleton, bounds: impl Fn(usize, V) -> Bounds) {
         let n = skeleton.order().len();
         if n == 0
             || self.indices.is_empty()

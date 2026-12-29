@@ -79,7 +79,7 @@ impl Session<'_> {
     pub(crate) fn hold_focused(&mut self, instance: Option<u32>) {
         if let Some(at) = instance {
             self.frame.focused = self.instances().get(at as usize).and_then(|item| {
-                if item.kind != Kind::TextField as u8 {
+                if !matches!(Kind::from_code(item.kind), Some(Kind::TextField | Kind::SearchField | Kind::TokenField)) {
                     return None;
                 }
                 let props = item.properties.slice(self.properties())?;
@@ -111,6 +111,53 @@ impl Session<'_> {
 
     pub(crate) fn lose_hovered(&mut self) {
         self.frame.hovered.left = self.frame.hovered.now.take();
+    }
+
+    pub(crate) fn hold_dragged(&mut self, instance: Option<u32>) {
+        self.frame.dragged = Hovered {
+            now: instance.and_then(|at| {
+                let item = self.instances().get(at as usize)?;
+                if !self.is_in_lazy_row(item) {
+                    return None;
+                }
+                let leave = item.properties.slice(self.properties())?.iter().find(|p| p.key == 74)?.action;
+                Some(View { id: item.identity, leave, locals: item.locals.slice(&self.frame.locals)?.to_vec() })
+            }),
+            left: None,
+        };
+    }
+
+    fn is_in_lazy_row<'s>(&'s self, mut item: &'s Instance) -> bool {
+        while let Some(parent) = item.parent.and_then(|at| self.instances().get(at as usize)) {
+            if self.frame.lists.contains_key(&parent.identity) {
+                return item.row_key.is_some_and(|key| key != Value::Null);
+            }
+            item = parent;
+        }
+        false
+    }
+
+    pub(crate) fn lose_dragged(&mut self) -> bool {
+        self.frame.dragged.left = self.frame.dragged.now.take();
+        self.frame.dragged.left.is_some()
+    }
+
+    pub(crate) fn hold_pressed(&mut self, held: Option<(u32, Point)>) {
+        self.frame.pressed.now = held.and_then(|(at, local)| {
+            let item = self.instances().get(at as usize)?;
+            if !self.is_in_lazy_row(item) {
+                return None;
+            }
+            let leave = item.properties.slice(self.properties())?.iter().find(|p| p.key == 234)?.action?;
+            let mut locals = item.locals.slice(&self.frame.locals)?.to_vec();
+            locals.extend([Value::Bool(false), Value::Double(local.x), Value::Double(local.y)]);
+            Some(View { id: item.identity, leave: Some(leave), locals })
+        });
+    }
+
+    pub(crate) fn lose_pressed(&mut self) -> bool {
+        self.frame.pressed.left = self.frame.pressed.now.take();
+        self.frame.pressed.left.is_some()
     }
 
     pub(crate) fn dispatch_scrolls(&mut self, layout: &mut PageLayout) -> Result<()> {
@@ -293,6 +340,7 @@ impl Session<'_> {
             self.frame.views = prior;
             return Err(error);
         }
+        self.keep_overlays();
         Ok(true)
     }
 }

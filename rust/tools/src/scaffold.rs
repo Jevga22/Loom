@@ -4,7 +4,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-fn contents(kind: &str, name: &str) -> Result<Vec<(String, String)>, String> {
+pub fn contents(kind: &str, name: &str) -> Result<Vec<(String, String)>, String> {
     if !matches!(kind, "screen" | "component" | "plugin") {
         return Err("choose screen, component or plugin".into());
     }
@@ -118,15 +118,16 @@ pub fn command(args: &[String]) -> Result<String, String> {
     command_with_usage(args, false).map_err(|(_, message)| message)
 }
 
+pub fn usage(program: &str) -> String {
+    format!("Usage: {program} new <screen|component|plugin> [path] [--json]")
+}
+
 pub(crate) fn command_with_usage(args: &[String], portable: bool) -> Result<String, (u8, String)> {
     let failure = |message| (1, message);
     let parsed = Arguments::parse("new", args, &["--repo"], &[]).map_err(failure)?;
     if let Err(message) = parsed.require("new", 1..=2) {
         if portable && !parsed.json {
-            return Err((
-                2,
-                "Usage: loomc new <screen|component|plugin> [path] [--json]".into(),
-            ));
+            return Err((2, usage("loomc")));
         }
         return Err(failure(message));
     }
@@ -145,6 +146,10 @@ fn generate(parsed: Arguments<'_>) -> Result<String, String> {
             .join(",");
         return Ok(format!(r#"{{"files":[{files}],"ok":true}}"#));
     }
+    Ok(created(root, &paths, |p| p.display().to_string()))
+}
+
+fn created(root: &Path, paths: &[PathBuf], full: impl Fn(&Path) -> String) -> String {
     let local = paths
         .first()
         .and_then(|path| path.parent())
@@ -156,11 +161,29 @@ fn generate(parsed: Arguments<'_>) -> Result<String, String> {
             if local {
                 p.file_name().unwrap().to_string_lossy().into_owned()
             } else {
-                p.display().to_string()
+                full(p)
             }
         })
         .collect::<Vec<_>>();
-    Ok(format!("Created {}", shown.join(", ")))
+    format!("Created {}", shown.join(", "))
+}
+
+pub fn hosted(root: &Path, words: &[&str]) -> Result<String, String> {
+    use crate::protocol::{encode, object};
+    use loom_compiler::Value;
+    let kind = words.first().ok_or("missing scaffold kind")?;
+    let paths = create(root, kind, words.get(1).copied())?;
+    let root = files::absolute(root).map_err(|error| error.to_string())?;
+    let format = crate::live::paths::path_text;
+    let names = paths.iter().map(|p| Value::string(&format(p))).collect();
+    Ok(encode(&object([
+        ("ok", Value::Bool(true)),
+        ("files", Value::list(names)),
+        (
+            "message",
+            Value::string(&created(existing_alias(&root), &paths, format)),
+        ),
+    ])))
 }
 
 #[cfg(test)]

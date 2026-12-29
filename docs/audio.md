@@ -55,7 +55,7 @@ The portable build has the same session, voices, music, limits and plugin. `Loom
 - The mixer reads a clip from Rust. The samples of a `[Float]` clip move there when a player first loads it. A clip from a payload is copied, one over 384 KiB on the queue that builds it. Up to 384 KiB the copy stays with the clip. A larger one is freed when no player holds the clip any more, and the main thread makes it again for the next one. A synthesised clip is played from where it is.
 - `LoomAudioTimers.shared` supplies timers and main-thread calls. Replace it when the host does not run the main dispatch queue.
 - The view implements `LoomAudioHost`, owns a `LoomAudioPlugin` and calls `didRender()` after each layout. LoomDesktop does this in `DocumentAudio.swift` and plays through `cpal`. Its option `--sounds` gives a document its own sounds ([README](../Devkit/desktop/README.md)).
-- Bodies of a `Physics` container, views its camera moves and nodes of the first `Scene3D` are heard from their place, as on macOS. `LoomPhysicsSimulation` and `SceneDriver3D` are the `LoomSpatialAudioSource`s of such a host, which returns them from `spatialAudioSources`.
+- Bodies of a `Physics` container, views its camera moves and nodes of the first `Scene3D` are heard from their place, as on macOS. The Rust page maps each 2D emitter through its container camera in `rust/bridge/src/page/audio.rs`.
 - `spatial: .hrtf` renders the voices of a `Scene3D` for headphones ([below](#binaural-sound-on-linux-and-windows)). Everything else keeps the panning.
 - Differences from macOS: `.hrtf` follows a formula instead of measured ears and has no cue for height, and pitch is limited only by the session.
 
@@ -139,7 +139,8 @@ At runtime the package's payloads are the view's `sounds` (`LoomAudioAssetSource
 
 ## Tests and benchmark
 
-- `swift test --filter LoomAudioPayloadTests`: portable import of WAVE, M4A, AAC, CAF, FLAC, MP3, Ogg Vorbis and AIFF, format and sample validation, damaged files, and budget boundaries.
+- `cargo test --manifest-path rust/Cargo.toml -p loom-audio-payload`: portable import of WAVE, M4A, AAC, CAF, FLAC, MP3, Ogg Vorbis and AIFF, format and sample validation, damaged files, and budget boundaries.
+- `swift test --filter LoomAudioPayloadTests`: sample validation in the Swift reader, PCM windows, and the budgets and errors that cross from the Rust decoder.
 - `swift test --filter LoomTests.Audio`: the portable part on macOS, Linux and Windows: clip validation and reads, the cache (scopes, budgets, eviction order, shared loads), placement, configuration parsing and the built-in sounds.
 - `cargo test -p loom-audio-mixer` in `rust/`: the mix of up to 11 voices, the filter and both ears against their formulas, bit by bit, and fades, loops, pitches and rates.
 - `swift test --filter LoomAudioMixerTests`: the portable mixer rendered offline, tones at every sample rate and pitch against exact ones, the ends of paused and stopped voices, and binaural voices against the exact solution for a plane wave around a rigid sphere (from 250 Hz to 2 kHz within 4.2 dB and 50 µs up to 60° to the side, looser straight beside the head and at 4 kHz, where the simple filter is too dark at the far ear).

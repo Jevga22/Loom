@@ -50,24 +50,6 @@ package enum LoomNativeCapture {
     }
 }
 
-package extension LoomBackdropFilters {
-    static func name(_ filter: Any) -> String { (filter as? String) ?? (filter as? CIFilter)?.name ?? "" }
-}
-
-package struct LoomNativeSurface {
-    private let value: IOSurface
-
-    package init?(_ contents: AnyObject) {
-        guard let value = contents as? IOSurface else { return nil }
-        self.value = value
-    }
-
-    package var generation: UInt64 { UInt64(value.seed) + 1 }
-    package var pixels: CGSize { CGSize(width: value.width, height: value.height) }
-
-    package static func imageSize(_ contents: AnyObject) -> CGSize? { (contents as? NSImage)?.size }
-}
-
 package extension NSView {
     var loomHostWindow: LoomHostWindow? { window }
 
@@ -154,10 +136,5 @@ package enum LoomNativeColors {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
         return NSColor(hue: hue, saturation: saturation, brightness: adjust(brightness), alpha: alpha).cgColor
-    }
-
-    package static func components(_ color: CGColor) -> SIMD4<Double>? {
-        guard let n = NSColor(cgColor: color)?.usingType(.componentBased), n.numberOfComponents >= 3 else { return nil }
-        return SIMD4(Double(n.redComponent), Double(n.greenComponent), Double(n.blueComponent), Double(n.alphaComponent))
     }
 }

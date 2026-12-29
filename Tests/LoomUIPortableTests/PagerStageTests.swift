@@ -2,6 +2,9 @@ import LoomCompiler
 @testable import LoomCore
 @testable import LoomUI
 import XCTest
+#if LOOM_PORTABLE
+import LoomNavigation
+#endif
 
 final class PagerStageTests: XCTestCase {
     private final class Stage: PagerStage, LoomRuntimeDelegate {
@@ -303,10 +306,12 @@ final class PagerStageTests: XCTestCase {
         stage.engine.visibleResizeOnly = true
         stage.size.width = 160
         stage.layOut()
-        XCTAssertTrue(stage.pages[1].resizeDeferred)
+        XCTAssertTrue(stage.engine.hasDeferredResize)
+        XCTAssertEqual(stage.pages[1].frame.width, 200)
+        XCTAssertTrue(stage.pages[1].awaitsMeasure)
         stage.trackPager(stage.pager, -30)
         XCTAssertEqual(stage.takeLog(), ["layout", "scroll 0"])
-        XCTAssertFalse(stage.pages[1].resizeDeferred)
+        XCTAssertFalse(stage.pages[1].awaitsMeasure)
         XCTAssertEqual(stage.pages[1].frame.width, 160)
     }
 
@@ -444,50 +449,20 @@ final class PagerStageTests: XCTestCase {
     }
 }
 
+#if LOOM_PORTABLE
 final class HorizontalSwipeOwnerTests: XCTestCase {
-    private func elements() throws -> (strip: Element, short: Element, pager: Element, row: Element, plain: Element) {
-        let session = LoomLayoutSession(document: try LoomCompiler.compile("""
-        VStack(spacing: 0) {
-            ScrollView(.horizontal) { Rect().frame(width: 300, height: 20) }.fillWidth()
-            ScrollView(.horizontal) { Rect().frame(width: 100, height: 20) }.fillWidth()
-            Pager(selection: 0) { Rect(); Rect() }.fillWidth().frame(height: 20)
-            VStack { Rect().frame(height: 20) }.fillWidth().reveal(trailing: [["id": "pin", "title": "Pin"]]) { }
-            Rect().frame(height: 20)
-        }.fillWidth()
-        """), measurer: ZeroTextMeasurer(), visibleRowsOnly: true)
-        session.engine.placePage(session.runtime, in: CGSize(width: 200, height: 200))
-        let views = session.runtime.root.layoutChildren
-        return (views[0], views[1], views[2], views[3], views[4])
-    }
-
-    private func owned(_ element: Element, at x: CGFloat = 100, revealIsOpen: Bool = false, titles: ((Element) -> Bool)? = nil, zone: CGFloat = 20) -> Bool {
-        holdsHorizontalSwipe(revealIsOpen: revealIsOpen, scrollsTitles: titles, edgeZone: { min(zone, $0 / 2) }) { $0(element) ? (element, CGPoint(x: x, y: 5)) : nil }
-    }
-
-    func testAStripKeepsTheSwipeOnlyWhileItsContentOverflows() throws {
-        let views = try elements()
-        XCTAssertTrue(owned(views.strip))
-        XCTAssertFalse(owned(views.short))
-        XCTAssertGreaterThan(views.pager.contentSize.width, views.pager.frame.width)
-        XCTAssertFalse(owned(views.pager), "a pager asks for its pages itself")
-        XCTAssertFalse(owned(views.plain))
-    }
-
     func testARowKeepsTheSwipeNearEitherEdge() throws {
-        let row = try elements().row
-        XCTAssertEqual(row.frame.width, 200)
-        XCTAssertEqual([0, 20, 20.5, 100, 179.5, 180, 200].map { owned(row, at: $0) }, [true, true, false, false, false, true, true])
-        XCTAssertFalse(owned(row, at: 5, zone: 0))
-        XCTAssertTrue(owned(row, at: 100, zone: 500), "a zone of half the row covers all of it")
-    }
-
-    func testAnOpenRowKeepsEverySwipe() throws {
-        XCTAssertTrue(owned(try elements().plain, revealIsOpen: true))
-    }
-
-    func testTitlesThatScrollKeepTheSwipe() throws {
-        let plain = try elements().plain
-        XCTAssertTrue(owned(plain, titles: { $0 === plain }))
-        XCTAssertFalse(owned(plain, titles: { _ in false }))
+        let window = LoomViewWindow(size: CGSize(width: 200, height: 20))
+        let document = try LoomCompiler.compile(#"Rect().frame(width: 200, height: 20).reveal(trailing: [["id": "pin", "title": "Pin"]]) { }"#)
+        let view = LoomView(document: document, context: LoomUIContext(theme: .light, localize: { $0 }),
+                            frame: CGRect(x: 0, y: 0, width: 200, height: 20), trust: .app)
+        window.root.addSubview(view)
+        func owns(_ x: CGFloat, zone: CGFloat = 20) -> Bool {
+            view.ownsHorizontalSwipe(atWindowPoint: view.convert(CGPoint(x: x, y: 5), to: nil)) { min(zone, $0 / 2) }
+        }
+        XCTAssertEqual([0, 20, 20.5, 100, 179.5, 180, 199.99].map { owns($0) }, [true, true, false, false, false, true, true])
+        XCTAssertFalse(owns(5, zone: 0))
+        XCTAssertTrue(owns(100, zone: 500))
     }
 }
+#endif

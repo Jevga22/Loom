@@ -6,7 +6,7 @@ import LoomGeometry
 public final class LoomModalTransition {
     public static let allCorners: CACornerMask = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
 
-    static var shadowRadius: CGFloat { NavigationLayout.metrics.dimension("radius") }
+    static var shadowRadius: CGFloat { NavigationLayout.shadowRadius }
 
     struct Skin {
         let contents: CGImage?
@@ -19,7 +19,7 @@ public final class LoomModalTransition {
         let controlCorners: CACornerMask
 
         var style: ModalMorphStyle {
-            ModalMorphStyle(cornerRadius: cornerRadius, controlCornerRadius: controlCornerRadius, controlCorners: ModalMorphCorners(controlCorners),
+            ModalMorphStyle(cornerRadius: cornerRadius, controlCornerRadius: controlCornerRadius, controlCorners: controlCorners.rawValue,
                             borderWidth: borderWidth, backgroundAlpha: backgroundColor?.alpha, hasControl: controlImage != nil)
         }
     }
@@ -81,36 +81,35 @@ public final class LoomModalTransition {
         let contentSize = ModalMotion.contentSize(views.contentSize ?? modal.size)
         let reveal = views.attach(controlLayer, prepare: landingLayer == nil ? settings.prepareViews : nil)
         views.holdContent(contentSize)
-        animate(ModalMotion(control: control, modal: modal, opening: state.opening, startingFrame: startingFrame, springs: ModalMotion.springs(opening: state.opening)),
-                contentSize: contentSize)
+        animate(ModalMotion(control: control, modal: modal, opening: state.isOpening, startingFrame: startingFrame), contentSize: contentSize)
         reveal()
         views.hideModal()
     }
 
     public func retarget(to modal: CGRect, contentSize: CGSize) {
-        guard let next = state.retargeted(to: modal, springs: ModalMotion.springs(opening: true), elapsed: segmentElapsed) else { return }
+        guard let next = state.retargeted(to: modal, timing: segmentTiming) else { return }
         let size = ModalMotion.contentSize(views.contentSize == nil ? modal.size : contentSize)
         views.resize(to: modal, contentSize: size)
         animate(next, contentSize: size)
     }
 
-    private func segmentElapsed() -> Double {
+    private func segmentTiming() -> ModalMotion.Timing {
         guard let move = views.bubble.animation(forKey: "modalMorph.position"), move.beginTime > 0 else {
-            return 0
+            return (0, 0, 1)
         }
         let now = views.bubble.convertTime(CACurrentMediaTime(), from: nil)
-        return ModalMotion.elapsed(now: now, beginTime: move.beginTime, durationScale: settings.durationScale())
+        return (now, move.beginTime, settings.durationScale())
     }
 
     private func animate(_ segment: ModalMotion, contentSize: CGSize) {
         let bubble = views.bubble, shadow = views.shadow
-        let generation = state.play(segment)
+        let playback = state.play(segment, scale: settings.durationScale())
+        let generation = state.generation
         let dimLayer = landingLayer != nil ? views.hostLayer : nil
         let dimColor = dimLayer?.presentation()?.backgroundColor ?? dimLayer?.backgroundColor
-        let (play, count) = segment.playback(durationScale: settings.durationScale())
-        let frames = segment.morph(from: control, count: count, style: style, contentSize: contentSize, contentAnchor: contentAnchor, landing: views.landing(of: control)) { views.landingPoint($0) }
+        let frames = segment.morph(from: control, count: playback.count, style: style, contentSize: contentSize, contentAnchor: contentAnchor, landing: views.landing(of: control)) { views.landingPoint($0) }
         guard let last = frames.last else { return }
-        let perCorner = style.controlCorners != .all
+        let perCorner = style.corners != UInt8(Self.allCorners.rawValue)
         let anchor = bubble.anchorPoint
         let paths = frames.map { frame in
             perCorner ? Self.cornerPath(frame.bounds, frame.radii)
@@ -119,11 +118,11 @@ public final class LoomModalTransition {
         let backgroundColors = backgroundColor.map { color in frames.map { Self.faded(color, $0.backgroundOpacity) } }
         let keyTimes = frames.map { NSNumber(value: $0.fraction) }
         func track(_ keyPath: String, _ values: [Any]) -> CAKeyframeAnimation {
-            Self.keyframe(keyPath, values, keyTimes, play)
+            Self.keyframe(keyPath, values, keyTimes, playback.duration)
         }
         func points(_ value: (ModalMorphFrame) -> CGPoint) -> [Any] { frames.map { NSValue(point: value($0)) } }
         func rects(_ value: (ModalMorphFrame) -> CGRect) -> [Any] { frames.map { NSValue(rect: value($0)) } }
-        func numbers(_ value: (ModalMorphFrame) -> CGFloat) -> [Any] { frames.map { NSNumber(value: Double(value($0))) } }
+        func numbers(_ value: (ModalMorphFrame) -> Double) -> [Any] { frames.map { NSNumber(value: value($0)) } }
 
         let contentLayer = views.contentLayer
         LoomLayerTransaction.begin(animated: false)
@@ -212,7 +211,7 @@ public final class LoomModalTransition {
         color.copy(alpha: color.alpha * opacity) ?? color
     }
 
-    private static func cornerPath(_ rect: CGRect, _ radii: ModalMorphCorners<CGFloat>) -> CGPath {
+    private static func cornerPath(_ rect: CGRect, _ radii: ModalMorphCorners) -> CGPath {
         let path = CGMutablePath()
         let minx = rect.minX, midx = rect.midX, maxx = rect.maxX
         let miny = rect.minY, midy = rect.midY, maxy = rect.maxY
@@ -253,13 +252,6 @@ public final class LoomModalTransition {
         let finish = state.cancel()
         views.bubble.removeAnimation(forKey: "modalMorph.position")
         complete(finish)
-    }
-}
-
-private extension ModalMorphCorners where T == Bool {
-    init(_ mask: CACornerMask) {
-        self.init(bottomLeft: mask.contains(.layerMinXMinYCorner), bottomRight: mask.contains(.layerMaxXMinYCorner),
-                  topRight: mask.contains(.layerMaxXMaxYCorner), topLeft: mask.contains(.layerMinXMaxYCorner))
     }
 }
 

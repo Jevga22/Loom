@@ -1,6 +1,6 @@
 mod prelude;
 
-use crate::{check_command, runner::Fonts};
+use crate::{arguments::Arguments, check_command, runner::Fonts};
 
 use std::{
     fs,
@@ -94,6 +94,22 @@ pub fn run_with_captures(
     shot: impl Fn(&[String]) -> Result<String, String>,
     previews: impl Fn(&[String]) -> Result<String, String>,
 ) -> ExitCode {
+    run_with_desktop(
+        args,
+        |run| measured(&|fonts| run(fonts, None)),
+        shot,
+        previews,
+    )
+}
+
+pub fn run_with_desktop(
+    args: &[String],
+    desktop: impl FnOnce(
+        &dyn Fn(Fonts, Option<&crate::runner::shot::Paint<'_>>) -> ExitCode,
+    ) -> ExitCode,
+    shot: impl Fn(&[String]) -> Result<String, String>,
+    previews: impl Fn(&[String]) -> Result<String, String>,
+) -> ExitCode {
     if args.first().is_some_and(|s| s == "drive") && args.iter().any(|a| a == "--mcp") {
         let result = (|| {
             let options = crate::arguments::Arguments::parse(
@@ -120,10 +136,17 @@ pub fn run_with_captures(
         };
     }
     if drives_file(args) {
-        use crate::arguments::{Arguments, OPTIONS};
-        let serve = |fonts| {
+        use crate::arguments::OPTIONS;
+        let serve = |fonts, paint: Option<&crate::runner::shot::Paint<'_>>| {
             let mut options = OPTIONS.to_vec();
-            options.extend(["--scale", "--scenario", "--strings", "--theme", "--icons"]);
+            options.extend([
+                "--scale",
+                "--scenario",
+                "--strings",
+                "--theme",
+                "--icons",
+                "--out",
+            ]);
             let parsed = Arguments::parse("drive", args, &options, &["--drive"])?;
             parsed.require("drive", 1..=1)?;
             let mut setup = prelude::desktop(&parsed)?.measured_with(fonts);
@@ -143,13 +166,12 @@ pub fn run_with_captures(
                     .get("--scenario")
                     .copied()
                     .unwrap_or("default"),
-                crate::runner::drive::scale(&parsed)?,
-                parsed.values.get("--theme").copied(),
+                crate::runner::drive::Desktop::new(&file, &parsed, &setup, paint)?,
                 io::stdin().lock(),
                 io::stdout().lock(),
             )
         };
-        return measured(&|fonts| match serve(fonts) {
+        return desktop(&|fonts, paint| match serve(fonts, paint) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
@@ -157,7 +179,18 @@ pub fn run_with_captures(
             }
         });
     }
+    let measured = |run: &dyn Fn(Fonts) -> ExitCode| desktop(&|fonts, _| run(fonts));
     match args {
+        [cmd, args @ ..]
+            if matches!(cmd.as_str(), "tool" | "tools")
+                && matches!(
+                    Arguments::for_host(cmd, args, "loomc", &[], true),
+                    Ok((_, true))
+                ) =>
+        {
+            eprint!("{}", loom_compiler::command::USAGE);
+            ExitCode::from(2)
+        }
         [cmd, args @ ..] if matches!(cmd.as_str(), "tool" | "tools" | "task") => {
             let result = if cmd == "task" {
                 crate::agent::task::command(args)

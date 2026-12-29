@@ -81,12 +81,6 @@ final class DocsLineEndingTests: XCTestCase {
         }
     }
 
-    func testNamesLoseTheMarksAroundThem() {
-        XCTAssertEqual(LoomDocText.symbols("`Text`, (.font(size:)) \"éa\" ``"), ["text", "font", "éa"])
-        XCTAssertEqual(LoomDocs.headingNames("`.padding`, `Row` (x), two words"), ["padding"])
-        XCTAssertEqual(LoomDocs.headingNames(" .padding`, Row (x), `é`"), ["padding", "Row", "é"])
-    }
-
     func testLinesAreTrimmedAsByFoundation() {
         let pieces = [" ", "\t", "\n", "\r", "\r\n", "\u{B}", "\u{C}", "\u{1C}", "\0", "a", "é", "e\u{301}", "\u{301}", "\u{85}", "\u{A0}", "\u{2003}", "\u{2028}", "\u{200B}", "\u{FEFF}", "🙂"]
         for first in pieces + [""] {
@@ -134,13 +128,4 @@ final class DocsLineEndingTests: XCTestCase {
         XCTAssertEqual(DocsStdlib.lines("split"), expected)
     }
 
-    func testSearchExcerptsAndChunksAreTheSameWithCRLF() throws {
-        let page = try XCTUnwrap(LoomDocs.page("text"))
-        let excerpt = LoomDocText.excerpt(narrow(page), matching: ["kerning"])
-        XCTAssertFalse(excerpt.isEmpty)
-        XCTAssertEqual(LoomDocText.excerpt(wide(page), matching: ["kerning"]), excerpt)
-        let chunks = LoomDocs.chunked(narrow(page), maxBytes: 2000)
-        XCTAssertGreaterThan(chunks.count, 1)
-        XCTAssertEqual(LoomDocs.chunked(wide(page), maxBytes: 2000), chunks)
-    }
 }

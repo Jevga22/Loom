@@ -2,68 +2,57 @@ import Foundation
 import LoomGeometry
 
 public struct LoomSectionPages: Equatable, Sendable {
-    public enum Placement: Equatable, Sendable {
-        case detached
-        case parked
-        case page
-    }
+    public enum Placement: UInt8, Sendable { case detached, parked, page }
 
-    public private(set) var count: Int
+    public let count: Int
     public private(set) var selected: Int
     public private(set) var order: [Int] = []
     public private(set) var offset: CGFloat = 0
     public private(set) var generation = 0
     private var parked: Int?
-    private var stamps: [Int]
+    private var stamps: [Int: UInt64] = [:]
 
     public init(count: Int, selected: Int) {
         self.count = max(1, count)
         self.selected = max(0, min(selected, self.count - 1))
-        stamps = Array(repeating: 0, count: self.count)
     }
 
     public var others: [Int] { order.filter { $0 != selected } }
-    public var distant: [Int] { order.filter { abs($0 - selected) > 1 } }
-
-    public func contains(_ index: Int) -> Bool { index >= 0 && index < count }
+    public var distant: [Int] { order.filter { $0 != selected && min($0, selected) + 1 < max($0, selected) } }
+    public func contains(_ index: Int) -> Bool { (0..<count).contains(index) }
     public func isAttached(_ index: Int) -> Bool { order.contains(index) }
 
     public func placement(of index: Int) -> Placement {
-        guard isAttached(index) else { return .detached }
-        return parked == index ? .parked : .page
+        isAttached(index) ? (parked == index ? .parked : .page) : .detached
     }
 
     public func frame(of index: Int, size: CGSize, rightToLeft: Bool) -> CGRect {
-        let x = CGFloat(max(-1, min(1, index - selected))) * size.width + offset
-        return CGRect(x: rightToLeft ? -x : x, y: 0, width: size.width, height: size.height)
+        let x = (index == selected ? 0 : index < selected ? -size.width : size.width) + offset
+        return CGRect(origin: CGPoint(x: rightToLeft ? -x : x, y: 0), size: size)
     }
 
-    public func position(width: CGFloat) -> CGFloat {
-        guard width > 0 else { return CGFloat(selected) }
-        return CGFloat(selected) - offset / width
-    }
+    public func position(width: CGFloat) -> CGFloat { width > 0 ? CGFloat(selected) - offset / width : CGFloat(selected) }
 
     public func neighbor(towards delta: CGFloat) -> Int? {
-        let index = delta > 0 ? selected - 1 : selected + 1
-        return contains(index) ? index : nil
+        let index = selected.addingReportingOverflow(delta > 0 ? -1 : 1)
+        return !index.overflow && contains(index.partialValue) ? index.partialValue : nil
     }
 
     public func target(width: CGFloat, velocity: CGFloat) -> Int {
-        LoomPagingState.target(selected: selected, offset: Double(offset), width: Double(width), velocity: Double(velocity))
+        LoomPagingState.target(selected: selected, offset: offset, width: width, velocity: velocity)
     }
 
-    public func slot(_ index: Int) -> String { "page:\(index):\(stamps[index])" }
+    public func slot(_ index: Int) -> String { "page:\(index):\(stamps[index, default: 0])" }
     public func index(ofSlot name: String) -> Int? { order.first { slot($0) == name } }
 
-    public mutating func replaceContent(at index: Int) { stamps[index] += 1 }
+    public mutating func replaceContent(at index: Int) {
+        if contains(index) { stamps[index, default: 0] &+= 1 }
+    }
 
     public mutating func attach(_ index: Int, parked: Bool) {
         if parked { self.parked = index }
-        if index != selected, let position = order.firstIndex(of: selected) {
-            order.insert(index, at: position)
-        } else {
-            order.append(index)
-        }
+        let at = index == selected ? order.endIndex : order.firstIndex(of: selected) ?? order.endIndex
+        order.insert(index, at: at)
     }
 
     public mutating func detach(_ index: Int) {
@@ -71,8 +60,7 @@ public struct LoomSectionPages: Equatable, Sendable {
         if parked == index { parked = nil }
     }
 
-    public mutating func interrupt() { generation += 1 }
-
+    public mutating func interrupt() { generation &+= 1 }
     public mutating func beginSettle() -> Int {
         interrupt()
         parked = nil
@@ -85,30 +73,30 @@ public struct LoomSectionPages: Equatable, Sendable {
     }
 
     public mutating func select(_ index: Int) -> Bool {
-        guard index != selected else { return false }
-        selected = index
-        return true
+        defer { selected = index }
+        return selected != index
     }
 
     public mutating func center() { offset = 0 }
-
     public mutating func restart(count: Int, selected: Int) {
-        let generation = generation
-        self = LoomSectionPages(count: count, selected: selected)
-        self.generation = generation
+        let current = generation
+        self = Self(count: count, selected: selected)
+        generation = current
     }
 
     public mutating func track(_ delta: CGFloat, width: CGFloat) -> Int? {
-        offset = CGFloat(LoomPagingState.offset(Double(offset), adding: Double(delta), selected: selected, count: count, width: Double(width)))
-        if let neighbor = LoomPagingState.neighbor(of: selected, offset: Double(offset)), !isAttached(neighbor) { return neighbor }
+        offset = LoomPagingState.offset(offset, adding: delta, selected: selected, count: count, width: width)
+        if offset.magnitude > 0, let index = neighbor(towards: offset), !isAttached(index) { return index }
         parked = nil
         return nil
     }
 
     public static func mounts(_ mounted: [Bool]) -> [(page: Int, above: Int)] {
-        mounted.indices.compactMap { page in
-            guard !mounted[page], let above = mounted[(page + 1)...].firstIndex(of: true) else { return nil }
-            return (page, above)
+        var above = mounted.startIndex
+        return mounted.indices.compactMap { page in
+            guard !mounted[page] else { return nil }
+            if above <= page { above = mounted[page...].firstIndex(of: true) ?? mounted.endIndex }
+            return above < mounted.endIndex ? (page, above) : nil
         }
     }
 }

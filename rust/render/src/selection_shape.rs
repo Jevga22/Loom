@@ -187,16 +187,58 @@ pub fn contour(corners: &[TextBackground], mut step: impl FnMut(Step)) {
     step(Step::Close);
 }
 
+fn outlines(marks: &[Mark]) -> impl Iterator<Item = Vec<Frame>> + '_ {
+    marks.chunk_by(|_, next| next.kind != 1).map(|group| {
+        let rects: Vec<_> = group.iter().map(|mark| mark.rect).collect();
+        outline(&rects).into_iter().map(|mark| mark.rect).collect()
+    })
+}
+
+pub fn path(lines: &[Frame], radius: f64, mut emit: impl FnMut(Step)) {
+    fn toward(from: [f64; 2], to: [f64; 2], distance: f64) -> [f64; 2] {
+        let (x, y) = (to[0] - from[0], to[1] - from[1]);
+        let length = x.hypot(y);
+        if length > 0. {
+            [from[0] + x / length * distance, from[1] + y / length * distance]
+        } else {
+            from
+        }
+    }
+
+    for points in outlines(&groups(lines, LINE_WIDTH)) {
+        if points.len() > 1_048_576 {
+            continue;
+        }
+        let mut pen = [0.; 2];
+        for mark in segments(&points, radius, radius) {
+            let corner = [mark.rect.x, mark.rect.y];
+            match mark.kind {
+                0 => emit(Step::Move(corner)),
+                1 => emit(Step::Line(corner)),
+                2 => {
+                    let start = toward(corner, pen, mark.radius);
+                    let end = toward(corner, [mark.rect.width, mark.rect.height], mark.radius);
+                    if pen != start {
+                        emit(Step::Line(start));
+                    }
+                    let reach = 0.5522847498 * mark.radius;
+                    emit(Step::Curve(toward(start, corner, reach), toward(end, corner, reach), end));
+                    pen = end;
+                    continue;
+                }
+                _ => emit(Step::Close),
+            }
+            pen = corner;
+        }
+    }
+}
+
 /// The band behind marked lines, as corners in the order of their outlines.
 pub fn corners(lines: &[Frame], color: u32, mut add: impl FnMut(TextBackground) -> Result<(), Error>) -> Result<(), Error> {
     let Some(height) = lines.iter().map(|line| line.height).reduce(f64::min) else { return Ok(()) };
     let radius = radius(height);
     let marks = groups(lines, LINE_WIDTH);
-    let mut start = 0;
-    while start < marks.len() {
-        let end = marks[start + 1..].iter().position(|mark| mark.kind == 1).map_or(marks.len(), |next| start + 1 + next);
-        let rects: Vec<Frame> = marks[start..end].iter().map(|mark| mark.rect).collect();
-        let points: Vec<Frame> = outline(&rects).iter().map(|mark| mark.rect).collect();
+    for points in outlines(&marks) {
         let path = segments(&points, radius, radius);
         let shown = path.iter().filter(|mark| matches!(mark.kind, 1 | 2)).count();
         for (i, mark) in path.iter().filter(|mark| matches!(mark.kind, 1 | 2)).enumerate() {
@@ -208,7 +250,6 @@ pub fn corners(lines: &[Frame], color: u32, mut add: impl FnMut(TextBackground) 
                 block: Some(BlockPart::Corner { closes: i + 1 == shown, group: u32::MAX }),
             })?;
         }
-        start = end;
     }
     Ok(())
 }

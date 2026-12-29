@@ -34,20 +34,6 @@ final class PressGestureTests: LoomUITestCase {
         view.runtime.value(of: name)?.asDouble ?? -1
     }
 
-    func testAStationaryClickPressesThenReleasesAndStillTaps() throws {
-        let view = try makeView()
-        let p = CGPoint(x: 130, y: 70)
-        view.mouseDown(with: event(view, .leftMouseDown, p))
-        XCTAssertEqual(value(view, "downs"), 1)
-        XCTAssertEqual(value(view, "ups"), 0)
-        XCTAssertEqual(value(view, "lastX"), 30)
-        XCTAssertEqual(value(view, "lastY"), 20)
-        view.mouseUp(with: event(view, .leftMouseUp, p))
-        XCTAssertEqual(value(view, "ups"), 1)
-        XCTAssertEqual(value(view, "taps"), 1)
-        XCTAssertEqual(value(view, "drags"), 0)
-    }
-
     private func press(_ control: String, under cover: String, x: CGFloat, inScroll: Bool = false) throws -> (view: LoomView, isFocused: Bool) {
         let stack = """
         ZStack {
@@ -109,19 +95,6 @@ final class PressGestureTests: LoomUITestCase {
         }
     }
 
-    func testTheReleaseStillArrivesAfterADragAndOutsideTheView() throws {
-        let view = try makeView()
-        view.mouseDown(with: event(view, .leftMouseDown, CGPoint(x: 130, y: 70)))
-        view.mouseDragged(with: event(view, .leftMouseDragged, CGPoint(x: 330, y: 200)))
-        XCTAssertEqual(value(view, "drags"), 1)
-        XCTAssertEqual(value(view, "ups"), 0)
-        view.mouseUp(with: event(view, .leftMouseUp, CGPoint(x: 330, y: 200)))
-        XCTAssertEqual(value(view, "ups"), 1)
-        XCTAssertEqual(value(view, "drags"), 2)
-        XCTAssertEqual(value(view, "taps"), 0)
-        XCTAssertEqual(value(view, "lastX"), 230)
-    }
-
     func testAControlClickOpensNoPressAndDocumentsWithoutOnPressSkipTheHitTest() throws {
         let view = try makeView()
         let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(CGPoint(x: 130, y: 70), to: nil), modifierFlags: [.control], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
@@ -131,16 +104,6 @@ final class PressGestureTests: LoomUITestCase {
         XCTAssertFalse(plain.runtime.pressHandlers)
         plain.pressBegin(at: CGPoint(x: 5, y: 5))
         XCTAssertNil(plain.gestures.press)
-    }
-
-    func testViewsWithoutTheHandlerAreNotPressed() throws {
-        let view = try makeView()
-        let p = CGPoint(x: 270, y: 70)
-        view.mouseDown(with: event(view, .leftMouseDown, p))
-        view.mouseUp(with: event(view, .leftMouseUp, p))
-        XCTAssertEqual(value(view, "downs"), 0)
-        XCTAssertEqual(value(view, "ups"), 0)
-        XCTAssertEqual(value(view, "taps"), 10)
     }
 
     func testAnUnfinishedPressEndsWhenAnotherBeginsOrTheViewLeavesTheWindow() throws {

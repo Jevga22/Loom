@@ -649,7 +649,7 @@ pub fn header(reserved: f64, bottom: f64, height: f64, real: f64) -> Header {
     }
 }
 
-use loom_motion::modal::{Corners, Landing};
+use loom_motion::modal::Corners;
 pub fn corners(bl: bool, br: bool, tr: bool, tl: bool, rounded: f64, square: f64) -> ControlRect {
     let radii = Corners {
         bottom_left: bl,
@@ -663,20 +663,6 @@ pub fn corners(bl: bool, br: bool, tr: bool, tl: bool, rounded: f64, square: f64
         y: radii.bottom_right,
         width: radii.top_right,
         height: radii.top_left,
-    }
-}
-pub fn landing(frame: ControlRect, viewport: ControlRect, area: f64, x: f64, y: f64) -> f64 {
-    let frame = frame.menu_rect();
-    let viewport = viewport.menu_rect();
-    if area.is_nan() {
-        Landing::new(frame, viewport).area
-    } else {
-        Landing {
-            frame,
-            viewport,
-            area,
-        }
-        .coverage(loom_motion::Point { x, y })
     }
 }
 
@@ -1153,4 +1139,164 @@ fn landing_ignores_new_drags_and_consumes_the_release() {
     assert_eq!((lifted.drag, lifted.release, lifted.cancel), (2, 1, 2));
     let landed = drag_state(2, 3, 3);
     assert_eq!((landed.drag, landed.release, landed.cancel), (0, 2, 1));
+}
+
+#[test]
+fn reveal_launch_uses_the_presented_position_or_one_viewport_from_the_target() {
+    for (shown, target, height, limit, expected, near) in [
+        (330., 410., 100., 500., 330., true),
+        (0., 410., 100., 500., 310., false),
+        (250., 100., 200., 500., 250., true),
+        (0., 400., 200., 500., 200., false),
+        (700., 100., 200., 500., 300., false),
+        (780., 910., 200., 1800., 780., true),
+        (100., 910., 200., 1800., 710., false),
+        (1700., 910., 200., 1800., 1110., false),
+        (1110., 910., 200., 1800., 1110., true),
+    ] {
+        let result = launch(shown, target, height, limit);
+        assert_eq!((result.value, result.possible), (expected, near));
+    }
+}
+
+#[cfg(test)]
+mod reorder_drag_tests {
+    use super::*;
+
+    fn drag(horizontal: bool, hold: bool, grid: bool) -> DragInput {
+        DragInput {
+            top: if horizontal { 0. } else { 40. },
+            bottom: if horizontal { 100. } else { 80. },
+            x: 20.,
+            y: 50.,
+            horizontal,
+            hold,
+            grid,
+        }
+    }
+
+    fn row() -> DragInput {
+        drag(false, false, false)
+    }
+
+    fn strip() -> DragInput {
+        drag(true, false, false)
+    }
+
+    fn destination(
+        hole: isize,
+        index: isize,
+        low: isize,
+        high: isize,
+        lazy: bool,
+        mut movable: impl FnMut(isize) -> bool,
+    ) -> isize {
+        let mut reached = hole;
+        loop {
+            let next = next_row(index, reached, low, high, lazy);
+            if next >= 0 {
+                return next;
+            }
+            if !movable(!next) {
+                return reached;
+            }
+            reached = !next;
+        }
+    }
+
+    #[test]
+    fn a_list_row_lifts_once_the_pointer_leaves_it() {
+        assert!(!row().lift(500., 79.));
+        assert!(row().lift(20., 80.));
+        assert!(row().lift(20., 39.));
+        assert!(!strip().lift(99., 500.));
+        assert!(strip().lift(100., 50.));
+    }
+
+    #[test]
+    fn a_grid_cell_lifts_after_more_than_four_points_in_any_direction() {
+        assert!(!drag(false, false, true).lift(24., 50.));
+        assert!(drag(false, false, true).lift(23., 53.));
+    }
+
+    #[test]
+    fn a_held_row_lifts_only_if_the_pointer_stayed_still() {
+        assert!(!drag(false, true, false).lift(22., 48.));
+        assert!(drag(false, true, false).finish(22., 48.));
+        assert!(!drag(false, true, false).lift(20., 90.));
+        assert!(!drag(false, true, false).finish(20., 90.));
+    }
+
+    #[test]
+    fn the_lifted_row_follows_its_axis_and_stops_at_the_start_of_the_content() {
+        let place = |drag: DragInput, x: f64, y: f64, start: f64| {
+            let p = drag.position(x, y, 0., 0., 7., 40., start);
+            (p.x, p.y)
+        };
+        assert_eq!(place(row(), 90., 60.4, f64::NAN), (7., 50.));
+        assert_eq!(place(row(), 90., -90., f64::NAN), (7., 0.));
+        assert_eq!(place(row(), 90., -90., -30.), (7., -30.));
+        assert_eq!(place(strip(), -40., 0., f64::NAN), (-60., 40.));
+        assert_eq!(place(strip(), -40., 0., 12.), (12., 40.));
+    }
+
+    #[test]
+    fn a_grid_cell_follows_both_axes_from_where_it_was_lifted() {
+        let p = drag(false, false, true).position(-20., -20., 10., 40., 0., 0., 0.);
+        assert_eq!((p.x, p.y), (-30., -30.));
+    }
+
+    #[test]
+    fn only_the_first_step_of_an_ordinary_row_springs() {
+        assert!(row().springs(false));
+        assert!(!row().springs(true));
+        assert!(!drag(false, false, true).springs(false));
+        assert!(!drag(true, true, false).springs(false));
+        assert!(drag(false, true, false).springs(false));
+    }
+
+    #[test]
+    fn scrolling_starts_outside_the_visible_frame() {
+        let frame = || ControlRect {
+            x: 10.,
+            y: 100.,
+            width: 200.,
+            height: 300.,
+        };
+        assert_eq!(row().scroll(0., 90., frame()), -10.);
+        assert_eq!(row().scroll(0., 100., frame()), 0.);
+        assert_eq!(row().scroll(0., 425., frame()), 25.);
+        assert_eq!(strip().scroll(0., 0., frame()), -10.);
+        assert_eq!(strip().scroll(215., 0., frame()), 5.);
+    }
+
+    #[test]
+    fn a_destination_stays_in_the_movable_range() {
+        assert_eq!(destination(2, 9, 1, 3, false, |_| false), 3);
+        assert_eq!(destination(2, 0, 1, 3, false, |_| false), 1);
+    }
+
+    #[test]
+    fn a_lazy_row_stops_before_the_first_row_that_cannot_move() {
+        let mut visited = Vec::new();
+        let reached = destination(1, 6, 0, 9, true, |row| {
+            visited.push(row);
+            row != 4
+        });
+        assert_eq!(reached, 3);
+        assert_eq!(visited, [2, 3, 4]);
+        assert_eq!(destination(1, 0, 0, 9, true, |_| true), 0);
+        assert_eq!(destination(1, 1, 0, 9, true, |_| panic!()), 1);
+    }
+
+    #[test]
+    fn a_drag_moves_from_waiting_to_landing() {
+        assert!(!drag_state(0, 1, 1).active);
+        assert!(!drag_state(1, 1, 1).moved);
+        assert!(drag_state(1, 1, 3).moved);
+        let landed = drag_state(2, 1, 3);
+        assert!(landed.active);
+        assert!(landed.landing);
+        assert!(!drag_state(2, 1, 1).moved);
+    }
 }

@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomSIMD
 import LoomCore
@@ -39,7 +40,6 @@ final class ScenePhysics {
     var layerNames: [String] = []
     var navAgents: [Int32: P3NavAgent] = [:]
     var generation = 0
-    var wasAwake = false
     var followers = 0
     var staticTweens = 0
     var wantsContacts = false
@@ -57,8 +57,8 @@ final class ScenePhysics {
     var hasBreakableBodies = false
     var notes: [(String, [Value])] = []
     var grabbed: P3Grab?
-    var couplings: [P3Coupling] = []
-    var characters: [Int32: P3Character] = [:]
+    static let maxCharacters = 16
+    var characters: Set<Int32> = []
     var vehicles: [Int32: P3Vehicle] = [:]
     var wheelNodes: [Node3D] = []
 
@@ -186,7 +186,7 @@ final class ScenePhysics {
         followers = live.reduce(0) { $0 + ($1.follows ? 1 : 0) }
         staticTweens = live.reduce(0) { $0 + ($1.poseDirty ? 1 : 0) }
         stats.bodies = world.bodyCount + deformables.count
-        stats.joints = world.jointCount + couplings.count
+        stats.joints = world.jointCount
     }
 
     func docPose(_ n: Node3D) -> P3Transform {
@@ -220,181 +220,65 @@ final class ScenePhysics {
         return out
     }
 
-    struct Part {
-        var center: F3
-        var half: F3
-        var rotation: simd_quatf
-        var shape: String
-        var mesh: MeshEntry?
-    }
-
-    func parts(_ n: Node3D, _ scene: Scene3DModel, pose: P3Transform, shape: String?) -> [Part] {
-        let inv = M3D.tqs(pose.p, pose.q, F3(1, 1, 1)).inverse
-        var out: [Part] = []
-        func add(_ d: Node3D) {
-            guard let m = d.mesh else { return }
-            var instance = d.world
-            instance.columns.0 *= d.size.x
-            instance.columns.1 *= d.size.y
-            instance.columns.2 *= d.size.z
-            let rel = inv * instance
-            let c0 = F3(rel.columns.0.x, rel.columns.0.y, rel.columns.0.z), c1 = F3(rel.columns.1.x, rel.columns.1.y, rel.columns.1.z), c2 = F3(rel.columns.2.x, rel.columns.2.y, rel.columns.2.z)
-            let s = F3(simd_length(c0), simd_length(c1), simd_length(c2))
-            guard s.x > 1e-6, s.y > 1e-6, s.z > 1e-6 else { return }
-            let rot = simd_normalize(simd_quatf(simd_float3x3(c0 / s.x, c1 / s.y, c2 / s.z)))
-            let mid = (m.lo + m.hi) * 0.5
-            let local = rel * F4(mid, 1)
-            var half = (m.hi - m.lo) * 0.5 * s
-            var center = F3(local.x, local.y, local.z)
-            let kind: String
-            switch d.kind == .mesh ? (d.spec.asRecord?["shape"]?.asString ?? "box") : "voxels" {
-            case "sphere": kind = "sphere"
-            case "cylinder": kind = "cylinder"
-            default: kind = "box"
-            }
-            let thin: Float = 0.05
-            for a in 0..<3 where half[a] < thin {
-                let axis = simd_act(rot, a == 0 ? F3(1, 0, 0) : (a == 1 ? F3(0, 1, 0) : F3(0, 0, 1)))
-                center -= axis * (thin - half[a])
-                half[a] = thin
-            }
-            out.append(Part(center: center, half: half, rotation: rot, shape: kind, mesh: m))
+    private func pieces(_ node: Node3D, in scene: Scene3DModel, hull: Bool, setup: LoomBodySetup3D) -> ([LoomBodyPiece3D], [Vertex3D]) {
+        var pieces = [LoomBodyPiece3D]()
+        var meshes = [MeshEntry]()
+        func add(_ child: Node3D) {
+            guard let mesh = child.mesh else { return }
+            let form = child.kind == .mesh ? child.spec.asRecord?["shape"]?.asString : nil
+            pieces.append(.init(world: .init(child.world), size: .init(child.size), lo: .init(mesh.lo), hi: .init(mesh.hi),
+                                kind: form == "sphere" ? 1 : form == "cylinder" ? 2 : 0))
+            if hull { meshes.append(mesh) }
         }
-        if n.kind == .group {
-            guard let start = scene.nodes.firstIndex(where: { $0 === n }) else { return [] }
-            var inside = Set<Int>([start])
-            var i = start + 1
-            while i < scene.nodes.count, inside.contains(scene.nodes[i].parent) {
+        if node.kind == .group, let index = scene.nodes.firstIndex(where: { $0 === node }) {
+            var inside = Set([index])
+            for i in (index + 1)..<scene.nodes.count {
+                let child = scene.nodes[i]
+                guard inside.contains(child.parent) else { break }
                 inside.insert(i)
-                let d = scene.nodes[i]
-                if d.bodySpec == .null && scene.nodes[d.parent].kind != .terrain { add(d) }
-                i += 1
+                if child.bodySpec == .null && scene.nodes[child.parent].kind != .terrain { add(child) }
             }
-        } else {
-            add(n)
+        } else if node.terrain == nil {
+            add(node)
         }
-        guard let shape, !out.isEmpty else { return out }
-        var lo = F3(repeating: .greatestFiniteMagnitude), hi = F3(repeating: -.greatestFiniteMagnitude)
-        for p in out {
-            let r = simd_float3x3(p.rotation)
-            let e = simd_abs(r.columns.0) * p.half.x + simd_abs(r.columns.1) * p.half.y + simd_abs(r.columns.2) * p.half.z
-            lo = simd_min(lo, p.center - e)
-            hi = simd_max(hi, p.center + e)
-        }
-        let single = out.count == 1 ? out[0] : nil
-        let rotation = single?.rotation ?? simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-        let half = single?.half ?? (hi - lo) * 0.5
-        let center = single?.center ?? (lo + hi) * 0.5
-        return [Part(center: center, half: half, rotation: rotation, shape: shape, mesh: single?.mesh)]
-    }
-
-    func geometry(_ p: Part) -> P3Geometry {
-        let h = simd_min(p.half, F3(repeating: limits.maxExtent))
-        switch p.shape {
-        case "sphere":
-            return .sphere(radius: max(0.005, (h.x + h.y + h.z) / 3))
-        case "capsule":
-            let r = max(0.005, max(h.x, h.z))
-            return .capsule(halfHeight: max(0, h.y - r), radius: r)
-        case "cylinder", "hull":
-            let segments = min(16, max(6, limits.maxHullPoints / 2))
-            if p.shape == "cylinder" || p.mesh == nil {
-                var pts: [V3] = []
-                pts.reserveCapacity(segments * 2)
-                for i in 0..<segments {
-                    let a = Float(i) / Float(segments) * 2 * .pi
-                    pts.append(V3(cos(a) * h.x, -h.y, sin(a) * h.z))
-                    pts.append(V3(cos(a) * h.x, h.y, sin(a) * h.z))
-                }
-                return .hull(points: pts)
-            }
-            return .hull(points: ScenePhysics.extremePoints(p, limit: limits.maxHullPoints))
-        default:
-            return .box(halfExtents: simd_max(h, F3(repeating: 0.005)))
-        }
-    }
-
-    static let directions: [F3] = {
-        var out: [F3] = []
-        for x in -1...1 { for y in -1...1 { for z in -1...1 where x != 0 || y != 0 || z != 0 { out.append(simd_normalize(F3(Float(x), Float(y), Float(z)))) } } }
-        return out
-    }()
-
-    static func extremePoints(_ p: Part, limit: Int) -> [V3] {
-        guard let m = p.mesh, let data = m.data, !data.vertices.isEmpty else { return [] }
-        let mid = (m.lo + m.hi) * 0.5
-        let ext = m.hi - m.lo
-        let scale = F3(ext.x > 1e-6 ? p.half.x * 2 / ext.x : 1, ext.y > 1e-6 ? p.half.y * 2 / ext.y : 1, ext.z > 1e-6 ? p.half.z * 2 / ext.z : 1)
-        var best = [Float](repeating: -.greatestFiniteMagnitude, count: directions.count)
-        var pick = [F3](repeating: .zero, count: directions.count)
-        for v in data.vertices {
-            let q = (v.position - mid) * scale
-            for (i, d) in directions.enumerated() {
-                let s = simd_dot(q, d)
-                if s > best[i] { best[i] = s; pick[i] = q }
-            }
-        }
-        var out: [V3] = []
-        for q in pick where !out.contains(where: { simd_distance_squared($0, q) < 1e-8 }) {
-            out.append(q)
-            if out.count >= limit { break }
-        }
-        return out
+        guard !meshes.isEmpty else { return (pieces, []) }
+        let first = meshes.count == 1 ? 0 : loom_scene_hull_piece(setup, pieces, pieces.count)
+        return (pieces, meshes.indices.contains(first) ? meshes[first].data?.vertices ?? [] : [])
     }
 
     @discardableResult
     func create(_ n: Node3D, _ scene: Scene3DModel) -> Bool {
         guard case let .record(r) = n.bodySpec else { return false }
-        let bodyKind = n.terrain == nil ? r["type"]?.asString : "static"
-        if bodyKind == "wheel" {
+        let kind = n.terrain == nil ? r["type"]?.asString : "static"
+        if kind == "wheel" {
             if !wheelNodes.contains(where: { $0 === n }) && wheelNodes.count < ScenePhysics.maxVehicles * ScenePhysics.maxWheels { wheelNodes.append(n) }
             return false
         }
-        let vehicle = bodyKind == "vehicle" && vehicles.count < ScenePhysics.maxVehicles
-        let type: P3BodyType
-        let character = bodyKind == "character" && characters.count < ScenePhysics.maxCharacters
-        switch bodyKind {
-        case "static", "sensor": type = .static
-        case "kinematic", "character": type = .kinematic
-        case "custom": type = .dynamic
-        default: type = .dynamic
-        }
+        let vehicle = kind == "vehicle" && vehicles.count < ScenePhysics.maxVehicles
+        let character = kind == "character" && characters.count < ScenePhysics.maxCharacters
         let pose = docPose(n)
-        var def = P3BodyDef(type: type, position: pose.p, rotation: pose.q)
-        let speedCap = Float(world.def.maxLinearSpeed)
-        if let v = ScenePhysics.vec(r, "velocity", limit: speedCap) { def.linearVelocity = v }
-        if let w = ScenePhysics.vec(r, "spin", limit: 36_000) { def.angularVelocity = w * (.pi / 180) }
-        def.linearDamping = ScenePhysics.float(r, "linearDamping", 0, 0...100)
-        def.angularDamping = ScenePhysics.float(r, "angularDamping", 0.05, 0...100)
-        def.gravityScale = ScenePhysics.float(r, "gravityScale", 1, -100...100)
-        def.bullet = r["bullet"]?.isTruthy ?? false
-        def.fixedRotation = character || (r["fixedRotation"]?.isTruthy ?? false)
-        let body = world.createBody(def)
-        guard body >= 0 else { return false }
-        var sd = P3ShapeDef()
-        let material = LoomPhysicsMaterial(r["material"]?.asString)
-        sd.density = ScenePhysics.float(r, "density", material.density, 0.001...1000)
-        sd.friction = ScenePhysics.float(r, "friction", material.friction, 0...10)
-        sd.restitution = ScenePhysics.float(r, "restitution", material.restitution, 0...limits.maxRestitution)
-        sd.isSensor = r["type"]?.asString == "sensor" || r["sensor"]?.isTruthy == true
-        let threshold = ScenePhysics.float(r, "breakImpulse", r["type"]?.asString == "breakable" ? 1 : 0, 0...1e6)
-        sd.enableEvents = r["events"]?.isTruthy ?? (wantsContacts || handlers.contains("physicsContactBegin3d") || handlers.contains("physicsContactEnd3d") || threshold > 0)
         let layer = layerBits(r["layer"])
-        sd.category = layer ?? LoomPhysicsMaterial.bits(r["category"], default: 1)
-        sd.mask = layerBits(r["collidesWith"]) ?? LoomPhysicsMaterial.bits(r["mask"], default: .max)
-        if r["collide"].map({ !$0.isTruthy }) ?? false {
-            sd.category = 0
-            sd.mask = 0
+        let setup = LoomBodySetup3D(inverse: .init(M3D.tqs(pose.p, pose.q, F3(repeating: 1)).inverse),
+            position: .init(pose.p), rotation: .init(pose.q.vector),
+            category: layer ?? LoomPhysicsMaterial.bits(r["category"], default: 1),
+            mask: layerBits(r["collidesWith"]) ?? LoomPhysicsMaterial.bits(r["mask"], default: .max),
+            character: character, vehicle: vehicle, terrain: n.terrain != nil,
+            contacts: wantsContacts || handlers.contains("physicsContactBegin3d") || handlers.contains("physicsContactEnd3d"),
+            layered: layer != nil)
+        let (parts, vertices) = pieces(n, in: scene, hull: r["shape"]?.asString == "hull", setup: setup)
+        let input = LoomRustPacket(n.bodySpec).bytes
+        let info = world.modifyWorld {
+            loom_scene_body($0, setup, input, input.count, parts, parts.count, vertices, vertices.count)
         }
-        if character && sd.category != 0 { sd.category = ScenePhysics.characterBit | (layer ?? 0) }
-        if vehicle && sd.category != 0 { sd.category = ScenePhysics.vehicleBit | (layer ?? 0) }
-        let explicit = character ? "capsule" : r["shape"]?.asString
-        let parts: [Part]
+        let body = info.id
+        guard body >= 0, let type = P3BodyType(rawValue: info.kind) else { return false }
         if let terrain = n.terrain {
             terrain.colliderScale = Self.worldScale(n.world) * n.size
             let grid = terrain.grid
             let scale = terrain.colliderScale
-            sd.position = F3(grid.originX, 0, grid.originZ) * scale
+            let sd = P3ShapeDef(density: info.density, friction: info.friction, restitution: info.restitution,
+                                isSensor: info.sensor, enableEvents: info.events, category: info.category, mask: info.mask,
+                                position: F3(grid.originX, 0, grid.originZ) * scale)
             let ranges = terrain.edited.isEmpty ? terrain.asset.initialRanges : nil
             guard let samples = grid.samples else {
                 world.destroyBody(body)
@@ -406,41 +290,18 @@ final class ScenePhysics {
                 world.destroyBody(body)
                 return false
             }
-            parts = []
-        } else {
-            parts = self.parts(n, scene, pose: pose, shape: explicit)
         }
-        if character, let part = parts.first { characters[body] = makeCharacter(half: part.half, offset: part.center, mask: sd.mask, r) }
-        if vehicle { vehicles[body] = makeVehicle(r) }
-        func shape(_ p: Part) -> (geometry: P3Geometry, definition: P3ShapeDef) {
-            sd.position = p.center
-            sd.rotation = p.rotation
-            return (geometry(p), sd)
-        }
-        var added = 0
-        if parts.count > 1 {
-            added = world.addShapes(body, parts.map(shape)).filter { $0 >= 0 }.count
-        } else if let (geometry, definition) = parts.first.map(shape), world.addShape(body, geometry, definition) >= 0 {
-            added = 1
-        }
-        if added == 0 && n.terrain == nil {
-            sd.position = .zero
-            sd.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-            world.addShape(body, .box(halfExtents: F3(repeating: 0.05)), sd)
-        }
-        if r["mass"] != nil || r["inertia"] != nil {
-            let mass = r["mass"]?.asDouble.map { Float(max(0.001, min($0, 1e6))) }
-            world.setMass(body, mass: mass, inertia: ScenePhysics.vec(r, "inertia", limit: 1e6))
-        }
-        hasBreakableBodies = hasBreakableBodies || threshold > 0
-        if threshold > 0 || !fields.isEmpty || r["drag"]?.isTruthy == true || !deformables.isEmpty {
-            extended[body] = P3ExtendedBody(category: sd.category, gravityScale: def.gravityScale, breakImpulse: threshold)
+        if character && info.half.x > 0 { characters.insert(body) }
+        if vehicle { vehicles[body] = P3Vehicle() }
+        hasBreakableBodies = hasBreakableBodies || info.breakImpulse > 0
+        if info.extended || !fields.isEmpty || !deformables.isEmpty {
+            extended[body] = P3ExtendedBody(category: info.category, gravityScale: info.gravityScale, breakImpulse: info.breakImpulse)
         }
         n.body = body
         n.bodyType = type
-        let constant = def.linearVelocity != .zero || def.angularVelocity != .zero
-        n.driven = type == .dynamic || (type == .kinematic && constant) || characters[body] != nil
-        n.follows = type == .kinematic && !constant && characters[body] == nil
+        let constant = info.constant
+        n.driven = type == .dynamic || (type == .kinematic && constant) || characters.contains(body)
+        n.follows = type == .kinematic && !constant && !characters.contains(body)
         n.bodyPos = pose.p
         n.bodyRot = pose.q
         n.bodyAwake = type != .static
@@ -455,13 +316,8 @@ final class ScenePhysics {
 
     func destroy(_ n: Node3D) {
         if n.body >= 0 {
-            characters[n.body] = nil
+            characters.remove(n.body)
             vehicles[n.body] = nil
-            if !couplings.isEmpty {
-                let body = n.body
-                for c in couplings where c.target == body { owner(c.owner)?.jointsPending = true }
-                couplings.removeAll { $0.owner == body || $0.target == body }
-            }
             if !jointBodies.isEmpty {
                 var dropped: [(Int32, JointInfo)] = []
                 for (j, info) in jointBodies where info.owner !== n && (info.a == n.body || info.b == n.body) {
@@ -508,10 +364,6 @@ final class ScenePhysics {
         var slot: Int = 0
     }
 
-    static func ownerSign(_ kind: String?) -> Float {
-        ["hinge", "slider", "prismatic", "revolute", "motor", "wheel"].contains(kind ?? "") ? -1 : 1
-    }
-
     var jointBodies: [Int32: JointInfo] = [:]
 
     func setMotor(_ n: Node3D, _ speed: Float) {
@@ -543,7 +395,6 @@ final class ScenePhysics {
         live.removeAll()
         owners.removeAll()
         jointBodies.removeAll()
-        couplings.removeAll()
         if ground >= 0 { world.destroyBody(ground); ground = -1 }
     }
 
@@ -557,7 +408,6 @@ final class ScenePhysics {
     func buildJoints(_ scene: Scene3DModel) {
         for n in live where n.jointsPending && n.body >= 0 {
             if n.jointsDirty {
-                if !couplings.isEmpty { couplings.removeAll { $0.owner == n.body } }
                 for j in n.joints { world.destroyJoint(j); jointBodies[j] = nil }
                 n.joints.removeAll()
                 n.jointsDirty = false
@@ -566,7 +416,6 @@ final class ScenePhysics {
             for j in n.joints {
                 if let slot = jointBodies[j]?.slot { existing.insert(slot) }
             }
-            for c in couplings where c.owner == n.body { existing.insert(c.slot) }
             n.jointsPending = false
             guard let list = n.jointSpec.asList else { continue }
             for (slot, spec) in list.prefix(16).enumerated() where !n.brokenJoints.contains(slot) && !existing.contains(slot) {
@@ -579,88 +428,23 @@ final class ScenePhysics {
                     }
                     target = t
                 }
-                if let kind = r["kind"]?.asString, kind == "gear" || kind == "pulley" {
-                    if let target { _ = makeCoupling(n, target, r, kind: kind, slot: slot) }
-                    continue
+                if target == nil, let kind = r["kind"]?.asString, kind == "gear" || kind == "pulley" { continue }
+                guard world.jointCount < limits.maxJoints else { break }
+                let b = target?.body ?? groundBody()
+                guard b >= 0 else { continue }
+                let bytes = LoomRustPacket(spec).bytes
+                let joint = world.installJoint { handle in
+                    let info = loom_scene_joint(handle, bytes, bytes.count, n.body, b)
+                    if info.id >= 0 {
+                        jointBodies[info.id] = JointInfo(owner: n, a: n.body, b: b, angular: info.angular,
+                                                        sign: info.sign, breakImpulse: info.breakImpulse, slot: slot)
+                    }
+                    return info.id
                 }
-                guard world.jointCount + couplings.count < limits.maxJoints else { break }
-                let j = makeJoint(n, target, r)
-                if j >= 0 {
-                    n.joints.append(j)
-                    jointBodies[j] = JointInfo(owner: n, a: n.body, b: target?.body ?? ground, angular: ["hinge", "revolute", "wheel", "motor"].contains(r["kind"]?.asString ?? ""),
-                                               sign: ScenePhysics.ownerSign(r["kind"]?.asString),
-                                               breakImpulse: ScenePhysics.float(r, "breakImpulse", 0, 0...1e6), slot: slot)
-                }
+                if joint >= 0 { n.joints.append(joint) }
             }
         }
-        stats.joints = world.jointCount + couplings.count
-    }
-
-    func makeJoint(_ n: Node3D, _ target: Node3D?, _ r: LoomRecord) -> Int32 {
-        let a = n.body
-        let b = target?.body ?? groundBody()
-        guard b >= 0 else { return -1 }
-        let xfA = world.transform(a)
-        let ext = limits.maxExtent
-        let at = ScenePhysics.vec(r, "at", limit: ext) ?? .zero
-        let worldA = xfA.p + simd_act(xfA.q, at)
-        let worldB: F3
-        if let anchor = ScenePhysics.vec(r, "anchor", limit: ext) {
-            if target != nil {
-                let xfB = world.transform(b)
-                worldB = xfB.p + simd_act(xfB.q, anchor)
-            } else {
-                worldB = anchor
-            }
-        } else {
-            worldB = worldA
-        }
-        let kind = r["kind"]?.asString ?? "ball"
-        let type: P3JointType
-        switch kind {
-        case "hinge", "revolute", "motor": type = .hinge
-        case "wheel": type = .wheel
-        case "fixed", "weld": type = .fixed
-        case "slider", "prismatic": type = .slider
-        case "distance", "spring", "rope", "mouse": type = .distance
-        default: type = .ball
-        }
-        var d = P3JointDef(type: type, bodyA: a, bodyB: b)
-        d.worldAnchor = worldA
-        d.worldAnchorB = worldB
-        let axis = ScenePhysics.vec(r, "axis", limit: 1e6) ?? (type == .slider ? F3(1, 0, 0) : F3(0, 1, 0))
-        if simd_length_squared(axis) > 1e-12 { d.worldAxis = simd_act(xfA.q, simd_normalize(axis)) }
-        d.collideConnected = r["collide"]?.isTruthy ?? false
-        let angular = type == .hinge
-        let unit: Float = angular ? .pi / 180 : 1
-        let sign = ScenePhysics.ownerSign(kind)
-        if r["lower"] != nil || r["upper"] != nil {
-            d.enableLimit = true
-            let lower = ScenePhysics.float(r, "lower", angular ? -180 : -ext, -ext...ext) * unit
-            let upper = ScenePhysics.float(r, "upper", angular ? 180 : ext, -ext...ext) * unit
-            d.lower = sign < 0 ? -upper : lower
-            d.upper = sign < 0 ? -lower : upper
-        }
-        if let motor = r["motor"]?.asDouble, motor.isFinite {
-            d.enableMotor = true
-            d.motorSpeed = sign * max(-1000, min(1000, Float(motor) * (type == .wheel ? .pi / 180 : unit)))
-            d.maxMotorForce = ScenePhysics.float(r, "force", 1000, 0...1e7)
-        }
-        if type == .distance {
-            if kind == "mouse" { d.length = 0 }
-            if let l = r["length"]?.asDouble, l.isFinite { d.length = max(0, min(ext, Float(l))) }
-            if r["min"] != nil || r["max"] != nil || kind == "rope" {
-                d.enableLimit = true
-                d.lower = ScenePhysics.float(r, "min", 0, 0...ext)
-                d.upper = ScenePhysics.float(r, "max", kind == "rope" ? simd_distance(worldA, worldB) : ext, 0...ext)
-            }
-        }
-        if kind == "spring" || kind == "mouse" || kind == "wheel" || r["hertz"] != nil {
-            d.enableSpring = true
-            d.hertz = ScenePhysics.float(r, "hertz", 4, 0...240)
-            d.dampingRatio = ScenePhysics.float(r, "damping", 0.5, 0...100)
-        }
-        return world.createJoint(d)
+        stats.joints = world.jointCount
     }
 
     // MARK: step
@@ -738,6 +522,20 @@ final class ScenePhysics {
         tickEvery = ticking ? LoomFixedClock.ticksEvery(hz: clock.hz, tickHz: min(tickHz ?? 60, cap > 0 ? cap : 1000)) : Int.max
     }
 
+    func walkCharacter(_ body: Int32, _ v: F3) {
+        guard characters.contains(body) else { return }
+        loom_character_walk(world.handle, body, v.x, v.z)
+        world.wake(body)
+        kicked = true
+    }
+
+    func jumpCharacter(_ body: Int32, _ speed: Float?) {
+        guard characters.contains(body) else { return }
+        loom_character_jump(world.handle, body, speed ?? 0, speed == nil)
+        world.wake(body)
+        kicked = true
+    }
+
     func advance(_ dt: Double) -> Bool {
         let h = clock.dt
         let due = clock.advance(min(max(dt, 0), 0.1))
@@ -754,10 +552,7 @@ final class ScenePhysics {
             if followers > 0 { follow(Float(h)) }
             if !fields.isEmpty { applyFields() }
             if grabbed != nil { applyGrab() }
-            if !couplings.isEmpty { applyCouplings(Float(h)) }
             if !navAgents.isEmpty { stepNavAgents(Float(h)) }
-            if !characters.isEmpty { stepCharacters(Float(h)) }
-            if !vehicles.isEmpty { stepVehicles(Float(h)) }
             world.step(Float(h), substeps: ScenePhysics.substeps)
             collectNotes()
             kicked = false

@@ -135,26 +135,7 @@ impl<'a> Page<'a> {
             samples.push(sample);
             scrolled |= moved;
         }
-        let mut over = vec![];
-        let mut values = BTreeMap::new();
-        for (key, limit) in &budget.limits {
-            let mut numbers = samples
-                .iter()
-                .flatten()
-                .filter(|(name, _)| name == key)
-                .map(|(_, value)| *value)
-                .collect::<Vec<_>>();
-            if numbers.is_empty() {
-                over.push(format!("{key} unavailable"));
-                continue;
-            }
-            numbers.sort_by(f64::total_cmp);
-            let value = numbers[numbers.len() / 2];
-            values.insert(key.clone(), value);
-            if value > *limit {
-                over.push(format!("{key} {value:.3} > {limit:.3}"))
-            }
-        }
+        let (values, over) = crate::budget::evaluate(&budget.limits, &samples);
         Ok(Measured {
             values,
             over,
@@ -221,20 +202,27 @@ impl<'a> Page<'a> {
     }
 }
 
-fn resident_kilobytes() -> Option<f64> {
+pub(super) fn resident_kilobytes() -> Option<f64> {
     if cfg!(target_os = "linux") {
         let status = fs::read_to_string("/proc/self/status").ok()?;
         let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
         return line.split_whitespace().next()?.parse().ok();
     }
     let id = std::process::id();
-    let mut command = std::process::Command::new(if cfg!(windows) { "tasklist" } else { "ps" });
-    if cfg!(windows) {
-        command.args(["/FI", &format!("PID eq {id}"), "/FO", "CSV", "/NH"]);
-    } else {
-        command.args(["-o", "rss=", "-p", &id.to_string()]);
+    #[cfg(windows)]
+    let output = std::process::Command::new(crate::windows_system_directory()?.join("tasklist.exe"))
+        .args(["/FI", &format!("PID eq {id}"), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    #[cfg(not(windows))]
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-o", "rss=", "-p", &id.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
-    let output = command.output().ok()?.stdout;
+    let output = output.stdout;
     let text = String::from_utf8_lossy(&output);
     let digits = text.trim().rsplit("\",\"").next()?;
     let digits = digits.chars().filter(char::is_ascii_digit);

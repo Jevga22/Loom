@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomSIMD
 
@@ -9,31 +10,15 @@ enum M3D {
     static let identity = matrix_identity_float4x4
 
     static func perspective(fovY: Float, aspect: Float, near: Float, far: Float) -> M4 {
-        let y = 1 / tan(fovY * 0.5)
-        let x = y / aspect
-        let z = far / (near - far)
-        return M4(columns: (F4(x, 0, 0, 0), F4(0, y, 0, 0), F4(0, 0, z, -1), F4(0, 0, z * near, 0)))
+        loom_scene_perspective(fovY, aspect, near, far).matrix
     }
 
     static func ortho(halfWidth w: Float, halfHeight h: Float, near: Float, far: Float) -> M4 {
-        let z = 1 / (near - far)
-        return M4(columns: (F4(1 / w, 0, 0, 0), F4(0, 1 / h, 0, 0), F4(0, 0, z, 0), F4(0, 0, near * z, 1)))
+        loom_scene_ortho(w, h, near, far).matrix
     }
 
     static func lookAt(eye: F3, target: F3, up: F3 = F3(0, 1, 0)) -> M4 {
-        var f = target - eye
-        let lf = simd_length(f)
-        f = lf > 1e-6 ? f / lf : F3(0, 0, -1)
-        var u = up
-        if abs(simd_dot(f, u)) > 0.999 { u = F3(0, 0, -1) }
-        let s = simd_normalize(simd_cross(f, u))
-        let t = simd_cross(s, f)
-        return M4(columns: (
-            F4(s.x, t.x, -f.x, 0),
-            F4(s.y, t.y, -f.y, 0),
-            F4(s.z, t.z, -f.z, 0),
-            F4(-simd_dot(s, eye), -simd_dot(t, eye), simd_dot(f, eye), 1)
-        ))
+        loom_scene_look_at(.init(eye), .init(target), .init(up)).matrix
     }
 
     @inline(__always)
@@ -71,14 +56,7 @@ enum M3D {
     }
 
     static func frustumPlanes(_ m: M4) -> [F4] {
-        let r0 = F4(m.columns.0.x, m.columns.1.x, m.columns.2.x, m.columns.3.x)
-        let r1 = F4(m.columns.0.y, m.columns.1.y, m.columns.2.y, m.columns.3.y)
-        let r2 = F4(m.columns.0.z, m.columns.1.z, m.columns.2.z, m.columns.3.z)
-        let r3 = F4(m.columns.0.w, m.columns.1.w, m.columns.2.w, m.columns.3.w)
-        return [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map { p in
-            let l = simd_length(F3(p.x, p.y, p.z))
-            return l > 0 ? p / l : p
-        }
+        loom_scene_planes(.init(m)).vectors
     }
 
     @inline(__always)
@@ -95,26 +73,21 @@ enum M3D {
     }
 
     static func rayBox(_ o: F3, _ d: F3, _ lo: F3, _ hi: F3) -> Float? {
-        guard o.x.isFinite, o.y.isFinite, o.z.isFinite,
-              d.x.isFinite, d.y.isFinite, d.z.isFinite,
-              lo.x.isFinite, lo.y.isFinite, lo.z.isFinite,
-              hi.x.isFinite, hi.y.isFinite, hi.z.isFinite else { return nil }
-        var tmin: Float = 0, tmax = Float.greatestFiniteMagnitude
-        for a in 0..<3 {
-            if abs(d[a]) < 1e-9 {
-                if o[a] < lo[a] || o[a] > hi[a] { return nil }
-                continue
-            }
-            var t0 = (lo[a] - o[a]) / d[a], t1 = (hi[a] - o[a]) / d[a]
-            if t0 > t1 { swap(&t0, &t1) }
-            tmin = max(tmin, t0)
-            tmax = min(tmax, t1)
-            if tmin > tmax { return nil }
-        }
-        return tmin
+        let distance = loom_scene_box_ray(.init(o), .init(d), .init(lo), .init(hi))
+        return distance >= 0 ? distance : nil
     }
 }
 
 extension Float {
     func clamped(_ r: ClosedRange<Float>) -> Float { Swift.min(Swift.max(self, r.lowerBound), r.upperBound) }
+}
+
+extension LoomRigMatrix {
+    var matrix: M4 { M4(columns: (columns.0.vector, columns.1.vector, columns.2.vector, columns.3.vector)) }
+}
+
+extension LoomViewPlanes {
+    var vectors: [F4] {
+        [planes.0.vector, planes.1.vector, planes.2.vector, planes.3.vector, planes.4.vector, planes.5.vector]
+    }
 }

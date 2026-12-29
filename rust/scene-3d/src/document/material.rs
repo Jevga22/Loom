@@ -3,6 +3,12 @@ use loom_raster_3d::{MaterialPoint, MaterialShader};
 use loom_shader_program::{Input, Kind, Machine};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+impl DocumentScene {
+    pub fn packed_color(values: Values<'_>, value: Value, fallback: u32) -> u32 {
+        Record::new(values, Value::Null).packed(Some(value), fallback, fallback)
+    }
+}
+
 const LANES: usize = 8;
 
 pub(super) struct Executor {

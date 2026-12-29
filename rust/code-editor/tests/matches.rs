@@ -13,6 +13,35 @@ fn a_search_ignores_case_and_the_form_of_an_accent() {
 }
 
 #[test]
+fn armenian_ligatures_keep_the_source_range_in_both_directions() {
+    for (ligature, pair) in [
+        ("և", "եւ"),
+        ("ﬓ", "մն"),
+        ("ﬔ", "մե"),
+        ("ﬕ", "մի"),
+        ("ﬖ", "վն"),
+        ("ﬗ", "մխ"),
+    ] {
+        let text = format!("📝{ligature} {pair}");
+        let expected = [NsRange::new(2, 1), NsRange::new(4, 2)];
+        assert_eq!(found(&text, ligature), expected);
+        assert_eq!(found(&text, &pair.to_uppercase()), expected);
+    }
+}
+
+#[test]
+fn editing_an_armenian_ligature_moves_the_following_match() {
+    let mut code = CodeBuffer::new("մն\nﬓ", Syntax::Plain);
+    let mut matches = CodeMatches::new("ՄՆ", &code);
+    code.insert("ﬓ", Some(NsRange::new(0, 2)));
+    matches.replace(code.take_change().unwrap(), &code);
+    assert_eq!(matches.ranges(), [NsRange::new(0, 1), NsRange::new(2, 1)]);
+    code.undo();
+    matches.replace(code.take_change().unwrap(), &code);
+    assert_eq!(matches.ranges(), [NsRange::new(0, 2), NsRange::new(3, 1)]);
+}
+
+#[test]
 fn a_query_can_start_with_a_mark_outside_the_bmp() {
     assert_eq!(found("👍🏽 A🏽", "🏽"), [NsRange::new(2, 2), NsRange::new(6, 2)]);
     assert_eq!(found("葛\u{e0100}!", "\u{e0100}!"), [NsRange::new(1, 3)]);

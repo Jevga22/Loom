@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -8,10 +9,20 @@ protocol SpriteEmitter: AnyObject {
     func resetSimulation()
 }
 
+struct LoomSpriteFieldPlan {
+    enum Kind: String {
+        case vortex, noise, turbulence, radialGravity, drag, gravity
+    }
+
+    let kind: Kind
+    let strength: Float
+}
+
 struct SpriteScene {
-    fileprivate var look: SpriteLook?
-    fileprivate var origin = SpritePlace()
-    fileprivate var playback = LoomSpritePlayback()
+    fileprivate var look: [Value] = []
+    fileprivate var origin = CGPoint(x: 0.5, y: 0.5)
+    fileprivate var rate: CGFloat = 0
+    fileprivate var playing = true
 }
 
 protocol SpriteHost: AnyObject {
@@ -35,31 +46,38 @@ extension SpriteHost {
     }
 
     func place() {
-        place(at: sprite.origin.position(in: bounds.size))
+        place(at: CGPoint(x: bounds.width * sprite.origin.x, y: bounds.height * (1 - sprite.origin.y)))
     }
 
-    func configure(_ particles: SpriteParticles, isDark: Bool, limit: SpriteLimit,
-                   color: (ColorRef?) -> [CGFloat], load: (String) -> Emitter?, draw: (SpriteParticles) -> Emitter) {
-        let look = SpriteLook(options: LoomParticles.unplaced(particles.options), image: particles.image,
-                              isDark: isDark, colors: particles.shownColors.map(color))
+    func configure(_ options: Value, image: String, limit: Float, load: (String) -> Emitter?) {
+        func field(_ key: String) -> Value? { LoomParticles.field(options, key) }
+        let look = [LoomParticles.unplaced(options), .string(image)]
+        let archive = image.hasSuffix(".sks")
         if sprite.look != look {
-            sprite.look = look
-            sprite.playback = LoomSpritePlayback()
-            let emitter = particles.isFile ? load(particles.image) : draw(particles)
+            sprite = SpriteScene(look: look)
+            let emitter = archive ? load(image) : nil
+            var plan: LoomSpriteFieldPlan?
             if let emitter {
-                emitter.particleBirthRate = limit.birthRate(emitter.particleBirthRate, lifetime: emitter.particleLifetime)
-                emitter.numParticlesToEmit = limit.count(emitter.numParticlesToEmit)
-                sprite.playback.birthRate = emitter.particleBirthRate
+                let config = loom_sprite_emitter(Double(emitter.particleBirthRate), Double(emitter.particleLifetime), emitter.numParticlesToEmit,
+                                                 Int(limit), field("strength")?.asDouble ?? 1)
+                emitter.particleBirthRate = CGFloat(config.rate)
+                emitter.numParticlesToEmit = config.count
+                sprite.rate = emitter.particleBirthRate
+                if let name = field("field")?.text, let kind = LoomSpriteFieldPlan.Kind(rawValue: name) {
+                    plan = LoomSpriteFieldPlan(kind: kind, strength: config.strength)
+                }
             }
-            present(emitter, field: emitter == nil ? nil : LoomSpriteFieldPlan(particles.options))
+            present(emitter, field: plan)
         }
-        sprite.origin = particles.place
+        sprite.origin = CGPoint(x: field("x")?.asCoordinate ?? 0.5, y: field("y")?.asCoordinate ?? 0.5)
         place()
-        guard let emitter = emitterNode,
-              let change = sprite.playback.update(particles.options, particleCount: emitter.numParticlesToEmit, archived: particles.isFile)
-        else { return }
+        guard let emitter = emitterNode else { return }
+        let next = LoomParticles.isPlaying(options)
+        let change = loom_sprite_change(sprite.playing, next, emitter.numParticlesToEmit, field("count")?.asDouble ?? 0, archive, Double(sprite.rate))
+        guard change.changed else { return }
+        sprite.playing = next
         if change.reset { emitter.resetSimulation() }
-        emitter.particleBirthRate = change.birthRate
+        emitter.particleBirthRate = CGFloat(change.rate)
     }
 
     static func sync(_ sprites: [ObjectIdentifier: Element], in views: inout [ObjectIdentifier: Self],

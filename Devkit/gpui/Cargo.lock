@@ -3276,7 +3276,6 @@ version = "0.1.0"
 dependencies = [
  "loom-animation-clock",
  "loom-ascii-3d",
- "loom-aseprite-import",
  "loom-asset-values",
  "loom-audio-mixer",
  "loom-audio-payload",
@@ -3381,8 +3380,10 @@ dependencies = [
  "linuxvideo",
  "log",
  "loom-bridge",
+ "loom-compiler",
  "loom-render",
  "loom-tools",
+ "loom-wire-bytes",
  "loom_media",
  "loom_wayland_window",
  "loom_win32_shell",
@@ -3483,6 +3484,7 @@ version = "0.1.0"
 dependencies = [
  "loom-ascii-3d",
  "loom-glass",
+ "loom-model-poses",
  "loom-motion",
  "loom-pixels",
  "loom-raster-3d",

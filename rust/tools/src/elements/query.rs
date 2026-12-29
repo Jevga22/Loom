@@ -4,11 +4,12 @@ use crate::{
     protocol::{Fields, printed},
 };
 use loom_compiler::double_description;
-use loom_runtime::number::parse_double;
 use loom_strings::{canonical, equal, splits_between};
 use std::{borrow::Cow, collections::HashMap};
 
-const SIDES: [&str; 4] = ["x", "y", "width", "height"];
+pub mod selector;
+use selector::{Comparison, Filter, Subject};
+
 const SHOWN: [&str; 11] = [
     "id",
     "kind",
@@ -22,146 +23,6 @@ const SHOWN: [&str; 11] = [
     "clippedBy",
     "measurement",
 ];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Comparison {
-    Unlike,
-    AtMost,
-    AtLeast,
-    Equal,
-    Holds,
-    Below,
-    Above,
-}
-
-impl Comparison {
-    const ALL: [(&str, Self); 7] = [
-        ("!=", Self::Unlike),
-        ("<=", Self::AtMost),
-        (">=", Self::AtLeast),
-        ("=", Self::Equal),
-        ("~", Self::Holds),
-        ("<", Self::Below),
-        (">", Self::Above),
-    ];
-    fn split(text: &str) -> Option<(&str, &'static str, Self, &str)> {
-        text.char_indices().find_map(|(at, _)| {
-            let (key, rest) = text.split_at(at);
-            Self::ALL.iter().find_map(|&(sign, comparison)| {
-                let value = rest.strip_prefix(sign)?;
-                let next = value.chars().next();
-                let whole = next.is_none_or(|next| splits_between('=', next));
-                whole.then_some((key, sign, comparison, value))
-            })
-        })
-    }
-    fn of(self, a: f64, b: f64) -> bool {
-        match self {
-            Self::Unlike => a != b,
-            Self::AtMost => a <= b,
-            Self::AtLeast => a >= b,
-            Self::Equal | Self::Holds => a == b,
-            Self::Below => a < b,
-            Self::Above => a > b,
-        }
-    }
-}
-
-enum Subject<'a> {
-    Flag(&'a str),
-    Clipped,
-    Truncated,
-    Style(&'a str),
-    Field(&'a str),
-    Component,
-    Ancestor,
-    Parent,
-    Overlaps,
-}
-
-impl<'a> Subject<'a> {
-    fn read(key: &'a str) -> Option<Self> {
-        Some(match key.strip_prefix("state.").unwrap_or(key) {
-            name @ ("visible" | "selected" | "focused" | "disabled" | "tappable" | "hoverable"
-            | "hovered" | "pressed" | "offscreen" | "secure") => Self::Flag(name),
-            "clipped" => Self::Clipped,
-            "truncated" => Self::Truncated,
-            _ => match key {
-                name @ ("id" | "path" | "role" | "text" | "label" | "kind") => Self::Field(name),
-                "component" => Self::Component,
-                "ancestor" => Self::Ancestor,
-                "parent" => Self::Parent,
-                "overlaps" => Self::Overlaps,
-                "color" => Self::Style("foreground"),
-                _ => Self::Style(key.strip_prefix("style.")?),
-            },
-        })
-    }
-}
-
-enum Filter<'a> {
-    Side(usize, Comparison, f64),
-    Row(Subject<'a>, Comparison, &'a str),
-}
-
-impl<'a> Filter<'a> {
-    fn read(clause: &'a str) -> Result<Self, String> {
-        let expression = trim(clause);
-        let (key, comparison, target) = match Comparison::split(expression) {
-            Some((key, sign, comparison, value)) => {
-                let value = trim(value);
-                if !value.starts_with('"') && value.contains(sign) {
-                    return Err(format!("Invalid comparison {clause}"));
-                }
-                (trim(key), comparison, value.trim_matches('"'))
-            }
-            None => (expression, Comparison::Equal, "true"),
-        };
-        if let Some(side) = SIDES.iter().position(|side| *side == key) {
-            let number = parse_double(target).filter(|number| number.is_finite());
-            return match (comparison, number) {
-                (Comparison::Holds, _) | (_, None) => Err(format!("Expected a number after {key}")),
-                (_, Some(number)) => Ok(Self::Side(side, comparison, number)),
-            };
-        }
-        match comparison {
-            Comparison::Equal | Comparison::Unlike | Comparison::Holds => {
-                let subject = Subject::read(key);
-                let subject = subject.ok_or_else(|| format!("Unknown selector {clause}"))?;
-                Ok(Self::Row(subject, comparison, target))
-            }
-            _ => Err(format!("Unsupported comparison {clause}")),
-        }
-    }
-}
-
-fn clauses(selector: &str) -> Vec<&str> {
-    const AND: &str = " and ";
-    let mut found = Vec::<&str>::new();
-    let mut start = 0;
-    for piece in selector.split(AND) {
-        let end = start + piece.len();
-        let open = found.last().copied().filter(|last| {
-            Comparison::split(last).is_some_and(|(_, _, _, value)| {
-                let value = trim(value).strip_prefix('"');
-                value.is_some_and(|value| !value.ends_with('"'))
-            })
-        });
-        match (open, found.last_mut()) {
-            (Some(open), Some(last)) => *last = &selector[start - AND.len() - open.len()..end],
-            _ => found.push(piece),
-        }
-        start = end + AND.len()
-    }
-    found
-}
-
-fn trim(text: &str) -> &str {
-    text.trim_matches(|c: char| {
-        matches!(c, '\t' | '\u{200b}')
-            || c.is_whitespace() && !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')
-    })
-}
 
 fn joins(letter: char) -> bool {
     let joins = matches!(letter, '\u{1160}'..='\u{11ff}') || !splits_between('x', letter);
@@ -311,12 +172,7 @@ impl<'a> Index<'a> {
 }
 
 pub fn find(rows: &[Value], selector: &str, tokens: i64) -> Result<Record, String> {
-    let clauses = clauses(selector);
-    if clauses.len() > 16 || selector.len() > 2048 {
-        return Err("Selector too long".into());
-    }
-    let filters = clauses.into_iter().map(Filter::read);
-    let filters = filters.collect::<Result<Vec<_>, _>>()?;
+    let filters = selector::parse(selector)?;
     let index = Index::new(rows);
     let mut budget = tokens.clamp(256, 64000) * 3 - 80;
     let mut matches = vec![];

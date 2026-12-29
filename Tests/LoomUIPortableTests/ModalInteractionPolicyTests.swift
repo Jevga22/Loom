@@ -1,14 +1,15 @@
+import CLoomBridge
 import XCTest
 @testable import LoomUI
 
 final class ModalInteractionPolicyTests: XCTestCase {
     func testPassiveNormalization() {
-        let result = ModalInteractionPolicy.normalizedPresentation(visualEffect: true, contentBelow: true, redirectsMouse: true, preserveFocus: true)
+        let result = loom_modal_presentation(true, true, true, true, false)
         XCTAssertFalse(result.visualEffect)
         XCTAssertFalse(result.contentBelow)
         XCTAssertFalse(result.redirectsMouse)
         XCTAssertFalse(result.releasesPointerLock)
-        let active = ModalInteractionPolicy.normalizedPresentation(visualEffect: true, contentBelow: true, redirectsMouse: true, preserveFocus: false)
+        let active = loom_modal_presentation(true, true, true, false, false)
         XCTAssertTrue(active.visualEffect)
         XCTAssertTrue(active.contentBelow)
         XCTAssertTrue(active.redirectsMouse)
@@ -16,61 +17,63 @@ final class ModalInteractionPolicyTests: XCTestCase {
     }
 
     func testInteractionRules() {
-        XCTAssertTrue(ModalInteractionPolicy.passive(preserveFocus: true))
-        XCTAssertFalse(ModalInteractionPolicy.passive(preserveFocus: false))
-        XCTAssertTrue(ModalInteractionPolicy.blocksScroll(redirectsMouse: false))
-        XCTAssertFalse(ModalInteractionPolicy.blocksScroll(redirectsMouse: true))
-        XCTAssertTrue(ModalInteractionPolicy.blocksInput(isClosing: false, preserveFocus: false))
-        XCTAssertFalse(ModalInteractionPolicy.blocksInput(isClosing: true, preserveFocus: false))
-        XCTAssertFalse(ModalInteractionPolicy.blocksInput(isClosing: false, preserveFocus: true))
+        XCTAssertTrue(ModalTraits(options: .preserveFocus).passive)
+        XCTAssertFalse(ModalTraits().passive)
+        XCTAssertTrue(loom_modal_presentation(false, false, false, false, false).blocksScroll)
+        XCTAssertFalse(loom_modal_presentation(false, false, true, false, false).blocksScroll)
+        XCTAssertTrue(loom_modal_visibility(false, false, false, false).blocksInput)
+        XCTAssertFalse(loom_modal_visibility(false, true, false, false).blocksInput)
+        XCTAssertFalse(loom_modal_visibility(false, false, true, false).blocksInput)
     }
 
     func testBranches() {
-        XCTAssertEqual(ModalInteractionPolicy.centerBranch(fullScreen: true, contentBelow: false, hasSheet: false, hasAnchor: false), .fullScreen)
-        XCTAssertEqual(ModalInteractionPolicy.centerBranch(fullScreen: false, contentBelow: false, hasSheet: true, hasAnchor: false), .anchored)
-        XCTAssertEqual(ModalInteractionPolicy.centerBranch(fullScreen: false, contentBelow: true, hasSheet: true, hasAnchor: true), .centered)
-        XCTAssertEqual(ModalInteractionPolicy.centerBranch(fullScreen: false, contentBelow: false, hasSheet: false, hasAnchor: false), .centered)
-        XCTAssertTrue(ModalInteractionPolicy.resizeBranch(hasAnchor: true))
-        XCTAssertFalse(ModalInteractionPolicy.resizeBranch(hasAnchor: false))
+        XCTAssertEqual(loom_modal_placement(true, false, false).reposition, false)
+        XCTAssertEqual(loom_modal_placement(true, false, false).fullScreen, true)
+        XCTAssertEqual(loom_modal_placement(false, false, true).reposition, true)
+        XCTAssertEqual(loom_modal_placement(false, false, true).fullScreen, false)
+        XCTAssertEqual(loom_modal_placement(false, true, true).reposition, false)
+        XCTAssertEqual(loom_modal_placement(false, true, true).fullScreen, false)
+        XCTAssertEqual(loom_modal_placement(false, false, false).reposition, false)
+        XCTAssertEqual(loom_modal_placement(false, false, false).fullScreen, false)
     }
 
     func testEventBindingEarlyExit() {
-        let bound = ModalInteractionPolicy.eventBindingPlan(inputBound: true, hasOverlayPresentation: false, hasWindow: true, passive: false, redirectsMouse: false, anchored: false)
+        let bound = loom_modal_events(true, false, true, false, false)
         XCTAssertFalse(bound.installWindowCloseObserver)
         XCTAssertFalse(bound.tryWindowEscapeHandler)
-        XCTAssertNil(bound.localMonitorMask)
+        XCTAssertFalse(bound.monitorKeys)
+        XCTAssertFalse(bound.monitorPresses)
     }
 
     func testEventBindingBranches() {
-        let passive = ModalInteractionPolicy.eventBindingPlan(inputBound: false, hasOverlayPresentation: true, hasWindow: true, passive: true, redirectsMouse: false, anchored: false)
+        let passive = loom_modal_events(false, true, true, true, false)
         XCTAssertFalse(passive.installWindowCloseObserver)
         XCTAssertFalse(passive.tryWindowEscapeHandler)
-        XCTAssertNil(passive.localMonitorMask)
-        let window = ModalInteractionPolicy.eventBindingPlan(inputBound: false, hasOverlayPresentation: false, hasWindow: true, passive: false, redirectsMouse: false, anchored: false)
+        XCTAssertFalse(passive.monitorKeys)
+        XCTAssertFalse(passive.monitorPresses)
+        let window = loom_modal_events(false, false, true, false, false)
         XCTAssertTrue(window.installWindowCloseObserver)
         XCTAssertTrue(window.tryWindowEscapeHandler)
-        XCTAssertEqual(window.localMonitorMask, .keyDown)
-        let redirect = ModalInteractionPolicy.eventBindingPlan(inputBound: false, hasOverlayPresentation: false, hasWindow: true, passive: false, redirectsMouse: true, anchored: false)
+        XCTAssertTrue(window.monitorKeys)
+        XCTAssertEqual(window.monitorPresses, false)
+        let redirect = loom_modal_events(false, false, true, false, true)
         XCTAssertTrue(redirect.installWindowCloseObserver)
         XCTAssertFalse(redirect.tryWindowEscapeHandler)
-        XCTAssertEqual(redirect.localMonitorMask, .keyDownAndLeftMouseDown)
-        let anchored = ModalInteractionPolicy.eventBindingPlan(inputBound: false, hasOverlayPresentation: false, hasWindow: true, passive: false, redirectsMouse: false, anchored: true)
-        XCTAssertFalse(anchored.tryWindowEscapeHandler)
-        XCTAssertEqual(anchored.localMonitorMask, .keyDown)
-        let noWindow = ModalInteractionPolicy.eventBindingPlan(inputBound: false, hasOverlayPresentation: false, hasWindow: false, passive: false, redirectsMouse: false, anchored: false)
+        XCTAssertTrue(redirect.monitorKeys)
+        XCTAssertEqual(redirect.monitorPresses, true)
+        let noWindow = loom_modal_events(false, false, false, false, false)
         XCTAssertFalse(noWindow.installWindowCloseObserver)
         XCTAssertFalse(noWindow.tryWindowEscapeHandler)
-        XCTAssertEqual(noWindow.localMonitorMask, .keyDown)
+        XCTAssertTrue(noWindow.monitorKeys)
+        XCTAssertEqual(noWindow.monitorPresses, false)
     }
 
-    func testFooterAndCloseRules() {
-        XCTAssertEqual(ModalInteractionPolicy.footerHeight(contentBelow: false, isClosing: false, height: -2, sameAsContent: false, isSameOrDetached: true), 0)
-        XCTAssertNil(ModalInteractionPolicy.footerHeight(contentBelow: true, isClosing: false, height: 2, sameAsContent: false, isSameOrDetached: true))
-        XCTAssertTrue(ModalInteractionPolicy.canStartClose(isClosing: false))
-        XCTAssertFalse(ModalInteractionPolicy.canStartClose(isClosing: true))
-        XCTAssertTrue(ModalInteractionPolicy.shouldTryCloseMorph(isCommon: true))
-        XCTAssertFalse(ModalInteractionPolicy.shouldTryCloseMorph(isCommon: false))
-        XCTAssertTrue(ModalInteractionPolicy.shouldDelayCloseFinish(duration: 0.2))
-        XCTAssertFalse(ModalInteractionPolicy.shouldDelayCloseFinish(duration: 0))
+    func testCloseRules() {
+        XCTAssertTrue(loom_modal_visibility(false, false, false, false).canClose)
+        XCTAssertFalse(loom_modal_visibility(false, true, false, false).canClose)
+        XCTAssertTrue(loom_modal_visibility(false, false, false, true).tryMorph)
+        XCTAssertFalse(loom_modal_visibility(false, false, false, false).tryMorph)
+        XCTAssertTrue(loom_modal_delays_close(0.2))
+        XCTAssertFalse(loom_modal_delays_close(0))
     }
 }

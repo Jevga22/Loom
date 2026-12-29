@@ -1,4 +1,7 @@
+import CLoomBridge
 import Foundation
+import LoomBridge
+import LoomCore
 
 public struct LoomEffectBudget: Equatable {
     public var bodies: Int
@@ -27,6 +30,23 @@ public struct LoomEffectBudget: Equatable {
         budget.bodies = LoomContinuousBudget.plugin.bodies
         return budget
     }()
+
+    #if DEBUG
+    package static let unoptimizedSlowdown: Double = 16
+    #else
+    package static let unoptimizedSlowdown: Double = 1
+    #endif
+
+    package var physicsLimits: LoomPhysicsBudget {
+        let game = continuous ?? .plugin
+        return LoomPhysicsBudget(bodies: bodies, joints: joints, particles: particles, containers: containers,
+                                 seconds: runSeconds, fps: framesPerSecond, milliseconds: frameMilliseconds * Self.unoptimizedSlowdown,
+                                 slowFrames: slowFramesToStop, steps: stepsPerFrame, hz: stepHz,
+                                 moving: game.movingBodies, fixed: game.staticBodies, gameFPS: game.framesPerSecond,
+                                 gameHz: game.stepHz, gameSteps: game.stepsPerFrame, cpu: game.cpuMillisecondsPerSecond * Self.unoptimizedSlowdown,
+                                 overSeconds: game.overBudgetSecondsToPause, idle: game.idleSeconds,
+                                 sprites: game.sprites, pixels: game.spritePixels, frames: game.spriteFrames, games: continuous != nil)
+    }
 
     public var runFrames: Int { Int((runSeconds * framesPerSecond).rounded(.up)) + 2 }
     public var runSteps: Int { Int((runSeconds * stepHz).rounded(.up)) }
@@ -79,5 +99,14 @@ public struct LoomUserActionGate: Equatable {
         credits -= 1
         granted += 1
         return true
+    }
+}
+
+extension LoomRustSession {
+    @discardableResult
+    package func setPhysicsBudget(_ budget: LoomEffectBudget?, focused: Bool, visible: Bool) -> Bool {
+        guard let handle else { return false }
+        let input = LoomPhysicsBudgetInput(actions: userActions, focused: focused, visible: visible)
+        return handle.use { loom_page_physics_budget($0, budget != nil, budget?.physicsLimits ?? .init(), input) }
     }
 }

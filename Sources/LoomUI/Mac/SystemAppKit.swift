@@ -104,13 +104,6 @@ public extension NSView {
 
     func snapshotPicture(in region: CGRect) -> CGImage? { snapshotBitmap(in: region)?.cgImage }
 
-    func snapshot(in region: CGRect) -> NSImage? {
-        guard let rep = snapshotBitmap(in: region) else { return nil }
-        let image = NSImage(size: region.size)
-        image.addRepresentation(rep)
-        return image
-    }
-
     var backingScaleFactor: CGFloat {
         window == nil ? System.backingScale : convertToBacking(CGSize(width: 1, height: 1)).width
     }

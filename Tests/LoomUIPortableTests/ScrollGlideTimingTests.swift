@@ -34,10 +34,6 @@ final class ScrollGlideTimingTests: XCTestCase {
         XCTAssertEqual(LoomScrollGlideTimingPlan.lookaheadReach(travel: 20, speed: 50, interval: 0.5, remainingDistance: 10, forward: false), -10)
         XCTAssertEqual(LoomScrollGlideTimingPlan.lookaheadReach(travel: 0.5, speed: 0.5, interval: 1, remainingDistance: 10, forward: true), 0)
 
-        XCTAssertFalse(LoomScrollGlideTimingPlan.needsRebase(delta: 0, maxY: 100, lastMaxY: 100))
-        XCTAssertTrue(LoomScrollGlideTimingPlan.needsRebase(delta: 0.01, maxY: 100, lastMaxY: 100))
-        XCTAssertTrue(LoomScrollGlideTimingPlan.needsRebase(delta: 0, maxY: 120, lastMaxY: 100))
-
         var bounceChecks = 0
         XCTAssertEqual(LoomScrollGlideTimingPlan.rebaseAction(oldBounceTime: nil, newBounceTime: nil, oldRest: 100, newRest: 101, moved: 1, isBouncing: { bounceChecks += 1; return true }(), projectsLazyRows: false), .none)
         XCTAssertEqual(bounceChecks, 0)

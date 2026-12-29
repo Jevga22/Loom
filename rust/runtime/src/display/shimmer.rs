@@ -28,6 +28,15 @@ enum Moment {
     Resting(f64),
 }
 
+impl super::SceneShader {
+    pub fn shimmer(duration: f64, is_static: bool, travel: f64, time: f64) -> (f64, f64) {
+        match Shimmer::phase(duration, is_static, travel, time) {
+            Moment::Moving { way, .. } => (way, 0.),
+            Moment::Resting(wait) => (0., wait),
+        }
+    }
+}
+
 fn clear(color: Rgba) -> Rgba {
     [color[0], color[1], color[2], 0.0]
 }
@@ -80,15 +89,19 @@ impl Shimmer {
     }
 
     fn moment(&self, size: [f64; 2], time: f64) -> Moment {
-        let period = if self.is_static { STILL_PERIOD.max(self.duration) } else { self.duration };
+        let travel = self.area.unwrap_or(size)[usize::from(self.vertical)] + self.band;
+        Self::phase(self.duration, self.is_static, travel, time)
+    }
+
+    fn phase(duration: f64, is_static: bool, travel: f64, time: f64) -> Moment {
+        let period = if is_static { STILL_PERIOD.max(duration) } else { duration };
         let passed = (time - 1.0) % period;
         let local = if passed < 0.0 { passed + period } else { passed };
-        if !(local < self.duration) {
+        if !(local < duration) {
             return Moment::Resting(period - local);
         }
-        let travel = self.area.unwrap_or(size)[usize::from(self.vertical)] + self.band;
         Moment::Moving {
-            way: travel * TimingCurve::new(Preset::EaseOut.control_points()).value(local / self.duration),
+            way: travel * TimingCurve::new(Preset::EaseOut.control_points()).value(local / duration),
             until_next: (period - local).max(FRAME),
         }
     }

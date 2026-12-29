@@ -190,13 +190,19 @@ fn a_headroom_that_is_not_a_number_counts_as_none() {
 
 #[test]
 fn metal_glow_tables_match_the_renderer() {
-    use loom_glass::glow::{NOISE, NOISE_SIDE, SHADOW_TEXELS};
+    use loom_glass::glow::{NOISE, NOISE_SIDE, SHADOW_TEXELS, SHADOWS};
 
     let metal = include_str!("../../../Sources/LoomUI/Shaders/LoomMetalGlass.metal");
     assert_eq!(NOISE.len(), NOISE_SIDE * NOISE_SIDE);
     assert_eq!(NOISE.len(), 1024);
     assert_eq!(&NOISE[..8], &[74, 170, 167, 178, 128, 128, 147, 117]);
     assert_eq!(SHADOW_TEXELS.len(), 21780);
+    let mut end = 0;
+    for shadow in &SHADOWS {
+        assert_eq!(shadow.offset, end);
+        end += shadow.side * shadow.side;
+    }
+    assert_eq!(end, SHADOW_TEXELS.len());
     for (name, bytes) in [("gc_noise_a", NOISE), ("gc_shadow_a", SHADOW_TEXELS)] {
         let values = bytes.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
         let declaration = format!("constant uchar {name}[{}] = {{{values}}};", bytes.len());
@@ -771,4 +777,18 @@ fn flattening_moves_the_face_toward_grey_and_dims_the_rim() {
     let (before, after) = (plain.rim.unwrap(), scene.rim.unwrap());
     assert!((after.key_amount - before.key_amount * 0.45).abs() < 1e-9);
     assert!((after.fill_amount - before.fill_amount * 0.45).abs() < 1e-9);
+}
+
+#[test]
+fn transactions_count_delivered_frames() {
+    use loom_glass::frame_grid::FrameGrid;
+
+    let all: Vec<_> = (0..20).map(|i| 1. + f64::from(i) * 0.00625).collect();
+    let start = |lost: &[usize]| {
+        let ticks: Vec<_> = all.iter().enumerate().filter_map(|(i, &t)| (!lost.contains(&i)).then_some(t)).collect();
+        FrameGrid::from_targets(&ticks).unwrap().delivered_target(all[4] + 0.0006, 2)
+    };
+    for (lost, index) in [(&[][..], 7), (&[6], 8), (&[6, 7], 9), (&[9], 7), (&[5], 7)] {
+        assert!((start(lost) - all[index]).abs() <= 1e-9);
+    }
 }

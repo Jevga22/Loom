@@ -66,8 +66,19 @@ fn link(paths: &ExternalPaths) -> Option<(&Path, Carry)> {
 
 fn address(shortcut: impl Read) -> Option<String> {
     let mut bytes = Vec::new();
-    shortcut.take(TEXT_LIMIT as u64).read_to_end(&mut bytes).ok()?;
-    String::from_utf8_lossy(&bytes).lines().find_map(|line| line.strip_prefix("URL=")).filter(|address| !address.is_empty()).map(str::to_owned)
+    shortcut
+        .take(TEXT_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > TEXT_LIMIT {
+        let end = bytes.iter().rposition(|&byte| byte == b'\n')?;
+        bytes.truncate(end);
+    }
+    let line = bytes
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"URL="))?;
+    let address = std::str::from_utf8(line).ok()?.trim();
+    (!address.is_empty() && !address.contains('\0')).then(|| address.to_owned())
 }
 
 fn enter(paths: &ExternalPaths, hooks: Hooks) {
@@ -105,11 +116,19 @@ fn enter_content(kinds: ExternalContentKinds, hook: Carry) {
 
 fn parts(item: &ClipboardItem) -> Option<(Option<&str>, Option<(&str, &[u8])>)> {
     let text = item.entries().iter().find_map(|entry| match entry {
-        ClipboardEntry::String(text) if text.text().len() <= TEXT_LIMIT => Some(text.text().as_str()),
+        ClipboardEntry::String(text)
+            if text.text().len() <= TEXT_LIMIT && text.text().bytes().any(|byte| byte != 0) =>
+        {
+            Some(text.text().as_str())
+        }
         _ => None,
     });
     let picture = item.entries().iter().find_map(|entry| match entry {
-        ClipboardEntry::Image(image) if image.bytes().len() <= PICTURE_LIMIT => Some((image.format.mime_type(), image.bytes())),
+        ClipboardEntry::Image(image)
+            if !image.bytes().is_empty() && image.bytes().len() <= PICTURE_LIMIT =>
+        {
+            Some((image.format.mime_type(), image.bytes()))
+        }
         _ => None,
     });
     (text.is_some() || picture.is_some()).then_some((text, picture))
@@ -266,6 +285,27 @@ mod tests {
     }
 
     #[test]
+    fn empty_drop_entries_do_not_hide_the_actual_content() {
+        let mut entries = vec![
+            text(0),
+            "\0".to_string().into(),
+            picture(0, ImageFormat::PNG),
+        ];
+        assert!(
+            parts(&ClipboardItem {
+                entries: entries.clone()
+            })
+            .is_none()
+        );
+        entries.extend([text(3), picture(2, ImageFormat::JPEG)]);
+        let item = ClipboardItem { entries };
+        assert_eq!(
+            parts(&item),
+            Some((Some("aaa"), Some(("image/jpeg", &[7, 7][..]))))
+        );
+    }
+
+    #[test]
     fn content_over_its_limit_is_left_out() {
         let found = |entries: Vec<ClipboardEntry>| {
             let item = ClipboardItem { entries };
@@ -389,6 +429,24 @@ mod tests {
             assert_eq!((CARRIED.take(), PATH_CALLS.load(Ordering::Relaxed)), (vec![], 1));
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_shortcut_never_delivers_a_partial_or_rewritten_address() {
+        let mut data = b"URL=https://telegram.org/".to_vec();
+        data.resize(TEXT_LIMIT, b'a');
+        assert_eq!(address(&data[..]).unwrap().len(), TEXT_LIMIT - 4);
+        data.push(b'b');
+        assert!(address(&data[..]).is_none());
+        data[30] = b'\n';
+        assert_eq!(address(&data[..]).unwrap().len(), 26);
+        for url in [
+            b"URL=https://a\0b.org/".as_slice(),
+            b"URL=https://a\xffb.org/",
+            b"URL=   \r\n",
+        ] {
+            assert_eq!(address(url), None);
+        }
     }
 
     #[test]

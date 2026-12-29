@@ -45,6 +45,7 @@ ScrollView {
     assert_eq!(row(1, "text.text in Row", 5), None);
     let phases = report.field("phases").as_list().unwrap();
     assert_eq!(phases[2].field("scrollDistance").as_double(), Some(296.));
+    assert!(phases.iter().all(|phase| phase.field("memoryDeltaBytes").as_int().is_some()));
     let summary = command(&[file.clone(), "--top".into(), "1".into()]).unwrap();
     assert!(summary.contains("\nopen: ") && summary.contains(" more\n"), "{summary}");
     let refused = command(&[file, "--top".into(), "0".into()]).unwrap_err();

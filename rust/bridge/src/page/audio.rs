@@ -132,11 +132,23 @@ fn point(snapshot: &Snapshot<'_, '_>, index: usize, offset: bool) -> Option<[f64
     } else {
         [0.; 2]
     };
-    let result = [
+    let mut at = [
         x + f.width / 2. + shift(44) + dx,
         y + f.height / 2. + shift(45) + dy,
-        f.width.max(f.height),
     ];
+    if offset && let Some(scene) = snapshot.display.drawing() {
+        let instances = session.instances();
+        let up = |&i: &u32| instances.get(i as usize)?.parent;
+        let mut above = std::iter::successors(instances[index].parent, up);
+        if let Some((camera, world)) = above.find_map(|i| {
+            let camera = scene.body_camera(instances.get(i as usize)?.identity)?;
+            Some((camera, snapshot.layout.element(i as usize)?))
+        }) {
+            let corner = snapshot.layout.element_origin(world);
+            at = [0, 1].map(|i| corner[i] + camera[i] + (at[i] - corner[i]) * camera[2]);
+        }
+    }
+    let result = [at[0], at[1], f.width.max(f.height)];
     result
         .iter()
         .all(|&n| (n as f32).is_finite())
@@ -616,6 +628,38 @@ pub(crate) fn orders(id: u64, allowed: impl Into<Option<bool>>) -> crate::LoomBr
 }
 
 #[test]
+fn a_sound_is_heard_where_the_camera_shows_its_element() {
+    for zoom in [1., 2.] {
+        let id = super::motion_tests::test_page(&format!(
+            r#"
+import p2d
+VStack {{ Physics(bounds: false, camera: .fixed(at: [600, 50], zoom: {zoom})) {{
+    Rectangle().frame(width: 10, height: 10).offset(x: 595, y: 45).body(.static).id("bell")
+    Rectangle().frame(width: 10, height: 10).offset(x: 615, y: 65).id("lamp")
+    ZStack {{ Rectangle().frame(width: 10, height: 10).offset(x: 5, y: 0).id("deep") }}.frame(width: 10, height: 10)
+}}.frame(width: 200, height: 100).id("world") }}
+"#
+        ));
+        crate::with_page_snapshot(id, |s| {
+            let at = |name| match target(&s, name) {
+                Some((_, Position::Flat(at))) => at,
+                _ => panic!("no place for {name}"),
+            };
+            let world = at("world");
+            assert_eq!(at("bell"), world);
+            assert_eq!(at("lamp"), world.map(|side| side + 20. * zoom));
+            assert_eq!(at("deep"), [world[0] - 590. * zoom, world[1] - 45. * zoom]);
+            let play = [Input::Text("bell"), Input::Text("ring")];
+            let order = Audio::default().command(&s, "audio.playOn", &play).unwrap();
+            let end = [world[0].to_le_bytes(), world[1].to_le_bytes()].concat();
+            assert_eq!(order[order.len() - 16..], end);
+        })
+        .unwrap();
+        assert!(crate::free(id));
+    }
+}
+
+#[test]
 fn a_sibling_changing_size_does_not_resend_unchanged_audio_settings() {
     use super::{Output, motion_tests};
     let id = motion_tests::test_page(
@@ -697,4 +741,26 @@ VStack {
     assert!(read(true).is_empty());
     assert!(probe().is_empty());
     assert!(crate::free(page));
+}
+
+#[test]
+fn a_sound_is_heard_where_the_camera_shows_its_body() {
+    for zoom in [1., 2.] {
+        let id = super::motion_tests::test_page(&format!(r#"
+VStack {{ Physics(bounds: false, camera: .fixed(at: [600, 50], zoom: {zoom})) {{
+    Rectangle().frame(width: 10, height: 10).offset(x: 595, y: 45).body(.static).id("bell")
+    Rectangle().frame(width: 10, height: 10).offset(x: 615, y: 65).id("lamp")
+}}.frame(width: 200, height: 100).id("room") }}
+"#));
+        crate::with_page_snapshot(id, |s| {
+            let (_, Position::Flat(origin)) = target(&s, "room").unwrap() else { panic!() };
+            for (source, offset) in [("bell", 0.), ("lamp", 20. * zoom)] {
+                let (_, Position::Flat(point)) = target(&s, source).unwrap() else { panic!() };
+                for i in 0..2 {
+                    assert!((point[i] - origin[i] - offset).abs() <= 0.6, "{source} {zoom} {point:?} {origin:?}");
+                }
+            }
+        }).unwrap();
+        assert!(crate::free(id));
+    }
 }

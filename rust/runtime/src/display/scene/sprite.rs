@@ -6,6 +6,57 @@ use loom_game::{self as game, SpriteAnimator, SpriteClip, SpriteSheet};
 use loom_scene_2d::Pixels;
 use std::sync::Arc;
 
+#[derive(Clone)]
+struct Play {
+    name: String,
+    clip: String,
+    restart: bool,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Plays {
+    pending: Option<Arc<std::sync::Mutex<Vec<Play>>>>,
+    current: Vec<Play>,
+}
+
+impl Plays {
+    pub(super) fn begin(&mut self) {
+        self.current.clear();
+        if let Some(pending) = self.pending.as_ref()
+            && let Ok(mut pending) = pending.lock()
+        {
+            std::mem::swap(&mut self.current, &mut pending);
+        }
+    }
+
+    pub(super) fn play(&self, args: &[Value], values: crate::values::Values<'_>) -> bool {
+        let [Value::String(id), Value::String(clip), extra @ ..] = args else {
+            return false;
+        };
+        let (Ok(name), Ok(clip)) = (values.string(*id), values.string(*clip)) else {
+            return false;
+        };
+        let Some(pending) = &self.pending else {
+            return false;
+        };
+        let Ok(mut pending) = pending.lock() else {
+            return false;
+        };
+        if pending.len() >= 256 || name.len() > 4096 || clip.len() > 4096 {
+            return false;
+        }
+        let restart = extra
+            .first()
+            .is_some_and(|&r| values.truth(r).unwrap_or(false));
+        pending.push(Play {
+            name: name.to_owned(),
+            clip: clip.to_owned(),
+            restart,
+        });
+        true
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Atlas {
     Embedded(Arc<Pixels>),
@@ -157,8 +208,14 @@ impl Sprite {
         now: Option<f64>,
         pen: &mut Pen<'_>,
     ) {
-        let motion = pen.into.simulations.lock().ok().and_then(|s| s.sprite_motion(id));
-        let now = motion.map(|(time, _, _)| time).or(now);
+        if let Some(caps) = &mut pen.into.game_pictures.limit {
+            let Atlas::Embedded(image) = &self.atlas else { return };
+            if !caps.admit(&self.sheet, image) { return; }
+        }
+        let (motion, clock) = pen.into.simulations.lock().ok().map_or((None, None), |s| {
+            (s.sprite_motion(id), s.sprite_clock(id))
+        });
+        let now = clock.map(|(time, _)| time).or_else(|| motion.map(|(time, _, _)| time)).or(now);
         let flip = self
             .flip
             .unwrap_or_else(|| motion.is_some_and(|(_, _, left)| left));
@@ -173,7 +230,26 @@ impl Sprite {
             track.clip = self.clip;
             track.time = None;
         }
+        let plays = &mut pen.into.game.clips;
+        if !self.name.is_empty() {
+            plays.pending.get_or_insert_with(Default::default);
+            for play in &plays.current {
+                if self.name == play.name
+                    && let Some(clip) = self.sheet.clip_index(&play.clip)
+                {
+                    let clip = clip as i64;
+                    if play.restart || track.animator.clip() != clip {
+                        track.animator.play(clip, play.restart);
+                        track.time = None;
+                    }
+                }
+            }
+        }
+        if track.time.is_some() && track.animator.speed == 0. && self.speed > 0. {
+            track.time = now;
+        }
         track.animator.speed = self.speed;
+        let prior_notes = pen.into.sprite_notes.len();
         let notes = std::cell::RefCell::new(&mut pen.into.sprite_notes);
         let notify = |index: i64, event: Option<&str>| {
             let Some(clip) = self.sheet.clips.get(index as usize) else {
@@ -200,10 +276,11 @@ impl Sprite {
         {
             if self.automatic
                 && let Some((_, mode, _)) = motion
+                && (!mode.is_empty() || self.sheet.clip_index("walk") == Some(track.animator.clip() as usize))
                 && loom_scene_2d::follow_body_clip(
                     &mut track.animator,
                     &self.sheet,
-                    self.sheet.clip_index(mode),
+                    self.sheet.clip_index(if mode.is_empty() { "idle" } else { mode }),
                 )
             {
                 track
@@ -218,15 +295,12 @@ impl Sprite {
             );
         }
         track.time = now;
-        if now.is_some()
-            && self.speed > 0.
-            && !track.animator.finished()
-            && self
-                .sheet
-                .clips
-                .get(track.animator.clip() as usize)
-                .is_some_and(SpriteClip::is_animated)
-        {
+        let playing = !track.animator.finished()
+            && self.sheet.clips.get(track.animator.clip() as usize).is_some_and(SpriteClip::is_animated);
+        if clock.is_none_or(|(_, moving)| moving) && now.is_some() && self.speed > 0. && (playing || pen.into.sprite_notes.len() > prior_notes) {
+            if clock.is_some() && let Ok(mut sims) = pen.into.simulations.lock() {
+                sims.animate_sprite(id);
+            }
             pen.into.wake = Some(pen.into.wake.map_or(FRAME, |w| w.min(FRAME)));
         }
         let source = self.sheet.source_rect(track.animator.frame(&self.sheet));
@@ -277,6 +351,47 @@ pub(crate) struct Note {
 mod tests {
     use super::*;
     use crate::{display::Scene, identity::InstanceId};
+
+    #[test]
+    fn clips_read_both_legacy_frames_and_explicit_holds() {
+        use crate::binary::Constants;
+        use crate::session::Input::{Bool, Double, Int, List, Text};
+        use crate::values::{Arena, Values};
+        let frames = [Int(0), Int(1)];
+        let holds = [Double(0.5), Double(0.125)];
+        for explicit in [false, true] {
+            let mut values = vec![
+                Text("run"),
+                List(&frames),
+                Double(10.),
+                Bool(true),
+                Text(""),
+                List(&[]),
+            ];
+            if explicit {
+                values.push(List(&holds));
+            }
+            let constants = Constants::default();
+            let mut arena = Arena::default();
+            let item = List(&values).value(&constants, &mut arena).unwrap();
+            let fields = Fields {
+                record: Value::Null,
+                values: Values {
+                    constants: &constants,
+                    arena: &arena,
+                },
+            };
+            let c = clip(&fields, item).unwrap();
+            let expected = if explicit { &[0.5, 0.125][..] } else { &[] };
+            assert_eq!(&*c.holds, expected);
+            assert_eq!(c.name, "run");
+            assert_eq!(c.fps, 10.);
+            assert_eq!(c.frames, [0, 1]);
+            assert!(c.repeats);
+            assert!(c.next.is_none());
+            assert!(c.events.is_empty());
+        }
+    }
 
     fn sprite() -> Sprite {
         let mut clip = SpriteClip::new("slide", &[0, 1], 10.);

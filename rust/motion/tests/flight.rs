@@ -42,7 +42,7 @@ fn channel(spring: Spring) -> Channel {
 }
 #[test]
 fn testUnderdampedChannelCarriesInitialVelocityAndSettlesAfterOvershoot() {
-    let c = channel(springs(true)[0]);
+    let c = channel(Spring::new(20.5, 0.82));
     assert_eq!(c.value(0.), 10.);
     assert_eq!(c.velocity(0.), -30.);
     close(c.value(0.1), 36.84034349331269, 1e-10);
@@ -67,6 +67,9 @@ fn testPlaybackCapsSlowMotionAndSnapsLastSampleToTarget() {
     assert_eq!(m.duration, 1.5);
     assert_eq!(m.playback(2.), (3., 361));
     assert_eq!(m.playback(0.).1, 2);
+    let mut run = ModalMorphRun::new(true, false);
+    assert_eq!(run.play_segment(m, 2.), (3., 361));
+    assert_eq!(run.play_segment(m, 0.).1, 2);
     assert_eq!(elapsed(4., 3., 2.), 0.5);
     assert_eq!(elapsed(2., 3., 1.), 0.);
     assert_eq!(elapsed(4., 3., 0.), 10000.);
@@ -78,6 +81,9 @@ fn testPlaybackCapsSlowMotionAndSnapsLastSampleToTarget() {
 fn testClosingFromPresentedFrameKeepsControlAsSizeOrigin() {
     let r = Rect::new(50., 80., 70., 115.);
     let m = ModalMotion::new(A, B, false, Some(r), springs(true));
+    assert_eq!(m.sample(0.), (r, 0.5));
+    assert_eq!(m.sample(1.), (A, 0.));
+    let m = ModalMotion::transition(A, B, false, Some(r));
     assert_eq!(m.sample(0.), (r, 0.5));
     assert_eq!(m.sample(1.), (A, 0.))
 }
@@ -92,7 +98,11 @@ fn testSizeFractionIncludesOnePointChangesAndClampsProgress() {
 }
 #[test]
 fn testRetargetPreservesAllFourVelocitiesAndSizeProgressUntilSettled() {
-    let m = ModalMotion::new(A, B, true, None, springs(true));
+    let preset = [Spring::new(20.5, 0.82), Spring::new(22., 0.74), Spring::new(19., 0.76)];
+    let m = ModalMotion::new(A, B, true, None, preset);
+    let active = ModalMotion::transition(A, B, true, None);
+    assert_eq!(active.duration, m.duration);
+    assert_eq!(active.sample(0.125), m.sample(0.125));
     let target = Rect::new(-20., 90., 300., 180.);
     assert!(!m.can_retarget(B));
     assert!(!m.can_retarget(Rect::new(0., 0., 0.9, 1.)));
@@ -104,6 +114,8 @@ fn testRetargetPreservesAllFourVelocitiesAndSizeProgressUntilSettled() {
     close(r.height(), 70.94645637620977, 1e-9);
     let next = m.retargeted(target, t, springs(true));
     for (a, b) in m.channels().iter().zip(next.channels()) {
+        close(b.from, a.value(t), 1e-10);
+        close(b.initial_velocity, a.velocity(t), 1e-10);
         close(b.value(0.), a.value(t), 1e-10);
         close(b.velocity(0.), a.velocity(t), 1e-10)
     }
@@ -259,7 +271,9 @@ fn testCoverageIsTheVisiblePartOfTheLandingPlace() {
     for (x, y, z) in [(0., 0., 1.), (80., 0., 0.5), (80., 90., 0.25), (400., 0., 0.)] {
         assert_eq!(l(0.).coverage(p(x, y)), z)
     }
+    assert_eq!(l(0.).area, 800.);
     assert_eq!(l(-20.).area, 400.);
+    assert_eq!(l(500.).area, 0.);
     assert_eq!(l(-20.).coverage(Point::default()), 1.);
     assert_eq!(l(500.).coverage(p(900., 0.)), 1.)
 }
@@ -311,6 +325,7 @@ fn testAnOpeningMorphFinishesOnceAndShowsTheModal() {
     assert_eq!(r.stopped(g), Stop::Finishes);
     assert_eq!(r.finish(), finish(true, true));
     assert!(!r.is_opening());
+    assert_eq!(r.stopped(g), Stop::Finishes);
     assert_eq!(r.finish(), None);
     assert_eq!(r.cancel(), None)
 }

@@ -30,6 +30,7 @@ pub(crate) const IMAGE_SIZE: u8 = 107;
 pub(crate) const REFUSAL: u32 = 4;
 pub(crate) const MEDIA: u32 = 5;
 pub(crate) const CONTROL: u32 = 6;
+pub(crate) const HOSTED_CONTROL: u32 = 27;
 pub(crate) const SLOT_CHUNK: u32 = 7;
 pub(crate) const TEXT_BATCH: u32 = 8;
 pub(crate) const SLOT_SNAPSHOT: u32 = 9;
@@ -51,6 +52,7 @@ pub(super) const LINE_CARETS: u32 = 14;
 const SHOWN_LETTERS: u32 = 1 << 31;
 pub(super) const CONTROL_RESOURCE: u32 = 1 << 30;
 const COPY_SHIFT: u32 = 24;
+const EFFECT: u32 = SHOWN_LETTERS | CONTROL_RESOURCE;
 const TEXT_KEY: u16 = 0;
 const INK_KEY: u16 = 18;
 const DIRECTION_KEY: u16 = 257;
@@ -665,6 +667,30 @@ pub(crate) fn lettered(instance: u32, copy: u8) -> Option<u32> {
     (instance < 1 << COPY_SHIFT && copy < 64).then_some(SHOWN_LETTERS | u32::from(copy) << COPY_SHIFT | instance)
 }
 
+pub(crate) fn effect_instance(number: u64) -> u32 {
+    EFFECT | number as u32
+}
+
+pub(super) fn effect_number(page: &Snapshot<'_, '_>, instance: u32) -> Option<u64> {
+    let effect = page.effects.iter().find(|effect| effect_instance(effect.number) == instance)?;
+    Some(effect.number)
+}
+
+fn effect_into(page: &Snapshot<'_, '_>, instance: u32, bytes: &mut Vec<u8>) -> Option<()> {
+    let effect = page.effects.iter().find(|effect| effect_instance(effect.number) == instance)?;
+    bytes.clear();
+    let mut w = Writer(std::mem::take(bytes));
+    let written = (|| {
+        w.byte(Kind::Media as u8)?;
+        w.count(1)?;
+        w.put(&29u16.to_le_bytes())?;
+        w.byte(5)?;
+        w.string(&effect.name)
+    })();
+    *bytes = w.0;
+    written
+}
+
 pub(crate) fn shown_element(page: &Snapshot<'_, '_>, instance: u32, labels: &[Vec<u8>]) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(512);
     shown_element_into(page, instance, labels, &mut bytes)?;
@@ -677,6 +703,9 @@ pub(crate) fn shown_element_into(
     labels: &[Vec<u8>],
     bytes: &mut Vec<u8>,
 ) -> Option<()> {
+    if instance & EFFECT == EFFECT {
+        return effect_into(page, instance, bytes);
+    }
     if instance & (SHOWN_LETTERS | CONTROL_RESOURCE) == CONTROL_RESOURCE {
         bytes.clone_from(labels.get((instance ^ CONTROL_RESOURCE) as usize)?);
         return Some(());
@@ -803,6 +832,11 @@ fn append_rows(
                         w.put(&p.key.to_le_bytes())?;
                         w.value(page.values(), p.value, 0)?;
                     }
+                }
+                if page.is_protected(item.identity) {
+                    count = count.checked_add(1)?;
+                    w.put(&164u16.to_le_bytes())?;
+                    w.value(page.values(), Value::Bool(true), 0)?;
                 }
                 for (key, text) in shown.into_iter().flatten() {
                     count = count.checked_add(1)?;
@@ -992,7 +1026,7 @@ pub(crate) mod tests {
             return;
         }
         let image_size = host == 15 && kind == BUILTIN && question.first() == Some(&IMAGE_SIZE);
-        if !image_size && (!matches!(kind, TEXT | PICTURE | CONTROL) || host == 2) {
+        if !image_size && (!matches!(kind, TEXT | PICTURE | CONTROL | HOSTED_CONTROL) || host == 2) {
             return;
         }
         w.byte(6).unwrap();
@@ -1149,6 +1183,76 @@ pub(crate) mod tests {
         assert_eq!(REFUSED.load(Ordering::Relaxed), 1);
         assert!(!answer(u64::MAX, Some(b"")));
         assert!(ANSWERS.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scrolling_a_hosted_page_and_checking_its_pointer_makes_no_host_calls() {
+        use crate::page::{PageHandle, motion_tests, open_hosted, pointer::takes_pointer, with_painted_page};
+        use loom_runtime::controls::{Point, actions::Tap, batch::{Input, TimedInput}, wheel::Phase};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn count(host: u64, kind: u32, request: u64, length: usize) {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            native(host, kind, request, length);
+        }
+        let source = r#"ScrollView {
+            List(spacing: 0) { for i in range(10000) key i {
+                Rect().fillWidth().frame(height: 50).fill(.blue).cursor("pointer").tooltip(str(i)).onTap { emit("row", i) }
+            } }
+        }.fillWidth().fillHeight().id("feed")"#;
+        let doc = motion_tests::test_document(source);
+        let opened = open_hosted(Some(&doc), 2, Some(&opening()), Asker::new(1, count));
+        assert_eq!(opened.state, crate::DONE);
+        let id = opened.id;
+        let handle = crate::find::<PageHandle>(id).unwrap();
+        let stage = motion_tests::test_document(r#"
+            ZStack(alignment: .topLeading) {
+                Media("chat").frame(width: 320, height: 480).id("slot")
+                Rect().frame(width: 320, height: 20).onTap { emit("header") }
+            }.fillWidth().fillHeight()
+        "#);
+        let parent = open_hosted(Some(&stage), 2, Some(&opening()), Asker::new(1, count));
+        assert_eq!(parent.state, crate::DONE);
+        let root = crate::find::<PageHandle>(parent.id).unwrap();
+        let point = Point { x: 40., y: 25. };
+        let slot = {
+            let mut guard = root.lock().unwrap();
+            let page = &mut guard.as_mut().unwrap().page;
+            let index = page.named_instance("slot").unwrap();
+            page.session().instances()[index as usize].identity
+        };
+        assert!(with_painted_page(parent.id, |s| s.display.drawing().is_some()).unwrap());
+        for i in 1..=24 {
+            CALLS.store(0, Ordering::Relaxed);
+            {
+                let mut guard = root.lock().unwrap();
+                let page = &mut guard.as_mut().unwrap().page;
+                let hover = crate::page::pointer::targets(page, point, None, &[]).unwrap();
+                let [child] = hover.children.as_slice() else { panic!() };
+                assert_eq!(child.id, slot);
+                assert!(child.wheel && !child.busy);
+                let header = crate::page::pointer::targets(page, Point { y: 10., ..point }, None, &[]).unwrap();
+                assert!(header.children.is_empty());
+            }
+            {
+                let mut guard = handle.lock().unwrap();
+                let live = guard.as_mut().unwrap();
+                let time = f64::from(i) / 60.;
+                live.surface.now = time;
+                let event = Input::Wheel {
+                    point, dx: 0., dy: -50., phase: Phase::None, momentum: Phase::None, precise: true, modifiers: 0, inverted: false,
+                };
+                live.page.step_inputs(&[], &[TimedInput { time, event }], live.surface, &mut live.metrics, |_, _, _| Tap::default()).unwrap();
+                assert_eq!(live.page.pointer_look(point).unwrap().1, i.to_string());
+                assert!(live.page.cursor_kind_at(point, true).unwrap().is_some());
+            }
+            assert_eq!(takes_pointer(id, point.x, point.y, 0), Some(true));
+            assert_eq!(takes_pointer(id, point.x, point.y, 2), Some(false));
+            assert!(with_painted_page(id, |s| s.display.drawing().is_some()).unwrap());
+            assert!(with_painted_page(parent.id, |s| s.display.drawing().is_some()).unwrap());
+            assert_eq!(CALLS.load(Ordering::Relaxed), 0, "frame {i}");
+        }
+        assert!(crate::free(parent.id));
+        assert!(crate::free(id));
     }
 
     #[test]

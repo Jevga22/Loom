@@ -922,3 +922,90 @@ fn text_content_transitions_warn_on_buttons_and_containers() {
     }
     assert!(lint("VStack { Text(\"a\") }.contentTransition(\"fade\")").is_empty());
 }
+
+fn regex_warnings(source: &str) -> Vec<CompileError> {
+    let libraries = Libraries::standard();
+    compile(
+        &format!("state text = \"a\"\nstate wide = true\n{source}"),
+        &Options {
+            trust: loom_compiler::Trust::App,
+            prelude: None,
+            libraries: &libraries,
+            resolver: None,
+            source_id: None,
+            lints: true,
+            pixels: false,
+        },
+    )
+    .unwrap()
+    .warnings
+}
+
+#[test]
+fn invalid_regex_patterns_warn_with_reason_and_position() {
+    let cases = [
+        (r"(?:ab)+", "groups without a capture (?:…) are not supported, write (…) (character 1)"),
+        (r"a+?", "a lazy repetition is not supported (character 3)"),
+        (r"a++", "a possessive repetition is not supported (character 3)"),
+        (r"[\\s\\S]", r"\\S is not supported in a class, for any character write (.|\\n|\\r) (character 4)"),
+        (r"a\\/b", "/ needs no backslash (character 2)"),
+        (r"(?i)abc", "flags such as (?i) are not supported (character 1)"),
+        (r"(a)\\1", r"references such as \\1 are not supported (character 4)"),
+        (r"a(?=b)", "looking ahead is not supported (character 2)"),
+        (r"\\p{Lu}", r"only \\p{L}, \\p{M} and \\p{N} are supported (character 1)"),
+        (r"[z-a]", "a range in a class goes from a lower to a higher character (character 4)"),
+        (r"a{,3}", r"a count is written {2}, {2,} or {2,5}, and a { as text \\{ (character 2)"),
+        (r"(a", "a ( has no ) (character 1)"),
+        (r"\\A[0-9]+", r"\\A is not supported, write ^ (character 1)"),
+        (r"a{100}{2}", "two repetitions in a row are not supported (character 7)"),
+        (r"(a{90}){2}", "its counts make it longer than 128 bytes"),
+    ];
+    for (pattern, reason) in cases {
+        for name in ["regexMatches", "regexExtract", "regexFindAll"] {
+            let found = regex_warnings(&format!("Text(str({name}(text, \"{pattern}\")))"));
+            assert_eq!(
+                found.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                vec![format!("3:10: {name} can't read this pattern and always returns nil: {reason}")],
+                "{pattern}"
+            );
+            assert!(found.iter().all(|w| !w.strict), "{pattern}");
+        }
+    }
+}
+
+#[test]
+fn regex_warnings_visit_both_branches() {
+    let branched = regex_warnings(
+        "func check(part) = regexMatches(part, wide ? \"(?:a)\" : \"a+\")\n\
+         VStack {\n\
+             Text(check(text) == true ? \"yes\" : \"no\").onTap { text = regexExtract(text, \"[\\\\S]\") ?? \"\" }\n\
+             Text(str(regexFindAll(text, wide ? \"a+?\" : \"b*?\")))\n\
+         }",
+    );
+    let mut lines: Vec<_> = branched.iter().map(|w| w.line).collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [3, 5, 6]);
+    let unique: std::collections::BTreeSet<_> = branched.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(unique.len(), 3);
+}
+
+#[test]
+fn valid_and_dynamic_patterns_do_not_warn() {
+    for pattern in [
+        r#""^[0-9]+([.,][0-9]*)?$""#,
+        r#""(@[a-zA-Z0-9_]+|#[\\p{L}\\p{M}\\p{N}_]+)""#,
+        r#""[\\p{L}\\p{M}\\p{N}_]((.|\\n|\\r)*[\\p{L}\\p{M}\\p{N}_])?""#,
+        r#""^([A-Za-z][A-Za-z0-9+.-]*:|//)""#,
+        r#""\\{\\{[a-zA-Z0-9_]+\\}\\}""#,
+        r#""[a-d&&b-c]""#,
+        r#""\\bcat\\b""#,
+        r#""a{2,5}b{2,}""#,
+        r#""\\D\\S\\W\\P{L}[^\\-\\]]""#,
+        r#""""#,
+        "text",
+        r#""a" + text"#,
+    ] {
+        let found = regex_warnings(&format!("Text(str(regexFindAll(text, {pattern})))"));
+        assert!(found.is_empty(), "{pattern}: {found:?}");
+    }
+}

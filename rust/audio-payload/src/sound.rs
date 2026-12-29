@@ -1,4 +1,4 @@
-use crate::{Error, Payload};
+use crate::{Error, Limits, Payload};
 use std::ops::Range;
 
 pub(crate) trait Reader: Send + Sync {
@@ -78,6 +78,12 @@ impl Sound {
         Ok(sound.frames as usize)
     }
 
+    pub(crate) fn checked_payload(self, input: &[u8], limits: Limits) -> Result<Payload, Error> {
+        let payload = self.payload(input)?;
+        payload.validate_layout(limits)?;
+        Ok(payload)
+    }
+
     pub(crate) fn payload(self, input: &[u8]) -> Result<Payload, Error> {
         let reader = match self.source {
             Source::Read(sound) => return Ok(sound),
@@ -120,4 +126,60 @@ pub(crate) fn slices<'a>(input: &'a [u8], places: &[Range<usize>]) -> Option<Vec
         .iter()
         .map(|place| input.get(place.clone()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Limits, Payload, Sound};
+
+    #[test]
+    fn decoded_audio_checks_the_actual_layout_before_the_budget() {
+        let limits = Limits {
+            max_seconds: 2.0 / 8000.0,
+            max_payload_bytes: 32,
+            ..Limits::STANDARD
+        };
+        let decode = |rate, channels, frames, count, limits| {
+            Sound::ready(Payload {
+                rate,
+                channels,
+                frames,
+                samples: vec![0.25; count],
+            })
+            .checked_payload(&[], limits)
+        };
+        let exact = decode(8000, 2, 2, 4, limits).expect("exact frame and byte limits");
+        assert_eq!(exact.samples, [0.25; 4]);
+        for (rate, channels, frames, count) in [
+            (7999, 2, 2, 4),
+            (48001, 2, 2, 4),
+            (8000, 0, 2, 0),
+            (8000, 3, 2, 6),
+            (8000, 2, 0, 0),
+            (8000, 2, 2, 3),
+            (8000, 2, 2, 6),
+            (8000, 2, i64::MAX, 1),
+        ] {
+            assert_eq!(
+                decode(rate, channels, frames, count, limits),
+                Err(Error::BadFormat)
+            );
+        }
+        for limits in [
+            Limits {
+                max_payload_bytes: 31,
+                ..limits
+            },
+            Limits {
+                max_payload_bytes: 15,
+                ..limits
+            },
+            Limits {
+                max_seconds: 1.0 / 8000.0,
+                ..limits
+            },
+        ] {
+            assert_eq!(decode(8000, 2, 2, 4, limits), Err(Error::LimitExceeded));
+        }
+    }
 }

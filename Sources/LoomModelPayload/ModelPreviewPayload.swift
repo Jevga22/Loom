@@ -1,4 +1,6 @@
+import CLoomBridge
 import Foundation
+import LoomBridge
 import LoomWireBytes
 import LoomSIMD
 
@@ -781,277 +783,236 @@ public struct ModelPreviewPayload: Equatable {
     }
 
     public static func decode(_ data: Data, limits: ModelPreviewLimits) throws -> ModelPreviewPayload {
-        try decode(data, limits: limits, blocks: nil)
+        let numbers = limits.words
+        var step = loom_model_walk(0, [], 0, UInt64(data.startIndex), data.count, numbers, numbers.count)
+        while step.end > step.start {
+            let window = [UInt8](data[Int(step.start) ..< Int(step.end)])
+            step = loom_model_walk(step.answer.id, window, window.count, UInt64(data.startIndex), data.count, numbers, numbers.count)
+        }
+        guard step.answer.state == LOOM_BRIDGE_DONE, let kept = try? LoomBridgeObject(step.answer) else {
+            throw ModelPreviewPayloadError.malformed
+        }
+        return try ModelPreviewPayload(table: step.answer.length, from: kept, lending: data)
     }
 
-    package static func decode(_ data: Data, limits: ModelPreviewLimits, blocks: ModelPreviewBlocks?) throws -> ModelPreviewPayload {
-        guard data.count <= limits.maxPayloadBytes else {
-            throw ModelPreviewPayloadError.limitExceeded
-        }
-        var reader = ModelPreviewReader(data: data, blocks: blocks)
-        guard try reader.u32() == magic else {
-            throw ModelPreviewPayloadError.malformed
-        }
-        let version = try reader.u32()
-        guard (ModelPreviewPayload.version...ModelPreviewPayload.versionSurfaces).contains(version) else {
-            throw ModelPreviewPayloadError.malformed
-        }
-        let isV2 = version >= ModelPreviewPayload.versionSkinned, isV3 = version == ModelPreviewPayload.versionSurfaces
-        let materialFlags = doubleSidedFlag | (isV2 ? namedFlag : 0) | (isV3 ? extendedFlag | normalMapFlag | finishMapFlag : 0)
-        let materialCount = Int(try reader.u32())
-        let textureCount = Int(try reader.u32())
-        let meshCount = Int(try reader.u32())
-        let jointCount: Int
-        let clipCount: Int
-        if isV2 {
-            jointCount = Int(try reader.u32())
-            clipCount = Int(try reader.u32())
-            let reserved = try reader.u32()
-            guard reserved == 0 else {
-                throw ModelPreviewPayloadError.malformed
+    package init(table count: Int, from kept: LoomBridgeObject, lending source: Data? = nil) throws {
+        var table = try ModelPreviewTable(kept, count: count, lending: source)
+        let materialCount = try table.count()
+        let textureCount = try table.count()
+        let meshCount = try table.count()
+        let jointCount = try table.count()
+        let clipCount = try table.count()
+        let morphClipCount = try table.count()
+        materials = try table.list(materialCount) { try $0.material() }
+        textures = try table.list(textureCount) { Texture(width: try $0.count(), height: try $0.count(), pixels: Data(try $0.bytes())) }
+        meshes = try table.list(meshCount) { try $0.mesh() }
+        let joints = try table.list(jointCount) { try $0.joint() }
+        skeleton = joints.isEmpty ? nil : Skeleton(joints: joints)
+        animations = try table.list(clipCount) { try $0.clip() }
+        morphClips = try table.list(morphClipCount) { table in
+            let name = try table.name()
+            let duration = try table.float()
+            let tracks = try table.list(try table.count()) {
+                MorphTrack(meshIndex: try $0.word(), times: try $0.floats(), weights: try $0.floats())
             }
+            return MorphClip(name: name, duration: duration, tracks: tracks)
+        }
+        guard table.isFinished else {
+            throw ModelPreviewPayloadError.malformed
+        }
+    }
+}
+
+struct ModelPreviewTable {
+    private let kept: LoomBridgeObject
+    private let source: Data?
+    private let words: [UInt32]
+    private var offset = 0
+    private var block = 1
+
+    init(_ kept: LoomBridgeObject, count: Int, lending source: Data?) throws {
+        var words = [UInt32](repeating: 0, count: count)
+        guard count > 0, kept.use({ loom_gltf_indices($0, 0, &words, count) }) else {
+            throw ModelPreviewPayloadError.malformed
+        }
+        guard count > 1 else {
+            throw words[0] == 2 ? ModelPreviewPayloadError.limitExceeded : (words[0] == 3 ? .empty : .malformed)
+        }
+        self.kept = kept
+        self.source = source
+        self.words = words
+    }
+
+    var isFinished: Bool {
+        offset == words.count
+    }
+
+    mutating func word() throws -> UInt32 {
+        guard offset < words.count else {
+            throw ModelPreviewPayloadError.malformed
+        }
+        offset += 1
+        return words[offset - 1]
+    }
+
+    mutating func count() throws -> Int {
+        Int(try word())
+    }
+
+    mutating func index() throws -> Int32 {
+        Int32(bitPattern: try word())
+    }
+
+    mutating func float() throws -> Float {
+        Float(bitPattern: try word())
+    }
+
+    mutating func name() throws -> String {
+        let letters = try list(try count()) { UInt8(truncatingIfNeeded: try $0.word()) }
+        return String(decoding: letters, as: UTF8.self)
+    }
+
+    mutating func list<T>(_ count: Int, _ item: (inout ModelPreviewTable) throws -> T) throws -> [T] {
+        guard count <= words.count - offset else {
+            throw ModelPreviewPayloadError.malformed
+        }
+        var items: [T] = []
+        items.reserveCapacity(count)
+        for _ in 0 ..< count {
+            items.append(try item(&self))
+        }
+        return items
+    }
+
+    private mutating func values<Value>(
+        _ zero: Value,
+        lent: (Data, Range<Int>) -> [Value],
+        handed: (UInt64, Int, inout [Value]) -> Bool
+    ) throws -> [Value] {
+        let count = try count()
+        guard count > 0 else {
+            return []
+        }
+        var values: [Value]
+        if let source {
+            let start = UInt64(try word()) | UInt64(try word()) << 32
+            let end = UInt64(try word()) | UInt64(try word()) << 32
+            values = lent(source, Int(start) ..< Int(end))
         } else {
-            jointCount = 0
-            clipCount = 0
+            values = [Value](repeating: zero, count: count)
         }
-        guard materialCount <= limits.maxMaterials,
-              textureCount <= limits.maxTextures,
-              meshCount <= limits.maxMeshes,
-              jointCount <= limits.maxJoints,
-              jointCount <= Int(UInt16.max),
-              clipCount <= limits.maxAnimationClips else {
-            throw ModelPreviewPayloadError.limitExceeded
-        }
-        guard reader.canFit(sections: [
-            (materialCount, 36), (textureCount, 12), (meshCount, 16), (jointCount, 112), (clipCount, 16)
-        ]) else {
+        let index = block
+        let isLent = source != nil
+        guard values.count == count, kept.use({ isLent ? loom_model_holds($0, index, values, values.count * MemoryLayout<Value>.stride, count) : handed($0, index, &values) }) else {
             throw ModelPreviewPayloadError.malformed
         }
-        guard meshCount > 0 else { throw ModelPreviewPayloadError.empty }
-        guard clipCount == 0 || jointCount > 0 else {
+        block += 1
+        return values
+    }
+
+    mutating func floats() throws -> [Float] {
+        try values(0, lent: LoomWireBytes.floats) { loom_gltf_floats($0, $1, &$2, $2.count) }
+    }
+
+    mutating func indices() throws -> [UInt32] {
+        try values(0, lent: LoomWireBytes.words32) { loom_gltf_indices($0, $1, &$2, $2.count) }
+    }
+
+    mutating func joints() throws -> [UInt16] {
+        try values(0, lent: LoomWireBytes.words16) { loom_gltf_joints($0, $1, &$2, $2.count) }
+    }
+
+    mutating func bytes() throws -> [UInt8] {
+        try values(0, lent: { [UInt8]($0[$1]) }) { loom_gltf_colors($0, $1, &$2, $2.count) }
+    }
+
+    mutating func material() throws -> ModelPreviewPayload.Material {
+        let color = SIMD4(try float(), try float(), try float(), try float())
+        let metalness = try float()
+        let roughness = try float()
+        let texture = try index()
+        guard let lighting = ModelPreviewPayload.Lighting(rawValue: try word()) else {
             throw ModelPreviewPayloadError.malformed
         }
-
-        var materials: [Material] = []
-        materials.reserveCapacity(materialCount)
-        for _ in 0 ..< materialCount {
-            let values = try reader.floats(count: 6)
-            let texture = Int32(bitPattern: try reader.u32())
-            guard texture >= -1, Int(texture) < textureCount,
-                  let lighting = Lighting(rawValue: try reader.u32()) else {
-                throw ModelPreviewPayloadError.malformed
-            }
-            let flags = try reader.u32()
-            guard flags & ~materialFlags == 0 else {
-                throw ModelPreviewPayloadError.malformed
-            }
-            let name = flags & namedFlag != 0 ? try reader.string(maxBytes: limits.maxNameBytes) : ""
-            var material = Material(color: SIMD4(values[0], values[1], values[2], values[3]), metalness: values[4], roughness: values[5], texture: texture, lighting: lighting, isDoubleSided: flags & doubleSidedFlag != 0, name: name)
-            if flags & extendedFlag != 0 { try reader.surface(&material) }
-            if flags & normalMapFlag != 0 {
-                material.normalTexture = Int32(bitPattern: try reader.u32())
-                material.normalScale = try reader.floats(count: 1)[0]
-                guard material.normalTexture >= 0, material.normalScale.isFinite else { throw ModelPreviewPayloadError.malformed }
-            }
-            if flags & finishMapFlag != 0 {
-                material.finishTexture = Int32(bitPattern: try reader.u32())
-                guard material.finishTexture >= 0 else { throw ModelPreviewPayloadError.malformed }
-            }
-            guard Int(material.normalTexture) < textureCount, Int(material.finishTexture) < textureCount else { throw ModelPreviewPayloadError.malformed }
-            materials.append(material)
-        }
-
-        var textures: [Texture] = []
-        textures.reserveCapacity(textureCount)
-        var textureBytes = 0
-        for _ in 0 ..< textureCount {
-            let width = Int(try reader.u32())
-            let height = Int(try reader.u32())
-            guard width >= 1, height >= 1, width <= limits.maxTextureDimension, height <= limits.maxTextureDimension else {
-                throw ModelPreviewPayloadError.limitExceeded
-            }
-            let (pixels, overflow1) = width.multipliedReportingOverflow(by: height)
-            let (count, overflow2) = pixels.multipliedReportingOverflow(by: 4)
-            guard !overflow1, !overflow2 else {
-                throw ModelPreviewPayloadError.limitExceeded
-            }
-            let (nextBytes, overflow3) = textureBytes.addingReportingOverflow(count)
-            guard !overflow3, nextBytes <= limits.maxTextureBytes else {
-                throw ModelPreviewPayloadError.limitExceeded
-            }
-            textureBytes = nextBytes
-            textures.append(Texture(width: width, height: height, pixels: try reader.bytes(count: count)))
-        }
-
-        var meshes: [Mesh] = []
-        meshes.reserveCapacity(meshCount)
-        var vertices = 0
-        var triangles = 0
-        let allowedMeshFlags: UInt32 = isV2 ? (normalsFlag | texcoordsFlag | skinFlag | meshNamedFlag | cardsFlag | (isV3 ? colorsFlag | morphFlag : 0)) : (normalsFlag | texcoordsFlag)
-        for _ in 0 ..< meshCount {
-            let vertexCount = Int(try reader.u32())
-            let triangleCount = Int(try reader.u32())
-            let flags = try reader.u32()
-            let material = Int32(bitPattern: try reader.u32())
-            guard vertexCount >= 1, triangleCount >= 1, flags & ~allowedMeshFlags == 0,
-                  material >= -1, Int(material) < materialCount else {
-                throw ModelPreviewPayloadError.malformed
-            }
-            let hasSkin = flags & skinFlag != 0
-            let meshName = flags & meshNamedFlag != 0 ? try reader.string(maxBytes: limits.maxNameBytes) : ""
-            let vertexStride = 12 + (flags & normalsFlag != 0 ? 12 : 0)
-                + (flags & texcoordsFlag != 0 ? 8 : 0) + (hasSkin ? 24 : 0) + (flags & cardsFlag != 0 ? 8 : 0) + (flags & colorsFlag != 0 ? 4 : 0)
-            guard !hasSkin || jointCount > 0 else {
-                throw ModelPreviewPayloadError.malformed
-            }
-            let (nextVertices, vOverflow) = vertices.addingReportingOverflow(vertexCount)
-            let (nextTriangles, tOverflow) = triangles.addingReportingOverflow(triangleCount)
-            guard !vOverflow, !tOverflow, nextVertices <= limits.maxVertices, nextTriangles <= limits.maxTriangles else {
-                throw ModelPreviewPayloadError.limitExceeded
-            }
-            guard reader.canHold(sections: [(vertexCount, vertexStride), (triangleCount, 12)]) else {
-                throw ModelPreviewPayloadError.malformed
-            }
-            vertices = nextVertices
-            triangles = nextTriangles
-            let positions = try reader.floatArray(count: vertexCount * 3)
-            let normals = flags & normalsFlag != 0 ? try reader.floatArray(count: vertexCount * 3) : []
-            let texcoords = flags & texcoordsFlag != 0 ? try reader.floatArray(count: vertexCount * 2) : []
-            let jointIndices = hasSkin ? try reader.u16s(count: vertexCount * 4) : []
-            let jointWeights = hasSkin ? try reader.floatArray(count: vertexCount * 4) : []
-            let cards = flags & cardsFlag != 0 ? try reader.floatArray(count: vertexCount * 2) : []
-            for c in cards where !(abs(c) <= maxCardOffset) { throw ModelPreviewPayloadError.malformed }
-            let colors = flags & colorsFlag != 0 ? try reader.byteArray(count: vertexCount * 4) : []
-            let morphs = flags & morphFlag != 0 ? try readMorphs(&reader, vertexCount: vertexCount) : ([], [])
-            let indices = try reader.indices(count: triangleCount * 3)
-            meshes.append(Mesh(
-                positions: positions,
-                normals: normals,
-                texcoords: texcoords,
-                indices: indices,
-                material: material,
-                jointIndices: jointIndices,
-                jointWeights: jointWeights,
-                name: meshName,
-                cards: cards,
-                colors: colors,
-                morphTargets: morphs.0,
-                morphWeights: morphs.1
-            ))
-        }
-
-        var skeleton: Skeleton? = nil
-        var animations: [AnimationClip] = []
-        if isV2 {
-            if jointCount > 0 {
-                var joints: [Joint] = []
-                joints.reserveCapacity(jointCount)
-                for _ in 0 ..< jointCount {
-                    let name = try reader.string(maxBytes: limits.maxNameBytes)
-                    let parentIndex = Int32(bitPattern: try reader.u32())
-                    guard parentIndex >= -1, Int(parentIndex) < jointCount else {
-                        throw ModelPreviewPayloadError.malformed
-                    }
-                    let floats = try reader.floats(count: 26)
-                    let invBind = simd_float4x4(columns: (
-                        SIMD4(floats[10], floats[11], floats[12], floats[13]),
-                        SIMD4(floats[14], floats[15], floats[16], floats[17]),
-                        SIMD4(floats[18], floats[19], floats[20], floats[21]),
-                        SIMD4(floats[22], floats[23], floats[24], floats[25])
-                    ))
-                    joints.append(Joint(
-                        name: name,
-                        parentIndex: parentIndex,
-                        bindTranslation: SIMD3(floats[0], floats[1], floats[2]),
-                        bindRotation: SIMD4(floats[3], floats[4], floats[5], floats[6]),
-                        bindScale: SIMD3(floats[7], floats[8], floats[9]),
-                        inverseBindMatrix: invBind
-                    ))
-                }
-                skeleton = Skeleton(joints: joints)
-            }
-            if clipCount > 0 {
-                animations.reserveCapacity(clipCount)
-                var totalKeyframes = 0
-                let allowedTrackFlags = trackTranslationFlag | trackRotationFlag | trackScaleFlag
-                for _ in 0 ..< clipCount {
-                    let name = try reader.string(maxBytes: limits.maxNameBytes)
-                    let duration = Float(bitPattern: try reader.u32())
-                    guard duration.isFinite, duration >= 0, duration <= limits.maxAnimationDuration else {
-                        throw ModelPreviewPayloadError.malformed
-                    }
-                    let trackCount = Int(try reader.u32())
-                    let eventCount = Int(try reader.u32())
-                    guard trackCount <= jointCount, eventCount <= limits.maxEventsPerClip else {
-                        throw ModelPreviewPayloadError.limitExceeded
-                    }
-                    guard reader.canHold(sections: [(trackCount, 16), (eventCount, 9)]) else {
-                        throw ModelPreviewPayloadError.malformed
-                    }
-                    var tracks: [AnimationTrack] = []
-                    tracks.reserveCapacity(trackCount)
-                    for _ in 0 ..< trackCount {
-                        let jointIndex = try reader.u32()
-                        let keyframeCount = Int(try reader.u32())
-                        let flags = try reader.u32()
-                        guard jointIndex < UInt32(jointCount), flags != 0, flags & ~allowedTrackFlags == 0 else {
-                            throw ModelPreviewPayloadError.malformed
-                        }
-                        guard keyframeCount >= 1 else {
-                            throw ModelPreviewPayloadError.malformed
-                        }
-                        guard keyframeCount <= limits.maxKeyframesPerTrack else {
-                            throw ModelPreviewPayloadError.limitExceeded
-                        }
-                        let (nextTotal, kOverflow) = totalKeyframes.addingReportingOverflow(keyframeCount)
-                        guard !kOverflow, nextTotal <= limits.maxTotalKeyframes else {
-                            throw ModelPreviewPayloadError.limitExceeded
-                        }
-                        totalKeyframes = nextTotal
-                        let keyframeStride = 4 + (flags & trackTranslationFlag != 0 ? 12 : 0)
-                            + (flags & trackRotationFlag != 0 ? 16 : 0) + (flags & trackScaleFlag != 0 ? 12 : 0)
-                        guard reader.canHold(sections: [(keyframeCount, keyframeStride)]) else {
-                            throw ModelPreviewPayloadError.malformed
-                        }
-                        let times = try reader.floatArray(count: keyframeCount)
-                        let translations = flags & trackTranslationFlag != 0 ? try reader.floatArray(count: keyframeCount * 3) : []
-                        let rotations = flags & trackRotationFlag != 0 ? try reader.floatArray(count: keyframeCount * 4) : []
-                        let scales = flags & trackScaleFlag != 0 ? try reader.floatArray(count: keyframeCount * 3) : []
-                        tracks.append(AnimationTrack(
-                            jointIndex: jointIndex,
-                            times: times,
-                            translations: translations,
-                            rotations: rotations,
-                            scales: scales
-                        ))
-                    }
-                    var events: [AnimationEvent] = []
-                    events.reserveCapacity(eventCount)
-                    for _ in 0 ..< eventCount {
-                        let time = Float(bitPattern: try reader.u32())
-                        let eventName = try reader.string(maxBytes: limits.maxNameBytes)
-                        events.append(AnimationEvent(time: time, name: eventName))
-                    }
-                    animations.append(AnimationClip(name: name, duration: duration, tracks: tracks, events: events))
-                }
-            }
-        }
-
-        let morphClips = meshes.contains { !$0.morphTargets.isEmpty } ? try readMorphClips(&reader, meshes: meshes, limits: limits) : []
-
-        guard reader.isAtEnd else {
+        let isDoubleSided = try word() != 0
+        let name = try name()
+        let mode = try word()
+        let cutoff = try float()
+        guard let wrap = ModelPreviewPayload.Wrap(code: try word()) else {
             throw ModelPreviewPayloadError.malformed
         }
-        let payload = ModelPreviewPayload(
-            meshes: meshes,
-            materials: materials,
-            textures: textures,
-            skeleton: skeleton,
-            animations: animations,
-            morphClips: morphClips
+        let glow = SIMD3(try float(), try float(), try float())
+        let glowTexture = try index()
+        guard let glowWrap = ModelPreviewPayload.Wrap(code: try word()) else {
+            throw ModelPreviewPayloadError.malformed
+        }
+        return ModelPreviewPayload.Material(
+            color: color, metalness: metalness, roughness: roughness, texture: texture, lighting: lighting, isDoubleSided: isDoubleSided, name: name,
+            coverage: mode == 0 ? .opaque : (mode == 1 ? .mask(cutoff: cutoff) : .blend), wrap: wrap,
+            emission: ModelPreviewPayload.Emission(color: glow, texture: glowTexture, wrap: glowWrap),
+            normalTexture: try index(), normalScale: try float(), finishTexture: try index()
         )
-        try payload.validate(limits: limits)
-        return payload
+    }
+
+    mutating func mesh() throws -> ModelPreviewPayload.Mesh {
+        let material = try index()
+        let name = try name()
+        let positions = try floats()
+        let normals = try floats()
+        let texcoords = try floats()
+        let jointIndices = try joints()
+        let jointWeights = try floats()
+        let cards = try floats()
+        let colors = try bytes()
+        let targetCount = try count()
+        let morphWeights = targetCount > 0 ? try floats() : []
+        let morphTargets = try list(targetCount) { ModelPreviewPayload.MorphTarget(positions: try $0.floats(), normals: try $0.floats()) }
+        return ModelPreviewPayload.Mesh(
+            positions: positions,
+            normals: normals,
+            texcoords: texcoords,
+            indices: try indices(),
+            material: material,
+            jointIndices: jointIndices,
+            jointWeights: jointWeights,
+            name: name,
+            cards: cards,
+            colors: colors,
+            morphTargets: morphTargets,
+            morphWeights: morphWeights
+        )
+    }
+
+    mutating func joint() throws -> ModelPreviewPayload.Joint {
+        let name = try name()
+        let parentIndex = try index()
+        let floats = try list(26) { try $0.float() }
+        let invBind = simd_float4x4(columns: (
+            SIMD4(floats[10], floats[11], floats[12], floats[13]),
+            SIMD4(floats[14], floats[15], floats[16], floats[17]),
+            SIMD4(floats[18], floats[19], floats[20], floats[21]),
+            SIMD4(floats[22], floats[23], floats[24], floats[25])
+        ))
+        return ModelPreviewPayload.Joint(
+            name: name,
+            parentIndex: parentIndex,
+            bindTranslation: SIMD3(floats[0], floats[1], floats[2]),
+            bindRotation: SIMD4(floats[3], floats[4], floats[5], floats[6]),
+            bindScale: SIMD3(floats[7], floats[8], floats[9]),
+            inverseBindMatrix: invBind
+        )
+    }
+
+    mutating func clip() throws -> ModelPreviewPayload.AnimationClip {
+        let name = try name()
+        let duration = try float()
+        let trackCount = try count()
+        let eventCount = try count()
+        let tracks = try list(trackCount) {
+            ModelPreviewPayload.AnimationTrack(jointIndex: try $0.word(), times: try $0.floats(), translations: try $0.floats(), rotations: try $0.floats(), scales: try $0.floats())
+        }
+        let events = try list(eventCount) { ModelPreviewPayload.AnimationEvent(time: try $0.float(), name: try $0.name()) }
+        return ModelPreviewPayload.AnimationClip(name: name, duration: duration, tracks: tracks, events: events)
     }
 }
 
@@ -1085,117 +1046,6 @@ struct ModelPreviewWriter {
     }
 }
 
-package protocol ModelPreviewBlocks {
-    func floats(_ count: Int) throws -> [Float]
-    func indices(_ count: Int) throws -> [UInt32]
-    func joints(_ count: Int) throws -> [UInt16]
-    func colors(_ count: Int) throws -> [UInt8]
-}
-
-struct ModelPreviewReader {
-    private let data: Data
-    private var offset: Int = 0
-    private let blocks: ModelPreviewBlocks?
-
-    init(data: Data, blocks: ModelPreviewBlocks? = nil) {
-        self.data = data
-        self.blocks = blocks
-    }
-
-    func canHold(sections: [(count: Int, stride: Int)]) -> Bool {
-        blocks == nil ? canFit(sections: sections) : sections.allSatisfy { $0.count >= 0 }
-    }
-
-    var isAtEnd: Bool {
-        return offset == data.count
-    }
-
-    var remainingBytes: Int {
-        return data.count - offset
-    }
-
-    func canFit(sections: [(count: Int, stride: Int)]) -> Bool {
-        var available = remainingBytes
-        for section in sections {
-            guard section.count >= 0, section.stride > 0, section.count <= available / section.stride else {
-                return false
-            }
-            available -= section.count * section.stride
-        }
-        return true
-    }
-
-    private mutating func take(_ count: Int) throws -> Range<Int> {
-        guard count >= 0, count <= data.count - offset else {
-            throw ModelPreviewPayloadError.malformed
-        }
-        let start = data.startIndex + offset
-        offset += count
-        return start ..< start + count
-    }
-
-    private func byteCount(_ count: Int, _ size: Int) throws -> Int {
-        guard count >= 0 else {
-            throw ModelPreviewPayloadError.malformed
-        }
-        let (result, overflow) = count.multipliedReportingOverflow(by: size)
-        guard !overflow, result >= 0 else {
-            throw ModelPreviewPayloadError.malformed
-        }
-        return result
-    }
-
-    mutating func u32() throws -> UInt32 {
-        let range = try take(4)
-        return LoomWireBytes.word(data, at: range.lowerBound, as: UInt32.self)
-    }
-
-    mutating func bytes(count: Int) throws -> Data {
-        let range = try take(count)
-        return Data(data[range])
-    }
-
-    mutating func string(maxBytes: Int) throws -> String {
-        let count = Int(try u32())
-        guard count >= 1, count <= maxBytes else {
-            throw count > maxBytes ? ModelPreviewPayloadError.limitExceeded : ModelPreviewPayloadError.malformed
-        }
-        let range = try take(count)
-        let raw = data[range]
-        guard !raw.contains(0), let text = LoomWireBytes.text(raw) else {
-            throw ModelPreviewPayloadError.malformed
-        }
-        return text
-    }
-
-    mutating func byteArray(count: Int) throws -> [UInt8] {
-        if let blocks, count > 0 { return try blocks.colors(count) }
-        return [UInt8](try bytes(count: count))
-    }
-
-    mutating func floatArray(count: Int) throws -> [Float] {
-        if let blocks, count > 0 { return try blocks.floats(count) }
-        return try floats(count: count)
-    }
-
-    mutating func u16s(count: Int) throws -> [UInt16] {
-        if let blocks, count > 0 { return try blocks.joints(count) }
-        let range = try take(try byteCount(count, 2))
-        return LoomWireBytes.words16(data, in: range)
-    }
-
-    mutating func floats(count: Int) throws -> [Float] {
-        let range = try take(try byteCount(count, 4))
-        return LoomWireBytes.floats(data, in: range)
-    }
-
-    mutating func indices(count: Int) throws -> [UInt32] {
-        if let blocks, count > 0 { return try blocks.indices(count) }
-        let range = try take(try byteCount(count, 4))
-        return LoomWireBytes.words32(data, in: range)
-    }
-}
-
 private extension ModelPreviewWriter {
     mutating func surface(_ material: ModelPreviewPayload.Material) {
         let (mode, cutoff): (UInt32, Float) = switch material.coverage {
@@ -1210,17 +1060,5 @@ private extension ModelPreviewWriter {
         floats([glow.color.x, glow.color.y, glow.color.z])
         u32(UInt32(bitPattern: glow.texture))
         u32(glow.wrap.code)
-    }
-}
-
-private extension ModelPreviewReader {
-    mutating func surface(_ material: inout ModelPreviewPayload.Material) throws {
-        let mode = try u32(), cutoff = Float(bitPattern: try u32())
-        guard mode <= 2, mode == 1 || cutoff.bitPattern == 0, let wrap = ModelPreviewPayload.Wrap(code: try u32()) else { throw ModelPreviewPayloadError.malformed }
-        let color = try floats(count: 3), texture = Int32(bitPattern: try u32())
-        guard let glowWrap = ModelPreviewPayload.Wrap(code: try u32()) else { throw ModelPreviewPayloadError.malformed }
-        material.coverage = mode == 0 ? .opaque : (mode == 1 ? .mask(cutoff: cutoff) : .blend)
-        material.wrap = wrap
-        material.emission = ModelPreviewPayload.Emission(color: SIMD3(color[0], color[1], color[2]), texture: texture, wrap: glowWrap)
     }
 }

@@ -18,12 +18,6 @@ public extension LoomGlassSetup {
             LoomGlassBackends.shared.prepare()
         }
     }
-
-    static func use(_ backend: LoomGlassBackend, gpui bundle: Bundle? = nil) {
-        if let bundle { LoomGlassBackends.shared.bundle = bundle }
-        self.backend = backend
-        isEnabled = true
-    }
 }
 
 final class LoomGlassBackends {

@@ -12,8 +12,8 @@ mod time_fields;
 mod tokens;
 mod told;
 
-pub(crate) use actions::{holds, is_movable, list_and_row, moving, perform, turn, waits};
-pub use actions::{OfferedAction, identified_actions, offered_actions, visit_actions};
+pub(crate) use actions::{holds, is_movable, list_and_row, moving, perform, turn};
+pub use actions::{OfferedAction, identified_actions, offered_actions, visit_actions, waits};
 pub use allowed::{Allowed, allowed};
 pub use code_cells::{CodeCell, CodeCells, code_cells};
 pub(crate) use fields::{has_secret_name, is_secret};
@@ -84,6 +84,10 @@ pub(crate) mod key {
 }
 
 pub trait AccessHost {
+    fn inherited_label(&self, row: &AccessNode) -> String {
+        row.label.clone()
+    }
+
     fn hosted_actions(&self, _session: &Session<'_>, _instance: u32, _inner: crate::model::Frame) -> Vec<(String, crate::controls::text_actions::TextActionHit)> {
         Vec::new()
     }
@@ -382,7 +386,8 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
         Ok(match Role::infer(kind, traits.adjust, traits.tap, traits.press, labelled, checkmark) {
             Reading::Role(role) => Some(role),
             Reading::Silent if kind == Kind::Media && traits.role.is_empty() && self.host.marks_media() => Some(Role::Group),
-            Reading::Silent => (self.drawn_controls && kind == Kind::Image && traits.tap).then_some(Role::Button),
+            Reading::Silent if matches!(kind, Kind::CodeField | Kind::TimePicker) => Some(Role::Group),
+            Reading::Silent => ((self.drawn_controls || self.focus == Some(e)) && kind == Kind::Image && traits.tap).then_some(Role::Button),
             Reading::Text => {
                 if self.host.offers_text_actions(self.page.instance_of(e)) {
                     return Ok(Some(Role::Group));
@@ -727,20 +732,20 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
         let (above, inside) = self.nodes.split_at_mut(at);
         for node in inside {
             if node.label.is_empty() && node.role != Role::Button {
-                node.label.clone_from(&above[at - 1].label);
+                node.label = self.host.inherited_label(&above[at - 1]);
             }
         }
         Ok(())
     }
 
-    fn scrolling(&mut self, e: u32, parent: Option<u32>) -> Result<()> {
+    fn scrolling(&mut self, e: u32, parent: Option<u32>) -> Result<bool> {
         let tree = &self.page.layout.tree;
         if tree.is_pager(e) {
-            return Ok(());
+            return Ok(false);
         }
         let position = scroll_position(tree, e).0;
         if position.furthest <= 0. {
-            return Ok(());
+            return Ok(false);
         }
         if self.nodes.len() >= MAX_NODES {
             return Err(Error::Limit("access nodes"));
@@ -750,7 +755,7 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
             element: e,
             instance,
             parent,
-            role: Role::ScrollBar,
+            role: if self.drawn_controls { Role::ScrollBar } else { Role::ScrollArea },
             label: self.string(e, key::LABEL)?,
             value: None,
             number: Some(position.scrolled_percent()),
@@ -760,7 +765,7 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
             focused: false,
             link: None,
         });
-        Ok(())
+        Ok(true)
     }
 
     fn tokens(&mut self, e: u32, parent: Option<u32>) -> Result<()> {
@@ -853,11 +858,13 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
         if self.drawn_controls && self.kind(e) == Kind::TokenField {
             self.tokens(e, parent)?;
         }
-        if self.drawn_controls && traits.role.is_empty() && matches!(self.kind(e), Kind::Scroll | Kind::HScroll) {
-            self.scrolling(e, parent)?;
-        }
+        let scrolls = traits.role.is_empty()
+            && matches!(self.kind(e), Kind::Scroll | Kind::HScroll)
+            && self.scrolling(e, parent)?;
         let mut parent = parent;
-        if let Some(role) = self.role(e, &mut traits)? {
+        if scrolls && !self.drawn_controls {
+            parent = Some(self.nodes.len() as u32 - 1);
+        } else if let Some(role) = self.role(e, &mut traits)? {
             if self.nodes.len() >= MAX_NODES {
                 return Err(Error::Limit("access nodes"));
             }

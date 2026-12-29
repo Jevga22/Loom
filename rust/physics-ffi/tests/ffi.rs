@@ -171,17 +171,23 @@ impl<'a> Dec<'a> {
     }
 }
 
+fn create(definition: &[u8]) -> u64 {
+    world_create(definition, physics_kernels()).unwrap_or(0)
+}
+
+fn exec(handle: u64, input: &[u8], output: &mut [u8], length: &mut usize) -> i32 {
+    world_exec_decoded(handle, decode_world_batch(input), |answer| {
+        *length = answer.len();
+        let Some(output) = output.get_mut(..answer.len()) else { return LOOM_PHYSICS_ERR_BUFFER_TOO_SMALL };
+        output.copy_from_slice(answer);
+        LOOM_PHYSICS_OK
+    })
+}
+
 fn world_exec_ok(handle: u64, input: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; 65536];
     let mut out_len: usize = 0;
-    let rc = loom_physics_world_exec(
-        handle,
-        input.as_ptr(),
-        input.len(),
-        out.as_mut_ptr(),
-        out.len(),
-        &mut out_len,
-    );
+    let rc = exec(handle, &input, &mut out, &mut out_len);
     if rc == LOOM_PHYSICS_ERR_BUFFER_TOO_SMALL {
         out.resize(out_len, 0);
         let rc2 = loom_physics_world_read_out(handle, out.as_mut_ptr(), out.len(), &mut out_len);
@@ -245,21 +251,17 @@ fn stateless_ok(input: &[u8]) -> Vec<u8> {
 
 #[test]
 fn pointer_and_handle_validation() {
-    assert_eq!(loom_physics_world_create(ptr::null(), 1), 0);
-    assert_eq!(loom_physics_world_create(ptr::null(), 64 * 1024 * 1024 + 1), 0);
-
-    let h = loom_physics_world_create(ptr::null(), 0);
+    let h = create(&[]);
     assert_ne!(h, 0);
 
     let mut out = [0u8; 32];
     let mut out_len: usize = 0;
     assert_eq!(
-        loom_physics_world_exec(h, ptr::null(), 4, out.as_mut_ptr(), out.len(), &mut out_len),
+        loom_physics_stateless_exec(ptr::null(), 4, out.as_mut_ptr(), out.len(), &mut out_len),
         LOOM_PHYSICS_ERR_INVALID_ARGS
     );
     assert_eq!(
-        loom_physics_world_exec(
-            h,
+        loom_physics_stateless_exec(
             out.as_ptr(),
             64 * 1024 * 1024 + 1,
             out.as_mut_ptr(),
@@ -269,15 +271,15 @@ fn pointer_and_handle_validation() {
         LOOM_PHYSICS_ERR_INVALID_ARGS
     );
     assert_eq!(
-        loom_physics_world_exec(h, ptr::null(), 0, out.as_mut_ptr(), out.len(), ptr::null_mut()),
+        loom_physics_stateless_exec(ptr::null(), 0, out.as_mut_ptr(), out.len(), ptr::null_mut()),
         LOOM_PHYSICS_ERR_INVALID_ARGS
     );
     assert_eq!(
-        loom_physics_world_exec(h, ptr::null(), 0, ptr::null_mut(), 8, &mut out_len),
+        loom_physics_stateless_exec(ptr::null(), 0, ptr::null_mut(), 8, &mut out_len),
         LOOM_PHYSICS_ERR_INVALID_ARGS
     );
     assert_eq!(
-        loom_physics_world_exec(h, ptr::null(), 0, out.as_mut_ptr(), usize::MAX, &mut out_len),
+        loom_physics_stateless_exec(ptr::null(), 0, out.as_mut_ptr(), usize::MAX, &mut out_len),
         LOOM_PHYSICS_ERR_INVALID_ARGS
     );
     assert_eq!(
@@ -295,7 +297,7 @@ fn pointer_and_handle_validation() {
         LOOM_PHYSICS_ERR_INVALID_HANDLE
     );
     assert_eq!(
-        loom_physics_world_exec(0, ptr::null(), 0, ptr::null_mut(), 0, &mut out_len),
+        exec(0, &[], &mut [], &mut out_len),
         LOOM_PHYSICS_ERR_INVALID_HANDLE
     );
     assert_eq!(
@@ -306,7 +308,7 @@ fn pointer_and_handle_validation() {
     assert_eq!(loom_physics_world_destroy(h), LOOM_PHYSICS_OK);
     assert_eq!(loom_physics_world_destroy(h), LOOM_PHYSICS_ERR_INVALID_HANDLE);
 
-    let h2 = loom_physics_world_create(ptr::null(), 0);
+    let h2 = create(&[]);
     assert_ne!(h2, 0);
     assert_ne!(h2, h);
     assert_eq!(
@@ -347,7 +349,7 @@ fn pointer_and_handle_validation() {
 
 #[test]
 fn buffer_too_small_read_out_never_double_steps() {
-    let h = loom_physics_world_create(ptr::null(), 0);
+    let h = create(&[]);
     assert_ne!(h, 0);
 
     let mut setup = Enc::new();
@@ -370,14 +372,7 @@ fn buffer_too_small_read_out_never_double_steps() {
 
     let mut tiny = [0u8; 4];
     let mut needed: usize = 0;
-    let rc = loom_physics_world_exec(
-        h,
-        step_cmd.0.as_ptr(),
-        step_cmd.0.len(),
-        tiny.as_mut_ptr(),
-        tiny.len(),
-        &mut needed,
-    );
+    let rc = exec(h, &step_cmd.0, &mut tiny, &mut needed);
     assert_eq!(rc, LOOM_PHYSICS_ERR_BUFFER_TOO_SMALL);
     assert!(needed > 4);
 
@@ -472,7 +467,7 @@ fn buffer_too_small_read_out_never_double_steps() {
 
 #[test]
 fn malformed_protocol_fuzzing_is_safe() {
-    let wh = loom_physics_world_create(ptr::null(), 0);
+    let wh = create(&[]);
     assert_ne!(wh, 0);
 
     let mut spec = Enc::new();
@@ -500,15 +495,8 @@ fn malformed_protocol_fuzzing_is_safe() {
         vec![STATELESS_OP_HEIGHT_SAMPLES_PATCH_RANGES, 4, 0, 0, 0, 4, 0, 0, 0],
     ];
     for payload in &crafted {
-        let _ = loom_physics_world_create(payload.as_ptr(), payload.len());
-        let rc_w = loom_physics_world_exec(
-            wh,
-            payload.as_ptr(),
-            payload.len(),
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut out_len,
-        );
+        let _ = create(payload);
+        let rc_w = exec(wh, &payload, &mut buf, &mut out_len);
         assert!(rc_w == LOOM_PHYSICS_ERR_PROTOCOL || rc_w == LOOM_PHYSICS_OK);
         let rc_d = loom_physics_deformable_exec(
             dh,
@@ -538,14 +526,7 @@ fn malformed_protocol_fuzzing_is_safe() {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             bytes.push((state >> 48) as u8);
         }
-        let _ = loom_physics_world_exec(
-            wh,
-            bytes.as_ptr(),
-            bytes.len(),
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut out_len,
-        );
+        let _ = exec(wh, &bytes, &mut buf, &mut out_len);
         let _ = loom_physics_deformable_exec(
             dh,
             bytes.as_ptr(),
@@ -562,7 +543,7 @@ fn malformed_protocol_fuzzing_is_safe() {
             &mut out_len,
         );
         if case % 16 == 0 {
-            let h_tmp = loom_physics_world_create(bytes.as_ptr(), bytes.len());
+            let h_tmp = create(&bytes);
             if h_tmp != 0 {
                 assert_eq!(loom_physics_world_destroy(h_tmp), LOOM_PHYSICS_OK);
             }
@@ -582,7 +563,7 @@ fn malformed_protocol_fuzzing_is_safe() {
 
 #[test]
 fn updating_the_previous_snapshot_matches_a_full_read_after_sleep_and_wake() {
-    let h = loom_physics_world_create(ptr::null(), 0);
+    let h = create(&[]);
     let mut setup = Enc::new();
     setup.u32(3);
     for id in 0..3 {
@@ -603,9 +584,7 @@ fn updating_the_previous_snapshot_matches_a_full_read_after_sleep_and_wake() {
         batch.f32(1.0 / 60.0);
         batch.u32(4);
         batch.u32(SNAP_ALL);
-        let needed = loom_physics_world_update(
-            h, batch.0.as_ptr(), batch.0.len(), snapshot.as_mut_ptr(), snapshot.len(),
-        );
+        let needed = world_update(h, &batch.0, &mut snapshot);
         let mut full = vec![0; needed];
         let mut len = 0;
         let rc = loom_physics_world_read_out(h, full.as_mut_ptr(), full.len(), &mut len);
@@ -679,7 +658,7 @@ fn step_matches_a_fresh_snapshot_when_a_sleeping_body_is_pushed() {
 fn world_full_round_trip_and_queries() {
     let mut def = Enc::new();
     def.world_def_default();
-    let h = loom_physics_world_create(def.0.as_ptr(), def.0.len());
+    let h = create(&def.0);
     assert_ne!(h, 0);
 
     let mut batch = Enc::new();
@@ -1175,7 +1154,7 @@ fn stateless_ops_work() {
 fn concurrent_worlds_do_not_interfere() {
     let handles: Vec<u64> = (0..4)
         .map(|_| {
-            let h = loom_physics_world_create(ptr::null(), 0);
+            let h = create(&[]);
             assert_ne!(h, 0);
             let mut setup = Enc::new();
             setup.u32(2);
@@ -1218,7 +1197,7 @@ fn concurrent_worlds_do_not_interfere() {
 
 #[test]
 fn world_inspection_and_test_helper_opcodes() {
-    let h = loom_physics_world_create(ptr::null(), 0);
+    let h = create(&[]);
     assert_ne!(h, 0);
 
     let mut setup = Enc::new();
@@ -1554,7 +1533,7 @@ fn world_inspection_and_test_helper_opcodes() {
 
     assert_eq!(loom_physics_world_destroy(h), LOOM_PHYSICS_OK);
 
-    let h2 = loom_physics_world_create(ptr::null(), 0);
+    let h2 = create(&[]);
     assert_ne!(h2, 0);
     let mut big = Enc::new();
     big.u32(1 + 512 * 2 + 1);

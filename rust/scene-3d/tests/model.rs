@@ -15,6 +15,76 @@ fn cancellation_and_underflow() {
         assert_eq!(m.normals, [[0., 1., 0.]; 3])
     }
 }
+
+fn normals(positions: &[[f32; 3]], supplied: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+    let (positions, supplied) = (positions.to_vec(), supplied.to_vec());
+    let mesh = Submesh::new(positions, supplied, indices.to_vec(), Trust::App);
+    mesh.unwrap().normals
+}
+
+#[test]
+fn winding_and_orientation_do_not_change_with_the_size_of_a_triangle() {
+    for edge in [1e-12, 1e-30, 1e8] {
+        let positions = [[0.; 3], [0., edge, 0.], [0., 0., edge]];
+        for (indices, x) in [([0, 1, 2], 1.), ([0, 2, 1], -1.)] {
+            assert_eq!(
+                normals(&positions, &[], &indices),
+                [[x, 0., 0.]; 3],
+                "{edge}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tiny_faces_do_not_change_ordinary_faces_of_the_same_mesh() {
+    let e = 1e-30;
+    let ordinary = [[0.; 3], [1., 0., 0.], [0., 1., 0.]];
+    let tiny = [[0.; 3], [0., e, 0.], [0., 0., e]];
+    let found = normals(&[ordinary, tiny].concat(), &[], &[0, 1, 2, 3, 4, 5]);
+    assert_eq!(found, [[[0., 0., 1.]; 3], [[1., 0., 0.]; 3]].concat());
+}
+
+#[test]
+fn tiny_faces_that_nearly_cancel_keep_the_fallback() {
+    let e = 1e-12f32;
+    let positions = [[0.; 3], [0., e, 0.], [0., 0., e], [0., 0., e.next_up()]];
+    let found = normals(&positions, &[], &[0, 1, 2, 0, 3, 1]);
+    assert_eq!(
+        found,
+        [[0., 1., 0.], [0., 1., 0.], [1., 0., 0.], [-1., 0., 0.]]
+    );
+}
+
+#[test]
+fn shared_normals_are_weighted_by_area_and_unused_vertices_keep_the_fallback() {
+    let e = 0.0005;
+    let positions = [
+        [0.; 3],
+        [0., e, 0.],
+        [0., 0., e],
+        [2. * e, 0., 0.],
+        [3. * e, 0., 0.],
+    ];
+    let found = normals(&positions, &[], &[0, 1, 2, 0, 2, 3, 0, 0, 0]);
+    for [x, y, z] in [found[0], found[2]] {
+        assert!((x - 1. / 5f32.sqrt()).abs() <= 1e-6, "{found:?}");
+        assert!((y - 2. / 5f32.sqrt()).abs() <= 1e-6, "{found:?}");
+        assert_eq!(z, 0.);
+    }
+    assert_eq!((found[1], found[4]), ([1., 0., 0.], [0., 1., 0.]));
+    let flat = [[0.; 3], [e, 0., 0.], [2. * e, 0., 0.]];
+    assert_eq!(normals(&flat, &[], &[0, 1, 2]), [[0., 1., 0.]; 3]);
+}
+
+#[test]
+fn supplied_normals_are_kept() {
+    let e = 0.0005;
+    let positions = [[0.; 3], [0., e, 0.], [0., 0., e]];
+    let supplied = [[0., 0., -1.]; 3];
+    assert_eq!(normals(&positions, &supplied, &[0, 1, 2]), supplied);
+}
+
 #[test]
 fn damaged_and_over_budget() {
     assert!(Submesh::new(vec![[0.; 3]; 25001], vec![], vec![], Trust::Untrusted).is_err());
@@ -162,4 +232,53 @@ fn source_scopes_trust_and_replacement_isolate_shared_models() {
     assert!(library.asset("hero", Some("0"), None, Trust::App).is_err());
     library.clear_cache();
     assert_eq!(library.cached(), (0, 0));
+}
+
+#[test]
+fn built_in_models_fit_the_preview_limits_and_retain_their_animation_tracks() {
+    use loom_model_payload::{Limits, decode};
+    let bytes = loom_scene_3d::demo_model(false);
+    let hero = decode(&bytes, Limits::UNTRUSTED).unwrap();
+    assert_eq!(hero.encoded(), bytes);
+    assert_eq!(hero.joints().len(), 13);
+    assert_eq!(hero.meshes().len(), 1);
+    assert_eq!(hero.meshes()[0].positions.rows::<3>().len(), 14 * 24);
+    assert_eq!(hero.textures()[0].rgba.len(), 64 * 64 * 4);
+    assert_eq!(
+        hero.clips().iter().map(|c| c.name).collect::<Vec<_>>(),
+        ["idle", "walk", "run", "jump"]
+    );
+    assert_eq!(hero.clips()[2].events[1].time, 0.375);
+    assert_eq!(hero.clips()[3].events[0].name, "takeoff");
+    let bytes = loom_scene_3d::demo_model(true);
+    let rig = decode(&bytes, Limits::UNTRUSTED).unwrap();
+    assert_eq!(rig.encoded(), bytes);
+    assert_eq!(rig.joints().len(), 26);
+    assert_eq!(rig.joints()[13].name, "thigh_L");
+    assert_eq!(rig.joints()[25].parent, 24);
+    assert_eq!(rig.meshes().len(), 4);
+    assert_eq!(
+        rig.meshes()
+            .iter()
+            .map(|m| m.positions.rows::<3>().len())
+            .sum::<usize>(),
+        20 * 24
+    );
+    assert_eq!(
+        rig.clips().iter().map(|c| c.name).collect::<Vec<_>>(),
+        ["walk", "jog", "idle", "breathe"]
+    );
+    for clip in rig.clips() {
+        assert_eq!(clip.tracks.len(), 26);
+        for track in &clip.tracks {
+            assert_eq!(
+                track.rotations.rows::<4>().first(),
+                track.rotations.rows::<4>().last()
+            );
+            assert_eq!(
+                track.translations.rows::<3>().first(),
+                track.translations.rows::<3>().last()
+            );
+        }
+    }
 }

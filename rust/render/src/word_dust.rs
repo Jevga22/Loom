@@ -443,7 +443,10 @@ pub fn specks(
     })
 }
 
-#[derive(Clone, PartialEq)]
+pub mod native;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HostedWord {
     pub rect: [f64; 4],
     pub births: f64,

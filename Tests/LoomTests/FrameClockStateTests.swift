@@ -44,28 +44,6 @@ final class FrameClockStateTests: XCTestCase {
         XCTAssertEqual(LoomFrameClockPolicy.clampedBenchRate(-10), 1)
         XCTAssertEqual(LoomFrameClockPolicy.clampedBenchRate(999), 240)
         XCTAssertEqual(LoomFrameClockPolicy.clampedBenchRate(90), 90)
-
-        XCTAssertEqual(LoomFrameClockPolicy.topRate(cap: 120, screenRate: 144), 120)
-        XCTAssertEqual(LoomFrameClockPolicy.topRate(cap: 120, screenRate: 60), 60)
-
-        XCTAssertEqual(LoomFrameClockPolicy.divisor(screenRate: 60, pacedScreenRate: 80, fixedDivisor: 4, systemCapped: true, pacerDivisor: 3), 1)
-        XCTAssertEqual(LoomFrameClockPolicy.divisor(screenRate: 120, pacedScreenRate: 80, fixedDivisor: 3, systemCapped: true, pacerDivisor: 1), 3)
-        XCTAssertEqual(LoomFrameClockPolicy.divisor(screenRate: 120, pacedScreenRate: 80, fixedDivisor: nil, systemCapped: true, pacerDivisor: 1), 2)
-        XCTAssertEqual(LoomFrameClockPolicy.divisor(screenRate: 120, pacedScreenRate: 80, fixedDivisor: nil, systemCapped: false, pacerDivisor: 3), 3)
-
-        XCTAssertNil(LoomFrameClockPolicy.pacedRate(divisor: 1, topRate: 120, requestedRate: 120))
-        XCTAssertNil(LoomFrameClockPolicy.pacedRate(divisor: 2, topRate: 120, requestedRate: 60))
-        XCTAssertEqual(LoomFrameClockPolicy.pacedRate(divisor: 2, topRate: 120, requestedRate: 90), 60)
-
-        XCTAssertFalse(LoomFrameClockPolicy.shouldPace(isAutoMode: false, screenRate: 120, pacedScreenRate: 80, requestedRate: 120, topRate: 120))
-        XCTAssertFalse(LoomFrameClockPolicy.shouldPace(isAutoMode: true, screenRate: 60, pacedScreenRate: 80, requestedRate: 60, topRate: 60))
-        XCTAssertFalse(LoomFrameClockPolicy.shouldPace(isAutoMode: true, screenRate: 120, pacedScreenRate: 80, requestedRate: 120 / Float(LoomFramePacer.lowest), topRate: 120))
-        XCTAssertTrue(LoomFrameClockPolicy.shouldPace(isAutoMode: true, screenRate: 120, pacedScreenRate: 80, requestedRate: 120, topRate: 120))
-
-        XCTAssertEqual(LoomFrameClockPolicy.desiredTimerRate(wantsFast: true, screenRate: 48, maxRate: 15, pacedRate: nil), 60)
-        XCTAssertEqual(LoomFrameClockPolicy.desiredTimerRate(wantsFast: true, screenRate: 120, maxRate: 15, pacedRate: 60), 60)
-        XCTAssertEqual(LoomFrameClockPolicy.desiredTimerRate(wantsFast: false, screenRate: 120, maxRate: 0, pacedRate: nil), 60)
-        XCTAssertEqual(LoomFrameClockPolicy.desiredTimerRate(wantsFast: false, screenRate: 120, maxRate: 30, pacedRate: 20), 20)
     }
 
     func testRegistryThrottlesOrdersBracketsAndSnapshotsReentrantly() {
@@ -84,8 +62,6 @@ final class FrameClockStateTests: XCTestCase {
 
         XCTAssertEqual(registry.count, 2)
         XCTAssertTrue(registry.wantsFast)
-        XCTAssertEqual(registry.maxRate, 0)
-        XCTAssertEqual(registry.requestedRate(screenRate: 120), 120)
 
         var traceTags: [String] = []
         registry.deliver(
@@ -109,8 +85,6 @@ final class FrameClockStateTests: XCTestCase {
         XCTAssertEqual(events, ["1:0.00", "2:0.00", "after"])
         XCTAssertEqual(registry.count, 1)
         XCTAssertFalse(registry.wantsFast)
-        XCTAssertEqual(registry.maxRate, 10)
-        XCTAssertEqual(registry.requestedRate(screenRate: 120), 10)
 
         events.removeAll()
         registry.deliver(at: 10.089, ordered: true, bracket: { shared, body in

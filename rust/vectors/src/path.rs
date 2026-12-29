@@ -29,6 +29,7 @@ impl Path {
 
 pub trait PathSink {
     const IS_RUNTIME: bool;
+    const MAX_NUMBER_BYTES: usize = crate::number::LONGEST_NUMBER;
     fn coordinate_count(&self) -> usize;
     fn move_to(&mut self, to: Point);
     fn line_to(&mut self, to: Point);
@@ -149,7 +150,7 @@ impl<'a, Sink: PathSink> Reader<'a, Sink> {
     #[cold]
     #[inline(never)]
     fn long_number(&mut self) -> Option<f64> {
-        let (value, end) = read_long(self.bytes, self.at)?;
+        let (value, end) = read_long(self.bytes, self.at, Sink::MAX_NUMBER_BYTES)?;
         self.go_on_at(end);
         (!Sink::IS_RUNTIME || value.abs() <= 1e9).then_some(value)
     }
@@ -158,7 +159,14 @@ impl<'a, Sink: PathSink> Reader<'a, Sink> {
     fn numbers<const COUNT: usize>(&mut self) -> Option<[f64; COUNT]> {
         let mut values = [0.0; COUNT];
         for value in &mut values {
-            let short = self.bytes.get(self.at..).and_then(|rest| read_short(rest.first_chunk()?));
+            let rest = self.bytes.get(self.at..)?;
+            let digit = rest.first()?.wrapping_sub(b'0');
+            if digit < 10 && !matches!(rest.get(1), Some(b'0'..=b'9' | b'.' | b'e' | b'E')) {
+                *value = f64::from(digit);
+                self.next();
+                continue;
+            }
+            let short = rest.first_chunk().and_then(read_short);
             *value = match short {
                 Some((value, _)) => {
                     self.next();

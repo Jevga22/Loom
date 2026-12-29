@@ -4,8 +4,24 @@ import LoomModelPayload
 import XCTest
 
 final class GLTFBorderTests: XCTestCase {
+    func testJSONNestingStopsAt128WhateverTheOptionSays() {
+        var options = GLTFImportOptions.standard
+        options.maxJSONDepth = 1000
+        func nested(_ depth: Int) -> Data {
+            let arrays = String(repeating: "[", count: depth - 1) + String(repeating: "]", count: depth - 1)
+            return Data("{\"asset\":{\"version\":\"2.0\"},\"extras\":\(arrays)}".utf8)
+        }
+        XCTAssertThrowsError(try GLTFImporter.payload(from: nested(128), options: options)) {
+            XCTAssertEqual($0 as? GLTFError, .malformed("model has no triangle meshes"))
+        }
+        XCTAssertThrowsError(try GLTFImporter.payload(from: nested(129), options: options)) {
+            XCTAssertEqual($0 as? GLTFError, .limitExceeded("JSON nesting is deeper than 128"))
+        }
+    }
+
     func testEveryNumberGoesToRustInItsPlace() {
         var options = GLTFImportOptions.standard
+        XCTAssertEqual(options.maxMorphTargets, 64)
         options.limits.maxFileSize = 1
         options.limits.maxMeshes = 2
         options.limits.maxMaterials = 3
@@ -41,6 +57,17 @@ final class GLTFBorderTests: XCTestCase {
         XCTAssertEqual(options.words, (1...32).map { UInt64($0) } + [0])
         options.resolveURI = { _ in nil }
         XCTAssertEqual(options.words.last, 1)
+        options.maxJSONDepth = 1000
+        XCTAssertEqual(options.words[17], 128)
+    }
+
+    func testEachTrustGivesRustItsOwnLimits() {
+        let own: [(GLTFImportOptions, [UInt64])] = [
+            (.standard, [16 << 20, 48, 32768, 65536, 65536, 64, 128, 64, 49152, 256, 64, 64 << 20, 128 << 20, 64 << 20, 64 << 20, 128 << 20, 0]),
+            (.plugin, [4 << 20, 48, 2048, 4096, 4096, 64, 32, 64, 24576, 256, 64, 8 << 20, 8 << 20, 4 << 20, 64 << 20, 16 << 20, 0]),
+            (.untrusted, [2 << 20, 48, 1024, 1024, 1024, 64, 16, 16, 3072, 256, 64, 4 << 20, 4 << 20, 2 << 20, 64 << 20, 8 << 20, 0]),
+        ]
+        for (options, words) in own { XCTAssertEqual(Array(options.words.dropFirst(16)), words) }
     }
 
     private func model(depth: Int) -> Data {
@@ -58,39 +85,6 @@ final class GLTFBorderTests: XCTestCase {
         return Data(json.utf8)
     }
 
-    func testTheSizeOfTheFileTheBuffersAndTheImagesAreAllowedUpToTheirLimits() throws {
-        let data = model(depth: 0)
-        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
-        let pictured = Data(text.replacingOccurrences(of: "\"accessors\"", with: "\"images\":[{\"uri\":\"a.png\"},{\"uri\":\"b.png\"}],\"accessors\"").utf8)
-        func check(_ data: Data, _ limit: (inout GLTFImportOptions, Int) -> Void, _ most: Int, line: UInt = #line) {
-            var options = GLTFImportOptions.standard
-            limit(&options, most)
-            XCTAssertNoThrow(try GLTFImporter.payload(from: data, options: options), line: line)
-            limit(&options, most - 1)
-            XCTAssertThrowsError(try GLTFImporter.payload(from: data, options: options), line: line) {
-                guard case .limitExceeded = $0 as? GLTFError else { return XCTFail("\($0)", line: line) }
-            }
-        }
-        check(data, { $0.limits.maxFileSize = Int64($1) }, data.count)
-        check(data, { $0.maxBuffers = $1 }, 1)
-        check(pictured, { $0.maxImages = $1 }, 2)
-    }
-
-    func testJSONNestingStopsAt128WhateverTheOptionSays() {
-        var options = GLTFImportOptions.standard
-        options.maxJSONDepth = 1000
-        func nested(_ depth: Int) -> Data {
-            let arrays = String(repeating: "[", count: depth - 1) + String(repeating: "]", count: depth - 1)
-            return Data("{\"asset\":{\"version\":\"2.0\"},\"extras\":\(arrays)}".utf8)
-        }
-        XCTAssertThrowsError(try GLTFImporter.payload(from: nested(128), options: options)) {
-            XCTAssertEqual($0 as? GLTFError, .malformed("model has no triangle meshes"))
-        }
-        XCTAssertThrowsError(try GLTFImporter.payload(from: nested(129), options: options)) {
-            XCTAssertEqual($0 as? GLTFError, .limitExceeded("JSON nesting is deeper than 128"))
-        }
-    }
-
     func testThreadsReadAtOnceThroughTheKeptBuffer() throws {
         let models = [model(depth: 0), model(depth: 3)]
         let expected = try models.map { try GLTFImporter.encodedPayload(from: $0) }
@@ -100,28 +94,6 @@ final class GLTFBorderTests: XCTestCase {
         }
     }
 
-    func testADeepNodeTreeIsReadOnASmallStack() {
-        let deepest = model(depth: 255), tooDeep = model(depth: 5000)
-        let done = DispatchSemaphore(value: 0)
-        let thread = Thread {
-            do {
-                _ = try GLTFImporter.payload(from: deepest)
-            } catch {
-                XCTFail("\(error)")
-            }
-            do {
-                _ = try GLTFImporter.payload(from: tooDeep)
-                XCTFail("a tree of 5000 nodes was read")
-            } catch GLTFError.limitExceeded {
-            } catch {
-                XCTFail("\(error)")
-            }
-            done.signal()
-        }
-        thread.stackSize = 512 << 10
-        thread.start()
-        done.wait()
-    }
     func testARoundThatAsksNothingNewEndsWithAnError() throws {
         var listed: [UInt8] = [5, 0, 0, 0, 0, 0, 0, 0]
         listed.append(contentsOf: Array("a.bin".utf8))
@@ -132,5 +104,4 @@ final class GLTFBorderTests: XCTestCase {
             XCTAssertEqual($0 as? GLTFError, .malformed("model cannot be read"))
         }
     }
-
 }

@@ -33,15 +33,9 @@ final class GlassSegmentsLayoutTests: XCTestCase {
         XCTAssertEqual(LoomSegmentsGeometry.contentSize(labelWidths: [90, 90], fits: false, compact: true, maxWidth: .infinity)?.height, 30)
     }
 
-    func testSlotWidthsSelectionAndPosition() {
-        XCTAssertEqual(LoomSegmentsGeometry.slotWidths(itemWidths: [], availableWidth: 100, paddingAllowance: 10), [])
-        XCTAssertNil(LoomSegmentsGeometry.slotWidths(itemWidths: [80, 80], availableWidth: 100, paddingAllowance: 10))
-        let fitted = LoomSegmentsGeometry.slotWidths(itemWidths: [40, 20], availableWidth: 100, paddingAllowance: 10)
-        XCTAssertEqual(fitted, [50, 50])
-
+    func testSelectionBetweenSlots() {
         let slots = [CGRect(x: 0, y: 0, width: 40, height: 30), CGRect(x: 40, y: 0, width: 60, height: 30)]
         XCTAssertEqual(LoomSegmentsGeometry.selectionFrame(at: 0.5, slots: slots), CGRect(x: 20, y: 0, width: 50, height: 30))
-        XCTAssertEqual(LoomSegmentsGeometry.position(forCenterX: 45, slots: slots), 0.5, accuracy: 0.0001)
     }
 
     func testGlassBackdropAndTint() {

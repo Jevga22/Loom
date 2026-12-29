@@ -281,7 +281,7 @@ final class DocumentModalMorphTests: HeldMotionTestCase {
     }
 
     private func motion(opening: Bool, control: CGRect, modal: CGRect) -> ModalMotion {
-        ModalMotion(control: control, modal: modal, opening: opening, springs: ModalMotion.springs(opening: opening))
+        ModalMotion(control: control, modal: modal, opening: opening)
     }
 
     private let control = CGRect(x: 40, y: 500, width: 80, height: 30)

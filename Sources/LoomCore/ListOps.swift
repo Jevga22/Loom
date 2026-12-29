@@ -106,12 +106,13 @@ public enum LoomListMerge {
                 j += 1
             }
         }
-        if inserted.count <= 2 {
+        switch loom_list_lookup(inserted.count, nl) {
+        case 1:
             for idx in inserted.indices {
                 let target = id(inserted[idx].item)
                 inserted[idx].oldIndex = (0..<nl).last { id(left[relative: $0]) == target }
             }
-        } else if inserted.count <= nl / 32 {
+        case 2:
             var matches: [ID: Int] = [:]
             matches.reserveCapacity(inserted.count * 2)
             for row in inserted { matches[id(row.item)] = -1 }
@@ -128,7 +129,7 @@ public enum LoomListMerge {
                     inserted[idx].oldIndex = old
                 }
             }
-        } else if nl > 0 {
+        case 3:
             var previousIndices: [ID: Int] = [:]
             previousIndices.reserveCapacity(nl)
             for idx in 0..<nl {
@@ -137,6 +138,7 @@ public enum LoomListMerge {
             for idx in inserted.indices {
                 inserted[idx].oldIndex = previousIndices[id(inserted[idx].item)]
             }
+        default: break
         }
         return Result(removed: removed, inserted: inserted, updated: updated)
     }
@@ -160,56 +162,48 @@ public enum LoomListMerge {
         isEqual: (T, T) -> Bool,
         allUpdated: Bool = false
     ) -> Result<T> {
-        let nl = left.count
-        let nr = right.count
+        let nl = left.count, nr = right.count
         var oldIndexById: [ID: Int] = [:]
         oldIndexById.reserveCapacity(nl)
-        var i = 0
-        while i < nl {
-            oldIndexById[id(left[relative: i])] = i
-            i += 1
-        }
+        for i in 0..<nl { oldIndexById[id(left[relative: i])] = i }
 
-        var matchedOld = [Int](repeating: -1, count: nr)
-        var j = 0
-        var end = nr
-        var oldEnd = nl
-        if oldIndexById.count == nl {
-            while j < nl, j < nr, id(left[relative: j]) == id(right[relative: j]) {
-                matchedOld[j] = j
-                j += 1
+        var j = 0, end = nr, oldEnd = nl
+        let unique = oldIndexById.count == nl
+        if unique {
+            while j < nl, j < nr, id(left[relative: j]) == id(right[relative: j]) { j += 1 }
+            if j == nl, j == nr {
+                let updates = (0..<nr).compactMap { allUpdated || !isEqual(left[relative: $0], right[relative: $0]) ? ($0, right[relative: $0], $0) : nil }
+                return Result(removed: [], inserted: [], updated: updates)
             }
+        }
+        var matchedOld = [Int](repeating: -1, count: nr)
+        for i in 0..<j { matchedOld[i] = i }
+        if unique {
             while end > j, oldEnd > j, id(left[relative: oldEnd - 1]) == id(right[relative: end - 1]) {
                 oldEnd -= 1
                 end -= 1
                 matchedOld[end] = oldEnd
             }
         }
-        let covered = j == oldEnd && oldIndexById.count == nl
-        var hasNew = false
         for position in j..<end {
-            if let index = oldIndexById[id(right[relative: position])] { matchedOld[position] = index }
-            else { hasNew = true }
+            matchedOld[position] = oldIndexById[id(right[relative: position])] ?? -1
         }
-        let lis = covered ? [] : longestIncreasingSubsequence(hasNew ? matchedOld.filter { $0 >= 0 } : matchedOld)
-        let keepAll = covered || lis.count == nl
-        var stayOld = [Bool](repeating: false, count: keepAll ? 0 : nl)
         var removed: [Int] = []
-        if !keepAll {
-            for oldIdx in lis { stayOld[oldIdx] = true }
-            removed.reserveCapacity(nl - lis.count)
-            for idx in 0..<nl where !stayOld[idx] { removed.append(idx) }
+        if !unique || j != oldEnd {
+            removed = [Int](repeating: 0, count: nl)
+            let count = loom_list_retention(&matchedOld, nr, &removed, nl)
+            removed.removeLast(nl - count)
         }
         var inserted: [(Int, T, Int?)] = []
         var updated: [(Int, T, Int)] = []
         for j in 0..<nr {
             let oldIdx = matchedOld[j]
-            if oldIdx >= 0 && (keepAll || stayOld[oldIdx]) {
+            if oldIdx >= 0 {
                 if allUpdated || !isEqual(left[relative: oldIdx], right[relative: j]) {
                     updated.append((j, right[relative: j], oldIdx))
                 }
             } else {
-                inserted.append((j, right[relative: j], oldIdx >= 0 ? oldIdx : nil))
+                inserted.append((j, right[relative: j], oldIdx == -1 ? nil : -2 - oldIdx))
             }
         }
         return Result(removed: removed, inserted: inserted, updated: updated)
@@ -273,49 +267,40 @@ public enum LoomListMerge {
 
         @inline(__always)
         func appendUpdate(newIdx: Int, item: T, oldIdx: Int) {
-            let k = key(item)
-            if let patch, let op = patch(left[relative: oldIdx], item, k, newIdx + indexOffset) {
+            let k = key(item), old = left[relative: oldIdx], at = newIdx + indexOffset
+            if let op = patch?(old, item, k, at) ?? LoomListMerge.diffUpdateOp(key: k, old: record(old), new: record(item), at: at) {
                 ops.append(op)
-            } else {
-                let oldRec = record(left[relative: oldIdx])
-                let newRec = record(item)
-                if let op = LoomListMerge.diffUpdateOp(key: k, old: oldRec, new: newRec, at: newIdx + indexOffset) {
-                    ops.append(op)
-                }
             }
         }
 
-        for (newIdx, item, oldIdx) in movedUpdates {
-            appendUpdate(newIdx: newIdx, item: item, oldIdx: oldIdx)
-        }
-
-        for (newIdx, item, oldIdx) in result.updated {
-            appendUpdate(newIdx: newIdx, item: item, oldIdx: oldIdx)
-        }
-
+        for (newIdx, item, oldIdx) in movedUpdates { appendUpdate(newIdx: newIdx, item: item, oldIdx: oldIdx) }
+        for (newIdx, item, oldIdx) in result.updated { appendUpdate(newIdx: newIdx, item: item, oldIdx: oldIdx) }
         return ops
     }
 
     public static func diffUpdateOp(key: Value, old: Value, new: Value, at index: Int) -> LoomListOp? {
-        if LazyEdit.same(old, new) { return nil }
         let update = LoomListOp.update(key: key, record: new, at: index)
-        guard case let .record(a) = old, case let .record(b) = new else { return update }
+        guard case let .record(a) = old, case let .record(b) = new else { return LazyEdit.same(old, new) ? nil : update }
+        if a.sameStorage(as: b) { return nil }
         let limit = loom_list_patch_limit(a.count, b.count)
-        let aligned = a.shape.hasSameKeys(as: b.shape)
-        var matched = 0, changed: [Int] = []
-        for i in b.values.indices {
-            if let prior = aligned ? a.values[i] : a[b.shape.keys[i]] {
-                matched += 1
-                if LazyEdit.same(prior, b.values[i]) { continue }
+        let left = a.values, right = b.values, aligned = a.shape.hasSameKeys(as: b.shape)
+        if limit == 0 && a.count != b.count { return update }
+        var first = 0, changed = 0, unmatched = aligned ? 0 : a.count, rest: [Int] = []
+        for i in right.indices {
+            if aligned {
+                if LazyEdit.same(left[i], right[i]) { continue }
+            } else if let prior = a[b.shape.keys[i]] {
+                unmatched -= 1
+                if LazyEdit.same(prior, right[i]) { continue }
             }
-            guard changed.count < limit else { return update }
-            changed.append(i)
+            guard changed < limit else { return update }
+            if changed == 0 { first = i } else { rest.append(i) }
+            changed += 1
         }
-        guard matched == a.count else { return update }
-        if changed.isEmpty { return nil }
-        var fields: [String: Value] = [:]
-        fields.reserveCapacity(changed.count)
-        for i in changed { fields[b.shape.keys[i]] = b.values[i] }
+        guard unmatched == 0 else { return update }
+        guard changed != 0 else { return nil }
+        var fields = [b.shape.keys[first]: right[first]]
+        for i in rest { fields[b.shape.keys[i]] = right[i] }
         return .patch(key: key, fields: fields, at: index)
     }
 

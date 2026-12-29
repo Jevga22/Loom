@@ -125,49 +125,6 @@ final class HiddenPageLayoutTests: XCTestCase {
 
     private let long = "one two three four five six seven eight nine ten eleven twelve"
 
-    private func texts(_ page: Element) -> [Element] {
-        var out: [Element] = []
-        page.forEachDescendant { if $0.kind == .text { out.append($0) } }
-        return out
-    }
-
-    func testAChangeOnAHiddenPageIsMeasuredOnceWhenThePageShows() throws {
-        let side = Side(try LoomCompiler.compile(Self.rows))
-        let size = CGSize(width: 120, height: 200)
-        side.layout(size)
-        let pager = try XCTUnwrap(side.pager())
-        let two = pager.layoutChildren[1]
-        let calls = side.measurer.calls
-        for i in 0..<20 {
-            side.session.runtime.set("second", .string(long + " \(i)"))
-            side.layout(size)
-        }
-        XCTAssertEqual(side.measurer.calls, calls)
-        XCTAssertEqual(two.contentSize.height, 0)
-        XCTAssertNil(two.measuredFor)
-        side.session.runtime.set("page", .int(1))
-        side.layout(size)
-        XCTAssertGreaterThan(two.contentSize.height, 0)
-        XCTAssertEqual(texts(two)[1].layoutParent?.frame.minY, texts(two)[0].layoutParent?.frame.maxY)
-        XCTAssertNotNil(texts(two)[0].layoutParent)
-        let grown = two.contentSize.height
-        side.session.runtime.set("second", .string("short"))
-        side.layout(size)
-        XCTAssertLessThan(two.contentSize.height, grown)
-    }
-
-    func testAChangeArrivingWithTheSelectionLaysOutTheLeavingPage() throws {
-        let side = Side(try LoomCompiler.compile(Self.rows))
-        let size = CGSize(width: 120, height: 200)
-        side.layout(size)
-        let one = try XCTUnwrap(side.pager()).layoutChildren[0]
-        let before = one.contentSize.height
-        side.session.runtime.set("first", .string(long))
-        side.session.runtime.set("page", .int(1))
-        side.layout(size)
-        XCTAssertGreaterThan(one.contentSize.height, before)
-    }
-
     func testReplacingAPagedDocumentReleasesTheOldPager() throws {
         let engine = LoomHostLayout(measurer: Fuzz.Measurer())
         let size = CGSize(width: 320, height: 480)

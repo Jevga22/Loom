@@ -1,0 +1,7 @@
+{
+  "libraries": {"api.fetch": {"sequence": [{"value": "loaded"}, {"error": "offline"}, {"value": "recovered"}]}},
+  "scenarios": {
+    "offline": {"libraries": {"api.fetch": {"error": "offline"}}},
+    "record-value": {"libraries": {"api.fetch": {"sequence": [{"value": {"error": "display"}}]}}}
+  }
+}

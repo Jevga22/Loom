@@ -53,17 +53,4 @@ final class SpoilerDustRecipeTests: XCTestCase {
         holes.invalidate()
         XCTAssertEqual(holes.cut([], in: CGSize(width: 141, height: 90)), [])
     }
-
-    func testAPendingBandStartsBeforeAndEndsAfterItsHost() {
-        let host = CGRect(x: 10, y: 4, width: 100, height: 20)
-        let track = LoomPendingSweep(band: 40).track(over: host)
-        XCTAssertEqual(track.travel, 140)
-        XCTAssertEqual(track.bounds, CGRect(x: 0, y: 0, width: 380, height: 20))
-        XCTAssertEqual(track.position, CGPoint(x: -10, y: 14))
-        for (stop, expected) in zip(track.stops, [170.0, 190, 210]) { XCTAssertEqual(stop * 380, expected, accuracy: 1e-9) }
-        let left = track.position.x - track.bounds.width / 2
-        XCTAssertLessThanOrEqual(left + track.travel, host.minX)
-        XCTAssertGreaterThanOrEqual(left + track.bounds.width, host.maxX)
-        XCTAssertEqual(LoomPendingSweep(band: 0).track(over: host).travel, 101)
-    }
 }

@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimation
@@ -125,15 +126,15 @@ extension LoomNavigationStage {
     }
 
     public func transition<View: LoomHost>(isPush: Bool, incoming: LoomPage<View>, outgoing: LoomPage<View>, plan: LoomTransitionPlan, motion: LoomPageMotion, interactive: Bool, commit: () -> Void, updateHeaders: () -> Void, outgoingFinished: @escaping (Bool) -> Void, incomingFinished: @escaping (Bool) -> Void) {
-        let staging = LoomTransitionStaging(isPush: isPush, interactive: interactive, duration: motion.duration)
-        if let opacity = staging.incomingBackdrop { incoming.backdrop.stageOpacity = opacity }
-        if let opacity = staging.outgoingBackdrop { outgoing.backdrop.stageOpacity = opacity }
+        let staging = loom_nav_stage(isPush, interactive, motion.duration)
+        if staging.incoming >= 0 { incoming.backdrop.stageOpacity = staging.incoming }
+        if staging.outgoing >= 0 { outgoing.backdrop.stageOpacity = staging.outgoing }
         commit()
 
         let incomingUnderlay = incoming.opaque ? nil : underlay(in: incoming.view)
         let outgoingUnderlay = outgoing.opaque ? nil : underlay(in: outgoing.view)
 
-        let parksBeforeAttach = staging.parksBeforeAttach(isAttached: incoming.view.isPlaced)
+        let parksBeforeAttach = loom_nav_park(isPush, incoming.view.isPlaced)
         if parksBeforeAttach {
             place(incoming.view, at: plan.incomingFrom)
         }
@@ -149,9 +150,8 @@ extension LoomNavigationStage {
             place(incoming.view, at: plan.incomingFrom)
         }
 
-        let fade = staging.fade
-        if fade.page == .incoming {
-            Self.fade(incoming.backdrop, to: fade.opacity, duration: fade.duration, animated: true, curve: nil, timing: motion.timing)
+        if staging.enter {
+            Self.fade(incoming.backdrop, to: staging.alpha, duration: staging.duration, animated: true, curve: nil, timing: motion.timing)
         }
         slide(outgoing.view, to: plan.outgoingTo, duration: motion.duration, timing: motion.timing, completion: { [weak outgoingUnderlay] finished in
             outgoingUnderlay?.removeFromSuperlayer()
@@ -161,8 +161,8 @@ extension LoomNavigationStage {
             incomingUnderlay?.removeFromSuperlayer()
             incomingFinished(finished)
         })
-        if fade.page == .outgoing {
-            Self.fade(outgoing.backdrop, to: fade.opacity, duration: fade.duration, animated: true, curve: nil, timing: motion.timing)
+        if !staging.enter {
+            Self.fade(outgoing.backdrop, to: staging.alpha, duration: staging.duration, animated: true, curve: nil, timing: motion.timing)
         }
     }
 }

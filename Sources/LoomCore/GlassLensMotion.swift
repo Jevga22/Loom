@@ -14,23 +14,11 @@ private extension LoomTabClock {
 }
 
 enum GlassLensMotion {
-    static let tabHold = loom_tab_motion_hold()
-
     static func start(_ id: UInt64, _ receipt: Double, _ replaying: Bool, _ grid: MetalGlassSegmentedLens.FrameGrid?, _ timer: () -> Double?) -> LoomTabQueue {
         let tick = !replaying && grid == nil ? timer() : nil
         let event = LoomTabStart(receipt: receipt, timer: tick ?? 0, replaying: replaying, has_timer: tick != nil)
         let targets = grid?.known ?? []
         return loom_tab_motion_start(id, event, LoomTabClock(grid), targets, targets.count)
-    }
-
-    static func startTime(receipt: Double, replaying: Bool, grid: MetalGlassSegmentedLens.FrameGrid?, timerTime: @autoclosure () -> Double?) -> Double? {
-        let next = start(0, receipt, replaying, grid, timerTime)
-        return next.started ? next.time : nil
-    }
-
-    static func spring(centerDelta: Double, from: Double, to: Double) -> MetalGlassSpring {
-        let s = loom_tab_motion_spring(centerDelta, from, to)
-        return MetalGlassSpring(response: s.response, dampingFraction: s.damping)
     }
 }
 
@@ -48,20 +36,6 @@ struct GlassLensFlex {
             model = copy
         }
         return model.use(body)
-    }
-
-    static func soft(_ value: Double, in range: ClosedRange<Double>) -> Double {
-        loom_tab_motion_soft(value, range.lowerBound, range.upperBound)
-    }
-
-    func isSettled(at time: Double) -> Bool { model.use { loom_tab_flex_settled($0, time) } }
-
-    mutating func follow(_ center: Double, from start: Double, size: CGSize, lifted: Bool, at time: Double, period: Double) {
-        change { loom_tab_motion_follow($0, center, start, Double(size.width), Double(size.height), lifted, time, period) }
-    }
-
-    func apply(to frame: CGRect, at time: Double) -> CGRect {
-        model.use { loom_tab_motion_apply($0, .init(frame), time).lensFrame }
     }
 }
 

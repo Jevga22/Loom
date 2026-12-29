@@ -27,8 +27,6 @@ extension Element {
 
     public var isScrollArea: Bool { loom_scroll_area(kind.isScroll, isPager, furthestScrollOffset) }
 
-    public var pageLength: CGFloat { loom_scroll_page_length(viewport(0)) }
-
     public var pagePercent: Double {
         loom_scroll_page_percent(viewport(0))
     }
@@ -36,10 +34,6 @@ extension Element {
     public func scrollOffset(turning page: LoomScrollPage, from offset: CGFloat? = nil) -> CGFloat? {
         let target = loom_scroll_turn(viewport(offset ?? scrollPosition), page.rawValue)
         return target.isNaN ? nil : CGFloat(target)
-    }
-
-    public func scrollOffset(atPercent percent: Double) -> CGFloat {
-        loom_scroll_at_percent(viewport(scrollPosition), percent)
     }
 
     public func clampedScrollOffset(_ offset: CGFloat) -> CGFloat { loom_scroll_clamped(offset, furthestScrollOffset) }

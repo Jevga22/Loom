@@ -3,7 +3,6 @@
 
 #include "loom_bridge.h"
 
-typedef struct { uint64_t state; double value; } LoomWaveDraw;
 typedef struct { double rest, maximum, crests, amplitude, travel, disc; } LoomWaveSettings;
 typedef struct { double target, level, presence; bool active, settled; } LoomWaveState;
 
@@ -11,12 +10,9 @@ LoomWaveSettings loom_wave_settings(LoomWaveSettings settings);
 double loom_wave_overflow(LoomWaveSettings settings);
 double loom_wave_edge_inset(LoomWaveSettings settings, double width);
 double loom_wave_disc_side(double disc);
-double loom_wave_ease(double progress);
-uint64_t loom_wave_random(int64_t seed, bool seeded);
 LoomBridgeAnswer loom_wave_bar(size_t crests, int64_t seed, bool seeded);
 LoomBridgeAnswer loom_wave_disc(int64_t seed, bool seeded);
 LoomBridgeAnswer loom_wave_copy(uint64_t id);
-LoomWaveDraw loom_wave_next(uint64_t state);
 LoomWaveState loom_wave_state(uint64_t id);
 bool loom_wave_set_level(uint64_t id, double level);
 bool loom_wave_set_active(uint64_t id, bool active);

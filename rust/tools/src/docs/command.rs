@@ -2,12 +2,13 @@ use super::{bounded, catalog, index_sources, lookup, quote, reference, sections,
 use crate::{
     Value,
     arguments::Arguments,
+    profile::Profile,
     protocol::{Fields, object},
 };
 use loom_compiler::libraries::Library;
 use std::collections::BTreeMap;
 
-pub(super) fn document(lib: &Library, manifest: &Value) -> Value {
+pub(crate) fn document(lib: &Library, manifest: &Value) -> Value {
     let functions = lib
         .functions
         .iter()
@@ -37,30 +38,31 @@ pub(super) fn document(lib: &Library, manifest: &Value) -> Value {
 
 fn reference_with(source: &str, desktop: bool) -> String {
     let mut out = reference::reference(false);
-    out.push_str("## Prelude components\n\n");
-    if let Ok(file) = loom_compiler::parse(source) {
-        let mut components: Vec<_> = file.components.values().collect();
-        components.sort_by_key(|c| c.loc.offset);
-        for component in components {
-            let params = component
-                .params
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            out.push_str(&format!("- `{}({params})`\n", component.name));
-        }
-    }
-    out.push_str("\n```\n");
-    out.push_str(source.trim());
-    out.push_str("\n```\n\n");
+    loom_compiler::documentation::reference::component_section(&mut out, "Prelude", source, None);
     if desktop {
         out.push_str(&reference::reference(true)[reference::reference(false).len()..])
     }
     out
 }
 
-fn custom(
+pub(crate) fn host_pages<'a>(
+    profile: &'a Profile,
+    topics: &mut Vec<&'a str>,
+) -> BTreeMap<&'a str, &'a str> {
+    let mut pages = BTreeMap::new();
+    if let Some(body) = &profile.prelude_docs {
+        pages.insert("prelude", body.as_str());
+    }
+    for (id, text) in &profile.docs {
+        if !topics.contains(&id.as_str()) {
+            topics.push(id);
+            pages.insert(id.as_str(), text.as_str());
+        }
+    }
+    pages
+}
+
+pub(crate) fn custom(
     topic: &str,
     desktop: bool,
     docs: &BTreeMap<&str, &str>,
@@ -97,7 +99,7 @@ fn custom(
         }));
     }
     if (!docs.is_empty() || profile_count > 0)
-        && (first.contains(['/', '.']) || matches!(first, "search" | "grep"))
+        && (super::is_section_id(first) || matches!(first, "search" | "grep"))
     {
         let sections = docs
             .iter()
@@ -167,15 +169,7 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
     let mut profile_count = 0;
     if let Some(profile) = &config.profile {
         profile_count = profile.libraries.len();
-        if let Some(body) = &profile.prelude_docs {
-            docs.insert("prelude", body.as_str());
-        }
-        for (id, text) in &profile.docs {
-            if !names.contains(&id.as_str()) {
-                names.push(id);
-                docs.insert(id.as_str(), text.as_str());
-            }
-        }
+        docs = host_pages(profile, &mut names);
     }
     let cli_guide_paths: &[&str] = if config
         .profile
@@ -231,6 +225,38 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn topic_continuations_open_by_the_id_returned_by_search() {
+        let editor = crate::docs::page("hosting-editor").unwrap();
+        for (id, docs) in [
+            ("hosting-editor#2", BTreeMap::new()),
+            ("guide#2", BTreeMap::from([("guide", editor)])),
+        ] {
+            let read = |query| {
+                custom(query, false, &docs, None, &[], 0)
+                    .unwrap_or_else(|| panic!("missing {query}"))
+            };
+            let results = read("search TextKit editor pasteboard services");
+            assert!(results.contains(&format!(". {id} · ")));
+            let section = read(id);
+            assert!(section.starts_with(&format!("{id} · ")));
+            assert_eq!(read(&format!("{id} 1")), section);
+        }
+    }
+
+    #[test]
+    fn reference_lists_declared_parameters_and_keeps_unfinished_headers() {
+        let source = r#"component Tile(name = "Doe, Jane", inset = [4, 8]) { Text(name) }
+component Badge(label = "(new)", total = 3) { Text(label) }"#;
+        let draft = "component Card(title, size = 2) {";
+        let text = reference::with_host(false, source, draft, &Default::default());
+        let signatures = "- `Tile(name, inset)`\n- `Badge(label, total)`";
+        assert!(text.contains(signatures));
+        assert!(reference_with(source, false).contains(signatures));
+        assert!(text.contains("## User components\n\n- `Card(title, size)`"));
+        assert!(!reference_with(draft, false).contains("- `Card("));
+    }
 
     #[test]
     fn host_guides_symbols_library_pages_and_repository_cli() {

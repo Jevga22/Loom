@@ -17,7 +17,7 @@ public struct Access {
             case .slider: self = .slider
             case .levelIndicator: self = .meter
             case .progressIndicator: self = .progress
-            case .group, .timePicker, .tokens: self = .group
+            case .group, .timePicker, .tokens, .scrollArea: self = .group
             case .row: self = .row
             case .menuItem: self = .menuItem
             case .tabGroup: self = .tabGroup

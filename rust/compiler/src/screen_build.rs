@@ -1,5 +1,5 @@
 mod folder;
-pub use folder::FolderResult;
+pub use folder::{FolderResult, build_with, prelude_inputs};
 
 use crate::{Record, Value};
 use std::collections::HashMap;
@@ -19,10 +19,20 @@ impl Input {
             hash: text.map(digest).unwrap_or_default(),
         }
     }
+
+    const BINARY_PREFIX: &'static str = "binary:";
+
+    pub(crate) fn binary(path: String, bytes: &[u8]) -> Self {
+        Self {
+            path,
+            size: bytes.len() as i64,
+            hash: format!("{}{}", Self::BINARY_PREFIX, digest(bytes)),
+        }
+    }
 }
 
-pub fn digest(text: &str) -> String {
-    let hash = digest_bytes(0xcbf29ce484222325, text.as_bytes());
+pub fn digest(bytes: impl AsRef<[u8]>) -> String {
+    let hash = digest_bytes(0xcbf29ce484222325, bytes.as_ref());
     format!("{hash:x}")
 }
 
@@ -60,7 +70,7 @@ impl ScreenHeader {
         Self { id: id.into(), requires: names("requires"), libraries: names("libraries") }
     }
 
-    fn value(&self) -> Value {
+    pub fn value(&self) -> Value {
         let mut fields = vec![("id".into(), self.id.as_str().into())];
         for (key, values) in [("libraries", &self.libraries), ("requires", &self.requires)] {
             if !values.is_empty() {

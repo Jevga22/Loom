@@ -17,7 +17,6 @@ LoomSwipePositions loom_route_swipe(double width, double depth, double delta, do
 bool loom_swipe_begins(double x, double y);
 double loom_swipe_delta(double x, bool inverted, bool rtl);
 LoomSwipeSample loom_swipe_track(LoomSwipeSample state, double delta, double now);
-bool loom_swipe_commit(LoomSwipeSample state, double width, double now, bool cancelled, bool flings);
 typedef struct { double value; bool possible; } LoomRevealEdgeResult;
 bool loom_reveal_shows(double row, double height, double offset, double top, double bottom, double viewport);
 LoomRevealEdgeResult loom_reveal_launch(double shown, double target, double viewport, double limit);
@@ -29,10 +28,6 @@ uint8_t loom_reveal_pending(bool minimal, bool same, bool matching, bool waiting
 bool loom_reveal_due(bool minimal, bool waiting);
 double loom_reveal_center(double viewport, double top, double bottom, double content, double scale, double row, double height);
 typedef struct { double top, bottom, x, y; bool horizontal, hold, grid; } LoomDragInput;
-typedef struct { LoomControlRect resting; double cx, cy, rowX, rowY, bubbleX, bubbleY; bool rowMirrored, bubbleMirrored; } LoomFlightViewport;
-bool loom_flight_frames(LoomFlightViewport viewport, const int64_t *_Nonnull lengths, size_t channels, const double *_Nonnull data, size_t count, LoomControlRect *_Nonnull output, size_t capacity);
-LoomControlRect loom_flight_contents(LoomControlRect layer, LoomControlRect attached, bool flipped);
-double loom_flight_landing(double since, double delay, double duration, double limit);
 bool loom_flight_prune(intptr_t count);
 bool loom_reorder_spring(LoomDragInput drag, bool followed);
 intptr_t loom_reorder_offset(intptr_t index, intptr_t delta, intptr_t low, intptr_t high);
@@ -40,6 +35,23 @@ bool loom_reorder_lift(LoomDragInput drag, double x, double y);
 bool loom_reorder_hold(LoomDragInput drag, double x, double y);
 LoomControlRect loom_reorder_position(LoomDragInput drag, double x, double y, double ox, double oy, double cx, double cy, double start);
 double loom_reorder_scroll(LoomDragInput drag, double x, double y, LoomControlRect frame);
+typedef struct { double from, to, duration, offset; bool accepted, run, stop; } LoomStageUpdate;
+typedef struct { double travel; uint64_t turn; bool slide, stop; } LoomHeaderDeparture;
+LoomStageUpdate loom_nav_slide(double model, double target, bool layer, bool running, double shown, double duration, bool animated);
+LoomStageUpdate loom_nav_fade(float model, float target, bool layer, bool running, double shown, double duration, bool animated);
+bool loom_nav_header_keep(uint64_t id);
+LoomHeaderDeparture loom_nav_header_departure(uint64_t id, double top, double height, bool animated, double duration, bool layer);
+bool loom_nav_header_done(uint64_t id, uint64_t turn);
+
+typedef struct { uint64_t number; bool locked; } LoomDisplayTurn;
+typedef struct { bool current, left, lockedAfterArrival; } LoomTurnStatus;
+typedef struct { size_t select, insert, remove; } LoomSectionSelection;
+LoomDisplayTurn loom_nav_begin(uint64_t number);
+LoomTurnStatus loom_nav_status(LoomDisplayTurn active, uint64_t number, bool showing, bool previous);
+size_t loom_nav_insert(intptr_t index, size_t count);
+size_t loom_nav_truncate(size_t count, size_t keep);
+bool loom_nav_can_pop(size_t count);
+LoomSectionSelection loom_nav_section(size_t count, size_t selected, size_t index);
 typedef struct { bool replace, animate, abort, remove; } LoomStackDecision;
 typedef struct { bool consumes, forwards, pops; } LoomKeyRoute;
 typedef struct { LoomControlRect rect; double offset, keep; } LoomPagePlacement;
@@ -74,9 +86,7 @@ LoomBackPlan loom_nav_back_plan(LoomStageInput stage, LoomRouteInput active, Loo
 typedef struct { double reserved, bottom, top, overflow; } LoomHeaderStep;
 uint8_t loom_nav_stage_change(double model, double target, bool running, double shown, double duration, bool animated);
 LoomHeaderStep loom_nav_header(double reserved, double bottom, double height, double realHeight);
-double loom_nav_dismiss(double top, double height);
 LoomControlRect loom_nav_corners(bool bl, bool br, bool tr, bool tl, double rounded, double square);
-double loom_nav_landing(LoomControlRect frame, LoomControlRect viewport, double area, double x, double y);
 bool loom_nav_moves(double width, double height);
 bool loom_nav_morph(bool reduced, bool content, LoomControlRect control, LoomControlRect modal);
 uint8_t loom_nav_stop(intptr_t generation, intptr_t current, bool opening, bool lands);
@@ -92,12 +102,7 @@ LoomControlRect loom_lift_extent(const LoomControlRect *_Nonnull slots, size_t n
 typedef struct { double duration, fade, span, opacity, scale; bool zoom; } LoomFlightDropLook;
 LoomFlightDropLook loom_flight_drop(double scale, double duration, double fade, bool spring, double elapsed);
 bool loom_flight_visible(LoomControlRect frame);
-LoomControlRect loom_flight_inset(const double *_Nonnull sides, size_t count);
-LoomControlRect loom_flight_content(LoomControlRect inset, LoomControlRect frame);
-LoomControlRect loom_flight_crop(LoomControlRect frame, LoomControlRect bounds);
-bool loom_flight_accepts(LoomControlRect frame, LoomControlRect bounds);
 double loom_flight_wait(double timeout);
-double loom_flight_hold(double hold);
 double loom_flight_end(double since, double hold, double timeout);
 bool loom_flight_poll(bool empty, bool polling);
 bool loom_flight_due(double now, double until);
@@ -119,4 +124,5 @@ bool loom_row_grid(bool lazy, bool grid, size_t count);
 bool loom_row_current(bool parent, intptr_t index, intptr_t hole, bool order, bool root);
 double loom_row_start(bool horizontal, LoomControlRect frame, double x, double y);
 double loom_row_corner(double radius, double width, double height);
+
 #endif

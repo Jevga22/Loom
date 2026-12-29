@@ -117,6 +117,40 @@ fn cached_folders_compile_changed_families_and_keep_viewless_modules() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_build_never_clears_the_folder_of_its_sources() {
+    use loom_compiler::command::driver::Profile;
+    use std::{fs, path::Path};
+    const PAGE: &str = "Text(\"Only copy\")";
+    let dir = std::env::temp_dir().join(format!("loom-folder-overlap-{}", std::process::id()));
+    let source = dir.join("Project/Screens");
+    let files = [source.join("screen.loom"), source.join(".artwork/original.svg")];
+    let profile = Profile::load(None, None, None, &[]).unwrap();
+    for cached in [false, true] {
+        for name in [".", "..", ".artwork", ".artwork/original.svg", "new/products"] {
+            fs::create_dir(&dir).unwrap();
+            fs::create_dir_all(source.join(".artwork")).unwrap();
+            for file in &files {
+                fs::write(file, PAGE).unwrap();
+            }
+            let overlap = match name {
+                "." => source.clone(),
+                ".." => dir.join("Project"),
+                name => source.join(name),
+            };
+            let (output, cache) = (dir.join("Output"), dir.join("Cache"));
+            let folders: [&Path; 2] = if cached { [&output, &overlap] } else { [&overlap, &cache] };
+            let result = profile.build_folder(&source, folders[0], folders[1], "test", |_| Ok(()));
+            assert!(!result.errors.is_empty(), "{name}, cached={cached}");
+            for file in &files {
+                assert_eq!(fs::read_to_string(file).unwrap(), PAGE, "{name}, cached={cached}");
+            }
+            assert!(name != "new/products" || !overlap.exists());
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn linked_sources_survive_cache_and_output_aliases() {
@@ -138,6 +172,13 @@ fn linked_sources_survive_cache_and_output_aliases() {
         assert_eq!(result.errors.len(), 1);
         assert!(result.errors[0].ends_with("must not overlap the source folder"));
     }
+    let output = dir.join("build");
+    fs::create_dir(&output).unwrap();
+    let borrowed = output.join("linked-sources");
+    symlink(&source, &borrowed).unwrap();
+    let result = profile.build_folder(&borrowed, &output, &dir.join("cache"), "test", |_| Ok(()));
+    assert!(!result.errors.is_empty());
+    assert_eq!(fs::read(borrowed.join("only.loom")).unwrap(), b"Text(\"keep\")");
     assert_eq!(fs::read(source.join("only.loom")).unwrap(), b"Text(\"keep\")");
     fs::remove_dir_all(dir).unwrap();
 }
@@ -168,6 +209,43 @@ fn build_inputs_hash_decoded_text_and_report_file_failures() {
     assert!(missing.contains(if cfg!(target_os = "macos") { "there is no such file" } else { "file doesn’t exist" }));
     fs::write(&page, [255, 254, 250]).unwrap();
     assert!(profile.compile_screen(&page, |_| Ok(())).unwrap_err().contains("the correct format"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn folders_build_pages_with_aseprite_sheets_and_follow_their_changes() {
+    use loom_compiler::command::driver::Profile;
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("loom-folder-sheet-{}", std::process::id()));
+    let source = dir.join("Loom");
+    fs::create_dir_all(&source).unwrap();
+    let page = source.join("page.loom");
+    let sheet = source.join("hero.aseprite");
+    fs::write(&page, "spritesheet hero(aseprite: \"hero.aseprite\")\nSprite(\"hero\")").unwrap();
+    fs::write(source.join("plain.loom"), "Text(\"plain\")").unwrap();
+    fs::write(&sheet, include_bytes!("../../../Tests/Fixtures/aseprite/tags3.aseprite")).unwrap();
+    let profile = Profile::load(None, None, None, &[]).unwrap();
+    let build = || {
+        let result = profile.build_folder(&source, &dir.join("out"), &dir.join("cache"), "test", |_| Ok(()));
+        assert_eq!(result.errors, Vec::<String>::new());
+        result.compiled
+    };
+    assert_eq!(build(), ["page.loom", "plain.loom"]);
+    assert!(build().is_empty());
+    let first = fs::read(dir.join("out/page.loomb")).unwrap();
+    fs::write(&sheet, include_bytes!("../../../Tests/Fixtures/aseprite/abcd.aseprite")).unwrap();
+    assert_eq!(build(), ["page.loom"]);
+    assert_ne!(fs::read(dir.join("out/page.loomb")).unwrap(), first);
+    assert!(build().is_empty());
+    let compiled = profile.compile_screen(&page, |_| Ok(())).unwrap();
+    assert_eq!(compiled.inputs.len(), 2);
+    assert_eq!(compiled.inputs[1].size, fs::metadata(&sheet).unwrap().len() as i64);
+    let bytes = fs::read(&sheet).unwrap();
+    fs::write(&sheet, [b"\xef\xbb\xbf".as_slice(), &bytes].concat()).unwrap();
+    let invalid = profile.build_folder(&source, &dir.join("out"), &dir.join("cache"), "test", |_| Ok(()));
+    assert_eq!(invalid.errors.len(), 1);
+    assert!(invalid.errors[0].contains("spritesheet aseprite"));
+    assert!(!dir.join("out/page.loomb").exists());
     fs::remove_dir_all(dir).unwrap();
 }
 

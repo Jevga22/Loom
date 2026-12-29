@@ -103,6 +103,12 @@ VStack {
         )
     }
     let reverse = query(&["PriceTag"]).unwrap();
+    assert_eq!(reverse.string("query"), Some("PriceTag"));
+    assert_eq!(reverse.integer("scanned"), Some(3));
+    assert_eq!(
+        names(&reverse.field("users").as_list().unwrap()[0], "edges"),
+        ["components"]
+    );
     assert_eq!(reverse.integer("errors"), Some(1));
     assert_eq!(
         reverse.field("unavailable").as_list().unwrap()[0].as_str(),
@@ -118,9 +124,14 @@ VStack {
             .collect::<Vec<_>>(),
         ["alpha", "beta"]
     );
-    let paged = query(&["PriceTag", "--limit", "1"]).unwrap();
-    assert_eq!(paged.field("users").as_list().unwrap().len(), 1);
-    assert_eq!(paged.integer("next"), Some(1));
+    for args in [
+        &["PriceTag", "--limit", "1"][..],
+        &["shop.buy", "--offset", "0", "--limit", "1"],
+    ] {
+        let paged = query(args).unwrap();
+        assert_eq!(paged.field("users").as_list().unwrap().len(), 1);
+        assert_eq!(paged.integer("next"), Some(1));
+    }
     for key in ["--limit", "--offset"] {
         for value in ["1.5", "92233720368547758070"] {
             assert_eq!(

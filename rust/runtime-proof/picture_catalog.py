@@ -6,11 +6,12 @@ from collections import defaultdict
 import gzip
 import json
 import math
-import os
 from pathlib import Path, PurePosixPath
 import shutil
 import struct
 import tempfile
+
+from catalog_files import link_or_copy
 
 
 def validate(path):
@@ -89,11 +90,11 @@ def prepare(root, shared, packets, rows):
                 dest = staged / "bundles" / bundle / str(scale)
                 if not dest.exists():
                     for variant in ("day", "night"):
-                        shutil.copytree(staged / variant, dest / variant, copy_function=os.link)
+                        shutil.copytree(staged / variant, dest / variant, copy_function=link_or_copy)
                 image = dest / mode / key
                 image.unlink(missing_ok=True)
                 if source in sources:
-                    os.link(sources[source], image)
+                    link_or_copy(sources[source], image)
                 else:
                     shutil.copyfile(source, image)
                     sources[source] = image

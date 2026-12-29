@@ -1,6 +1,6 @@
 use super::{Page, Surface};
 use crate::{
-    access::{AccessHost, has_secret_name},
+    access::AccessHost,
     controls::{
         Point,
         code_entry::{CodeCells, CodeEntry, CodeKey, code_key},
@@ -10,7 +10,7 @@ use crate::{
         typing::{Outcome, Report, Typed},
     },
     display::DecimalCharacters,
-    layout::{page::TextHost, tree::Kind},
+    layout::{drafts::DraftField, page::TextHost, tree::Kind},
     model::Frame,
     session::{Event, Input},
     values::{Error, Result},
@@ -55,6 +55,65 @@ impl Page<'_> {
         Some((caret, cell))
     }
 
+    fn is_bound(&self, instance: u32) -> bool {
+        let props = self.session.instances().get(instance as usize).and_then(|node| node.properties.slice(self.session.properties()));
+        props.is_some_and(|props| props.iter().any(|p| p.key == BINDING && p.binding.is_some()))
+    }
+
+    pub fn secret_name(&self, at: usize) -> Option<String> {
+        let node = self.session.instances().get(at)?;
+        if !matches!(Kind::from_code(node.kind), Some(Kind::TextField | Kind::SearchField | Kind::TokenField | Kind::CodeField)) {
+            return None;
+        }
+        let props = node.properties.slice(self.session.properties())?;
+        DraftField::secret_name(self.session.values(), props).map(|name| name.into_owned())
+    }
+
+    fn secret_field(&self, name: &str) -> Option<(u32, u32)> {
+        self.session.instances().iter().enumerate().find_map(|(at, node)| {
+            if self.secret_name(at)? != name { return None; }
+            let element = self.layout.live(node.identity)?;
+            (!self.layout.is_left_out(element, true)).then_some((at as u32, element))
+        })
+    }
+
+    pub fn secret_text(&self, name: &str) -> Option<String> {
+        let (instance, _) = self.secret_field(name)?;
+        self.layout.content(&self.session, instance).ok().map(|content| content.0)
+    }
+
+    pub fn write_secret_text(&mut self, name: &str, text: &str) -> Result<bool> {
+        let Some((instance, element)) = self.secret_field(name) else { return Ok(false) };
+        if self.is_bound(instance) {
+            return Ok(false);
+        }
+        if self.layout.content(&self.session, instance)?.0 == text {
+            return Ok(true);
+        }
+        if self.is_code(instance) {
+            let mut entry = self.layout.typed_code(&self.session, instance)?;
+            entry.show(&DecimalCharacters, text).map_err(|_| Error::InvalidReference)?;
+            entry.focused = Some(entry.resting_focus());
+            self.layout.keep_code(&self.session, instance, &entry);
+            self.keep_code_draft(instance, &entry.code())?;
+        } else {
+            self.layout.keep_draft(&self.session, instance, text)?;
+        }
+        self.layout.layout.tree.invalidate_from(element);
+        self.framed_at = None;
+        self.show_rows_again();
+        Ok(true)
+    }
+
+    fn keep_code_draft(&mut self, instance: u32, code: &str) -> Result<()> {
+        self.layout.keep_draft(&self.session, instance, code)?;
+        let identity = self.session.instances()[instance as usize].identity;
+        if let Some(typed) = self.layout.codes.iter_mut().find(|typed| typed.identity == identity) {
+            typed.is_draft = true;
+        }
+        Ok(())
+    }
+
     pub(super) fn is_code(&self, instance: u32) -> bool {
         self.session.instances().get(instance as usize).is_some_and(|node| node.kind == Kind::CodeField as u8)
     }
@@ -66,13 +125,6 @@ impl Page<'_> {
         let frame = Frame { x: 0., y: 0., ..node.frame };
         let point = HitWalk::default().point_inside(&scene.tree, scene.root, instance, point);
         Ok(point.and_then(|point| CodeCells::new(frame, count).index(point)))
-    }
-
-    pub(super) fn acts_around(&self, instance: u32) -> bool {
-        let instances = self.session.instances();
-        let targets = self.interaction.as_ref().map_or(&[][..], |state| state.view.targets());
-        let parent = |id: &u32| instances.get(*id as usize).and_then(|node| node.parent);
-        std::iter::successors(parent(&instance), parent).any(|id| targets.get(id as usize).is_some_and(|target| target.control.interactive()))
     }
 
     pub(super) fn pick_cell(
@@ -90,7 +142,7 @@ impl Page<'_> {
 
     pub(super) fn type_code(
         &mut self,
-        instance: u32,
+        mut instance: u32,
         input: Typed<'_>,
         surface: Surface,
         host: &mut (impl TextHost + AccessHost),
@@ -142,26 +194,26 @@ impl Page<'_> {
                     entry.set(Some(digit - b'0'), cell);
                     let (next, submits) = entry.advance(cell);
                     entry.focused = Some(next.unwrap_or(cell));
-                    if !self.tell_code(instance, &entry, "type", surface, host, &mut outcome)? {
-                        break;
-                    }
+                    let Some(at) = self.tell_code(instance, &entry, "type", surface, host, &mut outcome)? else { break };
+                    instance = at;
                     entry = self.layout.typed_code(&self.session, instance)?;
                     if submits {
                         self.submit_code(instance, entry, surface, host, &mut outcome)?;
+                        break;
+                    }
+                    let target = self.interaction.as_ref().and_then(|state| state.view.targets().get(instance as usize));
+                    if target.is_none_or(|t| t.control.disabled) {
                         break;
                     }
                 }
             }
             Typed::Paste(text) if is_open => {
                 let digits = digits(text)?;
-                if digits.len() == entry.cells().len() {
-                    for (cell, digit) in digits.bytes().enumerate() {
-                        entry.set(Some(digit - b'0'), cell);
-                    }
-                    entry.focused = Some(digits.len() - 1);
-                    if self.tell_code(instance, &entry, "paste", surface, host, &mut outcome)? {
-                        self.submit_code(instance, entry, surface, host, &mut outcome)?;
-                    }
+                if apply_paste(&mut entry, &digits)
+                    && let Some(instance) = self.tell_code(instance, &entry, "paste", surface, host, &mut outcome)?
+                {
+                    let entry = self.layout.typed_code(&self.session, instance)?;
+                    self.submit_code(instance, entry, surface, host, &mut outcome)?;
                 }
             }
             Typed::Focus(..) => {}
@@ -228,9 +280,29 @@ impl Page<'_> {
             return self.show_code(instance, &entry, surface, host);
         }
         let code = entry.code();
-        let sent = if has_secret_name(&self.session, instance)? { Input::Null } else { Input::Text(&code) };
+        let secret = self.secret_name(instance as usize);
+        let sent = if secret.is_some() { Input::Null } else { Input::Text(&code) };
         outcome.reports.push((instance as usize, Report::Submit(code.clone())));
-        self.run_field(instance, &[(ON_TAP, sent)], None, surface, host).map(|_| ())
+        let identity = self.session.instances()[instance as usize].identity;
+        let stayed = self.run_field(instance, &[(ON_TAP, sent)], None, surface, host)?;
+        self.rebind_code_reports(stayed.then_some(instance), identity, secret, outcome);
+        Ok(())
+    }
+
+    fn rebind_code_reports(
+        &self,
+        current: Option<u32>,
+        identity: crate::identity::InstanceId,
+        secret: Option<String>,
+        outcome: &mut Outcome<'_>,
+    ) -> Option<u32> {
+        let at = current.or_else(|| self.layout.mounted_instance(identity));
+        let Some(at) = at.filter(|&at| self.secret_name(at as usize) == secret) else {
+            outcome.reports.clear();
+            return None;
+        };
+        for (index, _) in &mut outcome.reports { *index = at as usize; }
+        Some(at)
     }
 
     fn tell_code(
@@ -241,20 +313,24 @@ impl Page<'_> {
         surface: Surface,
         host: &mut (impl TextHost + AccessHost),
         outcome: &mut Outcome<'_>,
-    ) -> Result<bool> {
+    ) -> Result<Option<u32>> {
         self.layout.keep_code(&self.session, instance, entry);
+        let identity = self.session.instances()[instance as usize].identity;
         let code = entry.code();
-        if self.layout.names_draft(&self.session, instance)? {
-            self.layout.keep_draft(&self.session, instance, &code)?;
-            let identity = self.session.instances()[instance as usize].identity;
-            self.layout.codes.iter_mut().filter(|typed| typed.identity == identity).for_each(|typed| typed.is_draft = true);
+        let secret = self.secret_name(instance as usize);
+        if self.layout.names_draft(&self.session, instance)? || secret.is_some() && !self.is_bound(instance) {
+            self.keep_code_draft(instance, &code)?;
         }
         outcome.reports.push((instance as usize, Report::Code(code.clone(), kind)));
         let mut told = [("code", Input::Text(&code)), ("kind", Input::Text(kind))];
-        if has_secret_name(&self.session, instance)? {
+        if secret.is_some() {
             told = secret::Report::new(&code, kind).fields();
         }
-        self.run_field(instance, &[(ON_CHANGE, Input::Record(&told))], Some(&code), surface, host)
+        let stayed = self.run_field(instance, &[(ON_CHANGE, Input::Record(&told))], Some(&code), surface, host)?;
+        let current = self.rebind_code_reports(stayed.then_some(instance), identity, secret, outcome);
+        let Some(at) = current.filter(|&at| self.focus() == Some(at)) else { return Ok(None) };
+        let target = self.interaction.as_ref().and_then(|state| state.view.targets().get(at as usize));
+        Ok(target.filter(|t| !t.control.busy).map(|_| at))
     }
 
     pub fn write_host_field(&mut self, identity: crate::identity::InstanceId, text: &str, surface: Surface, host: &mut (impl TextHost + AccessHost)) -> Result<bool> {
@@ -309,5 +385,41 @@ impl Page<'_> {
         self.present_with_field(surface, host, false, None, Some(captured))?;
         self.leave_unseen_focus(host)?;
         Ok(self.session.instances().get(instance as usize).is_some_and(|node| node.identity == identity))
+    }
+}
+
+fn apply_paste(entry: &mut CodeEntry, digits: &str) -> bool {
+    if digits.is_empty() || digits.len() != entry.cells().len() {
+        return false;
+    }
+    for (cell, digit) in digits.bytes().enumerate() {
+        entry.set(Some(digit - b'0'), cell);
+    }
+    entry.focused = Some(digits.len() - 1);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_ignores_empty_code_entry_without_underflow() {
+        let mut entry = CodeEntry::default();
+        assert!(!apply_paste(&mut entry, ""));
+        assert!(entry.cells().is_empty());
+        assert_eq!(entry.focused, None);
+    }
+
+    #[test]
+    fn paste_fills_matching_cells_and_ignores_mismatch() {
+        let mut entry = CodeEntry::default();
+        entry.resize(3).unwrap();
+        assert!(!apply_paste(&mut entry, ""));
+        assert!(!apply_paste(&mut entry, "70"));
+        assert_eq!(entry.code(), "");
+        assert!(apply_paste(&mut entry, "708"));
+        assert_eq!(entry.cells(), [Some(7), Some(0), Some(8)]);
+        assert_eq!(entry.focused, Some(2));
     }
 }

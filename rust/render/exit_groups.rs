@@ -3589,6 +3589,7 @@ mod tests {
                 opacity,
                 id: 1,
                 picture: Rc::clone(&picture),
+                is_covered: false,
             }))
         };
         let shown = pattern(rect(10., 20., 200., 100.), rect(10., 20., 80., 100.), 8., 0.5);

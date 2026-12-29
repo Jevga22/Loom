@@ -1,0 +1,4 @@
+{
+  "libraries": {"api.pick": {"value": "b"}},
+  "scenarios": {"closed": {"libraries": {"api.pick": {"value": null}}}}
+}

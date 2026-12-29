@@ -11,7 +11,7 @@ final class TooltipTests: ScreenTestCase {
             Rect().frame(width: 200, height: 50).help("Second")
             Rect().frame(width: 200, height: 100)
         }
-        """)
+        """, held: true)
         screen.move(CGPoint(x: 20, y: 20), held: false)
         return screen
     }
@@ -96,6 +96,25 @@ final class TooltipTests: ScreenTestCase {
         }
     }
 
+    func testScrollingUnderAPointerNeverProjectsTheList() throws {
+        let screen = try open("""
+        ScrollView { List(spacing: 0) { for i in range(10000) key i {
+            Rect().frame(height: 30).fillWidth().tooltip(str(i)).hoverColor(.red).cursor("pointingHand")
+        } } }.fillWidth().fillHeight()
+        """, held: true)
+        let point = CGPoint(x: 50, y: 45)
+        screen.move(point, held: false)
+        let reads = screen.runtime.stats.treeReads
+        for _ in 1...12 {
+            XCTAssertTrue(screen.scroll(point, dx: 0, dy: -30, precise: true))
+            pass(screen, 1.0 / 60)
+            XCTAssertEqual(screen.runtime.stats.treeReads, reads)
+        }
+        pass(screen, 1.1)
+        XCTAssertEqual(screen.tooltip?.text, "13")
+        XCTAssertEqual(screen.runtime.stats.treeReads, reads)
+    }
+
     func testContentThatJumpsUnderARestingPointerHasTheTooltipAndTheHoverColor() throws {
         for (call, jumped, grown) in [("toOffset(\"list\", 80", "2", "2"), ("by(\"list\", 80", "2", "2"), ("to(\"row7\", \"top\"", "7", "7"), ("reveal(\"row7\", 0", "7", "7"), ("toOffset(\"page\", 20", "1", "0")] {
             let screen = try open("""
@@ -105,7 +124,7 @@ final class TooltipTests: ScreenTestCase {
                 ScrollView { VStack(spacing: 0) { for i in range(20) key i { Rect().frame(width: 200, height: 40).id("row" + i).tooltip("" + i).hoverColor(.red) } } }.frame(width: 200, height: 120).id("list")
                 Rect().frame(width: 200, height: 100)
             } }.id("page")
-            """)
+            """, held: true)
             screen.move(CGPoint(x: 20, y: 30), held: false)
             pass(screen, 1.1)
             for (step, name, height) in [("rest", "0", 200), ("jump", jumped, 200), ("grow", grown, 240)] {

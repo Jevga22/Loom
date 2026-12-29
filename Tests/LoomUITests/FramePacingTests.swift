@@ -291,9 +291,9 @@ final class FramePacingTests: LoomUITestCase {
         XCTAssertEqual(LoomFrameRateMode(setting: "60"), .fixed(60))
         XCTAssertEqual(LoomFrameRateMode(setting: "120"), .native)
         XCTAssertEqual(LoomFrameRateMode(setting: "NATIVE"), .native)
-        XCTAssertEqual(LoomFrameRateMode(setting: "40")?.divisor(top: 120), 3)
-        XCTAssertEqual(LoomFrameRateMode(setting: "24")?.divisor(top: 120), 5)
-        XCTAssertEqual(LoomFrameRateMode(setting: "10")?.divisor(top: 120), 5)
+        XCTAssertEqual(LoomFrameRateMode(setting: "40"), .fixed(40))
+        XCTAssertEqual(LoomFrameRateMode(setting: "24"), .fixed(24))
+        XCTAssertEqual(LoomFrameRateMode(setting: "10"), .fixed(10))
         XCTAssertNil(LoomFrameRateMode(setting: "fast"))
         XCTAssertNil(LoomFrameRateMode(setting: nil))
     }

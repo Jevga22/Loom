@@ -419,3 +419,6 @@ impl Codegen<'_> {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -55,8 +55,6 @@ public struct LoomPathOutline: Equatable {
 }
 
 public final class LoomPathMask: LoomActionlessShape {
-    public var data = ""
-    public var outline: LoomPathOutline?
 }
 
 extension LoomCornerRadii {

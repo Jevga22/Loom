@@ -58,15 +58,12 @@ pub(super) struct Sprite {
 
 impl Sprite {
     pub(super) fn read(fields: &Fields<'_>, cell: &mut Cell, cap: usize, duration: f64, dark: bool) -> Result<Self> {
-        let mut count = fields.length("count")?.unwrap_or(0.).clamp(0., 1e6) as u64;
-        if cap < 1000 && (count == 0 || count > cap as u64 * 100) {
-            count = cap as u64 * 100;
-        }
+        let count = rules::sprite_count(fields.length("count")?.unwrap_or(0.).clamp(0., 1e6) as u64, cap);
         let rates = &mut cell.rates;
         let longest = (rates.lifetime + rates.lifetime_range.abs() / 2.).clamp(0.01, duration);
-        rates.birth_rate *= rules::rate_scale(rates.birth_rate * longest, cap as f64);
+        rates.birth_rate = rules::sprite_rate(rates.birth_rate, longest, cap as f64);
         cell.size = cell.size.clamp(0., 2048.);
-        let strength = fields.length("strength")?.unwrap_or(1.).clamp(-100., 100.) as f32;
+        let strength = rules::sprite_strength(fields.length("strength")?.unwrap_or(1.));
         let field = match fields.input("field")?.text() {
             Some("gravity") => Some(Field::Gravity),
             Some("drag") => Some(Field::Drag),
@@ -258,5 +255,122 @@ impl Simulation {
 
     pub(super) fn emit(&self, paint: impl FnMut(Spark) -> bool) -> Option<f64> {
         (self.shown.iter().copied().all(paint) && self.awake).then_some(super::FRAME)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{MotionLimits, Theme};
+    use crate::binary::Constants;
+    use crate::session::Input::{self, Double, Int, List, Null, Record, Text};
+    use crate::values::{Arena, Values};
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+    fn read<T>(input: &[(&str, Input<'_>)], parse: impl FnOnce(&Fields<'_>) -> Result<T>) -> T {
+        let mut arena = Arena::default();
+        let constants = Constants::default();
+        let record = Record(input).value(&constants, &mut arena).unwrap();
+        parse(&Fields { values: Values { constants: &constants, arena: &arena }, record }).unwrap()
+    }
+
+    fn palette() -> Theme {
+        Theme::standard(false).with_palette(&[
+            ("danger".into(), [0.9, 0.1, 0.2, 1.]),
+            ("card".into(), [0.2, 0.3, 0.4, 1.]),
+        ].into())
+    }
+
+    fn emitter(options: &[(&str, Input<'_>)], image: &str) -> Option<Emitter> {
+        let mut pairs = vec![("engine", Text("spritekit"))];
+        pairs.extend_from_slice(options);
+        read(&pairs, |fields| Emitter::read(fields, Some(image), 0, &mut palette(), &MotionLimits::TRUSTED))
+    }
+
+    fn first_color(source: &Emitter, base: Rgba) -> Rgba {
+        let mut live = Simulation::default();
+        live.update(source, source.sprite.as_ref().unwrap(), [80., 80.], 0., base);
+        live.shown[0].color
+    }
+
+    #[test]
+    fn an_emitter_without_options_keeps_the_defaults() {
+        let source = emitter(&[], "dot").unwrap();
+        let sprite = source.sprite.as_ref().unwrap();
+        let cell = &source.cells[0];
+        assert_eq!(cell.art.as_deref(), Some("dot"));
+        assert_eq!(cell.size, 8.);
+        let accent = palette().token("accent");
+        assert_eq!(first_color(&source, accent), accent);
+        assert!(!source.additive);
+        assert!(sprite.scales.is_none());
+        assert_eq!([cell.rates.birth_rate, cell.rates.lifetime, cell.velocity[0], cell.scale[0]], [10., 2., 40., 1.]);
+        assert!((cell.angle[0] + FRAC_PI_2).abs() < 1e-12);
+        assert_eq!([cell.rates.lifetime_range, cell.velocity[1], cell.angle[1], cell.spin[0], cell.alpha[1]], [0.; 5]);
+        assert_eq!(sprite.spread, [0.; 2]);
+        assert_eq!(sprite.count, 0);
+    }
+
+    #[test]
+    fn numbers_outside_the_limits_count_as_missing_or_stay_inside() {
+        for (input, value, rendered) in [(Text("nan"), 8., 8.), (Text("inf"), 1e7, 2048.), (Double(-1e300), -1e7, 0.)] {
+            let options = [("size", input)];
+            assert_eq!(read(&options, |fields| fields.length("size")).unwrap_or(8.), value);
+            assert_eq!(emitter(&options, "").unwrap().cells[0].size, rendered);
+        }
+        let source = emitter(&[("x", Text("nan")), ("y", Text("inf")), ("count", Text("nan"))], "").unwrap();
+        assert_eq!(source.placement[0].unwrap_or(0.5), 0.5);
+        assert_eq!(source.placement[1], Some(1e7));
+        assert_eq!(source.sprite.unwrap().count, 0);
+    }
+
+    #[test]
+    fn angles_turn_to_radians() {
+        let source = emitter(&[
+            ("direction", Int(180)), ("emissionRange", Int(90)), ("spin", Int(-180)), ("spinRange", Int(360)),
+            ("xAcceleration", Int(3)), ("yAcceleration", Int(5)), ("rangeX", Int(7)), ("rangeY", Int(9)), ("count", Int(12)),
+        ], "").unwrap();
+        let cell = &source.cells[0];
+        let sprite = source.sprite.unwrap();
+        for (actual, expected) in cell.angle.into_iter().chain(cell.spin).zip([PI, FRAC_PI_2, -PI, TAU]) {
+            assert!((actual - expected).abs() < 1e-12);
+        }
+        assert_eq!(cell.acceleration, [3., 5.]);
+        assert_eq!(sprite.spread, [7., 9.]);
+        assert_eq!(sprite.count, 12);
+        for (count, expected) in [(Int(-4), 0), (Double(5e9), 1_000_000)] {
+            assert_eq!(emitter(&[("count", count)], "").unwrap().sprite.unwrap().count, expected);
+        }
+    }
+
+    #[test]
+    fn colors_fall_back_to_the_tint_and_a_file_brings_its_own() {
+        let theme = palette();
+        let tinted = emitter(&[("color", Text("danger"))], "").unwrap();
+        assert_eq!(tinted.cells[0].color, Some(theme.token("danger")));
+        assert_eq!(first_color(&tinted, theme.token("text")), theme.token("danger"));
+        assert!(tinted.keys.is_empty());
+        let ramp = emitter(&[("color", Text("danger")), ("colors", List(&[Text("accent"), Text("card")]))], "").unwrap();
+        assert_eq!(ramp.keys.len(), 2);
+        assert_eq!(ramp.color_at(0.), theme.token("accent"));
+        assert_eq!(ramp.color_at(1.), theme.token("card"));
+        assert!(emitter(&[("colors", List(&[Text("accent")]))], "Fire.sks").is_none());
+    }
+
+    #[test]
+    fn keyframes_are_spread_evenly_unless_each_has_a_time() {
+        let source = emitter(&[
+            ("times", List(&[Int(0), Double(0.2), Int(1)])),
+            ("scales", List(&[Int(1), Null, Int(3)])),
+            ("alphas", List(&[Int(1), Int(0)])),
+        ], "").unwrap();
+        let sprite = source.sprite.unwrap();
+        assert_eq!(sprite.scales.unwrap(), Track { values: vec![1., 0., 3.], times: vec![0., 0.2, 1.] });
+        assert_eq!(sprite.alphas.unwrap(), Track { values: vec![1., 0.], times: vec![0., 1.] });
+        let source = emitter(&[("scales", List(&[Int(1); 5])), ("alphas", List(&[Int(1)]))], "").unwrap();
+        let sprite = source.sprite.unwrap();
+        assert_eq!(sprite.scales.unwrap().times, [0., 0.25, 0.5, 0.75, 1.]);
+        assert_eq!(sprite.alphas.unwrap().times, [0.]);
+        assert!(emitter(&[("scales", Int(2))], "").unwrap().sprite.unwrap().scales.is_none());
     }
 }

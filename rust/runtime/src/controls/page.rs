@@ -38,6 +38,25 @@ pub enum GlassPress {
 }
 
 impl Scene<'_> {
+    pub(crate) fn visit_host_targets(
+        &self,
+        point: Point,
+        missed: &[crate::identity::InstanceId],
+        mut visit: impl FnMut(super::hit::Hit, &Target),
+    ) -> Option<crate::identity::InstanceId> {
+        let mut bar = super::scroll_bar::BarHits::default();
+        let mut cover = super::hit::NativeCover::new(true);
+        super::hit::HitWalk::default().first(&self.tree, self.root, point, |hit| {
+            if missed.contains(&self.targets[hit.instance as usize].identity) { return false }
+            bar.take(self.targets, hit);
+            if !cover.hides(self.tree.nodes, self.targets, hit.instance, |_| true) {
+                visit(hit, &self.targets[hit.instance as usize]);
+            }
+            false
+        });
+        self.bar(&bar).map(|(instance, ..)| self.targets[instance as usize].identity)
+    }
+
     pub(super) fn declines_focus_at(&self, walk: &mut super::hit::HitWalk, point: Point) -> bool {
         let hit = walk.first(&self.tree, self.root, point, |hit| {
             !skips_hit(self.tree.nodes, hit.instance)
@@ -155,6 +174,7 @@ pub struct ControlPage {
     host_pins: std::collections::HashMap<crate::identity::InstanceId, PinPosition>,
     host_pin_edges: Vec<(crate::identity::InstanceId, u32, u32)>,
     projected: Vec<(usize, Frame, Option<u32>)>,
+    missed: Vec<usize>,
     nodes: Vec<HitNode>,
     poses: Vec<ProjectivePose>,
     content_poses: Vec<super::hit::Affine>,
@@ -191,6 +211,265 @@ pub struct ControlPage {
     own_poses: Vec<(u32, Option<ProjectivePose>)>,
     pub(crate) reduces_motion: bool,
     pub(crate) row_dirty: bool,
+    templates: ControlTemplates,
+}
+
+const CTL_EMPTY: u32 = 0;
+const CTL_FALLBACK: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+struct StaticControl {
+    kind: Element,
+    prop_count: u16,
+    node: HitNode,
+    focus: FocusNode,
+    target: Target,
+    z: f64,
+    mirrored_if_rtl: bool,
+    has_id_prop: bool,
+}
+
+#[derive(Clone, Copy)]
+struct FilteredControl {
+    kind: Element,
+    prop_count: u16,
+    start: u32,
+    len: u16,
+    has_id_prop: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ControlEntry {
+    Static(StaticControl),
+    Filtered(FilteredControl),
+}
+
+#[derive(Default)]
+struct ControlTemplates {
+    doc_tag: (u64, bool),
+    slots: Vec<u32>,
+    entries: Vec<ControlEntry>,
+    indices: Vec<u16>,
+}
+
+impl ControlTemplates {
+    fn sync(&mut self, tag: (u64, bool)) {
+        if self.doc_tag != tag {
+            self.doc_tag = tag;
+            self.slots.clear();
+            self.entries.clear();
+            self.indices.clear();
+        }
+    }
+}
+
+fn control_prop_key(key: u16) -> bool {
+    matches!(
+        key,
+        17 | 19
+            | 21..=23
+            | 35..=37
+            | 41
+            | 42
+            | 56
+            | 58
+            | 59
+            | 61
+            | 62
+            | 69
+            | 74..=97
+            | 109
+            | 110
+            | 115..=117
+            | 135
+            | 138
+            | 157
+            | 160
+            | 161
+            | 171
+            | 174
+            | 176..=181
+            | 183..=186
+            | 188
+            | 189
+            | 200
+            | 201
+            | 225..=227
+            | 232..=236
+            | 238
+            | 239
+            | 242
+            | 243
+            | 246
+            | 247
+            | 249..=251
+            | 253
+            | 254
+            | 258
+            | 259
+            | 263
+            | 266
+            | 269
+            | 278
+            | 284
+            | 287..=289
+            | 291
+    )
+}
+
+#[cold]
+fn build_control_template(
+    templates: &mut ControlTemplates,
+    doc: &crate::document::Document<'_>,
+    values: Values<'_>,
+    node_id: crate::model::NodeId,
+    element_kind: Element,
+    props: &[EvaluatedProperty],
+    table_row_activation: bool,
+) -> Result<u32> {
+    let idx = node_id.0 as usize;
+    if idx >= templates.slots.len() {
+        let count = doc.tree.nodes.len();
+        if idx >= count {
+            return Ok(CTL_FALLBACK);
+        }
+        templates.slots.resize(count, CTL_EMPTY);
+    }
+    let Some(doc_node) = doc.tree.node(node_id) else {
+        templates.slots[idx] = CTL_FALLBACK;
+        return Ok(CTL_FALLBACK);
+    };
+    let Some(doc_props) = doc_node.properties.slice(&doc.tree.properties) else {
+        templates.slots[idx] = CTL_FALLBACK;
+        return Ok(CTL_FALLBACK);
+    };
+    if doc_props.len() != props.len() || doc_props.len() > u16::MAX as usize {
+        templates.slots[idx] = CTL_FALLBACK;
+        return Ok(CTL_FALLBACK);
+    }
+    let start = templates.indices.len();
+    let mut has_dynamic = matches!(
+        element_kind,
+        Element::Scroll
+            | Element::HScroll
+            | Element::TokenField
+            | Element::Toggle
+            | Element::Slider
+            | Element::Segments
+            | Element::StepSlider
+    );
+    let mut has_id_prop = false;
+    for (i, prop) in doc_props.iter().enumerate() {
+        if prop.key == 48 {
+            has_id_prop = true;
+        }
+        if matches!(prop.key, 138 | 161 | 181 | 189 | 269) {
+            templates.indices.truncate(start);
+            templates.slots[idx] = CTL_FALLBACK;
+            return Ok(CTL_FALLBACK);
+        }
+        if control_prop_key(prop.key) {
+            templates.indices.push(i as u16);
+            if matches!(
+                prop.value,
+                crate::model::PropertyValue::Expression(_) | crate::model::PropertyValue::Binding(_)
+            ) {
+                has_dynamic = true;
+            }
+        }
+    }
+    let entry = if !has_dynamic {
+        let mut node = HitNode {
+            transparent: element_kind.transparent(),
+            ..Default::default()
+        };
+        let mut focus = FocusNode::default();
+        let mut target = Target {
+            table_row_activation,
+            rtl: true,
+            is_scroll_control: matches!(
+                element_kind,
+                Element::List | Element::HList | Element::Scroll | Element::HScroll
+            ),
+            is_media: element_kind == Element::Media,
+            row_descends: matches!(element_kind, Element::Conditional | Element::Group | Element::Bind),
+            is_picker: matches!(element_kind, Element::ColorPicker | Element::TimePicker),
+            is_cursor_field: matches!(
+                element_kind,
+                Element::TextField | Element::SearchField | Element::TokenField | Element::KeyEntry
+            ),
+            covers: matches!(
+                element_kind,
+                Element::Media
+                    | Element::ColorPicker
+                    | Element::TimePicker
+                    | Element::CodeField
+                    | Element::KeyEntry
+            ),
+            ..Default::default()
+        };
+        target.control.kind = kind(element_kind);
+        node.escapes_frame = !target.is_scroll_control;
+        node.moved_child = true;
+        target.takes_press_first = matches!(
+            element_kind,
+            Element::ColorPicker
+                | Element::TimePicker
+                | Element::CodeField
+                | Element::KeyEntry
+                | Element::TokenField
+                | Element::SearchField
+        );
+        let mut empty_cursors = Vec::new();
+        let mut empty_tooltips = Vec::new();
+        let mut cursors = LabelWriter::new(&mut empty_cursors);
+        let mut tooltips = LabelWriter::new(&mut empty_tooltips);
+        let mut allows = Vec::new();
+        let mut embeds = Vec::new();
+        let idxs = &templates.indices[start..];
+        let mut sink = PropertySink {
+            node: &mut node,
+            focus: &mut focus,
+            target: &mut target,
+            cursors: &mut cursors,
+            tooltips: &mut tooltips,
+            allows: &mut allows,
+            embed_states: &mut embeds,
+        };
+        let z = read_properties_indexed(values, props, idxs, element_kind, &mut sink)?;
+        let mirrored_if_rtl = target.control.mirrored;
+        target.rtl = false;
+        target.control.mirrored = false;
+        target.is_shut_field = target.control.disabled
+            && matches!(element_kind, Element::TextField | Element::SearchField | Element::TokenField);
+        target.takes_text = element_kind == Element::Text && !target.control.disabled;
+        target.is_text = element_kind == Element::Text;
+        target.declines_focus |= element_kind == Element::ColorPicker;
+        templates.indices.truncate(start);
+        ControlEntry::Static(StaticControl {
+            kind: element_kind,
+            prop_count: doc_props.len() as u16,
+            node,
+            focus,
+            target,
+            z,
+            mirrored_if_rtl,
+            has_id_prop,
+        })
+    } else {
+        let len = (templates.indices.len() - start) as u16;
+        ControlEntry::Filtered(FilteredControl {
+            kind: element_kind,
+            prop_count: doc_props.len() as u16,
+            start: start as u32,
+            len,
+            has_id_prop,
+        })
+    };
+    templates.entries.push(entry);
+    let slot = templates.entries.len() as u32;
+    templates.slots[idx] = slot;
+    Ok(slot)
 }
 
 #[derive(Clone, Copy)]
@@ -285,12 +564,18 @@ fn read_glass_radius(values: Values<'_>, value: Value) -> Result<Option<f64>> {
     Ok(is_glass.then(|| radius.or(corner_radius).unwrap_or(16.0)))
 }
 
+pub fn resolve_radius(number: Option<f64>, automatic: bool) -> Option<MorphRadius> {
+    match number {
+        Some(value) => Some(MorphRadius::Fixed(super::swift_max(0., value))),
+        None => automatic.then_some(MorphRadius::Auto),
+    }
+}
+
 fn read_morph_radius(values: Values<'_>, value: Value) -> Result<Option<MorphRadius>> {
     Ok(match value {
-        Value::Null => Some(MorphRadius::Auto),
-        Value::Int(i) => Some(MorphRadius::Fixed(super::swift_max(0.0, i as f64))),
-        Value::Double(d) => Some(MorphRadius::Fixed(super::swift_max(0.0, d))),
-        other => values.truth(other)?.then_some(MorphRadius::Auto),
+        Value::Int(i) => resolve_radius(Some(i as f64), false),
+        Value::Double(d) => resolve_radius(Some(d), false),
+        other => resolve_radius(None, other == Value::Null || values.truth(other)?),
     })
 }
 
@@ -332,18 +617,58 @@ impl Drop for LabelWriter<'_> {
     }
 }
 
+struct PropertySink<'a, 'b> {
+    node: &'a mut HitNode,
+    focus: &'a mut FocusNode,
+    target: &'a mut Target,
+    cursors: &'a mut LabelWriter<'b>,
+    tooltips: &'a mut LabelWriter<'b>,
+    allows: &'a mut Vec<String>,
+    embed_states: &'a mut Vec<super::child_document::ChildValue>,
+}
+
 fn read_properties(
     values: Values<'_>,
     props: &[EvaluatedProperty],
     kind: Element,
-    node: &mut HitNode,
-    focus: &mut FocusNode,
-    target: &mut Target,
-    cursors: &mut LabelWriter<'_>,
-    tooltips: &mut LabelWriter<'_>,
-    allows: &mut Vec<String>,
-    embed_states: &mut Vec<super::child_document::ChildValue>,
+    sink: &mut PropertySink<'_, '_>,
 ) -> Result<f64> {
+    read_properties_iter(values, props, props.iter(), kind, sink)
+}
+
+fn read_properties_indexed(
+    values: Values<'_>,
+    props: &[EvaluatedProperty],
+    indices: &[u16],
+    kind: Element,
+    sink: &mut PropertySink<'_, '_>,
+) -> Result<f64> {
+    read_properties_iter(
+        values,
+        props,
+        indices.iter().map(|&idx| &props[idx as usize]),
+        kind,
+        sink,
+    )
+}
+
+#[inline]
+fn read_properties_iter<'a>(
+    values: Values<'_>,
+    props: &[EvaluatedProperty],
+    iter: impl Iterator<Item = &'a EvaluatedProperty>,
+    kind: Element,
+    sink: &mut PropertySink<'_, '_>,
+) -> Result<f64> {
+    let PropertySink {
+        node,
+        focus,
+        target,
+        cursors,
+        tooltips,
+        allows,
+        embed_states,
+    } = sink;
     let control = &mut target.control;
     let mut z = 0.;
     let mut has_background = false;
@@ -357,7 +682,7 @@ fn read_properties(
                 | Element::Chart | Element::ChartPreview | Element::ChartLegend
         );
     let color = |value| Color::named(values, value).map(|name| name.is_some());
-    for p in props {
+    for p in iter {
         let v = p.value;
         match p.key {
             17 => has_background = color(v)?,
@@ -935,11 +1260,30 @@ impl ControlPage {
         Ok(Some(None))
     }
 
-    fn restore_projected(&mut self) {
+    pub(crate) fn restore_projected(&mut self) {
         for (index, frame, pose) in self.projected.drain(..).rev() {
             self.nodes[index].frame = frame;
             self.nodes[index].pose = pose;
             self.poses.pop();
+        }
+    }
+
+    pub(crate) fn miss(&mut self, layers: &[crate::identity::InstanceId], page: &PageLayout) {
+        self.restore_missed();
+        for &id in layers {
+            if let Some(index) = page.live(id).map(|e| page.instance_of(e) as usize)
+                && let Some(node) = self.nodes.get_mut(index)
+                && !node.hidden
+            {
+                node.hidden = true;
+                self.missed.push(index);
+            }
+        }
+    }
+
+    pub(crate) fn restore_missed(&mut self) {
+        for index in self.missed.drain(..) {
+            self.nodes[index].hidden = false;
         }
     }
 
@@ -987,6 +1331,7 @@ impl ControlPage {
         self.scale = page.layout.scale;
         let physics = scene.filter(|s| s.physics_worlds().is_some());
         self.restore_projected();
+        self.restore_missed();
         page.follow_page();
         self.unpin();
         if physics.is_none() && (self.keeps(session, page) || self.is_untouched(session, page))
@@ -1032,8 +1377,16 @@ impl ControlPage {
         self.rows.clear();
         self.scrolls.clear();
         self.lists.clear();
+        let count = instances.len();
+        self.nodes.reserve(count);
+        self.focus.reserve(count);
+        self.targets.reserve(count);
+        self.z.reserve(count);
+        self.rows.reserve(count);
+        self.edges.reserve(count);
+        self.logical.reserve(count);
         let tree = &page.layout.tree;
-        if page.element(instances.len()).is_some() || page.element(0) != Some(page.root()) {
+        if page.element(count).is_some() || page.element(0) != Some(page.root()) {
             return Err(Error::InvalidReference);
         }
         let mut swallows = false;
@@ -1050,10 +1403,20 @@ impl ControlPage {
         let mut has_embed_state = false;
         let mut hover_questions = 0u8;
         let occluder = super::links::occluder(session)?;
-        let table_row_activation = match session.document().meta {
+        let doc = session.document();
+        let table_row_activation = match doc.meta {
             Some(meta @ Value::Record(_)) => session.values().truth(session.values().lookup(meta, "tableRowPointerActivation")?)?,
             _ => false,
         };
+        let doc_tag = (doc.program.identity(), table_row_activation);
+        self.templates.sync(doc_tag);
+        let has_poses = !page.poses.is_empty();
+        let has_effects = !page.effects.is_empty();
+        let has_cubes = page.effects.has_cubes();
+        let has_scroll_paths = page.effects.has_scroll_paths();
+        let has_button_feedback = self.button_feedback.enabled;
+        let values = session.values();
+        let all_props = session.properties();
         for (index, item) in instances.iter().enumerate() {
             let e = page
                 .element(index)
@@ -1069,152 +1432,220 @@ impl ControlPage {
                 return Err(Error::InvalidReference);
             }
             self.by_element[e as usize] = index as u32;
-            let mut node = HitNode {
-                frame: n.frame,
-                parent: item.parent,
-                transparent: n.kind.transparent(),
-                ..Default::default()
-            };
             if tree.is_lazy(e) {
                 self.lists.push(e);
             }
-            let mut focus = FocusNode::default();
-            let mut target = Target {
-                table_row_activation,
-                identity: item.identity,
-                rtl: n.has(bit::RTL),
-                is_scroll_control: matches!(
-                    n.kind,
-                    Element::List | Element::HList | Element::Scroll | Element::HScroll
-                ),
-                is_media: n.kind == Element::Media,
-                row_descends: matches!(n.kind, Element::Conditional | Element::Group | Element::Bind),
-                is_picker: matches!(n.kind, Element::ColorPicker | Element::TimePicker),
-                is_cursor_field: matches!(
-                    n.kind,
-                    Element::TextField | Element::SearchField | Element::TokenField | Element::KeyEntry
-                ),
-                covers: matches!(
-                    n.kind,
-                    Element::Media
-                        | Element::ColorPicker
-                        | Element::TimePicker
-                        | Element::CodeField
-                        | Element::KeyEntry
-                ),
-                ..Default::default()
-            };
-            target.control.kind = kind(n.kind);
-            node.escapes_frame = !target.is_scroll_control;
-            node.moved_child = true;
-            if matches!(n.kind, Element::Scroll | Element::HScroll) {
-                let horizontal = n.kind == Element::HScroll;
-                target.scroll_policy.pager = tree.is_pager(e);
-                target.scroll_policy.elastic_start = !horizontal;
-                target.scroll_policy.elastic_end = !horizontal;
-                read_scroll(tree, e, &mut node, &mut target);
-                self.scrolls.push(Scrolled {
-                    instance: index as u32,
-                    element: e,
-                    page: attached(tree, e),
-                });
-            }
-            target.takes_press_first = matches!(
-                n.kind,
-                Element::ColorPicker
-                    | Element::TimePicker
-                    | Element::CodeField
-                    | Element::KeyEntry
-                    | Element::TokenField
-                    | Element::SearchField
-            );
             let props = item
                 .properties
-                .slice(session.properties())
+                .slice(all_props)
                 .ok_or(Error::InvalidReference)?;
-            self.z.push(read_properties(
-                session.values(),
-                props,
-                n.kind,
-                &mut node,
-                &mut focus,
-                &mut target,
-                &mut cursors,
-                &mut tooltips,
-                &mut self.allows,
-                &mut self.embed_states,
-            )?);
-            if n.kind == Element::Scroll && let Some(style) = self.indicator {
-                target.scroller_insets = style.insets(target.scroller_insets, target.insets);
-                target.scroller_reach = style.reach();
+            let rtl = n.has(bit::RTL);
+            let (parent_busy, parent_mirrored) = match item.parent {
+                Some(parent) => {
+                    let pt = &self.targets[parent as usize];
+                    (pt.control.busy, pt.mirrored_coordinates)
+                }
+                None => (false, false),
+            };
+            let node_idx = item.node.0 as usize;
+            let mut slot = self.templates.slots.get(node_idx).copied().unwrap_or(CTL_EMPTY);
+            if slot == CTL_EMPTY {
+                slot = build_control_template(
+                    &mut self.templates,
+                    doc,
+                    values,
+                    item.node,
+                    n.kind,
+                    props,
+                    table_row_activation,
+                )?;
             }
-            if !target.control.disabled && self.button_feedback.applies(session, n.kind, props)? {
+            let entry = if slot != CTL_EMPTY && slot != CTL_FALLBACK {
+                Some(self.templates.entries[(slot - 1) as usize])
+            } else {
+                None
+            };
+            let (mut node, focus, has_id_prop) = match entry {
+                Some(ControlEntry::Static(tpl))
+                    if tpl.kind == n.kind && tpl.prop_count as usize == props.len() =>
+                {
+                    let mut node = tpl.node;
+                    node.frame = n.frame;
+                    node.parent = item.parent;
+                    self.z.push(tpl.z);
+                    self.targets.push(tpl.target);
+                    let target = self.targets.last_mut().unwrap();
+                    target.identity = item.identity;
+                    if rtl {
+                        target.rtl = true;
+                        target.control.mirrored = tpl.mirrored_if_rtl;
+                    }
+                    (node, tpl.focus, tpl.has_id_prop)
+                }
+                other => {
+                    let mut node = HitNode {
+                        frame: n.frame,
+                        parent: item.parent,
+                        transparent: n.kind.transparent(),
+                        ..Default::default()
+                    };
+                    let mut focus = FocusNode::default();
+                    let mut target = Target {
+                        table_row_activation,
+                        identity: item.identity,
+                        rtl,
+                        is_scroll_control: matches!(
+                            n.kind,
+                            Element::List | Element::HList | Element::Scroll | Element::HScroll
+                        ),
+                        is_media: n.kind == Element::Media,
+                        row_descends: matches!(n.kind, Element::Conditional | Element::Group | Element::Bind),
+                        is_picker: matches!(n.kind, Element::ColorPicker | Element::TimePicker),
+                        is_cursor_field: matches!(
+                            n.kind,
+                            Element::TextField | Element::SearchField | Element::TokenField | Element::KeyEntry
+                        ),
+                        covers: matches!(
+                            n.kind,
+                            Element::Media
+                                | Element::ColorPicker
+                                | Element::TimePicker
+                                | Element::CodeField
+                                | Element::KeyEntry
+                        ),
+                        ..Default::default()
+                    };
+                    target.control.kind = kind(n.kind);
+                    node.escapes_frame = !target.is_scroll_control;
+                    node.moved_child = true;
+                    if matches!(n.kind, Element::Scroll | Element::HScroll) {
+                        let horizontal = n.kind == Element::HScroll;
+                        target.scroll_policy.pager = tree.is_pager(e);
+                        target.scroll_policy.elastic_start = !horizontal;
+                        target.scroll_policy.elastic_end = !horizontal;
+                        read_scroll(tree, e, &mut node, &mut target);
+                        self.scrolls.push(Scrolled {
+                            instance: index as u32,
+                            element: e,
+                            page: attached(tree, e),
+                        });
+                    }
+                    target.takes_press_first = matches!(
+                        n.kind,
+                        Element::ColorPicker
+                            | Element::TimePicker
+                            | Element::CodeField
+                            | Element::KeyEntry
+                            | Element::TokenField
+                            | Element::SearchField
+                    );
+                    let mut sink = PropertySink {
+                        node: &mut node,
+                        focus: &mut focus,
+                        target: &mut target,
+                        cursors: &mut cursors,
+                        tooltips: &mut tooltips,
+                        allows: &mut self.allows,
+                        embed_states: &mut self.embed_states,
+                    };
+                    let (z, has_id_prop) = match other {
+                        Some(ControlEntry::Filtered(tpl))
+                            if tpl.kind == n.kind && tpl.prop_count as usize == props.len() =>
+                        {
+                            let s = tpl.start as usize;
+                            let idxs = &self.templates.indices[s..s + tpl.len as usize];
+                            (
+                                read_properties_indexed(values, props, idxs, n.kind, &mut sink)?,
+                                tpl.has_id_prop,
+                            )
+                        }
+                        _ => (read_properties(values, props, n.kind, &mut sink)?, true),
+                    };
+                    self.z.push(z);
+                    if n.kind == Element::Scroll && let Some(style) = self.indicator {
+                        target.scroller_insets = style.insets(target.scroller_insets, target.insets);
+                        target.scroller_reach = style.reach();
+                    }
+                    if n.kind == Element::TokenField {
+                        read_scroll(tree, e, &mut node, &mut target);
+                        self.scrolls.push(Scrolled { instance: index as u32, element: e, page: attached(tree, e) });
+                    }
+                    target.is_shut_field = target.control.disabled
+                        && matches!(n.kind, Element::TextField | Element::SearchField | Element::TokenField);
+                    target.takes_text = n.kind == Element::Text && !target.control.disabled;
+                    target.is_text = n.kind == Element::Text;
+                    target.declines_focus |= n.kind == Element::ColorPicker;
+                    self.targets.push(target);
+                    (node, focus, has_id_prop)
+                }
+            };
+            let target = self.targets.last_mut().unwrap();
+            if n.kind == Element::CodeField {
+                target.code_cells = tree.style(e).columns.max(1);
+            }
+            if has_button_feedback && !target.control.disabled && self.button_feedback.applies(session, n.kind, props)? {
                 target.press_feedback = true;
                 let press = props.iter().rev().find(|p| p.key == 59).map_or(Value::Null, |p| p.value);
-                target.hover_color |= self.button_feedback.hover && Color::named(session.values(), press)?.is_none();
+                target.hover_color |= self.button_feedback.hover && Color::named(values, press)?.is_none();
             }
-            if n.kind == Element::TokenField {
-                read_scroll(tree, e, &mut node, &mut target);
-                self.scrolls.push(Scrolled { instance: index as u32, element: e, page: attached(tree, e) });
+            if has_id_prop && !target.takes_text && let Some(id) = occluder {
+                target.takes_text = super::links::is_named(values, props, id)?;
             }
-            target.is_shut_field = target.control.disabled
-                && matches!(n.kind, Element::TextField | Element::SearchField | Element::TokenField);
-            target.takes_text = n.kind == Element::Text && !target.control.disabled
-                || occluder.map_or(Ok(false), |id| super::links::is_named(session.values(), props, id))?;
-            target.is_text = n.kind == Element::Text;
             has_text_actions |= target.on_text_action.is_some();
             has_selectable_text |= target.is_text && target.selectable;
-            target.declines_focus |= n.kind == Element::ColorPicker;
             has_declines_focus |= target.declines_focus;
             has_look_handlers |= target.on_look.is_some();
             has_morph_radius |= target.morph_radius.is_some();
             has_embed_state |= target.embed_state.is_some();
-            if let Some(parent) = item.parent {
-                let parent = &self.targets[parent as usize];
-                target.control.busy |= parent.control.busy;
-                target.mirrored_coordinates = parent.mirrored_coordinates;
-            }
-            let mut pose = page.pose(e);
-            let effects = (!node.transparent).then(|| page.effects.get(&e)).flatten();
-            if effects.is_some_and(|fx| fx.has_camera())
-                && let Some([x, y, zoom]) = physics.and_then(|scene| scene.body_camera(item.identity))
-                && zoom > 0.
-            {
-                node.content_pose = Some(self.content_poses.len() as u32);
-                self.content_poses.push(super::hit::Affine {
-                    a: 1. / zoom, b: 0., c: 0., d: 1. / zoom, tx: -x / zoom, ty: -y / zoom,
-                });
-            }
-            if effects.is_some_and(|fx| fx.has_body()) && let Some(scene) = physics {
-                if let Some([x, y, cos, sin]) = scene.body_pose(item.identity) {
-                    pose.offset = [x, y];
-                    pose.rotation = sin.atan2(cos).to_degrees();
-                } else if scene.broken_body(item.identity) {
+            target.control.busy |= parent_busy;
+            target.mirrored_coordinates = parent_mirrored;
+            let mut pose = if has_poses {
+                page.pose(e)
+            } else {
+                crate::display::Pose::default()
+            };
+            let mut pose_changed = has_poses && pose != crate::display::Pose::default();
+            let effects = if has_effects && !node.transparent {
+                page.effects.get(&e)
+            } else {
+                None
+            };
+            let mut own_matrix = None;
+            let mut leaning = None;
+            if let Some(fx) = effects {
+                if fx.has_camera()
+                    && let Some([x, y, zoom]) = physics.and_then(|scene| scene.body_camera(item.identity))
+                    && zoom > 0.
+                {
+                    node.content_pose = Some(self.content_poses.len() as u32);
+                    self.content_poses.push(super::hit::Affine {
+                        a: 1. / zoom, b: 0., c: 0., d: 1. / zoom, tx: -x / zoom, ty: -y / zoom,
+                    });
+                }
+                if fx.has_body() && let Some(scene) = physics {
+                    if let Some([x, y, cos, sin]) = scene.body_pose(item.identity) {
+                        pose.offset = [x, y];
+                        pose.rotation = sin.atan2(cos).to_degrees();
+                        pose_changed = pose != crate::display::Pose::default();
+                    } else if scene.broken_body(item.identity) {
+                        node.hidden = true;
+                    }
+                }
+                own_matrix = fx.matrix().map(|m| **m);
+                let look = page.tilt_look(e, Some(fx.as_ref()), [n.frame.width, n.frame.height], page.layout.scale.max(1.));
+                if look.as_ref().is_some_and(|look| !look.is_visible) || page.shows_back(e, fx) {
                     node.hidden = true;
                 }
+                leaning = look.and_then(|look| look.matrix);
             }
-            let own_matrix = effects.and_then(|fx| fx.matrix().map(|m| **m));
-            let look = effects
-                .and_then(|fx| fx.tilt().map(std::sync::Arc::as_ref))
-                .map(|tilt| {
-                    let unit = effects
-                        .and_then(|fx| fx.anchor)
-                        .map_or([0.5; 2], |a| a.unit(n.has(bit::RTL)));
-                    page.tilts
-                        .look(e, tilt, [n.frame.width, n.frame.height], page.layout.scale.max(1.), unit)
-                });
-            if look.as_ref().is_some_and(|look| !look.is_visible) || effects.is_some_and(|fx| page.shows_back(e, fx)) {
-                node.hidden = true;
-            }
-            let leaning = look.and_then(|look| look.matrix);
-            if (pose != crate::display::Pose::default() || own_matrix.is_some() || leaning.is_some())
+            if (pose_changed || own_matrix.is_some() || leaning.is_some())
                 && !node.transparent
             {
                 node.pose = Some(self.poses.len() as u32);
                 self.poses.push(super::pose::project(
-                    session.values(),
+                    values,
                     props,
-                    &target,
+                    target,
                     n.kind,
                     n.frame,
                     page.insets(e),
@@ -1224,18 +1655,19 @@ impl ControlPage {
                 )?);
             }
             let posed = node.pose;
-            let own = posed.and_then(|at| self.poses.get(at as usize).copied());
-            if effects.is_some_and(|fx| fx.scroll_path().is_some()) {
+            if has_scroll_paths && effects.is_some_and(|fx| fx.scroll_path().is_some()) {
+                let own = posed.and_then(|at| self.poses.get(at as usize).copied());
                 let slot = self.poses.len() as u32;
                 node.pose = Some(slot);
                 self.paths.push(Ridden { slot, element: e, own });
                 self.poses.push(super::pose::on_path(page.scroll_shift(e), n.frame, own));
             }
-            if let Some(face) = page.resting_cube_side(e) {
+            if has_cubes && let Some(face) = page.resting_cube_side(e) {
                 node.pose = Some(self.poses.len() as u32);
                 self.poses.push(super::pose::cube_side(face, n.frame));
             }
             if let Some(slot) = node.pose {
+                let own = posed.and_then(|at| self.poses.get(at as usize).copied());
                 let pose = &self.poses[slot as usize];
                 target.mirrored_coordinates ^= pose.xx * pose.yy < pose.xy * pose.yx;
                 if node.pose != posed {
@@ -1255,7 +1687,7 @@ impl ControlPage {
                     session,
                     index as u32,
                     props,
-                    &target,
+                    target,
                     n.frame,
                     tree.style(e).padding,
                 )?),
@@ -1265,8 +1697,6 @@ impl ControlPage {
                 }
                 _ => (),
             }
-            self.nodes.push(node);
-            self.focus.push(focus);
             swallows |= target.swallows_scroll;
             blocks |= target.blocks_paging;
             swipes |= target.on_swipe.is_some();
@@ -1274,17 +1704,30 @@ impl ControlPage {
             reveal_rows |= target.reveal_sides != 0;
             reveal_drags |= target.reveal_drag;
             hover_questions |= target.hover_mask();
-            self.targets.push(target);
+            self.nodes.push(node);
+            self.focus.push(focus);
             self.rows.push(item.row_index.unwrap_or(n.row));
         }
         drop((cursors, tooltips));
         let mut painted = Vec::new();
-        for index in 0..instances.len() {
+        for index in 0..count {
             let e = page.element(index).ok_or(Error::InvalidReference)?;
             let tree = &mut page.layout.tree;
-            let element = tree.n(e).kind;
             let first = self.edges.len();
             let start = self.logical.len();
+            let node_header = tree.n(e);
+            if node_header.kids.count == 0 {
+                self.nodes[index].children = TableRange {
+                    start: first as u32,
+                    count: 0,
+                };
+                self.focus[index].children = TableRange {
+                    start: start as u32,
+                    count: 0,
+                };
+                continue;
+            }
+            let element = node_header.kind;
             let mut sorted = true;
             let mut last = f64::NEG_INFINITY;
             let pager = tree.is_pager(e);
@@ -1826,13 +2269,13 @@ impl ControlPage {
             .map_or("", String::as_str)
     }
 
-    pub fn cursor_at(&mut self, point: Point, button_pointer: bool) -> Option<&str> {
+    pub fn cursor_at(&mut self, point: Point, button_pointer: bool, on_field_button: impl FnOnce(u32, Point) -> bool) -> Option<&str> {
         if !self.ready {
             return None;
         }
         let possible = self.nodes.iter().any(|n| n.above_natives);
         let mut cover = super::hit::NativeCover::new(possible);
-        let mut field: Option<u32> = None;
+        let mut field: Option<(u32, Point)> = None;
         let mut shaped: Option<(u32, Point)> = None;
         let mut walk = super::hit::HitWalk::default();
         let tree = HitTree {
@@ -1856,7 +2299,7 @@ impl ControlPage {
                 return false;
             };
             if t.is_cursor_field && !t.control.disabled {
-                field = Some(hit.instance);
+                field = Some((hit.instance, hit.point));
                 return true;
             }
             if shaped.is_none() {
@@ -1879,8 +2322,9 @@ impl ControlPage {
             false
         });
         drop(tree);
-        if let Some(i) = field {
-            return (!self.targets[i as usize].control.busy).then_some(super::hover::BEAM);
+        if let Some((i, local)) = field {
+            let shape = || if on_field_button(i, local) { super::hover::CursorName::Arrow.as_str() } else { super::hover::BEAM };
+            return (!self.targets[i as usize].control.busy).then(shape);
         }
         if let Some((i, local)) = shaped {
             let t = self.targets[i as usize];
@@ -1903,11 +2347,6 @@ impl ControlPage {
             return shape.name(|| over_step);
         }
         None
-    }
-
-    pub fn cursor_kind_at(&mut self, point: Point, button_pointer: bool) -> Option<u32> {
-        self.cursor_at(point, button_pointer)
-            .map(super::hover::cursor_kind)
     }
 
     pub fn tooltip_text(&self, instance: u32) -> &str {
@@ -2642,9 +3081,9 @@ impl ControlPage {
         })
     }
 
-    pub(crate) fn with_hit_poses<T>(&mut self, transforms: &[(u32, [f64; 9])], query: impl FnOnce(&Scene<'_>) -> T) -> Option<T> {
+    pub(crate) fn with_hit_poses<T>(&mut self, page: &PageLayout, transforms: &[(u32, [f64; 9])], query: impl FnOnce(&Scene<'_>) -> T) -> Option<T> {
         let start = self.poses.len();
-        let mut saved = Vec::with_capacity(transforms.len());
+        let mut saved = Vec::with_capacity(transforms.len() + page.row_flights.len());
         for &(at, [xx, xy, xw, yx, yy, yw, tx, ty, tw]) in transforms {
             let Some(node) = self.nodes.get_mut(at as usize) else { continue };
             let f = node.frame;
@@ -2653,6 +3092,19 @@ impl ControlPage {
             node.pose = Some(self.poses.len() as u32);
             node.plugin_pose = true;
             self.poses.push(ProjectivePose { center, xx, xy, xw, yx, yy, yw, tx, ty, tw });
+        }
+        for row in &page.row_flights {
+            let at = page.instance_of(row.element());
+            let Some(node) = self.nodes.get_mut(at as usize) else { continue };
+            let shift = crate::display::Pose { offset: [row.offset(), 0.], ..Default::default() };
+            let pose = super::pose::matrix(shift, Point::default());
+            let shown = node.pose.map_or(pose, |index| {
+                let own = self.poses[index as usize];
+                super::pose::compose(ProjectivePose { center: own.center, ..pose }, own)
+            });
+            saved.push((at, node.pose, node.plugin_pose));
+            node.pose = Some(self.poses.len() as u32);
+            self.poses.push(shown);
         }
         let result = self.scene().as_ref().map(query);
         self.poses.truncate(start);
@@ -3438,6 +3890,33 @@ mod tests {
         assert_eq!(labels, ["next 🐈"]);
     }
 
+    fn read_test_properties(
+        values: Values<'_>,
+        props: &[EvaluatedProperty],
+        kind: Element,
+    ) -> (HitNode, FocusNode, Target, Vec<super::super::child_document::ChildValue>) {
+        let mut node = HitNode::default();
+        let mut focus = FocusNode::default();
+        let mut target = Target::default();
+        let mut cursor_buf = Vec::new();
+        let mut tooltip_buf = Vec::new();
+        let mut cursors = LabelWriter::new(&mut cursor_buf);
+        let mut tooltips = LabelWriter::new(&mut tooltip_buf);
+        let mut allows = Vec::new();
+        let mut states = Vec::new();
+        let mut sink = PropertySink {
+            node: &mut node,
+            focus: &mut focus,
+            target: &mut target,
+            cursors: &mut cursors,
+            tooltips: &mut tooltips,
+            allows: &mut allows,
+            embed_states: &mut states,
+        };
+        read_properties(values, props, kind, &mut sink).unwrap();
+        (node, focus, target, states)
+    }
+
     #[test]
     fn selectable_property_truthiness_and_whole_mode_match_swift() {
         use crate::{binary::Constants, values::Arena};
@@ -3465,22 +3944,7 @@ mod tests {
                 action: None,
                 binding: None,
             };
-            let mut node = HitNode::default();
-            let mut focus = FocusNode::default();
-            let mut target = Target::default();
-            read_properties(
-                values,
-                &[prop],
-                Element::Text,
-                &mut node,
-                &mut focus,
-                &mut target,
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut Vec::new(),
-                &mut Vec::new(),
-            )
-            .unwrap();
+            let (_, _, target, _) = read_test_properties(values, &[prop], Element::Text);
             assert_eq!(target.selectable, want_selectable);
             assert_eq!(target.select_whole, want_whole);
         }
@@ -3513,22 +3977,7 @@ mod tests {
                 action: None,
                 binding: None,
             };
-            let mut node = HitNode::default();
-            let mut focus = FocusNode::default();
-            let mut target = Target::default();
-            read_properties(
-                values,
-                &[prop],
-                Element::Rect,
-                &mut node,
-                &mut focus,
-                &mut target,
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut Vec::new(),
-                &mut Vec::new(),
-            )
-            .unwrap();
+            let (_, _, target, _) = read_test_properties(values, &[prop], Element::Rect);
             assert_eq!(target.declines_focus, expected);
         }
     }
@@ -3560,22 +4009,7 @@ mod tests {
                 action: None,
                 binding: None,
             };
-            let mut node = HitNode::default();
-            let mut focus = FocusNode::default();
-            let mut target = Target::default();
-            read_properties(
-                values,
-                &[prop],
-                Element::Text,
-                &mut node,
-                &mut focus,
-                &mut target,
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut Vec::new(),
-                &mut Vec::new(),
-            )
-            .unwrap();
+            let (_, _, target, _) = read_test_properties(values, &[prop], Element::Text);
             assert_eq!(target.move_disabled, expected);
         }
     }
@@ -3596,22 +4030,7 @@ mod tests {
                 action,
                 binding: None,
             };
-            let mut node = HitNode::default();
-            let mut focus = FocusNode::default();
-            let mut target = Target::default();
-            read_properties(
-                values,
-                &[prop],
-                Element::Rect,
-                &mut node,
-                &mut focus,
-                &mut target,
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut Vec::new(),
-                &mut Vec::new(),
-            )
-            .unwrap();
+            let (_, _, target, _) = read_test_properties(values, &[prop], Element::Rect);
             assert_eq!(target.on_look, action);
         }
     }
@@ -3686,43 +4105,12 @@ mod tests {
                 action: None,
                 binding: None,
             };
-            let mut node = HitNode::default();
-            let mut focus = FocusNode::default();
-            let mut target = Target::default();
-            read_properties(
-                values,
-                &[prop],
-                Element::Rect,
-                &mut node,
-                &mut focus,
-                &mut target,
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut Vec::new(),
-                &mut Vec::new(),
-            )
-            .unwrap();
+            let (_, _, target, _) = read_test_properties(values, &[prop], Element::Rect);
             assert_eq!(target.morph_radius, expected, "value={value:?}");
         }
 
         let read_target = |props: &[EvaluatedProperty]| {
-            let mut node = HitNode::default();
-            let mut focus = FocusNode::default();
-            let mut target = Target::default();
-            read_properties(
-                values,
-                props,
-                Element::Rect,
-                &mut node,
-                &mut focus,
-                &mut target,
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut Vec::new(),
-                &mut Vec::new(),
-            )
-            .unwrap();
-            target
+            read_test_properties(values, props, Element::Rect).2
         };
         let prop = |key, value| EvaluatedProperty {
             key,
@@ -3818,23 +4206,7 @@ mod tests {
             binding: None,
         };
         let read_state = |props: &[EvaluatedProperty]| {
-            let mut node = HitNode::default();
-            let mut focus = FocusNode::default();
-            let mut target = Target::default();
-            let mut states = Vec::new();
-            read_properties(
-                values,
-                props,
-                Element::Media,
-                &mut node,
-                &mut focus,
-                &mut target,
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut LabelWriter::new(&mut Vec::new()),
-                &mut Vec::new(),
-                &mut states,
-            )
-            .unwrap();
+            let (_, _, target, states) = read_test_properties(values, props, Element::Media);
             target.embed_state.and_then(|i| states.get(i as usize).cloned())
         };
 
@@ -3852,5 +4224,170 @@ mod tests {
                 ("title".to_owned(), ChildValue::String("Wallet".to_owned())),
             ]))
         );
+    }
+
+    #[test]
+    fn control_templates_match_uncached_sync_across_static_filtered_fallback_and_rtl() {
+        let parse_hex = |hex: &str| -> Vec<u8> {
+            let trimmed = hex.trim();
+            (0..trimmed.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&trimmed[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let sync_fallback = |session: &Session<'_>, page: &mut PageLayout| -> String {
+            let mut plain = ControlPage::default();
+            let doc = session.document();
+            let table_row_activation = match doc.meta {
+                Some(meta @ Value::Record(_)) => session
+                    .values()
+                    .truth(session.values().lookup(meta, "tableRowPointerActivation").unwrap())
+                    .unwrap(),
+                _ => false,
+            };
+            plain.templates.doc_tag = (doc.program.identity(), table_row_activation);
+            plain.templates.slots = vec![CTL_FALLBACK; doc.tree.nodes.len()];
+            plain.sync(session, page).unwrap();
+            plain.written()
+        };
+
+        let size = Size { width: 420., height: 700. };
+        let swipes_bytes = parse_hex(include_str!("../../tests/fixtures/display-swipes.txt"));
+        let mut swipes_session =
+            Session::open(decode(&swipes_bytes, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
+        let mut swipes_page = PageLayout::default();
+        swipes_session.show(&mut swipes_page, &mut Measure, size).unwrap();
+
+        let mut cached = ControlPage::default();
+        cached.sync(&swipes_session, &mut swipes_page).unwrap();
+        assert!(cached.templates.entries.iter().any(|e| matches!(e, ControlEntry::Static(_))));
+        assert!(cached.templates.entries.iter().any(|e| matches!(e, ControlEntry::Filtered(_))));
+        assert!(cached.templates.slots.contains(&CTL_FALLBACK));
+        let expected_ltr = sync_fallback(&swipes_session, &mut swipes_page);
+        assert_eq!(cached.written(), expected_ltr);
+
+        cached.read = None;
+        cached.sync(&swipes_session, &mut swipes_page).unwrap();
+        assert_eq!(cached.written(), expected_ltr);
+
+        for node in &mut swipes_page.layout.tree.nodes {
+            node.bits |= bit::RTL;
+        }
+        cached.read = None;
+        cached.sync(&swipes_session, &mut swipes_page).unwrap();
+        assert_eq!(cached.written(), sync_fallback(&swipes_session, &mut swipes_page));
+
+        let prev_tag = cached.templates.doc_tag;
+        let narrow_bytes = parse_hex(include_str!("../../tests/fixtures/narrow-updates.txt"));
+        let mut narrow_session =
+            Session::open(decode(&narrow_bytes, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
+        let mut narrow_page = PageLayout::default();
+        narrow_session.show(&mut narrow_page, &mut Measure, size).unwrap();
+        cached.sync(&narrow_session, &mut narrow_page).unwrap();
+        assert_ne!(cached.templates.doc_tag, prev_tag);
+        assert_eq!(cached.written(), sync_fallback(&narrow_session, &mut narrow_page));
+    }
+
+    #[test]
+    fn control_templates_invalidate_when_same_shape_document_changes() {
+        use crate::{
+            binary::Constants,
+            document::{Action, Document, Program},
+            model::{Node, NodeId, NodeTable, Property, PropertyValue, StringId, TableRange},
+        };
+
+        let make_doc = |disabled: bool, has_tap: bool| -> Document<'static> {
+            let tap_prop = if has_tap {
+                Property {
+                    key: 35,
+                    value: PropertyValue::Action(ActionId(0)),
+                }
+            } else {
+                Property {
+                    key: 35,
+                    value: PropertyValue::Constant(Value::Null),
+                }
+            };
+            Document {
+                title: StringId(0),
+                slots: Vec::new(),
+                functions: Vec::new(),
+                constants: Constants::default(),
+                program: Program {
+                    actions: vec![Action {
+                        ops: TableRange { start: 0, count: 0 },
+                        exclusive: false,
+                    }],
+                    ..Program::default()
+                },
+                tree: NodeTable {
+                    nodes: vec![
+                        Node {
+                            kind: Element::VStack as u8,
+                            locals: 0,
+                            properties: TableRange { start: 0, count: 0 },
+                            children: TableRange { start: 0, count: 1 },
+                        },
+                        Node {
+                            kind: Element::Rect as u8,
+                            locals: 0,
+                            properties: TableRange { start: 0, count: 2 },
+                            children: TableRange { start: 0, count: 0 },
+                        },
+                    ],
+                    children: vec![NodeId(1)],
+                    properties: vec![
+                        Property {
+                            key: 58,
+                            value: PropertyValue::Constant(Value::Bool(disabled)),
+                        },
+                        tap_prop,
+                    ],
+                },
+                root: NodeId(0),
+                handlers: Vec::new(),
+                sources: Vec::new(),
+                meta: None,
+            }
+        };
+
+        let doc_a = make_doc(true, true);
+        let doc_b = make_doc(false, false);
+        assert_eq!(doc_a.tree.nodes.len(), doc_b.tree.nodes.len());
+        assert_eq!(doc_a.tree.properties.len(), doc_b.tree.properties.len());
+        assert_eq!(doc_a.vectors().len(), doc_b.vectors().len());
+        assert_eq!(
+            doc_a.tree.nodes.iter().map(|n| n.kind).collect::<Vec<_>>(),
+            doc_b.tree.nodes.iter().map(|n| n.kind).collect::<Vec<_>>()
+        );
+
+        let size = Size { width: 200., height: 100. };
+        let mut session_a = Session::open(doc_a, Trust::App).unwrap();
+        let mut page_a = PageLayout::default();
+        session_a.show(&mut page_a, &mut Measure, size).unwrap();
+
+        let mut cached = ControlPage::default();
+        cached.sync(&session_a, &mut page_a).unwrap();
+        assert!(cached.templates.entries.iter().any(|e| matches!(e, ControlEntry::Static(_))));
+        assert!(cached.targets[1].control.disabled);
+        assert!(cached.targets[1].control.tap);
+        let first_tag = cached.templates.doc_tag;
+        let first_written = cached.written();
+
+        drop(session_a);
+
+        let mut session_b = Session::open(doc_b, Trust::App).unwrap();
+        let mut page_b = PageLayout::default();
+        session_b.show(&mut page_b, &mut Measure, size).unwrap();
+
+        cached.sync(&session_b, &mut page_b).unwrap();
+        let mut fresh = ControlPage::default();
+        fresh.sync(&session_b, &mut page_b).unwrap();
+
+        assert_ne!(cached.templates.doc_tag, first_tag);
+        assert!(!cached.targets[1].control.disabled);
+        assert!(!cached.targets[1].control.tap);
+        assert_ne!(cached.written(), first_written);
+        assert_eq!(cached.written(), fresh.written());
     }
 }

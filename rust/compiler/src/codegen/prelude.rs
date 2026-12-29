@@ -9,6 +9,9 @@ use std::{
     rc::Rc,
 };
 
+mod source;
+pub(crate) use source::Bundle;
+
 const KEY_PREFIX: &str = "@prelude.";
 
 pub(crate) struct Constant {
@@ -145,12 +148,16 @@ fn shape(word: &str) -> (usize, u64) {
     (usize::from(word.as_bytes()[0]), 1 << word.len().min(63))
 }
 
-fn declaration(line: &str) -> Option<&str> {
+fn declaration_body(line: &str) -> Option<&str> {
     let (keyword, rest) = line.split_once(' ')?;
     if !matches!(keyword, "component" | "func" | "let" | "type" | "enum") {
         return None;
     }
-    words(rest).next()
+    Some(rest)
+}
+
+fn declaration(line: &str) -> Option<&str> {
+    words(declaration_body(line)?).next()
 }
 
 impl Section {
@@ -195,31 +202,26 @@ impl Prelude {
     }
 
     pub fn parse(source: &str) -> Result<Self> {
-        let mut sections = vec![Section::new("prelude")];
+        let mut sections = Vec::new();
         let mut owners = HashMap::new();
         let mut declarations = Vec::new();
-        for line in source.split_inclusive('\n') {
-            if let Some(name) = line.strip_prefix("//@family ") {
-                if sections.len() >= 256 {
-                    return Err(error("too many prelude families", None));
-                }
-                let previous = &mut sections.last_mut().unwrap().source;
-                if previous.ends_with('\n') {
-                    previous.pop();
-                }
-                let name = name.strip_suffix('\n').unwrap_or(name);
-                sections.push(Section::new(&format!("prelude/{name}")));
-                continue;
+        for (id, (name, body)) in Self::sources(source).enumerate() {
+            if id >= 256 {
+                return Err(error("too many prelude families", None));
             }
-            if let Some(name) = declaration(line) {
-                let index = *owners.entry(name.to_owned()).or_insert_with(|| {
-                    let index = declarations.len();
-                    declarations.push(Declaration { section: 0, dependencies: Vec::new() });
-                    index
-                });
-                declarations[index].section = sections.len() - 1;
+            let mut section = if id == 0 { Section::new("prelude") } else { Section::new(&format!("prelude/{name}")) };
+            for line in body.split_inclusive('\n') {
+                if let Some(name) = declaration(line) {
+                    let index = *owners.entry(name.to_owned()).or_insert_with(|| {
+                        let index = declarations.len();
+                        declarations.push(Declaration { section: 0, dependencies: Vec::new() });
+                        index
+                    });
+                    declarations[index].section = id;
+                }
             }
-            sections.last_mut().unwrap().source.push_str(line);
+            section.source.push_str(body);
+            sections.push(section);
         }
         let mut used = vec![false; sections.len()];
         for section in &mut sections {

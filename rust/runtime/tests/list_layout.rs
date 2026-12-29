@@ -1,0 +1,818 @@
+#![forbid(unsafe_code)]
+
+#[path = "layout_support/cells.rs"]
+mod cells;
+pub mod layout_support;
+
+use cells::Cells;
+use layout_support::{bytes, hosted, page};
+use loom_runtime::{
+    layout::{
+        box_model::Size,
+        page::PageLayout,
+        tree::{Kind, NIL},
+    },
+    model::{Frame, SlotId, Trust},
+    page::Page,
+    session::{Event, Input, ListOp, Session},
+};
+use std::collections::BTreeMap;
+
+const CHAT_SIZE: Size = Size { width: 200.0, height: 400.0 };
+
+struct View {
+    host: Box<Page<'static>>,
+    page: PageLayout,
+}
+
+impl View {
+    fn new(data: &[u8], state: &[(SlotId, Input<'_>)]) -> Self {
+        Self { host: hosted(data, state, Trust::Untrusted), page: page() }
+    }
+
+    fn session(&self) -> &Session<'static> {
+        self.host.session()
+    }
+
+    fn show(&mut self, size: Size) {
+        self.host.with_session(|session| self.page.show(session, &mut Cells, size)).unwrap();
+    }
+
+    fn set(&mut self, slot: u32, value: Input<'_>) {
+        self.host.with_session(|s| s.step(&[Event::Set(SlotId(slot), value)])).unwrap();
+    }
+
+    fn elements(&self, kind: Kind) -> impl Iterator<Item = u32> + '_ {
+        self.session()
+            .instances()
+            .iter()
+            .enumerate()
+            .filter(move |(_, i)| i.kind == kind as u8)
+            .map(|(i, _)| self.page.element(i).unwrap())
+    }
+
+    fn id(&self, e: u32) -> Option<String> {
+        let id = layout_support::property(self.session(), self.page.instance(e)? as usize, 48)?;
+        Some(self.session().values().text(id).unwrap())
+    }
+
+    fn visible(&self, scroll: u32) -> BTreeMap<String, Frame> {
+        let tree = &self.page.layout.tree;
+        let offset = tree.offset(scroll);
+        let bounds = tree.n(scroll).frame;
+        self.elements(Kind::Text)
+            .filter_map(|e| {
+                let mut parent = tree.n(e).parent;
+                while parent != NIL && tree.n(parent).kind.transparent() {
+                    parent = tree.n(parent).parent;
+                }
+                let list = tree.n(parent).frame;
+                while parent != NIL && parent != scroll {
+                    parent = tree.n(parent).parent;
+                }
+                let mut f = tree.n(e).frame;
+                f.x += list.x - offset.x;
+                f.y += list.y - offset.y;
+                if parent != scroll
+                    || f.x + f.width <= 0.0
+                    || f.y + f.height <= 0.0
+                    || f.x >= bounds.width
+                    || f.y >= bounds.height
+                {
+                    return None;
+                }
+                Some((self.id(e)?, f))
+            })
+            .collect()
+    }
+
+    fn tops(&self) -> BTreeMap<String, f64> {
+        self.visible(self.page.root()).into_iter().map(|(id, f)| (id, f.y)).collect()
+    }
+
+    fn scroll_to(&mut self, y: f64) {
+        let root = self.page.root();
+        self.page.scroll_by(root, y - self.page.layout.offset(root).y);
+        self.show(CHAT_SIZE);
+    }
+
+    fn scrolled(&mut self, y: f64) {
+        self.show(CHAT_SIZE);
+        self.scroll_to(y);
+        self.show(CHAT_SIZE);
+    }
+
+    fn offset(&self) -> f64 {
+        self.page.layout.offset(self.page.root()).y
+    }
+}
+
+fn messages(count: usize) -> Vec<String> {
+    (0..count).map(|i| "word ".repeat(1 + i * 7 % 23)).collect()
+}
+
+fn records<'a>(
+    texts: &'a [String],
+    ids: impl IntoIterator<Item = usize>,
+) -> Vec<[(&'static str, Input<'a>); 2]> {
+    ids.into_iter().map(|i| [("id", Input::Int(i as i64)), ("text", Input::Text(&texts[i]))]).collect()
+}
+
+fn items<'a>(records: &'a [[(&'a str, Input<'a>); 2]]) -> Vec<Input<'a>> {
+    records.iter().map(|r| Input::Record(r)).collect()
+}
+
+fn chat(data: &[u8], count: usize) -> View {
+    let texts = messages(count);
+    let records = records(&texts, 0..count);
+    View::new(data, &[(SlotId(0), Input::List(&items(&records)))])
+}
+
+#[test]
+fn measured_above() {
+    let data = bytes(CHAT_PAGE);
+    let mut view = chat(&data, 2000);
+    view.show(CHAT_SIZE);
+    view.scroll_to(20_000.0);
+    for _ in 0..20 {
+        let before = view.tops();
+        view.scroll_to(view.offset() - 70.0);
+        let after = view.tops();
+        let mut shared = 0;
+        for (id, y) in before {
+            if let Some(top) = after.get(&id) {
+                assert!((top - y - 70.0).abs() <= 0.01, "row {id}");
+                shared += 1;
+            }
+        }
+        assert!(shared > 0);
+    }
+}
+
+#[test]
+fn bottom_append() {
+    let data = bytes(BOTTOM_CHAT_PAGE);
+    let mut view = chat(&data, 3000);
+    let texts = messages(3005);
+    let rows = records(&texts, 0..3005);
+    for last in ["2999", "3004"] {
+        if last == "3004" {
+            view.set(0, Input::List(&items(&rows)));
+        }
+        view.show(CHAT_SIZE);
+        let f = view.visible(view.page.root())[last];
+        assert!((f.y + f.height - 400.0).abs() <= 0.01);
+    }
+    let list = view.elements(Kind::ForEach).next().unwrap();
+    assert!(view.page.layout.children(list).len() < 120);
+}
+
+#[test]
+fn static_grid() {
+    let data = bytes(STATIC_GRID_PAGE);
+    let size = Size { width: 400.0, height: 200.0 };
+    let frames = |full| {
+        let mut view = View::new(&data, &[]);
+        if full {
+            for i in view.session().instances().to_vec() {
+                if let Some((count, _)) = view.session().lazy_rows(i.identity) {
+                    view.host.with_session(|s| s.step(&[Event::Rows(i.identity, 0..count)])).unwrap();
+                }
+            }
+            view.page.layout(view.host.session(), &mut Cells, size).unwrap();
+        } else {
+            view.show(size);
+        }
+        view.elements(Kind::Text).map(|e| view.page.layout.n(e).frame).collect::<Vec<_>>()
+    };
+    let full = frames(true);
+    assert_eq!(full.len(), 91);
+    assert_eq!(frames(false), full);
+}
+
+#[test]
+fn translated_window() {
+    let data = bytes(TRANSLATED_WINDOW_PAGE);
+    let mut view = View::new(&data, &[(SlotId(0), Input::Int(-3200))]);
+    view.show(CHAT_SIZE);
+    let built: std::collections::BTreeSet<_> =
+        view.elements(Kind::Text).map(|e| view.id(e).unwrap()).collect();
+    assert!((200..225).all(|i| built.contains(&i.to_string())));
+    assert!(!built.contains("499"));
+}
+
+#[test]
+fn hidden_updates() {
+    let data = bytes(HIDDEN_UPDATES_PAGE);
+    let size = Size { width: 100.0, height: 300.0 };
+    for (earlier, later) in [(2..=5, 1..=5), (3..=6, 2..=6)] {
+        let mut view = View::new(&data, &[]);
+        view.show(size);
+        view.set(1, Input::Bool(false));
+        view.show(size);
+        for ids in [earlier, later] {
+            view.set(0, Input::List(&ids.map(Input::Int).collect::<Vec<_>>()));
+            view.show(size);
+        }
+        view.set(1, Input::Bool(true));
+        view.show(size);
+        let tree = &view.page.layout.tree;
+        let list = view.elements(Kind::ForEach).next().unwrap();
+        let tops: Vec<_> =
+            tree.children(list).iter().map(|&row| tree.n(tree.children(row)[0]).frame.y).collect();
+        assert_eq!(tops, [0.0, 20.0, 40.0, 60.0, 80.0]);
+        assert_eq!(tree.content(view.page.root()).height, 105.0);
+    }
+}
+
+#[test]
+fn nested_reveal() {
+    let data = bytes(NESTED_REVEAL_PAGE);
+    let mut view = View::new(&data, &[]);
+    view.show(CHAT_SIZE);
+    let strip = view.elements(Kind::HScroll).next().unwrap();
+    assert!(view.page.layout.offset(strip).x > 0.0);
+    assert!(view.visible(strip).contains_key("item 300"));
+}
+
+#[test]
+fn above_view() {
+    let data = bytes(ABOVE_VIEW_PAGE);
+    let mut view = View::new(&data, &[]);
+    view.show(CHAT_SIZE);
+    view.scroll_to(9000.0);
+    let list = view.elements(Kind::ForEach).next().unwrap();
+    assert!(view.page.layout.children(list).is_empty());
+}
+
+#[test]
+fn strip_height() {
+    let data = bytes(STRIP_HEIGHT_PAGE);
+    let mut view = View::new(&data, &[]);
+    view.show(CHAT_SIZE);
+    let strip = view.elements(Kind::HScroll).next().unwrap();
+    assert_eq!(view.page.layout.n(strip).frame.height, 16.0);
+    view.page.scroll_by(strip, 3000.0);
+    view.show(CHAT_SIZE);
+    assert_eq!(view.page.layout.n(strip).frame.height, 16.0);
+}
+
+#[test]
+fn footer() {
+    let data = bytes(FOOTER_PAGE);
+    let mut view = View::new(&data, &[]);
+    view.show(CHAT_SIZE);
+    let footer = view.elements(Kind::Text).find(|&e| view.id(e).as_deref() == Some("footer")).unwrap();
+    view.scroll_to(view.page.layout.n(footer).frame.y);
+    let y = view.page.layout.n(footer).frame.y;
+    assert!((view.offset() - y).abs() <= 0.01);
+    assert!(y > 2200.0);
+}
+
+#[test]
+fn rtl_resize() {
+    let data = bytes(RTL_RESIZE_PAGE);
+    let mut view = View::new(&data, &[]);
+    view.page.layout.right_to_left = true;
+    view.page.layout.visible_resize_only = true;
+    for (width, expected) in [(400.0, 600.0), (300.0, 700.0), (500.0, 420.0), (1100.0, 0.0), (300.0, 700.0)] {
+        if width == 500.0 {
+            view.page.scroll_by(view.page.root(), -80.0);
+        }
+        view.show(Size { width, height: 100.0 });
+        assert_eq!(view.page.layout.offset(view.page.root()).x, expected);
+    }
+}
+
+fn boxes(rows: &[(i64, i64)]) -> Vec<[(&'static str, Input<'static>); 2]> {
+    rows.iter().map(|&(id, height)| [("id", Input::Int(id)), ("height", Input::Int(height))]).collect()
+}
+
+#[test]
+fn collapsed_row() {
+    let data = bytes(COLLAPSED_ROW_PAGE);
+    let mut view = View::new(&data, &[(SlotId(0), Input::List(&items(&boxes(&[(0, 0)]))))]);
+    view.show(CHAT_SIZE);
+    view.set(0, Input::List(&items(&boxes(&[(1, 20), (0, 20), (2, 20)]))));
+    for _ in 0..2 {
+        view.show(CHAT_SIZE);
+        let tops = view.tops();
+        assert_eq!(tops.len(), 3);
+        assert_eq!(["1", "0", "2"].map(|id| tops[id]), [0.0, 20.0, 40.0]);
+        assert_eq!(view.page.layout.content(view.page.root()).height, 60.0);
+    }
+}
+
+#[test]
+fn bottom_distance() {
+    let data = bytes(BOTTOM_DISTANCE_PAGE);
+    let mut view = View::new(&data, &[]);
+    view.show(CHAT_SIZE);
+    view.show(CHAT_SIZE);
+    for i in 1..=100 {
+        view.scroll_to(view.offset() - 40.0);
+        view.show(CHAT_SIZE);
+        let tree = &view.page.layout.tree;
+        let root = view.page.root();
+        assert!(!tree.scroll(root).unwrap().sticks_to_bottom);
+        assert!((tree.max_offset(root) - view.offset() - i as f64 * 40.0).abs() <= 0.5);
+    }
+}
+
+#[test]
+fn banner() {
+    let data = bytes(BANNER_PAGE);
+    let mut view = View::new(&data, &[]);
+    view.show(CHAT_SIZE);
+    view.show(CHAT_SIZE);
+    view.set(0, Input::Bool(true));
+    view.show(CHAT_SIZE);
+    assert_eq!(view.offset(), 0.0);
+}
+
+#[test]
+fn resized_status() {
+    for code in [STATUS00_PAGE, STATUS01_PAGE, STATUS10_PAGE, STATUS11_PAGE] {
+        let data = bytes(code);
+        for (first, last) in [(240.0, 600.0), (600.0, 240.0)] {
+            let mut view = View::new(&data, &[]);
+            let size = Size { width: last, height: 400.0 };
+            view.show(Size { width: first, ..size });
+            view.show(size);
+            for status in ["offline", "away"] {
+                view.set(0, Input::Text(status));
+                view.show(size);
+                let rows: Vec<_> = view
+                    .elements(Kind::Text)
+                    .filter(|&e| view.id(e).is_some_and(|s| s.parse::<usize>().is_ok()))
+                    .map(|e| view.page.layout.n(e).frame)
+                    .collect();
+                assert_eq!(rows.len(), 6);
+                for pair in rows.windows(2) {
+                    assert_eq!(pair[1].y, pair[0].y + pair[0].height);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn grid_header() {
+    let data = bytes(GRID_HEADER_PAGE);
+    let texts = messages(900);
+    let rows = records(&texts, 0..900);
+    let mut view = View::new(&data, &[(SlotId(1), Input::List(&items(&rows)))]);
+    view.scrolled(0.0);
+    view.set(0, Input::Int(180));
+    view.show(CHAT_SIZE);
+    assert_eq!(view.offset(), 0.0);
+    assert_eq!(view.tops()["0"], 180.0);
+}
+
+fn replace_rows(id: &str, code: &str, offset: f64, last_height: i64, range: std::ops::RangeInclusive<usize>) {
+    let data = bytes(code);
+    let mut rows: Vec<_> = (0..600).map(|i| (i, if i == 599 { last_height } else { 20 })).collect();
+    let mut view = View::new(&data, &[(SlotId(0), Input::List(&items(&boxes(&rows))))]);
+    view.scrolled(offset);
+    assert_eq!(view.offset(), offset);
+    let before = view.tops()[id];
+    rows.splice(range, [(9000, 100)]);
+    view.set(0, Input::List(&items(&boxes(&rows))));
+    view.show(CHAT_SIZE);
+    assert_eq!(view.tops()[id], before);
+    if last_height == 100 {
+        assert!(!view.page.layout.scroll(view.page.root()).unwrap().sticks_to_bottom);
+        assert_eq!(view.offset(), 11_670.0);
+    }
+}
+
+#[test]
+fn replace_top() {
+    replace_rows("301", BOXES_PAGE, 6010.0, 20, 300..=300);
+}
+
+#[test]
+fn replace_prefix() {
+    replace_rows("302", BOXES_PAGE, 6010.0, 20, 0..=301);
+}
+
+#[test]
+fn replace_last() {
+    replace_rows("590", BOTTOM_BOXES_PAGE, 11_670.0, 100, 599..=599);
+}
+
+#[test]
+fn translated_chat() {
+    let data = bytes(TRANSLATED_CHAT_PAGE);
+    let texts = messages(500);
+    let rows = records(&texts, 0..500);
+    let mut view = View::new(&data, &[(SlotId(1), Input::List(&items(&rows)))]);
+    view.scrolled(5000.0);
+    let offset = view.offset();
+    let before = view.tops();
+    assert!(before.len() > 2);
+    view.set(0, Input::Int(80));
+    view.show(CHAT_SIZE);
+    assert_eq!(view.offset(), offset);
+    assert_eq!(view.tops(), before);
+}
+
+#[test]
+fn prepend() {
+    let data = bytes(CHAT_PAGE);
+    let mut view = chat(&data, 200);
+    view.show(CHAT_SIZE);
+    let texts = messages(210);
+    let rows = records(&texts, (200..210).chain(0..200));
+    view.set(0, Input::List(&items(&rows)));
+    view.show(CHAT_SIZE);
+    assert_eq!(view.offset(), 0.0);
+    assert_eq!(view.tops()["200"], 0.0);
+}
+
+#[test]
+fn edits_away_from_view() {
+    let texts = messages(3100);
+    for code in [CHAT_PAGE, BOTTOM_CHAT_PAGE] {
+        let data = bytes(code);
+        for ids in [
+            (3000..3100).chain(0..2000).collect::<Vec<_>>(),
+            (120..2000).collect(),
+            (1500..1510).chain(0..1500).chain(1510..2000).collect(),
+            (50..2000).chain(0..50).collect(),
+            (0..2000).chain(3000..3100).collect(),
+        ] {
+            let mut view = chat(&data, 2000);
+            view.scrolled(20_000.0);
+            let before = view.tops();
+            assert!(before.len() > 2);
+            view.set(0, Input::List(&items(&records(&texts, ids))));
+            view.show(CHAT_SIZE);
+            assert_eq!(view.tops(), before);
+        }
+    }
+}
+
+fn ordered(view: &View) -> Vec<(String, f64)> {
+    let mut rows: Vec<_> = view.tops().into_iter().collect();
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+    rows
+}
+
+#[test]
+fn top_row_leaves() {
+    let data = bytes(CHAT_PAGE);
+    let texts = messages(2000);
+    for keep in [true, false] {
+        let mut view = chat(&data, 2000);
+        view.scrolled(20_000.0);
+        let before = ordered(&view);
+        let mut ids: Vec<_> = (0..2000).collect();
+        let top = ids.remove(before[0].0.parse().unwrap());
+        if keep {
+            ids.push(top);
+        }
+        view.set(0, Input::List(&items(&records(&texts, ids))));
+        view.show(CHAT_SIZE);
+        assert!((view.tops()[&before[1].0] - before[1].1).abs() <= 0.01);
+    }
+}
+
+#[test]
+fn move_visible_rows() {
+    for code in [CHAT_PAGE, BOTTOM_CHAT_PAGE] {
+        let data = bytes(code);
+        for (count, to) in [(1, 0), (2, 0), (1, 1999), (2, 1999)] {
+            let mut view = chat(&data, 2000);
+            view.scrolled(20_000.0);
+            let before = ordered(&view);
+            assert!(before.len() > count);
+            let ops: Vec<_> = before[..count]
+                .iter()
+                .map(|(id, _)| ListOp::Move { key: Input::Int(id.parse().unwrap()), to, from: None })
+                .collect();
+            assert!(view.host.with_session(|s| s.apply_list_ops(SlotId(0), None, &ops)).unwrap());
+            view.show(CHAT_SIZE);
+            let after = view.tops();
+            for (id, y) in &before[count..] {
+                assert!((after[id] - y).abs() <= 0.01, "{count} to {to}, row {id}");
+            }
+        }
+    }
+}
+
+#[test]
+fn header_and_rows_change_together() {
+    let data = bytes(GRID_HEADER_PAGE);
+    let texts = messages(906);
+    let photos = records(&texts, 0..900);
+    let initial = items(&photos);
+    for (ids, shift) in [
+        ((900..906).chain(0..900).collect::<Vec<_>>(), 180.0),
+        ((6..900).collect(), -20.0),
+        ((0..906).collect(), 80.0),
+    ] {
+        let mut view = View::new(&data, &[(SlotId(1), Input::List(&initial))]);
+        view.scrolled(1010.0);
+        let before = view.tops();
+        let changed = records(&texts, ids);
+        let rows = items(&changed);
+        view.set(0, Input::Int(180));
+        view.set(1, Input::List(&rows));
+        for _ in 0..2 {
+            view.show(CHAT_SIZE);
+        }
+        assert_eq!(view.offset(), 1010.0 + shift);
+        assert_eq!(view.tops(), before);
+    }
+}
+
+const CHAT_PAGE: &str = concat!(
+    "4c4f4f4d04000500086d6573736167657302696404746578740463686174000101060000040101000202000302020200",
+    "0303030200030209010100040300020001023001030010000227010028010101000d00010100030401010c0001300005",
+    "0401020300000700",
+);
+
+const BOTTOM_CHAT_PAGE: &str = concat!(
+    "4c4f4f4d04000600086d65737361676573026964047465787406626f74746f6d04636861740001010600000401010002",
+    "020003020202000303030200030209010100040300020001023001030010000227010028010101000d00010100030401",
+    "010c0002550005043000050501020300000700",
+);
+
+const STATIC_GRID_PAGE: &str = concat!(
+    "4c4f4f4d040003000566697273740463656c6c0000000101020000050300010000050100030001000005020010000227",
+    "00065a03000302030403060308030a030c030e03100312031403160318031a031c031e03200322032403260328032a03",
+    "2c032e03300332033403360338033a033c033e03400342034403460348034a034c034e03500352035403560358035a03",
+    "5c035e03600362036403660368036a036c036e03700372037403760378037a037c037e03800103820103840103860103",
+    "8801038a01038c01038e01039001039201039401039601039801039a01039c01039e0103a00103a20103a40103a60103",
+    "a80103aa0103ac0103ae0103b00103b20128010001010d00032200030801000306c50003500200020c00000103040000",
+    "0700",
+);
+
+const TRANSLATED_WINDOW_PAGE: &str = concat!(
+    "4c4f4f4d0400030005736869667403726f77000101030000030102000202000901010101000003030002000005023001",
+    "0100100002270006f40303000302030403060308030a030c030e03100312031403160318031a031c031e032003220324",
+    "03260328032a032c032e03300332033403360338033a033c033e03400342034403460348034a034c034e035003520354",
+    "03560358035a035c035e03600362036403660368036a036c036e03700372037403760378037a037c037e038001038201",
+    "038401038601038801038a01038c01038e01039001039201039401039601039801039a01039c01039e0103a00103a201",
+    "03a40103a60103a80103aa0103ac0103ae0103b00103b20103b40103b60103b80103ba0103bc0103be0103c00103c201",
+    "03c40103c60103c80103ca0103cc0103ce0103d00103d20103d40103d60103d80103da0103dc0103de0103e00103e201",
+    "03e40103e60103e80103ea0103ec0103ee0103f00103f20103f40103f60103f80103fa0103fc0103fe01038002038202",
+    "038402038602038802038a02038c02038e02039002039202039402039602039802039a02039c02039e0203a00203a202",
+    "03a40203a60203a80203aa0203ac0203ae0203b00203b20203b40203b60203b80203ba0203bc0203be0203c00203c202",
+    "03c40203c60203c80203ca0203cc0203ce0203d00203d20203d40203d60203d80203da0203dc0203de0203e00203e202",
+    "03e40203e60203e80203ea0203ec0203ee0203f00203f20203f40203f60203f80203fa0203fc0203fe02038003038203",
+    "038403038603038803038a03038c03038e03039003039203039403039603039803039a03039c03039e0303a00303a203",
+    "03a40303a60303a80303aa0303ac0303ae0303b00303b20303b40303b60303b80303ba0303bc0303be0303c00303c203",
+    "03c40303c60303c80303ca0303cc0303ce0303d00303d20303d40303d60303d80303da0303dc0303de0303e00303e203",
+    "03e40303e60303e80303ea0303ec0303ee0303f00303f20303f40303f60303f80303fa0303fc0303fe03038004038204",
+    "038404038604038804038a04038c04038e04039004039204039404039604039804039a04039c04039e0403a00403a204",
+    "03a40403a60403a80403aa0403ac0403ae0403b00403b20403b40403b60403b80403ba0403bc0403be0403c00403c204",
+    "03c40403c60403c80403ca0403cc0403ce0403d00403d20403d40403d60403d80403da0403dc0403de0403e00403e204",
+    "03e40403e60403e80403ea0403ec0403ee0403f00403f20403f40403f60403f80403fa0403fc0403fe04038005038205",
+    "038405038605038805038a05038c05038e05039005039205039405039605039805039a05039c05039e0503a00503a205",
+    "03a40503a60503a80503aa0503ac0503ae0503b00503b20503b40503b60503b80503ba0503bc0503be0503c00503c205",
+    "03c40503c60503c80503ca0503cc0503ce0503d00503d20503d40503d60503d80503da0503dc0503de0503e00503e205",
+    "03e40503e60503e80503ea0503ec0503ee0503f00503f20503f40503f60503f80503fa0503fc0503fe05038006038206",
+    "038406038606038806038a06038c06038e06039006039206039406039606039806039a06039c06039e0603a00603a206",
+    "03a40603a60603a80603aa0603ac0603ae0603b00603b20603b40603b60603b80603ba0603bc0603be0603c00603c206",
+    "03c40603c60603c80603ca0603cc0603ce0603d00603d20603d40603d60603d80603da0603dc0603de0603e00603e206",
+    "03e40603e60603e80603ea0603ec0603ee0603f00603f20603f40603f60603f80603fa0603fc0603fe06038007038207",
+    "038407038607038807038a07038c07038e07039007039207039407039607039807039a07039c07039e0703a00703a207",
+    "03a40703a60703a80703aa0703ac0703ae0703b00703b20703b40703b60703b80703ba0703bc0703be0703c00703c207",
+    "03c40703c60703c80703ca0703cc0703ce0703d00703d20703d40703d60703d80703da0703dc0703de0703e00703e207",
+    "03e40703e60728010001000d0002010003002d010201010200000700",
+);
+
+const HIDDEN_UPDATES_PAGE: &str = concat!(
+    "4c4f4f4d04000300056974656d730573686f776e000201060303060308030a0202000301010001020002010105000007",
+    "1100010b0003280010000227010028010101000d00010100030001010000020100030029010201021100010b00030a00",
+    "000001010003000203040c000001050600000700",
+);
+
+const NESTED_REVEAL_PAGE: &str = concat!(
+    "4c4f4f4d04000400056974656d20046974656d086974656d20333030000000030102000102020300050102020a020007",
+    "0300020000050230010200100202270006f40303000302030403060308030a030c030e03100312031403160318031a03",
+    "1c031e03200322032403260328032a032c032e03300332033403360338033a033c033e03400342034403460348034a03",
+    "4c034e03500352035403560358035a035c035e03600362036403660368036a036c036e03700372037403760378037a03",
+    "7c037e038001038201038401038601038801038a01038c01038e01039001039201039401039601039801039a01039c01",
+    "039e0103a00103a20103a40103a60103a80103aa0103ac0103ae0103b00103b20103b40103b60103b80103ba0103bc01",
+    "03be0103c00103c20103c40103c60103c80103ca0103cc0103ce0103d00103d20103d40103d60103d80103da0103dc01",
+    "03de0103e00103e20103e40103e60103e80103ea0103ec0103ee0103f00103f20103f40103f60103f80103fa0103fc01",
+    "03fe01038002038202038402038602038802038a02038c02038e02039002039202039402039602039802039a02039c02",
+    "039e0203a00203a20203a40203a60203a80203aa0203ac0203ae0203b00203b20203b40203b60203b80203ba0203bc02",
+    "03be0203c00203c20203c40203c60203c80203ca0203cc0203ce0203d00203d20203d40203d60203d80203da0203dc02",
+    "03de0203e00203e20203e40203e60203e80203ea0203ec0203ee0203f00203f20203f40203f60203f80203fa0203fc02",
+    "03fe02038003038203038403038603038803038a03038c03038e03039003039203039403039603039803039a03039c03",
+    "039e0303a00303a20303a40303a60303a80303aa0303ac0303ae0303b00303b20303b40303b60303b80303ba0303bc03",
+    "03be0303c00303c20303c40303c60303c80303ca0303cc0303ce0303d00303d20303d40303d60303d80303da0303dc03",
+    "03de0303e00303e20303e40303e60303e80303ea0303ec0303ee0303f00303f20303f40303f60303f80303fa0303fc03",
+    "03fe03038004038204038404038604038804038a04038c04038e04039004039204039404039604039804039a04039c04",
+    "039e0403a00403a20403a40403a60403a80403aa0403ac0403ae0403b00403b20403b40403b60403b80403ba0403bc04",
+    "03be0403c00403c20403c40403c60403c80403ca0403cc0403ce0403d00403d20403d40403d60403d80403da0403dc04",
+    "03de0403e00403e20403e40403e60403e80403ea0403ec0403ee0403f00403f20403f40403f60403f80403fa0403fc04",
+    "03fe04038005038205038405038605038805038a05038c05038e05039005039205039405039605039805039a05039c05",
+    "039e0503a00503a20503a40503a60503a80503aa0503ac0503ae0503b00503b20503b40503b60503b80503ba0503bc05",
+    "03be0503c00503c20503c40503c60503c80503ca0503cc0503ce0503d00503d20503d40503d60503d80503da0503dc05",
+    "03de0503e00503e20503e40503e60503e80503ea0503ec0503ee0503f00503f20503f40503f60503f80503fa0503fc05",
+    "03fe05038006038206038406038606038806038a06038c06038e06039006039206039406039606039806039a06039c06",
+    "039e0603a00603a20603a40603a60603a80603aa0603ac0603ae0603b00603b20603b40603b60603b80603ba0603bc06",
+    "03be0603c00603c20603c40603c60603c80603ca0603cc0603ce0603d00603d20603d40603d60603d80603da0603dc06",
+    "03de0603e00603e20603e40603e60603e80603ea0603ec0603ee0603f00603f20603f40603f60603f80603fa0603fc06",
+    "03fe06038007038207038407038607038807038a07038c07038e07039007039207039407039607039807039a07039c07",
+    "039e0703a00703a20703a40703a60703a80703aa0703ac0703ae0703b00703b20703b40703b60703b80703ba0703bc07",
+    "03be0703c00703c20703c40703c60703c80703ca0703cc0703ce0703d00703d20703d40703d60703d80703da0703dc07",
+    "03de0703e00703e20703e40703e60728010101002100010100030001011e0002000005030b0003280102100002270006",
+    "2803000302030403060308030a030c030e03100312031403160318031a031c031e03200322032403260328032a032c03",
+    "2e03300332033403360338033a033c033e03400342034403460348034a034c034e28010001030d00010100030001040c",
+    "000001050600000700",
+);
+
+const ABOVE_VIEW_PAGE: &str = concat!(
+    "4c4f4f4d0400020003726f770000000101020000060300010000050100100002270006ac020300030203040306030803",
+    "0a030c030e03100312031403160318031a031c031e03200322032403260328032a032c032e0330033203340336033803",
+    "3a033c033e03400342034403460348034a034c034e03500352035403560358035a035c035e0360036203640366036803",
+    "6a036c036e03700372037403760378037a037c037e038001038201038401038601038801038a01038c01038e01039001",
+    "039201039401039601039801039a01039c01039e0103a00103a20103a40103a60103a80103aa0103ac0103ae0103b001",
+    "03b20103b40103b60103b80103ba0103bc0103be0103c00103c20103c40103c60103c80103ca0103cc0103ce0103d001",
+    "03d20103d40103d60103d80103da0103dc0103de0103e00103e20103e40103e60103e80103ea0103ec0103ee0103f001",
+    "03f20103f40103f60103f80103fa0103fc0103fe01038002038202038402038602038802038a02038c02038e02039002",
+    "039202039402039602039802039a02039c02039e0203a00203a20203a40203a60203a80203aa0203ac0203ae0203b002",
+    "03b20203b40203b60203b80203ba0203bc0203be0203c00203c20203c40203c60203c80203ca0203cc0203ce0203d002",
+    "03d20203d40203d60203d80203da0203dc0203de0203e00203e20203e40203e60203e80203ea0203ec0203ee0203f002",
+    "03f20203f40203f60203f80203fa0203fc0203fe02038003038203038403038603038803038a03038c03038e03039003",
+    "039203039403039603039803039a03039c03039e0303a00303a20303a40303a60303a80303aa0303ac0303ae0303b003",
+    "03b20303b40303b60303b80303ba0303bc0303be0303c00303c20303c40303c60303c80303ca0303cc0303ce0303d003",
+    "03d20303d40303d60303d80303da0303dc0303de0303e00303e20303e40303e60303e80303ea0303ec0303ee0303f003",
+    "03f20303f40303f60303f80303fa0303fc0303fe03038004038204038404038604038804038a04038c04038e04039004",
+    "039204039404039604039804039a04039c04039e0403a00403a20403a40403a60403a80403aa0403ac0403ae0403b004",
+    "03b20403b40403b60403b80403ba0403bc0403be0403c00403c20403c40403c60403c80403ca0403cc0403ce0403d004",
+    "03d20403d40403d60428010001000d00010100030001011100020a0003140b0003d08c0100000001010003000202030c",
+    "000001040500000700",
+);
+
+const STRIP_HEIGHT_PAGE: &str = concat!(
+    "4c4f4f4d04000300046974656d0562656c6f770000000101020000070300010000050100100002270006ac0203000302",
+    "030403060308030a030c030e03100312031403160318031a031c031e03200322032403260328032a032c032e03300332",
+    "033403360338033a033c033e03400342034403460348034a034c034e03500352035403560358035a035c035e03600362",
+    "036403660368036a036c036e03700372037403760378037a037c037e038001038201038401038601038801038a01038c",
+    "01038e01039001039201039401039601039801039a01039c01039e0103a00103a20103a40103a60103a80103aa0103ac",
+    "0103ae0103b00103b20103b40103b60103b80103ba0103bc0103be0103c00103c20103c40103c60103c80103ca0103cc",
+    "0103ce0103d00103d20103d40103d60103d80103da0103dc0103de0103e00103e20103e40103e60103e80103ea0103ec",
+    "0103ee0103f00103f20103f40103f60103f80103fa0103fc0103fe01038002038202038402038602038802038a02038c",
+    "02038e02039002039202039402039602039802039a02039c02039e0203a00203a20203a40203a60203a80203aa0203ac",
+    "0203ae0203b00203b20203b40203b60203b80203ba0203bc0203be0203c00203c20203c40203c60203c80203ca0203cc",
+    "0203ce0203d00203d20203d40203d60203d80203da0203dc0203de0203e00203e20203e40203e60203e80203ea0203ec",
+    "0203ee0203f00203f20203f40203f60203f80203fa0203fc0203fe02038003038203038403038603038803038a03038c",
+    "03038e03039003039203039403039603039803039a03039c03039e0303a00303a20303a40303a60303a80303aa0303ac",
+    "0303ae0303b00303b20303b40303b60303b80303ba0303bc0303be0303c00303c20303c40303c60303c80303ca0303cc",
+    "0303ce0303d00303d20303d40303d60303d80303da0303dc0303de0303e00303e20303e40303e60303e80303ea0303ec",
+    "0303ee0303f00303f20303f40303f60303f80303fa0303fc0303fe03038004038204038404038604038804038a04038c",
+    "04038e04039004039204039404039604039804039a04039c04039e0403a00403a20403a40403a60403a80403aa0403ac",
+    "0403ae0403b00403b20403b40403b60403b80403ba0403bc0403be0403c00403c20403c40403c60403c80403ca0403cc",
+    "0403ce0403d00403d20403d40403d60428010001002100010100030001011e0000010203000100000502000000010100",
+    "03000203040c000001050600000700",
+);
+
+const FOOTER_PAGE: &str = concat!(
+    "4c4f4f4d0400020006666f6f746572000000020102000702000003c201060908060003d804070700032800071100020a",
+    "0003140b0101001000022700066403000302030403060308030a030c030e03100312031403160318031a031c031e0320",
+    "0322032403260328032a032c032e03300332033403360338033a033c033e03400342034403460348034a034c034e0350",
+    "0352035403560358035a035c035e03600362036403660368036a036c036e03700372037403760378037a037c037e0380",
+    "01038201038401038601038801038a01038c01038e01039001039201039401039601039801039a01039c01039e0103a0",
+    "0103a20103a40103a60103a80103aa0103ac0103ae0103b00103b20103b40103b60103b80103ba0103bc0103be0103c0",
+    "0103c20103c40103c60128010001000d00010100030001010300020000050130000501001100020a0003140b0003904e",
+    "0000000101000300030203040c000001050600000700",
+);
+
+const RTL_RESIZE_PAGE: &str = concat!(
+    "4c4f4f4d040001000000000101020000031100020a0003c8010b000328001000022700060a0300030203040306030803",
+    "0a030c030e0310031228010001001e000001010200000700",
+);
+
+const COLLAPSED_ROW_PAGE: &str = concat!(
+    "4c4f4f4d0400050004726f77730269640668656967687403726f77000101060000040101000202000302020200030303",
+    "020003020901010004030004000005040a0003140b01023001030010000227010028010101000d00010100030001010c",
+    "000001020300000700",
+);
+
+const BOTTOM_DISTANCE_PAGE: &str = concat!(
+    "4c4f4f4d0400020006626f74746f6d000000020102000702000003e008060908060003b401070700032800041100020a",
+    "0003140b010100100002270006d80403000302030403060308030a030c030e03100312031403160318031a031c031e03",
+    "200322032403260328032a032c032e03300332033403360338033a033c033e03400342034403460348034a034c034e03",
+    "500352035403560358035a035c035e03600362036403660368036a036c036e03700372037403760378037a037c037e03",
+    "8001038201038401038601038801038a01038c01038e01039001039201039401039601039801039a01039c01039e0103",
+    "a00103a20103a40103a60103a80103aa0103ac0103ae0103b00103b20103b40103b60103b80103ba0103bc0103be0103",
+    "c00103c20103c40103c60103c80103ca0103cc0103ce0103d00103d20103d40103d60103d80103da0103dc0103de0103",
+    "e00103e20103e40103e60103e80103ea0103ec0103ee0103f00103f20103f40103f60103f80103fa0103fc0103fe0103",
+    "8002038202038402038602038802038a02038c02038e02039002039202039402039602039802039a02039c02039e0203",
+    "a00203a20203a40203a60203a80203aa0203ac0203ae0203b00203b20203b40203b60203b80203ba0203bc0203be0203",
+    "c00203c20203c40203c60203c80203ca0203cc0203ce0203d00203d20203d40203d60203d80203da0203dc0203de0203",
+    "e00203e20203e40203e60203e80203ea0203ec0203ee0203f00203f20203f40203f60203f80203fa0203fc0203fe0203",
+    "8003038203038403038603038803038a03038c03038e03039003039203039403039603039803039a03039c03039e0303",
+    "a00303a20303a40303a60303a80303aa0303ac0303ae0303b00303b20303b40303b60303b80303ba0303bc0303be0303",
+    "c00303c20303c40303c60303c80303ca0303cc0303ce0303d00303d20303d40303d60303d80303da0303dc0303de0303",
+    "e00303e20303e40303e60303e80303ea0303ec0303ee0303f00303f20303f40303f60303f80303fa0303fc0303fe0303",
+    "8004038204038404038604038804038a04038c04038e04039004039204039404039604039804039a04039c04039e0403",
+    "a00403a20403a40403a60403a80403aa0403ac0403ae0403b00403b20403b40403b60403b80403ba0403bc0403be0403",
+    "c00403c20403c40403c60403c80403ca0403cc0403ce0403d00403d20403d40403d60403d80403da0403dc0403de0403",
+    "e00403e20403e40403e60403e80403ea0403ec0403ee0403f00403f20403f40403f60403f80403fa0403fc0403fe0403",
+    "8005038205038405038605038805038a05038c05038e05039005039205039405039605039805039a05039c05039e0503",
+    "a00503a20503a40503a60503a80503aa0503ac0503ae0503b00503b20503b40503b60503b80503ba0503bc0503be0503",
+    "c00503c20503c40503c60503c80503ca0503cc0503ce0503d00503d20503d40503d60503d80503da0503dc0503de0503",
+    "e00503e20503e40503e60503e80503ea0503ec0503ee0503f00503f20503f40503f60503f80503fa0503fc0503fe0503",
+    "8006038206038406038606038806038a06038c06038e06039006039206039406039606039806039a06039c06039e0603",
+    "a00603a20603a40603a60603a80603aa0603ac0603ae0603b00603b20603b40603b60603b80603ba0603bc0603be0603",
+    "c00603c20603c40603c60603c80603ca0603cc0603ce0603d00603d20603d40603d60603d80603da0603dc0603de0603",
+    "e00603e20603e40603e60603e80603ea0603ec0603ee0603f00603f20603f40603f60603f80603fa0603fc0603fe0603",
+    "8007038207038407038607038807038a07038c07038e07039007039207039407039607039807039a07039c07039e0703",
+    "a00703a20703a40703a60703a80703aa0703ac0703ae0703b00703b20703b40703b60703b80703ba0703bc0703be0703",
+    "c00703c20703c40703c60703c80703ca0703cc0703ce0703d00703d20703d40703d60703d80703da0703dc0703de0703",
+    "e00703e20703e40703e60703e80703ea0703ec0703ee0703f00703f20703f40703f60703f80703fa0703fc0703fe0703",
+    "8008038208038408038608038808038a08038c08038e08039008039208039408039608039808039a08039c08039e0803",
+    "a00803a20803a40803a60803a80803aa0803ac0803ae0803b00803b20803b40803b60803b80803ba0803bc0803be0803",
+    "c00803c20803c40803c60803c80803ca0803cc0803ce0803d00803d20803d40803d60803d80803da0803dc0803de0803",
+    "e00803e20803e40803e60803e80803ea0803ec0803ee0803f00803f20803f40803f60803f80803fa0803fc0803fe0803",
+    "8009038209038409038609038809038a09038c09038e09039009039209039409039609039809039a09039c09039e0903",
+    "a00903a20903a40903a60903a80903aa0903ac0903ae0928010001000d00010100030001010c00015500050101020300",
+    "000700",
+);
+
+const BANNER_PAGE: &str = concat!(
+    "4c4f4f4d040002000662616e6e657200010101000201010001020000081100020a0003140b0003a0010013000001000f",
+    "000126010001011100020a0003140b00032800100002270006ac0203000302030403060308030a030c030e0310031203",
+    "1403160318031a031c031e03200322032403260328032a032c032e03300332033403360338033a033c033e0340034203",
+    "4403460348034a034c034e03500352035403560358035a035c035e03600362036403660368036a036c036e0370037203",
+    "7403760378037a037c037e038001038201038401038601038801038a01038c01038e0103900103920103940103960103",
+    "9801039a01039c01039e0103a00103a20103a40103a60103a80103aa0103ac0103ae0103b00103b20103b40103b60103",
+    "b80103ba0103bc0103be0103c00103c20103c40103c60103c80103ca0103cc0103ce0103d00103d20103d40103d60103",
+    "d80103da0103dc0103de0103e00103e20103e40103e60103e80103ea0103ec0103ee0103f00103f20103f40103f60103",
+    "f80103fa0103fc0103fe01038002038202038402038602038802038a02038c02038e0203900203920203940203960203",
+    "9802039a02039c02039e0203a00203a20203a40203a60203a80203aa0203ac0203ae0203b00203b20203b40203b60203",
+    "b80203ba0203bc0203be0203c00203c20203c40203c60203c80203ca0203cc0203ce0203d00203d20203d40203d60203",
+    "d80203da0203dc0203de0203e00203e20203e40203e60203e80203ea0203ec0203ee0203f00203f20203f40203f60203",
+    "f80203fa0203fc0203fe02038003038203038403038603038803038a03038c03038e0303900303920303940303960303",
+    "9803039a03039c03039e0303a00303a20303a40303a60303a80303aa0303ac0303ae0303b00303b20303b40303b60303",
+    "b80303ba0303bc0303be0303c00303c20303c40303c60303c80303ca0303cc0303ce0303d00303d20303d40303d60303",
+    "d80303da0303dc0303de0303e00303e20303e40303e60303e80303ea0303ec0303ee0303f00303f20303f40303f60303",
+    "f80303fa0303fc0303fe03038004038204038404038604038804038a04038c04038e0403900403920403940403960403",
+    "9804039a04039c04039e0403a00403a20403a40403a60403a80403aa0403ac0403ae0403b00403b20403b40403b60403",
+    "b80403ba0403bc0403be0403c00403c20403c40403c60403c80403ca0403cc0403ce0403d00403d20403d40403d60428",
+    "010101030d0001010003000104000001010003000202050c000001060700000700",
+);
+
+const STATUS00_PAGE: &str = concat!(
+    "4c4f4f4d0400040006737461747573066f6e6c696e654253656520796f7520746f6d6f72726f7720616e64206272696e",
+    "672074686520736c696465732066726f6d20746865206c6f6e67206d656574696e6720706c6561736500010105020004",
+    "010100010200090200000304060400030006050808010007090005030202000901010006030001000100000300020001",
+    "02300103001000022700060603000302030403060308030a28010101010d000001020c00011000030201030000010100",
+    "03000200040500000700",
+);
+
+const STATUS01_PAGE: &str = concat!(
+    "4c4f4f4d0400040006737461747573066f6e6c696e654253656520796f7520746f6d6f72726f7720616e64206272696e",
+    "672074686520736c696465732066726f6d20746865206c6f6e67206d656574696e6720706c6561736500010105020004",
+    "010100010200090200000304060400030006050808010007090005030202000901010007030001000100000300020001",
+    "02300103001000022700060603000302030403060308030a28010101010d0000010200000001030c0000010400000101",
+    "0003000200050600000700",
+);
+
+const STATUS10_PAGE: &str = concat!(
+    "4c4f4f4d0400050006737461747573066f6e6c696e654253656520796f7520746f6d6f72726f7720616e64206272696e",
+    "672074686520736c696465732066726f6d20746865206c6f6e67206d656574696e6720706c6561736505546f64617900",
+    "010105020004010100010200090200000304060400030006050808010007090005030202000901010007030001000100",
+    "000300010000050400030002000102300103001000022700060603000302030403060308030a28010101020d00000201",
+    "030c0001100003020104000001010003000200050600000700",
+);
+
+const STATUS11_PAGE: &str = concat!(
+    "4c4f4f4d0400050006737461747573066f6e6c696e654253656520796f7520746f6d6f72726f7720616e64206272696e",
+    "672074686520736c696465732066726f6d20746865206c6f6e67206d656574696e6720706c6561736505546f64617900",
+    "010105020004010100010200090200000304060400030006050808010007090005030202000901010008030001000100",
+    "000300010000050400030002000102300103001000022700060603000302030403060308030a28010101020d00000201",
+    "0300000001040c00000105000001010003000200060700000700",
+);
+
+const GRID_HEADER_PAGE: &str = concat!(
+    "4c4f4f4d04000500066865616465720670686f746f73026964047465787400020103c801020600000501010001010102",
+    "020003030202000304030200030309010100061100020a0003140b0100000300040001030a0003140b00036430010400",
+    "10000227010128010201010d00032200030601000300c30003000102000001010003000200030c000001040500000700",
+);
+
+const BOXES_PAGE: &str = concat!(
+    "4c4f4f4d0400050005626f78657302696406686569676874017800010106000004010100020200030202020003030302",
+    "0003020901010004030004000005040a0003140b01023001030010000227010028010101000d00010100030001010c00",
+    "0001020300000700",
+);
+
+const BOTTOM_BOXES_PAGE: &str = concat!(
+    "4c4f4f4d0400060005626f78657302696406686569676874017806626f74746f6d000101060000040101000202000302",
+    "020200030303020003020901010004030004000005040a0003140b01023001030010000227010028010101000d000101",
+    "00030001010c00015500050501020300000700",
+);
+
+const TRANSLATED_CHAT_PAGE: &str = concat!(
+    "4c4f4f4d04000500057368696674086d6573736167657302696404746578740002010300020600000501010102020003",
+    "030202000304030200030309010101010000040300020001023001030010000227010028010101000d0002010003042d",
+    "010401010c000001020300000700",
+);

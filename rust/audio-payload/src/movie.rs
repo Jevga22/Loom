@@ -324,7 +324,11 @@ pub(crate) fn open(input: &[u8], limits: Limits) -> Result<Sound, Error> {
     if let Some((start, len, edit_scale)) = edit(movie, track)? {
         skipped = convert(start, scale, rate)?;
         let stop = start + convert(len, edit_scale, scale)?;
-        let slack = u64::from(scale / edit_scale) + 1;
+        let slack = if edit_scale == scale && scale == rate {
+            0
+        } else {
+            u64::from(scale / edit_scale) + 1
+        };
         if len > 0 && stop < duration.saturating_sub(slack) {
             end = convert(stop, scale, rate)?;
         }

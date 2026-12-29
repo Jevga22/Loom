@@ -245,17 +245,13 @@ extension LoomView {
         FocusPlan.publish(focusedInputElement, after: publishedFocusedField, in: runtime) { publishedFocusedField = $0 }
     }
 
-    func footerInsetDidChange(from oldValue: CGFloat) {
-        if footerInset != oldValue, committed, applyScrollInsets(reset: oldValue > 0) { forceUpdate() }
-    }
-
     func resumeRetiredRowUpdate() {
         rowRetirement.resume { update(context: $0.context, document: $0.document, bindLazyRowResources: $0.binder) }
     }
 
     private func invalidateMediaSizes(_ names: [Value]) {
-        var reply = names.isEmpty ? nil : (runtime.pageSession ?? layoutEngine.hostedSession)?.request([.string("mediaChanged"), .list(names)])
-        if reply?.byte() != 1 || reply?.isAtEnd != true { layoutEngine.mediaGeneration &+= 1 }
+        let page = names.isEmpty ? nil : runtime.pageSession ?? layoutEngine.hostedSession
+        if page?.request([.string("mediaChanged"), .list(names)]) != nil { page?.dirty = true } else { layoutEngine.mediaGeneration &+= 1 }
     }
 
     func childDocumentsChanged(from old: [String: LoomChildDocument]) {

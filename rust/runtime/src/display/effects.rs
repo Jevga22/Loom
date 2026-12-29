@@ -565,6 +565,47 @@ pub(super) fn turned(angle: f64) -> f64 {
     }
 }
 
+impl Shape {
+    pub fn gradient(
+        kind: &str,
+        point: impl Fn(&str) -> Result<Option<[f64; 2]>>,
+        angle: impl FnOnce() -> Result<Option<f64>>,
+        turn: impl FnOnce() -> Result<Option<f64>>,
+    ) -> Result<Self> {
+        Ok(match kind {
+            "radial" => Self::Radial {
+                start: point("start")?.unwrap_or([0.5; 2]),
+                end: point("end")?.unwrap_or([1.0; 2]),
+            },
+            "conic" => {
+                let center = match point("center")? {
+                    Some(center) => center,
+                    None => point("start")?.unwrap_or([0.5; 2]),
+                };
+                let angle = match (turn()?, point("end")?) {
+                    (None, Some(end)) => (end[1] - center[1]).atan2(end[0] - center[0]),
+                    (angle, _) => turned(angle.unwrap_or(0.0)),
+                };
+                Self::Conic { center, angle }
+            }
+            _ => match (point("start")?, point("end")?) {
+                (Some(start), Some(end)) => Self::Axial { start, end },
+                _ => {
+                    let radians = angle()?.unwrap_or(90.0).to_radians();
+                    let (x, y) = (radians.cos() / 2.0, radians.sin() / 2.0);
+                    Self::Axial { start: [0.5 - x, 0.5 - y], end: [0.5 + x, 0.5 + y] }
+                }
+            },
+        })
+    }
+
+    pub fn stretched(from: [f64; 2], to: [f64; 2], size: [f64; 2]) -> [f64; 2] {
+        super::scene::stretched(from, to, size)
+    }
+
+    pub fn turn(angle: f64) -> f64 { turned(angle) }
+}
+
 fn gradient(fields: &Fields<'_>, theme: &mut Theme) -> Result<Option<Shades>> {
     let Some(colors) = fields.list("colors")?.filter(|colors| !colors.is_empty()) else {
         return Ok(None);
@@ -579,34 +620,12 @@ fn gradient(fields: &Fields<'_>, theme: &mut Theme) -> Result<Option<Shades>> {
             .map(|&v| fields.values.double(v).filter(|v| v.is_finite()));
         places.collect::<Option<Vec<_>>>()
     });
-    let shape = match fields.input("type")?.text() {
-        Some("radial") => Shape::Radial {
-            start: fields.point("start")?.unwrap_or([0.5; 2]),
-            end: fields.point("end")?.unwrap_or([1.0; 2]),
-        },
-        Some("conic") => {
-            let center = match fields.point("center")? {
-                Some(center) => center,
-                None => fields.point("start")?.unwrap_or([0.5; 2]),
-            };
-            let angle = match (fields.find("startAngle")?, fields.point("end")?) {
-                (None, Some(end)) => (end[1] - center[1]).atan2(end[0] - center[0]),
-                (angle, _) => turned(angle.and_then(|a| fields.values.double(a)).unwrap_or(0.0)),
-            };
-            Shape::Conic { center, angle }
-        }
-        _ => match (fields.point("start")?, fields.point("end")?) {
-            (Some(start), Some(end)) => Shape::Axial { start, end },
-            _ => {
-                let angle = fields.length("angle")?.unwrap_or(90.0).to_radians();
-                let (x, y) = (angle.cos() / 2.0, angle.sin() / 2.0);
-                Shape::Axial {
-                    start: [0.5 - x, 0.5 - y],
-                    end: [0.5 + x, 0.5 + y],
-                }
-            }
-        },
-    };
+    let shape = Shape::gradient(
+        fields.input("type")?.text().unwrap_or_default(),
+        |name| fields.point(name),
+        || fields.length("angle"),
+        || Ok(fields.find("startAngle")?.map(|a| fields.values.double(a).unwrap_or(0.0))),
+    )?;
     let mut inks = Vec::with_capacity(colors.len().max(2));
     for &color in colors {
         let ink = input(fields.values, color)?
@@ -848,14 +867,8 @@ fn mask(fields: &Fields<'_>) -> Result<Option<MaskOperand>> {
             .filter(|v| v.is_finite()))
     };
     Ok(Some(match name {
-        Some("pending" | "thinking") => {
-            let thinking = name == Some("thinking");
-            MaskOperand::Sweep {
-                thinking,
-                band: number("band")?.filter(|n| *n > 0.),
-                alpha: number("alpha")?.unwrap_or(if thinking { 0.6 } else { 0.3 }),
-                period: number("period")?.unwrap_or(1.),
-            }
+        Some(name @ ("pending" | "thinking")) => {
+            return Ok(MaskOperand::moving(name, number("band")?, number("alpha")?, number("period")?));
         }
         Some("shimmer") => MaskOperand::Shimmer,
         _ => {
@@ -1486,7 +1499,7 @@ impl Effects {
                 key::SHADOW => plain = or(value.finite(), 0.0),
                 key::SHADOW_STYLE => found.shadow = shadow(&fields, theme)?,
                 key::SHADER => {
-                    let read = Shader::read(&fields, prop.value, kind, theme, limits.argument)?;
+                    let read = Shader::read(&fields, prop.value, kind, theme, limits)?;
                     if read.as_ref().is_some_and(|shader| shader.is_partial) {
                         found.missing = key::SHADER;
                     }
@@ -1919,6 +1932,32 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shader_trust_limits_distinguish_app_user_and_untrusted() {
+        use crate::model::Trust;
+        use crate::session::Input;
+        let constants = crate::binary::Constants::default();
+        let mut arena = crate::values::Arena::default();
+        let value = Input::Record(&[
+            ("value", Input::Text("digits")),
+            ("fill", Input::Bool(true)),
+            ("args", Input::List(&[Input::Int(100)])),
+            ("textures", Input::List(&[Input::Record(&[("glyphs", Input::Text("7"))])])),
+        ]).value(&constants, &mut arena).unwrap();
+        let props = [EvaluatedProperty { key: key::SHADER, value, action: None, binding: None }];
+        let values = Values { constants: &constants, arena: &arena };
+        for (trust, argument, partial, duration) in [
+            (Trust::App, 100., false, 600.),
+            (Trust::User, 64., true, 600.),
+            (Trust::Untrusted, 64., true, 10.),
+        ] {
+            let limits = MotionLimits::of(trust);
+            let effects = Effects::read(values, &mut Theme::standard(false), Kind::Rect, &props, &limits).unwrap().unwrap();
+            let shader = effects.shader().unwrap();
+            assert_eq!((shader.arguments[0][0], shader.is_partial, limits.duration), (argument, partial, duration));
+        }
+    }
 
     #[test]
     fn triggers_skips_null_and_default_effect_values_but_keeps_motion_keys() {
