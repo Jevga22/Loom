@@ -47,6 +47,7 @@ final class RustHostedFieldCommandTests: DesktopStageTextTestCase {
             let view = try XCTUnwrap(field.searchEditorView as? LoomView)
             let screen = try focus(view)
             defer { screen.unfocus() }
+            XCTAssertEqual(try screen.caret(XCTUnwrap(screen.editorSession), 0..<0)?.minX ?? 0, 5, accuracy: 1)
             var heard: [LoomFieldCommand] = []
             field.hasTokens = true
             field.onEditCommand = { [weak field] command in
