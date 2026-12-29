@@ -115,8 +115,11 @@ fn span(v: &Value) -> [i64; 4] {
     ]
 }
 fn at(u: &str, row: i64, col: i64) -> String {
+    position(u, row, col, true)
+}
+fn position(u: &str, row: i64, col: i64, include: bool) -> String {
     format!(
-        r#"{{"textDocument":{{"uri":{}}},"position":{{"line":{row},"character":{col}}},"context":{{"includeDeclaration":true}}}}"#,
+        r#"{{"textDocument":{{"uri":{}}},"position":{{"line":{row},"character":{col}}},"context":{{"includeDeclaration":{include}}}}}"#,
         quote(u)
     )
 }
@@ -402,6 +405,141 @@ fn editing_a_module_excludes_stale_diagnostics_from_its_importers() {
     assert!(published);
 }
 
+fn local_references(c: &mut Client, uri: &str, row: i64, col: i64, include: bool) -> Vec<[i64; 4]> {
+    let request = position(uri, row, col, include);
+    let response = c.ask("textDocument/references", &request);
+    response
+        .field("result")
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            assert_eq!(r.string("uri"), Some(uri));
+            span(r.field("range"))
+        })
+        .collect()
+}
+
+#[test]
+fn module_aliases_open_the_module_and_only_count_uses_in_the_importer() {
+    let root = Folder::new(&[
+        (
+            "parts.loom",
+            "component Tile() { Text(\"Tile\") }\nlet caption = \"Hello\"",
+        ),
+        ("other.loom", "let parts = \"Other\""),
+        (
+            "second.loom",
+            "import parts from \"./parts.loom\"\nparts.Tile()",
+        ),
+    ]);
+    let mut c = Client::new();
+    let main = root.uri("one.loom");
+    let parts = root.uri("parts.loom");
+    c.open(&main, "import parts from \"./parts.loom\"\nimport \"./other.loom\"\nText(parts)\nparts.Tile()\nText(parts /* . */ .caption)");
+    assert!(c.issues()[&main].is_empty());
+    let uses = [[0, 7, 0, 12], [3, 0, 3, 5], [4, 5, 4, 10]];
+    for (row, col) in [(0, 8), (3, 1), (4, 6)] {
+        let reply = c.ask("textDocument/definition", &at(&main, row, col));
+        assert_eq!(reply.field("result").string("uri"), Some(parts.as_str()));
+        assert_eq!(span(reply.field("result").field("range")), [0; 4]);
+        assert_eq!(local_references(&mut c, &main, row, col, true), uses);
+        assert_eq!(local_references(&mut c, &main, row, col, false), uses[1..]);
+    }
+    let bare = c.ask("textDocument/definition", &at(&main, 2, 6));
+    assert_eq!(
+        bare.field("result").string("uri"),
+        Some(root.uri("other.loom").as_str())
+    );
+    let tile = c.ask("textDocument/definition", &at(&main, 3, 7));
+    assert_eq!(span(tile.field("result").field("range")), [0, 10, 0, 14]);
+}
+
+#[test]
+fn a_value_shadows_the_module_for_fields_but_not_qualified_calls() {
+    let root = Folder::new(&[(
+        "parts.loom",
+        "component Tile() { Text(\"Tile\") }\nlet caption = \"module\"\nfunc title() = \"title\"",
+    )]);
+    let mut c = Client::new();
+    let main = root.uri("main.loom");
+    c.open(&main, "import parts from \"./parts.loom\"\ncomponent Row(parts) {\nText(parts)\nText(parts.caption)\nparts.Tile()\nText(parts.title())\nparts.Tile\n}\nRow(parts: [\"caption\": \"local\"])\nText(parts.caption)");
+    assert!(c.issues()[&main].is_empty());
+    assert_eq!(
+        local_references(&mut c, &main, 0, 8, false),
+        [[4, 0, 4, 5], [5, 5, 5, 10], [6, 0, 6, 5], [9, 5, 9, 10]]
+    );
+    assert_eq!(
+        local_references(&mut c, &main, 3, 6, true),
+        [[1, 14, 1, 19], [2, 5, 2, 10], [3, 5, 3, 10]]
+    );
+    let import = r#"import parts from "./parts.loom""#;
+    let function = r#"func parts() = "value""#;
+    for (first, second) in [(import, function), (function, import)] {
+        let source = format!("{first}\n{second}\nText(parts.caption)\nText(parts())");
+        c.change(&main, &format!(r#"{{"text":{}}}"#, quote(&source)));
+        assert!(c.issues()[&main].is_empty());
+        assert_eq!(
+            local_references(&mut c, &main, 2, 6, false),
+            [[2, 5, 2, 10]]
+        );
+        assert_eq!(
+            local_references(&mut c, &main, 3, 6, false),
+            [[3, 5, 3, 10]]
+        );
+    }
+}
+
+#[test]
+fn a_module_type_and_a_local_field_can_share_the_same_qualifier() {
+    let root = Folder::new(&[(
+        "parts.loom",
+        "type Note { caption: string }\ncomponent Tile() { Text(\"tile\") }",
+    )]);
+    let mut c = Client::new();
+    let main = root.uri("main.loom");
+    c.open(
+        &main,
+        r#"import parts from "./parts.loom"
+state parts = ["Tile": "local"]
+let thing: parts.Note = ["caption": "hi"]
+func title(parts) { return
+parts.Tile }
+Text(text: parts.Tile)
+Text(title(parts))
+parts.Tile parts.Tile
+let things: [parts.Note] = [["caption": "item"]]"#,
+    );
+    assert!(c.issues()[&main].is_empty());
+    assert_eq!(
+        local_references(&mut c, &main, 0, 8, false),
+        [[2, 11, 2, 16], [7, 0, 7, 5], [7, 11, 7, 16], [8, 13, 8, 18]]
+    );
+    assert_eq!(
+        local_references(&mut c, &main, 3, 12, false),
+        [[4, 0, 4, 5]]
+    );
+    assert_eq!(
+        local_references(&mut c, &main, 1, 7, false),
+        [[5, 11, 5, 16], [6, 11, 6, 16]]
+    );
+}
+
+#[test]
+fn alias_references_keep_each_spelling_and_utf16_range() {
+    let root = Folder::new(&[("parts.loom", "component Tile() { Text(\"Tile\") }")]);
+    let mut c = Client::new();
+    let main = root.uri("main.loom");
+    c.open(
+        &main,
+        "import thé from \"./parts.loom\"\r\n/* 🙂 */ the\u{301}.Tile()\nText(\"thé.Tile\")",
+    );
+    assert_eq!(
+        local_references(&mut c, &main, 1, 10, true),
+        [[0, 7, 0, 10], [1, 9, 1, 13]]
+    );
+}
+
 #[test]
 fn cross_file_definitions_references_and_open_module_changes() {
     let root = Folder::new(&[
@@ -453,6 +591,196 @@ fn cross_file_definitions_references_and_open_module_changes() {
             .field("result"),
         &Value::Null
     );
+}
+
+const HOST_VIEWS: &str = "component GlassTile(text) { Text(text) }";
+
+fn with_prelude(source: &str) -> (Folder, Client) {
+    let dir = Folder::new(&[("host views.loom", source)]);
+    let host = loom_tools::lsp::server::Host {
+        prelude: Some(source.into()),
+        prelude_path: Some(dir.0.join("host views.loom")),
+        ..Default::default()
+    };
+    let mut c = Client(Server::new(Default::default(), host));
+    c.ask("initialize", "{}");
+    (dir, c)
+}
+
+#[test]
+fn navigation_and_editor_help_follow_the_open_prelude() {
+    let (dir, mut c) = with_prelude(HOST_VIEWS);
+    let prelude = dir.uri("host views.loom");
+    let page = "untitled:page";
+    c.open(page, "GlassTile(\"Tea\")");
+    let position = at(page, 0, 5);
+    let check = |c: &mut Client, line, signature: &str| {
+        let reply = c.ask("textDocument/definition", &position);
+        assert_eq!(reply.field("result").string("uri"), Some(prelude.as_str()));
+        assert_eq!(
+            span(reply.field("result").field("range")),
+            [line, 10, line, 19]
+        );
+        let refs = c.ask("textDocument/references", &position);
+        let locations = refs.field("result").as_list().unwrap();
+        assert!(locations.contains(reply.field("result")));
+        assert!(locations.iter().any(|r| r.string("uri") == Some(page)));
+        assert_eq!(
+            hover_signature(&c.ask("textDocument/hover", &position)),
+            signature
+        );
+        let reply = c.ask("textDocument/completion", &position);
+        let items = reply.field("result").field("items").as_list().unwrap();
+        let item = items
+            .iter()
+            .find(|i| i.string("label") == Some("GlassTile"))
+            .unwrap();
+        let item = loom_tools::protocol::encode(item);
+        let docs = c.ask("completionItem/resolve", &item);
+        assert!(
+            docs.field("result")
+                .field("documentation")
+                .string("value")
+                .unwrap()
+                .contains(signature)
+        );
+        item
+    };
+    let original = check(&mut c, 0, "GlassTile(text)");
+    c.open(
+        &prelude,
+        "// 🙂\r\ncomponent GlassTile(title) { Text(title) }",
+    );
+    let delayed = c.ask("completionItem/resolve", &original);
+    assert_eq!(delayed.field("result"), &value(&original));
+    check(&mut c, 1, "GlassTile(title)");
+    let delayed = c.ask("completionItem/resolve", &original);
+    assert_eq!(delayed.field("result"), &value(&original));
+    c.change(&prelude, r#"{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":5}},"text":"\n"}"#);
+    check(&mut c, 2, "GlassTile(title)");
+    c.tell("textDocument/didClose", &at(&prelude, 0, 0));
+    check(&mut c, 0, "GlassTile(text)");
+}
+
+#[test]
+fn a_prelude_edit_rechecks_pages_without_an_import() {
+    let (dir, mut c) = with_prelude(HOST_VIEWS);
+    let prelude = dir.uri("host views.loom");
+    let page = dir.uri("page.loom");
+    let other = "untitled:other";
+    c.open(&page, "GlassChip(\"Tea\")");
+    c.open(other, "Text(\"Coffee\")");
+    c.open("untitled:broken", "Text( }");
+    assert_eq!(
+        c.issues()[&page][0].string("message"),
+        Some("unknown view GlassChip")
+    );
+    let source = "func badge() = 1\ncomponent GlassChip(text) { Text(text) }";
+    c.open(&prelude, source);
+    let issues = c.issues();
+    assert!(issues[&page].is_empty());
+    assert!(issues[&prelude].is_empty());
+    c.change(
+        &prelude,
+        r#"{"text":"component GlassChip(text) { Text( }"}"#,
+    );
+    let issues = c.issues();
+    assert_eq!(
+        issues[&prelude][0].string("message"),
+        Some("expected an expression")
+    );
+    assert!(issues[&page].is_empty());
+    assert!(issues[other].is_empty());
+    assert_eq!(
+        issues["untitled:broken"][0].string("message"),
+        Some("expected an expression")
+    );
+    assert_eq!(
+        c.ask("textDocument/definition", &at(&page, 0, 3))
+            .field("result"),
+        &Value::Null
+    );
+    c.change(&prelude, &format!(r#"{{"text":{}}}"#, quote(source)));
+    let issues = c.issues();
+    assert!(issues[&prelude].is_empty());
+    assert!(issues[&page].is_empty());
+    c.tell("textDocument/didClose", &at(&prelude, 0, 0));
+    assert_eq!(
+        c.issues()[&page][0].string("message"),
+        Some("unknown view GlassChip")
+    );
+}
+
+#[test]
+fn a_broken_prelude_on_disk_reports_its_own_location() {
+    let broken = "\ncomponent GlassTile(text) { Text( }";
+    let (dir, mut c) = with_prelude(broken);
+    let prelude = dir.uri("host views.loom");
+    let file = dir.0.join("host views.loom");
+    let page = "untitled:page";
+    let watch = format!(r#"{{"changes":[{{"uri":{},"type":2}}]}}"#, quote(&prelude));
+    let check = |c: &mut Client| {
+        let issues = c.issues();
+        assert!(issues[page].is_empty());
+        let error = &issues[&prelude][0];
+        assert_eq!(error.string("message"), Some("expected an expression"));
+        assert_eq!(span(error.field("range"))[0], 1);
+    };
+    c.open(page, "GlassTile(\"Tea\")");
+    check(&mut c);
+    fs::write(&file, HOST_VIEWS).unwrap();
+    c.tell("workspace/didChangeWatchedFiles", &watch);
+    let issues = c.issues();
+    assert!(issues[&prelude].is_empty());
+    assert!(issues[page].is_empty());
+    fs::write(&file, broken).unwrap();
+    c.tell("workspace/didChangeWatchedFiles", &watch);
+    check(&mut c);
+    c.open(&prelude, HOST_VIEWS);
+    assert!(c.issues()[&prelude].is_empty());
+    c.tell("textDocument/didClose", &at(&prelude, 0, 0));
+    check(&mut c);
+}
+
+#[test]
+fn closing_a_saved_prelude_keeps_the_file_and_watches_it_until_reopened() {
+    let (dir, mut c) = with_prelude(HOST_VIEWS);
+    let prelude = dir.uri("host views.loom");
+    let file = dir.0.join("host views.loom");
+    let page = "untitled:page";
+    let pos = at(page, 0, 3);
+    let signature = |c: &mut Client| hover_signature(&c.ask("textDocument/hover", &pos)).to_owned();
+    let current = "component GlassTile(title) { Text(title) }";
+    let next = "component GlassTile(label) { Text(label) }";
+    let watch = format!(r#"{{"changes":[{{"uri":{},"type":2}}]}}"#, quote(&prelude));
+    c.open(page, "GlassTile(\"Tea\")");
+    c.open(&prelude, current);
+    fs::write(&file, current).unwrap();
+    c.tell("textDocument/didSave", &at(&prelude, 0, 0));
+    c.tell("textDocument/didClose", &at(&prelude, 0, 0));
+    assert_eq!(signature(&mut c), "GlassTile(title)");
+    fs::write(&file, next).unwrap();
+    c.tell(
+        "workspace/didChangeWatchedFiles",
+        r#"{"changes":[{"uri":"file:///unrelated.loom","type":2}]}"#,
+    );
+    assert_eq!(signature(&mut c), "GlassTile(title)");
+    c.tell("workspace/didChangeWatchedFiles", &watch);
+    assert_eq!(signature(&mut c), "GlassTile(label)");
+    c.open(&prelude, current);
+    c.tell("workspace/didChangeWatchedFiles", &watch);
+    assert_eq!(signature(&mut c), "GlassTile(title)");
+    c.tell("textDocument/didClose", &at(&prelude, 0, 0));
+    assert_eq!(signature(&mut c), "GlassTile(label)");
+    fs::remove_file(&file).unwrap();
+    c.tell("workspace/didChangeWatchedFiles", &watch);
+    assert_eq!(
+        c.ask("textDocument/hover", &pos).field("result"),
+        &Value::Null
+    );
+    fs::write(&file, current).unwrap();
+    c.tell("workspace/didChangeWatchedFiles", &watch);
+    assert_eq!(signature(&mut c), "GlassTile(title)");
 }
 
 fn profile_module() -> (Folder, Client) {
@@ -561,7 +889,7 @@ fn navigation_uses_the_profile_module_and_its_open_edits() {
     let one = root.uri("one.loom");
     let parts = profile.uri("shared tile.loom");
     c.open(&one, "import parts from \"notes:parts\"\nparts.Tile()");
-    for (row, col) in [(0, 21), (1, 8)] {
+    for (row, col) in [(0, 21), (1, 2), (1, 8)] {
         let result = c.ask("textDocument/definition", &at(&one, row, col));
         assert_eq!(result.field("result").string("uri"), Some(parts.as_str()));
     }
@@ -577,6 +905,96 @@ fn navigation_uses_the_profile_module_and_its_open_edits() {
     let result = c.ask("textDocument/definition", &req);
     assert_eq!(span(result.field("result").field("range")), [1, 10, 1, 14]);
 }
+
+#[test]
+fn closing_a_saved_profile_module_uses_the_file_on_disk() {
+    let (profile, mut c) = profile_module();
+    let module = profile.uri("shared tile.loom");
+    let file = profile.0.join("shared tile.loom");
+    let page = "untitled:page";
+    let view = "import p from \"notes:parts\"\np.Card()";
+    let pos = at(page, 1, 3);
+    let watch = format!(r#"{{"changes":[{{"uri":{},"type":2}}]}}"#, quote(&module));
+    let check = |c: &mut Client, line| {
+        assert!(c.issues()[page].is_empty());
+        let reply = c.ask("textDocument/definition", &pos);
+        assert_eq!(reply.field("result").string("uri"), Some(module.as_str()));
+        assert_eq!(
+            span(reply.field("result").field("range")),
+            [line, 10, line, 14]
+        );
+        assert_eq!(
+            hover_signature(&c.ask("textDocument/hover", &pos)),
+            "p.Card()"
+        );
+    };
+    let saved = "component Card() { Text(\"ok\") }";
+    c.open(page, view);
+    c.open(&module, saved);
+    fs::write(&file, saved).unwrap();
+    c.tell("textDocument/didSave", &at(&module, 0, 0));
+    c.tell("textDocument/didClose", &at(&module, 0, 0));
+    check(&mut c, 0);
+    fs::write(&file, format!("// 🙂\r\n{saved}")).unwrap();
+    c.tell("workspace/didChangeWatchedFiles", &watch);
+    check(&mut c, 1);
+    fs::remove_file(&file).unwrap();
+    c.tell("workspace/didChangeWatchedFiles", &watch);
+    assert!(!c.issues()[page].is_empty());
+    assert_eq!(
+        c.ask("textDocument/definition", &pos).field("result"),
+        &Value::Null
+    );
+    c.open(&module, saved);
+    check(&mut c, 0);
+    c.tell("textDocument/didClose", &at(&module, 0, 0));
+    fs::write(&file, saved).unwrap();
+    c.tell("textDocument/didSave", &at(page, 0, 0));
+    check(&mut c, 0);
+}
+
+#[test]
+fn a_profile_path_alone_does_not_register_a_module() {
+    let source = "component Tile() { Text(\"ok\") }";
+    let dir = Folder::new(&[("disk.loom", source)]);
+    let mut host = loom_tools::lsp::server::Host::default();
+    host.module_paths
+        .insert("notes:disk".into(), dir.0.join("disk.loom"));
+    let mut env = loom_tools::check::Environment::default();
+    env.modules.insert("notes:inline".into(), source.into());
+    let mut c = Client(Server::new(env, host));
+    c.ask("initialize", "{}");
+    let page = dir.uri("page.loom");
+    let pos = at(&page, 1, 3);
+    c.open(&page, "import p from \"notes:disk\"\np.Tile()");
+    assert!(!c.issues()[&page].is_empty());
+    assert_eq!(
+        c.ask("textDocument/definition", &pos).field("result"),
+        &Value::Null
+    );
+    c.open(&page, "import p from \"notes:inline\"\np.Tile()");
+    assert!(c.issues()[&page].is_empty());
+    assert_eq!(
+        hover_signature(&c.ask("textDocument/hover", &pos)),
+        "p.Tile()"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_module_replaced_by_a_link_cannot_read_outside_the_profile() {
+    let (profile, mut c) = profile_module();
+    let outside = Folder::new(&[("target.loom", "component Tile() { Text(\"outside\") }")]);
+    let file = profile.0.join("shared tile.loom");
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(outside.0.join("target.loom"), &file).unwrap();
+    let page = "untitled:page";
+    c.open(page, "import \"notes:parts\"\nTile()");
+    assert!(!c.issues()[page].is_empty());
+    let reply = c.ask("textDocument/definition", &at(page, 1, 2));
+    assert_eq!(reply.field("result"), &Value::Null);
+}
+
 #[test]
 fn outlines_and_formatting() {
     let mut c = Client::new();

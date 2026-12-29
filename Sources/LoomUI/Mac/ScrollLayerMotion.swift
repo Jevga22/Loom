@@ -34,7 +34,6 @@ extension LoomRowPins {
                frames: (LoomGlidePath) -> (times: [TimeInterval], values: [CGFloat])) {
         let pin = view.rustPage?.pinnedLayer(of: step.element)
         if !view.rustDeferredLayout, step.moved { pin?.placePin(step.shift) }
-        if direct, follower.isEmpty, let row = step.element.parent, view.renderer.restingRows.rests(row), pin?.animationKeys() == nil { return }
         let track = glide.map(frames), hopKey = "loom.rowPin.hop"
         for layer in view.rowPinLayers(step.element) {
             if direct {
@@ -100,13 +99,13 @@ extension LoomView {
     public func isGliding(_ e: Element) -> Bool { rustScrollSurface ? layerScroll?.glide.element === e && layerScroll?.glide.owned == true : (e.renderObject as? ScrollLayer)?.content.animation(forKey: Self.glideAnimationKey) != nil }
 
     public func animatedScrollOffset(of e: Element) -> CGFloat? {
-        if loomRustControls, rustScrollSurface { return rustPage?.jump(e).map { CGFloat($0.value) } }
+        if rustScrollSurface { return rustPage?.jump(e).map { CGFloat($0.value) } }
         guard let content = (e.renderObject as? ScrollLayer)?.content, content.animationKeys()?.isEmpty == false, let shown = content.presentation() else { return nil }
         return -shown.position.y
     }
 
     public func scrollContentLayers(of e: Element) -> [CALayer] {
-        if loomRustControls, rustScrollSurface { return rustPage?.jumpLayers(e) ?? [] }
+        if rustScrollSurface { return rustPage?.jumpLayers(e) ?? [] }
         guard let s = e.renderObject as? ScrollLayer else { return [] }
         return [s.content] + (s.mirror.map { [$0] } ?? [])
     }

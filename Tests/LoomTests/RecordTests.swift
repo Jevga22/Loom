@@ -67,25 +67,25 @@ final class RecordTests: XCTestCase {
     func testDuplicateLiteralKeysKeepTheLastValue() {
         let v: Value = ["a": 1, "a": 2]
         XCTAssertEqual(v, .record(["a": 2]))
-        let literal = LoomRecordLiteral(["z", "a", "z", "m", "a"])
-        XCTAssertFalse(literal.isPlain)
+        let literal = LoomShape.builder(["z", "a", "z", "m", "a"])
+        XCTAssertFalse(literal.identity)
         XCTAssertEqual(literal.shape.keys, ["a", "m", "z"])
-        let built = literal.make([.int(10), .int(20), .int(30), .int(40), .int(50)], from: 0)
+        let built = literal.record([.int(10), .int(20), .int(30), .int(40), .int(50)])
         XCTAssertEqual(built.values, [.int(50), .int(40), .int(30)])
-        let offset = literal.make([.int(0), .int(10), .int(20), .int(30), .int(40), .int(50)], from: 1)
-        XCTAssertEqual(offset.values, [.int(50), .int(40), .int(30)])
-        let short = literal.make([.int(10), .int(20)], from: 0)
+        let offset = [0, 10, 20, 30, 40, 50].map { Instr.push(.int($0)) } + [.makeRecord(["z", "a", "z", "m", "a"]), .makeList(2)]
+        XCTAssertEqual(VM.eval(Expr(code: offset), slots: [], locals: [], env: nil), .list([0, .record(built)]))
+        let short = literal.record([.int(10), .int(20)])
         XCTAssertEqual(short.values, [.null, .null, .null])
-        let plain = LoomRecordLiteral(["a", "b", "c"])
-        XCTAssertTrue(plain.isPlain)
-        XCTAssertEqual(plain.make([.int(1), .int(2), .int(3)], from: 0).values, [.int(1), .int(2), .int(3)])
+        let plain = LoomShape.builder(["a", "b", "c"])
+        XCTAssertTrue(plain.identity)
+        XCTAssertEqual(plain.record([.int(1), .int(2), .int(3)]).values, [.int(1), .int(2), .int(3)])
     }
 
     func testLiteralSourcesTrackSortedKeysAndLastEquivalentDuplicates() {
         for count in [0, 1, 2, LoomShape.linearLimit, LoomShape.linearLimit + 1, 40] {
             let ordered = (0..<count).map { "key\(100 + $0)" }
-            let plain = LoomRecordLiteral(ordered)
-            XCTAssertTrue(plain.isPlain)
+            let plain = LoomShape.builder(ordered)
+            XCTAssertTrue(plain.identity)
             XCTAssertEqual(plain.source, Array(ordered.indices))
             let reversed = Array(ordered.reversed())
             let repeated = ["café"] + reversed + ["cafe\u{301}"] + ordered + ["café"]
@@ -93,12 +93,13 @@ final class RecordTests: XCTestCase {
                 let values = keys.indices.map(Value.int)
                 let expected = Dictionary(zip(keys, values), uniquingKeysWith: { $1 })
                 let literal = LoomRecordLiteral(keys)
+                let builder = LoomShape.builder(literal.keys)
                 XCTAssertEqual(literal.keys, keys)
-                XCTAssertEqual(literal.shape.keys, expected.keys.sorted())
-                XCTAssertEqual(literal.isPlain, keys == expected.keys.sorted())
-                XCTAssertEqual(literal.make(values, from: 0).dictionary, expected)
-                let builder = LoomShape.builder(keys)
-                XCTAssertTrue(literal.shape === builder.shape)
+                XCTAssertEqual(builder.shape.keys, expected.keys.sorted())
+                XCTAssertEqual(builder.identity, keys == expected.keys.sorted())
+                let code = values.map(Instr.push) + [.makeRecord(literal)]
+                XCTAssertEqual(VM.eval(Expr(code: code), slots: [], locals: [], env: nil), .record(LoomRecord(expected)))
+                XCTAssertTrue(LoomShape.of(keys) === builder.shape)
                 XCTAssertEqual(builder.record(values).dictionary, expected)
                 XCTAssertEqual(builder.record([]).values, Array(repeating: .null, count: expected.count))
             }
@@ -282,8 +283,7 @@ final class RecordTests: XCTestCase {
         XCTAssertEqual(Set([first, second, changed]).count, 2)
         XCTAssertNil(LoomListMerge.diffUpdateOp(key: 0, old: .record(first), new: .record(second), at: 0))
         XCTAssertEqual(LoomListMerge.diffUpdateOp(key: 0, old: .record(first), new: .record(changed), at: 0), .patch(key: 0, fields: ["id5": 7], at: 0))
-        let site = LoomFieldSite.make("id5")
-        XCTAssertEqual([first, changed, second].map(site.read), [0, 7, 0])
+        XCTAssertEqual([first, changed, second].map { $0["id5"] }, [0, 7, 0])
         var fewer = first
         fewer["id5"] = nil
         XCTAssertNotEqual(first, fewer)
@@ -312,13 +312,13 @@ final class RecordTests: XCTestCase {
         XCTAssertNil(r["zz"])
     }
 
-    func testFieldSiteDoesNotReuseIndicesBetweenDetachedShapes() {
-        let site = LoomFieldSite.make("name")
+    func testFieldReadsAcrossDetachedShapes() {
+        let site = "name"
         let left = LoomRecord(shape: .detached(sorted: ["name"]), values: ["left"])
         let right = LoomRecord(shape: .detached(sorted: ["id", "name"]), values: [1, "right"])
-        XCTAssertEqual(site.read(left), "left")
-        XCTAssertEqual(site.read(value: .record(right)), "right")
-        XCTAssertEqual(site.read(left), "left")
+        XCTAssertEqual(left[site] ?? .null, "left")
+        XCTAssertEqual(right[site] ?? .null, "right")
+        XCTAssertEqual(left[site] ?? .null, "left")
     }
 
     func testEqualityRejectsDistinctDetachedShapes() {
@@ -343,34 +343,43 @@ final class RecordTests: XCTestCase {
         XCTAssertFalse(LazyEdit.identical(.list(items), .list(copy)))
     }
 
-    func testFieldSiteCacheFollowsShapeChanges() {
-        let site = LoomFieldSite.make("name")
-        XCTAssertEqual(String(reflecting: site), "\"name\"")
+    func testFieldReadsFollowShapeChanges() {
+        let field = Instr.field("name")
+        XCTAssertTrue(String(reflecting: field).hasSuffix("field(\"name\")"))
+        let program = RustExpressions([Expr(code: [.slot(0), field])], slots: 1)
+        func read(_ record: LoomRecord) -> Value {
+            var work = 0
+            return program.evaluate(0, slots: [.record(record)], locals: [], env: nil, work: &work)
+        }
         let p = LoomRecord(["name": "p", "id": 1])
         let q = LoomRecord(["name": "q", "title": "t", "id": 2])
         let none = LoomRecord(["id": 3])
         for _ in 0..<3 {
-            XCTAssertEqual(site.read(p), "p")
-            XCTAssertEqual(site.read(q), "q")
-            XCTAssertEqual(site.read(none), .null)
-            XCTAssertEqual(site.read(p), "p")
+            XCTAssertEqual(read(p), "p")
+            XCTAssertEqual(read(q), "q")
+            XCTAssertEqual(read(none), .null)
+            XCTAssertEqual(read(p), "p")
         }
     }
 
-    func testFieldSiteIsSharedAcrossThreads() {
-        let site = LoomFieldSite.make("name")
+    func testFieldReadsAreSharedAcrossThreads() {
+        let site = "name"
         let shapes = [LoomRecord(["name": "p", "id": 1]), LoomRecord(["name": "q", "title": "t", "id": 2]), LoomRecord(["id": 3]), LoomRecord(["a": 0, "name": "r"])]
         let expected: [Value] = ["p", "q", .null, "r"]
-        let wrong = UnsafeMutablePointer<Int>.allocate(capacity: 8)
-        wrong.initialize(repeating: 0, count: 8)
-        defer { wrong.deallocate() }
         DispatchQueue.concurrentPerform(iterations: 8) { t in
             for i in 0..<20_000 {
                 let k = (i + t) & 3
-                if site.read(shapes[k]) != expected[k] { wrong[t] += 1 }
+                XCTAssertEqual(shapes[k][site] ?? .null, expected[k])
             }
         }
-        XCTAssertEqual((0..<8).reduce(0) { $0 + wrong[$1] }, 0)
+    }
+
+    func testPlaybackReadsTheRecordAfterFieldOrderChanges() {
+        XCTAssertNil(LoomLinearOptions.playback(.record(["begin": 4])))
+        let first = LoomLinearOptions.playback(.record(["duration": 8, "speed": 2, "offset": 3, "seek": 2.9]))
+        XCTAssertEqual(first, .init(duration: 8, begin: nil, offset: 3, speed: 2, seek: 2))
+        let second = LoomLinearOptions.playback(.record(["duration": 5, "begin": 4, "seek": .double(1e300)]))
+        XCTAssertEqual(second, .init(duration: 5, begin: 4, offset: 0, speed: 1, seek: nil))
     }
 
     func testSlotsByNameInLargeAndSmallDocuments() throws {

@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 
 pub(super) type Found = BTreeMap<String, Vec<Value>>;
 
-fn issue(text: &Text, error: &CompileError, is_error: bool) -> Value {
+pub(super) fn issue(text: &Text, error: &CompileError, is_error: bool) -> Value {
     let mut units = 0;
     let mut place = 0..1;
     for (i, whole) in text.as_str().split_inclusive('\n').enumerate() {
@@ -59,10 +59,15 @@ pub(super) fn resolve(
     name: &str,
     from: Option<&str>,
 ) -> Result<loom_compiler::ModuleSource, String> {
+    if let Some(path) = host.module_paths.get(name) {
+        return Ok(loom_compiler::ModuleSource {
+            id: name.into(),
+            text: docs.profile_module(path)?,
+        });
+    }
     let root = files::module_root(file.unwrap_or(Path::new("")));
     let mut module = env.resolve(root, name, from)?;
-    let target = module_path(host, &module.id);
-    if let Some((_, open)) = docs.find(target) {
+    if let Some((_, open)) = docs.find(Path::new(&module.id)) {
         module.text = open.text.as_str().into();
     }
     Ok(module)
@@ -114,6 +119,11 @@ pub(super) fn check(
                     .map(|(row, s)| (true, CompileError::new(s, row, 1))),
             ),
             _ => {}
+        }
+    } else if prelude_error.is_some() && host.prelude_path.is_some() {
+        if let Err(error) = loom_compiler::parse(source) {
+            stops = true;
+            errors.push((true, error))
         }
     } else {
         let resolve =

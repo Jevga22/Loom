@@ -3,6 +3,64 @@ import XCTest
 @testable import LoomCore
 
 final class CoreEfficiencyTests: XCTestCase {
+    func testKindsAndPropertiesMatchTheDocumentVocabulary() {
+        XCTAssertEqual(NodeKind.named("Physics"), .zstack)
+        XCTAssertEqual(NodeKind.named("LazyVGrid"), .list)
+        XCTAssertEqual(NodeKind.named("Pager"), .hscroll)
+        XCTAssertNil(NodeKind.named("Text\0x"))
+        XCTAssertEqual(PropKey.aliases.count, 24)
+        for (alias, key) in PropKey.aliases { XCTAssertEqual(PropKey.named(alias), key) }
+        let hidden: Set<PropKey> = [.menuPoint, .tapPoint, .hoverPoint, .rowHeight, .changeOf, .onChangeOf, .greyTint, .secretFormat, .scrollBinding, .geometryBinding]
+        for key in PropKey.allCases {
+            XCTAssertEqual(PropKey.named(String(describing: key)), hidden.contains(key) ? nil : key)
+        }
+        XCTAssertEqual(PropKey.allCases.filter { !$0.affectsLayout }.count, 182)
+        XCTAssertEqual(NodeKind.allCases.filter(\.isFieldInput), [.searchField, .tokenField, .timePicker, .codeField, .keyEntry])
+        XCTAssertEqual(NodeKind.allCases.filter(\.isTransparent), [.conditional, .forEach, .group, .bind])
+        XCTAssertEqual(NodeKind.allCases.filter(\.isScroll), [.scroll, .hscroll])
+    }
+
+    func testStyleNamesUsePageSemantics() {
+        var style = Style()
+        for (name, align) in [("fill", Align.stretch), ("bottom", .end), ("middle", .center), ("natural", .start), ("top", .start)] {
+            style.apply(.textAlign, .string(name))
+            XCTAssertEqual(style.textAlign, align)
+            XCTAssertEqual(style.naturalTextAlignment, name == "natural")
+        }
+        for (name, direction) in [("ltr", 1), ("rightToLeft", 2), ("automatic", 0)] {
+            style.apply(.layoutDirection, .string(name))
+            XCTAssertEqual(style.layoutDirection, UInt8(direction))
+        }
+        XCTAssertEqual([false, true, "off", "leading", "bottom", Value.null].map(LoomElastic.init), [.none, .both, .none, .top, .bottom, .both])
+        XCTAssertEqual(DropKinds.parse("files, images"), 3)
+        XCTAssertEqual(DropKinds.parse(.list(["file", "string", 42])), 5)
+        XCTAssertEqual(DropKinds.parse(.list(["file,image"])), 7)
+    }
+
+    func testElementTraitsFollowDirectionAndStyleChanges() {
+        let e = Element(node: 0, kind: .zstack)
+        XCTAssertFalse(e.needsLayer)
+        e.storedStyle.background = .token("card")
+        XCTAssertTrue(e.needsLayer)
+        e.storedStyle.anchor = .string("bottomLeading")
+        XCTAssertEqual(e.style.transformAnchor, CGPoint(x: 0, y: 1))
+        e.storedDirection = Element.directionRTL
+        XCTAssertEqual(e.style.transformAnchor, CGPoint(x: 1, y: 1))
+        e.storedStyle.align = .string("topTrailing")
+        XCTAssertEqual(e.alignment(axis: 0), .end)
+        XCTAssertEqual(e.alignment(axis: 1), .start)
+        e.storedStyle.align = .null
+        XCTAssertEqual(e.alignment(axis: 0), .center)
+        let slider = Element(node: 1, kind: .slider)
+        slider.storedDirection = Element.directionRTL
+        XCTAssertTrue(slider.insetsLayer)
+        XCTAssertFalse(slider.roundsLayer)
+        XCTAssertTrue(slider.style.flipsForRightToLeft)
+        slider.storedStyle.vertical = true
+        XCTAssertFalse(slider.style.flipsForRightToLeft)
+        XCTAssertFalse(slider.insetsLayer)
+    }
+
     func testNameValidationMatchesCharacterRules() {
         func reference(_ name: String, limit: Int, dot: Bool) -> Bool {
             guard !name.isEmpty, name.count <= limit, !dot || name.contains(".") else { return false }
@@ -57,24 +115,6 @@ final class CoreEfficiencyTests: XCTestCase {
         for s in [0, 1, 63, 64, 127, 128, 191, 300] {
             XCTAssertEqual(SlotSet(s).isOnly(s), SlotSet(s).slots == [s])
         }
-    }
-
-    func testFastPathShapes() {
-        let site = LoomFieldSite.make("a")
-        XCTAssertEqual(Expr(code: [.local(0), .field(site)]).fast, .operand(.localField(0, site)))
-        XCTAssertEqual(Expr(code: [.slot(1)]).fast, .operand(.slot(1)))
-        XCTAssertEqual(Expr(code: [.slot(1), .local(2), .binary(.eq)]).fast, .binary(.slot(1), .local(2), .eq))
-        XCTAssertEqual(Expr(code: [.local(0), .field(site), .local(1), .field(site), .binary(.add)]).fast, .binary(.localField(0, site), .localField(1, site), .add))
-        XCTAssertEqual(Expr(code: [.slot(1), .field(site)]).fast, .operand(.slotField(1, site)))
-        XCTAssertEqual(Expr(code: [.slot(1), .field(site), .local(0), .field(site), .binary(.eq)]).fast, .binary(.slotField(1, site), .localField(0, site), .eq))
-        XCTAssertEqual(Expr(code: [.slot(1), .field(site), .slot(2), .field(site), .binary(.add)]).fast, .binary(.slotField(1, site), .slotField(2, site), .add))
-        XCTAssertEqual(Expr(code: [.slot(1), .field(site), .field(site)]).fast, FastPath.none)
-        XCTAssertEqual(Expr(code: [.slot(1), .slot(2)]).fast, FastPath.none)
-        XCTAssertEqual(Expr(code: [.slot(1), .binary(.add)]).fast, FastPath.none)
-        XCTAssertEqual(Expr(code: [.slot(1), .slot(2), .slot(3), .binary(.add)]).fast, FastPath.none)
-        XCTAssertEqual(Expr(code: [.local(0), .field(site), .field(site)]).fast, FastPath.none)
-        XCTAssertEqual(Expr(code: []).fast, FastPath.none)
-        XCTAssertEqual(Expr(code: [.slot(0), .slot(1), .slot(2), .slot(3), .slot(4), .binary(.add)]).fast, FastPath.none)
     }
 
     func testColourParsingKeepsItsResults() {

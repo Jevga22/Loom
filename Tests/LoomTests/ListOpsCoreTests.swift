@@ -272,6 +272,36 @@ final class ListOpsCoreTests: XCTestCase {
         XCTAssertEqual(LoomListMerge.longestIncreasingSubsequence([0, 4, 5, 6, 1, 2]), [0, 4, 5, 6])
     }
 
+    func testMoveIndicesReplayAgainstSectionWithMixedEdits() throws {
+        var seed: UInt64 = 2718
+        func draw(_ count: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int(seed >> 33) % count
+        }
+        for _ in 0..<400 {
+            let left = Array(0..<draw(96))
+            var right = Array(0..<draw(112))
+            for i in right.indices { right.swapAt(i, draw(i + 1)) }
+            let diff = LoomListMerge.mergeKeyed(left: left, right: right, id: { $0 }, isEqual: ==)
+            let ops = LoomListMerge.ops(from: diff, left: left[...], indexOffset: 2, key: Value.int, record: Value.int)
+            var rows = [-2, -1] + left
+            for op in ops {
+                switch op {
+                case let .remove(key, at?):
+                    XCTAssertEqual(Value.int(rows.remove(at: at)), key)
+                case let .move(key, to, from?):
+                    let item = rows.remove(at: from)
+                    XCTAssertEqual(Value.int(item), key)
+                    rows.insert(item, at: to)
+                case let .insert(at, record):
+                    rows.insert(try XCTUnwrap(record.asInt), at: at)
+                default: XCTFail("unexpected list operation")
+                }
+            }
+            XCTAssertEqual(rows, [-2, -1] + right)
+        }
+    }
+
     func testSectionMergesAndOpsUseRelativePositionsForTrimmedSlices() throws {
         let left = [88, 17, 24, 31, 45, 99][1..<5]
         let right = [24, 42, 43, 144, 145, 17][1..<5]
@@ -554,13 +584,11 @@ final class ListOpsCoreTests: XCTestCase {
 
         XCTAssertEqual(discovered.count, 7)
         XCTAssertEqual(byKey["identityRows."]?.keyPath, [])
-        XCTAssertEqual(byKey["identityRows."]?.extractor, .identity)
+        XCTAssertEqual(discovered.map(\.slotName), ["identityRows", "fieldRows", "pathRows", "exprRows", "box", "wrappedRows", "sharedRows"])
         XCTAssertEqual(byKey["fieldRows."]?.keyPath, ["id"])
         XCTAssertEqual(byKey["pathRows."]?.keyPath, ["meta", "inner", "id"])
         XCTAssertNil(byKey["exprRows."]?.keyPath)
-        if case .expr? = byKey["exprRows."]?.extractor {} else {
-            XCTFail("expected expr extractor for exprRows")
-        }
+        XCTAssertNotNil(byKey["exprRows."])
         XCTAssertEqual(byKey["box.rows"]?.field, "rows")
         XCTAssertEqual(byKey["box.rows"]?.keyPath, ["id"])
         XCTAssertEqual(byKey["wrappedRows."]?.keyPath, ["id"])
@@ -740,10 +768,21 @@ final class ListOpsCoreTests: XCTestCase {
         _ = runtime.flush()
         XCTAssertEqual(runtime.value(of: "panel"), .record(LoomRecord(shape: panelShape, values: [.list([row1]), .string("three")])))
 
-        XCTAssertEqual(ListKeyExtractor.identity.keyPath, [])
-        XCTAssertEqual(ListKeyExtractor.field(LoomFieldSite.make("id")).keyPath, ["id"])
-        XCTAssertEqual(ListKeyExtractor.fieldPath([LoomFieldSite.make("a"), LoomFieldSite.make("b")]).keyPath, ["a", "b"])
-        XCTAssertNil(ListKeyExtractor.expr(0, 0).keyPath)
-        XCTAssertNil(ListKeyExtractor.constant(.int(1)).keyPath)
+        let paths = try LoomCompiler.compile("""
+        state rows = []
+        state keyed = []
+        state nested = []
+        state combined = []
+        state fixed = []
+        VStack {
+            List { for x in rows key x { Text(x) } }
+            List { for x in keyed key x.id { Text(x.id) } }
+            List { for x in nested key x.a.b { Text(x.a.b) } }
+            List { for x in combined key x.a + x.b { Text(x.a) } }
+            List { for x in fixed key 1 { Text(x.id) } }
+        }
+        """).keyedListSlots
+        XCTAssertEqual(paths.map(\.slotName), ["rows", "keyed", "nested", "combined"])
+        XCTAssertEqual(paths.map(\.keyPath), [[], ["id"], ["a", "b"], nil])
     }
 }

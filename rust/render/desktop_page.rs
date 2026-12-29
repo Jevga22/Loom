@@ -38,7 +38,6 @@ use loom_render::{Frame, clip::RoundedRect, geometry::Edges,
     page_text::{TextRequest, field_speech::FieldSpeech},
     planes::{self, Runs},
     runtime::{HostedPage, Op, Page, Point, Snapshot, packed},
-    text::Value,
 };
 
 #[path = "desktop_scenes.rs"]
@@ -67,6 +66,7 @@ pub struct NativePage {
     media_changes: u64,
     empty_secret_host: bool,
     redacting: bool,
+    shielded: bool,
     attached: std::collections::HashSet<u64>,
     unprotected: Option<(u64, u64)>,
     guarded: bool,
@@ -421,6 +421,7 @@ impl NativePage {
 
     fn prepare_overlays(&mut self, snapshot: &Snapshot<'_, '_>) -> Result<(), Error> {
         if self.redacting { return Ok(()); }
+        let snapshot = &protection::snapshot(snapshot, self.public.as_ref());
         self.edit_menus.prepare(&mut self.resources.edit_menus, &mut self.paragraphs, snapshot)?;
         self.tooltip.prepare(&mut self.resources.tooltip, &mut self.paragraphs, snapshot)
     }
@@ -465,6 +466,14 @@ impl NativePage {
         arrived
     }
 
+    fn asks_at(&mut self, revision: Revision) -> bool {
+        if self.resources.text.revision() == Some(revision) {
+            return self.asks_again();
+        }
+        self.pictures.forget_checks();
+        false
+    }
+
     fn prepare_resources(
         &mut self,
         snapshot: &Snapshot<'_, '_>,
@@ -476,6 +485,7 @@ impl NativePage {
             *self = Self {
                 empty_secret_host,
                 redacting: self.redacting,
+                shielded: self.shielded,
                 presentation: self.presentation,
                 projections: std::mem::take(&mut self.projections),
                 media_only: self.media_only,
@@ -501,7 +511,7 @@ impl NativePage {
                 self.public = None;
                 self.guarded = false;
             } else {
-                let protection = protection::projection(snapshot, self.empty_secret_host, self.redacting)
+                let protection = protection::projection(snapshot, self.empty_secret_host, self.redacting || !self.shielded)
                     .map_err(|e| ("capture protection".into(), e))?;
                 self.unprotected = (protection.public.is_none() && !protection.watched).then_some(session_key);
                 self.public = protection.public;
@@ -882,6 +892,7 @@ impl Split {
 
 #[derive(Default)]
 pub(crate) struct DesktopPages {
+    shielded: bool,
     failures: std::collections::HashMap<u64, (Option<Change>, Error, u32)>,
     rejected: Option<(u64, Revision)>,
     attempts: usize,
@@ -899,6 +910,16 @@ pub(crate) struct DesktopPages {
 }
 
 impl DesktopPages {
+    pub(crate) fn confirm_shield(&mut self, shielded: bool) {
+        if self.shielded != shielded {
+            self.shielded = shielded;
+            self.last = None;
+            self.pages.retain(|(_, _, page)| {
+                page.root.unprotected.is_some() && page.children.iter().all(|child| child.2.unprotected.is_some())
+            });
+        }
+    }
+
     pub(crate) fn failed(&mut self, handle: u64, error: Error) {
         let stamp = loom_bridge::with_page_snapshot(handle, |s| (Revision::from(&s), Change::from(&s)));
         self.rejected = stamp.filter(|_| error == Error::Surface).map(|(stamp, _)| (handle, stamp));
@@ -1072,6 +1093,7 @@ impl DesktopPages {
             page.invalidate_slots();
         }
         let asked = &self.asked;
+        page.root.shielded = self.shielded;
         let mut changed = page.root.set_attached(&self.attached);
         for (name, handle, offered) in &asked.children[..asked.used] {
             if !page.child(name, *handle, offered.background, offered.media_only) { return Err(Error::Resource); }
@@ -1090,6 +1112,7 @@ impl DesktopPages {
                 child.projections.clone_from(&offered.projections);
                 changed = true;
             }
+            child.shielded = self.shielded;
             changed |= child.set_attached(&offered.attached);
         }
         for name in &asked.empty[..asked.empty_used] {
@@ -1449,7 +1472,7 @@ impl DesktopPage {
         }
         loom_bridge::with_painted_page(handle, |snapshot| {
             let stamp = (surface, Revision::from(&snapshot));
-            if self.root.resources.text.revision() == Some(stamp.1) && self.root.asks_again() {
+            if self.root.asks_at(stamp.1) {
                 self.last = None;
             }
             let active = snapshot
@@ -2074,6 +2097,55 @@ mod tests {
 
     #[cfg(feature = "capture")]
     #[test]
+    fn a_cut_arc_next_to_a_blink_still_needs_its_page() {
+        use crate::desktop::window::tests::open_page;
+        let _guard = exclusive();
+        let handle = open_page(concat!(
+            "4c4f4f4d04000300047469636b0a746f704c656164696e67000000000004200005760000770003080a0003500b000350",
+            "2c000310000200040a0003500b000350130003282a000201001700041d0005010a0003080b0003182c0003a001000200",
+            "01020005020201020300000700",
+        ), 1., false, false);
+        let time = 10.15_f64;
+        let tick = [b"LPI0".as_slice(), &time.to_le_bytes()].concat();
+        assert_eq!(loom_bridge::loom_page_advance(handle, tick.as_ptr(), tick.len()).state, 0);
+        let mut pages = DesktopPages::default();
+        pages.frame();
+        pages.begin_at(time);
+        pages.blink("tick", 0xff0000ff, 10., 0.5);
+        pages.draw(handle, Surface { width: 200., height: 100., scale: 1., effects: false }).unwrap();
+        let scene = pages.last().unwrap().presenter.scene.as_ref().unwrap();
+        assert!(scene.has_parts() && scene.arcs().is_empty());
+        assert!(pages.wait(handle, time).is_finite());
+        assert!(loom_bridge::loom_bridge_free(handle));
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_guarded_group_only_reaches_a_confirmed_surface() {
+        use crate::desktop::window::tests::open_page;
+        let _guard = exclusive();
+        let handle = open_page("4c4f4f4d0400030007236666303030300723303066663030000000000004110003110005010a00033c0b00033c00020001a400020100110003110005020a00033c0b00033c000100000201020300000700", 1., false, false);
+        let surface = Surface { width: 200., height: 100., scale: 1., effects: false };
+        let mut pages = DesktopPages::default();
+        for covered in [false, true, true, false, false, true, false] {
+            pages.frame();
+            pages.confirm_shield(covered);
+            pages.draw(handle, surface).unwrap();
+            assert!(pages.is_guarded());
+            let (scene, source) = pages.finish_frame(Scene::default(), |_| None);
+            assert!(source.is_none());
+            let colors = scene.items().iter().filter_map(|item| match &item.shape {
+                Shape::Quad(_, _, super::super::Fill::Solid(color), ..) => Some(*color),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert!(colors.contains(&super::super::rgba(0x00ff00ff).into()), "{colors:?}");
+            assert_eq!(colors.contains(&super::super::rgba(0xff0000ff).into()), covered, "{colors:?}");
+        }
+        assert!(loom_bridge::loom_bridge_free(handle));
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
     fn only_a_rejected_surface_can_reuse_the_last_public_scene() {
         use crate::desktop::window::tests::open_page;
         let _guard = exclusive();
@@ -2151,6 +2223,36 @@ mod tests {
         READY.take();
         assert_eq!(before, [(false, 0), (false, 0)]);
         assert_eq!(after, [(true, 1), (false, 1)]);
+    }
+
+    #[test]
+    fn a_picture_that_comes_while_its_page_changes_is_drawn_in_that_frame() {
+        let _guard = exclusive();
+        let image = bytes("4c4f4f4d040002000572697665720000000000020400031d0005010a0003500b000350000200020a0003500b00035001000100000700");
+        let media = [&b"LOOM\x04\0\x02\0\x16lottie:data:mock:still\0\0\0\0\0\x01"[..], &[loom_render::Kind::Media as u8, 0, 1, 29, 0, 5, 1, 0, 0, 0, 0, 7, 0]].concat();
+        let decoded = resources::DecodedPicture::rgba(2, 2, &[128; 16]).unwrap();
+        let picture = HostPicture { id: decoded.handle().unwrap(), width: 40., height: 40., ..Default::default() };
+        let mut host = DesktopMeasurer::new(1.);
+        let shown = [image, media].map(|document| {
+            loom_host_page_image_source(Some(answer));
+            let mut page = Page::open_bytes(&document, Trust::App, &[], &[], window(), &mut host).unwrap();
+            let mut native = NativePage::default();
+            let mut show = |snapshot: Snapshot<'_, '_>| {
+                native.asks_at(Revision::from(&snapshot));
+                native.prepare(&snapshot, |_| false).unwrap();
+                (Revision::from(&snapshot), [native.pictures.missing.len(), native.slots.len()])
+            };
+            show(page.snapshot().unwrap());
+            let before = show(page.snapshot().unwrap());
+            READY.set(picture);
+            let taller = PageSurface { viewport: Size { width: 100., height: 240. }, ..window() };
+            let after = show(page.step(&[], &[], taller, &mut host).unwrap());
+            loom_host_page_image_source(None);
+            READY.take();
+            assert_ne!(before.0, after.0);
+            [before.1, after.1]
+        });
+        assert_eq!(shown, [[[1, 0], [0, 0]], [[0, 0], [0, 1]]]);
     }
 
     struct Rows<'a> {

@@ -297,6 +297,25 @@ fn argument_help_keeps_quoted_comment_markers_and_stays_out_of_comments() {
 }
 
 #[test]
+fn argument_help_keeps_nested_literals_inside_their_string() {
+    let mut client = Client::new(Host::default());
+    let expected = client.help(r#"Text(replace("names", ‸"Ada", "B"))"#);
+    assert!(expected.starts_with("replace(") && expected.ends_with(" #1"));
+    for source in [
+        r#"Text(replace("🏷 \(join(["Ada", "Lin"], ", "))", ‸"Ada", "B"))"#,
+        r#"Text(replace("\(")")", ‸"Ada", "B"))"#,
+        r#"Text(replace("\("(")", /* ) */ ‸"Ada", "B"))"#,
+        r#"Text(replace("""a ")" b""", ‸"Ada", "B"))"#,
+        r#"Text("\(replace("\(",")", ‸"b", "c"))")"#,
+        r#"Text(replace("🏷 \(join(["Ada", "Lin"], // )
+        ", "))", ‸"Ada", "B"))"#,
+        r#"Text(replace("a", "prefix \(join(["x"], ",")) tail‸", "c"))"#,
+    ] {
+        assert_eq!(client.help(source), expected, "{source}");
+    }
+}
+
+#[test]
 fn argument_help_knows_libraries_modules_and_physics() {
     let mut client = Client::new(Host::default());
     for (source, expected) in [

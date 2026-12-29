@@ -1,4 +1,4 @@
-use super::box_model::Size;
+use super::box_model::{Insets, Size};
 use super::drafts::{Draft, DraftField};
 use super::engine::{Layout, Measurer, TextAnswer};
 use super::flights::Flights;
@@ -126,7 +126,9 @@ struct Dirty {
     revision: u64,
     some: Vec<u32>,
     pub(super) elements: Vec<u32>,
+    moved: Vec<InstanceId>,
     rows: bool,
+    animates: bool,
     all: bool,
 }
 
@@ -368,6 +370,7 @@ pub struct PageLayout {
     pub(crate) keeps_rows: bool,
     pub reduces_transparency: bool,
     pub nests_glass: bool,
+    pub raises_thumbs: bool,
     pub overflows_viewport: bool,
     pub(crate) button_feedback: crate::page::ButtonFeedback,
     pub fields: FieldHost,
@@ -575,6 +578,7 @@ impl Default for PageLayout {
             keeps_rows: false,
             reduces_transparency: false,
             nests_glass: false,
+            raises_thumbs: false,
             overflows_viewport: false,
             button_feedback: Default::default(),
             fields: FieldHost::PLAIN,
@@ -836,8 +840,8 @@ pub(super) fn describe(
     }
     pose.flips |= matches!(kind, Kind::Toggle | Kind::StepSlider) || kind == Kind::Slider && !is_vertical;
     paint.insets = match kind {
+        Kind::Image => style.padding != Insets::default(),
         Kind::Divider
-        | Kind::Image
         | Kind::Spinner
         | Kind::Svg
         | Kind::Media
@@ -1318,6 +1322,7 @@ impl PageLayout {
     ) -> Result<Size> {
         let mut measurer = PageMeasurer {
             frames_only: self.frames_only,
+            compact: self.theme.compact,
             segment_widths: None,
             session,
             bound: &self.bound,
@@ -1728,35 +1733,34 @@ impl PageLayout {
         self.bound.get(element as usize).map(|b| b.instance)
     }
 
-    pub(super) fn note(&mut self, session: &Session<'_>) {
+    pub(crate) fn note(&mut self, session: &Session<'_>) {
         let revision = session.revision();
-        if self.dirty.revision == revision {
+        let noted = std::mem::replace(&mut self.dirty.revision, revision);
+        if noted == revision || self.dirty.all {
             return;
         }
-        let next = self.dirty.revision + 1 == revision && self.revision != 0;
-        match session.changed() {
-            Some(changed) if next && !self.dirty.rows => self.dirty.some.extend_from_slice(changed),
-            None if self.revision != 0 && session.rearranged_since(self.dirty.revision).is_some() => {
-                let elements = &self.elements;
-                let known = self.dirty.some.drain(..).map(|index| elements[index as usize]);
-                self.dirty.elements.extend(known);
-                self.dirty.rows = true;
-            }
-            None if next && session.animation_ms() == 0 && session.altered().is_some() => {
-                self.ensure_by_identity();
-                let elements = &self.elements;
-                let known = self.dirty.some.drain(..).map(|index| elements[index as usize]);
-                self.dirty.elements.extend(known);
-                let instances = session.instances();
-                let altered = session.altered().unwrap_or_default().iter();
-                let by_identity = &self.by_identity;
-                let known = altered.filter_map(|&at| by_identity.get(&instances[at as usize].identity));
-                self.dirty.elements.extend(known);
-                self.dirty.rows = true;
-            }
-            _ => self.dirty.all = true,
+        let animates = session.animation_ms() != 0;
+        let animated = std::mem::replace(&mut self.dirty.animates, animates) || animates;
+        if noted != self.revision && (animated || self.dirty.some.len() + self.dirty.moved.len() > self.elements.len()) {
+            self.dirty.all = true;
+            return;
         }
-        self.dirty.revision = revision;
+        let next = noted + 1 == revision && self.revision != 0;
+        let moved = match session.changed() {
+            Some(changed) if next && !self.dirty.rows => return self.dirty.some.extend_from_slice(changed),
+            Some(changed) if next => changed,
+            None if self.revision != 0 && let Some(news) = session.rearranged_since(noted) => &news.dirty,
+            None if next && !animates && let Some(altered) = session.altered() => altered,
+            _ => {
+                self.dirty.all = true;
+                return;
+            }
+        };
+        let elements = &self.elements;
+        let known = self.dirty.some.drain(..).map(|index| elements[index as usize]);
+        self.dirty.elements.extend(known);
+        self.dirty.moved.extend(moved.iter().map(|&at| session.instances()[at as usize].identity));
+        self.dirty.rows = true;
     }
 
     pub(super) fn is_all_dirty(&self) -> bool {
@@ -1938,8 +1942,14 @@ impl PageLayout {
         }
         let instances = session.instances();
         let all = self.dirty.all;
-        let moved = all || self.dirty.rows;
+        let moved = all || self.dirty.rows || self.revision + 1 != session.revision();
         let news = self.rearranged(session);
+        if news.is_none() && !all && !self.dirty.moved.is_empty() {
+            self.ensure_by_identity();
+            let by_identity = &self.by_identity;
+            let known = self.dirty.moved.drain(..).filter_map(|id| by_identity.get(&id));
+            self.dirty.elements.extend(known);
+        }
         let same = !self.relearned && news.is_none() && (!moved || self.matches(instances));
         if moved && news.is_none() && instances.iter().any(|i| Kind::from_code(i.kind).is_none()) {
             return Err(Error::Unsupported("element kind"));
@@ -2009,6 +2019,7 @@ impl PageLayout {
         self.layout.tree.end_marks();
         self.dirty.some.clear();
         self.dirty.elements.clear();
+        self.dirty.moved.clear();
         self.dirty.rows = false;
         self.dirty.all = false;
         self.relearned = false;
@@ -2922,6 +2933,7 @@ impl PageLayout {
                 {
                     let mut probe = PageMeasurer {
                         frames_only: self.frames_only,
+                        compact: self.theme.compact,
                         segment_widths: Some(&mut self.segment_widths),
                         session,
                         bound: &self.bound,
@@ -2970,6 +2982,7 @@ impl PageLayout {
         let mut place = |page: &mut Self| {
             let mut measure = PageMeasurer {
                 frames_only: page.frames_only,
+                compact: page.theme.compact,
                 segment_widths: Some(&mut page.segment_widths),
                 session,
                 bound: &page.bound,
@@ -3042,6 +3055,7 @@ impl PageLayout {
         };
         let mut measure = PageMeasurer {
             frames_only: self.frames_only,
+            compact: self.theme.compact,
             segment_widths: Some(&mut self.segment_widths),
             session,
             bound: &self.bound,
@@ -3070,6 +3084,7 @@ impl PageLayout {
 }
 
 struct PageMeasurer<'a, 'd, H> {
+    compact: Option<crate::controls::segments::Compact>,
     segment_widths: Option<&'a mut Map<u32, Vec<f64>>>,
     frames_only: bool,
     session: &'a Session<'d>,
@@ -3184,7 +3199,7 @@ impl<H: TextHost> Measurer for PageMeasurer<'_, '_, H> {
             return None;
         }
         if tree.n(e).kind != Kind::Segments { return None; }
-        let titles = crate::display::SegmentTitles::read(self.session.values(), props).ok()?;
+        let titles = crate::display::SegmentTitles::read(self.session.values(), props, self.compact).ok()?;
         if self.segment_widths.is_none() {
             let mut index = 0;
             return titles.measure(tree.style(e), max_width, |label, size| {

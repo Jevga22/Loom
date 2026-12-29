@@ -268,6 +268,20 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         }
         return Some(w.0);
     }
+    if let [Input::Text("advanceScrolls"), now, Input::Bool(reduces_motion)] = *request {
+        let time = number(now).filter(|t| t.is_finite())?;
+        let moves = live.page.advance_host_scrolls(&mut live.metrics, time, reduces_motion).ok()?;
+        return Some(vec![u8::from(moves)]);
+    }
+    if let [Input::Text("scrollFlight"), Input::Int(owner), ref rest @ ..] = *request {
+        let id = loom_runtime::identity::InstanceId(owner as u64);
+        match rest {
+            [Input::Bool(keyed)] => live.page.interrupt_scroll(id, *keyed)?,
+            [step, Input::Bool(glides)] => live.page.scroll_by_key(id, number(*step)?, *glides)?,
+            _ => return None,
+        }
+        return Some(Vec::new());
+    }
     if let [Input::Text("scrollOffsets"), owner] = *request {
         let id = match owner {
             Input::Int(id) => loom_runtime::identity::InstanceId(id as u64),
@@ -358,13 +372,13 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         [Input::Text("captureAllowed"), Input::Text(name), Input::Bool(subtree)] => {
             let s = page.snapshot().ok()?;
             if Some(s.revision) != live.presented { *reason = Reason::Pending; return None }
-            let root = if name.is_empty() { None } else {
-                Some(s.layout.element(unique(&s, name, None, reason)? as usize)?)
+            use loom_runtime::controls::field_capture::{protected_ancestor, protected_group, protected_page};
+            let protected = if name.is_empty() {
+                protected_page(s.session)
+            } else {
+                let at = unique(&s, name, None, reason)? as usize;
+                if subtree { protected_group(&s, at) } else { protected_ancestor(s.session, at) }
             };
-            let protected = s.session.instances().iter().enumerate().any(|(i, _)| {
-                let selected = root.is_none_or(|root| s.layout.element(i).is_some_and(|e| e == root || subtree && s.layout.is_inside(e, root)));
-                selected && loom_runtime::controls::field_capture::protected_ancestor(s.session, i)
-            });
             w.byte(u8::from(!protected))?;
         }
         [Input::Text(kind @ ("pictureClip" | "pictureClipInPage")), Input::Text(name)] => {
@@ -498,7 +512,11 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         }
         [Input::Text("nextWake")] | [Input::Text("nextWake" | "frameWake"), Input::Double(_)] => {
             let scene = page.snapshot().ok()?.display.drawing()?;
-            let wake = if matches!(request[0], Input::Text("frameWake")) { scene.frame_wake() } else { scene.next_wake() };
+            let wake = match request[0] {
+                Input::Text("frameWake") if live.surface.renders_frames => scene.wake,
+                Input::Text("frameWake") => scene.frame_wake(),
+                _ => scene.next_wake(),
+            };
             if let Some(wake) = wake {
                 let elapsed = match (request.get(1), scene.frame_time()) {
                     (Some(Input::Double(now)), Some(at)) => (now - at).max(0.),
@@ -1004,10 +1022,11 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             }
         }
         [Input::Text("textureSource"), Input::Text(name), Input::Text(consumer)] => {
-            let layout = page.snapshot().ok()?.layout;
+            let snapshot = page.snapshot().ok()?;
+            let layout = snapshot.layout;
             let element = |id| layout.element(page.named_instance(id)? as usize);
             let reader = if consumer.is_empty() { u32::MAX } else { element(consumer)? };
-            let source = layout.texture_source(reader, name)?;
+            let source = loom_runtime::controls::field_capture::texture_source(&snapshot, reader, name)?;
             w.byte(u8::from(source != element(name)? || !layout.layout.tree.is_live(source)))?;
         }
         [Input::Text("headerAt"), Input::Int(id), offset] => {
@@ -1084,7 +1103,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let session = snapshot.session;
             let items = session.instances();
             let item = items.get(at as usize)?;
-            if layout.texture_source(u32::MAX, name)? != layout.element(at as usize)? { return None; }
+            if loom_runtime::controls::field_capture::texture_source(&snapshot, u32::MAX, name)? != layout.element(at as usize)? { return None; }
             let row = std::iter::successors(Some(item), |i| i.parent.and_then(|p| items.get(p as usize))).find(|i| {
                 Kind::from_code(i.kind) == Some(Kind::Group) && i.parent.and_then(|p| items.get(p as usize)).is_some_and(|parent| {
                     Kind::from_code(parent.kind) == Some(Kind::ForEach) &&
@@ -1634,7 +1653,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         }
         [Input::Text("letterStats")] => {
             let s = page.snapshot().ok()?;
-            if s.session.instances().iter().enumerate().any(|(i, _)| loom_runtime::controls::field_capture::protected_ancestor(s.session, i)) { return None; }
+            if loom_runtime::controls::field_capture::protected_page(s.session) { return None; }
             let (sets, bodies) = s.display.drawing()?.letter_stats()?;
             w.count(sets)?;
             w.count(bodies)?;
@@ -2104,19 +2123,23 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 *reason = Reason::Pending;
                 return None;
             }
-            let at = match args {
-                [] | [Input::Null] => unique(&snapshot, name, None, reason)?,
+            let mut named = || {
+                let at = unique(&snapshot, name, None, reason)?;
+                Some((at, snapshot.layout.laid_instance(snapshot.session, at)?))
+            };
+            let (at, placed) = match args {
+                [] | [Input::Null] => named()?,
                 [Input::Text("opening")] => match activation {
-                    Some(at) => at,
-                    None => unique(&snapshot, name, None, reason)?,
+                    Some(at) => (at, at),
+                    None => named()?,
                 },
-                [Input::Bool(true)] => { *reason = Reason::Stale; activation? }
+                [Input::Bool(true)] => { *reason = Reason::Stale; let at = activation?; (at, at) }
                 [Input::List([generation, Input::Int(identity)])] => {
                     *reason = Reason::Stale;
                     if integer::<u64>(*generation)? != id { return None }
                     let at = snapshot.layout.mounted_instance(loom_runtime::identity::InstanceId(*identity as u64))?;
                     if !snapshot.layout.instance_has_id(snapshot.session, at, name).ok()? { return None }
-                    at
+                    (at, at)
                 }
                 _ => return None,
             };
@@ -2125,7 +2148,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 w.u64(snapshot.session.instances().get(at as usize)?.identity.0)?;
             }
             *reason = Reason::Absent;
-            let f = page.visible_frame(at, slide(scroll, distance)?, 0.).ok()??;
+            let f = page.visible_frame(placed, slide(scroll, distance)?, 0.).ok()??;
             w.floats(&[f.x, f.y, f.width, f.height])?;
         }
         [Input::Text("highlighted")] => {
@@ -2705,7 +2728,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 w.byte(u8::from(node.has(bit::RTL)) | u8::from(node.has(bit::MIRRORED)) << 1
                     | u8::from(scroll.is_some()) << 2 | u8::from(host_list) << 3
                     | u8::from(measured) << 4 | u8::from(pager) << 5 | u8::from(table.is_some()) << 6
-                    | u8::from(placement && tree.sticks_to_bottom(element)) << 7)?;
+                    | u8::from(scroll.is_some() && tree.sticks_to_bottom(element)) << 7)?;
                 w.u32(u32::from(node.choice))?;
                 let f = if placement && tree.style(element).has(loom_runtime::layout::style::flag::HIDDEN)
                     && tree.host(element).is_none_or(|parent| tree.n(parent).kind != Kind::Fits)
@@ -2781,7 +2804,8 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         }
         [Input::Text(op @ ("frame" | "drawnFrame")), Input::Text(name)] if !name.is_empty() => {
             *reason = Reason::Unavailable;
-            let at = unique(&page.snapshot().ok()?, name, None, reason)?;
+            let snapshot = page.snapshot().ok()?;
+            let at = snapshot.layout.laid_instance(snapshot.session, unique(&snapshot, name, None, reason)?)?;
             let f = if op == "frame" {
                 page.control_frame(at).ok()?
             } else {
@@ -2817,10 +2841,12 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             }
             if let Some(known) = known { live.shown_rects.remove(known); }
             let at = if slide.is_none() { page.named_instance(name)? } else { unique(&page.snapshot().ok()?, name, None, reason)? };
-            if skip_hidden && is_hidden(page, at)? { return None; }
+            let snapshot = page.snapshot().ok()?;
+            let laid = snapshot.layout.laid_instance(snapshot.session, at)?;
+            if skip_hidden && is_hidden(page, laid)? { return None; }
             let f = match slide {
-                None => page.inspected_frame(at).ok()?,
-                Some(slide) => page.scroll_frame(at, slide).ok()??,
+                None => page.inspected_frame(laid).ok()?,
+                Some(slide) => page.scroll_frame(laid, slide).ok()??,
             };
             if stays {
                 let id = page.snapshot().ok()?.session.instances().get(at as usize)?.identity;
@@ -3838,6 +3864,7 @@ ScrollView {
             Rect().frame(width: 8, height: 8).id("art")
             ZStack { Rect().id("hidden") }.hidden(true)
             ZStack { Rect().preventsCapture() }.id("protected")
+            ZStack { TextField("Password").secretField("pin") }.id("secret")
             ZStack { Rect().id("reader") }.id("around")
         }"#);
         let allowed = |source, consumer| {
@@ -3845,7 +3872,7 @@ ScrollView {
         };
         assert!(allowed("art", "reader"));
         assert!(allowed("art", ""));
-        for source in ["missing", "hidden", "protected", "reader", "around"] {
+        for source in ["missing", "hidden", "protected", "secret", "reader", "around"] {
             assert!(!allowed(source, "reader"), "{source}");
         }
         assert!(!allowed("reader", "around"));
@@ -4671,6 +4698,25 @@ fn scoped_rows_follow_the_presented_list_and_refuse_recycled_handles() {
     assert!(answer(id, guard.as_mut().unwrap(), &[Input::Text("motionRow"), Input::List(&stale), Input::Int(0), Input::Text("part"), Input::Null, Input::Double(0.)], &mut reason).is_none());
     assert!(matches!(reason, Reason::Stale));
     drop(guard);
+    assert!(crate::free(id));
+}
+
+#[test]
+fn scroll_flight_keeps_an_action_until_the_host_grabs_the_same_list() {
+    use super::{Output, motion_tests, request_scroll, step, with_page_snapshot};
+    use loom_runtime::layout::request::{Aim, ScrollRequest};
+    let id = motion_tests::test_page(r#"ScrollView { Rect().frame(width: 420, height: 2400) }.id("feed")"#);
+    let owner = with_page_snapshot(id, |s| s.session.instances()[0].identity.0).unwrap();
+    let read = || with_page_snapshot(id, |s| s.layout.scroll_goal(s.layout.element(0).unwrap())).unwrap();
+    let interrupt = |keyed| query(id, &[Input::Text("scrollFlight"), Input::Int(owner as i64), Input::Bool(keyed)]);
+    assert!(read().is_none());
+    request_scroll(id, ScrollRequest { id: "feed".into(), aim: Aim::Offset(360.), animated: true }, None, true).unwrap();
+    assert_eq!(step(id, Some(&motion_tests::packet(None, None)), Output::Advance).state, crate::DONE);
+    assert_eq!(read(), Some(360.));
+    assert!(interrupt(true).is_some());
+    assert_eq!(read(), Some(360.));
+    assert!(interrupt(false).is_some());
+    assert!(read().is_none());
     assert!(crate::free(id));
 }
 

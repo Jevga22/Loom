@@ -1,4 +1,4 @@
-use loom_compiler::{Lexer, Token, TokenKind};
+use crate::{Lexer, Token, TokenKind};
 use std::{borrow::Cow, ops::Range};
 
 pub struct Units(Vec<u16>);
@@ -12,19 +12,19 @@ impl Units {
         &self.0[range]
     }
 
-    pub fn callee_end(&self, mut end: usize, comments: Option<&[Range<usize>]>) -> usize {
+    pub fn callee_end(&self, mut end: usize, ignored: Option<&[Range<usize>]>) -> usize {
         let opening = end;
-        let mut spans = comments
+        let mut spans = ignored
             .unwrap_or_default()
             .iter()
             .rev()
             .skip_while(|c| c.end > opening)
             .peekable();
         while end > 0 {
-            if let Some(span) = spans.next_if(|c| c.end == end) {
+            if let Some(span) = spans.next_if(|c| c.end == end && self.is(c.start, '/')) {
                 end = span.start
             } else if self.is(end - 1, ' ')
-                || comments.is_some()
+                || ignored.is_some()
                     && char::from_u32(self.0[end - 1].into()).is_some_and(char::is_whitespace)
             {
                 end -= 1
@@ -35,15 +35,11 @@ impl Units {
         end
     }
 
-    pub fn without_comments(
-        &self,
-        range: Range<usize>,
-        comments: &[Range<usize>],
-    ) -> Cow<'_, [u16]> {
+    pub fn masked(&self, range: Range<usize>, ignored: &[Range<usize>]) -> Cow<'_, [u16]> {
         let mut code = Cow::Borrowed(&self.0[range.clone()]);
-        for comment in comments.iter().rev().take_while(|c| c.end > range.start) {
-            let from = comment.start.saturating_sub(range.start);
-            let to = comment.end.min(range.end) - range.start;
+        for span in ignored.iter().rev().take_while(|c| c.end > range.start) {
+            let from = span.start.saturating_sub(range.start);
+            let to = span.end.min(range.end) - range.start;
             if from < to {
                 code.to_mut()[from..to].fill(b' ' as u16)
             }
@@ -140,7 +136,7 @@ impl Units {
 pub fn is_name(c: char) -> bool {
     c.is_alphanumeric()
         || c == '_'
-        || loom_compiler::is_mark(c) && !matches!(c, '\u{200c}' | '\u{200d}')
+        || crate::is_mark(c) && !matches!(c, '\u{200c}' | '\u{200d}')
 }
 
 pub fn is_blank(c: char) -> bool {

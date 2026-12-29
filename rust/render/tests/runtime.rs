@@ -4929,6 +4929,97 @@ fn keyframes_and_flights_stand_still_with_reduced_motion_while_a_transition_play
 }
 
 #[test]
+fn a_transition_goes_on_when_the_page_gets_another_size_or_scale() {
+    use loom_runtime::{display::Grid, page::{Page, Surface}, session::{Event, Input}};
+    let old = ([200., 200.], 1.);
+    let changes: [[([f64; 2], f64); 3]; 5] = [
+        [([300., 260.], 1.); 3],
+        [([120., 140.], 1.); 3],
+        [([199., 200.], 1.), ([180., 190.], 1.), ([150., 170.], 1.)],
+        [([200., 200.], 2.); 3],
+        [([200., 200.], 1.), ([300., 260.], 2.), ([300., 260.], 2.)],
+    ];
+    for transition in ["fade/1/linear|fade/1/linear", "grow@0.5/1/linear|shrink@0.5/1/linear", "slide|fade/1/linear", "slideLeading|fade/1/linear", "slideTop/1/linear|slideBottom/1/linear", "fade/1/linear+x30|fade/1/linear+x30"] {
+        for place in [".topLeading", ".center", ".bottomTrailing"] {
+            let bytes = compiled(&format!(r##"
+meta structuralAnimation = 0
+state shown = false
+ZStack(alignment: {place}) {{
+    if shown {{ Rect().fill("#ff0000").frame(width: 40, height: 40).transition("{transition}") }}
+}}.fillWidth().fillHeight()
+"##));
+            let set = |surface: &mut Surface, ([width, height], scale): ([f64; 2], f64)| {
+                surface.viewport = Size { width, height };
+                surface.grid = Grid { factor: 1., backing: scale };
+            };
+            let frame = |page: &mut Page, surface: Surface, events: &[Event]| {
+                let next = page.step(events, &[], surface, &mut Room).unwrap();
+                let scene = next.display.drawing();
+                let commands = scene.map_or(Vec::new(), |scene| scene.commands.clone());
+                let leaving: Vec<_> = scene.iter().flat_map(|scene| &scene.exits.samples).map(|sample| (sample.frame, sample.pose)).collect();
+                (commands, leaving, next.moves_on)
+            };
+            let open = |start| {
+                let mut surface = Surface { now: 0., ..Surface::default() };
+                set(&mut surface, start);
+                (Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap(), surface)
+            };
+            let (show, hide) = ([Event::Set(SlotId(0), Input::Bool(true))], [Event::Set(SlotId(0), Input::Bool(false))]);
+            for change in changes {
+                let [(mut page, mut surface), (mut unchanged, mut steady)] = [open(old), open(old)];
+                (surface.now, steady.now) = (1., 1.);
+                frame(&mut page, surface, &show);
+                frame(&mut unchanged, steady, &show);
+                for (passed, next) in [0.0625, 0.125, 0.5].into_iter().zip(change) {
+                    surface.now = 1. + passed;
+                    set(&mut surface, next);
+                    let shown = frame(&mut page, surface, &[]);
+                    let (mut still, mut calm) = open(next);
+                    calm.now = 1.;
+                    frame(&mut still, calm, &show);
+                    (calm.now, steady.now) = (surface.now, surface.now);
+                    let mut expected = frame(&mut still, calm, &[]);
+                    let begun = frame(&mut unchanged, steady, &[]).0;
+                    if transition.starts_with("slideLeading") {
+                        let last = begun.len() - 1;
+                        expected.0[..last].clone_from_slice(&begun[..last]);
+                    }
+                    assert_eq!(shown, expected, "{transition} {place} {next:?} in");
+                }
+
+                let [(mut page, mut surface), (mut still, _)] = [open(old), open(old)];
+                for (now, event) in [(1., &show[..]), (2.5, &[]), (3., &hide)] {
+                    surface.now = now;
+                    assert_eq!(frame(&mut page, surface, event), frame(&mut still, surface, event));
+                }
+                for (passed, next) in [0.0625, 0.125, 0.5].into_iter().zip(change) {
+                    let mut calm = surface;
+                    set(&mut calm, old);
+                    (surface.now, calm.now) = (3. + passed, 3. + passed);
+                    set(&mut surface, next);
+                    let shown = frame(&mut page, surface, &[]);
+                    assert_eq!(shown.1.len(), 1, "{transition} {place} {next:?} out");
+                    assert_eq!(shown, frame(&mut still, calm, &[]), "{transition} {place} {next:?} out");
+                }
+                surface.now = 4.5;
+                assert_eq!(frame(&mut page, surface, &[]), (Vec::new(), Vec::new(), false), "{transition} {place}");
+
+                let changed = change.into_iter().find(|next| *next != old).unwrap();
+                let (mut page, mut surface) = open(old);
+                surface.now = 1.;
+                set(&mut surface, changed);
+                let shown = frame(&mut page, surface, &show);
+                surface.now = 3.;
+                assert_eq!(shown, frame(&mut page, surface, &[]), "{transition} {place} {changed:?} at once");
+                surface.now = 4.;
+                set(&mut surface, old);
+                assert_eq!(frame(&mut page, surface, &hide), (Vec::new(), Vec::new(), false), "{transition} {place} {changed:?} at once");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_growing_view_keeps_its_center_inside_moved_stacks_when_it_or_its_parent_leaves() {
     use loom_runtime::{page::{Page, Surface}, session::{Event, Input}};
     for (inner, outer, center) in [
@@ -7273,7 +7364,7 @@ fn a_search_field_slides_its_icon_and_prompt_when_the_focus_comes_or_goes() {
         })
         .unwrap();
         let icon = text.icons(&view.display.layers[0]).unwrap().last().unwrap().frame.x;
-        ([icon, prompt], view.display.drawing().and_then(|scene| scene.wake))
+        ([icon, prompt], view.display.drawing().and_then(|scene| scene.next_wake()))
     }
     let source = r##"
 state query = ""
@@ -9165,6 +9256,123 @@ ZStack {
         let whole = Affine::moved(slid.by[0], slid.by[1]).then(slid.turn.unwrap());
         let sides = |t: Affine| [t.a, t.b, t.c, t.d, t.tx, t.ty];
         assert!(sides(whole).iter().zip(sides(expected)).all(|(side, goal)| (side - goal).abs() < 1e-6), "{change} {look}: {whole:?} {expected:?}");
+    }
+}
+
+fn leaving(view: &str, surface: loom_runtime::page::Surface, check: impl FnOnce(&loom_runtime::display::Scene)) {
+    use loom_runtime::page::{Page, Surface};
+    let bytes = compiled(&r##"
+ZStack {
+    if true {
+        VIEW.transition("fade|fade")
+    }
+}.frame(width: 100, height: 60)
+"##.replace("VIEW", view));
+    let surface = Surface { viewport: Size { width: 100., height: 60. }, ..surface };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+    let moving = page.step(&[], &[], Surface { now: 1.25, ..surface }, &mut Room).unwrap();
+    check(moving.display.drawing().unwrap());
+}
+
+#[test]
+fn keyframes_of_a_part_go_on_while_its_view_leaves() {
+    use loom_runtime::display::{Affine, Step};
+    let around = |x: f64, y: f64, t: Affine| Affine::moved(-x, -y).then(t).then(Affine::moved(x, y));
+    let (larger, turned) = (Affine::scaled(1.2, 1.2), Affine::turned(20f64.to_radians()));
+    for (keys, look, expected, growth) in [
+        ("x: [0, 40]", "", Affine::moved(5., 0.), [0.; 2]),
+        ("y: [0, -40]", "", Affine::moved(0., -5.), [0.; 2]),
+        ("x: [0, 40]", ".rotation(90)", Affine::moved(0., 5.), [0.; 2]),
+        ("x: [0, 40]", ".scale(0.5)", Affine::moved(2.5, 0.), [0.; 2]),
+        ("scale: [0, 1]", "", around(50., 30., larger), [0.; 2]),
+        ("scale: [0, 1]", ".rotation(90)", around(50., 30., larger), [0.; 2]),
+        ("scale: [1, 1, 0], times: [0, 0.625, 1]", ".offset(y: 10)", around(50., 40., Affine::scaled(2. / 3., 2. / 3.)), [0.; 2]),
+        ("scaleX: [0, 1]", "", around(50., 30., Affine::scaled(1.2, 1.)), [0.; 2]),
+        ("scaleY: [0, 1]", ".rotation(90)", around(50., 30., Affine::scaled(1.2, 1.)), [0.; 2]),
+        ("rotation: [0, 160]", "", around(50., 30., turned), [0.; 2]),
+        ("rotation: [0, 160]", ".scale(0.5)", around(50., 30., turned), [0.; 2]),
+        ("rotation: [0, 160], x: [0, 40]", "", around(75., 30., turned).then(Affine::moved(5., 0.)), [0.; 2]),
+        ("width: [0, 20]", "", Affine::moved(0., 0.), [2.5, 0.]),
+        ("height: [0, 20]", ".scale(0.5)", Affine::moved(0., 0.), [0., 1.25]),
+        ("x: [0, 40], delay: 0.5", "", Affine::moved(5., 0.), [0.; 2]),
+        ("x: [0, 40], delay: 1.3", "", Affine::moved(4., 0.), [0.; 2]),
+        ("x: [0, 40], repeat: false, duration: 1.4", "", Affine::moved(-50. / 1.4, 0.), [0.; 2]),
+    ] {
+        let looped = if keys.contains("repeat") { "" } else { ", duration: 2, repeat: true" };
+        let part = format!("Rect().fill(\"#0000ff\").frame(width: 10, height: 10).keyframes({keys}{looped}, curve: \"linear\")");
+        leaving(&format!("ZStack {{ ZStack {{ {part} }}.frame(width: 20, height: 20){look} }}.frame(width: 100, height: 60)"), Default::default(), |scene| {
+            let slides = &scene.exits.slides;
+            let is_box = |at: usize| matches!(scene.commands[at].step, Step::Fill { color, .. } if color[2] == 1.);
+            let (part, _) = slides.places(scene.exits.sources[0].slides.clone()).find(|(_, at)| is_box(*at)).unwrap_or_else(|| panic!("{keys} {look}"));
+            let slid = slides.at(part, scene.exits.time, 1.5);
+            let whole = Affine::moved(slid.by[0], slid.by[1]).then(slid.turn.unwrap_or(Affine::moved(0., 0.)));
+            let sides = |t: Affine| [t.a, t.b, t.c, t.d, t.tx, t.ty];
+            assert!(sides(whole).iter().zip(sides(expected)).all(|(side, goal)| (side - goal).abs() < 1e-6), "{keys} {look}: {whole:?} {expected:?}");
+            assert!(slid.growth.iter().zip(growth).all(|(side, goal)| (side - goal).abs() < 1e-6), "{keys} {look}: {:?}", slid.growth);
+        });
+    }
+}
+
+#[test]
+fn keyframes_of_a_corner_a_line_and_a_shadow_go_on_while_their_view_leaves() {
+    let line = "Path(\"M0 0H20\").contentMode(\"original\").border(\"#0000ff\", 2, dash: [4, 4]).stroke(start: 0.1, end: 0.5).frame(width: 20, height: 10)";
+    let card = "Rect().fill(\"#0000ff\").frame(width: 20, height: 20).shadow(radius: 3, color: \"#ff0000\")";
+    for (part, radius, trim, shade) in [
+        (format!("{card}.keyframes(cornerRadius: [0, 8], "), Some([5., 6.]), None, None),
+        (format!("{card}.keyframes(shadowOpacity: [0, 1], "), None, None, Some(1.2)),
+        (format!("{line}.keyframes(strokeEnd: [0, 1], "), None, Some(([0.1, 0.75], 0.)), None),
+        (format!("{line}.keyframes(strokeStart: [0, 0.5], strokeEnd: [0.5, 1], "), None, Some(([0.375, 0.875], 0.)), None),
+        (format!("{line}.keyframes(lineDashPhase: [0, 8], "), None, Some(([0.1, 0.5], 6.)), None),
+    ] {
+        leaving(&format!("ZStack {{ {part}duration: 2, repeat: true, curve: \"linear\") }}.frame(width: 100, height: 60)"), Default::default(), |scene| {
+            let (slides, since) = (&scene.exits.slides, scene.exits.time);
+            let (at, _) = slides.places(scene.exits.sources[0].slides.clone()).next().unwrap();
+            let slid = slides.at(at, since, 1.5);
+            assert_eq!(slid.radii.map(|radii| radii.map(|corners| corners[0])), Some(radius.unwrap_or([0.; 2])), "{part}");
+            assert_eq!((slides.line(at, 1.5), slides.shade(at, since, 1.5), slides.has_lines()), (trim, shade, trim.is_some()), "{part}");
+        });
+    }
+}
+
+#[test]
+fn a_view_that_leaves_carries_its_own_keyframes_into_its_exit() {
+    let place = Frame { x: 40., y: 20., width: 20., height: 20. };
+    for (keys, scales, expected) in [
+        ("x: [0, 40]", false, Frame { x: 45., ..place }),
+        ("width: [0, 20]", false, Frame { width: 22.5, ..place }),
+        ("scale: [0, 1]", true, place),
+        ("scaleX: [0, 1]", false, place),
+    ] {
+        leaving(&format!("Rect().fill(\"#0000ff\").frame(width: 20, height: 20).keyframes({keys}, duration: 2, repeat: true, curve: \"linear\")"), Default::default(), |scene| {
+            let slides = &scene.exits.slides;
+            let part = scene.exits.sources[0].slides.start;
+            assert_eq!((slides.owner_scales(part), slides.scales(part)), (scales, scales), "{keys}");
+            assert_eq!(slides.owner_frame(part, place, scene.exits.time, 1.5), expected, "{keys}");
+        });
+    }
+}
+
+#[test]
+fn only_keyframes_that_run_go_on_while_their_view_leaves() {
+    use loom_runtime::page::Surface;
+    let part = "Rect().fill(\"#0000ff\").frame(width: 10, height: 10)";
+    let keys = "keyframes(x: [0, 40], duration: 2, repeat: true, curve: \"linear\")";
+    for (inner, reduces_motion, goes_on) in [
+        (format!("{part}.{keys}"), false, true),
+        (format!("{part}.{keys}"), true, false),
+        (part.into(), false, false),
+        (format!("{part}.keyframes(x: [0, 40], duration: 1, curve: \"linear\")"), false, false),
+        (format!("{part}.keyframes(x: [7, 7], duration: 2, repeat: true)"), false, false),
+        (format!("{part}.keyframes(opacity: [0, 1], duration: 2, repeat: true)"), false, false),
+        (format!("ZStack {{ {part}.{keys} }}.frame(width: 10, height: 10).speed(0)"), false, false),
+        (format!("ZStack {{ {part}.{keys} }}.frame(width: 10, height: 10).replicate(count: 3, x: 12, delay: 0.1)"), false, false),
+    ] {
+        leaving(&format!("ZStack {{ {inner} }}.frame(width: 100, height: 60)"), Surface { reduces_motion, ..Default::default() }, |scene| {
+            let slides = &scene.exits.slides;
+            let mut parts = scene.exits.sources.iter().flat_map(|source| slides.places(source.slides.clone()));
+            let moves = parts.any(|(part, _)| slides.at(part, scene.exits.time, 1.5).by != [0.; 2]);
+            assert_eq!(moves, goes_on, "{inner} {reduces_motion}");
+        });
     }
 }
 

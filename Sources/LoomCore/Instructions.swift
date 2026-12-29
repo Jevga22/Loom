@@ -55,7 +55,7 @@ public enum Instr: Hashable {
     case push(Value)
     case slot(Int32)
     case local(Int32)
-    case field(LoomFieldSite)
+    case field(String)
     case index
     case unary(UnaryOp)
     case binary(BinaryOp)
@@ -72,20 +72,7 @@ public enum Instr: Hashable {
     case frame(UInt8)
     case store(UInt8)
 
-    public static func field(_ name: String) -> Instr { .field(LoomFieldSite.make(name)) }
     public static func makeRecord(_ keys: [String]) -> Instr { .makeRecord(LoomRecordLiteral(keys)) }
-
-    var popCount: Int {
-        switch self {
-        case .push, .slot, .local, .jump, .frame: return 0
-        case .field, .unary, .jumpIfFalse, .shortCircuit, .store: return 1
-        case .index, .binary: return 2
-        case let .call(_, n), let .host(_, n), let .apply(_, n): return Int(n)
-        case let .concat(n), let .makeList(n): return Int(n)
-        case let .makeRecord(literal): return literal.keys.count
-        case let .each(op, _, _): return op == .reduce ? 2 : 1
-        }
-    }
 }
 
 extension Builtin {
@@ -95,8 +82,6 @@ extension Builtin {
         default: return isFormatBuiltin
         }
     }
-
-    var dependsOnlyOnArguments: Bool { !requiresEnvironment && self != .plural && self != .random }
 
     var requiresVersion7: Bool { rawValue >= Builtin.unique.rawValue }
     var requiresVersion8: Bool { rawValue >= Builtin.jsonParse.rawValue }

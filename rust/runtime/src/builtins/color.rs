@@ -5,7 +5,7 @@ use crate::number::{description, double_text};
 use crate::values::{Arena, Error, Result, Values};
 
 #[derive(Clone)]
-pub(crate) enum Color<'a> {
+pub enum Color<'a> {
     Token(&'a str),
     Rgba(u32),
     Pair(Box<(Self, Self)>),
@@ -13,13 +13,13 @@ pub(crate) enum Color<'a> {
     Mix(Box<(Self, Self)>, Blend, f64),
 }
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Adjustment {
+pub enum Adjustment {
     Shade,
     Opacity,
     Fixed,
 }
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Blend {
+pub enum Blend {
     Premultiplied,
     Rgb,
     Hsb,
@@ -131,7 +131,23 @@ fn nested_argument(s: &str) -> Option<(&str, &str)> {
 }
 
 impl<'a> Color<'a> {
-    pub(crate) fn parse(s: &'a str) -> Option<Self> {
+    pub fn hex(value: u32) -> [u8; 9] {
+        let mut bytes = [0; 9];
+        rgba_text(value, &mut bytes);
+        bytes
+    }
+
+    pub fn packed(hex: &str) -> Option<u32> {
+        let v = u32::from_str_radix(hex, 16).ok()?;
+        match hex.len() {
+            3 => Some(((v >> 8) * 17) << 24 | ((v >> 4 & 15) * 17) << 16 | (v & 15) * 17 << 8 | 255),
+            6 => Some(v << 8 | 255),
+            8 => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn parse(s: &'a str) -> Option<Self> {
         if !fits(s) || matches!(s, "" | "clear" | "none") {
             return None;
         }
@@ -143,7 +159,7 @@ impl<'a> Color<'a> {
         }
         Self::side(s)
     }
-    pub(crate) fn or_clear(s: &'a str) -> Option<Self> {
+    pub fn or_clear(s: &'a str) -> Option<Self> {
         if matches!(s, "clear" | "none") { Some(Self::Rgba(0)) } else { Self::parse(s) }
     }
     pub(crate) fn named(values: Values<'a>, value: Value) -> Result<Option<&'a str>> {
@@ -196,13 +212,7 @@ impl<'a> Color<'a> {
             return None;
         }
         let mut c = if let Some(hex) = prefix(base, "#") {
-            let v = u32::from_str_radix(hex, 16).ok()?;
-            Self::Rgba(match hex.len() {
-                3 => ((v >> 8) * 17) << 24 | ((v >> 4 & 15) * 17) << 16 | (v & 15) * 17 << 8 | 255,
-                6 => v << 8 | 255,
-                8 => v,
-                _ => return None,
-            })
+            Self::Rgba(Self::packed(hex)?)
         } else {
             Self::Token(base)
         };
@@ -224,7 +234,7 @@ impl<'a> Color<'a> {
         }
         self.adjust(kind, n)
     }
-    fn adjust(self, kind: Adjustment, amount: f64) -> Option<Self> {
+    pub fn adjust(self, kind: Adjustment, amount: f64) -> Option<Self> {
         let amount = if amount.is_finite() {
             amount.clamp(0.0, if kind == Adjustment::Shade { 4.0 } else { 1.0 })
         } else if kind == Adjustment::Opacity {
@@ -296,7 +306,7 @@ impl<'a> Color<'a> {
             _ => false,
         }
     }
-    fn blend(self, other: Self, mode: Blend, t: f64) -> Option<Self> {
+    pub fn blend(self, other: Self, mode: Blend, t: f64) -> Option<Self> {
         if !t.is_finite() {
             return None;
         }
@@ -336,7 +346,7 @@ impl<'a> Color<'a> {
             (a, b) => Some(Self::Mix(Box::new((a, b)), mode, t)),
         }
     }
-    fn write(&self, out: &mut String) {
+    pub fn write(&self, out: &mut String) {
         let number = |n: f64| double_text((n * 10000.0).round() / 10000.0);
         match self {
             Self::Token(s) => out.push_str(s),
@@ -383,7 +393,7 @@ impl<'a> Color<'a> {
         }
     }
 }
-fn hsl(h: f64, s: f64, l: f64, a: f64) -> u32 {
+pub fn hsl(h: f64, s: f64, l: f64, a: f64) -> u32 {
     let hue = if h.is_finite() {
         ((h % 360.0 + 360.0) % 360.0) / 360.0
     } else {

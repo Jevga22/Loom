@@ -14,7 +14,7 @@ use loom_compiler::{
 };
 use loom_strings::{canonical, equal};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     ops::Range,
     rc::Rc,
 };
@@ -94,20 +94,7 @@ const CURSORS: &[&str] = &[
     "contextualMenu",
 ];
 
-#[derive(Clone, Copy, PartialEq)]
-enum Context {
-    Code,
-    Text,
-    Comment,
-}
-
-struct Call {
-    callee: String,
-    start: usize,
-    is_modifier: bool,
-    argument: usize,
-    label: Option<String>,
-}
+use loom_compiler::language::cursor::{Context, context, enclosing_call, receiver_call, signature_call, string_start};
 
 pub struct Help {
     pub entry: Rc<Entry>,
@@ -132,245 +119,6 @@ pub struct Data<'a> {
     pub has_modules: bool,
     pub source_id: Option<&'a str>,
     pub cursor: usize,
-}
-
-fn context(units: &Units, cursor: usize) -> Context {
-    scan_context(units, cursor, |_| {})
-}
-
-fn scan_context(units: &Units, cursor: usize, mut comment: impl FnMut(Range<usize>)) -> Context {
-    enum Region {
-        Code,
-        Interpolation(usize),
-        Quoted,
-        Raw,
-    }
-    let source = units.slice(0..cursor);
-    let mut stack = vec![Region::Code];
-    let mut i = 0;
-    while i < source.len() {
-        let c = u8::try_from(source[i]).unwrap_or_default();
-        if !matches!(c, b'\n' | b'"' | b'(' | b')' | b'/' | b'\\') {
-            i += 1;
-            continue;
-        }
-        if c == b'\n' {
-            if !matches!(stack.last(), Some(Region::Raw)) {
-                stack.clear();
-                stack.push(Region::Code);
-            }
-            i += 1;
-            continue;
-        }
-        let next = source
-            .get(i + 1)
-            .and_then(|&u| u8::try_from(u).ok())
-            .unwrap_or_default();
-        let is_raw_quote = source[i..].starts_with(&[b'"' as u16; 3]);
-        let mut region = stack.pop().unwrap_or(Region::Code);
-        let mut opened = None;
-        let mut step = 1;
-        let mut is_closed = false;
-        match &mut region {
-            Region::Code | Region::Interpolation(_) if c == b'/' && next == b'/' => {
-                let Some(end) = source[i + 2..].iter().position(|&u| u == b'\n' as u16) else {
-                    return Context::Comment;
-                };
-                step = 2 + end + 1;
-                comment(i..i + step);
-                stack.clear();
-                region = Region::Code
-            }
-            Region::Code | Region::Interpolation(_) if c == b'/' && next == b'*' => {
-                let Some(end) = source[i + 2..]
-                    .windows(2)
-                    .position(|w| w == [b'*' as u16, b'/' as u16])
-                else {
-                    return Context::Comment;
-                };
-                step = 2 + end + 2;
-                comment(i..i + step)
-            }
-            Region::Code | Region::Interpolation(_) if is_raw_quote => {
-                opened = Some(Region::Raw);
-                step = 3
-            }
-            Region::Code | Region::Interpolation(_) if c == b'"' => opened = Some(Region::Quoted),
-            Region::Interpolation(depth) if c == b'(' => *depth += 1,
-            Region::Interpolation(depth) if c == b')' => {
-                *depth -= 1;
-                is_closed = *depth == 0
-            }
-            Region::Quoted if c == b'\\' && i + 1 < source.len() => {
-                if next == b'(' {
-                    opened = Some(Region::Interpolation(1))
-                }
-                step = if next == b'\n' { 1 } else { 2 }
-            }
-            Region::Quoted => is_closed = c == b'"',
-            Region::Raw if is_raw_quote => {
-                is_closed = true;
-                step = 3
-            }
-            _ => {}
-        }
-        if !is_closed {
-            stack.push(region)
-        }
-        stack.extend(opened);
-        i += step
-    }
-    match stack.last() {
-        Some(Region::Quoted | Region::Raw) => Context::Text,
-        _ => Context::Code,
-    }
-}
-
-fn string_start(units: &Units, cursor: usize) -> usize {
-    (0..cursor)
-        .rev()
-        .find(|&i| units.is(i, '"') && !units.is_escaped(i))
-        .unwrap_or(0)
-}
-
-const CALL_WINDOW: usize = 4096;
-
-fn signature_call(units: &Units, cursor: usize) -> Option<Call> {
-    let mut comments = VecDeque::new();
-    let context = scan_context(units, cursor, |range| {
-        if comments.len() == CALL_WINDOW {
-            comments.pop_front();
-        }
-        comments.push_back(range)
-    });
-    let probe = match context {
-        Context::Comment => return None,
-        Context::Text => string_start(units, cursor),
-        Context::Code => cursor,
-    };
-    find_call(units, probe, false, Some(comments.make_contiguous()))
-}
-
-fn enclosing_call(units: &Units, cursor: usize, through_list: bool) -> Option<Call> {
-    find_call(units, cursor, through_list, None)
-}
-
-fn find_call(
-    units: &Units,
-    cursor: usize,
-    through_list: bool,
-    comments: Option<&[Range<usize>]>,
-) -> Option<Call> {
-    let (mut parens, mut brackets, mut braces) = (0, 0, 0);
-    let mut commas = 0;
-    let mut argument = cursor;
-    let mut in_string = false;
-    let lower = cursor.saturating_sub(CALL_WINDOW);
-    let code = units.without_comments(lower..cursor, comments.unwrap_or_default());
-    for (index, &unit) in code.iter().enumerate().rev() {
-        let i = lower + index;
-        let c = char::from_u32(unit.into()).unwrap_or(' ');
-        if c == '"' {
-            in_string ^= !units.is_escaped(i);
-            continue;
-        }
-        if in_string {
-            continue;
-        }
-        let is_outside = parens == 0 && brackets == 0 && braces == 0;
-        match c {
-            ')' => parens += 1,
-            ']' => brackets += 1,
-            '}' => braces += 1,
-            '[' if brackets > 0 => brackets -= 1,
-            '[' if !through_list => return None,
-            '{' if braces > 0 => braces -= 1,
-            '{' => return None,
-            ',' if is_outside => {
-                if commas == 0 {
-                    argument = i + 1
-                }
-                commas += 1
-            }
-            '(' if is_outside => {
-                if commas == 0 {
-                    argument = i + 1
-                }
-                let end = units.callee_end(i, comments);
-                let chain = units.chain_before(end);
-                if chain.is_empty() {
-                    return None;
-                }
-                let callee = chain.join(".");
-                let start = end - length(&callee);
-                let segment = String::from_utf16_lossy(&code[argument - lower..]);
-                let label = segment.trim().split_once(':').map(|(name, _)| {
-                    if comments.is_some() {
-                        name.trim()
-                    } else {
-                        trim(name)
-                    }
-                });
-                let is_label = |c: char| c.is_alphanumeric() || c == '_';
-                let label = label.filter(|s| s.starts_with(is_label) && s.chars().all(is_name));
-                return Some(Call {
-                    is_modifier: chain.len() == 1 && start > 0 && units.is(start - 1, '.'),
-                    callee,
-                    start,
-                    argument: commas,
-                    label: label.map(str::to_owned),
-                });
-            }
-            '(' if parens > 0 => parens -= 1,
-            _ => {}
-        }
-    }
-    None
-}
-
-fn receiver_call(units: &Units, closing: usize) -> Option<String> {
-    let skip = |mut at: usize, letters: &[char]| {
-        while at > 0 && letters.iter().any(|&c| units.is(at - 1, c)) {
-            at -= 1
-        }
-        at
-    };
-    let opening = |mut at: usize, open: char, close: char| {
-        let mut depth = 0;
-        while at > 0 {
-            at -= 1;
-            if units.is(at, close) {
-                depth += 1
-            } else if units.is(at, open) {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(at);
-                }
-            }
-        }
-        None
-    };
-    let after = skip(closing + 1, &[' ', '\t']);
-    let last = after.checked_sub(1)?;
-    let word = |at| Some(units.word_before(at)).filter(|s| !s.is_empty());
-    if units.is(last, ')') {
-        return word(opening(after, '(', ')')?);
-    }
-    if !units.is(last, '}') {
-        return None;
-    }
-    let before = skip(opening(after, '{', '}').unwrap_or(0), &[' ', '\t', '\n']);
-    if before > 0 && units.is(before - 1, ')') {
-        return receiver_call(units, before - 1);
-    }
-    let line = units.line_before(before);
-    if ["for ", "ForEach "]
-        .iter()
-        .any(|s| trim(&line).starts_with(s))
-    {
-        return Some("for".into());
-    }
-    word(before)
 }
 
 fn plain(name: &str, category: &str, detail: &str, signature: String, summary: String) -> Item {
@@ -416,7 +164,7 @@ impl Data<'_> {
     pub fn complete(&self) -> (Range<usize>, Vec<Item>) {
         let (units, symbols, index) = (self.units, self.symbols, self.index);
         let context = context(units, self.cursor);
-        let is_text = context == Context::Text;
+        let is_text = matches!(context, Context::Text(_));
         let mut from = units.name_start(self.cursor);
         while is_text && from > 0 && units.is(from - 1, '.') {
             from = units.name_start(from - 1)
@@ -425,7 +173,7 @@ impl Data<'_> {
         let range = from..self.cursor;
         let items = match context {
             Context::Comment => vec![],
-            Context::Text => self.text_completions(&partial),
+            Context::Text(_) => self.text_completions(&partial),
             Context::Code => {
                 let is_after = |c| from > 0 && units.is(from - 1, c);
                 let line = units.line_before(from);
@@ -1535,7 +1283,7 @@ impl Data<'_> {
         let position = self.cursor.min(units.len().checked_sub(1)?);
         match context(units, position) {
             Context::Comment => return None,
-            Context::Text => return self.text_documentation(position),
+            Context::Text(_) => return self.text_documentation(position),
             Context::Code => {}
         }
         let range = units.name_start(position)..units.name_end(position);
