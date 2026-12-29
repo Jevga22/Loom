@@ -82,6 +82,10 @@ impl PictureLayer {
         self.0.canvas().whole()
     }
 
+    pub fn used(&self) -> &Area {
+        self.0.canvas().used()
+    }
+
     pub fn image(&self) -> Option<loom_pixels::Image<'_>> {
         let area = self.area();
         let width = usize::try_from(area.columns.end - area.columns.start).ok()?;
@@ -238,6 +242,10 @@ impl PictureLayer {
     }
 
     pub fn keep_corners(&mut self, clip: CornerClip, transform: Affine) -> Result<(), Error> {
+        self.keep_corners_with(clip, transform, loom_pixels::EdgeWidth::Fixed)
+    }
+
+    pub(crate) fn keep_corners_with(&mut self, clip: CornerClip, transform: Affine, edge: loom_pixels::EdgeWidth) -> Result<(), Error> {
         if !transform.is_finite() || !frame_ok(clip.frame) {
             return Err(Error::Geometry);
         }
@@ -246,7 +254,7 @@ impl PictureLayer {
             *self = self.empty();
             return Ok(());
         };
-        let coverage = round_coverage(&area, &inverse, &clip.round(unit)?, None);
+        let coverage = edge.coverage(&area, &inverse, &clip.round(unit)?, None);
         self.0.canvas_mut().keep(&coverage);
         Ok(())
     }

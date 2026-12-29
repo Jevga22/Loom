@@ -183,6 +183,138 @@ final class HostPortalBusTests: XCTestCase {
         XCTAssertEqual(shortcutSignals, [.serviceLost, .changed(session: "/session/1", shortcuts: [])])
     }
 
+    func testARestartDrainsNetworkAndScreenCastReadersAndAllowsNewReads() {
+        let bus = connected()
+        var networkAnswers: [PortalNetworkStatus?] = []
+        var screenCastAnswers: [UInt32?] = []
+        var wakes = 0
+        let previousWake = HostMainQueue.wake
+        HostMainQueue.wake = { wakes += 1 }
+        defer { HostMainQueue.wake = previousWake }
+
+        XCTAssertEqual(bus.expectNetwork { networkAnswers.append($0) }, 1)
+        XCTAssertEqual(bus.expectScreenCast { screenCastAnswers.append($0) }, 1)
+        XCTAssertEqual(bus.networkReaderCount, 1)
+        XCTAssertEqual(bus.screenCastReaderCount, 1)
+
+        bus.receive(4, id: 0, code: 0, text: "")
+
+        XCTAssertEqual(bus.networkReaderCount, 0)
+        XCTAssertEqual(bus.screenCastReaderCount, 0)
+        XCTAssertEqual(networkAnswers, [nil])
+        XCTAssertEqual(screenCastAnswers, [nil])
+        XCTAssertEqual(wakes, 1)
+        XCTAssertEqual(bus.expectNetwork { networkAnswers.append($0) }, 2)
+        XCTAssertEqual(bus.expectScreenCast { screenCastAnswers.append($0) }, 2)
+    }
+
+    func testALostConnectionDrainsNetworkAndScreenCastReadersUnderLockAndRejectsNewReads() {
+        let bus = connected()
+        var events: [String] = []
+        var networkCountDuringLoss: Int?
+        var screenCastCountDuringLoss: Int?
+        var wakes = 0
+        let previousWake = HostMainQueue.wake
+        HostMainQueue.wake = { wakes += 1 }
+        defer { HostMainQueue.wake = previousWake }
+
+        let lossObs = bus.onServiceLoss { [weak bus] in
+            networkCountDuringLoss = bus?.networkReaderCount
+            screenCastCountDuringLoss = bus?.screenCastReaderCount
+            events.append("loss")
+        }
+        defer { lossObs.cancel() }
+
+        XCTAssertEqual(bus.expectNetwork { events.append("network:\($0 == nil ? "nil" : "value")") }, 1)
+        XCTAssertEqual(bus.expectScreenCast { events.append("screencast:\($0 == nil ? "nil" : "value")") }, 1)
+        XCTAssertEqual(bus.networkReaderCount, 1)
+        XCTAssertEqual(bus.screenCastReaderCount, 1)
+
+        bus.receive(4, id: 1, code: 0, text: "")
+
+        XCTAssertEqual(networkCountDuringLoss, 0)
+        XCTAssertEqual(screenCastCountDuringLoss, 0)
+        XCTAssertEqual(bus.networkReaderCount, 0)
+        XCTAssertEqual(bus.screenCastReaderCount, 0)
+        XCTAssertEqual(events, ["network:nil", "screencast:nil", "loss"])
+        XCTAssertEqual(wakes, 1)
+        XCTAssertNil(bus.expectNetwork { _ in })
+        XCTAssertNil(bus.expectScreenCast { _ in })
+
+        var disconnectedNetwork: [PortalNetworkStatus?] = []
+        var disconnectedScreenCast: [UInt32?] = []
+        bus.readNetworkStatus { disconnectedNetwork.append($0) }
+        bus.availableSourceTypes { disconnectedScreenCast.append($0) }
+        XCTAssertEqual(disconnectedNetwork, [nil])
+        XCTAssertEqual(disconnectedScreenCast, [nil])
+        XCTAssertEqual(bus.networkReaderCount, 0)
+        XCTAssertEqual(bus.screenCastReaderCount, 0)
+    }
+
+    func testALostConnectionClearsHighContrastAndNotifiesOnce() {
+        let bus = connected()
+        var events: [String] = []
+        var contrastDuringLoss: Bool?
+        var contrastDuringInvalidated: Bool?
+
+        let contrastObs = bus.observeContrast { [weak bus] in
+            events.append("contrast:\(bus?.highContrast == true ? "true" : "false")")
+        }
+        let lossObs = bus.onServiceLoss { [weak bus] in
+            contrastDuringLoss = bus?.highContrast
+            events.append("loss")
+        }
+        let appearanceObs = bus.observe { [weak bus] signal in
+            if case .invalidated = signal {
+                contrastDuringInvalidated = bus?.highContrast
+                events.append("invalidated")
+            }
+        }
+        defer {
+            contrastObs.cancel()
+            lossObs.cancel()
+            appearanceObs.cancel()
+        }
+
+        XCTAssertFalse(bus.highContrast)
+        bus.follow(contrast: true)
+        XCTAssertTrue(bus.highContrast)
+
+        bus.receive(4, id: 1, code: 0, text: "")
+
+        XCTAssertEqual(contrastDuringLoss, false)
+        XCTAssertEqual(contrastDuringInvalidated, false)
+        XCTAssertFalse(bus.highContrast)
+        XCTAssertEqual(events, ["contrast:true", "loss", "invalidated", "contrast:false"])
+
+        bus.receive(4, id: 1, code: 0, text: "")
+        XCTAssertEqual(events.filter { $0.hasPrefix("contrast:") }.count, 2)
+
+        let lowContrastBus = connected()
+        var lowContrastChanges = 0
+        let lowObs = lowContrastBus.observeContrast { lowContrastChanges += 1 }
+        defer { lowObs.cancel() }
+
+        lowContrastBus.receive(4, id: 1, code: 0, text: "")
+        XCTAssertFalse(lowContrastBus.highContrast)
+        XCTAssertEqual(lowContrastChanges, 0)
+    }
+
+    func testARestartKeepsHighContrastAndDoesNotNotifyContrastObservers() {
+        let bus = connected()
+        var contrastChanges = 0
+        let contrastObs = bus.observeContrast { contrastChanges += 1 }
+        defer { contrastObs.cancel() }
+
+        bus.follow(contrast: true)
+        XCTAssertTrue(bus.highContrast)
+        XCTAssertEqual(contrastChanges, 1)
+
+        bus.receive(4, id: 0, code: 0, text: "")
+        XCTAssertTrue(bus.highContrast)
+        XCTAssertEqual(contrastChanges, 1)
+    }
+
     private final class Answers: @unchecked Sendable {
         private let lock = NSLock()
         private var answers: [PortalProxyReply] = []

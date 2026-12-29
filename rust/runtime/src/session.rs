@@ -305,6 +305,7 @@ pub enum Event<'a> {
         property: u16,
     },
     LeaveHovered,
+    LeaveFocused,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -339,6 +340,7 @@ struct FrameState {
     search_row: bool,
     search_state: Option<u64>,
     hovered: appearance::Hovered,
+    focused: Option<appearance::View>,
     views: Vec<appearance::View>,
     local_plan: Option<locals::Plan>,
     usage: restricted::StateUsage,
@@ -521,6 +523,8 @@ pub struct Session<'a> {
     settled: settle::Settled,
     projecting: bool,
     projects_changes: bool,
+    pub(crate) batches_activations: bool,
+    pub(crate) keeps_measured: bool,
     environment_revision: u64,
     slot_revisions: Vec<u64>,
     last_list_edit: Option<patch_rows::ListRevision>,
@@ -754,15 +758,16 @@ impl<'a> Turn<'a, '_> {
         &mut self,
         opening: Option<&dyn crate::host::LibraryHost>,
         floor: u64,
+        user_action: bool,
         previous: Option<(&[Subscription], Option<Values<'_>>)>,
     ) -> Result<()> {
-        let mut delivered = self.subscribe(opening, floor, previous)?;
+        let mut delivered = self.subscribe(opening, floor, user_action, previous)?;
         for _ in 0..if previous.is_some() { 7 } else { 8 } {
             if !delivered {
                 break;
             }
             let prior = std::mem::take(&mut self.state.subscriptions);
-            delivered = self.subscribe(opening, floor, Some((&prior, None)))?;
+            delivered = self.subscribe(opening, floor, user_action, Some((&prior, None)))?;
         }
         Ok(())
     }
@@ -771,6 +776,7 @@ impl<'a> Turn<'a, '_> {
         &mut self,
         opening: Option<&dyn crate::host::LibraryHost>,
         floor: u64,
+        user_action: bool,
         previous: Option<(&[Subscription], Option<Values<'_>>)>,
     ) -> Result<bool> {
         let mut delivered = false;
@@ -795,7 +801,7 @@ impl<'a> Turn<'a, '_> {
                 self.trust,
             )?;
             self.state.reads.clear();
-            let args = self.arguments(call.arguments, &[])?;
+            let mut args = self.arguments(call.arguments, &[])?;
             let mut reads = self.state.reads.clone();
             reads.sort_unstable_by_key(|s| s.0);
             reads.dedup();
@@ -805,7 +811,8 @@ impl<'a> Turn<'a, '_> {
                 changed = s.args.len() != args.len();
                 if !changed {
                     let mark = self.state.arena.mark();
-                    for (&old, &new) in s.args.iter().zip(&args) {
+                    for (index, &old) in s.args.iter().enumerate() {
+                        let new = args[index];
                         let old = match v {
                             Some(values) => values.transfer(old, &mut self.state.arena, 0)?,
                             None => old,
@@ -813,6 +820,16 @@ impl<'a> Turn<'a, '_> {
                         if std::mem::discriminant(&old) != std::mem::discriminant(&new)
                             || !self.values().equivalent(old, new)?
                         {
+                            if user_action && index == 2 && old == Value::Bool(true) && new == Value::Bool(false)
+                                && s.args.get(3) == args.get(3)
+                                && self.doc.constants.string(self.doc.functions[call.function as usize]) == Some("time.frame")
+                            {
+                                args[index] = old;
+                                if let Err(at) = reads.binary_search_by_key(&source.slot.0, |slot| slot.0) {
+                                    reads.insert(at, source.slot);
+                                }
+                                continue;
+                            }
                             changed = true;
                             break;
                         }
@@ -1422,7 +1439,7 @@ impl<'a> Turn<'a, '_> {
                     } else {
                         self.journal(Moment::Emitted { name: label, arguments: &args });
                         self.state.animation_ms = self.state.animation_ms.max(self.animation_ms);
-                        self.state.effects.push(Effect::Emit { name, args, direct: false });
+                        self.state.effects.push(Effect::Emit { name, args, direct: false, next_identity: self.ids.next() });
                     }
                 }
                 ActionOp::Toggle(id) => {
@@ -1676,7 +1693,7 @@ impl<'a> Session<'a> {
             budget: Budget::for_trust(trust),
         };
         if live_sources {
-            turn.sources(opening.as_deref(), 0, None)?;
+            turn.sources(opening.as_deref(), 0, false, None)?;
         }
         turn.build_page()?;
         turn.budget.check_time()?;
@@ -1697,6 +1714,8 @@ impl<'a> Session<'a> {
             compact_at: frame.arena.compaction_threshold(),
             projecting: false,
             projects_changes: false,
+            batches_activations: false,
+            keeps_measured: false,
             environment_revision: 1,
             slot_revisions: vec![1; document.slots.len()],
             last_list_edit: None,
@@ -1780,8 +1799,12 @@ impl<'a> Session<'a> {
         self.hosts.scene_keys.get_or_init(Default::default).lock().ok()
     }
 
-    pub fn bind_scene(&self, scene: std::sync::Weak<dyn crate::host::SceneHost>) -> Result<()> {
-        self.hosts.bind_scene(scene)
+    pub fn opening_scene(&self, identity: u64) -> Option<std::sync::Arc<dyn crate::host::SceneHost>> {
+        self.hosts.opening_scene(identity)
+    }
+
+    pub fn bind_scenes(&self, scenes: Vec<(u64, std::sync::Weak<dyn crate::host::SceneHost>)>) -> Result<()> {
+        self.hosts.bind_scene(crate::host::SceneLink::Mounted(scenes))
     }
 
     pub fn scene_call<T>(&self, name: &str, arguments: &[Input<'_>], action: bool, answer: impl FnOnce(Values<'_>, Value) -> T) -> Result<T> {
@@ -1825,6 +1848,10 @@ impl<'a> Session<'a> {
         self.hosts.scene().ok()??.host_fixed(now)
     }
 
+    pub(crate) fn pointer_in_scene(&self, identity: u64, point: [f64; 2], phase: u32) -> Option<(String, [f64; 3])> {
+        self.hosts.scene_for(Some(identity)).ok()??.pointer(point, phase)
+    }
+
     pub fn scene_pointer(&self, point: [f64; 2], phase: u32) -> Option<(String, [f64; 3])> {
         self.hosts.scene().ok()??.pointer(point, phase)
     }
@@ -1843,19 +1870,40 @@ impl<'a> Session<'a> {
         self.hosts.scene().ok().flatten().is_some()
     }
 
-    pub(crate) fn has_handler(&self, name: &str) -> bool {
+    pub fn has_handler(&self, name: &str) -> bool {
         self.document.handlers.iter().any(|h| self.document.constants.string(h.name) == Some(name))
     }
 
     pub fn advance_scene(&mut self, now: f64) -> Result<()> {
+        self.advance_scene_with_physics(None, now)
+    }
+
+    pub(crate) fn advance_scene_with_physics(&mut self, drawing: Option<&crate::display::Scene>, now: f64) -> Result<()> {
         let Some(scene) = self.hosts.scene()? else { return Ok(()) };
         let fixed = self.has_handler("fixedTick");
         let ticking = self.has_handler("tick");
+        let shared = (fixed || ticking) && drawing.is_some_and(|scene| scene.physics_drives_clock(ticking));
         self.project(|session| {
             let mut run = |dt| session.step(&[Event::Handler("fixedTick", &[Input::Double(dt)])]);
-            let callback: Option<&mut dyn FnMut(f64) -> Result<()>> = if fixed { Some(&mut run) } else { None };
-            if let Some(elapsed) = scene.advance(now, callback)? && ticking {
+            let callback: Option<&mut dyn FnMut(f64) -> Result<()>> = if fixed && !shared { Some(&mut run) } else { None };
+            if let Some(elapsed) = scene.advance(now, callback)? && ticking && !shared {
                 session.step(&[Event::Handler("tick", &[Input::Double(elapsed)])])?;
+            }
+            for event in scene.take_events() {
+                use crate::host::SceneEvent;
+                match event {
+                    SceneEvent::Collision(a, b, speed) if session.has_handler("collide3d") => {
+                        session.step(&[Event::Handler("collide3d", &[Input::Text(&a), Input::Text(&b), Input::Double(speed)])])?;
+                    }
+                    SceneEvent::Sensor(sensor, other) if session.has_handler("sensor3d") => {
+                        session.step(&[Event::Handler("sensor3d", &[Input::Text(&sensor), Input::Text(&other)])])?;
+                    }
+                    SceneEvent::Arrive(id) if session.has_handler("arrive3d") => {
+                        session.step(&[Event::Handler("arrive3d", &[Input::Text(&id)])])?;
+                    }
+                    SceneEvent::Settled if session.has_handler("settle3d") => session.step(&[Event::Handler("settle3d", &[])])?,
+                    _ => (),
+                }
             }
             Ok(())
         })
@@ -2309,9 +2357,9 @@ impl<'a> Session<'a> {
             };
             next.edit_positions = self.frame.edit_positions.as_ref().map(|_| Vec::new());
             next.records_handlers = self.frame.records_handlers;
-            if self.projects_changes
-                && !self.frame.watches.is_empty()
-                && events.iter().any(|e| matches!(e, Event::Set(..)))
+            if !self.frame.watches.is_empty()
+                && (self.projects_changes && events.iter().any(|e| matches!(e, Event::Set(..)))
+                    || self.batches_activations && events.iter().any(|e| matches!(e, Event::UserActivation { .. })))
             {
                 next.deferred_changes = Some(Box::default());
             }
@@ -2414,6 +2462,7 @@ impl<'a> Session<'a> {
             list_nodes: self.frame.list_nodes.clone(),
             moved: self.frame.moved.clone(),
             hovered: self.frame.hovered.clone(),
+            focused: self.frame.focused.clone(),
             views: self.frame.views.clone(),
             timers: self.frame.timers.clone(),
             pending: self.frame.pending.clone(),
@@ -2454,6 +2503,12 @@ impl<'a> Session<'a> {
                 .push(view.transfer(self.values(), &mut next.arena)?);
         }
         next.hovered = self.frame.hovered.transfer(self.values(), &mut next.arena)?;
+        next.focused = self
+            .frame
+            .focused
+            .as_ref()
+            .map(|view| view.transfer(self.values(), &mut next.arena))
+            .transpose()?;
         next.usage = self.frame.usage.clone();
         next.list_nodes.clone_from(&self.frame.list_nodes);
         next.moved.clone_from(&self.frame.moved);
@@ -2588,6 +2643,12 @@ impl<'a> Session<'a> {
                 Event::Reorder { .. } => (),
                 Event::LeaveHovered => {
                     if let Some(mut view) = turn.state.hovered.left.take() && let Some(action) = view.leave {
+                        turn.target = Some(view.id);
+                        turn.action(action, &mut view.locals, 0)?;
+                    }
+                }
+                Event::LeaveFocused => {
+                    if let Some(mut view) = turn.state.focused.take() && let Some(action) = view.leave {
                         turn.target = Some(view.id);
                         turn.action(action, &mut view.locals, 0)?;
                     }
@@ -2768,6 +2829,7 @@ impl<'a> Session<'a> {
             turn.sources(
                 None,
                 self.source_floor,
+                events.iter().any(|event| matches!(event, Event::UserAction(..) | Event::UserActivation { .. })),
                 Some((&self.frame.subscriptions, prior)),
             )?;
         }

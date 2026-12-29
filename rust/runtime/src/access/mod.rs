@@ -16,7 +16,7 @@ pub(crate) use actions::{holds, is_movable, list_and_row, moving, perform, turn,
 pub use actions::{OfferedAction, offered_actions, visit_actions};
 pub use allowed::{Allowed, allowed};
 pub use code_cells::{CodeCell, CodeCells, code_cells};
-pub(crate) use fields::is_secret;
+pub(crate) use fields::{has_secret_name, is_secret};
 pub use fields::{SpokenField, spoken_field};
 pub use links::{TextLink, text_links};
 pub(crate) use links::answers_pointer;
@@ -89,6 +89,10 @@ pub trait AccessHost {
     }
 
     fn reads_sensitive(&self) -> bool {
+        false
+    }
+
+    fn hides_text(&self) -> bool {
         false
     }
 
@@ -561,7 +565,12 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
                             _ => None,
                         };
                         let options = self.value(e, key::CHART_OPTIONS)?;
-                        charts::plot(values, options, &self.string(e, key::CHART_TYPE)?, count)?
+                        let kind = if self.page.charts.pie_zoom(e).is_some() {
+                            "pie".to_owned()
+                        } else {
+                            self.string(e, key::CHART_TYPE)?
+                        };
+                        charts::plot(values, options, &kind, count)?
                     }
                 };
                 if unnamed {
@@ -806,6 +815,25 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
         Ok(())
     }
 
+    fn visit_media(&mut self, e: u32, parent: Option<u32>, focus: Option<u32>) -> Result<()> {
+        let chosen = self.chosen(e);
+        for at in 0..self.page.layout.children(e).len() {
+            let child = self.page.layout.children(e)[at];
+            if Some(child) == focus || self.hidden(child) || !self.speaks(child, chosen) {
+                continue;
+            }
+            if self.kind(child) == Kind::Media {
+                let mut traits = self.traits(child)?;
+                if traits.role.is_empty() && !traits.has_label && self.role(child, &mut traits)? == Some(Role::Group) {
+                    self.visit(child, parent)?;
+                }
+            } else if !self.withheld(&self.string(child, key::ROLE)?) {
+                self.visit_media(child, parent, focus)?;
+            }
+        }
+        Ok(())
+    }
+
     fn visit(&mut self, e: u32, parent: Option<u32>) -> Result<()> {
         if self.hidden(e) {
             return Ok(());
@@ -852,10 +880,14 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
                 link,
             });
             if !Role::exposes_children(&traits.role) {
-                return match self.focus {
-                    Some(focus) if self.around_focus.contains(&e) => self.visit_inside(focus),
-                    _ => Ok(()),
-                };
+                let focus = self.focus.filter(|_| self.around_focus.contains(&e));
+                if let Some(focus) = focus {
+                    self.visit_inside(focus)?;
+                }
+                if self.host.marks_media() {
+                    self.visit_media(e, parent, focus)?;
+                }
+                return Ok(());
             }
             parent = Some(self.nodes.len() as u32 - 1);
         }

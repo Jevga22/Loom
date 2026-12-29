@@ -1,5 +1,6 @@
 #if DEBUG && os(macOS)
 import AppKit
+import LoomBridge
 @testable import LoomCompiler
 @testable import LoomCore
 @_spi(LoomTools) @testable import LoomUI
@@ -1303,11 +1304,12 @@ final class RustPageChangeTests: XCTestCase {
         let aux = LoomView(document: child.runtime.document, frame: .zero, trust: .app, rendersInitially: false)
         let control = LoomViewSlot(child), extra = LoomViewSlot(aux)
         let (view, _) = try makeHostedView(Self.fixture("media-slot-placement"), state: [:], size: CGSize(width: 200, height: 100), media: { e, _ in e.style.image == "history" ? control : e.style.image == "aux" ? extra : nil })
-        view.nativesFollowPaintOrder = true
-        for width in [120, 130, 140, 150] {
+        for width in [110, 120, 130, 140, 150] {
             view.publish("width", .int(width)); view.updateNow(); flush(view)
             XCTAssertTrue(view.rustDeferredLayout)
             XCTAssertEqual(child.frame, CGRect(x: 13, y: 11, width: CGFloat(width), height: 32))
+            XCTAssertGreaterThan(try XCTUnwrap(view.subviews.firstIndex(of: child)), try XCTUnwrap(view.subviews.firstIndex(of: aux)))
+            view.nativesFollowPaintOrder = true
             XCTAssertTrue(try XCTUnwrap(view.runtime.pageSession).adoptFrames(view.runtime, placed: true)); flush(view)
             XCTAssertEqual(view.runtime.root.descendant(id: "history")?.frame, child.frame)
             XCTAssertTrue(child.superview === view && aux.superview === view)
@@ -1377,6 +1379,10 @@ final class RustPageChangeTests: XCTestCase {
             if mode { XCTAssertTrue(view.rustDeferredLayout) }
             view.publish("member", .string("history")); view.updateNow()
             XCTAssertTrue(child.superview === view && aux.superview === view)
+            view.childDocuments["detail"] = LoomChildDocument(document: child.runtime.document)
+            view.publish("member", .string("detail")); view.updateNow(); flush(view)
+            XCTAssertNil(child.superview)
+            XCTAssertTrue(view.childView(id: "detail")?.isDescendant(of: view) == true && aux.superview === view)
         }
     }
 
@@ -1533,7 +1539,10 @@ final class RustPageChangeTests: XCTestCase {
         for menu in [false, true] {
             try exercisePage(Self.fixture("rust-page-button-menu")) { page in
                 let frame = page.rect(of: try XCTUnwrap(page.element(id: "button"))), point = CGPoint(x: frame.midX, y: frame.midY)
+                let location = try page.requiredPopoverLocation("button")
+                XCTAssertThrowsError(try page.requiredPopoverLocation("missing")) { XCTAssertEqual($0 as? LoomPageFailure, .absent) }
                 if menu { page.rightMouseDown(with: event(page, .rightMouseDown, point)) } else { try click(page, point) }
+                XCTAssertEqual(location(), frame)
                 XCTAssertEqual(page.runtime.value(of: "picked"), .int(menu ? 2 : 1))
             }
         }
@@ -1813,7 +1822,11 @@ final class RustPageChangeTests: XCTestCase {
     func testAFlightIsMirroredWhileTheSwiftLayoutStillSleeps() throws {
         let (view, _) = try makeHostedView("Rect().frame(width: 40, height: 20).keyframes(opacity: [1, 0], duration: 0.3).id(\"flight\")", state: [:], size: CGSize(width: 100, height: 60))
         XCTAssertEqual(view.rustPage?.isLive, true); XCTAssertTrue(view.rustDeferredLayout)
-        XCTAssertTrue(view.mirrorKeyframes(of: "flight", onto: CALayer()))
+        let layer = CALayer()
+        XCTAssertTrue(view.mirrorKeyframes(of: "flight", onto: layer))
+        let track = try XCTUnwrap(layer.animation(forKey: "loom.mirror.opacity") as? CAKeyframeAnimation)
+        XCTAssertEqual(track.values?.compactMap { ($0 as? NSNumber)?.doubleValue }, [1, 0])
+        XCTAssertEqual(track.duration, 0.3, accuracy: 0.000_001)
         XCTAssertTrue(view.rustDeferredLayout)
         XCTAssertNotNil(view.element(id: "flight"))
         XCTAssertFalse(view.rustDeferredLayout)
@@ -2009,6 +2022,8 @@ final class RustPageChangeTests: XCTestCase {
             view.publish("n", .int(2)); view.updateNow(); flush(view); view.rustPage?.flushPendingSync(); XCTAssertEqual(images.cancelled, ["peer:1"])
             let second = FakeImageSource.image("bb"); old.update(second, false); XCTAssertTrue(shown(root).last === first)
             XCTAssertEqual(images.loads.last?.name, "peer:2"); images.loads.last?.update(second, false); XCTAssertTrue(shown(root).last === second)
+            images.ready = true; images.synchronous = true; view.publish("n", .int(3)); view.updateNow(); flush(view); view.rustPage?.flushPendingSync()
+            XCTAssertEqual(images.loads.filter { $0.name == "peer:3" }.count, 1)
             XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("draw.piece.image"))
         }
     }

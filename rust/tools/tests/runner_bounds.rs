@@ -238,6 +238,38 @@ ZStack(alignment: .topLeading) {
 }
 
 #[test]
+fn a_scrolled_pager_stays_between_its_pages() {
+    let summary = run_case(
+        "pager-between-pages",
+        r#"state page = 0
+state other = 0
+VStack {
+    Pager(selection: $page) {
+        Text("A").frame(width: 320, height: 80)
+        Text("B").frame(width: 320, height: 80)
+    }.frame(width: 320, height: 80).id("pager")
+    Rect().frame(width: 20 + other, height: 20)
+}
+"#,
+        r#"test "between two pages" {
+    scroll(240, id: "pager")
+    expect(element("pager").scrollOffset == 240)
+    scroll(to: 80, id: "pager")
+    expect(element("pager").scrollOffset == 80)
+    set(other: 5)
+    advance(1000)
+    expect(element("pager").scrollOffset == 80)
+    expect(page == 0)
+    set(page: 1)
+    advance(1000)
+    expect(element("pager").scrollOffset == 320)
+}
+"#,
+    );
+    assert_eq!(summary, "1 passed, 0 failed");
+}
+
+#[test]
 fn implicit_scroll_follows_the_chosen_view_that_fits() {
     let view = include_str!("../../../Tests/Fixtures/scroll-target-width.loom");
     for (width, id) in [(400, "narrow"), (600, "wide")] {
@@ -271,4 +303,23 @@ fn implicit_scroll_fails_when_only_an_unchosen_view_can_scroll() {
         summary.ends_with("scroll: no matching scroll element"),
         "{summary}"
     );
+}
+
+#[test]
+fn a_deep_page_fits_the_stack_of_an_unoptimized_build() {
+    let dir = temp_dir("deep-page");
+    let page = dir.join("page.loom");
+    let levels = 70;
+    let (open, close) = ("VStack { ".repeat(levels), " }".repeat(levels));
+    fs::write(&page, format!("{open}Text(\"a\").id(\"deep\"){close}\n")).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_loom-tools"))
+        .arg("tree")
+        .arg(&page)
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(output.status.success(), "{:?}", output.status);
+    let shown = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(shown.lines().count(), levels + 1);
+    assert!(shown.lines().last().unwrap().contains("text #deep"));
 }

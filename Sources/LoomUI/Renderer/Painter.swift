@@ -353,7 +353,6 @@ public final class Painter {
         followPresented()
         (showsGuarded, isGuarded) = (false, false)
         if !beganAhead { strips.removeAll(keepingCapacity: true) }
-        presses.removeSettled(at: time)
         fades.update(pressed: pressLook, at: time)
         ripples.removeSettled(at: time)
         shakes.removeSettled(at: time)
@@ -575,20 +574,6 @@ public final class Painter {
         guard awaitsRaised, !isBetweenFrames else { return }
         (held, awaitsRaised, beganAhead) = ([], false, false)
         if flights == nil { animations.end() }
-    }
-
-    func takeFireTimerEvents() -> [(Element, Int32, FireTimerEvent)] {
-        defer { fireTimerEvents.removeAll(keepingCapacity: true) }
-        return fireTimerEvents
-    }
-
-    func lift(_ e: Element, on canvas: Canvas, _ visible: Area, isStretched: Bool) {
-        isGuarded = sequence(first: e, next: \.parent).contains { $0.style.preventsCapture }
-        defer { isGuarded = false }
-        let start = stage
-        if isStretched, canvas.turned(visible, { draw(e, look(e), $0, $1, raised: true) }) { return }
-        rewind(to: start)
-        draw(e, look(e), canvas, visible, raised: true)
     }
 
     func betweenFrames(holdingRaised: Bool = false, holdingContent: Bool = false, documentOnly: Bool = false, embed inner: ((String, Element, Canvas, CGRect, Radii, Area) -> Bool)?, _ draw: () -> Void) {
@@ -2008,7 +1993,6 @@ public final class Painter {
         case .image:
             let imageRadii = s.clip || (LoomImagePlacement(s.contentMode) ?? .fit).clips ? radii : Radii()
             asking(e, look, shown: bounds.size) { picture(e, look, c, inner, imageRadii, blur: blur(of: e, look, shown)) }
-            flights?.cover(e, c, inner, imageRadii, in: self)
             if !s.checkmark.isEmpty { checkmark(e, look, c, inner, turn: turn) }
         case .svg:
             if let vector = s.vector {

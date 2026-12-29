@@ -1468,9 +1468,30 @@ impl Screen<'_> {
                 .zip(values)
                 .map(|(s, v)| Event::Set(s, *v))
                 .collect::<Vec<_>>();
-            self.runtime
-                .step(&updates)
-                .map_err(|e| error(self.doc, e))?;
+            if updates.len() == 1 {
+                self.runtime
+                    .step(&updates)
+                    .map_err(|e| error(self.doc, e))?;
+            } else {
+                let result: Result<(), String> = (|| {
+                    self.runtime
+                        .project_changes(&[])
+                        .map_err(|e| error(self.doc, e))?;
+                    for update in updates {
+                        self.runtime
+                            .step(&[update])
+                            .map_err(|e| error(self.doc, e))?;
+                        self.collect()?;
+                    }
+                    self.runtime
+                        .finish_project_changes()
+                        .map_err(|e| error(self.doc, e))
+                })();
+                if let Err(error) = result {
+                    self.runtime.cancel_project_changes();
+                    return Err(error);
+                }
+            }
             self.collect()?;
             self.layout()?;
             self.settled = true;
@@ -1609,7 +1630,11 @@ impl Screen<'_> {
         if index == from as i64 {
             return Ok(());
         }
-        self.activate(owner, PropKey::OnMove, &[Value::Int(from as i64), Value::Int(index)])
+        self.step(&[Event::Move {
+            instance: owner as u32,
+            from,
+            to: index as u32,
+        }])
     }
     pub(super) fn control_value(&self, i: usize) -> Value {
         self.property(i, PropKey::Binding)

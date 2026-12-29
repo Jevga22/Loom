@@ -146,20 +146,34 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
     }
 
     public func readNetworkStatus(_ reply: @escaping (PortalNetworkStatus?) -> Void) {
-        loom_portal_network(networkReaders.add(reply)) { id, known, available, metered, connectivity in
+        guard let id = expectNetwork(reply) else { return reply(nil) }
+        loom_portal_network(id) { id, known, available, metered, connectivity in
             guard let bus = HostPortalBus.current else { return }
             bus.networkReaders.answer(id, known ? PortalNetworkStatus(isAvailable: available, isMetered: metered, connectivity: connectivity) : nil)
             HostMainQueue.wake()
         }
     }
 
+    func expectNetwork(_ reply: @escaping (PortalNetworkStatus?) -> Void) -> UInt32? {
+        lock.withLock { isConnected ? networkReaders.add(reply) : nil }
+    }
+
+    var networkReaderCount: Int { networkReaders.count }
+
     public func availableSourceTypes(reply: @escaping (UInt32?) -> Void) {
-        loom_portal_screencast(screenCastReaders.add(reply)) { id, known, types in
+        guard let id = expectScreenCast(reply) else { return reply(nil) }
+        loom_portal_screencast(id) { id, known, types in
             guard let bus = HostPortalBus.current else { return }
             bus.screenCastReaders.answer(id, known ? types : nil)
             HostMainQueue.wake()
         }
     }
+
+    func expectScreenCast(_ reply: @escaping (UInt32?) -> Void) -> UInt32? {
+        lock.withLock { isConnected ? screenCastReaders.add(reply) : nil }
+    }
+
+    var screenCastReaderCount: Int { screenCastReaders.count }
 
     public func onNetworkChange(_ handler: @escaping () -> Void) -> PlatformObservation {
         guard loom_portal_network_observe({ HostPortalBus.current?.networkObservers.notify() }) else { return PlatformBlockObservation {} }
@@ -245,7 +259,7 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
         contrastObservers.add(handler)
     }
 
-    private func follow(contrast: Bool) {
+    func follow(contrast: Bool) {
         let changed = lock.withLock {
             defer { hasHighContrast = contrast }
             return contrast != hasHighContrast
@@ -305,24 +319,32 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
             let found = lock.withLock { proxies.removeValue(forKey: id) ?? [] }
             lookups.answer(id, code == 0 ? .proxies(found) : code == 1 ? .missing : .failed)
         default:
-            let (unanswered, pending, appearance) = lock.withLock {
+            let (unanswered, pending, network, screenCast, appearance, contrastChanged) = lock.withLock {
                 proxies = [:]
                 uris = []
                 shortcuts = []
                 answer = (nil, nil)
                 let pending = lookups.removeAll()
-                guard id == 1 else { return ([(String?) -> Void](), pending, [(PortalAppearanceSnapshot?) -> Void]()) }
+                let network = networkReaders.removeAll()
+                let screenCast = screenCastReaders.removeAll()
+                guard id == 1 else { return ([(String?) -> Void](), pending, network, screenCast, [(PortalAppearanceSnapshot?) -> Void](), false) }
                 isConnected = false
                 choosers = [:]
-                return (replies.removeAll(), pending, readers.removeAll())
+                let contrastChanged = hasHighContrast
+                hasHighContrast = false
+                return (replies.removeAll(), pending, network, screenCast, readers.removeAll(), contrastChanged)
             }
             pending.forEach { $0(.failed) }
+            network.forEach { $0(nil) }
+            screenCast.forEach { $0(nil) }
+            if !network.isEmpty || !screenCast.isEmpty { HostMainQueue.wake() }
             losses.notify()
             signals.notify(.serviceLost)
             unanswered.forEach { $0(nil) }
             guard id == 1 else { return }
             appearance.forEach { $0(nil) }
             observers.notify(.invalidated)
+            if contrastChanged { contrastObservers.notify() }
         }
     }
 }

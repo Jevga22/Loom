@@ -100,6 +100,10 @@ impl Reason {
 }
 
 fn reply(id: u64, work: impl FnOnce(&mut Option<Box<LivePage>>, &mut Reason) -> Option<Vec<u8>>) -> LoomBridgeAnswer {
+    answer(id, |guard, reason| work(guard, reason).map(|data| bytes(|| Some(data))))
+}
+
+fn answer(id: u64, work: impl FnOnce(&mut Option<Box<LivePage>>, &mut Reason) -> Option<LoomBridgeAnswer>) -> LoomBridgeAnswer {
     let Some(handle) = find::<PageHandle>(id) else { return Reason::Stale.refused() };
     let mut guard = match handle.try_lock() {
         Ok(guard) if guard.is_some() => guard,
@@ -108,7 +112,7 @@ fn reply(id: u64, work: impl FnOnce(&mut Option<Box<LivePage>>, &mut Reason) -> 
     };
     let mut reason = Reason::Invalid;
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut guard, &mut reason))) {
-        Ok(Some(data)) => bytes(|| Some(data)),
+        Ok(Some(answer)) => answer,
         Ok(None) => if guard.is_none() { Reason::Unavailable } else { reason }.refused(),
         Err(_) => crate::FAILED_ANSWER,
     }
@@ -158,7 +162,7 @@ fn surface(value: Input<'_>) -> Option<Surface> {
     else {
         return None;
     };
-    let flags: u16 = integer(flags)?;
+    let flags: u32 = integer(flags)?;
     Some(Surface {
         viewport: Size {
             width: number(width)?,
@@ -174,14 +178,18 @@ fn surface(value: Input<'_>) -> Option<Surface> {
         reduces_motion: flags & 4 != 0,
         accessibility: flags & 8 != 0,
         reduces_transparency: flags & 32 != 0,
+        flat_glass: flags & 65536 != 0,
         nests_glass: flags & 1024 != 0,
+        overflows_viewport: flags & 262144 != 0,
         button_feedback: loom_runtime::page::ButtonFeedback { enabled: flags & 16384 != 0, hover: flags & 32768 != 0 },
         inactive: flags & 64 != 0,
         app_active: flags & 512 != 0,
         renders_frames: flags & 4096 != 0,
+        capturing: flags & 262144 != 0,
         layout_only: flags & 8192 != 0,
         rests: flags & 256 != 0,
         fields: fields(value, flags & 128 != 0)?,
+        indicator: indicator(value)?,
         row_keep: match row_keep {
             Input::Null => None,
             value => Some(number(value)?),
@@ -191,7 +199,7 @@ fn surface(value: Input<'_>) -> Option<Surface> {
 }
 
 fn looks_ahead(value: Input<'_>) -> bool {
-    list(value).and_then(|all| integer::<u16>(*all.get(5)?)).is_some_and(|flags| flags & 16 != 0)
+    list(value).and_then(|all| integer::<u32>(*all.get(5)?)).is_some_and(|flags| flags & 16 != 0)
 }
 
 fn fields(value: Input<'_>, hosts_text_fields: bool) -> Option<FieldHost> {
@@ -210,11 +218,28 @@ fn fields(value: Input<'_>, hosts_text_fields: bool) -> Option<FieldHost> {
     Some(FieldHost { text_field_inset: number(inset)?, aligns_by_writing_direction, empty_secret_host, ..host })
 }
 
+fn indicator(value: Input<'_>) -> Option<Option<loom_runtime::controls::scroll::Indicator>> {
+    let Some(&style) = list(value)?.get(14) else { return Some(None) };
+    let &[width, expanded, inset, radius, top, bottom, hold, fade, color] = list(style)? else { return None };
+    let optional = |v| if matches!(v, Input::Null) { Some(None) } else { number(v).map(Some) };
+    let color = match color {
+        Input::Null => None,
+        _ => {
+            let &[r, g, b, a] = list(color)? else { return None };
+            Some([number(r)?, number(g)?, number(b)?, number(a)?])
+        }
+    };
+    Some(Some(loom_runtime::controls::scroll::Indicator {
+        width: number(width)?, expanded: number(expanded)?, inset: number(inset)?, radius: number(radius)?,
+        top: optional(top)?, bottom: optional(bottom)?, hold: number(hold)?, fade: number(fade)?, color,
+    }))
+}
+
 fn insets(value: Input<'_>) -> Option<Option<[f64; 2]>> {
     match list(value)?.get(8..)? {
         &[] => Some(None),
-        &[Input::Null, Input::Null, ref extra @ ..] if (1..=4).contains(&extra.len()) => Some(None),
-        &[top, bottom, ref extra @ ..] if extra.len() <= 4 => Some(Some([number(top)?, number(bottom)?])),
+        &[Input::Null, Input::Null, ref extra @ ..] if (1..=5).contains(&extra.len()) => Some(None),
+        &[top, bottom, ref extra @ ..] if extra.len() <= 5 => Some(Some([number(top)?, number(bottom)?])),
         _ => None,
     }
 }
@@ -232,6 +257,7 @@ fn loop_pause(value: Input<'_>) -> Option<loom_runtime::page::LoopPause> {
 
 fn host_texts(value: Input<'_>) -> Option<Option<Vec<&str>>> {
     let Some(&names) = list(value)?.get(13) else { return Some(None) };
+    if matches!(names, Input::Null) && list(value)?.len() == 15 { return Some(None); }
     list(names)?.iter().copied().map(text).collect::<Option<_>>().map(Some)
 }
 
@@ -971,6 +997,10 @@ impl Measurements {
 }
 
 impl TextHost for Measurements {
+    fn opening_scene(&mut self, session: &Session<'_>, instance: usize, frame: loom_runtime::model::Frame) -> Option<std::sync::Arc<dyn loom_runtime::host::SceneHost>> {
+        loom_render::scene_pictures::opening_scene(session, instance, frame)
+    }
+
     fn projected_leaf(&mut self, session: &Session<'_>, instance: u32, frame: loom_runtime::model::Frame, width: Option<f64>, placed: bool) -> Option<Size> {
         let host = self.hosted.as_mut()?;
         let item = session.instances().get(instance as usize)?;
@@ -2232,6 +2262,18 @@ pub fn with_page_snapshot<T>(
     Some(work(snapshot))
 }
 
+pub fn with_presented_page<T>(
+    id: u64,
+    work: impl FnOnce(loom_runtime::page::Snapshot<'_, 'static>) -> T,
+) -> Option<T> {
+    let handle = find::<PageHandle>(id)?;
+    let mut guard = handle.try_lock().ok()?;
+    let live = guard.as_mut()?;
+    if live.page.snapshot().ok()?.revision != live.presented? { return None; }
+    live.page.ensure_display().ok()?;
+    Some(work(live.page.snapshot().ok()?))
+}
+
 pub fn with_painted_page<T>(
     id: u64,
     work: impl FnOnce(loom_runtime::page::Snapshot<'_, 'static>) -> T,
@@ -2239,14 +2281,14 @@ pub fn with_painted_page<T>(
     let handle = find::<PageHandle>(id)?;
     let mut guard = handle.try_lock().ok()?;
     let page = &mut guard.as_mut()?.page;
-    page.ensure_field_labels().ok()?;
+    page.ensure_drawn().ok()?;
     Some(work(page.snapshot().ok()?))
 }
 
 fn write_physics_event(out: &mut frame::Writer, name: &str, label: &str, fields: [f64; 4]) -> Option<()> {
     out.string(name)?;
-    let named = matches!(name, "drag" | "drop");
-    let n = match name { "tap" | "drag" => 2, "drop" => 4, _ => 0 };
+    let named = matches!(name, "drag" | "drop" | "tap3d" | "hover3d");
+    let n = match name { "tap" | "drag" => 2, "tap3d" | "hover3d" => 3, "drop" => 4, _ => 0 };
     out.count(n + usize::from(named))?;
     if named {
         out.byte(5)?;
@@ -2753,9 +2795,8 @@ pub(crate) fn announce(id: u64, text: &str) -> Option<()> {
 }
 
 pub(crate) fn frame(id: u64) -> LoomBridgeAnswer {
-    bytes(|| {
-        let page = find::<PageHandle>(id)?;
-        let mut guard = page.try_lock().ok()?;
+    reply(id, |guard, reason| {
+        *reason = Reason::Unavailable;
         let live = guard.as_mut()?;
         live.page.ensure_display().ok()?;
         frame::encode(live.page.snapshot().ok()?)
@@ -2763,7 +2804,7 @@ pub(crate) fn frame(id: u64) -> LoomBridgeAnswer {
 }
 
 pub(crate) fn refresh_environment(id: u64, config: Option<&[u8]>) -> LoomBridgeAnswer {
-    bytes(|| {
+    reply(id, |guard, reason| {
         let (surface, pause, mut metrics, library, env) = packet(config?, |root| {
             let [settings, metrics, replies @ ..] = list(root)? else {
                 return None;
@@ -2777,9 +2818,8 @@ pub(crate) fn refresh_environment(id: u64, config: Option<&[u8]>) -> LoomBridgeA
                 env,
             ))
         })?;
-        let handle = find::<PageHandle>(id)?;
-        let mut guard = handle.try_lock().ok()?;
         let live = guard.as_mut()?;
+        *reason = Reason::Unavailable;
         live.page.set_loop_pause(pause);
         let result = live.page.refresh_environment(env, surface, &mut metrics);
         if result.is_err() || metrics.missing {
@@ -2809,15 +2849,14 @@ pub(crate) fn step(id: u64, commands: Option<&[u8]>, output: Output) -> LoomBrid
     {
         return state::request(id, data);
     }
-    let result = (|| {
+    answer(id, |guard, _| {
         let data = commands?;
-        let handle = find::<PageHandle>(id)?;
-        let mut guard = handle.try_lock().ok()?;
         let live = guard.as_mut()?;
         let result = if data.is_empty() && matches!(output, Output::Host) {
             frame::host(live.page.snapshot().ok()?).map(Some)
         } else if let Some(time) = data.strip_prefix(b"LPI0") {
             let now = f64::from_le_bytes(time.try_into().ok()?);
+            if !now.is_finite() { return None }
             let surface = Surface {
                 now,
                 ..live.surface
@@ -2830,13 +2869,16 @@ pub(crate) fn step(id: u64, commands: Option<&[u8]>, output: Output) -> LoomBrid
                 .next_deadline()
                 .is_some_and(|due| due <= now);
             let clock = [Event::Clock(now)];
-            perform(
+            live.page.keep_measured_changes(true);
+            let result = perform(
                 live,
                 surface,
                 if needs_clock { &clock } else { &[] },
                 &[],
                 output,
-            )
+            );
+            live.page.keep_measured_changes(false);
+            result
         } else {
             let result = packet(data, |root| {
                 let [settings, metrics, events, scrolls, extra @ ..] = list(root)? else {
@@ -2900,20 +2942,15 @@ pub(crate) fn step(id: u64, commands: Option<&[u8]>, output: Output) -> LoomBrid
             })?;
             result
         };
-        if result.is_none() {
-            *guard = None;
+        match result {
+            Some(None) => Some(LoomBridgeAnswer::empty(super::DONE)),
+            Some(Some(data)) => Some(bytes(|| Some(data))),
+            None => {
+                *guard = None;
+                None
+            }
         }
-        result
-    })();
-    match result {
-        Some(None) => LoomBridgeAnswer {
-            id: 0,
-            length: 0,
-            state: super::DONE,
-            reason: 0,
-        },
-        other => bytes(|| other.flatten()),
-    }
+    })
 }
 
 fn perform(
@@ -3416,13 +3453,13 @@ mod measurement_tests {
             let [one, zero] = [Input::Double(1.), Input::Double(0.)];
             let fields = [one, one, zero, one, one, Input::Int(flags), Input::Null, Input::Int(0)];
             surface(Input::List(&fields))
-                .map(|s| [s.dark, s.right_to_left, s.reduces_motion, s.accessibility, s.reduces_transparency, s.inactive, s.fields.hosts_text_fields, s.rests, s.app_active, s.nests_glass, s.renders_frames, s.layout_only])
+                .map(|s| [s.dark, s.right_to_left, s.reduces_motion, s.accessibility, s.reduces_transparency, s.inactive, s.fields.hosts_text_fields, s.rests, s.app_active, s.nests_glass, s.renders_frames, s.layout_only, s.flat_glass])
         };
-        for (at, flag) in [1, 2, 4, 8, 32, 64, 128, 256, 512, 1024, 4096, 8192].into_iter().enumerate() {
+        for (at, flag) in [1, 2, 4, 8, 32, 64, 128, 256, 512, 1024, 4096, 8192, 65536].into_iter().enumerate() {
             assert_eq!(read(flag), Some(std::array::from_fn(|i| i == at)));
         }
-        assert_eq!((read(0), read(16)), (Some([false; 12]), Some([false; 12])));
-        assert_eq!(read(16383), Some([true; 12]));
+        assert_eq!((read(0), read(16)), (Some([false; 13]), Some([false; 13])));
+        assert_eq!(read(16383 | 65536), Some([true; 13]));
     }
 
     fn ask(metrics: &mut Measurements) -> TextAnswer {

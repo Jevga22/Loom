@@ -24,6 +24,7 @@ use loom_runtime::{display::{Step, ThumbGlass, ThumbLook}, model::Value};
 
 #[derive(Default)]
 pub struct StepFills {
+    pub(crate) previous: Option<(Box<StepFills>, f64)>,
     chart_overlay: usize,
     commands: Vec<Command>,
     quads: Vec<Quad>,

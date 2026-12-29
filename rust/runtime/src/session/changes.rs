@@ -10,10 +10,14 @@ pub(super) struct Watch {
 pub(super) type Prior = HashMap<(InstanceId, usize), Value>;
 
 impl Session<'_> {
+    pub(crate) fn has_pending_changes(&self) -> bool {
+        self.frame.deferred_changes.as_ref().is_some_and(|prior| !prior.is_empty())
+    }
+
     pub fn project_changes(&mut self, rows: &[HostRows]) -> Result<()> {
         self.projects_changes = true;
         let mut events = Vec::new();
-        if self.frame.deferred_changes.as_ref().is_some_and(|prior| !prior.is_empty()) {
+        if self.has_pending_changes() {
             events.push(Event::Refresh);
         }
         if !rows.is_empty() {
@@ -30,6 +34,25 @@ impl Session<'_> {
             }
         }
         self.step(&events)
+    }
+
+    pub fn finish_project_changes(&mut self) -> Result<()> {
+        let result = self.project_changes(&[]);
+        self.projects_changes = false;
+        result
+    }
+
+    pub fn cancel_project_changes(&mut self) {
+        self.projects_changes = false;
+        self.frame.deferred_changes = None;
+    }
+
+    pub(crate) fn step_measured(&mut self, events: &[Event<'_>]) -> Result<()> {
+        if self.keeps_measured { return self.step(events) }
+        let projects = std::mem::take(&mut self.projects_changes);
+        let result = self.step(events);
+        self.projects_changes = projects;
+        result
     }
 }
 
@@ -260,7 +283,7 @@ impl Turn<'_, '_> {
             self.target = None;
             if !self.state.subscriptions.is_empty() {
                 let subscriptions = std::mem::take(&mut self.state.subscriptions);
-                self.sources(None, 0, Some((&subscriptions, None)))?;
+                self.sources(None, 0, false, Some((&subscriptions, None)))?;
             }
             if self.trust == Trust::App && self.update_tree(written) {
                 break;

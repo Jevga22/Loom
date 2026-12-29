@@ -14,20 +14,27 @@ extension Screen {
     }
 
     #if LOOM_PORTABLE && !os(Android)
-    func finishRustPage(at time: Double) {
+    func finishRustPage(at time: Double, on canvas: Canvas) {
         answerRustWishes()
         if LoomSwiftTrial.rustOnly, Self.rustTypist == nil { publish() } else { publishRustField() }
         if parent == nil { (GlassHost.size, GlassHost.scale) = (size, scale) }
-        sound?.didRender()
+        renderPageMedia { screen in
+            if screen.hostedPage?.sendMediaEvents() == true { redraw() }
+            guard screen.isDrawn(with: frameRoot ?? self), screen.drawsRustPage, !screen.isSecret, !screen.overlayEffects.isIdle else { return }
+            if let wake = screen.hostEffects(at: time)?(canvas.moved(screen.placement)) { screen.painter.again(wake); screen.painter.asksFrame(wake) }
+            for then in screen.overlayEffects.takeFinished() { then() }
+        }
         if hostedPage != nil, parent == nil, let next = describe(at: time) { RenderWindows.current.wake(after: next) }
     }
 
-    func rustNodes(_: Element?, readsSensitive: Bool, in area: CGRect) -> [Access.Node]? {
-        guard drawsRustPage, let owner = hostedPage, let page = owner.handle else { return nil }
-        guard reorder == nil, let inside = placement.inverse?.bounds(area),
-              let bytes = try? loom_page_told(page, readsSensitive, Double(inside.minX), Double(inside.minY), Double(inside.width), Double(inside.height)).bytes() else { return [] }
-        var reader = LoomRustReader(bytes), nodes: [Access.Node] = []
-        guard let revision = reader.integer(8), let length = reader.count(), var table = reader.slice(length),
+    func rustNodes(readsSensitive: Bool, in area: CGRect) -> [Access.Node]? {
+        let protected = isReadSecretly
+        guard drawsRustPage || protected, let owner = hostedPage, let page = owner.handle else { return protected ? [] : nil }
+        guard reorder == nil, let inside = placement.inverse?.bounds(area) else { return [] }
+        let reply = protected ? owner.observe([.string("protectedAccess"), .double(inside.minX), .double(inside.minY), .double(inside.width), .double(inside.height)])
+            : try? LoomRustReader(loom_page_told(page, readsSensitive, inside.minX, inside.minY, inside.width, inside.height).bytes())
+        var nodes: [Access.Node] = []
+        guard var reader = reply, let revision = reader.integer(8), let length = reader.count(), var table = reader.slice(length),
               table.integer(5) == 0x063149504c, let rows = table.values(), table.isAtEnd else { return [] }
         for case let .list(row) in rows {
             if row.count == 6 {
@@ -65,7 +72,7 @@ extension Screen {
         }
         if row.count == 18 { (node.jump, node.horizontal) = (numbers[16], flags[17] == true) }
         node.act = { [weak self, weak root = frameRoot, identity = whole[0], part = node.part, input = node.allowed.contains(.focus)] action, value, text in
-            guard let self, hostedPage === owner, owner.handle == page, let root, isDrawn(with: root), isReadable(sensitive), !isBusy(runtime.root) else { return }
+            guard let self, !isReadSecretly, hostedPage === owner, owner.handle == page, let root, isDrawn(with: root), isReadable(sensitive), !isBusy(runtime.root) else { return }
             let text = value.isFinite && input && action == .edit ? String(value) : text
             let args: [Value] = [.int(Int(truncatingIfNeeded: identity)), .bool(sensitive), .int(Int(action.rawValue)), value.isFinite ? .double(value) : .null, .string(text),
                                  .double(area.minX), .double(area.minY), .double(area.width), .double(area.height)]
@@ -77,6 +84,6 @@ extension Screen {
         return node
     }
     #else
-    func rustNodes(_: Element?, readsSensitive _: Bool, in _: CGRect) -> [Access.Node]? { nil }
+    func rustNodes(readsSensitive _: Bool, in _: CGRect) -> [Access.Node]? { nil }
     #endif
 }

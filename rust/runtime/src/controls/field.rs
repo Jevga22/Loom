@@ -120,6 +120,10 @@ impl TextEdit {
         }
     }
 
+    pub fn is_deleting(&self) -> bool {
+        self.run.is_some_and(|(kind, _)| kind == EditKind::Deleting)
+    }
+
     pub(crate) fn for_display(&self) -> Self {
         Self {
             state: self.state.clone(),

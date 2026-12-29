@@ -39,10 +39,13 @@ const SURFACE: Surface = Surface {
         height: 300.,
     },
     now: 0.,
+    indicator: None,
     reduces_motion: false,
     rests: false,
     reduces_transparency: false,
+    flat_glass: false,
     nests_glass: false,
+    overflows_viewport: false,
     button_feedback: loom_runtime::page::ButtonFeedback { enabled: false, hover: false },
     inactive: false,
     app_active: false,
@@ -57,6 +60,7 @@ const SURFACE: Surface = Surface {
     resources: 0,
     accessibility: false,
     renders_frames: false,
+    capturing: false,
     layout_only: false,
 };
 

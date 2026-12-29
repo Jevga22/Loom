@@ -39,6 +39,8 @@ pub type SegmentLabel =
 
 #[derive(Default)]
 pub struct Prepared<'a> {
+    pub background: u32,
+    pub dust: &'a [(u32, &'a crate::word_dust::HostedDust)],
     pub segment_label: Option<SegmentLabel>,
     pub token_fields: &'a [(u32, crate::token_field::Layer)],
     pub steps: &'a [(u32, crate::step_fills::StepFills)],
@@ -57,6 +59,7 @@ pub struct Prepared<'a> {
     pub hosted_pictures: &'a [(u32, Picture)],
     pub hosted_samplings: &'a [(u32, crate::sampling::Sampling)],
     pub hosted: &'a [crate::runtime::HostedPage<'a>],
+    pub hosted_parts: &'a [(u32, crate::planes::Part<'a>)],
     pub layout: Option<&'a PageLayout>,
     pub page: Option<crate::page_paint::PagePaint<'a>>,
     pub instances: &'a [Instance],
@@ -76,6 +79,9 @@ impl Prepared<'_> {
 }
 
 impl Bindings for Prepared<'_> {
+    fn background(&self) -> u32 { self.background }
+    fn dust_layers(&self) -> &[(u32, &crate::word_dust::HostedDust)] { self.dust }
+
     fn token_field(&self, instance: u32) -> Option<&crate::token_field::Layer> {
         self.token_fields
             .iter()
@@ -113,6 +119,11 @@ impl Bindings for Prepared<'_> {
         read: bool,
     ) -> Option<(f32, Option<crate::scene_lens::Coverage>)> {
         self.segment_label?(text, font, scale, point, light, read)
+    }
+
+    fn previous_chart(&self, instance: u32) -> Option<(DisplayList<'_>, f64)> {
+        let (previous, progress) = self.steps.iter().find(|p| p.0 == instance)?.1.previous.as_ref()?;
+        Some((previous.list(), *progress))
     }
 
     fn step_fills(&self, instance: u32) -> Option<DisplayList<'_>> {
@@ -168,6 +179,11 @@ impl Bindings for Prepared<'_> {
             .binary_search_by_key(&instance, |s| s.0)
             .ok()
             .map_or(crate::sampling::Sampling::Linear, |i| self.hosted_samplings[i].1)
+    }
+
+    fn hosted_part(&self, instance: u32) -> Option<crate::planes::Part<'_>> {
+        let index = self.hosted_parts.binary_search_by_key(&instance, |s| s.0).ok()?;
+        Some(self.hosted_parts[index].1)
     }
 
     fn hosted_pages(&self) -> &[crate::runtime::HostedPage<'_>] {

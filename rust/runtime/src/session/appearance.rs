@@ -76,6 +76,25 @@ fn chosen(layout: &mut PageLayout, index: usize) -> Result<bool> {
 }
 
 impl Session<'_> {
+    pub(crate) fn hold_focused(&mut self, instance: Option<u32>) {
+        if let Some(at) = instance {
+            self.frame.focused = self.instances().get(at as usize).and_then(|item| {
+                if item.kind != Kind::TextField as u8 {
+                    return None;
+                }
+                let props = item.properties.slice(self.properties())?;
+                let action = props.iter().find(|p| p.key == 204)?.action?;
+                let mut locals = item.locals.slice(&self.frame.locals)?.to_vec();
+                locals.extend([Value::Bool(false), Value::Bool(false), Value::Bool(true)]);
+                Some(View { id: item.identity, leave: Some(action), locals })
+            });
+        }
+    }
+
+    pub(crate) fn discard_focused(&mut self) {
+        self.frame.focused = None;
+    }
+
     pub(crate) fn hold_hovered(&mut self, instance: Option<u32>, last: Point) {
         self.frame.hovered.now = instance.and_then(|at| {
             let item = self.instances().get(at as usize)?;
@@ -162,7 +181,7 @@ impl Session<'_> {
             layout.show(session, host, proposal)?;
             if session.has_appearance {
                 for _ in 0..4 {
-                    if !session.run_appearance_handlers(layout)? {
+                    if !session.appearance_handlers(layout, |s, i, frame| host.opening_scene(s, i, frame))? {
                         break;
                     }
                     layout.show(session, host, proposal)?;
@@ -190,7 +209,11 @@ impl Session<'_> {
     }
 
     pub fn run_appearance_handlers(&mut self, layout: &mut PageLayout) -> Result<bool> {
-        if !self.has_appearance || self.document.program.operations.is_empty() {
+        self.appearance_handlers(layout, |_, _, _| None)
+    }
+
+    fn appearance_handlers(&mut self, layout: &mut PageLayout, mut open: impl FnMut(&Self, usize, crate::model::Frame) -> Option<std::sync::Arc<dyn crate::host::SceneHost>>) -> Result<bool> {
+        if !self.has_appearance || self.has_pending_changes() || self.document.program.operations.is_empty() {
             return Ok(false);
         }
         let check = (
@@ -226,6 +249,12 @@ impl Session<'_> {
             }
             active.insert(item.identity);
             if enter && !known.contains(&item.identity) {
+                if item.kind == Kind::Scene3D as u8 && !self.has_scene()
+                    && let Some(element) = layout.element(i)
+                    && let Some(world) = open(self, i, layout.layout.tree.n(element).frame)
+                {
+                    self.hosts.bind_scene(crate::host::SceneLink::Opening(item.identity.0, world))?;
+                }
                 events.push(Event::Activate {
                     instance: i as u32,
                     property: 267,

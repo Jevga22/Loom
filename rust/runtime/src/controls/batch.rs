@@ -142,6 +142,7 @@ pub struct Target {
     pub tokens: Option<ScrollPosition>,
     pub insets: [f64; 2],
     pub scroller_insets: [f64; 2],
+    pub scroller_reach: f64,
     pub hides_indicators: bool,
     pub covers: bool,
 }
@@ -281,6 +282,7 @@ pub enum Input<'a> {
     Leave,
     HoldShift,
     KeepPage,
+    ForgetScrub,
     RepeatsKey,
     DragBegin {
         point: Point,
@@ -1207,7 +1209,11 @@ impl Controls {
                     let c = t.control;
                     let id = press.instance;
                     if let Tracking::Color = press.tracking {
-                        let touch = if cancelled || !t.picks_color() { ColorTouch::Cancel } else { ColorTouch::Release };
+                        let touch = if cancelled || !t.picks_color() || self.walk.local_point(&scene.tree, scene.root, id, point).is_none() {
+                            ColorTouch::Cancel
+                        } else {
+                            ColorTouch::Release
+                        };
                         self.changes.push(Change::TouchColor { instance: id, touch });
                         continue;
                     }
@@ -1497,6 +1503,7 @@ impl Controls {
                         });
                     }
                 }
+                Input::ForgetScrub => self.scrub.clear_active(),
                 Input::CancelPress => {
                     self.drag = None;
                     self.cancel_tracking(scene);
@@ -3121,6 +3128,7 @@ impl Controls {
         if self.keeps_hovered {
             session.hold_hovered(self.hover, self.hover_point);
         }
+        session.hold_focused(self.focus);
         self.capture_instances(session.instances())
     }
 
@@ -3138,9 +3146,9 @@ impl Controls {
         }
     }
 
-    pub fn capture_instances(&self, instances: &[crate::session::Instance]) -> CapturedInstances {
+    pub(crate) fn held_instances(&self) -> [Option<u32>; 18] {
         let (scroll, momentum) = self.scroll.indices();
-        let active = [
+        [
             self.press_look,
             self.hover_color,
             self.hover_content,
@@ -3159,9 +3167,12 @@ impl Controls {
             self.wheel_roll.map(|v| v.0),
             self.edge.as_ref().map(|edge| edge.instance),
             self.held_switch().map(|(toggle, _)| toggle),
-        ];
+        ]
+    }
+
+    pub fn capture_instances(&self, instances: &[crate::session::Instance]) -> CapturedInstances {
         CapturedInstances {
-            ids: active.map(|id| {
+            ids: self.held_instances().map(|id| {
                 id.and_then(|i| instances.get(i as usize))
                     .map(|i| i.identity)
             }),

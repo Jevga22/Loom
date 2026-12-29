@@ -48,6 +48,7 @@ pub(super) struct Flights {
     moving: Vec<Motion>,
     kept: Vec<InstanceId>,
     focused: Option<InstanceId>,
+    pressed_host: Option<InstanceId>,
     pub built: bool,
     jumped: bool,
 }
@@ -152,7 +153,10 @@ impl PageLayout {
                     && -hold.offset >= super::rows::known(rows.heights[index], rows.resolved_estimate());
                 let target = clamped(origin + top - hold.offset, furthest(&self.layout.tree, scroll));
                 let by = target - position(&self.layout.tree, scroll);
-                if by.abs() > 0.01 { moved |= self.scroll_by(scroll, by); }
+                if by.abs() > 0.01 && self.scroll_by(scroll, by) {
+                    if hold.once { self.look_ahead(scroll, by, 0.); }
+                    moved = true;
+                }
                 if clipped { moved |= self.build_row_at(session, list, row)?.is_some(); }
             }
             if !moved { break; }
@@ -261,12 +265,21 @@ impl PageLayout {
         self.reveals().find(|m| m.scroll == scroll && m.flight.shown == shown).map(|m| m.flight.to)
     }
 
+    pub fn scroll_flight(&self, scroll: u32) -> Option<Flight> {
+        let id = self.identity(scroll);
+        self.flights.moving.iter().find(|m| m.scroll == id).map(|m| m.flight)
+    }
+
     pub fn scroll_goal(&self, scroll: u32) -> Option<f64> {
         let id = self.identity(scroll);
         if let Some(pending) = self.flights.pending.iter().rfind(|p| p.keyed == Some(id)) {
             return self.destination(pending.request.aim, scroll, None).map(|d| d.offset);
         }
-        self.flights.moving.iter().find(|m| m.scroll == id).map(|m| m.flight.to)
+        self.scroll_flight(scroll).map(|flight| flight.to)
+    }
+
+    pub(crate) fn keep_pressed_host(&mut self, id: Option<InstanceId>) {
+        self.flights.pressed_host = id;
     }
 
     pub(crate) fn keep_focused(&mut self, id: Option<InstanceId>) {
@@ -282,7 +295,7 @@ impl PageLayout {
     pub(super) fn kept_elements_into(&self, kept: &mut Vec<u32>, spoken: Option<InstanceId>) {
         kept.clear();
         let dragged = self.row_drag.as_deref().map(|drag| drag.id());
-        for &id in self.flights.kept.iter().chain(&dragged).chain(&self.flights.focused).chain(&spoken) {
+        for &id in self.flights.kept.iter().chain(&dragged).chain(&self.flights.focused).chain(&self.flights.pressed_host).chain(&spoken) {
             let mut e = self.live(id).unwrap_or(NIL);
             while e != NIL && !kept.contains(&e) {
                 kept.push(e);
@@ -340,6 +353,11 @@ impl PageLayout {
 
     pub fn mounted_instance(&self, identity: InstanceId) -> Option<u32> {
         self.instance(self.live(identity)?)
+    }
+
+    pub fn instance_has_id(&self, session: &Session<'_>, at: u32, name: &str) -> Result<bool> {
+        let element = self.element(at as usize).ok_or(crate::values::Error::InvalidReference)?;
+        self.carries(session, element, name)
     }
 
     pub fn unique_instance(&self, session: &Session<'_>, id: &str, root: Option<u32>) -> Result<[Option<u32>; 2]> {

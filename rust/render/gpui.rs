@@ -10,12 +10,16 @@ pub use loom_render::{Frame, TableRange, list::*};
 pub use loom_render::runtime::{Bindings, Display, DisplayLayer, Input, Op, RuntimeFrame};
 pub use soft::with_glyphs;
 use loom_render::drawing::EffectFrames;
-use loom_render::software::{Bitmap, PaintError, PictureSource};
+use loom_render::software::{Bitmap, EdgeWidth, PaintError, PictureSource};
 use std::sync::Arc;
 
 pub struct DesktopPictures;
 
 impl PictureSource for DesktopPictures {
+    fn edge_width(&self) -> EdgeWidth {
+        if cfg!(target_os = "macos") { EdgeWidth::Projected } else { EdgeWidth::Fixed }
+    }
+
     fn pixels(
         &self,
         handle: u32,
@@ -506,6 +510,8 @@ struct Batch<'a> {
     kept: Option<scene_batch::KeptWalk<'a>>,
     next_row: usize,
     previous: Option<&'a exit_groups::Groups>,
+    scope: Option<std::ops::Range<usize>>,
+    row: std::ops::Range<usize>,
     sources: Vec<exit_groups::Source>,
     arrivals: Vec<(usize, usize, std::rc::Rc<exit_groups::Arrival>)>,
     exit_media: std::collections::BTreeMap<usize, exit_groups::Hosted>,
@@ -571,6 +577,8 @@ impl<'a> Batch<'a> {
             kept: None,
             next_row: usize::MAX,
             previous: None,
+            scope: None,
+            row: 0..0,
             sources: Vec::new(),
             arrivals: Vec::new(),
             exit_media: Default::default(),

@@ -1793,6 +1793,11 @@ impl Movers {
                 || (!self.updates.left.is_empty() && self.updates.left.contains_key(&e)))
     }
 
+    pub(super) fn moves_now(&self, e: u32) -> bool {
+        let now = self.time.unwrap_or(f64::NEG_INFINITY);
+        self.covers(e) || self.motions.get(&e).is_some_and(|motion| !motion.rests(now))
+    }
+
     pub(super) fn leave_unseen(&mut self, e: u32) {
         if let Some(motion) = self.motions.get_mut(&e).filter(|motion| motion.paint == self.paint && !motion.unseen) {
             motion.unseen = true;
@@ -2821,6 +2826,20 @@ impl PageLayout {
             lands = true;
         }
         lands
+    }
+
+    pub(crate) fn land_all_motions(&mut self) -> bool {
+        let elements: Vec<_> = self.movers.motions.keys().copied().collect();
+        if elements.is_empty() {
+            return false;
+        }
+        for e in elements {
+            self.movers.land(e);
+            self.entrances.land(e);
+            self.layout.tree.forget_reach(e);
+            self.repaint(e);
+        }
+        true
     }
 
     pub(crate) fn begin_motion(&mut self, size: [f64; 2]) {

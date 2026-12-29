@@ -628,9 +628,12 @@ fn open_live<'a>(
             height: scenario.height.clamp(0.0, 4096.0),
         },
         now: 0.0,
+        indicator: None,
         reduces_motion: false,
         reduces_transparency: false,
+        flat_glass: false,
         nests_glass: false,
+        overflows_viewport: false,
         button_feedback: Default::default(),
         inactive: false,
         app_active: false,
@@ -646,6 +649,7 @@ fn open_live<'a>(
         accessibility: true,
         rests: false,
         renders_frames: false,
+        capturing: false,
         layout_only: false,
     };
     let mut host = CellsHost;

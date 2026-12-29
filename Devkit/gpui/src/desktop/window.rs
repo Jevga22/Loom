@@ -143,6 +143,7 @@ struct Shown {
     viewport: Size<Pixels>,
     scale: f32,
     scene: stage::Scene,
+    private_page: Option<u64>,
     steps: Option<Rc<stage::Steps>>,
     is_marked: bool,
     waits: bool,
@@ -189,7 +190,7 @@ pub fn is_title_asked() -> bool {
     PENDING.with_borrow(|p| p.title.is_some())
 }
 
-#[cfg(all(test, feature = "capture"))]
+#[cfg(feature = "capture")]
 pub fn is_shield_asked() -> bool {
     PENDING.with_borrow(|p| p.rust_guarded || p.shield == Some(true))
 }
@@ -277,7 +278,7 @@ fn hand_frame(window: &Window) {
     let id = panes::id_of(window).unwrap_or_else(panes::current);
     let Some(asked) = ASKED.with_borrow_mut(|asked| asked.take(id)) else { return };
     let Some(done) = PICTURE.get() else { return };
-    if asked.elapsed() >= PICTURE_LIFE {
+    if is_shield_asked() || shield::covers_frame() || asked.elapsed() >= PICTURE_LIFE {
         return no_picture(id);
     }
     match window.render_to_image() {
@@ -352,8 +353,47 @@ pub fn loom_host_page_ready(occurrence: u64) {
 
 #[cfg(feature = "desktop")]
 #[ffi_export]
-pub fn loom_host_page_child(name: char_p::Ref<'_>, handle: u64) -> bool {
-    RUST_PAGE.with_borrow_mut(|page| page.child(name.to_str(),handle))
+pub fn loom_host_page_child_ready(owner: u64, occurrence: u64) {
+    RUST_PAGE.with_borrow_mut(|page| page.child_ready(owner, occurrence))
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_word_specks(time: f64, x: f64, y: f64, w: f64, h: f64, births: f64, stream: u64, from: f64, until: f64, mut output: c_slice::Mut<'_, f64>) -> usize {
+    let word = loom_render::word_dust::HostedWord { rect: [x, y, w, h], births, stream, from, until };
+    let mut written = 0;
+    let mut slots = output.chunks_exact_mut(3);
+    let result = word.specks(time, |x, y, alpha| {
+        if let Some(slot) = slots.next() {
+            slot.copy_from_slice(&[x, y, alpha]);
+            written += 3;
+        }
+        Ok(())
+    });
+    if result.is_ok() { written } else { 0 }
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_page_dust_count(handle: u64) -> i32 {
+    #[cfg(feature = "capture")]
+    { RUST_PAGE.with_borrow(|pages| pages.dust_count(handle)).map_or(-1, |n| n as i32) }
+    #[cfg(not(feature = "capture"))]
+    { -1 }
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_page_dust(name: char_p::Ref<'_>, width: f64, height: f64, color: u32, time: f64,
+                           x: f64, y: f64, w: f64, h: f64, births: f64, stream: u64, from: f64, until: f64) -> bool {
+    let word = loom_render::word_dust::HostedWord { rect: [x, y, w, h], births, stream, from, until };
+    RUST_PAGE.with_borrow_mut(|pages| pages.dust(name.to_str(), [width, height], color, time, word))
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_page_child(name: char_p::Ref<'_>, handle: u64, background: u32, media_only: bool) -> bool {
+    RUST_PAGE.with_borrow_mut(|page| page.child(name.to_str(), handle, background, media_only))
 }
 
 #[cfg(feature = "desktop")]
@@ -405,6 +445,100 @@ fn show_rust_page(
 pub fn loom_host_page_draw(handle:u64, width:f32, height:f32, scale:f32) -> bool {
     let surface = stage::runtime_render::Surface { width, height, scale, effects:glass::loom_glass_supported() };
     show_rust_page(handle, |page| page.draw(handle, surface).map(|()| true))
+}
+
+#[cfg(feature = "capture")]
+thread_local! {
+    static SCENE_PARTS: Cell<bool> = const { Cell::new(true) };
+    pub(crate) static SCENE_DRAW_SECONDS: Cell<Option<f64>> = const { Cell::new(None) };
+}
+
+#[cfg(feature = "desktop")]
+pub(super) fn step_scene(handle: u64, index: usize, time: f64) -> Option<(u32, f64)> {
+    RUST_PAGE.with_borrow_mut(|pages| pages.step_scene(handle, index, time))
+}
+
+#[cfg(feature = "desktop")]
+pub(super) fn plays_scenes() -> bool {
+    #[cfg(feature = "capture")]
+    { SCENE_PARTS.get() }
+    #[cfg(not(feature = "capture"))]
+    { true }
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_scene_parts(plays: bool) {
+    #[cfg(feature = "capture")]
+    SCENE_PARTS.set(plays);
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_scene_count(handle: u64) -> usize {
+    #[cfg(feature = "capture")]
+    { stage::scene_count(handle) }
+    #[cfg(not(feature = "capture"))]
+    { 0 }
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_scene_tick(handle: u64, index: usize, elapsed: f64) -> f64 {
+    #[cfg(feature = "capture")]
+    { stage::scene_tick(handle, index, elapsed).unwrap_or(-1.) }
+    #[cfg(not(feature = "capture"))]
+    { -1. }
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_scene_draw_ms(ms: f64) {
+    #[cfg(feature = "capture")]
+    SCENE_DRAW_SECONDS.set((ms.is_finite() && ms > 0.).then_some(ms / 1000.));
+}
+
+#[cfg(feature = "desktop")]
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LoomSwapPicture {
+    pub available: bool,
+    pub departing: bool,
+    pub visible: bool,
+    pub alive: bool,
+    pub same: bool,
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_page_swap_picture(handle: u64, remember: bool) -> LoomSwapPicture {
+    #[cfg(feature = "capture")]
+    if let Some([departing, visible, alive, same]) = RUST_PAGE.with_borrow_mut(|pages| pages.watch_swap(handle, remember)) {
+        return LoomSwapPicture { available: true, departing, visible, alive, same };
+    }
+    LoomSwapPicture::default()
+}
+
+#[cfg(feature = "desktop")]
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LoomSceneFrame {
+    pub count: usize,
+    pub bytes: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_page_scene(handle: u64, index: usize, mut pixels: c_slice::Mut<'_, u8>) -> LoomSceneFrame {
+    #[cfg(feature = "capture")]
+    if let Some([count, bytes, width, height]) = RUST_PAGE.with_borrow(|pages| pages.scene_frame(handle, index, &mut pixels)) {
+        return LoomSceneFrame { count, bytes, width, height };
+    }
+    LoomSceneFrame { count: usize::MAX, bytes: usize::MAX, ..Default::default() }
 }
 
 #[cfg(feature = "desktop")]
@@ -478,6 +612,14 @@ pub fn loom_host_page_take_media_event(handle: u64) -> LoomMediaEvent {
 pub fn loom_host_page_place(handle: u64, width: f32, height: f32, scale: f32, x: f32, y: f32, zoom: f32, opacity: f64, is_flat: bool, background: u32) -> bool {
     let surface = stage::runtime_render::Surface { width, height, scale, effects: glass::loom_glass_supported() };
     show_rust_page(handle, |page| page.place(handle, surface, stage::runtime_render::Placing { x, y, zoom, opacity, is_flat, background }))
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_page_public_picture(handle: u64, width: f32, height: f32, scale: f32, x: f32, y: f32) -> bool {
+    let surface = stage::runtime_render::Surface { width, height, scale, effects: false };
+    let placement = stage::runtime_render::Placing { x, y, zoom: 1., opacity: 1., is_flat: true, background: 0 };
+    RUST_PAGE.with_borrow(|pages| pages.public_picture(handle, surface, placement).unwrap_or(false))
 }
 
 #[ffi_export]
@@ -719,6 +861,11 @@ fn await_turn(window: &mut Window, cx: &mut App) {
             });
         });
     })));
+}
+
+#[cfg(feature = "desktop")]
+pub(super) fn retire_pages() {
+    RUST_PAGE.take();
 }
 
 pub fn forget() {
@@ -1105,10 +1252,14 @@ impl Render for Page {
                 let next = NEXT.take().filter(|n| window.is_visible() && matches(n));
                 let staged = next.or_else(|| {
                     stage::expect_single_frame();
+                    text::private::LIVE.set(None);
                     let scene = stage_frame(bounds, window, cx)?;
-                    let is_still = !window.is_a11y_active() && scene.is_still();
+                    let private_page = text::private::LIVE.take();
+                    #[cfg(feature = "capture")]
+                    let private_page = private_page.filter(|_| !CAPTURING.get());
+                    let is_still = private_page.is_none() && !window.is_a11y_active() && scene.is_still();
                     let steps = is_still.then(|| Rc::new(stage::Steps::new(&scene, scale, cx)));
-                    Some(Shown { window: handle, view: window.current_view(), bounds, viewport, scale, scene, steps, is_marked: stage::SHOWS_DAMAGE.get(), waits: false })
+                    Some(Shown { window: handle, view: window.current_view(), bounds, viewport, scale, scene, private_page, steps, is_marked: stage::SHOWS_DAMAGE.get(), waits: false })
                 });
                 let Some(shown) = staged else {
                     if !window.is_visible() {
@@ -1138,6 +1289,11 @@ impl Render for Page {
                 match stills {
                     Some((stills, steps)) => steps.paint(&scene, stills, window, cx),
                     None => scene.paint(window, cx),
+                }
+                if shield::secured() && let Some(page) = SHOWN.with_borrow(|s| {
+                    s.as_ref().filter(|s| s.window == window.window_handle() && s.view == window.current_view())?.private_page
+                }) {
+                    text::private::paint(page, window, cx);
                 }
                 if text::waits() {
                     SHOWN.with_borrow_mut(|shown| shown.iter_mut().for_each(|shown| shown.waits = true));
@@ -1650,7 +1806,7 @@ pub fn loom_host_on_frame_picture(done: extern "C" fn(u32, u32, u32, *const u8))
 #[ffi_export]
 pub fn loom_host_ask_frame_picture() -> bool {
     let id = panes::current();
-    if PICTURE.get().is_none() || !panes::is_open(id) {
+    if is_shield_asked() || shield::covers_frame() || PICTURE.get().is_none() || !panes::is_open(id) {
         return false;
     }
     ASKED.with_borrow_mut(|asked| asked.add(id, Instant::now()));
@@ -1950,9 +2106,10 @@ impl Drop for Capturing {
     }
 }
 
-#[cfg(all(feature = "capture", feature = "desktop"))]
+#[cfg(feature = "desktop")]
 #[ffi_export]
 pub fn loom_host_stage_frame(width: f32, height: f32, scale: f32, time: f64, frame: extern "C" fn(f32, f32, f32, f64)) {
+    #[cfg(feature = "capture")]
     if CAPTURING.get() {
         return frame(width, height, scale, time);
     }
@@ -2963,7 +3120,7 @@ mod tests {
             loom_host_page_begin();
             for (&(slot, _), &page) in shown.children.iter().zip(&pages[1..]) {
                 let slot = std::ffi::CString::new(slot).unwrap();
-                assert!(loom_host_page_child(slot.as_c_str().into(), page));
+                assert!(loom_host_page_child(slot.as_c_str().into(), page, 0, false));
             }
             assert!(loom_host_page_place(pages[0], 200., 100., scale, shown.x, 0., 1., 1., false, 0));
         }
@@ -4007,6 +4164,8 @@ mod tests {
         cx.update_window(handle.into(), |_, window, cx| {
             window.refresh();
             let drawn = window.draw(cx);
+            assert!(shield::covers_frame());
+            assert!(!loom_host_ask_frame_picture());
             assert!(shield::tests::is_wanted());
             drawn.clear(cx);
         })

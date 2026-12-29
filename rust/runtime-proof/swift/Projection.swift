@@ -36,12 +36,29 @@ func value(_ v: Value) -> String {
 }
 
 final class FixedMeasure: TextMeasurer {
+    #if !canImport(CoreText)
+    static let queries = ["text.measure", "text.size", "text.drawingSize"].map { name in
+        (name, { (args: [Value], _: LoomEnvironment?) -> Value in
+            guard let source = args.first, !source.isNull else { return .null }
+            let text = source.asString ?? LoomSpans.plainText(source), drawn = name == "text.drawingSize"
+            guard !text.isEmpty else { return LoomTextMeasure.sizeValue(0, 0, lines: drawn ? nil : 0) }
+            let width = drawn ? .greatestFiniteMagnitude : LoomTextMeasure.width(args.count > 2 ? args[2] : nil)
+            let limit = drawn ? nil : args.count > 3 ? args[3].asInt : nil
+            let size = cells(text, maxWidth: width, lineLimit: limit ?? 0)
+            return LoomTextMeasure.sizeValue(size.width, size.height, lines: drawn ? nil : Int(size.height) / 16)
+        })
+    }
+    #endif
+
     func measureText(_ e: Element, maxWidth: CGFloat) -> CGSize {
-        let text = e.style.spans.isNull ? e.style.text : LoomSpans.plainText(e.style.spans)
+        Self.cells(e.style.spans.isNull ? e.style.text : LoomSpans.plainText(e.style.spans), maxWidth: maxWidth, lineLimit: e.style.lineLimit)
+    }
+
+    static func cells(_ text: String, maxWidth: CGFloat, lineLimit: Int) -> CGSize {
         let columns = max(1, min(1_000_000, Int(min(8_000_000, max(0, maxWidth)) / 8)))
         let lengths = text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.utf16.count }
         let rows = lengths.reduce(0) { $0 + max(1, ($1 + columns - 1) / columns) }
-        return CGSize(width: min(columns, lengths.max() ?? 0) * 8, height: min(rows, e.style.lineLimit > 0 ? e.style.lineLimit : rows) * 16)
+        return CGSize(width: min(columns, lengths.max() ?? 0) * 8, height: min(rows, lineLimit > 0 ? lineLimit : rows) * 16)
     }
     func imageSize(_ e: Element) -> CGSize { CGSize(width: 16, height: 16) }
 }

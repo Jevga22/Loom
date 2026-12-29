@@ -112,11 +112,13 @@ mod scroll_edge;
 pub(super) use scroll_edge::Bending;
 
 struct Painter<'a> {
+    hosted_part: Option<loom_render::planes::Part<'a>>,
     joined: Vec<usize>,
     scene: &'a Scene,
     frame: RuntimeFrame<'a>,
     layout: Option<&'a PageLayout>,
     fields: FieldLabels,
+    particle_turns: loom_render::page_images::ParticleTurns,
     border: BorderDrawing,
     outlines: StrokeOutlines,
     anchors: loom_render::scene_strokes::AnchoredPaths,
@@ -129,6 +131,7 @@ struct Painter<'a> {
     is_settling: bool,
     text: Option<u32>,
     masked_by_keyframes: Option<u32>,
+    tab_pass: Option<tab_marker::Pass>,
 }
 
 struct MovingMask {
@@ -150,10 +153,22 @@ pub(super) fn page(
     t: Affine,
     alpha: f64,
 ) -> Result<(), Error> {
+    page_part(batch, frame, scene, t, alpha, None)
+}
+
+pub(super) fn page_part(
+    batch: &mut Batch<'_>,
+    frame: RuntimeFrame<'_>,
+    scene: &Scene,
+    t: Affine,
+    alpha: f64,
+    part: Option<loom_render::planes::Part<'_>>,
+) -> Result<(), Error> {
     if !scene.is_complete() || scene.commands.len() > super::MAX_COMMANDS {
         return Err(Error::Limit);
     }
     let (mut painter, mut canvas) = Painter::new(frame, scene, t, alpha)?;
+    painter.hosted_part = part;
     canvas.flat = batch.pose.flat;
     if !batch.draws_content() {
         painter.departing.clear();
@@ -774,11 +789,13 @@ pub(super) fn posed(
 impl<'a> Painter<'a> {
     fn new(frame: RuntimeFrame<'a>, scene: &'a Scene, t: Affine, alpha: f64) -> Result<(Self, Canvas), Error> {
         let painter = Self {
+            hosted_part: None,
             joined: Vec::new(),
             scene,
             frame,
             layout: frame.resources.layout(),
             fields: FieldLabels::read(scene, frame.display)?,
+            particle_turns: Default::default(),
             border: BorderDrawing::default(),
             outlines: StrokeOutlines::default(),
             anchors: loom_render::scene_strokes::AnchoredPaths::new(scene, frame),
@@ -788,6 +805,7 @@ impl<'a> Painter<'a> {
             is_settling: false,
             text: None,
             masked_by_keyframes: None,
+            tab_pass: None,
             departing: vec![false; frame.resources.departing_before().len()],
             blurs: 0,
             slides: !scene.exits.slides.is_empty() || !scene.exits.fades.is_empty(),
@@ -881,7 +899,8 @@ impl Painter<'_> {
                 batch.marks.note(at);
             }
             let command = scene.commands.get(at).ok_or(Error::Index)?;
-            if batch.hosted_depth == 0 && let Some(next) = batch.part.and_then(|part| part.passes(at, command.step)) {
+            let part = if batch.hosted_depth == 0 { batch.part } else { self.hosted_part };
+            if let Some(next) = part.and_then(|part| part.passes(at, command.step)) {
                 at = next.min(range_end);
                 continue;
             }
@@ -902,6 +921,12 @@ impl Painter<'_> {
                 }
             }
             let step = command.step;
+            if (self.tab_pass.is_some() || scene.tab_parts.whole)
+                && let Some(end) = self.tab_part(batch, at..range_end, canvas)?
+            {
+                at = end;
+                continue;
+            }
             if canvas.refused.is_some()
                 && let Some(end) = self.child_apart(batch, at..range_end, canvas)?
             {
@@ -951,8 +976,13 @@ impl Painter<'_> {
                 at += 2;
                 continue;
             }
-            if matches!(step, Step::Fill { .. }) && self.tab_marker(batch, canvas, at) {
-                at += 1;
+            if matches!(step, Step::Fill { .. })
+                && let Some(end) = self.tab_scene(batch, canvas, at..range_end)?
+            {
+                if end > range_end {
+                    batch.row = at + 1..end;
+                }
+                at = end;
                 continue;
             }
             if matches!(step, Step::Shadow { .. }) && at + 1 < range_end
@@ -1216,6 +1246,11 @@ impl Painter<'_> {
             stage = order;
             match effect {
                 Effect::Transform(t) => {
+                    if at + 2 == end && matches!(scene.commands[at + 1].step, Step::Spark { .. })
+                        && !self.particle_turns.allows(self.frame.resources, &scene.commands[at + 1], outer.t.magnitude(), super::stage(|s| f64::from(s.scale)))
+                    {
+                        return self.inner(batch, at + 1, end, canvas);
+                    }
                     has_turn = true;
                     look.origin = scene.turn_origin(at);
                     turns = placed(t);
@@ -1628,7 +1663,7 @@ impl Painter<'_> {
         }
         canvas.refused = None;
         let t = canvas.t;
-        if !even(t) && !(uniform(t) && self.turns_exactly(range.clone())) && !self.raises_thumb(range.clone()) {
+        if !even(t) && !(uniform(t) && self.turns_exactly(range.clone())) && !self.raises_thumb(range.clone()) && !self.holds_bar(batch, look.own, &range, t) {
             let before = batch.sources.len();
             let mut body = |batch: &mut Batch<'_>, inner: Canvas| {
                 self.dressed(batch, look.own, range.clone(), inner)?;
@@ -2815,7 +2850,7 @@ impl Painter<'_> {
                 let specks = specks.slice(&self.scene.specks).ok_or(Error::Index)?;
                 super::desktop_dust::media(batch, specks, canvas.t, canvas.alpha * opacity)
             }
-            Step::Spark { art, spot, scale, side, tint, color } => self.spark(batch, canvas, art, spot, scale, side, tint, color),
+            Step::Spark { art, spot, scale, side, tint, color } => self.spark(batch, canvas, command.element, art, spot, scale, side, tint, color),
         }
     }
 
@@ -2964,6 +2999,12 @@ impl Painter<'_> {
                 }
                 return Ok(());
             }
+            if kind == Kind::Chart
+                && let Some((old, progress)) = self.frame.resources.previous_chart(instance)
+            {
+                list(batch, canvas, old, canvas.alpha * (1. - progress))?;
+                return list(batch, canvas, fills, canvas.alpha * progress);
+            }
             return list(batch, canvas, fills, canvas.alpha);
         }
         if kind == Kind::Scene3D
@@ -3026,6 +3067,7 @@ impl Painter<'_> {
         &mut self,
         batch: &mut Batch<'_>,
         canvas: Canvas,
+        element: u32,
         art: Option<u32>,
         [x, y]: [f64; 2],
         scale: f64,
@@ -3034,12 +3076,12 @@ impl Painter<'_> {
         color: Rgba,
     ) -> Result<(), Error> {
         let centered = |width: f64, height: f64| Frame { x: x - width / 2., y: y - height / 2., width, height };
-        let Some(art) = art else {
+        let Some(asset) = art.and_then(|id| self.frame.resources.particle_art(id)) else {
             let frame = centered(side * scale, side * scale);
             return fill(batch, canvas, BoxShape { frame, radii: [(frame.width / 2.) as f32; 4], ..Default::default() }, color);
         };
-        let asset = self.frame.resources.particle_art(art).ok_or(Error::Resource)?;
-        let frame = centered(asset.size.width * scale, asset.size.height * scale);
+        let size = asset.particle_size(self.layout, element, side);
+        let frame = centered(size.width * scale, size.height * scale);
         let picture = Picture {
             handle: asset.handle,
             time: asset.time,

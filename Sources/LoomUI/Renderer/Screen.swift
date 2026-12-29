@@ -20,23 +20,25 @@ import LoomSpelling
 
 public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     #if LOOM_PORTABLE && !os(Android)
-    public typealias DisplayPage = (handle: UInt64, children: [(String, UInt64)])
+    public typealias DisplayPage = (handle: UInt64, children: [(String, UInt64, UInt32, Bool)])
     public static var rustPage: ((Screen, CGSize, Double, Double) throws -> DisplayPage)?
     var hostedPage: RustHostedPage?
     var hostedRefusal: (runtime: ObjectIdentifier, reason: String)?
     private var swiftPointerNeed: (runtime: ObjectIdentifier, needs: Bool)?
     public private(set) var drawsRustPage = false
     public var focused: Element? { drawsRustPage ? hostedPage?.keyTarget ?? hostFocusTarget : hostFocusTarget }
+    var isRustTyping: Bool { Self.rustTypist === self }
+    var hasMarkedInput: Bool { Self.composesInRust || painter.field?.edit.marked != nil }
     static weak var placingRustPage, rustTypingScreen: Screen?
     weak var rustDragWindow: LoomRenderWindow? {
         didSet { if let oldValue, oldValue !== rustDragWindow { oldValue.perform { oldValue.dragText("") } } }
     }
     var rustDropPage: RustHostedPage?
     var rustDropContents: LoomDropContents?
-    static var rustResourceOwner: Screen? {
-        guard let root = placingRustPage ?? RenderWindows.current.screen else { return nil }
-        let child = loom_host_page_image_child()
-        return child == 0 ? root : root.nested.values.first { $0.hostedPage?.handle == child } ?? root
+    static var rustResourceOwner: Screen? { (placingRustPage ?? RenderWindows.current.screen)?.resourceOwner(loom_host_page_image_child()) }
+    private func resourceOwner(_ handle: UInt64) -> Screen? {
+        if handle == 0 || hostedPage?.handle == handle { return self }
+        return nested.values.lazy.compactMap { $0.resourceOwner(handle) }.first ?? raised.values.first { $0.presented != nil && $0.screen.hostedPage?.handle == handle }?.screen
     }
     private(set) var fallbackReason: String?
     static var rustWheel = LoomSwiftTrial.rustOnly || ProcessInfo.processInfo.environment["TG_RUST_WHEEL"] != "0"
@@ -45,63 +47,70 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private var rustPageTime: (shown: Double, at: Double)?
     var rustPageNow: Double { rustPageTime.map { $0.shown + clock.uptime() - $0.at } ?? clock.now }
 
-    private var declined = false
-    private func decline(_ reason: String) -> Bool {
-        (rustDragWindow, declined) = (nil, true)
-        if fallbackReason != reason { loom_host_page_fallback(String(hostedPage?.handle ?? 0), reason); fallbackReason = reason }
+    private func decline(_ reason: String, reported: Bool = false) -> Bool {
+        rustDragWindow = nil
+        if !reported && fallbackReason != reason { loom_host_page_fallback(String(hostedPage?.handle ?? 0), reason) }
+        fallbackReason = reason
         return false
+    }
+
+    private func reportReadyPictures(on handle: UInt64, owner: UInt64) {
+        hostingView?.media(on: handle) { id, slot in
+            if PictureSlot.generation(slot) != nil { loom_host_page_child_ready(owner, id) }
+        }
+        for child in nested.values { if let handle = child.hostedPage?.handle { child.reportReadyPictures(on: handle, owner: handle) } }
     }
 
     private func place(_ page: DisplayPage, _ size: CGSize, scale: Double, time: Double, on canvas: Canvas, part: UInt32 = 0) -> Bool {
         Screen.placingRustPage = self
         defer { Screen.placingRustPage = nil }
         loom_host_page_begin_at(time)
-        if hostedPage != nil { loom_host_page_part(part, (painter.holdsContent ? 2 : 0) | (painter.scrollPlanes.contains(.view) ? 4 : 0) | ((1 << UInt32(raisedScrolls.count)) - 1) << 3) }
-        guard page.children.allSatisfy({ loom_host_page_child($0, $1) }) else { return decline("invalid hosted page") }
-        hostingView?.media(on: page.handle) { id, slot in
-            if PictureSlot.generation(slot) != nil { loom_host_page_ready(id) }
+        for (name, layer) in wordLayers {
+            guard let ink = layer.contentsTint.flatMap(Ink.init) else { continue }
+            let now = layer.time()
+            for word in layer.words {
+                let r = word.rect
+                if loom_host_page_dust(name, layer.bounds.width, layer.bounds.height, ink.packed, now, r.minX, r.minY, r.width, r.height, word.births, UInt64(word.seed), word.from, word.until), !layer.isFrozen { painter.again(Dust.frame) }
+            }
         }
+        if scenes != nil { loom_host_scene_parts(!GlassHost.capturing && !clock.usesRecordedTime) }
+        if hostedPage != nil { loom_host_page_part(part, (painter.holdsContent ? 2 : 0) | (painter.scrollPlanes.contains(.view) ? 4 : 0) | ((1 << UInt32(raisedScrolls.count)) - 1) << 3) }
+        guard page.children.allSatisfy({ loom_host_page_child($0, $1, $2, $3) }) else { return decline("invalid hosted page") }
+        if part == 0 { reportReadyPictures(on: page.handle, owner: 0) }
         guard canvas.clips.allSatisfy({ loom_host_page_clip($0.rect.minX, $0.rect.minY, $0.rect.maxX, $0.rect.maxY, $0.radii.tl, $0.radii.tr, $0.radii.br, $0.radii.bl, $0.radii.isSmooth) }) else { return decline("too many rounded corners") }
         guard loom_host_page_place(page.handle, Float(size.width), Float(size.height), Float(scale), Float(canvas.t.tx), Float(canvas.t.ty),
-                                    Float(canvas.t.zoom ?? canvas.t.a), min(1, max(0, canvas.alpha)), canvas.isFlat, paintsBackground && part == 0 ? background.packed : 0) else {
-            rustDragWindow = nil
-            fallbackReason = "display or native resource unavailable"
-            return false
-        }
+                                    Float(canvas.t.zoom ?? canvas.t.a), min(1, max(0, canvas.alpha)), canvas.isFlat, paintsBackground && part == 0 ? background.packed : 0) else { return decline("display or native resource unavailable", reported: true) }
         return true
     }
 
     private var raisedScrolls: ArraySlice<ObjectIdentifier> { hostedPage?.raisedScrolls.prefix(28) ?? [] }
 
+    private func pagePart(_ plane: RaisedPlane?) -> UInt32? {
+        if case let .scroll(scroll)? = plane { return raisedScrolls.firstIndex(of: scroll).map { UInt32($0 + 3) } }
+        return plane == nil ? 1 : 2
+    }
+
     private func drawRustPart(_ plane: RaisedPlane?, scale: Double, on canvas: Canvas) {
-        var part: UInt32 = plane == nil ? 1 : 2
-        if case let .scroll(scroll)? = plane {
-            guard let index = raisedScrolls.firstIndex(of: scroll) else { return }
-            part = UInt32(index + 3)
-        }
-        guard let handle = hostedPage?.handle, let time = rustPageTime?.shown else { return }
+        guard let part = pagePart(plane), let handle = hostedPage?.handle, let time = rustPageTime?.shown else { return }
         _ = place((handle, []), size, scale: scale, time: time, on: canvas, part: part)
     }
 
     private func drawRustPage(_ size: CGSize, scale: Double, time: Double, canvas: Canvas) -> Bool {
-        (drawsRustPage, rustPagePlace, rustPageTime, declined) = (false, nil, nil, false)
-        #if LOOM_NO_SWIFT_ENGINE
-        if needsInputLayout { takeUpdates(in: size); relayout() }
-        #endif
+        defer { if parent == nil { RenderWindows.current.shield(!drawsRustPage || showsGuarded) } }
+        (drawsRustPage, rustPagePlace, rustPageTime) = (false, nil, nil)
         guard permitsRustDisplay else { return decline("protected surface") }
         guard canvas.t.isEven, canvas.blend == nil, !canvas.isInlineImage else { return decline("canvas transform or blend") }
         #if LOOM_NO_SWIFT_ENGINE
         guard let page = prepareRustPage(size, scale, time) else { return false }
+        defer { if drawsRustPage { finishRustPointer(time) } }
         #else
         let page: DisplayPage
         if let prepare = Self.rustPage {
             do { page = try prepare(self, size, scale, time) }
             catch { return decline("host could not prepare page") }
-        } else {
-            if let reason = updateHostedPage(size, scale: scale, time: time) { return decline(reason) }
-            guard let handle = hostedPage?.handle else { return decline("hosted page lost") }
-            page = (handle, [])
-        }
+        } else if let reason = updateHostedPage(size, scale: scale, time: time) { return decline(reason) }
+        else if let handle = hostedPage?.handle { page = (handle, []) }
+        else { return decline("hosted page lost") }
         #endif
         (painter.time, rustPageTime) = (time, (time, clock.uptime()))
         if rustWheelMoves {
@@ -118,16 +127,15 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         images.beginFrame()
         defer { images.endFrame() }
         guard place(page, size, scale: scale, time: time, on: canvas) else { return false }
-        fallbackReason = nil
-        drawsRustPage = true
+        (fallbackReason, drawsRustPage) = (nil, true)
         if parent == nil { closeStaleMenu() }
         if frameRoot === self, flights != nil || painter.menu != nil || painter.closingMenu != nil {
             flights?.paint(on: canvas, in: self)
             painter.editMenus(on: canvas)
-            if let wake = painter.wake { RenderWindows.current.wake(after: wake) }
         }
+        if let wake = painter.wake { RenderWindows.current.wake(after: wake) }
         rustPagePlace = page.children.isEmpty ? (page.handle, size, scale) : nil
-        if let hostedPage, hostedPage.sendMediaEvents() { redraw() }
+        LoomFrames.pump()
         for child in nested.values where child.scenes != nil && child.hostedPage?.readMotion() == true && child.hostedPage?.isMoving == true { redraw() }
         if let scenes, let hostedPage {
             _ = hostedPage.readMotion()
@@ -145,6 +153,17 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     #if LOOM_NO_SWIFT_ENGINE
+    private func bindPrivateText(_ time: Double) {
+        guard !type.secrets.isEmpty, let page = runtime.pageSession?.handle?.id else { return }
+        (type.privatePage, painter.time) = (page, time)
+        loom_text_private_begin(page, time)
+        for known in type.secretTexts.values {
+            guard let e = known.element, let block = e.textLayout as? TextBlock, block.secret else { continue }
+            loom_text_private_bind(page, UInt32(bitPattern: e.node), block.id, type.secret(e.style))
+        }
+        if loom_text_private_end_frame(page, parent == nil) { redraw() }
+    }
+
     private func prepareRustPage(_ size: CGSize, _ scale: Double, _ time: Double) -> DisplayPage? {
         painter.resetWake()
         if let reason = updateHostedPage(size, scale: scale, time: time) { _ = decline(reason); return nil }
@@ -152,8 +171,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         rustPageTime = (time, clock.uptime())
         if let next = takeFocusReveal() { hostedPage?.revealFocus(next) }
         guard runtime.pageSession?.adoptFrames(runtime) == true else { return nil }
-        let tookFocus = takeWantedFocus()
-        if painter.flights?.update(self) == true || tookFocus {
+        if let held = bar.held, !fieldIsVisible(held) { bar.letGo() }
+        if documentLiveScroll != nil { if liveScrollRests { endLiveScroll() } else { followLiveScroll() } }
+        let closedSearch = syncSearches()
+        if painter.flights?.update(self) == true || closedSearch || runtime.hasPendingChanges {
             guard updateHostedPage(size, scale: scale, time: time) == nil, runtime.pageSession?.adoptFrames(runtime) == true else { return nil }
         }
         if document.uses(.steps) {
@@ -162,14 +183,14 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         syncInputState(at: time)
         if let page = hostedPage { checkSpelling(page) }
         if document.uses(.physics) { painter.bodies = hostedPage }
-        var children: [(String, UInt64)] = []
+        if !painter.tilts.isEmpty { hostTilt([]) }
+        var children: [(String, UInt64, UInt32, Bool)] = []
         if embedded != nil || !inLayers.isEmpty || !nested.isEmpty {
             (nestedBefore, nested) = (nested, [:])
             runtime.root.forEachInSubtree { item in
                 guard item.kind == .media, reach(item).isVisible else { return }
                 let name = Painter.source(item)
-                guard let child = inLayers[name] ?? embedded?(name), nested[name] == nil,
-                      child.frameRoot !== frameRoot || child.frameNumber != frameNumber else { return }
+                guard let child = inLayers[name] ?? embedded?(name), nested[name] == nil, !child.isDrawn(with: frameRoot ?? self) else { return }
                 prepare(child, for: item)
                 (child.parent, child.hostElement) = (self, item)
                 let place = window(item), inner = Painter.inner(CGRect(origin: .zero, size: item.frame.size), item.style.padding)
@@ -178,19 +199,45 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                 child.beginFrame(inner.size, scale: scale, time: time, rootScreen: frameRoot ?? self, number: frameNumber)
                 defer { child.drawing = false }
                 (child.drawsRustPage, child.rustPagePlace, child.rustPageTime) = (false, nil, nil)
-                if child.needsInputLayout { child.takeUpdates(in: child.size); child.relayout() }
+                if child.isSecret {
+                    if child.updateHostedPage(child.size, scale: scale, time: time) == nil { nested[name] = child }
+                    return
+                }
                 guard child.permitsRustDisplay, let result = child.prepareRustPage(child.size, scale, time) else { return }
                 (nested[name], child.drawsRustPage) = (child, true)
                 child.rustPagePlace = result.children.isEmpty ? (result.handle, child.size, scale) : nil
                 children.append(contentsOf: result.children)
-                children.append(("\u{1f}\(handle):\(name)", result.handle))
+                children.append(("\u{1f}\(handle):\(name)", result.handle, child.paintsBackground ? child.background.packed : 0, false))
+                for (slot, layer) in raised where layer.screen === child && layer.presented == nil && parent == nil {
+                    guard let part = child.pagePart(layer.plane), part != 2 || child.document.uses(.aboveNatives) else { continue }
+                    children.append(("\u{1e}\(result.handle):\(part):\(slot)", 0, 0, false))
+                }
             }
         }
+        for (name, layer) in raised where layer.presented?.isForeground == false {
+            let child = layer.screen
+            guard child.beganNumber != frameNumber else { continue }
+            child.beganNumber = frameNumber
+            if !child.isDrawn(with: frameRoot ?? self) {
+                if !child.permitsRustDisplay { child.bindPrivateText(time); continue }
+                let roots = raised.values.compactMap { $0.screen === child ? $0.presented?.element : nil }
+                child.presentsMedia = !child.isSecret && child.document.nodes.contains { $0.kind == .media }
+                if child.hasFireTimer || child.presentsMedia { child.supplyTimerWall([.list(child.hostedPage?.handles(roots).map { .int($0.id) } ?? [])]) }
+                guard child.updateHostedPage(child.size, scale: scale, time: time) == nil else { continue }
+                if child.presentsMedia, let id = child.hostedPage?.handle { children.append(("\u{1f}\(handle):\(name)", id, 0, true)) }
+            }
+            if let wake = child.hostedPage?.nextWake { child.painter.asksFrame(wake) }
+        }
         if parent == nil && pinsLag { painter.again(0) }
+        if let wake = hostedPage?.nextWake { RenderWindows.current.wake(after: wake) }
         if let wake = painter.wake { RenderWindows.current.wake(after: wake) }
-        let moving = hostedPage?.isMoving == true
-        finishPointer(at: time, places: (runtime.changeCount, 0, nil, moving), drawsAgainSoon: moving)
         return (handle, children)
+    }
+
+    private func finishRustPointer(_ time: Double) {
+        for child in nested.values where child.drawsRustPage { child.finishRustPointer(time) }
+        let moving = hostedPage?.isMoving == true
+        finishPointer(at: time, places: (runtime.changeCount, hostedPage?.scrollGeneration ?? 0, nil, moving), drawsAgainSoon: moving)
     }
     #endif
 
@@ -239,7 +286,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return rustHoldsTab
         }
         guard drawsRustPage, hostedPage != nil, reorder == nil, !hearsSwiftPointer else { return false }
-        heldCursor = nil
+        if bar.shown != nil { _ = showBar(barHits(at: p)) }
         hostedHover(p, content: false, modifiers: modifiers)
         releaseOutsideGlass()
         pointer = p
@@ -271,7 +318,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     var needsSwiftLayout: Bool { scenes != nil || runtime.hasBusy || runtime.hasGeometryBindings || document.uses(.onChangeOf, .onAppear, .onDisappear, .sound, .audio) }
 
-    var usesRustWheel: Bool { Self.rustWheel && RustHostedPage.wheelRefusal(document) == nil }
+    var usesRustWheel: Bool { Self.rustWheel && (loomRustControls && !document.uses(.pager) || !document.uses(.reveal, .onSwipe)) }
 
     func wakeHostedPage(byWheel: Bool = false) {
         guard drawsRustPage, let hostedPage, !byWheel || rustPagePlace == nil || !usesRustWheel || runtime.scrollHandlers else { return }
@@ -287,18 +334,17 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     var rustHoldsTab: Bool { runtime.pageSession != nil && hostedPage?.hasTab == true }
     var rustHoldsRow: Bool { drawsRustPage && hostedPage?.hasRow == true }
+    func indicator(_ e: Element) -> Double { drawsRustPage ? hostedPage?.shownOpacity(of: e, indicator: true) ?? 0 : painter.indicator(e) }
     func rustSide(of toggle: Element, turnedTo side: Bool? = nil) -> Bool? { hostedPage?.side(of: toggle, turnedTo: side) }
     var rustMovesList: Bool { rustHoldsRow && hostedPage?.holdsLists == true && !needsSwiftLayout && reorder?.drag.phase == .dragging }
     private var holdsRustSwipe: Bool { drawsRustPage && hostedPage?.holdsSwipes == false && (!painter.swipes.isEmpty || painter.swipes.tracks) }
 
     func turnRustPage(_ p: CGPoint, dx: Double, dy: Double, precise: Bool, phase: Int = 0, momentum: Int = 0, velocity: CGPoint = .zero) -> Bool? {
         guard drawsRustPage, usesRustWheel, let page = rustPagePlace, hostedPage?.settle() != false else { return nil }
-        if momentum == 0, turnsSwiftPage(dx: dx, dy: dy) {
-            wakeHostedPage()
-            return nil
-        }
+        if momentum == 0, turnsSwiftPage(dx: dx, dy: dy) { wakeHostedPage(); return nil }
         let begins = phase == 0 && momentum == 0
         if begins, refusesWheel?(p, HostWheel(dx: dx, dy: dy, precise: precise)) == true { return true }
+        if begins, documentLiveScroll != nil, liveScrollIsGesture != precise { endLiveScroll() }
         if momentum != 0, runtime.hasPendingChanges { hostedPage?.follow(runtime) }
         let before = hostedPage?.scrolls, field = painter.field
         var paths: [ObjectIdentifier: [Value]] = [:]
@@ -308,9 +354,15 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let answer = wheelRustPage(page.handle, page.size, scale: page.scale, at: p, dx: dx, dy: dy, precise: precise, phase: phase, momentum: momentum, velocity: velocity)
         if let field, var reply = hostedPage?.observe([.string("editorWheel")]), let offset = reply.double() { field.scroll = offset }
         #if LOOM_NO_SWIFT_ENGINE
-        if answer.moved, document.uses(.steps) || hostingView?.onRenderedTextInvalidated != nil { _ = runtime.pageSession?.adoptFrames(runtime) }
+        if answer.moved, hostedPage?.isPulled == true || document.uses(.steps) || hostingView?.onRenderedTextInvalidated != nil { _ = runtime.pageSession?.adoptFrames(runtime) }
         #endif
-        if answer.moved { rowsChanged?() }
+        if answer.moved {
+            rowsChanged?()
+            if let place = hostedPage?.turnedList, let list = place.element, list.kind == .scroll {
+                if followsLiveScroll { scrollLive(ScrollStep(to: place.offset.y, of: list), on: list, precise: precise, fromPage: true) }
+                else { userScrolled(); _ = list.adoptRustScroll(content: place.content, size: place.size, offset: place.offset) }
+            }
+        }
         if begins { glideOwner = .page }
         (rustWheelMoves, rustWheelPoint, rustRollPoint) = (true, begins && precise ? p : nil, precise ? nil : p)
         if hostedPage?.usesSwipes == true {
@@ -342,20 +394,20 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return abs(dx) > abs(dy) || scrollRouter.isLocked(at: clock.now)
     }
 
-    func stopRustWheel() {
-        if rustWheelMoves, let page = rustPagePlace { _ = inputRustPage(page.handle, page.size, scale: page.scale, at: .zero, events: [[.int(9), .bool(false)]]) }
+    @discardableResult
+    func rollRustWheel(stopping: Bool = false) -> Bool {
+        guard rustWheelMoves, stopping || rustRollPoint != nil, let page = rustPagePlace else { return false }
+        let event: [Value] = stopping ? [.int(9), .bool(false)] : [.int(10)]
+        let rolls = inputRustPage(page.handle, page.size, scale: page.scale, at: .zero, events: [event]).consumed
+        if stopping { rustRollPoint = nil } else { rustWheelMoves = rolls }
+        return rolls
     }
 
     @discardableResult
     func endRustWheel(_ phase: Int, velocity: CGPoint = .zero) -> Bool {
-        var springs = false
-        if let p = rustWheelPoint {
-            let lets = turnRustPage(p, dx: 0, dy: 0, precise: true, phase: phase, velocity: velocity) == true
-            springs = lets || hostedPage?.isPulled == true
-        }
-        (rustWheelPoint, rustTurnedAt) = (nil, -.infinity)
-        wheelPath.holdsRust = false
-        return springs
+        defer { (rustWheelPoint, rustTurnedAt, wheelPath.holdsRust) = (nil, -.infinity, false) }
+        guard let p = rustWheelPoint else { return false }
+        return turnRustPage(p, dx: 0, dy: 0, precise: true, phase: phase, velocity: velocity) == true || hostedPage?.isPulled == true
     }
 
     private func dropRustSwipe() {
@@ -365,12 +417,16 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         loom_host_redraw()
     }
     #else
+    func indicator(_ e: Element) -> Double { painter.indicator(e) }
     var rustRowHole: Int? { nil }
     var rustHoldsTab: Bool { false }
     var rustHoldsRow: Bool { false }
     func rustSide(of toggle: Element, turnedTo side: Bool? = nil) -> Bool? { nil }
     var rustMovesList: Bool { false }
     var drawsRustPage: Bool { false }
+    var isRustTyping: Bool { false }
+    var rustFieldElement: Element? { nil }
+    var hasMarkedInput: Bool { painter.field?.edit.marked != nil }
     private func drawRustPart(_ plane: RaisedPlane?, scale: Double, on canvas: Canvas) {}
     public var focused: Element? { hostFocusTarget }
     var asksRust: Bool { false }
@@ -383,7 +439,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func hostedMove(_ p: CGPoint, held: Bool, modifiers: UInt32) -> Bool { false }
     private func followCursor(_ p: CGPoint) {}
     func lookAfterRustScroll(_ p: CGPoint) {}
-    func stopRustWheel() {}
+    @discardableResult func rollRustWheel(stopping: Bool = false) -> Bool { false }
     @discardableResult func endRustWheel(_ phase: Int, velocity: CGPoint = .zero) -> Bool { false }
     func stretchRustPage(_ p: CGPoint, by delta: Double, vertical: Bool) -> Bool { false }
     #endif
@@ -397,6 +453,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     public var session: LoomLayoutSession { openedSession ?? open() }
     let scrollActions = ScrollActions()
     let overlayEffects = OverlayEffects()
+    func hostEffects(at time: Double) -> ((Canvas) -> Double?)? {
+        overlayEffects.start(limit: OverlayEffectPlan.limit(for: runtime.trust), rightToLeft: rightToLeft, still: reducesMotion, rect: elementFrame)
+        return overlayEffects.count == 0 ? nil : { [unowned self] canvas in overlayEffects.draw(at: time) { painter.overlay($0, canvas, $1, $2) } }
+    }
     private lazy var focusedFieldSlot = document.slot(named: "$focusedField")
     public let document: Document
     private var state: [String: Value]
@@ -405,6 +465,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     public var rightToLeft: Bool { openedSession?.engine.rightToLeft ?? opensRightToLeft }
     public let trust: LoomTrust
     var maximumElements = LoomRuntimeLimits.elements
+    @_spi(LoomDesktop) public var pageTime: Double? { runtime.pageSession?.clock }
     public let clock: Clock
     private(set) lazy var timers = Clock(like: clock, runs: keepsTimers)
     var bell: (due: Double, source: DispatchSourceTimer)?, isRinging = false
@@ -568,7 +629,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var hoveredChild: Screen?
     var hoveredHolders: [Screen] = []
     var childPointer = CGPoint.zero
-    weak var pressedChild: Screen?
+    weak var pressedChild: Screen? {
+        didSet {
+            guard oldValue !== pressedChild, !runtime.lazyForEaches.isEmpty, let page = runtime.pageSession?.handle else { return }
+            var paths: [ObjectIdentifier: [Value]] = [:]
+            _ = page.observe([.string("keepPressedHost"), pressedChild?.hostElement.flatMap { self.runtime.pagePath(to: $0, &paths) }.map(Value.list) ?? .null])
+        }
+    }
     private weak var secondaryChild: Screen?
     weak var draggedChild: Screen?
     var dropInput: ((CGPoint?, String?) -> Bool)?
@@ -612,8 +679,8 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private(set) lazy var scenes = SceneDriver3D.applies(to: document) ? Scenes(self) : nil
     #endif
     #if LOOM_PORTABLE
-    private var holdsSecretInput: Bool { !secretInputs.isEmpty || painter.texts.holdsSecret || painter.field?.element?.style.secretField.isEmpty == false }
-    private var needsInputLayout: Bool { holdsSecretInput || !pendingFieldText.isEmpty }
+    var wordLayers: [String: LoomDustLayer] = [:]
+    private var holdsSecretInput: Bool { !secretInputs.isEmpty || painter.texts.holdsSecret || painter.field?.element?.style.secretField.isEmpty == false || rustFieldElement?.style.secretField.isEmpty == false }
     var permitsRustDisplay: Bool { permitsCapture && !painter.leavesOutProtected }
     var permitsCapture: Bool { !isSecret && !isShielded && !isHeldFromCapture() && !holdsSecretInput && type.secrets.isEmpty && !holdsOldSecrets }
     private var secretInputs: [String: DesktopSecretInput] = [:], refreshingInputs = false
@@ -767,9 +834,9 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                               imageSizes: { images.size($0) })
         }
         let made = probe?.diagnostics.map { $0.withRecording(makeSession) } ?? makeSession()
-        made.engine.rightToLeft = rightToLeft
-        made.hostRules.buildsRowsAheadLater = probe == nil
+        (made.engine.rightToLeft, made.hostRules.buildsRowsAheadLater) = (rightToLeft, probe == nil)
         made.engine.holdsHiddenPages = made.runtime.hasPagers && !made.runtime.hasGeometryBindings
+        if let publishedSize { _ = made.runtime.pageSession?.handle?.observe([.string("keepViewSize"), .double(publishedSize.width), .double(publishedSize.height)]) }
         made.runtime.profiler = probe?.profiler
         made.runtime.actionTimerClock = { [weak self] in self?.timer($0, $1, $2) }
         made.runtime.pageSession?.windowClock = ({ clock.now }, { clock.media })
@@ -827,7 +894,12 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if painter.isStage { place(canvas) } else { canvas.clipping(rect, radii, place) }
     }
 
+    private var presentsMedia = false
     private lazy var hasFireTimer = document.nodes.contains { $0.kind == .fireTimer }
+    private func supplyTimerWall(_ roots: [Value] = []) {
+        runtime.pageSession?.dirty = true
+        _ = runtime.pageSession?.handle?.observe([.string("timerWall"), .double(painter.wall())] + roots)
+    }
     private func beginFrame(_ size: CGSize, scale: Double, time: Double, rootScreen: Screen, number: UInt64) {
         let resumingFrames = frameRoot !== rootScreen || number &- frameNumber > 1
         (frameRoot, frameNumber) = (rootScreen, number)
@@ -839,10 +911,21 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         drawing = true
         clock.advance(to: time, resumingFrames: resumingFrames, with: rootScreen.clock)
         if !keepsTimers { advanceTimers(to: time) }
-        if hasFireTimer { _ = runtime.pageSession?.handle?.observe([.string("timerWall"), .double(painter.wall())]) }
+        if hasFireTimer || presentsMedia { supplyTimerWall(); presentsMedia = false }
+        painter.presses.removeSettled(at: time)
         type.spoilers.time = time
         if rootScreen === self { flights?.step(at: time) }
         painter.flights = rootScreen.flights.flatMap { $0.isIdle ? nil : $0 }
+        #if LOOM_NO_SWIFT_ENGINE && LOOM_PORTABLE
+        if holdsOldSecrets || type.needsSweep { type.sweep() }
+        if holdsSecretInput || !pendingFieldText.isEmpty || holdsOldSecrets {
+            takeUpdates(in: size)
+            relayout()
+            if !painter.awaitsParts { forgetOldSecrets() }
+        }
+        if !type.secrets.isEmpty && hostedPage == nil { _ = updateHostedPage(size, scale: scale, time: time) }
+        bindPrivateText(time)
+        #endif
     }
 
     func frame(_ size: CGSize, scale: Double, time: Double, on canvas: Canvas, visible: Area, rootScreen: Screen, number: UInt64) {
@@ -854,11 +937,11 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         painter.reducesMotion = reducesMotion
         #if LOOM_PORTABLE && !os(Android)
         if drawsRustPage { checkReorder() }
-        if RustHostedPage.rustOnly || RustHostedPage.isOn && hostedRefusal?.runtime != ObjectIdentifier(runtime), drawRustPage(size, scale: scale, time: time, canvas: canvas) || !declined || RustHostedPage.rustOnly && !painter.isStage {
+        if RustHostedPage.rustOnly || RustHostedPage.isOn && hostedRefusal?.runtime != ObjectIdentifier(runtime), drawRustPage(size, scale: scale, time: time, canvas: canvas) || RustHostedPage.rustOnly && !painter.isStage {
             guard drawsRustPage else { return }
             if runtime.hoverHandlers, hoveredChild == nil, let pointer, drawnPlaces.0 != runtime.changeCount { lookAfterRustScroll(pointer) }
             adjusted = nil
-            return finishRustPage(at: time)
+            return finishRustPage(at: time, on: canvas)
         }
         #endif
         #if !LOOM_NO_SWIFT_ENGINE
@@ -881,9 +964,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             let layer = self.inLayers[name]
             guard let rootScreen, let child = layer ?? self.embedded?(name) else { return false }
             self.prepare(child, for: element)
-            self.nested[name] = child
-            child.parent = self
-            child.hostElement = element
+            (self.nested[name], child.parent, child.hostElement) = (child, self, element)
             child.layoutOriginAtPaint = self.window(element).apply(.zero)
             self.withChildCanvas(in: rect, radii, on: canvas, inLayer: layer != nil) { inner in
                 child.placement = inner.place
@@ -944,12 +1025,8 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if !fieldIsVisible(e) || e?.style.selectable != true || e.map({ type.selectable($0).text }) != selection.text { painter.selection = nil }
         }
         syncInputState(at: time)
-        if let drag = painter.textDrag, !drag.isCurrent(with: painter.field) { cancelTextDrag() }
         if syncSearches() { root = layout(in: size) }
         adjusted = nil
-        if let entry = painter.timeEntry {
-            if let e = entry.element, fieldIsVisible(e), !e.style.disabled { entry.sync(e) } else { focus(nil) }
-        }
         if dressByState(), !themeListeners.isEmpty { root = layout(in: size) }
         if painter.flights?.update(self) == true {
             root = layout(in: size)
@@ -972,8 +1049,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         painter.tilts.scale = scale
         painter.focusRing = focused == nil ? nil : { [weak self] in self?.focusRing }
         painter.ringed = focused
-        overlayEffects.start(limit: OverlayEffectPlan.limit(for: runtime.trust), rightToLeft: self.rightToLeft, still: reducesMotion) { [unowned self] in elementFrame($0) }
-        painter.overlays = overlayEffects.count == 0 ? nil : { [unowned self] canvas in overlayEffects.draw(at: time) { painter.overlay($0, canvas, $1, $2) } }
+        painter.overlays = hostEffects(at: time)
         (nestedBefore, nested) = (nested, [:])
         #if !LOOM_ANDROID_DEMO
         if let physics = physicsSimulation {
@@ -1015,11 +1091,8 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let places = (runtime.changeCount, session.engine.moveCount, painter.scrollPlaces, painter.moves || scrolling)
         finishPointer(at: time, places: places, drawsAgainSoon: swiping || scrolling || !slides.isEmpty || [wake, painter.paced].contains { $0.map { $0 <= 1.0 / 30 } == true })
         publish()
-        var speaking: Double?
-        if parent == nil {
-            RenderWindows.current.shield(showsGuarded)
-            speaking = describe(at: time)
-        }
+        if parent == nil { RenderWindows.current.shield(showsGuarded) }
+        let speaking = parent == nil ? describe(at: time) : nil
         #if LOOM_PORTABLE
         sound?.didRender()
         tiltsMoved()
@@ -1028,10 +1101,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if painter.flights == nil || rootScreen === self { finishPictures() }
         for screen in painter.flights != nil && rootScreen === self ? documents : [self] { screen.sendTimerEvents() }
         sendMediaEvents()
-        for layer in raised.values where layer.presented != nil {
-            layer.screen.sendTimerEvents()
-            layer.screen.sendMediaEvents()
-        }
+        for layer in raised.values where layer.presented != nil { layer.screen.sendTimerEvents(); layer.screen.sendMediaEvents() }
         for then in overlayEffects.takeFinished() { then() }
         loadMore.check(runtime) { _ = runtime.handle("loadMore", [.string($0)]) }
         if session.awaitsRows || parent == nil && pinsLag { painter.again(0) }
@@ -1081,9 +1151,9 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func sendTimerEvents() {
-        for (e, action, event) in painter.takeFireTimerEvents() {
-            runtime.perform(action: action, on: e, arguments: [.string(event.rawValue)])
-        }
+        let events = painter.fireTimerEvents
+        painter.fireTimerEvents = []
+        for (e, action, event) in events { runtime.perform(action: action, on: e, arguments: [.string(event.rawValue)]) }
     }
 
     private func finishPictures() {
@@ -1152,8 +1222,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func hosts(_ child: Screen) -> Bool {
-        guard let host = child.hostElement, fieldIsVisible(host) else { return false }
-        return embedded?(Painter.source(host)) === child
+        child.hostElement.map { fieldIsVisible($0) && embedded?(Painter.source($0)) === child } == true
     }
 
     public func isBusy(_ e: Element) -> Bool { runtime.hasBusy && e.isInBusySubtree || hosting.map { $0.parent.isBusy($0.element) } == true }
@@ -1416,6 +1485,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func hostedHover(_ p: CGPoint, content: Bool, modifiers: UInt32) {
+        guard hearsPointer || painter.pressed != nil else { return }
         hostedPointer([[.int(2), .double(p.x), .double(p.y), .null, .bool(content)]], at: p, modifiers: modifiers)
         followCursor(p)
     }
@@ -1501,13 +1571,9 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         guard let child = layer?.screen ?? lifted[source] ?? nested[source], !passed.contains(where: { $0 === child }) else { return false }
         if let presented = layer?.presented { return presented.isForeground && presented.takes(p) }
         let local = child.local(p), takes: Bool
-        if let layer {
-            takes = child.takesRaised(local, in: layer.plane)
-        } else if lifted[source] != nil {
-            takes = child.takesOverSunk(local)
-        } else {
-            takes = !child.ignoresPointer && (!child.passesThroughNonInteractive || child.hit(local, Self.interactive) != nil || child.child(local) != nil)
-        }
+        if let layer { takes = child.takesRaised(local, in: layer.plane) }
+        else if lifted[source] != nil { takes = child.takesOverSunk(local) }
+        else { takes = !child.ignoresPointer && (!child.passesThroughNonInteractive || child.hit(local, Self.interactive) != nil || child.child(local) != nil) }
         return takes && (child.isReached?(local) != false || passed.last.map(holders)?.contains { $0 === child } == true)
     }
 
@@ -1515,8 +1581,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         var point = p
         if let parent, let hostElement {
             let origin = parent.window(hostElement).apply(.zero)
-            point.x += layoutOriginAtPaint.x - origin.x
-            point.y += layoutOriginAtPaint.y - origin.y
+            point = CGPoint(x: p.x + (layoutOriginAtPaint.x - origin.x), y: p.y + (layoutOriginAtPaint.y - origin.y))
         }
         return beforePress(placement.inverse?.apply(parent?.placement.apply(point) ?? point) ?? p)
     }
@@ -1622,6 +1687,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     public func move(_ p: CGPoint, held: Bool, modifiers: UInt32 = 0) {
+        if !held { heldCursor = nil; releaseBar() }
         if hostedMove(p, held: held, modifiers: modifiers) { return }
         let hole = held ? rustRowHole : nil
         if !rustMovesList || hole == nil || hole == reorder?.drag.hole { wakeHostedPage() }
@@ -1636,10 +1702,8 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         releaseEdge(movedTo: p)
         if !held {
-            heldCursor = nil
             cancelReorder()
             cancelTextDrag()
-            releaseBar()
         }
         painter.bar.isFrozen = held
         if painter.bar.isPressed {
@@ -1886,8 +1950,8 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         var cancelled = false
         for child in nested.values where child.cancelReorder() { cancelled = true }
         if cancelTabSelection() { cancelled = true }
+        if rustHoldsRow, painter.reorder?.drag.isLanding != true { hostedPointer([[.int(7)]], at: .zero, modifiers: 0) }
         guard let reorder = painter.reorder, !reorder.drag.isLanding else { return cancelled }
-        if rustHoldsRow { hostedPointer([[.int(7)]], at: .zero, modifiers: 0) }
         painter.reorder = nil
         reorder.cancelHold?()
         guard reorder.drag.isActive else { return cancelled }
@@ -1926,7 +1990,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if let point {
             gestures.pressedPoint = point
             hostedPointer([[.int(1), .double(point.x), .double(point.y), .null, .bool(true)]], at: point, modifiers: 0)
-        } else { hostedPointer([[.int(7)]], at: .zero, modifiers: 0) }
+        } else { hostedPointer([[.int(7), .bool(endsScrub)]], at: .zero, modifiers: 0) }
         releaseCursor()
         #if !LOOM_ANDROID_DEMO
         scenes?.cancelPress()
@@ -1978,7 +2042,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if button == 0, rustHoldsRow, reorder?.drag.isLanding == false { cancelReorder() }
         if button == 0, !swiped { pressHostedPage() }
         #if LOOM_PORTABLE && !os(Android)
-        if runtime.hasGeometryBindings, rustWheelPoint != nil, glideOwner?.kind == .page, let list = hostedPage?.turnedList { glideOwner = GlideOwner(list.element, .scroll) }
+        if runtime.hasGeometryBindings, rustWheelPoint != nil, glideOwner?.kind == .page, let list = hostedPage?.turnedList?.element { glideOwner = GlideOwner(list, .scroll) }
         if button == 0, rustHoldsTab { return dismissTooltips() }
         if button == 0, keepingFocus != true, pressRustField(p, clicks: clicks, modifiers: modifiers) { return focus(nil) }
         #endif
@@ -1998,7 +2062,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         guard parent != nil || CGRect(origin: .zero, size: size).contains(p) else { return }
         if button != 0, painter.reorder?.drag.phase == .dragging || painter.bar.isPressed || painter.tabs?.isHeld == true { return }
-        finishReorder()
+        if reorder != nil { finishReorder() }
         cancelGlass()
         if button == 0 {
             heldCursor = nil
@@ -2093,7 +2157,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if selects { return startPress(onText: true) }
         if control == nil, !selectingText, link(at: p) == nil {
             gestureMouseDown(p, time: clock.now)
-            pressRow(at: p)
+            if !drawsRustPage || rustHoldsRow { pressRow(at: p) }
         }
         guard let (e, local) = control ?? pressTarget(p, Self.interactive) else {
             if !keep, !selectingText, pressedLink == nil, let field = inputNear(p) {
@@ -2242,7 +2306,8 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if button == 0 {
             let tap = pressedChild == nil && gestures.drag?.finishes(at: p, threshold: pressSlop) != true && painter.menu == nil && !buttonPressCancelled && !clearing && pointerPress?.isHeld != true && pressedLink == nil && pressedTextAction == nil && pressedSpoiler == nil && (!selectingText || painter.selection?.element === painter.pressed) && !selectionGrew
             let tab = rustHoldsTab, picks = tap || tab || (rustHoldsRow && reorder?.drag.isActive == true) || painter.tabs?.isHeld == true || drag?.kind == .stepSlider || painter.pressed?.kind == .segments || picksChart
-            if hostedPointer(!rustHoldsRow && reorder?.drag.isActive == true ? [[.int(7)]] : [[.int(1), .double(Double(p.x)), .double(Double(p.y)), .null, .bool(!picks)]], at: p, modifiers: modifiers) || tab { return }
+            let local = pointerPress?.checksWindowHit == true ? painter.pressed.flatMap { windowPointerHit($0, at: p) } : nil
+            if hostedPointer(!rustHoldsRow && reorder?.drag.isActive == true ? [[.int(7)]] : [[.int(1), .double(p.x), .double(p.y), local.map { .list([.double($0.x), .double($0.y)]) } ?? .null, .bool(!picks), .int(selectingText ? 1 : clicks)]], at: p, modifiers: modifiers) || tab { return }
         }
         wakeHostedPage()
         #if LOOM_PORTABLE && !os(Android)
@@ -2256,7 +2321,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if painter.bar.isPressed {
             guard button == 0 else { return }
             releaseBar()
-            return hover(p)
+            return hover(p, cause: drawsRustPage ? nil : .content)
         }
         painter.bar.isFrozen = false
         let releasesAfterActivation = button == 0 && painter.presses.target.map { LoomPressFeedback.releasesAfterActivation($0, allowed: allowsPressScaling, scalesHost: pressedHost != nil) } == true
@@ -2351,7 +2416,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                let (now, current) = link(at: p), now === e, target.utf8.elementsEqual(current.utf8) { open(e, target) }
             return
         }
-        if !dragged, !selectsText, pressed.map(LoomPointerPress.keepsDoubleClick) != true { doubleTapMouseUp(p, clicks: clicks) }
+        if !drawsRustPage || ended?.isHeld == true, !dragged, !selectsText, pressed.map(LoomPointerPress.keepsDoubleClick) != true { doubleTapMouseUp(p, clicks: clicks) }
         if let e = pressed, e.kind == .tokenField {
             guard let (hit, keepsFocus) = pressedToken, let (_, local) = self.hit(p, { $0 === e }), let over = token(e, at: local), over.token.part == hit.token.part else { return }
             if hit.onClear, over.onClear { return remove(hit.token, from: e) }
@@ -3028,8 +3093,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     var bar: ScrollBar { painter.bar }
 
-    func indicator(_ e: Element) -> Double { painter.indicator(e) }
-
     private func showBar(_ hits: ScrollBar.Hits) -> Bool {
         if painter.bar.isPressed { return true }
         let found = painter.bar.target(hits, in: self)?.element
@@ -3175,6 +3238,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func syncInputState(at time: Double) {
         endStoppedInput(at: time)
+        defer { if let drag = painter.textDrag, !drag.isCurrent(with: painter.field) { cancelTextDrag() } }
+        if let entry = painter.timeEntry {
+            if let e = entry.element, fieldIsVisible(e), !e.style.disabled { entry.sync(e) } else { focus(nil) }
+        }
         guard let field = painter.field else { return }
         guard field.element.map(Field.opens) == true, fieldIsVisible(field.element) else { return focus(nil) }
         let changed = field.sync()
@@ -3223,8 +3290,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return place(painter.layer(e, stableAnchor: center), of: e, stableAnchor: center)
     }
 
-    func surroundings(of e: Element) -> Affine { place(Affine(), of: e) }
-
     private func place(_ own: Affine, of e: Element, stableAnchor: CGPoint? = nil) -> Affine {
         var pose = own, child = e
         while let x = child.parent {
@@ -3260,15 +3325,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func nameFocusedField(_ e: Element?) {
         hostFocus?(e)
-        guard let slot = focusedFieldSlot else { return }
-        runtime.set(slot: slot, .string(e.flatMap(LoomFocusTraversal.fieldId) ?? ""))
+        if let slot = focusedFieldSlot { runtime.set(slot: slot, .string(e.flatMap(LoomFocusTraversal.fieldId) ?? "")) }
     }
 
     func isShown(_ e: Element) -> Bool { e.isShown(in: runtime.root) }
 
     private func reportFocus(_ e: Element, focused: Bool, responder: Bool) {
-        guard let action = e.style.onFocus else { return }
-        runtime.perform(action: action, on: e, arguments: [.bool(focused), .bool(responder), .bool(true)])
+        if let action = e.style.onFocus { runtime.perform(action: action, on: e, arguments: [.bool(focused), .bool(responder), .bool(true)]) }
     }
 
     private func focus(_ e: Element?, notify: Bool = true) {
@@ -3437,7 +3500,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func escape(_ field: Field) {
         if field.element?.kind == .searchField { clear(field) }
-        focus(nil)
+        if field.element?.kind == .tokenField { unfocus() } else { focus(nil) }
     }
 
     private func refuses(_ text: String, in field: Field) -> Bool {
@@ -3577,15 +3640,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         refresh(field, notify: false)
     }
 
-    func submit(_ key: String) {
-        if let e = input(key) { submit(e, painter.texts.text(e)) }
-    }
+    func submit(_ key: String) { if let e = input(key) { submit(e, painter.texts.text(e)) } }
 
     @discardableResult
-    func focus(on key: String, selectAll: Bool = false) -> Bool {
-        guard let e = input(key), !e.style.disabled else { return false }
-        return focus(e, selectAll: selectAll)
-    }
+    func focus(on key: String, selectAll: Bool = false) -> Bool { input(key).map { !$0.style.disabled && focus($0, selectAll: selectAll) } == true }
 
     func blurAll() { top.leaveRust(); top.blur() }
 
@@ -3600,9 +3658,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     func draw(_ art: @escaping (String, Canvas, CGRect) -> Bool) { painter.art = { art($0, $1.unturned, $2) } }
 
-    private func settle(_ field: Field) {
-        if field.edit.marked != nil { edited(field) { $0.unmark() } }
-    }
+    private func settle(_ field: Field) { if field.edit.marked != nil { edited(field) { $0.unmark() } } }
 
     private func selectAllText(in field: Field) {
         _ = field.sync()
@@ -4065,19 +4121,11 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     public func unfocus() {
         #if LOOM_PORTABLE && !os(Android)
-        if hostedPage?.keyTarget != nil { hostedPage?.focus(nil) }
+        if hostedPage?.keyTarget != nil || painter.field?.element?.kind == .tokenField { hostedPage?.focus(nil) }
         #endif
         wantedFocus = nil
         leaveRust()
         focus(nil)
-    }
-
-    var isRustTyping: Bool {
-        #if LOOM_PORTABLE && !os(Android)
-        return Self.rustTypist === self
-        #else
-        return false
-        #endif
     }
 
     public var editing: Bool { isRustTyping || painter.field?.element != nil || painter.timeEntry?.element != nil || nested.values.contains(where: \.editing) }
@@ -4109,12 +4157,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     public func passEvent() { passed = true }
 
     public var isWriting: Bool { painter.field?.edit.text.isEmpty == false || nested.values.contains(where: \.isWriting) }
-    public var isComposingText: Bool {
-        #if LOOM_PORTABLE && !os(Android)
-        if Self.composesInRust { return true }
-        #endif
-        return painter.field?.edit.marked != nil || nested.values.contains(where: \.isComposingText)
-    }
+    public var isComposingText: Bool { hasMarkedInput || nested.values.contains(where: \.isComposingText) }
 
     private func handles(_ name: String) -> Bool { (routesKeys || name != "key") && document.handlers.contains { $0.name == name } }
 
@@ -4214,6 +4257,12 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return routesKeys && runtime.handle("key", [.string(name), Self.modifiers(modifiers), .bool(modifiers & 32 != 0)], directInput: modifiers & 32 == 0) && !passed
     }
 
+    var markedKeys: [String: UInt32] = [:]
+    func keepsKey(_ name: String, modifiers: UInt32, session: UInt32, marked: Bool) -> Bool {
+        if marked || modifiers & 32 == 0 { markedKeys[name] = marked ? session : nil }
+        return markedKeys[name] == session
+    }
+
     public func key(_ name: String, modifiers: UInt32, window: (() -> Bool)? = nil) {
         guard allowsKeys else { return }
         if runtime.pageSession == nil { wakeHostedPage() }
@@ -4243,7 +4292,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if asksRust, hostHasFocus || Self.rustTypist === self { return rustKey(name, modifiers: modifiers, window: window) }
         #endif
         func addsLine(_ e: Element?) -> Bool { name == "enter" && modifiers & 5 != 0 && !command && e.map(LoomFieldStep.takesLines) == true }
-        if let field = painter.field, let e = field.element, !field.keepsKey(name, modifiers: modifiers) {
+        if let field = painter.field, let e = field.element, !top.keepsKey(name, modifiers: modifiers, session: field.session, marked: field.edit.marked != nil) {
             if !addsLine(e), let key = FieldTexts.key(e), pressed?(key.name, name, field.edit.selection) == true { return }
             if let taken = documentTakes(name, typedInto: e, modifiers: modifiers, window: window) {
                 guard !taken, settleField(field) else { return }
@@ -4318,12 +4367,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
     }
 
+    func handOverTab(back: Bool) -> Bool { sequence(first: self, next: \.parent).contains { $0.handsOverFocus?(self, back) == true } }
+
     private func tab(back: Bool, fieldsOnly: Bool = false) {
         session.realizeAllRows(containing: Self.tabKinds)
         let current = painter.field?.element ?? painter.timeEntry?.element ?? focused
         let stops = tabStops(keeping: current, fieldsOnly: fieldsOnly)
-        if !fieldsOnly, let current, let at = stops.firstIndex(where: { $0 === current }), at == (back ? 0 : stops.count - 1),
-           sequence(first: self, next: \.parent).contains { $0.handsOverFocus?(self, back) == true } { return }
+        if !fieldsOnly, let current, current === (back ? stops.first : stops.last), handOverTab(back: back) { return }
         guard let next = LoomFocusTraversal.next(in: stops, after: current, forward: !back) else { return }
         focusControl(next)
         if !fieldsOnly, let field = painter.field, let e = field.element, !Field.takesKeys(e) { selectAllText(in: field) }
@@ -4360,10 +4410,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func takeWantedFocus() -> Bool {
         let previous = leaving
         leaving = nil
-        if let previous, painter.field === previous {
-            focus(nil)
-            return true
-        }
+        if let previous, painter.field === previous { focus(nil); return true }
         guard let wanted = wantedFocus, hasKeyboard() else { return false }
         wantedFocus = nil
         return wanted.id == nil ? focusFirstField() : focusField(wanted.id, selectAll: wanted.selectAll)
@@ -4378,15 +4425,13 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let current = focused ?? painter.field?.element ?? painter.timeEntry?.element ?? spoken, shown = placement.bounds(CGRect(origin: .zero, size: size))
         let mark = isEmbedded ? hostMark(in: area?.intersection(shown) ?? shown) : nil
         if isAccessibilityHidden, let mark { return [mark] }
-        var nodes = rustNodes(current, readsSensitive: readsSensitive, in: area?.intersection(shown) ?? shown) ?? access(current, readsSensitive: readsSensitive).nodes(runtime.root, in: area?.intersection(shown) ?? shown)
+        var nodes = rustNodes(readsSensitive: readsSensitive, in: area?.intersection(shown) ?? shown) ?? access(current, readsSensitive: readsSensitive).nodes(runtime.root, in: area?.intersection(shown) ?? shown)
         if let takesAccess = accessHitTest() {
             for index in nodes.indices where nodes[index].screen === self && !nodes[index].frame.isEmpty && !takesAccess(CGPoint(x: nodes[index].frame.midX, y: nodes[index].frame.midY)) { nodes[index].frame = .zero }
         }
         if let first = mark ?? hostNode(in: area?.intersection(shown) ?? shown) { nodes.insert(first, at: 0) }
-        if !nested.isEmpty {
-            if !isEmbedded { nodes = Self.placeHosts(nodes, readsSensitive: readsSensitive) }
-            Access.joinHosts(&nodes)
-        }
+        if !nested.isEmpty, !isEmbedded { nodes = Self.placeHosts(nodes, readsSensitive: readsSensitive) }
+        if !nested.isEmpty { Access.joinHosts(&nodes) }
         if !nodes.contains(where: \.focused), let current {
             let held = sequence(first: current, next: \.parent).lazy.map { e in
                 nodes.indices.filter { index in
@@ -4561,7 +4606,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let glides = !repeats && name != "up" && name != "down"
         #if LOOM_PORTABLE && !os(Android)
         if drawsRustPage, let hostedPage {
-            let move = { [weak hostedPage] in _ = hostedPage?.send([[.int(4), .string(name), .bool(repeats)]], at: .zero, modifiers: back ? 1 : 0) }
+            let move = { [weak hostedPage] in _ = hostedPage?.send([[.int(4), .string(name), .bool(repeats)]], at: .zero, modifiers: back ? UInt32(LoomModifierFlags.shift.rawValue) : 0) }
             if glides { clock.schedule(0, move) } else { move(); _ = runtime.pageSession?.adoptFrames(runtime) }
             return
         }

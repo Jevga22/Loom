@@ -516,8 +516,8 @@ final class ListOpsTests: XCTestCase {
         XCTAssertNil(byTarget["data.eagerOnly"])
         XCTAssertNil(byTarget["data.conflict"])
 
-        let rt = LoomRuntime(document: doc)
-        XCTAssertEqual(rt.keyedListSlots, discovered)
+        let rt = LoomTestPage(document: doc)
+        XCTAssertEqual(rt.document.keyedListSlots, discovered)
     }
 
     private func runOffMain(_ queue: DispatchQueue, _ body: @escaping () -> Void) {
@@ -822,8 +822,8 @@ final class ListOpsTests: XCTestCase {
         opsView.prefetchBudget = 0
         fullView.prefetchBudget = 0
 
-        XCTAssertEqual(opsView.runtime.keyedListSlots.count, 1)
-        XCTAssertNil(opsView.runtime.keyedListSlots[0].keyPath)
+        XCTAssertEqual(opsView.runtime.document.keyedListSlots.count, 1)
+        XCTAssertNil(opsView.runtime.document.keyedListSlots[0].keyPath)
 
         var step1 = initial
         step1[2] = makeRec("a", 2, "Edited2")

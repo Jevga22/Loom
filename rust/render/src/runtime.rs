@@ -27,6 +27,12 @@ pub struct HostedPage<'a> {
 }
 
 pub trait Bindings {
+    fn background(&self) -> u32 { 0 }
+    fn dust_layers(&self) -> &[(u32, &crate::word_dust::HostedDust)] { &[] }
+    fn hosted_dust(&self, instance: u32) -> Option<&crate::word_dust::HostedDust> {
+        let layers = self.dust_layers();
+        layers.binary_search_by_key(&instance, |p| p.0).ok().map(|i| layers[i].1)
+    }
     fn token_field(&self, _instance: u32) -> Option<&crate::token_field::Layer> {
         None
     }
@@ -36,6 +42,7 @@ pub trait Bindings {
     fn row_icon(&self, _label: u32) -> Option<&crate::page_images::ImageAsset> { None }
     fn mask_image(&self, _operand: u32) -> Option<&crate::page_images::ImageAsset> { None }
     fn segment_icon(&self, _element: u32, _index: usize) -> Option<&crate::page_images::ImageAsset> { None }
+    fn previous_chart(&self, _instance: u32) -> Option<(DisplayList<'_>, f64)> { None }
     fn step_fills(&self, _instance: u32) -> Option<DisplayList<'_>> { None }
     fn raises_thumbs(&self) -> bool { false }
     fn raised_thumb(&self, _instance: u32) -> Option<(ThumbGlass, DisplayList<'_>)> { None }
@@ -88,6 +95,10 @@ pub trait Bindings {
 
     fn cuts_blur(&self, _instance: u32) -> bool {
         true
+    }
+
+    fn hosted_part(&self, _instance: u32) -> Option<crate::planes::Part<'_>> {
+        None
     }
 
     fn hosted_pages(&self) -> &[HostedPage<'_>] {
@@ -276,7 +287,7 @@ pub struct RuntimeFrame<'a> {
 
 impl<'a> RuntimeFrame<'a> {
     pub fn has_hosted_content(&self, instance: u32) -> bool {
-        self.hosted(instance).is_some() || self.hosted_picture(instance).is_some()
+        self.hosted(instance).is_some() || self.hosted_picture(instance).is_some() || self.resources.hosted_dust(instance).is_some()
     }
 
     pub fn hosted_picture(&self, instance: u32) -> Option<Picture> {
