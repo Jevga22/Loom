@@ -9,41 +9,35 @@ private extension LoomControlRect {
     var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }
 
-package struct ModalMotion {
+package typealias ModalMotion = LoomModalMotion
+
+extension LoomModalMotion {
     package typealias Spring = LoomModalSpring
     package typealias Springs = (position: Spring, width: Spring, height: Spring)
     package typealias Channel = LoomModalChannel
 
-    private let motion: LoomModalMotion
-
-    private init(_ motion: LoomModalMotion) {
-        self.motion = motion
-    }
-
     package init(control: CGRect, modal: CGRect, opening: Bool, startingFrame: CGRect? = nil, springs: Springs) {
-        motion = loom_modal_motion(LoomControlRect(control), LoomControlRect(modal), opening, LoomControlRect(startingFrame ?? modal),
+        self = loom_modal_motion(LoomControlRect(control), LoomControlRect(modal), opening, LoomControlRect(startingFrame ?? modal),
                                    springs.position, springs.width, springs.height)
     }
 
     package var channels: [Channel] {
-        let (x, y, width, height) = motion.channels
+        let (x, y, width, height) = tracks
         return [x, y, width, height]
     }
 
-    package var modal: CGRect { motion.modal.frame }
-    package var duration: Double { motion.duration }
+    package var modal: CGRect { target.frame }
 
     package func canRetarget(to modal: CGRect) -> Bool {
-        loom_modal_can_retarget(motion, LoomControlRect(modal))
+        loom_modal_can_retarget(self, LoomControlRect(modal))
     }
 
     package func retargeted(to modal: CGRect, at elapsed: Double, springs: Springs) -> ModalMotion {
-        ModalMotion(loom_modal_retarget(motion, LoomControlRect(modal), elapsed, springs.position, springs.width, springs.height))
+        loom_modal_retarget(self, LoomControlRect(modal), elapsed, springs.position, springs.width, springs.height)
     }
 
-    package func playback(durationScale: Double) -> (duration: Double, count: Int) {
-        let play = loom_modal_playback(motion, durationScale)
-        return (play.duration, play.count)
+    package func playback(durationScale: Double) -> LoomModalPlayback {
+        loom_modal_playback(self, durationScale)
     }
 
     package static func elapsed(now: Double, beginTime: Double, durationScale: Double) -> Double {
@@ -51,12 +45,12 @@ package struct ModalMotion {
     }
 
     package func sample(at fraction: Double) -> (rect: CGRect, sizeFraction: CGFloat) {
-        let sample = loom_modal_sample(motion, fraction)
+        let sample = loom_modal_sample(self, fraction)
         return (sample.rect.frame, sample.fraction)
     }
 
     package func sizeFraction(width: CGFloat, height: CGFloat) -> CGFloat {
-        loom_modal_size_fraction(motion, width, height)
+        loom_modal_size_fraction(self, width, height)
     }
 
     package static func smoothstep(_ edge0: CGFloat, _ edge1: CGFloat, _ x: CGFloat) -> CGFloat {

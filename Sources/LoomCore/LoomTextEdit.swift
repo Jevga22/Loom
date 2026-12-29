@@ -1,21 +1,12 @@
 import CLoomBridge
 import LoomBridge
 public struct LoomTextEdit: Equatable, Sendable {
-    private struct Snapshot: Equatable {
-        let text: String
-        let anchor: Int
-        let caret: Int
-    }
-
     public enum EditKind: Sendable { case typing, deleting, other }
 
-    private struct Run: Equatable {
-        let kind: EditKind
-        let end: Int
-
-        func continues(_ kind: EditKind, _ range: Range<Int>) -> Bool {
-            self.kind == kind && (kind == .typing ? range == end..<end : range.lowerBound == end || range.upperBound == end)
-        }
+    enum Action: UInt32 {
+        case select = 1, reset, type, erase, replace, drop, mark, compose, unmark, cancel, delete, undo, redo
+        case beginSession, beginBatch, endBatch, resetText, setSelection, setComposingText, commitText, setRegion, replaceText
+        case deleteAroundComposition, deleteAroundSelection, deleteCodePoints, finishComposition, endSession, revertEdit, redoEdit
     }
 
     public static let undoLimit = 200
@@ -32,12 +23,36 @@ public struct LoomTextEdit: Equatable, Sendable {
     public var limit: Int
     public var multiline: Bool
     public var allow = ""
-    private var origin: Snapshot?
-    private var compositionSource: Range<Int>?
-    private var groupStart: Snapshot?
-    private var run: Run?
-    private var undo: [Snapshot] = []
-    private var future: [Snapshot] = []
+    private var editor: LoomBridgeObject?
+    private(set) var state = LoomFieldOutput()
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { equal(lhs, rhs, full: false) }
+
+    static func equal(_ lhs: Self, _ rhs: Self, full: Bool) -> Bool {
+        if full && (lhs.state.session != rhs.state.session || lhs.state.commits != rhs.state.commits || lhs.state.batch != rhs.state.batch) { return false }
+        guard lhs.limit == rhs.limit, lhs.allow == rhs.allow, lhs.multiline == rhs.multiline,
+              lhs.anchor == rhs.anchor, lhs.caret == rhs.caret, lhs.text.utf8.elementsEqual(rhs.text.utf8) else { return false }
+        guard let a = lhs.editor, let b = rhs.editor else {
+            let held = lhs.editor == nil ? rhs : lhs
+            return !held.revertible && !held.canRedo && !held.isTyping && !held.isDeleting && held.state.batch == 0
+        }
+        return a === b || a.use { first in b.use { loom_field_edit_equal(first, $0, full) } }
+    }
+
+    mutating func attach(_ session: UInt64) { state.session = session }
+
+    mutating func assign(_ value: Self) {
+        if editor === value.editor && state.session == value.state.session { self = value; return }
+        let bytes = value.editor == nil ? Array(value.text.utf8) : []
+        let opened = withExtendedLifetime((self, value)) {
+            loom_field_edit_open(value.editor?.id ?? 0, bytes, bytes.count, state.session, editor?.id ?? 0)
+        }
+        guard let copy = try? LoomBridgeObject(opened) else { return }
+        var replacement = value
+        replacement.editor = copy
+        (replacement.state.session, replacement.state.commits, replacement.state.batch) = (state.session, state.commits, state.batch)
+        self = replacement
+    }
 
     public init(_ text: String = "", limit: Int = 0, multiline: Bool = false) {
         self.text = text
@@ -50,9 +65,9 @@ public struct LoomTextEdit: Equatable, Sendable {
     public var length: Int { text.utf16.count }
     public var selection: Range<Int> { min(anchor, caret)..<max(anchor, caret) }
     public var selected: String { self[selection] }
-    public var isTyping: Bool { run?.kind == .typing }
-    public var isDeleting: Bool { run?.kind == .deleting }
-    public var undoDepth: Int { min(Self.undoLimit, undo.count + (pendingUndo == nil ? 0 : 1)) }
+    public var isTyping: Bool { state.typing }
+    public var isDeleting: Bool { state.deleting }
+    public var undoDepth: Int { state.undo }
 
     public subscript(range: Range<Int>) -> String {
         let range = snapped(range)
@@ -170,331 +185,72 @@ public struct LoomTextEdit: Equatable, Sendable {
         return start.utf16Offset(in: text)..<end.utf16Offset(in: text)
     }
 
+    @discardableResult
+    mutating func send(_ action: Action, _ raw: String = "", start: Int = 0, end: Int = -1, position: Int = 0, count: Int = -1, pairs: [Int] = [], session: UInt64? = nil) -> LoomFieldOutput {
+        if editor == nil || !isKnownUniquelyReferenced(&editor) {
+            let initial = editor == nil ? Array(text.utf8) : []
+            let opened = loom_field_edit_open(editor?.id ?? 0, initial, initial.count, state.session, .max)
+            guard let copy = try? LoomBridgeObject(opened) else { return Self.failure }
+            editor = copy
+        }
+        guard let editor else { return Self.failure }
+        let input = LoomFieldInput(action: action.rawValue, multiline: multiline, checked: session != nil, session: session ?? 0, limit: max(0, limit),
+                                   start: Int64(start), end: Int64(end), position: Int64(position), count: Int64(count))
+        let bytes = Array(raw.utf8), rules = Array(allow.utf8)
+        var next = editor.use { loom_field_edit($0, input, bytes, bytes.count, rules, rules.count, pairs, pairs.count) }
+        guard next.text.state == LOOM_BRIDGE_DONE else { return Self.failure }
+        if next.text.id != 0 {
+            guard let bytes = try? next.text.bytes() else { return Self.failure }
+            text = String(decoding: bytes, as: UTF8.self)
+            next.text = LoomBridgeAnswer()
+        }
+        (state, anchor, caret, marked) = (next, next.anchor, next.caret, next.start < 0 ? nil : next.start..<next.end)
+        return next
+    }
+
+    private static var failure: LoomFieldOutput {
+        var result = LoomFieldOutput()
+        result.rejected = true
+        return result
+    }
+
     public mutating func place(_ offset: Int, extending: Bool = false) {
-        run = nil
-        caret = snapped(offset)
-        if !extending { anchor = caret }
+        send(.select, start: extending ? anchor : offset, end: offset)
     }
 
     public mutating func select(_ range: Range<Int>, reversed: Bool = false) {
-        run = nil
-        let range = snapped(range)
-        anchor = reversed ? range.upperBound : range.lowerBound
-        caret = reversed ? range.lowerBound : range.upperBound
+        send(.select, start: reversed ? range.upperBound : range.lowerBound, end: reversed ? range.lowerBound : range.upperBound)
     }
 
-    public mutating func reset(_ value: String) {
-        guard !Self.same(value, text) else { return }
-        text = value
-        (marked, origin, compositionSource, run) = (nil, nil, nil, nil)
-        (undo, future) = ([], [])
-        caret = snapped(caret)
-        anchor = snapped(anchor)
-        if groupStart != nil { groupStart = snapshot }
-    }
+    public mutating func reset(_ value: String) { send(.reset, value) }
 
-    func clean(_ insert: String) -> String {
-        var made = String.UnicodeScalarView()
-        var returned = false
-        for scalar in insert.unicodeScalars {
-            let separator = scalar == "\r" || scalar.value == 0x85 || scalar.value == 0x2028 || scalar.value == 0x2029
-            let line = separator || (scalar == "\n" && !returned)
-            returned = scalar == "\r"
-            if line {
-                if multiline { made.append("\n") }
-            } else if scalar == "\t" || (scalar.value >= 0x20 && scalar.value != 0x7f) {
-                made.append(scalar)
-            }
-        }
-        return String(made)
-    }
-
-    func normalizedInput(_ raw: String) -> String? {
-        let insert = clean(raw)
-        return raw.isEmpty || !insert.isEmpty ? insert : nil
-    }
-
-    func fitted(_ insert: String, _ range: Range<Int>) -> String {
-        guard limit > 0, !insert.isEmpty else { return insert }
-        let start = index(range.lowerBound), end = index(range.upperBound)
-        guard length - text.utf16.distance(from: start, to: end) + insert.utf16.count > limit else { return insert }
-        let head = text[..<start], tail = text[end...]
-        let kept = (String(head) + tail).count
-        let available = max(0, limit - kept)
-        let joinAllowance = (head.isEmpty ? 0 : 2) + (tail.isEmpty ? 0 : 2)
-        var made = available >= insert.utf8.count ? insert : String(insert.prefix(available + joinAllowance))
-        while !made.isEmpty, (head + made + tail).count > limit { made.removeLast() }
-        return made
-    }
-
-    private mutating func splice(_ range: Range<Int>, _ insert: String) {
-        text.replaceSubrange(index(range.lowerBound)..<index(range.upperBound), with: insert)
-    }
-
-    private static func same(_ a: String, _ b: String) -> Bool {
-        a.utf8.elementsEqual(b.utf8)
-    }
-
-    private var snapshot: Snapshot { Snapshot(text: text, anchor: anchor, caret: caret) }
-
-    public var committedText: String { origin?.text ?? text }
-
-    private var pendingUndo: Snapshot? {
-        guard let groupStart, !Self.same(groupStart.text, committedText) else { return nil }
-        return groupStart
-    }
-
-    mutating func beginUndoGroup() {
-        groupStart = origin ?? snapshot
-    }
-
-    mutating func endUndoGroup() {
-        if let pendingUndo { recordCommit(pendingUndo) }
-        groupStart = nil
-    }
-
-    private mutating func record(_ old: Snapshot, as kind: EditKind = .other, over range: Range<Int> = 0..<0) {
-        guard groupStart == nil, !Self.same(old.text, text) else { return }
-        if run?.continues(kind, range) != true { recordCommit(old) }
-        run = kind == .other ? nil : Run(kind: kind, end: caret)
-    }
-
-    private mutating func recordCommit(_ old: Snapshot) {
-        run = nil
-        future.removeAll(keepingCapacity: true)
-        appendUndo(old)
-    }
-
-    private mutating func appendUndo(_ old: Snapshot) {
-        undo.append(old)
-        if undo.count > Self.undoLimit { undo.removeFirst() }
-    }
-
-    private mutating func finish() {
-        marked = nil
-        if let old = origin { record(old) }
-        origin = nil
-        compositionSource = nil
+    public var committedText: String {
+        guard marked != nil, let editor, let bytes = try? editor.use(loom_field_edit_committed).bytes() else { return text }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     @discardableResult
     public mutating func replace(_ range: Range<Int>? = nil, with raw: String, as kind: EditKind = .other) -> Bool {
-        guard let typed = normalizedInput(raw) else { return false }
-        var target = range.map(snapped) ?? marked ?? selection
-        var old = snapshot
-        guard let insert = LoomTextFilter.admitted(typed, by: allow) else {
-            if let origin, range == nil || target == marked { restore(origin) }
-            return false
-        }
-        if let range, let kept = marked, !range.isEmpty || !insert.isEmpty, target.upperBound <= kept.lowerBound || target.lowerBound >= kept.upperBound {
-            let made = fitted(insert, target)
-            if !target.isEmpty || !made.isEmpty { compositionSource = nil }
-            splice(target, made)
-            let shift = made.utf16.count - target.count
-            func moved(_ offset: Int) -> Int { offset >= target.upperBound ? offset + shift : min(offset, target.lowerBound) }
-            if target.upperBound <= kept.lowerBound { marked = kept.lowerBound + shift..<kept.upperBound + shift }
-            anchor = snapped(moved(anchor))
-            caret = snapped(moved(caret))
-            return true
-        }
-        if let kept = marked, target != kept {
-            target = snapped(unmark(moving: target))
-            old = snapshot
-        }
-        let made = fitted(insert, target)
-        guard marked != nil || !made.isEmpty || insert.isEmpty else { return true }
-        let far = made.isEmpty && range != nil && !target.contains(caret)
-        let shift = caret >= target.upperBound ? target.count : 0
-        splice(target, made)
-        caret = snapped(far ? caret - shift : target.lowerBound + made.utf16.count)
-        anchor = caret
-        if marked != nil { finish() } else { record(old, as: kind, over: target) }
-        return true
+        send(kind == .typing ? .type : kind == .deleting ? .erase : .replace, raw, start: range?.lowerBound ?? 0, end: range.map { max(0, $0.upperBound) } ?? -1).accepted
     }
 
     @discardableResult
     public mutating func drop(_ text: String, at offset: Int, moving source: Range<Int>? = nil) -> Bool {
-        guard marked == nil else { return false }
-        var made = self, place = character(at: offset)
-        if groupStart == nil { made.beginUndoGroup() }
-        if let source = source.map(snapped) {
-            made.replace(source, with: "")
-            if place >= source.upperBound { place -= source.count }
-        }
-        let rest = made.length
-        made.replace(place..<place, with: made.pasted(text))
-        let added = made.length - rest
-        guard added > 0, source == nil || made.length == length else { return false }
-        made.select(place..<place + added)
-        if groupStart == nil { made.endUndoGroup() }
-        self = made
-        return true
+        send(.drop, text, start: source?.lowerBound ?? 0, end: source.map { max(0, $0.upperBound) } ?? -1, position: offset).accepted
     }
 
     public mutating func mark(_ range: Range<Int>? = nil, with raw: String, selected: Range<Int>? = nil) {
-        guard let insert = normalizedInput(raw) else { return }
-        guard marked != nil || !insert.isEmpty else { return }
-        let target = range.map(snapped) ?? marked ?? selection
-        if origin == nil {
-            origin = snapshot
-            compositionSource = target
-        } else if target != marked {
-            compositionSource = nil
-        }
-        splice(target, insert)
-        let start = target.lowerBound, end = start + insert.utf16.count
-        marked = start..<end
-        if let selected {
-            let from = snapped(min(end, start + max(0, selected.lowerBound)))
-            anchor = max(start, from)
-            caret = max(anchor, snapped(min(end, start + max(0, selected.upperBound))))
-        } else {
-            anchor = end
-            caret = end
-        }
-        if insert.isEmpty { finish() }
+        send(.mark, raw, start: range?.lowerBound ?? 0, end: range.map { max(0, $0.upperBound) } ?? -1, position: selected?.lowerBound ?? 0, count: selected.map { max(0, $0.upperBound) } ?? -1)
     }
 
-    public mutating func compose(_ range: Range<Int>) {
-        let next = snapped(range)
-        guard !next.isEmpty else { return unmark() }
-        let keepsDraft = marked?.clamped(to: next) == marked
-        guard let range = keepsDraft ? next : settle(moving: next, composing: true) else { return }
-        if origin == nil {
-            origin = snapshot
-            compositionSource = range
-        } else if keepsDraft, let draft = marked, let source = compositionSource {
-            let before = draft.lowerBound - range.lowerBound
-            let after = range.upperBound - draft.upperBound
-            compositionSource = (source.lowerBound - before)..<(source.upperBound + after)
-        } else {
-            compositionSource = nil
-        }
-        marked = range
-        if marked?.isEmpty == true { finish() }
-    }
-
-    private mutating func settle(moving range: Range<Int>, composing: Bool) -> Range<Int>? {
-        guard let draft = marked, let origin, limit > 0 || !allow.isEmpty else { return range }
-        let raw = self[draft]
-        let checks = !allow.isEmpty && !Self.same(origin.text, text)
-        guard let admitted = LoomTextFilter.admitted(raw, by: checks ? allow : "") else {
-            defer { restore(origin) }
-            guard composing else { return nil }
-            return compositionSource.flatMap { restoredRegion(range, outside: draft, replacing: $0, in: origin.text) }
-        }
-        let made = fitted(admitted, draft)
-        guard made.utf16.count != draft.count || (checks && !Self.same(raw, made)) else { return range }
-        func moved(_ offset: Int) -> Int {
-            if offset <= draft.lowerBound { return offset }
-            if offset >= draft.upperBound { return offset - draft.count + made.utf16.count }
-            let units = offset - draft.lowerBound
-            if raw.utf16.count == admitted.utf16.count { return draft.lowerBound + min(units, made.utf16.count) }
-            let prefix = raw.utf16.prefix(units)
-            return draft.lowerBound + made.prefix(String(decoding: prefix, as: UTF16.self).count).utf16.count
-        }
-        splice(draft, made)
-        anchor = moved(anchor)
-        caret = moved(caret)
-        return moved(range.lowerBound)..<moved(range.upperBound)
-    }
-
-    private func restoredRegion(_ range: Range<Int>, outside draft: Range<Int>, replacing source: Range<Int>, in previousText: String) -> Range<Int>? {
-        guard source.lowerBound == draft.lowerBound else { return nil }
-        guard range.upperBound <= draft.lowerBound || range.lowerBound >= draft.upperBound else { return nil }
-        let shift = range.upperBound <= draft.lowerBound ? 0 : source.count - draft.count
-        let start = range.lowerBound + shift, end = range.upperBound + shift
-        guard String.Index(utf16Offset: start, in: previousText).samePosition(in: previousText) != nil,
-              String.Index(utf16Offset: end, in: previousText).samePosition(in: previousText) != nil else { return nil }
-        return start..<end
-    }
-
-    public mutating func unmark() { _ = unmark(moving: selection) }
-
-    mutating func unmark(moving range: Range<Int>) -> Range<Int> {
-        guard marked != nil else { return range }
-        let moved = settle(moving: range, composing: false)
-        finish()
-        return moved ?? selection
-    }
-
-    public mutating func cancel() {
-        guard marked != nil else { return }
-        mark(with: "")
-    }
-
-    public mutating func delete(_ ranges: [Range<Int>]) {
-        let old = snapshot
-        var merged: [Range<Int>] = []
-        for range in ranges.map(snapped).sorted(by: { $0.lowerBound < $1.lowerBound }) where !range.isEmpty {
-            if let last = merged.last, range.lowerBound <= last.upperBound {
-                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
-            } else {
-                merged.append(range)
-            }
-        }
-        if let marked, merged.contains(where: { $0.lowerBound < marked.lowerBound || $0.upperBound > marked.upperBound }) {
-            compositionSource = nil
-        }
-        for range in merged.reversed() { erase(range) }
-        if origin == nil { record(old) } else if marked?.isEmpty != false { finish() }
-    }
-
-    private mutating func erase(_ range: Range<Int>) {
-        splice(range, "")
-        anchor = snapped(Self.moved(anchor, erasing: range))
-        caret = snapped(Self.moved(caret, erasing: range))
-        marked = marked.map { Self.moved($0, erasing: range) }
-    }
-
-    private static func moved(_ offset: Int, erasing range: Range<Int>) -> Int {
-        offset >= range.upperBound ? offset - range.count : min(offset, range.lowerBound)
-    }
-
-    private static func moved(_ span: Range<Int>, erasing range: Range<Int>) -> Range<Int> {
-        moved(span.lowerBound, erasing: range)..<moved(span.upperBound, erasing: range)
-    }
-
-    public var revertible: Bool { origin != nil || !undo.isEmpty || pendingUndo != nil }
-
-    public var canRedo: Bool { origin == nil && !future.isEmpty && pendingUndo == nil }
-
-    public mutating func revert() {
-        if let origin {
-            restore(origin)
-            return
-        }
-        let old: Snapshot
-        if let pendingUndo {
-            old = pendingUndo
-            future.removeAll(keepingCapacity: true)
-            if undo.count == Self.undoLimit { undo.removeFirst() }
-        } else if let last = undo.popLast() {
-            old = last
-        } else {
-            return
-        }
-        future.append(snapshot)
-        restore(old)
-        if groupStart != nil { groupStart = old }
-    }
-
-    public mutating func redo() {
-        guard canRedo, let next = future.popLast() else { return }
-        appendUndo(snapshot)
-        restore(next)
-        if groupStart != nil { groupStart = next }
-    }
-
-    private mutating func restore(_ old: Snapshot) {
-        run = nil
-        text = old.text
-        anchor = old.anchor
-        caret = old.caret
-        marked = nil
-        origin = nil
-        compositionSource = nil
-    }
+    public mutating func compose(_ range: Range<Int>) { send(.compose, start: range.lowerBound, end: range.upperBound) }
+    public mutating func unmark() { send(.unmark) }
+    public mutating func cancel() { send(.cancel) }
+    public mutating func delete(_ ranges: [Range<Int>]) { send(.delete, pairs: ranges.flatMap { [max(0, $0.lowerBound), max(0, $0.upperBound)] }) }
+    public var revertible: Bool { state.revertible }
+    public var canRedo: Bool { state.redo }
+    public mutating func revert() { send(.undo) }
+    public mutating func redo() { send(.redo) }
 }
 
 public struct LoomFieldTextRuns: Equatable, Sendable {

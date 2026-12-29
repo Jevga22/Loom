@@ -381,6 +381,7 @@ pub(crate) fn advance(worlds: &Mutex<Simulations>, session: &mut Session<'_>, ti
     let (heard, trust) = (session.heard(), session.trust());
     let mut sims = lock()?;
     sims.heard = heard;
+    let mut charges = sims.surface.as_ref().map(|_| [super::budget::Charge::default(), super::budget::Charge::default()]);
     for i in 0..sims.order.len() {
         let Some(&id) = sims.order.get(i) else { break };
         let combined = sims.host.hearing(heard);
@@ -391,6 +392,9 @@ pub(crate) fn advance(worlds: &Mutex<Simulations>, session: &mut Session<'_>, ti
             sim.time = time;
             continue;
         }
+        let start = charges.as_ref().map(|_| std::time::Instant::now());
+        let past = time - sim.time;
+        let game = sim.config.continuous;
         let Some((due, elapsed)) = sim.wind(time) else { continue };
         let ticks = heard.has("fixedTick").then_some(sim.tick_every);
         let interval = sim.tick_every as f64 / sim.clock.hz() as f64;
@@ -424,7 +428,11 @@ pub(crate) fn advance(worlds: &Mutex<Simulations>, session: &mut Session<'_>, ti
             }
             sims = lock()?;
         }
+        if let (Some(charges), Some(start)) = (&mut charges, start) {
+            charges[usize::from(game)].record(past, due, start);
+        }
     }
+    if let Some(charges) = charges { sims.account(charges); }
     let readings = sims.readings(session);
     drop(sims);
     for Reading { slot, generation, value } in readings {

@@ -107,10 +107,24 @@ public enum LoomImageTransform {
 enum LoomPixelEffect: Double {
     case corners = 2
     case shadow = 3
+    case block = 4
+    case bgra = 5
+    case rgba = 6
+    case alpha = 7
 
-    func draw(_ pixels: inout [UInt8], width: Int, height: Int, rowBytes: Int, _ parameters: [CGFloat]) {
+    func packed(_ source: [UInt8], width: Int, height: Int, stride: Int) -> [UInt8]? {
+        guard LoomBitmapPlan.holds(source.count, width: width, height: height, bytesPerRow: stride) else { return nil }
+        let row = self == .alpha ? width : width * 4
+        var output = [UInt8](repeating: 0, count: row * height)
+        return draw(&output, width: width, height: height, rowBytes: row, [CGFloat(stride)], source: source) ? output : nil
+    }
+
+    @discardableResult
+    func draw(_ pixels: inout [UInt8], width: Int, height: Int, rowBytes: Int, _ parameters: [CGFloat], source: [UInt8] = []) -> Bool {
         let w = Double(width), h = Double(height)
         let program = [w, h, Double(rowBytes), 0, 0, w, 0, h, 0, 0, rawValue] + parameters.map { Double($0) }
-        LoomSoftwarePasses.report(loom_pixels_draw(program, program.count, [], 0, [], 0, &pixels, pixels.count))
+        let result = loom_pixels_draw(program, program.count, source, source.count, [], 0, &pixels, pixels.count)
+        LoomSoftwarePasses.report(result)
+        return result == LOOM_BRIDGE_DONE
     }
 }

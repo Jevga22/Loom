@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomSIMD
 
@@ -132,98 +133,32 @@ public struct P3JointDef {
     }
 }
 
-public struct P3Limits: Equatable {
-    public var maxBodies: Int
-    public var maxJoints: Int
-    public var maxTriangles: Int
-    public var maxHullPoints: Int
-    public var maxExtent: Float
-    public var maxRestitution: Float
-    public var maxEventsPerStep: Int
-    public var stepBudgetMs: Double
-    public var watchdogSteps: Int
+public typealias P3Limits = LoomPhysics3DSettingsLimits
 
-    public init(
-        maxBodies: Int,
-        maxJoints: Int,
-        maxTriangles: Int,
-        maxHullPoints: Int,
-        maxExtent: Float,
-        maxRestitution: Float,
-        maxEventsPerStep: Int,
-        stepBudgetMs: Double,
-        watchdogSteps: Int
-    ) {
-        self.maxBodies = maxBodies
-        self.maxJoints = maxJoints
-        self.maxTriangles = maxTriangles
-        self.maxHullPoints = maxHullPoints
-        self.maxExtent = maxExtent
-        self.maxRestitution = maxRestitution
-        self.maxEventsPerStep = maxEventsPerStep
-        self.stepBudgetMs = stepBudgetMs
-        self.watchdogSteps = watchdogSteps
-    }
+extension LoomPhysics3DSettingsLimits: @retroactive Equatable {
+    public static let untrusted = loom_physics_limits(0)
+    public static let user = loom_physics_limits(1)
+    public static let app = loom_physics_limits(2)
 
-    public static let untrusted = P3Limits(maxBodies: 200, maxJoints: 100, maxTriangles: 2000, maxHullPoints: 32, maxExtent: 100, maxRestitution: 1, maxEventsPerStep: 16, stepBudgetMs: 2, watchdogSteps: 60)
-    public static let user = P3Limits(maxBodies: 1000, maxJoints: 1000, maxTriangles: 20000, maxHullPoints: 64, maxExtent: 1000, maxRestitution: 1.5, maxEventsPerStep: 64, stepBudgetMs: 4, watchdogSteps: 60)
-    public static let app = P3Limits(maxBodies: 16000, maxJoints: 8000, maxTriangles: 200_000, maxHullPoints: 64, maxExtent: 10000, maxRestitution: 1.5, maxEventsPerStep: 256, stepBudgetMs: 8, watchdogSteps: 60)
-
-    var validated: P3Limits {
-        let cap = P3Limits.app
-        var l = self
-        l.maxBodies = min(max(l.maxBodies, 0), cap.maxBodies)
-        l.maxJoints = min(max(l.maxJoints, 0), cap.maxJoints)
-        l.maxTriangles = min(max(l.maxTriangles, 0), cap.maxTriangles)
-        l.maxHullPoints = min(max(l.maxHullPoints, 0), cap.maxHullPoints)
-        l.maxExtent = l.maxExtent > 0 && l.maxExtent <= cap.maxExtent ? l.maxExtent : cap.maxExtent
-        l.maxRestitution = l.maxRestitution >= 0 && l.maxRestitution <= cap.maxRestitution ? l.maxRestitution : 1
-        l.maxEventsPerStep = min(max(l.maxEventsPerStep, 0), cap.maxEventsPerStep)
-        l.stepBudgetMs = l.stepBudgetMs.isFinite && l.stepBudgetMs > 0 ? min(l.stepBudgetMs, 1000) : cap.stepBudgetMs
-        l.watchdogSteps = min(max(l.watchdogSteps, 1), 1 << 20)
-        return l
-    }
+    public static func == (lhs: Self, rhs: Self) -> Bool { loom_physics_same_limits(lhs, rhs) }
 }
 
-public struct P3WorldDef {
-    public var gravity = V3(0, -9.81, 0)
-    public var contactHertz: Float = 30
-    public var contactDampingRatio: Float = 10
-    public var jointHertz: Float = 60
-    public var jointDampingRatio: Float = 5
-    public var contactPushMaxVelocity: Float = 3
-    public var restitutionThreshold: Float = 1
-    public var maxLinearSpeed: Float = 400
-    public var sleepThreshold: Float = 0.05
-    public var timeToSleep: Float = 0.5
-    public var enableSleep = true
-    public var enableContinuous = true
-    public var workers = 4
-    public var parallelSolveBundles = 512
-    public var limits = P3Limits.app
-    public init(gravity: V3 = V3(0, -9.81, 0)) { self.gravity = gravity }
+public typealias P3WorldDef = LoomPhysics3DSettings
 
-    var validated: P3WorldDef {
-        let base = P3WorldDef()
-        var d = self
-        func number(_ value: Float, _ fallback: Float, _ range: ClosedRange<Float>) -> Float {
-            p3Valid(value) ? min(max(value, range.lowerBound), range.upperBound) : fallback
-        }
-        if !p3Valid(d.gravity) { d.gravity = base.gravity }
-        d.contactHertz = number(d.contactHertz, base.contactHertz, 0...1000)
-        d.contactDampingRatio = number(d.contactDampingRatio, base.contactDampingRatio, 0...1000)
-        d.jointHertz = number(d.jointHertz, base.jointHertz, 0...1000)
-        d.jointDampingRatio = number(d.jointDampingRatio, base.jointDampingRatio, 0...1000)
-        d.contactPushMaxVelocity = number(d.contactPushMaxVelocity, base.contactPushMaxVelocity, 0...1e6)
-        d.restitutionThreshold = number(d.restitutionThreshold, base.restitutionThreshold, 0...1e6)
-        d.maxLinearSpeed = number(d.maxLinearSpeed, base.maxLinearSpeed, 0...1e6)
-        d.sleepThreshold = number(d.sleepThreshold, base.sleepThreshold, 0...1e6)
-        d.timeToSleep = number(d.timeToSleep, base.timeToSleep, 0...1e6)
-        d.workers = min(max(d.workers, 1), p3MaxWorkers)
-        d.parallelSolveBundles = max(d.parallelSolveBundles, 1)
-        d.limits = d.limits.validated
-        return d
+extension LoomPhysics3DSettings {
+    public init() { self = loom_physics_defaults() }
+
+    public init(gravity: V3) {
+        self = loom_physics_defaults()
+        self.gravity = gravity
     }
+
+    public var gravity: V3 {
+        get { V3(acceleration.0, acceleration.1, acceleration.2) }
+        set { acceleration = (newValue.x, newValue.y, newValue.z) }
+    }
+
+    var validated: Self { loom_physics_validated(self) }
 }
 
 public struct P3Watchdog {
@@ -288,16 +223,7 @@ public struct P3RayHit: Equatable {
 
 public typealias P3ShapeCastHit = P3RayHit
 
-public struct P3Profile {
-    public var pairs: Double = 0
-    public var collide: Double = 0
-    public var solve: Double = 0
-    public var finalize: Double = 0
-    public var continuous: Double = 0
-    public var sleep: Double = 0
-    public var total: Double = 0
-    public init() {}
-}
+public typealias P3Profile = LoomPhysicsProfile
 
 package final class P3HeightSamples {
     package static let patchSide = 32

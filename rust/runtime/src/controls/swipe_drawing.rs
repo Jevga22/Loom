@@ -22,6 +22,7 @@ pub enum Wake {
 #[derive(Default)]
 pub struct SwipeDrawing {
     pub applied: Applied,
+    tracks: Vec<loom_motion::swipe_scene::Track>,
     generation: u64,
     timer_generation: u64,
     idle_deadline: Option<f64>,
@@ -71,9 +72,22 @@ impl SwipeDrawing {
         run: &mut Run<SwipeMotion>,
         scene: &Scene<'_>,
         frame: Frame<'_>,
+        put: impl FnMut(Change<'_>),
+        icon: impl FnMut(f64, usize, bool),
+    ) -> f64 {
+        let (rest, end, wake) = self.predict(&run.motion, scene, frame, put, icon);
+        run.rest = Some((rest, end));
+        wake
+    }
+
+    pub fn predict(
+        &mut self,
+        motion: &SwipeMotion,
+        scene: &Scene<'_>,
+        frame: Frame<'_>,
         mut put: impl FnMut(Change<'_>),
         mut icon: impl FnMut(f64, usize, bool),
-    ) -> f64 {
+    ) -> (SwipeMotion, f64, f64) {
         self.idle_deadline = None;
         let Frame {
             now,
@@ -82,20 +96,25 @@ impl SwipeDrawing {
             playing,
         } = frame;
         self.timer_generation = self.generation;
-        if run.motion.is_at_rest() {
-            self.applied.current(scene, &run.motion, row_translation, put);
-            run.rest = Some((run.motion.clone(), now));
-            return now;
+        if motion.is_at_rest() {
+            self.applied.current(scene, motion, row_translation, put);
+            return (motion.clone(), now, now);
         }
-        let sim = scene.simulate(run.motion.clone(), HORIZON, icons, playing);
+        let sim = scene.simulate_with(
+            motion.clone(),
+            HORIZON,
+            icons,
+            playing,
+            std::mem::take(&mut self.tracks),
+        );
         for &(step, i, on) in &sim.changes {
             icon(now + step as f64 / FRAME_RATE, i, on);
         }
         self.applied.settling(&sim, row_translation, &mut put);
         let end = now + sim.steps as f64 / FRAME_RATE;
         let wake = end - if sim.motion.is_at_rest() { 0. } else { 0.04 };
-        run.rest = Some((sim.motion, end));
-        wake
+        self.tracks = sim.tracks;
+        (sim.motion, end, wake)
     }
 
     pub fn wake(&mut self, run: &mut Run, now: f64, live: bool) -> Wake {

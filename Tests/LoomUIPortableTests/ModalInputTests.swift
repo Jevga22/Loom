@@ -2,14 +2,6 @@ import XCTest
 @testable import LoomUI
 
 final class ModalInputTests: XCTestCase {
-    private struct Handlers: ModalInputHandlers {
-        var any: (() -> LoomDocumentModal.KeyResult)?
-        var escape: (() -> LoomDocumentModal.KeyResult)?
-        var enter: (() -> LoomDocumentModal.KeyResult)?
-        var pointer: (() -> LoomDocumentModal.KeyResult)?
-        var closingPress: (() -> Void)?
-    }
-
     private func response(_ code: UInt16, receives: Bool = true, dismisses: Bool = false, composing: Bool = false, popover: Bool = false) -> ModalKeyResponse {
         ModalKeyResponse(code, receives: receives, dismissesOnAnyKey: dismisses, composing: composing, handledByPopover: popover)
     }
@@ -51,7 +43,7 @@ final class ModalInputTests: XCTestCase {
         func handler(_ name: String, _ result: LoomDocumentModal.KeyResult = .invoked) -> () -> LoomDocumentModal.KeyResult {
             { calls.append(name); return result }
         }
-        let handlers = Handlers(any: handler("any", .invokeNext), escape: handler("escape"), enter: handler("enter", .rejected),
+        let handlers = LoomDocumentModal.Bindings(any: handler("any", .invokeNext), escape: handler("escape"), enter: handler("enter", .rejected),
                                 pointer: handler("pointer"), closingPress: { calls.append("closing") })
         XCTAssertTrue(handlers.consumes(.press, composing: true))
         XCTAssertEqual(calls, ["closing", "pointer"])
@@ -62,7 +54,7 @@ final class ModalInputTests: XCTestCase {
         XCTAssertEqual(calls, ["any", "escape", "enter"])
         for input in [LoomDocumentModal.Input.escape, .enter, .key] { XCTAssertFalse(handlers.consumes(input, composing: true)) }
         XCTAssertEqual(calls.count, 3)
-        for input in [LoomDocumentModal.Input.press, .escape, .enter, .key] { XCTAssertFalse(Handlers().consumes(input, composing: false)) }
+        for input in [LoomDocumentModal.Input.press, .escape, .enter, .key] { XCTAssertFalse(LoomDocumentModal.Bindings().consumes(input, composing: false)) }
     }
 
     func testAPressOutsideCountsOnlyWhenItStartsAndEndsOutside() {

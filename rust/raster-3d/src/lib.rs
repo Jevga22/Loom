@@ -27,6 +27,7 @@ pub use shader::{MaterialPoint, MaterialShader};
 mod terrain;
 mod texture;
 mod vignette;
+pub use vignette::Vignette;
 mod water;
 
 use geometry::{Frame, Projected, Triangle};

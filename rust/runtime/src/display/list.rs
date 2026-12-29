@@ -251,6 +251,11 @@ impl Display {
         self.drawing.as_deref_mut()
     }
 
+    pub(crate) fn set_physics_budget(&mut self, limits: Option<super::physics_plans::Budget>, input: super::physics_plans::BudgetInput) -> bool {
+        if limits.is_none() && self.drawing.is_none() { return false; }
+        self.drawing.get_or_insert_with(blank_scene).set_physics_budget(limits, input)
+    }
+
     pub fn set_timer_wall(&mut self, wall: Option<f64>) {
         self.drawing.get_or_insert_default().set_timer_wall(wall);
     }
@@ -610,7 +615,7 @@ impl PageLayout {
             self.write_display(viewport, grid, into, true) | ticks
         };
         self.matching.end();
-        if !skip_flat {
+        if !skip_flat && !drawing.as_ref().is_some_and(|s| s.has_physics_budget()) {
             let transformed_container = self.poses.keys().any(|&e| {
                 let node = self.layout.tree.n(e);
                 node.kids.count != 0 && self.posed(e, node.frame).is_some()

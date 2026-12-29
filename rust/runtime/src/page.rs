@@ -1210,6 +1210,10 @@ impl<'doc> Page<'doc> {
         self.show_rows_again();
     }
 
+    pub fn set_physics_budget(&mut self, limits: Option<crate::display::physics_plans::Budget>, input: crate::display::physics_plans::BudgetInput) {
+        self.host_changed |= self.display.set_physics_budget(limits, input);
+    }
+
     pub fn set_timer_wall(&mut self, wall: Option<f64>) {
         self.host_changed = true;
         self.display.set_timer_wall(wall);
@@ -1750,7 +1754,7 @@ impl<'doc> Page<'doc> {
                 .targets
                 .get(instance as usize)
                 .ok_or(Error::InvalidReference)?;
-            if on_control && target.control.disabled && !permitted_tap || target.control.busy {
+            if on_control && target.control.disabled && !permitted_tap || target.control.busy && !matches!(action, AccessAction::Menu(_)) {
                 return Ok(false);
             }
             let pressed = Change::Activate { instance, local: Some(tap.local) };
@@ -1787,8 +1791,9 @@ impl<'doc> Page<'doc> {
                 let mut owner = instance;
                 loop {
                     let item = scene.targets.get(owner as usize).ok_or(Error::InvalidReference)?;
-                    if item.control.disabled || item.control.busy { return Ok(false); }
+                    if item.control.disabled { return Ok(false); }
                     if let Some(action) = item.on_menu {
+                        if item.control.busy { return Ok(false); }
                         break Some(Change::ContextMenu { instance: owner, action, local: tap.local, window: tap.window, segment });
                     }
                     let Some(parent) = self.session.instances()[owner as usize].parent else { return Ok(false); };
@@ -2782,21 +2787,20 @@ impl<'doc> Page<'doc> {
     }
 
     pub fn pager_blocks_swipe_back(&mut self) -> Result<bool> {
-        use crate::layout::style::flag;
         self.sync_controls()?;
         let state = self.interaction.as_mut().ok_or(Error::PageFault)?;
         let scene = state.view.scene().ok_or(Error::PageFault)?;
-        let instances = self.session.instances();
-        let mut hidden = vec![false; instances.len()];
-        for (i, item) in instances.iter().enumerate() {
+        for (i, target) in scene.targets.iter().enumerate() {
+            if !target.scroll_policy.pager || target.control.disabled {
+                continue;
+            }
             let Some(e) = self.layout.element(i) else { continue };
-            let is_hidden = item.parent.is_some_and(|p| hidden[p as usize])
-                || !self.layout.layout.tree.is_live(e)
-                || self.layout.layout.tree.style(e).has(flag::HIDDEN);
-            hidden[i] = is_hidden;
-            if !is_hidden
-                && scene.targets.get(i).is_some_and(|t| t.scroll_policy.pager && !t.control.disabled)
-                && self.layout.layout.tree.selected_page(e) > 0
+            let tree = &mut self.layout.layout.tree;
+            if tree.is_live(e)
+                && tree.selected_page(e) > 0
+                && !tree.is_off_slide(e)
+                && !self.layout.is_left_out(e, true)
+                && self.layout.is_in_shown_rows(e, self.surface.viewport)
             {
                 return Ok(true);
             }
@@ -2812,8 +2816,8 @@ impl<'doc> Page<'doc> {
         self.after_slide(slide, |controls, scene, _| controls.swipe_hit(scene, point, row, false).map(|hit| hit.instance))
     }
 
-    pub fn wheel_targets(&mut self, point: Point, dx: f64, dy: f64) -> Result<([Option<u32>; 3], bool, bool)> {
-        self.after_slide(None, |controls, scene, _| controls.wheel_targets(scene, point, dx, dy))
+    pub fn wheel_targets(&mut self, point: Point, dx: f64, dy: f64, paging: Option<crate::controls::batch::PagerInput>) -> Result<crate::controls::batch::WheelTargets> {
+        self.after_slide(None, |controls, scene, _| controls.wheel_targets(scene, point, dx, dy, paging))
     }
 
     pub fn wheel_handler(&mut self, point: Point, slide: Option<Scroll>) -> Result<Option<u32>> {

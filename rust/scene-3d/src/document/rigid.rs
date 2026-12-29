@@ -75,6 +75,28 @@ impl Layers {
 }
 
 impl Record<'_> {
+    fn suspension(self, extent: f32) -> Suspension {
+        Suspension {
+            engine: self.float("engine", 12.).clamp(0., 1000.),
+            brake: self.float("brake", 20.).clamp(0., 1000.),
+            steer: self.float("steer", 30.).clamp(0., 80.) * loom_physics::math::SWIFT_FLOAT_PI / 180.,
+            hertz: self.float("hertz", 4.).clamp(0.5, 30.),
+            damping: self.float("damping", 0.5).clamp(0., 5.),
+            travel: self
+                .float("travel", 0.3)
+                .clamp(0.01, extent),
+            grip: self.float("grip", 1.2).clamp(0., 10.),
+        }
+    }
+
+    fn character_settings(self) -> character::Settings {
+        character::Settings {
+            slope_cos: (self.float("slope", 45.).clamp(0., 89.) * PI / 180.).cos(),
+            step: self.float("step", 0.3),
+            jump: self.float("jump", 5.).clamp(0., 100.),
+        }
+    }
+
     fn capped_vector(self, name: &str, limit: f32) -> Option<V3> {
         let v = self.list(name).filter(|v| v.len() == 3)?;
         let n = |i: usize| {
@@ -127,11 +149,7 @@ impl Record<'_> {
             Some("cylinder") => Form::Cylinder,
             _ => Form::Box,
         };
-        let character = (kind == "character").then(|| character::Settings {
-            slope_cos: (r.float("slope", 45.).clamp(0., 89.) * PI / 180.).cos(),
-            step: r.float("step", 0.3),
-            jump: r.float("jump", 5.).clamp(0., 100.),
-        });
+        let character = (kind == "character").then(|| r.character_settings());
         let explicit_form = if character.is_some() { Some(Form::Capsule) } else { r.text("shape").map(|name| parse_form(Some(name))) };
         let form = explicit_form.unwrap_or_else(|| parse_form(self.text("shape")));
         let mut body = BodyDef::new(body_type, V3::ZERO, Quat::IDENTITY);
@@ -166,17 +184,7 @@ impl Record<'_> {
         if character.is_some() && shape.category != 0 {
             shape.category = character::BIT | if r.get("layer").is_some() { shape.category } else { 0 };
         }
-        let suspension = (kind == "vehicle").then(|| Suspension {
-            engine: r.float("engine", 12.).clamp(0., 1000.),
-            brake: r.float("brake", 20.).clamp(0., 1000.),
-            steer: r.float("steer", 30.).clamp(0., 80.) * loom_physics::math::SWIFT_FLOAT_PI / 180.,
-            hertz: r.float("hertz", 4.).clamp(0.5, 30.),
-            damping: r.float("damping", 0.5).clamp(0., 5.),
-            travel: r
-                .float("travel", 0.3)
-                .clamp(0.01, trust.body_limits().max_extent),
-            grip: r.float("grip", 1.2).clamp(0., 10.),
-        });
+        let suspension = (kind == "vehicle").then(|| r.suspension(trust.body_limits().max_extent));
         Some(Spec {
             character,
             drag: body_type == BodyType::Dynamic && r.boolean("drag", false),
@@ -292,5 +300,20 @@ impl Record<'_> {
                 })
             })
             .collect()
+    }
+}
+
+impl character::Walker {
+    pub fn from_value(values: Values<'_>, value: Value, half: V, offset: V, mask: u32, extent: f32) -> Self {
+        let r = Record::new(values, value);
+        let gravity = r.float("gravityScale", 1.).clamp(-100., 100.);
+        Self::configured(r.character_settings(), V3::from_array(offset), half, extent, gravity, mask)
+    }
+}
+
+
+impl crate::Vehicle {
+    pub fn from_value(values: Values<'_>, value: Value, body: i32, extent: f32) -> Self {
+        Self::new(0, body, Record::new(values, value).suspension(extent))
     }
 }

@@ -279,6 +279,7 @@ pub struct ModalMorphFrame {
     pub control_size: Size,
     pub control_opacity: f64,
     pub content_position: Point,
+    pub content_size: Size,
     pub content_scale: f64,
     pub content_opacity: f64,
     pub landing_offset: Option<Point>,
@@ -326,6 +327,16 @@ impl Morph {
         convert: impl FnOnce(Point) -> Point,
     ) -> ModalMorphFrame {
         let (rect, p) = motion.sample(fraction);
+        self.sampled_frame(motion.modal, fraction, rect, p, convert)
+    }
+    pub fn sampled_frame(
+        &self,
+        modal: Rect,
+        fraction: f64,
+        rect: Rect,
+        p: f64,
+        convert: impl FnOnce(Point) -> Point,
+    ) -> ModalMorphFrame {
         let (w, h) = (rect.width(), rect.height());
         let s = self.style;
         let landing_offset = self.landing.map(|l| l.offset(convert(Point { x: rect.mid_x(), y: rect.mid_y() })));
@@ -340,7 +351,7 @@ impl Morph {
         let scale = if s.background_alpha == Some(0.) {
             min(w / content.width, h / content.height)
         } else {
-            max(w / motion.modal.width(), h / motion.modal.height())
+            max(w / modal.width(), h / modal.height())
         };
         let (width, height) = (content.width * scale, content.height * scale);
         let limit = min(w, h) / 2.;
@@ -364,6 +375,7 @@ impl Morph {
                 x: (w - width) / 2. + self.anchor.x * width,
                 y: (h - height) / 2. + self.anchor.y * height,
             },
+            content_size: content,
             content_scale: scale,
             content_opacity: if self.landing.is_some() { smoothstep(0.08, 0.5, p) } else { alpha },
             landing_offset,
@@ -475,6 +487,9 @@ impl ModalMorphPlayer {
         let shown = motion.sample(0.).0;
         run.play(motion);
         Some(Self { morph, run, start: None, shown, playing: true })
+    }
+    pub fn set_shadow_opacity(&mut self, opacity: f64) {
+        self.morph.style.shadow_opacity = opacity;
     }
     pub fn presented_opening_frame(&self) -> Option<Rect> {
         self.run.is_opening().then_some(self.shown)

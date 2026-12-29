@@ -537,7 +537,7 @@ impl Simulations {
         }
         if matches!(name, "p2d.gravity" | "p2d.shake" | "p2d.wake" | "p2d.reset") {
             for id in ids.into_iter().rev() {
-                if let Some(sim) = self.worlds.get_mut(&id) {
+                if self.admit(id) && let Some(sim) = self.worlds.get_mut(&id) {
                     sim.perform_here(name, args, values);
                 }
             }
@@ -547,7 +547,9 @@ impl Simulations {
             let burst = name == "p2d.burst";
             let requested = text(values, args, if burst { 5 } else { 1 }).and_then(crate::layout::page::label);
             let world = ids.iter().find(|&id| requested.is_some() && self.worlds.get(id).is_some_and(|s| s.confetti.label == requested)).unwrap_or(&ids[0]);
-            if let Some(sim) = self.worlds.get_mut(world) { sim.confetti.emit(burst, args, values); }
+            if self.admit(*world) && let Some(sim) = self.worlds.get_mut(world) {
+                sim.confetti.emit(burst, args, values);
+            }
             return;
         }
         let target = text(values, args, 0);
@@ -559,6 +561,7 @@ impl Simulations {
             })
             .or_else(|| ids.first().copied());
         if let Some(id) = chosen
+            && self.admit(id)
             && let Some(sim) = self.worlds.get_mut(&id)
         {
             sim.perform_here(name, args, values);

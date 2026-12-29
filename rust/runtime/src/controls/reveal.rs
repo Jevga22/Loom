@@ -397,6 +397,29 @@ pub enum Delivery {
     Update,
     Close,
 }
+
+impl Delivery {
+    pub fn choose(
+        delivered: bool,
+        waiting: bool,
+        filling: bool,
+        busy: bool,
+        enabled: bool,
+        fill: bool,
+        close_on_update: bool,
+    ) -> Option<Self> {
+        if delivered || waiting || filling || busy || !enabled {
+            None
+        } else if fill {
+            Some(Self::Fill)
+        } else if close_on_update {
+            Some(Self::Update)
+        } else {
+            Some(Self::Close)
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Update {
     Keep,
@@ -626,28 +649,27 @@ impl<M: Motion> Row<M> {
     }
 
     pub fn deliver(&mut self, index: usize, busy: bool, has_action: bool) -> Option<Delivery> {
-        if self.delivered
-            || self.run.awaits_update
-            || self.run.motion.filling()
-            || busy
-            || self.instance.is_none()
-            || !has_action
-        {
-            return None;
-        }
         let option = self.options.get(index)?;
+        let choice = Delivery::choose(
+            self.delivered,
+            self.run.awaits_update,
+            self.run.motion.filling(),
+            busy,
+            self.instance.is_some() && has_action,
+            option.fill,
+            option.close_on_update,
+        )?;
         self.delivered = true;
         self.delivering = true;
-        Some(if option.fill {
-            self.refills = false;
-            self.buttons.tracking = false;
-            Delivery::Fill
-        } else if option.close_on_update {
-            self.run.awaits_update = true;
-            Delivery::Update
-        } else {
-            Delivery::Close
-        })
+        match choice {
+            Delivery::Fill => {
+                self.refills = false;
+                self.buttons.tracking = false;
+            }
+            Delivery::Update => self.run.awaits_update = true,
+            Delivery::Close => (),
+        }
+        Some(choice)
     }
 
     pub(crate) fn activate(&mut self, delivery: Delivery, width: f64, now: f64, animated: bool) {

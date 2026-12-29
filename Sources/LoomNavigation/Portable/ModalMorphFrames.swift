@@ -4,49 +4,38 @@ import LoomCore
 import LoomCoreAnimation
 import LoomGeometry
 
-package struct ModalMorphCorners<T> {
-    package var bottomLeft: T, bottomRight: T, topRight: T, topLeft: T
+package struct ModalMorphCorners: Equatable {
+    package let bottomLeft: CGFloat, bottomRight: CGFloat, topRight: CGFloat, topLeft: CGFloat
 }
 
-extension ModalMorphCorners: Equatable where T: Equatable {}
+package typealias ModalMorphStyle = LoomModalStyle
 
-extension ModalMorphCorners where T == Bool {
-    static var all: Self { Self(bottomLeft: true, bottomRight: true, topRight: true, topLeft: true) }
-
-    func radii(rounded: CGFloat, square: CGFloat) -> ModalMorphCorners<CGFloat> {
-        let r = loom_nav_corners(bottomLeft, bottomRight, topRight, topLeft, rounded, square)
-        return .init(bottomLeft: r.x, bottomRight: r.y, topRight: r.width, topLeft: r.height)
+extension LoomModalStyle {
+    package init(cornerRadius: CGFloat, controlCornerRadius: CGFloat, controlCorners: UInt, borderWidth: CGFloat, backgroundAlpha: CGFloat?, hasControl: Bool) {
+        self.init(radius: cornerRadius, controlRadius: controlCornerRadius, border: borderWidth, alpha: Double(backgroundAlpha ?? 1),
+                  shadow: NavigationLayout.shadowOpacity, corners: UInt8(truncatingIfNeeded: controlCorners), hasControl: hasControl)
     }
-}
-
-package struct ModalMorphStyle {
-    let cornerRadius: CGFloat, controlCornerRadius: CGFloat, controlCorners: ModalMorphCorners<Bool>, borderWidth: CGFloat
-    let backgroundAlpha: CGFloat?, hasControl: Bool
 }
 
 struct ModalMorphLanding {
-    let frame: CGRect, viewport: CGRect, area: CGFloat
-
-    init(frame: CGRect, viewport: CGRect) {
-        (self.frame, self.viewport) = (frame, viewport)
-        area = loom_nav_landing(.init(frame), .init(viewport), .nan, 0, 0)
-    }
-
-    func offset(center: CGPoint) -> CGPoint { CGPoint(x: center.x - frame.midX, y: center.y - frame.midY) }
+    let frame: CGRect, viewport: CGRect
+    var area: CGFloat { loom_nav_landing(.init(frame), .init(viewport), .nan, 0, 0) }
 
     func coverage(at offset: CGPoint) -> CGFloat {
         loom_nav_landing(.init(frame), .init(viewport), area, offset.x, offset.y)
     }
 }
 
-package struct ModalMorphFrame {
-    let fraction: Double
-    package let rect: CGRect, radius: CGFloat, radii: ModalMorphCorners<CGFloat>, shadowOpacity: CGFloat
-    package let borderWidth: CGFloat, backgroundOpacity: CGFloat, dimOpacity: CGFloat
-    let controlSize: CGSize
-    package let controlOpacity: CGFloat, contentPosition: CGPoint, contentScale: CGFloat, contentOpacity: CGFloat
-    package let landingOffset: CGPoint?
+package typealias ModalMorphFrame = LoomModalFrame
 
+extension LoomModalFrame {
+    package var rect: CGRect { box.tokenRect }
+    package var radii: ModalMorphCorners {
+        .init(bottomLeft: corners.0, bottomRight: corners.1, topRight: corners.2, topLeft: corners.3)
+    }
+    package var contentPosition: CGPoint { CGPoint(x: position.x, y: position.y) }
+    package var landingOffset: CGPoint? { landed ? CGPoint(x: offset.x, y: offset.y) : nil }
+    var controlSize: CGSize { CGSize(width: control.width, height: control.height) }
     var bounds: CGRect { CGRect(origin: .zero, size: rect.size) }
     package var controlPosition: CGPoint { CGPoint(x: rect.width / 2, y: rect.height / 2) }
     package var controlBounds: CGRect { CGRect(origin: .zero, size: controlSize) }
@@ -57,64 +46,28 @@ package struct ModalMorphFrame {
 }
 
 extension ModalMotion {
-    static func springs(opening: Bool) -> Springs {
-        let phase = opening ? "open" : "close"
-        return (Spring(named: phase + "Position"), Spring(named: phase + "Width"), Spring(named: phase + "Height"))
-    }
+    static func springs(opening: Bool) -> Springs { loom_modal_springs(opening).values }
 
     func morph(from control: CGRect, count: Int, style: ModalMorphStyle, contentSize: CGSize, contentAnchor: CGPoint,
                landing: ModalMorphLanding? = nil, centerInLanding: (CGPoint) -> CGPoint = { $0 }) -> [ModalMorphFrame] {
-        morph(from: control, at: (0 ..< count).map { Double($0) / Double(count - 1) }, style: style, contentSize: contentSize, contentAnchor: contentAnchor,
-              landing: landing, centerInLanding: centerInLanding)
-    }
-
-    func morph(from control: CGRect, at fractions: [Double], style: ModalMorphStyle, contentSize: CGSize, contentAnchor: CGPoint,
-               landing: ModalMorphLanding? = nil, centerInLanding: (CGPoint) -> CGPoint = { $0 }) -> [ModalMorphFrame] {
-        var places: [(fraction: Double, rect: CGRect, offset: CGPoint?)] = []
-        places.reserveCapacity(fractions.count)
-        let values = morphFrames(at: fractions, contentSize: contentSize, contentAnchor: contentAnchor, hasControl: style.hasControl,
-                                 controlCornerRadius: style.controlCornerRadius, cornerRadius: style.cornerRadius,
-                                 backgroundAlpha: style.backgroundAlpha, borderWidth: style.borderWidth) { fraction, rect in
-            let offset = landing.map { $0.offset(center: centerInLanding(CGPoint(x: rect.midX, y: rect.midY))) }
-            places.append((fraction, rect, offset))
-            return offset.flatMap { landing?.coverage(at: $0) }
-        }
-        return zip(places, values).map { place, value in
-            guard case let .record(frame) = value else { preconditionFailure() }
-            let radius = frame.dimension("radius")
-            return ModalMorphFrame(
-                fraction: place.fraction,
-                rect: place.rect,
-                radius: radius,
-                radii: style.controlCorners.radii(rounded: radius, square: frame.dimension("square")),
-                shadowOpacity: frame.dimension("shadow"),
-                borderWidth: frame.dimension("border"),
-                backgroundOpacity: frame.dimension("paper"),
-                dimOpacity: frame.dimension("dim"),
-                controlSize: CGSize(width: min(control.width, place.rect.width), height: min(control.height, place.rect.height)),
-                controlOpacity: frame.dimension("control"),
-                contentPosition: CGPoint(x: frame.dimension("x"), y: frame.dimension("y")),
-                contentScale: frame.dimension("scale"),
-                contentOpacity: frame.dimension("alpha"),
-                landingOffset: place.offset
-            )
+        (0 ..< count).map { index in
+            let fraction = Double(index) / Double(count - 1)
+            let sample = loom_modal_sample(self, fraction)
+            let rect = sample.rect.tokenRect
+            let center = landing == nil ? .zero : centerInLanding(CGPoint(x: rect.midX, y: rect.midY))
+            return loom_modal_frame(style, .init(control), target, .init(width: contentSize.width, height: contentSize.height),
+                .init(x: contentAnchor.x, y: contentAnchor.y), .init(landing?.frame ?? .zero), .init(landing?.viewport ?? .zero),
+                landing != nil, .init(x: center.x, y: center.y), fraction, sample)
         }
     }
 
-    static func contentSize(_ size: CGSize) -> CGSize { CGSize(width: max(1, size.width), height: max(1, size.height)) }
-
-    static func displayedBounds(_ bounds: CGRect, layerSize: CGSize, anchor: CGPoint, transform: CGAffineTransform) -> CGRect {
-        let center = CGPoint(x: layerSize.width * (0.5 - anchor.x), y: layerSize.height * (0.5 - anchor.y))
-        let displayed = center.applying(transform)
-        guard abs(transform.b) < 0.001, abs(transform.c) < 0.001, transform.a > 0, transform.d > 0,
-              abs(displayed.x - center.x) < 1, abs(displayed.y - center.y) < 1 else { return bounds }
-        return bounds.insetBy(dx: bounds.width * (1 - transform.a) / 2, dy: bounds.height * (1 - transform.d) / 2)
+    static func contentSize(_ size: CGSize) -> CGSize {
+        let content = loom_modal_content(.init(width: size.width, height: size.height))
+        return CGSize(width: content.width, height: content.height)
     }
-}
 
-extension ModalMotion.Spring {
-    init(named name: String) {
-        let pair = NavigationLayout.metrics[name]!.asList!
-        self.init(omega: pair[0].asFiniteDouble!, damping: pair[1].asFiniteDouble!)
+    static func displayedBounds(_ bounds: CGRect, layerSize: CGSize, anchor: CGPoint, transform t: CGAffineTransform) -> CGRect {
+        loom_modal_displayed(.init(bounds), .init(width: layerSize.width, height: layerSize.height),
+                             .init(x: anchor.x, y: anchor.y), t.a, t.b, t.c, t.d, t.tx, t.ty).tokenRect
     }
 }

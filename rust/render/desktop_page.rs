@@ -902,6 +902,13 @@ impl Placing {
         [self.x, self.y, self.zoom].iter().all(|v| v.is_finite()) && self.zoom > 0. && (0. ..=1.).contains(&self.opacity)
     }
 
+    fn is_on_grid(&self, scale: f32) -> bool {
+        [self.x, self.y].into_iter().all(|v| {
+            let p = v * scale;
+            (p - p.round()).abs() <= 1e-4
+        })
+    }
+
     fn split(&self, surface: Surface, is_whole: bool) -> (super::Pose, Surface, Self) {
         let pose = super::Pose { alpha: self.opacity, flat: self.is_flat, ..Default::default() };
         if is_whole {
@@ -1778,7 +1785,25 @@ impl DesktopPage {
         if !super::stage(|stage| stage.is_painting || self.root.redacting && stage.layers.is_in_panel()) {
             return self.draw(handle, surface).map(|()| true);
         }
-        let (pose, shown, by) = placing.split(surface, placing.zoom == 1. && clips.is_empty());
+        let is_whole = placing.zoom == 1. && clips.is_empty();
+        match self.place_as(handle, surface, placing, clips, split, is_whole) {
+            Err(Error::Effect) if is_whole && !placing.is_on_grid(surface.scale) => {
+                self.place_as(handle, surface, placing, clips, split, false)
+            }
+            result => result,
+        }
+    }
+
+    fn place_as(
+        &mut self,
+        handle: u64,
+        surface: Surface,
+        placing: Placing,
+        clips: &[RoundedRect],
+        split: Split,
+        is_whole: bool,
+    ) -> Result<bool, Error> {
+        let (pose, shown, by) = placing.split(surface, is_whole);
         let scale = f64::from(surface.scale);
         let shift = [by.x, by.y].map(|v| (v * surface.scale).round().into());
         let page = Edges::frame(Frame { x: 0., y: 0., width: shown.width.into(), height: shown.height.into() }).device(scale, false);
@@ -2751,5 +2776,68 @@ mod tests {
         READY.take();
         assert_eq!(before, (false, 0));
         assert_eq!(after, (true, 1));
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn fading_glass_at_fractional_device_offset_is_placed_without_losing_whole_fast_path() {
+        use crate::desktop::window::tests::page_config;
+        use crate::desktop::{glass, stage};
+        use gpui::{EffectBinding, EffectStep};
+
+        let _guard = exclusive();
+        let was_effects = glass::loom_glass_supported();
+        glass::set_window_effects(true);
+        stage::reset();
+        let doc = bytes(concat!(
+            "4c4f4f4d060007000473686f7704636c6970086d6174657269616c0672616469757305676c6173730e7c666164652f312f6c696e656172",
+            "020302030402030400010102000101010000060200030a000380010b00038001570008000205050340000200040a000380010b00038001",
+            "5700080105050340330005060013000001010f0001260100010201000201000308c70003300200030200020a000380040b000380020104050000070000",
+        ));
+        let mut themed = page_config(1.25, 0, &[]);
+        themed[5] = 5;
+        themed[61] = 16;
+        themed.extend([7, 1, 0, 0, 0, 9, 0, 0, 0]);
+        themed.extend_from_slice(b"glassBase");
+        themed.extend([6, 4, 0, 0, 0]);
+        for c in [1.0_f64, 1., 1., 0.7] { themed.push(4); themed.extend(c.to_le_bytes()); }
+        let opened = loom_bridge::loom_page_open(doc.as_ptr(), doc.len(), 0, themed.as_ptr(), themed.len());
+        assert_eq!(opened.state, 0);
+        let handle = opened.id;
+        let advance = |bytes: &[u8]| assert_eq!(loom_bridge::loom_page_advance(handle, bytes.as_ptr(), bytes.len()).state, 0);
+        let surface = Surface { width: 200., height: 100., scale: 1.25, effects: true };
+        let placing = Placing { x: 90., y: 0., zoom: 1., opacity: 1., is_flat: false, background: 0 };
+        let mut pages = DesktopPages::default();
+        let mut place = |pages: &mut DesktopPages| {
+            pages.frame();
+            stage::begin(stage::rect(0., 0., 900., 640.), 1.25);
+            (pages.place(handle, surface, placing), stage::end())
+        };
+        let (steady, steady_scene) = place(&mut pages);
+        let steady_pose = pages.pages[pages.last.unwrap()].2.presenter.pose;
+        let mut hide = page_config(1.25, 0, &[]);
+        hide[61] = 16;
+        hide.truncate(hide.len() - 10);
+        hide.extend([6, 1, 0, 0, 0, 6, 3, 0, 0, 0]);
+        hide.extend([3, 0, 0, 0, 0, 0, 0, 0, 0].repeat(2));
+        hide.extend([1, 6, 0, 0, 0, 0]);
+        advance(&hide);
+        advance(&[b"LPI0".as_slice(), &10.5_f64.to_le_bytes()].concat());
+        let (fading, scene) = place(&mut pages);
+        assert!(loom_bridge::loom_bridge_free(handle));
+        stage::reset();
+        glass::set_window_effects(was_effects);
+        assert_eq!(steady, Ok(true));
+        assert!(!steady_scene.items().is_empty());
+        assert!(steady_pose == super::super::Pose::default());
+        assert_eq!(fading, Ok(true));
+        let steps: Vec<_> = scene.items().iter().filter_map(|i| match &i.shape { Shape::Glass(g) => Some(&g.effect.steps), _ => None }).flatten().filter_map(|s| match s {
+            EffectStep::Draw { fragment, bindings, .. } if matches!(*fragment, "keep_frag" | "mix_frag") => match &bindings[2] {
+                EffectBinding::Uniform(v) => { assert!((v[0] - v[0].round()).abs() <= 1e-4 && (v[1] - v[1].round()).abs() <= 1e-4); Some(*fragment) }
+                _ => None,
+            },
+            _ => None,
+        }).collect();
+        assert!(steps.contains(&"keep_frag") && steps.contains(&"mix_frag"));
     }
 }

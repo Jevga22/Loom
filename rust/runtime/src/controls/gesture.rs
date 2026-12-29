@@ -222,9 +222,15 @@ impl DragSamples {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SwipeSamples {
     samples: Vec<(f64, f64)>,
+}
+
+impl FromIterator<(f64, f64)> for SwipeSamples {
+    fn from_iter<T: IntoIterator<Item = (f64, f64)>>(iter: T) -> Self {
+        Self { samples: iter.into_iter().collect() }
+    }
 }
 
 impl SwipeSamples {

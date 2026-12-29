@@ -310,10 +310,10 @@ final class HostTests: ScreenTestCase {
         var edits: [[String]] = []
         screen.hear { _, args in edits.append(args.map(\.text)) }
         let session = try focus(screen)
-        XCTAssertTrue(screen.imeSetComposingText("に", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.compose("に", cursor: 1), session: session))
         XCTAssertTrue(edits.isEmpty)
-        XCTAssertTrue(screen.imeCommitText("日", cursor: 1, session: session))
-        XCTAssertTrue(screen.imeCommitText("本", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.commit("日", cursor: 1), session: session))
+        XCTAssertTrue(screen.ime(.commit("本", cursor: 1), session: session))
         XCTAssertEqual(edits, [["日", "日"], ["日本", "日本"]])
         screen.change(0) { XCTAssertEqual($0.userActions, 2) }
     }
@@ -348,7 +348,7 @@ final class HostTests: ScreenTestCase {
         screen.key("backspace", modifiers: 0)
         screen.edit(0, session: UInt32(session), range: nil, text: "!", selected: nil)
         XCTAssertTrue(screen.imePerformAction(4, session: session))
-        XCTAssertTrue(screen.imeCommitText("b", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.commit("b", cursor: 1), session: session))
         screen.key("enter", modifiers: 0)
         XCTAssertEqual(sent, ["hi", "a", "bob!", "b"])
     }
@@ -399,12 +399,12 @@ final class HostTests: ScreenTestCase {
         var edits: [String] = []
         screen.hear { _, args in edits.append(args.first?.text ?? "") }
         let session = try focus(screen)
-        XCTAssertTrue(screen.imeBatch(begin: true, session: session))
-        XCTAssertTrue(screen.imeCommitText("日", cursor: 1, session: session))
-        XCTAssertTrue(screen.imeCommitText("本", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.batch(begin: true), session: session))
+        XCTAssertTrue(screen.ime(.commit("日", cursor: 1), session: session))
+        XCTAssertTrue(screen.ime(.commit("本", cursor: 1), session: session))
         XCTAssertTrue(edits.isEmpty)
-        XCTAssertTrue(screen.imeBatch(begin: false, session: session))
-        XCTAssertTrue(screen.imeCommitText("!", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.batch(begin: false), session: session))
+        XCTAssertTrue(screen.ime(.commit("!", cursor: 1), session: session))
         XCTAssertEqual(edits, ["日本", "x!"])
     }
 
@@ -514,9 +514,9 @@ final class HostTests: ScreenTestCase {
         var edits: [[String]] = []
         screen.hear { _, args in edits.append(args.map(\.text)) }
         let session = try focus(screen)
-        XCTAssertTrue(screen.imeCommitText("7", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.commit("7", cursor: 1), session: session))
         screen.frame(size, scale: 1, time: 1)
-        for _ in 0..<2 { XCTAssertTrue(screen.imeDeleteSurrounding(before: 1, after: 0, codePoints: false, session: session)) }
+        for _ in 0..<2 { XCTAssertTrue(screen.ime(.delete(before: 1, after: 0, codePoints: false), session: session)) }
         XCTAssertEqual(edits, [["7", "7", "type"], ["", "", "delete"]])
     }
 
@@ -528,12 +528,12 @@ final class HostTests: ScreenTestCase {
         var edits: [String] = []
         screen.hear { _, args in edits.append(args.map(\.text).joined()) }
         let session = try focus(screen)
-        XCTAssertTrue(screen.imeCommitText("a", cursor: 1, session: session))
-        XCTAssertTrue(screen.imeCommitText("7", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.commit("a", cursor: 1), session: session))
+        XCTAssertTrue(screen.ime(.commit("7", cursor: 1), session: session))
         XCTAssertEqual(edits, ["7"])
-        XCTAssertTrue(screen.imeBatch(begin: true, session: session))
-        XCTAssertTrue(screen.imeCommitText("8b", cursor: 1, session: session))
-        XCTAssertTrue(screen.imeBatch(begin: false, session: session))
+        XCTAssertTrue(screen.ime(.batch(begin: true), session: session))
+        XCTAssertTrue(screen.ime(.commit("8b", cursor: 1), session: session))
+        XCTAssertTrue(screen.ime(.batch(begin: false), session: session))
         XCTAssertEqual(edits, ["7", "78"])
     }
 
@@ -545,11 +545,11 @@ final class HostTests: ScreenTestCase {
         var submissions: [String] = []
         screen.hear { _, args in submissions.append(args.map(\.text).joined()) }
         let session = try focus(screen)
-        XCTAssertTrue(screen.imeCommitText("12", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.commit("12", cursor: 1), session: session))
         screen.frame(size, scale: 1, time: 1)
         XCTAssertTrue(screen.imePerformAction(4, session: session))
         XCTAssertEqual(submissions, [])
-        XCTAssertTrue(screen.imeSetComposingText("34", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.compose("34", cursor: 1), session: session))
         XCTAssertTrue(screen.imePerformAction(4, session: session))
         XCTAssertEqual(submissions, ["1234"])
         screen.frame(size, scale: 1, time: 2)
@@ -569,7 +569,7 @@ final class HostTests: ScreenTestCase {
         var events: [[String]] = []
         screen.emitted = { events.append([$0] + $1.map(\.text)); return true }
         let session = try focus(screen)
-        XCTAssertTrue(screen.imeCommitText("9", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.commit("9", cursor: 1), session: session))
         screen.frame(size, scale: 1, time: 1)
         screen.type("1234")
         screen.frame(size, scale: 1, time: 2)
@@ -592,13 +592,13 @@ final class HostTests: ScreenTestCase {
         var events: [String] = []
         screen.hear { name, _ in events.append(name) }
         let session = try focus(screen)
-        XCTAssertTrue(screen.imeSetSelection(start: 0, end: 1, session: session))
+        XCTAssertTrue(screen.ime(.select(start: 0, end: 1), session: session))
         for text in ["", "abc", "123", "12345", "12⑩3"] { screen.type(text) }
         XCTAssertTrue(events.isEmpty)
         screen.onFieldSync = { field, _ in
             XCTAssertEqual(field?.edit.text, "78")
         }
-        XCTAssertTrue(screen.imeCommitText("7", cursor: 1, session: session))
+        XCTAssertTrue(screen.ime(.commit("7", cursor: 1), session: session))
         XCTAssertEqual(events, ["changed"])
     }
 

@@ -2758,8 +2758,34 @@ extern "C" fn loom_morph_apply(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn loom_raster_gains() -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, raster::gains)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_raster_vignette(
+    id: u64,
+    strength: f32,
+    width: usize,
+    height: usize,
+    pixels: *mut u8,
+    length: usize,
+) -> usize {
+    guard(0, || {
+        lend_written(pixels, length, |p| {
+            p.and_then(|p| raster::vignette(id, strength, width, height, p)).unwrap_or(0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn loom_raster_renderer() -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, raster::renderer)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_raster_mesh_data(id: u64) -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, || scene_primitives::raster_mesh_data(id))
 }
 
 #[unsafe(no_mangle)]
@@ -3368,6 +3394,47 @@ extern "C" fn loom_physics_outline(spec: Collider, width: f64, height: f64, scal
     guard(Outline::default(), || spec.outline([width, height], scale, circle, corner).unwrap_or_default())
 }
 
+use crate::physics_2d::budget::{self as budget_2d, Budget, BudgetInput, RunStats, Usage};
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_page_physics_budget(page: u64, enabled: bool, limits: Budget, input: BudgetInput) -> bool {
+    guard(false, || crate::page::physics_budget(page, enabled.then_some(limits), input).is_some())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_page_physics_run(page: u64, game: bool) -> RunStats {
+    guard(RunStats::default(), || {
+        crate::page::with_page_snapshot(page, |s| s.display.drawing()?.physics_run(game)).flatten().unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_page_physics_usage(page: u64) -> Usage {
+    guard(Usage::default(), || {
+        crate::page::with_page_snapshot(page, |s| s.display.drawing()?.physics_usage()).flatten().unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_physics_2d_run_open() -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, budget_2d::open)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_physics_2d_run_reset(id: u64) {
+    guard((), || { budget_2d::update(id, |r| r.reset()); })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_physics_2d_run_begin(id: u64, input: BudgetInput, game: bool) -> RunStats {
+    guard(budget_2d::stopped(), || budget_2d::update(id, |r| { r.admit(input, game); }))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_physics_2d_run_charge(id: u64, limits: Budget, game: bool, actions: u64, seconds: f64, steps: usize, ms: f64) -> RunStats {
+    guard(budget_2d::stopped(), || budget_2d::update(id, |r| { r.account(&limits, game, actions, seconds, steps, ms); }))
+}
+
 use crate::physics_2d::letters::{self as letters_2d, Placement as LetterPlacement, State as LetterState};
 
 impl Number for [f64; 4] {}
@@ -3584,6 +3651,35 @@ pub fn physics_kernels() -> loom_physics_ffi::Kernels {
         return unsafe { loom_physics_ffi::Kernels::fused() };
     }
     loom_physics_ffi::Kernels::default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn loom_physics_limits(trust: u8) -> protocol::SettingsLimits {
+    protocol::SettingsLimits::preset(trust)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn loom_physics_same_limits(a: protocol::SettingsLimits, b: protocol::SettingsLimits) -> bool {
+    a == b
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn loom_physics_defaults() -> protocol::Settings {
+    protocol::Settings::default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn loom_physics_validated(settings: protocol::Settings) -> protocol::Settings {
+    settings.validated()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn loom_physics_snapshot(data: *const u8, length: usize) -> protocol::Snapshot {
+    guard(protocol::Snapshot::default(), || {
+        lend(data, length, |bytes| {
+            bytes.and_then(|b| protocol::describe_snapshot(b).ok()).unwrap_or_default()
+        })
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -4556,6 +4652,117 @@ extern "C" fn loom_particle_letters(codes: particle_cloud::Packed, count: usize)
 #[unsafe(no_mangle)]
 extern "C" fn loom_particle_budget(trust: u8) -> usize {
     guard(0, || particle_cloud::budget(trust))
+}
+
+use crate::terrain_particles::{character, vehicle};
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_vehicle_open(data: *const u8, count: usize, body: i32, extent: f32) -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, || {
+        lend_short(data, count, |bytes| {
+            bytes.map_or(REFUSED_ANSWER, |b| vehicle::create(b, body, extent))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_vehicle_wheel(
+    id: u64,
+    index: usize,
+    mount: LoomRigVector,
+    base: LoomRigQuaternion,
+    radius: f32,
+    drive: bool,
+    steer: bool,
+) {
+    guard((), || {
+        vehicle::update(id, |car| car.wheel(index, mount.into(), base.into(), radius, drive, steer));
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_vehicle_remove_wheel(id: u64, index: usize) {
+    guard((), || {
+        vehicle::update(id, |car| car.remove_wheel(index));
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_vehicle_drive(id: u64, throttle: f32, steer: f32, brake: f32) {
+    guard((), || {
+        vehicle::update(id, |car| car.drive([throttle, steer, brake]));
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_vehicle_step(world: u64, id: u64, dt: f32) {
+    guard((), || vehicle::step(world, id, dt))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_vehicle_placement(
+    id: u64,
+    index: usize,
+    p: LoomRigVector,
+    q: LoomRigQuaternion,
+) -> LoomRigPose {
+    guard(LoomRigPose::default(), || vehicle::placement(id, index, p, q))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_vehicle_stats(id: u64, velocity: LoomRigVector, rotation: LoomRigQuaternion) -> vehicle::Stats {
+    guard(vehicle::Stats::default(), || vehicle::stats(id, velocity, rotation))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_character_open(
+    bytes: *const u8,
+    count: usize,
+    half: LoomRigVector,
+    offset: LoomRigVector,
+    mask: u32,
+    extent: f32,
+) -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, || {
+        lend(bytes, count, |input| {
+            input.map_or(REFUSED_ANSWER, |s| {
+                character::create(s, half, offset, mask, extent)
+            })
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_character_walk(id: u64, x: f32, z: f32) {
+    guard((), || {
+        character::update(id, |v| v.walk(x, z));
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_character_jump(id: u64, speed: f32, standard: bool) {
+    guard((), || {
+        character::update(id, |v| v.jump((!standard).then_some(speed)));
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_character_placed(id: u64) {
+    guard((), || {
+        character::update(id, |v| v.placed());
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_character_grounded(id: u64) -> bool {
+    guard(false, || {
+        character::update(id, |v| v.grounded()).unwrap_or(false)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_character_step(world: u64, body: i32, id: u64, dt: f32) {
+    guard((), || character::step(world, body, id, dt))
 }
 
 use crate::terrain_particles::grass::{self, DustState, Field as GrassField};
@@ -8009,6 +8216,28 @@ extern "C" fn loom_picture_vector(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn loom_picture_png(
+    rows: crate::picture::Rows,
+    rgba: bool,
+    pixels: *const u8,
+    length: usize,
+) -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, || {
+        lend(pixels, length, |data| {
+            crate::bytes(|| {
+                loom_wire_bytes::encode_png_rows(
+                    u32::try_from(rows.width).ok()?,
+                    u32::try_from(rows.height).ok()?,
+                    rows.stride,
+                    data?,
+                    rgba,
+                )
+            })
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn loom_picture_bgra(
     width: usize,
     height: usize,
@@ -8384,6 +8613,125 @@ mod picture_tests {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn loom_picture_host_frame(
+    frame: crate::picture_layer::Rect,
+    ax: f64,
+    ay: f64,
+    transform: crate::picture_layer::Transform,
+    dx: f64,
+    dy: f64,
+    played: crate::picture_layer::Rect,
+) -> crate::picture_layer::Rect {
+    loom_render::picture_layer::host::motion(frame.into(), [ax, ay], transform.into(), [dx, dy], played.into()).1.into()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_host_view(
+    own: crate::picture_layer::Rect,
+    frame: crate::picture_layer::Rect,
+    ax: f64,
+    ay: f64,
+    transform: crate::picture_layer::Transform,
+    transforms: bool,
+    played: crate::picture_layer::Rect,
+    pressed: crate::picture_layer::Rect,
+    slot: crate::picture_layer::Transform,
+    follows: bool,
+) -> crate::picture_layer::Rect {
+    loom_render::picture_layer::host::HostPose {
+        own: own.into(),
+        frame: frame.into(),
+        anchor: [ax, ay],
+        transform: transform.into(),
+        transforms,
+        played: played.into(),
+        pressed: pressed.into(),
+        slot: follows.then(|| slot.into()),
+    }.offset_and_scale().into()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_host_fit(kind: u32, w: f64, h: f64, width: f64, height: f64) -> crate::picture_layer::Rect {
+    loom_render::picture_layer::host::fitted(kind, [w, h], [width, height]).into()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_host_align(frame: crate::picture_layer::Rect, scale: f64) -> crate::picture_layer::Rect {
+    loom_render::picture_layer::host::whole(frame.into(), scale).into()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_host_scale(requested: f64, width: f64, height: f64) -> f64 {
+    loom_render::picture_layer::host::scale(requested, width, height).unwrap_or(0.)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_host_area(
+    host: u64,
+    read: crate::picture_layer::host::Read,
+    snapshot: bool,
+    visible: crate::picture_layer::Rect,
+    scale: f64,
+) -> crate::picture_layer::host::Area {
+    guard(Default::default(), || {
+        crate::picture_layer::host::area(host, read, snapshot, visible, scale)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_host_draw(
+    host: u64,
+    read: crate::picture_layer::host::Read,
+    draw: crate::picture_layer::host::Draw,
+    canvas: u64,
+    transform: crate::picture_layer::Transform,
+    opacity: f32,
+    capture: bool,
+    snapshot: bool,
+) -> bool {
+    guard(false, || {
+        crate::picture_layer::host::draw(host, read, draw, canvas, transform, opacity, capture, snapshot)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_tiles_open() -> LoomBridgeAnswer {
+    guard(REFUSED_ANSWER, crate::picture_layer::tiles::open)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_tiles_stale(id: u64) -> bool {
+    guard(false, || crate::picture_layer::tiles::with(id, |t| t.stale()))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_tiles_invalidate(id: u64, whole: bool, rect: crate::picture_layer::Rect) {
+    guard((), || crate::picture_layer::tiles::with(id, |t| t.invalidate((!whole).then(|| rect.into()))))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_tiles_prepare(id: u64, width: f64, height: f64, scale: f64, planned: bool, view: crate::picture_layer::Rect) {
+    guard((), || crate::picture_layer::tiles::with(id, |t| t.prepare([width, height], scale, planned.then(|| view.into()))))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_tiles_next(id: u64) -> crate::picture_layer::tiles::Tile {
+    guard(Default::default(), || crate::picture_layer::tiles::next(id))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_tiles_painted(id: u64, canvas: u64) {
+    guard((), || crate::picture_layer::tiles::painted(id, canvas))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_tiles_read(id: u64, key: u64, out: *mut u8, length: usize) -> u32 {
+    fill(no_input(), 0, out, length, |_, out| {
+        crate::picture_layer::tiles::with(id, |t| t.read(key, out))
+    })
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn loom_picture_layer_open(frame: crate::picture_layer::Rect) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || crate::picture_layer::open(frame))
 }
@@ -8404,16 +8752,15 @@ extern "C" fn loom_picture_layer_image(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn loom_picture_layer_fill(
+extern "C" fn loom_picture_layer_border(
     id: u64,
     transform: crate::picture_layer::Transform,
     outer: crate::picture_layer::Corners,
-    hole: bool,
-    inner: crate::picture_layer::Corners,
+    width: f64,
     color: crate::picture_layer::Pixel,
 ) -> bool {
     guard(false, || {
-        crate::picture_layer::fill(id, transform, outer, hole, inner, color)
+        crate::picture_layer::border(id, transform, outer, width, color)
     })
 }
 
@@ -8537,42 +8884,33 @@ extern "C" fn loom_picture_layer_combine(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn loom_picture_layer_ink_state(
-    id: u64,
-    operation: u32,
-    rect: crate::picture_layer::Rect,
-    color: crate::picture_layer::Pixel,
-) -> bool {
-    guard(false, || {
-        crate::picture_layer::ink_state(id, operation, rect, color)
-    })
+extern "C" fn loom_picture_layer_ink_state(id: u64, operation: u32, value: f64, color: crate::picture_layer::Pixel) -> bool {
+    guard(false, || crate::picture_layer::context::state(id, operation, value, color))
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn loom_picture_layer_ink_bounds(id: u64) -> crate::picture_layer::Rect {
-    guard(crate::picture_layer::Rect::default(), || {
-        crate::picture_layer::ink_bounds(id)
-    })
+extern "C" fn loom_picture_layer_ink_transform(id: u64, transform: crate::picture_layer::Transform) -> bool {
+    guard(false, || crate::picture_layer::context::transform(id, transform))
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn loom_picture_layer_ink_path(
+extern "C" fn loom_picture_layer_ink_bounds(id: u64) -> crate::picture_layer::context::Bounds {
+    guard(Default::default(), || crate::picture_layer::context::bounds(id))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_picture_layer_ink_shape(
     id: u64,
     operation: u32,
-    transform: crate::picture_layer::Transform,
-    style: crate::picture_layer::PathStyle,
+    kind: u32,
+    frame: crate::picture_layer::Rect,
+    width: f64,
     numbers: *const f64,
     count: usize,
-    dash: *const f64,
-    length: usize,
 ) -> bool {
     guard(false, || {
         lend(readable_empty(numbers, count), count, |path| {
-            lend(readable_empty(dash, length), length, |dash| {
-                path.zip(dash).is_some_and(|(path, dash)| {
-                    crate::picture_layer::ink_path(id, operation, transform, style, path, dash)
-                })
-            })
+            path.is_some_and(|path| crate::picture_layer::context::shape(id, operation, kind, frame, width, path))
         })
     })
 }
@@ -8611,10 +8949,7 @@ extern "C" fn loom_picture_layer_ink_image(
     pixels: *const u8,
     length: usize,
     operation: u32,
-    bounds: crate::picture_layer::Rect,
     frame: crate::picture_layer::Rect,
-    inverse: crate::picture_layer::Transform,
-    unit: f64,
 ) -> bool {
     guard(false, || {
         lend(pixels, length, |bytes| {
@@ -8623,9 +8958,7 @@ extern "C" fn loom_picture_layer_ink_image(
                     loom_pixels::Image::new(data, rows.width, rows.height, rows.stride)
                 })
                 .is_some_and(|image| {
-                    crate::picture_layer::ink_image(
-                        id, image, operation, bounds, frame, inverse, unit,
-                    )
+                    crate::picture_layer::context::image(id, image, operation, frame)
                 })
         })
     })
@@ -9268,6 +9601,8 @@ control_calls! {
     fn loom_style_anchor(name:*const u8,len:usize,rtl:bool) -> u8 = 5, code_text(name,len,5,|s|crate::page::style::anchor(s,rtl));
 }
 
+#[cfg(test)]
+mod callers;
 mod frame_clock;
 mod inline_media;
 use loom_render::text::letters;
@@ -9367,6 +9702,168 @@ control_calls! {
         editing::FIELD_KEYS.get(index).map_or(c"", |entry| entry.0).as_ptr();
     fn loom_field_key_value(index:usize) -> *const c_char = c"".as_ptr(),
         editing::FIELD_KEYS.get(index).map_or(c"", |entry| entry.1).as_ptr();
+}
+
+mod field_edit {
+    use super::{code_text, find, guard, lend, LoomBridgeAnswer, FAILED_ANSWER};
+    use crate::page::interaction::field_rules;
+    use loom_runtime::controls::field::{EditKind, EditResult, FieldEditor, FieldInput};
+    use std::sync::Mutex;
+
+    type Editor = Mutex<FieldEditor>;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Input {
+        action: u32,
+        multiline: bool,
+        checked: bool,
+        session: u64,
+        limit: usize,
+        start: i64,
+        end: i64,
+        position: i64,
+        count: i64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Output {
+        text: LoomBridgeAnswer,
+        anchor: usize,
+        caret: usize,
+        start: usize,
+        end: usize,
+        undo: usize,
+        commits: u64,
+        batch: usize,
+        session: u64,
+        typing: bool,
+        deleting: bool,
+        redo: bool,
+        revertible: bool,
+        accepted: bool,
+        changed: bool,
+        selected: bool,
+        marked: bool,
+        committed: bool,
+        rejected: bool,
+    }
+
+    const FAILED: Output = Output {
+        text: FAILED_ANSWER, anchor: 0, caret: 0, start: 0, end: 0, undo: 0, commits: 0, batch: 0, session: 0,
+        typing: false, deleting: false, redo: false, revertible: false, accepted: false,
+        changed: false, selected: false, marked: false, committed: false, rejected: true,
+    };
+
+    fn open(id: u64, text: &str, session: u64, context: u64) -> LoomBridgeAnswer {
+        crate::keep(|_| 0, || {
+            let editor = if id == 0 {
+                FieldEditor::new(text, false, 0, session)
+            } else {
+                find::<Editor>(id)?.lock().ok()?.clone()
+            };
+            let editor = if context == u64::MAX {
+                editor
+            } else {
+                let mut base = if context == 0 {
+                    FieldEditor::new("", false, 0, session)
+                } else {
+                    find::<Editor>(context)?.lock().ok()?.clone()
+                };
+                base.edit = editor.edit;
+                base
+            };
+            Some(Mutex::new(editor))
+        })
+    }
+
+    fn command(id: u64, input: Input, text: &str, allowed: &str, pairs: &[usize]) -> Option<Output> {
+        let object = find::<Editor>(id)?;
+        let editor = &mut *object.lock().ok()?;
+        let rules = field_rules(None);
+        editor.edit.limit = input.limit;
+        editor.edit.multiline = input.multiline;
+        if editor.edit.allow != allowed {
+            allowed.clone_into(&mut editor.edit.allow);
+        }
+        let previous = editor.edit.shared_text();
+        let Input { start, end, position, count, session, action, .. } = input;
+        let index = |x: i64| x.max(0) as usize;
+        let range = || index(start)..index(end);
+        let target = || (end >= 0).then(range);
+        let mut accepted = true;
+        let mut result = EditResult::default();
+        match action {
+            1 => editor.edit.select(index(start), index(end)),
+            2 => editor.edit.reset(text),
+            3..=5 => {
+                let kind = [EditKind::Typing, EditKind::Deleting, EditKind::Other][(action - 3) as usize];
+                accepted = editor.edit.replace_range(&rules, target(), text, kind).ok()?;
+            }
+            6 => accepted = editor.edit.drop_text(&rules, text, index(position), target()).ok()?,
+            7 => editor.edit.mark_range(target(), text, (count >= 0).then(|| index(position)..index(count))),
+            8 => editor.edit.compose(&rules, range()).ok()?,
+            9 => editor.edit.unmark(&rules).ok()?,
+            10 => editor.edit.cancel(),
+            11 => editor.edit.delete(&pairs.chunks_exact(2).map(|p| p[0]..p[1]).collect::<Vec<_>>()),
+            12 => editor.edit.undo(),
+            13 => editor.edit.redo(),
+            14 => editor.begin_session(&rules, session).ok()?,
+            _ => {
+                let event = match action {
+                    15 => FieldInput::BeginBatch,
+                    16 => FieldInput::EndBatch,
+                    17 => FieldInput::Reset(text),
+                    18 => FieldInput::Select { start, end },
+                    19 => FieldInput::Compose { text, cursor: position },
+                    20 => FieldInput::Commit { text, cursor: position },
+                    21 => FieldInput::ComposeRegion { start, end },
+                    22 => FieldInput::Replace { start, end, text, cursor: position },
+                    23 | 24 => FieldInput::DeleteSurrounding { before: start, after: end, keeping_composition: action == 23 },
+                    25 => FieldInput::DeleteCodePoints { before: start, after: end },
+                    26 => FieldInput::FinishComposition,
+                    27 => FieldInput::EndSession,
+                    28 => FieldInput::Undo,
+                    29 => FieldInput::Redo,
+                    _ => return None,
+                };
+                result = editor.event(&rules, input.checked.then_some(session), event).ok()?;
+            }
+        }
+        let edit = &editor.edit;
+        let text = if previous.as_ref() == edit.text() {
+            LoomBridgeAnswer::empty(crate::DONE)
+        } else {
+            crate::bytes(|| Some(edit.text().as_bytes().to_vec()))
+        };
+        let mark = edit.marked().unwrap_or(usize::MAX..usize::MAX);
+        Some(Output {
+            text, anchor: edit.anchor(), caret: edit.caret(), start: mark.start, end: mark.end,
+            undo: edit.undo_depth(), commits: editor.commit_count, batch: editor.batch_depth(), session: editor.session,
+            typing: edit.is_typing(), deleting: edit.is_deleting(), redo: edit.can_redo(), revertible: edit.revertible(),
+            accepted, changed: result.text_changed, selected: result.selection_changed, marked: result.marked_changed,
+            committed: result.committed, rejected: result.rejected,
+        })
+    }
+
+    fn equal(a: u64, b: u64, full: bool) -> Option<bool> {
+        let copy = find::<Editor>(a)?.lock().ok()?.clone();
+        let object = find::<Editor>(b)?;
+        let other = object.lock().ok()?;
+        Some(if full { copy == *other } else { copy.edit == other.edit })
+    }
+
+    control_calls! {
+        fn loom_field_edit_open(id: u64, text: *const u8, len: usize, session: u64, context: u64) -> LoomBridgeAnswer = FAILED_ANSWER,
+            code_text(text, len, FAILED_ANSWER, |s| open(id, s, session, context));
+        fn loom_field_edit_equal(a: u64, b: u64, full: bool) -> bool = false, a == b || equal(a, b, full).unwrap_or(false);
+        fn loom_field_edit_committed(id: u64) -> LoomBridgeAnswer = FAILED_ANSWER,
+            crate::bytes(|| Some(find::<Editor>(id)?.lock().ok()?.edit.committed_text().as_bytes().to_vec()));
+        fn loom_field_edit(id: u64, request: Input, text: *const u8, len: usize, allow: *const u8, size: usize, pairs: *const usize, count: usize) -> Output = FAILED,
+            code_text(text, len, FAILED, |s| code_text(allow, size, FAILED, |a| lend(pairs, count, |p|
+                p.and_then(|p| command(id, request, s, a, p)).unwrap_or(FAILED))));
+    }
 }
 
 mod caret_line {
@@ -9764,6 +10261,9 @@ extern "C" fn loom_glide_read(id: u64, times: *mut f64, offsets: *mut f64, count
         })
     })
 }
+
+#[cfg(test)]
+mod scroller;
 
 mod glass_touch {
     use super::guard;

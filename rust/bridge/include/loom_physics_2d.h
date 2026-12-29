@@ -6,6 +6,44 @@
 typedef struct { float x, y; } LoomPhysicsPoint;
 
 typedef struct {
+    size_t bodies, joints, particles, containers;
+    double seconds, fps, milliseconds;
+    size_t slowFrames, steps;
+    double hz;
+    size_t moving, fixed;
+    double gameFPS, gameHz;
+    size_t gameSteps;
+    double cpu;
+    size_t overSeconds;
+    double idle;
+    size_t sprites, pixels, frames;
+    bool games;
+} LoomPhysicsBudget;
+typedef struct { uint64_t actions; bool focused, visible; } LoomPhysicsBudgetInput;
+
+enum { LoomPhysicsLive, LoomPhysicsFocus, LoomPhysicsIdle, LoomPhysicsCPU, LoomPhysicsLimit };
+typedef struct {
+    size_t runs, refused;
+    double seconds, cpu;
+    size_t frames, steps;
+    uint8_t pause;
+} LoomPhysicsRunStats;
+typedef struct {
+    size_t bodies, moving, joints, particles;
+    int64_t hz, maxSteps;
+    int32_t substeps;
+} LoomPhysicsUsage;
+
+bool loom_page_physics_budget(uint64_t page, bool enabled, LoomPhysicsBudget limits, LoomPhysicsBudgetInput input);
+LoomPhysicsRunStats loom_page_physics_run(uint64_t page, bool game);
+LoomPhysicsUsage loom_page_physics_usage(uint64_t page);
+LoomBridgeAnswer loom_physics_2d_run_open(void);
+void loom_physics_2d_run_reset(uint64_t id);
+LoomPhysicsRunStats loom_physics_2d_run_begin(uint64_t id, LoomPhysicsBudgetInput input, bool game);
+LoomPhysicsRunStats loom_physics_2d_run_charge(uint64_t id, LoomPhysicsBudget limits, bool game, uint64_t actions,
+                                               double seconds, size_t steps, double milliseconds);
+
+typedef struct {
     double width, height, corner;
     float rotation, scale, x, y;
     uint32_t category, mask;

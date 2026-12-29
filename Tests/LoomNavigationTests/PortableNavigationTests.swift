@@ -44,25 +44,26 @@ final class PortableNavigationTests: XCTestCase {
         XCTAssertEqual(swipe.opacity, 0.7, accuracy: 0.00001)
     }
 
-    func testModalSampleCoverageAndAnchoredContent() {
+    func testModalSampleCoverageAndAnchoredContent() throws {
         let control = CGRect(x: 10, y: 20, width: 40, height: 40)
         let modal = CGRect(x: 0, y: 0, width: 300, height: 400)
         let spring = ModalMotion.Spring(omega: 20, damping: 1)
         let motion = ModalMotion(control: control, modal: modal, opening: true, springs: (spring, spring, spring))
-        let frames = motion.morphFrames(at: [0, 1], contentSize: modal.size, contentAnchor: CGPoint(x: 0.25, y: 0.5),
-                                        hasControl: true, controlCornerRadius: 8, cornerRadius: 18,
-                                        backgroundAlpha: 0.5, borderWidth: 1) { fraction, rect in
-            XCTAssertEqual(rect, fraction == 0 ? control : modal)
-            return CGFloat(fraction)
+        let style = ModalMorphStyle(cornerRadius: 18, controlCornerRadius: 8, controlCorners: 15, borderWidth: 1, backgroundAlpha: 0.5, hasControl: true)
+        let landing = ModalMorphLanding(frame: control, viewport: modal)
+        let frames = motion.morph(from: control, count: 2, style: style, contentSize: modal.size, contentAnchor: CGPoint(x: 0.25, y: 0.5), landing: landing) {
+            $0.x == control.midX ? CGPoint(x: 450, y: 40) : CGPoint(x: control.midX, y: control.midY)
         }
         XCTAssertEqual(frames.count, 2)
-        guard case let .record(first) = frames.first, case let .record(last) = frames.last else { return XCTFail() }
-        XCTAssertEqual(first.dimension("paper"), 1)
-        XCTAssertEqual(first.dimension("radius"), 8)
-        XCTAssertEqual(last.dimension("radius"), 18)
-        XCTAssertEqual(last.dimension("shadow"), 0.13, accuracy: 0.00001)
-        XCTAssertEqual(last.dimension("x"), 75)
-        XCTAssertEqual(last.dimension("y"), 200)
+        let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
+        XCTAssertEqual(first.rect, control)
+        XCTAssertEqual(last.rect, modal)
+        XCTAssertEqual(first.backgroundOpacity, 1)
+        XCTAssertEqual(first.radius, 8)
+        XCTAssertEqual(last.radius, 18)
+        XCTAssertEqual(last.shadowOpacity, 0.13, accuracy: 0.00001)
+        XCTAssertEqual(last.contentPosition.x, 75)
+        XCTAssertEqual(last.contentPosition.y, 200)
     }
 
     func testLensFieldAndSpringPlayback() {

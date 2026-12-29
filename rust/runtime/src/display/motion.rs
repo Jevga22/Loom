@@ -3756,3 +3756,24 @@ fn slide_scratch_origin_cache_matches_content_origin_without_offsets() {
     scratch.begin_origins(page.layout.tree.nodes.len());
     assert_eq!(scratch.content_origin(&page, dot), page.content_origin(dot, false));
 }
+
+#[test]
+fn a_turn_settles_from_the_angle_on_screen() {
+    let mut page = PageLayout::default();
+    let element = page.layout.tree.create_default(Kind::Rect);
+    let mut shown = page.model(element, Kind::Rect, &Default::default(), &Effects::default(), Frame::default());
+    let mut settling = super::keyframes::settling_from_tracks(&["rotation"], 1.0, f64::INFINITY).unwrap();
+    for (from, to, share, expected) in [
+        (350.0, 0.0, 0.0, -10.0),
+        (350.0, 0.0, 0.5, -5.0),
+        (720.0, 30.0, 0.5, 15.0),
+        (90.0, 360.0, 0.5, 45.0),
+    ] {
+        settling.angle = from;
+        shown.turn.angle = to;
+        assert!(settle(&settling, &mut shown, share));
+        assert_eq!(shown.turn.angle, expected);
+    }
+    assert_eq!(blend(nearest_turn(90.0), nearest_turn(360.0), 1.0), 0.0);
+    assert!(!settle(&settling, &mut shown, 1.0));
+}

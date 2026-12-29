@@ -103,6 +103,6 @@ public final class LoomNavigationStage: LoomStageView {
     }
 
     private static func animation(_ duration: TimeInterval, _ curve: LoomStageCurve?, _ timing: LoomStageTiming?) -> LoomAnimationTiming {
-        LoomAnimationTiming(kind: timing?.kind ?? curve?.kind ?? LoomStageTiming.navigation(duration: duration), duration: duration, delay: 0)
+        LoomAnimationTiming(kind: timing?.kind ?? curve?.kind ?? NavigationLayout.timing(duration: duration).kind, duration: duration, delay: 0)
     }
 }

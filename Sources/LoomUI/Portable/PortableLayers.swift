@@ -1,4 +1,5 @@
 #if LOOM_PORTABLE
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimation
@@ -10,22 +11,13 @@ public enum LoomLayerGravity {
     case resizeAspect
     case resizeAspectFill
 
-    public func frame(of picture: CGSize, in bounds: CGSize) -> CGRect {
-        guard picture.width > 0, picture.height > 0 else { return CGRect(origin: .zero, size: bounds) }
-        let across = bounds.width / picture.width, down = bounds.height / picture.height
-        let size: CGSize
-        switch self {
-        case .resize: return CGRect(origin: .zero, size: bounds)
-        case .center: size = picture
-        case .resizeAspect, .resizeAspectFill:
-            let scale = self == .resizeAspect ? min(across, down) : max(across, down)
-            size = CGSize(width: picture.width * scale, height: picture.height * scale)
-        }
-        return CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+    func frame(of picture: CGSize, in bounds: CGSize) -> CGRect {
+        let kind: UInt32 = self == .resize ? 0 : self == .center ? 1 : self == .resizeAspect ? 2 : 3
+        return loom_picture_host_fit(kind, picture.width, picture.height, bounds.width, bounds.height).rect
     }
 }
 
-public enum LoomLayerFilter { case linear, nearest, trilinear }
+public enum LoomLayerFilter { case linear, nearest }
 
 public struct LoomLayerAutoresizingMask: OptionSet, Sendable {
     public let rawValue: Int
@@ -130,7 +122,6 @@ open class SimpleLayer: LoomHostLayer {
     public var minificationFilter = LoomLayerFilter.linear { didSet { if minificationFilter != oldValue { filterChanged() } } }
     public var isGeometryFlipped = false { didSet { if isGeometryFlipped != oldValue { changed() } } }
     public var autoresizingMask: LoomLayerAutoresizingMask = []
-    public var actions: [String: Any]?
     public var name: String?
     var runs: LoomLayerRuns?
     var flat: LoomFlatLayer?
@@ -173,9 +164,8 @@ open class SimpleLayer: LoomHostLayer {
     }
     #endif
 
-    public static func wholePixels(_ rect: CGRect, _ scale: CGFloat) -> CGRect {
-        func edge(_ place: CGFloat) -> CGFloat { (place * scale - 1.0 / 256).rounded() / scale }
-        return CGRect(x: edge(rect.minX), y: edge(rect.minY), width: edge(rect.maxX) - edge(rect.minX), height: edge(rect.maxY) - edge(rect.minY))
+    package static func wholePixels(_ rect: CGRect, _ scale: CGFloat) -> CGRect {
+        loom_picture_host_align(LoomPictureRect(rect), scale).rect
     }
 
     public func presentation() -> SimpleLayer? {
@@ -326,27 +316,16 @@ open class SimpleLayer: LoomHostLayer {
         if case let .point(played)? = pose.plain("position", over: .point(at)) { at = played }
         return CGRect(x: at.x - anchorPoint.x * size.width, y: at.y - anchorPoint.y * size.height, width: size.width, height: size.height)
     }
-    private var transformScale: CGSize { CGSize(width: hypot(placedTransform.a, placedTransform.b), height: hypot(placedTransform.c, placedTransform.d)) }
 
     public var shownScale: CGSize {
-        let own = transformScale, played = keyframes?.pose.scale ?? CGSize(width: 1, height: 1)
-        return CGSize(width: own.width * played.width, height: own.height * played.height)
-    }
-
-    func transformedFrame(around anchor: CGPoint) -> CGRect {
-        guard !placedTransform.isIdentity else { return runFrame }
-        let own = runFrame, scale = transformScale, pivot = CGPoint(x: own.minX + anchor.x * own.width, y: own.minY + anchor.y * own.height)
-        let middle = CGPoint(x: (0.5 - anchor.x) * own.width, y: (0.5 - anchor.y) * own.height)
-        let center = CGPoint(x: placedTransform.a * middle.x + placedTransform.c * middle.y + placedTransform.tx, y: placedTransform.b * middle.x + placedTransform.d * middle.y + placedTransform.ty)
-        let size = CGSize(width: own.width * scale.width, height: own.height * scale.height)
-        return CGRect(x: pivot.x + center.x - size.width / 2, y: pivot.y + center.y - size.height / 2, width: size.width, height: size.height)
+        let t = placedTransform, played = keyframes?.pose.scale ?? CGSize(width: 1, height: 1)
+        return CGSize(width: hypot(t.a, t.b) * played.width, height: hypot(t.c, t.d) * played.height)
     }
 
     public var shownFrame: CGRect {
-        let placed = transformedFrame(around: anchorPoint), resting = slid.map { placed.offsetBy(dx: $0.x, dy: $0.y) } ?? placed
-        guard let pose = keyframes?.pose else { return resting }
-        let size = CGSize(width: resting.width * pose.scale.width, height: resting.height * pose.scale.height)
-        return CGRect(x: resting.midX + pose.offset.x - size.width / 2, y: resting.midY + pose.offset.y - size.height / 2, width: size.width, height: size.height)
+        let slide = slid ?? .zero
+        return loom_picture_host_frame(LoomPictureRect(runFrame), anchorPoint.x, anchorPoint.y, LoomPictureTransform(placedTransform),
+                                       slide.x, slide.y, LoomPictureRect(keyframes)).rect
     }
 
     public func apply(_ curve: LoomCurve, keyPath: String, from: Any? = nil, to: Any, key: String? = nil, removeOnCompletion: Bool = true, additive: Bool = false, completion: ((Bool) -> Void)? = nil) {

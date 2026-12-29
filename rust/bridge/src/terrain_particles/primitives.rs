@@ -12,6 +12,23 @@ pub(crate) fn mesh(primitive: Primitive) -> LoomBridgeAnswer {
     })
 }
 
+pub(crate) fn raster_mesh_data(id: u64) -> LoomBridgeAnswer {
+    crate::bytes(|| {
+        let mesh = crate::find::<loom_raster_3d::Mesh>(id)?;
+        let mut data = loom_terrain_particles::Mesh {
+            vertices: mesh
+                .vertices()
+                .iter()
+                .map(|v| loom_terrain_particles::Vertex::new(v.position, v.normal, v.color))
+                .collect(),
+            indices: mesh.indices().to_vec(),
+            ..Default::default()
+        };
+        data.compute_bounds();
+        to_bytes(mesh_words(&data)?)
+    })
+}
+
 #[repr(C)]
 pub(crate) struct LoomVoxelSurface {
     pub(crate) data: LoomBridgeAnswer,

@@ -1,12 +1,16 @@
 const SCALE: u32 = 1 << 24;
 
 #[derive(Default, Debug)]
-pub(crate) struct Vignette {
+pub struct Vignette {
     key: (usize, usize, f32),
     gains: Vec<u32>,
 }
 
 impl Vignette {
+    pub fn used_bytes(&self) -> usize {
+        self.gains.len() * size_of::<u32>()
+    }
+
     pub fn bytes(&self) -> usize {
         self.gains.capacity() * size_of::<u32>()
     }
@@ -58,20 +62,25 @@ impl Vignette {
             }
             self.key = (width, height, strength);
         }
-        for (local_y, line) in pixels.as_chunks_mut::<4>().0.chunks_exact_mut(width).enumerate() {
-            let y = top + local_y;
-            let offset = y.min(height - 1 - y) * columns;
-            let row = &self.gains[offset..offset + columns];
+        fn shade(pixel: &mut [u8; 4], gain: u32) {
+            for channel in &mut pixel[..3] {
+                let product = *channel as u32 * gain;
+                let bias = (SCALE >> 1) - 1 + ((product >> 24) & 1);
+                *channel = ((product + bias) >> 24) as u8;
+            }
+        }
+        let lines = pixels.as_chunks_mut::<4>().0.chunks_exact_mut(width);
+        for (index, line) in lines.enumerate() {
+            let y = top + index;
+            let start = y.min(height - 1 - y) * columns;
+            let row = &self.gains[start..start + columns];
+            let active = row.iter().rposition(|&gain| gain != SCALE).map_or(0, |i| i + 1);
             let (left, right) = line.split_at_mut(columns);
-            for (pixel, &gain) in left.iter_mut().zip(row).chain(right.iter_mut().rev().zip(row)) {
-                if gain == SCALE {
-                    continue;
-                }
-                for channel in &mut pixel[..3] {
-                    let product = *channel as u32 * gain;
-                    let bias = (SCALE >> 1) - 1 + ((product >> 24) & 1);
-                    *channel = ((product + bias) >> 24) as u8;
-                }
+            for (pixel, &gain) in left.iter_mut().zip(&row[..active]) {
+                shade(pixel, gain);
+            }
+            for (pixel, &gain) in right.iter_mut().rev().zip(&row[..active]) {
+                shade(pixel, gain);
             }
         }
         true
@@ -94,5 +103,27 @@ mod tests {
         assert_eq!(pixels[0], pixels[34 * 4]);
         assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 200));
         assert_eq!(gains.bytes(), 4 * 3 * 4);
+    }
+
+    #[test]
+    fn split_rows_match_scalar_rounding_on_both_edges() {
+        for (width, height) in [(1, 1), (18, 19), (19, 18), (37, 41)] {
+            let original = (0..width * height * 4).map(|i| (i * 97) as u8).collect::<Vec<_>>();
+            let mut output = original.clone();
+            let mut effect = Vignette::default();
+            for y in 0..height {
+                let line = &mut output[y * width * 4..(y + 1) * width * 4];
+                assert!(effect.apply_rows(0.7, width, height, y, y + 1, line));
+                for x in 0..width {
+                    let at = y.min(height - 1 - y) * width.div_ceil(2) + x.min(width - 1 - x);
+                    let factor = effect.gains[at] as f64 / SCALE as f64;
+                    for c in 0..4 {
+                        let input = original[(y * width + x) * 4 + c];
+                        let expected = if c == 3 { input } else { (input as f64 * factor).round_ties_even() as u8 };
+                        assert_eq!(line[x * 4 + c], expected);
+                    }
+                }
+            }
+        }
     }
 }

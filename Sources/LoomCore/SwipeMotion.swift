@@ -4,7 +4,7 @@ import LoomGeometry
 import Foundation
 
 public enum LoomSwipeStart {
-    public static func isSideways(dx: Double, dy: Double) -> Bool { dy == 0 && dx != 0 }
+    public static func isSideways(dx: Double, dy: Double) -> Bool { loom_swipe_sideways(dx, dy) }
 }
 
 public struct LoomSwipeParameters {
@@ -17,17 +17,13 @@ public struct LoomSwipeParameters {
         (self.sideInset, self.count, self.isDestructive, self.displayScale) = (sideInset, count, isDestructive, displayScale)
     }
 
-    public var openDistance: Double {
-        count == 0 ? 0 : sideInset + 2 * edgeInset + Double(count) * buttonWidth + Double(count - 1) * spacing
+    var config: LoomSwipeConfig {
+        .init(width: width, button_width: buttonWidth, spacing: spacing, edge: edgeInset, side: sideInset, count: count, destructive: isDestructive, scale: displayScale)
     }
 
-    public var confirmationDistance: Double {
-        let distance = isDestructive ? max(openDistance, width - 29) : min(width, max(openDistance + 20, width * 0.525))
-        let scale = max(1, displayScale)
-        return (distance * scale).rounded() / scale
-    }
-
-    public var armedDistance: Double { isDestructive ? confirmationDistance : max(confirmationDistance, width * 0.75) }
+    public var openDistance: Double { loom_swipe_distances(config).open }
+    public var confirmationDistance: Double { loom_swipe_distances(config).confirmation }
+    public var armedDistance: Double { loom_swipe_distances(config).armed }
 }
 
 public struct LoomSwipeMotion {
@@ -54,8 +50,7 @@ public struct LoomSwipeMotion {
             return .init(width: p.width, buttonWidth: p.button_width, spacing: p.spacing, edgeInset: p.edge, sideInset: p.side, count: p.count, isDestructive: p.destructive, displayScale: p.scale)
         }
         set {
-            let p = newValue
-            _ = loom_swipe_configure(writing(), .init(width: p.width, button_width: p.buttonWidth, spacing: p.spacing, edge: p.edgeInset, side: p.sideInset, count: p.count, destructive: p.isDestructive, scale: p.displayScale))
+            _ = loom_swipe_configure(writing(), newValue.config)
         }
     }
     public var state: State {
@@ -111,43 +106,20 @@ public struct LoomSwipeMetrics {
     public var iconMaxSide: CGFloat, cornerRadius: CGFloat, expandedIconInset: CGFloat
     public var spacing: CGFloat, edgeInset: CGFloat
 
-    public var titleGap: CGFloat { 6 * scale }
-    public var iconlessTitleExpandedHorizontalPadding: CGFloat { 8 * scale }
+    private init(_ m: LoomSwipeSizing) {
+        scale = m.scale
+        shapeSize = CGSize(width: m.shape.width, height: m.shape.height)
+        (slotWidth, titleWidth, iconMaxSide) = (m.slot, m.title, m.icon)
+        (cornerRadius, expandedIconInset, spacing, edgeInset) = (m.radius, m.expansion, m.spacing, m.edge)
+    }
 
     public static func metrics(for height: CGFloat, hasVisualIcons: Bool, scale: CGFloat, titleLineHeight: CGFloat) -> LoomSwipeMetrics {
-        let side = 50 * scale
-        if height < side + 4 * scale + titleLineHeight || !hasVisualIcons {
-            return LoomSwipeMetrics(scale: scale, shapeSize: CGSize(width: 60 * scale, height: 32 * scale), slotWidth: 70 * scale, titleWidth: 70 * scale, iconMaxSide: 24 * scale, cornerRadius: 16 * scale, expandedIconInset: 16 * scale, spacing: 10 * scale, edgeInset: 10 * scale)
-        }
-        return LoomSwipeMetrics(scale: scale, shapeSize: CGSize(width: side, height: side), slotWidth: 60 * scale, titleWidth: 60 * scale, iconMaxSide: 40 * scale, cornerRadius: 25 * scale, expandedIconInset: 20 * scale, spacing: 10 * scale, edgeInset: 10 * scale)
+        Self(loom_swipe_metrics(height, hasVisualIcons, scale, titleLineHeight))
     }
 
     public static func fitting(height: CGFloat, buttons: [LoomSwipeLayout.Button], pills: Bool, titleLineHeight: CGFloat) -> LoomSwipeMetrics {
-        let hasIcons = buttons.contains { $0.icon != nil }
-        let base = metrics(for: height, hasVisualIcons: hasIcons, scale: 0.8, titleLineHeight: titleLineHeight)
-        return hasIcons && !pills
-            ? base.withTitleWidths(buttons.map(\.titleSize.width))
-            : base.withGroupTitleWidth(buttons.reduce(0) { max($0, $1.titleSize.width + ($1.icon == nil ? 8 * 0.8 : 0)) })
-    }
-
-    public func withTitleWidths(_ widths: [CGFloat]) -> LoomSwipeMetrics {
-        guard let first = widths.first, let last = widths.last else { return self }
-        var stride = shapeSize.width + spacing
-        for i in 0 ..< widths.count - 1 { stride = max(stride, ceil((widths[i] + widths[i + 1]) / 2 + titleGap)) }
-        var r = self
-        r.spacing = stride - shapeSize.width
-        r.edgeInset = max(edgeInset, ceil((max(first, last) - shapeSize.width) / 2 + titleGap / 2))
-        return r
-    }
-
-    public func withGroupTitleWidth(_ maxTitleWidth: CGFloat) -> LoomSwipeMetrics {
-        if maxTitleWidth <= shapeSize.width - iconlessTitleExpandedHorizontalPadding { return self }
-        let w = ceil(maxTitleWidth + iconlessTitleExpandedHorizontalPadding)
-        var r = self
-        r.slotWidth = w + (slotWidth - shapeSize.width)
-        r.titleWidth = max(titleWidth, w - iconlessTitleExpandedHorizontalPadding)
-        r.shapeSize = CGSize(width: w, height: shapeSize.height)
-        return r
+        let titles = buttons.map { LoomSwipeTitle(width: $0.titleSize.width, icon: $0.icon == nil ? 0 : 1) }
+        return Self(loom_swipe_fit(height, titles, titles.count, pills, titleLineHeight))
     }
 }
 
@@ -182,10 +154,12 @@ public struct LoomSwipeLayout {
     }
 
     public let metrics: LoomSwipeMetrics, buttons: [Button], direction: CGFloat, size: CGSize, scale: CGFloat
+    public let drawingOrder: [Int]
     package let placed: LoomBridgeObject?
 
     public init(metrics: LoomSwipeMetrics, buttons: [Button], direction: CGFloat, size: CGSize, scale: CGFloat) {
         (self.metrics, self.buttons, self.direction, self.size, self.scale) = (metrics, buttons, direction, size, scale)
+        drawingOrder = buttons.indices.map { loom_swipe_order(direction, buttons.count, $0) }
         let m = metrics, p = LoomSwipePlacement(scale: m.scale, shape_w: m.shapeSize.width, shape_h: m.shapeSize.height, slot: m.slotWidth, title: m.titleWidth,
             icon: m.iconMaxSide, radius: m.cornerRadius, expansion: m.expandedIconInset, spacing: m.spacing, edge: m.edgeInset, direction: direction, width: size.width, height: size.height, pixels: scale)
         let labels = buttons.map { b in LoomSwipeLabel(title_w: b.titleSize.width, title_h: b.titleSize.height, icon_w: Double(b.icon?.size.width ?? 0), icon_h: Double(b.icon?.size.height ?? 0),

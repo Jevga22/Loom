@@ -81,3 +81,110 @@ fn validation_order_and_call_sites_for_conflicting_properties() {
         assert!(error.get("message").unwrap().as_str().unwrap().starts_with(message), "{view}: {}", description(&error));
     }
 }
+
+fn assert_diagnostic_contains(source: &str, expected: &str) {
+    let actual = description(&diagnostic(source, None));
+    assert!(actual.contains(expected), "{source}: {actual}");
+}
+
+fn assert_diagnostic_description(source: &str, expected: &str) {
+    assert_eq!(description(&diagnostic(source, None)), expected, "{source}");
+}
+
+#[test]
+fn a_mistake_in_a_branch_that_is_never_shown_is_reported() {
+    assert_diagnostic_contains(r#"component Row(title, icon = null) {
+  if icon != null { Text(missing) } else { Text(title) }
+}
+Row("a")"#, "missing");
+}
+
+#[test]
+fn a_mistake_in_an_argument_that_only_a_hidden_branch_reads_is_reported() {
+    assert_diagnostic_contains(r#"component Row(title, icon = null) {
+  if icon != null { HStack { Image(icon) Text(title) } } else { Text(title).padding(4) }
+}
+VStack {
+  Row("a")
+  Row("b", icon: "c")
+  Row("d")
+  Row(missing, icon: "c")
+}"#, "missing");
+    assert_diagnostic_contains(r#"component Badge(count, shown = true) {
+  if shown { Text("on") } else { Text(count) }
+}
+component Line(value) { Badge(value) }
+VStack {
+  Badge(1)
+  Line(2)
+  Line([3, missing])
+}"#, "missing");
+}
+
+#[test]
+fn a_mistake_in_views_for_a_slot_of_a_hidden_branch_is_reported() {
+    assert_diagnostic_contains(r#"component Card(open = false) {
+  if open { VStack { content } } else { Text("closed") }
+}
+VStack {
+  Card { Text("a") }
+  Card { Text(missing) }
+}"#, "missing");
+}
+
+#[test]
+fn an_argument_that_doubles_at_every_level_stops_at_the_limit() {
+    let levels = (1..=28).map(|n| format!("component Level{n}(v) {{ Level{}(v + v) }}", n - 1)).collect::<Vec<_>>().join("\n");
+    let source = format!("state n = 1\ncomponent Level0(v, shown = true) {{ if shown {{ Text(\"on\") }} else {{ Text(v) }} }}\n{levels}\nVStack {{ Level0(1) Level28(n) }}");
+    assert_diagnostic_contains(&source, "expression too long");
+}
+
+#[test]
+fn a_missing_quote_is_reported_in_its_line() {
+    assert_diagnostic_description(r##"state name = "Ann"
+VStack {
+    Text("Hello)
+    Text("World").color("#ff0000")
+    Text("\(name) is here").id("name")
+}"##, "3:10: unterminated string");
+    assert_diagnostic_description(r#"VStack {
+    Text(Hello")
+    Text("World").id("world")
+}"#, "2:15: unterminated string");
+    assert_diagnostic_description(r#"state people = [
+    ["name": "Ann, "city": "Oslo"],
+    ["name": "Bo", "city": "Rome"]
+]
+Text("\(count(people)) people")"#, "2:21: expected ',' or ']'");
+    assert_diagnostic_description(r#"VStack {
+    Text("One").id("one)
+    Text("Two · \("a" + "b")").id("two")
+    Text("Three").id("three")
+}"#, "2:20: unterminated string");
+}
+
+#[test]
+fn a_string_at_the_end_is_reported_where_it_starts() {
+    assert_diagnostic_description("Text(\"One\")\nText(\"Two)\n", "2:6: unterminated string");
+    assert_diagnostic_description("Text(\"One\")\nText(\"Two", "2:6: unterminated string");
+}
+
+#[test]
+fn a_missing_quote_in_a_module_is_reported_in_its_line() {
+    let source = "import \"./rows.loom\"\nRow()";
+    let module = "component Row() {\n    Text(\"One)\n}\ncomponent Title() { Text(\"Two\") }";
+    let error = diagnostic(source, Some(module));
+    assert_eq!(description(&error), "2:10: unterminated string");
+    assert_eq!(error.get("file").unwrap().as_str(), Some("./rows.loom"));
+}
+
+#[test]
+fn a_missing_comment_end_is_reported_at_the_comment() {
+    assert_diagnostic_description(r#"VStack {
+    Text("One") /* the title
+    Text("Two")
+}
+Text("Three")"#, "2:17: unterminated comment");
+    assert_diagnostic_description("/* The title\nText(\"One\")", "1:1: unterminated comment");
+    assert_diagnostic_description("VStack { Text(\"a\" }\n/* later", "1:19: expected ',' or ')'");
+}

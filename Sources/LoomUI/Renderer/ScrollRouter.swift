@@ -12,6 +12,7 @@ struct ScrollRouter<ID: Equatable> {
     var lastEventTime: Double? { state.timed ? state.last : nil }
 
     mutating func reset() { self = Self() }
+    mutating func claim(at time: Double) { state = loom_chain_begin(gestureTimeout, true, time) }
     func isLocked(at time: Double) -> Bool { loom_chain_status(state, time) & 1 != 0 }
     mutating func hold(_ id: ID, along axis: ScrollAxis, at time: Double) {
         (state.axis, state.last, state.timed, ownerID) = (axis == .horizontal ? 1 : 2, time, true, id)

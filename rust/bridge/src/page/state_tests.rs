@@ -1,3 +1,6 @@
+mod chat_selection_layout;
+mod keyed_rows;
+
 use super::{Output, host, motion_tests, open, open_hosted, requirements, step};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -4629,3 +4632,5 @@ fn host_capture_protection_persists_until_released_or_removed() {
     assert_eq!(ask(page, &[text("protectFromCapture"), int(pins as usize), vec![1]]), Some(vec![0]));
     assert!(crate::free(page));
 }
+
+mod recycle;

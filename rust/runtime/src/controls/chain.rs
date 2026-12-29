@@ -113,10 +113,8 @@ impl Router {
         delta: Point,
         precise: bool,
         time: f64,
-        mut apply: impl FnMut(Step),
+        apply: impl FnMut(Step),
     ) -> (Axis, f64) {
-        let dx = finite(delta.x);
-        let dy = finite(delta.y);
         if !precise || !self.continues(time) {
             self.reset();
         }
@@ -124,6 +122,18 @@ impl Router {
         if time.is_finite() {
             self.last = Some(time);
         }
+        self.turn(chain, delta, precise, apply)
+    }
+
+    pub(super) fn turn(
+        &mut self,
+        chain: &[Target],
+        delta: Point,
+        precise: bool,
+        mut apply: impl FnMut(Step),
+    ) -> (Axis, f64) {
+        let dx = finite(delta.x);
+        let dy = finite(delta.y);
         let mut start = self.owner.and_then(|id| {
             chain
                 .iter()

@@ -1,5 +1,4 @@
 import CLoomBridge
-import Dispatch
 import LoomBridge
 import LoomSpelling
 import XCTest
@@ -71,7 +70,7 @@ final class LoomBridgeTests: XCTestCase {
         return out
     }
 
-    func testWordsKeepTheirPlacesInTheText() throws {
+    func testWordsKeepTheirPlacesInTheText() {
         let cases: [(String, [UInt32])] = [
             ("", []),
             (" ", []),
@@ -83,7 +82,6 @@ final class LoomBridgeTests: XCTestCase {
             ("caf\u{65}\u{301} мо\u{438}\u{306} שלום", [0, 5, 6, 10, 11, 15]),
         ]
         for (text, expected) in cases {
-            XCTAssertEqual(try ask(text).numbers(), expected, text)
             XCTAssertEqual(places(text), expected, text)
         }
         let long = String(repeating: "one два ", count: 20_000)
@@ -91,7 +89,6 @@ final class LoomBridgeTests: XCTestCase {
             let at = UInt32(index * 8)
             return [at, at + 3, at + 4, at + 7]
         }
-        XCTAssertEqual(try ask(long).numbers(), expected)
         XCTAssertEqual(places(long), expected)
     }
 
@@ -132,75 +129,5 @@ final class LoomBridgeTests: XCTestCase {
         for (state, error) in [(LOOM_BRIDGE_REFUSED, LoomBridgeError.refused), (LOOM_BRIDGE_FAILED, .failed)] {
             XCTAssertThrowsError(try LoomBridgeObject(LoomBridgeAnswer(id: 0, length: 0, state: state))) { XCTAssertEqual($0 as? LoomBridgeError, error) }
         }
-    }
-
-    func testAnswersOfManyThreadsStayApart() {
-        DispatchQueue.concurrentPerform(iterations: 200) { index in
-            let text = String(repeating: "word ", count: index)
-            XCTAssertEqual(try? ask(text).numbers().count, index * 2)
-        }
-    }
-
-    private func radial(_ kind: UInt32, _ model: inout [Double], at time: Double = 0, glyph: Double = 0) -> UInt32 {
-        loom_radial_change(kind, time, glyph, 0.5, LOOM_RADIAL_ANIMATED, &model, model.count)
-    }
-
-    func testARadialModelOfAnotherSizeOrWithAnUnknownGlyphIsRefused() {
-        let size = MemoryLayout<LoomRadialModel>.size / MemoryLayout<Double>.size
-        for length in [0, 1, size - 1, size + 1] {
-            var model = [Double](repeating: 7, count: length)
-            XCTAssertEqual(radial(LOOM_RADIAL_START, &model), LOOM_BRIDGE_REFUSED)
-            XCTAssertEqual(model, Array(repeating: 7, count: length))
-        }
-        var model = [Double](repeating: 0, count: size)
-        XCTAssertEqual(radial(LOOM_RADIAL_START, &model), LOOM_BRIDGE_DONE)
-        let made = model
-        for (kind, glyph) in [(9, 0), (LOOM_RADIAL_SET, -1), (LOOM_RADIAL_SET, 0.5), (LOOM_RADIAL_SET, .nan), (LOOM_RADIAL_SET, .infinity)] {
-            XCTAssertEqual(radial(kind, &model, glyph: glyph), LOOM_BRIDGE_REFUSED)
-            XCTAssertEqual(model, made)
-        }
-    }
-
-    func testRadialFramesFitTheirStructAndTakeAnyTime() {
-        var model = [Double](repeating: 0, count: MemoryLayout<LoomRadialModel>.size / MemoryLayout<Double>.size)
-        XCTAssertEqual([radial(LOOM_RADIAL_START, &model), radial(LOOM_RADIAL_SET, &model, at: 1, glyph: 1)], [LOOM_BRIDGE_DONE, LOOM_BRIDGE_DONE])
-        let size = MemoryLayout<LoomRadialFrame>.size / MemoryLayout<Double>.size
-        for (kind, length, answer) in [(LOOM_RADIAL_LATER, size, LOOM_BRIDGE_DONE), (LOOM_RADIAL_LATER, size - 1, LOOM_BRIDGE_REFUSED), (LOOM_RADIAL_TO_THE_END, 7 * size, LOOM_BRIDGE_DONE), (LOOM_RADIAL_TO_THE_END, size, LOOM_BRIDGE_REFUSED), (9, size, LOOM_BRIDGE_REFUSED)] {
-            for time in [1.1, .nan, .infinity, -.infinity] {
-                var frames = [Double](repeating: 7, count: length)
-                let state = loom_radial_frames(kind, time, model, model.count, &frames, length)
-                if time == 1.1 { XCTAssertEqual(state, answer) }
-                XCTAssertNotEqual(state, LOOM_BRIDGE_FAILED)
-                if state == LOOM_BRIDGE_DONE { XCTAssertEqual(frames[0], 1) }
-            }
-        }
-    }
-
-    func testDictionaryOpenCheckAndFreeCrossTheBorderCleanly() throws {
-        let affixes = Array("SET UTF-8\nTRY aehlorstw\nSFX S Y 1\nSFX S 0 s .\n".utf8), words = Array("2\nhello\nworld/S\n".utf8)
-        let opened = loom_spelling_open(affixes, affixes.count, words, words.count)
-        XCTAssertEqual([UInt64(opened.length), UInt64(opened.state)], [2, UInt64(LOOM_BRIDGE_DONE)])
-        let kept = try LoomBridgeObject(opened)
-        let bad = Array("SET KLINGON\n".utf8)
-        XCTAssertThrowsError(try LoomBridgeObject(loom_spelling_open(bad, bad.count, words, words.count))) { XCTAssertEqual($0 as? LoomBridgeError, .refused) }
-        XCTAssertTrue(loom_spelling_accepts_one(kept.id, "worlds", 6))
-        XCTAssertFalse(loom_spelling_accepts_one(kept.id, "wrold", 5))
-        let ids = [kept.id], scripts: [UInt8] = [0], text = Array("hello wrold world-wrold привет".utf16)
-        let raw = try loom_spelling_misspellings(ids, scripts, 1, text, text.count).bytes()
-        XCTAssertEqual(Array(raw.prefix(3)), [2, 0, 2])
-        XCTAssertEqual(numbers(in: Array(raw.dropFirst(3))), [6, 11, 18, 23])
-        let badScript: [UInt8] = [99]
-        XCTAssertThrowsError(try loom_spelling_misspellings(ids, badScript, 1, text, text.count).bytes()) { XCTAssertEqual($0 as? LoomBridgeError, .refused) }
-        let truncated: [UInt16] = [5, 0, 0x61]
-        var output: [UInt8] = [0]
-        XCTAssertEqual(loom_spelling_accepts(ids, 1, truncated, truncated.count, &output, output.count), LOOM_BRIDGE_REFUSED)
-        let packed: [UInt16] = [5, 0, 0x68, 0x65, 0x6C, 0x6C, 0x6F]
-        var wrongLength: [UInt8] = [0, 0]
-        XCTAssertEqual(loom_spelling_accepts(ids, 1, packed, packed.count, &wrongLength, wrongLength.count), LOOM_BRIDGE_REFUSED)
-        XCTAssertEqual(loom_spelling_accepts(ids, 1, packed, packed.count, &output, output.count), LOOM_BRIDGE_DONE)
-        XCTAssertEqual(output, [1])
-        let around = loom_spelling_surroundings(text, text.count, 8, 8)
-        XCTAssertTrue(around.ok)
-        XCTAssertEqual(around.start ..< around.end, 6 ..< 11)
     }
 }

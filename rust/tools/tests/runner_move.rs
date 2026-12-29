@@ -264,3 +264,24 @@ ScrollView {
     let summary = run_case("display-order", doc, test).summary();
     assert!(summary.starts_with("1 passed, 0 failed"), "{summary}");
 }
+
+#[test]
+fn a_busy_control_refuses_a_scripted_choice() {
+    let doc = r#"state pending = false
+state picked = 0
+Segments(titles: ["One", "Two"], selected: picked).onChange { picked = newValue }.busy(pending).id("tabs")
+"#;
+    let test = r#"test "waits" {
+    set(pending: true)
+    select("tabs", 1)
+}
+test "chooses" {
+    select("tabs", 1)
+    expect(picked == 1)
+}
+"#;
+    let report = run_case("select", doc, test);
+    let summary = report.summary();
+    assert!(summary.starts_with("1 passed, 1 failed"), "{summary}");
+    assert_error(&report, "waits", "cannot select in #tabs: it is disabled or busy");
+}

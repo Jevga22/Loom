@@ -1,3 +1,5 @@
+import CLoomBridge
+import LoomBridge
 import Foundation
 import LoomSIMD
 import LoomCore
@@ -58,7 +60,9 @@ final class ScenePhysics {
     var notes: [(String, [Value])] = []
     var grabbed: P3Grab?
     var couplings: [P3Coupling] = []
-    var characters: [Int32: P3Character] = [:]
+    static let characterBit: UInt32 = 0x1000_0000
+    static let maxCharacters = 16
+    var characters: [Int32: LoomBridgeObject] = [:]
     var vehicles: [Int32: P3Vehicle] = [:]
     var wheelNodes: [Node3D] = []
 
@@ -410,8 +414,16 @@ final class ScenePhysics {
         } else {
             parts = self.parts(n, scene, pose: pose, shape: explicit)
         }
-        if character, let part = parts.first { characters[body] = makeCharacter(half: part.half, offset: part.center, mask: sd.mask, r) }
-        if vehicle { vehicles[body] = makeVehicle(r) }
+        if character, let part = parts.first {
+            let input = LoomRustPacket(.record(r)).bytes
+            characters[body] = try? LoomBridgeObject(loom_character_open(input, input.count, .init(part.half), .init(part.center), sd.mask, limits.maxExtent))
+        }
+        if vehicle {
+            let input = LoomRustPacket(.record(r)).bytes
+            if let state = try? LoomBridgeObject(loom_vehicle_open(input, input.count, body, limits.maxExtent)) {
+                vehicles[body] = P3Vehicle(state: state)
+            }
+        }
         func shape(_ p: Part) -> (geometry: P3Geometry, definition: P3ShapeDef) {
             sd.position = p.center
             sd.rotation = p.rotation
@@ -736,6 +748,28 @@ final class ScenePhysics {
         clock.setTimeScale(timeScale)
         clock.maxSteps = min(16, ScenePhysics.maxStepsPerFrame * max(1, Int(clock.timeScale.rounded(.up))))
         tickEvery = ticking ? LoomFixedClock.ticksEvery(hz: clock.hz, tickHz: min(tickHz ?? 60, cap > 0 ? cap : 1000)) : Int.max
+    }
+
+    func walkCharacter(_ body: Int32, _ v: F3) {
+        guard let actor = characters[body] else { return }
+        actor.use { loom_character_walk($0, v.x, v.z) }
+        world.wake(body)
+        kicked = true
+    }
+
+    func jumpCharacter(_ body: Int32, _ speed: Float?) {
+        guard let actor = characters[body] else { return }
+        actor.use { loom_character_jump($0, speed ?? 0, speed == nil) }
+        world.wake(body)
+        kicked = true
+    }
+
+    private func stepCharacters(_ h: Float) {
+        world.modifyWorld { id in
+            for body in characters.keys.sorted() {
+                characters[body]?.use { loom_character_step(id, body, $0, h) }
+            }
+        }
     }
 
     func advance(_ dt: Double) -> Bool {

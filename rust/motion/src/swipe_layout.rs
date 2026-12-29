@@ -16,6 +16,7 @@ pub struct ButtonLabel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct SwipeMetrics {
     pub scale: f64,
     pub shape: Size,
@@ -63,13 +64,22 @@ impl SwipeMetrics {
     }
 
     pub fn fitting(height: f64, buttons: &[ButtonLabel], pills: bool, title_line_height: f64) -> Self {
-        let has_icons = buttons.iter().any(|button| button.icon.is_some());
+        Self::fit_titles(height, buttons.iter().map(|b| (b.title.width, b.icon.is_some())), pills, title_line_height)
+    }
+
+    pub fn fit_titles(
+        height: f64,
+        titles: impl Iterator<Item = (f64, bool)> + Clone,
+        pills: bool,
+        title_line_height: f64,
+    ) -> Self {
+        let has_icons = titles.clone().any(|(_, icon)| icon);
         let base = Self::new(height, has_icons, 0.8, title_line_height);
         if has_icons && !pills {
-            return base.with_titles(buttons.iter().map(|button| button.title.width));
+            return base.with_titles(titles.map(|(width, _)| width));
         }
-        base.with_group_title(buttons.iter().fold(0.0, |widest, button| {
-            max(widest, button.title.width + if button.icon.is_none() { 8.0 * 0.8 } else { 0.0 })
+        base.with_group_title(titles.fold(0.0, |widest, (width, icon)| {
+            max(widest, width + if icon { 0.0 } else { 8.0 * 0.8 })
         }))
     }
 

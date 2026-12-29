@@ -984,3 +984,234 @@ Physics(bounds: false) {
         );
     }
 }
+
+fn budget() -> loom_runtime::display::physics_plans::Budget {
+    loom_runtime::display::physics_plans::Budget {
+        bodies: 300,
+        joints: 100,
+        particles: 300,
+        containers: 4,
+        seconds: 2.,
+        fps: 60.,
+        milliseconds: 4.,
+        slow_frames: 8,
+        steps: 4,
+        hz: 120.,
+        moving: 64,
+        fixed: 256,
+        game_fps: 60.,
+        game_hz: 60.,
+        game_steps: 2,
+        cpu: 40.,
+        over_seconds: 3,
+        idle: 60.,
+        sprites: 64,
+        pixels: 256 * 256,
+        frames: 64,
+        games: false,
+    }
+}
+
+fn input(actions: u64) -> loom_runtime::display::physics_plans::BudgetInput {
+    loom_runtime::display::physics_plans::BudgetInput { actions, focused: true, visible: true }
+}
+
+#[test]
+fn a_limited_surface_grants_a_new_run_only_after_direct_input() {
+    let bytes = compile(r#"
+import p2d
+state shown = true
+on launch() { p2d.push("ball", 0, -900) }
+on hide() { shown = false }
+on show() { shown = true }
+if shown {
+    Physics(gravity: [0, 300], hz: 240, substeps: 8, bounds: false) {
+        Rect().frame(width: 10, height: 10).body(.dynamic).id("ball")
+    }.frame(width: 192, height: 160)
+}
+"#);
+    let mut surface = surface(192., 160.);
+    surface.app_active = true;
+    surface.renders_frames = true;
+    let mut page = Page::open_bytes(&bytes, Trust::User, &[], &[], surface, &mut Host).unwrap();
+    page.set_physics_budget(Some(budget()), input(0));
+    page.step(&[], &[], surface, &mut Host).unwrap();
+    for i in 1..=70 {
+        surface.now = i as f64 / 30.;
+        let s = page.step(&[], &[], surface, &mut Host).unwrap();
+        let scene = s.display.drawing().unwrap();
+        let stats = scene.physics_run(false).unwrap();
+        assert_eq!(stats.runs, 1);
+        assert!(stats.steps <= 240 && stats.seconds <= 2.04);
+        if i == 30 { assert!(scene.physics_stats().unwrap().5); }
+        if i >= 61 { assert!(!scene.physics_stats().unwrap().5); }
+    }
+    let stopped = page.snapshot().unwrap().display.drawing().unwrap().physics_stats().unwrap().2;
+    assert_eq!(stopped, 240);
+    for handler in ["launch", "hide", "show", "launch"] {
+        surface.now += 1. / 30.;
+        let s = page.step(&[Event::Handler(handler, &[])], &[], surface, &mut Host).unwrap();
+        let scene = s.display.drawing().unwrap();
+        assert!(!scene.physics_stats().unwrap().5);
+        assert_eq!(scene.physics_run(false).unwrap().runs, 1);
+    }
+    page.set_physics_budget(Some(budget()), input(1));
+    surface.now += 1. / 30.;
+    let s = page.step(&[Event::Handler("launch", &[])], &[], surface, &mut Host).unwrap();
+    let scene = s.display.drawing().unwrap();
+    assert!(scene.physics_stats().unwrap().5);
+    assert_eq!(scene.physics_run(false).unwrap().runs, 2);
+}
+
+#[test]
+fn a_limited_surface_shares_room_across_worlds_and_caps_particles() {
+    let bytes = compile(r#"
+import p2d
+on blast() { p2d.burst(40, 70, 5000) }
+VStack {
+    Physics(bounds: false) {
+        Rect().frame(width: 10, height: 10).body(.dynamic).id("a")
+        Rect().frame(width: 10, height: 10).body(.dynamic).id("b")
+    }.frame(width: 192, height: 80)
+    Physics(bounds: false) {
+        Rect().frame(width: 10, height: 10).body(.dynamic).id("c")
+        Rect().frame(width: 10, height: 10).body(.dynamic).id("d")
+    }.frame(width: 192, height: 80)
+}
+"#);
+    let mut surface = surface(192., 160.);
+    surface.app_active = true;
+    surface.renders_frames = true;
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Host).unwrap();
+    let mut limits = budget();
+    limits.bodies = 3;
+    limits.particles = 7;
+    page.set_physics_budget(Some(limits), input(0));
+    page.step(&[], &[], surface, &mut Host).unwrap();
+    surface.now = 1. / 60.;
+    let reply = page.step(&[Event::Handler("blast", &[])], &[], surface, &mut Host).unwrap();
+    let scene = reply.display.drawing().unwrap();
+    let (worlds, first, _, _, _, _) = scene.physics_stats().unwrap();
+    assert_eq!((worlds, first), (2, 2));
+    let stats = scene.physics_usage().unwrap();
+    assert_eq!(stats.bodies, 3);
+    assert_eq!(stats.particles, 7);
+}
+
+#[test]
+fn focused_game_caps_moving_and_static_bodies_and_refuses_background_steps() {
+    let bytes = compile(r#"
+state n = range(5)
+Physics(gravity: [0, 10], hz: 240, bounds: false, continuous: true) {
+    for i in n key i {
+        Rect().frame(width: 5, height: 5).offset(x: i * 10, y: 0).body(.dynamic)
+        Rect().frame(width: 5, height: 5).offset(x: i * 10, y: 100).body(.static)
+    }
+}.frame(width: 192, height: 160)
+"#);
+    let mut surface = surface(192., 160.);
+    surface.app_active = true;
+    surface.renders_frames = true;
+    let mut page = Page::open_bytes(&bytes, Trust::User, &[], &[], surface, &mut Host).unwrap();
+    let mut limits = budget();
+    limits.games = true;
+    limits.moving = 2;
+    limits.fixed = 3;
+    page.set_physics_budget(Some(limits), input(0));
+    page.step(&[], &[], surface, &mut Host).unwrap();
+    surface.now = 0.1;
+    let reply = page.step(&[], &[], surface, &mut Host).unwrap();
+    let scene = reply.display.drawing().unwrap();
+    let used = scene.physics_usage().unwrap();
+    assert_eq!((used.bodies, used.moving), (5, 2));
+    let steps = scene.physics_stats().unwrap().2;
+    assert_eq!(steps, 2);
+    let mut background = input(0);
+    background.focused = false;
+    page.set_physics_budget(Some(limits), background);
+    surface.now = 0.2;
+    let reply = page.step(&[], &[], surface, &mut Host).unwrap();
+    let scene = reply.display.drawing().unwrap();
+    assert_eq!(scene.physics_stats().unwrap().2, steps);
+    assert!(!scene.physics_stats().unwrap().5);
+    page.set_physics_budget(Some(limits), input(0));
+    surface.now = 0.3;
+    let reply = page.step(&[], &[], surface, &mut Host).unwrap();
+    let scene = reply.display.drawing().unwrap();
+    assert_eq!(scene.physics_stats().unwrap().2, steps + 2);
+    assert_eq!(scene.physics_run(true).unwrap().runs, 1);
+}
+
+#[test]
+fn plugin_sprites_are_limited_to_embedded_art_and_maps_are_disabled() {
+    let bytes = compile(r##"
+import p2d
+pixels art(palette: ["r": "#e53935", "b": "#1e88e5"], size: [2,1], data: "rb")
+spritesheet hero(image: "art", frame: 1, clips: ["run": ["frames": [0, 1], "fps": 10]])
+spritesheet named(image: "hero.png", frame: 16, columns: 4, clips: ["idle": ["frames": [0]]])
+tilemap path(tileset: "art", tile: 1, legend: ["#": 0], collision: ["#": .solid], data: "#")
+state n = range(100)
+state result = 1
+on read() { result = p2d.tile(4, 4) }
+Physics(continuous: true, bounds: false) {
+    Tilemap("path", scale: 8)
+    Sprite("named").frame(width: 16, height: 16)
+    for i in n key i { Sprite("hero", clip: "run").frame(width: 4, height: 4).offset(x: (i % 20) * 5, y: (i / 20) * 5) }
+}.frame(width: 400, height: 400)
+"##);
+    let mut s = surface(400., 400.);
+    s.app_active = true;
+    s.renders_frames = true;
+    let mut page = Page::open_bytes(&bytes, Trust::User, &[], &[], s, &mut Host).unwrap();
+    let mut limits = budget();
+    limits.games = true;
+    for (pixels, frames, count) in [(2, 2, 64), (1, 2, 0), (2, 1, 0), (2, 2, 64)] {
+        limits.pixels = pixels;
+        limits.frames = frames;
+        page.set_physics_budget(Some(limits), input(0));
+        s.now += 0.01;
+        page.step(&[], &[], s, &mut Host).unwrap();
+        s.now += 0.01;
+        let r = page.step(&[Event::Handler("read", &[])], &[], s, &mut Host).unwrap();
+        assert_eq!(r.session.values().integer(r.session.state()[1]), Some(0));
+        let scene = r.display.drawing().unwrap();
+        assert_eq!(scene.pixels.len(), count);
+        assert!(scene.sprite_images.is_empty());
+        assert_eq!(scene.physics_stats().unwrap().1, 0);
+    }
+}
+
+#[test]
+fn an_animated_sprite_without_a_body_obeys_the_game_clock_and_idle_limit() {
+    let bytes = compile(r##"
+pixels art(palette: ["r": "#e53935", "b": "#1e88e5"], size: [2,1], data: "rb")
+spritesheet hero(image: "art", frame: 1, clips: ["run": ["frames": [0, 1], "fps": 10]])
+Physics(continuous: true, bounds: false) {
+    Sprite("hero", clip: "run").frame(width: 8, height: 8)
+}.frame(width: 80, height: 80)
+"##);
+    let mut s = surface(80., 80.);
+    s.app_active = true;
+    s.renders_frames = true;
+    let mut page = Page::open_bytes(&bytes, Trust::User, &[], &[], s, &mut Host).unwrap();
+    let mut limits = budget();
+    limits.games = true;
+    limits.game_fps = 30.;
+    limits.idle = 0.19;
+    page.set_physics_budget(Some(limits), input(0));
+    for i in 0..=30 {
+        s.now = i as f64 / 120.;
+        let result = page.step(&[], &[], s, &mut Host).unwrap();
+        let scene = result.display.drawing().unwrap();
+        let used = scene.physics_run(true).unwrap();
+        assert_eq!(used.frames, (i / 4).min(6));
+        assert_eq!(scene.physics_stats().unwrap().5, i < 24);
+        assert_eq!(scene.pixels.len(), 1);
+    }
+    page.set_physics_budget(Some(limits), input(1));
+    s.now += 0.05;
+    let result = page.step(&[], &[], s, &mut Host).unwrap();
+    let scene = result.display.drawing().unwrap();
+    assert!(scene.physics_stats().unwrap().5);
+    assert_eq!(scene.physics_run(true).unwrap().runs, 2);
+}

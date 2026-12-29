@@ -208,8 +208,14 @@ impl Sprite {
         now: Option<f64>,
         pen: &mut Pen<'_>,
     ) {
-        let motion = pen.into.simulations.lock().ok().and_then(|s| s.sprite_motion(id));
-        let now = motion.map(|(time, _, _)| time).or(now);
+        if let Some(caps) = &mut pen.into.game_pictures.limit {
+            let Atlas::Embedded(image) = &self.atlas else { return };
+            if !caps.admit(&self.sheet, image) { return; }
+        }
+        let (motion, clock) = pen.into.simulations.lock().ok().map_or((None, None), |s| {
+            (s.sprite_motion(id), s.sprite_clock(id))
+        });
+        let now = clock.map(|(time, _)| time).or_else(|| motion.map(|(time, _, _)| time)).or(now);
         let flip = self
             .flip
             .unwrap_or_else(|| motion.is_some_and(|(_, _, left)| left));
@@ -290,7 +296,10 @@ impl Sprite {
         track.time = now;
         let playing = !track.animator.finished()
             && self.sheet.clips.get(track.animator.clip() as usize).is_some_and(SpriteClip::is_animated);
-        if now.is_some() && self.speed > 0. && (playing || pen.into.sprite_notes.len() > prior_notes) {
+        if clock.is_none_or(|(_, moving)| moving) && now.is_some() && self.speed > 0. && (playing || pen.into.sprite_notes.len() > prior_notes) {
+            if clock.is_some() && let Ok(mut sims) = pen.into.simulations.lock() {
+                sims.animate_sprite(id);
+            }
             pen.into.wake = Some(pen.into.wake.map_or(FRAME, |w| w.min(FRAME)));
         }
         let source = self.sheet.source_rect(track.animator.frame(&self.sheet));

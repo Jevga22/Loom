@@ -11,12 +11,16 @@ use loom_runtime::{
 
 const SLOP: f64 = 3.;
 
-struct Host;
+pub(super) struct Host;
 
 impl AccessHost for Host {}
 impl TextHost for Host {
     fn text(&mut self, item: TextItem<'_>, _: f64) -> TextAnswer {
         TextAnswer { size: Size { width: item.text.chars().count() as f64 * 8., height: 16. }, reusable: true }
+    }
+
+    fn segment_width(&mut self, label: &str, _: f32) -> Option<f64> {
+        Some(label.chars().count() as f64 * 8.)
     }
 
     fn image(&mut self, _: &str) -> Size {
@@ -30,7 +34,7 @@ macro_rules! fixture {
     };
 }
 
-fn at(x: f64, y: f64) -> Point {
+pub(super) fn at(x: f64, y: f64) -> Point {
     Point { x, y }
 }
 
@@ -42,24 +46,24 @@ fn taps(target: &Target) -> bool {
     target.control.tap
 }
 
-struct Pointer {
-    page: Page<'static>,
-    surface: Surface,
+pub(super) struct Pointer {
+    pub(super) page: Page<'static>,
+    pub(super) surface: Surface,
     slop: f64,
     modifiers: u32,
     pressed: Option<u32>,
-    menus: Vec<u32>,
+    pub(super) menus: Vec<u32>,
 }
 
 impl Pointer {
-    fn open(source: &str) -> Self {
+    pub(super) fn open(source: &str) -> Self {
         let data: &'static [u8] = test_document(source).leak();
         let surface = Surface { viewport: Size { width: 300., height: 400. }, now: 1., accessibility: true, ..Surface::default() };
         let page = Page::open_bytes(data, Trust::App, &[], &[], surface, &mut Host).unwrap();
         Self { page, surface, slop: SLOP, modifiers: 0, pressed: None, menus: Vec::new() }
     }
 
-    fn send(&mut self, inputs: &[Touch<'_>]) {
+    pub(super) fn send(&mut self, inputs: &[Touch<'_>]) {
         let time = self.surface.now;
         let inputs: Vec<_> = inputs.iter().map(|&event| TimedInput { time, event }).collect();
         let window = inputs.iter().find_map(|input| match input.event {
@@ -78,7 +82,7 @@ impl Pointer {
         }
     }
 
-    fn set(&mut self, slot: u32, value: Input<'_>) {
+    pub(super) fn set(&mut self, slot: u32, value: Input<'_>) {
         self.page.step(&[Event::Set(SlotId(slot), value)], &[], self.surface, &mut Host).unwrap();
     }
 
@@ -86,7 +90,7 @@ impl Pointer {
         self.send(&[Touch::Hover { point, leave_local: None, content_changed: false }]);
     }
 
-    fn down(&mut self, point: Point) {
+    pub(super) fn down(&mut self, point: Point) {
         self.send(&[
             Touch::DragBegin { point },
             Touch::PressHandlerBegin { point, replacing: true },
@@ -94,12 +98,12 @@ impl Pointer {
         ]);
     }
 
-    fn drag(&mut self, point: Point) {
+    pub(super) fn drag(&mut self, point: Point) {
         let threshold = self.slop;
         self.send(&[Touch::DragMove { point, threshold, modifiers: 0 }, Touch::MovePress { point, threshold }]);
     }
 
-    fn up(&mut self, point: Point) {
+    pub(super) fn up(&mut self, point: Point) {
         self.send(&[
             Touch::PressHandlerEnd { point: Some(point) },
             Touch::DragEnd { point, threshold: self.slop, modifiers: 0 },
@@ -113,7 +117,7 @@ impl Pointer {
         self.up(points[points.len() - 1]);
     }
 
-    fn click(&mut self, point: Point) {
+    pub(super) fn click(&mut self, point: Point) {
         self.down(point);
         self.up(point);
     }
@@ -125,7 +129,7 @@ impl Pointer {
         self.up(point);
     }
 
-    fn menu(&mut self, point: Point) {
+    pub(super) fn menu(&mut self, point: Point) {
         self.send(&[Touch::ContextMenu { point, segments: None }]);
     }
 
@@ -135,11 +139,11 @@ impl Pointer {
         self.send(&[Touch::Wheel { point: at(280., 200.), dx: 0., dy: -step, phase, momentum, precise: true, modifiers: 0, inverted: false }]);
     }
 
-    fn named(&self, name: &str) -> u32 {
+    pub(super) fn named(&self, name: &str) -> u32 {
         self.page.named_instance(name).unwrap()
     }
 
-    fn drawn(&mut self, name: &str) -> Frame {
+    pub(super) fn drawn(&mut self, name: &str) -> Frame {
         let instance = self.named(name);
         self.page.inspected_frame(instance).unwrap()
     }
@@ -152,7 +156,7 @@ impl Pointer {
         self.found(point, taps).map(|hit| hit.0)
     }
 
-    fn state(&self) -> Vec<String> {
+    pub(super) fn state(&self) -> Vec<String> {
         let session = self.page.snapshot().unwrap().session;
         session.state().iter().map(|&value| session.values().text(value).unwrap()).collect()
     }
@@ -167,7 +171,7 @@ impl Pointer {
         }).collect()
     }
 
-    fn colors(&self, name: &str) -> Vec<[f64; 4]> {
+    pub(super) fn colors(&self, name: &str) -> Vec<[f64; 4]> {
         let shown = self.page.snapshot().unwrap();
         let element = shown.layout.element(self.named(name) as usize).unwrap();
         let scene = shown.display.drawing().unwrap();

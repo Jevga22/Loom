@@ -80,6 +80,11 @@ extension LoomUserPrelude {
         var entries: [String: Entry]
         var ineligible: Set<String>
 
+        mutating func record(_ id: String, _ entry: Entry?) {
+            entries[id] = entry
+            if entry == nil { ineligible.insert(id) } else { ineligible.remove(id) }
+        }
+
         func missing(_ open: Set<String>, servedKey: (String) -> String?) -> Set<String> {
             return open.filter { id in
                 guard let entry = entries[id] else { return !ineligible.contains(id) }

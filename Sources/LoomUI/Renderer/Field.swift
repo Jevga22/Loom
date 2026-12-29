@@ -87,10 +87,17 @@ public final class Field {
     private let texts: FieldTexts
     private let secretName: String
     var ownsInput: Bool { element?.style.secretField == secretName }
+    private var contents: LoomFieldEditor
     var editor: LoomFieldEditor {
-        didSet {
-            let old = oldValue.edit, new = editor.edit
-            if spot != nil || token != nil, old.anchor != new.anchor || old.caret != new.caret || !old.text.utf16.elementsEqual(new.text.utf16) { (spot, token) = (nil, nil) }
+        get { contents }
+        _modify {
+            let before = spot != nil || token != nil ? (contents.edit.anchor, contents.edit.caret, contents.text) : nil
+            defer {
+                if let (anchor, caret, text) = before, anchor != contents.edit.anchor || caret != contents.edit.caret || !text.utf16.elementsEqual(contents.text.utf16) {
+                    (spot, token) = (nil, nil)
+                }
+            }
+            yield &contents
         }
     }
     private(set) var spot: FieldSpot?
@@ -112,7 +119,7 @@ public final class Field {
         self.since = since
         let draft = texts.search(element)
         synced = draft?.binding.text ?? (KeyEntry.holds(element) ? "" : texts.text(element))
-        editor = LoomFieldEditor(text: draft?.text ?? synced, multiline: LoomFieldStep.takesLines(element), limit: Self.limit(element), sessionID: UInt64(session))
+        contents = LoomFieldEditor(text: draft?.text ?? synced, multiline: LoomFieldStep.takesLines(element), limit: Self.limit(element), sessionID: UInt64(session))
         editor.edit.allow = element.style.allow
     }
 
@@ -163,7 +170,7 @@ public final class Field {
 
     var edit: LoomTextEdit {
         get { editor.edit }
-        set { editor.edit = newValue }
+        _modify { yield &editor.edit }
     }
 
     private var hidesWords: Bool { element?.style.secure == true }

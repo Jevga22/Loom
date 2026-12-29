@@ -24,7 +24,8 @@ pub struct Writer {
     pub scene_nodes: Vec<usize>,
     pub extra: Vec<String>,
     pub bin: Vec<u8>,
-    bounds: std::collections::BTreeMap<usize, String>,
+    pub details: std::collections::BTreeMap<usize, String>,
+    pub strides: std::collections::BTreeMap<usize, usize>,
     pub targets: std::collections::BTreeMap<usize, u32>,
 }
 
@@ -95,7 +96,7 @@ impl Writer {
         write_bounds(&values[..values.len() / width * width], ranges);
         let (lo, hi) = ranges.split_at(width);
         self.targets.insert(self.views.len() - 1, 34962);
-        self.bounds.insert(
+        self.details.insert(
             index,
             format!(
                 r#","min":{},"max":{}"#,
@@ -148,12 +149,12 @@ impl Writer {
             .iter()
             .enumerate()
             .map(|(i, a)| {
-                let bounds = self.bounds.get(&i).map_or("", String::as_str);
+                let details = self.details.get(&i).map_or("", String::as_str);
                 let view = a
                     .view
                     .map_or(String::new(), |v| format!(r#""bufferView":{v},"#));
                 format!(
-                    r#"{{{view}"componentType":{},"count":{},"type":"{}"{bounds}}}"#,
+                    r#"{{{view}"componentType":{},"count":{},"type":"{}"{details}}}"#,
                     a.component, a.count, a.kind
                 )
             })
@@ -167,7 +168,11 @@ impl Writer {
                     .targets
                     .get(&i)
                     .map_or_else(String::new, |t| format!(r#","target":{t}"#));
-                format!(r#"{{"buffer":0,"byteOffset":{at},"byteLength":{len}{target}}}"#)
+                let stride = self
+                    .strides
+                    .get(&i)
+                    .map_or_else(String::new, |s| format!(r#","byteStride":{s}"#));
+                format!(r#"{{"buffer":0,"byteOffset":{at},"byteLength":{len}{target}{stride}}}"#)
             })
             .collect();
         for (key, values) in [

@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+pub(crate) mod host;
+pub(crate) mod tiles;
+pub(crate) mod context;
+
 use crate::{LoomBridgeAnswer, find, keep};
 use loom_render::{
     Frame,
@@ -224,12 +228,11 @@ pub(crate) fn path(id: u64, transform: Transform, style: PathStyle, numbers: &[f
     })
 }
 
-pub(crate) fn fill(
+pub(crate) fn border(
     id: u64,
     transform: Transform,
     outer: Corners,
-    hole: bool,
-    inner: Corners,
+    width: f64,
     color: Pixel,
 ) -> bool {
     change(id, |stack| {
@@ -237,7 +240,7 @@ pub(crate) fn fill(
             .last_mut()?
             .fill_round(
                 outer.clip()?,
-                if hole { Some(inner.clip()?) } else { None },
+                loom_render::picture_layer::host::inside(outer.clip()?, width),
                 transform.into(),
                 color.channels(),
             )
@@ -483,120 +486,6 @@ impl Transform {
             ty: self.ty,
         }
     }
-}
-
-impl Rect {
-    fn edges(self) -> [f64; 4] {
-        [self.x, self.y, self.x + self.width, self.y + self.height]
-    }
-}
-
-pub(crate) fn ink_state(id: u64, operation: u32, rect: Rect, color: Pixel) -> bool {
-    change(id, |stack| {
-        let ink = stack.last_mut()?.ink();
-        match operation {
-            0 => ink.save(),
-            1 => ink.restore(),
-            2 => ink.clip(&loom_pixels::Outline::Rect(rect.edges())),
-            3 => ink.fill(&loom_pixels::Outline::Rect(rect.edges()), color.channels()),
-            _ => return None,
-        }
-        Some(())
-    })
-}
-
-pub(crate) fn ink_bounds(id: u64) -> Rect {
-    let mut rect = Rect::default();
-    change(id, |stack| {
-        let area = stack.last_mut()?.ink().area();
-        rect = Rect {
-            x: area.columns.start as f64,
-            y: area.rows.start as f64,
-            width: area.columns.end as f64 - area.columns.start as f64,
-            height: area.rows.end as f64 - area.rows.start as f64,
-        };
-        Some(())
-    });
-    rect
-}
-
-pub(crate) fn ink_path(
-    id: u64,
-    operation: u32,
-    transform: Transform,
-    style: PathStyle,
-    numbers: &[f64],
-    dash: &[f64],
-) -> bool {
-    change(id, |stack| {
-        let ink = stack.last_mut()?.ink();
-        let place = transform.place();
-        let unit = (place.a * place.d - place.b * place.c).abs().sqrt();
-        let path = elements(numbers)?;
-        let shape = loom_pixels::Outline::Path {
-            elements: &path,
-            place,
-            unit,
-        };
-        match operation {
-            2 => ink.clip(&shape),
-            3 => ink.fill(&shape, style.fill.channels()),
-            4 => ink.stroke(
-                &path,
-                style.stroke.channels(),
-                &pen(style)?,
-                dash,
-                &place,
-                unit,
-            ),
-            _ => return None,
-        }
-        Some(())
-    })
-}
-
-pub(crate) fn ink_image(
-    id: u64,
-    image: loom_pixels::Image<'_>,
-    operation: u32,
-    bounds: Rect,
-    frame: Rect,
-    inverse: Transform,
-    unit: f64,
-) -> bool {
-    change(id, |stack| {
-        let ink = stack.last_mut()?.ink();
-        let edge = loom_pixels::Round {
-            middle: [frame.x + frame.width / 2., frame.y + frame.height / 2.],
-            size: [frame.width, frame.height],
-            radius: 0.,
-            corners: [true; 4],
-            unit,
-            continuous: false,
-        };
-        match operation {
-            0 => ink.clip_mask(
-                &image,
-                bounds.edges(),
-                [frame.x, frame.y + frame.height],
-                &edge,
-                &inverse.place(),
-            ),
-            1 => ink.composite(&image, bounds.x as i64, bounds.y as i64),
-            2 => {
-                let look = loom_pixels::Look {
-                    image,
-                    corner: [frame.x, frame.y],
-                    size: edge.size,
-                    is_nearest: false,
-                    tint: None,
-                };
-                ink.draw_image(&look, bounds.edges(), &inverse.place(), &edge);
-            }
-            _ => return None,
-        }
-        Some(())
-    })
 }
 
 pub(crate) fn coverage(rect: Rect, even_odd: bool, mut points: &[f64], out: &mut [f32]) -> bool {

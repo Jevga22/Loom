@@ -93,11 +93,11 @@ final class NavigationPagesTests: XCTestCase {
         _ = headers.show(extra, in: .additional, height: 7, realHeight: 7)
         _ = headers.show(audio, in: .audio, height: 30, realHeight: 34)
         _ = headers.show(call, in: .call, height: 20, realHeight: 26)
-        XCTAssertEqual(headers.ordered.map { ObjectIdentifier($0.surface) }, [call, audio, extra].map(ObjectIdentifier.init))
+        XCTAssertEqual(headers.ordered.map { ObjectIdentifier($0.view) }, [call, audio, extra].map(ObjectIdentifier.init))
         XCTAssertEqual(headers.ordered.map(\.realHeight), [26, 34, 7])
         XCTAssertEqual(headers.inset, 57)
         XCTAssertEqual(headers.mainPage(in: CGSize(width: 500, height: 400), leading: 60, trailing: 40), CGRect(x: 0, y: 50, width: 400, height: 350))
-        XCTAssertTrue(headers.hide(.audio)?.surface === audio)
+        XCTAssertTrue(headers.hide(.audio)?.view === audio)
         XCTAssertFalse(headers.contains(.audio))
         XCTAssertNil(headers.hide(.audio))
         XCTAssertEqual(headers.inset, 27)
@@ -114,9 +114,9 @@ final class NavigationPagesTests: XCTestCase {
         guard case .resized = headers.show(first, in: .call, height: 24, realHeight: 30) else { return XCTFail() }
         XCTAssertEqual(headers.inset, 24)
         guard case let .entered(replacing: previous?) = headers.show(second, in: .call, height: 24, realHeight: 30) else { return XCTFail() }
-        XCTAssertTrue(previous.surface === first)
+        XCTAssertTrue(previous.view === first)
         XCTAssertEqual(previous.realHeight, 30)
-        XCTAssertTrue(headers.ordered.first?.surface === second)
+        XCTAssertTrue(headers.ordered.first?.view === second)
     }
 
     func testTheBarContent() {

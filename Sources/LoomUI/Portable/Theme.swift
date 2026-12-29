@@ -287,38 +287,70 @@ private struct LoomThemeColors: LoomColorLookup {
     func shaded(_ color: LoomColor, by factor: Double) -> LoomColor? { LoomTheme.shaded(color, CGFloat(factor)) }
 
     func mixed(_ from: LoomColor, _ to: LoomColor, at fraction: Double) -> LoomColor? {
-        guard let a = LoomTheme.srgbComponents(from), let b = LoomTheme.srgbComponents(to) else { return nil }
-        return .loomSRGB(ColorRef.mixedComponents(SIMD4(a), SIMD4(b), fraction))
+        guard let a = from.srgbComponents, let b = to.srgbComponents else { return nil }
+        return .loomSRGB(ColorRef.mixedComponents(a, b, fraction))
     }
 
     func blended(_ from: LoomColor, _ to: LoomColor, at fraction: Double) -> LoomColor? { LoomTheme.mixed(from, to, CGFloat(fraction)) }
 
     func blendedHSB(_ from: LoomColor, _ to: LoomColor, at fraction: Double) -> LoomColor? {
-        guard let a = LoomTheme.srgbComponents(from), let b = LoomTheme.srgbComponents(to) else { return nil }
-        return LoomTheme.mixedHSB(SIMD4(a), SIMD4(b), fraction)
+        guard let a = from.srgbComponents, let b = to.srgbComponents else { return nil }
+        return LoomTheme.mixedHSB(a, b, fraction)
     }
 }
 
 public final class LoomThemeStyle {
-    private typealias Plan = LoomThemeStylePlan<LoomColor, LoomFont, LoomFontFamily>
-    private let plan: Plan
+    public let colors: [String: LoomColor]
+    public let fontSizes: [String: CGFloat]
+    private let lock = NSLock()
+    private var computeCount = 0
+    private var applied: (base: Palette, result: Palette)?
 
-    public var colors: [String: LoomColor] { plan.colors }
-    public var fontSizes: [String: CGFloat] { plan.fontSizes }
+    private struct Palette {
+        var colors: [String: LoomColor]
+        var fonts: [String: (CGFloat, String)]
+        var native: [String: LoomFont]
+        var identity: Int
+        let dark: Bool
+        let filter: LoomColorFilter?
+        let family: LoomFontFamily?
 
-    public init(colors: [String: LoomColor] = [:], fontSizes: [String: CGFloat] = [:]) {
-        plan = Plan(colors: colors, fontSizes: fontSizes)
+        func matches(_ theme: LoomTheme) -> Bool {
+            identity == theme.identity && dark == theme.isDark && filter == theme.colorFilter && family == theme.fontFamily
+                && colors == theme.colors && native == theme.nativeFonts && LoomThemeIdentity.sameSizes(fonts, theme.fontSizes)
+        }
     }
 
-    public var isEmpty: Bool { plan.isEmpty }
-    var computations: Int { plan.computations }
+    public init(colors: [String: LoomColor] = [:], fontSizes: [String: CGFloat] = [:]) {
+        self.colors = colors
+        self.fontSizes = fontSizes
+    }
+
+    public var isEmpty: Bool { colors.isEmpty && fontSizes.isEmpty }
+    var computations: Int { lock.withLock { computeCount } }
 
     public func apply(to theme: inout LoomTheme) {
         guard !isEmpty else { return }
-        let base = Plan.Base(colors: theme.colors, fontSizes: theme.fontSizes, nativeFonts: theme.nativeFonts, identity: theme.identity,
-                             isDark: theme.isDark, colorFilter: theme.colorFilter, fontFamily: theme.fontFamily)
-        let result = plan.resolve(base, identity: LoomTheme.identity)
-        theme.restyle(colors: result.colors, fontSizes: result.fontSizes, nativeFonts: result.nativeFonts, identity: result.identity)
+        let result = resolve(theme)
+        theme.restyle(colors: result.colors, fontSizes: result.fonts, nativeFonts: result.native, identity: result.identity)
+    }
+
+    private func resolve(_ theme: LoomTheme) -> Palette {
+        if let known = lock.withLock({ applied }), known.base.matches(theme) { return known.result }
+        let base = Palette(colors: theme.colors, fonts: theme.fontSizes, native: theme.nativeFonts, identity: theme.identity,
+                           dark: theme.isDark, filter: theme.colorFilter, family: theme.fontFamily)
+        var result = base
+        for (key, color) in colors { result.colors[key] = color }
+        for (key, size) in fontSizes {
+            result.fonts[key] = (size, base.fonts[key]?.1 ?? "regular")
+            result.native[key] = nil
+        }
+        result.identity = LoomTheme.identity(result.colors, result.fonts, result.native, base.dark, base.filter, base.family)
+        lock.withLock {
+            applied = (base, result)
+            computeCount += 1
+        }
+        return result
     }
 }
 

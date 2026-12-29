@@ -27,10 +27,15 @@ protocol PagerStage: AnyObject {
 
 extension LoomView: PagerStage {
     public var pagerBlocksSwipeBack: Bool {
-        #if os(macOS) && !LOOM_PORTABLE
+        guard runtime.hasPagers else { return false }
+        #if LOOM_PORTABLE
+        if runtime.hasPendingChanges { updateNow() }
+        var reply = presentedPage?.observe([.string("pagerBlocksSwipeBack")])
+        if let blocked = reply?.byte() { return blocked != 0 }
+        #else
         if let blocked = rustPage?.pagerBlocksSwipeBack() { return blocked }
         #endif
-        return runtime.hasPagers && runtime.root.holdsTurnedPager(isRendered: isRendered)
+        return runtime.root.holdsTurnedPager(isRendered: isRendered)
     }
     public func ownsHorizontalSwipe(atWindowPoint windowPoint: CGPoint, edgeZone: (CGFloat) -> CGFloat) -> Bool {
         if isRevealActive { return true }
@@ -57,9 +62,7 @@ extension LoomView: PagerStage {
         return pagerScrollWheel(event, at: convert(event.locationInWindow, from: nil))
     }
 
-    func holdsLayout(in page: Element) -> Bool {
-        return page.awaitsLayout
-    }
+    func holdsLayout(in page: Element) -> Bool { page.awaitsLayout }
 }
 
 extension PagerStage {
@@ -102,11 +105,8 @@ extension PagerStage {
         let neighbor = delta > 0 ? e.selectedPage - 1 : e.selectedPage + 1
         guard neighbor >= 0, neighbor < e.pageCount, drawnContains(e, p) else { return false }
         if case let .record(options)? = revealedElement?.style.reveal, options["edge"] != nil { return false }
-        if runtime.hasBlocksPaging {
-            if let page = inputPage {
-                if page.blocksPaging(p) { return false }
-            } else if LoomWheelGuard.holdsPages(under: hit(runtime.root, p) { _ in true }?.0) { return false }
-        }
+        if runtime.hasBlocksPaging,
+           inputPage?.blocksPaging(p) ?? LoomWheelGuard.holdsPages(under: hit(runtime.root, p) { _ in true }?.0) { return false }
         let blocker = hit(runtime.root, p) { x in
             (x.kind == .hscroll && !x.style.pager && x.contentSize.width > x.frame.width) || (!x.style.disabled && revealEdgeBlocksPaging(x, at: p)) || x.style.onSwipe != nil
         }?.0
@@ -175,10 +175,8 @@ extension PagerStage {
             firePage(e, position: CGFloat(target), animated: true, flush: false)
             updateNow()
             if e.selectedPage == target { return }
-            firePage(e, position: CGFloat(e.selectedPage), animated: true)
-        } else {
-            firePage(e, position: CGFloat(selected), animated: true)
         }
+        firePage(e, position: CGFloat(e.selectedPage), animated: true)
         let rest = e.pagerRest(page: e.selectedPage, width: width)
         if rest == from {
             e.revealAnimationFrom = .nan

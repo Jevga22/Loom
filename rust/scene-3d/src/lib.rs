@@ -9,6 +9,8 @@ pub use demo::demo_model;
 mod tree;
 use loom_raster_3d::math::*;
 pub use loom_raster_3d::{IDENTITY, Matrix};
+pub use tree::rigid::character::Walker;
+pub use tree::rigid::vehicle::Vehicle;
 pub use tree::*;
 pub type V = [f32; 3];
 pub type V4 = [f32; 4];

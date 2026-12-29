@@ -1,7 +1,33 @@
 #ifndef LOOM_SWIPE_SCENE_H
 #define LOOM_SWIPE_SCENE_H
 
-#include "loom_bridge.h"
+#include "loom_scroll.h"
+
+typedef struct { double frame_rate, fill_hold, update_timeout; } LoomSwipeClock;
+typedef struct { double open, confirmation, armed; } LoomSwipeDistances;
+typedef struct { double width; uint8_t icon; } LoomSwipeTitle;
+typedef struct { double width, height; } LoomSwipeSize;
+typedef struct {
+    double scale;
+    LoomSwipeSize shape;
+    double slot, title, icon, radius, expansion, spacing, edge;
+} LoomSwipeSizing;
+typedef struct {
+    double scale, width, inset, surface_z;
+    LoomSwipeSize surface;
+    bool strip_follows, surface_follows;
+} LoomSwipeMount;
+
+size_t loom_swipe_order(double direction, size_t count, size_t index);
+bool loom_swipe_accepts(double x, double y, double left, double top, double width, double height, double opacity, double scale);
+intptr_t loom_swipe_hit_button(uint64_t layout, uint64_t motion, double x, double y);
+uint8_t loom_swipe_delivery(bool delivered, bool waiting, bool filling, bool busy, bool enabled, bool fill, bool close_on_update);
+LoomSwipeClock loom_swipe_clock(void);
+bool loom_swipe_sideways(double dx, double dy);
+LoomSwipeDistances loom_swipe_distances(LoomSwipeConfig config);
+LoomSwipeSizing loom_swipe_metrics(double height, bool icons, double scale, double line);
+LoomSwipeSizing loom_swipe_fit(double height, const LoomSwipeTitle *_Nullable titles, size_t count, bool pills, double line);
+LoomSwipeMount loom_swipe_mount(double width, double height, double trailing, double inset, double scale, bool masked, bool held, bool flat, bool contents);
 
 typedef struct {
     double now, x, y, translation;
@@ -23,12 +49,26 @@ typedef struct {
     uint64_t generation;
 } LoomSwipeBatch;
 
-typedef struct { double deadline; uint64_t generation; bool drag, deferred; } LoomSwipeRender;
+typedef struct { double deadline; uint64_t generation; size_t icons; bool drag, deferred; } LoomSwipeRender;
 typedef struct { double time; bool draw, rest; } LoomSwipeWake;
 
-double loom_swipe_idle_delay(bool sampled, double interval);
-void loom_swipe_advance_to(uint64_t motion, double from, double now);
-LoomSwipeRender loom_swipe_render(uint64_t stage, uint64_t motion, double now, double idle_delay);
+typedef struct { size_t count; double translation, interval, velocity, idle; } LoomSwipeHistory;
+typedef struct { double progress, translation, velocity; } LoomSwipeDrag;
+typedef struct {
+    uint64_t motion, samples, rest;
+    double rest_time, time, now, direction, value, velocity, sampled;
+    bool supplied, flag, animated, waiting;
+    uint8_t action;
+} LoomSwipeStep;
+typedef struct { double time; bool waiting, clear_rest; uint8_t result; } LoomSwipeOutcome;
+
+LoomSwipeOutcome loom_swipe_step(LoomSwipeStep step, LoomSwipeConfig parameters);
+LoomBridgeAnswer loom_swipe_samples(uint64_t source, const double *_Nullable values, size_t count);
+bool loom_swipe_samples_copy(uint64_t id, double *_Nonnull out, size_t count);
+void loom_swipe_samples_add(uint64_t id, double distance, double time);
+LoomSwipeHistory loom_swipe_history(uint64_t id, double time);
+LoomSwipeDrag loom_swipe_report(double distance, double speed, double width, bool rtl);
+LoomSwipeRender loom_swipe_render(uint64_t stage, uint64_t motion, double now, double idle_delay, const uint8_t *_Nullable flags, size_t count);
 LoomSwipeWake loom_swipe_wake(uint64_t stage, uint64_t motion, double time, double now, bool live);
 bool loom_swipe_current(uint64_t stage, uint64_t generation);
 bool loom_swipe_waiting(uint64_t stage);

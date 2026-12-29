@@ -20,7 +20,7 @@ struct NavigationPageFrame: Equatable {
         let frame = loom_nav_frame(.init(width: stage.size.width, height: stage.size.height, host: stage.hostWidth, inset: stage.headerInset, overflow: stage.headerOverflow,
             left: page.left, top: page.top, right: page.right, bottom: page.bottom, requested: page.keepLeft, reserve: top, bar: page.barHeight,
             behind: page.extendsBehindHeaders, absorbs: page.absorbsHeaderOverflow, full: fullSlide, resize: mode == .resize, show: mode == .show, swipe: mode == .swipe, update: mode == .update, tied: mode == .tied))
-        rect = CGRect(x: frame.rect.x, y: frame.rect.y, width: frame.rect.width, height: frame.rect.height)
+        rect = frame.rect.tokenRect
         (offset, keep) = (CGFloat(frame.offset), CGFloat(frame.keep))
     }
 
@@ -36,8 +36,7 @@ struct NavigationPageFrame: Equatable {
     }
 
     static func initial(in bounds: CGRect, left: CGFloat, top: CGFloat) -> CGRect {
-        let r = loom_nav_initial(.init(bounds), left, top)
-        return CGRect(x: r.x, y: r.y, width: r.width, height: r.height)
+        loom_nav_initial(.init(bounds), left, top).tokenRect
     }
 }
 

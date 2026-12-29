@@ -2,12 +2,7 @@ import CLoomBridge
 import LoomSIMD
 
 enum P3WireOp {
-    static let snapBodies: UInt32 = 1 << 0
-    static let snapShapes: UInt32 = 1 << 1
-    static let snapJoints: UInt32 = 1 << 2
-    static let snapEvents: UInt32 = 1 << 3
-    static let snapTouching: UInt32 = 1 << 4
-    static let snapAll: UInt32 = snapBodies | snapShapes | snapJoints | snapEvents | snapTouching
+    static let snapAll: UInt32 = 0x1f
 
     static let setDef: UInt8 = 0x01
     static let setWatchdog: UInt8 = 0x02
@@ -46,7 +41,6 @@ enum P3WireOp {
     static let sliderTranslation: UInt8 = 0x55
     static let memoryReport: UInt8 = 0x56
     static let contactImpulse: UInt8 = 0x57
-    static let inverseAngularMass: UInt8 = 0x58
 
     static let sceneGround: UInt8 = 0x60
     static let sceneTower: UInt8 = 0x61
@@ -314,10 +308,6 @@ struct P3WireReader {
         Float(bitPattern: u32())
     }
 
-    @inline(__always) mutating func f64() -> Double {
-        Double(bitPattern: u64())
-    }
-
     @inline(__always) mutating func v3() -> V3 {
         V3(f32(), f32(), f32())
     }
@@ -334,14 +324,6 @@ struct P3WireReader {
         P3Transform(p: v3(), q: quat())
     }
 
-    mutating func string() -> String {
-        let n = Int(u32())
-        guard n > 0, pos + n <= end else { return "" }
-        let s = String(decoding: bytes[pos..<(pos + n)], as: UTF8.self)
-        pos += n
-        return s
-    }
-
     mutating func optionalString() -> String? {
         let n = Int(u32())
         guard n > 0, pos + n <= end else { return nil }
@@ -354,13 +336,6 @@ struct P3WireReader {
         P3ContactEvent(shapeA: i32(), shapeB: i32(), bodyA: i32(), bodyB: i32(), point: v3(), normal: v3(), speed: f32())
     }
 
-    @inline(__always) mutating func skip(_ count: Int) {
-        pos = min(end, pos + count)
-    }
-}
-
-@inline(__always) func p3ReadU8(_ bytes: [UInt8], at offset: Int) -> UInt8 {
-    bytes[offset]
 }
 
 @inline(__always) func p3ReadU32(_ bytes: [UInt8], at offset: Int) -> UInt32 {

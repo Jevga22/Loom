@@ -198,6 +198,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func prepareRustPage(_ size: CGSize, _ scale: Double, _ time: Double) -> DisplayPage? {
         painter.resetWake()
+        if document.uses(.physics, .game), !setPhysicsBudget() { return nil }
         if let reason = updateHostedPage(size, scale: scale, time: time) { _ = decline(reason); return nil }
         guard let handle = hostedPage?.handle else { _ = decline("hosted page lost"); return nil }
         if !type.secrets.isEmpty, document.uses(.transition) {
@@ -407,7 +408,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         #if LOOM_PORTABLE && !os(Android)
         guard drawsRustPage, (routed || usesRustWheel || phase != 0 || momentum != 0), hostedPage?.settle() == true else { return nil }
-        if !routed, phase == 0, momentum == 0, turnsSwiftPage(dx: dx, dy: dy) { wakeHostedPage(); return nil }
+        if !routed, phase == 0, momentum == 0, canTurnPager(dx: dx, dy: dy) { wakeHostedPage(); return nil }
         if begins, refusesWheel?(p, HostWheel(dx: dx, dy: dy, precise: precise)) == true { return true }
         if begins, documentLiveScroll != nil, liveScrollIsGesture != precise { endLiveScroll() }
         if momentum != 0, runtime.hasPendingChanges { hostedPage?.follow() }
@@ -457,7 +458,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return true
     }
 
-    private func turnsSwiftPage(dx: Double, dy: Double) -> Bool {
+    private func canTurnPager(dx: Double, dy: Double) -> Bool {
         guard hostedPage != nil, runtime.hasPagers, clock.now - rustTurnedAt > scrollRouter.gestureTimeout else { return false }
         return abs(dx) > abs(dy) || scrollRouter.isLocked(at: clock.now)
     }
@@ -2668,13 +2669,20 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         #endif
         let routed = !painter.isStage && hosting.map { $0.parent.isBusy($0.element) } != true
         if routed, !drawing { finishOpening() }
-        var route = routed ? runtime.request([.string("wheelTargets"), .double(p.x), .double(p.y), .double(dx), .double(dy)], observing: true) : nil
+        var query: [Value] = [.string("wheelTargets"), .double(p.x), .double(p.y), .double(dx), .double(dy)]
+        #if LOOM_PORTABLE && !os(Android)
+        if routed, canTurnPager(dx: dx, dy: dy) {
+            let owner = wheelPath.owner?.scrollInstance.map { Value.int(Int(truncatingIfNeeded: $0)) }
+            query += [owner ?? .null, .bool(scrollRouter.isLocked(at: clock.now)), .bool(precise)]
+        }
+        #endif
+        var route = routed ? runtime.request(query, observing: true) : nil
         func target() -> Element? {
             guard let id = route?.integer(8), id != .max else { return nil }
             return runtime.projectedElement(instance: id)
         }
         let container = target(), handler = target(), swallower = target()
-        let tokens = route?.byte() == 1, blocksPaging = route?.byte() == 1
+        let tokens = route?.byte() == 1
         var above: Element?
         let under = child(p) { e in
             if above == nil, e.scrollsContent || e === handler { above = e }
@@ -2700,24 +2708,17 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let receiver = tokens || wheelPath.holdsRust ? nil : handler
         if receiver != nil, container == nil, wheelPath.owner != nil { return false }
         #if LOOM_PORTABLE && !os(Android)
-        if handler == nil, turnsSwiftPage(dx: dx, dy: dy), !tokens, !takesPageSwipe(p, dx: dx, dy: dy, precise: precise), let area = wheelPath.owner ?? container {
-            if wheelPath.owner != nil || !blocksPaging && hit(p, scrollsTitles) == nil {
-                let pagers = Self.chain(area).prefix { $0.kind != .hscroll || $0.isPager || $0.furthestScrollOffset <= 0 }.filter { $0.isPager && !$0.style.disabled }
-                if !pagers.isEmpty {
-                    if refusesWheel?(p, HostWheel(dx: dx, dy: dy, precise: precise)) == true { return true }
-                    var chain = pagers.map { LoomChainTarget(offset: $0.scrollPosition, limit: $0.furthestScrollOffset, consumed: 0, horizontal: true, redirects: false, mirrored: false) }
-                    let result = scrollRouter.route(&chain, dx: dx, dy: dy, precise: precise, time: clock.now) { ObjectIdentifier(pagers[$0]) }
-                    if precise, pagers.indices.contains(result.next.owner) { wheelPath.owner = pagers[result.next.owner] }
-                    var moved = false
-                    for i in chain.indices where chain[i].consumed != 0 {
-                        userScrolled()
-                        apply(chain[i].offset, to: pagers[i])
-                        moved = true
-                    }
-                    if moved || parent == nil && pointerChanged { hoverAfterScroll(p) }
-                    return moved || wheelPath.owner != nil && result.remaining == 0
-                }
+        if let flags = route?.byte(), !takesPageSwipe(p, dx: dx, dy: dy, precise: precise) {
+            if refusesWheel?(p, HostWheel(dx: dx, dy: dy, precise: precise)) == true { return true }
+            if flags & 2 != 0 { scrollRouter.claim(at: clock.now) } else { scrollRouter.reset() }
+            wheelPath.owner = target()
+            let moved = route?.isAtEnd == false
+            while let pager = target(), let offset = route?.double() {
+                userScrolled()
+                apply(offset, to: pager)
             }
+            if moved || parent == nil && pointerChanged { hoverAfterScroll(p) }
+            return flags & 1 != 0
         }
         if !painter.isStage, container != nil || tokens || wheelPath.holdsRust || runtime.scrollHandlers || hostedPage?.usesSwipes == true || leafPage,
            let moved = turnRustPage(p, dx: dx, dy: dy, precise: precise, routed: true, handler: receiver) { return moved }
@@ -3055,11 +3056,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
     }
 
-    private func imeEntry(_ session: UInt64) -> Element? {
-        guard let field = painter.field, field.editor.sessionID == session else { return nil }
-        return field.element.flatMap { KeyEntry.holds($0) ? $0 : nil }
-    }
-
     private func imeEnter(_ e: Element, _ records: [Value]) -> Bool {
         composed = nil
         for record in records { enter(e, record) }
@@ -3146,11 +3142,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func replace(_ range: Range<Int>, with text: String, in field: Field) { edited(field) { $0.replace(range, with: text) } }
 
     private func edited(_ field: Field, pasting: Bool = false, _ change: (inout LoomTextEdit) -> Void) {
-        var edit = field.edit
-        change(&edit)
-        guard !pasting || edit != field.edit else { return loom_host_redraw() }
+        let before = pasting ? field.edit : nil
+        change(&field.edit)
+        guard before != field.edit else { return loom_host_redraw() }
         field.token = nil
-        field.edit = edit
         save(field)
         refresh(field)
     }
@@ -3367,77 +3362,65 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return true
     }
 
-    func imeBatch(begin: Bool, session: UInt64) -> Bool {
-        guard let field = painter.field, field.element != nil, field.editor.sessionID == session else { return false }
-        if begin {
-            return field.editor.beginBatchEdit(session: session)
+    enum IME {
+        case batch(begin: Bool)
+        case compose(String, cursor: Int)
+        case commit(String, cursor: Int)
+        case region(start: Int, end: Int)
+        case finish
+        case select(start: Int, end: Int)
+        case replace(start: Int, end: Int, text: String, cursor: Int)
+        case delete(before: Int, after: Int, codePoints: Bool)
+    }
+
+    func ime(_ command: IME, session: UInt64) -> Bool {
+        guard let field = painter.field, field.editor.sessionID == session, let e = field.element else { return false }
+        if KeyEntry.holds(e) {
+            switch command {
+            case let .compose(text, _):
+                composed = (text, session)
+                onFieldSync?(field, false)
+                return true
+            case let .commit(text, _), let .replace(_, _, text, _):
+                return imeEnter(e, text.isEmpty ? [] : [KeyEntry.text("insert", text)])
+            case .finish:
+                let text = composed?.session == session ? composed?.text ?? "" : ""
+                return imeEnter(e, text.isEmpty ? [] : [KeyEntry.text("insert", text)])
+            case .region: return false
+            case let .delete(before, after, _):
+                return imeEnter(e, (before > 0 ? [KeyEntry.command("deleteBackward")] : []) + (after > 0 ? [KeyEntry.command("deleteForward")] : []))
+            case .select, .batch: break
+            }
         }
-        return finishImeEdit(field, field.editor.endBatchEdit(session: session))
-    }
-
-    func imeSetComposingText(_ text: String, cursor: Int, session: UInt64) -> Bool {
-        if imeEntry(session) != nil {
-            composed = (text, session)
-            onFieldSync?(painter.field, false)
-            return true
+        let result: LoomFieldEditResult
+        switch command {
+        case .batch(true): return field.editor.beginBatchEdit(session: session)
+        case .batch(false): result = field.editor.endBatchEdit(session: session)
+        case let .compose(text, cursor):
+            result = field.editor.setComposingText(Self.accepted(text, to: field), newCursorPosition: cursor, session: session)
+        case let .commit(text, cursor):
+            if takesCodeKeys(e, field), !text.isEmpty { typeCode(text, into: field, element: e); return true }
+            result = field.editor.commitText(Self.accepted(text, to: field), newCursorPosition: cursor, session: session)
+        case let .region(start, end): result = field.editor.setComposingRegion(utf16Start: start, utf16End: end, session: session)
+        case .finish: result = field.editor.finishComposingText(session: session)
+        case let .select(start, end): result = field.editor.setSelection(utf16Start: start, utf16End: end, session: session)
+        case let .replace(start, end, text, cursor):
+            result = field.editor.replaceText(utf16Start: start, utf16End: end, text: Self.accepted(text, to: field), newCursorPosition: cursor, session: session)
+        case let .delete(before, after, codePoints):
+            if before == 1, after == 0 {
+                if takesCodeKeys(e, field) { codeKey("backspace", e, field); return true }
+                if stepTokens(field, e, "backspace") { return true }
+            }
+            result = codePoints
+                ? field.editor.deleteSurroundingTextInCodePoints(beforeCodePoints: before, afterCodePoints: after, session: session)
+                : field.editor.deleteSurroundingText(beforeUTF16: before, afterUTF16: after, session: session)
         }
-        guard let field = painter.field, field.element != nil, field.editor.sessionID == session else { return false }
-        return finishImeEdit(field, field.editor.setComposingText(Self.accepted(text, to: field), newCursorPosition: cursor, session: session))
-    }
-
-    func imeCommitText(_ text: String, cursor: Int, session: UInt64) -> Bool {
-        if let e = imeEntry(session) { return imeEnter(e, text.isEmpty ? [] : [KeyEntry.text("insert", text)]) }
-        guard let field = painter.field, let e = field.element, field.editor.sessionID == session else { return false }
-        if takesCodeKeys(e, field), !text.isEmpty {
-            typeCode(text, into: field, element: e)
-            return true
-        }
-        return finishImeEdit(field, field.editor.commitText(Self.accepted(text, to: field), newCursorPosition: cursor, session: session))
-    }
-
-    func imeSetComposingRegion(start: Int, end: Int, session: UInt64) -> Bool {
-        guard imeEntry(session) == nil else { return false }
-        guard let field = painter.field, field.element != nil, field.editor.sessionID == session else { return false }
-        return finishImeEdit(field, field.editor.setComposingRegion(utf16Start: start, utf16End: end, session: session))
-    }
-
-    func imeFinishComposingText(session: UInt64) -> Bool {
-        if let e = imeEntry(session) {
-            let text = composed?.session == session ? composed?.text ?? "" : ""
-            return imeEnter(e, text.isEmpty ? [] : [KeyEntry.text("insert", text)])
-        }
-        guard let field = painter.field, field.element != nil, field.editor.sessionID == session else { return false }
-        return finishImeEdit(field, field.editor.finishComposingText(session: session))
-    }
-
-    func imeSetSelection(start: Int, end: Int, session: UInt64) -> Bool {
-        guard let field = painter.field, field.element != nil, field.editor.sessionID == session else { return false }
-        return finishImeEdit(field, field.editor.setSelection(utf16Start: start, utf16End: end, session: session))
-    }
-
-    func imeReplaceText(start: Int, end: Int, text: String, cursor: Int, session: UInt64) -> Bool {
-        if let e = imeEntry(session) { return imeEnter(e, text.isEmpty ? [] : [KeyEntry.text("insert", text)]) }
-        guard let field = painter.field, field.element != nil, field.editor.sessionID == session else { return false }
-        return finishImeEdit(field, field.editor.replaceText(utf16Start: start, utf16End: end, text: Self.accepted(text, to: field), newCursorPosition: cursor, session: session))
-    }
-
-    func imeDeleteSurrounding(before: Int, after: Int, codePoints: Bool, session: UInt64) -> Bool {
-        if let e = imeEntry(session) { return imeEnter(e, (before > 0 ? [KeyEntry.command("deleteBackward")] : []) + (after > 0 ? [KeyEntry.command("deleteForward")] : [])) }
-        guard let field = painter.field, let e = field.element, field.editor.sessionID == session else { return false }
-        if before == 1, after == 0, takesCodeKeys(e, field) {
-            codeKey("backspace", e, field)
-            return true
-        }
-        if before == 1, after == 0, stepTokens(field, e, "backspace") { return true }
-        let result = codePoints
-            ? field.editor.deleteSurroundingTextInCodePoints(beforeCodePoints: before, afterCodePoints: after, session: session)
-            : field.editor.deleteSurroundingText(beforeUTF16: before, afterUTF16: after, session: session)
         return finishImeEdit(field, result)
     }
 
     func imePerformAction(_ action: UInt32, session: UInt64) -> Bool {
-        if let e = imeEntry(session) { return imeAct(action, e) }
         guard let field = painter.field, let e = field.element, field.editor.sessionID == session else { return false }
+        if KeyEntry.holds(e) { return imeAct(action, e) }
         if takesCodeKeys(e, field), let key = Self.imeKeys[action] {
             codeKey(key, e, field, modifiers: action == 108 ? 1 : 0)
             return true
@@ -3556,10 +3539,11 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if kind == 4, e.kind == .codeField { return typeCode(text, into: field, element: e, pasting: true) }
         takeBoundText(field)
         if e.kind == .codeField { return text.isEmpty ? () : typeCode(text, into: field, element: e) }
+        let refused = (kind == 0 || kind == 4) && refuses(text, in: field)
         edited(field, pasting: kind == 4) { edit in
             switch kind {
             case 0, 4:
-                if text.isEmpty, range == nil { edit.cancel() } else if !refuses(text, in: field) {
+                if text.isEmpty, range == nil { edit.cancel() } else if !refused {
                     let insert = e.kind == .searchField ? LoomSingleLine.flattened(text) : text
                     edit.replace(range, with: kind == 4 ? edit.pasted(insert) : insert, as: kind == 0 ? .typing : .other)
                 }
@@ -3974,7 +3958,9 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if removes(e, before: edit) { return }
             let start = far || word || e.style.secure ? left() : edit.erased(before: edit.caret)
             edited(field) { $0.replace(selection.isEmpty ? start..<edit.caret : selection, with: "", as: .deleting) }
-        case "delete": edited(field) { $0.replace(selection.isEmpty ? edit.caret..<right() : selection, with: "", as: .deleting) }
+        case "delete":
+            let range = selection.isEmpty ? edit.caret..<right() : selection
+            edited(field) { $0.replace(range, with: "", as: .deleting) }
         case "left": move(steps ? left() : selection.lowerBound)
         case "right": move(steps ? right() : selection.upperBound)
         case "home", "up", "end", "down":

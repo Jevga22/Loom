@@ -328,6 +328,17 @@ pub struct ScrollBar {
     visible: f64,
     content: f64,
 }
+
+#[cfg(test)]
+pub(super) fn test_bar(start: f64, track: f64, visible: f64, content: f64) -> ScrollBar {
+    ScrollBar {
+        start,
+        track,
+        visible,
+        content,
+    }
+}
+
 impl From<ScrollBar> for Scroller {
     fn from(b: ScrollBar) -> Self {
         Self {

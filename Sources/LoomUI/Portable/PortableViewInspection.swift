@@ -1,5 +1,7 @@
 #if LOOM_PORTABLE
+import CLoomBridge
 import Foundation
+import LoomBridge
 import LoomCore
 import LoomCoreAnimation
 import LoomNavigation
@@ -119,7 +121,6 @@ extension LoomView: LoomControlTimelineHost {
 public enum LoomShaders {
     public static var isAvailable: Bool { LoomView.makeSurface != nil }
     public static var shadesDocumentsOnGraphicsCard: Bool { false }
-    public static func register(bundle: Bundle) {}
     public static func compileError(_ document: Document) -> (message: String, line: Int, column: Int)? { nil }
 }
 
@@ -215,16 +216,8 @@ public extension LoomView {
 
     @_spi(LoomTools) func snapshotPNG(scale: CGFloat) -> Data? {
         guard let image = snapshotImage(scale: scale).flatMap({ LoomPixelGrid($0) }) else { return nil }
-        var pixels: [UInt8] = []
-        pixels.reserveCapacity(image.width * image.height * 4)
-        for row in 0 ..< image.height {
-            for start in stride(from: row * image.bytesPerRow, to: row * image.bytesPerRow + image.width * 4, by: 4) {
-                let alpha = image.pixels[start + 3], divisor = max(1, Int(alpha))
-                for channel in stride(from: 2, through: 0, by: -1) { pixels.append(UInt8(min(255, (Int(image.pixels[start + channel]) * 255 + divisor / 2) / divisor))) }
-                pixels.append(alpha)
-            }
-        }
-        return LoomPortablePNG.encodeRGBA(width: image.width, height: image.height, pixels: pixels).map { Data($0) }
+        let rows = LoomPictureRows(width: image.width, height: image.height, stride: image.bytesPerRow)
+        return try? Data(loom_picture_png(rows, false, image.pixels, image.pixels.count).bytes())
     }
 
     @_spi(LoomTools) static func withSoftwareSnapshot<T>(_ body: () throws -> T) rethrows -> T { try body() }

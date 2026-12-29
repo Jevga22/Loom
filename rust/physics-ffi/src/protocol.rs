@@ -1333,6 +1333,13 @@ pub fn world_create(input: &[u8], kernels: Kernels) -> Result<u64, i32> {
     Ok(table.insert(session))
 }
 
+pub fn with_world<T>(handle: u64, update: impl FnOnce(&mut World) -> T) -> Option<T> {
+    let session = worlds().lock().ok()?.get(handle)?;
+    let mut session = session.lock().ok()?;
+    session.step_records = None;
+    Some(update(&mut session.world))
+}
+
 pub fn world_destroy(handle: u64) -> i32 {
     let Ok(mut table) = worlds().lock() else {
         return LOOM_PHYSICS_ERR_PANIC;
@@ -2410,6 +2417,247 @@ fn apply_heightfield_update(world: &World, shapes: &[i32], update: HeightfieldUp
 
 const USER_DATA_OFFSET: usize = 1 + 37 * 4;
 const BODY_BYTES: usize = USER_DATA_OFFSET + 8;
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct SettingsLimits {
+    max_bodies: isize,
+    max_joints: isize,
+    max_triangles: isize,
+    max_hull_points: isize,
+    max_extent: f32,
+    max_restitution: f32,
+    max_events_per_step: isize,
+    step_budget_ms: f64,
+    watchdog_steps: isize,
+}
+
+impl From<Limits> for SettingsLimits {
+    fn from(v: Limits) -> Self {
+        Self {
+            max_bodies: v.max_bodies as isize,
+            max_joints: v.max_joints as isize,
+            max_triangles: v.max_triangles as isize,
+            max_hull_points: v.max_hull_points as isize,
+            max_extent: v.max_extent,
+            max_restitution: v.max_restitution,
+            max_events_per_step: v.max_events_per_step as isize,
+            step_budget_ms: v.step_budget_ms,
+            watchdog_steps: v.watchdog_steps as isize,
+        }
+    }
+}
+
+impl From<SettingsLimits> for Limits {
+    fn from(v: SettingsLimits) -> Self {
+        Self {
+            max_bodies: v.max_bodies.max(0) as usize,
+            max_joints: v.max_joints.max(0) as usize,
+            max_triangles: v.max_triangles.max(0) as usize,
+            max_hull_points: v.max_hull_points.max(0) as usize,
+            max_extent: v.max_extent,
+            max_restitution: v.max_restitution,
+            max_events_per_step: v.max_events_per_step.max(0) as usize,
+            step_budget_ms: v.step_budget_ms,
+            watchdog_steps: v.watchdog_steps.max(0) as usize,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct Settings {
+    acceleration: [f32; 3],
+    contact_hertz: f32,
+    contact_damping_ratio: f32,
+    joint_hertz: f32,
+    joint_damping_ratio: f32,
+    contact_push_max_velocity: f32,
+    restitution_threshold: f32,
+    max_linear_speed: f32,
+    sleep_threshold: f32,
+    time_to_sleep: f32,
+    enable_sleep: bool,
+    enable_continuous: bool,
+    workers: isize,
+    parallel_solve_bundles: isize,
+    limits: SettingsLimits,
+}
+
+impl From<WorldDef> for Settings {
+    fn from(v: WorldDef) -> Self {
+        Self {
+            acceleration: v.gravity.to_array(),
+            contact_hertz: v.contact_hertz,
+            contact_damping_ratio: v.contact_damping_ratio,
+            joint_hertz: v.joint_hertz,
+            joint_damping_ratio: v.joint_damping_ratio,
+            contact_push_max_velocity: v.contact_push_max_velocity,
+            restitution_threshold: v.restitution_threshold,
+            max_linear_speed: v.max_linear_speed,
+            sleep_threshold: v.sleep_threshold,
+            time_to_sleep: v.time_to_sleep,
+            enable_sleep: v.enable_sleep,
+            enable_continuous: v.enable_continuous,
+            workers: v.workers as isize,
+            parallel_solve_bundles: v.parallel_solve_bundles as isize,
+            limits: v.limits.into(),
+        }
+    }
+}
+
+impl From<Settings> for WorldDef {
+    fn from(v: Settings) -> Self {
+        Self {
+            gravity: V3::from_array(v.acceleration),
+            contact_hertz: v.contact_hertz,
+            contact_damping_ratio: v.contact_damping_ratio,
+            joint_hertz: v.joint_hertz,
+            joint_damping_ratio: v.joint_damping_ratio,
+            contact_push_max_velocity: v.contact_push_max_velocity,
+            restitution_threshold: v.restitution_threshold,
+            max_linear_speed: v.max_linear_speed,
+            sleep_threshold: v.sleep_threshold,
+            time_to_sleep: v.time_to_sleep,
+            enable_sleep: v.enable_sleep,
+            enable_continuous: v.enable_continuous,
+            workers: v.workers.max(0) as usize,
+            parallel_solve_bundles: v.parallel_solve_bundles.max(0) as usize,
+            limits: v.limits.into(),
+        }
+    }
+}
+
+impl SettingsLimits {
+    pub fn preset(trust: u8) -> Self {
+        match trust {
+            2 => Limits::APP,
+            1 => Limits::USER,
+            _ => Limits::UNTRUSTED,
+        }.into()
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        WorldDef::default().into()
+    }
+}
+
+impl Settings {
+    pub fn validated(self) -> Self {
+        WorldDef::from(self).validated().into()
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SnapshotProfile {
+    pairs: f64,
+    collide: f64,
+    solve: f64,
+    finalize: f64,
+    continuous: f64,
+    sleep: f64,
+    total: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SnapshotCounts {
+    bodies: usize,
+    awake: usize,
+    joints: usize,
+    contacts: usize,
+    touching: usize,
+    steps: usize,
+    sleeping: u8,
+    profile: SnapshotProfile,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SnapshotTable {
+    start: usize,
+    count: usize,
+    stride: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Snapshot {
+    counts: SnapshotCounts,
+    message: usize,
+    bodies: SnapshotTable,
+    shapes: SnapshotTable,
+    joints: SnapshotTable,
+    events: usize,
+    touching: usize,
+}
+
+pub fn describe_snapshot(bytes: &[u8]) -> Result<Snapshot, i32> {
+    let mut r = Reader::new(bytes);
+    r.take(4)?;
+    let flags = r.u32()?;
+    let slots = r.u32()? as usize;
+    let counts = SnapshotCounts {
+        bodies: r.u32()? as usize,
+        awake: r.u32()? as usize,
+        joints: r.u32()? as usize,
+        contacts: r.u32()? as usize,
+        touching: r.u32()? as usize,
+        steps: r.u64()?.try_into().map_err(|_| LOOM_PHYSICS_ERR_PROTOCOL)?,
+        sleeping: r.u8()? & 1,
+        profile: {
+            r.take(8)?;
+            SnapshotProfile {
+                pairs: r.f64()?,
+                collide: r.f64()?,
+                solve: r.f64()?,
+                finalize: r.f64()?,
+                continuous: r.f64()?,
+                sleep: r.f64()?,
+                total: r.f64()?,
+            }
+        },
+    };
+    let mut snapshot = Snapshot { counts, ..Default::default() };
+    let message = r.pos;
+    let length = r.u32()? as usize;
+    if length != 0 {
+        snapshot.message = message;
+        r.take(length)?;
+    }
+    let mut table = |count: Option<usize>, stride: usize| -> Result<SnapshotTable, i32> {
+        let count = match count {
+            Some(n) => n,
+            None => r.u32()? as usize,
+        };
+        let start = r.pos;
+        r.take(count.checked_mul(stride).ok_or(LOOM_PHYSICS_ERR_PROTOCOL)?)?;
+        Ok(SnapshotTable { start, count, stride })
+    };
+    if flags & SNAP_BODIES != 0 {
+        snapshot.bodies = table(Some(slots), BODY_BYTES)?;
+    }
+    if flags & SNAP_SHAPES != 0 {
+        snapshot.shapes = table(None, 9)?;
+    }
+    if flags & SNAP_JOINTS != 0 {
+        snapshot.joints = table(None, 9)?;
+    }
+    if flags & SNAP_EVENTS != 0 {
+        snapshot.events = table(None, 48)?.start - 4;
+        table(None, 44)?;
+        table(None, 45)?;
+        table(None, 45)?;
+    }
+    if flags & SNAP_TOUCHING != 0 {
+        snapshot.touching = table(None, 37)?.start - 4;
+    }
+    r.finish()?;
+    Ok(snapshot)
+}
 
 fn edited_body(cmd: &WorldCommand) -> Option<i32> {
     use WorldCommand::*;
@@ -4072,5 +4320,66 @@ fn exec_tree_op(r: &mut Reader<'_>, w: &mut Writer<'_>) -> Result<(), i32> {
             Ok(())
         }
         _ => Err(LOOM_PHYSICS_ERR_PROTOCOL),
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_tables_cover_only_the_selected_records() {
+        let mut world = World::new(WorldDef::default());
+        let a = world.create_body(BodyDef::default());
+        let b = world.create_body(BodyDef::default());
+        assert_ne!(a, b);
+        world.destroy_body(a);
+        for flags in 0..=SNAP_ALL {
+            let mut bytes = Vec::new();
+            let mut w = Writer::new(&mut bytes);
+            w.u32(1);
+            write_world_snapshot(&world, flags, &mut w);
+            let view = describe_snapshot(&bytes).unwrap();
+            assert_eq!(view.counts.bodies, 1);
+            assert_eq!(view.events != 0, flags & SNAP_EVENTS != 0);
+            assert_eq!(view.touching != 0, flags & SNAP_TOUCHING != 0);
+            if flags & SNAP_BODIES == 0 {
+                assert_eq!(view.bodies.count, 0);
+            } else {
+                let rows = view.bodies;
+                assert_eq!(rows.count, 2);
+                assert_eq!(bytes[rows.start] & 1, 0);
+                assert_eq!(bytes[rows.start + rows.stride] & 1, 1);
+            }
+            for end in 0..bytes.len() {
+                assert!(describe_snapshot(&bytes[..end]).is_err());
+            }
+            bytes.push(0);
+            assert!(describe_snapshot(&bytes).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn signed_limits_and_nonfinite_settings_follow_world_validation() {
+        let mut settings = Settings::default();
+        settings.limits.max_hull_points = -5;
+        settings.limits.max_bodies = isize::MAX;
+        settings.limits.step_budget_ms = f64::NAN;
+        settings.limits.watchdog_steps = -8;
+        settings.acceleration[2] = f32::INFINITY;
+        settings.workers = -2;
+        let clean = settings.validated();
+        assert_eq!(clean.limits.max_hull_points, 0);
+        assert_eq!(clean.limits.max_bodies as usize, Limits::APP.max_bodies);
+        assert_eq!(clean.limits.step_budget_ms, Limits::APP.step_budget_ms);
+        assert_eq!(clean.limits.watchdog_steps, 1);
+        assert_eq!(clean.acceleration, WorldDef::default().gravity.to_array());
+        assert_eq!(clean.workers, 1);
+        assert!(clean.validated() == clean);
     }
 }

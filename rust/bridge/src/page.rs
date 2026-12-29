@@ -18,6 +18,8 @@ mod state;
 mod text_hit;
 #[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+mod sticky_neighbour;
 pub(crate) mod host;
 mod input;
 pub(crate) mod interaction;
@@ -2426,6 +2428,16 @@ fn write_physics_event(out: &mut frame::Writer, name: &str, label: &str, fields:
     Some(())
 }
 
+pub(crate) fn physics_budget(
+    id: u64, limits: Option<loom_runtime::display::physics_plans::Budget>,
+    input: loom_runtime::display::physics_plans::BudgetInput,
+) -> Option<()> {
+    let handle = find::<PageHandle>(id)?;
+    let mut guard = handle.try_lock().ok()?;
+    guard.as_mut()?.page.set_physics_budget(limits, input);
+    Some(())
+}
+
 pub(crate) fn scene_pointer(id: u64, phase: u32, x: f64, y: f64) -> LoomBridgeAnswer {
     bytes(|| {
         if phase >= 4 {
@@ -4096,5 +4108,10 @@ VStack(spacing: 0) {
 
 #[cfg(test)]
 mod pin_tests;
+
+#[cfg(test)]
+mod first_list_change;
 #[cfg(test)]
 mod pointer_tests;
+#[cfg(test)]
+mod press_tests;

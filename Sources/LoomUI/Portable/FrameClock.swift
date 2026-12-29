@@ -1,6 +1,13 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimation
+
+private extension LoomRateChoice {
+    var preference: LoomFrameRatePreference? {
+        valid ? LoomFrameRatePreference(minimum: minimum, maximum: maximum, preferred: preferred) : nil
+    }
+}
 
 protocol LoomManualTicks: AnyObject {
     func tick()
@@ -175,7 +182,7 @@ final class LoomFrameClock {
     }
 
     private func syncBatching() {
-        let batches = isRunning && wantsFast
+        let batches = isRunning && registry.wantsFast
         guard batches != batchesFrames else { return }
         batchesFrames = batches
         if batches { LoomFrameCommit.beginFrames() } else { LoomFrameCommit.endFrames() }
@@ -199,69 +206,28 @@ final class LoomFrameClock {
         stopObserving = window.flatMap { window in view?.observeFrameWindow(window) { [weak self] in self?.refresh() } }
     }
 
-    private var maxRate: Float { registry.maxRate }
-
-    private var wantsFast: Bool { registry.wantsFast }
-
-    private var screenRate: Float {
-        Float(view?.frameScreenRate.map { LoomFrameClock.benchRate ?? $0 } ?? 60)
-    }
-
-    private var requestedRate: Float { registry.requestedRate(screenRate: screenRate) }
-
-    private var topRate: Float { LoomFrameClockPolicy.topRate(cap: LoomFramePacing.topRate, screenRate: screenRate) }
-
     var prioritizesScrollFrames = false
-    private var nativeScroll: Bool { prioritizesScrollFrames && wantsFast && !LoomFramePacing.lowPower }
+    var ratePreference: LoomFrameRatePreference? { schedule.choice.preference }
 
-    var divisor: Int {
-        LoomFrameClockPolicy.divisor(
-            screenRate: screenRate,
-            pacedScreenRate: LoomFramePacing.pacedScreenRate,
-            fixedDivisor: LoomFramePacing.mode.divisor(top: Double(topRate)),
-            systemCapped: LoomFramePacing.systemCapped,
-            pacerDivisor: nativeScroll ? 1 : pacer.divisor
-        )
-    }
-
-    private var pacedRate: Float? {
-        LoomFrameClockPolicy.pacedRate(divisor: divisor, topRate: topRate, requestedRate: requestedRate)
-    }
-
-    var ratePreference: LoomFrameRatePreference? {
-        LoomFrameRatePreference.resolve(
-            wantsFast: wantsFast,
-            pacedRate: pacedRate,
-            maxRate: maxRate,
-            screenRate: screenRate,
-            lowPower: LoomFramePacing.lowPower
-        )
-    }
-
-    private var desiredTimerRate: Double {
-        LoomFrameClockPolicy.desiredTimerRate(wantsFast: wantsFast, screenRate: screenRate, maxRate: maxRate, pacedRate: pacedRate)
+    private var schedule: LoomClockSchedule {
+        let screen = Float(view?.frameScreenRate.map { LoomFrameClock.benchRate ?? $0 } ?? 60)
+        let top = LoomFrameClockPolicy.topRate(cap: LoomFramePacing.topRate, screenRate: screen)
+        let fixed = LoomFramePacing.mode.divisor(top: Double(top)) ?? 0
+        return loom_clock_schedule(screen, top, LoomFramePacing.pacedScreenRate, Int64(fixed), LoomFramePacing.systemCapped,
+                                   Int64(pacer.divisor), registry.wantsFast, registry.maxRate, LoomFramePacing.lowPower, prioritizesScrollFrames)
     }
 
     private func updateRate() {
         pacingGeneration = LoomFramePacing.generation
-        nativeRate = topRate
-        let paced = pacedRate
-        rateDivisor = paced == nil ? 1 : divisor
-        paces = LoomFrameClockPolicy.shouldPace(
-            isAutoMode: LoomFramePacing.mode == .auto && !nativeScroll,
-            screenRate: screenRate,
-            pacedScreenRate: LoomFramePacing.pacedScreenRate,
-            requestedRate: requestedRate,
-            topRate: topRate
-        )
+        let plan = schedule
+        nativeRate = plan.nativeRate
+        rateDivisor = Int(plan.divisor)
+        paces = plan.pace
         if let link {
-            link.setRate(ratePreference)
-        } else if let timer {
-            let rate = desiredTimerRate
-            if rate != timerRate {
-                timerRate = rate
-                timer.schedule(deadline: .now() + 1 / rate, repeating: 1 / rate, leeway: .milliseconds(2))
-            }
+            link.setRate(plan.choice.preference)
+        } else if let timer, plan.timer != timerRate {
+            timerRate = plan.timer
+            timer.schedule(deadline: .now() + 1 / timerRate, repeating: 1 / timerRate, leeway: .milliseconds(2))
         }
     }
 
@@ -272,10 +238,7 @@ final class LoomFrameClock {
         extraWork = 0
         followScreen()
         if link == nil {
-            let rate = desiredTimerRate
-            timerRate = rate
             let t = DispatchSource.makeTimerSource(queue: .main)
-            t.schedule(deadline: .now() + 1 / rate, repeating: 1 / rate, leeway: .milliseconds(2))
             t.setEventHandler { [weak self] in self?.timerStep() }
             t.resume()
             timer = t

@@ -2,7 +2,8 @@ use super::{Point, gesture::SwipeSamples, swift_max, swift_min};
 use crate::{model::Frame, session::Input};
 use loom_motion::{SwipeMotion, SwipeParameters, SwipeState};
 
-pub const FRAME_RATE: f64 = 120.;
+pub use super::row_press::hit as hit_button;
+pub use loom_motion::swipe_scene::FRAME_RATE;
 pub const FILL_HOLD: f64 = 0.3;
 pub const UPDATE_TIMEOUT: f64 = 0.5;
 
@@ -90,7 +91,7 @@ pub fn idle_delay(interval: Option<f64>) -> f64 {
     )
 }
 
-pub fn advance_to(motion: &mut impl Motion, mut reached: f64, now: f64) {
+fn advance_to(motion: &mut impl Motion, mut reached: f64, now: f64) {
     while now - reached > 0.000001 && !motion.at_rest() {
         let step = swift_min(1. / FRAME_RATE, now - reached);
         if reached + step <= reached {
@@ -402,15 +403,16 @@ pub fn button(
     point: Point,
     mut shown: impl FnMut(usize) -> (Frame, f64, f64),
 ) -> Option<usize> {
-    drawing_order(direction, count).rfind(|&i| {
-        let (f, opacity, scale) = shown(i);
-        opacity > 0.1
-            && scale > 0.3
-            && point.x >= f.x
-            && point.x < f.x + f.width
-            && point.y >= f.y
-            && point.y < f.y + f.height
-    })
+    drawing_order(direction, count).rfind(|&i| accepts_button(point, shown(i)))
+}
+
+pub fn accepts_button(point: Point, (f, opacity, scale): (Frame, f64, f64)) -> bool {
+    opacity > 0.1
+        && scale > 0.3
+        && point.x >= f.x
+        && point.x < f.x + f.width
+        && point.y >= f.y
+        && point.y < f.y + f.height
 }
 
 pub fn edge_claims(edge: Option<f64>, place: impl FnOnce() -> (f64, f64)) -> bool {

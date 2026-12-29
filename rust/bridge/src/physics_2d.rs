@@ -17,6 +17,7 @@ const STATUS: usize = 11;
 
 type Kept = Mutex<World>;
 
+pub(crate) mod budget;
 pub(crate) mod controller;
 pub(crate) mod camera;
 pub(crate) mod links;

@@ -20,6 +20,22 @@ struct RateChoice {
     valid: bool,
 }
 
+impl From<Option<RatePreference>> for RateChoice {
+    fn from(choice: Option<RatePreference>) -> Self {
+        choice.map_or_else(Self::default, |r| Self { minimum: r.minimum, maximum: r.maximum, preferred: r.preferred, valid: true })
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Schedule {
+    choice: RateChoice,
+    timer: f64,
+    divisor: i64,
+    native_rate: f32,
+    pace: bool,
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct SpringResponse {
@@ -58,10 +74,20 @@ control_calls! {
     fn loom_pacer_fitting(state:FramePacer, demand:f64, native_period:f64) -> i64 = state.divisor,
         state.fitting(demand, native_period);
     fn loom_clock_rate(fast:bool, paced:bool, rate:f32, limit:f32, screen:f32, low_power:bool) -> RateChoice = RateChoice::default(), {
-        let Some(choice) = RatePreference::resolve(fast, paced.then_some(rate), limit, screen, low_power) else {
-            return RateChoice::default();
-        };
-        RateChoice { minimum: choice.minimum, maximum: choice.maximum, preferred: choice.preferred, valid: true }
+        RatePreference::resolve(fast, paced.then_some(rate), limit, screen, low_power).into()
+    };
+    fn loom_clock_schedule(screen:f32, top:f32, threshold:f32, fixed:i64, capped:bool, divisor:i64, fast:bool, limit:f32, low_power:bool, scroll:bool) -> Schedule = Schedule::default(), {
+        let native = scroll && fast && !low_power;
+        let requested = if fast || limit <= 0. { screen } else { limit };
+        let divisor = clock::divisor(screen, threshold, (fixed != 0).then_some(fixed), capped, if native { 1 } else { divisor });
+        let rate = clock::paced_rate(divisor, top, requested);
+        Schedule {
+            choice: RatePreference::resolve(fast, rate, limit, screen, low_power).into(),
+            timer: clock::desired_timer_rate(fast, screen, limit, rate),
+            divisor: if rate.is_some() { divisor } else { 1 },
+            native_rate: top,
+            pace: clock::should_pace(fixed == 0 && !native, screen, threshold, requested, top),
+        }
     };
     fn loom_clock_clamp_period(delta:f64) -> f64 = 0., clock::clamped_frame_period(delta);
     fn loom_clock_requested_fps(rate:f64, untrusted:bool) -> f64 = 0., clock::clamped_requested_fps(rate, untrusted);
@@ -135,6 +161,146 @@ control_calls! {
     fn loom_modal_settling(channel:Channel) -> f64 = 0., channel.settling_time();
     fn loom_modal_elapsed(now:f64, begin:f64, scale:f64) -> f64 = 0., modal::elapsed(now, begin, scale);
     fn loom_modal_smoothstep(start:f64, end:f64, value:f64) -> f64 = 0., modal::smoothstep(start, end, value);
+}
+
+use loom_motion::{Point, Size, modal::{Corners, Landing, ModalMorphFrame, ModalMorphPlayer, ModalMorphStyle, Morph, PlayerConfig}};
+use std::sync::Mutex;
+
+#[repr(C)]
+struct Style {
+    radius: f64,
+    control_radius: f64,
+    border: f64,
+    alpha: f64,
+    shadow: f64,
+    corners: u8,
+    has_control: bool,
+}
+
+impl From<Style> for ModalMorphStyle {
+    fn from(s: Style) -> Self {
+        Self {
+            corner_radius: s.radius,
+            control_corner_radius: s.control_radius,
+            control_corners: Corners::mask(s.corners),
+            border_width: s.border,
+            background_alpha: Some(s.alpha),
+            has_control: s.has_control,
+            shadow_opacity: s.shadow,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Frame {
+    fraction: f64,
+    rect: Rect,
+    radius: f64,
+    radii: [f64; 4],
+    shadow: f64,
+    border: f64,
+    background: f64,
+    dim: f64,
+    control_size: Size,
+    control_opacity: f64,
+    position: Point,
+    content: Size,
+    scale: f64,
+    opacity: f64,
+    offset: Point,
+    landed: bool,
+    valid: bool,
+}
+
+impl From<ModalMorphFrame> for Frame {
+    fn from(f: ModalMorphFrame) -> Self {
+        let r = f.radii;
+        Self {
+            fraction: f.fraction,
+            rect: f.rect,
+            radius: f.radius,
+            radii: [r.bottom_left, r.bottom_right, r.top_right, r.top_left],
+            shadow: f.shadow_opacity,
+            border: f.border_width,
+            background: f.background_opacity,
+            dim: f.dim_opacity,
+            control_size: f.control_size,
+            control_opacity: f.control_opacity,
+            position: f.content_position,
+            content: f.content_size,
+            scale: f.content_scale,
+            opacity: f.content_opacity,
+            offset: f.landing_offset.unwrap_or_default(),
+            landed: f.landing_offset.is_some(),
+            valid: true,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Ending {
+    restore: bool,
+    show: bool,
+    remove: bool,
+}
+
+impl From<Option<modal::Finish>> for Ending {
+    fn from(finish: Option<modal::Finish>) -> Self {
+        finish.map_or_else(Self::default, |f| Self { restore: true, show: f.shows_modal, remove: f.removes_bubble })
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Tick {
+    frame: Frame,
+    finish: Ending,
+    completed: bool,
+}
+
+fn player<T: Default>(id: u64, sample: impl FnOnce(&mut ModalMorphPlayer) -> T) -> T {
+    crate::with(id, |p: &Mutex<ModalMorphPlayer>| {
+        sample(&mut p.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }).unwrap_or_default()
+}
+
+control_calls! {
+    fn loom_modal_frame(style:Style, control:Rect, modal:Rect, content_size:Size, anchor:Point, landing:Rect, viewport:Rect, live:bool, center:Point, fraction:f64, sample:Sample) -> Frame = Frame::default(), {
+        let landing = live.then(|| Landing::new(landing, viewport));
+        let morph = Morph { control, style: style.into(), content_size, anchor, landing };
+        morph.sampled_frame(modal, fraction, sample.rect, sample.fraction, |_| center).into()
+    };
+    fn loom_modal_displayed(bounds:Rect, layer:Size, anchor:Point, a:f64, b:f64, c:f64, d:f64, tx:f64, ty:f64) -> Rect = bounds,
+        modal::displayed_bounds(bounds, layer, anchor, [a, b, c, d, tx, ty]);
+    fn loom_modal_content(size:Size) -> Size = Size::default(), modal::content_size(size);
+    fn loom_modal_player(style:Style, control:Rect, modal:Rect, opening:bool, start:Rect, starting:bool, size:Size, viewport:Rect, live:bool, reduced:bool) -> crate::LoomBridgeAnswer = crate::FAILED_ANSWER, {
+        let config = PlayerConfig { opening, control, modal, starting: starting.then_some(start), size, style: style.into(), viewport: live.then_some(viewport), reduced };
+        crate::keep(|_| 0, || ModalMorphPlayer::new(config).map(Mutex::new))
+    };
+    fn loom_modal_presented(id:u64) -> Rect = Rect::ZERO, player(id, |p| p.presented_opening_frame().unwrap_or_default());
+    fn loom_modal_first(id:u64) -> Frame = Frame::default(), player(id, |p| p.first().map(Frame::from).unwrap_or_default());
+    fn loom_modal_redirect(id:u64, modal:Rect, size:Size, now:f64, shadow:f64) -> Frame = Frame::default(), player(id, |p| {
+        p.set_shadow_opacity(shadow);
+        p.retarget(modal, size, now).map(Frame::from).unwrap_or_default()
+    });
+    fn loom_modal_advance(id:u64, now:f64, shadow:f64) -> Tick = Tick::default(), player(id, |p| {
+        p.set_shadow_opacity(shadow);
+        let Some(tick) = p.advance(now) else { return Tick::default() };
+        Tick { frame: tick.frame.into(), finish: tick.finish.into(), completed: tick.completed }
+    });
+    fn loom_modal_cancel(id:u64) -> Ending = Ending::default(), player(id, |p| Ending::from(p.cancel()));
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Springs {
+    values: modal::Springs,
+}
+
+control_calls! {
+    fn loom_modal_springs(opening:bool) -> Springs = Springs::default(), Springs { values: modal::springs(opening) };
 }
 
 mod painting;

@@ -15,12 +15,11 @@ enum NavigationKey: UInt16 {
     }
 }
 
-struct NavigationKeyRoute: Equatable {
-    private let consumes: Bool, forwards: Bool, pops: Bool
+typealias NavigationKeyRoute = LoomKeyRoute
 
+extension LoomKeyRoute {
     init(locked: Bool, covered: Bool, depth: Int) {
-        let key = loom_nav_key(locked, covered, depth)
-        (consumes, forwards, pops) = (key.consumes, key.forwards, key.pops)
+        self = loom_nav_key(locked, covered, depth)
     }
 
     private var early: KeyHandlerResult? { consumes ? .invoked : forwards ? .invokeNext : nil }

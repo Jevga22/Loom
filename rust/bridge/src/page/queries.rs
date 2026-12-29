@@ -1881,15 +1881,36 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let point = Point { x: number(x)?, y: number(y)? };
             w.put(&page.field_at(u8::try_from(kind).ok()?, point).ok()??.to_le_bytes())?;
         }
-        [Input::Text("wheelTargets"), x, y, dx, dy] => {
+        [Input::Text("wheelTargets"), x, y, dx, dy, ref flags @ ..] => {
             let point = Point { x: number(x)?, y: number(y)? };
-            let (targets, tokens, blocked) = page.wheel_targets(point, number(dx)?, number(dy)?).ok()?;
+            let paging = match flags {
+                [] => None,
+                &[id, Input::Bool(locked), Input::Bool(precise)] => {
+                    let owner = match id {
+                        Input::Null => None,
+                        Input::Int(id) => Some(loom_runtime::identity::InstanceId(id as u64)),
+                        _ => return None,
+                    };
+                    Some(loom_runtime::controls::batch::PagerInput { owner, locked, precise })
+                }
+                _ => return None,
+            };
+            let turn = page.wheel_targets(point, number(dx)?, number(dy)?, paging).ok()?;
             let snapshot = page.snapshot().ok()?;
-            for target in targets {
-                let id = target.and_then(|i| snapshot.session.instances().get(i as usize)).map_or(u64::MAX, |e| e.identity.0);
+            let items = snapshot.session.instances();
+            for target in turn.targets {
+                let id = target.and_then(|i| items.get(i as usize)).map_or(u64::MAX, |e| e.identity.0);
                 w.put(&id.to_le_bytes())?;
             }
-            w.put(&[u8::from(tokens), u8::from(blocked)])?;
+            w.put(&[u8::from(turn.tokens)])?;
+            if let Some(pager) = turn.pager {
+                w.byte(u8::from(pager.consumed) | (u8::from(pager.locked) << 1))?;
+                w.u64(pager.owner.map_or(u64::MAX, |id| id.0))?;
+                for step in pager.steps {
+                    w.u64(items.get(step.instance as usize)?.identity.0)?;
+                    w.floats(&[step.offset])?;
+                }
+            }
         }
         [Input::Text(kind @ ("hitIDs" | "hitRows" | "hitTargets")), x, y, ref rest @ ..] => {
             let transforms = hit_poses(page, rest)?;
@@ -5315,6 +5336,30 @@ fn horizontal_swipe_and_pager_swipe_back_answer_from_rust() {
         assert!(hit(-1.).is_none());
         assert!(crate::free(id));
     }
+}
+
+#[test]
+fn pager_wheel_keeps_the_horizontal_axis_outside_the_container() {
+    let doc = super::motion_tests::test_document(r#"
+        state p = 0
+        Pager(selection: $p) { Text("first") Text("second") }
+    "#);
+    let id = host::tests::hosted_document(&doc, 1);
+    let wheel = |x, dy, owner, locked| query(id, &[
+        Input::Text("wheelTargets"), Input::Int(x), Input::Int(1), Input::Int(-5), Input::Int(dy),
+        owner, Input::Bool(locked), Input::Bool(true),
+    ]).unwrap();
+    let first = wheel(1, 0, Input::Null, false);
+    assert_eq!(first.len(), 50);
+    assert_eq!(first[25], 3);
+    let owner = i64::from_le_bytes(first[26..34].try_into().unwrap());
+    assert_ne!(owner, -1);
+    assert_eq!(&first[34..42], &owner.to_le_bytes());
+    assert_eq!(f64::from_le_bytes(first[42..50].try_into().unwrap()), 5.);
+    let next = wheel(-20, -20, Input::Int(owner), true);
+    assert_eq!(&next[25..], &first[25..]);
+    assert_eq!(wheel(-20, -20, Input::Null, false).len(), 25);
+    assert!(crate::free(id));
 }
 
 #[test]

@@ -8,8 +8,7 @@ public struct LoomSwipeTracker: Equatable {
 
     struct Scroll { let phase: LoomEventPhase, deltaX: CGFloat, deltaY: CGFloat, time: TimeInterval }
 
-    public static let commitFraction: CGFloat = 0.25, flingWindow: TimeInterval = 0.08
-    public static let flingMinimumDistance: CGFloat = 36, flingMinimumVelocity: CGFloat = 600, flingProjection: CGFloat = 0.10
+    public static let flingMinimumVelocity: CGFloat = 600
 
     public let direction: Direction
     public private(set) var distance: CGFloat = 0, phase = Phase.began, velocity: CGFloat = 0

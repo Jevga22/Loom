@@ -1,16 +1,10 @@
-#if LOOM_PORTABLE && !canImport(CoreGraphics)
+#if LOOM_PORTABLE
 import Foundation
 import LoomCore
 @testable import LoomUI
 import XCTest
 
-private extension LoomColorSpace {
-    static let sRGBSpace = LoomColorSpace(name: "sRGB")!
-}
-
 final class PortableSelectionShapeTests: XCTestCase {
-    private func alpha(_ image: LoomPixelImage, _ x: Int, _ y: Int) -> UInt8 { image.pixels[y * image.bytesPerRow + x * 4 + 3] }
-
     func testAPathRoundsEveryCornerOfItsLines() {
         let path = LoomSelectionShape.path([CGRect(x: 0, y: 0, width: 60, height: 16), CGRect(x: 0, y: 16, width: 200, height: 16)], radius: 4)
         XCTAssertEqual(path.boundingBoxOfPath, CGRect(x: 0, y: 0, width: 200, height: 32))
@@ -25,25 +19,34 @@ final class PortableSelectionShapeTests: XCTestCase {
 
     func testABlockIsFilledUpToItsRoundCorners() throws {
         let rects = [CGRect(x: 10, y: 20, width: 40, height: 20)]
-        let block = try XCTUnwrap(LoomSelectionShape.blockImage(rects, color: LoomColor(red: 1, green: 0, blue: 0, alpha: 1), scale: 2, space: .sRGBSpace, outerRadius: 8, innerRadius: 4, flipped: true))
+        let block = try XCTUnwrap(LoomSelectionShape.blockImage(rects, color: LoomColor.loomSRGB(red: 1, green: 0, blue: 0, alpha: 1), scale: 2, space: LoomRasterSpace.sRGB, outerRadius: 8, innerRadius: 4, flipped: true))
+        let pixels = try XCTUnwrap(LoomBitmap.packedRows(block.image))
+        func alpha(_ x: Int, _ y: Int) -> UInt8 { pixels[(y * block.image.width + x) * 4 + 3] }
         XCTAssertEqual(block.origin, CGPoint(x: 10, y: 20))
         XCTAssertEqual([block.image.width, block.image.height], [80, 40])
-        XCTAssertEqual(alpha(block.image, 40, 20), 255)
-        XCTAssertEqual(alpha(block.image, 0, 0), 0)
-        XCTAssertEqual(alpha(block.image, 79, 39), 0)
-        XCTAssertEqual(alpha(block.image, 0, 20), 255)
-        XCTAssertEqual(Array(block.image.pixels[(20 * block.image.bytesPerRow + 160)..<(20 * block.image.bytesPerRow + 164)]), [0, 0, 255, 255])
-        let rounded = (0..<16).flatMap { y in (0..<16).map { x in alpha(block.image, x, y) } }.reduce(0.0) { $0 + Double($1) / 255 }
+        XCTAssertEqual(alpha(40, 20), 255)
+        XCTAssertEqual(alpha(0, 0), 0)
+        XCTAssertEqual(alpha(79, 39), 0)
+        XCTAssertEqual(alpha(0, 20), 255)
+        let center = (20 * block.image.width + 40) * 4
+        XCTAssertEqual(Array(pixels[center..<(center + 4)]), [0, 0, 255, 255])
+        let rounded = (0..<16).flatMap { y in (0..<16).map { x in alpha(x, y) } }.reduce(0.0) { $0 + Double($1) / 255 }
         XCTAssertEqual(rounded, 64 * .pi, accuracy: 2)
     }
 
     func testAShorterLineLeavesARoundInnerCorner() throws {
         let rects = [CGRect(x: 0, y: 0, width: 20, height: 20), CGRect(x: 0, y: 20, width: 40, height: 20)]
-        let block = try XCTUnwrap(LoomSelectionShape.blockImage(rects, color: LoomColor(red: 0, green: 0, blue: 0, alpha: 0.5), scale: 1, space: .sRGBSpace, outerRadius: 6, innerRadius: 4, flipped: true))
-        XCTAssertEqual(alpha(block.image, 10, 20), 128)
-        XCTAssertGreaterThan(alpha(block.image, 20, 19), 60)
-        XCTAssertEqual(alpha(block.image, 30, 10), 0)
-        XCTAssertNil(LoomSelectionShape.blockImage([], color: .black, scale: 1, space: .sRGBSpace, outerRadius: 1, innerRadius: 1, flipped: true))
+        let block = try XCTUnwrap(LoomSelectionShape.blockImage(rects, color: LoomColor.loomSRGB(red: 0, green: 0, blue: 0, alpha: 0.5), scale: 1, space: LoomRasterSpace.sRGB, outerRadius: 6, innerRadius: 4, flipped: true))
+        let pixels = try XCTUnwrap(LoomBitmap.packedRows(block.image))
+        func alpha(_ x: Int, _ y: Int) -> UInt8 { pixels[(y * block.image.width + x) * 4 + 3] }
+        XCTAssertEqual(alpha(10, 20), 128)
+        XCTAssertGreaterThan(alpha(20, 19), 60)
+        XCTAssertEqual(alpha(30, 10), 0)
+        let ink = LoomTheme.rgb(0)
+        for scale: CGFloat in [.infinity, .nan, -1, 0, 8193] {
+            XCTAssertNil(LoomSelectionShape.blockImage(rects, color: ink, scale: scale, space: LoomRasterSpace.sRGB, outerRadius: 6, innerRadius: 4, flipped: true))
+        }
+        XCTAssertNil(LoomSelectionShape.blockImage([], color: ink, scale: 1, space: LoomRasterSpace.sRGB, outerRadius: 1, innerRadius: 1, flipped: true))
     }
 }
 #endif

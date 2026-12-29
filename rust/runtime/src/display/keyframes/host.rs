@@ -362,3 +362,56 @@ pub fn with_plan<T>(
     plan.restart = get("restart");
     Some(run(values, plan))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loom_motion::Preset;
+
+    fn parsed_options(x: &[Input<'_>], curves: &[Input<'_>]) -> KeyframeOptions {
+        let fields = [("x", Input::List(x)), ("curves", Input::List(curves))];
+        with_plan(Input::Record(&fields), false, |_, plan| plan.options).unwrap()
+    }
+
+    #[test]
+    fn track_overrides_and_last_segment_fallback() {
+        let mut options = parsed_options(
+            &[Input::Int(0), Input::Int(10)],
+            &[Input::Text("linear"), Input::Text("easeIn")],
+        );
+        let own = Some(Timing::Preset(Preset::EaseOut));
+        let ease_out = Some([0., 0., f64::from(0.58_f32), 1.]);
+        let ease_in = Some([f64::from(0.42_f32), 0., 1., 1.]);
+        let x = Segments::new(3, &options, own);
+        let y = Segments::new(4, &options, None);
+        assert_eq!([x.curve(0), x.curve(1)], [ease_out; 2]);
+        assert_eq!([y.curve(0), y.curve(1), y.curve(2)], [None, ease_in, ease_in]);
+        assert_eq!(Segments::new(2, &options, None).curve(0), None);
+        let segments = Segments::new(2, &options, own);
+        let track = Track { values: &[0., 10.], segments: &segments };
+        assert!(track.value(0.5) > 5.);
+        options.curves.clear();
+        assert_eq!(options.timing, Timing::LINEAR);
+        assert_eq!(Segments::new(1, &options, None).curve(0), None);
+    }
+
+    #[test]
+    fn every_segment_keeps_its_own_curve() {
+        let x: Vec<_> = (0..=100).map(Input::Int).collect();
+        let mut curves = [Input::Text("linear"); 100];
+        curves[99] = Input::Text("easeIn");
+        let options = parsed_options(&x, &curves);
+        assert_eq!(options.curves.len(), 100);
+        assert_eq!(options.curves[..99], [Timing::LINEAR; 99]);
+        assert_eq!(options.curves[99], Timing::Preset(Preset::EaseIn));
+    }
+
+    #[test]
+    fn curves_stop_at_the_keyframe_limit() {
+        let options = parsed_options(
+            &[Input::Int(0), Input::Int(1)],
+            &[Input::Text("easeIn"); MOST_FRAMES + 1],
+        );
+        assert_eq!(options.curves.len(), MOST_FRAMES);
+    }
+}

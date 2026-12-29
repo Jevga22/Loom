@@ -34,10 +34,6 @@ public struct LoomStageTiming: Hashable {
     public init(controlPoints x1: Float, _ y1: Float, _ x2: Float, _ y2: Float) {
         kind = .bezier(Double(x1), Double(y1), Double(x2), Double(y2))
     }
-
-    static func navigation(duration: TimeInterval) -> LoomAnimationTiming.Kind {
-        NavigationLayout.timing(duration: duration).kind
-    }
 }
 
 typealias LoomStageTransaction = LoomLayerTransactions<LoomImmediateTransaction>
@@ -63,10 +59,6 @@ extension CAMediaTimingFunction {
         getControlPoint(at: 1, values: &first)
         getControlPoint(at: 2, values: &second)
         return .bezier(Double(first[0]), Double(first[1]), Double(second[0]), Double(second[1]))
-    }
-
-    static func navigation(duration: TimeInterval) -> LoomAnimationTiming.Kind {
-        NavigationLayout.timing(duration: duration).kind
     }
 }
 #endif

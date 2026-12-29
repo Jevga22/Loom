@@ -131,6 +131,14 @@ impl TextEdit {
         }
     }
 
+    pub fn shared_text(&self) -> Arc<str> {
+        self.state.text.clone()
+    }
+
+    pub fn is_typing(&self) -> bool {
+        self.run.is_some_and(|(kind, _)| kind == EditKind::Typing)
+    }
+
     pub fn is_deleting(&self) -> bool {
         self.run.is_some_and(|(kind, _)| kind == EditKind::Deleting)
     }
@@ -216,7 +224,7 @@ impl TextEdit {
     }
     fn bytes(&self, units: Range<usize>) -> Range<usize> {
         let start = self.byte(units.start);
-        start..self.byte(units.end).max(start)
+        start..if units.end <= units.start { start } else { self.byte(units.end) }
     }
 
     pub fn selected(&self) -> &str {
@@ -485,12 +493,9 @@ impl TextEdit {
         let end = start + insert.encode_utf16().count();
         self.marked = Some(start..end);
         if let Some(relative) = selected {
-            self.state.anchor = self
-                .snapped(start.saturating_add(relative.start).min(end))
-                .max(start);
-            self.state.caret = self
-                .snapped(start.saturating_add(relative.end).min(end))
-                .max(self.anchor());
+            let anchor = start + position(&insert, relative.start).1;
+            self.state.anchor = anchor;
+            self.state.caret = if relative.end <= relative.start { anchor } else { start + position(&insert, relative.end).1 };
         } else {
             self.state.anchor = end;
             self.state.caret = end;
@@ -1020,8 +1025,8 @@ fn reach_points(
     })
 }
 
-#[derive(Clone)]
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub struct FieldEditor {
     pub edit: TextEdit,
     pub session: u64,
@@ -1064,6 +1069,10 @@ impl FieldEditor {
         let start = position(&snapshot.text, range.start).0;
         let end = position(&snapshot.text, range.end).0;
         Some(snapshot.text[start..end].to_owned())
+    }
+
+    pub fn batch_depth(&self) -> usize {
+        self.batch_depth
     }
 
     pub fn begin_session(&mut self, rules: &impl Characters, id: u64) -> Result<(), FieldError> {

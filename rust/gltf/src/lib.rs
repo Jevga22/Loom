@@ -223,11 +223,17 @@ pub use model::{
     Block, Picture, encoded_payload, encoded_payload_with_budget, payload_with_pictures_apart,
 };
 mod animation;
+#[cfg(test)]
+mod checks;
 mod image;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
+mod instancing_tests;
+#[cfg(test)]
 mod meshopt_tests;
+#[cfg(test)]
+mod morph_tests;
 mod skin;
 mod slerp;
 mod testing;
@@ -235,3 +241,5 @@ pub use testing::{components as writer_components, write_bounds, write_glb};
 mod robot;
 pub use robot::robot;
 mod texture;
+#[cfg(test)]
+mod texture_transform_tests;

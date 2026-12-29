@@ -1136,6 +1136,62 @@ impl ExitScale {
     }
 }
 
+#[cfg(test)]
+fn read_tracks(fields: &[(&str, crate::session::Input<'_>)], limits: &MotionLimits) -> Keyframes {
+    let constants = crate::binary::Constants::default();
+    let mut arena = crate::values::Arena::default();
+    let value = crate::session::Input::Record(fields).value(&constants, &mut arena).unwrap();
+    let values = Values { constants: &constants, arena: &arena };
+    Keyframes::read(values, &mut Theme::standard(false), value, limits).unwrap()
+}
+
+#[test]
+fn played_tracks_apply_their_limits_and_skip_empty_values() {
+    use crate::session::Input::{Int, List, Text};
+
+    let fields = [
+        ("x", List(&[Int(0), Int(4)])),
+        ("xCurve", Text("easeIn")),
+        ("y", List(&[Int(1), Int(2), Int(3)])),
+        ("blur", List(&[Int(-4), Int(900)])),
+        ("lineWidth", List(&[Int(-2), Int(7)])),
+        ("strokeEnd", List(&[Int(-2), Int(7)])),
+        ("lineDashPhase", List(&[Int(-2), Int(7)])),
+        ("opacity", List(&[])),
+    ];
+    let frames = read_tracks(&fields, &MotionLimits::TRUSTED);
+    let track = |channel| {
+        frames.tracks().find(|t| t.0 == channel).map(|(_, values, segments)| Track { values, segments })
+    };
+    assert_eq!(track(Channel::X).unwrap().values, [0., 4.]);
+    assert_eq!(track(Channel::Y).unwrap().values, [1., 2., 3.]);
+    assert_eq!(track(Channel::Blur).unwrap().values, [0., 200.]);
+    assert_eq!(track(Channel::LineWidth).unwrap().values, [0., 7.]);
+    assert_eq!(track(Channel::StrokeEnd).unwrap().values, [0., 1.]);
+    assert_eq!(track(Channel::DashPhase).unwrap().values, [-2., 7.]);
+    assert_eq!(track(Channel::Y).unwrap().value(0.25), 1.5);
+    assert!(track(Channel::Opacity).is_none());
+    assert!(track(Channel::Scale).is_none());
+    assert!(track(Channel::X).unwrap().value(0.5) < 1.5);
+    assert_eq!(track(Channel::Blur).unwrap().value(0.5), 100.);
+    let limited = read_tracks(&fields, &MotionLimits { blur: 30., ..MotionLimits::TRUSTED });
+    assert_eq!(limited.tracks().find(|t| t.0 == Channel::Blur).unwrap().1, [0., 30.]);
+}
+
+#[test]
+fn matrices_take_only_the_offsets_with_the_same_number_of_values() {
+    use crate::session::Input::{Int, List};
+
+    let identity = List(&[Int(1), Int(0), Int(0), Int(1), Int(0), Int(0)]);
+    let frames = read_tracks(&[
+        ("x", List(&[Int(0), Int(4)])),
+        ("y", List(&[Int(1), Int(2), Int(3)])),
+        ("matrix", List(&[identity, identity])),
+    ], &MotionLimits::TRUSTED);
+    assert!(!frames.tracks().any(|t| t.0 == Channel::X));
+    assert_eq!(frames.tracks().find(|t| t.0 == Channel::Y).unwrap().1, [1., 2., 3.]);
+}
+
 #[test]
 fn departing_opacity_continues_from_the_captured_phase() {
     let playing = departure_track(Channel::Opacity);
@@ -1285,4 +1341,47 @@ fn visit_values_shared_segment_matches_per_channel_value() {
             assert_eq!(value.to_bits(), diff_playing.value(channel, progress).unwrap().to_bits());
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn settling_from_tracks(tracks: &[&str], settle: f64, maximum_duration: f64) -> Option<Settling> {
+    use crate::session::Input;
+
+    let samples = [Input::Int(0), Input::Int(1)];
+    let mut fields = vec![("settle", Input::Double(settle)), ("duration", Input::Double(1.0))];
+    for &track in tracks {
+        fields.push((track, Input::List(&samples)));
+    }
+    let limits = MotionLimits { duration: maximum_duration, ..MotionLimits::TRUSTED };
+    let frames = read_tracks(&fields, &limits);
+    Settling::leaving(&frames, 0.0)
+}
+
+#[test]
+fn only_transform_and_opacity_tracks_settle() {
+    let tracks = ["y", "width", "opacity", "cornerRadius", "scaleX"];
+    let settling = settling_from_tracks(&tracks, 0.5, f64::INFINITY).unwrap();
+    let moving: Vec<_> = Settling::CHANNELS.into_iter().filter(|&channel| settling.moves(channel)).collect();
+    assert_eq!(moving, [Channel::Opacity, Channel::ScaleX, Channel::Y]);
+    assert!(settling.moves(Channel::ScaleX));
+    assert!(!settling.moves(Channel::Width));
+}
+
+#[test]
+fn nothing_settles_without_time_or_a_matching_track() {
+    assert!(settling_from_tracks(&["x"], 0.0, f64::INFINITY).is_none());
+    assert!(settling_from_tracks(&["x"], -1.0, f64::INFINITY).is_none());
+    assert!(settling_from_tracks(&["width", "blur"], 1.0, f64::INFINITY).is_none());
+    let limited = settling_from_tracks(&["x"], 1.0, 0.0);
+    assert_eq!(limited.and_then(|settling| settling.share(0.0)), None);
+}
+
+#[test]
+fn settling_takes_the_limited_time_and_returns_linearly() {
+    let settling = settling_from_tracks(&["x"], 4.0, 2.0).unwrap();
+    assert_eq!(settling.duration, 2.0);
+    assert_eq!(settling.share(-1.0), Some(0.0));
+    assert_eq!(settling.share(0.0), Some(0.0));
+    assert_eq!(settling.share(0.5), Some(0.25));
+    assert_eq!(settling.share(2.0), None);
 }

@@ -1,5 +1,6 @@
 use super::{Matrix, V4};
 
+#[inline(always)]
 pub(super) fn transform(matrix: Matrix, column: V4) -> V4 {
     std::array::from_fn(|i| {
         let xy = matrix[1][i].mul_add(column[1], matrix[0][i] * column[0]);
@@ -8,10 +9,48 @@ pub(super) fn transform(matrix: Matrix, column: V4) -> V4 {
     })
 }
 
+#[inline(always)]
 pub(super) fn multiply(left: Matrix, right: Matrix) -> Matrix {
     right.map(|column| transform(left, column))
 }
 
+const fn root_estimates() -> [f32; 256] {
+    let mut table = [0.; 256];
+    let mut i = 0;
+    while i < table.len() {
+        let denominator = (2 * (128 + i % 128) + 1) * (1 + i / 128);
+        let mut n = 256;
+        while (2 * n + 1) * (2 * n + 1) * denominator <= 1 << 28 {
+            n += 1;
+        }
+        table[i] = n as f32;
+        i += 1;
+    }
+    table
+}
+
+const fn reciprocal_estimates() -> [f64; 256] {
+    let mut table = [0.; 256];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = ((262144 + 256 + i) / (513 + 2 * i)) as f64;
+        i += 1;
+    }
+    table
+}
+
+#[test]
+fn estimates_preserve_the_midpoint_rounding_for_all_mantissa_buckets() {
+    for (i, seed) in root_estimates().into_iter().enumerate() {
+        let midpoint = (128.5 + (i % 128) as f64) / 128. * (1 + i / 128) as f64;
+        assert_eq!(seed, (512. / midpoint.sqrt()).round() as f32);
+    }
+    for (i, seed) in reciprocal_estimates().into_iter().enumerate() {
+        assert_eq!(seed, (131072. / (256.5 + i as f64)).round());
+    }
+}
+
+#[inline(always)]
 pub(super) fn reciprocal_root(x: f32) -> f32 {
     if !x.is_normal() {
         if x.is_subnormal() && x > 0. {
@@ -21,9 +60,9 @@ pub(super) fn reciprocal_root(x: f32) -> f32 {
     }
     let bits = x.to_bits();
     let exponent = (bits >> 23) as i32 - 127;
-    let bucket = ((bits >> 16) & 127) + 128;
-    let midpoint = (bucket as f64 + 0.5) / 128. * (1 + exponent.rem_euclid(2)) as f64;
-    let estimate = (512. / midpoint.sqrt()).round() as f32;
+    const ESTIMATES: [f32; 256] = root_estimates();
+    let index = (bits >> 16 & 127) | ((exponent & 1) as u32) << 7;
+    let estimate = ESTIMATES[index as usize];
     let power = f32::from_bits(((127 - exponent.div_euclid(2) - 9) as u32) << 23);
     let mut r = estimate * power;
     for _ in 0..2 {
@@ -32,6 +71,7 @@ pub(super) fn reciprocal_root(x: f32) -> f32 {
     r
 }
 
+#[inline(always)]
 pub(super) fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| {
         let j = (i + 1) % 3;
@@ -45,9 +85,10 @@ fn reciprocal(x: f32) -> f32 {
         return 1. / x;
     }
     let exponent = ((x.to_bits() >> 23) & 255) as i32 - 127;
-    let bucket = ((x.to_bits() >> 15) & 255) + 256;
-    let estimate = (131072. / (bucket as f64 + 0.5)).round();
-    let mut r = ((estimate * 2f64.powi(-9 - exponent)) as f32).copysign(x);
+    const ESTIMATES: [f64; 256] = reciprocal_estimates();
+    let estimate = ESTIMATES[(x.to_bits() >> 15 & 255) as usize];
+    let power = f64::from_bits(((1023 - 9 - exponent) as u64) << 52);
+    let mut r = ((estimate * power) as f32).copysign(x);
     for _ in 0..2 {
         r *= (-x).mul_add(r, 2.);
     }
@@ -103,6 +144,7 @@ fn unprojection_preserves_the_simd_depth_of_a_perspective_camera() {
     assert_eq!(inverse([[0.; 4]; 4]), None);
 }
 
+#[inline(always)]
 fn dot4(a: V4, b: V4) -> f32 {
     (a[0] * b[0] + a[2] * b[2]) + (a[1] * b[1] + a[3] * b[3])
 }
@@ -170,4 +212,47 @@ fn moving_body_axes_match_the_interpolated_simd_matrix() {
             [3197943621, 3194691304, 1064076127],
         ]
     );
+}
+
+
+#[inline]
+fn product_terms([x, y, z, w]: V4) -> [V4; 3] {
+    [[w, -z, y, -x], [z, w, -x, -y], [-y, x, w, -z]]
+}
+
+#[inline]
+pub(super) fn quaternion_product(p: V4, q: V4) -> V4 {
+    let [x, y, z] = product_terms(q);
+    std::array::from_fn(|i| {
+        p[0].mul_add(x[i], p[1] * y[i]) + p[2].mul_add(z[i], p[3] * q[i])
+    })
+}
+
+#[inline]
+pub(super) fn action(q: V4, v: [f32; 3]) -> [f32; 3] {
+    let [x, y, z] = product_terms([-q[0], -q[1], -q[2], q[3]]);
+    let rhs = std::array::from_fn(|i| {
+        v[2].mul_add(z[i], v[0].mul_add(x[i], v[1] * y[i]))
+    });
+    let [a, b, c, _] = quaternion_product(q, rhs);
+    [a, b, c]
+}
+
+#[inline]
+pub(super) fn unit_rotation(q: V4) -> V4 {
+    let length = dot4(q, q);
+    if length == 0. {
+        return [0., 0., 0., 1.];
+    }
+    let factor = reciprocal_root(length);
+    q.map(|v| v * factor)
+}
+
+#[test]
+fn wheel_quarter_turn_preserves_the_axis_under_normalization() {
+    let x = 0.70710677;
+    let q = [0., 0., x, x];
+    let identity = [0., 0., 0., 1.];
+    assert_eq!(unit_rotation(quaternion_product(identity, q)), q);
+    assert_eq!(action(q, [1., 0., 0.]), [-1.26880515e-8, 0.99999994, 0.]);
 }

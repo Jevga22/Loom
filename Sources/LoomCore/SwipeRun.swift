@@ -18,10 +18,9 @@ public struct LoomSwipeRun {
         }
     }
 
-    public static let frameRate = 120.0
-    public static let fillHold = 0.3
-    public static let updateTimeout = 0.5
-    static let fillOverhang = 74.0
+    public static let frameRate = loom_swipe_clock().frame_rate
+    public static let fillHold = loom_swipe_clock().fill_hold
+    public static let updateTimeout = loom_swipe_clock().update_timeout
 
     public let direction: CGFloat
     public private(set) var motion: LoomSwipeMotion
@@ -42,66 +41,44 @@ public struct LoomSwipeRun {
 
     public var isFilling: Bool { motion.state == .filling }
 
-    public var idleDelay: Double {
-        let interval = samples.lastInterval
-        return loom_swipe_idle_delay(interval != nil, interval ?? 0)
+    public var idleDelay: Double { samples.history.idle }
+
+    private enum Action: UInt8 { case configure, advance, resume, begin, drag, lift, close, fill }
+
+    @discardableResult private mutating func step(_ action: Action, at now: Double, value: CGFloat = 0, velocity: CGFloat? = nil, sampled: Double = 0, flag: Bool = false, animated: Bool = false, config: LoomSwipeConfig = .init()) -> UInt8 {
+        let input = LoomSwipeStep(motion: motion.writing(), samples: samples.writing(), rest: rest?.motion.object?.id ?? 0,
+            rest_time: rest?.time ?? 0, time: time, now: now, direction: direction, value: value, velocity: velocity ?? 0, sampled: sampled,
+            supplied: velocity != nil, flag: flag, animated: animated, waiting: awaitsUpdate, action: action.rawValue)
+        let output = loom_swipe_step(input, config)
+        if output.clear_rest { rest = nil }
+        time = output.time
+        awaitsUpdate = output.waiting
+        return output.result
     }
 
     public mutating func configure(_ parameters: LoomSwipeParameters, animated: Bool) {
-        motion.configure(parameters)
-        let state = motion.state
-        guard state == .open || state == .settling(open: true) else { return }
-        motion.settle(to: parameters.openDistance, velocity: motion.body.velocity, animated: animated)
+        step(.configure, at: time, animated: animated, config: parameters.config)
     }
 
-    public mutating func catchUp(to now: Double) {
-        var reached = time
-        if let rest, now >= rest.time {
-            motion = rest.motion
-            reached = rest.time
-        }
-        rest = nil
-        if now > reached { loom_swipe_advance_to(motion.writing(), reached, now) }
-        time = now
-    }
+    public mutating func catchUp(to now: Double) { step(.advance, at: now) }
 
     public mutating func resume(toward direction: CGFloat, at now: Double) -> Resume {
-        guard !isFilling, !awaitsUpdate else { return .refused }
-        catchUp(to: now)
-        let moves = abs(motion.body.value) >= 0.1 || abs(motion.body.velocity) >= 5
-        return moves || (direction > 0) == (self.direction > 0) ? .continues : .ended
+        [Resume.refused, .ended, .continues][Int(step(.resume, at: now, value: direction))]
     }
 
-    public mutating func begin() {
-        motion.begin()
-        samples = LoomSwipeSamples()
-    }
+    public mutating func begin() { step(.begin, at: time) }
 
     public mutating func drag(to translation: CGFloat, velocity: CGFloat? = nil, sampledAt sampled: Double, now: Double, reduceMotion: Bool) -> Bool {
-        catchUp(to: now)
-        samples.add(translation, at: sampled)
-        let speed = velocity ?? samples.velocity(at: sampled), wasArmed = motion.isArmed
-        motion.change(translation: Double(translation * direction), velocity: Double(speed * direction), distanceFromCommitEdge: .greatestFiniteMagnitude, reduceMotion: reduceMotion)
-        return wasArmed != motion.isArmed
+        step(.drag, at: now, value: translation, velocity: velocity, sampled: sampled, flag: reduceMotion) != 0
     }
 
     public mutating func lift(at translation: CGFloat, velocity: CGFloat? = nil, sampledAt sampled: Double, now: Double, cancelled: Bool, animated: Bool) -> Bool {
-        catchUp(to: now)
-        let speed = velocity ?? samples.velocity(at: sampled)
-        samples = LoomSwipeSamples()
-        return motion.end(translation: Double(translation * direction), velocity: Double(speed * direction), cancelled: cancelled, animated: animated)
+        step(.lift, at: now, value: translation, velocity: velocity, sampled: sampled, flag: cancelled, animated: animated) != 0
     }
 
-    public mutating func close(at now: Double, animated: Bool) {
-        catchUp(to: now)
-        awaitsUpdate = false
-        motion.settle(to: 0, velocity: isFilling ? 0 : motion.body.velocity, animated: animated)
-    }
+    public mutating func close(at now: Double, animated: Bool) { step(.close, at: now, animated: animated) }
 
-    public mutating func fill(_ width: CGFloat, at now: Double, animated: Bool) {
-        catchUp(to: now)
-        motion.settle(to: Double(width) + Self.fillOverhang, velocity: motion.body.velocity, animated: animated, filling: true)
-    }
+    public mutating func fill(_ width: CGFloat, at now: Double, animated: Bool) { step(.fill, at: now, value: width, animated: animated) }
 
     public mutating func awaitUpdate() { awaitsUpdate = true }
 }
@@ -121,8 +98,8 @@ public extension Element {
 }
 
 open class LoomRowSwipe<Option: LoomSwipeOptionItem & Equatable> {
-    public enum Delivery: Equatable {
-        case fill, update, close
+    public enum Delivery: UInt8 {
+        case fill = 1, update, close
     }
     public enum Update: Equatable {
         case keep, ended, close
@@ -175,19 +152,17 @@ open class LoomRowSwipe<Option: LoomSwipeOptionItem & Equatable> {
         run.close(at: now, animated: animated)
     }
     public func deliver(_ option: Option, busy: Bool = false) -> Delivery? {
-        guard !delivered, !run.awaitsUpdate, !run.isFilling, !busy, let e = element, e.style.onReveal != nil else { return nil }
+        let choice = loom_swipe_delivery(delivered, run.awaitsUpdate, run.isFilling, busy, element?.style.onReveal != nil, option.fill, option.closeOnUpdate)
+        guard let delivery = Delivery(rawValue: choice) else { return nil }
         delivered = true
         delivering = true
-        if option.fill {
+        if delivery == .fill {
             refills = false
             tracking = false
-            return .fill
-        }
-        if option.closeOnUpdate {
+        } else if delivery == .update {
             run.awaitUpdate()
-            return .update
         }
-        return .close
+        return delivery
     }
     package func take(_ swipe: LoomRustSwipe) {
         (run, pressed, delivered, tracking) = (swipe.run, swipe.pressed, swipe.delivered, swipe.tracking)
@@ -209,21 +184,15 @@ open class LoomRowSwipe<Option: LoomSwipeOptionItem & Equatable> {
 }
 
 public extension LoomSwipeLayout {
-    var drawingOrder: [Int] { direction > 0 ? buttons.indices.reversed() : Array(buttons.indices) }
-
     func button(at point: CGPoint, shown: (Int) -> (frame: CGRect, opacity: CGFloat, scale: CGFloat)) -> Int? {
         drawingOrder.last {
             let button = shown($0)
-            return button.opacity > 0.1 && button.scale > 0.3 && button.frame.contains(point)
+            return loom_swipe_accepts(point.x, point.y, button.frame.minX, button.frame.minY, button.frame.width, button.frame.height, button.opacity, button.scale)
         }
     }
 
     func button(at point: CGPoint, in motion: LoomSwipeMotion) -> Int? {
-        let header = header(motion)
-        guard header.strip.contains(point) else { return nil }
-        return button(at: CGPoint(x: point.x - header.strip.minX, y: point.y)) {
-            let frame = buttonFrame(motion, $0, distance: header.distance)
-            return (frame.slot, frame.opacity, frame.scale)
-        }
+        let index = loom_swipe_hit_button(placed?.id ?? 0, motion.object?.id ?? 0, point.x, point.y)
+        return index >= 0 ? index : nil
     }
 }

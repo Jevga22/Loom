@@ -1,7 +1,6 @@
 import LoomCore
 import LoomGeometry
 import LoomCoreAnimation
-import LoomGeometry
 @testable import LoomNavigation
 import XCTest
 
@@ -14,7 +13,7 @@ final class ModalMorphFramesTests: XCTestCase {
         ModalMotion(control: control, modal: modal, opening: opening, springs: (spring, spring, spring))
     }
 
-    private func style(corners: ModalMorphCorners<Bool> = .all, background: CGFloat? = 1) -> ModalMorphStyle {
+    private func style(corners: UInt = 0b1111, background: CGFloat? = 1) -> ModalMorphStyle {
         ModalMorphStyle(cornerRadius: 18, controlCornerRadius: 8, controlCorners: corners, borderWidth: 2, backgroundAlpha: background, hasControl: true)
     }
 
@@ -68,14 +67,14 @@ final class ModalMorphFramesTests: XCTestCase {
     }
 
     func testOnlyTheRoundCornersOfTheControlFollowItsRadius() throws {
-        let corners = ModalMorphCorners(bottomLeft: true, bottomRight: false, topRight: false, topLeft: true)
+        let corners: UInt = 0b0101
         let frames = frames(style: style(corners: corners))
         let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
         XCTAssertEqual(first.radii, ModalMorphCorners(bottomLeft: 8, bottomRight: 0, topRight: 0, topLeft: 8))
         XCTAssertEqual(last.radii, ModalMorphCorners(bottomLeft: 18, bottomRight: 18, topRight: 18, topLeft: 18))
         let round = try XCTUnwrap(self.frames().first)
         XCTAssertEqual(round.radii, ModalMorphCorners(bottomLeft: 8, bottomRight: 8, topRight: 8, topLeft: 8))
-        XCTAssertNotEqual(corners, .all)
+        XCTAssertNotEqual(style(corners: corners).corners, style().corners)
     }
 
     func testTheShadowFadesWithATransparentBackground() throws {

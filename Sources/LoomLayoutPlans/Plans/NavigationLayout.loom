@@ -3,32 +3,7 @@ state plan = nil
 
 on metrics() {
     plan = ["depth": tokens.navigationDepth ?? 3, "header": 0.2, "headerCurve": "easeOut", "springCurve": "linear", "stiffness": 1000, "damping": 500, "duration": 0.5,
-        "shadow": (tokens.modalShadowOpacity ?? 26) / 100, "radius": tokens.modalShadowRadius ?? 20,
-        "openPosition": [20.5, 0.82], "openWidth": [22, 0.74], "openHeight": [19, 0.76],
-        "closePosition": [22, 1], "closeWidth": [23, 1], "closeHeight": [21, 1]]
+        "shadow": (tokens.modalShadowOpacity ?? 26) / 100, "radius": tokens.modalShadowRadius ?? 20]
 }
-
-func ramp(a, b, x) {
-    let t = clamp((x - a) / (b - a), 0, 1)
-    return t * t * (3 - 2 * t)
-}
-
-func morphFrame(v, s) {
-    let w = v[0]
-    let h = v[1]
-    let p = v[2]
-    let live = v[3] != nil
-    let exposure = live ? ramp(0.7, 1, v[3]) : 1
-    let paper = live ? 1 - (1 - ramp(0.015, 0.23, p)) * exposure : s.control ? ramp(0.05, 0.2, p) : 1
-    let scale = s.transparent ? min(w / s.cw, h / s.ch) : max(w / s.mw, h / s.mh)
-    let width = s.cw * scale
-    let height = s.ch * scale
-    return ["square": max(0, min(min(w, h) / 2, s.end * p)), "radius": min(min(w, h) / 2, s.start + (s.end - s.start) * p), "control": s.control ? 1 - ramp(0.05, 0.4, p) : 0,
-        "paper": paper, "dim": ramp(0.1, 1, p), "shadow": s.shadow * ramp(0, 0.2, p) * paper,
-        "border": s.border * ramp(0, 0.3, p) * paper, "alpha": live ? ramp(0.08, 0.5, p) : s.control ? ramp(0.05, 0.4, p) : 1,
-        "scale": scale, "x": (w - width) / 2 + s.ax * width, "y": (h - height) / 2 + s.ay * height]
-}
-
-on morph(frames, settings) { plan = ["frames": map(frames, v => morphFrame(v, settings))] }
 
 Spacer()

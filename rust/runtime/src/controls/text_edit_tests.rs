@@ -157,8 +157,21 @@ fn replacement_range() {
     edit.mark("cab", None);
     replace(&mut edit, None, "cab");
     assert_eq!(edit.text(), "cab");
+    let mut field = FieldEditor::new("", false, 0, 0);
+    field.edit = edit.clone();
     replace(&mut edit, Some(0..90), "");
     assert_eq!(edit.text(), "");
+    apply(
+        &mut field,
+        None,
+        Replace {
+            start: -5,
+            end: 90,
+            text: "",
+            cursor: 1,
+        },
+    );
+    assert_eq!(field.edit.text(), "");
 }
 #[test]
 fn limit_applies_to_committed_text() {
@@ -336,7 +349,8 @@ fn offsets_convert_between_units() {
 
 #[test]
 fn offsets_never_split_scalars() {
-    let e = text("a😀b");
+    let mut field = FieldEditor::new("a😀b", false, 0, 0);
+    let e = &field.edit;
     assert_eq!(
         [-1_i64, 0, 1, 2, 3, 4, 5].map(|i| e.snapped(i.max(0) as usize)),
         [0, 0, 1, 1, 3, 4, 4]
@@ -345,6 +359,8 @@ fn offsets_never_split_scalars() {
     for (range, expected) in [(2..3, "😀"), (2..2, ""), (3..900, "b")] {
         assert_eq!(&e.text()[e.bytes(range)], expected);
     }
+    apply(&mut field, None, Select { start: -1, end: -1 });
+    assert_eq!(field.edit.selection(), 0..0);
 }
 
 fn words(s: &str) -> WordMap {
@@ -369,6 +385,16 @@ fn movement_keeps_characters_whole() {
     assert_eq!(m.move_word(12, false), 9);
     assert_eq!(m.move_word(9, false), 4);
     assert_eq!(m.move_word(3, true), 7);
+}
+
+#[test]
+fn word_steps_cross_the_whole_emoji_run() {
+    let edit = text("ab 👍🏽👨‍👩‍👧🇷🇺, cd ❤️");
+    let map = words(edit.text());
+    let offset = |index| edit.utf16_for_character(&FixtureCharacters, index).unwrap();
+    for (from, forward, to) in [(3, true, 6), (6, true, 10), (12, false, 11), (8, false, 3)] {
+        assert_eq!(map.move_word(offset(from), forward), offset(to), "from {from}");
+    }
 }
 
 const LETTERS: [&str; 9] = [

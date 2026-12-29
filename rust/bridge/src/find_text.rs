@@ -430,9 +430,9 @@ mod clip_tests {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Mark {
-    rect: ControlRect,
-    radius: f64,
-    kind: u64,
+    pub(crate) rect: ControlRect,
+    pub(crate) radius: f64,
+    pub(crate) kind: u64,
 }
 fn shaped(rects: &[ControlRect], shape: impl FnOnce(&[Frame]) -> Vec<selection_shape::Mark>) -> Vec<Mark> {
     let rects: Vec<Frame> = rects.iter().map(|&r| r.into()).collect();

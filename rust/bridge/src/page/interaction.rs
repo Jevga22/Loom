@@ -73,7 +73,7 @@ fn character_ends(text: &str) -> Vec<usize> {
     }).collect()
 }
 
-fn field_rules(host: Option<&TypingHost>) -> Segmented {
+pub(crate) fn field_rules(host: Option<&TypingHost>) -> Segmented {
     Segmented { clusters: host.map_or(character_ends, |host| host.clusters), words: host.map_or(|_| vec![], |host| host.words) }
 }
 
@@ -978,7 +978,7 @@ fn act_spoken(live: &mut super::LivePage, part: u32, mode: u32, args: &[Input<'_
                 else if kind == Kind::SearchField { return edit_spoken(live, identity, part, None, None) }
                 else { Act::Press }
             }
-            1 if allowed(Allowed::MENU) => Act::Menu(segment.then_some(part as usize)),
+            1 if item.allowed.has(Allowed::MENU) => Act::Menu(segment.then_some(part as usize)),
             direction @ (2 | 3) if allowed(Allowed::ADJUST) => {
                 if kind == Kind::TimePicker { Act::StepField(part.checked_sub(1)?, direction == 2) }
                 else if direction == 2 { Act::Increment } else { Act::Decrement }
@@ -6120,6 +6120,28 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
             assert_eq!(steps.each_ref().map(|(sent, _)| sent.as_str()), ["[123]"; 4], "{field}{around}");
             assert_eq!(steps.map(|(_, cell)| cell), [2, 0, 2, 0]);
             assert!(crate::free(id));
+        }
+    }
+
+    #[test]
+    fn code_fields_and_time_pickers_type_nothing_in_a_busy_view() {
+        let shown = |field: &str, text: &'static str, busy: bool| {
+            let id = open(&format!(
+                r#"state code = "12"
+                state time = 600
+                VStack {{ {field} }}.busy({busy})"#,
+            ));
+            type_field(id, Typed::Focus(Some(0), None));
+            text.split_inclusive(|_| true).for_each(|digit| { type_field(id, Typed::Text(digit)); });
+            let state = crate::with_page_snapshot(id, |s| [0, 1].map(|slot| s.session.values().text(s.session.state()[slot]).unwrap().to_string())).unwrap();
+            assert!(crate::free(id));
+            state
+        };
+        let code = "CodeField(count: 4, code: $code).frame(width: 204, height: 40)";
+        let time = "TimePicker(time: time).frame(width: 120, height: 30).onChange { time = newValue }";
+        for (field, text) in [(code, "5"), (time, "23")] {
+            assert_eq!(shown(field, text, true), ["12", "600"]);
+            assert_ne!(shown(field, text, false), ["12", "600"], "{field}");
         }
     }
 

@@ -325,12 +325,12 @@ public final class LoomPhysicsPlugin: LoomPhysicsSimulation, LoomPage2D {
         guard focusObservers.isEmpty else { return }
         let center = NotificationCenter.default
         let wake: (Notification) -> Void = { [weak self] _ in
-            guard let self, self.live.paused == .focus, self.stopFrames == nil else { return }
+            guard let self, self.stats.pause == "focus", self.stopFrames == nil else { return }
             self.startIfNeeded()
         }
         let sleep: (Notification) -> Void = { [weak self] _ in
             guard let self, let view = self.view, view.window != nil, self.config.continuous, self.stopFrames != nil, !self.isFocused(view) else { return }
-            self.pauseContinuous(.focus)
+            _ = self.admitRun(fromFrame: true)
         }
         for name in LoomApplicationFocus.gained { focusObservers.append(center.addObserver(forName: name, object: nil, queue: .main, using: wake)) }
         for name in LoomApplicationFocus.lost { focusObservers.append(center.addObserver(forName: name, object: nil, queue: .main, using: sleep)) }

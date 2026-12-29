@@ -342,19 +342,11 @@ public final class LoomMenuPresenter {
         let expandedWindow = topPanelWindow != nil ? topPanel?.view.owningWindow : nil
         let hasExpandedTopPanel = expandedWindow != nil && expandedWindow !== topPanelWindow
         let kind = LoomMenuEventPolicy.EventKind(routedEvent ?? event)
-        let context = LoomMenuEventPolicy.Context(
-            appearMode: appearMode == .click ? .click : .hover,
-            consumeOutsideClick: style.consumeOutsideClick,
-            blocksParentInput: blocksParentInput,
-            usesWindowKeyboardRouting: usesWindowKeyboardRouting,
-            inMenu: inMenu,
-            isSidePanel: isSidePanel,
-            isParentEvent: isParentEvent,
-            hasRoutedEvent: routedEvent != nil,
-            hasExpandedTopPanel: hasExpandedTopPanel,
-            inExpandedTopPanel: hasExpandedTopPanel && eventWindow === expandedWindow,
-            isTopPanel: kind == .leftMouseUp && routedEvent.map { host?.isTopPanel($0, view: topPanel?.view) == true } == true
-        )
+        let context = LoomMenuEventPolicy.Context(hover: appearMode == .hover, consumeOutside: style.consumeOutsideClick,
+            blocksParent: blocksParentInput, windowKeyboard: usesWindowKeyboardRouting, inMenu: inMenu,
+            sidePanel: isSidePanel, parentEvent: isParentEvent, routed: routedEvent != nil,
+            expanded: hasExpandedTopPanel, inExpanded: hasExpandedTopPanel && eventWindow === expandedWindow,
+            top: kind == .leftMouseUp && routedEvent.map { host?.isTopPanel($0, view: topPanel?.view) == true } == true)
         switch LoomMenuEventPolicy.route(kind, context: context, interacted: &interacted, consumeKeepOpen: { Self.keepOpen.consume(for: self) }) {
         case .passThrough: return routedEvent
         case .swallow: return nil

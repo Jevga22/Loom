@@ -876,14 +876,14 @@ final class TokenTests: DesktopTextTestCase {
         XCTAssertTrue(screen.imePerformAction(101, session: id))
         XCTAssertEqual(events, ["remove 3"])
         screen.frame(size, scale: 1, time: 0)
-        _ = screen.imeDeleteSurrounding(before: 2, after: 0, codePoints: false, session: id)
-        _ = screen.imeDeleteSurrounding(before: 1, after: 1, codePoints: false, session: id)
+        _ = screen.ime(.delete(before: 2, after: 0, codePoints: false), session: id)
+        _ = screen.ime(.delete(before: 1, after: 1, codePoints: false), session: id)
         XCTAssertEqual(selected(screen), [])
-        XCTAssertTrue(screen.imeDeleteSurrounding(before: 1, after: 0, codePoints: false, session: id))
+        XCTAssertTrue(screen.ime(.delete(before: 1, after: 0, codePoints: false), session: id))
         XCTAssertTrue(screen.imePerformAction(103, session: id))
         XCTAssertEqual(selected(screen), ["P1"])
         XCTAssertTrue(screen.imePerformAction(104, session: id))
-        XCTAssertTrue(screen.imeDeleteSurrounding(before: 1, after: 0, codePoints: true, session: id))
+        XCTAssertTrue(screen.ime(.delete(before: 1, after: 0, codePoints: true), session: id))
         XCTAssertEqual(events, ["remove 3", "remove 2"])
     }
 

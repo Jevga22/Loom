@@ -46,10 +46,6 @@ struct LoomTrackingBlend {
     let from: CGFloat, begin: TimeInterval, duration: TimeInterval
 
     var end: TimeInterval { begin + duration }
-
-    func remaining(at t: TimeInterval) -> CGFloat {
-        loom_tracking_blend(from, begin, duration, t)
-    }
 }
 
 struct LoomGlideTrack {

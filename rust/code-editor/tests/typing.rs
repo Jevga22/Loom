@@ -169,6 +169,16 @@ fn an_import_goes_after_the_last_import_of_the_header() {
 }
 
 #[test]
+fn an_existing_import_is_found_by_its_whole_line() {
+    let source = units("  import charts  \nimport uikit\n");
+    let typing = CodeTyping::new(&source, Syntax::Loom);
+    let import = |name| typing.library_import(name, NsRange::new(0, 0)).text;
+
+    assert_eq!(import("charts"), None);
+    assert_eq!(import("ui").as_deref(), Some("import ui\n"));
+}
+
+#[test]
 fn the_caret_goes_to_the_first_place_to_fill_in() {
     let cases: [(&str, Option<usize>); 6] = [
         (r#"Text("")"#, Some(6)),

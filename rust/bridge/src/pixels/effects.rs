@@ -2,11 +2,14 @@ use loom_pixels::{Page, box_blur, draw};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+mod block;
+
 #[cfg(test)]
 mod tests;
 
 pub(super) const CORNERS: f64 = 2.;
 pub(super) const SHADOW: f64 = 3.;
+pub(super) const BLOCK: f64 = 4.;
 
 pub(super) fn apply(page: &Page, program: &[f64], pixels: &mut [u8]) -> Option<()> {
     let Page {
@@ -19,6 +22,7 @@ pub(super) fn apply(page: &Page, program: &[f64], pixels: &mut [u8]) -> Option<(
         return None;
     }
     match *program {
+        [BLOCK, ref parameters @ ..] => return block::paint(page, parameters, pixels),
         [CORNERS, scale, tl, tr, bl, br] => {
             for (corner, radius) in [tl, tr, bl, br].into_iter().enumerate() {
                 if let Some(side) = side(radius, scale) {

@@ -4,12 +4,13 @@ import LoomCore
 import LoomCoreAnimation
 import LoomLayoutPlans
 
-enum NavigationLayout {
+package enum NavigationLayout {
     private static let planner = LoomTokenPlan(LoomPlans.navigation)
 
     static func install(_ tokens: [String: Int]) { planner.install(tokens) }
     static var metrics: LoomRecord { planner.metrics }
-    static func evaluate(_ name: String, _ arguments: [Value]) -> LoomRecord { planner.evaluate(name, arguments) }
+    package static var shadowOpacity: CGFloat { metrics.dimension("shadow") }
+    package static var shadowRadius: CGFloat { metrics.dimension("radius") }
 
     static var depth: CGFloat { metrics.dimension("depth") }
 

@@ -2482,12 +2482,46 @@ impl Controls {
         self.wheel_router.axis
     }
 
-    pub(crate) fn wheel_targets(&mut self, scene: &Scene<'_>, point: Point, dx: f64, dy: f64) -> ([Option<u32>; 3], bool, bool) {
+    pub(crate) fn wheel_targets(&mut self, scene: &Scene<'_>, point: Point, dx: f64, dy: f64, paging: Option<PagerInput>) -> WheelTargets {
         let tokens = self.tokens_under(scene, point, dx, dy).is_some();
         let container = self.hit(scene, point, |_, t| t.scroll.is_some())
             .map(|hit| hit.instance).filter(|&at| !scene.targets[at as usize].control.busy);
         let handler = self.wheel_handler(scene, point).filter(|&at| !scene.targets[at as usize].control.busy);
-        ([container, handler, self.swallower(scene, point)], tokens, self.paging_blocked(scene, point))
+        let above = self.swallower(scene, point);
+        let pager = paging.filter(|_| !tokens && handler.is_none() && above.is_none()).and_then(|input| {
+            let start = if let Some(id) = input.owner {
+                scene.targets.iter().position(|t| t.identity == id)? as u32
+            } else {
+                let start = container?;
+                if self.paging_blocked(scene, point) || !scene.choices.is_empty() && self.hit(scene, point, |id, t| {
+                    t.control.kind == Kind::Segments && ChoiceInput::find(scene.choices, id).is_some_and(|c| c.overflow() > 0.)
+                }).is_some() { return None }
+                start
+            };
+            use super::{chain, wheel::Axis};
+            let mut pagers = Vec::new();
+            for at in scene.above(start) {
+                let target = &scene.targets[at as usize];
+                let Some(scroll) = target.scroll.filter(|s| s.horizontal) else { continue };
+                if target.scroll_policy.pager {
+                    if !target.control.disabled {
+                        pagers.push(chain::Target::new(target.identity, at, Axis::Horizontal, scroll.value, scroll.furthest));
+                    }
+                } else if scroll.furthest > 0. {
+                    break;
+                }
+            }
+            if pagers.is_empty() { return None }
+            let mut route = chain::Router::default();
+            if input.locked && input.precise {
+                route.axis = Some(Axis::Horizontal);
+                route.owner = input.owner;
+            }
+            let mut steps = Vec::new();
+            let (_, rest) = route.turn(&pagers, Point { x: dx, y: dy }, input.precise, |step| steps.push(step));
+            Some(PagerTurn { owner: route.owner, locked: route.axis.is_some(), consumed: !steps.is_empty() || route.owner.is_some() && rest == 0., steps })
+        });
+        WheelTargets { targets: [container, handler, above], tokens, pager }
     }
 
     pub(crate) fn wheel_handler(&mut self, scene: &Scene<'_>, point: Point) -> Option<u32> {
@@ -3373,3 +3407,22 @@ impl Controls {
 #[cfg(test)]
 #[path = "pinch_tests.rs"]
 mod pinch_tests;
+
+pub struct PagerInput {
+    pub owner: Option<InstanceId>,
+    pub locked: bool,
+    pub precise: bool,
+}
+
+pub struct PagerTurn {
+    pub owner: Option<InstanceId>,
+    pub locked: bool,
+    pub consumed: bool,
+    pub steps: Vec<super::chain::Step>,
+}
+
+pub struct WheelTargets {
+    pub targets: [Option<u32>; 3],
+    pub tokens: bool,
+    pub pager: Option<PagerTurn>,
+}

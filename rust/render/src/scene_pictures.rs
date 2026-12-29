@@ -9,6 +9,7 @@ use loom_raster_3d::Renderer;
 pub use loom_raster_3d::{GrassBlade, Texture as PanelTexture};
 pub use loom_scene_3d::{Alphabet, ParticleSettings, particle_budget};
 pub use loom_scene_3d::{Dust, Meadow};
+pub use loom_scene_3d::{Walker, Vehicle};
 pub use loom_runtime::display::ShaderGlyphAtlas;
 use loom_runtime::{
     display::{Effect, ShaderTexture, Step, TextureFilter, TextureSource},

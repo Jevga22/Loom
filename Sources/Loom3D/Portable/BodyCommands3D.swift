@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomSIMD
 import LoomCore
@@ -140,12 +141,11 @@ extension ScenePhysics {
                             "nx": r3(normal.x), "ny": r3(normal.y), "nz": r3(normal.z)])
         case "g3d.vehicle":
             guard let n = target(args, in: scene), let car = vehicles[n.body] else { return .null }
-            let forward = simd_act(world.rotation(n.body), ScenePhysics.vehicleForward)
-            return .record(["speed": r3(simd_dot(world.linearVelocity(n.body), forward)), "wheels": .int(car.wheels.count),
-                            "contacts": .int(car.wheels.filter(\.contact).count), "steer": r3(car.steerAngle * 180 / .pi)])
+            let state = car.state.use { loom_vehicle_stats($0, .init(world.linearVelocity(n.body)), .init(world.rotation(n.body).vector)) }
+            return .record(["speed": r3(state.speed), "wheels": .int(state.wheels), "contacts": .int(state.contacts), "steer": r3(state.steer)])
         case "g3d.grounded":
             guard let n = target(args, in: scene), let c = characters[n.body] else { return .null }
-            return .bool(c.grounded)
+            return .bool(c.use { loom_character_grounded($0) })
         case "g3d.shapeCast":
             guard let r = num(0), let x1 = num(1), let y1 = num(2), let z1 = num(3), let x2 = num(4), let y2 = num(5), let z2 = num(6) else { return .null }
             let start = F3(x1, y1, z1), end = F3(x2, y2, z2)
@@ -258,8 +258,7 @@ extension ScenePhysics {
             w.setTransform(n.body, position: p, rotation: w.rotation(n.body))
             w.setLinearVelocity(n.body, .zero)
             w.setAngularVelocity(n.body, .zero)
-            characters[n.body]?.vy = 0
-            characters[n.body]?.turnedOffset = nil
+            characters[n.body]?.use { loom_character_placed($0) }
             n.bodyPos = p
             n.bodyAwake = true
         case "g3d.gravity":

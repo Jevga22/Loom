@@ -76,6 +76,7 @@ impl Steps {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct SwipeParameters {
     pub width: f64,
     pub button_width: f64,

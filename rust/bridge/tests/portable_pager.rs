@@ -113,6 +113,34 @@ fn hidden_disabled_and_first_page_pagers_release_swipe_back() {
 }
 
 #[test]
+fn nested_pagers_block_swipe_back_only_on_attached_pages() {
+    for inner in [
+        "Pager(selection: 1) { Rect(); Rect() }",
+        "VStack { Pager(selection: 1) { Rect(); Rect() } }",
+        "if true { Pager(selection: 1) { Rect(); Rect() } }",
+    ] {
+        let bytes = document(&format!("Pager(selection: 0) {{ Rect(); {inner} }}"));
+        let mut page = open(&bytes, viewport(VIEWPORT));
+        assert!(!page.pager_blocks_swipe_back().unwrap());
+        page.keep_page(0, 1).unwrap();
+        assert!(page.pager_blocks_swipe_back().unwrap());
+        page.keep_page(0, -1).unwrap();
+        assert!(!page.pager_blocks_swipe_back().unwrap());
+
+        let bytes = document(&format!("Pager(selection: 0) {{ {inner}; Rect() }}"));
+        let mut page = open(&bytes, viewport(VIEWPORT));
+        assert!(page.pager_blocks_swipe_back().unwrap());
+    }
+}
+
+#[test]
+fn pagers_in_unused_alternatives_release_swipe_back() {
+    let bytes = document("ViewThatFits { Rect().frame(width: 20); Pager(selection: 1) { Rect(); Rect() } }");
+    let mut page = open(&bytes, viewport(VIEWPORT));
+    assert!(!page.pager_blocks_swipe_back().unwrap());
+}
+
+#[test]
 fn horizontal_hits_distinguish_overflow_pagers_and_reveal_rows() {
     let bytes = document(
         r#"VStack(spacing: 0) {

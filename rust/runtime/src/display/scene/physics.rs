@@ -1,4 +1,5 @@
 pub mod plans;
+mod budget;
 mod commands;
 mod confetti;
 mod grab;
@@ -252,6 +253,7 @@ pub(super) struct Item {
 
 #[derive(Default)]
 pub(crate) struct Simulations {
+    surface: Option<Box<budget::Surface>>,
     worlds: Map<InstanceId, Box<Simulation>>,
     order: Vec<InstanceId>,
     pub(super) changed: bool,
@@ -308,13 +310,13 @@ impl super::Scene {
 
     pub(crate) fn physics_drives_clock(&self, ticking: bool) -> bool {
         self.simulations.lock().is_ok_and(|sims| {
-            sims.worlds.values().any(|sim| !sim.config.paused && (ticking || sim.config.time_scale > 0.))
+            sims.worlds.values().any(|sim| !sim.blocked && !sim.config.paused && (ticking || sim.config.time_scale > 0.))
         })
     }
 
     pub fn physics_paused(&self) -> bool {
         self.simulations.lock().is_ok_and(|sims| {
-            sims.primary.and_then(|id| sims.worlds.get(&id)).is_some_and(|sim| sim.config.paused)
+            sims.primary.and_then(|id| sims.worlds.get(&id)).is_some_and(|sim| sim.blocked || sim.config.paused)
         })
     }
 
@@ -325,7 +327,7 @@ impl super::Scene {
     pub(crate) fn host_physics_moving(&self) -> bool {
         self.simulations.lock().is_ok_and(|sims| {
             sims.host_tick && sims.primary.and_then(|id| sims.worlds.get(&id))
-                .is_some_and(|sim| !sim.config.paused && sim.config.time_scale > 0.)
+                .is_some_and(|sim| !sim.blocked && !sim.config.paused && sim.config.time_scale > 0.)
         })
     }
 
@@ -368,6 +370,8 @@ impl super::Scene {
 }
 
 struct Simulation {
+    blocked: bool,
+    room: Option<budget::Room>,
     config: Config,
     camera: Option<[f64; 3]>,
     tracking: Option<Box<camera::Tracking>>,
@@ -434,12 +438,16 @@ impl Simulations {
         &mut self,
         id: InstanceId,
         frame: Frame,
-        config: Config,
+        mut config: Config,
         trust: Trust,
         time: f64,
     ) {
         if !time.is_finite() || self.worlds.len() >= 16 && !self.worlds.contains_key(&id) {
             return;
+        }
+        if let Some(surface) = &self.surface {
+            if self.worlds.len() >= surface.limits.containers && !self.worlds.contains_key(&id) { return; }
+            surface.limits.apply(&mut config);
         }
         let size = [frame.width, frame.height];
         self.updates = self.updates.wrapping_add(1);
@@ -447,6 +455,7 @@ impl Simulations {
         if !self.order.contains(&id) {
             self.order.push(id);
         }
+        let mut room = self.room(id, &config);
         let sim = self
             .worlds
             .entry(id)
@@ -464,11 +473,21 @@ impl Simulations {
         if sim.reset_pending || sim.config != config || sim.size != size || time < sim.time {
             sim.release_maps();
             **sim = Simulation::new(config, size, trust, time);
+            if let Some(room) = &mut room { room.statics = 0; }
+        }
+        if let Some(surface) = &self.surface {
+            let b = &surface.limits;
+            let game = sim.config.continuous;
+            sim.blocked = surface.blocked(game);
+            sim.room = room;
+            sim.joint_limit = sim.joint_limit.min(b.joints);
+            sim.clock.set_max_steps(if game { b.game_steps } else { b.steps }.min(4) as i64);
+            sim.confetti.cap(b.particles);
         }
         sim.camera = None;
         sim.drawn = true;
         sim.heard = self.host.hearing(self.heard);
-        if let Some((due, elapsed)) = sim.wind(time) {
+        if sim.room.is_none() && let Some((due, elapsed)) = sim.wind(time) {
             for _ in 0..due {
                 sim.step();
             }
@@ -611,7 +630,11 @@ impl Simulations {
             for soft in &mut sim.softs {
                 soft.drawn = false;
             }
-            let active = sim.active();
+            let mut active = sim.active();
+            if active && let Some(surface) = &mut self.surface {
+                sim.blocked = !surface.admit(sim.config.continuous);
+                active = !sim.blocked;
+            }
             if active {
                 sim.started = true;
             }
@@ -625,17 +648,22 @@ impl Simulations {
 
 impl Simulation {
     fn active(&self) -> bool {
-        !self.config.paused && (self.world.awake_body_count() > 0 || self.softs_move()
+        !self.blocked && !self.config.paused && (self.world.awake_body_count() > 0 || self.softs_move()
             || self.tracking.as_ref().is_some_and(|t| t.state.moving() || t.reaim || t.pending > 0.)
             || self.heard.keeps_time() || self.held != Default::default()
             || self.controllers.iter().any(|c| c.input != Default::default() || c.state.velocity != [0.; 2]
                 || !c.state.grounded && self.world.def().gravity.y * c.gravity_scale != 0.)
+            || self.room.as_ref().is_some_and(|r| r.sprite)
             || !self.drives.is_empty() || self.confetti.active() || self.letters_active())
     }
 
     fn wind(&mut self, time: f64) -> Option<(i64, f64)> {
-        let past = time - std::mem::replace(&mut self.time, time);
-        if self.config.paused || past <= 0. {
+        let past = time - self.time;
+        if !self.blocked && !self.config.paused && past > 0. && self.room.as_ref().is_some_and(|r| past + 1e-6 < r.interval) {
+            return None;
+        }
+        self.time = time;
+        if self.blocked || self.config.paused || past <= 0. {
             return None;
         }
         let elapsed = past.min(0.25) * self.clock.time_scale();
@@ -662,7 +690,7 @@ impl Simulation {
 
     fn ticks(&self, now: f64) -> PhysicsTicks {
         let mut clock = self.clock.clone();
-        let due = if self.config.paused || !now.is_finite() || now <= self.time {
+        let due = if self.blocked || self.config.paused || !now.is_finite() || now <= self.time {
             0
         } else {
             clock.advance(now - self.time)
@@ -715,6 +743,8 @@ impl Simulation {
             }
         }
         Self {
+            blocked: false,
+            room: None,
             camera: None,
             tracking: None,
             names: LayerNames::declared(&config.layers),
@@ -771,6 +801,7 @@ impl Simulation {
             self.release_grab();
         }
         if let Some(m) = self.members.remove(&id) {
+            if m.body.kind == BodyType::Static && let Some(room) = &mut self.room { room.statics -= 1; }
             self.fragile.remove(&m.id);
             self.drives.remove(&m.id);
             self.controllers.remove(m.id);
@@ -792,6 +823,7 @@ impl Simulation {
             self.refused_at_limit = true;
             return None;
         }
+        if !self.admits_body(body.kind) { return None; }
         let s = self.config.scale;
         let geometry = body.geometry(size, s, circle, corner);
         let id = self.world.create_body(&body.definition(position, angle, s));
@@ -807,6 +839,7 @@ impl Simulation {
         if let Some(spec) = body.platformer {
             self.attach_controller(spec, id, size, &shape);
         }
+        if body.kind == BodyType::Static && let Some(room) = &mut self.room { room.statics += 1; }
         self.order += 1;
         self.untied |= links.is_some();
         if body.break_impulse > 0. { self.fragile.insert(id, (key, body.break_impulse)); }

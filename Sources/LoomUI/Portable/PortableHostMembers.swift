@@ -190,7 +190,7 @@ extension LoomView {
 }
 
 public extension LoomHostedLayer {
-    var layer: SimpleLayer { mountLayer as? SimpleLayer ?? SimpleLayer() }
+    @_disfavoredOverload var layer: SimpleLayer { mountLayer.appKitLayer ?? SimpleLayer() }
 }
 
 public final class LoomContentLayer {

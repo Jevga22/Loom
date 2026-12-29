@@ -97,10 +97,12 @@ fn utf16_round_trip_and_boundaries() {
             .unwrap(),
         5
     );
+    let below = editor.span(&FixtureCharacters, -100, -100).unwrap();
+    assert_eq!(below, 0..0);
     assert_eq!(
         editor
             .edit
-            .character_for_utf16(&FixtureCharacters, (-100_i64).max(0) as usize, false)
+            .character_for_utf16(&FixtureCharacters, below.start, false)
             .unwrap(),
         0
     );

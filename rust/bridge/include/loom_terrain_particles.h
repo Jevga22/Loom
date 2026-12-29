@@ -232,6 +232,14 @@ typedef struct {
     double end;
 } LoomDustState;
 
+LoomBridgeAnswer loom_character_open(const uint8_t *bytes, size_t count, LoomRigVector half, LoomRigVector offset,
+                                      uint32_t mask, float extent);
+void loom_character_walk(uint64_t id, float x, float z);
+void loom_character_jump(uint64_t id, float speed, bool standard);
+void loom_character_placed(uint64_t id);
+bool loom_character_grounded(uint64_t id);
+void loom_character_step(uint64_t world, int32_t body, uint64_t id, float dt);
+
 size_t loom_grass_budget(uint8_t trust);
 LoomGrassField loom_grass_field(const uint8_t *input, size_t length, const uint8_t *glyphs, size_t count, size_t budget);
 uint32_t loom_grass_blades(uint64_t id, LoomGrassCard *output, size_t count);
@@ -251,6 +259,21 @@ typedef struct {
     LoomRigQuaternion rotation;
     LoomRigVector scale;
 } LoomRigPose;
+
+typedef struct {
+    float speed;
+    size_t wheels, contacts;
+    float steer;
+} LoomVehicleStats;
+
+LoomBridgeAnswer loom_vehicle_open(const uint8_t *_Nonnull data, size_t count, int32_t body, float extent);
+void loom_vehicle_wheel(uint64_t id, size_t index, LoomRigVector mount, LoomRigQuaternion base, float radius, bool drive, bool steer);
+void loom_vehicle_remove_wheel(uint64_t id, size_t index);
+void loom_vehicle_drive(uint64_t id, float throttle, float steering, float brake);
+void loom_vehicle_step(uint64_t world, uint64_t id, float dt);
+LoomRigPose loom_vehicle_placement(uint64_t id, size_t index, LoomRigVector p, LoomRigQuaternion q);
+LoomVehicleStats loom_vehicle_stats(uint64_t id, LoomRigVector velocity, LoomRigQuaternion rotation);
+
 
 typedef struct {
     int32_t parent;

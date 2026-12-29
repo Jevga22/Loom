@@ -16,13 +16,12 @@ enum LoomStageChange {
     }
 }
 
-struct LoomHeaderRows {
-    private var rows = LoomHeaderStep()
-    var overflow: CGFloat { rows.overflow }
+typealias LoomHeaderRows = LoomHeaderStep
 
+extension LoomHeaderStep {
     mutating func add(height: CGFloat, realHeight: CGFloat) -> CGFloat {
-        rows = loom_nav_header(rows.reserved, rows.bottom, height, realHeight)
-        return rows.top
+        self = loom_nav_header(reserved, bottom, height, realHeight)
+        return top
     }
 
     static func dismissal(top: CGFloat, height: CGFloat) -> CGFloat? {

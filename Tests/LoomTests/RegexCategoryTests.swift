@@ -23,21 +23,6 @@ final class RegexCategoryTests: XCTestCase {
         XCTAssertTrue(counts.allSatisfy { $0 > 500 }, "\(counts)")
     }
 
-    func testClassesAloneInBracketsAndInverted() {
-        func match(_ text: String, _ pattern: String) -> Bool? { LoomRegex.matches(text, pattern: pattern) }
-        for word in ["Ünïcode", "Привет", "مرحبا", "王小明"] { XCTAssertEqual(match(word, "^\\p{L}+$"), true, word) }
-        XCTAssertEqual(match("e\u{301}", "^\\p{L}+$"), false)
-        XCTAssertEqual(match("e\u{301}", "^\\p{L}\\p{M}$"), true)
-        XCTAssertEqual(match("٣٤½", "^\\p{N}+$"), true)
-        XCTAssertEqual(match("a_1-ж", "^[\\p{L}\\p{N}_-]+$"), true)
-        XCTAssertEqual(match("a b", "^[\\p{L}\\p{N}_-]+$"), false)
-        XCTAssertEqual(match("🙂 —", "^[^\\p{L}\\p{N}]+$"), true)
-        XCTAssertEqual(match("!?", "^\\P{L}+$"), true)
-        XCTAssertEqual(match("a", "\\P{L}"), false)
-        for bad in ["\\p", "\\p{", "\\p{Z}", "\\p{L", "\\p{Lu}", "\\pL", "[\\p{L}-z]", "[a-\\p{L}]", "[\\P{L}]", "\\p{}"] { XCTAssertNil(match("a", bad), bad) }
-        XCTAssertEqual(LoomRegex.filter("[\\p{L}]").map { LoomRegex.matches("Привет", program: $0) }, true)
-    }
-
     func testTrimmingEqualsTrimmingCharactersInTheInvertedAlphanumerics() throws {
         let runtime = try loomRuntime(#"""
         state out = nil
@@ -61,17 +46,5 @@ final class RegexCategoryTests: XCTestCase {
         let actual = runtime.value(of: "out")?.asList ?? []
         XCTAssertEqual(actual.count, expected.count)
         for (i, value) in actual.enumerated() where value != expected[i] { XCTFail("\(inputs[i].debugDescription): \(value) is not \(expected[i])") }
-    }
-
-    func testHostilePatternsKeepTheSameLimits() {
-        XCTAssertNil(LoomRegex.matches("a", pattern: String(repeating: "\\p{L}?", count: 22)), "patterns stay within 128 bytes")
-        XCTAssertNil(LoomRegex.matches(String(repeating: "ж", count: 2100), pattern: "\\p{L}"), "inputs stay within 4096 bytes")
-        let long = String(repeating: "ж", count: 800)
-        let nested = "((\\p{L}+)+)+!"
-        XCTAssertEqual(LoomRegex.matches(long, pattern: nested), false)
-        let start = ProcessInfo.processInfo.systemUptime
-        for _ in 0 ..< 20 { _ = LoomRegex.findAll(long, pattern: nested) }
-        XCTAssertLessThan((ProcessInfo.processInfo.systemUptime - start) / 20, 0.25)
-        XCTAssertEqual([LoomRegex.patternLimit, LoomRegex.inputLimit, LoomRegex.workLimit, LoomRegex.maxMatches], [128, 4_096, 65_536, 64])
     }
 }

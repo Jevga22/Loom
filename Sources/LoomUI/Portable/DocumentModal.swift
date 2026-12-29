@@ -73,7 +73,7 @@ extension LoomDocumentModal {
         }
     }
 
-    public struct Bindings: ModalInputHandlers {
+    public struct Bindings {
         public var responder: (() -> LoomPlatformResponder?)?
         public var any: (() -> KeyResult)?
         public var escape: (() -> KeyResult)?
@@ -245,7 +245,7 @@ public final class LoomDocumentModal: NSObject {
     private var morphOrigin = ModalMorphOrigin<LoomPixelImage, LoomPlatformCorners, ModalLiveControl>()
     private var contentSize: CGSize
     private var layerMotion: Double?
-    private var awaitedLayout: (() -> Void)?
+    private var pendingUpdate: (values: [String: Value], animate: Bool, resizing: Bool)?
     private let readiness = DocumentModalReadiness()
 
     public var size: CGSize { contentSize }
@@ -372,17 +372,18 @@ public final class LoomDocumentModal: NSObject {
 
     public func apply(_ values: [String: Value], animate: Bool = false, resizing: Bool = false) {
         guard content != nil else { return }
+        if rootView.loomView.isUpdating {
+            let merged = pendingUpdate?.values.merging(values) { _, new in new } ?? values
+            pendingUpdate = (merged, animate, resizing)
+            return
+        }
         let style = Self.metrics
         let duration = Double(style.dimension("resize"))
         let curveName = style.layoutName("resizeCurve")
         let curve = LoomCurve(kind: .timing(curveName), duration: duration, delay: 0)
         let before = rootView.pageFrame.size
         rootView.set(values, animation: animate ? (duration, curve) : nil)
-        if rootView.loomView.isUpdating {
-            awaitedLayout = { [weak self] in self?.layOut(from: before, resizing: resizing, duration: animate ? duration : nil, curveName) }
-        } else {
-            layOut(from: before, resizing: resizing, duration: animate ? duration : nil, curveName)
-        }
+        layOut(from: before, resizing: resizing, duration: animate ? duration : nil, curveName)
     }
 
     static func covers(_ view: LoomPlatformView) -> Bool {
@@ -401,9 +402,9 @@ public final class LoomDocumentModal: NSObject {
 
     private func chromeUpdated() {
         updateCover()
-        guard let layOut = awaitedLayout else { return }
-        if !rootView.loomView.hasPendingUpdate { awaitedLayout = nil }
-        layOut()
+        guard let pendingUpdate, !rootView.loomView.isUpdating else { return }
+        self.pendingUpdate = nil
+        apply(pendingUpdate.values, animate: pendingUpdate.animate, resizing: pendingUpdate.resizing)
     }
 
     private func layOut(from before: CGSize, resizing: Bool, duration: Double?, _ curveName: String) {

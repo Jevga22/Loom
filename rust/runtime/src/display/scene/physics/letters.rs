@@ -154,8 +154,18 @@ impl Simulation {
         self.letters.values().filter_map(|set| set.active.as_ref()).map(|a| a.bodies().len()).sum()
     }
 
+    pub(super) fn end_letters(&mut self) {
+        for set in self.letters.values_mut() {
+            if let Some(mut active) = set.active.take() { active.end(&mut Bodies(&mut self.world, true)); }
+        }
+    }
+
     pub(super) fn letter_ids(&mut self, name: &str) -> Option<Vec<i32>> {
         let used = self.members.len() + self.letter_count();
+        let mut limit = self.config.limit.min(self.limit);
+        if let Some(room) = &self.room {
+            limit = limit.min(room.total).min(room.statics.saturating_add(room.moving));
+        }
         let set = self.letters.values_mut().find(|set| set.spec.name.as_ref() == name)?;
         if set.active.is_none() {
             let frames: Vec<_> = set.text.letters.iter().map(|l| {
@@ -164,7 +174,7 @@ impl Simulation {
             }).collect();
             set.active = Letters::begin(
                 &mut Bodies(&mut self.world, true), &frames, set.origin, self.config.scale,
-                used, self.config.limit.min(self.limit), set.spec.settings, self.clock.steps() as f64 * self.clock.dt(),
+                used, limit, set.spec.settings, self.clock.steps() as f64 * self.clock.dt(),
             );
         }
         Some(set.active.as_ref()?.bodies().collect())
