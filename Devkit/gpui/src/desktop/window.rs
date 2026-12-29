@@ -1936,6 +1936,9 @@ pub(super) fn pane_view(pane: u32, window: &mut Window, cx: &mut Context<Screen>
             let handle = window.window_handle();
             cx.spawn(async move |_, cx| super::parent::name(handle, cx).await).detach();
         }
+        if wm::is_bare(pane) {
+            cx.defer(panes::refresh_all);
+        }
         window.refresh();
     });
     window.on_window_should_close(cx, move |window, cx| {
@@ -2608,6 +2611,10 @@ pub(crate) fn is_key_window() -> bool {
         return true;
     }
     ACTIVE.get()
+}
+
+pub(crate) fn glass_looks_active(on_page: Option<bool>) -> bool {
+    on_page.unwrap_or_else(is_key_window) || panes::a_viewer_has_the_keys()
 }
 
 #[ffi_export]

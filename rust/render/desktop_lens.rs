@@ -8,7 +8,7 @@ fn without_noise(scale: f64) -> f64 {
 
 impl Painter<'_> {
     pub(super) fn glass_is_active(&self) -> bool {
-        self.scene.window_active().unwrap_or_else(window::is_key_window)
+        window::glass_looks_active(self.scene.window_active())
     }
 
     pub(super) fn lens_zoom(&self, batch: &Batch<'_>, canvas: Canvas) -> Option<f64> {
