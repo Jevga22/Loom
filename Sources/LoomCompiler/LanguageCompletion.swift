@@ -239,26 +239,11 @@ struct DocumentSymbols {
         return input.items(LocalInfo.read) ?? []
     }
 
-    func localForDocumentation(named name: String, at offset: Int) -> LocalInfo? {
-        var input = query("documented", offset, .string(name))
-        return LocalInfo.read(&input)
-    }
-
     func hasLocalOrState(named name: String, at offset: Int) -> Bool { query("value", offset, .string(name)).firstFlag }
-
-    func variableType(named name: String, at offset: Int) -> String? {
-        var input = query("type", offset, .string(name))
-        return input.text()
-    }
 
     func recordFields(forType raw: String) -> [(String, String)]? {
         var input = query("fields", 0, .string(raw))
         return input.pairs()
-    }
-
-    func expectedEnumName(beforeDotAt dotPos: Int) -> String? {
-        var input = query("enum", dotPos)
-        return input.text()
     }
 
     func isComparison(beforeDotAt dotPos: Int) -> Bool { query("comparison", dotPos).firstFlag }
