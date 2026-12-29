@@ -11,7 +11,7 @@ LoomBridgeAnswer loom_page_open(const uint8_t *_Nonnull document, size_t length,
 typedef void (*LoomPageAsk)(uint64_t host, uint32_t kind, uint64_t request, size_t length);
 typedef struct { uint8_t digits[9]; } LoomColorHex;
 LoomColorHex loom_color_hex(uint32_t value);
-uint64_t loom_color_leaf(uint64_t mode, const char *_Nonnull text, size_t length);
+uint64_t loom_color_short(uint64_t mode, uint64_t head, uint64_t tail, size_t size);
 uint32_t loom_color_parse(uint64_t mode, const char *_Nonnull text, size_t length, uint8_t *_Nonnull output, size_t capacity);
 LoomBridgeAnswer loom_color_transform(uint64_t reserved, const uint8_t *_Nonnull input, size_t length);
 LoomBridgeAnswer loom_expression_reads(uint64_t execution, const uint8_t *_Nonnull input, size_t length);

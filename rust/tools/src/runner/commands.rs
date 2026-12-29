@@ -341,18 +341,7 @@ impl Screen<'_> {
                         loom_strings::equal(n, name) && values.is_none_or(|a| same_arguments(a, v))
                     })
                     .count();
-                let expected = match args.named.get("count") {
-                    None => 1,
-                    Some(Value::Int(n)) if *n >= 0 => *n,
-                    _ => return Err("count must be a non-negative integer".into()),
-                };
-                if count as i64 != expected {
-                    return Err(format!(
-                        "{} {name}: expected {expected}, got {count}",
-                        args.name
-                    ));
-                }
-                Ok(())
+                super::steps::expect_count(args.name, name, args.named.get("count").unwrap_or(&Value::Int(1)), count)
             }
             "tap" | "menu" => {
                 let id = args.string(0)?;
@@ -443,21 +432,7 @@ impl Screen<'_> {
                     .property(i, PropKey::Steps)
                     .and_then(|v| v.as_list().map(<[_]>::len))
                     .unwrap_or(0);
-                if index.fract() != 0.
-                    || index < 0.
-                    || index >= i64::MAX as f64
-                    || count > 0 && index >= count as f64
-                {
-                    let suffix = if count > 0 {
-                        format!("; it has {count} segments, from 0")
-                    } else {
-                        String::new()
-                    };
-                    return Err(format!(
-                        "cannot select in #{id}: index {} is out of range{suffix}",
-                        args.pos[1].text()
-                    ));
-                }
+                super::steps::select_index(id, index, count, || args.pos[1].text())?;
                 if !self.select(i, index as usize)? {
                     return Err(format!("cannot select in #{id}: it is disabled or busy"));
                 }

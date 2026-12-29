@@ -58,8 +58,6 @@ final class HostWebPageTests: XCTestCase {
     }
 
     func testEndReleasesFocusAndHoldBeforeCleanupAndCrashedEvent() {
-        let pane = Pane()
-        let client = Client()
         var steps: [String] = []
         let page = HostWebPage(
             [:],
@@ -86,18 +84,24 @@ final class HostWebPageTests: XCTestCase {
         XCTAssertEqual(client.crashCount, 1)
     }
 
-    func testCrashEventReleasesFocusAndHold() {
-        let pane = Pane()
-        let client = Client()
-        var releasedFocus: [UInt32] = []
-        var releasedHold: [UInt32] = []
-        let page = HostWebPage(
+    private let pane = Pane()
+    private let client = Client()
+    private let newClient = Client()
+    private var releasedFocus: [UInt32] = []
+    private var releasedHold: [UInt32] = []
+
+    private func trackingReleases(pane: Pane?, client: Client) -> HostWebPage {
+        HostWebPage(
             [:],
             pane: pane,
             client: client,
-            releaseFocus: { releasedFocus.append($0) },
-            releaseHold: { releasedHold.append($0) }
+            releaseFocus: { [weak self] in self?.releasedFocus.append($0) },
+            releaseHold: { [weak self] in self?.releasedHold.append($0) }
         )
+    }
+
+    func testCrashEventReleasesFocusAndHold() {
+        let page = trackingReleases(pane: pane, client: client)
         defer { page.close() }
 
         page.receive("crashed", ["event": "crashed", "page": Int(page.id)])
@@ -124,17 +128,7 @@ final class HostWebPageTests: XCTestCase {
     }
 
     func testEndAfterCloseDoesNotReleaseZeroID() {
-        let pane = Pane()
-        let client = Client()
-        var releasedFocus: [UInt32] = []
-        var releasedHold: [UInt32] = []
-        let page = HostWebPage(
-            [:],
-            pane: pane,
-            client: client,
-            releaseFocus: { releasedFocus.append($0) },
-            releaseHold: { releasedHold.append($0) }
-        )
+        let page = trackingReleases(pane: pane, client: client)
 
         page.close()
         page.end()
@@ -292,13 +286,10 @@ final class HostWebPageTests: XCTestCase {
         page.mouse(0, at: CGPoint(x: 25, y: 26), button: 0, clicks: 0, modifiers: 0)
         let received = try waitForCommands(pageID: page.id, count: 5)
         guard received.count >= 5 else { return }
-        XCTAssertEqual(received[1]["held"] as? Bool, true)
-        XCTAssertEqual(received[2]["kind"] as? Int, 0)
-        XCTAssertEqual(received[2]["held"] as? Bool, true)
-        XCTAssertEqual(received[3]["kind"] as? Int, 2)
-        XCTAssertEqual(received[3]["held"] as? Bool, true)
-        XCTAssertEqual(received[4]["kind"] as? Int, 0)
-        XCTAssertEqual(received[4]["held"] as? Bool, false)
+        assertPointer(received[1], kind: 1, button: 1, held: true)
+        assertPointer(received[2], kind: 0, button: 1, held: true)
+        assertPointer(received[3], kind: 2, button: 1, held: true)
+        assertPointer(received[4], kind: 0, button: 1, held: false)
     }
 
     func testEndClearsHeldButtonSoSubsequentMoveIsNotHeld() throws {
@@ -316,7 +307,6 @@ final class HostWebPageTests: XCTestCase {
 
     func testHideClearsHeldButtonSoSubsequentMoveIsNotHeld() throws {
         try startCommandLogger()
-        let pane = Pane()
         pane.frame = CGRect(x: 0, y: 0, width: 100, height: 80)
         let page = HostWebPage([:], pane: pane, client: Client())
         defer { page.close() }
@@ -335,9 +325,7 @@ final class HostWebPageTests: XCTestCase {
 
     func testReplacingOpenOptionsIgnoresSynchronousAndDelayedStaleCallbacks() throws {
         try startCommandLogger()
-        let pane = Pane()
-        var releasedHold: [UInt32] = []
-        let page = HostWebPage([:], pane: pane, client: Client(), releaseHold: { releasedHold.append($0) })
+        let page = trackingReleases(pane: pane, client: Client())
         defer { page.close() }
 
         page.receive("options", ["entries": [["title": "First"], ["title": "Second"]]])
@@ -361,9 +349,7 @@ final class HostWebPageTests: XCTestCase {
 
     func testReplacingPastePromptDeniesOnceAndKeepsTheNewHold() throws {
         try startCommandLogger()
-        let pane = Pane()
-        var releasedHold: [UInt32] = []
-        let page = HostWebPage([:], pane: pane, client: Client(), releaseHold: { releasedHold.append($0) })
+        let page = trackingReleases(pane: pane, client: Client())
         defer { page.close() }
 
         page.receive("paste", ["question": 7])
@@ -389,9 +375,7 @@ final class HostWebPageTests: XCTestCase {
 
     func testOutOfRangeOptionIndexCancelsWithoutCrashing() throws {
         try startCommandLogger()
-        let pane = Pane()
-        var releasedHold: [UInt32] = []
-        let page = HostWebPage([:], pane: pane, client: Client(), releaseHold: { releasedHold.append($0) })
+        let page = trackingReleases(pane: pane, client: Client())
         defer { page.close() }
 
         page.receive("options", ["entries": [["title": "One"], ["title": "Two"]]])
@@ -407,29 +391,24 @@ final class HostWebPageTests: XCTestCase {
     }
 
     func testEndAndCloseSuppressOpenOptionCallback() {
-        let endPane = Pane()
-        var endReleasedHold: [UInt32] = []
-        let endPage = HostWebPage([:], pane: endPane, client: Client(), releaseHold: { endReleasedHold.append($0) })
-        endPage.receive("options", ["entries": [["title": "One"]]])
-        XCTAssertEqual(endPane.offeredCallbacks.count, 1)
-        endPage.end()
-        endPane.offeredCallbacks[0](0)
-        XCTAssertEqual(endReleasedHold, [endPage.id])
-        endPage.close()
-
-        let closePane = Pane()
-        var closeReleasedHold: [UInt32] = []
-        let closePage = HostWebPage([:], pane: closePane, client: Client(), releaseHold: { closeReleasedHold.append($0) })
-        closePage.receive("options", ["entries": [["title": "One"]]])
-        XCTAssertEqual(closePane.offeredCallbacks.count, 1)
-        closePage.close()
-        closePane.offeredCallbacks[0](0)
-        XCTAssertEqual(closeReleasedHold, [])
+        for ending in [true, false] {
+            let owner = Pane()
+            var released: [UInt32] = []
+            let page = HostWebPage([:], pane: owner, client: Client(), releaseHold: { released.append($0) })
+            defer { page.close() }
+            page.receive("options", ["entries": [["title": "One"]]])
+            XCTAssertEqual(owner.offeredCallbacks.count, 1)
+            if ending {
+                page.end()
+            } else {
+                page.close()
+            }
+            owner.offeredCallbacks[0](0)
+            XCTAssertEqual(released, ending ? [page.id] : [])
+        }
     }
 
     func testCrashCallbackCanCloseThePage() {
-        let client = Client()
-        let pane = Pane()
         let page = HostWebPage([:], pane: pane, client: client)
         defer { page.close() }
         client.onCrashed = { page.close() }
@@ -441,7 +420,6 @@ final class HostWebPageTests: XCTestCase {
 
     func testFailedAnswerCanCloseThePage() throws {
         try startCommandLogger()
-        let pane = Pane()
         let page = HostWebPage([:], pane: pane, client: Client())
         defer { page.close() }
         page.call("pending", arguments: [:], isolated: false) { _ in page.close() }
@@ -452,7 +430,6 @@ final class HostWebPageTests: XCTestCase {
     }
 
     func testANewLoadCanEndAgain() {
-        let client = Client()
         let page = HostWebPage([:], pane: nil, client: client)
         defer { page.close() }
         page.receive("crashed", [:])
@@ -463,7 +440,6 @@ final class HostWebPageTests: XCTestCase {
     }
 
     func testAnOptionCannotOutliveThePaneOwner() throws {
-        let pane = Pane()
         var reads = 0
         let page = HostWebPage([:], pane: pane, client: Client(), pasteText: { reads += 1; return "example" })
         defer { page.close() }
@@ -478,16 +454,7 @@ final class HostWebPageTests: XCTestCase {
 
     func testEndDoesNotReenterWhileFailingAPendingAnswer() throws {
         try startCommandLogger()
-        let client = Client()
-        var releasedFocus: [UInt32] = []
-        var releasedHold: [UInt32] = []
-        let page = HostWebPage(
-            [:],
-            pane: nil,
-            client: client,
-            releaseFocus: { releasedFocus.append($0) },
-            releaseHold: { releasedHold.append($0) }
-        )
+        let page = trackingReleases(pane: nil, client: client)
         defer { page.close() }
 
         page.call("pending", arguments: [:], isolated: false) { _ in page.end() }
@@ -515,17 +482,8 @@ final class HostWebPageTests: XCTestCase {
 
     func testEndReleasesPendingAnswersOnlyOnce() throws {
         try startCommandLogger()
-        let client = Client()
-        var releasedFocus: [UInt32] = []
-        var releasedHold: [UInt32] = []
         var failures = 0
-        let page = HostWebPage(
-            [:],
-            pane: nil,
-            client: client,
-            releaseFocus: { releasedFocus.append($0) },
-            releaseHold: { releasedHold.append($0) }
-        )
+        let page = trackingReleases(pane: nil, client: client)
         defer { page.close() }
 
         page.call("pending", arguments: [:], isolated: false) { _ in failures += 1 }
@@ -539,9 +497,7 @@ final class HostWebPageTests: XCTestCase {
     }
 
     func testReentrantCloseDuringWithdrawDoesNotOfferNewMenu() {
-        let pane = Pane()
-        var releasedHold: [UInt32] = []
-        let page = HostWebPage([:], pane: pane, client: Client(), releaseHold: { releasedHold.append($0) })
+        let page = trackingReleases(pane: pane, client: Client())
         page.receive("options", ["entries": [["title": "Old"]]])
         pane.onWithdraw = { [weak pane] in
             pane?.onWithdraw = {}
@@ -554,7 +510,6 @@ final class HostWebPageTests: XCTestCase {
 
     func testPasteOnlyAcceptsTheFirstOptionOnce() throws {
         try startCommandLogger()
-        let pane = Pane()
         var reads = 0
         let page = HostWebPage([:], pane: pane, client: Client(), pasteText: { reads += 1; return "example" })
         let id = page.id
@@ -598,24 +553,21 @@ final class HostWebPageTests: XCTestCase {
     func testAnOldPageEndDoesNotWithdrawAReopenedPagePastePrompt() throws {
         try startCommandLogger()
         let engine = HostWebEngine.shared
-        let pane = Pane()
-        let oldClient = Client()
-        let oldPage = HostWebPage([:], pane: pane, client: oldClient, pasteText: { "old" })
+        let oldPage = HostWebPage([:], pane: pane, client: client, pasteText: { "old" })
         defer { oldPage.close() }
         oldPage.receive("paste", ["question": 11])
         let oldGeneration = engine.currentGeneration
         Self.stopCommandLogger()
-        XCTAssertEqual(oldClient.crashCount, 0)
+        XCTAssertEqual(client.crashCount, 0)
 
         try startCommandLogger()
         XCTAssertNotEqual(engine.currentGeneration, oldGeneration)
-        let newClient = Client()
         let newPage = HostWebPage([:], pane: pane, client: newClient, pasteText: { "new" })
         defer { newPage.close() }
         newPage.receive("paste", ["question": 12])
         engine.handleEvent(2, 0, "", generation: oldGeneration)
         Self.drainMainQueue()
-        XCTAssertEqual(oldClient.crashCount, 1)
+        XCTAssertEqual(client.crashCount, 1)
         XCTAssertEqual(newClient.crashCount, 0)
         XCTAssertTrue(engine.owns(newPage))
 
@@ -628,7 +580,6 @@ final class HostWebPageTests: XCTestCase {
     }
 
     func testAnOldPageCloseDoesNotClearAReopenedPageOwner() throws {
-        let pane = Pane()
         let oldPage = HostWebPage([:], pane: pane, client: Client())
         let newPage = HostWebPage([:], pane: pane, client: Client())
 
@@ -638,5 +589,22 @@ final class HostWebPageTests: XCTestCase {
         newPage.receive("paste", ["question": 12])
         XCTAssertNotNil(pane.activeCallback)
         newPage.close()
+    }
+
+    func testAnOldPageDoesNotNotifyItsClientAfterPaneHandoff() throws {
+        try startCommandLogger()
+        let oldPage = HostWebPage([:], pane: pane, client: client)
+        let newPage = HostWebPage([:], pane: pane, client: newClient)
+        defer { oldPage.close() }
+        oldPage.receive("finished", [:])
+        newPage.receive("finished", [:])
+        newPage.close()
+        oldPage.receive("finished", [:])
+        oldPage.receive("confirm", ["question": 13])
+        let answers = try waitForCommands(pageID: oldPage.id, count: 2).filter { $0["do"] as? String == "answer" }
+        XCTAssertEqual(answers.compactMap { $0["question"] as? Int }, [13])
+        XCTAssertEqual(answers.compactMap { $0["value"] as? Bool }, [false])
+        XCTAssertTrue(client.stages.isEmpty)
+        XCTAssertEqual(newClient.stages, [.finished])
     }
 }

@@ -1994,12 +1994,14 @@ static BOOL isHostedField(LoomMacDisplay *display, const LayerStyle *s) {
 
 enum { resizeBottom = 1 << 10, bottomContent = 1 << 12 };
 
-static void resizeLayer(CALayer *layer, CGFloat height, CFTimeInterval duration, CAMediaTimingFunction *timing, BOOL anchored, BOOL glass) {
-    if (!(height > 0) || height == layer.bounds.size.height) return;
+static void resizeLayer(CALayer *layer, CGSize size, CFTimeInterval duration, CAMediaTimingFunction *timing, BOOL anchored, BOOL glass) {
+    if (!(size.width > 0 && size.height > 0) || CGSizeEqualToSize(size, layer.bounds.size)) return;
+    CGFloat height = size.height;
     CGRect start = layer.bounds;
-    start.size.height = height;
+    start.size = size;
     if (anchored) start.origin.y += layer.bounds.size.height - height;
     CGPoint origin = layer.position;
+    origin.x += (size.width - layer.bounds.size.width) * layer.anchorPoint.x;
     origin.y += (layer.bounds.size.height - height) * (1 - layer.anchorPoint.y);
     CABasicAnimation *bounds = [CABasicAnimation animationWithKeyPath:@"bounds"];
     bounds.fromValue = [NSValue valueWithRect:start];
@@ -2014,14 +2016,14 @@ static void resizeLayer(CALayer *layer, CGFloat height, CFTimeInterval duration,
     }
 }
 
-static void resizeFromBottom(CALayer *layer, CGFloat height, LayerStyle style) {
+static void resizeFromBottom(CALayer *layer, CGSize size, LayerStyle style) {
     BOOL glass = style.kind == LoomMacResourceGlass;
     CAMediaTimingFunction *timing = [CAMediaTimingFunction functionWithControlPoints:style.color[0] :style.color[1] :style.color[2] :style.color[3]];
-    resizeLayer(layer, height, glass ? style.radii[1] : style.args[5], timing, (style.flags & bottomContent) != 0, glass);
+    resizeLayer(layer, size, glass ? style.radii[1] : style.args[5], timing, (style.flags & bottomContent) != 0, glass);
 }
 
 void LoomMacMatchResize(CALayer *layer, CABasicAnimation *bounds) {
-    resizeLayer(layer, [bounds.fromValue rectValue].size.height, bounds.duration, bounds.timingFunction, NO, NO);
+    resizeLayer(layer, [bounds.fromValue rectValue].size, bounds.duration, bounds.timingFunction, NO, NO);
 }
 
 static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64_t identity, uint32_t instance,
@@ -2316,10 +2318,10 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
         frame.origin.x += bounds.size.width * s->color[0];
         frame.origin.y += bounds.size.height * s->color[1];
     }
-    CGFloat oldHeight = 0;
-    if ((s->flags & resizeBottom) && (s->kind == 4 || s->kind == LoomMacResourceGlass)) {
+    CGSize oldSize = CGSizeZero;
+    if ((s->flags & resizeBottom) && (s->kind == 4 || s->kind == LoomMacResourceGlass) && !CGSizeEqualToSize(layer.bounds.size, bounds.size)) {
         CALayer *source = s->kind == 4 ? layer : layer.sublayers.firstObject;
-        oldHeight = (source.presentationLayer ?: layer).bounds.size.height;
+        oldSize = (source.presentationLayer ?: layer).bounds.size;
     }
     if (event == 8) {
         if ([layer isKindOfClass:LoomDisplayLayer.class]) {
@@ -2531,7 +2533,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
             if (dl) playTimedLoops(display, dl, &dl->_loops, bytes, length, s->args[3], NULL);
             break;
         case 4: {
-            if (oldHeight) resizeFromBottom(layer, oldHeight, *s);
+            if (oldSize.height) resizeFromBottom(layer, oldSize, *s);
             if (dl && (dl->_loops || (s->flags & 512))) playTimedLoops(display, dl, &dl->_loops, bytes, length, 0, s->args + 1);
             CAEdgeAntialiasingMask edges = s->flags & 4 ? 0 : kAllEdges;
             float opacity = (!(s->flags & 16) && (s->flags & 64)) ? (float)s->args[5] : 1.0f;
@@ -3325,7 +3327,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
                 content.bounds = bounds;
                 content.opacity = 1 - s->args[3];
                 content.position = CGPointMake(bounds.size.width * content.anchorPoint.x, bounds.size.height * content.anchorPoint.y);
-                if (oldHeight) resizeFromBottom(content, oldHeight, *s);
+                if (oldSize.height) resizeFromBottom(content, oldSize, *s);
                 if (s->args[0] != 0 && display.glassPress) display.glassPress(content, s->args[0], s->args[1], s->args[2]);
             } else {
                 content.frame = bounds;

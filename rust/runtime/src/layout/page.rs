@@ -1539,7 +1539,8 @@ impl PageLayout {
         let previous = self.tilts.point();
         let tilted = self.tilts.point_at(point);
         let point = self.tilts.point();
-        let changed = tilted
+        let changed = (tilted
+            && scene.is_none_or(|scene| scene.tilt_pointer_changed(self, previous, point)))
             || (previous != point
                 && self.effects.has_pies()
                 && scene.is_none_or(|scene| scene.pie_pointer_changed(self, previous, point)));
@@ -2364,6 +2365,7 @@ impl PageLayout {
             has_text_morph: kind == Kind::Text,
             has_watched_key: true,
             has_image_fade: kind == Kind::Image,
+            has_hidden_words: kind == Kind::Text,
             dynamic_layer,
             name: next.name,
             target: next.target,
@@ -2413,7 +2415,12 @@ impl PageLayout {
             side |= side::ENTRANCE;
         }
         if kind == Kind::Text {
-            side = (side & !side::WORDS) | hidden_words(session.values(), props)?;
+            let words = if next.has_hidden_words {
+                hidden_words(session.values(), props)?
+            } else {
+                0
+            };
+            side = (side & !side::WORDS) | words;
         }
         if kind == Kind::PieChart && !self.native_loops {
             self.counters.update(e, next.effects.as_ref().and_then(|fx| fx.pie()).map_or("", |pie| &pie.text));
@@ -2456,9 +2463,13 @@ impl PageLayout {
                 }
             }
             let counts = self.layout.tree.style_by_id(next.style_id).has(flag::COUNTER);
-            let change = match last(props, &[149]) {
-                Some(Value::String(key)) if next.has_text_morph => Some(session.values().string(key)?),
-                other => other.filter(|_| next.has_text_morph).map(|_| ""),
+            let change = if next.has_text_morph {
+                match last(props, &[149]) {
+                    Some(Value::String(key)) => Some(session.values().string(key)?),
+                    other => other.map(|_| ""),
+                }
+            } else {
+                None
             };
             if let Some(change) = change.filter(|&change| !counts && (change == "textMorph" || !self.native_loops)) {
                 let text = || content(session.values(), kind, props);
@@ -2586,9 +2597,19 @@ impl PageLayout {
             Some(_) => false,
             None if self.effects.is_empty() => false,
             None => {
-                self.follow_clock(e, 0.0);
-                self.letter_text.remove(&e);
-                self.effects.remove(&e).is_some()
+                if let Some(old) = self.effects.remove(&e) {
+                    if old.time_offset != 0.0 {
+                        self.effects.insert(e, old);
+                        self.follow_clock(e, 0.0);
+                        self.effects.remove(&e);
+                    }
+                    if !self.letter_text.is_empty() {
+                        self.letter_text.remove(&e);
+                    }
+                    true
+                } else {
+                    false
+                }
             }
         };
         let tree = &mut self.layout.tree;

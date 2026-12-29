@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomDeformables
@@ -24,6 +25,7 @@ public class LoomPhysicsSimulation {
         var id: Int32
         let element: Element
         var spec: Value, size: CGSize, layoutCenter: CGPoint, layoutStart = CGPoint.zero
+        let collider: LoomPhysicsCollider
         var dynamic: Bool, drag: Bool, shown: Bool
         var joint: Value = .null, jointsBuilt = true, plain = true
         var drive: Drive?
@@ -720,11 +722,13 @@ public class LoomPhysicsSimulation {
         guard bodies.count < config.maxBodies, e.frame.width > 0, e.frame.height > 0 else { return false }
         let key = ObjectIdentifier(e)
         let (layout, start) = center(of: e, origin: origin)
-        guard admitsBody(moving: P2BodyPlan.moves(r)) else {
+        let layers = game.layerNames
+        let plan = P2BodyPlan(e, r, at: start, scale: config.scale, bits: game.bits)
+        guard admitsBody(moving: plan.type != .static) else {
+            game.layerNames = layers
             stats.refusedBodies += 1
             return false
         }
-        let plan = P2BodyPlan(e, r, at: start, scale: config.scale, bits: game.bits)
         let id = world.createBody(plan.body)
         guard id >= 0 else {
             recordAdmissionFailure("Physics body", world.lastAdmissionError ?? "Invalid body")
@@ -737,7 +741,7 @@ public class LoomPhysicsSimulation {
         }
         if plan.isPlatformer { addController(body: id, element: e, spec: r, size: e.frame.size) }
         let i = bodies.count
-        bodies.append(Body(id: id, element: e, spec: e.style.body, size: e.frame.size, layoutCenter: layout, layoutStart: start, dynamic: plan.type != .static, drag: plan.drag, shown: false, joint: e.style.joint, jointsBuilt: e.style.joint == .null, plain: isPlain(e),
+        bodies.append(Body(id: id, element: e, spec: e.style.body, size: e.frame.size, layoutCenter: layout, layoutStart: start, collider: plan.collider, dynamic: plan.type != .static, drag: plan.drag, shown: false, joint: e.style.joint, jointsBuilt: e.style.joint == .null, plain: isPlain(e),
                            category: plan.shape.categoryBits, mask: plan.shape.maskBits, gravityScale: plan.body.gravityScale,
                            breakImpulse: plan.breakImpulse,
                            awakeLast: world.isAwake(id)))

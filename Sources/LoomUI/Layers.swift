@@ -1213,8 +1213,6 @@ final class TextRasterizer {
 
     func endSync() { drainSync() }
 
-    func endThemeSync() { drainSync() }
-
     func deferLive(_ layer: LiveTextLayer, _ raster: LiveTextLayer.Raster) -> Bool {
         guard syncDepth > 0 else { return false }
         if raster.box.key.host != nil {
@@ -1684,8 +1682,6 @@ final class TextLayer: LoomLayer {
 
     override var shownContents: AnyObject? { contents as AnyObject? ?? gpuiText }
 
-    static var drawsPictures: Bool { !GPUIText.enabled }
-
     private func dropGPUIText() { gpuiText = nil }
 
     private func showGPUIPicture() {
@@ -1716,7 +1712,6 @@ final class TextLayer: LoomLayer {
         return true
     }
     #else
-    static var drawsPictures: Bool { true }
     private func dropGPUIText() {}
     private func showGPUIPicture() {}
     private func showGPUIText(_ box: TextBox, size: CGSize, scale: CGFloat) -> Bool { false }

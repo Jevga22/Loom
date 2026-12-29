@@ -32,12 +32,15 @@ impl Track<[f64; 2]> {
 }
 
 impl Motion {
-    fn bottom_resize(&self) -> Option<(f64, f64, [f64; 4])> {
+    fn bottom_resize(&self, framed: bool) -> Option<(f64, f64, [f64; 4])> {
         let &(size, pace) = self.size.start.as_deref()?;
         let &(center, shift) = self.center.start.as_deref()?;
         let [width, height] = self.size.target.0;
-        if size.0[0] != width || size.0[1] <= 0. || height <= 0.
-            || center[0] != self.center.target[0] || (center[1] + size.0[1] * 0.5 - self.center.target[1] - height * 0.5).abs() > 1e-6
+        let [old_width, old_height] = size.0;
+        if old_width <= 0. || old_height <= 0. || width <= 0. || height <= 0. || old_height == height
+            || !framed && old_width != width
+            || (center[0] - old_width * 0.5 - self.center.target[0] + width * 0.5).abs() > 1e-6
+            || (center[1] + old_height * 0.5 - self.center.target[1] - height * 0.5).abs() > 1e-6
             || shift.start != pace.start || shift.curve != pace.curve || pace.curve.delay != 0.
         {
             return None;
@@ -61,7 +64,7 @@ impl Motion {
             return false;
         }
         let resizes = self.size.runs();
-        let resize = (resizes && container && !self.fill.runs() && !self.radii.runs()).then(|| self.bottom_resize()).flatten();
+        let resize = (resizes && container && !self.fill.runs() && !self.radii.runs()).then(|| self.bottom_resize(framed)).flatten();
         let paints = self.fill.runs() || self.radii.runs() || resizes && resize.is_none();
         let uniform = |r: [f64; 4]| r == [r[0]; 4];
         if paints && (!bare || !uniform(model.radii) || self.radii.start.as_deref().is_some_and(|(from, _)| !uniform(from.values))
@@ -146,12 +149,11 @@ impl super::Movers {
 
 impl crate::layout::page::PageLayout {
     pub fn bottom_follower(&self, parent: u32, child: u32) -> bool {
-        let Some((start, duration, _)) = self.movers.playback(parent).and_then(|p| p.resize) else { return false };
         let Some(parent) = self.movers.motions.get(&parent) else { return false };
         let Some(child) = self.movers.motions.get(&child) else { return false };
         let Some((size, pace)) = parent.size.start.as_deref() else { return false };
         let Some((center, shift)) = child.center.start.as_deref() else { return false };
-        shift.start == start && shift.curve.duration == duration && shift.curve == pace.curve
+        shift.curve == pace.curve
             && center[0] == child.center.target[0] && !child.size.runs()
             && (center[1] - child.center.target[1] + parent.size.target.0[1] - size.0[1]).abs() < 1e-6
     }

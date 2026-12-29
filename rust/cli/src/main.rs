@@ -14,10 +14,8 @@ fn uses_runtime(args: &[String]) -> bool {
                     | "shot"
                     | "previews"
                     | "run"
-                    | "tree"
                     | "query"
                     | "profile"
-                    | "task"
                     | "budget"
                     | "bench"
             )
@@ -107,8 +105,10 @@ mod tests {
             "export-profile",
             "survey",
             "record",
+            "task",
             "test",
             "validate",
+            "tree",
         ] {
             let args = [command.into()];
             assert!(!uses_runtime(&args));

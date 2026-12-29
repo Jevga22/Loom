@@ -369,14 +369,6 @@ public final class LoomShaders {
         }
     }
 
-    static func refreshElementInputs(after host: LoomShaderHost) {
-        guard LoomShaderTextures.elementCaptures > 0, let s = instance else { return }
-        for state in s.states.all {
-            guard let inputs = state.inputs, inputs.capturesElements, state.shaderHost === host else { continue }
-            inputs.refresh()
-        }
-    }
-
     private static var captureScheduled = false
 
     static func scheduleCaptures() {

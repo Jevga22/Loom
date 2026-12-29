@@ -245,6 +245,10 @@ impl Tilt {
         }
         (matrix, self.shift_opacity.is_none_or(|least| edge[0].hypot(edge[1]) * scale > least))
     }
+
+    pub(super) fn tracks_pointer(&self) -> bool {
+        !self.suspended && !self.frozen
+    }
 }
 
 impl State {

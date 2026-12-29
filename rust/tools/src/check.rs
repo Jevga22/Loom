@@ -1,5 +1,5 @@
 use crate::{cost::Cost, docs::quote, fixture, runner::Fonts};
-use loom_compiler::{CompileError, Options, Prelude, Trust, libraries::Libraries};
+use loom_compiler::{CompileError, Options, Prelude, ThemeVocabulary, Trust, libraries::Libraries};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -444,6 +444,7 @@ impl Environment {
         file: &Path,
         text: &str,
         all: &HashSet<&Path>,
+        theme: Option<&ThemeVocabulary>,
         report: &mut Report,
         previous: &mut Option<(PathBuf, loom_compiler::Document)>,
     ) -> Result<(), Issue> {
@@ -533,13 +534,14 @@ impl Environment {
             return Ok(());
         }
         *previous = None;
-        let compiled = match loom_compiler::check_with_assets(
+        let compiled = match loom_compiler::check_with_assets_and_theme(
             text,
             &options,
             &|name| crate::files::text_resource(file, name),
             &|name, importer| {
                 crate::files::module_file(root, name, importer).map(|(_, bytes)| bytes)
             },
+            theme,
             &mut || localization::check(text, file, &self.strings, report),
         ) {
             Ok(c) => c,
@@ -605,6 +607,17 @@ impl Environment {
         fix: bool,
         dry: bool,
     ) -> Result<Report, String> {
+        self.run_files_with_theme(paths, folder, fix, dry, None)
+    }
+
+    pub fn run_files_with_theme(
+        &self,
+        paths: &[PathBuf],
+        folder: &Path,
+        fix: bool,
+        dry: bool,
+        theme: Option<&ThemeVocabulary>,
+    ) -> Result<Report, String> {
         let all = paths.iter().map(PathBuf::as_path).collect();
         let mut report = Report::default();
         let mut ordered;
@@ -650,6 +663,7 @@ impl Environment {
                                 path,
                                 s.strip_prefix('\u{feff}').unwrap_or(s),
                                 &all,
+                                theme,
                                 &mut part,
                                 &mut previous,
                             )

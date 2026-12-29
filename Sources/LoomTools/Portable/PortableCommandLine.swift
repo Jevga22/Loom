@@ -311,19 +311,19 @@ public struct LoomPortableCommandLine {
             let graph = try LoomProjectGraph.graph(parsed.positionals[0], root: root, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme, limit: limit, offset: offset)
             return CommandOutcome(message: jsonString(graph), payload: graph)
         case "diff":
-            guard let points = Double(parsed.values["--points"] ?? "0"), points.isFinite, points >= 0 else { throw LoomToolError("--points takes a finite nonnegative number") }
-            guard let color = Int(parsed.values["--color"] ?? "0"), color >= 0 else { throw LoomToolError("--color takes a nonnegative integer") }
-            let before = resolvePath(parsed.positionals[0], relativeTo: currentDirectory).standardizedFile
-            let after = resolvePath(parsed.positionals[1], relativeTo: currentDirectory).standardizedFile
-            let changes = try LoomPortableDiff.compare(before: before, after: after, points: points, color: color)
+            let paths = parsed.positionals.map { resolvePath($0, relativeTo: currentDirectory).standardizedFile.path }
+            let data = try LoomToolRequest.run("diff", ["paths": paths, "points": parsed.values["--points"] ?? "0", "color": parsed.values["--color"] ?? "0"])
+            let changes = try JSONSerialization.jsonObject(with: data)
             return CommandOutcome(message: jsonString(changes), payload: ["changes": changes])
         case "find":
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             guard !parsed.positionals.isEmpty, let root = env.root else { throw LoomToolError("\(command) find requires visible text and a repository") }
             let strings = env.profile.tooling.stringsPath.map { LoomPortableCheck.loadStrings(root.appendingPathComponent($0)) } ?? [:]
-            let matches = try LoomPortableFind.find(parsed.positionals.joined(separator: " "), at: root, strings: strings, hostSources: env.profile.tooling.hostSourceDirectories)
-            let lines = matches.map(\.formattedText)
-            return CommandOutcome(ok: !matches.isEmpty, message: lines.isEmpty ? "No localization matches" : lines.joined(separator: "\n"), payload: ["matches": matches.map(\.dictionary)])
+            let data = try LoomToolRequest.run("find", ["directory": root.path, "query": parsed.positionals.joined(separator: " "),
+                                                        "strings": strings, "sources": env.profile.tooling.hostSourceDirectories])
+            guard let report = try JSONSerialization.jsonObject(with: data) as? [String: Any], let ok = report["ok"] as? Bool,
+                  let message = report["message"] as? String, let matches = report["matches"] else { throw LoomToolError("Invalid search report") }
+            return CommandOutcome(ok: ok, message: message, payload: ["matches": matches])
         case "ast":
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             let file = try LoomPortableCheck.resolveScreen(parsed.positionals[0], root: env.root, currentDirectory: currentDirectory)

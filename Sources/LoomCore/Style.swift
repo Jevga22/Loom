@@ -39,29 +39,38 @@ public enum ColorRef: Hashable {
     }
 
     private static let lock = NSLock()
-    private static var colors = [(String, ColorRef)?](repeating: nil, count: 12 * (maxMixedLength + 1))
+    private static var colors = [(String, ColorRef)](repeating: ("", .rgba(0)), count: 12 * (maxMixedLength + 1))
 
     @inline(__always) private static func parse(_ text: String, _ mode: UInt64) -> ColorRef? {
         let size = text.utf8.count
-        guard size <= maxMixedLength else { return nil }
+        guard size > 0, size <= maxMixedLength else { return nil }
+        if #available(macOS 26, *), size <= 16 {
+            let bytes = text.utf8.span
+            var head: UInt64 = 0, tail: UInt64 = 0
+            if size <= 8 {
+                for i in 0..<size { head = head << 8 | UInt64(bytes[i]) }
+            } else {
+                for i in 0..<8 {
+                    head = head << 8 | UInt64(bytes[i])
+                    tail = tail << 8 | UInt64(bytes[size - 8 + i])
+                }
+            }
+            let leaf = loom_color_short(mode, head, tail, size)
+            if leaf == 1 << 32 { return .token(text) }
+            if let rgba = UInt32(exactly: leaf) { return .rgba(rgba) }
+        }
         let index = (3 * size + Int(mode)) * 4
         lock.lock()
-        if let (name, color) = colors[index], name == text {
+        for i in index..<(index + 4) where colors[i].0 == text {
+            let hit = colors[i].1
             lock.unlock()
-            return color
+            return hit
         }
-        let found = earlier(text, index)
         lock.unlock()
-        return found ?? store(text, mode, size, index)
-    }
-
-    @inline(never) private static func earlier(_ text: String, _ index: Int) -> ColorRef? {
-        for i in (index + 1)..<(index + 4) where colors[i]?.0 == text { return colors[i]?.1 }
-        return nil
-    }
-
-    @inline(never) private static func store(_ text: String, _ mode: UInt64, _ size: Int, _ index: Int) -> ColorRef? {
-        guard let value = decode(text, mode, size) else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 8 * size + 8)
+        guard loom_color_parse(mode, text, size, &bytes, bytes.count) == LOOM_BRIDGE_DONE else { return nil }
+        var reader = LoomRustReader(bytes)
+        guard let value = read(&reader) else { return nil }
         if text.utf8.allSatisfy({ $0 < 128 }) {
             lock.withLock {
                 for i in (index + 1...index + 3).reversed() { colors[i] = colors[i - 1] }
@@ -69,20 +78,6 @@ public enum ColorRef: Hashable {
             }
         }
         return value
-    }
-
-    private static func decode(_ text: String, _ mode: UInt64, _ size: Int) -> ColorRef? {
-        let leaf = loom_color_leaf(mode, text, size)
-        switch leaf >> 32 {
-        case 0: return .rgba(UInt32(truncatingIfNeeded: leaf))
-        case 1: return .token(text)
-        case 2: break
-        default: return nil
-        }
-        var bytes = [UInt8](repeating: 0, count: 8 * size + 8)
-        guard loom_color_parse(mode, text, size, &bytes, bytes.count) == LOOM_BRIDGE_DONE else { return nil }
-        var reader = LoomRustReader(bytes)
-        return read(&reader)
     }
 
     private static func read(_ r: inout LoomRustReader, _ depth: Int = 0) -> ColorRef? {
@@ -768,8 +763,6 @@ struct RareLayout: StylePart {
         guard let i = rare?.v.interact else { return false }
         return !i.v.hoverImage.isEmpty || !i.v.pressImage.isEmpty || i.v.hoverTint != nil || i.v.pressTint != nil
     }
-    public static let inheritedDirection: UInt8 = 0
-    public static let leftToRightDirection: UInt8 = 1
     public static let rightToLeftDirection: UInt8 = 2
     public var layoutBox: (margin: Insets?, width: CGFloat?, height: CGFloat?)? {
         guard let l = rare?.v.layout else { return nil }

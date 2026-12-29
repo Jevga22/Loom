@@ -402,7 +402,7 @@ pub(super) fn inspected_rows(
         let shown = active && place.selected && !place.closed && !is_transparent(kind);
         let (path, depth, hidden) = (place.path.clone(), place.depth, place.hidden);
         place.depth += usize::from(shown);
-        place.closed |= !active || shown && query.question.is_some();
+        place.closed |= !active;
         tree.push(place);
         if !shown {
             continue;
@@ -519,6 +519,9 @@ pub(super) fn inspected_rows(
         };
         remaining = rest;
         result.push(Row { index: i, fields });
+        if query.question.is_some() {
+            break;
+        }
     }
     Ok(result)
 }

@@ -545,6 +545,129 @@ VStack { emit("save") }"#,
 }
 
 #[test]
+fn named_types_and_values_keep_separate_references() {
+    let source = "type Item { count: int }\nfunc keep(Item: Item, other: [Item]) -> Item {\n    let x: Item = Item\n    return x\n}\nText(\"Hi\")";
+    let mut c = Client::new();
+    let uri = "untitled:named-type";
+    c.open(uri, source);
+    assert!(c.issues()[uri].is_empty());
+    for (row, col) in [(1, 16), (1, 30), (1, 40), (2, 11)] {
+        let reply = c.ask("textDocument/definition", &at(uri, row, col));
+        assert_eq!(span(reply.field("result").field("range")), [0, 5, 0, 9]);
+    }
+    assert_eq!(
+        local_references(&mut c, uri, 0, 5, false),
+        [
+            [1, 16, 1, 20],
+            [1, 30, 1, 34],
+            [1, 40, 1, 44],
+            [2, 11, 2, 15]
+        ]
+    );
+    assert_eq!(
+        local_references(&mut c, uri, 2, 18, true),
+        [[1, 10, 1, 14], [2, 18, 2, 22]]
+    );
+}
+
+#[test]
+fn named_types_can_come_from_an_import_despite_a_local_parameter() {
+    let mode = "enum Mode { light, dark }";
+    let function = "func Mode(x) = x";
+    for (model, row) in [
+        (format!("{mode}\n{function}"), 0),
+        (format!("{function}\n{mode}"), 1),
+    ] {
+        let root = Folder::new(&[("model.loom", &model)]);
+        let uri = root.uri("page.loom");
+        let mut c = Client::new();
+        c.open(
+            &uri,
+            "import \"./model.loom\"\nfunc keep(Mode: Mode) -> Mode = Mode\nText(Mode(\"Hi\"))",
+        );
+        assert!(c.issues()[&uri].is_empty());
+        for (line, col, expected) in [(1, 25, row), (2, 6, 1 - row)] {
+            let reply = c.ask("textDocument/definition", &at(&uri, line, col));
+            let target = reply.field("result");
+            assert_eq!(target.string("uri"), Some(root.uri("model.loom").as_str()));
+            assert_eq!(span(target.field("range")), [expected, 5, expected, 9]);
+        }
+        assert_eq!(
+            local_references(&mut c, &uri, 1, 10, false),
+            [[1, 32, 1, 36]]
+        );
+    }
+}
+
+#[test]
+fn a_state_and_a_field_type_can_share_a_name_in_either_order() {
+    let item = "type Item { count: int }";
+    let state = "state Item: Item = [count: 1]";
+    for (first, second, row) in [(item, state, 0), (state, item, 1)] {
+        let mut c = Client::new();
+        let uri = "untitled:field";
+        c.open(
+            uri,
+            &format!("{first}\n{second}\ntype Box {{ value: Item }}\nText(str(Item.count))"),
+        );
+        assert!(c.issues()[uri].is_empty());
+        assert_eq!(
+            local_references(&mut c, uri, row, 5, false),
+            [[1 - row, 12, 1 - row, 16], [2, 18, 2, 22]]
+        );
+        assert_eq!(
+            local_references(&mut c, uri, 1 - row, 6, false),
+            [[3, 9, 3, 13]]
+        );
+    }
+}
+
+#[test]
+fn an_imported_constant_is_not_its_type() {
+    let root = Folder::new(&[(
+        "model.loom",
+        "type Item { count: int }\nlet Item: Item = [count: 1]",
+    )]);
+    let uri = root.uri("page.loom");
+    let mut c = Client::new();
+    c.open(&uri, "import \"./model.loom\"\nText(str(Item.count))");
+    assert!(c.issues()[&uri].is_empty());
+    let reply = c.ask("textDocument/definition", &at(&uri, 1, 10));
+    assert_eq!(span(reply.field("result").field("range")), [1, 4, 1, 8]);
+}
+
+#[test]
+fn an_unfinished_result_type_does_not_capture_the_next_call() {
+    let mut c = Client::new();
+    let uri = "untitled:incomplete";
+    c.open(
+        uri,
+        "component Tile() { Text(\"Hi\") }\nfunc keep(x) ->\nTile()",
+    );
+    let reply = c.ask("textDocument/definition", &at(uri, 2, 1));
+    assert_eq!(span(reply.field("result").field("range")), [0, 10, 0, 14]);
+}
+
+#[test]
+fn a_wrapped_result_annotation_keeps_both_parameter_scopes() {
+    let uri = "untitled:wrapped";
+    let mut c = Client::new();
+    c.open(
+        uri,
+        "type T { n: int }\nfunc keep<T>(T: T)\n    -> T = T\nText(str(keep(3)))",
+    );
+    assert!(c.issues()[uri].is_empty());
+    assert_eq!(
+        local_references(&mut c, uri, 1, 10, false),
+        [[1, 16, 1, 17], [2, 7, 2, 8]]
+    );
+    assert_eq!(
+        local_references(&mut c, uri, 1, 13, false),
+        [[2, 11, 2, 12]]
+    );
+}
+
+#[test]
 fn generic_types_navigate_without_capturing_values_or_other_functions() {
     let source = "type T { count: int }\nfunc pick<T>(xs: [T]) -> T? {\n    let first: T? = xs.first()\n    return first\n}\nfunc other<T>(x: T) -> T = x\nfunc keep<T>(T: T) -> T = T\nstate outside: T = [count: 1]\nText(str(pick([1])))";
     let mut c = Client::new();

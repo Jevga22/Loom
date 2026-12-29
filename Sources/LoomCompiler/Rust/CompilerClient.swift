@@ -61,7 +61,7 @@ struct CompilerReply: Decodable {
         return reply
     }
 
-    static func run(_ request: [UInt8], fixture: (([UInt8]) -> [UInt8]?)? = nil, modules: LoomModuleResolver? = nil, resources: ((String) -> String?)? = nil) throws -> [UInt8] {
+    static func run(_ request: [UInt8], fixture: (([UInt8]) -> [UInt8]?)? = nil, modules: LoomModuleResolver? = nil, resources: ((String) -> String?)? = nil, build: Bool = false) throws -> [UInt8] {
         let resolve: (UInt32, [UInt8]) -> [UInt8]? = { kind, bytes in
             if kind == 0 { return request }
             if kind == 3 { return fixture?(bytes) }
@@ -77,7 +77,8 @@ struct CompilerReply: Decodable {
         let thread = Thread.current.threadDictionary, key = "LoomCompiler.resolve", previous = thread[key]
         thread[key] = resolve
         defer { thread[key] = previous }
-        return try loom_compiler_run { _, kind, request, length in
+        let execute = build ? loom_compiler_build : loom_compiler_run
+        return try execute { _, kind, request, length in
             var question = [UInt8](repeating: 0, count: length)
             guard let resolve = Thread.current.threadDictionary["LoomCompiler.resolve"] as? (UInt32, [UInt8]) -> [UInt8]?,
                   loom_bridge_read(request, &question, length), let bytes = resolve(kind, question) else { return }
@@ -95,7 +96,7 @@ extension LoomCompiler {
         try CompilerReply.request(["operation": "loadsOnlyModules", "source": source, "id": sourceID as Any], modules: resolver).result == true
     }
 
-    private static func declarations(_ libraries: LoomLibraries) -> [[String: Any]] {
+    static func declarations(_ libraries: LoomLibraries) -> [[String: Any]] {
         libraries.libraries.values.map { library in
             let functions: [[String: Any]] = library.functions.map { f in
                 ["name": f.name, "kind": f.kind.name, "parameters": f.parameters, "optional": f.optional,

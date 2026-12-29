@@ -460,11 +460,6 @@ public final class LoomOffscreenWindow {
     }
 }
 
-public enum LoomGrabCursor {
-    public static func push() { NSCursor.closedHand.push() }
-    public static func pop() { NSCursor.pop() }
-}
-
 public enum LoomApplicationFocus {
     public static let gained = [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification]
     public static let lost = [NSApplication.didResignActiveNotification, NSWindow.didResignKeyNotification]

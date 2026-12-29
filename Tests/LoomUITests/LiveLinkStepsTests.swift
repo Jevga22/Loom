@@ -315,7 +315,7 @@ import XCTest
             }.frame(width: 420, height: 160)
             """)
             defer { window.close() }
-            let l = try XCTUnwrap(view.element(id: "press")?.renderObject as? LoomLayer)
+            let l = try XCTUnwrap(view.mountedLayer("press"))
             let m = try XCTUnwrap(l.surface?.metalGlass)
             if idle {
                 synthetic(from: recording[8].timestamp - 9.0017, rate: 160, count: 4).forEach(deliver)

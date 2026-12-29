@@ -1,3 +1,5 @@
+import CLoomBridge
+import LoomBridge
 import Foundation
 import LoomCompiler
 @_spi(LoomTools) import LoomCore
@@ -282,10 +284,8 @@ extension LoomTestScreen {
             if let hidden = hiddenReason(element) { throw LoomToolError("cannot select in #\(id): \(hidden)") }
             let index = try args.number(1)
             let titles = element.style.steps.asList?.count ?? 0
-            guard let segment = Int(exactly: index), segment >= 0, titles == 0 || segment < titles else {
-                throw LoomToolError("cannot select in #\(id): index \(args.positional[1].text) is out of range\(titles > 0 ? "; it has \(titles) segments, from 0" : "")")
-            }
-            guard try select(segment, in: element) else { throw LoomToolError("cannot select in #\(id): it is disabled or busy") }
+            _ = try LoomToolRequest.run("step", ["name": id, "index": index, "text": args.positional[1].text, "count": titles])
+            guard try select(Int(index), in: element) else { throw LoomToolError("cannot select in #\(id): it is disabled or busy") }
         case "move":
             let target = args.named["to"] ?? (args.positional.count == 2 ? args.positional[1] : nil)
             guard let index = target?.asDouble, index == index.rounded(), abs(index) < 1e9 else {
@@ -293,6 +293,16 @@ extension LoomTestScreen {
             }
             let id = try args.string(0)
             let found = try existing(id, "move")
+            if found.parent == nil, found !== runtime.root, !id.isEmpty, let page = runtime.handle {
+                let bytes = Array("\(Int(index))\n\(id)".utf8)
+                if let plan = try? page.use({ try loom_cli_move($0, bytes, bytes.count).bytes() }) {
+                    guard let event = try? JSONDecoder().decode([Int].self, from: Data(plan)) else {
+                        throw LoomToolError("cannot move #\(id): \(String(decoding: plan, as: UTF8.self))")
+                    }
+                    if !event.isEmpty, runtime.deliver(event.map(Value.int)) == nil { throw LoomToolError("cannot move #\(id): the loop refused the move") }
+                    break
+                }
+            }
             if let reason = try move(found, to: Int(index)) { throw LoomToolError("cannot move #\(id): \(reason)") }
         case "handle":
             let name = try args.string(0)
@@ -306,11 +316,9 @@ extension LoomTestScreen {
             let source = args.name == "expectEvent" ? test.events : test.mocks.calls
             let arguments = try argumentList(args.named["args"])
             let matched = source.filter { $0.name == name && (arguments == nil || $0.arguments == arguments) }
-            let count = args.named["count"] ?? .int(1)
-            guard case let .int(expected) = count, expected >= 0 else { throw LoomToolError("count must be a non-negative integer") }
-            guard matched.count == expected else {
-                throw LoomToolError("\(args.name) \(name): expected \(expected), got \(matched.count)")
-            }
+            var request: [String: Any] = ["name": name, "expectation": args.name, "count": matched.count]
+            if case let .int(expected) = args.named["count"] ?? .int(1) { request["expected"] = expected }
+            _ = try LoomToolRequest.run("step", request)
         default:
             throw LoomToolError("unhandled test command \(args.name)")
         }
@@ -411,31 +419,21 @@ extension LoomTestScreen {
 
     private func call(_ name: String, _ values: [Value]) throws -> Value {
         let document = runtime.document
-        guard let function = document.symbols?.documentFunctions[name] else {
-            if document.handlers.contains(where: { $0.name == name }) {
-                throw LoomToolError("\(name) is an on handler, and a test expression calls only pure functions; run it with handle(\"\(name)\", args: […]) and expect the state it sets")
-            }
-            if name.contains(".") {
-                throw LoomToolError("\(name) is a library function, and a test expression calls only the document's pure functions; mock it under \"libraries\" in the mock file and call the document function that uses it")
-            }
-            throw LoomToolError(LoomFixtureExpression.unknownFunction(name))
-        }
+        let function = document.symbols?.documentFunctions[name]
+        var request: [String: Any] = ["name": name, "count": values.count]
         switch function {
-        case let .pure(index, arity):
-            guard values.count == arity else {
-                throw LoomToolError("\(name) takes \(arity) argument\(arity == 1 ? "" : "s"), the test passes \(values.count)")
-            }
-            guard let value = runtime.developerCall(function: index, arguments: values) else {
-                throw LoomToolError("\(name) could not run in this test")
-            }
-            return value
-        case .action(async: true):
-            throw LoomToolError("\(name) is an async func, and a test expression calls only pure functions; mock its library calls in the mock file, run the on handler that awaits it with handle(…), advance(ms), then expect the state it sets")
-        case .action(async: false):
-            throw LoomToolError("\(name) is an action function (it assigns state, emits or calls actions), and a test expression calls only pure functions; run it through its on handler with handle(…) and expect the state it sets, or move the value it computes into a pure func")
-        case .higherOrder:
-            throw LoomToolError("\(name) takes a function argument, which a test expression cannot hold; test the pure function that calls it")
+        case let .pure(_, arity):
+            request["function"] = "pure"
+            request["arity"] = arity
+        case let .action(async): request["function"] = async ? "async" : "action"
+        case .higherOrder: request["function"] = "higherOrder"
+        case nil: request["function"] = document.handlers.contains(where: { $0.name == name }) ? "handler" : "unknown"
         }
+        _ = try LoomToolRequest.run("step", request)
+        guard case let .pure(index, _) = function, let value = runtime.developerCall(function: index, arguments: values) else {
+            throw LoomToolError("\(name) could not run in this test")
+        }
+        return value
     }
 
     private func resolve(_ name: String, _ values: [Value]) throws -> Value {

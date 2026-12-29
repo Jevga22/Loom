@@ -400,7 +400,6 @@ public enum PropKey: UInt16, CaseIterable {
 
     private static let flags = (0...(PropKey.allCases.map(\.rawValue).max() ?? 0)).map(loom_style_property_flags)
     public var isInternal: Bool { Self.flags[Int(rawValue)] & 1 != 0 }
-    public var isSlotTarget: Bool { Self.flags[Int(rawValue)] & 2 != 0 }
     public var affectsLayout: Bool { Self.flags[Int(rawValue)] & 4 != 0 }
 }
 

@@ -339,10 +339,62 @@ impl NativePage {
             }
             Ok(())
         })?;
-        players.finish_frames();
         slots.sort_unstable_by_key(|p| p.0);
         slot_samplings.sort_unstable_by_key(|s| s.0);
         Ok(())
+    }
+
+    fn play_reels(
+        mounted: &[desktop_text::InlineMedia],
+        players: &mut resources::MediaPlayers,
+        text: &mut loom_render::page_text::PageText,
+        snapshot: &Snapshot<'_, '_>,
+    ) {
+        let scale = snapshot.layout.layout.scale;
+        if mounted.iter().all(|media| media.reels().1.is_empty()) {
+            players.finish_frames();
+            return;
+        }
+        let mut places = std::collections::HashMap::<u64, Vec<(loom_render::geometry::Affine, loom_render::Frame)>>::new();
+        if let Some(drawing) = snapshot.display.drawing() {
+            let window = loom_render::Frame { x: 0., y: 0., width: snapshot.viewport.width, height: snapshot.viewport.height };
+            let painted = PagePaint::new(snapshot.session).visit_texts(snapshot.layout, drawing, |layer, transform, opacity| {
+                if opacity > 0. {
+                    places.entry(snapshot.layout.identity(layer.element).0).or_default().push((transform, window));
+                }
+            });
+            if painted.is_err() {
+                places.clear();
+            }
+        } else {
+            for layer in snapshot.display.layers.iter().filter(|layer| layer.opacity > 0.) {
+                places.entry(snapshot.layout.identity(layer.element).0).or_default().push((loom_render::geometry::Affine::IDENTITY, layer.clip));
+            }
+        }
+        let mut counts = std::collections::HashMap::<u64, u64>::new();
+        for media in mounted {
+            let (identity, reels) = media.reels();
+            for reel in reels {
+                let count = counts.entry(identity).or_default();
+                *count += 1;
+                let visible = places.get(&identity).is_some_and(|places| places.iter().any(|&(transform, clip)| {
+                    let [x, y] = <[f64; 2]>::from(transform.apply(reel.frame.x, reel.frame.y));
+                    x < clip.x + clip.width && x + reel.frame.width > clip.x && y < clip.y + clip.height && y + reel.frame.height > clip.y
+                }));
+                let mut handle = 0;
+                let mut tint = None;
+                if visible {
+                    let element = identity.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ *count;
+                    let pixels = |side: f64| (side * f64::from(scale)).round().max(1.) as u32;
+                    let image = players.frame_picture(element, 0, &reel.name, [pixels(reel.frame.width), pixels(reel.frame.height)], false);
+                    handle = image.id;
+                    let tinted = loom_render::motion::MediaSource::read(&reel.name).is_some_and(|source| source.has("tint"));
+                    tint = (image.id != 0 && tinted && !image.is_inked()).then_some(reel.ink);
+                }
+                text.set_attachment(reel.at, handle, tint);
+            }
+        }
+        players.finish_frames();
     }
 
     fn prepare(
@@ -366,7 +418,9 @@ impl NativePage {
         }
         let visible = protection::snapshot(snapshot, self.public.as_ref());
         Self::prepare_slots(&mut self.slots, &mut self.slot_samplings, &mut self.exits, &mut self.resources.departing_pictures, &mut self.resources.departing_before, &mut self.pictures, &mut self.players, &visible, |_| Ok(()), |name, id| self.attached.contains(&id) || bound(name))
-            .map_err(|_| Error::Resource)
+            .map_err(|_| Error::Resource)?;
+        Self::play_reels(&self.media, &mut self.players, &mut self.resources.text, &visible);
+        Ok(())
     }
 
     pub fn open_edit_menu(&mut self, page: &mut Page<'_>, click: Point, offer: EditOffer) -> Result<(), Error> {
@@ -407,6 +461,7 @@ impl NativePage {
             return Err("protected capture".into());
         }
         Self::prepare_slots(&mut self.slots, &mut self.slot_samplings, &mut self.exits, &mut self.resources.departing_pictures, &mut self.resources.departing_before, &mut self.pictures, &mut self.players, snapshot, missing, |_, _| false)?;
+        Self::play_reels(&self.media, &mut self.players, &mut self.resources.text, snapshot);
         self.prepare_overlays(snapshot).map_err(|error| format!("menus and tooltip: {error:?}"))?;
         Ok(self.resources.scene(
             snapshot,

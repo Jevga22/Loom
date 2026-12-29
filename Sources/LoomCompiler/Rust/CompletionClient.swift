@@ -3,18 +3,22 @@ import Foundation
 import LoomBridge
 import LoomCore
 
+extension LoomLibrary {
+    func manifest(_ functions: [LoomFunction]) -> [String: Any] {
+        let items: [[String: Any]] = functions.map { f in
+            let details = zip(f.parameters, f.parameterTypes).map { ["name": $0, "type": $1] }
+            return ["name": f.name, "parameters": f.parameters, "parameterDetails": details, "optional": f.optional,
+                    "kind": f.kind.name, "access": f.access.name, "returnType": f.returnType as Any,
+                    "summary": f.summary, "permission": f.permission as Any, "examples": [f.example].compactMap { $0 }]
+        }
+        return ["name": name, "functions": items, "summary": summary]
+    }
+}
+
 extension LoomCompletionData {
     func makeEditorIndex() -> LoomBridgeObject? {
         let host = LoomHostProfile.current
-        let functions: [[String: Any]] = libraries.map { library in
-            let items: [[String: Any]] = library.functions.map { f in
-                let details = zip(f.parameters, f.parameterTypes).map { ["name": $0, "type": $1] }
-                return ["name": f.name, "parameters": f.parameters, "parameterDetails": details, "optional": f.optional,
-                        "kind": f.kind.name, "access": f.access.name, "returnType": f.returnType as Any,
-                        "summary": f.summary, "permission": f.permission as Any, "examples": [f.example].compactMap { $0 }]
-            }
-            return ["name": library.name, "functions": items, "summary": library.summary]
-        }
+        let functions = libraries.map { $0.manifest($0.functions) }
         let points: [[String: Any]] = pluginExtensionPoints.map { ["name": $0.name, "signature": $0.signature, "summary": $0.summary, "access": $0.access?.rawValue as Any] }
         let choices = hints.stringChoices.mapValues { ["detail": $0.detail, "values": $0.values] as [String: Any] }
         let options: [String: Any] = ["name": host.name, "prelude": prelude as Any, "docs": host.preludeDocs as Any,

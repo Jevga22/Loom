@@ -102,6 +102,12 @@ mod glass;
 pub use glass::{GlassStyle, GlassTints, glass_fill};
 pub use mask::{MaskBand, MaskOperand};
 mod paint;
+pub mod picture_2d {
+    pub use loom_scene_2d::{ChunkImage, Pixels};
+}
+pub mod platformer {
+    pub use loom_scene_2d::{BodyFilter, Controller, ControllerPhysics, held_input};
+}
 pub mod confetti {
     pub use loom_scene_2d::{
         Particle, Particles, Sample, Trust, burst, burst_power, confetti, emission_count,
@@ -109,9 +115,10 @@ pub mod confetti {
     };
 }
 mod scene;
+pub use scene::physics::plans as physics_plans;
 mod scroll_path;
 mod pin_scroll;
-pub use pin_scroll::{PinBounds, PinPlacement, PinPosition, PinScroll, PinSpan};
+pub use pin_scroll::{PinBounds, PinLayer, PinPlacement, PinPosition, PinScroll, PinSpan};
 pub(crate) use scroll_path::PathShift;
 pub use scroll_path::ScrollPath;
 pub(crate) use scene::sprite::Note as SpriteNote;

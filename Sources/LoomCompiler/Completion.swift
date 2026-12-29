@@ -26,7 +26,7 @@ private final class LoomDocumentSymbolCache {
 
         if let entry, LoomCompletion.identical(entry.symbols.source, source) { return entry.symbols }
         let tokens = CompletionTokenSnapshot.scan(source, previousSource: entry?.symbols.source, previous: entry?.tokens)
-        let symbols = DocumentSymbols.scan(source, tokens: tokens.tokens)
+        let symbols = DocumentSymbols.scan(source, snapshot: tokens)
         entry = (symbols, tokens)
         return symbols
     }
@@ -161,8 +161,7 @@ extension LoomCompletionData {
 extension LoomCompletion {
     package static func imports(_ library: String, in source: String) -> Bool {
         guard source.contains("import") else { return false }
-        let tokens = LoomSyntax.lexed(source).tokens
-        return DocumentSymbols.scan(source, tokens: tokens).importedLibraries.contains(library)
+        return DocumentSymbols.scan(source).importedLibraries.contains(library)
     }
 
     public static func isInString(_ source: String, at cursor: Int) -> Bool {

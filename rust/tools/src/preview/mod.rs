@@ -1,5 +1,7 @@
 //! The preview logic of `Sources/LoomTools/Portable`: the variants of the contact sheet, the sheet and stage layouts,
 //! and the pane model (the event log, the session state and the tree rows).
+use crate::scenario;
+mod expansion;
 mod pane_model;
 mod sheet_layout;
 mod swift;
@@ -12,4 +14,5 @@ pub use pane_model::{
 };
 pub use sheet_layout::{Pixels, SheetLayout};
 pub use swift::{Rect, Size, double_description};
-pub use variants::{Candidate, CapturedTile, Row, assemble, candidates, decode_variants, reply, tile_label, variant_reports};
+pub use expansion::{Candidate, Row, candidates, decode_variants, expanded, tile_label};
+pub use variants::{CapturedTile, assemble, reply, variant_reports};
