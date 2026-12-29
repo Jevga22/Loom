@@ -14,7 +14,7 @@ use crate::hashing::{Map, WordHasher};
 use crate::display::{
     View,
     Defaults, EffectTable, Effects, GradientSpace, GradientSpaces, HostWallpaper, Ink,
-    MotionLimits, Movers, Paint, Pose, Reach, Rgba, Theme,
+    MotionLimits, Movers, Paint, Pose, Reach, Rgba, Scene, Theme,
 };
 use crate::controls::{Point, code_entry::TypedCode, field_drag::FieldHold, field_style::FieldHost};
 use crate::identity::InstanceId;
@@ -1528,8 +1528,21 @@ impl PageLayout {
     }
 
     pub fn point_at(&mut self, point: Option<[f64; 2]>) -> bool {
-        let moved = self.tilts.point() != point;
-        let changed = self.tilts.point_at(point) || (moved && self.effects.has_pies());
+        self.point_at_in_scene(point, None)
+    }
+
+    pub(crate) fn point_at_in_scene(
+        &mut self,
+        point: Option<[f64; 2]>,
+        scene: Option<&Scene>,
+    ) -> bool {
+        let previous = self.tilts.point();
+        let tilted = self.tilts.point_at(point);
+        let point = self.tilts.point();
+        let changed = tilted
+            || (previous != point
+                && self.effects.has_pies()
+                && scene.is_none_or(|scene| scene.pie_pointer_changed(self, previous, point)));
         self.worn += u64::from(changed);
         changed
     }
@@ -1545,6 +1558,10 @@ impl PageLayout {
     pub(crate) fn stamp(&self) -> [u64; 5] {
         let edits = self.layout.tree.scroll_print();
         [self.serial, self.revision, self.worn, edits, self.passes]
+    }
+
+    pub(crate) fn matches_scene_layout(&self, [serial, revision, _, _, passes]: [u64; 5]) -> bool {
+        (self.serial, self.revision, self.passes) == (serial, revision, passes)
     }
 
     pub(crate) fn shape(&self) -> [u64; 3] {

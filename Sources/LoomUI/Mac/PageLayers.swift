@@ -107,7 +107,6 @@ class LoomPageLayers: LoomHostedMediaHost, LoomSurfaceHost, LoomTextLayerHost, L
     var quietAppears = false
     var scrolls: [ObjectIdentifier: Element] = [:]
     var textSystem: TextSystem?
-    var pointerTransforms: LoomPointerTransforms?
     var scrollerInsets = NSEdgeInsets()
     weak var pressTarget: Element?
     var onPagerSettled: ((Element) -> Void)?, holdsInput: ((Element) -> Bool)?

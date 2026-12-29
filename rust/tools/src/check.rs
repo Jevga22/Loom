@@ -385,58 +385,9 @@ impl Report {
     }
 }
 
-fn is_sidecar(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-        [".test.loom", ".mock.loom", ".mock.json"]
-            .iter()
-            .any(|suffix| n.ends_with(suffix))
-    })
-}
-
-fn sidecar_screen(path: &Path) -> PathBuf {
-    path.with_extension("").with_extension("loom")
-}
-
-pub fn input_files(path: &Path) -> Result<Vec<PathBuf>, String> {
-    if path.is_file() {
-        let mut found = vec![path.to_owned()];
-        if !is_sidecar(path) && path.extension().is_some_and(|e| e == "loom") {
-            found.extend(
-                ["test.loom", "mock.loom", "mock.json"]
-                    .map(|ext| path.with_extension(ext))
-                    .into_iter()
-                    .filter(|p| p.exists()),
-            );
-        }
-        return Ok(found);
-    }
-    let mut found = Vec::new();
-    let mut dirs = vec![path.to_owned()];
-    while let Some(dir) = dirs.pop() {
-        let entries = fs::read_dir(&dir).map_err(|e| e.to_string())?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') {
-                continue;
-            }
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                if !matches!(&*name, "submodules" | "third-party" | "node_modules") {
-                    dirs.push(path)
-                }
-            } else if name.ends_with(".loom") || name.ends_with(".mock.json") {
-                found.push(path)
-            }
-        }
-    }
-    found.sort();
-    if found.is_empty() {
-        Err(format!("no Loom sources in {}", path.display()))
-    } else {
-        Ok(found)
-    }
-}
+pub mod discovery;
+pub use discovery::input_files;
+use discovery::{is_sidecar, sidecar_screen, groups};
 
 pub struct Environment {
     pub strings: std::collections::HashMap<String, String>,
@@ -669,14 +620,8 @@ impl Environment {
             });
             remaining = &ordered;
         }
-        while let Some(file) = remaining.first() {
-            let end = remaining
-                .iter()
-                .skip(1)
-                .position(|p| !is_sidecar(p) || (fix && sidecar_screen(p) != *file))
-                .map_or(remaining.len(), |i| i + 1);
-            let (group, rest) = remaining.split_at(end);
-            remaining = rest;
+        for group in groups(remaining, fix) {
+            let file = &group[0];
             let source = fs::read_to_string(file);
             let examine = |override_text: Option<&str>| {
                 let mut part = Report {

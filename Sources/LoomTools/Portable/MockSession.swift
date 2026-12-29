@@ -22,7 +22,6 @@ public final class LoomMockSession {
 
     private(set) var calls: [Call] = []
     private(set) var errors: [String] = []
-    private var cursors: [String: Int] = [:]
     private lazy var clock = try? LoomBridgeObject(loom_mock_open())
     private var pending: [UInt64: () -> Void] = [:]
     private(set) var time: Double = 0
@@ -135,15 +134,14 @@ public final class LoomMockSession {
         defer { record(name, kind, arguments, answer: selected) }
         guard var value = script else { missing?(name); return nil }
         if case let .record(record) = value, let sequence = record["sequence"] {
-            let index = cursors[name, default: 0]
-            guard let replies = sequence.asList, index < replies.count else {
-                if delivery != nil { return sequence.asList?.last.map(Self.parse) }
-                errors.append("\(name): mock responses exhausted at call \(index + 1)")
+            let replies = sequence.asList ?? []
+            let next = clock.map { loom_mock_pick($0.id, name, name.utf8.count, replies.count, delivery == nil ? 0 : 1) } ?? 0
+            guard next > 0 else {
+                if delivery == nil { errors.append("\(name): mock responses exhausted at call \(replies.count + 1)") }
                 return nil
             }
-            value = replies[index]
+            value = replies[next - 1]
             selected = value
-            cursors[name] = index + 1
         } else if let table = value.fixtureFields?["byArgument"]?.fixtureFields {
             selected = table[arguments.first?.text ?? ""]
             return selected.map(Self.parse)
@@ -168,7 +166,7 @@ public final class LoomMockSession {
 
     private func delay(_ value: Value?, _ name: String) -> Double? {
         let delay = value.map { $0.asDouble ?? .nan } ?? 0
-        guard (0...3_600_000).contains(delay) else {
+        guard loom_mock_end(0, delay).isFinite else {
             errors.append("\(name): delayMs is out of range")
             return nil
         }

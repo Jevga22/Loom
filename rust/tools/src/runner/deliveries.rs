@@ -3,8 +3,21 @@ use std::collections::BTreeMap;
 pub const LIMIT: usize = 10_000;
 pub const EXCEEDED: &str = "mock delivery limit exceeded: more than 10000 replies and timer firings in one advance; advance in smaller steps or slow the every(…) timer";
 
+pub fn select(cursor: &mut usize, count: usize, repeat: bool) -> Option<usize> {
+    if *cursor >= count {
+        return repeat.then(|| count.checked_sub(1)).flatten();
+    }
+    let selected = *cursor;
+    *cursor += 1;
+    Some(selected)
+}
+
+pub fn delay(millis: f64) -> Option<f64> {
+    (0.0..=3_600_000.).contains(&millis).then_some(millis)
+}
+
 pub fn end(time: f64, millis: f64) -> Result<f64, &'static str> {
-    if !(0.0..=3_600_000.).contains(&millis) {
+    if delay(millis).is_none() {
         return Err("advance requires milliseconds between 0 and 3600000");
     }
     Ok(time + millis)
@@ -63,6 +76,18 @@ impl<T> Queue<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_and_live_sequences() {
+        let mut at = 0;
+        assert_eq!(select(&mut at, 0, true), None);
+        assert_eq!(select(&mut at, 2, false), Some(0));
+        assert_eq!(select(&mut at, 2, false), Some(1));
+        assert_eq!(select(&mut at, 2, false), None);
+        assert_eq!(select(&mut at, 2, true), Some(1));
+        assert_eq!(select(&mut at, 2, true), Some(1));
+        assert_eq!(at, 2);
+    }
 
     #[test]
     fn equal_deadlines_follow_clock_order_then_insertion() {

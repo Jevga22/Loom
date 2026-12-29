@@ -1295,8 +1295,19 @@ mod tests {
         assert_eq!(replay_wheels(code, cases, WheelTrace::Glides), [(28, 243, 87); 2]);
     }
 
-    #[test]
-    fn a_jump_ends_the_movement_of_its_list_as_in_swift() {
+    struct JumpFrame {
+        first: (usize, f64),
+        second: Option<(usize, f64)>,
+        touch: Option<bool>,
+        momentum: Option<bool>,
+    }
+
+    enum JumpControl {
+        WithoutFlick,
+        WithoutJump,
+    }
+
+    fn replay_jump(recording: &str, control: JumpControl) -> (usize, Vec<JumpFrame>, Vec<JumpFrame>) {
         use crate::page::{host, open_hosted, request_scroll, step};
         use Input::{Bool, Double, Int, List, Null, Text};
         use loom_compiler::{Record, Value, json::parse};
@@ -1308,7 +1319,7 @@ mod tests {
             event.get("at").unwrap().as_double().unwrap()
         }
 
-        fn play(page: &Record, events: &[&Record], frames: usize) -> Vec<(usize, f64)> {
+        fn play(page: &Record, events: &[&Record], frames: usize, lists: usize) -> Vec<JumpFrame> {
             let [width, height] = ["width", "height"].map(|side| page.get(side).unwrap().as_double().unwrap());
             let source = page.get("loom").unwrap().as_list().unwrap();
             let document =
@@ -1364,6 +1375,7 @@ mod tests {
             let mut pending = events;
             for frame in 0..=frames {
                 let time = frame as f64 / 60.;
+                let mut touch = None;
                 while let Some((&event, rest)) = pending.split_first() {
                     if at(event) >= time - 0.001 {
                         break;
@@ -1385,9 +1397,11 @@ mod tests {
                             wheel_frame = true;
                             let before = wheel_scrolls(id);
                             let (consumed, moved) = wheel(now, 0., 8, 0, -fling.velocity(now).y);
+                            touch = Some(consumed);
                             let after = wheel_scrolls(id);
-                            let turned = moved && before[0][..2] != after[0][..2];
-                            let pulled = wheel_scroll_pulled(after, 1);
+                            assert_eq!(before.len(), lists);
+                            let turned = moved && before.iter().zip(&after).any(|(a, b)| a[..2] != b[..2]);
+                            let pulled = wheel_scroll_pulled(after, lists);
                             if consumed || turned || pulled {
                                 fling.stop();
                             } else {
@@ -1398,15 +1412,18 @@ mod tests {
                             wheel_frame = true;
                             let dy = -event.get("by").unwrap().as_double().unwrap();
                             fling.track(Point { x: 0., y: dy }, now);
-                            wheel(now, dy, 0, 0, 0.);
+                            touch = Some(wheel(now, dy, 0, 0, 0.).0);
                         }
                         other => panic!("{other:?}"),
                     }
                 }
                 let now = start + time;
+                let mut momentum = None;
                 if let Some(delta) = fling.step(now).filter(|delta| delta.y != 0.) {
                     wheel_frame = true;
-                    if !wheel(now, delta.y, 0, 4, 0.).0 {
+                    let consumed = wheel(now, delta.y, 0, 4, 0.).0;
+                    momentum = Some(consumed);
+                    if !consumed {
                         fling.stop();
                     }
                 }
@@ -1414,36 +1431,79 @@ mod tests {
                 if wheel_frame {
                     wheel_frame = send(now, 0., 0., &[bounces, rests, List(&[Int(10)])]).0;
                 }
-                let (_, row, place) =
-                    crate::with_page_snapshot(id, |s| s.layout.row_in_view(s.layout.root()).unwrap()).unwrap();
-                positions.push((row, place));
+                let position = crate::with_page_snapshot(id, |s| {
+                    let root = s.layout.root();
+                    let at = |scroll| {
+                        let (_, row, place) = s.layout.row_in_view(scroll).unwrap();
+                        (row, place)
+                    };
+                    let (first, second) = if lists == 1 {
+                        (at(root), None)
+                    } else {
+                        let [left, right] = s.layout.layout.tree.children(root) else { panic!() };
+                        (at(*left), Some(at(*right)))
+                    };
+                    JumpFrame { first, second, touch, momentum }
+                });
+                positions.push(position.unwrap());
             }
             assert!(pending.is_empty());
+            assert_eq!(positions.len(), frames + 1);
             assert!(crate::free(id));
             positions
         }
 
+        let tape = parse(recording).unwrap();
+        let tape = tape.as_record().unwrap();
+        let page = tape.get("page").unwrap().as_record().unwrap();
+        let frames = tape.get("frames").unwrap().as_int().unwrap() as usize;
+        let mut events: Vec<_> =
+            tape.get("events").unwrap().as_list().unwrap().iter().map(|event| event.as_record().unwrap()).collect();
+        let is_jump = |event: &&Record| event.get("kind").unwrap().as_str() == Some("jump");
+        let jump = events.iter().position(is_jump).unwrap();
+        let landed = (at(events[jump]) * 60.).round() as usize + 1;
+        let lists = match control {
+            JumpControl::WithoutFlick => 1,
+            JumpControl::WithoutJump => 2,
+        };
+        let moving = play(page, &events, frames, lists);
+        let control = match control {
+            JumpControl::WithoutFlick => &events[jump..],
+            JumpControl::WithoutJump => {
+                events.retain(|event| !is_jump(event));
+                &events[..]
+            }
+        };
+        (landed, moving, play(page, control, frames, lists))
+    }
+
+    #[test]
+    fn a_jump_ends_the_movement_of_its_list_as_in_swift() {
         for recording in [
             include_str!("../../../../Tests/Fixtures/events/scroll-jump.json"),
             include_str!("../../../../Tests/Fixtures/events/scroll-jump-to-a-message.json"),
             include_str!("../../../../Tests/Fixtures/events/scroll-jump-from-a-bounce.json"),
         ] {
-            let tape = parse(recording).unwrap();
-            let tape = tape.as_record().unwrap();
-            let name = tape.get("about").unwrap().as_str().unwrap();
-            let page = tape.get("page").unwrap().as_record().unwrap();
-            let frames = tape.get("frames").unwrap().as_int().unwrap() as usize;
-            let events: Vec<_> =
-                tape.get("events").unwrap().as_list().unwrap().iter().map(|event| event.as_record().unwrap()).collect();
-            let jump = events.iter().position(|event| event.get("kind").unwrap().as_str() == Some("jump")).unwrap();
-            let landed = (at(events[jump]) * 60.).round() as usize + 1;
-            let moving = play(page, &events, frames);
-            let resting = play(page, &events[jump..], frames);
-            assert_ne!(moving[landed - 2], moving[landed - 1], "{name}");
-            for frame in landed..=frames {
-                assert_eq!(moving[frame], resting[frame], "{name}, frame {frame}");
+            let (landed, moving, resting) = replay_jump(recording, JumpControl::WithoutFlick);
+            assert_ne!(moving[landed - 2].first, moving[landed - 1].first, "{recording}");
+            for frame in landed..moving.len() {
+                assert_eq!(moving[frame].first, resting[frame].first, "{recording}, frame {frame}");
             }
-            assert_ne!(moving[landed], moving[frames], "{name}");
+            assert_ne!(moving[landed].first, moving.last().unwrap().first, "{recording}");
+        }
+    }
+
+    #[test]
+    fn a_jump_in_another_list_leaves_a_glide_alone_as_in_swift() {
+        let recording = include_str!("../../../../Tests/Fixtures/events/scroll-jump-in-another-list.json");
+        let (landed, moving, without) = replay_jump(recording, JumpControl::WithoutJump);
+        assert_eq!(moving[landed].second, Some((150, 0.)));
+        assert_eq!(without[landed].second, Some((0, 0.)));
+        assert_eq!(without[landed].momentum, Some(true));
+        assert_ne!(without[landed - 1].first, without[landed].first);
+        for frame in 0..moving.len() {
+            let (a, b) = (&moving[frame], &without[frame]);
+            assert_eq!((a.first, a.touch, a.momentum), (b.first, b.touch, b.momentum), "frame {frame}");
         }
     }
 

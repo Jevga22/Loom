@@ -83,37 +83,26 @@ public enum LoomPortableAST {
     }
 
     public static func apply(_ edits: [[String: Any]], to base: String) throws -> String {
-        guard edits.count <= maxEdits else {
-            throw LoomToolError("at most \(maxEdits) edits at a time; send the whole source with loom_write_screen instead")
+        struct Plan: Decodable {
+            let source: String
+            let operation: [String: String]?
+            let fallback: String?
+            let next: Int
         }
         var text = base
-        for (index, edit) in edits.enumerated() {
-            let number = index + 1
-            if let operation = edit["op"] as? String {
-                guard operation != "restore", let fields = edit as? [String: String] else {
-                    throw LoomToolError("Invalid structural edit")
-                }
-                text = try (LoomCompilation.editSource ?? LoomElementSource.edit)(text, fields)
-                continue
-            }
-            guard let old = edit["old"] as? String, !old.isEmpty else {
-                throw LoomToolError("edit \(number) has no old text")
-            }
-            let new = (edit["new"] as? String) ?? ""
-            guard let first = text.range(of: old) else {
-                throw LoomToolError("edit \(number): old text is not in the screen; copy it exactly from loom_read_screen, including spaces")
-            }
-            if text.range(of: old, range: text.index(after: first.lowerBound)..<text.endIndex) != nil {
-                throw LoomToolError("edit \(number): old text occurs more than once; include more of the surrounding lines")
-            }
-            if old.first?.isUppercase == true, new.first?.isUppercase == true {
-                let structural = ["op": "replace", "offset": String(first.lowerBound.utf16Offset(in: text)), "old": String(text[first]), "value": new]
-                if let replacement = try? (LoomCompilation.editSource ?? LoomElementSource.edit)(text, structural) {
-                    text = replacement
-                    continue
+        var index = 0
+        while index < edits.count {
+            let request: [String: Any] = ["source": text, "edits": edits, "index": index]
+            let plan = try JSONDecoder().decode(Plan.self, from: LoomToolRequest.run("edits", request))
+            text = plan.source
+            index = plan.next
+            if let operation = plan.operation {
+                do { text = try (LoomCompilation.editSource ?? LoomElementSource.edit)(text, operation) }
+                catch {
+                    guard let fallback = plan.fallback else { throw error }
+                    text = fallback
                 }
             }
-            text.replaceSubrange(first, with: new)
         }
         guard text != base else { throw LoomToolError("the edits change nothing") }
         return text

@@ -3754,6 +3754,54 @@ fn letters_that_stay_fade_only_between_spans_and_a_plain_text() {
     }
 }
 
+const CHANGING_NOTE: &str = concat!(
+    "4c4f4f4d04000a000473746570056d6f766573076174206e696e650d61742061626f7574206e696e65046e6f746504746578",
+    "7404686f73740367656e09746578744d6f7270680002010300020200020b0100000300060508060005030707000504000505",
+    "01000c030607080b010501010804000509070500050000010300047d01009501010a000398020b000358000000000700",
+);
+
+fn changing_note() -> Vec<u8> {
+    let hex = CHANGING_NOTE;
+    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+}
+
+#[test]
+fn a_selection_shows_in_a_text_that_moves_its_letters() {
+    use loom_render::{
+        page_text::host_text::{HostTextEntry, HostTextFont, HostTextLayout, HostTextPiece, HostTextStep},
+        runtime::{PageEvent, SlotId, StateInput},
+    };
+
+    let _guard = media::tests::exclusive();
+    let mut capture = Capture::open(140., 44., 1.).unwrap();
+    let surface = PageSurface { viewport: Size { width: 140., height: 44. }, now: 1., ..Default::default() };
+    let mut measure = DesktopMeasurer::new(1.);
+    let bytes = changing_note();
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
+    page.set_host_texts(&["note"]);
+    page.step(&[PageEvent::Set(SlotId(1), StateInput::Bool(true))], &[], surface, &mut measure).unwrap();
+    let font = HostTextFont { family: String::new(), size: 13., weight: 400., features: String::new() };
+    let piece = HostTextPiece { text: "at nine".into(), font, kern: 0., flags: 0, color: Some([1.; 4]), x: 0., baseline: 14. };
+    let layout = HostTextLayout { size: Size { width: 130., height: 40. }, baseline: None, lines: 1, steps: vec![HostTextStep::Letters(piece)] };
+    page.put_host_text_layouts(vec![("note".into(), 0, HostTextEntry::Ready(layout))]);
+    let mut native = NativePage::default();
+    let marked = Frame { x: 0., y: 2., width: 60., height: 16. };
+    let [plain, selected, cleared] = [false, true, false].map(|selects| {
+        let snapshot = page.step(&[], &[], surface, &mut measure).unwrap();
+        let text = snapshot.session.instances().iter().find(|instance| instance.kind == loom_render::Kind::Text as u8).unwrap().identity;
+        let range = loom_render::page_text::MarkedText { from: 0, to: 7, color: 0x0000_ffff, stamp: 0 };
+        page.mark_text(selects.then_some((text, range)), if selects { vec![marked] } else { Vec::new() });
+        let snapshot = page.step(&[], &[], surface, &mut measure).unwrap();
+        let scene = native.proof_scene(&snapshot).unwrap();
+        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
+        capture.expose().unwrap()
+    });
+    let blue = |image: &image::RgbaImage| image.pixels().filter(|pixel| pixel[2] > 200 && pixel[0] < 50).count();
+    assert_eq!(blue(&plain), 0);
+    assert!(blue(&selected) > 400, "{}", blue(&selected));
+    assert!(cleared == plain);
+}
+
 #[test]
 fn a_changed_text_that_the_app_has_laid_out_moves_its_letters() {
     use loom_render::{
@@ -3761,12 +3809,7 @@ fn a_changed_text_that_the_app_has_laid_out_moves_its_letters() {
         runtime::{PageEvent, SlotId, StateInput},
     };
 
-    let hex = concat!(
-        "4c4f4f4d04000a000473746570056d6f766573076174206e696e650d61742061626f7574206e696e65046e6f746504746578",
-        "7404686f73740367656e09746578744d6f7270680002010300020200020b0100000300060508060005030707000504000505",
-        "01000c030607080b010501010804000509070500050000010300047d01009501010a000398020b000358000000000700",
-    );
-    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let bytes = changing_note();
     let _guard = media::tests::exclusive();
     let piece = |text: &str, weight: f64, x: f64, baseline: f64, color| {
         let font = HostTextFont { family: String::new(), size: 13., weight, features: String::new() };

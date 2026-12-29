@@ -64,6 +64,27 @@ impl ParsedCurve {
         }).unwrap_or_default()
     }
 
+    pub(crate) fn continuing(self, distance: f64, remaining: f64, next: f64) -> Self {
+        if self.kind == 0 || distance == 0. || next == 0. || remaining == 0. || ![distance, remaining, next].iter().all(|v| v.is_finite()) {
+            return Self::default();
+        }
+        let [x1, y1, x2, y2] = self.points;
+        let progress = 1. - remaining / distance;
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..28 {
+            let t = (lo + hi) * 0.5;
+            let u = 1. - t;
+            let y = t * (3. * u * (u * y1 + t * y2) + t * t);
+            if y < progress { lo = t; } else { hi = t; }
+        }
+        let t = (lo + hi) * 0.5;
+        let u = 1. - t;
+        let derivative = |a, b| u * u * a + 2. * u * t * (b - a) + t * t * (1. - b);
+        let speed = derivative(y1, y2) / derivative(x1, x2) * distance / next;
+        let lead = (1. / 3_f64).min(0.8 / speed.abs());
+        Self::bezier([lead, speed * lead, 2. / 3., 1.])
+    }
+
     pub(crate) fn bezier(points: [f64; 4]) -> Self {
         loom_runtime::display::bezier_timing(points).map(Self::timing).unwrap_or_default()
     }
@@ -372,6 +393,23 @@ pub(crate) fn step(handle: u64, input: &[u8], output: &mut [u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resizing_continues_the_presented_velocity() {
+        let mut curve = ParsedCurve::timing(loom_motion::Timing::Preset(loom_motion::Preset::EaseOut));
+        let mut distance = 16.;
+        for (progress, delta) in [(0.3, 16.), (0.4, 16.), (0.6, -16.), (0.55, -16.)] {
+            let y = |x| distance * loom_motion::bezier(curve.points, x);
+            let remaining = distance - y(progress);
+            let next = remaining + delta;
+            let speed = (y(progress + 1e-5) - y(progress - 1e-5)) / 2e-5;
+            curve = curve.continuing(distance, remaining, next);
+            let initial = next * loom_motion::bezier(curve.points, 1e-5) / 1e-5;
+            assert!((initial - speed).abs() < 0.01, "{initial} vs {speed}");
+            distance = next;
+        }
+        assert_eq!(curve.continuing(distance, 0., 16.).kind, 0);
+    }
 
     fn bits(numbers: &[f64]) -> Vec<u64> {
         numbers.iter().map(|number| number.to_bits()).collect()

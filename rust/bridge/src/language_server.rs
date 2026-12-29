@@ -80,6 +80,7 @@ fn matches(request: &loom_compiler::Value) -> Result<String, String> {
 mod steps;
 #[cfg(feature = "language-server")]
 use loom_tools::runner::steps;
+mod edits;
 mod fixtures;
 
 #[cfg(not(feature = "language-server"))]
@@ -89,14 +90,35 @@ mod contract_rules;
 use loom_tools::runner::contract_rules;
 mod contracts;
 
+#[cfg(not(feature = "language-server"))]
+#[allow(dead_code)]
+#[path = "../../tools/src/check/discovery.rs"]
+mod discovery;
+#[cfg(feature = "language-server")]
+use loom_tools::check::discovery;
+
+fn paths(files: Vec<std::path::PathBuf>) -> String {
+    use loom_compiler::Value;
+    let values = files
+        .into_iter()
+        .map(|p| Value::string(&p.to_string_lossy()))
+        .collect();
+    let mut text = String::new();
+    loom_compiler::json::write_value(&Value::list(values), &mut text);
+    text
+}
+
 pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
     crate::bytes(|| {
-        let result = if kind == 2 {
+        let result = if kind == 1 {
+            use loom_compiler::language::Fields;
             let request = loom_compiler::json::read(input, 2_000_032, 12, true)?;
-            contracts::call(&request)
-        } else if kind == 1 {
-            let request = loom_compiler::json::read(input, 2_000_032, 4, true)?;
-            fixtures::call(&request)
+            match request.string("operation")? {
+                "profile" => scenarios::profile(&request),
+                "step" => fixtures::call(&request),
+                "contracts" => contracts::call(&request),
+                _ => return None,
+            }
         } else {
             std::thread::scope(|scope| {
                 std::thread::Builder::new()
@@ -104,6 +126,13 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
                     .spawn_scoped(scope, move || {
                         use loom_compiler::language::Fields;
                         let request = loom_compiler::json::read(input, 2_000_032, 52, true)?;
+                        if request.string("operation") == Some("edits") {
+                            return Some(edits::call(&request));
+                        }
+                        if request.string("operation") == Some("testFiles") {
+                            let path = std::path::Path::new(request.string("path")?);
+                            return Some(discovery::test_files(path, path).map(paths));
+                        }
                         if request.string("operation") == Some("budget") {
                             return Some(budgets::call(&request));
                         }
@@ -114,7 +143,7 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
                             return Some(matches(&request));
                         }
                         #[cfg(feature = "language-server")]
-                        return Some(hosted::call(&request));
+                        return Some(hosted::call(&request, input));
                         #[cfg(not(feature = "language-server"))]
                         None
                     })
@@ -199,22 +228,106 @@ mod hosted {
         Ok(env)
     }
 
-    pub(super) fn call(request: &Value) -> Result<String, String> {
+    pub(super) fn call(request: &Value, input: &[u8]) -> Result<String, String> {
         let directory = || field(request, "directory").map(Path::new);
         match field(request, "operation")? {
+            "graph" => {
+                let report = loom_tools::runner::graph::hosted(
+                    field(request, "query")?,
+                    directory()?,
+                    &words(request, "contracts")?,
+                    request.integer("limit").unwrap_or(80),
+                    request.integer("offset").unwrap_or(0),
+                    || {
+                        let request = loom_compiler::json::read(input, 2_000_032, 52, true)
+                            .ok_or("invalid graph environment")?;
+                        environment(&request)
+                    },
+                )?;
+                Ok(encode(&report))
+            }
+            "checkFiles" => {
+                let folder = directory()?;
+                if let Some(root) = request.string("repository") {
+                    let mut files = Vec::new();
+                    for screen in loom_tools::files::screens(Path::new(root), true).into_values() {
+                        files.extend(super::discovery::input_files(&screen)?);
+                    }
+                    if files.is_empty() {
+                        return Err(format!("no Loom screens in {root}"));
+                    }
+                    files.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+                    return Ok(super::paths(files));
+                }
+                if !folder.exists() {
+                    return Err(format!("no Loom sources in {}", folder.display()));
+                }
+                super::discovery::input_files(folder).map(super::paths)
+            }
+            "benchTargets" => {
+                let folder = directory()?;
+                let root = request.string("root").map(Path::new);
+                let words = words(request, "targets")?;
+                let arguments = words.iter().map(String::as_str).collect::<Vec<_>>();
+                let mut screens = None;
+                let (runs, targets) = loom_tools::runner::bench::targets(
+                    &arguments,
+                    request.string("runs"),
+                    |name| {
+                        let path = folder.join(name);
+                        if path.exists() {
+                            return Some(path);
+                        }
+                        let root = root?;
+                        screens
+                            .get_or_insert_with(|| loom_tools::files::screens(root, true))
+                            .get(name)
+                            .cloned()
+                    },
+                )?;
+                let targets = targets
+                    .into_iter()
+                    .map(|(path, scenario)| {
+                        object([
+                            ("file", Value::string(&path.to_string_lossy())),
+                            (
+                                "scenario",
+                                scenario.map(Value::string).unwrap_or(Value::Null),
+                            ),
+                        ])
+                    })
+                    .collect();
+                Ok(encode(&object([
+                    ("runs", Value::Int(runs)),
+                    ("screens", Value::list(targets)),
+                ])))
+            }
             "arguments" => {
                 use loom_tools::arguments::Arguments;
                 let args = words(request, "arguments")?;
-                let allowed = words(request, "allowed")?;
-                let flags = words(request, "flags")?;
+                let command = field(request, "command")?;
                 let program = field(request, "program")?;
-                let parsed = Arguments::parse(
-                    field(request, "command")?,
-                    &args,
-                    &allowed.iter().map(String::as_str).collect::<Vec<_>>(),
-                    &flags.iter().map(String::as_str).collect::<Vec<_>>(),
-                )
-                .map_err(|e| e.replacen(" for loomc ", &format!(" for {program} "), 1))?;
+                let flags = words(request, "flags")?;
+                let switches: Vec<_> = flags.iter().map(String::as_str).collect();
+                let (parsed, usage) = if request.contains("allowed") {
+                    let allowed = words(request, "allowed")?;
+                    let parsed = Arguments::parse(
+                        command,
+                        &args,
+                        &allowed.iter().map(String::as_str).collect::<Vec<_>>(),
+                        &switches,
+                    )
+                    .map_err(|e| e.replacen(" for loomc ", &format!(" for {program} "), 1))?;
+                    (parsed, false)
+                } else {
+                    Arguments::for_host(
+                        command,
+                        &args,
+                        program,
+                        &switches,
+                        request.field("usage").is_truthy(),
+                    )?
+                };
                 let list =
                     |items: Vec<&str>| Value::list(items.into_iter().map(Value::string).collect());
                 let values = loom_compiler::Record::from_pairs(
@@ -229,6 +342,7 @@ mod hosted {
                     ("libraries", list(parsed.libraries)),
                     ("flags", list(parsed.flags.into_iter().collect())),
                     ("wantsJSON", Value::Bool(parsed.json)),
+                    ("usage", Value::Bool(usage)),
                 ])))
             }
             "find" => {

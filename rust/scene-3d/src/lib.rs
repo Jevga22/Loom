@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod demo;
+pub use demo::demo_model;
 mod tree;
 use loom_raster_3d::math::*;
 pub use loom_raster_3d::{IDENTITY, Matrix};
