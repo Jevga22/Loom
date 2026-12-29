@@ -86,6 +86,9 @@ pub(super) fn host_letters<'a>(
     request: &TextRequest<'_>,
     output: &mut TextOutput<'_>,
 ) -> Result<Option<HostLetters<'a>>, Error> {
+    if request.marked.is_some() {
+        return Ok(None);
+    }
     let mut pieces = Vec::with_capacity(layout.steps.len());
     for step in &layout.steps {
         let HostTextStep::Letters(piece) = step else {

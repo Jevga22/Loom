@@ -102,6 +102,12 @@ mod glass;
 pub use glass::{GlassStyle, GlassTints, glass_fill};
 pub use mask::{MaskBand, MaskOperand};
 mod paint;
+pub mod confetti {
+    pub use loom_scene_2d::{
+        Particle, Particles, Sample, Trust, burst, burst_power, confetti, emission_count,
+        particle_limit, particle_point, particle_random,
+    };
+}
 mod scene;
 mod scroll_path;
 mod pin_scroll;

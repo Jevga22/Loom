@@ -8,7 +8,7 @@ enum LoomToolRequest {
         var request = fields
         request["operation"] = operation
         let input = try [UInt8](JSONSerialization.data(withJSONObject: request))
-        let result = try loom_cli_request(operation == "step" ? 1 : operation == "contracts" ? 2 : 0, input, input.count).bytes()
+        let result = try loom_cli_request(["step", "contracts", "profile"].contains(operation) ? 1 : 0, input, input.count).bytes()
         guard let status = result.first else { throw LoomBridgeError.failed }
         guard status == 0 else { throw LoomToolError(String(decoding: result.dropFirst(), as: UTF8.self)) }
         return Data(result.dropFirst())

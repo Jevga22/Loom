@@ -46,6 +46,30 @@ fn parse(source: &str) -> Result<Scenarios, String> {
     }
 }
 
+pub(super) fn profile(request: &Value) -> Result<String, String> {
+    let mut text = String::new();
+    if let Some(states) = request.field("profile").as_list() {
+        let slots = states.iter().filter_map(|entry| {
+            let [name, value] = entry.as_list()? else {
+                return None;
+            };
+            Some((name.as_str()?, value))
+        });
+        let mut result = Record::empty();
+        if let Some((name, value)) = super::scenario::profile_change(slots) {
+            result.set(&name, value);
+        }
+        json::write_value(&Value::Record(result), &mut text);
+        return Ok(text);
+    }
+    let steps = [false, true].map(|end| {
+        let steps = super::scenario::profile_scroll(end);
+        Value::list(steps.map(Value::Double).to_vec())
+    });
+    json::write_value(&Value::list(steps.to_vec()), &mut text);
+    Ok(text)
+}
+
 pub(super) fn call(request: &Value) -> Result<String, String> {
     let mut text = String::new();
     if let Some(base) = request.field("base").as_record() {

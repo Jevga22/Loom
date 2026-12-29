@@ -5,76 +5,29 @@ import XCTest
 @testable import LinuxPortal
 
 final class HostWebEngineTests: XCTestCase {
-    private final class Client: LinuxWebPageClient {
-        var crashCount = 0
-        var stages: [LinuxWebStage] = []
-
-        func receive(_ event: LinuxWebEvent) {
-            switch event {
-            case .crashed:
-                crashCount += 1
-            case let .load(stage):
-                stages.append(stage)
-            default:
-                break
-            }
-        }
-    }
-
-    private final class Pane: HostWebPane {
-        weak var page: HostWebPage?
-        var removed = false
-        var frame = CGRect.zero, isHidden = false, alphaValue: CGFloat = 1
-        var bounds: CGRect { frame }
-        var exposedBounds: CGRect { frame }
-        let isConcealed = false, isFlipped = true, hostWindow: PlatformWindow? = nil, parentHost: PlatformHost? = nil, subhosts: [PlatformHost] = []
-        let pasteTitle = "Insert"
-        var isDark = false
-        func offer(_ options: [HostWebOption], over area: CGRect?, chosen: @escaping (Int?) -> Void) { chosen(nil) }
-        func withdrawOptions() {}
-        func pageOffersKey(_ name: String, modifiers: UInt32) -> Bool { false }
-        func isWithin(_ ancestor: PlatformHost) -> Bool { false }
-        func point(_ point: CGPoint, toHost target: PlatformHost?) -> CGPoint { point }
-        func point(_ point: CGPoint, fromHost source: PlatformHost?) -> CGPoint { point }
-        func rect(_ rect: CGRect, toHost target: PlatformHost?) -> CGRect { rect }
-        func rect(_ rect: CGRect, fromHost source: PlatformHost?) -> CGRect { rect }
-        func attachSlot(_ slot: PlatformHost, below sibling: PlatformHost?) {}
-        func removeFromSuperview() { removed = true }
-        func deliver(_ event: PlatformInputEvent) {}
-        func observeLayout(_ changed: @escaping () -> Void) -> PlatformObservation { PlatformBlockObservation {} }
-    }
-
-    private var savedWake: (() -> Void)?
-    private var savedStart: ((String) -> Bool)?
-    private var savedSend: ((String) -> Bool)?
-    private var savedCloseSheet: ((UInt32) -> Void)?
+    private typealias Client = HostWebPageTests.Client
+    private var restore: (() -> Void)?
 
     override func setUp() {
         super.setUp()
-        savedWake = HostMainQueue.wake
-        savedStart = HostWebEngine.shared.startHelper
-        savedSend = HostWebEngine.shared.sendCommand
-        savedCloseSheet = HostWebEngine.shared.closeSheet
+        let engine = HostWebEngine.shared
+        restore = { [wake = HostMainQueue.wake, start = engine.startHelper, send = engine.sendCommand, close = engine.closeSheet] in
+            engine.closeSheet = close
+            engine.sendCommand = send
+            engine.startHelper = start
+            HostMainQueue.wake = wake
+        }
         HostMainQueue.wake = {}
-        HostWebEngine.shared.sendCommand = { _ in true }
-        HostWebEngine.shared.closeSheet = { _ in }
+        engine.startHelper = { _ in true }
+        engine.sendCommand = { _ in true }
+        engine.closeSheet = { _ in }
     }
 
     override func tearDown() {
         HostWebEngine.shared.handleEvent(2, 0, "")
         drainMainQueue()
-        if let savedCloseSheet {
-            HostWebEngine.shared.closeSheet = savedCloseSheet
-        }
-        if let savedSend {
-            HostWebEngine.shared.sendCommand = savedSend
-        }
-        if let savedStart {
-            HostWebEngine.shared.startHelper = savedStart
-        }
-        if let savedWake {
-            HostMainQueue.wake = savedWake
-        }
+        restore?()
+        restore = nil
         super.tearDown()
     }
 
@@ -124,7 +77,6 @@ final class HostWebEngineTests: XCTestCase {
 
     func testALateEndFromAnOldGenerationDoesNotClearAReopenedPage() {
         let engine = HostWebEngine.shared
-        engine.startHelper = { _ in true }
 
         XCTAssertTrue(engine.start("helper-1"))
         let firstClient = Client()
@@ -148,7 +100,6 @@ final class HostWebEngineTests: XCTestCase {
 
     func testAReopenedHelperDoesNotOwnAnOldPage() {
         let engine = HostWebEngine.shared
-        engine.startHelper = { _ in true }
 
         XCTAssertTrue(engine.start("helper-1"))
         let page = makePage(client: Client())
@@ -163,7 +114,6 @@ final class HostWebEngineTests: XCTestCase {
 
     func testExitWhileMakingPaneDoesNotLeaveAnUnopenedPageAfterRestart() {
         let engine = HostWebEngine.shared
-        engine.startHelper = { _ in true }
         let makePane = HostWebViews.makePane
         defer { HostWebViews.makePane = makePane }
         HostWebViews.makePane = {
@@ -382,7 +332,6 @@ final class HostWebEngineTests: XCTestCase {
 
     func testTextAndDrawnEventsWithAnOldGenerationAreIgnored() {
         let engine = HostWebEngine.shared
-        engine.startHelper = { _ in true }
 
         XCTAssertTrue(engine.start("helper"))
         let client = Client()
@@ -403,7 +352,6 @@ final class HostWebEngineTests: XCTestCase {
 
     private func recordOpen(sending succeeds: Bool) {
         let engine = HostWebEngine.shared
-        engine.startHelper = { _ in true }
         engine.sendCommand = { [weak self] in
             self?.sent.append($0)
             return succeeds
@@ -449,7 +397,7 @@ final class HostWebEngineTests: XCTestCase {
         recordOpen(sending: false)
 
         let savedPane = HostWebViews.makePane
-        let pane = Pane()
+        let pane = HostWebPageTests.Pane()
         defer { HostWebViews.makePane = savedPane }
         HostWebViews.makePane = { pane }
 
@@ -464,6 +412,35 @@ final class HostWebEngineTests: XCTestCase {
         XCTAssertEqual(closed.count, 1)
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(client.crashCount, 0)
+    }
+
+    func testFailedLoadReportsCrashAndRemovesThePage() {
+        let engine = HostWebEngine.shared
+        recordOpen(sending: true)
+        XCTAssertTrue(engine.start("helper"))
+        let client = Client()
+        let page = makePage(client: client)
+        engine.sendCommand = { _ in false }
+        let id = page.id
+        XCTAssertTrue(engine.owns(page))
+
+        let url = URL(string: "https://example.com")!
+        page.load(url, prefersCache: false)
+        engine.sendCommand = { _ in true }
+        page.load(url, prefersCache: false)
+        drainMainQueue()
+        XCTAssertEqual(client.crashCount, 0)
+        XCTAssertTrue(engine.owns(page))
+        XCTAssertTrue(closed.isEmpty)
+
+        engine.sendCommand = { _ in false }
+        page.load(url, prefersCache: false)
+        drainMainQueue()
+        XCTAssertEqual(client.crashCount, 1)
+        XCTAssertFalse(engine.owns(page))
+        XCTAssertNil(engine.latest)
+        XCTAssertEqual(page.id, 0)
+        XCTAssertEqual(closed, [id])
     }
 
 }

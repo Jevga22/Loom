@@ -27,6 +27,7 @@ public struct LoomPortableCommandLine {
 
     package struct ParsedArguments: Decodable {
         let wantsJSON: Bool
+        let usage: Bool
         package let positionals: [String]
         package let values: [String: String]
         let libraries: [String]
@@ -237,15 +238,14 @@ public struct LoomPortableCommandLine {
     package static func parseSubcommand(
         _ subcommand: String,
         arguments: [String],
-        allowed: Set<String>,
+        allowed: Set<String>? = nil,
         flags: Set<String> = [],
-        command: String
+        command: String,
+        usage: Bool = false
     ) throws -> ParsedArguments {
-        let data = try LoomToolRequest.run("arguments", [
-            "command": subcommand, "program": command, "arguments": arguments,
-            "allowed": Array(allowed), "flags": Array(flags)
-        ])
-        return try JSONDecoder().decode(ParsedArguments.self, from: data)
+        var fields: [String: Any] = ["command": subcommand, "program": command, "arguments": arguments, "flags": Array(flags), "usage": usage]
+        fields["allowed"] = allowed.map(Array.init)
+        return try JSONDecoder().decode(ParsedArguments.self, from: LoomToolRequest.run("arguments", fields))
     }
 
     package static func resolveEnvironment(
@@ -265,6 +265,8 @@ public struct LoomPortableCommandLine {
         return ResolvedEnvironment(profile: profile, libraries: libraries, trust: trust, root: root)
     }
 
+    package static let sharedCommands: Set<String> = ["new", "check", "contract-test", "graph", "diff", "find", "ast", "docs"]
+
     package static func runShared(
         _ subcommand: String,
         arguments: [String],
@@ -274,34 +276,24 @@ public struct LoomPortableCommandLine {
         currentDirectory: URL,
         usageOnBadNewArgs: Bool = false
     ) throws -> CommandOutcome? {
-        func require(_ range: ClosedRange<Int>, in parsed: ParsedArguments) throws {
-            guard range.contains(parsed.positionals.count) else {
-                throw LoomToolError("wrong number of arguments for \(command) \(subcommand). Run \(command) help.")
-            }
-        }
+        guard sharedCommands.contains(subcommand) else { return nil }
+        let parsed = try parseSubcommand(subcommand, arguments: arguments, flags: subcommand == "docs" ? Set(preludeFlags) : [],
+                                          command: command, usage: usageOnBadNewArgs)
         switch subcommand {
         case "new":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo"], command: command)
-            if usageOnBadNewArgs, !(1...2).contains(parsed.positionals.count) {
+            if parsed.usage {
                 return CommandOutcome(ok: false, message: "Usage: \(command) new <screen|component|plugin> [path] [--json]\n", payload: [:], exitCode: 2, isStderr: true)
             }
-            try require(1...2, in: parsed)
             let paths = try LoomScaffold.create(kind: parsed.positionals[0], path: parsed.positionals.dropFirst().first, in: currentDirectory)
             let folder = paths[0].deletingLastPathComponent()
             let shown = folder.standardizedFile.path == currentDirectory.standardizedFile.path ? paths.map(\.lastPathComponent) : paths.map(\.path)
             return CommandOutcome(message: "Created \(shown.joined(separator: ", "))", payload: ["files": paths.map(\.path)])
         case "check":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile", "--prelude", "--library", "--trust"], flags: ["--fix", "--dry-run"], command: command)
-            try require(0...1, in: parsed)
-            let dryRun = parsed.flags.contains("--dry-run")
-            guard !dryRun || parsed.flags.contains("--fix") else { throw LoomToolError("--dry-run needs --fix") }
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             let path = try parsed.positionals.first.map { try LoomPortableCheck.resolveScreen($0, root: env.root, currentDirectory: currentDirectory) }
-            let report = try LoomPortableCheck.check(path: path, root: env.root, currentDirectory: currentDirectory, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme, fix: parsed.flags.contains("--fix"), dryRun: dryRun)
+            let report = try LoomPortableCheck.check(path: path, root: env.root, currentDirectory: currentDirectory, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme, fix: parsed.flags.contains("--fix"), dryRun: parsed.flags.contains("--dry-run"))
             return CommandOutcome(ok: report.ok, message: report.message, payload: report.payload)
         case "contract-test":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile", "--contracts", "--prelude", "--reference"], command: command)
-            guard parsed.positionals.count <= 1 else { throw LoomToolError("Expected at most one component name") }
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             var catalog = try parsed.values["--contracts"].map { try LoomHostProfileFile.loadContracts(resolvePath($0, relativeTo: currentDirectory)) } ?? env.profile.previewContracts
             if let name = parsed.positionals.first {
@@ -312,8 +304,6 @@ public struct LoomPortableCommandLine {
             let report = try LoomContractTests.run(catalog, prelude: env.profile.prelude ?? "", reference: reference)
             return CommandOutcome(ok: report["passed"] as? Bool == true, message: jsonString(report), payload: report)
         case "graph":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile", "--prelude", "--library", "--trust", "--limit", "--offset"], command: command)
-            try require(1...1, in: parsed)
             guard let limit = Int(parsed.values["--limit"] ?? "80") else { throw LoomToolError("--limit takes an integer") }
             guard let offset = Int(parsed.values["--offset"] ?? "0") else { throw LoomToolError("--offset takes an integer") }
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
@@ -321,8 +311,6 @@ public struct LoomPortableCommandLine {
             let graph = try LoomProjectGraph.graph(parsed.positionals[0], root: root, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme, limit: limit, offset: offset)
             return CommandOutcome(message: jsonString(graph), payload: graph)
         case "diff":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--points", "--color"], command: command)
-            try require(2...2, in: parsed)
             guard let points = Double(parsed.values["--points"] ?? "0"), points.isFinite, points >= 0 else { throw LoomToolError("--points takes a finite nonnegative number") }
             guard let color = Int(parsed.values["--color"] ?? "0"), color >= 0 else { throw LoomToolError("--color takes a nonnegative integer") }
             let before = resolvePath(parsed.positionals[0], relativeTo: currentDirectory).standardizedFile
@@ -330,7 +318,6 @@ public struct LoomPortableCommandLine {
             let changes = try LoomPortableDiff.compare(before: before, after: after, points: points, color: color)
             return CommandOutcome(message: jsonString(changes), payload: ["changes": changes])
         case "find":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile"], command: command)
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             guard !parsed.positionals.isEmpty, let root = env.root else { throw LoomToolError("\(command) find requires visible text and a repository") }
             let strings = env.profile.tooling.stringsPath.map { LoomPortableCheck.loadStrings(root.appendingPathComponent($0)) } ?? [:]
@@ -338,8 +325,6 @@ public struct LoomPortableCommandLine {
             let lines = matches.map(\.formattedText)
             return CommandOutcome(ok: !matches.isEmpty, message: lines.isEmpty ? "No localization matches" : lines.joined(separator: "\n"), payload: ["matches": matches.map(\.dictionary)])
         case "ast":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--output", "--repo", "--profile", "--prelude", "--library", "--trust"], command: command)
-            try require(2...2, in: parsed)
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             let file = try LoomPortableCheck.resolveScreen(parsed.positionals[0], root: env.root, currentDirectory: currentDirectory)
             let edits = try JSONDecoder().decode([[String: String]].self, from: Data(parsed.positionals[1].utf8))
@@ -347,7 +332,6 @@ public struct LoomPortableCommandLine {
             let edited = try LoomPortableAST.edit(file: file, edits: edits, output: output, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme)
             return CommandOutcome(message: edited.diff, payload: ["diff": edited.diff, "source": edited.source])
         case "docs":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--overrides", "--out", "--profile", "--prelude", "--library"], flags: Set(preludeFlags + ["--help"]), command: command)
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             let topic = parsed.positionals.isEmpty ? nil : parsed.positionals.joined(separator: " ")
             return try docsOutcome(topic: topic, profile: env.profile, repositoryRoot: env.root, extraLibraries: env.libraries)
@@ -380,13 +364,8 @@ public struct LoomPortableCommandLine {
 
     private static func runTool(_ subcommand: String, _ arguments: [String], host: LoomHostProfile, command: String, preludeFlags: [String], currentDirectory: URL) -> Result {
         do {
-            let parsed = try parseSubcommand(
-                subcommand,
-                arguments: arguments,
-                allowed: ["--repo", "--overrides", "--profile", "--prelude", "--library"],
-                command: command
-            )
-            guard (subcommand == "tools" ? 0...0 : 1...2).contains(parsed.positionals.count) else {
+            let parsed = try parseSubcommand(subcommand, arguments: arguments, command: command)
+            if parsed.usage {
                 return Result(exitCode: 2, stderr: usage(command: command, preludeFlags: preludeFlags))
             }
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)

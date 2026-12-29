@@ -112,7 +112,7 @@ fn delay(v: &Value, name: &str) -> Result<f64, String> {
     }
     v.field("delayMs")
         .as_double()
-        .filter(|n| (0.0..=3_600_000.).contains(n))
+        .and_then(super::deliveries::delay)
         .ok_or_else(|| format!("{name}: delayMs is out of range"))
 }
 
@@ -710,13 +710,11 @@ impl Screen<'_> {
             let mut script = self.scenario.libraries.get(name);
             if let Some(sequence) = script.and_then(|v| v.field("sequence").as_list()) {
                 let index = self.cursors.entry(name.to_owned()).or_default();
-                script = sequence.get(*index);
+                script = super::deliveries::select(index, sequence.len(), false).and_then(|i| sequence.get(i));
                 if script.is_none() {
                     let message =
                         format!("{name}: mock responses exhausted at call {}", *index + 1);
                     self.fault(message)?
-                } else {
-                    *index += 1
                 }
             } else if let Some(table) = script.and_then(|v| v.field("byArgument").as_record()) {
                 script = table.get(&args.first().map(Value::text).unwrap_or_default());

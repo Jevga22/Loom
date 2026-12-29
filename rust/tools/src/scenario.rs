@@ -15,6 +15,22 @@ pub struct Scenario {
     pub height: Option<f64>,
 }
 
+pub fn profile_change<'a>(mut slots: impl Iterator<Item = (&'a str, &'a Value)>) -> Option<(String, Value)> {
+    slots.find_map(|(name, value)| {
+        let changed = match value {
+            Value::Bool(value) => Value::Bool(!value),
+            Value::String(text) => Value::string(&format!("{text} …")),
+            Value::Int(value) => Value::Int(value.checked_add(1)?),
+            _ => return None,
+        };
+        Some((name.to_owned(), changed))
+    })
+}
+
+pub fn profile_scroll(at_end: bool) -> [f64; 8] {
+    [if at_end { -37. } else { 37. }; 8]
+}
+
 fn merge(old: &mut Value, new: &Value) {
     if let (Value::Record(a), Value::Record(b)) = (&mut *old, new) {
         for (key, value) in b.iter() {

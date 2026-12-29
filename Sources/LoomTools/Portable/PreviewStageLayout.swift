@@ -39,6 +39,6 @@ struct PreviewStageLayout: Equatable {
     }
 }
 
-private extension LoomCodeFrame {
+extension LoomCodeFrame {
     var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }

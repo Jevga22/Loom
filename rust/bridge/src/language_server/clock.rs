@@ -4,6 +4,8 @@ use std::sync::{Mutex, PoisonError};
 #[derive(Default)]
 struct Clock {
     queue: Queue<()>,
+    cursors: std::collections::HashMap<String, usize>,
+    reports: std::collections::HashSet<String>,
     live: Vec<(u64, f64)>,
 }
 
@@ -66,4 +68,42 @@ pub fn live(id: u64) -> Due {
             .map(|(token, time)| Due { token, time })
             .unwrap_or_default()
     })
+}
+
+pub fn pick(id: u64, key: &str, count: usize, repeat: bool) -> usize {
+    access(id, |clock| {
+        let cursor = clock.cursors.entry(key.to_owned()).or_default();
+        deliveries::select(cursor, count, repeat).map_or(0, |i| i + 1)
+    })
+}
+
+pub fn reset(id: u64, scripts: bool) {
+    access(id, |clock| {
+        if scripts {
+            clock.cursors.clear()
+        }
+        clock.reports.clear()
+    })
+}
+
+pub fn report(id: u64, key: &str) -> bool {
+    access(id, |clock| clock.reports.insert(key.to_owned()))
+}
+
+pub fn empty(kind: &str) -> u8 {
+    let kind = kind.trim_matches(|c: char| c.is_whitespace() && !matches!(c, '\n' | '\r'));
+    if kind.ends_with('?') {
+        return 0;
+    }
+    match kind.to_ascii_lowercase().as_str() {
+        "string" | "text" => 1,
+        "int" | "integer" => 2,
+        "double" | "number" | "float" => 3,
+        "bool" | "boolean" => 4,
+        "list" | "array" => 5,
+        "record" | "object" | "map" => 6,
+        _ if kind.starts_with('[') => 5,
+        _ if kind.starts_with('{') => 6,
+        _ => 0,
+    }
 }

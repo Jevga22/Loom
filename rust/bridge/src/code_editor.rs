@@ -527,3 +527,129 @@ mod tests {
         assert!([layout(id, 9.0, 1.0), matches(id, "x"), text(id, 0, 0)].iter().all(|answer| answer.state != DONE));
     }
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MapInfo {
+    lines: usize,
+    height: usize,
+    pixel_width: usize,
+    pixel_height: usize,
+    scale_x: f64,
+    scale_y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MapBar {
+    frame: Frame,
+    role: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MapLayout {
+    lines: usize,
+    width: f64,
+    height: f64,
+    scale: f64,
+    content: f64,
+}
+
+impl From<loom_code_editor::Rect> for Frame {
+    fn from(rect: loom_code_editor::Rect) -> Self {
+        Self { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    }
+}
+
+pub fn map_info(text: &str, width: f64) -> MapInfo {
+    let raster = loom_code_editor::Raster::new(text, width);
+    MapInfo {
+        lines: raster.line_count,
+        height: raster.logical_height,
+        pixel_width: raster.pixel_width,
+        pixel_height: raster.pixel_height,
+        scale_x: raster.scale_x,
+        scale_y: raster.scale_y(),
+    }
+}
+
+pub fn map_rows(text: &str, width: f64, bars: &mut [MapBar]) -> usize {
+    let raster = loom_code_editor::Raster::new(text, width);
+    if bars.len() < raster.line_count { return 0; }
+    let mut count = 0;
+    raster.for_each_row(|rect, role| {
+        bars[count] = MapBar { frame: rect.into(), role: role as u8 };
+        count += 1;
+    });
+    count
+}
+
+impl MapLayout {
+    pub fn new(lines: usize, width: f64, height: f64) -> Self {
+        let layout = loom_code_editor::MinimapLayout::new(lines, loom_code_editor::Size { width, height });
+        Self { lines, width, height, scale: layout.scale_y, content: layout.content_height }
+    }
+
+    fn layout(self) -> loom_code_editor::MinimapLayout {
+        let bounds = loom_code_editor::Size { width: self.width, height: self.height };
+        loom_code_editor::MinimapLayout::new(self.lines, bounds)
+    }
+
+    pub fn diagnostic(self, line: usize) -> Frame {
+        self.layout().diagnostic_rect(line).map(Frame::from).unwrap_or_default()
+    }
+
+    pub fn slider(self, height: f64, rect: Frame) -> Frame {
+        self.layout().slider_rect(height, loom_code_editor::Rect::new(rect.x, rect.y, rect.width, rect.height)).into()
+    }
+
+    pub fn offset(self, y: f64, height: f64, visible: f64) -> f64 {
+        self.layout().scroll_offset(y, height, visible)
+    }
+}
+
+#[cfg(not(feature = "language-server"))]
+#[path = "../../tools/src/editor_window/palette.rs"]
+pub mod palette;
+#[cfg(feature = "language-server")]
+pub use loom_tools::editor_window as palette;
+
+pub fn chrome(dark: bool) -> LoomBridgeAnswer {
+    use loom_compiler::{Record, Value, json};
+    bytes(|| {
+        let mut colors = Record::empty();
+        for (name, color) in palette::chrome_colors(dark) {
+            let mut value = Record::empty();
+            value.set("hex", Value::Int(color.hex as i64));
+            value.set("alpha", Value::Double(color.alpha));
+            colors.set(name, Value::Record(value));
+        }
+        let mut text = String::new();
+        json::write_value(&Value::Record(colors), &mut text);
+        Some(text.into_bytes())
+    })
+}
+
+pub fn format_hex(r: f64, g: f64, b: f64, alpha: f64) -> LoomBridgeAnswer {
+    bytes(|| Some(palette::format_hex(r, g, b, alpha).into_bytes()))
+}
+
+pub const INVALID_COLOR: palette::ColorValue = palette::ColorValue::with_alpha(0, -1.);
+
+#[cfg(not(feature = "language-server"))]
+#[allow(dead_code, unused_imports)]
+#[path = "../../tools/src/preview/swift.rs"]
+mod swift;
+#[cfg(not(feature = "language-server"))]
+use swift::double_description;
+#[cfg(not(feature = "language-server"))]
+#[allow(dead_code)]
+#[path = "../../tools/src/editor_window/literal_prefix.rs"]
+mod literals;
+#[cfg(feature = "language-server")]
+use loom_tools::editor_window as literals;
+
+pub fn literal(limit: u64, input: &[u8]) -> LoomBridgeAnswer {
+    bytes(|| literals::packet_literal(input, limit.try_into().ok()?))
+}

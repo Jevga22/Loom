@@ -98,34 +98,7 @@ impl Report {
     }
 }
 
-fn test_files(path: &Path, name: &Path) -> Result<Vec<PathBuf>, String> {
-    if !path.exists() {
-        return Err(format!("file not found: {}", path.display()));
-    }
-    let is_test = |p: &Path| p.to_string_lossy().ends_with(".test.loom");
-    if path.is_file() {
-        let test = if is_test(path) {
-            path.to_owned()
-        } else {
-            path.with_extension("test.loom")
-        };
-        return if test.exists() {
-            Ok(vec![test])
-        } else {
-            Err(format!("missing test file: {}", test.display()))
-        };
-    }
-    let mut tests = match crate::check::input_files(path) {
-        Ok(files) => files,
-        Err(e) if e.starts_with("no Loom sources") => vec![],
-        Err(e) => return Err(e),
-    };
-    tests.retain(|p| is_test(p));
-    if tests.is_empty() {
-        return Err(format!("no .test.loom files in {}", name.display()));
-    }
-    Ok(tests)
-}
+use crate::check::discovery::test_files;
 
 #[derive(Clone, Default)]
 struct Site {

@@ -126,30 +126,6 @@ public enum LoomPortableCheck {
         (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) == nil ? folder : folder.resolvedFile
     }
 
-    public static func walk(_ folder: URL, matching: (URL) -> Bool) -> [URL] {
-        let skipped = ["submodules", "third-party", "node_modules"]
-        var urls: [URL] = []
-        #if os(Windows)
-        var folders = [folder]
-        while let next = folders.popLast() {
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: next.path)) ?? [] where !name.hasPrefix(".") {
-                let url = next.appendingPathComponent(name, isDirectory: false)
-                let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isHiddenKey])
-                if values?.isHidden == true { continue }
-                if matching(url) { urls.append(url) }
-                if values?.isDirectory == true, !skipped.contains(name), (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) == nil { folders.append(url) }
-            }
-        }
-        #else
-        let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [], options: [.skipsHiddenFiles, .skipsPackageDescendants])
-        while let url = walker?.nextObject() as? URL {
-            if skipped.contains(url.lastPathComponent) { walker?.skipDescendants() }
-            if matching(url) { urls.append(url) }
-        }
-        #endif
-        return urls.sorted { $0.path < $1.path }
-    }
-
     public static func resolveScreen(_ value: String, root: URL?, currentDirectory: URL) throws -> URL {
         let path = URL(fileURLWithPath: value, relativeTo: currentDirectory).standardizedFile
         if FileManager.default.fileExists(atPath: path.path) { return path }
@@ -158,25 +134,10 @@ public enum LoomPortableCheck {
     }
 
     public static func checkFiles(_ path: URL?, root: URL?, currentDirectory: URL) throws -> [URL] {
-        func withSidecars(_ screen: URL) -> [URL] {
-            let stem = screen.deletingPathExtension()
-            let companions = ["test.loom", "mock.loom", "mock.json"].map(stem.appendingPathExtension)
-            return [screen] + companions.filter { FileManager.default.fileExists(atPath: $0.path) }
-        }
-        var directory: ObjCBool = false
-        if let path, FileManager.default.fileExists(atPath: path.path, isDirectory: &directory), !directory.boolValue {
-            return path.pathExtension == "loom" && !path.deletingPathExtension().lastPathComponent.hasSuffix(".test") &&
-                !path.deletingPathExtension().lastPathComponent.hasSuffix(".mock") ? withSidecars(path) : [path]
-        }
-        if path == nil, let root {
-            let screens = repositoryScreens(root: root)
-            guard !screens.isEmpty else { throw LoomToolError("no Loom screens in \(root.path)") }
-            return screens.values.flatMap(withSidecars).sorted { $0.path < $1.path }
-        }
-        let folder = path ?? currentDirectory
-        let files = walk(followingLink(folder)) { $0.pathExtension == "loom" || $0.lastPathComponent.hasSuffix(".mock.json") }
-        guard !files.isEmpty else { throw LoomToolError("no Loom sources in \(folder.path)") }
-        return files
+        var request = ["directory": followingLink(path ?? currentDirectory).path]
+        if path == nil { request["repository"] = root?.path }
+        let data = try LoomToolRequest.run("checkFiles", request)
+        return try JSONDecoder().decode([String].self, from: data).map { URL(fileURLWithPath: $0) }
     }
 
     public static func fixtureRegistry(for screen: URL, base: LoomLibraries) throws -> LoomLibraries {
@@ -230,21 +191,6 @@ public enum LoomPortableCheck {
         )
         document.symbols?.assignRootFile(file.lastPathComponent, directories: [folder.path, resolvedFolder.path])
         return document
-    }
-
-    static func screenGroups(_ files: [URL]) -> [ArraySlice<URL>] {
-        var groups: [ArraySlice<URL>] = []
-        var start = files.startIndex
-        for index in files.indices.dropFirst() where !isSidecar(files[index]) {
-            groups.append(files[start..<index])
-            start = index
-        }
-        if start < files.endIndex { groups.append(files[start...]) }
-        return groups
-    }
-
-    private static func isSidecar(_ file: URL) -> Bool {
-        [".test.loom", ".mock.loom", ".mock.json"].contains { file.lastPathComponent.hasSuffix($0) }
     }
 
     public static func check(

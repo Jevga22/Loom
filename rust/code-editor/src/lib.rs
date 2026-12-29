@@ -9,6 +9,7 @@ mod layout;
 mod minimap;
 mod popup;
 pub mod preview;
+pub mod sheet;
 mod scanner;
 mod draft;
 mod lines;
