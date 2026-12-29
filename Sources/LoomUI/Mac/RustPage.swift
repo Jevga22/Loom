@@ -170,8 +170,14 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
     private final class OpeningText {
         let key: TextKey, theme: Int
         var metrics: [CGFloat: (CGSize, Bool?)] = [:]
+        private(set) var boxes: [TextBox] = []
         var raster: (size: CGSize, scale: CGFloat, color: LoomColor, gravity: CALayerContentsGravity, image: LoomPixelImage)?
         init(_ key: TextKey, _ theme: Int) { self.key = key; self.theme = theme }
+        func keep(_ box: TextBox) {
+            guard box.images.isEmpty, !boxes.contains(where: { $0 === box }) else { return }
+            if boxes.count == 4 { boxes.removeFirst() }
+            boxes.append(box)
+        }
     }
     private static let textAnswers: NSCache<NSNumber, OpeningText> = {
         let cache = NSCache<NSNumber, OpeningText>()
@@ -532,7 +538,8 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
             let entry = page?.isLive != false || s.pushesContent || s.keepsShownText ? nil : page?.openingText(text.key(s, font: font, foreground: foreground))
             func paint(_ image: CGImage?, _ gravity: CALayerContentsGravity) -> Any { LoomMacPaintImage(image, scale, gravity, false, ImageLayer.fullCenter, true) }
             if textFlags & 16 == 0, let hit = entry?.raster, hit.size == size, hit.scale == scale, hit.color == color, hit.image.colorSpace == space, (!TextLayer.drawsIntoStores || pipeline.renderer.prefersSharedTextRasters), !LoomRasterSpace.isChromatic(color) { return paint(hit.image, hit.gravity) }
-            let box = text.box(s, font: font, foreground: foreground, maxWidth: size.width)
+            let box = entry.flatMap { text.reuse($0.boxes, maxWidth: size.width) } ?? text.box(s, font: font, foreground: foreground, maxWidth: size.width)
+            entry?.keep(box)
             guard TextRasterizer.tallBitmap(size: size, scale: scale, outset: box.outset) == nil else { return nil }
             let keepsText = s.keepsShownText, morphs = s.morphsText, slides = morphs && slides(), align = s.textAlign, curve = s.motionCurve
             func attached(_ paint: Any) -> Any {
@@ -1672,7 +1679,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
     func spokenRows(at point: CGPoint?) -> (rows: [SpokenRow], hit: Int)? {
         flushPendingSync()
         let sensitive = view.readsSensitive
-        guard isLive, let page, let data = try? loom_access_tree(page.id, sensitive, spokenSurface, Double(point?.x ?? .nan), Double(point?.y ?? .nan)).bytes() else { return nil }
+        guard isLive, let page, let data = try? loom_access_tree(page.id, sensitive, spokenSurface, Double(point?.x ?? .nan), Double(point?.y ?? .nan), tabFocus ?? .max).bytes() else { return nil }
         var reader = LoomRustReader(data), lent: [UInt64: Element] = [:], rows: [SpokenRow] = []
         guard let count = reader.count(), let hit = reader.count(), let revision = reader.integer(8) else { return nil }
         for _ in 0..<count {
@@ -2097,20 +2104,20 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
         return found
     }
     private(set) weak var tabTarget: Element?
-    private var tabIdentity: Value = .null
+    private(set) var tabFocus: UInt64?
     func trackFocus(_ target: Element?, identity: UInt64?) {
-        guard let target, let id = identity ?? lentIdentity(target) else { tabTarget = nil; return }
-        (tabTarget, tabIdentity) = (target, .int(Int(truncatingIfNeeded: id)))
+        guard let target, let id = identity ?? lentIdentity(target) else { (tabTarget, tabFocus) = (nil, nil); return }
+        (tabTarget, tabFocus) = (target, id)
     }
     func tabRing() -> (frame: CGRect, radius: CGFloat)? {
-        guard tabTarget != nil else { return nil }
+        guard let tabTarget, let identity = keyIdentity(tabTarget) else { return nil }
         let offset = liveSlide()
-        guard var r = observe([.string("tabRing"), tabIdentity, offset.scroll, .double(offset.distance)]), let index = r.count() else { return nil }
+        guard var r = observe([.string("tabRing"), identity, offset.scroll, .double(offset.distance)]), let index = r.count() else { return nil }
         guard index != UInt32.max else { view.focus(nil); return nil }
         guard let frame = r.rect(), let radius = r.double() else { return nil }
         return (frame, CGFloat(radius))
     }
-    func keyIdentity(_ e: Element) -> Value? { e === tabTarget ? tabIdentity : mountKey(e).map { .int(Int(truncatingIfNeeded: $0)) } }
+    func keyIdentity(_ e: Element) -> Value? { (e === tabTarget ? tabFocus : mountKey(e)).map { .int(Int(truncatingIfNeeded: $0)) } }
     func focusKey(_ name: String, repeats: Bool) {
         guard let id = view.focusHandle, let session = view.runtime.pageSession, session.handle === page,
               session.accept([.string("focusKey"), id, .string(name), .bool(repeats)]) != nil else { return }

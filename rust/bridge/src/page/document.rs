@@ -16,6 +16,90 @@ fn take<'a>(input: &mut &'a [i32]) -> Option<&'a [i32]> {
 }
 
 #[repr(C)]
+pub(crate) struct Arguments {
+    take: usize,
+    pad: usize,
+}
+
+pub(crate) fn arguments(parameters: usize, supplied: usize) -> Arguments {
+    Arguments { take: supplied.min(parameters), pad: parameters.saturating_sub(supplied) }
+}
+
+pub(crate) fn asynchronous(exclusive: bool, actions: u32) -> bool {
+    exclusive || actions & ((1 << 14) | (1 << 15) | (1 << 16)) != 0
+}
+
+#[inline]
+pub(crate) fn run(children: &[i32]) -> u16 {
+    let Some(&first) = children.first() else { return 0; };
+    if children.len() > 1 && first.checked_add(1) != Some(children[1]) {
+        return 0;
+    }
+    let Ok(length) = u16::try_from(children.len()) else { return 0; };
+    if first.checked_add(i32::from(length) - 1).is_none() {
+        return 0;
+    }
+    let (runs, tail) = children.as_chunks::<8>();
+    let mut next = first;
+    for run in runs {
+        let mut different = 0;
+        for (offset, &item) in run.iter().enumerate() {
+            different |= item ^ next.wrapping_add(offset as i32);
+        }
+        if different != 0 {
+            return 0;
+        }
+        next = next.wrapping_add(8);
+    }
+    for (i, &item) in tail.iter().enumerate() {
+        if item != next.wrapping_add(i as i32) {
+            return 0;
+        }
+    }
+    length
+}
+
+#[test]
+fn action_markers_include_exclusive_and_continuation_operations() {
+    assert!(asynchronous(true, 0));
+    assert!(!asynchronous(false, 0));
+    for op in 0..=16 {
+        assert_eq!(asynchronous(false, 1 << op), op >= 14);
+    }
+}
+
+#[test]
+fn host_arguments_follow_the_declared_parameter_count() {
+    for count in 0..=16 {
+        for supplied in 0..=18 {
+            let plan = arguments(count, supplied);
+            assert_eq!(plan.take + plan.pad, count);
+            assert_eq!(plan.pad > 0, supplied < count);
+            assert_eq!(plan.take, supplied.min(count));
+        }
+    }
+}
+
+#[test]
+fn child_ranges_must_fit_and_be_consecutive() {
+    assert_eq!(run(&[]), 0);
+    assert_eq!(run(&[7, 8, 9]), 3);
+    assert_eq!(run(&[7, 9, 8]), 0);
+    for n in 1..34 {
+        let mut items = (-10..-10 + n).collect::<Vec<_>>();
+        assert_eq!(run(&items), n as u16);
+        for at in 0..n as usize {
+            items[at] += 1;
+            assert_eq!(run(&items), u16::from(n == 1));
+            items[at] -= 1;
+        }
+    }
+    assert_eq!(run(&[i32::MAX - 1, i32::MAX]), 2);
+    assert_eq!(run(&[i32::MAX, i32::MIN]), 0);
+    assert_eq!(run(&(0..65536).collect::<Vec<_>>()), 0);
+}
+
+#[repr(C)]
 pub(crate) struct Uses {
     instructions: u32,
     actions: u32,
@@ -101,6 +185,40 @@ pub(crate) fn secrets(mut input: &[i32], flags: &mut [u8]) -> bool {
         }
     }
     true
+}
+
+pub(crate) fn property_count() -> usize {
+    PropKey::ALL.iter().map(|&p| p as usize + 1).max().unwrap_or_default()
+}
+
+pub(crate) fn matching(properties: &[u16], keys: &[u16], out: &mut [i32]) -> Option<usize> {
+    let mut written = 0;
+    let mut index = 0;
+    let mut found = false;
+    for &code in properties {
+        if code == u16::MAX {
+            if found {
+                *out.get_mut(written)? = index;
+                written += 1;
+            }
+            index = index.checked_add(1)?;
+            found = false;
+        } else {
+            found |= keys.contains(&code);
+        }
+    }
+    Some(written)
+}
+
+#[test]
+fn matching_nodes_preserve_indices_and_skip_repeated_properties() {
+    let fields = [u16::MAX, 1, 1, 2, u16::MAX, u16::MAX, 293, u16::MAX];
+    let mut out = [0; 2];
+    assert_eq!(matching(&fields, &[], &mut out), Some(0));
+    assert_eq!(matching(&fields, &[1, 2, 293], &mut out), Some(2));
+    assert_eq!(out, [1, 3]);
+    assert_eq!(matching(&fields, &[2, 293], &mut out[..1]), None);
+    assert!(property_count() > 293);
 }
 
 pub(crate) fn branches(input: &[i32], result: &mut [u8]) -> bool {

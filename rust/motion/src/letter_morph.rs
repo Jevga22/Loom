@@ -428,6 +428,11 @@ mod tests {
             let steps = morph(&old[..1], &[letter(20., 0, width, style)], &[Some(0)], Change::default()).tracks.len();
             assert_eq!(steps, if is_ghost { 2 } else { 1 });
         }
+        let shift = Change { shift: [0., 3.], ..Change::default() };
+        let ghost = &morph(&old[..1], &[letter(20., 0, 9., 0)], &[Some(0)], shift).tracks[0];
+        assert_eq!(ghost.shown, Shown::Old(0));
+        assert_eq!([4. + ghost.from.x, 5. + ghost.from.y], [4., 8.]);
+        assert_eq!([4. + ghost.to.x, 5. + ghost.to.y], [24., 5.]);
         let recolored = Change { recolors: true, ..Change::default() };
         assert_eq!(morph(&old[..1], &old[..1], &[Some(0)], recolored).tracks.len(), 2);
     }

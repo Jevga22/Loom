@@ -210,6 +210,14 @@ pub(crate) fn tracks(
     };
     let curve = change.is_curved.then(|| Curve::new(kind, change.duration, change.delay));
     let motion = Change { shift: change.shift, curve, recolors: change.recolors };
+    let (shown, kept) = if change.mode == 0 {
+        if !kept.is_empty() && kept.len() != change.old_letters.checked_mul(4)? {
+            return None;
+        }
+        (kept, &[][..])
+    } else {
+        (&[][..], kept)
+    };
     let parts: Vec<_> = kept.chunks_exact(2).map(|from| Part { bytes: 0..0, from: [from[0], from[1]] }).collect();
     let morph = if change.mode == 2 {
         Morph::lines(change.old_letters, change.new_letters, &parts, motion)
@@ -227,7 +235,13 @@ pub(crate) fn tracks(
         let places: HashMap<_, _> = b.iter().enumerate().rev().map(|(index, letter)| (letter.unit, index)).collect();
         let hits: Vec<_> = a.iter().map(|letter| places.get(&found.get(letter.unit)?).copied()).collect();
         let [a, b] = [a, b].map(|side| side.iter().map(LoomTextMorphLetter::letter).collect::<Vec<_>>());
-        Morph::letters(&a, &b, &hits, (change.mode == 1).then_some(&parts), motion, |_| Pose::REST)?
+        Morph::letters(&a, &b, &hits, (change.mode == 1).then_some(&parts), motion, |i| {
+            if shown.is_empty() {
+                return Pose::REST;
+            }
+            let at = 4 * i;
+            Pose { x: shown[at], y: shown[at + 1], scale: shown[at + 2], opacity: shown[at + 3] }
+        })?
     };
     let places = output.get_mut(..morph.tracks().len())?;
     for (at, (place, track)) in places.iter_mut().zip(morph.tracks()).enumerate() {
@@ -317,6 +331,20 @@ mod tests {
             [(0, false, 0, true), (2, true, 0, false), (2, true, 1, false), (3, false, 0, true), (3, false, 1, true)]
         );
         assert_eq!([output[2].from.x, output[2].from.y], [5., 20.]);
+    }
+
+    #[test]
+    fn interrupted_letters_use_the_previous_pose() {
+        let units: Vec<u16> = "aa".encode_utf16().collect();
+        let all = [letters("a"), letters("a")].concat();
+        let mut output = [TRACK; 3];
+        let update = change(0, [1, 1, 1, 1]);
+        let pose = [2., -3., 0.8, 0.4];
+        assert!(tracks(&units, &all, &pose[..2], update, &mut output).is_none());
+        let timing = tracks(&units, &all, &pose, update, &mut output).unwrap();
+        assert_eq!(timing.count, 1);
+        let from = output[0].from;
+        assert_eq!([from.x, from.y, from.scale, from.opacity], [2. + update.shift[0], -3. + update.shift[1], 0.8, 0.4]);
     }
 
     #[test]

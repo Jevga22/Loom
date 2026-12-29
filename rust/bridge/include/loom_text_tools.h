@@ -165,6 +165,8 @@ typedef struct { intptr_t location; bool found; } LoomLabelHit;
 typedef struct { double y; intptr_t location, length; } LoomLabelRow;
 intptr_t loom_label_place(const LoomShapedCluster *_Nonnull clusters, size_t count, bool rtl, const intptr_t *_Nonnull levels,
                           size_t directions, const size_t *_Nonnull order, double start, LoomPlacedGlyph *_Nonnull placed);
+bool loom_glyph_plain(uint16_t unit);
+bool loom_glyph_reuse(const char *_Nonnull text, size_t length, const intptr_t *_Nonnull borders, size_t count);
 LoomLabelCaret loom_label_caret(const LoomPlacedGlyph *_Nonnull placed, size_t count, size_t logical,
                                 intptr_t location, intptr_t length, intptr_t index);
 intptr_t loom_label_character(const LoomPlacedGlyph *_Nonnull placed, size_t count, double x, intptr_t fallback);

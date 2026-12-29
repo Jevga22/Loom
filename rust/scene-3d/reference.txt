@@ -82,9 +82,16 @@ func bench(_ moving: Int) {
     print(sum)
 }
 func dumpWords(_ w:[UInt32]) { print(w.map(String.init).joined(separator: " ")) }
-func submesh(_ input: ModelPreviewPayload.Mesh) throws -> ModelSubmesh3D {
+func submesh(_ input: ModelPreviewPayload.Mesh) throws -> (lo: F3, hi: F3, vertices: [ModelVertex3D]) {
+    #if SWIFT_MODELS
+    if CommandLine.arguments.count == 1 || CommandLine.arguments.last == "swift" {
+        let mesh = SwiftModels.ModelSubmesh3D(input)
+        return (mesh.lo, mesh.hi, mesh.vertices)
+    }
+    #endif
     let builder = try LoomBridgeObject(loom_mesh_begin([], 0))
-    return try builder.use { try ModelSubmesh3D(input, builder: $0, tracks: []) }
+    let mesh = try builder.use { try ModelSubmesh3D(input, builder: $0, tracks: []) }
+    return (mesh.lo, mesh.hi, mesh.vertices)
 }
 func model(_ count:Int, bench:Bool) throws {
     var positions:[Float] = []

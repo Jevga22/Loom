@@ -17,9 +17,6 @@ public struct MetalGlassVibrant {
     public var floors = false
     public var stretch: CGSize?
 
-    public static let glowShadowExtent = 1.8972
-    public static let glowShadowExtentBias = 0.635
-    public static let glowDitherScale = 2.0 / 255
     public static let cloneClipInset = (1 - 0.5.squareRoot()) * 1.52866
 
     public init(matrix: [Double], clamp: Double = 1, opacity: Double = 1, shape: (CGRect, Double)? = nil, mask: CGRect? = nil,

@@ -268,6 +268,10 @@ pub(crate) fn kind_flags(id: u8) -> u16 {
         | u16::from(rounds) << 6
         | u16::from(matches!(kind, Toggle | StepSlider)) << 7
         | u16::from(matches!(kind, TimePicker | CodeField | KeyEntry)) << 8
+        | u16::from(kind.row() || kind == HScroll) << 9
+        | u16::from(kind == Fits) << 10
+        | u16::from(kind == Slider) << 11
+        | u16::from(kind == StepSlider) << 12
 }
 
 fn text_alignment(text: &str) -> u8 {
@@ -497,4 +501,90 @@ fn property_rules_distinguish_missing_zero_and_unbounded_values() {
     assert_eq!(read_height(line_height(19.5, true, true), true), 19.5);
     assert!(read_height(line_height(1.2, false, true), true).is_nan());
     assert_eq!(read_height(line_height(1.2, false, true), false), 1.2);
+}
+
+pub(crate) fn row_estimate(estimate: f64) -> f64 {
+    if estimate > 0.0 { estimate } else { loom_runtime::layout::rows::DEFAULT_ROW }
+}
+
+pub(crate) fn row_height(height: f64, estimate: f64, header: f64, grid: bool) -> f64 {
+    let fallback = if grid && header > 0.0 { header } else { row_estimate(estimate) };
+    loom_runtime::layout::rows::known(height, fallback)
+}
+
+pub(crate) fn scrolls(kind: u8, pager: bool, disabled: bool, width: f64, height: f64, content_width: f64, content_height: f64) -> bool {
+    match Kind::from_code(kind) {
+        Some(Kind::Scroll) => content_height > height,
+        Some(Kind::HScroll) => !(pager && disabled) && content_width > width,
+        _ => false,
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Invalidation {
+    pub ancestors: bool,
+    pub descendants: bool,
+    pub root: bool,
+}
+
+pub(crate) fn invalidate(subtree: bool, root: bool) -> Invalidation {
+    Invalidation { ancestors: !subtree, descendants: subtree, root: root && subtree }
+}
+
+pub(crate) fn place_child(kind: u8, hidden: bool) -> u8 {
+    if hidden {
+        0
+    } else if Kind::from_code(kind).is_some_and(Kind::transparent) {
+        1
+    } else {
+        2
+    }
+}
+
+#[test]
+fn host_layout_distinguishes_hidden_rows_and_measured_zero() {
+    assert_eq!(place_child(Kind::Text as u8, true), 0);
+    assert_eq!(place_child(Kind::Group as u8, true), 0);
+    assert_eq!(place_child(Kind::Group as u8, false), 1);
+    assert_eq!(place_child(Kind::Text as u8, false), 2);
+    assert_eq!(row_height(-0.0, 80.0, 33.0, true).to_bits(), (-0.0f64).to_bits());
+    assert_eq!(row_height(0.0, 80.0, 33.0, true), 33.0);
+    assert_eq!(row_height(0.0, 80.0, 33.0, false), 80.0);
+    assert_eq!(row_height(0.0, 0.0, 0.0, false), 44.0);
+    assert!(scrolls(Kind::Scroll as u8, false, true, 10., 10., 1., 20.));
+    assert!(!scrolls(Kind::HScroll as u8, true, true, 10., 10., 20., 20.));
+    assert!(scrolls(Kind::HScroll as u8, true, false, 10., 10., 20., 20.));
+    assert!(invalidate(true, true).root);
+    assert!(!invalidate(true, false).root);
+    assert!(invalidate(false, false).ancestors);
+}
+
+#[test]
+fn pager_clamps_the_selected_index_before_reading_the_child() {
+    use loom_runtime::layout::tree::Tree;
+    for (value, index) in [(f64::NAN, 0), (f64::NEG_INFINITY, 0), (-2.1, 0), (1.9, 1), (f64::INFINITY, 3)] {
+        assert_eq!(Tree::page_index(value, 4), index);
+        assert_eq!(Tree::page_index(value, 0), 0);
+    }
+}
+
+pub(crate) fn order_rows(indices: &[i64], order: &mut [usize]) -> bool {
+    if indices.len() != order.len() || indices.is_sorted() {
+        return false;
+    }
+    for (i, slot) in order.iter_mut().enumerate() {
+        *slot = i;
+    }
+    order.sort_unstable_by_key(|&i| (indices[i], i));
+    true
+}
+
+#[test]
+fn realized_rows_keep_equal_indices_and_skip_an_ordered_projection() {
+    let mut order = [0; 5];
+    assert!(order_rows(&[3, 1, 1, 4, -1], &mut order));
+    assert_eq!(order, [4, 1, 2, 0, 3]);
+    assert!(!order_rows(&[-1, 1, 1, 3, 4], &mut order));
+    assert_eq!(order, [4, 1, 2, 0, 3]);
 }

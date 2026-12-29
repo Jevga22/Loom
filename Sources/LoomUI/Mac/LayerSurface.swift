@@ -54,7 +54,7 @@ extension LoomSurfaceValues {
     }
 }
 
-extension LoomLayerOrder {
+enum LoomLayerOrder {
     static func reaches(_ l: CALayer, _ top: CALayer) -> Bool { l === top || l.isDescendant(of: top) }
 
     static func topLayers(_ e: Element) -> [CALayer] {

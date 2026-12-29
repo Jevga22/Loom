@@ -11,13 +11,34 @@ pub struct Vocabulary<'a> {
     pub capabilities: Vec<&'a str>,
 }
 
-fn component_section(out: &mut String, title: &str, source: &str, word: fn(char) -> bool) {
+pub fn component_section(
+    out: &mut String,
+    title: &str,
+    source: &str,
+    fallback_word: Option<fn(char) -> bool>,
+) {
     if source.is_empty() {
         return;
     }
     out.push_str(&format!("## {title} components\n\n"));
-    for (name, parameters) in crate::language::component_headers(source, word) {
+    let mut signature = |name: &str, parameters: Vec<&str>| {
         out.push_str(&format!("- `{name}({})`\n", parameters.join(", ")));
+    };
+    if let Ok(file) = crate::parse(source) {
+        let mut components: Vec<_> = file.components.values().collect();
+        components.sort_by_key(|c| c.loc.offset);
+        for component in components {
+            let parameters = component
+                .params
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect();
+            signature(&component.name, parameters);
+        }
+    } else if let Some(word) = fallback_word {
+        for (name, parameters) in crate::language::component_headers(source, word) {
+            signature(name, parameters);
+        }
     }
     out.push_str("\n```\n");
     out.push_str(source.trim());
@@ -45,8 +66,8 @@ pub fn render(vocabulary: Vocabulary<'_>, prelude: &str, components: &str, word:
     out.push_str(&format!("## Functions\n\n{} (aliases: len, string, tr, sorted, reversed, where)\n\nWith a lambda (`x => e`, `(x, i) => e`): {}\n\n", functions.join(", "), lambdas.join(", ")));
     keywords.sort_unstable();
     out.push_str(&format!("## Keywords\n\n{}\n\n", keywords.join(", ")));
-    component_section(&mut out, "Prelude", prelude, word);
-    component_section(&mut out, "User", components, word);
+    component_section(&mut out, "Prelude", prelude, Some(word));
+    component_section(&mut out, "User", components, Some(word));
     for (title, mut items) in [
         ("Theme colour tokens", colors),
         ("Font styles", fonts),

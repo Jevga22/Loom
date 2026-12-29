@@ -69,11 +69,6 @@ struct Writer {
         u8(tag)
     }
 
-    mutating func action(_ tag: UInt8) {
-        uses.actions |= 1 << tag
-        u8(tag)
-    }
-
     mutating func u8(_ v: UInt8) { bytes.append(v) }
 
     mutating func propKey(_ key: PropKey) -> UInt8 {
@@ -94,6 +89,7 @@ struct Writer {
 
     mutating func intern(_ s: String) -> Int {
         if s.utf8.count == s.utf16.count {
+            if let last = stringList.last, last.utf8.count == s.utf8.count && last == s { return stringList.count - 1 }
             return Self.store(s, index: &asciiStrings[s, default: -1], in: &stringList)
         }
         return Self.store(s, index: &unicodeStrings[UnicodeKey(text: s), default: -1], in: &stringList)
@@ -405,6 +401,7 @@ extension Document {
         var body = Writer()
         let version = requested
         body.shaped = version >= 6
+        body.bytes.reserveCapacity(actions.count * 16 + nodes.count * 8)
         body.string(title)
         body.uint(state.count)
         for s in state { body.string(s.name); body.value(s.initial) }
@@ -418,7 +415,7 @@ extension Document {
             for i in e.code { Self.encode(i, &body) }
         }
         body.uint(actions.count)
-        for a in actions { Self.encode(a.ops, &body) }
+        for a in actions { body.uses.actions |= a.wireTags; Self.encode(a.ops, &body) }
         body.uint(nodes.count)
         for n in nodes {
             body.u8(n.kind.rawValue)
@@ -516,25 +513,26 @@ extension Document {
     static func encode(_ ops: [ActionOp], _ w: inout Writer) {
         w.uint(ops.count)
         for op in ops {
+            w.u8(op.wireTag)
             switch op {
-            case let .set(s, e): w.u8(0); w.uint(Int(s)); w.uint(Int(e))
-            case let .append(s, e): w.u8(1); w.uint(Int(s)); w.uint(Int(e))
-            case let .remove(s, e): w.u8(2); w.uint(Int(s)); w.uint(Int(e))
-            case let .toggle(s): w.u8(3); w.uint(Int(s))
+            case let .set(s, e): w.uint(Int(s)); w.uint(Int(e))
+            case let .append(s, e): w.uint(Int(s)); w.uint(Int(e))
+            case let .remove(s, e): w.uint(Int(s)); w.uint(Int(e))
+            case let .toggle(s): w.uint(Int(s))
             case let .emit(name, args):
-                w.u8(4); w.string(name); w.uint(args.count)
+                w.string(name); w.uint(args.count)
                 for a in args { w.uint(Int(a)) }
-            case let .setField(s, i, f, e): w.u8(5); w.uint(Int(s)); w.uint(Int(i)); w.string(f); w.uint(Int(e))
-            case let .animate(d, inner): w.u8(6); w.uint(Int(d)); encode(inner, &w)
-            case let .ifElse(c, t, o): w.u8(7); w.uint(Int(c)); encode(t, &w); encode(o, &w)
+            case let .setField(s, i, f, e): w.uint(Int(s)); w.uint(Int(i)); w.string(f); w.uint(Int(e))
+            case let .animate(d, inner): w.uint(Int(d)); encode(inner, &w)
+            case let .ifElse(c, t, o): w.uint(Int(c)); encode(t, &w); encode(o, &w)
             case let .host(f, args):
-                w.u8(8); w.uint(Int(f)); w.uint(args.count)
+                w.uint(Int(f)); w.uint(args.count)
                 for a in args { w.uint(Int(a)) }
-            case let .bind(e): w.u8(9); w.uint(Int(e))
-            case let .setLocal(i, e): w.u8(10); w.uint(Int(i)); w.uint(Int(e))
-            case let .setIndex(s, i, e): w.u8(11); w.uint(Int(s)); w.uint(Int(i)); w.uint(Int(e))
+            case let .bind(e): w.uint(Int(e))
+            case let .setLocal(i, e): w.uint(Int(i)); w.uint(Int(e))
+            case let .setIndex(s, i, e): w.uint(Int(s)); w.uint(Int(i)); w.uint(Int(e))
             case let .timer(kind, key, delay, target, inner):
-                w.action(12); w.u8(kind.rawValue); w.uint(Int(delay))
+                w.u8(kind.rawValue); w.uint(Int(delay))
                 if let key { w.uint(Int(key) + 1) } else { w.uint(0) }
                 switch target {
                 case .discard: w.u8(0)
@@ -544,22 +542,16 @@ extension Document {
                 }
                 encode(inner, &w)
             case let .cancelTimer(expr):
-                w.action(13); w.uint(Int(expr))
+                w.uint(Int(expr))
             case let .awaitHost(f, args, timeout, resultLocal, resume, catchLocal, onError):
-                w.u8(14)
                 w.uint(Int(f))
                 w.uint(args.count)
                 for a in args { w.uint(Int(a)) }
-                w.uint(timeout < 0 ? 0 : Int(timeout) + 1)
-                w.uint(resultLocal < 0 ? 0 : Int(resultLocal) + 1)
-                w.uint(resume < 0 ? 0 : Int(resume) + 1)
-                w.uint(catchLocal < 0 ? 0 : Int(catchLocal) + 1)
-                w.uint(onError < 0 ? 0 : Int(onError) + 1)
+                for index in [timeout, resultLocal, resume, catchLocal, onError] { w.uint(index < 0 ? 0 : Int(index) + 1) }
             case let .jump(target):
-                w.u8(15)
                 w.uint(Int(target))
             case let .awaitGroup(race, branches, timeout, resultLocal, resume, catchLocal, onError):
-                w.action(16); w.u8(race ? 1 : 0); w.uint(branches.count)
+                w.u8(race ? 1 : 0); w.uint(branches.count)
                 for branch in branches {
                     w.uint(Int(branch.function)); w.uint(branch.args.count)
                     for arg in branch.args { w.uint(Int(arg)) }
@@ -657,9 +649,9 @@ extension Document {
         var actions: [Action] = []
         actions.reserveCapacity(min(actionCount, r.bytes.count - r.pos))
         for _ in 0..<actionCount {
-            var sawV7 = false
-            let ops = try Self.decodeOps(&r, stateCount: stateCount, exprCount: exprCount, functionCount: functions.count, actionCount: actionCount, version: version, depth: 0, sawV7: &sawV7)
-            actions.append(Action(ops: ops, exclusive: false, usesV7: sawV7))
+            var tags: UInt32 = 0
+            let ops = try Self.decodeOps(&r, stateCount: stateCount, exprCount: exprCount, functionCount: functions.count, actionCount: actionCount, depth: 0, tags: &tags)
+            actions.append(Action(ops: ops, tags: tags))
         }
 
         let nodeCount = try r.uint(max: limits.maxNodes)
@@ -727,9 +719,7 @@ extension Document {
             for _ in 0..<sourceCount {
                 let slot = try r.index32(below: stateCount)
                 let function = try r.index32(below: functions.count)
-                let n = try r.uint(max: 16)
-                var args: [Int32] = []
-                for _ in 0..<n { args.append(try r.index32(below: exprCount)) }
+                let args = try Self.arguments(&r, 16, exprCount)
                 sources.append(Source(slot: slot, function: function, args: args))
             }
             guard case let .record(m) = try r.value() else { throw r.fail("bad meta") }
@@ -753,7 +743,7 @@ extension Document {
             let exclusiveCount = try r.uint(max: actionCount)
             for _ in 0..<exclusiveCount {
                 let idx = Int(try r.index32(below: actionCount))
-                actions[idx] = Action(ops: actions[idx].ops, exclusive: true, usesV7: true)
+                actions[idx].exclusive = true
             }
         }
         guard nodeCount > 0 else { throw r.fail("no nodes") }
@@ -836,45 +826,54 @@ extension Document {
         return Int32(target)
     }
 
+    private static func arguments(_ r: inout Reader, _ limit: Int, _ expressions: Int) throws -> [Int32] {
+        let count = try r.uint(max: limit)
+        var args: [Int32] = []
+        args.reserveCapacity(count)
+        for _ in 0..<count { args.append(try r.index32(below: expressions)) }
+        return args
+    }
+
     private static func continuation(_ r: inout Reader, _ expressions: Int, _ actions: Int) throws -> (Int32, Int32, Int32, Int32, Int32) {
         func index(_ limit: Int) throws -> Int32 { Int32(try r.uint(max: limit) - 1) }
         let locals = LoomRuntimeLimits.actionLocals
         return try (index(expressions), index(locals), index(actions), index(locals), index(actions))
     }
 
-    static func decodeOps(_ r: inout Reader, stateCount: Int, exprCount: Int, functionCount: Int, actionCount: Int, version: UInt16, depth: Int, sawV7: inout Bool) throws -> [ActionOp] {
+    static func decodeOps(_ r: inout Reader, stateCount: Int, exprCount: Int, functionCount: Int, actionCount: Int, depth: Int, tags: inout UInt32) throws -> [ActionOp] {
+        func block(_ r: inout Reader) throws -> [ActionOp] {
+            try decodeOps(&r, stateCount: stateCount, exprCount: exprCount, functionCount: functionCount, actionCount: actionCount, depth: depth + 1, tags: &tags)
+        }
         guard depth < 16 else { throw r.fail("actions too deep") }
         let n = try r.uint(max: 1024)
         try r.chargeInstructions(n)
         var ops: [ActionOp] = []
         ops.reserveCapacity(min(n, r.bytes.count - r.pos))
         for _ in 0..<n {
-            switch try r.u8() {
+            let tag = try r.u8()
+            tags |= 1 << tag
+            switch tag {
             case 0: ops.append(.set(slot: try r.index32(below: stateCount), expr: try r.index32(below: exprCount)))
             case 1: ops.append(.append(slot: try r.index32(below: stateCount), expr: try r.index32(below: exprCount)))
             case 2: ops.append(.remove(slot: try r.index32(below: stateCount), index: try r.index32(below: exprCount)))
             case 3: ops.append(.toggle(slot: try r.index32(below: stateCount)))
             case 4:
                 let name = try r.string()
-                let c = try r.uint(max: 64)
-                var args: [Int32] = []
-                for _ in 0..<c { args.append(try r.index32(below: exprCount)) }
+                let args = try arguments(&r, 64, exprCount)
                 ops.append(.emit(name: name, args: args))
             case 5:
                 ops.append(.setField(slot: try r.index32(below: stateCount), index: try r.index32(below: exprCount), field: try r.string(), expr: try r.index32(below: exprCount)))
             case 6:
                 let d = Int32(try r.uint(max: 60_000))
-                ops.append(.animate(duration: d, ops: try decodeOps(&r, stateCount: stateCount, exprCount: exprCount, functionCount: functionCount, actionCount: actionCount, version: version, depth: depth + 1, sawV7: &sawV7)))
+                ops.append(.animate(duration: d, ops: try block(&r)))
             case 7:
                 let c = try r.index32(below: exprCount)
-                let t = try decodeOps(&r, stateCount: stateCount, exprCount: exprCount, functionCount: functionCount, actionCount: actionCount, version: version, depth: depth + 1, sawV7: &sawV7)
-                let o = try decodeOps(&r, stateCount: stateCount, exprCount: exprCount, functionCount: functionCount, actionCount: actionCount, version: version, depth: depth + 1, sawV7: &sawV7)
+                let t = try block(&r)
+                let o = try block(&r)
                 ops.append(.ifElse(cond: c, then: t, otherwise: o))
             case 8:
                 let f = try r.index32(below: functionCount)
-                let n = try r.uint(max: 16)
-                var args: [Int32] = []
-                for _ in 0..<n { args.append(try r.index32(below: exprCount)) }
+                let args = try arguments(&r, 16, exprCount)
                 ops.append(.host(function: f, args: args))
             case 9: ops.append(.bind(expr: try r.index32(below: exprCount)))
             case 10: ops.append(.setLocal(index: Int32(try r.uint(max: 255)), expr: try r.index32(below: exprCount)))
@@ -892,33 +891,25 @@ extension Document {
                 case 3: target = .state(try r.index32(below: stateCount))
                 default: throw r.fail("bad timer target")
                 }
-                let inner = try decodeOps(&r, stateCount: stateCount, exprCount: exprCount, functionCount: functionCount, actionCount: actionCount, version: version, depth: depth + 1, sawV7: &sawV7)
+                let inner = try block(&r)
                 ops.append(.timer(kind: kind, key: key == 0 ? nil : Int32(key - 1), delay: delay, target: target, ops: inner))
             case 13 where loom_binary_action(r.version, 13):
                 ops.append(.cancelTimer(expr: try r.index32(below: exprCount)))
-            case 14 where loom_binary_action(version, 14):
-                sawV7 = true
+            case 14 where loom_binary_action(r.version, 14):
                 let f = try r.index32(below: functionCount)
-                let argc = try r.uint(max: 16)
-                var args: [Int32] = []
-                args.reserveCapacity(argc)
-                for _ in 0..<argc { args.append(try r.index32(below: exprCount)) }
+                let args = try arguments(&r, 16, exprCount)
                 let (timeout, resultLocal, resume, catchLocal, onError) = try continuation(&r, exprCount, actionCount)
                 ops.append(.awaitHost(function: f, args: args, timeout: timeout, resultLocal: resultLocal, resume: resume, catchLocal: catchLocal, onError: onError))
-            case 15 where loom_binary_action(version, 15):
-                sawV7 = true
+            case 15 where loom_binary_action(r.version, 15):
                 ops.append(.jump(action: try r.index32(below: actionCount)))
-            case 16 where loom_binary_action(version, 16):
+            case 16 where loom_binary_action(r.version, 16):
                 let mode = try r.u8()
                 let count = try r.uint(max: 8)
                 guard mode <= 1, count >= 2 else { throw r.fail("bad await group") }
-                sawV7 = true
                 var branches: [LoomAwaitBranch] = []
                 for _ in 0..<count {
                     let function = try r.index32(below: functionCount)
-                    let argc = try r.uint(max: 16)
-                    var args: [Int32] = []
-                    for _ in 0..<argc { args.append(try r.index32(below: exprCount)) }
+                    let args = try arguments(&r, 16, exprCount)
                     branches.append(LoomAwaitBranch(function: function, args: args))
                 }
                 let (timeout, result, resume, errorLocal, onError) = try continuation(&r, exprCount, actionCount)

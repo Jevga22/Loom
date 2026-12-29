@@ -1,7 +1,6 @@
 #![deny(unsafe_code)]
 
 mod ascii_3d;
-mod aseprite;
 mod asset_values;
 mod audio;
 mod border;
@@ -38,6 +37,7 @@ mod raster;
 mod regex;
 mod signatures;
 mod split;
+mod step_slider;
 mod shader;
 mod spelling;
 mod text_morph;

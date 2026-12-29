@@ -135,6 +135,10 @@ public final class LoomTextKitEditor: LoomTextEditor, LoomDocumentTextInput {
         .group(ink(basePaint(selectionRects())) + ink(caretPaint()))
     }
 
+    override func slideCaret(_ offset: CGFloat, _ curve: LoomCurve) {
+        insertionPoint.add(curve.animation(keyPath: "position.y", from: offset, to: 0, additive: true), forKey: "position.y")
+    }
+
     override func restartBlink() {
         caretVisible = true
         insertionPoint.removeAnimation(forKey: "blink")
