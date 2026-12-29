@@ -1,7 +1,6 @@
 #if !LOOM_ANDROID_DEMO
 import CLoomHost
 import Foundation
-import Loom2D
 import Loom3D
 import LoomCore
 import LoomUI
@@ -85,10 +84,8 @@ final class Scenes {
         shown = found.map { element in
             shown.first { $0.element === element } ?? Shown(element, driver())
         }
-        let drivesClock = screen.physicsSimulation?.drivesDocumentClock != true
         for (index, element) in found.enumerated() {
-            shown[index].driver.loadsModels = !screen.drawsRustPage
-            shown[index].driver.sync(element, primary: index == 0 && drivesClock)
+            shown[index].driver.sync(element, primary: index == 0)
         }
         panels?.hold(shown.first?.driver, of: found.first)
     }

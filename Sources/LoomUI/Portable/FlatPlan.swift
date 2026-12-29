@@ -76,20 +76,6 @@ package struct FlatDrawing<Theme: FlatTheme> {
 
     package init() {}
 
-    init(_ e: Element, theme: Theme, grid: LoomInterfaceScale, shaper: Theme.Shaper?, isLifted: (Element) -> Bool, skipRootBackground: Bool = false) {
-        visit(e, origin: CGPoint(x: -e.frame.minX, y: -e.frame.minY), theme: theme, grid: grid, shaper: shaper, isLifted: isLifted, root: true, skipBackground: skipRootBackground)
-    }
-
-    func overlay(_ index: Int, scale: CGFloat) -> (box: CGRect, ops: [Op])? {
-        let ops = overlays[index]
-        guard let first = ops.first else { return nil }
-        var u = first.rect
-        for op in ops.dropFirst() { u = u.union(op.rect) }
-        let aligned = LoomGPUIFlatScenePlan.alignedDrawBounds(minX: u.minX, minY: u.minY, maxX: u.maxX, maxY: u.maxY, scale: scale)
-        let box = CGRect(x: aligned.left, y: aligned.top, width: aligned.width, height: aligned.height)
-        return (box, ops.map { $0.offsetBy(dx: -box.minX, dy: -box.minY) })
-    }
-
     mutating func lift(_ r: CGRect) {
         levels.lift(r)
     }
@@ -102,31 +88,6 @@ package struct FlatDrawing<Theme: FlatTheme> {
         }
         while overlays.count < level { overlays.append([]) }
         overlays[level - 1].append(op)
-    }
-
-    private mutating func visit(_ e: Element, origin: CGPoint, theme: Theme, grid: LoomInterfaceScale, shaper: Theme.Shaper?, isLifted: (Element) -> Bool, root: Bool = false, skipBackground: Bool = false) {
-        let s = e.style
-        if s.hidden { return }
-        if isLifted(e) {
-            lift(e.frame.offsetBy(dx: origin.x, dy: origin.y))
-            return
-        }
-        if e.kind.isTransparent {
-            for c in e.children { visit(c, origin: origin, theme: theme, grid: grid, shaper: shaper, isLifted: isLifted) }
-            return
-        }
-        let frame = e.frame.offsetBy(dx: origin.x, dy: origin.y)
-        let r = e.kind == .image ? frame.inset(by: s.padding) : frame
-        let alpha = root ? 1 : s.opacity
-        if alpha < 1, e.children.isEmpty, e.kind == .svg || e.kind == .text || s.borderWidth > 0 {
-            var content = FlatDrawing()
-            content.paint(e, s, in: r, alpha: 1, roundsImage: r != frame, theme: theme, grid: grid, shaper: shaper, skipBackground: skipBackground)
-            if !content.ops.isEmpty { append(.translucent(r, alpha, content.ops)) }
-            return
-        }
-        paint(e, s, in: r, alpha: alpha, roundsImage: !root || r != frame, theme: theme, grid: grid, shaper: shaper, skipBackground: skipBackground)
-        let childOrigin = CGPoint(x: r.minX, y: r.minY)
-        for c in e.children { visit(c, origin: childOrigin, theme: theme, grid: grid, shaper: shaper, isLifted: isLifted) }
     }
 
     package mutating func paint(_ e: Element, _ s: ElementStyle, in r: CGRect, alpha: CGFloat, roundsImage: Bool, theme: Theme, grid: LoomInterfaceScale, shaper: Theme.Shaper?, skipBackground: Bool = false, surface: (color: LoomColor, radius: CGFloat)? = nil) {

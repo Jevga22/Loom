@@ -638,6 +638,7 @@ fn refuse(kind: Kind, name: &str, loc: Option<Location>) -> Result<()> {
 }
 
 mod prelude;
+pub(crate) use prelude::Bundle;
 pub use prelude::Prelude;
 
 pub type Resolver<'r> = &'r dyn Fn(&str, Option<&str>) -> std::result::Result<ModuleSource, String>;

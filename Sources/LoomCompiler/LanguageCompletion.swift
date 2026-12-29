@@ -13,10 +13,10 @@ struct CompletionTokenSnapshot {
         }
     }
 
-    var tokens: [Token] {
+    var tokens: [CompilerReply.EditorToken]? {
         var reply = symbolQuery("tokens", [.int(0)], in: document)
-        guard let text = reply.text(), let tokens = try? JSONDecoder().decode([EditorToken].self, from: Data(text.utf8)) else { return [] }
-        return (try? tokens.map { try $0.token(0, 1) }) ?? []
+        guard let text = reply.text() else { return nil }
+        return try? JSONDecoder().decode([CompilerReply.EditorToken].self, from: Data(text.utf8))
     }
 }
 
@@ -63,84 +63,17 @@ struct DocumentSymbols {
         case typeBody
     }
 
-    struct StateInfo {
-        let name: String, typeName: String?, sourceCall: String?
-        let range: NSRange
-    }
-
-    struct FunctionInfo {
-        let name: String, params: [LoomParameterDoc], returnType: String?
-        let isAsync: Bool, range: NSRange
-    }
-
-    struct ComponentInfo {
-        let name: String, params: [LoomParameterDoc], range: NSRange
-    }
-
-    struct HandlerInfo {
-        let name: String, params: [String], range: NSRange
-    }
-
-    struct LocalInfo {
-        let name: String, typeName: String?, range: NSRange
-        let scopeEnd: Int
-
-        static func read(_ input: inout LoomRustReader) -> Self? {
-            guard let name = input.text() else { return nil }
-            let typeName = input.optionalText()
-            guard let range = input.symbolRange(), let scope = input.symbolRange() else { return nil }
-            return Self(name: name, typeName: typeName, range: range, scopeEnd: NSMaxRange(scope))
-        }
-    }
-
     let document: LoomBridgeObject?
-    let source: String, importedLibraries: Set<String>
-    let moduleAliases: [String: String], states: [StateInfo]
-    let functions: [FunctionInfo], components: [ComponentInfo], handlers: [HandlerInfo]
-    let types: [String: (fields: [(String, String)], range: NSRange)]
-    let enums: [String: (cases: [String], range: NSRange)], locals: [LocalInfo]
+    let source: String
 
     static func scan(_ source: String, snapshot: CompletionTokenSnapshot? = nil) -> DocumentSymbols {
-        DocumentSymbols(source: source, snapshot: snapshot ?? CompletionTokenSnapshot.scan(source))
+        let tokens = snapshot ?? CompletionTokenSnapshot.scan(source)
+        return DocumentSymbols(document: tokens.document, source: source)
     }
 
-    private init(source: String, snapshot: CompletionTokenSnapshot) {
-        self.source = source
-        document = snapshot.document
-        var data = symbolQuery("declarations", [.int(0)], in: document)
-        importedLibraries = Set(data.items { $0.text() } ?? [])
-        moduleAliases = Dictionary(data.pairs() ?? [], uniquingKeysWith: { _, next in next })
-        states = data.items { input -> StateInfo? in
-            guard let name = input.text() else { return nil }
-            let type = input.optionalText(), call = input.optionalText()
-            guard let range = input.symbolRange() else { return nil }
-            return StateInfo(name: name, typeName: type, sourceCall: call, range: range)
-        } ?? []
-        functions = data.items { input -> FunctionInfo? in
-            guard let name = input.text(), let params = input.parameterDocs() else { return nil }
-            let result = input.optionalText()
-            guard let flag = input.byte(), let range = input.symbolRange() else { return nil }
-            return FunctionInfo(name: name, params: params, returnType: result, isAsync: flag != 0, range: range)
-        } ?? []
-        components = data.items { input -> ComponentInfo? in
-            guard let name = input.text(), let params = input.parameterDocs(), let range = input.symbolRange() else { return nil }
-            return ComponentInfo(name: name, params: params, range: range)
-        } ?? []
-        handlers = data.items { input -> HandlerInfo? in
-            guard let name = input.text(), let params = input.items({ $0.text() }), let range = input.symbolRange() else { return nil }
-            return HandlerInfo(name: name, params: params, range: range)
-        } ?? []
-        let records = data.items { input -> (String, ([(String, String)], NSRange))? in
-            guard let name = input.text(), let fields = input.pairs(), let range = input.symbolRange() else { return nil }
-            return (name, (fields, range))
-        } ?? []
-        types = Dictionary(records, uniquingKeysWith: { _, next in next })
-        let cases = data.items { input -> (String, ([String], NSRange))? in
-            guard let name = input.text(), let names = input.items({ $0.text() }), let range = input.symbolRange() else { return nil }
-            return (name, (names, range))
-        } ?? []
-        enums = Dictionary(cases, uniquingKeysWith: { _, next in next })
-        locals = data.items(LocalInfo.read) ?? []
+    var importedLibraries: Set<String> {
+        var input = query("imports", 0)
+        return Set(input.items { $0.text() } ?? [])
     }
 
     private func query(_ command: String, _ offset: Int, _ arguments: Value...) -> LoomRustReader {
@@ -164,7 +97,7 @@ struct DocumentSymbols {
 }
 
 extension LoomCompletion {
-    static func typedMembers(_ source: String, replacing range: NSRange, data: LoomCompletionData, tokens: [Token] = []) -> [LoomCompletionItem]? {
+    static func typedMembers(_ source: String, replacing range: NSRange, data: LoomCompletionData) -> [LoomCompletionItem]? {
         EditorRequest("members", source, NSMaxRange(range), data)?.completion()?.1
     }
 

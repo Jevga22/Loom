@@ -138,6 +138,34 @@ pub(crate) fn inputs(mode: u64, data: &[u8]) -> crate::LoomBridgeAnswer {
         if mode == 0 {
             return Some(screen_build::digest(str::from_utf8(data).ok()?).into_bytes());
         }
+        if mode >= 2 {
+            use super::documentation::Output;
+            let mut out = Output::default();
+            let text = str::from_utf8(data).ok()?;
+            match mode {
+                2 => {
+                    let sections: Vec<_> = Prelude::sources(text).collect();
+                    if sections.len() > 1 {
+                        out.text(sections[0].1);
+                        out.list(&sections[1..], |out, (name, body)| {
+                            out.text(name);
+                            out.text(body);
+                        });
+                    }
+                }
+                3 => out.list(Prelude::declared(text), Output::text),
+                4 => out.list(Prelude::identifiers(text), Output::text),
+                5 => {
+                    let (length, bodies) = text.split_once('\n')?;
+                    let (base, source) = bodies.split_at_checked(length.parse().ok()?)?;
+                    let (changed, reaching) = Prelude::changes(base, source);
+                    out.list(changed, Output::text);
+                    out.list(reaching, Output::text);
+                }
+                _ => return None,
+            }
+            return Some(out.0);
+        }
         let inputs = read(data)?
             .as_list()?
             .iter()

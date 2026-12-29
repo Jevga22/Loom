@@ -14,6 +14,11 @@
 #define LOOM_RADIAL_AS_IT_IS 0u
 #define LOOM_RADIAL_LATER 1u
 #define LOOM_RADIAL_TO_THE_END 2u
+#define LOOM_RADIAL_VOICE 3u
+#define LOOM_RADIAL_VOICE_OUTLINE 4u
+#define LOOM_VOICE_INPUTS 14
+#define LOOM_VOICE_WAVE 50
+#define LOOM_VOICE_FRAME 104
 
 typedef struct { double curve, from, to, start, delay, duration, a, b; } LoomRadialTrack;
 

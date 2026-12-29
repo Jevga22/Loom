@@ -7,7 +7,7 @@ use std::f32::consts::SQRT_2;
 const MAX_COMPARED: usize = 32;
 const EDGE_PIXELS: f32 = 2.;
 const MAX_BEHIND: usize = 1024;
-const SMOOTH_REACH: f32 = 1.6;
+pub(super) const SMOOTH_REACH: f32 = 1.6;
 const OFF_GRID: f32 = 1. / 512.;
 const LEAST_SPARED: f32 = 16_384.;
 

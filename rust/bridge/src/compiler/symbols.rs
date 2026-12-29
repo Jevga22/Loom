@@ -1,10 +1,13 @@
+#[cfg(test)]
+mod declarations;
+
 use super::documentation::Output;
 use crate::{LoomBridgeAnswer, bytes, find, keep};
 use loom_compiler::language::{cursor, entries};
 use loom_compiler::language::{
     entries::Parameter,
     physics,
-    symbols::{self, Local, Symbols},
+    symbols::{self, Symbols},
     units::Units,
 };
 use loom_runtime::session::{Input, packet};
@@ -72,60 +75,11 @@ impl Output {
         self.optional(parameter.summary.as_deref());
     }
 
-    fn local(&mut self, local: &Local) {
-        self.text(&local.name);
-        self.optional(local.ty.as_deref());
-        self.range(&local.range);
-        self.range(&local.scope);
-    }
-
     fn fields(&mut self, fields: &[(String, String)]) {
         self.list(fields, |out, (name, ty)| {
             out.text(name);
             out.text(ty);
         });
-    }
-
-    fn declarations(&mut self, symbols: &Symbols) {
-        self.list(&symbols.libraries, |out, name| out.text(name));
-        self.list(&symbols.aliases, |out, (name, path)| {
-            out.text(name);
-            out.text(path);
-        });
-        self.list(&symbols.states, |out, s| {
-            out.text(&s.name);
-            out.optional(s.ty.as_deref());
-            out.optional(s.call.as_deref());
-            out.range(&s.range);
-        });
-        self.list(&symbols.functions, |out, f| {
-            out.text(&f.name);
-            out.list(&f.parameters, Self::parameter);
-            out.optional(f.returns.as_deref());
-            out.0.push(u8::from(f.is_async));
-            out.range(&f.range);
-        });
-        self.list(&symbols.components, |out, c| {
-            out.text(&c.name);
-            out.list(&c.parameters, Self::parameter);
-            out.range(&c.range);
-        });
-        self.list(&symbols.handlers, |out, h| {
-            out.text(&h.name);
-            out.list(&h.parameters, |out, p| out.text(p));
-            out.range(&h.range);
-        });
-        self.list(&symbols.types, |out, (name, fields)| {
-            out.text(name);
-            out.fields(fields);
-            out.range(&symbols.type_ranges[name]);
-        });
-        self.list(&symbols.enums, |out, (name, cases)| {
-            out.text(name);
-            out.list(cases, |out, p| out.text(p));
-            out.range(&symbols.enum_ranges[name]);
-        });
-        self.list(&symbols.locals, Self::local);
     }
 }
 
@@ -283,11 +237,11 @@ pub(crate) fn query(id: u64, input: &[u8]) -> LoomBridgeAnswer {
                                 .collect::<Vec<_>>();
                             &recovery
                         };
-                        out.text(&loom_compiler::json::encode(
-                            &loom_compiler::service::token_values(tokens),
-                        )?);
+                        let mut text = String::new();
+                        loom_compiler::json::write_value(&loom_compiler::service::token_values(tokens), &mut text);
+                        out.text(&text);
                     }
-                    ("declarations", []) => out.declarations(symbols),
+                    ("imports", []) => out.list(&symbols.libraries, |out, name| out.text(name)),
                     ("scope", []) => out.0.push(symbols.scope(at, units) as u8),
                     ("await", [Bool(dotted)]) => out
                         .0

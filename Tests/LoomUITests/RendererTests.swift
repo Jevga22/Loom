@@ -449,7 +449,11 @@ final class StructuralAnimationTests: XCTestCase {
         let overlay = try XCTUnwrap(flat.overlays.first ?? nil)
         let bitmap = try XCTUnwrap(flat.contents)
         let badge = try XCTUnwrap(overlay.contents)
-        let plan = Flattener.plan(row, theme: .light, scale: 2, lift: { $0.kind == .image })
+        let dot = try XCTUnwrap(row.layoutChildren.first { $0.kind == .rect })
+        var plan = FlatPlan()
+        plan.paint(row, row.style, in: row.frame, alpha: 1, roundsImage: false, theme: .light, grid: .init(factor: 1, density: 2), shaper: nil)
+        plan.lift(avatar.frame)
+        plan.paint(dot, dot.style, in: dot.frame, alpha: dot.style.opacity, roundsImage: true, theme: .light, grid: .init(factor: 1, density: 2), shaper: nil)
         guard case let .fill(_, background, _, _) = plan.ops.first,
               case let .fill(_, accent, _, _) = plan.overlays.first?.first else { return XCTFail() }
         XCTAssertEqual(background.alpha, 1)
@@ -475,7 +479,10 @@ final class StructuralAnimationTests: XCTestCase {
         let view = try rendered("VStack { Circle().fill(.accent).frame(width: 40, height: 10).id(\"c\") }", width: 200, height: 100)
         let circle = try XCTUnwrap(view.element(id: "c"))
         XCTAssertEqual(circle.frame.size, CGSize(width: 40, height: 10))
-        guard case let .fill(_, _, radius, ellipse) = Flattener.ops(circle, theme: .light, scale: 2).first else { return XCTFail() }
+        var plan = FlatPlan()
+        plan.paint(circle, circle.style, in: circle.frame, alpha: 1, roundsImage: false, theme: .light,
+                   grid: .init(factor: 1, density: 2), shaper: nil)
+        guard case let .fill(_, _, radius, ellipse) = plan.ops.first else { return XCTFail() }
         XCTAssertFalse(ellipse)
         XCTAssertEqual(radius, 5)
     }

@@ -1,9 +1,10 @@
 use super::{
     blend::area,
+    blur::REACH,
     stage::{self, corners, rect, soft::{Look, Place, Texels}},
 };
 use gpui::{
-    BackdropEffect, Bounds, Corners, EffectBinding, EffectBlend, EffectFormat, EffectShader, EffectStep, EffectTarget, EffectTexture, Pixels, Window,
+    BackdropEffect, Bounds, Corners, EffectBinding, EffectBlend, EffectFormat, EffectShader, EffectStep, EffectTarget, EffectTexture, Pixels, Window, px,
 };
 use safer_ffi::prelude::*;
 use std::rc::Rc;
@@ -46,6 +47,10 @@ impl Backdrop {
         self.look.blur *= scale;
         self.look.edge *= scale;
         self.look.opacity *= opacity;
+    }
+
+    pub(in crate::desktop) fn read(&self) -> Bounds<Pixels> {
+        self.bounds.dilate(px(self.look.blur * (REACH + 1.) + 2.))
     }
 
     fn sigma(&self, scale: f32) -> f32 {

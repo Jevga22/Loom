@@ -432,16 +432,6 @@ final class PhysicsTests: XCTestCase {
         XCTAssertEqual(hit?.fraction ?? 0, 0.45, accuracy: 0.01)
     }
 
-    func testDestroyingBodiesReleasesGeometryRows() {
-        let w = P2World()
-        for _ in 0..<3 {
-            let b = w.createBody(P2BodyDef())
-            w.addShape(b, .box(halfWidth: 1, halfHeight: 1, center: .zero, angle: 0, radius: 0))
-            w.destroyBody(b)
-        }
-        XCTAssertEqual(w.geometryRows, 0)
-    }
-
     func testCapsulesAndRoundedBoxesSettle() {
         let w = P2World()
         _ = ground(w)

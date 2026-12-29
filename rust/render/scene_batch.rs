@@ -97,6 +97,7 @@ struct Look {
     own: u32,
     origin: [f64; 2],
     mix: Option<Mixing>,
+    picture: Option<(usize, Affine)>,
     blur: f64,
     fades: bool,
     deep: Option<Tilt>,
@@ -119,6 +120,7 @@ struct Painter<'a> {
     layout: Option<&'a PageLayout>,
     fields: FieldLabels,
     particle_turns: loom_render::page_images::ParticleTurns,
+    last_picture: Option<usize>,
     border: BorderDrawing,
     outlines: StrokeOutlines,
     anchors: loom_render::scene_strokes::AnchoredPaths,
@@ -169,6 +171,11 @@ pub(super) fn page_part(
     }
     let (mut painter, mut canvas) = Painter::new(frame, scene, t, alpha)?;
     painter.hosted_part = part;
+    let shown = if batch.hosted_depth == 0 { batch.part } else { part };
+    batch.spins = batch.spins.map(|n| n + match shown {
+        None => scene.picture_turn_commands().len(),
+        Some(part) => scene.picture_turn_commands().filter(|&at| part.passes(at, scene.commands[at].step).is_none()).count(),
+    });
     canvas.flat = batch.pose.flat;
     if !batch.draws_content() {
         painter.departing.clear();
@@ -704,12 +711,25 @@ fn turned(
     canvas: Canvas,
     body: &mut dyn FnMut(&mut Batch<'_>, Canvas) -> Result<(), Error>,
 ) -> Result<bool, Error> {
+    turn_picture([x, y], clip, batch, canvas, body, None)
+}
+
+fn turn_picture(
+    [x, y]: [f64; 2],
+    clip: Option<BoxShape>,
+    batch: &mut Batch<'_>,
+    canvas: Canvas,
+    body: &mut dyn FnMut(&mut Batch<'_>, Canvas) -> Result<(), Error>,
+    picture: Option<(drawing::PictureTurn, Affine)>,
+) -> Result<bool, Error> {
     let t = canvas.t;
     let Some(back) = t.inverse() else {
         return Ok(false);
     };
     let size = turned_scale(t);
-    let turn = scaled(1. / size).then(moved(x, y)).then(t);
+    let local = scaled(1. / size).then(moved(x, y));
+    let turn = local.then(t);
+    let picture = picture.filter(|_| stage(|s| s.can_play() && s.groups.is_empty()));
     if !turn.is_finite() || !host::soft::loom_turn_begin() {
         return Ok(false);
     }
@@ -746,6 +766,9 @@ fn turned(
         let [a, b, c, d] = clip.radii.map(|r| (f64::from(r) * t.magnitude()) as f32);
         host::soft::loom_turn_clip(x, y, w, h, a, b, c, d);
     }
+    let spin = picture.and_then(|(clock, under)| stage(|s| {
+        host::soft::Spin::capture(s, clock, under, local, size, canvas.alpha as f32)
+    }));
     let done = host::soft::loom_turn_end(
         turn.a as f32,
         turn.b as f32,
@@ -756,6 +779,9 @@ fn turned(
         canvas.alpha as f32,
     );
     result?;
+    if done && let Some((at, spin)) = spin {
+        stage(|s| s.put_spin(at, spin));
+    }
     Ok(done)
 }
 
@@ -810,6 +836,7 @@ impl<'a> Painter<'a> {
             layout: frame.resources.layout(),
             fields: FieldLabels::read(scene, frame.display)?,
             particle_turns: Default::default(),
+            last_picture: None,
             border: BorderDrawing::default(),
             outlines: StrokeOutlines::default(),
             anchors: loom_render::scene_strokes::AnchoredPaths::new(scene, frame),
@@ -1269,8 +1296,15 @@ impl Painter<'_> {
                     }
                     has_turn = true;
                     look.origin = scene.turn_origin(at);
+                    let under = self.under(own, look.origin, outer);
+                    if scene.picture_turn_commands().len() != 0 && at + 2 == end && matches!(scene.commands[at + 1].step, Step::Content(Op::Picture { .. })) {
+                        if self.last_picture.replace(at).is_some_and(|last| last >= at) {
+                            batch.spins = None;
+                        }
+                        look.picture = Some((at, under.t));
+                    }
                     turns = placed(t);
-                    canvas = self.placed(own, look.origin, outer, turns);
+                    canvas = Canvas { t: turns.then(under.t), transformed: Some(own), ..under };
                 }
                 Effect::Project { matrix, anchor } => {
                     let Some(&matrix) = scene.matrices.get(matrix as usize) else { return Err(Error::Index) };
@@ -1680,13 +1714,14 @@ impl Painter<'_> {
         canvas.refused = None;
         let t = canvas.t;
         if !even(t) && !(uniform(t) && self.turns_exactly(range.clone())) && !self.raises_thumb(range.clone()) && !self.holds_bar(batch, look.own, &range, t) {
+            let picture = look.picture.and_then(|(at, under)| self.scene.picture_turn(at).map(|key| (key, under)));
             let before = batch.sources.len();
             let mut body = |batch: &mut Batch<'_>, inner: Canvas| {
                 self.dressed(batch, look.own, range.clone(), inner)?;
                 super::exit_groups::preserve(&mut batch.sources[before..]);
                 Ok(())
             };
-            if (look.mix.is_none() || !t.straight()) && turned(look.origin, None, batch, canvas, &mut body)? {
+            if (look.mix.is_none() || !t.straight()) && turn_picture(look.origin, None, batch, canvas, &mut body, picture)? {
                 return Ok(());
             }
             let mixes = !self.scene.exits.samples.is_empty() || self.layout.is_some_and(|layout| layout.contains_blend(look.own));

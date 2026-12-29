@@ -208,6 +208,7 @@ pub(super) struct Surface {
     pub scale: Option<f64>,
     pub palette: Option<Vec<(String, loom_runtime::display::Rgba)>>,
     pub rows: RowWindow,
+    pub suspend_sources: bool,
 }
 
 pub(super) struct Screen<'a> {
@@ -310,7 +311,7 @@ impl Screen<'_> {
         let styles = project.and_then(|theme| theme.fonts.as_ref());
         host.set_text_styles(styles);
         let palette = surface.palette.or_else(|| Some(project?.palette()));
-        let simulate_mocks = p.simulate_mocks || p.journal.is_some();
+        let simulate_mocks = !surface.suspend_sources && (p.simulate_mocks || p.journal.is_some());
         let mut values = scenario.state.values().collect::<Vec<_>>();
         let slots = scenario
             .state
@@ -467,8 +468,10 @@ impl Screen<'_> {
             let turned = slot(doc, "env.rtl")
                 .ok()
                 .filter(|_| screen.viewport.page.layout.right_to_left);
-            if let Some(slot) = turned {
+            if surface.suspend_sources || turned.is_some() {
                 screen.runtime.suspend_sources();
+            }
+            if let Some(slot) = turned {
                 screen
                     .runtime
                     .step(&[Event::Set(slot, Input::Bool(true))])
@@ -479,7 +482,7 @@ impl Screen<'_> {
             if simulate_mocks {
                 mocks.start()
             }
-            if simulate_mocks || turned.is_some() {
+            if !surface.suspend_sources && (simulate_mocks || turned.is_some()) {
                 screen.runtime.start_sources().map_err(|e| error(doc, e))?
             }
             screen.collect()?;

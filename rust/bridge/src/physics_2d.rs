@@ -59,14 +59,11 @@ mod command {
     pub const JOINT: u32 = 32;
     pub const JOINT_IMPULSE: u32 = 33;
     pub const JOINT_FORCE: u32 = 34;
-    pub const OUTLINE: u32 = 35;
-    pub const COUNTS: u32 = 37;
 }
 
 mod list {
     pub const REFUSAL: u32 = 0;
     pub const CONTACTS: u32 = 2;
-    pub const FAST: u32 = 6;
 }
 
 const JOINTS: [JointType; 7] = [
@@ -177,7 +174,6 @@ pub(crate) fn list(id: u64, what: u32) -> LoomBridgeAnswer {
                     add(&[contact.flags.into(), contact.body_a, contact.body_b]);
                 }
             }
-            list::FAST => add(world.fast_bodies()),
             _ => return None,
         }
         Some(list)
@@ -584,29 +580,6 @@ impl Turn<'_> {
             }
             command::JOINT_IMPULSE => output.numbers([world.joint_impulse(input.id()?)])?,
             command::JOINT_FORCE => output.vector(world.joint_reaction_force(input.id()?))?,
-            command::OUTLINE => {
-                if let Some(hull) = input.geometry()?.hull() {
-                    output.word(hull.points().len() as u32)?;
-                    output.numbers([hull.radius])?;
-                    hull.points()
-                        .iter()
-                        .try_for_each(|&point| output.vector(point))?;
-                } else {
-                    output.word(0)?;
-                }
-            }
-            command::COUNTS => {
-                let stats = world.solver_stats();
-                [
-                    stats.touching,
-                    stats.one_point,
-                    stats.bundles,
-                    stats.bundle_lanes,
-                    world.geometry_rows(),
-                ]
-                .into_iter()
-                .try_for_each(|count| output.word(count as u32))?;
-            }
             _ => return None,
         }
         Some(())
@@ -726,7 +699,9 @@ mod tests {
         assert_eq!(ask(id, &whole, 0), None);
         assert_eq!(ask(id, &[42], 9), None);
         assert_eq!(ask(id, &body(3, 0.0), 1), None);
-        assert_eq!(ask(id, &[command::OUTLINE, 3, 0, u32::MAX, 0], 9), None);
+        assert_eq!(ask(id, &[35, 3, 0, u32::MAX, 0], 9), None);
+        let invalid_polygon = [command::SHAPE_CAST, 0, 0, 1f32.to_bits(), 0, 0, 0, u32::MAX, 3, 0, u32::MAX, 0];
+        assert_eq!(ask(id, &invalid_polygon, 9), None);
         assert_eq!(ask(id, &[command::EVENTS, 4], 7), None);
         assert!(!run(id, &[], &mut [0; STATUS - 1]));
         assert_eq!(ask(id, &whole, 1).unwrap()[STATUS], 1);

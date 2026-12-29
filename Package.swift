@@ -19,7 +19,7 @@ let programRust = Context.packageDirectory + "/../../rust/app"
 let rustLibrary = Context.environment["LOOM_RUST_LIBRARY"] ?? (FileManager.default.fileExists(atPath: programRust + "/Cargo.toml") ? programRust + "/build" : Context.packageDirectory + "/rust/target/release")
 let rustLink: [LinkerSetting] = [.unsafeFlags(["-L", rustLibrary]), .linkedLibrary("loom_bridge")] + ["ntdll", "userenv", "ws2_32", "dbghelp"].map { .linkedLibrary($0, .when(platforms: [.windows])) }
 let programLink: [LinkerSetting] = portableOnly ? [] : rustLink + [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", rustLibrary], .when(configuration: .debug))]
-let rendererDependencies: [Target.Dependency] = ["CLoomBridge", "LoomBridge", "CLoomHost", "LoomCore", "LoomCompiler", "LoomGeometry", .target(name: "LoomCoreAnimation", condition: hosts), .target(name: "LoomNavigation", condition: hosts), .target(name: "LoomUI", condition: hosts), .target(name: "Loom2D", condition: hosts), .target(name: "Loom3D", condition: hosts)]
+let rendererDependencies: [Target.Dependency] = ["CLoomBridge", "LoomBridge", "CLoomHost", "LoomCore", "LoomCompiler", "LoomGeometry", .target(name: "LoomCoreAnimation", condition: hosts), .target(name: "LoomNavigation", condition: hosts), .target(name: "LoomUI", condition: hosts), .target(name: "Loom3D", condition: hosts)]
 let macDisplaySettings: [CSetting] = [.define("DEBUG", .when(configuration: .debug))]
 let package = Package(
     name: "Loom",

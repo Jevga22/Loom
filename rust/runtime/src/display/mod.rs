@@ -176,7 +176,7 @@ pub use list::{Display, DisplayLayer, Grid, Op};
 pub use paint::{Paint, Pose};
 pub(crate) use scene::game_art::GameQueries;
 pub use scene::{
-    Command, Effect, GradientShape, Scene, SceneGradient, Shell, Step, Stroke,
+    Command, Effect, GradientShape, PictureTurn, Scene, SceneGradient, Shell, Step, Stroke,
 };
 pub(crate) use scene::EffectTable;
 pub use shader::{

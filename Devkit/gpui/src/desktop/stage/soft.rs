@@ -3,6 +3,10 @@ mod flat;
 mod glyphs;
 mod lens;
 pub(super) mod panel;
+#[cfg(feature = "desktop")]
+mod spin;
+#[cfg(feature = "desktop")]
+pub(super) use spin::Spin;
 mod sprite;
 mod still;
 mod stretch;

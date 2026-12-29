@@ -112,14 +112,6 @@ extension Flattener {
         return box.rastersOnMain || !box.spoilers.isEmpty || !box.emojis.isEmpty
     }
 
-    static func ops(_ e: Element, theme: LoomTheme, scale: CGFloat, text: TextSystem? = nil) -> [DrawOp] {
-        plan(e, theme: theme, scale: scale, text: text).ops
-    }
-
-    static func plan(_ e: Element, theme: LoomTheme, scale: CGFloat, interfaceScale: CGFloat = 1, text: TextSystem? = nil, lift: (Element) -> Bool = { _ in false }, skipRootBackground: Bool = false) -> FlatPlan {
-        FlatPlan(e, theme: theme, grid: LoomInterfaceScale(factor: interfaceScale, density: scale), shaper: text, isLifted: lift, skipRootBackground: skipRootBackground)
-    }
-
     static func draw(_ ops: [DrawOp], size full: CGSize, scale: CGFloat, space: CGColorSpace) -> CGImage? {
         let size = CGSize(width: DrawOp.usedWidth(ops, size: full), height: full.height)
         guard let (pw, ph) = LoomRuntimeLimits.bitmap(width: size.width, height: size.height, scale: scale), let ctx = LoomRasterSpace.context(width: pw, height: ph, space: space) else { return nil }

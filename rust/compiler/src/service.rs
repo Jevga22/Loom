@@ -1,6 +1,7 @@
 mod editor;
 pub use editor::token_values;
 mod fixtures;
+mod composition;
 use crate::{
     CompileError, Compiled, DocumentFunction, ModuleSource, Options, Prelude, Record, SourceMap, SourceSite,
     ThemeVocabulary, Trust, Value,
@@ -236,17 +237,12 @@ impl Output {
                 self.fields.push(("text", Value::string(&result)));
                 return Ok(());
             }
-            "implementation" | "layout" | "layer" => {
-                if text("operation") == Some("layer") {
-                    let current = text("definition").and_then(|_| request.get("version")?.as_int());
-                    crate::layer_contract(
-                        text("name").ok_or_else(input)?,
-                        current,
-                        request.get("requested").and_then(Value::as_int),
-                        flag("protected"),
-                        flag("official"),
-                    )?;
-                }
+            "compose" => return self.compose(request, ask),
+            "checkContract" => {
+                let contract = request.get("contract").and_then(Value::as_record).ok_or_else(input)?;
+                return composition::check(contract, prelude(source)?.as_ref(), &mut self.spent, ask);
+            }
+            "implementation" | "layout" => {
                 let definition = text("definition").ok_or_else(input)?;
                 let implementation = if text("operation") == Some("layout") {
                     crate::skin::layout(source, definition)?
@@ -279,7 +275,14 @@ impl Output {
                 return Ok(());
             }
             "prepare" => {
-                let prepared = prelude(source)?;
+                let appended;
+                let prepared = if let Some(definition) = text("append") {
+                    appended = codegen::Bundle::appending(source, definition);
+                    self.fields.push(("text", Value::string(&appended)));
+                    prelude(&appended)?
+                } else {
+                    prelude(source)?
+                };
                 self.fields.push(("families", list(prepared.build_sections().skip(1), |(name, _)| name.into())));
                 return Ok(());
             }

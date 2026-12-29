@@ -1,6 +1,6 @@
 use super::{Fill, Item, LoomPathPlace, Outline, PathStyleKey, Scene, Shape, Stage, cycle::depth_after, layer::{self, Round}, outline, part::Draw, stage};
 use crate::desktop::window::{ask, staged_at};
-use gpui::{Pixels, Point, hsla};
+use gpui::{Bounds, Pixels, Point, hsla};
 use loom_render::{drawing::Endless, scene_strokes::placed_points};
 
 #[derive(Clone, Copy)]
@@ -40,6 +40,10 @@ impl Arc {
         let (x, y) = (f32::from(self.by.x), f32::from(self.by.y));
         s.steps.iter_mut().for_each(|step| *step = step.moved(x, y));
         outline(s, self.style)
+    }
+
+    pub(super) fn reach(&self, s: &mut Stage) -> Option<Bounds<Pixels>> {
+        self.whole(s).and_then(|whole| layer::drawn(&whole))
     }
 
     fn whole(&self, s: &mut Stage) -> Option<Item> {

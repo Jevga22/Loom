@@ -27,8 +27,6 @@ final class CompilerSymbolScanTests: XCTestCase {
             Text(str(title))
         }
         """
-        let symbols = DocumentSymbols.scan(source)
-        XCTAssertEqual(symbols.locals.map(\.name), ["title", "title", "title"])
         let text = source as NSString
         let data = LoomCompletionData()
         let identifierLength = "title".utf16.count
@@ -72,8 +70,6 @@ final class CompilerSymbolScanTests: XCTestCase {
             Text(str(title))
         }
         """
-        let symbols = DocumentSymbols.scan(source)
-        XCTAssertEqual(symbols.locals.map(\.name), ["label", "suffix"])
         let text = source as NSString
         let reference = text.range(of: "title))").location
         let declaration = text.range(of: "title: int").location
@@ -262,7 +258,6 @@ final class CompilerSymbolScanTests: XCTestCase {
         XCTAssertEqual(visible("insideView"), ["outer", "inner"])
         XCTAssertEqual(visible("afterSibling"), ["outer"])
         XCTAssertEqual(visible("atEnd"), ["unfinished"])
-        XCTAssertEqual(try XCTUnwrap(symbols.locals.first { $0.name == "unfinished" }).scopeEnd, text.length)
     }
 
     func testFunctionParametersAreVisibleOnlyInTheirExpression() {
@@ -405,27 +400,6 @@ final class CompilerSymbolScanTests: XCTestCase {
         }
         """
         let symbols = DocumentSymbols.scan(source)
-
-        XCTAssertEqual(symbols.types["Row"]?.fields.map(\.0), ["id", "meta"])
-        XCTAssertEqual(symbols.types["Row"]?.fields.map(\.1), ["string", "[string: int]?"])
-        XCTAssertEqual(symbols.enums["Status"]?.cases, ["idle", "busy"])
-        XCTAssertEqual(symbols.functions.map(\.name), ["helper"])
-        XCTAssertEqual(symbols.functions[0].params.map(\.type), ["[string]", "int?"])
-        XCTAssertEqual(symbols.functions[0].returnType, "string")
-
-        XCTAssertEqual(symbols.components.count, 1)
-        let badge = symbols.components[0]
-        XCTAssertEqual(badge.name, "Badge")
-        XCTAssertEqual(badge.params.count, 3)
-        XCTAssertEqual(badge.params[0].name, "label")
-        XCTAssertEqual(badge.params[0].type, "string")
-        XCTAssertNil(badge.params[0].defaultValue)
-        XCTAssertEqual(badge.params[1].name, "config")
-        XCTAssertEqual(badge.params[1].type, "[string: any]")
-        XCTAssertEqual(badge.params[1].defaultValue, "[\"n\": fn(1, 2), \"k\": [3, 4]]")
-        XCTAssertEqual(badge.params[2].name, "active")
-        XCTAssertEqual(badge.params[2].type, "bool")
-        XCTAssertEqual(badge.params[2].defaultValue, "true")
 
         let ns = source as NSString
         let actionOffset = ns.range(of: "let tapped").location
@@ -574,21 +548,20 @@ final class CompilerSymbolScanTests: XCTestCase {
     }
 
     private func assertFresh(_ updated: CompletionTokenSnapshot, _ source: String) {
-        var lexer = Lexer(source)
-        let fresh = (try? lexer.tokens()) ?? LoomSyntax.lexerPartial(source)
-        let tokens = updated.tokens
-        XCTAssertEqual(tokens.count, fresh.count, source)
-        for (token, expected) in zip(tokens, fresh) {
-            XCTAssertEqual(token.kind, expected.kind, source)
-            XCTAssertEqual(token.loc.offset, expected.loc.offset, source)
-            XCTAssertEqual(token.loc.line, expected.loc.line, source)
-            XCTAssertEqual(token.loc.column, expected.loc.column, source)
-            XCTAssertEqual(token.end, expected.end, source)
-            XCTAssertEqual(token.contentLine, expected.contentLine, source)
-            XCTAssertEqual(token.interpolations.map(\.offset), expected.interpolations.map(\.offset), source)
-            XCTAssertEqual(token.interpolations.map(\.line), expected.interpolations.map(\.line), source)
-            XCTAssertEqual(token.interpolations.map(\.column), expected.interpolations.map(\.column), source)
-        }
+        do {
+            let scan = try CompilerReply.request(["operation": "lex", "source": source])
+            let fresh = try scan.lexFailure == nil ? XCTUnwrap(scan.tokens) :
+                XCTUnwrap(CompilerReply.request(["operation": "syntax", "source": source]).tokens).filter { $0.kind != "end" }
+            let tokens = try XCTUnwrap(updated.tokens)
+            XCTAssertEqual(tokens, fresh, source)
+        } catch { XCTFail("\(source): \(error)") }
+    }
+
+    func testIncrementalTokensLargerThanTheSmallJSONLimit() {
+        let source = String(repeating: "Text(\"🧩\")\n", count: 400)
+        let first = CompletionTokenSnapshot.scan(source)
+        let next = source + "Text(\"end\")"
+        assertFresh(CompletionTokenSnapshot.scan(next, previousSource: source, previous: first), next)
     }
 
     func testIncrementalCompletionTokensMatchFreshLexingThroughRandomEdits() {

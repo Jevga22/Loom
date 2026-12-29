@@ -2,12 +2,6 @@ import XCTest
 @testable import LoomUI
 
 final class HostedLayersPlanTests: XCTestCase {
-    func testEmptySamplingIsNotApplied() {
-        XCTAssertTrue(LoomHostedLayersPlan.shouldApplySampling("linear"))
-        XCTAssertFalse(LoomHostedLayersPlan.shouldApplySampling(""))
-        XCTAssertFalse(LoomHostedLayersPlan.shouldApplySampling(nil))
-    }
-
     func testAPlayerStaysWhileOnlyTheFlagsOfItsSourceChange() {
         func change(_ old: String?, _ new: String, isPlayback: Bool = true) -> LoomHostedLayersPlan.SourceChange {
             LoomHostedLayersPlan.sourceChange(from: old, to: new, isPlayback: isPlayback)

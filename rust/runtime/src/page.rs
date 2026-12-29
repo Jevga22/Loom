@@ -1937,7 +1937,13 @@ impl<'doc> Page<'doc> {
         if self.layout.has_keyed_flight() {
             for input in inputs {
                 use crate::controls::batch::Input;
-                if let Input::Wheel { point, dx, dy, .. } = input.event
+                if let Input::Wheel {
+                    point,
+                    dx,
+                    dy,
+                    momentum: crate::controls::wheel::Phase::None,
+                    ..
+                } = input.event
                     && dy.abs() > dx.abs()
                     && let Some(instance) = self.wheel_hit(Some(point), false, false, None)?
                     && let Some(e) = self.layout.element(instance as usize)

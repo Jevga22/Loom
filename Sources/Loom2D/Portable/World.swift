@@ -191,10 +191,6 @@ public final class P2World {
         return impulse
     }
 
-    func listed(_ what: P2Listing) -> LoomBridgeAnswer? {
-        useWorld { loom_physics_2d_list($0, what.rawValue) }
-    }
-
     private func count(_ what: P2Count) -> Int {
         if what != .slots && !border.isCounted { ask() }
         return Int(border.answer[what.rawValue])
@@ -258,7 +254,7 @@ public final class P2World {
 
     public var lastAdmissionError: String? {
         guard !border.hasFailed else { return "The physics world has failed" }
-        guard let text = try? listed(.refusal)?.bytes(), !text.isEmpty else { return nil }
+        guard let result = useWorld({ loom_physics_2d_list($0, 0) }), let text = try? result.bytes(), !text.isEmpty else { return nil }
         return String(decoding: text, as: UTF8.self)
     }
 
@@ -268,8 +264,6 @@ public final class P2World {
     public var stepCount: Int { count(.steps) }
     public var contactCount: Int { count(.contacts) }
     public var jointCount: Int { count(.joints) }
-
-    var geometryRows: Int { Int(ask(.counts, 5)[Self.start + 4]) }
 
     // MARK: bodies
 
@@ -382,13 +376,6 @@ public final class P2World {
     public func shapeBody(_ shape: Int32) -> Int32 { self.shape(shape, 0) }
     public func shapeUserData(_ shape: Int32) -> Int32 { self.shape(shape, 1) }
     public func isSensor(_ shape: Int32) -> Bool { self.shape(shape, 2) != 0 }
-
-    func outline(of geometry: P2Geometry) -> (points: [V2], radius: Float)? {
-        let answer = ask(.outline, 2 + 2 * p2MaxPolygonVertices, geometry.write)
-        let count = Int(answer[Self.start])
-        guard count > 0 else { return nil }
-        return ((0..<count).map { answer.vector(Self.start + 2 + 2 * $0) }, answer.number(Self.start + 1))
-    }
 
     // MARK: joints
 

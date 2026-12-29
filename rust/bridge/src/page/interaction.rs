@@ -1078,7 +1078,8 @@ pub(crate) fn accessibility_action(
                 let args = list(root)?;
                 let [_, Input::Bool(sensitive), ..] = args else { return None };
                 let mut series = SpokenSeries::requested(action, row, args);
-                if revision != current && !live.spoken_step.as_ref().is_some_and(|step| {
+                let only_moved = action == 14 && live.told == Some((revision, before, *sensitive));
+                if revision != current && !only_moved && !live.spoken_step.as_ref().is_some_and(|step| {
                     step.read == revision && step.reached == current && Some(step.series) == series && step.sensitive == *sensitive
                 }) {
                     *reason = super::Reason::Stale;
@@ -2733,6 +2734,53 @@ mod tests {
         assert!(!adjust(first, 0, 0, false, 2));
         let rows = told(id, false).unwrap();
         assert_eq!(rows[0][11], rows[1][11]);
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_reader_presses_a_page_that_only_moved_since_it_was_told() {
+        use Input::{Bool, Int, Null, Text};
+        let id = crate::page::host::tests::hosted_surface(&test_document(r#"state count = 0
+            VStack(spacing: 0) {
+                Rect().fill(.red).frame(width: 20, height: 20).keyframes(x: [0, 40], duration: 1, repeat: true)
+                Rect().frame(width: 100, height: 20).accessibility("Add", role: "button").onTap { count = count + 1 }
+                Text("\(count)")
+            }"#), 1, 4096);
+        let later = |seconds: f64| {
+            let time = [&b"LPI0"[..], &seconds.to_le_bytes()].concat();
+            assert_eq!(crate::page::step(id, Some(&time), Output::Advance).state, crate::DONE);
+        };
+        let read = || {
+            let rows = told(id, false).unwrap();
+            let add = rows.iter().find(|row| row[12] == format!("{:?}", Text("Add"))).unwrap();
+            let revision = crate::with_page_snapshot(id, |s| s.revision).unwrap();
+            (revision, add[0].strip_prefix("Int(").unwrap().strip_suffix(')').unwrap().parse::<i64>().unwrap())
+        };
+        let press = |(revision, identity), seconds, sensitive| {
+            let data = written(&[Int(identity), Bool(sensitive), Int(0), Null, Text(""), Int(0), Int(0), Int(200), Int(100), Input::Double(seconds)]);
+            let answer = accessibility_action(id, revision, 0, 14, Some(&[b"LPI1", data.as_slice()].concat()));
+            if answer.state == crate::DONE { assert!(crate::free(answer.id)); }
+            answer.reason
+        };
+        let stale = super::super::Reason::Stale as u32;
+        later(0.05);
+        let older = read();
+        later(0.1);
+        let first = read();
+        later(0.2);
+        later(0.3);
+        assert_eq!(press(older, 0.3, false), stale);
+        assert_eq!(press(first, 0.3, true), stale);
+        assert_ne!(first.0, crate::with_page_snapshot(id, |s| s.revision).unwrap());
+        assert_eq!(press(first, 0.3, false), 0);
+        assert_eq!(press(first, 0.3, false), stale);
+        assert!(told(id, false).unwrap().iter().any(|row| row[12] == format!("{:?}", Text("1"))));
+        later(0.4);
+        assert_eq!(press(first, 0.4, false), super::super::Reason::Stale as u32);
+        let second = read();
+        later(0.5);
+        assert_eq!(press(second, 0.5, false), 0);
+        assert_eq!(press(first, 0.5, false), super::super::Reason::Stale as u32);
         assert!(crate::free(id));
     }
 
@@ -6167,6 +6215,102 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
             }
             assert_eq!(steps, count, "{title}");
             assert!(crate::free(id));
+        }
+    }
+
+    #[test]
+    fn page_down_survives_the_tail_of_a_glide_but_not_a_new_scroll_or_press() {
+        use Input::{Bool, Double, Int, List, Null, Text};
+
+        let document = test_document(
+            r#"ScrollView {
+                VStack(spacing: 0) {
+                    Rect().frame(width: 200, height: 40)
+                    ScrollView { Rect().frame(width: 200, height: 200) }.frame(width: 200, height: 100)
+                    Rect().frame(width: 200, height: 400)
+                }
+            }.frame(width: 200, height: 200)"#,
+        );
+        for (y, fresh, notch, tail) in [
+            (20, [24., 6.], [24., 40.], [30., 76.]),
+            (10, [30., 0.], [64., 0.], [200., 0.]),
+        ] {
+            let wheel = |dy, phase, momentum, precise| {
+                [
+                    Int(3),
+                    Int(100),
+                    Int(y),
+                    Int(0),
+                    Int(dy),
+                    Int(phase),
+                    Int(momentum),
+                    Bool(precise),
+                    Int(0),
+                    Bool(false),
+                ]
+            };
+            let play = |last: &[Input<'_>], frame| {
+                let id = crate::page::host::tests::hosted_surface(&document, 0, 0);
+                let surface = |now| {
+                    [
+                        Int(200),
+                        Int(200),
+                        Double(now),
+                        Int(1),
+                        Int(1),
+                        Int(0),
+                        Null,
+                        Int(0),
+                    ]
+                };
+                let advance = |now| {
+                    let packet = [List(&surface(now)), List(&[]), List(&[]), List(&[])];
+                    let data = [b"LPI1", &written(&packet)[..]].concat();
+                    assert_eq!(
+                        crate::page::step(id, Some(&data), Output::Advance).state,
+                        crate::DONE
+                    );
+                };
+                let send = |now, event: &[Input<'_>]| {
+                    let reply =
+                        hosted_input(id, &surface(now), 100., y as f64, &[List(event)]).unwrap();
+                    reply.strip_prefix(b"LPU1").unwrap()[0] != 0
+                };
+                advance(0.);
+                send(0., &[Int(2), Int(100), Int(y), Null, Bool(false)]);
+                for (now, dy, phase, momentum) in [
+                    (0., -9, 0, 0),
+                    (0.01, -8, 0, 0),
+                    (0.02, 0, 8, 0),
+                    (0.04, -7, 0, 4),
+                ] {
+                    send(now, &wheel(dy, phase, momentum, true));
+                    advance(now);
+                }
+                assert!(send(0.045, &[Int(4), Text("pagedown"), Bool(false)]));
+                advance(0.045);
+                if frame {
+                    advance(0.05);
+                }
+                send(0.05, last);
+                advance(1.55);
+                let offsets = wheel_scrolls(id)
+                    .into_iter()
+                    .map(|row| row[1])
+                    .collect::<Vec<_>>();
+                assert!(crate::free(id));
+                offsets
+            };
+            assert_eq!(play(&[Int(0), Int(100), Int(y), Int(1)], false), [24., 0.]);
+            assert_eq!(play(&wheel(-6, 0, 0, true), false), fresh);
+            assert_eq!(play(&wheel(-1, 0, 0, false), false), notch);
+            for frame in [false, true] {
+                assert_eq!(
+                    play(&wheel(-6, 0, 4, true), frame),
+                    tail,
+                    "y={y}, frame={frame}"
+                );
+            }
         }
     }
 

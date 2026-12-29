@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod positions;
+
 use crate::parse_double;
 
 use crate::CompileError;

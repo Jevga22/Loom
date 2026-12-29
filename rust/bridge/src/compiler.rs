@@ -84,6 +84,15 @@ pub(crate) fn request(
     if let Some(input) = input.strip_prefix(&[0]) {
         return completion::query(input, ask);
     }
+    let validate = |kind, bytes: Vec<u8>| {
+        if kind == 4 {
+            loom_runtime::document::decode(&bytes, loom_runtime::binary::DecodeProfile::Standard).ok()?;
+            Some(Vec::new())
+        } else {
+            ask(kind, bytes)
+        }
+    };
+    let ask: &dyn Fn(u32, Vec<u8>) -> Option<Vec<u8>> = &validate;
     #[cfg(feature = "language-server")]
     {
         let host = service::FixtureHost {

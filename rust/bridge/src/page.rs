@@ -84,6 +84,7 @@ struct LivePage {
     swipe_calls: Vec<swipes::Call>,
     key_calls: Vec<swipes::KeyCall>,
     activation: Option<(u64, u32)>,
+    told: Option<(u64, u64, bool)>,
     spoken_step: Option<interaction::SpokenStep>,
     media: media_slots::Changes,
     element_scratch: Vec<u8>,
@@ -163,6 +164,7 @@ impl LivePage {
             swipe_calls: Vec::new(),
             key_calls: Vec::new(),
             activation: None,
+            told: None,
             spoken_step: None,
             media: Default::default(),
             element_scratch: Vec::new(),
@@ -2126,7 +2128,8 @@ pub(crate) fn motion(id: u64) -> LoomBridgeAnswer {
         let is_busy = live.page.shows_busy().ok()?;
         let rows = u8::from(live.page.is_reordering()) << 5;
         let snapshot = live.page.snapshot().ok()?;
-        let mut w = frame::Writer(vec![rows | u8::from(moving)]);
+        let mut w = frame::Writer(Vec::with_capacity(if live.scrolls.range.is_empty() { 16 } else { 112 }));
+        w.byte(rows | u8::from(moving))?;
         w.floats(&[due])?;
         let instances = snapshot.session.instances();
         let revision = snapshot.session.revision();
@@ -2890,7 +2893,11 @@ fn read_access(id: u64, reads_sensitive: bool, area: loom_runtime::model::Frame,
         page.ensure_display().ok()?;
         let asker = live.metrics.hosted.as_ref().map(|host| host.asker);
         let (nodes, rows) = page.told_nodes(&Spoken(reads_sensitive, asker.as_ref()), area, &mut live.metrics, None).ok()??;
-        frame::told(&rows, &nodes, page.snapshot().ok()?, scoped)
+        let snapshot = page.snapshot().ok()?;
+        let reading = (snapshot.revision, snapshot.session.revision(), reads_sensitive);
+        let bytes = frame::told(&rows, &nodes, snapshot, scoped)?;
+        live.told = Some(reading);
+        Some(bytes)
     })
 }
 

@@ -27,7 +27,7 @@ pub(super) struct Cycle {
 pub(super) struct Cycling {
     pub(super) item: usize,
     key: u64,
-    shown: Bounds<Pixels>,
+    pub(super) shown: Bounds<Pixels>,
     cycle: Cycle,
 }
 
@@ -42,6 +42,10 @@ impl Cycle {
 }
 
 impl Cycling {
+    pub(super) fn items(&self) -> Range<usize> {
+        self.item..self.item.saturating_add(1)
+    }
+
     pub(super) fn color(&self, colors: &[u32], time: f64) -> Hsla {
         rgba(self.cycle.color(colors, time)).into()
     }
@@ -104,7 +108,7 @@ impl Stage {
             return None;
         }
         let cycles = self.frame.cycles.iter().filter(|cycle| {
-            cycle.item >= self.frame.hidden
+            !self.frame.is_behind(&cycle.items())
                 || !matches!(self.frame.items.get(cycle.item), Some(Item { shape: Shape::Path(path, _), .. }) if path.key == cycle.key)
         });
         let next = next_turn(cycles, staged_at());
@@ -185,14 +189,12 @@ impl Scene {
         self.frame.as_deref().map_or(0, |frame| frame.hidden)
     }
 
-    fn visible_cycles(&self) -> &[Cycling] {
-        let cycles = self.cycles();
-        let hidden = self.hidden();
-        if hidden == 0 { cycles } else { &cycles[cycles.partition_point(|cycle| cycle.item < hidden)..] }
+    pub(super) fn visible_cycles(&self) -> impl Iterator<Item = &Cycling> {
+        self.cycles().iter().filter(|cycling| !self.is_behind(&cycling.items()))
     }
 
     pub fn is_still(&self) -> bool {
-        self.visible_cycles().is_empty() && self.arcs().iter().all(|arc| arc.item < self.hidden()) && !self.has_parts()
+        self.visible_cycles().next().is_none() && self.arcs().iter().all(|arc| self.is_behind(&(arc.item..arc.item + 1))) && !self.has_parts()
     }
 
     pub fn next_turn(&self) -> Option<f64> {
@@ -200,7 +202,7 @@ impl Scene {
     }
 
     pub fn turns_by(&self, time: f64) -> bool {
-        self.visible_cycles().iter().any(|Cycling { cycle, .. }| cycle.turn(time) > cycle.turn(self.time))
+        self.visible_cycles().any(|Cycling { cycle, .. }| cycle.turn(time) > cycle.turn(self.time))
             || [true, false].into_iter().filter_map(|follows| self.next_part(follows)).any(|due| due <= time)
     }
 
@@ -210,7 +212,7 @@ impl Scene {
 
     fn turning(&self) -> Vec<Range<usize>> {
         let mut turning: Vec<Range<usize>> = Vec::new();
-        let mut moving: Vec<_> = self.visible_cycles().iter().map(|cycling| cycling.item..cycling.item + 1).chain(self.visible_parts().map(|part| part.items.clone())).collect();
+        let mut moving: Vec<_> = self.visible_cycles().map(Cycling::items).chain(self.visible_parts().map(|part| part.items.clone())).collect();
         moving.sort_by_key(|items| items.start);
         for items in moving {
             match turning.last_mut() {

@@ -3315,6 +3315,10 @@ pub(crate) mod tests {
             }
             measurements.push(2);
         }
+        measured_config(scale, flags, measurements)
+    }
+
+    pub(super) fn measured_config(scale: f64, flags: u8, measurements: Vec<u8>) -> Vec<u8> {
         [
             b"LPI1\x06\x04\0\0\0\x06\x08\0\0\0".to_vec(),
             [200., 100., 10., scale, scale].iter().flat_map(|n: &f64| [vec![4], n.to_le_bytes().to_vec()].concat()).collect(),
@@ -3324,9 +3328,12 @@ pub(crate) mod tests {
     }
 
     fn measured_page(document: &str, scale: f64, flags: u8, text_sizes: &[(i64, f64, f64, f64)]) -> u64 {
-        let config = page_config(scale, flags, text_sizes);
+        open_configured_page(document, 0, &page_config(scale, flags, text_sizes))
+    }
+
+    pub(super) fn open_configured_page(document: &str, trust: u32, config: &[u8]) -> u64 {
         let document: Vec<_> = (0..document.len()).step_by(2).map(|at| u8::from_str_radix(&document[at..at + 2], 16).unwrap()).collect();
-        let page = loom_bridge::loom_page_open(document.as_ptr(), document.len(), 0, config.as_ptr(), config.len());
+        let page = loom_bridge::loom_page_open(document.as_ptr(), document.len(), trust, config.as_ptr(), config.len());
         assert_eq!(page.state, 0);
         page.id
     }

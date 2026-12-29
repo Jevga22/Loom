@@ -264,6 +264,31 @@ impl PiePointer {
     }
 }
 
+impl Turn {
+    fn around(self, center: [f64; 2]) -> Affine {
+        let turned = Affine::moved(-center[0], -center[1]).then(Affine::turned(self.angle.to_radians()));
+        let scaled = turned.then(Affine::scaled(self.scale[0], self.scale[1]));
+        scaled.then(Affine::moved(center[0] + self.offset[0], center[1] + self.offset[1]))
+    }
+}
+
+#[derive(Clone)]
+pub struct PictureTurn {
+    pub composed: f64,
+    track: super::keyframes::Playing,
+    turn: Turn,
+    pivot: [f64; 2],
+    clock: f64,
+}
+
+impl PictureTurn {
+    pub fn sample(&self, time: f64) -> Option<Affine> {
+        let progress = self.track.progress(time - self.clock)?;
+        let angle = self.track.value(super::keyframes::Channel::Rotation, progress)?;
+        Some(Turn { angle, ..self.turn }.around(self.pivot))
+    }
+}
+
 #[derive(Default)]
 pub struct Scene {
     pub session_id: u64,
@@ -362,6 +387,7 @@ pub struct Scene {
     turns_at: Option<f64>,
     fins: Vec<super::spinner::Fins>,
     arcs: Vec<(usize, super::Endless)>,
+    picture_turns: Vec<(usize, PictureTurn)>,
     composed: f64,
     pub(crate) clock: f64,
     pub(super) native_loops: bool,
@@ -843,6 +869,15 @@ impl Scene {
         self.fins[..after].last()?.at(command, self.composed + self.clock)
     }
 
+    pub fn picture_turn(&self, command: usize) -> Option<PictureTurn> {
+        let at = self.picture_turns.binary_search_by_key(&command, |entry| entry.0).ok()?;
+        Some(PictureTurn { clock: self.clock, composed: self.composed + self.clock, ..self.picture_turns[at].1.clone() })
+    }
+
+    pub fn picture_turn_commands(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.picture_turns.iter().map(|(command, _)| *command)
+    }
+
     pub fn arc_at(&self, command: usize) -> Option<super::Endless> {
         let index = self.arcs.binary_search_by_key(&command, |known| known.0).ok()?;
         Some(self.arcs[index].1.after(self.composed + self.clock))
@@ -916,6 +951,7 @@ impl Scene {
         self.cleanup = None;
         self.fins.clear();
         self.arcs.clear();
+        self.picture_turns.clear();
         self.commands.clear();
         self.pin_groups.clear();
         self.lifted = None;
@@ -1788,10 +1824,7 @@ impl PageLayout {
     }
 
     pub(super) fn turned(&self, e: u32, turn: Turn, frame: Frame) -> Affine {
-        let center = self.pivot(e, frame);
-        let turned = Affine::moved(-center[0], -center[1]).then(Affine::turned(turn.angle.to_radians()));
-        let scaled = turned.then(Affine::scaled(turn.scale[0], turn.scale[1]));
-        scaled.then(Affine::moved(center[0] + turn.offset[0], center[1] + turn.offset[1]))
+        turn.around(self.pivot(e, frame))
     }
 
     pub(super) fn fill_ink(&self, kind: Kind, paint: &Paint) -> (Ink, Option<Rgba>) {
@@ -1917,12 +1950,11 @@ impl PageLayout {
         }
         let effects = effects.cloned();
         let fx_ref = effects.as_deref();
-        let plays_plainly = fx_ref
-            .and_then(|fx| fx.motions.as_ref()?.keyframes.as_ref())
-            .is_some_and(|keys| keys.plays_plainly() && (!keys.turns() || fx_ref.is_none_or(|fx| fx.matrix().is_none())));
         self.movers.hands_loops = self.native_loops
-            && plays_plainly
             && !self.movers.shows_exits
+            && fx_ref
+                .and_then(|fx| fx.motions.as_ref()?.keyframes.as_ref())
+                .is_some_and(|keys| keys.plays_plainly() && (!keys.turns() || fx_ref.is_none_or(|fx| fx.matrix().is_none())))
             && !self.movers.clocks.above(&self.layout.tree, e)
             && self.stands_free(e, fx_ref, own, scope);
         let mut shown = self.model(e, kind, &self.paints[e as usize], fx_ref.unwrap_or(Effects::empty()), own);
@@ -2667,8 +2699,24 @@ impl Traversal<'_> {
             && !(empty(own) && into.exits.leaves_from(e))
         {
             if scope.stage().is_some() && self.may_stir(e) {
-                into.breaks += 1;
-                self.move_near(e, scope, into);
+                let [left, top, right, bottom] = self.reaches[e as usize].sides;
+                if left <= right && top <= bottom {
+                    let near = !empty(reach_clip) && {
+                        let [x, y] = [reach_clip.x - scope.origin[0], reach_clip.y - scope.origin[1]];
+                        !(f64::from(right) < x - CULL_MARGIN
+                            || f64::from(bottom) < y - CULL_MARGIN
+                            || f64::from(left) > x + reach_clip.width + CULL_MARGIN
+                            || f64::from(top) > y + reach_clip.height + CULL_MARGIN)
+                    };
+                    if near || !self.movers.is_settled {
+                        into.breaks += 1;
+                        if near {
+                            self.move_near(e, scope, into);
+                        }
+                    } else if self.stirs(e) {
+                        into.breaks += 1;
+                    }
+                }
             }
             if into.records && !into.changing_width && !leaf
                 && let Self::Layout(page) = self
@@ -2677,12 +2725,12 @@ impl Traversal<'_> {
             {
                 let place = [Place::Clipped; 2];
                 let view = [0.; 4];
-                let index = if into.keeps {
+                let index = if into.keeps && page.reaches[e as usize].scene_seen != NIL {
                     keep::keep_scene_subtree(page, e, scope, scope.grid().density(), scope.origin, view, place, into)
                 } else { None };
                 if let Some(index) = index.or_else(|| {
                     let mark = into.snapshot_mark(&page.movers);
-                    into.finish_mark(&page.movers, e, mark, scope.ink, scope.origin, view, place, true)
+                    into.finish_mark(&page.movers, e, &mark, scope.ink, scope.origin, view, place, true)
                 }) {
                     page.reaches[e as usize].scene_seen = index;
                 }
@@ -2713,7 +2761,7 @@ impl Traversal<'_> {
             })
             && (!page.only_wraps(e, kind) || kind == Kind::Group && into.has_saved_row(page, e))
         {
-            let &Reach { sides, drawn, still, .. } = page.reached(e, 0);
+            let &Reach { sides, drawn, still, scene_seen, .. } = page.reached(e, 0);
             let [sides, drawn] = if roams { [still; 2] } else { [sides, drawn] }.map(|sides| sides.map(f64::from));
             let content = if kind.transparent() { scope.origin } else { [scope.origin[0] + own.x, scope.origin[1] + own.y] };
             let vx = scope.clip.x - scope.origin[0];
@@ -2727,7 +2775,7 @@ impl Traversal<'_> {
                 (into.records, into.keeps) = (false, false);
             } else if row && into.changing_width {
                 into.resting_rows += 1;
-            } else if into.keeps && let Some(index) = keep::keep_scene_subtree(page, e, scope, scope.grid().density(), content, view, place, into) {
+            } else if into.keeps && scene_seen != NIL && let Some(index) = keep::keep_scene_subtree(page, e, scope, scope.grid().density(), content, view, place, into) {
                 page.reaches[e as usize].scene_seen = index;
                 return;
             } else if into.records {
@@ -2745,7 +2793,8 @@ impl Traversal<'_> {
             }
         }
         (into.records, into.keeps) = outer;
-        if let Some((mark, content, view, place, row)) = tracked
+        if let Some((ref mark, content, view, place, row)) = tracked
+            && (row || !into.overflow && into.breaks == mark.breaks && self.movers.restless == mark.restless)
             && let Some(index) = into.finish_mark(&self.movers, e, mark, scope.ink, content, view, place, row)
             && let Self::Layout(page) = self
         {
@@ -3019,6 +3068,38 @@ impl Traversal<'_> {
         let node = self.layout.tree.n(e);
         let (kind, own, leaf) = (node.kind, node.frame, node.kids.count == 0);
         let transparent = kind.transparent();
+        if leaf && kind == Kind::Image && has_effects && !is_alone && !self.native_loops && !self.paints[e as usize].insets
+            && self.effects.get(&e).and_then(|fx| fx.motions.as_ref()).is_some_and(|motion| {
+                motion.scrub.is_none() && motion.keyframes.as_ref().is_some_and(|keys| keys.turns_picture())
+            })
+        {
+            let mut wake = None;
+            let shown = self.moved(e, kind, own, scope, &mut wake);
+            let start = into.commands.len();
+            self.compose_layer_slow(e, scope, false, true, PreMoved::Known(shown), into);
+            if let Some(wait) = wake {
+                if wait == FRAME && let Some(shown) = shown && shown.turn.scale == [1.; 2]
+                    && let Some(stage) = scope.stage()
+                    && let [Command { step: Step::Group { effect: Effect::Transform(pose), .. }, .. },
+                        Command { step: Step::Content(Op::Picture { .. }), .. }] = &into.commands[start..]
+                    && self.movers.lag == 0. && self.movers.tail == 0. && !self.movers.clocks.above(&self.layout.tree, e)
+                    && let Some(motion) = self.movers.motions.get(&e).filter(|m| !m.has_running_tracks())
+                    && let Some(track) = motion.playing().filter(|t| !t.is_paused() && t.source.turns_picture())
+                {
+                    let [x, y] = into.turn_origin(start);
+                    let pivot = self.pivot(e, Frame { x, y, ..shown.frame });
+                    let key = PictureTurn { composed: stage.time, track: track.clone(), turn: shown.turn, pivot, clock: 0. };
+                    if key.sample(stage.time) == Some(*pose) {
+                        into.picture_turns.push((start, key));
+                        into.turns_at = Some(into.turns_at.map_or(wait, |at| at.min(wait)));
+                        into.breaks += 1;
+                        return;
+                    }
+                }
+                into.wake = Some(into.wake.map_or(wait, |old| old.min(wait)));
+            }
+            return;
+        }
         let mut pre_moved = PreMoved::Unchecked;
         if !is_alone
             && scope.rare.is_none()
@@ -6198,4 +6279,83 @@ fn hint_static_gradient_sides_and_image_match_slow_compose() {
         assert_eq!(fast.gradients, displayed.gradients);
         assert_eq!(fast.stops, displayed.stops);
     }
+}
+
+#[test]
+fn culled_empty_spacer_preserves_scene_seen_while_offscreen_child_breaks() {
+    let hex = include_str!("../../tests/fixtures/display-effects.txt").trim();
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+        .collect();
+    let doc = crate::document::decode(&bytes, crate::binary::DecodeProfile::Bundled).unwrap();
+    let mut session = crate::session::Session::open_with_state(doc, crate::model::Trust::App, &[]).unwrap();
+    struct FixedText;
+    impl crate::layout::page::TextHost for FixedText {
+        fn text(&mut self, item: crate::layout::page::TextItem<'_>, _: f64) -> crate::layout::engine::TextAnswer {
+            crate::layout::engine::TextAnswer {
+                size: Size { width: item.text.len() as f64 * 8.0, height: 16.0 },
+                reusable: true,
+            }
+        }
+        fn image(&mut self, _: &str) -> Size { Size { width: 16.0, height: 16.0 } }
+    }
+    let viewport = Size { width: 300., height: 200. };
+    let mut page = PageLayout::default();
+    page.show(&mut session, &mut FixedText, Size { width: 300., height: 1000. }).unwrap();
+    let root = page.root();
+    let mut pool: Vec<u32> = (0..session.instances().len())
+        .filter_map(|i| page.element(i))
+        .filter(|&e| e != root)
+        .collect();
+    let visible = pool.remove(0);
+    let spacer = pool.remove(0);
+    let offscreen = pool.remove(0);
+    page.effects = Default::default();
+    page.layout.tree.m(root).kind = Kind::VStack;
+    page.layout.tree.m(visible).kind = Kind::Rect;
+    page.layout.tree.m(spacer).kind = Kind::Spacer;
+    page.layout.tree.m(offscreen).kind = Kind::Rect;
+    for e in [root, visible, spacer, offscreen] {
+        page.paints[e as usize] = Paint::default();
+        page.layout.tree.set_children(e, &[]);
+    }
+    page.paints[visible as usize].background = page.theme.ink("#336699", true);
+    page.paints[offscreen as usize].background = page.theme.ink("#5588bb", true);
+    page.layout.tree.put(root, Frame { x: 0., y: 0., width: 300., height: 1000. });
+    page.layout.tree.put(visible, Frame { x: 10., y: 10., width: 100., height: 40. });
+    page.layout.tree.put(spacer, Frame { x: 10., y: 60., width: 0., height: 10. });
+    page.layout.tree.put(offscreen, Frame { x: 10., y: 900., width: 100., height: 40. });
+
+    page.layout.tree.set_children(root, &[visible, spacer]);
+    page.refresh_defaults();
+    page.reaches.resize(page.paints.len(), Reach::UNKNOWN);
+    page.layout.tree.forget_reach(root);
+    page.reaches[root as usize].scene_seen = NIL;
+    page.movers.is_settled = false;
+    let stage = Stage::at(1.0);
+    let clip = Frame { x: 0., y: 0., width: viewport.width, height: viewport.height };
+    let pass = Pass {
+        includes: None,
+        stage: Some(stage),
+        answers: page.answers.targets(),
+        grid: Grid::default(),
+        presenting: false,
+        transforms: false,
+        signs: false,
+    };
+    let mut scene = Scene::default();
+    scene.records = true;
+    Traversal::Layout(&mut page).compose(root, &Scope { pass: &pass, rare: None, clip, origin: [0.; 2], ink: Ink::NONE }, &mut scene);
+    assert_eq!(scene.breaks, 0);
+    assert_ne!(page.reaches[root as usize].scene_seen, NIL);
+
+    page.layout.tree.set_children(root, &[visible, spacer, offscreen]);
+    page.layout.tree.forget_reach(root);
+    page.reaches[root as usize].scene_seen = NIL;
+    let mut scene_off = Scene::default();
+    scene_off.records = true;
+    Traversal::Layout(&mut page).compose(root, &Scope { pass: &pass, rare: None, clip, origin: [0.; 2], ink: Ink::NONE }, &mut scene_off);
+    assert!(scene_off.breaks > 0);
+    assert_eq!(page.reaches[root as usize].scene_seen, NIL);
 }

@@ -33,13 +33,21 @@ extension LoomView: PagerStage {
         return runtime.hasPagers && runtime.root.holdsTurnedPager(isRendered: isRendered)
     }
     public func ownsHorizontalSwipe(atWindowPoint windowPoint: CGPoint, edgeZone: (CGFloat) -> CGFloat) -> Bool {
-        let p = convert(windowPoint, from: nil)
+        if isRevealActive { return true }
+        let point = convert(windowPoint, from: nil)
+        if runtime.hasPendingChanges { updateNow() }
+        let p = projectedPoint(fromView: point)
+        let query: [Value] = [.string("horizontalSwipe"), .double(p.x), .double(p.y)]
         #if os(macOS) && !LOOM_PORTABLE
-        if let owned = rustPage?.ownsHorizontalSwipe(at: p, revealIsOpen: isRevealActive, edgeZone: edgeZone) { return owned }
-        return isRevealActive
+        var reply = rustPage?.answer(query, geometry: true)
         #else
-        return holdsHorizontalSwipe(revealIsOpen: isRevealActive, scrollsTitles: scrollsTitles, edgeZone: edgeZone) { hit(runtime.root, p, $0) }
+        var reply = presentedPage?.observe(query)
         #endif
+        guard let kind = reply?.byte() else { return false }
+        if kind != 2 { return kind == 1 }
+        guard let x = reply?.double(), let width = reply?.double() else { return false }
+        let zone = edgeZone(width)
+        return x <= zone || x >= width - zone
     }
 
     public func pagerWheel(_ event: LoomInputEvent) -> Bool {
@@ -134,7 +142,6 @@ extension PagerStage {
             let page = pages[neighbor]
             if e.pagerKeep != neighbor {
                 e.keepPage(neighbor, in: inputPage)
-                if inputPage == nil, page.resizeDeferred { page.invalidateLayout() }
                 if inputPage == nil, page.awaitsLayout || holdsLayout(in: page) {
                     layOutHeldChanges()
                     if e.selectedPage == selected, e.pageCount == pages.count { e.pagerOffset = offset }
@@ -237,12 +244,4 @@ extension Element {
             c.touchPageContainers()
         }
     }
-}
-
-func holdsHorizontalSwipe(revealIsOpen: Bool, scrollsTitles: ((Element) -> Bool)?, edgeZone: (CGFloat) -> CGFloat, hit: ((Element) -> Bool) -> (Element, CGPoint)?) -> Bool {
-    if revealIsOpen || hit({ $0.kind == .hscroll && !$0.style.pager && $0.contentSize.width > $0.frame.width }) != nil { return true }
-    if let scrollsTitles, hit(scrollsTitles) != nil { return true }
-    guard let (row, local) = hit({ $0.style.reveal != .null }) else { return false }
-    let zone = edgeZone(row.frame.width)
-    return local.x <= zone || local.x >= row.frame.width - zone
 }

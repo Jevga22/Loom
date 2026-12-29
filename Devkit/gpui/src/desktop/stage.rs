@@ -3,6 +3,7 @@
 pub mod runtime_render;
 mod arc;
 mod conic;
+mod cover;
 pub(super) mod cycle;
 mod damage;
 mod hidden;
@@ -266,6 +267,7 @@ struct Frame {
     arcs: Vec<arc::Arc>,
     places: Vec<Bounds<Pixels>>,
     hidden: usize,
+    behind: Vec<Range<usize>>,
     specks: usize,
 }
 
@@ -281,6 +283,7 @@ impl Frame {
         self.arcs.clear();
         self.places.clear();
         self.hidden = 0;
+        self.behind.clear();
         self.specks = 0;
     }
 }
@@ -453,6 +456,7 @@ pub fn end() -> Scene {
         (s.is_single, s.is_painting) = (false, false);
         let parts = s.end_parts();
         s.frame.hidden = s.frame.covered_prefix(&parts, s.scale);
+        s.find_behind(&parts);
         let next = s.end_cycles();
         s.end_arcs();
         let cap = s.frame.items.capacity();

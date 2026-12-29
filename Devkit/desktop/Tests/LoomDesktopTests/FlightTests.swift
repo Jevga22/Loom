@@ -5,7 +5,6 @@ import LoomCompiler
 import LoomCore
 @testable import LoomNavigation
 import XCTest
-@testable import Loom2D
 
 final class FlightTests: XCTestCase {
     private static let size = CGSize(width: 400, height: 400)

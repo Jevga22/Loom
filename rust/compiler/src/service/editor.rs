@@ -24,6 +24,7 @@ fn token(t: &Token) -> Value {
         ("value", data),
         ("start", position(&t.loc)),
         ("end", Value::Int(t.end as i64)),
+        ("contentLine", Value::Int(t.content_line.into())),
         ("interpolations", list(&t.interpolations, position)),
     ])
 }

@@ -152,6 +152,7 @@ impl Layout {
         if (old.width == 0.0 && old.height == 0.0) || same_size(old, target) {
             return false;
         }
+        self.forget_measure(c);
         self.mark_deferred(c);
         if old.x != target.x || old.y != target.y {
             self.note_move(c, target.x, target.y);

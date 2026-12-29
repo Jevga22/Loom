@@ -73,6 +73,7 @@ impl SceneSeen {
     }
 }
 
+#[inline]
 pub(super) fn listing(tree: &Tree, element: u32) -> (bool, bool) {
     let parent = |e| {
         let mut id = tree.n(e).parent;
@@ -282,7 +283,7 @@ impl Scene {
         &mut self,
         movers: &Movers,
         element: u32,
-        mark: Mark,
+        mark: &Mark,
         ink: Ink,
         content: [f64; 2],
         view: [f64; 4],
@@ -395,6 +396,7 @@ impl Scene {
         while self.loops.pop_if(|known| known.0 >= at as usize).is_some() {}
         while self.fins.pop_if(|fins| fins.first + super::super::spinner::Fins::COUNT > at).is_some() {}
         while self.arcs.pop_if(|known| known.0 >= at as usize).is_some() {}
+        while self.picture_turns.pop_if(|known| known.0 >= at as usize).is_some() {}
         while self.kept_ranges.pop_if(|kept| kept.first + kept.count > at).is_some() {}
     }
 
@@ -491,7 +493,7 @@ pub(super) fn keep_scene_subtree(
     place: [Place; 2],
     into: &mut Scene,
 ) -> Option<u32> {
-    let seen = *into.last.seen.get(page.reaches[e as usize].scene_seen as usize)?;
+    let seen = into.last.seen.get(page.reaches[e as usize].scene_seen as usize)?;
     if seen.element != e || seen.ink != scope.ink || (place[0] == Place::Clipped) != (seen.place[0] == Place::Clipped) {
         return None;
     }
@@ -501,6 +503,7 @@ pub(super) fn keep_scene_subtree(
     let fits_x = fits(0) || view[0] == seen.view[0] && view[2] == seen.view[2];
     let fits_y = fits(1) || view[1] == seen.view[1] && view[3] == seen.view[3];
     if !fits_x || !fits_y { return None; }
+    let seen = *seen;
     if seen.empty() {
         if seen.rows == 0 { return None; }
         let index = into.seen.len() as u32;
@@ -518,7 +521,8 @@ pub(super) fn keep_scene_subtree(
         && (!is_pure_shift(scope.transform())
             || [dx, dy].iter().any(|by| (by * density).fract() != 0.0)
             || turns.iter().any(|&(at, _)| turn_blocks_move(page, &into.last.commands[at])))
-        || into.last.loops[loops.clone()].iter().any(|(_, known, _)| page.movers.shows_exits || known.is_over(page.movers.time))
+        || !loops.is_empty()
+            && into.last.loops[loops.clone()].iter().any(|(_, known, _)| page.movers.shows_exits || known.is_over(page.movers.time))
     {
         return None;
     }

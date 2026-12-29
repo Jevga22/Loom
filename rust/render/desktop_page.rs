@@ -1915,7 +1915,7 @@ impl DesktopPage {
             stage.frame.specks += specks;
             stage.frame.page_text.push(self.presenter.blocks.clone());
             stage.put_arcs(scene, by);
-            stage.put_blinks(scene, by, outer, opacity);
+            stage.put_parts(scene, by, outer, opacity);
             Ok((zooms, !shown.is_empty(), stage.put_cycles(scene)))
         })?;
         if let Some(wait) = wait {
