@@ -362,7 +362,7 @@ crate::border! {
     answer loom_expression_prepare = crate::page::expression::prepare;
     answer loom_markdown_rich = crate::markdown::rich;
     answer loom_spans_parse = crate::page::spans::parse;
-    answer loom_text_features = crate::page::fonts::features;
+    answer loom_text_feature_tags = crate::page::fonts::features;
     answer loom_text_weights = crate::page::fonts::weights;
     answer loom_spans_highlight = crate::markdown::highlight;
     answer loom_markdown_template = crate::markdown::template;

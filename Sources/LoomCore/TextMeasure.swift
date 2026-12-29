@@ -133,6 +133,11 @@ public enum LoomTextMeasure {
         return style
     }
 
+    static func spanRecord(_ item: Value) -> LoomRecord {
+        guard case let .record(record) = item else { return LoomRecord() }
+        return record
+    }
+
     public static func spanFontValue(_ span: LoomRecord, base: Value) -> Value {
         let inner = span["font"] ?? .null, nested = spanRecord(inner)
         var result = spanRecord(base)
@@ -338,7 +343,7 @@ public enum LoomTextMeasure {
         var features = ""
         if let tags = field(slots.features)?.asList {
             let data = LoomRustPacket(.list(tags), compact: true).bytes
-            features = String(decoding: (try? loom_text_features(0, data, data.count).bytes()) ?? [], as: UTF8.self)
+            features = String(decoding: (try? loom_text_feature_tags(0, data, data.count).bytes()) ?? [], as: UTF8.self)
         }
         return FontKey(size: info.size, weight: weight ?? "regular", design: info.design ? design : "", monospaced: field(slots.mono)?.isTruthy ?? false,
                        digits: field(slots.digits)?.isTruthy ?? false, features: features, name: info.name ? name : "", kern: info.kern,
@@ -566,11 +571,6 @@ public enum LoomTextMeasure {
         let ellipsis = LoomTypesetter.Text([LoomTypesetter.Run("…", font: font, kern: text.runs.first?.kern ?? 0, token: true)])
         guard let lines = text.lines(maxWidth: maxWidth, lineLimit: lineLimit, truncation: truncation, exact: exact, endsAtHardBreak: endsAtHardBreak, token: { _ in ellipsis.line }) else { return nil }
         return Shaped(lines: lines.lines, width: lines.width, lineHeight: lines.lineHeight, spacing: lines.spacing, font: font)
-    }
-
-    static func spanRecord(_ item: Value) -> LoomRecord {
-        guard case let .record(record) = item else { return LoomRecord() }
-        return record
     }
 
     static func spanFontKey(_ span: LoomRecord, base: Value) -> FontKey {
