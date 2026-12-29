@@ -549,10 +549,6 @@ final class SegmentsLayer: LoomLayer {
         return pick.map { ($0.index, $0.changed) }
     }
 
-    func markAccessibilitySelection(_ id: String) {
-        state.request(id)
-    }
-
     func isAccessibilitySelected(id: String, index: Int) -> Bool {
         state.isSelected(id: id, index: index)
     }
