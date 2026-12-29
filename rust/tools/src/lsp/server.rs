@@ -151,49 +151,7 @@ impl Open {
     }
 }
 
-pub struct Hints {
-    pub libraries: Vec<String>,
-    pub choices: BTreeMap<String, (Vec<String>, String)>,
-}
-
-impl Default for Hints {
-    fn default() -> Self {
-        Self {
-            libraries: ["format", "text", "time", "motion", "p2d", "g3d", "audio"]
-                .map(String::from)
-                .to_vec(),
-            choices: BTreeMap::new(),
-        }
-    }
-}
-
-impl From<&Value> for Hints {
-    fn from(value: &Value) -> Self {
-        if value.as_record().is_none() {
-            return Self::default();
-        }
-        let words = |v: &Value| {
-            v.as_list()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect::<Vec<_>>()
-        };
-        let choices = value.field("stringChoices").as_record().map(|record| {
-            record
-                .iter()
-                .map(|(call, v)| {
-                    let detail = v.string("detail").unwrap_or_default().to_owned();
-                    (call.to_string(), (words(v.field("values")), detail))
-                })
-                .collect()
-        });
-        Self {
-            libraries: words(value.field("libraryOrder")),
-            choices: choices.unwrap_or_default(),
-        }
-    }
-}
+pub use loom_compiler::language::Hints;
 
 pub struct Host {
     pub name: String,
@@ -682,12 +640,19 @@ impl Server {
             let own = c.manifests.iter().chain(&self.host.manifests);
             for manifest in own.chain(local.map(|l| &l.manifest)) {
                 let library = Library::read(manifest);
-                manifests.insert(library.name.clone(), Rc::new(library));
+                manifests.insert(library.name.clone(), std::sync::Arc::new(library));
             }
         });
         let known = local.map_or(&self.environment.libraries, |l| &l.libraries);
         manifests.retain(|name, _| known.has_library(name));
-        let index = Rc::new(Index::new(&self.host, manifests.into_values()));
+        let bundled = catalog::with(|c| c.entries.iter().map(super::entries::Entry::bundled).collect());
+        let index = Rc::new(Index::new(
+            &self.host.name,
+            self.host.prelude.as_deref().unwrap_or_default(),
+            &self.host.prelude_docs,
+            manifests.into_values(),
+            bundled,
+        ));
         self.indexes.push((local.cloned(), index.clone()));
         index
     }

@@ -15,6 +15,7 @@ use loom_runtime::{
     session::Session,
     values::Values,
 };
+pub use loom_scene_3d::{Emitter, EmitterSpec, Instance as EmitterInstance};
 pub use loom_scene_3d::{AtlasCell, FillPicture, GlyphAtlas, ModelLibrary, ModelResource, DocumentScene, Trust};
 use loom_scene_3d::{Driver, FillPictures, NoPhysics, Rest};
 use std::sync::{Arc, Mutex};

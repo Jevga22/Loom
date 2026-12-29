@@ -2,7 +2,9 @@ pub mod ast;
 pub mod bench;
 pub mod budget;
 mod commands;
+pub mod contract_rules;
 pub mod contracts;
+pub mod deliveries;
 pub mod drive;
 pub mod profile;
 pub mod run;
@@ -13,6 +15,7 @@ mod mocks;
 pub mod preview;
 pub mod previews;
 mod screen;
+pub mod steps;
 pub mod shot;
 pub mod strings;
 pub mod values;
@@ -154,7 +157,7 @@ impl Prepared<'_> {
             test.line = step.line;
             let args = commands::Args::read(step, &expression::Constant)?;
             test.scenario = Some(args.string(0)?.into());
-            args.validate(1, &[])?;
+            args.validate(true)?;
             steps = &steps[1..];
         }
         let scenario = scenarios.resolve(test.scenario.as_deref().unwrap_or("default"))?;

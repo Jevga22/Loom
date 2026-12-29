@@ -1,6 +1,63 @@
-use super::swift::{Rect, Size};
+pub use crate::Size;
+
+/// `CGRect`. A negative size reads as the rectangle on the other side of the origin, as in Core Graphics.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    pub fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Rect { x, y, width, height }
+    }
+    pub fn of_size(size: Size) -> Self {
+        Rect::new(0.0, 0.0, size.width, size.height)
+    }
+    pub fn min_x(&self) -> f64 {
+        self.x.min(self.x + self.width)
+    }
+    pub fn min_y(&self) -> f64 {
+        self.y.min(self.y + self.height)
+    }
+    pub fn max_x(&self) -> f64 {
+        self.x.max(self.x + self.width)
+    }
+    pub fn max_y(&self) -> f64 {
+        self.y.max(self.y + self.height)
+    }
+    /// `CGRect.width`: never negative.
+    pub fn standard_width(&self) -> f64 {
+        self.width.abs()
+    }
+    /// `CGRect.height`: never negative.
+    pub fn standard_height(&self) -> f64 {
+        self.height.abs()
+    }
+    pub fn size(&self) -> Size {
+        Size::new(self.standard_width(), self.standard_height())
+    }
+    /// `CGRect.contains(_:)`: the other rectangle lies inside, edges included.
+    pub fn contains(&self, other: &Rect) -> bool {
+        other.min_x() >= self.min_x()
+            && other.max_x() <= self.max_x()
+            && other.min_y() >= self.min_y()
+            && other.max_y() <= self.max_y()
+    }
+    /// `CGRect.intersects(_:)`: the rectangles share an area, rectangles that only touch do not.
+    pub fn intersects(&self, other: &Rect) -> bool {
+        self.min_x() < other.max_x()
+            && other.min_x() < self.max_x()
+            && self.min_y() < other.max_y()
+            && other.min_y() < self.max_y()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum FrameStyle {
     None,
     Sheet,
@@ -10,6 +67,7 @@ pub enum FrameStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum DevicePreset {
     Fit,
     Compact320,
@@ -49,6 +107,7 @@ impl DevicePreset {
         }
     }
 
+    #[inline]
     pub fn size(self) -> Option<Size> {
         Some(match self {
             Self::Fit => return None,
@@ -63,6 +122,7 @@ impl DevicePreset {
         })
     }
 
+    #[inline]
     pub fn frame_style(self) -> FrameStyle {
         match self {
             Self::Fit => FrameStyle::None,
@@ -74,7 +134,8 @@ impl DevicePreset {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StageLayout {
     pub stage: Rect,
     pub header: Rect,
@@ -85,7 +146,16 @@ pub struct StageLayout {
     pub body_corner: f64,
 }
 
+fn pixel(value: f64) -> f64 {
+    if value == f64::from(value as i32) { value } else { value.round() }
+}
+
+fn centered(padding: f64, remaining: f64) -> f64 {
+    if remaining > padding * 2.0 { (remaining / 2.0).floor() } else { padding }
+}
+
 impl StageLayout {
+    #[inline]
     pub fn new(bounds: Size, preset: DevicePreset, preview_width: Option<f64>, zoom: f64) -> Self {
         let style = preset.frame_style();
         let header_height = if matches!(style, FrameStyle::FloatingPanel | FrameStyle::SidePanel) { 28.0 } else { 0.0 };
@@ -106,11 +176,14 @@ impl StageLayout {
         }
 
         let scaled_width = (width * zoom).round();
-        let scaled_height = ((height + header_height) * zoom).round();
-        let scaled_header = (header_height * zoom).round();
         let scaled_body = (height * zoom).round();
-        let x = padding.max(((bounds.width - scaled_width) / 2.0).floor());
-        let y = if style == FrameStyle::None { 0.0 } else { padding.max(((bounds.height - scaled_height) / 2.0).floor()) };
+        let (scaled_height, scaled_header) = if header_height == 0.0 {
+            (scaled_body, 0.0)
+        } else {
+            (((height + header_height) * zoom).round(), (header_height * zoom).round())
+        };
+        let x = centered(padding, bounds.width - scaled_width);
+        let y = if style == FrameStyle::None { 0.0 } else { centered(padding, bounds.height - scaled_height) };
         let corner = Self::corner(style);
         StageLayout {
             stage: Rect::new(x, y, scaled_width, scaled_height),
@@ -149,15 +222,17 @@ impl StageLayout {
         )
     }
 
+    #[inline]
     pub fn inspector_label(size: Size, target: Rect, bounds: Size) -> Rect {
         let width = (bounds.width - 16.0).min(size.width);
         let height = 20.0;
         let x = 8f64.max((bounds.width - width - 8.0).min(target.min_x()));
         let above = target.min_y() - height - 6.0;
         let y = if above >= 8.0 { above } else { (bounds.height - height - 8.0).min(target.max_y() + 6.0) };
-        Rect::new(x.round(), y.round(), width.round(), height)
+        Rect::new(pixel(x), pixel(y), pixel(width), height)
     }
 
+    #[inline]
     pub fn performance_label(width: f64, bounds: Size) -> Rect {
         let width = (bounds.width - 16.0).min(width + 16.0);
         Rect::new(8f64.max(bounds.width - width - 10.0), 8.0, width, 22.0)

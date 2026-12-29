@@ -345,6 +345,8 @@ crate::border! {
     answer loom_cli_request = crate::language_server::request;
     answer loom_compiler_format = crate::compiler::format;
     answer loom_compiler_symbols = crate::compiler::symbols::scan;
+    answer loom_browser = crate::compiler::browser::browser;
+    answer loom_completion_index = crate::compiler::completion::index;
     answer loom_symbol_query = crate::compiler::symbols::query;
     answer loom_doc_index = crate::compiler::documentation::index;
     answer loom_doc_query = crate::compiler::documentation::query;
@@ -358,6 +360,7 @@ crate::border! {
     answer loom_document_function_uses = crate::page::document::function_uses;
     answer loom_expression_prepare = crate::page::expression::prepare;
     answer loom_markdown_rich = crate::markdown::rich;
+    answer loom_spans_parse = crate::page::spans::parse;
     answer loom_spans_highlight = crate::markdown::highlight;
     answer loom_markdown_template = crate::markdown::template;
     answer loom_markdown_insert = crate::markdown::insert;
@@ -376,6 +379,8 @@ extern "C" fn loom_compiler_run(call: Option<crate::page::host::Call>) -> LoomBr
 }
 
 crate::border! {
+    fill loom_code_colors = crate::code_editor::colors;
+    fill loom_code_images = crate::code_editor::images;
     fill loom_cli_run = crate::language_server::run;
 }
 
@@ -3804,6 +3809,62 @@ extern "C" fn loom_3d_voxels(
                 )
             })
         })
+    })
+}
+
+use scene::emitter::{self, LoomEmitterInfo, LoomEmitterState};
+use loom_render::scene_pictures::EmitterInstance;
+
+numbers!(EmitterInstance);
+const _: () = assert!(size_of::<EmitterInstance>() == 16 * size_of::<f32>());
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_emitter_open() -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, emitter::open)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_emitter_update(id: u64, input: *const u8, length: usize) -> LoomEmitterInfo {
+    guard(LoomEmitterInfo::failed(), || {
+        lend(input, length, |bytes| {
+            bytes.and_then(|b| emitter::update(id, b)).unwrap_or_else(LoomEmitterInfo::failed)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_emitter_budget(trust: u8) -> usize {
+    guard(0, || emitter::budget(trust))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_emitter_advance(
+    id: u64,
+    seconds: f32,
+    world: LoomRigMatrix,
+    budget: usize,
+) -> LoomEmitterState {
+    guard(LoomEmitterState::default(), || {
+        emitter::advance(id, seconds, world, budget).unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_emitter_instances(id: u64, output: *mut EmitterInstance, count: usize) -> u32 {
+    guard(FAILED, || {
+        if count > emitter::budget(2) {
+            return REFUSED;
+        }
+        lend_written(output, count, |out| {
+            if out.is_some_and(|items| emitter::instances(id, items)) { DONE } else { REFUSED }
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_emitter_sample(id: u64, index: usize, velocity: u32) -> LoomRigQuaternion {
+    guard(LoomRigQuaternion::default(), || {
+        emitter::sample(id, index, velocity != 0).unwrap_or_default()
     })
 }
 
@@ -7885,6 +7946,20 @@ control_calls! {
 }
 
 use crate::code_editor as code;
+use loom_code_editor::preview as stage;
+
+control_calls! {
+    fn loom_code_device(preset:u8) -> code::Device = Default::default(), code::device(preset);
+    fn loom_code_stage(width:f64,height:f64,preset:u8,preview_width:f64,has_width:bool,zoom:f64) -> stage::StageLayout = Default::default(),
+        stage::StageLayout::new(stage::Size::new(width, height), code::preset(preset), has_width.then_some(preview_width), zoom);
+    fn loom_code_zoom(value:f64) -> f64 = 1.0, stage::StageLayout::zoom(value);
+    fn loom_code_preset(width:f64,has_width:bool,current:u8) -> u8 = u8::MAX,
+        stage::StageLayout::preset(has_width.then_some(width), code::preset(current)).map_or(u8::MAX, |preset| preset as u8);
+    fn loom_code_inspector_label(width:f64,x:f64,y:f64,w:f64,h:f64,bw:f64,bh:f64) -> stage::Rect = Default::default(),
+        stage::StageLayout::inspector_label(stage::Size::new(width, 0.0), stage::Rect::new(x, y, w, h), stage::Size::new(bw, bh));
+    fn loom_code_performance_label(width:f64,bw:f64,bh:f64) -> stage::Rect = Default::default(),
+        stage::StageLayout::performance_label(width, stage::Size::new(bw, bh));
+}
 
 numbers!(code::Span code::Piece code::Frame);
 
@@ -7895,7 +7970,15 @@ fn code_text<R>(text: *const u8, length: usize, failed: R, work: impl FnOnce(&st
     })
 }
 
+use crate::language_server::clock as mock_clock;
+
 control_calls! {
+    fn loom_mock_open() -> LoomBridgeAnswer = FAILED_ANSWER, mock_clock::open();
+    fn loom_mock_schedule(id:u64,time:f64) -> u64 = 0, mock_clock::schedule(id, time);
+    fn loom_mock_cancel(id:u64,token:u64) -> () = (), mock_clock::cancel(id, token);
+    fn loom_mock_end(time:f64,millis:f64) -> f64 = f64::NAN, mock_clock::end(time, millis);
+    fn loom_mock_live(id:u64) -> mock_clock::Due = Default::default(), mock_clock::live(id);
+    fn loom_mock_next(id:u64,end:f64,delivered:usize) -> mock_clock::Due = Default::default(), mock_clock::next(id, end, delivered);
     fn loom_code_copy(id:u64) -> LoomBridgeAnswer = FAILED_ANSWER, code::copy(id);
     fn loom_code_buffer_new(syntax:u8,text:*const u8,length:usize) -> LoomBridgeAnswer = FAILED_ANSWER,
         code_text(text, length, REFUSED_ANSWER, |text| code::buffer(syntax, text));
@@ -7966,6 +8049,34 @@ use loom_render::text::letters;
 use crate::clock::ParsedCurve;
 
 control_calls! {
+    fn loom_host_keyframes(input:*const u8,count:usize,copies:bool,out:*mut u8,capacity:usize) -> LoomBridgeAnswer = FAILED_ANSWER, {
+        let Some(data) = lend(input, count, |input| crate::page::keyframes::frames(input?,copies)) else { return REFUSED_ANSWER };
+        let length = data.len();
+        if length > capacity { return crate::bytes(|| Some(data)) }
+        lend_mut(out, capacity, |out| {
+            let Some(dest) = out.and_then(|v| v.get_mut(..length)) else { return FAILED_ANSWER };
+            dest.copy_from_slice(&data);
+            LoomBridgeAnswer { length, ..LoomBridgeAnswer::empty(DONE) }
+        })
+    };
+    fn loom_frame_grid(start:f64,end:f64,step:f64,limit:usize,out:*mut f64) -> usize = 0, {
+        if limit == 0 || limit > 1 << 20 { 0 } else {
+            lend_mut(out, limit, |target| {
+                let Some(target) = target else { return 0; };
+                let grid = loom_runtime::display::frame_plan::grid(start,end,step,limit);
+                target[..grid.len()].copy_from_slice(&grid);
+                grid.len()
+            })
+        }
+    };
+    fn loom_host_spring(omega:f64,damping:f64) -> clock::HostSpring = clock::HostSpring::new(loom_motion::SpringCurve::new(0.,1.)),
+        clock::HostSpring::new(loom_motion::SpringCurve::new(omega,damping));
+    fn loom_host_settling_spring(mass:f64,stiffness:f64,damping:f64,duration:f64) -> clock::HostSpring = clock::HostSpring::new(loom_motion::SpringCurve::new(0.,1.)),
+        clock::HostSpring::new(loom_motion::SpringCurve::settling_in(mass,stiffness,damping,duration));
+    fn loom_host_spring_duration(mass:f64,stiffness:f64,damping:f64) -> f64 = 0., loom_motion::SpringCurve::duration(mass,stiffness,damping);
+    fn loom_host_spring_remaining(spring:clock::HostSpring,time:f64) -> f64 = 0., spring.curve.remaining(time);
+    fn loom_host_spring_impulse(spring:clock::HostSpring,time:f64) -> f64 = 0., spring.impulse(time);
+    fn loom_host_spring_settle(spring:clock::HostSpring,distance:f64,tolerance:f64,rate:f64,limit:f64) -> f64 = 0., spring.curve.settling_time(distance,tolerance,rate,limit);
     fn loom_curve_name(text:*const u8,count:usize,timing:bool) -> ParsedCurve = ParsedCurve::default(),
         lend_optional(text, count, |bytes| ParsedCurve::name(bytes, timing));
     fn loom_curve_value(data:*const u8,count:usize) -> ParsedCurve = ParsedCurve::default(),
@@ -9470,24 +9581,7 @@ use crate::flight;
 
 numbers!(ControlRect);
 
-#[unsafe(no_mangle)]
-extern "C" fn loom_flight_frames(viewport:flight::Viewport, lengths:*const i64, channels:usize, samples:*const f64, count:usize, output:*mut ControlRect, capacity:usize) -> bool {
-    guard(false,||{
-        if channels!=8 || capacity>65536 || count>capacity*8 || overlaps(samples,count,output,capacity) || overlaps(lengths,channels,output,capacity) {return false;}
-        lend(lengths,channels,|sizes|{
-            lend(samples,count,|data|{
-                lend_written(output,capacity,|out|{
-                    let (Some(sizes),Some(data),Some(out))=(sizes,data,out) else {return false;};
-                    viewport.project(sizes,data,out)
-                })
-            })
-        })
-    })
-}
-
 control_calls! {
-    fn loom_flight_contents(layer:ControlRect,attached:ControlRect,flipped:bool) -> ControlRect = ControlRect::default(), flight::contents(layer,attached,flipped);
-    fn loom_flight_landing(since:f64,delay:f64,duration:f64,limit:f64) -> f64 = f64::NAN, since+delay.min(limit)+duration.min(limit);
     fn loom_flight_prune(count:isize) -> bool = false, flight::prune(count);
     fn loom_reorder_offset(index:isize,delta:isize,low:isize,high:isize) -> isize = -1, nav::reorder_offset(index,delta,low,high);
     fn loom_reorder_spring(drag:DragInput,followed:bool) -> bool = false, drag.springs(followed);
@@ -9706,6 +9800,17 @@ control_calls! {
     fn loom_scroll_area(scroll:bool,pager:bool,limit:f64) -> bool = false, scroll && !pager && limit>0.;
     fn loom_scroll_elastic(value:f64,limit:f64) -> f64 = 0., value-loom_motion::clamped(value,limit);
     fn loom_scroll_settle(view:scroll::Viewport) -> i8 = -1, { let mut p=view.position(); if p.horizontal {-1} else { p.settle(p.value); i8::from(p.sticks_to_bottom) } };
+    fn loom_charts_align(left:usize,right:usize,show_left:bool,show_right:bool)
+        -> charts::AxisCounts = charts::AxisCounts::default(), charts::aligned(left, right, show_left, show_right);
+    fn loom_charts_number(kind:u8,value:f64,rate:f64,out:*mut u8,length:usize) -> usize = 0, {
+        let text = charts::number(kind, value, rate);
+        lend_mut(out, length, |dest| {
+            if let Some(bytes) = dest.and_then(|v| v.get_mut(..text.len())) {
+                bytes.copy_from_slice(text.as_bytes());
+            }
+        });
+        text.len()
+    };
     fn loom_span_place(bounds:scroll::PinBounds,offset:f64,scale:f64,viewport:f64,leaders:*const scroll::PinBounds,count:usize,path:*const f64,length:usize,relative:bool,spot:f64)
         -> scroll::PinPlacement = scroll::PinPlacement { leader: -1, ..Default::default() },
         lend(leaders, count, |values| lend(path, length, |steps| bounds.along(offset, scale, viewport, values.unwrap_or_default().iter().copied(), steps.unwrap_or_default(), relative, spot)));
@@ -10005,22 +10110,11 @@ control_calls! {
     fn loom_text_menu_select(selectable:bool,same:bool) -> bool = false, selectable && !same;
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn loom_flight_inset(sides:*const f64,count:usize)->ControlRect {
-    guard(ControlRect::default(), || {
-        if count!=4 {return ControlRect::default();}
-        lend(sides,count,|values|values.map(flight::target).unwrap_or_default())
-    })
-}
-
 control_calls! {
     fn loom_flight_drop(scale:f64,duration:f64,fade:f64,spring:bool,elapsed:f64) -> flight::DropLook = flight::DropLook::default(), flight::drop_look(scale,duration,fade,spring,elapsed);
     fn loom_flight_visible(frame:ControlRect) -> bool = false, flight::visible(frame);
-    fn loom_flight_content(inset:ControlRect,frame:ControlRect) -> ControlRect = frame, flight::content(inset,frame);
-    fn loom_flight_crop(frame:ControlRect,bounds:ControlRect) -> ControlRect = ControlRect::default(), flight::crop(frame,bounds);
     fn loom_flight_accepts(frame:ControlRect,bounds:ControlRect) -> bool = false, flight::accepts(frame,bounds);
     fn loom_flight_wait(timeout:f64) -> f64 = 0.05, timeout.max(0.05);
-    fn loom_flight_hold(hold:f64) -> f64 = 0.5, if hold.is_finite(){hold.clamp(0.,5.)}else{0.5};
     fn loom_flight_end(since:f64,hold:f64,timeout:f64) -> f64 = since, since+hold+timeout;
     fn loom_flight_poll(empty:bool,polling:bool) -> bool = false, !empty && !polling;
     fn loom_flight_due(now:f64,until:f64) -> bool = false, now>=until;

@@ -631,16 +631,28 @@ impl Scene {
             return false;
         }
         into.commands.reserve(self.commands.len());
-        for command in &self.commands {
-            if !includes(command.instance) { continue; }
-            match command.step {
-                Step::Shadow { .. } | Step::Fill { .. } | Step::Content(_) | Step::Control { kind: Kind::Media, .. } => {}
-                Step::Border { stroke, .. } if stroke.dash.count == 0 => {}
-                _ => return false,
+        for (index, command) in self.commands.iter().enumerate() {
+            if includes(command.instance) {
+                match command.step {
+                    Step::Shadow { .. } | Step::Fill { .. } | Step::Content(_) | Step::Control { kind: Kind::Media, .. } => {}
+                    Step::Border { stroke, .. } if stroke.dash.count == 0 => {}
+                    Step::Group { effect: Effect::Clip(_) | Effect::Viewport(_) | Effect::Opacity(_) | Effect::Composite(_), .. } => {
+                        into.open.push(into.commands.len() as u32);
+                    }
+                    _ => return false,
+                }
+                into.commands.push(*command);
             }
-            into.commands.push(*command);
+            while let Some(&at) = into.open.last() {
+                let count = into.commands.len();
+                let Step::Group { end, .. } = &mut into.commands[at as usize].step else { return false; };
+                if *end as usize != index + 1 { break; }
+                *end = count as u32;
+                into.open.pop();
+                if count == at as usize + 1 { into.commands.pop(); }
+            }
         }
-        true
+        into.open.is_empty()
     }
 
     pub fn body(&self) -> usize {

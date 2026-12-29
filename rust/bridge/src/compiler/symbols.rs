@@ -11,6 +11,7 @@ use loom_runtime::session::{Input, packet};
 use std::{ops::Range, sync::Mutex};
 
 pub(crate) struct Document {
+    pub source: String,
     pub units: Units,
     pub symbols: Symbols,
 }
@@ -22,25 +23,25 @@ pub(crate) fn scan(_: u64, input: &[u8]) -> LoomBridgeAnswer {
             let source = str::from_utf8(input).ok()?;
             let units = Units::new(source);
             let symbols = Symbols::new(source, &units);
-            Some(Mutex::new(Document { units, symbols }))
+            Some(Mutex::new(Document { source: source.into(), units, symbols }))
         },
     )
 }
 
 impl Output {
-    fn range(&mut self, range: &Range<usize>) {
+    pub(super) fn range(&mut self, range: &Range<usize>) {
         self.count(range.start);
         self.count(range.len());
     }
 
-    fn optional(&mut self, value: Option<&str>) {
+    pub(super) fn optional(&mut self, value: Option<&str>) {
         self.0.push(u8::from(value.is_some()));
         if let Some(value) = value {
             self.text(value);
         }
     }
 
-    fn parameter(&mut self, parameter: &Parameter) {
+    pub(super) fn parameter(&mut self, parameter: &Parameter) {
         self.text(&parameter.name);
         self.optional(parameter.ty.as_deref());
         self.optional(parameter.default.as_deref());
@@ -137,6 +138,11 @@ pub(crate) fn query(id: u64, input: &[u8]) -> LoomBridgeAnswer {
                             },
                         );
                     }
+                    List([Text("search"), Text(name)]) => {
+                        let search = loom_compiler::language::index::Search::new(name);
+                        out.text(&search.lower);
+                        out.text(&search.initials);
+                    }
                     List([Text("cells"), Text(line)]) => {
                         out.list(entries::cells(line), |out, s| out.text(&s))
                     }
@@ -199,6 +205,14 @@ pub(crate) fn query(id: u64, input: &[u8]) -> LoomBridgeAnswer {
                 };
                 let at = usize::try_from(*offset).ok()?.min(units.len());
                 match (*command, rest) {
+                    ("edit", [Int(end), Text(label), Text(insert), Text(kind), Bool(again)]) => {
+                        use loom_compiler::language::completion::EditSource;
+                        let end = usize::try_from(*end).ok().filter(|&n| n >= at && n <= units.len())?;
+                        let file = EditSource { source: &doc.source, units, symbols };
+                        let (range, replacement) = file.replacement(label, insert, kind, *again, &(at..end))?;
+                        out.range(&range);
+                        out.text(&replacement);
+                    }
                     ("declarations", []) => out.declarations(symbols),
                     ("scope", []) => out.0.push(symbols.scope(at, units) as u8),
                     ("await", [Bool(dotted)]) => out

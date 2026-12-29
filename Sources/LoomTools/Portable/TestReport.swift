@@ -104,7 +104,7 @@ extension LoomTestReport {
                     line = first.line
                     let args = try FixtureArgs(first)
                     scenario = try args.string(0)
-                    try args.validate(1)
+                    try args.validate(unary: true)
                     steps.removeFirst()
                 }
                 let screen = try open(scenarios.resolve(scenario))

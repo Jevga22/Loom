@@ -25,7 +25,7 @@ public struct LoomPortableCommandLine {
         }
     }
 
-    package struct ParsedArguments {
+    package struct ParsedArguments: Decodable {
         let wantsJSON: Bool
         package let positionals: [String]
         package let values: [String: String]
@@ -239,35 +239,13 @@ public struct LoomPortableCommandLine {
         arguments: [String],
         allowed: Set<String>,
         flags: Set<String> = [],
-        repeatable: Set<String> = ["--library"],
         command: String
     ) throws -> ParsedArguments {
-        let wantsJSON = arguments.contains("--json")
-        var positionals: [String] = []
-        var values: [String: String] = [:]
-        var libraries: [String] = []
-        var seenFlags: Set<String> = []
-        var args = arguments.filter { $0 != "--json" }[...]
-        while let arg = args.popFirst() {
-            if flags.contains(arg) {
-                seenFlags.insert(arg)
-            } else if allowed.contains(arg) {
-                let isRepeatable = repeatable.contains(arg)
-                guard (isRepeatable || values[arg] == nil), let value = args.popFirst(), !value.hasPrefix("--") else {
-                    throw LoomToolError("\(arg) requires one value")
-                }
-                if arg == "--library" {
-                    libraries.append(value)
-                } else {
-                    values[arg] = value
-                }
-            } else if arg.hasPrefix("-") {
-                throw LoomToolError("unknown option \(arg) for \(command) \(subcommand)")
-            } else {
-                positionals.append(arg)
-            }
-        }
-        return ParsedArguments(wantsJSON: wantsJSON, positionals: positionals, values: values, libraries: libraries, flags: seenFlags)
+        let data = try LoomToolRequest.run("arguments", [
+            "command": subcommand, "program": command, "arguments": arguments,
+            "allowed": Array(allowed), "flags": Array(flags)
+        ])
+        return try JSONDecoder().decode(ParsedArguments.self, from: data)
     }
 
     package static func resolveEnvironment(
@@ -343,7 +321,7 @@ public struct LoomPortableCommandLine {
             let graph = try LoomProjectGraph.graph(parsed.positionals[0], root: root, profile: env.profile, libraries: env.libraries, trust: env.trust, theme: env.theme, limit: limit, offset: offset)
             return CommandOutcome(message: jsonString(graph), payload: graph)
         case "diff":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--points", "--color"], repeatable: [], command: command)
+            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--points", "--color"], command: command)
             try require(2...2, in: parsed)
             guard let points = Double(parsed.values["--points"] ?? "0"), points.isFinite, points >= 0 else { throw LoomToolError("--points takes a finite nonnegative number") }
             guard let color = Int(parsed.values["--color"] ?? "0"), color >= 0 else { throw LoomToolError("--color takes a nonnegative integer") }
@@ -352,7 +330,7 @@ public struct LoomPortableCommandLine {
             let changes = try LoomPortableDiff.compare(before: before, after: after, points: points, color: color)
             return CommandOutcome(message: jsonString(changes), payload: ["changes": changes])
         case "find":
-            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile"], repeatable: [], command: command)
+            let parsed = try parseSubcommand(subcommand, arguments: arguments, allowed: ["--repo", "--profile"], command: command)
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             guard !parsed.positionals.isEmpty, let root = env.root else { throw LoomToolError("\(command) find requires visible text and a repository") }
             let strings = env.profile.tooling.stringsPath.map { LoomPortableCheck.loadStrings(root.appendingPathComponent($0)) } ?? [:]

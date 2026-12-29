@@ -81,6 +81,7 @@ mod effects;
 mod element_transition;
 pub(crate) use element_transition::Entrances;
 pub use element_transition::{Departure, ExitGroups, Exits, ExitPlacementSample, ExitSample, ExitShadowSample, ExitSource};
+pub use keyframes::host as frame_plan;
 pub use keyframes::{ExitOpacity, ExitScale, TextReveal};
 pub(crate) use element_transition::Partings;
 pub(crate) use row_moves::RowMoves;

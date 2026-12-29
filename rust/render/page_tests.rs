@@ -3755,6 +3755,100 @@ fn letters_that_stay_fade_only_between_spans_and_a_plain_text() {
 }
 
 #[test]
+fn a_changed_text_that_the_app_has_laid_out_moves_its_letters() {
+    use loom_render::{
+        page_text::host_text::{HostTextEntry, HostTextFont, HostTextLayout, HostTextPiece, HostTextStep},
+        runtime::{PageEvent, SlotId, StateInput},
+    };
+
+    let hex = concat!(
+        "4c4f4f4d04000a000473746570056d6f766573076174206e696e650d61742061626f7574206e696e65046e6f746504746578",
+        "7404686f73740367656e09746578744d6f7270680002010300020200020b0100000300060508060005030707000504000505",
+        "01000c030607080b010501010804000509070500050000010300047d01009501010a000398020b000358000000000700",
+    );
+    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let _guard = media::tests::exclusive();
+    let piece = |text: &str, weight: f64, x: f64, baseline: f64, color| {
+        let font = HostTextFont { family: String::new(), size: 13., weight, features: String::new() };
+        HostTextStep::Letters(HostTextPiece { text: text.into(), font, kern: 0., flags: 0, color, x, baseline })
+    };
+    let layout = |steps| HostTextEntry::Ready(HostTextLayout { size: Size { width: 130., height: 40. }, baseline: None, lines: 2, steps });
+    let [white, red] = [Some([1.; 4]), Some([1., 0., 0., 1.])];
+    let last = |image: &image::RgbaImage| image.enumerate_pixels().filter(|(.., pixel)| pixel[0] > 100).map(|(x, ..)| x).max().unwrap();
+    let show = |old: Vec<HostTextStep>, new: Vec<HostTextStep>, moves: bool, reduces_motion: bool| {
+        let mut capture = Capture::open(140., 44., 1.).unwrap();
+        let mut surface = PageSurface { viewport: Size { width: 140., height: 44. }, reduces_motion, ..Default::default() };
+        let mut measure = DesktopMeasurer::new(1.);
+        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
+        page.set_host_texts(&["note"]);
+        let mut layouts = [Some(old), Some(new)];
+        let mut native = NativePage::default();
+        [(0, 1.), (0, 2.), (1, 3.), (1, 3.06), (1, 3.12), (1, 5.)].map(|(step, now)| {
+            surface.now = now;
+            page.step(&[PageEvent::Set(SlotId(0), StateInput::Int(step)), PageEvent::Set(SlotId(1), StateInput::Bool(moves))], &[], surface, &mut measure).unwrap();
+            if let Some(steps) = layouts[step as usize].take() {
+                page.put_host_text_layouts(vec![("note".into(), step, layout(steps))]);
+            }
+            let snapshot = page.step(&[], &[], surface, &mut measure).unwrap();
+            let scene = native.proof_scene(&snapshot).unwrap();
+            capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
+            capture.expose().unwrap()
+        })
+    };
+    let [old, new] = ["at nine", "at about nine"].map(|text| move || vec![piece(text, 400., 0., 14., white)]);
+    let [_, before, start, first, second, after] = show(old(), new(), true, false);
+    assert!(last(&after) > last(&before) + 20);
+    assert_eq!(last(&start), last(&before));
+    assert!(last(&before) < last(&first) && last(&first) < last(&second) && last(&second) < last(&after));
+    for (moves, reduces_motion) in [(false, false), (true, true)] {
+        let [_, still, start, .., rest] = show(old(), new(), moves, reduces_motion);
+        assert!(still == before && start == after && rest == after, "{moves} {reduces_motion}");
+    }
+
+    let styled = || {
+        vec![
+            piece("Ada: ", 600., 0., 14., red),
+            piece("some words", 400., 34., 14., white),
+            piece("\u{5e9}\u{5dc}\u{5d5}\u{5dd} (1)", 400., 0., 32., white),
+        ]
+    };
+    let [.., moving] = show(old(), styled(), true, false);
+    let [.., still] = show(old(), styled(), false, false);
+    assert!(moving == still);
+
+    let long = |word: &str| {
+        let line = format!("{word} ").repeat(16);
+        (0..12).map(|line_index| piece(&line, 400., 0., 14. + 6. * f64::from(line_index), white)).collect::<Vec<_>>()
+    };
+    let [_, before, _, first, second, after] = show(long("word"), long("other"), true, false);
+    let [.., still] = show(long("word"), long("other"), false, false);
+    assert!(before != first && first != second && second != after);
+    assert!(after == still);
+
+    let words = |second: &str, x: f64| vec![piece("at", 400., 0., 14., white), piece(second, 400., x, 14., white)];
+    let spaced = vec![piece("at ", 400., 0., 14., white), piece("nine", 400., 50., 14., white)];
+    let [_, before, start, first, _, after] = show(words("nine", 14.), spaced, true, false);
+    assert!(last(&after) > last(&before) + 20);
+    assert_eq!(last(&start), last(&before));
+    assert!(last(&before) < last(&first) && last(&first) < last(&after));
+
+    let restyled = vec![piece("at", 400., 0., 14., white), piece("ni", 600., 14., 14., red), piece("ne", 400., 26., 14., white)];
+    let [_, before, start, .., after] = show(words("nine", 14.), restyled, true, false);
+    assert!(before != start && start == after);
+
+    let message = |word: &str, second: f64| {
+        let half = "word ".repeat(2);
+        let mut steps: Vec<_> = (0..40)
+            .flat_map(|line| [(0., 400.), (second, 600.)].map(|(x, weight)| piece(&half, weight, x, 14. + 12. * f64::from(line), white)))
+            .collect();
+        steps.push(piece(word, 400., 0., 494., white));
+        steps
+    };
+    let [_, before, start, first, _, after] = show(message("one", 68.), message("sixth", 74.), true, false);
+    assert!(start == before && before != first && first != after);
+}
+
+#[test]
 fn a_view_leaves_inside_a_see_through_or_blurred_container() {
     use loom_render::runtime::{PageEvent, SlotId, StateInput};
 

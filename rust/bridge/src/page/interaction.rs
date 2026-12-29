@@ -1296,6 +1296,158 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_ends_the_movement_of_its_list_as_in_swift() {
+        use crate::page::{host, open_hosted, request_scroll, step};
+        use Input::{Bool, Double, Int, List, Null, Text};
+        use loom_compiler::{Record, Value, json::parse};
+        use loom_runtime::controls::paging::Fling;
+
+        extern "C" fn no_text(_: u64, _: u32, _: u64, _: usize) {}
+
+        fn at(event: &Record) -> f64 {
+            event.get("at").unwrap().as_double().unwrap()
+        }
+
+        fn play(page: &Record, events: &[&Record], frames: usize) -> Vec<(usize, f64)> {
+            let [width, height] = ["width", "height"].map(|side| page.get(side).unwrap().as_double().unwrap());
+            let source = page.get("loom").unwrap().as_list().unwrap();
+            let document =
+                test_document(&source.iter().map(|line| line.as_str().unwrap()).collect::<Vec<_>>().join("\n"));
+            let heights = page.get("heights").unwrap().as_list().unwrap();
+            let rows: Vec<_> = (0..page.get("rows").unwrap().as_int().unwrap())
+                .map(|id| {
+                    let height = heights[id as usize % heights.len()].as_int().unwrap();
+                    [("id", Int(id)), ("height", Int(height)), ("color", Text("#000000"))]
+                })
+                .collect();
+            let items: Vec<_> = rows.iter().map(|row| Input::Record(row)).collect();
+            let surface = |now| [Double(width), Double(height), Double(now), Int(1), Int(1), Int(0), Null, Int(0)];
+            let start = 1000.;
+            let slots = [List(&[Int(0), List(&items)])];
+            let mut opening = frame::Writer(b"LPI1".to_vec());
+            let config = [List(&surface(start)), List(&[]), List(&slots), Input::Record(&[]), Null];
+            library::input(&mut opening, List(&config)).unwrap();
+
+            let page = open_hosted(Some(&document), 2, Some(&opening.0), host::Asker::new(0, no_text));
+            assert_eq!(page.state, crate::DONE);
+            let id = page.id;
+            let (x, y) = (width / 2., height / 2.);
+            let advance = |now| {
+                let fields = [List(&surface(now)), List(&[]), List(&[]), List(&[])];
+                let packet = [b"LPI1", &written(&fields)[..]].concat();
+                assert_eq!(step(id, Some(&packet), Output::Advance).state, crate::DONE);
+            };
+            let send = |now, x, y, events: &[Input<'_>]| {
+                let reply = hosted_input(id, &surface(now), x, y, events).unwrap();
+                let consumed = reply.strip_prefix(b"LPU1").unwrap()[0] != 0;
+                let mut changes = &reply[5..];
+                let looks = count(&mut changes);
+                (consumed, changes.len() > 5 * looks)
+            };
+            let bounces = List(&[Int(23), Bool(true)]);
+            let rests = List(&[Int(24), Bool(false)]);
+            let wheel = |now, dy, phase, momentum, speed| {
+                let rules = List(&[Int(9), Bool(true), Bool(false)]);
+                let velocity = List(&[Int(22), Int(0), Double(speed)]);
+                let (px, py, dy) = (Double(x), Double(y), Double(dy));
+                let (phase, momentum) = (Int(phase), Int(momentum));
+                let turn = List(&[Int(3), px, py, Int(0), dy, phase, momentum, Bool(true), Int(0), Bool(false)]);
+                if speed == 0. {
+                    send(now, x, y, &[rules, rests, bounces, turn])
+                } else {
+                    send(now, x, y, &[rules, rests, bounces, velocity, turn])
+                }
+            };
+            let mut fling = Fling::default();
+            let mut wheel_frame = false;
+            let mut positions = Vec::new();
+            let mut pending = events;
+            for frame in 0..=frames {
+                let time = frame as f64 / 60.;
+                while let Some((&event, rest)) = pending.split_first() {
+                    if at(event) >= time - 0.001 {
+                        break;
+                    }
+                    pending = rest;
+                    let now = start + at(event);
+                    let text = |key| event.get(key).and_then(Value::as_str);
+                    match (text("kind").unwrap(), text("phase")) {
+                        ("jump", _) => {
+                            let target = text("target").unwrap();
+                            let request = match text("edge") {
+                                Some(edge) => crate::scroll::request(target, 0, edge, 0., false),
+                                None => crate::scroll::request(target, 4, "", 1., false),
+                            };
+                            assert!(request_scroll(id, request.unwrap(), None, true).unwrap().taken);
+                            advance(now);
+                        }
+                        ("touch", Some("ended")) => {
+                            wheel_frame = true;
+                            let before = wheel_scrolls(id);
+                            let (consumed, moved) = wheel(now, 0., 8, 0, -fling.velocity(now).y);
+                            let after = wheel_scrolls(id);
+                            let turned = moved && before[0][..2] != after[0][..2];
+                            let pulled = wheel_scroll_pulled(after, 1);
+                            if consumed || turned || pulled {
+                                fling.stop();
+                            } else {
+                                fling.start(now, 1.);
+                            }
+                        }
+                        ("touch", Some("began" | "changed")) => {
+                            wheel_frame = true;
+                            let dy = -event.get("by").unwrap().as_double().unwrap();
+                            fling.track(Point { x: 0., y: dy }, now);
+                            wheel(now, dy, 0, 0, 0.);
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+                let now = start + time;
+                if let Some(delta) = fling.step(now).filter(|delta| delta.y != 0.) {
+                    wheel_frame = true;
+                    if !wheel(now, delta.y, 0, 4, 0.).0 {
+                        fling.stop();
+                    }
+                }
+                advance(now);
+                if wheel_frame {
+                    wheel_frame = send(now, 0., 0., &[bounces, rests, List(&[Int(10)])]).0;
+                }
+                let (_, row, place) =
+                    crate::with_page_snapshot(id, |s| s.layout.row_in_view(s.layout.root()).unwrap()).unwrap();
+                positions.push((row, place));
+            }
+            assert!(pending.is_empty());
+            assert!(crate::free(id));
+            positions
+        }
+
+        for recording in [
+            include_str!("../../../../Tests/Fixtures/events/scroll-jump.json"),
+            include_str!("../../../../Tests/Fixtures/events/scroll-jump-to-a-message.json"),
+            include_str!("../../../../Tests/Fixtures/events/scroll-jump-from-a-bounce.json"),
+        ] {
+            let tape = parse(recording).unwrap();
+            let tape = tape.as_record().unwrap();
+            let name = tape.get("about").unwrap().as_str().unwrap();
+            let page = tape.get("page").unwrap().as_record().unwrap();
+            let frames = tape.get("frames").unwrap().as_int().unwrap() as usize;
+            let events: Vec<_> =
+                tape.get("events").unwrap().as_list().unwrap().iter().map(|event| event.as_record().unwrap()).collect();
+            let jump = events.iter().position(|event| event.get("kind").unwrap().as_str() == Some("jump")).unwrap();
+            let landed = (at(events[jump]) * 60.).round() as usize + 1;
+            let moving = play(page, &events, frames);
+            let resting = play(page, &events[jump..], frames);
+            assert_ne!(moving[landed - 2], moving[landed - 1], "{name}");
+            for frame in landed..=frames {
+                assert_eq!(moving[frame], resting[frame], "{name}, frame {frame}");
+            }
+            assert_ne!(moving[landed], moving[frames], "{name}");
+        }
+    }
+
+    #[test]
     fn hosted_wheel_rolls_in_pixels_at_the_current_page_density() {
         use Input::{Bool, Double, Int, List, Null};
 
@@ -1370,9 +1522,8 @@ mod tests {
         scrolls
     }
 
-    fn wheel_scroll_pulled(id: u64) -> bool {
-        let scrolls = wheel_scrolls(id);
-        assert_eq!(scrolls.len(), 4);
+    fn wheel_scroll_pulled(scrolls: Vec<[f64; 6]>, expected: usize) -> bool {
+        assert_eq!(scrolls.len(), expected);
         let beyond = |offset: f64, content: f64, size: f64| offset < 0. || offset > (content - size).max(0.);
         scrolls.into_iter().any(|[x, y, width, height, frame_width, frame_height]| {
             beyond(x, width, frame_width) || beyond(y, height, frame_height)
@@ -1432,7 +1583,7 @@ mod tests {
                         let y = if matches!(trace, WheelTrace::Titles) { 15. } else { 0. };
                         wheel(y, 0., 0., 8, 0, true);
                         if matches!(trace, WheelTrace::Glides) {
-                            pulled = Some(wheel_scroll_pulled(id));
+                            pulled = Some(wheel_scroll_pulled(wheel_scrolls(id), 4));
                         }
                     }
                     ["cancel"] => {

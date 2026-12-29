@@ -137,10 +137,8 @@ struct FixtureArgs {
         self.init(step.name, positional, named: named)
     }
 
-    func validate(_ count: Int, _ labels: Set<String> = []) throws {
-        guard positional.count == count, Set(named.keys).isSubset(of: labels) else {
-            throw LoomToolError("\(name) expects \(count) positional arguments\(labels.isEmpty ? "" : " and optional " + labels.sorted().joined(separator: ", "))")
-        }
+    func validate(unary: Bool = false) throws {
+        _ = try LoomToolRequest.run("step", ["name": name, "count": positional.count, "keys": Array(named.keys), "unary": unary])
     }
 
     func string(_ index: Int) throws -> String {
@@ -212,13 +210,12 @@ extension LoomTestScreen {
         func existing(_ id: String, _ verb: String) throws -> Element {
             try target ?? self.existing(id, verb)
         }
+        try args.validate()
         switch args.name {
         case "set":
-            try args.validate(0, Set(args.named.keys))
             guard !args.named.isEmpty else { throw LoomToolError("set needs at least one state slot") }
             try set(args.named)
         case "tap":
-            try args.validate(1, ["x", "y"])
             let id = try args.string(0)
             let element = try existing(id, "tap")
             if element.kind == .segments { throw LoomToolError("cannot tap #\(id): it is a Segments control, and a tap does not say which segment; use select(\"\(id)\", index)") }
@@ -226,7 +223,6 @@ extension LoomTestScreen {
             let location = try coordinates(args)
             guard tap(element, at: location) else { throw LoomToolError("cannot tap #\(id)") }
         case "type":
-            try args.validate(2)
             let id = try args.string(0)
             let element = try existing(id, "type into")
             if let hidden = hiddenReason(element) { throw LoomToolError("cannot type into #\(id): \(hidden)\(duplicates(id))") }
@@ -236,25 +232,21 @@ extension LoomTestScreen {
                 throw LoomToolError("cannot type into #\(id): it has no text: $binding or onChange, or its secret field is not on screen")
             }
         case "menu":
-            try args.validate(1, ["x", "y"])
             let id = try args.string(0)
             let element = try existing(id, "open the menu of")
             if let hidden = hiddenReason(element) { throw LoomToolError("cannot open the menu of #\(id): \(hidden)") }
             let location = try coordinates(args)
             guard try openMenu(of: element, at: location) else { throw LoomToolError("cannot open the menu of #\(id): neither it nor a view around it has .onMenu { … }") }
         case "focus":
-            try args.validate(1)
             let id = try args.string(0)
             let element = try existing(id, "focus")
             if let hidden = hiddenReason(element) { throw LoomToolError("cannot focus #\(id): \(hidden)") }
             try focus(on: element)
         case "key":
-            try args.validate(1)
             let key = try args.string(0)
             guard try press(key) else { throw LoomToolError("unsupported key \(key)") }
         case "scroll":
             let absolute = args.named["to"]
-            try args.validate(absolute == nil ? 1 : 0, ["id", "to"])
             let target = args.named["id"]
             let scroll = target == nil ? firstScroll : target?.asString.flatMap(element)
             guard let scroll, scroll.kind.isScroll else {
@@ -269,7 +261,6 @@ extension LoomTestScreen {
             }
             self.scroll(scroll, by: distance)
         case "swipe":
-            try args.validate(2)
             let id = try args.string(0)
             let option = try args.string(1)
             let found = try existing(id, "swipe")
@@ -285,7 +276,6 @@ extension LoomTestScreen {
             guard !row.style.disabled else { throw LoomToolError("cannot swipe #\(id): the row is disabled") }
             runtime.perform(action: action, on: row, arguments: [.string(option)])
         case "select":
-            try args.validate(2)
             let id = try args.string(0)
             let element = try existing(id, "select in")
             guard element.kind == .segments else { throw LoomToolError("cannot select in #\(id): it is not a Segments control") }
@@ -298,25 +288,20 @@ extension LoomTestScreen {
             guard try select(segment, in: element) else { throw LoomToolError("cannot select in #\(id): it is disabled or busy") }
         case "move":
             let target = args.named["to"] ?? (args.positional.count == 2 ? args.positional[1] : nil)
-            guard args.positional.count == (args.named["to"] == nil ? 2 : 1), Set(args.named.keys).isSubset(of: ["to"]),
-                  let index = target?.asDouble, index == index.rounded(), abs(index) < 1e9 else {
+            guard let index = target?.asDouble, index == index.rounded(), abs(index) < 1e9 else {
                 throw LoomToolError("move takes a row id and its new index: move(\"row-id\", to: 2)")
             }
             let id = try args.string(0)
             let found = try existing(id, "move")
             if let reason = try move(found, to: Int(index)) { throw LoomToolError("cannot move #\(id): \(reason)") }
         case "handle":
-            try args.validate(1, ["args"])
             let name = try args.string(0)
             guard runtime.handle(name, try argumentList(args.named["args"]) ?? []) else { throw LoomToolError("unknown handler \(name)") }
         case "advance":
-            try args.validate(1)
             try test.mocks.advance(args.number(0), settle: settle)
         case "expect":
-            try args.validate(1)
             guard args.positional[0].isTruthy else { throw LoomToolError("expectation failed (got \(args.positional[0].text))") }
         case "expectEvent", "expectCall":
-            try args.validate(1, ["args", "count"])
             let name = try args.string(0)
             let source = args.name == "expectEvent" ? test.events : test.mocks.calls
             let arguments = try argumentList(args.named["args"])
@@ -327,7 +312,7 @@ extension LoomTestScreen {
                 throw LoomToolError("\(args.name) \(name): expected \(expected), got \(matched.count)")
             }
         default:
-            throw LoomToolError(LoomScenario.unknownTestCommand(args.name))
+            throw LoomToolError("unhandled test command \(args.name)")
         }
         settle()
         try test.mocks.advance(0, settle: settle)
@@ -469,7 +454,7 @@ extension LoomTestScreen {
         }
         guard name == "state" || name == "element" else { return try call(name, values) }
         let args = FixtureArgs(name, values)
-        try args.validate(1)
+        try args.validate(unary: true)
         let id = try args.string(0)
         switch name {
         case "state":

@@ -19,25 +19,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 type Events = BTreeMap<String, BTreeSet<usize>>;
-type Names = BTreeSet<String>;
-
-#[derive(Default)]
-struct Outcome {
-    failures: Vec<String>,
-    events: Names,
-    fired: Names,
-    roles: Names,
-    ids: Names,
-    frames: BTreeMap<String, [f64; 4]>,
-}
-
-fn strings<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
-    v.field(key)
-        .as_list()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(Value::as_str)
-}
+use super::contract_rules::{self, Outcome, allows, inputs, strings};
 
 fn events(ops: &[ActionOp], result: &mut Events) {
     for op in ops {
@@ -58,13 +40,6 @@ fn events(ops: &[ActionOp], result: &mut Events) {
             _ => {}
         }
     }
-}
-
-fn allows(c: &Value, name: &str, count: usize) -> bool {
-    c.field("events")
-        .field(name)
-        .as_list()
-        .is_some_and(|a| a.iter().any(|v| *v == Value::Int(count as i64)))
 }
 
 fn violation(c: &Value, doc: &Document, slots: &[StateSlot], emits: &Events) -> Option<String> {
@@ -104,7 +79,9 @@ fn probe(c: &Value, sample: &str) -> Result<(String, Vec<StateSlot>)> {
         .string("name")
         .ok_or("contract is missing a component name")?;
     let (mut source, slots) = probe_state(sample)?;
-    source.push_str(&format!("VStack(spacing: 0) {{\n{name}({sample})\nSpacer()\n}}"));
+    source.push_str(&format!(
+        "VStack(spacing: 0) {{\n{name}({sample})\nSpacer()\n}}"
+    ));
     Ok((source, slots))
 }
 
@@ -191,88 +168,27 @@ fn sizes(
     screen: &Screen,
     result: &mut Outcome,
 ) -> Result<()> {
-    let Some(sizes) = c.field("sizes").as_record() else {
-        return Ok(());
-    };
-    let rules: Vec<_> = sizes
-        .iter()
-        .flat_map(|(id, values)| {
-            values
-                .as_record()
-                .into_iter()
-                .flat_map(|entries| entries.iter())
-                .filter_map(move |(key, v)| v.as_str().map(|expr| (&**id, &**key, expr)))
-        })
-        .collect();
+    let rules = contract_rules::sizes(c);
     if rules.is_empty() {
         return Ok(());
     }
-    let params = strings(c, "parameters").collect::<Vec<_>>().join(", ");
-    let probes = rules
-        .iter()
-        .enumerate()
-        .map(|(i, (_, _, expression))| format!("Text(str({expression})).id(\"size.{i}\")"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let source = format!(
-        "component SampleBounds({params}) {{ VStack {{\n{probes}\n}} }}\nSampleBounds({sample})"
-    );
+    let source = contract_rules::bounds(c, sample, &rules);
     run(&source, prelude, |host| {
-        for (i, (id, key, expression)) in rules.iter().enumerate() {
-            let expected = host
-                .index(&format!("size.{i}"))
-                .and_then(|i| host.property(i, PropKey::Text))
-                .and_then(|s| s.as_str()?.parse::<f64>().ok())
-                .filter(|n| n.is_finite());
-            let (Some(index), Some(expected)) = (screen.index(id), expected) else {
-                result
-                    .failures
-                    .push(format!("size {id}.{key} could not evaluate {expression}"));
-                continue;
-            };
-            let frame = screen.viewport.bounds(index).0;
-            let actual = if key.to_lowercase().contains("height") {
-                frame.height
-            } else {
-                frame.width
-            };
-            let valid = if key.starts_with("min") {
-                actual >= expected - 0.01
-            } else if key.starts_with("max") {
-                actual <= expected + 0.01
-            } else {
-                (actual - expected).abs() < 0.01
-            };
-            if !valid {
-                result.failures.push(format!(
-                    "size {id}.{key} measured {actual:?}, expected {expected:?}"
-                ))
-            }
-        }
+        contract_rules::measure(
+            &mut result.failures,
+            &rules,
+            |i| {
+                host.index(&format!("size.{i}"))
+                    .and_then(|i| host.property(i, PropKey::Text))
+                    .and_then(|s| s.as_str()?.parse().ok())
+            },
+            |id| {
+                let frame = screen.viewport.bounds(screen.index(id)?).0;
+                Some((frame.width, frame.height))
+            },
+        );
         Ok(())
     })
-}
-
-fn inputs(key: PropKey) -> Vec<Vec<Value>> {
-    match key {
-        PropKey::OnScrub | PropKey::OnDrag => ["start", "move", "end"]
-            .into_iter()
-            .map(|phase| {
-                let mut args = vec![Value::string(phase)];
-                if key == PropKey::OnDrag {
-                    args.extend([1; 10].map(Value::Int))
-                } else {
-                    args.push(Value::Double(0.5))
-                }
-                args
-            })
-            .collect(),
-        PropKey::OnPress | PropKey::OnHover => [true, false]
-            .into_iter()
-            .map(|b| vec![Value::Bool(b), Value::Int(1), Value::Int(1)])
-            .collect(),
-        _ => vec![vec![Value::Int(1); 3]],
-    }
 }
 
 fn exercise(c: &Value, prelude: &Prelude) -> Result<Outcome> {
@@ -337,13 +253,7 @@ fn exercise(c: &Value, prelude: &Prelude) -> Result<Outcome> {
                 }
             }
             for (name, args) in &screen.events {
-                if allows(c, name, args.len()) {
-                    result.fired.insert(name.clone());
-                } else {
-                    result
-                        .failures
-                        .push(format!("unexpected event {name}/{}", args.len()))
-                }
+                result.emit(c, name, args.len());
             }
             if let Some(err) = last_action_error {
                 result.failures.push(err);
@@ -354,22 +264,7 @@ fn exercise(c: &Value, prelude: &Prelude) -> Result<Outcome> {
             Ok(())
         })?;
     }
-    for id in strings(c, "ids").filter(|id| !result.ids.contains(*id)) {
-        result.failures.push(format!("missing id {id}"))
-    }
-    for role in strings(c, "roles").filter(|role| !result.roles.contains(*role)) {
-        result.failures.push(format!("missing role {role}"))
-    }
-    if let Some(events) = c.field("events").as_record() {
-        for (name, _) in events.iter().filter(|(k, _)| !result.fired.contains(&***k)) {
-            let reason = if result.events.contains(&**name) {
-                "did not fire"
-            } else {
-                "missing"
-            };
-            result.failures.push(format!("event {reason} {name}"))
-        }
-    }
+    result.complete(c);
     Ok(result)
 }
 
@@ -416,30 +311,24 @@ fn compare(
         } else {
             Some(exercise(c, reference)?)
         };
-        let prefix = format!("{} emits ", c.string("name").unwrap_or_default());
         let empty_fallback = current
             .failures
             .iter()
             .any(|error| error.starts_with("missing role "))
             && exact_empty_fallback(c, prelude, reference);
-        current.failures.retain(|error| {
-            if empty_fallback
-                && error.starts_with("missing role ")
-                && base
-                    .as_ref()
-                    .is_none_or(|value| value.failures.contains(error))
-            {
-                return false;
-            }
-            if (error.starts_with("event ") || error.starts_with(&prefix))
-                && base.as_ref().is_none_or(|v| v.failures.contains(error))
-            {
-                conditional.push(error.clone());
-                false
-            } else {
-                true
-            }
-        })
+        if empty_fallback {
+            current.failures.retain(|error| {
+                !error.starts_with("missing role ")
+                    || base
+                        .as_ref()
+                        .is_some_and(|value| !value.failures.contains(error))
+            });
+        }
+        conditional = contract_rules::suppress(
+            c,
+            &mut current.failures,
+            base.as_ref().map(|v| v.failures.as_slice()),
+        );
     }
     Ok((current, conditional))
 }

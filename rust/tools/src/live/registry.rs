@@ -731,12 +731,13 @@ impl<C: Compiler> LiveRegistry<C> {
             .cloned()
             .collect();
         for id in order {
-            let path = self.source_url(&id).map(PathBuf::from);
             let bundled = self.registered.get(&id).cloned();
-            let has_snapshot = self
-                .revisions
-                .snapshot(&id)
-                .is_some_and(|snapshot| snapshot.has_document());
+            let snapshot = self.revisions.snapshot(&id);
+            if bundled.is_none() && snapshot.is_none() && !observed.contains(&id) {
+                continue;
+            }
+            let has_snapshot = snapshot.is_some_and(|snapshot| snapshot.has_document());
+            let path = self.source_url(&id).map(PathBuf::from);
             let Some(path) = path.filter(|path| path.exists()) else {
                 self.previous_inputs.remove(&id);
                 if has_snapshot {
