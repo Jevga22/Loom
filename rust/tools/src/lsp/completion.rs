@@ -13,7 +13,11 @@ use loom_compiler::{
     libraries::Libraries,
 };
 use loom_strings::{canonical, equal};
-use std::{collections::BTreeMap, ops::Range, rc::Rc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ops::Range,
+    rc::Rc,
+};
 
 const COLOR_CALLS: &[&str] = &[
     "color",
@@ -128,47 +132,64 @@ pub struct Data<'a> {
     pub has_modules: bool,
     pub source_id: Option<&'a str>,
     pub cursor: usize,
-    pub byte: usize,
 }
 
-fn context(source: &str) -> Context {
+fn context(units: &Units, cursor: usize) -> Context {
+    scan_context(units, cursor, |_| {})
+}
+
+fn scan_context(units: &Units, cursor: usize, mut comment: impl FnMut(Range<usize>)) -> Context {
     enum Region {
         Code,
         Interpolation(usize),
         Quoted,
         Raw,
-        Line,
-        Block,
     }
-    let bytes = source.as_bytes();
+    let source = units.slice(0..cursor);
     let mut stack = vec![Region::Code];
     let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if !matches!(c, b'\n' | b'"' | b'(' | b')' | b'*' | b'/' | b'\\') {
+    while i < source.len() {
+        let c = u8::try_from(source[i]).unwrap_or_default();
+        if !matches!(c, b'\n' | b'"' | b'(' | b')' | b'/' | b'\\') {
             i += 1;
             continue;
         }
-        let next = bytes.get(i + 1).copied().unwrap_or(0);
-        let is_raw_quote = bytes[i..].starts_with(b"\"\"\"");
+        if c == b'\n' {
+            if !matches!(stack.last(), Some(Region::Raw)) {
+                stack.clear();
+                stack.push(Region::Code);
+            }
+            i += 1;
+            continue;
+        }
+        let next = source
+            .get(i + 1)
+            .and_then(|&u| u8::try_from(u).ok())
+            .unwrap_or_default();
+        let is_raw_quote = source[i..].starts_with(&[b'"' as u16; 3]);
         let mut region = stack.pop().unwrap_or(Region::Code);
         let mut opened = None;
         let mut step = 1;
         let mut is_closed = false;
-        if c == b'\n' && !matches!(region, Region::Raw | Region::Block) {
-            stack.clear();
-            stack.push(Region::Code);
-            i += 1;
-            continue;
-        }
         match &mut region {
             Region::Code | Region::Interpolation(_) if c == b'/' && next == b'/' => {
-                opened = Some(Region::Line);
-                step = 2
+                let Some(end) = source[i + 2..].iter().position(|&u| u == b'\n' as u16) else {
+                    return Context::Comment;
+                };
+                step = 2 + end + 1;
+                comment(i..i + step);
+                stack.clear();
+                region = Region::Code
             }
             Region::Code | Region::Interpolation(_) if c == b'/' && next == b'*' => {
-                opened = Some(Region::Block);
-                step = 2
+                let Some(end) = source[i + 2..]
+                    .windows(2)
+                    .position(|w| w == [b'*' as u16, b'/' as u16])
+                else {
+                    return Context::Comment;
+                };
+                step = 2 + end + 2;
+                comment(i..i + step)
             }
             Region::Code | Region::Interpolation(_) if is_raw_quote => {
                 opened = Some(Region::Raw);
@@ -180,7 +201,7 @@ fn context(source: &str) -> Context {
                 *depth -= 1;
                 is_closed = *depth == 0
             }
-            Region::Quoted if c == b'\\' && i + 1 < bytes.len() => {
+            Region::Quoted if c == b'\\' && i + 1 < source.len() => {
                 if next == b'(' {
                     opened = Some(Region::Interpolation(1))
                 }
@@ -190,10 +211,6 @@ fn context(source: &str) -> Context {
             Region::Raw if is_raw_quote => {
                 is_closed = true;
                 step = 3
-            }
-            Region::Block if c == b'*' && next == b'/' => {
-                is_closed = true;
-                step = 2
             }
             _ => {}
         }
@@ -205,7 +222,6 @@ fn context(source: &str) -> Context {
     }
     match stack.last() {
         Some(Region::Quoted | Region::Raw) => Context::Text,
-        Some(Region::Line | Region::Block) => Context::Comment,
         _ => Context::Code,
     }
 }
@@ -217,13 +233,43 @@ fn string_start(units: &Units, cursor: usize) -> usize {
         .unwrap_or(0)
 }
 
+const CALL_WINDOW: usize = 4096;
+
+fn signature_call(units: &Units, cursor: usize) -> Option<Call> {
+    let mut comments = VecDeque::new();
+    let context = scan_context(units, cursor, |range| {
+        if comments.len() == CALL_WINDOW {
+            comments.pop_front();
+        }
+        comments.push_back(range)
+    });
+    let probe = match context {
+        Context::Comment => return None,
+        Context::Text => string_start(units, cursor),
+        Context::Code => cursor,
+    };
+    find_call(units, probe, false, Some(comments.make_contiguous()))
+}
+
 fn enclosing_call(units: &Units, cursor: usize, through_list: bool) -> Option<Call> {
+    find_call(units, cursor, through_list, None)
+}
+
+fn find_call(
+    units: &Units,
+    cursor: usize,
+    through_list: bool,
+    comments: Option<&[Range<usize>]>,
+) -> Option<Call> {
     let (mut parens, mut brackets, mut braces) = (0, 0, 0);
     let mut commas = 0;
     let mut argument = cursor;
     let mut in_string = false;
-    for i in (cursor.saturating_sub(4096)..cursor).rev() {
-        let c = char::from_u32(units.at(i).into()).unwrap_or(' ');
+    let lower = cursor.saturating_sub(CALL_WINDOW);
+    let code = units.without_comments(lower..cursor, comments.unwrap_or_default());
+    for (index, &unit) in code.iter().enumerate().rev() {
+        let i = lower + index;
+        let c = char::from_u32(unit.into()).unwrap_or(' ');
         if c == '"' {
             in_string ^= !units.is_escaped(i);
             continue;
@@ -250,18 +296,21 @@ fn enclosing_call(units: &Units, cursor: usize, through_list: bool) -> Option<Ca
                 if commas == 0 {
                     argument = i + 1
                 }
-                let mut end = i;
-                while end > 0 && units.is(end - 1, ' ') {
-                    end -= 1
-                }
+                let end = units.callee_end(i, comments);
                 let chain = units.chain_before(end);
                 if chain.is_empty() {
                     return None;
                 }
                 let callee = chain.join(".");
                 let start = end - length(&callee);
-                let segment = units.text(argument..cursor);
-                let label = segment.trim().split_once(':').map(|(name, _)| trim(name));
+                let segment = String::from_utf16_lossy(&code[argument - lower..]);
+                let label = segment.trim().split_once(':').map(|(name, _)| {
+                    if comments.is_some() {
+                        name.trim()
+                    } else {
+                        trim(name)
+                    }
+                });
                 let is_label = |c: char| c.is_alphanumeric() || c == '_';
                 let label = label.filter(|s| s.starts_with(is_label) && s.chars().all(is_name));
                 return Some(Call {
@@ -366,7 +415,7 @@ fn unique_items(pool: &mut Pool, partial: &str) -> Vec<Item> {
 impl Data<'_> {
     pub fn complete(&self) -> (Range<usize>, Vec<Item>) {
         let (units, symbols, index) = (self.units, self.symbols, self.index);
-        let context = context(&self.source[..self.byte]);
+        let context = context(units, self.cursor);
         let is_text = context == Context::Text;
         let mut from = units.name_start(self.cursor);
         while is_text && from > 0 && units.is(from - 1, '.') {
@@ -1402,13 +1451,7 @@ impl Data<'_> {
 
     pub fn help(&self, cursor: usize) -> Option<Help> {
         let (units, symbols, index) = (self.units, self.symbols, self.index);
-        let context = context(&self.source[..self.byte_of(cursor)]);
-        let probe = match context {
-            Context::Comment => return None,
-            Context::Text => string_start(units, cursor),
-            Context::Code => cursor,
-        };
-        let call = enclosing_call(units, probe, false)?;
+        let call = signature_call(units, cursor)?;
         let name = call.callee.as_str();
         let owner = name.split_once('.').map(|(owner, _)| owner);
         let is_field = || {
@@ -1472,13 +1515,6 @@ impl Data<'_> {
         Some(Help { entry, active })
     }
 
-    fn byte_of(&self, cursor: usize) -> usize {
-        if cursor == self.cursor {
-            return self.byte;
-        }
-        self.byte - self.units.text(cursor..self.cursor).len()
-    }
-
     fn library_entry(
         &self,
         library: &IndexedLibrary,
@@ -1497,7 +1533,7 @@ impl Data<'_> {
     pub fn documentation(&self) -> Option<(Range<usize>, Rc<Entry>)> {
         let (units, symbols, index) = (self.units, self.symbols, self.index);
         let position = self.cursor.min(units.len().checked_sub(1)?);
-        match context(&self.source[..self.byte_of(position)]) {
+        match context(units, position) {
             Context::Comment => return None,
             Context::Text => return self.text_documentation(position),
             Context::Code => {}

@@ -18,12 +18,14 @@ struct Image {
     tint: Option<Rgba>,
     duration: f64,
     hosted: bool,
+    since: u64,
 }
 
 #[derive(Default)]
 pub(crate) struct ImageFades {
     images: Map<u32, Image>,
     changes: Map<u32, Change>,
+    frame: u64,
 }
 
 impl ImageFades {
@@ -77,23 +79,22 @@ impl ImageFades {
         }
         if let Some(shown) = self.images.get_mut(&element)
             && shown.name == name
+            && (shown.tint == tint || name.is_empty())
         {
             (shown.tint, shown.duration, shown.hosted) = (tint, duration, hosted);
             return;
         }
-        let image = Image { name: name.to_owned(), tint, duration, hosted };
+        let image = Image { name: name.to_owned(), tint, duration, hosted, since: self.frame };
         if let Some(previous) = self.images.insert(element, image) {
-            let (old, tint) = self
-                .changes
-                .remove(&element)
-                .filter(|c| c.start.is_none())
-                .map_or((previous.name, previous.tint), |c| (c.old, c.tint));
-            if old != name {
+            let waiting = self.changes.remove(&element).filter(|c| c.start.is_none());
+            let was_drawn = waiting.is_some() || previous.since < self.frame;
+            let (old, old_tint) = waiting.map_or((previous.name, previous.tint), |c| (c.old, c.tint));
+            if old != name || was_drawn && old_tint != tint && !name.is_empty() {
                 self.changes.insert(
                     element,
                     Change {
                         old,
-                        tint,
+                        tint: old_tint,
                         duration,
                         start: None,
                         progress: 0.,
@@ -104,6 +105,7 @@ impl ImageFades {
     }
 
     pub(crate) fn tick(&mut self, stage: Stage) -> bool {
+        self.frame += 1;
         let mut changed = false;
         self.changes.retain(|_, fade| {
             changed |= fade.start.is_none();
@@ -192,5 +194,31 @@ mod tests {
         fades.observe(1, "", None, 0.25, false);
         fades.forget(1);
         assert!(!fades.tick(Stage::at(2.4)));
+    }
+
+    #[test]
+    fn a_new_tint_fades_from_the_last_drawn_one() {
+        let [red, blue, green] = [[1., 0., 0., 1.], [0., 0., 1., 1.], [0., 1., 0., 1.]].map(Some);
+        let mut fades = ImageFades::default();
+        fades.observe(1, "icon", red, 0.2, false);
+        fades.observe(1, "icon", blue, 0.2, false);
+        assert!(!fades.tick(Stage::at(0.)));
+        fades.observe(1, "icon", green, 0.2, false);
+        fades.observe(1, "icon", red, 0.2, false);
+        assert_eq!((fades.changes[&1].old.as_str(), fades.changes[&1].tint), ("icon", blue));
+        fades.observe(1, "icon", blue, 0.2, false);
+        assert!(!fades.tick(Stage::at(1.)));
+        fades.observe(1, "icon", red, 0.2, false);
+        assert!(fades.tick(Stage::at(2.)));
+        fades.observe(1, "icon", blue, 0.2, false);
+        assert!(fades.tick(Stage::at(2.125)));
+        assert_eq!((fades.changes[&1].tint, fades.changes[&1].start), (red, Some(2.125)));
+        assert!(fades.tick(Stage::at(2.375)));
+        assert!(!fades.tick(Stage::at(2.5)));
+        fades.observe(1, "", blue, 0.2, false);
+        assert!(fades.tick(Stage::at(3.)));
+        assert!(fades.tick(Stage::at(3.2)));
+        fades.observe(1, "", red, 0.2, false);
+        assert!(!fades.tick(Stage::at(4.)));
     }
 }

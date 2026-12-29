@@ -84,7 +84,7 @@ extension Screen {
             let text = value.isFinite && input && action == .edit ? String(value) : text
             let args: [Value] = [.int(Int(truncatingIfNeeded: identity)), .bool(sensitive), .int(Int(action.rawValue)), value.isFinite ? .double(value) : .null, .string(text),
                                  .double(area.minX), .double(area.minY), .double(area.width), .double(area.height)]
-            if owner.performAccess(page, revision, part, args) {
+            if owner.performAccess(page, revision, part, args, open: open(link:)) {
                 if input { takeRustKeys(except: self); Self.rustTypingScreen = self }
                 publishRustField(); redraw()
             }

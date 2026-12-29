@@ -3999,10 +3999,12 @@ extern "C" fn loom_particle_fade(
 }
 
 use crate::pose::{
-    self, LoomJointKey, LoomJointTrack, LoomPoseJoint, LoomPoseSample,
+    self, LoomJointKey, LoomJointTrack, LoomPoseBounds, LoomPoseBox, LoomPoseJoint, LoomPoseReach,
+    LoomPoseSample,
 };
+use loom_terrain_particles::rig_math::Mat4;
 
-numbers!(LoomJointTrack LoomJointKey LoomPoseJoint LoomPoseSample [u8; 4]);
+numbers!(LoomJointTrack LoomJointKey LoomPoseBounds LoomPoseBox LoomPoseJoint LoomPoseSample Mat4 [u8; 4]);
 
 #[unsafe(no_mangle)]
 extern "C" fn loom_pose_clip(
@@ -4041,12 +4043,16 @@ extern "C" fn loom_pose_set(
     count: usize,
     clips: *const u64,
     length: usize,
+    boxes: *const LoomPoseBox,
+    box_count: usize,
 ) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || {
         lend(joints, count, |joints| {
-            lend(clips, length, |clips| match (joints, clips) {
-                (Some(joints), Some(clips)) => pose::set(joints, clips),
-                _ => REFUSED_ANSWER,
+            lend(clips, length, |clips| {
+                lend(boxes, box_count, |boxes| match (joints, clips, boxes) {
+                    (Some(joints), Some(clips), Some(boxes)) => pose::set(joints, clips, boxes),
+                    _ => REFUSED_ANSWER,
+                })
             })
         })
     })
@@ -4067,7 +4073,120 @@ extern "C" fn loom_pose_evaluate(
         (snapshot, saved),
         (no_input(), 0),
         (output, length),
-        |samples, snapshot, _, out| pose::evaluate(id, samples, snapshot, out),
+        |samples, snapshot, _, out| pose::evaluate(id, samples, snapshot, out, None),
+    )
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_frame(
+    id: u64,
+    samples: *const LoomPoseSample,
+    count: usize,
+    snapshot: *const LoomRigPose,
+    saved: usize,
+    output: *mut LoomRigPose,
+    globals: *mut Mat4,
+    skins: *mut Mat4,
+    length: usize,
+) -> u32 {
+    guard(FAILED, || {
+        if [globals, skins].iter().any(|&matrices| {
+            overlaps(samples, count, matrices, length)
+                || overlaps(snapshot, saved, matrices, length)
+                || overlaps(output, length, matrices, length)
+        }) || overlaps(globals, length, skins, length)
+        {
+            return REFUSED;
+        }
+        change(
+            (samples, count),
+            (snapshot, saved),
+            (no_input(), 0),
+            (output, length),
+            |samples, snapshot, _, out| {
+                lend_written(globals, length, |globals| {
+                    lend_written(skins, length, |skins| {
+                        let matrices = globals.zip(skins);
+                        matrices.is_some() && pose::evaluate(id, samples, snapshot, out, matrices)
+                    })
+                })
+            },
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_compose(
+    id: u64,
+    local: *const LoomRigPose,
+    globals: *mut Mat4,
+    length: usize,
+) -> u32 {
+    change(
+        (local, length),
+        (no_input(), 0),
+        (no_input(), 0),
+        (globals, length),
+        |local, _, _, globals| pose::compose(id, local, globals),
+    )
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_skin(
+    id: u64,
+    globals: *const Mat4,
+    skins: *mut Mat4,
+    length: usize,
+) -> u32 {
+    change(
+        (globals, length),
+        (no_input(), 0),
+        (no_input(), 0),
+        (skins, length),
+        |globals, _, _, skins| pose::skin(id, globals, skins),
+    )
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_bounds(
+    id: u64,
+    skins: *const Mat4,
+    count: usize,
+    hidden: *const u8,
+    submeshes: usize,
+    output: *mut LoomPoseBounds,
+) -> u32 {
+    fill_from_two(
+        (skins, count),
+        (hidden, submeshes),
+        (output, 1),
+        |skins, hidden, out| {
+            pose::bounds(id, skins, hidden)
+                .map(|bounds| out[0] = bounds)
+                .is_some()
+        },
+    )
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_animated_bounds(
+    id: u64,
+    durations: *const f32,
+    clips: usize,
+    radii: *const f32,
+    joints: usize,
+    reach: LoomPoseReach,
+    output: *mut LoomPoseBounds,
+) -> u32 {
+    fill_from_two(
+        (durations, clips),
+        (radii, joints),
+        (output, 1),
+        |durations, radii, out| {
+            pose::animated_bounds(id, durations, radii, reach)
+                .map(|bounds| out[0] = bounds)
+                .is_some()
+        },
     )
 }
 
@@ -4283,6 +4402,11 @@ extern "C" fn loom_shader_metal(id: u64, name: *const u8, count: usize) -> LoomB
 #[unsafe(no_mangle)]
 extern "C" fn loom_shader_wgsl(id: u64) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || shader::source(id, None))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_shader_words(id: u64) -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, || shader::words(id))
 }
 
 #[unsafe(no_mangle)]
@@ -7556,6 +7680,25 @@ macro_rules! control_calls {
     };
 }
 
+mod inline_media;
+use loom_render::text::letters;
+
+control_calls! {
+    fn loom_letter_frame(x:f64,y:f64,lead:f64,baseline:f64,left:f64,right:f64,ascent:f64,descent:f64)
+        -> paint::Bounds = paint::Bounds::default(), letters::frame(x,y,lead,baseline,left,right,ascent,descent);
+    fn loom_letter_turn(frame:paint::Bounds,dx:f64,dy:f64,cos:f64,sin:f64)
+        -> letters::Turn = letters::Turn::default(), letters::turn(frame,dx,dy,cos,sin);
+    fn loom_inline_band(left:f64,right:f64,ascent:f64,descent:f64,x:f64,y:f64,emoji:bool,height:f64,fixed:bool,font_height:f64)
+        -> paint::Bounds = paint::Bounds::default(), {
+            use loom_render::inline::Band;
+            Band { origin: [x, y], ascent, descent }.placement(left, right, emoji, fixed.then_some(height), font_height)
+        };
+    fn loom_inline_picture(frame:paint::Bounds,width:f64,height:f64)
+        -> paint::Bounds = paint::Bounds::default(), frame.inline_picture(width, height);
+    fn loom_inline_pixels(frame:paint::Bounds,scale:f64)
+        -> paint::Bounds = paint::Bounds::default(), frame.on_pixels(scale);
+}
+
 use loom_runtime::controls::{editing, input_keys};
 use std::ffi::{CStr, c_char};
 
@@ -7571,6 +7714,101 @@ control_calls! {
         editing::FIELD_KEYS.get(index).map_or(c"", |entry| entry.0).as_ptr();
     fn loom_field_key_value(index:usize) -> *const c_char = c"".as_ptr(),
         editing::FIELD_KEYS.get(index).map_or(c"", |entry| entry.1).as_ptr();
+}
+
+mod editor_selection {
+    use super::{c_char, editing, guard, shown_string};
+    use loom_runtime::{controls::Point, model::Frame};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Goal {
+        x: f64,
+        y: f64,
+    }
+
+    control_calls! {
+        fn loom_editor_motion(selector: *const c_char, length: usize) -> editing::Motion = editing::Motion::default(),
+            shown_string(selector.cast(), length, editing::Motion::selector).unwrap_or_default();
+        fn loom_editor_direction(anchor: usize, head: usize, positive: bool, rtl: bool, extending: bool)
+            -> editing::Direction = editing::Direction::default(), editing::direction(anchor, head, positive, rtl, extending);
+        fn loom_editor_line_end(limit: usize, trailing: usize, length: usize) -> editing::Caret = editing::Caret::default(),
+            editing::line_end(limit, trailing, length);
+        fn loom_editor_vertical(x: f64, y: f64, height: f64, has_goal: bool, goal_x: f64, goal_y: f64,
+                                down: bool, page: bool, used_height: f64, visible_height: f64, line_height: f64)
+            -> Goal = Goal::default(), {
+                let caret = Frame { x, y, width: 0., height };
+                let goal = has_goal.then_some(Point { x: goal_x, y: goal_y });
+                let metrics = editing::PageMetrics { used_height, visible_height, line_height };
+                let (point, _) = editing::vertical_goal(caret, goal, down, page, metrics);
+                Goal { x: point.x, y: point.y }
+            };
+    }
+}
+
+mod token_renderer {
+    use super::{ControlRect, Number, c_char, fill_from_two, guard, readable_empty, shown_string};
+    use loom_runtime::controls::{token_input::{self, Label, PreviousPart}, tokens::Key};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Slot {
+        part: u32,
+        frame: ControlRect,
+        title: ControlRect,
+        clear: ControlRect,
+    }
+
+    numbers!(PreviousPart Label Slot);
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Strip {
+        input: ControlRect,
+        height: f64,
+        last: u32,
+        added: bool,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Scroll {
+        overflow: f64,
+        origin: f64,
+        reveal: f64,
+    }
+
+    control_calls! {
+        fn loom_chip_strip(previous: *const PreviousPart, before: usize, labels: *const Label, count: usize,
+                           last: u32, width: f64, mirrored: bool, output: *mut Slot, capacity: usize)
+            -> Strip = Strip::default(), {
+                if capacity != count { return Strip::default(); }
+                let mut strip = Strip::default();
+                let out = if count == 0 { std::ptr::NonNull::dangling().as_ptr() } else { output };
+                fill_from_two((readable_empty(previous, before), before), (readable_empty(labels, count), count),
+                              (out, capacity), |previous, labels, output| {
+                    let placed = token_input::render_strip(previous, labels, last, width, mirrored, |i, part, frame, title, clear| {
+                        output[i] = Slot { part, frame: frame.into(), title: title.into(), clear: clear.into() };
+                    });
+                    strip = Strip { input: placed.input.into(), height: placed.height, last: placed.last, added: placed.added };
+                    true
+                });
+                strip
+            };
+        fn loom_chip_scroll(height: f64, padding: f64, top: f64, visible: f64, offset: f64, y: f64)
+            -> Scroll = Scroll::default(), {
+                let (offset, overflow) = token_input::scroll(height, padding, visible, offset);
+                Scroll { overflow, origin: top - offset, reveal: token_input::reveal(offset, overflow, top, y, visible) }
+            };
+        fn loom_chip_key(name: *const c_char, length: usize, mirrored: bool, selected: bool, empty: bool, rtl: bool)
+            -> u8 = 0, match shown_string(name.cast(), length, |name| token_input::step_key(name, mirrored, selected, empty, || rtl)).flatten() {
+                Some(Key::Left) => 1,
+                Some(Key::Right) => 2,
+                Some(Key::Backspace) => 3,
+                Some(Key::Newline) => 4,
+                None => 0,
+            };
+    }
 }
 
 control_calls! {
@@ -7986,6 +8224,78 @@ control_calls! {
 }
 
 use crate::menu;
+mod selection_geometry {
+    use super::{ControlRect, guard, lend_written};
+    use loom_runtime::controls::{Point, selection_geometry::{self as geometry, Band, Caret}};
+
+    #[repr(C)]
+    struct EditorBand {
+        line: ControlRect,
+        dx: f64,
+        dy: f64,
+        continues: bool,
+        rtl: bool,
+    }
+
+    impl EditorBand {
+        fn band(self) -> Band {
+            Band {
+                line: self.line.into(),
+                origin: Point { x: self.dx, y: self.dy },
+                continues: self.continues,
+                rtl: self.rtl,
+            }
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Pair {
+        first: ControlRect,
+        second: ControlRect,
+        paired: bool,
+    }
+
+    control_calls! {
+        fn loom_editor_band(band:EditorBand,bounds:ControlRect) -> Pair = Pair::default(), {
+            let (first, second) = band.band().single(bounds.into());
+            Pair { first: first.into(), second: second.unwrap_or_default().into(), paired: second.is_some() }
+        };
+        fn loom_editor_parts(band:EditorBand,parts:*mut ControlRect,count:usize) -> usize = 0,
+            lend_written(parts, count, |rows| rows.map_or(0, |rows| band.band().parts(rows)));
+        fn loom_editor_wrap_caret(line:ControlRect,width:f64,trailing:f64) -> ControlRect = ControlRect::default(),
+            Caret::Wrap(trailing).frame(line.into(), width).into();
+        fn loom_editor_bidi_caret(line:ControlRect,width:f64,primary:f64,secondary:f64,upstream:bool) -> ControlRect = ControlRect::default(),
+            Caret::Bidi { primary, secondary, upstream }.frame(line.into(), width).into();
+        fn loom_editor_line_caret(line:ControlRect,width:f64,x:f64,relative:bool) -> ControlRect = ControlRect::default(), {
+            let caret = if relative { Caret::Glyph(x) } else { Caret::Trailing(x) };
+            caret.frame(line.into(), width).into()
+        };
+        fn loom_editor_past_end(y:f64,bottom:f64,empty:ControlRect) -> bool = false,
+            geometry::past_end(y, bottom, empty.into());
+        fn loom_editor_snap(start:usize,length:usize,fraction:f64) -> usize = start,
+            geometry::snap(start, length, fraction);
+        fn loom_editor_upstream(x:f64,y:f64,caret_x:f64,caret_y:f64,other_x:f64,soft:bool) -> bool = false,
+            geometry::upstream(Point { x, y }, Point { x: caret_x, y: caret_y }, other_x, soft);
+    }
+    #[test]
+    fn mixed_boxes_reuse_the_input_buffer_and_preserve_the_tail() {
+        let line = ControlRect { x: 0., y: 8., width: 100., height: 20. };
+        let band = EditorBand { line, dx: 4., dy: -2., continues: true, rtl: false };
+        let mut parts = [
+            ControlRect { x: 55., width: 10., ..line },
+            ControlRect { x: 10., width: 20., ..line },
+            ControlRect { x: 10., width: 55., ..line },
+            ControlRect { x: 999., ..line },
+        ];
+        assert_eq!(loom_editor_parts(band, parts.as_mut_ptr(), 3), 2);
+        assert_eq!((parts[0].x, parts[0].y, parts[0].width, parts[0].height), (14., 6., 20., 20.));
+        assert_eq!((parts[1].x, parts[1].width), (59., 45.));
+        assert_eq!(parts[3].x, 999.);
+    }
+
+}
+
 mod search_field {
     use super::{ControlRect, guard, lend_optional};
     use loom_runtime::controls::{
@@ -8146,6 +8456,60 @@ extern "C" fn loom_menu_size(width: f64, height: f64, min: f64, max: f64, screen
         if count > 200_000 { return menu::Dimensions::default(); }
         lend(limits, count, |data| menu::size(width, height, min, max, screen_width, screen_height, data.unwrap_or_default()))
     })
+}
+
+mod token_layout {
+    use super::{ControlRect, Number, guard, lend_written};
+    use loom_runtime::controls::{Point, tokens::{self, Motion, Resize, Slot}};
+
+    numbers!(Slot);
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Chip {
+        width: f64, height: f64, title: ControlRect, clear: ControlRect,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Editor {
+        frame: ControlRect, x: f64, y: f64,
+    }
+
+    fn editor(end: Point, width: f64) -> Editor {
+        let (frame, hint) = tokens::editor(end, width);
+        Editor { frame: frame.into(), x: hint.x, y: hint.y }
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Layout {
+        x: f64, y: f64, height: f64, editor: Editor,
+        fresh: Motion, kept: Motion, opacity: f32,
+    }
+
+    control_calls! {
+        fn loom_token_layout(slots:*mut Slot,count:usize,width:f64,animated:bool,reduced:bool) -> Layout = Layout::default(), {
+            lend_written(slots, count, |rows| {
+                if count != 0 && rows.is_none() { return Layout::default() }
+                let rows = rows.unwrap_or_default();
+                let end = tokens::place(rows, width);
+                Layout {
+                    x: end.x, y: end.y, height: tokens::content_height(end), editor: editor(end, width),
+                    fresh: Motion::new(true, animated, reduced), kept: Motion::new(false, animated, reduced),
+                    opacity: if rows.is_empty() { 1. } else { 0. },
+                }
+            })
+        };
+        fn loom_token_chip(width:f64,height:f64,clear_width:f64,clear_height:f64,rasterized:bool) -> Chip = Chip::default(), {
+            let chip = tokens::chip(Point { x: width, y: height }, Point { x: clear_width, y: clear_height }, rasterized);
+            Chip { width: chip.size.x, height: chip.size.y, title: chip.title.into(), clear: chip.clear.into() }
+        };
+        fn loom_token_editor(x:f64,y:f64,width:f64) -> Editor = Editor::default(), editor(Point { x, y }, width);
+        fn loom_token_transition(fresh:bool,animated:bool,reduced:bool) -> Motion = Motion::default(), Motion::new(fresh, animated, reduced);
+        fn loom_token_resize(content:f64,previous:f64,first:bool,animated:bool) -> Resize = Resize::default(),
+            tokens::resize(content, (!first).then_some(previous), animated);
+    }
 }
 
 mod token_input {
@@ -9522,10 +9886,19 @@ use crate::time_picker::{self, ClockFields, PickerEdit};
 use loom_runtime::controls::pickers;
 
 control_calls! {
+    fn loom_time_metrics() -> time_picker::Metrics = Default::default(), time_picker::metrics();
+    fn loom_time_frames(size:LoomVectorPoint,colon:LoomVectorPoint,hours:LoomVectorPoint,minutes:LoomVectorPoint,seconds:LoomVectorPoint,has_seconds:bool) -> time_picker::Frames = Default::default(),
+        time_picker::frames(size,colon,[hours,minutes,seconds],has_seconds);
+    fn loom_time_contains(field:ControlRect,x:f64,y:f64) -> bool = false, time_picker::contains(field,x,y);
+    fn loom_time_setting(time:ClockFields,field:isize,value:i64) -> ClockFields = time, pickers::TimeValue::from(time).set(field as usize,value).into();
     fn loom_time_limit(field:isize) -> isize = 0, pickers::TimeValue::limit(field as usize) as isize;
     fn loom_time_key(code:u16,shift:bool,busy:bool,enabled:bool) -> i8 = -4, time_picker::key(pickers::time_key(code,shift,busy,enabled));
     fn loom_time_key_name(name:*const u8,count:usize,shift:bool,busy:bool,enabled:bool) -> i8 = -4,
         shown_string(name,count,|s| Some(time_picker::key(pickers::time_key_name(s,shift,busy,enabled)))).unwrap_or(-4);
+    fn loom_time_press(state:PickerEdit,code:u16,shift:bool,busy:bool,enabled:bool) -> time_picker::Press = state.ignored(),
+        state.press(pickers::time_key(code,shift,busy,enabled));
+    fn loom_time_press_name(state:PickerEdit,name:*const u8,count:usize,shift:bool,busy:bool,enabled:bool) -> time_picker::Press = state.ignored(),
+        shown_string(name,count,|s| Some(state.press(pickers::time_key_name(s,shift,busy,enabled)))).unwrap_or_else(|| state.ignored());
     fn loom_time_begin(state:PickerEdit,field:isize,enabled:bool) -> PickerEdit = state.rejected(),
         state.begin(field, enabled);
     fn loom_time_end(state:PickerEdit) -> PickerEdit = state.rejected(), state.update(|p| { p.end(); true });
@@ -9598,4 +9971,29 @@ extern "C" fn loom_editor_selection(initial_start: usize, initial_length: usize,
             EditorSelection { start: chosen.range.start, end: chosen.range.end, update_typing: chosen.update_typing }
         })
     })
+}
+
+use crate::counter_roll as roll;
+
+numbers!(roll::Part roll::Glyph roll::Action);
+
+control_calls! {
+    fn loom_counter_slide(old:f64, next:f64, widest:f64) -> f64 = 0.,
+        loom_motion::counter_roll::slide(old, next, widest).unwrap_or_default();
+    fn loom_counter_change(id:u64, parts:*const roll::Part, count:usize, text:*const u8, length:usize, split:usize, old:roll::Line, next:roll::Line, reversed:bool, time:f64) -> roll::State = roll::State::EMPTY,
+        lend(parts, count, |parts| lend(text, length, |bytes| {
+            roll::change(id, parts?, bytes?, split, old, next, reversed, time)
+        })).unwrap_or(roll::State::EMPTY);
+    fn loom_counter_glyphs(id:u64, time:f64, glyphs:*mut roll::Glyph, count:usize, text:*mut u8, length:usize) -> usize = 0, {
+        if overlaps(glyphs, count, text, length) { return 0; }
+        lend_written(glyphs, count, |output| lend_written(text, length, |bytes| {
+            Some(roll::glyphs(id, time, output?, bytes?))
+        })).unwrap_or_default()
+    };
+    fn loom_counter_plan(parts:*const roll::Part, count:usize, text:*const u8, length:usize, old:usize, leaving:usize, animated:bool, reversed:bool, steps:*mut roll::Action, capacity:usize) -> roll::Summary = roll::Summary::default(), {
+        if overlaps(parts, count, steps, capacity) || overlaps(text, length, steps, capacity) { return roll::Summary::default(); }
+        lend(parts, count, |parts| lend(text, length, |bytes| lend_mut(steps, capacity, |output| {
+            roll::plan(parts?, bytes?, old, leaving, animated, reversed, output?)
+        }))).unwrap_or_default()
+    };
 }

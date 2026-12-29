@@ -1,4 +1,4 @@
-use super::bus;
+use super::bus::{self, BUS};
 use safer_ffi::prelude::*;
 use std::{
     collections::HashMap,
@@ -11,7 +11,6 @@ use zbus::{
     message::{Flags, Message, Type},
 };
 
-const BUS: &str = "org.freedesktop.DBus";
 const SERVICE: &str = "org.freedesktop.thumbnails.Thumbnailer1";
 const PATH: &str = "/org/freedesktop/thumbnails/Thumbnailer1";
 const COUNT_LIMIT: usize = 256;
@@ -106,14 +105,9 @@ fn parse(message: &Message, owner: &mut String) -> Option<Event> {
         Type::Error if is_genuine(kind, sender, owner) => header.reply_serial().map(Event::Refused),
         Type::Signal => match (header.interface()?.as_str(), header.member()?.as_str()) {
             (SERVICE, "Finished") if is_genuine(kind, sender, owner) => message.body().deserialize().ok().map(Event::Finished),
-            (BUS, "NameOwnerChanged") if sender == BUS => {
-                let (name, _, new): (String, String, String) = message.body().deserialize().ok()?;
-                if name != SERVICE {
-                    return None;
-                }
-                let lost = !owner.is_empty() && *owner != new;
-                *owner = new;
-                lost.then_some(Event::Lost)
+            (BUS, "NameOwnerChanged") => {
+                let previous = bus::replace_owner(message, SERVICE, owner)?;
+                (!previous.is_empty()).then_some(Event::Lost)
             }
             _ => None,
         },
@@ -126,7 +120,7 @@ fn connect(connection: Connection, finished: Finished) -> zbus::Result<()> {
     let bus = DBusProxy::new(&connection)?;
     let rules = [
         format!("type='signal',sender='{SERVICE}',interface='{SERVICE}',member='Finished'"),
-        format!("type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{SERVICE}'"),
+        bus::owner_rule(SERVICE),
     ];
     for rule in &rules {
         bus.add_match_rule(rule.as_str().try_into()?)?;
@@ -295,7 +289,8 @@ mod tests {
     }
 
     fn signal(sender: &'static str, interface: &'static str, member: &'static str) -> zbus::message::Builder<'static> {
-        Message::signal(PATH, interface, member).unwrap().sender(sender).unwrap()
+        let path = if member == "NameOwnerChanged" { "/org/freedesktop/DBus" } else { PATH };
+        Message::signal(path, interface, member).unwrap().sender(sender).unwrap()
     }
 
     #[test]
@@ -372,6 +367,66 @@ mod tests {
 
         assert_eq!(parse(&owner_changed(BUS, ":1.4", ":1.6"), &mut owner), None);
         assert_eq!(owner, ":1.6");
+    }
+
+    #[test]
+    fn stale_owner_changes_are_ignored() {
+        let owner_changed = |old: &str, new: &str| signal(BUS, BUS, "NameOwnerChanged").build(&(SERVICE, old, new)).unwrap();
+
+        let mut owner = ":1.2".to_owned();
+        assert_eq!(parse(&owner_changed(":1.4", ""), &mut owner), None);
+        assert_eq!(owner, ":1.2");
+        assert_eq!(parse(&owner_changed(":1.4", ":1.5"), &mut owner), None);
+        assert_eq!(owner, ":1.2");
+        assert_eq!(parse(&owner_changed("", ":1.5"), &mut owner), None);
+        assert_eq!(owner, ":1.2");
+    }
+
+    #[test]
+    fn duplicate_owner_changes_are_ignored() {
+        let owner_changed = |old: &str, new: &str| signal(BUS, BUS, "NameOwnerChanged").build(&(SERVICE, old, new)).unwrap();
+
+        let mut owner = ":1.2".to_owned();
+        assert_eq!(parse(&owner_changed(":1.2", ":1.2"), &mut owner), None);
+        assert_eq!(owner, ":1.2");
+        assert_eq!(parse(&owner_changed(":1.4", ":1.4"), &mut owner), None);
+        assert_eq!(owner, ":1.2");
+
+        let mut empty = String::new();
+        assert_eq!(parse(&owner_changed("", ""), &mut empty), None);
+        assert_eq!(empty, "");
+    }
+
+    #[test]
+    fn owner_change_with_wrong_path_is_ignored() {
+        let wrong_path = |path: &'static str, old: &str, new: &str| {
+            Message::signal(path, BUS, "NameOwnerChanged").unwrap().sender(BUS).unwrap().build(&(SERVICE, old, new)).unwrap()
+        };
+
+        let mut owner = ":1.2".to_owned();
+        assert_eq!(parse(&wrong_path(PATH, ":1.2", ""), &mut owner), None);
+        assert_eq!(owner, ":1.2");
+        assert_eq!(parse(&wrong_path("/other", ":1.2", ":1.3"), &mut owner), None);
+        assert_eq!(owner, ":1.2");
+
+        let mut empty = String::new();
+        assert_eq!(parse(&wrong_path(PATH, "", ":1.2"), &mut empty), None);
+        assert_eq!(empty, "");
+    }
+
+    #[test]
+    fn genuine_owner_changes_update_owner_and_report_loss() {
+        let owner_changed = |old: &str, new: &str| signal(BUS, BUS, "NameOwnerChanged").build(&(SERVICE, old, new)).unwrap();
+
+        let mut owner = ":1.2".to_owned();
+        assert_eq!(parse(&owner_changed(":1.2", ""), &mut owner), Some(Event::Lost));
+        assert_eq!(owner, "");
+
+        assert_eq!(parse(&owner_changed("", ":1.2"), &mut owner), None);
+        assert_eq!(owner, ":1.2");
+
+        assert_eq!(parse(&owner_changed(":1.2", ":1.3"), &mut owner), Some(Event::Lost));
+        assert_eq!(owner, ":1.3");
     }
 
     #[test]

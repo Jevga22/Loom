@@ -39,11 +39,13 @@ VStack {
         ("screens", 2),
         ("cases", 6),
         ("actions", 3),
-        ("findings", 0),
+        ("findings", 4),
         ("unavailable", 2),
     ] {
         assert_eq!(summary.field(key).as_double(), Some(n as f64), "{result}")
     }
+    let contrasts = result.matches("contrast 4.13 below 4.5").count();
+    assert_eq!(contrasts, 4, "{result}");
     assert!(!result.contains("refused") && !result.contains("LoomDesktop"));
     let selected = run(&["--list", "walk.loom"]).unwrap();
     assert!(!selected.contains("simple.loom"));

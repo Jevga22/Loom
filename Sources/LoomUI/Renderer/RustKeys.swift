@@ -5,7 +5,8 @@ import CLoomBridge
 
 extension Screen {
     static var rustKeys = LoomSwiftTrial.rustOnly || ProcessInfo.processInfo.environment["TG_RUST_KEYS"] != "0"
-    private static var rustField = (identity: Value?.none, shown: RenderedField(session: .max - 1)), typesEntry = false, typesCode = false
+    private static var rustField = (identity: Value?.none, shown: RenderedField(session: .max - 1))
+    private static var typesTime = false, typesEntry = false, typesCode = false
     private(set) static var pressesRustField = false
     static var composesInRust: Bool { rustTypist != nil && rustField.shown.marked != nil }
 
@@ -19,10 +20,10 @@ extension Screen {
         if rustDragWindow != nil, answer.byte() != 1 { rustDragWindow = nil }
         guard let fieldID = answer.integer(8) else { return }
         let identity = Value.list([page, fieldID, lease].map { .int(Int(truncatingIfNeeded: $0)) })
-        (Self.typesEntry, Self.typesCode) = (size == 44, size == 48)
+        (Self.typesTime, Self.typesEntry, Self.typesCode) = (size == 12, size == 44, size == 48)
         let changed = identity != Self.rustField.identity, session = Self.rustField.shown.session - (changed ? 1 : 0)
         defer { if changed && Self.rustField.identity == identity { top.releaseKeys(); hostFocus?(rustFieldElement) } }
-        if size == 12 || Self.typesEntry || Self.typesCode {
+        if Self.typesTime || Self.typesEntry || Self.typesCode {
             let frame = answer.rect().map(placement.bounds) ?? .zero, caret = Self.typesCode ? UInt32(answer.count() ?? 0) : 0
             Self.rustField = (identity, RenderedField(session: session, isSecret: true, anchor: caret, caret: caret, frame: frame))
             return RenderWindows.current.publish(Self.rustField.shown)
@@ -182,7 +183,14 @@ extension Screen {
             if let focused { hostFocus?(focused) }
             return
         }
-        if Self.rustTypist === self, Self.rustField.identity != nil {
+        if Self.rustTypist === self, let editor = Self.rustField.identity {
+            if !Self.typesTime, !Self.typesEntry, name != "escape" || rustDragWindow == nil,
+               !composing || name == "enter", let take = hostFieldCommand(name, modifiers: modifiers) {
+                if composing {
+                    guard sendRust([[.int(15)]]), Self.rustField.identity == editor else { return }
+                }
+                guard !take(), Self.rustField.identity == editor else { return }
+            }
             let before = rustSelection, hostBusy = name == "enter" && hosting.map { $0.parent.isBusy($0.element) } == true
             sendRust([[.int(11), .string(name), name.count == 1 ? .string(name) : .null, .int(Int(flags) | (hostBusy ? 1 << 31 : 0))]])
             return offerRustSelection(unless: before)

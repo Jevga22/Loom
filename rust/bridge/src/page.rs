@@ -25,7 +25,7 @@ pub(crate) mod selection;
 use super::{LoomBridgeAnswer, bytes, find, keep};
 use input::{integer, list, number, packet, text};
 use loom_runtime::{
-    access::AccessHost,
+    access::{AccessHost, TextLink},
     controls::field_style::FieldHost,
     display::{Exits, Grid},
     hashing::Map,
@@ -56,6 +56,7 @@ struct ScrollPlaces {
 struct LivePage {
     art: queries::Art,
     presented: Option<u64>,
+    shown_rects: Vec<queries::ShownRect>,
     audio: audio::Audio,
     selection: Option<selection::Selection>,
     drag_revision: Option<u64>,
@@ -133,6 +134,8 @@ impl LivePage {
         if success {
             if self.presented == Some(revision) { self.page.repeat_rows(); }
             self.presented = Some(revision);
+            let page = &mut self.page;
+            self.shown_rects.retain_mut(|shown| shown.follow(page).is_some());
         }
         Some(())
     }
@@ -306,6 +309,19 @@ struct Measurements {
 }
 
 impl Measurements {
+    fn proposal(&mut self, page: &mut Page<'_>, surface: &Surface, limit: Size, settled: Option<&mut Vec<(u32, loom_runtime::model::Frame)>>, reason: &mut Reason) -> Option<Size> {
+        page.validate_render(*surface, &[], None).ok()?;
+        if let Some(hosted) = &mut self.hosted { hosted.prepare(page, surface); }
+        let prior = std::mem::take(&mut self.missing);
+        let result = page.measure_proposal(self, limit, surface, settled);
+        if std::mem::replace(&mut self.missing, prior) {
+            *reason = Reason::Pending;
+            page.invalidate_host_layout();
+            return None;
+        }
+        result.ok().filter(|size| size.width.is_finite() && size.height.is_finite())
+    }
+
     pub(super) fn forget_hosted_texts(&mut self, session: &Session<'_>, instances: &[u32]) {
         if instances.is_empty() {
             return;
@@ -452,9 +468,11 @@ fn bytes_hash(line_limit: i64, bytes: &[u8]) -> u64 {
 }
 
 struct Hosted {
+    #[cfg(feature = "language-server")]
+    opening_profile: Vec<u8>,
     asker: host::Asker,
     raw_inputs: bool,
-    resources: u64,
+    context: Option<(u64, Grid, bool, bool, FieldHost)>,
     bytes: usize,
     texts: Map<Box<[u8]>, TextCache>,
     pictures: Map<Box<[u8]>, Size>,
@@ -471,11 +489,13 @@ struct Hosted {
 }
 
 impl Hosted {
-    fn new(asker: host::Asker, raw_inputs: bool, resources: u64) -> Self {
+    fn new(asker: host::Asker, raw_inputs: bool) -> Self {
         Self {
+            #[cfg(feature = "language-server")]
+            opening_profile: Vec::new(),
             asker,
             raw_inputs,
-            resources,
+            context: None,
             bytes: 0,
             texts: Map::default(),
             pictures: Map::default(),
@@ -492,9 +512,11 @@ impl Hosted {
         }
     }
 
-    fn use_resources(&mut self, resources: u64) {
-        if self.resources != resources {
-            self.resources = resources;
+    fn prepare(&mut self, page: &mut Page<'_>, surface: &Surface) {
+        let context = Some((surface.resources, surface.grid, surface.right_to_left, surface.dark, surface.fields));
+        if self.context != context {
+            self.context = context;
+            page.invalidate_host_layout();
             self.bytes = 0;
             self.texts.clear();
             self.pictures.clear();
@@ -1012,7 +1034,7 @@ impl TextHost for Measurements {
         loom_render::scene_pictures::opening_scene(session, instance, frame)
     }
 
-    fn projected_leaf(&mut self, session: &Session<'_>, instance: u32, frame: loom_runtime::model::Frame, width: Option<f64>, placed: bool) -> Option<Size> {
+    fn projected_leaf(&mut self, session: &Session<'_>, instance: u32, frame: loom_runtime::model::Frame, text: Option<(f64, bool)>, placed: bool) -> Option<Size> {
         let host = self.hosted.as_mut()?;
         let item = session.instances().get(instance as usize)?;
         host.reset_scratch();
@@ -1021,12 +1043,16 @@ impl TextHost for Measurements {
         let row = std::iter::successors(Some(item), |item| session.instances().get(item.parent? as usize))
             .find_map(|item| item.row_index);
         host.scratch.extend_from_slice(&row.unwrap_or(u32::MAX).to_le_bytes());
-        host.scratch.push(if width.is_some() { 0 } else if placed { 2 } else { 1 });
-        for value in [frame.x, frame.y, frame.width, frame.height, width.unwrap_or_default()] {
+        let (operation, width) = match text {
+            Some((width, breaks)) => (if breaks { 0 } else { 3 }, width),
+            None => (if placed { 2 } else { 1 }, 0.),
+        };
+        host.scratch.push(operation);
+        for value in [frame.x, frame.y, frame.width, frame.height, width] {
             host.scratch.extend_from_slice(&value.to_le_bytes());
         }
         let ([w, h], broke) = host.asker.ask_with(host::PROJECTED_LEAF, &mut host.scratch, input::text_size)?;
-        if width.is_some() { host.last_broke = Some((item.identity, broke)); }
+        if text.is_some() { host.last_broke = Some((item.identity, broke)); }
         Some(Size { width: w, height: h })
     }
 
@@ -1091,6 +1117,14 @@ impl TextHost for Measurements {
             self.presses[index] = Some(spot);
         }
         None
+    }
+
+    fn link_frames(&mut self, spot: TextSpot, links: &[TextLink], session: &Session<'_>) -> Vec<Option<loom_runtime::model::Frame>> {
+        let asker = self.hosted.as_ref().map(|host| &host.asker);
+        let mut shown = Spoken(false, asker).hosted_links(session, spot.instance, spot.inner).into_iter().peekable();
+        links.iter().map(|link| {
+            shown.next_if(|(label, target, _)| *label == link.text && *target == link.target).map(|(_, _, frame)| frame)
+        }).collect()
     }
 
     fn media_time(&mut self) -> Option<f64> {
@@ -1361,6 +1395,7 @@ fn configured(
                     Box::new(LivePage {
                         art: queries::Art::default(),
                         presented: None,
+                        shown_rects: Vec::new(),
                         audio: audio::Audio::default(),
                         selection: None,
                         drag_revision: None, editing: (None, 0), pressed_search: None,
@@ -1444,6 +1479,16 @@ pub(crate) fn open_hosted(
                 let &[settings, bindings, slots, colors, backdrop, ref mode @ ..] = list(root)? else {
                     return None;
                 };
+                let (mode, _profile) = match mode {
+                    [mode @ .., Input::Text("profile")] => (mode, true),
+                    _ => (mode, false),
+                };
+                #[cfg(feature = "language-server")]
+                let probe = _profile.then(loom_runtime::probe::Probe::start);
+                let (mode, eager) = match mode {
+                    [mode @ .., Input::Text("eagerRows")] => (mode, true),
+                    _ => (mode, false),
+                };
                 let (mode, limit) = match mode {
                     [mode @ .., Input::Text("elementLimit"), limit] => (mode, Some(integer::<usize>(*limit)?)),
                     _ => (mode, None),
@@ -1498,7 +1543,7 @@ pub(crate) fn open_hosted(
                 let (backdrop, phase) = wallpaper(backdrop)?;
                 let library = std::sync::Arc::new(library::Library::hosted(asker, lookup));
                 let mut metrics = Measurements {
-                    hosted: Some(Hosted::new(asker, lookup, surface.resources)),
+                    hosted: Some(Hosted::new(asker, lookup)),
                     ..Default::default()
                 };
                 let request = move |kind, slot: SlotId, start, count, req: &mut Vec<u8>, buf: &mut Vec<u8>| {
@@ -1512,6 +1557,7 @@ pub(crate) fn open_hosted(
                     asker.ask_into(kind, req, buf)
                 };
                 let mut env = library.environment().with_palette(colors).ok()?;
+                env.eager_rows = eager;
                 if let Some(limit) = limit { env = env.with_element_limit(limit)?; }
                 if !snapshots.is_empty() {
                     env = env.with_snapshot(std::sync::Arc::new(move |slot, start, count| {
@@ -1551,9 +1597,16 @@ pub(crate) fn open_hosted(
                     &mut metrics,
                 );
                 if let (Ok(page), Some(names)) = (&mut page, names) { page.set_host_texts(&names); }
+                #[cfg(feature = "language-server")]
+                if let Some(probe) = probe {
+                    let mut out = frame::Writer(Vec::new());
+                    out.profile(probe)?;
+                    metrics.hosted.as_mut()?.opening_profile = out.0;
+                }
                 Some(page.map(|page| Box::new(LivePage {
                     art: queries::Art::default(),
                     presented: None,
+                    shown_rects: Vec::new(),
                     audio: audio::Audio::default(),
                     selection: None,
                     drag_revision: None, editing: (None, 0), pressed_search: None,
@@ -3043,7 +3096,7 @@ fn perform(
 ) -> Option<Option<Vec<u8>>> {
     let before = live.page.snapshot().ok()?.revision;
     let asker = live.metrics.hosted.as_mut().map(|hosted| {
-        hosted.use_resources(surface.resources);
+        hosted.prepare(&mut live.page, &surface);
         hosted.asker
     });
     live.page.set_scene_only(!matches!(output, Output::Display));

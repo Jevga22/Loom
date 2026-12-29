@@ -1645,8 +1645,8 @@ impl Painter<'_> {
             let transform = look.deep.map_or(canvas.t, |tilt| tilt.flat);
             let sigma = (look.blur * transform.magnitude()) as f32;
             let moves = self.layout.is_some_and(|layout| layout.moves_blur(look.own));
-            Marks::close_layer(batch, layer, |batch| match command {
-                Some(command) => super::exit_groups::end_held_blur(batch, sigma, command, moves),
+            Marks::close_picture(batch, layer, |batch| match command {
+                Some(command) => super::exit_groups::end_held_blur(batch, sigma, (command, layer.0), moves, self.scene),
                 None => super::exit_groups::end_blur(batch, sigma),
             });
             self.blurs -= 1;
@@ -1692,7 +1692,9 @@ impl Painter<'_> {
             let (batch_joined, lenses, layer) = (batch.joined.len(), batch.lenses.len(), batch.marks.here());
             self.dressed(batch, look.own, range.clone(), inner)?;
             super::exit_groups::preserve(&mut batch.sources[before..]);
-            if Marks::close_layer(batch, layer, |batch| layer::fade_end(canvas.alpha as f32, batch.keeps_wholes)) {
+            let hosted = !self.frame.resources.hosted_pages().is_empty()
+                && self.scene.commands[range.clone()].iter().any(|cmd| self.frame.hosted(cmd.instance).is_some());
+            if Marks::close_layer(batch, layer, |batch| layer::fade_end(canvas.alpha as f32, batch.keeps_wholes, hosted)) {
                 super::exit_groups::note_fade(batch, self.scene, (look.own, range), layer, true);
                 if super::stage(|s| s.frame.items.last().is_some_and(|item| super::exit_groups::sheet(item).is_some())) {
                     for (_, _, child) in batch.arrivals[arrivals..].iter_mut().filter(|(_, slot, _)| *slot == layer.1) {
@@ -2100,7 +2102,7 @@ impl Painter<'_> {
         for v in arguments {
             crate::desktop::shader::loom_shader_argument(v[0], v[1], v[2], v[3]);
         }
-        let _ = Marks::close_layer(batch, layer, |_| host::soft::loom_effect_end(
+        let _ = Marks::close_picture(batch, layer, |_| host::soft::loom_effect_end(
             9,
             0.,
             area.x as f32,
@@ -2185,7 +2187,7 @@ impl Painter<'_> {
             let [x, y, w, h] = pass.within;
             host::soft::loom_effect_pass(pass.radius[0], pass.radius[1], pass.flags, x, y, w, h);
         }
-        let shown = Marks::close_layer(batch, layer, |_| host::soft::loom_effect_end(
+        let shown = Marks::close_picture(batch, layer, |_| host::soft::loom_effect_end(
             code,
             seconds,
             area.x as f32,

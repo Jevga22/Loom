@@ -85,6 +85,12 @@ pub struct HostPlacement {
 }
 
 impl Surface {
+    pub fn apply_grid(&self, layout: &mut PageLayout) {
+        layout.layout.scale = self.grid.density();
+        layout.layout.interface_scale = self.grid.factor;
+        layout.layout.right_to_left = self.right_to_left;
+    }
+
     fn validate(self) -> Result<()> {
         let density = self.grid.factor * self.grid.backing;
         if !self.now.is_finite()
@@ -262,7 +268,6 @@ pub struct Page<'doc> {
     looks_ahead: bool,
     loop_pause: LoopPause,
     media: Option<MediaTime>,
-    last_hosted_measure: Option<(u64, u64)>,
     cancelled_row_move: Option<(InstanceId, u32, u32)>,
 }
 
@@ -596,7 +601,6 @@ impl<'doc> Page<'doc> {
         }
         let mut page = Self {
             media: reads_media.then(MediaTime::default),
-            last_hosted_measure: None,
             interaction: None,
             pager_turns: Vec::new(),
             follows_pointer: false,
@@ -671,18 +675,20 @@ impl<'doc> Page<'doc> {
         self.session.keeps_measured = keeps;
     }
 
-    pub fn project_changes(&mut self, mut rows: Vec<HostRows>) -> Result<()> {
+    pub fn project_changes(&mut self, mut rows: Vec<HostRows>, only: Option<InstanceId>) -> Result<()> {
         let instances = self.session.instances();
         for held in self.interaction.iter().flat_map(|state| state.controls.held_instances()).flatten() {
             let mut at = instances.get(held as usize);
             while let Some(item) = at {
                 at = item.parent.and_then(|list| instances.get(list as usize));
                 if let (Some(row), Some(list)) = (item.row_index, at) {
-                    rows.iter_mut().filter(|host| host.node == list.node.0).for_each(|host| host.keep(row));
+                    if only.is_none_or(|id| id == list.identity) {
+                        rows.iter_mut().filter(|host| host.node == list.node.0).for_each(|host| host.keep(row));
+                    }
                 }
             }
         }
-        self.with_session(|session| session.project_changes(&rows))
+        self.with_session(|session| session.project_list_changes(&rows, only))
     }
 
     pub fn suppress_row_motion(&mut self, suppress: bool) {
@@ -834,9 +840,7 @@ impl<'doc> Page<'doc> {
         layout.fractional_frames = options.fractional;
         layout.rows_resized = false;
         self.layout.row_keep = surface.row_keep;
-        self.layout.layout.scale = surface.grid.factor * surface.grid.backing;
-        self.layout.layout.interface_scale = surface.grid.factor;
-        self.layout.layout.right_to_left = surface.right_to_left;
+        surface.apply_grid(&mut self.layout);
         let mut size = surface.viewport;
         let unbounded = size.width.is_infinite() || size.height.is_infinite();
         self.layout.ensure_by_identity();
@@ -899,6 +903,7 @@ impl<'doc> Page<'doc> {
         } else if opening.1 == 1 {
             self.layout.build_more_rows();
         }
+        self.layout.entrances.clear_edits();
         self.layout.frames_only = true;
         let result = self.session.show(&mut self.layout, host, size).and_then(|_| self.follow_added_tokens(host, size));
         self.layout.host_kept.clear();
@@ -1432,14 +1437,29 @@ impl<'doc> Page<'doc> {
     }
 
     pub fn act_on_told(&mut self, nodes: Vec<AccessNode>, row: usize, action: AccessAction, now: f64, host: &mut (impl TextHost + AccessHost)) -> Result<bool> {
+        let Some(node) = nodes.get(row) else { return Ok(false) };
+        let tap = self.spoken_tap(node, action).unwrap_or_default();
         let kept = std::mem::replace(&mut self.access, nodes);
         let previous = std::mem::replace(&mut self.surface.now, now);
-        let follows = self.accessibility_action(self.revision, row as u32, action, Tap::default(), host);
+        let follows = self.accessibility_action(self.revision, row as u32, action, tap, host);
         if !matches!(follows, Ok(true)) {
             self.surface.now = previous;
             self.access = kept;
         }
         follows
+    }
+
+    fn spoken_tap(&mut self, node: &AccessNode, action: AccessAction) -> Option<Tap> {
+        let view = &mut self.interaction.as_mut()?.view;
+        let AccessAction::Menu(segment) = action else { return view.tap_at(node.instance, None) };
+        let owner = std::iter::successors(Some(node.instance), |&at| self.session.instances().get(at as usize)?.parent)
+            .find(|&at| view.targets().get(at as usize).is_some_and(|target| target.on_menu.is_some()))?;
+        let Some(segment) = segment else { return view.tap_at(owner, None) };
+        let slot = access::segments(&self.session, &self.layout, self.display.drawing(), node).ok()?.items.get(segment)?.frame?;
+        let tap = view.tap_at(node.instance, Some(Point { x: slot.x + slot.width / 2., y: slot.y + slot.height / 2. }))?;
+        let scene = view.scene()?;
+        let local = crate::controls::hit::HitWalk::default().local_point(&scene.tree, scene.root, owner, tap.window)?;
+        Some(Tap { local, ..tap })
     }
 
     fn access_rows(&mut self, host: &impl AccessHost, drawn_controls: bool) -> Result<Vec<AccessNode>> {
@@ -2224,30 +2244,23 @@ impl<'doc> Page<'doc> {
         self.display.drawing()?.strip_slots(id)
     }
 
-    pub fn fit_unbounded<H: TextHost>(&mut self, host: &mut H, surface: &mut Surface) -> Result<()> {
-        if self.revision != 0 && surface.resources != self.surface.resources {
-            self.layout.layout.tree.invalidate_subtree(self.layout.root());
-        }
-        let size = &mut surface.viewport;
-        let measured = self.measure_root(host, *size)?;
-        if size.width == f64::INFINITY {
-            size.width = measured.width;
-        }
-        if size.height == f64::INFINITY {
-            size.height = measured.height;
-        }
-        Ok(())
-    }
-
-    pub fn prepare_hosted_measure(&mut self, resources: u64, scale: f64) {
-        let stamp = (resources, scale.to_bits());
-        if self.layout.root() != crate::layout::tree::NIL
-            && (resources != self.surface.resources || scale != self.surface.grid.backing)
-            && self.last_hosted_measure != Some(stamp)
-        {
-            self.layout.layout.tree.invalidate_subtree(self.layout.root());
-        }
-        self.last_hosted_measure = Some(stamp);
+    pub fn measure_proposal<H: TextHost>(&mut self, host: &mut H, proposal: Size, surface: &Surface, settled: Option<&mut Vec<(u32, crate::model::Frame)>>) -> Result<Size> {
+        let layout = &mut self.layout.layout;
+        let saved = (layout.scale, layout.interface_scale, layout.right_to_left);
+        surface.apply_grid(&mut self.layout);
+        let fields = std::mem::replace(&mut self.layout.fields, surface.fields);
+        let result = if let Some(moves) = settled {
+            let previous = self.layout.layout.left_places.replace(Vec::new());
+            let size = self.measure_host(host, proposal);
+            *moves = std::mem::replace(&mut self.layout.layout.left_places, previous).unwrap_or_default();
+            size
+        } else {
+            self.measure_root(host, proposal)
+        };
+        let layout = &mut self.layout.layout;
+        (layout.scale, layout.interface_scale, layout.right_to_left) = saved;
+        self.layout.fields = fields;
+        result
     }
 
     pub fn finish_host_resize(&mut self) -> bool {
@@ -2301,6 +2314,11 @@ impl<'doc> Page<'doc> {
             self.layout.layout.tree.invalidate_subtree(root);
             self.layout.invalidate_layout();
         }
+    }
+
+    pub fn host_row_facts(&mut self, id: InstanceId) -> Result<&crate::session::RowFacts> {
+        self.layout.learn(&mut self.session)?;
+        self.layout.row_facts(id, self.session.revision()).ok_or(Error::InvalidReference)
     }
 
     pub fn prepare_host_rows(&mut self) -> Result<()> {
@@ -2444,6 +2462,26 @@ impl<'doc> Page<'doc> {
         Ok(hit.map(|h| self.session.instances()[h.instance as usize].identity.0))
     }
 
+    pub fn search_state(&self, identity: InstanceId) -> Option<(std::borrow::Cow<'_, str>, bool, bool)> {
+        let instance = self.layout.mounted_instance(identity)?;
+        let node = self.session.instances().get(instance as usize)?;
+        if node.identity != identity || node.kind != Kind::SearchField as u8
+            || access::is_secret(&self.session, instance).ok()?
+        {
+            return None;
+        }
+        self.search_contents(instance, identity).ok()
+    }
+
+    fn search_contents(&self, instance: u32, identity: InstanceId) -> Result<(std::borrow::Cow<'_, str>, bool, bool)> {
+        let (open, active) = self.layout.search_focus(instance, identity);
+        let text = match active {
+            Some(field) => field.edit.text().into(),
+            None => self.layout.content(&self.session, instance)?.0.into(),
+        };
+        Ok((text, open, active.is_some()))
+    }
+
     fn search_at(
         &mut self,
         identity: InstanceId,
@@ -2454,15 +2492,13 @@ impl<'doc> Page<'doc> {
         if self.session.instances()[instance].kind != Kind::SearchField as u8 { return Ok(None) }
         let frame = self.layout.shifted_frame(element);
         let instance = u32::try_from(instance).map_err(|_| Error::InvalidReference)?;
-        let text = self.layout.active_field(instance).map_or_else(
-            || self.layout.content(&self.session, instance).map(|(text, _)| text),
-            |field| Ok(field.edit.text().to_owned()),
-        )?;
+        let (text, focused, _) = self.search_contents(instance, identity)?;
+        let has_query = !crate::controls::search::query(&text).is_empty();
         let style = self.layout.layout.tree.style(element);
         let layout = crate::controls::search::Layout {
             size: Point { x: frame.width, y: frame.height },
             clear_size: Point { x: 16., y: 16. },
-            left: !crate::controls::search::query(&text).is_empty(),
+            left: has_query,
             bare_insets: style.has(crate::layout::style::flag::BARE_SEARCH).then_some((style.padding.leading, style.padding.trailing)),
             ..Default::default()
         };
@@ -2471,8 +2507,8 @@ impl<'doc> Page<'doc> {
             local.x = frame.width - local.x;
         }
         let search = crate::controls::search::Search {
-            focused: self.layout.search_is_open(instance, identity),
-            text: !crate::controls::search::query(&text).is_empty(),
+            focused,
+            text: has_query,
             loading: self.layout.search_is_loading(element),
             bare: style.has(crate::layout::style::flag::BARE_SEARCH),
             ..Default::default()
@@ -4799,9 +4835,7 @@ impl<'doc> Page<'doc> {
             }
             media.follow(surface.now, host);
         }
-        self.layout.layout.scale = surface.grid.factor * surface.grid.backing;
-        self.layout.layout.interface_scale = surface.grid.factor;
-        self.layout.layout.right_to_left = surface.right_to_left;
+        surface.apply_grid(&mut self.layout);
         self.layout.row_keep = surface.row_keep;
         if self.layout.draws_below != surface.draws_below {
             self.layout.draws_below = surface.draws_below;
@@ -4943,7 +4977,6 @@ impl<'doc> Page<'doc> {
             self.access.clear();
         }
         self.surface = surface;
-        self.last_hosted_measure = Some((surface.resources, surface.grid.backing.to_bits()));
         self.revision = self
             .revision
             .checked_add(1)

@@ -96,6 +96,84 @@ fn a_handler_can_return_the_updated_slot_in_one_turn() {
 }
 
 #[test]
+fn matching_keys_reuse_the_last_presented_rows_only_until_the_next_observation() {
+    let document = motion_tests::test_document(r#"
+        state wave = 0
+        state items = [0, 1, 0, 1]
+        VStack { for i in items key "\(wave)_\(i)" { HStack { Rect().frame(width: 5, height: 5) } } }
+    "#);
+    for access in [0, 2] {
+        let page = open(Some(&document), access, Some(&motion_tests::packet(None, None)));
+        assert_eq!(page.state, crate::DONE);
+        let observe = |since| super::with_page_snapshot(page.id, |s| {
+            let current = s.session.instances().iter().map(|i| i.identity).collect::<Vec<_>>();
+            let previous = s.session.previous_elements(since);
+            s.session.host_changes(since);
+            (s.session.revision(), current, previous)
+        }).unwrap();
+        let set = |wave| ask(page.id, &[text("send"), int(1), list(&[int(0), int(0), int(wave)])]).unwrap();
+        let (first, original, _) = observe(None);
+        set(1);
+        set(0);
+        let (second, current, prior) = observe(Some(first));
+        assert_eq!(prior.as_ref(), Some(&original));
+        assert_ne!(current, original);
+        set(1);
+        let (third, visible, prior) = observe(Some(second));
+        assert!(prior.is_none());
+        set(0);
+        let (_, after, prior) = observe(Some(third));
+        assert!(prior.is_none());
+        assert_ne!(visible, after);
+        assert_ne!(current, after);
+        assert!(crate::free(page.id));
+    }
+}
+
+#[test]
+fn element_updates_distinguish_drawing_sizing_and_branch_changes_across_trust_levels() {
+    use super::Input;
+    let document = motion_tests::test_document(
+        "state alpha = 1\nstate width = 5\nstate visible = false\nVStack { Rect().opacity(alpha).frame(width: width) if visible { Rect() } }",
+    );
+    for access in [0, 2] {
+        let page = open(Some(&document), access, Some(&motion_tests::packet(None, None)));
+        assert_eq!(page.state, crate::DONE);
+        let elements = |since| super::queries::query(page.id, &[Input::Text("elements"), since]).unwrap();
+        let mut frame = elements(Input::Null);
+        for (slot, value, expected) in [(0, num(0.5), 2), (1, int(20), 0), (2, vec![2], 1)] {
+            let revision = i64::from_le_bytes(frame[16..24].try_into().unwrap());
+            ask(page.id, &[text("send"), int(1), list(&[int(0), int(slot), value])]).unwrap();
+            frame = elements(Input::Int(revision));
+            assert_eq!(frame[24], expected, "access {access}, slot {slot}");
+        }
+        assert!(crate::free(page.id));
+    }
+}
+
+#[test]
+fn reporting_without_changing_the_view_does_not_request_another_layout() {
+    use super::Input;
+    let document = motion_tests::test_document("state page = 1\nRect().frame(width: page)\non report() { emit(\"seen\", page) }");
+    for access in [0, 2] {
+        let page = open(Some(&document), access, Some(&motion_tests::packet(None, None)));
+        assert_eq!(page.state, crate::DONE);
+        let elements = |since| super::queries::query(page.id, &[Input::Text("elements"), since]).unwrap();
+        let frame = elements(Input::Null);
+        let revision = i64::from_le_bytes(frame[16..24].try_into().unwrap());
+        for n in 1..=3 {
+            ask(page.id, &[text("send"), int(n), list(&[int(1), text("report"), list(&[])])]).unwrap();
+        }
+        let update = elements(Input::Int(revision));
+        if update.len() > 24 {
+            assert_eq!(update[24], 2);
+            assert_eq!(update[41] & 2, 0);
+        }
+        assert!(crate::free(page.id));
+    }
+}
+
+#[test]
 fn placed_tree_applies_state_before_measuring_children() {
     let page = motion_tests::test_page("state side = 4\nHStack { Rect().frame(width: side, height: 8) }");
     let place = |writes: &[Vec<u8>]| {
@@ -195,6 +273,108 @@ fn a_late_child_registration_remeasures_only_its_slots() {
         assert!(OFFERS.with_borrow(Vec::is_empty));
     }
     assert!(crate::free(page.id));
+}
+
+#[test]
+fn proposal_metrics_follow_resources_and_scale_without_replacing_the_presentation() {
+    use super::{Input, queries::query};
+    thread_local! {
+        static HEIGHT: std::cell::Cell<usize> = const { std::cell::Cell::new(14) };
+        static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    extern "C" fn measure(_: u64, kind: u32, request: u64, _: usize) {
+        if kind == host::TRANSLATION {
+            host::answer(request, Some(b"Welcome"));
+        } else if kind == host::TEXT {
+            CALLS.set(CALLS.get() + 1);
+            if HEIGHT.get() != 0 { host::answer(request, Some(&[b"LPI1".to_vec(), list(&[int(60), int(HEIGHT.get())])].concat())); }
+        }
+    }
+    let document = motion_tests::test_document(r#"VStack { Text(l10n("hello")).id("title") }"#);
+    let config = commands(&[list(&[]), vec![7, 0, 0, 0, 0], vec![0], vec![2], text("drawsPins")]);
+    let opened = open_hosted(Some(&document), 2, Some(&config), host::Asker::new(0, measure));
+    assert_eq!(opened.state, crate::DONE);
+    let id = opened.id;
+    let handle = crate::find::<super::PageHandle>(id).unwrap();
+    let render = |width, height, scale, resources| {
+        let surface = list(&[int(width), num(height), int(1), int(1), int(scale), int(0), int(0), int(resources)]);
+        ask(id, &[text("render"), surface, list(&[])]).unwrap();
+        let mut guard = handle.lock().unwrap();
+        let live = guard.as_mut().unwrap();
+        live.present(live.page.snapshot().unwrap().revision, true).unwrap();
+        live.surface.viewport.height
+    };
+    let frame = || query(id, &[Input::Text("rect"), Input::Text("title"), Input::Bool(true), Input::Null, Input::Int(0)]).unwrap();
+    let proposal = |resources, backing, factor, rtl| query(id, &[
+        Input::Text("measure"), Input::Int(90), Input::Int(-1), Input::Int(resources),
+        Input::Double(backing), Input::Double(factor), Input::Bool(rtl),
+    ]);
+    render(180, 80., 1, 1);
+    let original = frame();
+    assert_eq!(f64::from_le_bytes(original[24..].try_into().unwrap()), 14.);
+    let refused = |reason: super::Reason| {
+        let bytes = [b"LPI1".to_vec(), list(&[text("measure"), int(90), num(-1.), int(3), int(2), int(1), vec![1]])].concat();
+        let reply = super::observe(id, Some(&bytes));
+        assert_eq!((reply.state, reply.reason, reply.id, reply.length), (crate::REFUSED, reason as u32, 0, 0));
+    };
+    super::with_page_snapshot(id, |_| refused(super::Reason::Busy)).unwrap();
+    for (resources, scale, factor, rtl, height) in [
+        (1, 1., 1., false, 14), (1, 2., 1., false, 19), (1, 2., 1.5, false, 20),
+        (1, 2., 1.5, true, 21), (2, 2., 1.5, true, 24), (1, 1., 1., false, 14),
+    ] {
+        HEIGHT.set(height);
+        let size = proposal(resources, scale, factor, rtl).unwrap();
+        assert_eq!(f64::from_le_bytes(size[8..].try_into().unwrap()), height as f64);
+        let calls = CALLS.get();
+        assert_eq!(proposal(resources, scale, factor, rtl), Some(size));
+        assert_eq!(CALLS.get(), calls);
+        assert_eq!(frame(), original);
+    }
+    for bad in [0., -1., f64::NAN, f64::INFINITY] { assert!(proposal(1, bad, 1., false).is_none()); }
+    HEIGHT.set(0);
+    refused(super::Reason::Pending);
+    refused(super::Reason::Pending);
+    assert_eq!(frame(), original);
+    HEIGHT.set(19);
+    assert_eq!(render(90, f64::INFINITY, 2, 1), 19.);
+    assert_eq!(f64::from_le_bytes(frame()[24..].try_into().unwrap()), 19.);
+    HEIGHT.set(27);
+    let surface = list(&[int(90), num(f64::INFINITY), int(2), int(1), int(2), int(0), int(0), int(1)]);
+    ask(id, &[text("render"), surface, list(&[]), list(&[vec![7, 0, 0, 0, 0], vec![0]])]).unwrap();
+    assert_eq!(handle.lock().unwrap().as_ref().unwrap().surface.viewport.height, 27.);
+    assert!(crate::free(id));
+}
+
+#[test]
+fn a_proposal_does_not_sample_an_active_transition() {
+    use super::{Input, queries::query};
+    let id = motion_tests::hosted(motion_tests::test_page(r#"
+        state wide = false
+        ZStack { Rect().fill(.accent).frame(width: wide ? 160 : 60, height: 40).id("box") }
+        on expand() { withAnimation(4) { wide = true } }
+    "#));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let draw = |time| {
+        let surface = list(&[int(240), int(80), num(time), int(1), int(1), int(0), int(0), int(0)]);
+        ask(id, &[text("render"), surface, list(&[])]).unwrap();
+    };
+    draw(now - 2.);
+    ask(id, &[text("send"), num(now - 1.), list(&[int(1), text("expand"), list(&[])])]).unwrap();
+    draw(now - 1.);
+    let handle = crate::find::<super::PageHandle>(id).unwrap();
+    let frame = || {
+        let mut guard = handle.lock().unwrap();
+        let live = guard.as_mut().unwrap();
+        let at = live.page.named_instance("box").unwrap();
+        live.page.scroll_frame(at, None).unwrap().unwrap()
+    };
+    assert!(handle.lock().unwrap().as_ref().unwrap().page.motion_end().unwrap() > now);
+    let before = frame();
+    query(id, &[Input::Text("measure"), Input::Int(120), Input::Int(90)]).unwrap();
+    assert_eq!(frame(), before);
+    handle.lock().unwrap().as_mut().unwrap().page.sample_motion(now);
+    assert_ne!(frame(), before);
+    assert!(crate::free(id));
 }
 
 #[test]
@@ -413,24 +593,38 @@ fn a_corrected_library_reply_reaches_the_properties_that_kept_the_old_one() {
 
 #[test]
 fn an_immediate_page_uses_raw_translations_for_the_first_layout() {
+    thread_local! { static WORD: std::cell::Cell<&'static [u8]> = const { std::cell::Cell::new(b"at") }; }
     extern "C" fn locale(_: u64, kind: u32, request: u64, _: usize) {
         if kind == host::TRANSLATION && host::with_fast_request(request, |key| key == b"ScheduleController.at") == Some(true) {
-            host::answer(request, Some(b"at"));
+            host::answer(request, Some(WORD.get()));
         } else if kind == host::BUILTIN {
             host::answer(request, Some(b"LPI1\0"));
         }
     }
-    let document = motion_tests::test_document(r#"VStack { Rect().height(l10n("ScheduleController.at") == "at" ? 14 : 0).id("label") }"#);
+    let document = motion_tests::test_document(r#"VStack { let word = l10n("ScheduleController.at"); Rect().height(word == "at" ? 14 : word == "um" ? 21 : 0).id("label") }"#);
     for mode in [
         vec![vec![1], text("rawInputs")],
         vec![text("drawsPins")],
         vec![text("drawsPins"), vec![2]],
     ] {
+        WORD.set(b"at");
         let config = commands(&[vec![list(&[]), vec![7, 0, 0, 0, 0], vec![0]], mode].concat());
         let answer = open_hosted(Some(&document), 2, Some(&config), host::Asker::new(0, locale));
         assert_eq!(answer.state, crate::DONE);
         let frame = super::queries::query(answer.id, &[super::Input::Text("frame"), super::Input::Text("label")]).unwrap();
         assert_eq!(f64::from_le_bytes(frame[24..32].try_into().unwrap()), 14.);
+        WORD.set(b"um");
+        let settings = list(&[180, 80, 1, 1, 2, 7, 0, 1, 9, 11].map(int));
+        let accent = [0.25, 0.5, 1., 1.];
+        let colors = [vec![7, 1, 0, 0, 0], text("accent")[1..].to_vec(), list(&accent.map(num))].concat();
+        ask(answer.id, &[text("render"), settings, list(&[]), list(&[colors, vec![0]])]).unwrap();
+        let frame = super::queries::query(answer.id, &[super::Input::Text("frame"), super::Input::Text("label")]).unwrap();
+        assert_eq!(f64::from_le_bytes(frame[24..32].try_into().unwrap()), 21.);
+        crate::with_page_snapshot(answer.id, |s| {
+            assert_eq!(s.layout.theme.token("accent"), accent);
+            assert!(s.layout.layout.right_to_left);
+            assert_eq!(s.layout.layout.scale, 2.);
+        }).unwrap();
         assert!(crate::free(answer.id));
     }
 }
@@ -1206,6 +1400,117 @@ fn page_pointer_dispatches_only_the_hit_text_and_tracks_hover() {
     }
 }
 
+type Fade = (String, Option<[f64; 4]>, f32);
+
+fn draw_page(page: u64, now: f64) {
+    let surface = list(&[int(100), int(80), num(now), int(1), int(1), int(4096), vec![0], int(0)]);
+    ask(page, &[text("render"), surface, list(&[])]).unwrap();
+}
+
+fn image_fades(page: u64) -> (Vec<Fade>, bool) {
+    crate::with_page_snapshot(page, |shown| {
+        let elements = (0..shown.session.instances().len()).filter_map(|at| shown.layout.element(at));
+        let fades = elements.filter_map(|e| shown.layout.image_fade(e)).map(|(name, tint, progress)| (name.to_owned(), tint, progress));
+        (fades.collect(), shown.moves_on)
+    }).unwrap()
+}
+
+const RED: Option<[f64; 4]> = Some([1., 0., 0., 1.]);
+const BLUE: Option<[f64; 4]> = Some([0., 0., 1., 1.]);
+
+fn fading(old: &str, tint: Option<[f64; 4]>, progress: f32) -> (Vec<Fade>, bool) { (vec![(old.to_owned(), tint, progress)], true) }
+
+#[test]
+fn an_image_fades_into_its_look_under_the_pointer_and_back() {
+    let away = [-1., -1.];
+    let up = [vec![0], vec![1]];
+    let still = (Vec::new(), false);
+    for (look, [rest, hover, press]) in [
+        (r##".tint("#ff0000").hoverTint("#0000ff").pressTint("#00ff00")"##, [("dim", RED), ("dim", BLUE), ("dim", Some([0., 1., 0., 1.]))]),
+        (r##".tint("#ff0000").hoverImage("lit").pressImage("pushed")"##, [("dim", RED), ("lit", RED), ("pushed", RED)]),
+    ] {
+        let page = PointerPage::open(&format!(r#"
+            VStack {{ Image("dim"){look}.crossfade(0.2).frame(width: 80, height: 24) }}.onTap {{}}.id("target")
+        "#));
+        let at = page.center();
+        let expect = |now, fade: &(Vec<Fade>, bool)| {
+            draw_page(page.0, now);
+            assert_eq!(&image_fades(page.0), fade, "{look} at {now}");
+        };
+        expect(3., &still);
+        page.send_at(2, at, &up, 4.);
+        expect(4., &fading(rest.0, rest.1, 0.));
+        expect(4.125, &fading(rest.0, rest.1, 0.625));
+        page.send_at(2, away, &up, 4.125);
+        expect(4.125, &fading(hover.0, hover.1, 0.));
+        expect(4.25, &fading(hover.0, hover.1, 0.625));
+        expect(4.375, &still);
+        page.send_at(2, at, &up, 6.);
+        expect(6., &fading(rest.0, rest.1, 0.));
+        expect(6.25, &still);
+        page.send_at(0, at, &[int(1)], 7.);
+        expect(7., &fading(hover.0, hover.1, 0.));
+        expect(7.25, &still);
+        page.send_at(1, at, &up, 8.);
+        expect(8., &fading(press.0, press.1, 0.));
+        expect(8.25, &still);
+    }
+}
+
+#[test]
+fn an_image_without_a_fade_a_name_or_another_look_changes_at_once() {
+    for image in [
+        r##"Image("dim").tint(on ? "#0000ff" : "#ff0000").hoverTint("#0000ff")"##,
+        r##"Image("dim").tint(on ? "#0000ff" : "#ff0000").hoverTint("#0000ff").crossfade(0)"##,
+        r##"Image("dim").hoverImage(on ? "a" : "b")"##,
+        r##"Image("").tint(on ? "#0000ff" : "#ff0000").hoverTint("#0000ff").crossfade(0.2)"##,
+        r##"Image("dim").tint(on ? "#ff0000" : "red").tint("#ff0000").hoverTint("#ff0000").pressTint("#ff0000").crossfade(0.2)"##,
+    ] {
+        let page = PointerPage::open(&format!(r#"
+            state on = false
+            VStack {{ {image}.frame(width: 80, height: 24) }}.onTap {{ on = !on }}.id("target")
+        "#));
+        let at = page.center();
+        draw_page(page.0, 3.);
+        for (now, kind, extra) in [(4., 2, vec![vec![0], vec![1]]), (5., 0, vec![int(1)]), (6., 1, vec![vec![0], vec![1]])] {
+            page.send_at(kind, at, &extra, now);
+            draw_page(page.0, now);
+            assert_eq!(image_fades(page.0).0, [], "{image} at {now}");
+        }
+    }
+}
+
+#[test]
+fn a_theme_fades_only_the_drawn_images_whose_tint_it_changes() {
+    let opened = PointerPage::open(r##"
+        state on = false
+        on show() { on = true }
+        VStack { if on {
+        Image("themed").tint(.accent).crossfade(0.2).frame(width: 20, height: 20)
+        Image("plain").crossfade(0.2).frame(width: 20, height: 20)
+        Image("fixed").tint("#ff0000").crossfade(0.2).frame(width: 20, height: 20)
+        Image("sharp").tint(.accent).frame(width: 20, height: 20)
+        } }
+    "##);
+    let page = opened.0;
+    let wear = |color: Option<[f64; 4]>| {
+        let palette = [vec![7, 1, 0, 0, 0], text("accent")[1..].to_vec(), list(&color.unwrap().map(num))].concat();
+        ask(page, &[text("theme"), palette, vec![0]]).unwrap();
+    };
+    ask(page, &[text("send"), num(1.), list(&[int(1), text("show"), list(&[])])]).unwrap();
+    wear(RED);
+    draw_page(page, 1.);
+    assert_eq!(image_fades(page), (Vec::new(), false));
+    wear(RED);
+    draw_page(page, 2.);
+    assert_eq!(image_fades(page), (Vec::new(), false));
+    wear(BLUE);
+    draw_page(page, 3.);
+    assert_eq!(image_fades(page), fading("themed", RED, 0.));
+    draw_page(page, 3.25);
+    assert_eq!(image_fades(page), (Vec::new(), false));
+}
+
 #[test]
 fn the_host_schedules_holds_from_the_pointer_reply_as_in_swift() {
     let document = include_str!("../../../runtime/tests/fixtures/presses.txt").trim();
@@ -1475,24 +1780,31 @@ fn page_pointer_scroll_bar() {
 
 #[test]
 fn hosted_scroll_bar_drags_use_the_displayed_thumb_at_each_scale() {
-    for (backing, offset) in [(1, 61.132075471698116), (2, 60.560747663551396)] {
+    for (native, backing, offset) in [
+        (true, 1, 61.132075471698116),
+        (true, 2, 60.560747663551396),
+        (false, 1, 60.75),
+        (false, 2, 60.75),
+    ] {
         let page = PointerPage::open(
             r#"ScrollView { Rect().frame(width: 90, height: 240).id("target") }.fillWidth().fillHeight()"#,
         );
-        let surface = list(&[100, 80, 2, 1, backing, 0, 0, 0].map(int));
+        if native { motion_tests::hosted(page.0); }
+        let flags = if native { 0 } else { 4096 };
+        let surface = list(&[100, 80, 2, 1, backing, flags, 0, 0].map(int));
         ask(page.0, &[text("render"), surface, list(&[])]).unwrap();
         let start = page.center()[1];
         let end = [95., 46.75];
         page.send(0, [95., 26.5], &[int(1)]);
         page.send(6, end, &[num(3.)]);
         page.send(1, end, &[list(&end.map(num)), vec![1]]);
-        assert_eq!(page.center()[1], start - offset, "{backing}x drag");
+        assert_eq!(page.center()[1], start - offset, "native {native}, {backing}x drag");
         page.send(0, [95., 30.], &[int(1)]);
         page.send(6, [95., 30.], &[num(3.)]);
         assert_eq!(
             page.center()[1],
             start - offset,
-            "{backing}x stationary press"
+            "native {native}, {backing}x stationary press"
         );
     }
 }
@@ -1654,6 +1966,11 @@ fn hosted_drops_keep_empty_text_and_reveal_files_only_on_landing_as_in_swift() {
 
 #[test]
 fn hosted_scroll_bar_inputs_match_swift() {
+    replay_scroll_bar_inputs(true);
+    replay_scroll_bar_inputs(false);
+}
+
+fn replay_scroll_bar_inputs(native: bool) {
     let mut lines = include_str!("../../../runtime/tests/fixtures/scroll-bar.txt").lines();
     let bytes = recorded_document(lines.next().unwrap());
     let mut counts = [(0, 0); 2];
@@ -1663,9 +1980,11 @@ fn hosted_scroll_bar_inputs_match_swift() {
         let count = &mut counts[usize::from(rtl)];
         count.0 += 1;
         let mut now = 1.;
-        let surface = |t| list(&[int(400), int(450), num(t), int(1), int(1), int(if rtl { 2 } else { 0 }), vec![0], int(0)]);
+        let flags = (if native { 0 } else { 4096 }) | if rtl { 2 } else { 0 };
+        let surface = |t| list(&[int(400), int(450), num(t), int(1), int(1), int(flags), vec![0], int(0)]);
         let page = recorded_page(&bytes, 2, surface(now));
-        let expected = expected.split_once(" or at 1x ").map_or(expected, |(_, scaled)| scaled);
+        if native { motion_tests::hosted(page.0); }
+        let expected = expected.split_once(" or at 1x ").map_or(expected, |(raw, scaled)| if native { scaled } else { raw });
         let expected = match expected.split_once(" or on Linux and Windows ") {
             Some((_, other)) if cfg!(any(target_os = "linux", target_os = "windows")) => other,
             Some((mac, _)) => mac,
@@ -1705,7 +2024,7 @@ fn hosted_scroll_bar_inputs_match_swift() {
                     _ => panic!("{action}"),
                 };
             }
-            assert_eq!(scroll_bar_state(page.0), expected, "rtl {rtl}, {steps}, step {i} ({action})");
+            assert_eq!(scroll_bar_state(page.0), expected, "native {native}, rtl {rtl}, {steps}, step {i} ({action})");
         }
     }
     assert_eq!(counts, [(39, 250); 2]);
@@ -1813,6 +2132,61 @@ fn hosted_app_keeps_local_updates_around_an_uninstalled_action() {
     bind(0);
     assert!(sent(press().unwrap()));
     assert_eq!(count(), int(6));
+    assert!(crate::free(page));
+}
+
+#[test]
+fn a_question_that_changes_nothing_keeps_the_revision() {
+    extern "C" fn host(_: u64, _: u32, _: u64, _: usize) {}
+    let document = motion_tests::test_document(
+        r#"
+            import haptic
+            state n = 0
+            on claims(x, y) { emit("answer", ["claims": x > y]) }
+            on add() { n += 1; emit("answer", n) }
+            on buzz() { haptic.tap(); emit("answer", true) }
+            on later() { after(0.3) { n = 9 }; emit("answer", true) }
+            on move() { withAnimation(0.4) { n += 1 } }
+            Text(str(n))
+        "#,
+    );
+    let config = commands(&[list(&[]), vec![7, 0, 0, 0, 0], vec![0], vec![2], text("rawInputs")]);
+    let opened = open_hosted(Some(&document), 2, Some(&config), host::Asker::new(0, host));
+    assert_eq!(opened.state, crate::DONE);
+    let page = opened.id;
+    ask(page, &[text("theme"), vec![7, 0, 0, 0, 0], vec![0]]).unwrap();
+    let tap = list(&[text("haptic.tap"), int(1), int(0), int(0), int(2)]);
+    ask(page, &[text("bindings"), list(&[tap])]).unwrap();
+    let revision = || {
+        let handle = crate::find::<crate::page::PageHandle>(page).unwrap();
+        let guard = handle.lock().unwrap();
+        guard.as_ref().unwrap().page.snapshot().unwrap().session.revision()
+    };
+    let call = |name: &str, args: &[Vec<u8>]| ask(page, &[text("send"), int(1), list(&[int(1), text(name), list(args)])]).unwrap();
+    let says = |reply: &[u8], word: &str| reply.windows(word.len()).any(|part| part == word.as_bytes());
+    let point = [int(2), int(1)];
+    let opened = revision();
+    for _ in 0..3 {
+        assert!(says(&call("claims", &point), "claims"));
+    }
+    assert_eq!(revision(), opened);
+    for owner in [vec![text("")], vec![text(""), vec![2]], vec![]] {
+        let mut event = vec![int(9), int(0), list(&point)];
+        event.extend(owner);
+        let reply = ask(page, &[text("send"), int(1), list(&event)]).unwrap();
+        assert!(says(&reply, "claims"));
+        assert_eq!(revision(), opened);
+    }
+    for name in ["add", "buzz", "later", "move"] {
+        let before = revision();
+        call(name, &[]);
+        assert_eq!(revision(), before + 1, "{name}");
+    }
+    let animated = revision();
+    call("claims", &point);
+    assert_eq!(revision(), animated + 1);
+    call("claims", &point);
+    assert_eq!(revision(), animated + 1);
     assert!(crate::free(page));
 }
 
@@ -2366,6 +2740,55 @@ fn scope_tracks_the_presented_revision_and_names_within_an_occurrence() {
     refused(scope(&[vec![2]]), super::Reason::Pending);
     assert!(crate::free(page));
     refused(scope(&[]), super::Reason::Stale);
+}
+
+#[test]
+fn source_list_edits_require_the_current_request_and_notify_once() {
+    extern "C" fn noop(_: u64, _: u32, _: u64, _: usize) {}
+    for watch in [false, true] {
+        let handler = if watch { "on change(slot) { times = times + 1; last = slot }" } else { "" };
+        let document = motion_tests::test_document(&format!(r#"
+            import time
+            state rows = [] from time.now(10)
+            state times = 0
+            state last = ""
+            {handler}
+            List {{ for item in rows key item {{ Rect() }} }}
+        "#));
+        let binding = list(&[text("time.now"), int(2), int(0), int(0), int(2)]);
+        let config = [b"LPI1".to_vec(), list(&[
+            list(&[100, 80, 0, 1, 1, 0, 0, 0].map(int)), list(&[binding]),
+            list(&[list(&[int(0), list(&[int(1)])])]), vec![7, 0, 0, 0, 0], vec![0], vec![2],
+        ])].concat();
+        let opened = open_hosted(Some(&document), 2, Some(&config), host::Asker::new(0, noop));
+        assert_eq!(opened.state, crate::DONE);
+        let page = opened.id;
+        let resume = || {
+            let reply = ask(page, &[text("resume")]).unwrap();
+            u64::from_le_bytes(reply[25..33].try_into().unwrap()) as usize
+        };
+        let send = |request, op| {
+            let edit = list(&[int(7), int(0), vec![0], int(request), list(&[op]), vec![2]]);
+            let packet = [b"LPS1LPI1".to_vec(), list(&[text("send"), int(1), edit])].concat();
+            step(page, Some(&packet), Output::Advance)
+        };
+        let first = resume();
+        ask(page, &[text("suspend")]).unwrap();
+        let next = resume();
+        let insert = || list(&[int(0), int(1), int(2)]);
+        assert_eq!(send(first, insert()).reason, super::Reason::Stale as u32);
+        let reply = read(send(next, insert())).unwrap();
+        if watch {
+            assert_eq!(&reply[reply.len() - 8..], &[1, 0, 0, 0, 0, 0, 0, 0]);
+        } else {
+            assert_eq!(&reply[24..], &[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+        }
+        assert!(read(send(next, list(&[int(3), int(99), vec![0]]))).is_some());
+        assert_eq!(ask(page, &[text("read"), int(0)]).unwrap(), list(&[int(1), int(2)]));
+        assert_eq!(ask(page, &[text("read"), int(1)]).unwrap(), int(usize::from(watch)));
+        assert_eq!(ask(page, &[text("read"), int(2)]).unwrap(), text(if watch { "rows" } else { "" }));
+        assert!(crate::free(page));
+    }
 }
 
 #[test]
@@ -3207,4 +3630,77 @@ fn a_rigid_row_is_swiped_selected_added_and_moved_like_any_other() {
     for action in ["none", "select", "add", "remove", "move", "pin"] {
         assert_eq!(play(action, 4), play(action, 0), "{action}");
     }
+}
+
+#[test]
+fn rows_that_the_mac_moves_itself_are_the_same_in_a_rigid_list() {
+    use loom_runtime::display::{Op, Step};
+    use loom_runtime::session::Input::{Bool, Int, List, Null, Text};
+    let play = |flags: usize, captures: bool| {
+        let page = motion_tests::test_page(r##"
+            meta structuralAnimation = 0.2
+            state pinned = [0]
+            state rest = [1, 2, 3]
+            state badge = 0
+            component Row(k) { HStack(spacing: 0) {
+                Rect().fill("#3366cc").frame(width: 100 - badge, height: 10)
+                Rect().fill("#cc3366").frame(width: 20, height: 10)
+            }.frame(height: 40).fillWidth() }
+            ScrollView { List(spacing: 0) {
+                for k in pinned key k { Row(k: k) }
+                for k in rest key k { Row(k: k) }
+            } }.frame(width: 300, height: 200)
+            on arrive() { rest = [3, 1, 2]; badge = 40 }
+        "##);
+        let frame = |now| {
+            let surface = list(&[int(300), int(200), num(now), int(1), int(1), int(0), int(0), int(0)]);
+            ask(page, &[text("render"), surface, list(&[])]).unwrap();
+            super::with_painted_page(page, |s| {
+                let fills = s.display.drawing().unwrap().commands.iter().filter_map(|c| match c.step {
+                    Step::Fill { shell, .. } => Some(shell.frame),
+                    Step::Content(Op::Fill { frame, .. }) => Some(frame),
+                    _ => None,
+                });
+                fills.map(|f| [f.x, f.y, f.width]).collect::<Vec<_>>()
+            }).unwrap()
+        };
+        assert_eq!(ask(page, &[text("rowMoves"), int(flags), text("card")]), Some(vec![1]));
+        frame(1.);
+        if captures { super::queries::query(page, &[Text("captureMoves"), Int(1), Null, List(&[Int(3)]), Bool(false)]).unwrap(); }
+        ask(page, &[text("send"), int(1), list(&[int(1), text("arrive"), list(&[])])]).unwrap();
+        frame(1.1);
+        if captures { super::queries::query(page, &[Text("presentMoves"), Bool(false), Bool(true)]).unwrap(); }
+        let frames = [1.2, 1.6].map(frame);
+        assert!(crate::free(page));
+        frames
+    };
+    let ([free, end], [rigid, _]) = (play(0, true), play(4, true));
+    assert_eq!((&free[2..], &rigid[2..]), (&end[2..], &end[2..]));
+    assert!(free[..2] != end[..2] && rigid[..2] == end[..2], "{free:?} {rigid:?}");
+    assert_ne!(play(0, false)[0][2..], end[2..]);
+}
+
+#[test]
+fn projecting_one_of_two_lists_from_the_same_node_leaves_the_other_alone() {
+    let page = motion_tests::test_page(r#"
+        state rows = [20, 30, 40]
+        VStack {
+            for group in [1, 2] key group {
+                List { for r in rows key r { Rect().frame(width: 5, height: 5) } }
+            }
+        }
+    "#);
+    let windows = || crate::with_page_snapshot(page, |s| s.session.instances().iter().filter_map(|i| {
+        s.session.lazy_rows(i.identity).map(|(_, range)| (i.node.0, i.identity.0, range))
+    }).collect::<Vec<_>>()).unwrap();
+    let before = windows();
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0].0, before[1].0);
+    let (node, id, _) = before[1];
+    let window = list(&[int(node as usize), int(1), int(3)]);
+    ask(page, &[text("projectChanges"), list(&[window]), int(id as usize)]).unwrap();
+    let after = windows();
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1], (node, id, 1..3));
+    assert!(crate::free(page));
 }

@@ -6,14 +6,15 @@ use crate::display::mask::MaskOperand;
 use crate::display::outline::{PathSource, Traces};
 use crate::display::theme::{Ink, Rgba};
 use crate::layout::page::PageLayout;
-use crate::layout::tree::bit;
-use crate::model::Frame;
+use crate::layout::tree::{Kind, NIL, Tree, bit};
+use crate::model::{Frame, TableRange};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Place {
     Inside,
     Away,
     Across,
+    Clipped,
 }
 
 impl Place {
@@ -48,6 +49,8 @@ pub(super) struct SceneSeen {
     pub point_end: u32,
     pub mask_first: u32,
     pub mask_end: u32,
+    glass_first: u32,
+    glass_end: u32,
     pub loop_first: u32,
     pub loop_end: u32,
     pub turn_first: u32,
@@ -62,6 +65,48 @@ pub(super) struct SceneSeen {
     pub place: [Place; 2],
 }
 
+impl SceneSeen {
+    fn empty(&self) -> bool {
+        self.cmd_first == self.cmd_end && self.glass_first == self.glass_end && self.loop_first == self.loop_end
+            && self.turn_first == self.turn_end && self.swap_first == self.swap_end
+            && self.nap_first == self.nap_end
+    }
+}
+
+pub(super) fn listing(tree: &Tree, element: u32) -> (bool, bool) {
+    let parent = |e| {
+        let mut id = tree.n(e).parent;
+        while id != NIL && matches!(tree.n(id).kind, Kind::Conditional | Kind::Bind | Kind::Group) {
+            id = tree.n(id).parent;
+        }
+        id
+    };
+    let owner = parent(element);
+    if owner == NIL { return (false, false); }
+    if tree.n(owner).kind == Kind::ForEach { return (true, false); }
+    let above = parent(owner);
+    (false, above != NIL && tree.n(above).kind == Kind::ForEach)
+}
+
+#[derive(Clone)]
+pub(super) struct ClippedRows {
+    shape: [u64; 3],
+    above: std::ops::Range<usize>,
+    below: std::ops::Range<usize>,
+}
+
+impl ClippedRows {
+    fn len(&self) -> usize { self.above.len() + self.below.len() }
+
+    fn fits(&self, page: &PageLayout, rows: &[u32], top: f64, bottom: f64) -> bool {
+        let before = |i: usize| f64::from(page.reaches[rows[i] as usize].sides[3]) < top;
+        let after = |i: usize| f64::from(page.reaches[rows[i] as usize].sides[1]) > bottom;
+        let (first, end) = (self.above.end, self.below.start);
+        (first == 0 || before(first - 1)) && (first == rows.len() || !before(first))
+            && (end == rows.len() || after(end)) && (end == first || !after(end - 1))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct WrittenScene {
     pub commands: Vec<Command>,
@@ -71,10 +116,12 @@ pub(super) struct WrittenScene {
     pub paths: Vec<PathSource>,
     pub traces: Traces,
     pub masks: Vec<MaskOperand>,
+    pub glass: Vec<(TableRange, crate::display::GlassStyle)>,
     pub loops: Vec<(usize, Loop, [f64; 2])>,
     pub turn_origins: Vec<(usize, [f64; 2])>,
     pub swaps: Vec<Swap>,
     pub seen: Vec<SceneSeen>,
+    windows: crate::hashing::Map<u32, ClippedRows>,
 }
 
 #[derive(Clone, Copy)]
@@ -254,7 +301,9 @@ impl Scene {
             && mark_len(self.filters.len()) == mark.filters
             && mark_len(self.matrices.len()) == mark.matrices
             && mark_len(self.glass_groups.len()) == mark.glass_groups
-            && mark_len(self.glass.len()) == mark.glass
+            && self.glass.get(mark.glass as usize..).is_some_and(|added| added.iter().all(|(range, glass)| {
+                glass.baked && !glass.lens && range.start >= mark.cmd_first && range.start + range.count <= self.commands.len() as u32
+            }))
             && mark_len(self.tabs.len()) == mark.tabs
             && mark_len(self.raised_switches.len()) == mark.raised_switches
             && mark_len(self.pixels.len()) == mark.pixels
@@ -281,6 +330,12 @@ impl Scene {
             self.breaks += 1;
             return None;
         }
+        if row && self.commands.len() == mark.cmd_first as usize
+            && self.loops.len() == mark.loops as usize && self.turn_origins.len() == mark.turn_origins as usize
+            && self.swaps.table.len() == mark.swaps as usize && mark.naps == movers.naps.count()
+        {
+            self.retained_rows = mark.rows + 1;
+        }
         let (verb_end, point_end) = self.traces.lens();
         let index = self.seen.len() as u32;
         self.seen.push(SceneSeen {
@@ -300,6 +355,8 @@ impl Scene {
             verb_end,
             point_first: mark.point_first,
             point_end,
+            glass_first: mark.glass,
+            glass_end: self.glass.len() as u32,
             mask_first: mark.mask_first,
             mask_end: self.masks.len() as u32,
             loop_first: mark.loops,
@@ -324,7 +381,16 @@ impl Scene {
         while self.pin_groups.pop_if(|group| group.0 >= at as usize).is_some() {}
         while self.raised_switches.pop_if(|switch| switch.command + 1 >= at).is_some() {}
         self.pure = 0..0;
-        while self.seen.pop_if(|seen| seen.cmd_end > at).is_some() {}
+        if self.seen.last().is_some_and(|seen| seen.cmd_end > at) {
+            let from = self.seen.partition_point(|seen| seen.cmd_end <= at);
+            if self.seen[from..].iter().all(SceneSeen::empty) {
+                for seen in &mut self.seen[from..] {
+                    (seen.cmd_first, seen.cmd_end) = (at, at);
+                }
+            } else {
+                self.seen.truncate(from);
+            }
+        }
         while self.exits.unseen.pop_if(|start| *start >= at as usize).is_some() {}
         while self.loops.pop_if(|known| known.0 >= at as usize).is_some() {}
         while self.fins.pop_if(|fins| fins.first + super::super::spinner::Fins::COUNT > at).is_some() {}
@@ -341,18 +407,41 @@ impl Scene {
             std::mem::swap(&mut self.paths, &mut self.last.paths);
             std::mem::swap(&mut self.traces, &mut self.last.traces);
             std::mem::swap(&mut self.masks, &mut self.last.masks);
+            std::mem::swap(&mut self.glass, &mut self.last.glass);
             std::mem::swap(&mut self.loops, &mut self.last.loops);
             std::mem::swap(&mut self.turn_origins, &mut self.last.turn_origins);
             std::mem::swap(&mut self.swaps.table, &mut self.last.swaps);
             std::mem::swap(&mut self.seen, &mut self.last.seen);
+            std::mem::swap(&mut self.windows, &mut self.last.windows);
         } else {
             self.last.seen.clear();
         }
+        self.windows.clear();
         self.clear();
+    }
+
+    pub(super) fn masked_window(&mut self, page: &PageLayout, e: u32, top: f64, bottom: f64) -> std::ops::Range<usize> {
+        let rows = page.layout.tree.children(e);
+        let shape = page.shape();
+        let cuts = if self.keeps && let Some(cuts) = self.last.windows.get(&e)
+            && cuts.shape == shape && cuts.below.end == rows.len()
+            && cuts.fits(page, rows, top, bottom)
+        {
+            self.replayed_rows = self.replayed_rows.saturating_add(cuts.len());
+            cuts.clone()
+        } else {
+            let window = page.in_view(e, [0., top, 0., bottom]);
+            ClippedRows { shape, above: 0..window.start, below: window.end..rows.len() }
+        };
+        let visible = cuts.above.end..cuts.below.start;
+        self.retained_rows += cuts.len();
+        self.windows.insert(e, cuts);
+        visible
     }
 
     pub(crate) fn repeat_rows(&mut self) {
         self.replayed_rows = self.replayed_rows.saturating_add(self.retained_rows);
+        self.retained_rows += std::mem::take(&mut self.settling_rows);
     }
 
     pub fn kept_commands(&self) -> usize {
@@ -361,6 +450,11 @@ impl Scene {
 
     pub fn turn(&self) -> u64 {
         self.turn
+    }
+
+    pub fn masked_rows(&self) -> impl Iterator<Item = std::ops::Range<u32>> + '_ {
+        self.seen.iter().filter(|row| row.rows == 1 && row.mask_first < row.mask_end && row.cmd_first < row.cmd_end)
+            .map(|row| row.cmd_first..row.cmd_end)
     }
 
     pub fn kept_since(&self, turn: u64) -> &[KeptRange] {
@@ -398,18 +492,25 @@ pub(super) fn keep_scene_subtree(
     into: &mut Scene,
 ) -> Option<u32> {
     let seen = *into.last.seen.get(page.reaches[e as usize].scene_seen as usize)?;
-    if seen.element != e || seen.ink != scope.ink {
+    if seen.element != e || seen.ink != scope.ink || (place[0] == Place::Clipped) != (seen.place[0] == Place::Clipped) {
         return None;
     }
     let dx = content[0] - seen.content[0];
     let dy = content[1] - seen.content[1];
     let fits = |axis: usize| place[axis] != Place::Across && place[axis] == seen.place[axis];
-    let fits_x = fits(0) || dx == 0.0 && view[0] == seen.view[0] && view[2] == seen.view[2];
-    let fits_y = fits(1) || dy == 0.0 && view[1] == seen.view[1] && view[3] == seen.view[3];
-    let is_unlisted = seen.cmd_first == seen.cmd_end && !page.movers.naps.goes_on();
-    if !fits_x || !fits_y || is_unlisted {
-        return None;
+    let fits_x = fits(0) || view[0] == seen.view[0] && view[2] == seen.view[2];
+    let fits_y = fits(1) || view[1] == seen.view[1] && view[3] == seen.view[3];
+    if !fits_x || !fits_y { return None; }
+    if seen.empty() {
+        if seen.rows == 0 { return None; }
+        let index = into.seen.len() as u32;
+        let at = into.commands.len() as u32;
+        into.seen.push(SceneSeen { cmd_first: at, cmd_end: at, content, view, place, ..seen });
+        into.retained_rows += seen.rows;
+        into.replayed_rows = into.replayed_rows.saturating_add(seen.rows);
+        return Some(index);
     }
+    if seen.cmd_first == seen.cmd_end && !page.movers.naps.goes_on() { return None; }
     let loops = seen.loop_first as usize..seen.loop_end as usize;
     let turns = &into.last.turn_origins[seen.turn_first as usize..seen.turn_end as usize];
     let moves = dx != 0.0 || dy != 0.0;
@@ -433,6 +534,13 @@ pub(super) fn keep_scene_subtree(
     let (verb_base, point_base) = into.traces.lens();
     let mask_base = into.masks.len() as u32;
     let last = &into.last;
+    let glass_base = into.glass.len() as u32;
+    if seen.glass_first < seen.glass_end {
+        into.glass.extend(last.glass.get(seen.glass_first as usize..seen.glass_end as usize)?.iter().map(|&(mut range, glass)| {
+            range.start = range.start - seen.cmd_first + cmd_base;
+            (range, glass)
+        }));
+    }
     if seen.stop_first < seen.stop_end {
         into.stops.extend_from_slice(&last.stops[seen.stop_first as usize..seen.stop_end as usize]);
     }
@@ -570,7 +678,9 @@ pub(super) fn keep_scene_subtree(
     }
     let (verb_end, point_end) = into.traces.lens();
     into.kept += cmd_count;
-    into.kept_ranges.push(KeptRange { first: cmd_base, before: seen.cmd_first, count: cmd_count as u32 });
+    if cmd_count != 0 {
+        into.kept_ranges.push(KeptRange { first: cmd_base, before: seen.cmd_first, count: cmd_count as u32 });
+    }
     let index = into.seen.len() as u32;
     into.retained_rows += seen.rows;
     into.replayed_rows = into.replayed_rows.saturating_add(seen.rows);
@@ -591,6 +701,8 @@ pub(super) fn keep_scene_subtree(
         verb_end,
         point_first: point_base,
         point_end,
+        glass_first: glass_base,
+        glass_end: into.glass.len() as u32,
         mask_first: mask_base,
         mask_end: into.masks.len() as u32,
         loop_first: loop_base as u32,

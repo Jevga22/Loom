@@ -299,14 +299,13 @@ extension Screen: LoomViewSurface {
 
     public func picture(of element: Element, in frame: CGRect, scale: CGFloat) -> LoomPixelImage? { leavingOutProtected { picture(of: element, in: frame, over: nil, scale: scale).image } }
     @_spi(LoomDesktop) public func presentedPicture() -> PictureSheet.Result {
-        guard let root = runtime.root else { return .failed }
-        return leavingOutProtected { picture(of: root, in: CGRect(origin: .zero, size: size), over: nil, scale: 1, presented: true) }
+        guard let root = runtime.root, drawsRustPage, hostedPage?.handle != nil else { return .failed }
+        return leavingOutProtected { picture(of: root, in: CGRect(origin: .zero, size: size), over: nil, scale: 1) }
     }
 
-    private func picture(of element: Element, in frame: CGRect, over background: Ink?, scale: CGFloat, cut: CGRect? = nil, presented: Bool = false) -> PictureSheet.Result {
+    private func picture(of element: Element, in frame: CGRect, over background: Ink?, scale: CGFloat, cut: CGRect? = nil) -> PictureSheet.Result {
         let redacted = painter.leavesOutProtected && element === runtime.root && drawsRustPage ? hostedPage?.handle : nil
-        if presented && redacted == nil { return .failed }
-        if !presented { wakeForPicture() }
+        if !drawsRustPage { wakeForPicture() }
         guard redacted == nil ? canCapture(element) : cut == nil && hosting.map({ $0.parent.protects(around: $0.element) }) != true
             && documents.allSatisfy({ $0.captureAllowed($0.runtime.root, subtree: true) != nil }) else { return .failed }
         let bounds = CGRect(origin: .zero, size: frame.size), painter = painter

@@ -1,3 +1,4 @@
+use super::bus;
 use futures::{
     StreamExt,
     future::{AbortHandle, Abortable},
@@ -12,7 +13,6 @@ use std::{
 };
 use zbus::{Connection, Message, MessageStream, connection::Builder, fdo::DBusProxy, message::Type, zvariant::Value};
 
-const BUS: &str = "org.freedesktop.DBus";
 const SERVICE: &str = "org.freedesktop.UPower";
 const PATH: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
 const DEVICE: &str = "org.freedesktop.UPower.Device";
@@ -51,19 +51,13 @@ fn device_changed(message: &Message) -> bool {
         })
 }
 
-fn new_owner(message: &Message) -> Option<String> {
-    let header = message.header();
-    let body = message.body();
-    if header.sender()?.as_str() != BUS
-        || header.path()?.as_str() != "/org/freedesktop/DBus"
-        || header.interface()?.as_str() != BUS
-        || header.member()?.as_str() != "NameOwnerChanged"
-        || body.data().len() > BODY_LIMIT
-    {
+fn owner_change(message: &Message) -> Option<(String, String)> {
+    let body = bus::owner_signal(message)?;
+    if body.data().len() > BODY_LIMIT {
         return None;
     }
-    let (name, _, owner): (&str, &str, &str) = body.deserialize().ok()?;
-    (name == SERVICE).then(|| owner.to_owned())
+    let (name, old, new): (&str, &str, &str) = body.deserialize().ok()?;
+    (name == SERVICE).then(|| (old.to_owned(), new.to_owned()))
 }
 
 async fn request(connection: &Connection) -> zbus::Result<NonZeroU32> {
@@ -78,7 +72,7 @@ async fn observe(id: u64, changed: Changed) -> zbus::Result<()> {
     let mut messages = MessageStream::from(&connection);
     let rule = format!("type='signal',sender='{SERVICE}',path='{PATH}',interface='{PROPERTIES}',member='PropertiesChanged',arg0='{DEVICE}'");
     bus.add_match_rule(rule.as_str().try_into()?).await?;
-    let rule = format!("type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{SERVICE}'");
+    let rule = bus::owner_rule(SERVICE);
     bus.add_match_rule(rule.as_str().try_into()?).await?;
     let mut owner = match bus.get_name_owner(SERVICE.try_into()?).await {
         Ok(name) => name.to_string(),
@@ -90,11 +84,12 @@ async fn observe(id: u64, changed: Changed) -> zbus::Result<()> {
         let message = message?;
         let header = message.header();
         if message.message_type() == Type::Signal
-            && let Some(name) = new_owner(&message)
+            && let Some((old, new)) = owner_change(&message)
         {
-            changed(id, false, false, 0.);
-            owner = name;
-            pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
+            if bus::apply_owner_change(&mut owner, &old, &new) {
+                changed(id, false, false, 0.);
+                pending = if owner.is_empty() { None } else { Some(request(&connection).await?) };
+            }
             continue;
         }
         if owner.is_empty() || !header.sender().is_some_and(|name| name.as_str() == owner) {
@@ -155,6 +150,7 @@ pub fn loom_power_stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::bus::BUS;
 
     fn display<const N: usize>(properties: [(&str, Value<'_>); N]) -> Option<(bool, f64)> {
         let call = Message::method_call(PATH, "GetAll").unwrap().build(&DEVICE).unwrap();
@@ -189,14 +185,89 @@ mod tests {
         assert!(!changed("/other", DEVICE, "Percentage"));
     }
 
+    fn owner_signal(sender: &str, path: &str, interface: &str, name: &str, old: &str, new: &str) -> Message {
+        Message::signal(path, interface, "NameOwnerChanged")
+            .unwrap()
+            .sender(sender)
+            .unwrap()
+            .build(&(name, old, new))
+            .unwrap()
+    }
+
+    fn apply_owner_change(current: &mut String, message: &Message) -> bool {
+        let Some((old, new)) = owner_change(message) else {
+            return false;
+        };
+        bus::apply_owner_change(current, &old, &new)
+    }
+
     #[test]
     fn only_the_bus_can_announce_a_new_owner() {
-        let owner = |sender: &str, name: &str| {
-            let signal = Message::signal("/org/freedesktop/DBus", BUS, "NameOwnerChanged").unwrap().sender(sender).unwrap();
-            new_owner(&signal.build(&(name, ":1.1", ":1.2")).unwrap())
+        let check = |sender: &str, path: &str, interface: &str, name: &str| {
+            let mut owner = ":1.1".to_owned();
+            let applied = apply_owner_change(&mut owner, &owner_signal(sender, path, interface, name, ":1.1", ":1.2"));
+            (applied, owner)
         };
-        assert_eq!(owner(BUS, SERVICE).as_deref(), Some(":1.2"));
-        assert_eq!(owner(":1.3", SERVICE), None);
-        assert_eq!(owner(BUS, "other.service"), None);
+        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, SERVICE), (true, ":1.2".to_owned()));
+        assert_eq!(check(":1.3", "/org/freedesktop/DBus", BUS, SERVICE), (false, ":1.1".to_owned()));
+        assert_eq!(check(BUS, "/other", BUS, SERVICE), (false, ":1.1".to_owned()));
+        assert_eq!(check(BUS, "/org/freedesktop/DBus", "other.interface", SERVICE), (false, ":1.1".to_owned()));
+        assert_eq!(check(BUS, "/org/freedesktop/DBus", BUS, "other.service"), (false, ":1.1".to_owned()));
+    }
+
+    #[test]
+    fn stale_loss_owner_change_is_ignored() {
+        let mut owner = ":1.9".to_owned();
+        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", "");
+        assert!(!apply_owner_change(&mut owner, &message));
+        assert_eq!(owner, ":1.9");
+    }
+
+    #[test]
+    fn stale_replace_owner_change_is_ignored() {
+        let mut owner = ":1.9".to_owned();
+        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.7");
+        assert!(!apply_owner_change(&mut owner, &other));
+        assert_eq!(owner, ":1.9");
+        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.5", ":1.9");
+        assert!(!apply_owner_change(&mut owner, &same_new));
+        assert_eq!(owner, ":1.9");
+    }
+
+    #[test]
+    fn stale_activation_owner_change_is_ignored() {
+        let mut owner = ":1.9".to_owned();
+        let other = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.5");
+        assert!(!apply_owner_change(&mut owner, &other));
+        assert_eq!(owner, ":1.9");
+        let same_new = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.9");
+        assert!(!apply_owner_change(&mut owner, &same_new));
+        assert_eq!(owner, ":1.9");
+    }
+
+    #[test]
+    fn duplicate_owner_change_is_ignored() {
+        let mut owner = ":1.2".to_owned();
+        let message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.2");
+        assert!(!apply_owner_change(&mut owner, &message));
+        assert_eq!(owner, ":1.2");
+        let mut empty = String::new();
+        let empty_message = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", "");
+        assert!(!apply_owner_change(&mut empty, &empty_message));
+        assert_eq!(empty, "");
+    }
+
+    #[test]
+    fn genuine_activation_replace_and_loss_update_owner() {
+        let mut owner = String::new();
+        let activation = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, "", ":1.2");
+        assert!(apply_owner_change(&mut owner, &activation));
+        assert_eq!(owner, ":1.2");
+        let replace = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.2", ":1.3");
+        assert!(apply_owner_change(&mut owner, &replace));
+        assert_eq!(owner, ":1.3");
+        let loss = owner_signal(BUS, "/org/freedesktop/DBus", BUS, SERVICE, ":1.3", "");
+        assert!(apply_owner_change(&mut owner, &loss));
+        assert_eq!(owner, "");
     }
 }

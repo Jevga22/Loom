@@ -616,6 +616,8 @@ LoomPageImage loom_host_fixture_animation(const char *_Nonnull name, double edge
 void loom_host_stage_frame(float width, float height, float scale, double time, void (*_Nonnull frame)(float width, float height, float scale, double time));
 void loom_host_page_begin(void);
 bool loom_host_page_guarded(void);
+typedef struct { uint32_t rows, count, id, tint, stamp; } LoomKeptPicture;
+LoomKeptPicture loom_host_page_kept_picture(uint64_t handle, uint32_t index);
 void loom_host_page_begin_at(double time);
 void loom_host_page_part(uint32_t part, uint32_t holds);
 bool loom_host_page_public_picture(uint64_t handle, float width, float height, float scale, float x, float y);
@@ -629,7 +631,7 @@ static inline size_t loom_word_specks(double time, double x, double y, double w,
 int32_t loom_host_page_dust_count(uint64_t handle);
 void loom_host_page_blink(const char *_Nonnull name, uint32_t color, double first, double interval);
 bool loom_host_page_dust(const char *_Nonnull name, double width, double height, uint32_t color, double time, double x, double y, double w, double h, double births, uint64_t stream, double from, double until);
-void loom_host_page_presented_scene(const char *_Nonnull name, uint64_t handle, uint64_t root, double x, double y);
+void loom_host_page_presented_scene(const char *_Nonnull name, uint64_t handle, uint64_t root, double x, double y, double left, double top, bool foreground);
 bool loom_host_page_child(const char *_Nonnull name, uint64_t handle, uint32_t background, bool media_only);
 bool loom_host_page_clip(double left, double top, double right, double bottom, double a, double b, double c, double d, bool smooth);
 typedef struct { uint32_t instance; uint32_t kind; int64_t value; } LoomMediaEvent;

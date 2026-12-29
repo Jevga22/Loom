@@ -4,6 +4,7 @@ use super::links::linked_text;
 use super::segments::segments;
 use super::time_fields::word;
 use super::{AccessNode, Role, items, key, trim};
+use crate::controls::Point;
 use crate::display::Scene;
 use crate::layout::page::{PageLayout, TextHost};
 use crate::layout::tree::Kind;
@@ -115,7 +116,7 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
         for node in nodes {
             if matches!(node.role, Role::TimePicker | Role::CodeField) {
                 self.tell_fields(node, &mut rows, text)?;
-            } else if !self.tell_node(node, &mut rows)? {
+            } else if !self.tell_node(node, &mut rows, text)? {
                 return Ok(None);
             }
         }
@@ -294,7 +295,7 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
         Ok(())
     }
 
-    fn tell_node(&self, node: &AccessNode, rows: &mut Vec<Told>) -> Result<bool> {
+    fn tell_node(&self, node: &AccessNode, rows: &mut Vec<Told>, text: &mut impl TextHost) -> Result<bool> {
         let instance = node.instance;
         let Some(kind) = Kind::from_code(self.session.instances()[instance as usize].kind) else { return Ok(false) };
         if node.role == Role::Tokens {
@@ -342,16 +343,15 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
         }
         let Some(role) = self.role(node, kind)? else { return Ok(false) };
         let direct = kind == Kind::Text && acts(self.session, instance, ON_TEXT_ACTION)?;
+        let mut links = Vec::new();
         if kind == Kind::Text {
             if direct && (!self.is_trusted() || crate::controls::field_capture::protected_ancestor(self.session, instance as usize)) {
                 return Ok(false);
             }
             if node.link.is_none() {
-                let (text, links) = linked_text(self.session, self.layout, node)?;
-                if !links.is_empty() {
-                    return Ok(false);
-                }
-                if !matches!(role, ToldRole::Button | ToldRole::Slider) && trim(&text).is_empty() {
+                let (words, found) = linked_text(self.session, self.layout, node)?;
+                links = found;
+                if !matches!(role, ToldRole::Button | ToldRole::Slider) && trim(&words).is_empty() {
                     let explicit = self.value(instance, key::ROLE)?;
                     let name = self.session.values().text(explicit)?;
                     if Role::named(&name).is_none() {
@@ -401,8 +401,8 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
         if waits(self.session, instance)? {
             self.wait(&mut row, kind);
         }
+        let enabled = row.is_enabled;
         if kind == Kind::Text && role == ToldRole::Text && self.is_trusted() && row.link.is_none() {
-            let enabled = row.is_enabled;
             let hosted = self.tell_hosted_links(node, row, rows)?;
             let owner = if direct {
                 Some(instance)
@@ -433,7 +433,30 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
         } else {
             rows.push(row);
         }
+        if !links.is_empty() && let Some(spot) = self.layout.text_spot(self.session, instance, Point::default())? {
+            let frames = text.link_frames(spot, &links, self.session);
+            let shown = (1..).zip(links.into_iter().zip(frames)).filter_map(|(part, (link, frame))| Some((part, link.text, link.target, frame?)));
+            self.tell_links(node, shown, enabled, rows)?;
+        }
         Ok(true)
+    }
+
+    fn tell_links(&self, node: &AccessNode, links: impl Iterator<Item = (u32, String, String, Frame)>, is_enabled: bool, rows: &mut Vec<Told>) -> Result<()> {
+        let allowed = Allowed::for_item(self.session, node.instance, node.focused, true)?.only(&[Allowed::PRESS, Allowed::REVEAL]);
+        for (part, label, target, frame) in links {
+            rows.push(Told {
+                instance: node.instance,
+                part,
+                role: ToldRole::Link,
+                frame: self.part_frame(node.instance, Some(frame))?,
+                label,
+                link: Some(target),
+                is_enabled,
+                allowed,
+                ..Told::default()
+            });
+        }
+        Ok(())
     }
 
     fn tell_hosted_links(&self, node: &AccessNode, mut row: Told, rows: &mut Vec<Told>) -> Result<bool> {
@@ -443,7 +466,6 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
         let hosted = if let [span] = spans && let Some(Value::String(host)) = super::named(values, *span, "host")? && !values.string(host)?.is_empty() {
             let links = self.host.hosted_links(self.session, instance, self.inner(node));
             if !links.is_empty() {
-                let allowed = Allowed::for_item(self.session, instance, node.focused, true)?;
                 if let [(label, target, _)] = links.as_slice()
                     && !acts(self.session, instance, key::ON_TAP)?
                     && let Some(Value::String(text)) = super::named(values, *span, "text")?
@@ -451,23 +473,12 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
                 {
                     row.role = ToldRole::Link;
                     row.link = Some(target.clone());
-                    row.allowed = allowed;
+                    row.allowed = Allowed::for_item(self.session, instance, node.focused, true)?;
                 } else {
                     let is_enabled = row.is_enabled;
                     rows.push(row);
-                    for (index, (label, target, frame)) in links.into_iter().enumerate() {
-                        rows.push(Told {
-                            instance,
-                            part: index as u32 + 1,
-                            role: ToldRole::Link,
-                            frame: self.part_frame(instance, Some(frame))?,
-                            label,
-                            link: Some(target),
-                            is_enabled,
-                            allowed: allowed.only(&[Allowed::PRESS, Allowed::REVEAL]),
-                            ..Told::default()
-                        });
-                    }
+                    let shown = (1..).zip(links).map(|(part, (label, target, frame))| (part, label, target, frame));
+                    self.tell_links(node, shown, is_enabled, rows)?;
                     return Ok(true);
                 }
             }

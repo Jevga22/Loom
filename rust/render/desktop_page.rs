@@ -55,6 +55,7 @@ use crate::desktop::window::log_page_failure;
 #[derive(Default)]
 pub struct NativePage {
     presentation: Option<Presentation>,
+    projections: Vec<Projection>,
     background: u32,
     media_only: bool,
     background_changes: u64,
@@ -476,6 +477,7 @@ impl NativePage {
                 empty_secret_host,
                 redacting: self.redacting,
                 presentation: self.presentation,
+                projections: std::mem::take(&mut self.projections),
                 media_only: self.media_only,
                 background: self.background,
                 background_changes: self.background_changes,
@@ -807,6 +809,14 @@ struct Presentation {
     origin: [f64; 2],
 }
 
+#[derive(Clone, PartialEq)]
+struct Projection {
+    name: String,
+    root: u64,
+    origin: [f64; 2],
+    foreground: bool,
+}
+
 impl Presentation {
     fn element(self, snapshot: &Snapshot<'_, '_>) -> Option<u32> {
         let protection = protection::inspect(snapshot, false).ok()?;
@@ -909,6 +919,7 @@ impl DesktopPages {
         for (_, _, child) in &mut self.asked.children[..self.asked.used] {
             child.attached.clear();
             child.presentation = None;
+            child.projections.clear();
         }
         self.asked.begin();
         self.asked.blinks.clear();
@@ -996,15 +1007,24 @@ impl DesktopPages {
         self.asked.child(name, handle, background, media_only)
     }
 
-    pub(crate) fn presented_scene(&mut self, name: &str, handle: u64, root: u64, origin: [f64; 2]) {
+    pub(crate) fn presented_scene(&mut self, name: &str, handle: u64, root: u64, origin: [f64; 2], at: [f64; 2], foreground: bool) {
         let part = Presentation { root, origin };
         if handle == 0 || !origin.into_iter().all(f64::is_finite) { return; }
         let prior = self.asked.children[..self.asked.used].iter().position(|child| child.1 == handle);
-        if let Some(i) = prior {
-            let (key, _, page) = &self.asked.children[i];
-            if !page.media_only || child_key(key, 0).1 != name { return; }
-        }
         if loom_bridge::with_page_snapshot(handle, |s| part.element(&s)).flatten().is_none() { return; }
+        if let Some(i) = prior {
+            let (key, _, page) = &mut self.asked.children[i];
+            if !page.media_only {
+                let origin = [origin[0] - at[0], origin[1] - at[1]];
+                if page.projections.len() < 29 && !name.is_empty() && name.len() <= 4096 && origin.into_iter().all(f64::is_finite) {
+                    let index = page.projections.partition_point(|p| p.name.as_str() < name);
+                    page.projections.insert(index, Projection { name: name.to_owned(), root, origin, foreground });
+                }
+                return;
+            }
+            if child_key(key, 0).1 != name { return; }
+        }
+        if foreground { return; }
         let index = match prior {
             Some(i) => i,
             None if self.asked.child(name, handle, 0, false) => self.asked.used - 1,
@@ -1064,6 +1084,10 @@ impl DesktopPages {
                     redacting: child.redacting,
                     ..NativePage::default()
                 };
+                changed = true;
+            }
+            if child.projections != offered.projections {
+                child.projections.clone_from(&offered.projections);
                 changed = true;
             }
             changed |= child.set_attached(&offered.attached);
@@ -1180,19 +1204,44 @@ impl DesktopPages {
             let bounds = super::rect(placing.x, placing.y, surface.width, surface.height);
             return picture.put(&scene.now(), bounds, placing);
         }
-        for (i, (name, id, child)) in source.children[..source.used].iter().enumerate() {
+        let mut included = vec![handle];
+        let mut slots = 0_u64;
+        for (i, (name, id, _)) in source.children[..source.used].iter().enumerate().rev() {
             if source.active_children & (1 << i) == 0 || *id == handle { continue; }
-            if child_key(name, handle).0 != handle { continue; }
+            if !included.contains(&child_key(name, if top { handle } else { 0 }).0) { continue; }
+            slots |= 1 << i;
+            included.push(*id);
+        }
+        for (i, (name, id, child)) in source.children[..source.used].iter().enumerate() {
+            if slots & (1 << i) == 0 { continue; }
             if confirmed(*id, child).is_none() || !picture.child(name, *id, child.background, child.media_only) { return Err(Error::Resource); }
             let preview = &mut picture.children[picture.used - 1].2;
             preview.redacting = true;
             preview.presentation = child.presentation;
+            preview.projections.clone_from(&child.projections);
+        }
+        for name in &source.empty[..source.empty_used] {
+            if let Some((id, _)) = name.strip_prefix('\u{1e}').and_then(|key| key.split_once(':')) {
+                let owner = id.parse::<u64>().map_err(|_| Error::Resource)?;
+                if owner == handle || !included.contains(&owner) { continue; }
+            }
+            if !picture.child(name, 0, 0, false) { return Err(Error::Resource); }
         }
         picture.place(handle, surface, placing, &[], Split::default())
     }
 
     pub(crate) fn wait(&self, handle: u64, time: f64) -> f64 {
         self.last().map_or(f64::INFINITY, |page| page.wait(handle, time))
+    }
+
+    pub(crate) fn kept_picture(&self, handle: u64, index: usize) -> Option<(usize, usize, [u32; 3])> {
+        let (id, seen, page) = self.pages.get(self.last?)?;
+        if !cfg!(feature = "capture") || !seen || *id != handle || page.is_guarded() || page.root.public.is_some() { return None; }
+        loom_bridge::with_page_snapshot(handle, |snapshot| {
+            let protected = protection::inspect(&snapshot, true).ok()?;
+            if protected.guarded || protected.public.is_some() { return None; }
+            Some(page.presenter.rows[0].kept(index))
+        })?
     }
 
     fn last(&self) -> Option<&DesktopPage> {
@@ -1450,7 +1499,15 @@ impl DesktopPage {
                     return Err(Error::Index);
                 }
                 split[index] |= 1 << part;
-                raised.push((source, index, part));
+                raised.push((source, index, part, [0.; 2]));
+            }
+            for (index, (_, _, page)) in self.children.iter().enumerate() {
+                for (i, part) in page.projections.iter().enumerate() {
+                    let slot = 31 - i;
+                    if split[index] & (1 << slot) != 0 { return Err(Error::Limit); }
+                    split[index] |= 1 << slot;
+                    raised.push((&part.name, index, slot, part.origin));
+                }
             }
             if hides >> planes::BELOW & 1 == 0 || self.ready != Some(stamp.1) {
                 self.root.prepare(&snapshot, |name| {
@@ -1477,10 +1534,10 @@ impl DesktopPage {
                 let (layer, slot) = entry?;
                 if self.root.attached.contains(&snapshot.layout.identity(layer.element).0) { continue; }
                 if let Some(index) = keys.iter().position(|key| *key == (handle, slot.source.as_ref())) {
-                    if !self.children[index].2.media_only { slots.push((layer.instance, index, 0)); }
+                    if !self.children[index].2.media_only { slots.push((layer.instance, index, 0, [0.; 2])); }
                     active |= 1 << index;
-                } else if let Some(&(_, index, part)) = raised.iter().find(|s| s.0 == slot.source.as_ref()) {
-                    slots.push((layer.instance, index, part));
+                } else if let Some(&(_, index, part, origin)) = raised.iter().find(|s| s.0 == slot.source.as_ref()) {
+                    slots.push((layer.instance, index, part, origin));
                     active |= 1 << index;
                 } else if let Some(&blink) = self.blinks.get(slot.source.as_ref()) {
                     blinks.push((layer.instance, blink));
@@ -1498,7 +1555,7 @@ impl DesktopPage {
                     NativePage::omit(&mut self.root.reported, &snapshot, layer.element, "pending hosted slot");
                 }
             }
-            slots.sort_unstable();
+            slots.sort_unstable_by_key(|s| s.0);
             blinks.sort_unstable_by_key(|p| p.0);
             dust.sort_unstable_by_key(|p| p.0);
             let generation = self.root.generation().wrapping_add(self.slot_changes);
@@ -1515,7 +1572,7 @@ impl DesktopPage {
                 let mut hosts = Vec::with_capacity(slots.len());
                 let mut parts = Vec::new();
                 let mut stamps = Vec::with_capacity(slots.len());
-                for &(instance, index, part) in &slots {
+                for &(instance, index, part, origin) in &slots {
                     let ordinal = (needed & ((1_u64 << index) - 1)).count_ones() as usize;
                     let (frame, stamp, mask) = match pages[ordinal].content {
                         Ok(content) => content,
@@ -1525,7 +1582,8 @@ impl DesktopPage {
                             continue;
                         }
                     };
-                    if split[index] != 0 && let Some(visible) = pages[ordinal].runs.part(Split { part, holds: split[index] }.hides()) {
+                    if split[index] != 0 && let Some(mut visible) = pages[ordinal].runs.part(Split { part, holds: split[index] }.hides()) {
+                        visible.origin = origin;
                         parts.push((instance, visible));
                     }
                     shown |= mask;
@@ -1858,7 +1916,8 @@ fn borrow_children(
         page.reported.finish();
         let mut runs = Runs::default();
         if split[index] != 0 {
-            runs.read(snapshot.session, snapshot.display.drawing(), snapshot.layout.raised_in_scrolls());
+            let projections: Vec<_> = page.projections.iter().enumerate().map(|(i, p)| (p.root, p.foreground, 31 - i)).collect();
+            runs.read_presented(snapshot.session, snapshot.display.drawing(), snapshot.layout.raised_in_scrolls(), &projections);
         }
         Ok(descend(ChildFrame { key, runs: &runs, content: Ok((scene.frame(), scene.revision(), mask)) }))
     }).unwrap_or(Err(Error::Resource));

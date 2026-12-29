@@ -1,3 +1,4 @@
+import CLoomBridge
 import CLoomHost
 import Foundation
 import LoomCore
@@ -373,11 +374,10 @@ public final class TextBlock {
         Mark.imageFragments(marks, concealed: concealed, lines: lines, bounds: { start($0)..<end($0) }) { name, line, bytes, _, mark in
             if let cut = layout.cuts[line], cut.lowerBound <= bytes.lowerBound, bytes.upperBound <= cut.upperBound { return }
             let extent = extent(line, bytes), at = origin(line)
-            let metrics = lineMetrics[line], width = CGFloat(extent.right - extent.left)
-            let frame = LoomInlineMediaFrame.rect(from: floor(CGFloat(extent.left)), to: CGFloat(extent.right), ascent: metrics.ascent, descent: metrics.descent)
-                .offsetBy(dx: floor(at.x), dy: at.y + CGFloat(baselines[line]))
-            if mark.isEmoji { return draw(name, frame, mark) }
-            draw(name, LoomInlineMediaFrame.picture(CGSize(width: width, height: mark.height ?? min(width, (ascent + descent) * 1.25)), in: frame), mark)
+            let metrics = lineMetrics[line]
+            let frame = loom_inline_band(extent.left, extent.right, metrics.ascent, metrics.descent, at.x, at.y + baselines[line],
+                                         mark.isEmoji, mark.height ?? 0, mark.height != nil, ascent + descent)
+            draw(name, frame.cgFrame, mark)
         }
     }
 
@@ -962,14 +962,13 @@ public final class Typesetter: LoomHostLinkMeasurer, LoomSpanTextLayout {
     }
 
     package func hostedParts(_ e: Element, in area: CGRect, actions: Bool) -> [Value] {
-        guard let hosted = hosted(e) else { return [] }
-        let origin = HostedText.origin(of: hosted.size, e, in: area)
-        func part(_ data: [Value], _ frames: [CGRect]) -> Value {
-            let f = frames.reduce(CGRect.null) { $0.union($1) }.offsetBy(dx: origin.x, dy: origin.y)
-            return f.isNull ? .null : .list(data + [f.minX, f.minY, f.width, f.height].map { .double(Double($0)) })
+        func part(_ data: [Value], _ f: CGRect) -> Value {
+            f.isNull ? .null : .list(data + [f.minX + area.minX, f.minY + area.minY, f.width, f.height].map { .double(Double($0)) })
         }
-        if actions { return hosted.actions.map { part([.string($0.label()), .string($0.id), $0.payload], $0.frames) } }
-        return hosted.links.map { part([.string($0.text), .string($0.target)], $0.frames) }.filter { !$0.isNull }
+        if !actions { return links(e).map { part([.string($0.text), .string($0.target)], $0.frame) } }
+        guard let hosted = hosted(e) else { return [] }
+        let origin = hosted.origin(in: e)
+        return hosted.actions.map { part([.string($0.label()), .string($0.id), $0.payload], $0.frames.reduce(CGRect.null) { $0.union($1) }.offsetBy(dx: origin.x, dy: origin.y)) }
     }
 
     func links(_ e: Element) -> [(text: String, target: String, frame: CGRect)] {

@@ -8,7 +8,7 @@ use loom_runtime::letters::letter_has_one_spelling;
 use loom_strings::{canonical, equal};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, btree_map},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -156,6 +156,32 @@ pub(super) fn outline(doc: &Open) -> Value {
     )
 }
 
+pub(super) struct ByPath<'a> {
+    rest: RefCell<btree_map::Iter<'a, String, Rc<Open>>>,
+    known: RefCell<HashMap<PathBuf, (&'a String, &'a Rc<Open>)>>,
+}
+
+impl<'a> ByPath<'a> {
+    pub fn new(docs: &'a BTreeMap<String, Rc<Open>>) -> Self {
+        Self {
+            rest: RefCell::new(docs.iter()),
+            known: RefCell::default(),
+        }
+    }
+    pub fn find(&self, path: &Path) -> Option<(&'a String, &'a Rc<Open>)> {
+        let mut known = self.known.borrow_mut();
+        if let Some(doc) = known.get(path) {
+            return Some(*doc);
+        }
+        self.rest.borrow_mut().find_map(|doc| {
+            let resolved = file(doc.0)?;
+            let is_wanted = resolved == path;
+            known.entry(resolved).or_insert(doc);
+            is_wanted.then_some(doc)
+        })
+    }
+}
+
 #[derive(Clone)]
 struct Document {
     uri: String,
@@ -165,6 +191,7 @@ struct Document {
 
 pub(super) struct Navigation<'a> {
     docs: &'a BTreeMap<String, Rc<Open>>,
+    by_path: ByPath<'a>,
     module_paths: &'a BTreeMap<String, PathBuf>,
     modules: &'a BTreeMap<String, String>,
     cached: RefCell<HashMap<PathBuf, Document>>,
@@ -180,6 +207,7 @@ impl<'a> Navigation<'a> {
     ) -> Self {
         Self {
             docs,
+            by_path: ByPath::new(docs),
             module_paths,
             modules,
             cached: RefCell::new(HashMap::new()),
@@ -215,10 +243,13 @@ impl<'a> Navigation<'a> {
         }
         let source = read()?;
         let doc = self
-            .docs
-            .keys()
-            .find(|u| file(u).as_deref() == Some(&target))
-            .and_then(|u| self.opened(u))
+            .by_path
+            .find(&target)
+            .map(|(uri, open)| Document {
+                uri: uri.clone(),
+                path: Some(target.clone()),
+                open: open.clone(),
+            })
             .unwrap_or_else(|| Document {
                 uri: uri(&target),
                 path: Some(target.clone()),
@@ -358,12 +389,7 @@ impl<'a> Navigation<'a> {
                     let Ok(s) = files::module(root, &relative.to_string_lossy(), None) else {
                         continue;
                     };
-                    if !mentions(&s.text)
-                        || self
-                            .docs
-                            .keys()
-                            .any(|u| self::file(u).as_deref() == Some(Path::new(&s.id)))
-                    {
+                    if !mentions(&s.text) || self.by_path.find(Path::new(&s.id)).is_some() {
                         continue;
                     }
                     let other = Document {
@@ -377,4 +403,30 @@ impl<'a> Navigation<'a> {
         }
         Some(Value::list(out))
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn one_answer_resolves_each_path_once() {
+    let folder = std::env::temp_dir().join(format!("loom-tools-by-path-{}", std::process::id()));
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let link = folder.join("page.loom");
+    let turn = |target| {
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(folder.join(target), &link).unwrap()
+    };
+    fs::write(folder.join("one.loom"), "").unwrap();
+    fs::write(folder.join("two.loom"), "").unwrap();
+    let docs = BTreeMap::from([(uri(&link), Rc::new(Open::new(String::new(), None)))]);
+    let finds = |answer: &ByPath, name| answer.find(&folder.join(name)).is_some();
+    turn("one.loom");
+    let answer = ByPath::new(&docs);
+    assert!(finds(&answer, "one.loom"));
+    turn("two.loom");
+    assert!(finds(&answer, "one.loom") && !finds(&answer, "two.loom"));
+    let next = ByPath::new(&docs);
+    assert!(finds(&next, "two.loom") && !finds(&next, "one.loom"));
+    fs::remove_dir_all(folder).unwrap()
 }

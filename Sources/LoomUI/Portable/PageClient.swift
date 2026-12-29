@@ -33,10 +33,10 @@ public extension LoomView {
     func measurePage(in size: CGSize) -> CGSize { layoutEngine.proposedSize(runtime, size) }
     func layoutPage(in size: CGSize) -> CGSize {
         #if LOOM_PORTABLE
-        _ = layoutEngine.placePage(runtime, in: size)
+        guard layoutEngine.placePage(runtime, in: size) else { return .zero }
         #else
         syncRustPage(.update)
-        _ = rustPage?.adoptOpeningFrames()
+        guard rustPage?.adoptOpeningFrames() == true else { return .zero }
         #endif
         return runtime.root.frame.size
     }

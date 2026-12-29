@@ -995,6 +995,96 @@ fn a_new_file_in_a_linked_folder_finds_its_modules() {
     assert_eq!(place.string("uri"), Some(root.uri("parts.loom").as_str()));
     assert_eq!(span(place.field("range")), [0, 10, 0, 14]);
 }
+fn answers_about_row(c: &mut Client, page: &str) -> (bool, Option<String>, usize, bool) {
+    let list = c.ask("textDocument/completion", &at(page, 1, 1));
+    let items = list.field("result").field("items").as_list().unwrap();
+    let is_offered = items.iter().any(|item| item.string("label") == Some("Row"));
+    let place = c.ask("textDocument/definition", &at(page, 1, 1));
+    let uri = place.field("result").string("uri").map(str::to_owned);
+    let uses = c.ask("textDocument/references", &at(page, 1, 1));
+    let count = uses.field("result").as_list().map_or(0, <[_]>::len);
+    let end = r#"{"line":2,"character":0}"#;
+    c.change(
+        page,
+        &format!(r#"{{"range":{{"start":{end},"end":{end}}},"text":" "}}"#),
+    );
+    (is_offered, uri, count, c.issues()[page].is_empty())
+}
+#[cfg(unix)]
+#[test]
+fn open_modules_follow_links_that_turn_without_a_message() {
+    let root = Folder::new(&[]);
+    for name in ["one", "two"] {
+        fs::create_dir(root.0.join(name)).unwrap();
+        fs::write(root.0.join(name).join("parts.loom"), "component Tile() {}").unwrap()
+    }
+    let turn = |target| {
+        let link = root.0.join("now");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(root.0.join(target), link).unwrap()
+    };
+    let outside = root.uri("outside.loom");
+    let inside = root.uri("now/inside.loom");
+    let direct = root.uri("direct.loom");
+    let parts = root.uri("now/parts.loom");
+    let mut c = Client::new();
+    c.open(&parts, "component Row() {}");
+    c.open(&outside, "import \"./now/parts.loom\"\nRow()\n");
+    c.open(&inside, "import \"./parts.loom\"\nRow()\n");
+    c.open(&direct, "import \"./one/parts.loom\"\nRow()\n");
+    c.ask("textDocument/references", &at(&parts, 0, 10));
+    let found = (true, Some(parts), 4, true);
+    turn("one");
+    for page in [&outside, &inside, &direct] {
+        assert_eq!(answers_about_row(&mut c, page), found, "one, {page}")
+    }
+    turn("two");
+    let found = (true, found.1, 3, true);
+    for page in [&outside, &inside] {
+        assert_eq!(answers_about_row(&mut c, page), found, "two, {page}")
+    }
+    let missing = (false, None, 0, false);
+    assert_eq!(answers_about_row(&mut c, &direct), missing);
+}
+#[test]
+fn an_open_module_is_found_when_its_file_appears_in_another_case() {
+    let root = Folder::new(&[]);
+    let main = root.uri("main.loom");
+    let parts = root.uri("Parts.loom");
+    let mut c = Client::new();
+    c.open(&parts, "component Row() {}");
+    c.open(&main, "import \"./parts.loom\"\nRow()\n");
+    c.ask("textDocument/references", &at(&parts, 0, 10));
+    fs::write(root.0.join("parts.loom"), "component Tile() {}").unwrap();
+    if root.0.join("Parts.loom").exists() {
+        let found = (true, Some(parts), 2, true);
+        assert_eq!(answers_about_row(&mut c, &main), found)
+    }
+}
+#[test]
+fn two_spellings_of_an_open_file_answer_in_their_order() {
+    let root = Folder::new(&[("parts.loom", "component Tile() {}")]);
+    let main = root.uri("main.loom");
+    let plain = root.uri("parts.loom");
+    let escaped = plain.replace("parts.loom", "p%61rts.loom");
+    let mut c = Client::new();
+    c.open(&main, "import \"./parts.loom\"\nRow()");
+    c.open(&plain, "\ncomponent Row() {}");
+    c.open(&escaped, "component Row() {}");
+    let place = |c: &mut Client| {
+        let found = c.ask("textDocument/definition", &at(&main, 1, 1));
+        let place = found.field("result");
+        (
+            place.string("uri").unwrap().to_owned(),
+            span(place.field("range"))[0],
+        )
+    };
+    assert_eq!(place(&mut c), (escaped.clone(), 0));
+    assert!(c.issues()[&main].is_empty());
+    c.tell("textDocument/didClose", &at(&escaped, 0, 0));
+    assert_eq!(place(&mut c), (plain, 1));
+    assert!(c.issues()[&main].is_empty());
+}
 #[test]
 fn oversized_documents_are_refused_until_reopened() {
     let mut c = Client::new();

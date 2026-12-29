@@ -732,14 +732,14 @@ pub(super) fn draw(
         batch.spend(page.display.ops.len())?;
         loom_render::runtime::Input::Runtime(page).validate()?;
         let t = exact.unwrap_or(Affine::IDENTITY);
-        let [x, y] = page.resources.presented_origin();
+        let part = resources.hosted_part(layer.instance);
+        let [x, y] = part.map_or_else(|| page.resources.presented_origin(), |part| part.origin);
         let origin = Affine {
             tx: layer.frame.x + x,
             ty: layer.frame.y + y,
             ..Affine::IDENTITY
         }
         .then(t);
-        let part = resources.hosted_part(layer.instance);
         let raised = part.is_some_and(|slice| slice.hides(loom_render::planes::CONTENT));
         batch.host_path.push(layer.instance);
         if !raised && page.display.drawing().is_some_and(|scene| scene.airborne > 0) {

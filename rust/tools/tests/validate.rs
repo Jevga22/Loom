@@ -2,7 +2,10 @@
 use loom_tools::{
     json,
     protocol::Fields,
-    runner::{Fonts, drive::validate},
+    runner::{
+        Fonts,
+        drive::{tree, validate},
+    },
 };
 use std::{fs, path::PathBuf};
 
@@ -146,6 +149,25 @@ fn contrast_follows_the_font_and_the_theme() {
 }
 
 #[test]
+fn contrast_uses_the_nearest_foreground_including_the_text_itself() {
+    let page = r##"VStack {
+    HStack { Text("Hidden").id("hidden") }
+    VStack {
+        Text("Readable").id("readable")
+        Text("White").color("#fff").id("white")
+    }.color("#000")
+}.color("#fff").background("#fff")"##;
+    let folder = Folder::new("validate-inherited-color", &[("row.loom", page)]);
+    assert_eq!(
+        folder.findings("row.loom"),
+        both(&[
+            "contrast | hidden | row.loom:2:14 | 1.00 below 4.5",
+            "contrast | white | row.loom:5:9 | 1.00 below 4.5",
+        ])
+    );
+}
+
+#[test]
 fn an_inset_moves_the_safe_area() {
     let folder = Folder::new("validate-field", &[("field.loom", FIELD)]);
     let at = "| field.loom:2:10 |";
@@ -173,11 +195,65 @@ fn an_inset_moves_the_safe_area() {
 }
 
 #[test]
-fn a_list_is_judged_with_the_rows_a_quarter_of_the_window_ahead() {
+fn contrast_follows_inherited_fonts_and_local_overrides() {
+    let page = r##"VStack {
+    Text("large").color("#888").id("large")
+    HStack {
+        Text("inherited").color("#888").id("inherited")
+        Text("small").color("#888").font(.caption).id("small")
+        Text("local").color("#888").fontWeight("regular").id("local")
+        Text("plain").color("#888").monospaced(false).id("plain")
+    }.fontSize(19).monospaced("digits")
+    HStack {
+        Text("semi").color("#888").id("semi")
+        Text("tnum").color("#888").fontFeatures(["tnum"]).id("tnum")
+    }.font(.title)
+}.fontSize(24).fontWeight("bold").background("#fff")"##;
+    let folder = Folder::new("validate-fonts", &[("row.loom", page)]);
+    assert_eq!(
+        folder.findings("row.loom"),
+        both(&[
+            "contrast | small | row.loom:5:9 | 3.54 below 4.5",
+            "contrast | local | row.loom:6:9 | 3.54 below 4.5",
+            "contrast | semi | row.loom:10:9 | 3.54 below 4.5",
+        ])
+    );
+    let args = [folder.0.join("row.loom").to_str().unwrap(), "--json"].map(str::to_owned);
+    let result = json::parse(&tree(&args, Fonts::Fixed).unwrap()).unwrap();
+    let labels: Vec<_> = result
+        .field("elements")
+        .as_list()
+        .unwrap()
+        .iter()
+        .filter_map(|row| {
+            let style = row.field("style");
+            Some((
+                row.string("id")?,
+                style.string("font")?,
+                style.string("fontFrom")?,
+            ))
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("large", ".AppleSystemUIFontBold 24.0", "default"),
+            ("inherited", ".SFNS-Bold 19.0", "default"),
+            ("small", ".SFNS-Regular 11.0", "caption"),
+            ("local", ".SFNS-Regular 19.0", ".font"),
+            ("plain", ".AppleSystemUIFontBold 19.0", ".font"),
+            ("semi", ".AppleSystemUIFontDemi 20.0", "title"),
+            ("tnum", ".SFNS-Semibold 20.0", "title"),
+        ]
+    );
+}
+
+#[test]
+fn a_list_is_judged_with_the_rows_ready_on_the_first_frame() {
     let list = r##"ScrollView { List(spacing: 0) { for i in range(0, 100) key i { Rect().fill("#123456").frame(width: 50, height: 40).id("row-\(i)") } } }.id("page")"##;
     let folder = Folder::new("validate-list", &[("list.loom", list)]);
     let mut expected = vec!["clipping | @0.0 | list.loom:1:14 | page".to_owned()];
-    expected.extend((17..22).map(|i| format!("clipping | row-{i} | list.loom:1:64 | page")));
+    expected.extend((17..20).map(|i| format!("clipping | row-{i} | list.loom:1:64 | page")));
     let expected = expected.iter().map(String::as_str).collect::<Vec<_>>();
     assert_eq!(folder.findings("list.loom"), both(&expected));
 }
@@ -238,18 +314,32 @@ fn wrong_arguments_keep_the_words_and_the_order_of_the_checks() {
 }
 
 #[test]
-fn rows_ahead_are_judged_once_the_actions_are_over() {
-    let mock = r#"{"scenarios":{"open":{"actions":[{"tap":"bar"}]}}}"#;
+fn a_resize_and_scroll_each_update_the_rows_judged_for_clipping() {
+    let mock = r#"{"scenarios":{
+        "open":{"actions":[{"tap":"bar"}]},
+        "top":{"actions":[{"scroll":0}]},
+        "middle":{"actions":[{"scroll":3000}]},
+        "up":{"actions":[{"scroll":9000},{"scroll":-4300}]}
+    }}"#;
     let files = [("rows.loom", ROWS), ("rows.mock.json", mock)];
     let folder = Folder::new("validate-rows", &files);
     for (words, rows) in [
-        ("rows.loom", 16..=20),
-        ("rows.loom --scenario open", 12..=31),
+        ("rows.loom", (16..=18).collect::<Vec<_>>()),
+        ("rows.loom --scenario open", (12..=24).collect()),
+        ("rows.loom --scenario top", (16..=24).collect()),
+        (
+            "rows.loom --scenario middle",
+            (58..=73).chain(91..=99).collect(),
+        ),
+        (
+            "rows.loom --scenario up",
+            (67..=74).chain(92..=108).collect(),
+        ),
     ] {
         let line = |row| format!("clipping | row-{row} | rows.loom:6:44 | page");
         let list = "clipping | @0.1.0 | rows.loom:5:9 | page".to_owned();
         let expected = std::iter::once(list)
-            .chain(rows.map(line))
+            .chain(rows.into_iter().map(line))
             .collect::<Vec<_>>();
         let expected = expected.iter().map(String::as_str).collect::<Vec<_>>();
         assert_eq!(folder.findings(words), both(&expected), "{words}");

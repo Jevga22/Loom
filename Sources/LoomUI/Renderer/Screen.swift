@@ -102,9 +102,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if scenes != nil { loom_host_scene_parts(!GlassHost.capturing && !clock.usesRecordedTime) }
         if hostedPage != nil { loom_host_page_part(part, (painter.holdsContent ? 2 : 0) | (painter.scrollPlanes.contains(.view) ? 4 : 0) | ((1 << UInt32(raisedScrolls.count)) - 1) << 3) }
         guard page.children.allSatisfy({ loom_host_page_child($0, $1, $2, $3) }) else { return decline("invalid hosted page") }
-        for (name, layer) in raised where layer.presented?.isForeground == false && layer.screen.scenes != nil && layer.screen.permitsRustDisplay {
+        for (name, layer) in raised where layer.presented != nil && layer.screen.permitsRustDisplay {
             guard let part = layer.presented, let source = layer.screen.hostedPage, let handle = source.handle, let root = source.handles([part.element]).first else { continue }
-            loom_host_page_presented_scene(name, handle, UInt64(truncatingIfNeeded: root.id), part.origin.x, part.origin.y)
+            let frame = part.element.layoutFrameInRoot
+            loom_host_page_presented_scene(name, handle, UInt64(truncatingIfNeeded: root.id), part.origin.x, part.origin.y, frame.minX, frame.minY, part.isForeground)
         }
         if part == 0 { reportReadyPictures(on: page.handle, owner: 0) }
         guard canvas.clips.allSatisfy({ loom_host_page_clip($0.rect.minX, $0.rect.minY, $0.rect.maxX, $0.rect.maxY, $0.radii.tl, $0.radii.tr, $0.radii.br, $0.radii.bl, $0.radii.isSmooth) }) else { return decline("too many rounded corners") }
@@ -361,6 +362,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func wakeHostedPage(byWheel: Bool = false) {
         guard drawsRustPage, let hostedPage, !byWheel || rustPagePlace == nil || !usesRustWheel || runtime.scrollHandlers else { return }
         if needsSwiftLayout, !hostedPage.holdsLists { return hostedPage.takeSwipes() }
+        if runtime.hasPendingChanges { hostingView?.hostIsBehind = true }
         if !runtime.lazyForEaches.isEmpty { keepElements() }
         hostedPage.wake { _ = layout(in: size) }
         endStoppedInput(at: clock.now)
@@ -435,7 +437,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     @discardableResult
     func rollRustWheel(stopping: Bool = false) -> Bool {
-        guard rustWheelMoves, stopping || rustRollPoint != nil, let page = rustPagePlace else { return false }
+        guard rustWheelMoves, stopping || rustRollPoint != nil, let page = rustPagePlace, hostedPage?.settle() != false else { return false }
         let event: [Value] = stopping ? [.int(9), .bool(false)] : [.int(10)]
         let rolls = inputRustPage(page.handle, page.size, scale: page.scale, at: .zero, events: [event]).consumed
         if stopping { rustRollPoint = nil } else { rustWheelMoves = rolls }
@@ -734,7 +736,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     public var title: String
     public let initialSize: CGSize
 
-    public var runtime: LoomRuntime { session.runtime }
+    public var runtime: LoomRustSession { session.runtime }
 
     public init(_ parts: Parts) {
         let images = parts.images, document = parts.document
@@ -767,7 +769,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         self.init(parts)
     }
 
-    public func change(_ animation: Double, _ body: (LoomRuntime) -> Void) {
+    public func change(_ animation: Double, _ body: (LoomRustSession) -> Void) {
         if animation > 0 { runtime.animateNextFlush(animation) }
         body(runtime)
     }
@@ -907,12 +909,12 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return made
     }
 
-    public func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {
+    public func loomRuntime(_ runtime: LoomRustSession, emitted name: String, args: [Value]) {
         if let emitted, emitted(name, args) { return }
         Log.note("event \(name)(\(args.map(\.text).joined(separator: ", ")))")
     }
 
-    public func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {
+    public func loomRuntimeNeedsFlush(_ runtime: LoomRustSession) {
         if isRinging, !runtime.awaitsFlush { return }
         needsFlush?()
         if updates.isEmpty { redraw() }
@@ -924,7 +926,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return { [weak clock] in clock?.frames.remove(id) }
     }
 
-    public func loomRuntimeWillScheduleActions(_ runtime: LoomRuntime) { LeftTimers.follow(self) }
+    public func loomRuntimeWillScheduleActions(_ runtime: LoomRustSession) { LeftTimers.follow(self) }
 
     public func frame(_ size: CGSize, scale: Double, time: Double, on canvas: Canvas = .empty) {
         placement = Affine()
@@ -1446,9 +1448,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func open(_ e: Element, _ link: String) {
-        if runtime.openLink(link, from: e, directInput: true) { return }
-        if let opened { opened(link) } else { RenderWindows.current.open(link: link) }
+        if !runtime.openLink(link, from: e, directInput: true) { open(link: link) }
     }
+
+    func open(link: String) { if let opened { opened(link) } else { RenderWindows.current.open(link: link) } }
 
     private func cursor(at p: CGPoint) -> UInt32? {
         if painter.menu != nil { return 0 }
@@ -4355,7 +4358,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             edited(field) { if ["backspace", "escape"].contains(name) { $0.cancel() } else { $0.unmark() } }
             if ["backspace", "escape"].contains(name) { return }
         }
-        if !command, !word, hostTakes(name) { return }
+        if let take = hostFieldCommand(name, modifiers: modifiers), take() { return }
         if e.kind == .codeField, name != "escape" { return codeKey(name, e, field, modifiers: modifiers) }
         if !word, !command, !extending || name == "backspace" || name == "enter", stepTokens(field, e, name) { if name == "enter", e.style.onTap == nil { returned?() }; return }
         let edit = field.edit, selection = edit.selection
@@ -4706,20 +4709,46 @@ extension Screen: LoomSecretFieldHost {
 
     public func search(in e: Element) -> LoomSurfaceSearch? {
         guard e.kind == .searchField else { return nil }
+        #if !os(Android)
+        if drawsRustPage { return hostedPage?.search(in: e)?.state }
+        #endif
         let field = painter.field.flatMap { $0.element === e ? $0 : nil }
         return LoomSurfaceSearch(field?.edit.text ?? painter.texts.text(e), isOpen: field != nil || painter.texts.search(e) != nil, isResponder: field != nil)
     }
 
     public func setSearchText(_ text: String, in e: Element) {
-        guard let current = search(in: e), current.text != text else { return }
-        let field = painter.field.flatMap { $0.element === e ? $0 : nil } ?? Field(e, texts: painter.texts, session: 0, since: clock.now)
-        edited(field) { $0.replace(0..<$0.length, with: text) }
-        if painter.texts.search(e) != nil { painter.texts.keepSearch(field, in: runtime) }
+        changeSearch(text, in: e, closing: false)
     }
 
     public func closeSearch(in e: Element) {
+        changeSearch("", in: e, closing: true)
+    }
+
+    private func changeSearch(_ text: String, in e: Element, closing: Bool) {
+        #if !os(Android)
+        if drawsRustPage {
+            guard let page = hostedPage, let (id, current) = page.search(in: e) else { return }
+            if current.isResponder {
+                guard let session = editorSession else { return }
+                if current.text != text {
+                    let line = text.filter { !$0.isNewline }
+                    rustEdit(0, session: session, range: 0..<current.text.utf16.count, text: line, selected: nil)
+                }
+                if closing, editorSession == session { leaveRust() }
+            } else if current.text != text {
+                page.writeSearch(text, to: id)
+                redraw()
+            }
+            return
+        }
+        #endif
         guard let current = search(in: e) else { return }
-        setSearchText("", in: e)
+        if current.text != text {
+            let field = painter.field.flatMap { $0.element === e ? $0 : nil } ?? Field(e, texts: painter.texts, session: 0, since: clock.now)
+            edited(field) { $0.replace(0..<$0.length, with: text) }
+            if painter.texts.search(e) != nil { painter.texts.keepSearch(field, in: runtime) }
+        }
+        guard closing else { return }
         if current.isResponder { return focus(nil) }
         guard current.isOpen else { return }
         painter.texts.forgetSearch(e)

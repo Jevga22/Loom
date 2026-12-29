@@ -1059,7 +1059,7 @@ final class DesktopStageTests: LayerWindowTestCase {
         try show(page)
         let modal = LoomDocumentModal(content: Card(try solid("#0000ff", .zero), try LoomCompiler.compile(Self.growing)), window: window, morphSource: { control })
         modal.show()
-        draw()
+        stageFrames(size, step: 0)
         return (modal, control, { [unowned self] x, y in
             let root = try XCTUnwrap(stage.screen.runtime.root), image = try XCTUnwrap(stage.screen.picture(of: root, scale: 1))
             return Array(image.pixels[(Int(y) * image.bytesPerRow + Int(x) * 4)...].prefix(4))
@@ -1069,7 +1069,7 @@ final class DesktopStageTests: LayerWindowTestCase {
     func testAModalGrowsOutOfThePictureOfItsControlAndGoesBack() throws {
         let (modal, control, pixel) = try grow(), green: [UInt8] = [0, 255, 0, 255], red: [UInt8] = [0, 0, 255, 255], blue: [UInt8] = [255, 0, 0, 255], yellow: [UInt8] = [0, 255, 255, 255]
         XCTAssertEqual([try pixel(50, 520), try pixel(200, 300)], [red, green])
-        draw(after: 0.1)
+        stageFrames(size, step: 0.1)
         let bubble = try XCTUnwrap(modal.rootView.containerHost.superview?.superview).frame
         XCTAssertGreaterThan(bubble.width, 60)
         XCTAssertLessThan(bubble.midY, 519)
@@ -1077,7 +1077,7 @@ final class DesktopStageTests: LayerWindowTestCase {
         settle()
         XCTAssertEqual([try pixel(200, 320), try pixel(200, 245), try pixel(50, 520)], [blue, yellow, green])
         modal.dismiss()
-        draw(after: 0)
+        stageFrames(size, step: 0)
         XCTAssertEqual([try pixel(200, 320), try pixel(200, 245), try pixel(50, 520)], [blue, yellow, green])
         settle()
         XCTAssertEqual([try pixel(200, 320), try pixel(50, 520)], [green, red])
@@ -1554,6 +1554,20 @@ final class DesktopStageTests: LayerWindowTestCase {
         }
         XCTAssertEqual(page.document.runtime.value(of: "name"), "ab")
         XCTAssertEqual(page.document.runtime.value(of: "keys"), .list([]))
+    }
+
+    func testTheBarShowsWhatAClickInTheListCounted() throws {
+        for inRust in [false, true] {
+            hold(RustHostedPage.isOn, inRust) { RustHostedPage.isOn = $0 }
+            let page = Page("0", try LoomCompiler.compile("state count = \"0\"\nstate box = nil\nScrollView { Rect().fillWidth().frame(height: 200).onTap { count = count == \"0\" ? \"1\" : \"2\" }.id(\"row\") }.geometry($box)"), context(.standard))
+            try start(page)
+            page.document.onUpdate = { [unowned page] _ in page.barTitle = page.document.value(of: "count")?.asString ?? "" }
+            for title in ["1", "2"] {
+                try click("row", in: page.document)
+                settle()
+                XCTAssertEqual(page.navigationBarSurface?.element(id: "title")?.style.text, title, "in Rust: \(inRust)")
+            }
+        }
     }
 
     func testEscapeAndASwipeGoBackAndAShortSwipeDoesNot() throws {
@@ -3427,12 +3441,12 @@ final class DesktopStageTests: LayerWindowTestCase {
     func testAHostOverTheOldPlaceShowsTheSamePicture() throws {
         for extra in ["", ".cornerRadius(8).clip()", ".shadow(4)", ".rotation(20)", ".opacity(0.5)"] {
             let (view, _, part) = try presented(extra), screen = stage.screen, root = try XCTUnwrap(screen.runtime.root)
-            draw()
+            stageFrames(size, step: 0)
             let before = try XCTUnwrap(screen.picture(of: root, scale: 1)).pixels
             let host = LoomPresentationHost(frame: view.layoutFrame(of: part))
             view.addSubview(host)
             view.setPresentationHosts([(part, host)])
-            draw()
+            stageFrames(size, step: 0)
             XCTAssertTrue(try XCTUnwrap(screen.picture(of: root, scale: 1)).pixels == before, extra)
         }
     }
@@ -3773,7 +3787,7 @@ final class DesktopStageTests: LayerWindowTestCase {
     func testAPictureOfThePresentedElementStillShowsIt() throws {
         let (view, _, part) = try presented()
         try present(part, in: view)
-        draw()
+        stageFrames(size, step: 0)
         let image = try XCTUnwrap(view.snapshot(id: "part"))
         XCTAssertEqual(Array(image.pixels[(30 * image.bytesPerRow + 5 * 4)...].prefix(4)), [0, 255, 0, 255])
     }

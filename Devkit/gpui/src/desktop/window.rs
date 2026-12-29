@@ -413,8 +413,8 @@ pub fn loom_host_page_dust(name: char_p::Ref<'_>, width: f64, height: f64, color
 
 #[cfg(feature = "desktop")]
 #[ffi_export]
-pub fn loom_host_page_presented_scene(name: char_p::Ref<'_>, handle: u64, root: u64, x: f64, y: f64) {
-    RUST_PAGE.with_borrow_mut(|pages| pages.presented_scene(name.to_str(), handle, root, [x, y]))
+pub fn loom_host_page_presented_scene(name: char_p::Ref<'_>, handle: u64, root: u64, x: f64, y: f64, left: f64, top: f64, foreground: bool) {
+    RUST_PAGE.with_borrow_mut(|pages| pages.presented_scene(name.to_str(), handle, root, [x, y], [left, top], foreground))
 }
 
 #[cfg(feature = "desktop")]
@@ -506,6 +506,27 @@ pub fn loom_host_painted_image(index: u32) -> LoomPaintedImage {
         return image;
     }
     LoomPaintedImage::default()
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_host_page_kept_picture(handle: u64, index: u32) -> LoomKeptPicture {
+    RUST_PAGE.with_borrow(|pages| {
+        let (rows, count, [id, tint, stamp]) = pages.kept_picture(handle, index as usize).unwrap_or_default();
+        LoomKeptPicture { rows: rows as u32, count: count as u32, id, tint, stamp }
+    })
+}
+
+#[cfg(feature = "desktop")]
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LoomKeptPicture {
+    pub rows: u32,
+    pub count: u32,
+    pub id: u32,
+    pub tint: u32,
+    pub stamp: u32,
 }
 
 #[cfg(feature = "desktop")]

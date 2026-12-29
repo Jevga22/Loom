@@ -5,7 +5,7 @@ use super::flights::Flights;
 use super::geometry::{Report, Target};
 use super::legend::Legend;
 use super::shapes;
-use super::rows::NONE_ROW;
+use super::rows::{NONE_ROW, is_measured};
 use super::style::{Align, Input, LayoutStyle, flag};
 use super::templates::NodeTemplates;
 use super::tree::{EMPTY_REVEAL, Kind, NIL, ParentChange, Tree, bit};
@@ -52,6 +52,10 @@ const PAINT_ONLY: [u64; 5] = [
     0xea8ffffe7e377fc6,
     0x33bf7e5d8c,
 ];
+
+pub(crate) fn resizes(kind: u8, key: u16) -> bool {
+    (kind == Kind::Scroll as u8 && key == super::style::key::ANCHOR) || affects_layout(key)
+}
 
 pub fn affects_layout(key: u16) -> bool {
     PAINT_ONLY
@@ -254,7 +258,7 @@ pub trait TextHost {
         None
     }
 
-    fn projected_leaf(&mut self, _session: &Session<'_>, _instance: u32, _frame: Frame, _width: Option<f64>, _placed: bool) -> Option<Size> {
+    fn projected_leaf(&mut self, _session: &Session<'_>, _instance: u32, _frame: Frame, _text: Option<(f64, bool)>, _placed: bool) -> Option<Size> {
         None
     }
 
@@ -441,6 +445,7 @@ pub struct PageLayout {
     pub(crate) partings: crate::display::Partings,
     pub(crate) row_moves: crate::display::RowMoves,
     pub(crate) pinned: Vec<(u32, bool, Vec<super::window::PinnedRow>)>,
+    pub(super) hidden_pins: Vec<super::window::Pin>,
     pub structural_animation: f64,
     pub(crate) animates: bool,
     pub(crate) host_animates: bool,
@@ -645,6 +650,7 @@ impl Default for PageLayout {
             partings: Default::default(),
             row_moves: Default::default(),
             pinned: Vec::new(),
+            hidden_pins: Vec::new(),
             structural_animation: 0.0,
             animates: false,
             host_animates: false,
@@ -1820,8 +1826,9 @@ impl PageLayout {
                     && let Some(list) = self.live(id) && self.layout.tree.is_lazy(list) {
                     let rows = self.layout.tree.rows_mut(list);
                     let mut reset = false;
+                    let hinted = self.host_heights.iter().any(|(list, _)| *list == node);
                     for i in span.start..span.new_end.min(rows.count()) {
-                        if rows.elements[i] == NIL && rows.heights[i] != 0. {
+                        if rows.elements[i] == NIL && (hinted || is_measured(rows.heights[i])) {
                             rows.heights[i] = 0.;
                             rows.request_reflow(i, i, false);
                             reset = true;
@@ -1854,7 +1861,7 @@ impl PageLayout {
                 }
             };
             if let Some(edit) = edit
-                && self.entrances.observes()
+                && (self.frames_only || self.entrances.observes())
                 && let Some(&list) = self.lists.iter().find(|&&e| self.bound[e as usize].identity == id)
                 && let Some((_, keys)) = self.keys.get(&list)
             {
@@ -2370,7 +2377,8 @@ impl PageLayout {
                 let fade = last(props, &[127]);
                 if fade.is_some() {
                     let tint = next.paint.tint.shown().map(|ink| self.theme.rgba(ink));
-                    self.image_fades.update(e, session.values(), fade, last(props, &[IMAGE]), tint)?;
+                    let name = last(props, &[self.state_image(e).unwrap_or(IMAGE)]);
+                    self.image_fades.update(e, session.values(), fade, name, tint)?;
                     side |= side::IMAGE_FADE;
                 } else if side & side::IMAGE_FADE != 0 {
                     self.image_fades.forget(e);
@@ -2646,12 +2654,6 @@ impl PageLayout {
             let edit = learned.and_then(|learned| learned.edit);
             let in_place = learned.is_some_and(|learned| learned.in_place);
             tree.rows_mut(e).follow(known, keys, count, edit, in_place, hint);
-            if self.layout.holds_hidden_pages && tree.rows(e).offsets_placed && tree.rows(e).offsets.is_empty()
-                && tree.is_off_slide(e) && let Some(list) = tree.host(e) && !tree.style(list).has(flag::GRID)
-            {
-                let spacing = super::style::or(tree.style(list).spacing, 0.);
-                tree.rows_mut(e).refill(spacing);
-            }
         } else {
             tree.rows_mut(e).elements.fill(NIL);
         }
@@ -2669,7 +2671,8 @@ impl PageLayout {
         {
             let rows = tree.rows_mut(e);
             for (at, &height) in hints.iter().enumerate() {
-                if height != 0. && rows.heights[at] != height {
+                let previous = rows.heights[at];
+                if (height != 0. && previous != height) || (!is_measured(previous) && is_measured(height)) {
                     rows.heights[at] = height;
                     rows.request_reflow(at, at, false);
                 }
@@ -3113,8 +3116,9 @@ impl<'a, H: TextHost> PageMeasurer<'a, '_, H> {
             return Ok(TextAnswer { size: layout.size, reusable: true });
         }
         let (instance, props) = self.properties(e);
-        if self.frames_only
-            && let Some(size) = self.host.projected_leaf(self.session, instance, tree.n(e).frame, Some(max_width), false)
+        let line_breaks = self.frames_only.then(|| tree.style(e).accepts_width_range(true) && tree.style(e).reuses_text_width());
+        if let Some(breaks) = line_breaks
+            && let Some(size) = self.host.projected_leaf(self.session, instance, tree.n(e).frame, Some((max_width, breaks)), false)
         {
             return Ok(TextAnswer { size, reusable: true });
         }
@@ -3131,7 +3135,7 @@ impl<'a, H: TextHost> PageMeasurer<'a, '_, H> {
                 self.session,
                 props,
                 Value::Null,
-                self.frames_only.then(|| tree.style(e).accepts_width_range(true) && tree.style(e).reuses_text_width()),
+                line_breaks,
             ));
         }
         let kind = Kind::from_code(self.session.instances()[instance as usize].kind);

@@ -367,10 +367,11 @@ fn record(page: &mut Page<'_>, at: u32, controls: bool, presented: &[Input<'_>],
         Some((owner, side)) => Some((owner, side, page.unposed_frame(owner).ok()?)),
         None => None,
     };
+    let local = found.host.as_ref().filter(|_| found.matrices.is_empty() && cube.is_none() && found.path_scale.is_none()).map(|host| host.owner);
     let inspect = |page: &mut Page<'_>, index| {
         if !found.matrices.is_empty() || cube.is_some() && index == at as u32 { page.unposed_frame(index).ok() }
         else if found.path_scale.is_some() { page.scroll_frame(index, None).ok()? }
-        else { page.inspected_frame(index).ok() }
+        else { page.inspected_frame_in(index, local).ok() }
     };
     let mut frame = inspect(page, at as u32)?;
     let layout = page.snapshot().ok()?.layout;
@@ -421,7 +422,7 @@ fn record(page: &mut Page<'_>, at: u32, controls: bool, presented: &[Input<'_>],
     let mut clips = found.clips.iter().map(|clip| inspect(page, clip.owner)).collect::<Option<Vec<_>>>()?;
     let mut origin = match &found.host {
         Some(host) => {
-            let frame = inspect(page, host.owner)?;
+            let frame = if local.is_some() { Default::default() } else { inspect(page, host.owner)? };
             [frame.x + found.shift[0] - host.inside[0], frame.y + found.shift[1] - host.inside[1]]
         }
         None => [0., 0.],
@@ -471,8 +472,9 @@ fn record(page: &mut Page<'_>, at: u32, controls: bool, presented: &[Input<'_>],
     if path { w.floats(&[found.path_opacity.unwrap_or(1.), layer_scale])?; }
     w.floats(&found.own)?;
     let locals = session.instance_locals(at as u32)?;
+    let used = item.kind != Kind::Media as u8 || item.properties.slice(session.properties())?.iter().any(|p| p.action.is_some());
     w.count(locals.len())?;
-    for &v in locals { w.value(session.values(), v, 0)?; }
+    for &v in locals { w.value(session.values(), if used { v } else { Value::Null }, 0)?; }
     let mut style = Vec::new();
     host::append_slot(session, at as u32, found.restriction, &mut style)?;
     w.count(style.len())?;
@@ -801,6 +803,29 @@ fn disabled_rows_keep_their_icons_and_the_other_native_slots() {
         assert_eq!(slots[65] & 16 != 0, disabled);
     }
     assert!(crate::free(id));
+}
+
+#[test]
+fn a_row_change_sends_only_the_slots_that_use_it() {
+    use super::{Output, motion_tests::{packet, test_page}, queries, step};
+    for (tap, sent) in [("", 0), (".onTap { edited = !on }", 2)] {
+        let id = test_page(&format!(r#"state edited = false
+            ZStack {{
+                for on in [edited] key 1 {{
+                    ZStack {{
+                        Media("photo").frame(width: 80, height: 60){tap}
+                        Media("avatar").frame(width: 40, height: 40){tap}
+                    }}
+                }}
+            }}"#));
+        let changes = |since| queries::query(id, &[Input::Text("mediaSlots"), Input::List(&[Input::Int(Kind::Media as i64)]), Input::Int(since), Input::Bool(true)]).unwrap();
+        let count = |b: &[u8]| u32::from_le_bytes(b[8..12].try_into().unwrap());
+        let first = changes(0);
+        assert_eq!(count(&first), 2);
+        assert_eq!(step(id, Some(&packet(Some(true), None)), Output::Advance).state, crate::DONE);
+        assert_eq!(count(&changes(i64::from_le_bytes(first[..8].try_into().unwrap()))), sent);
+        assert!(crate::free(id));
+    }
 }
 
 #[test]

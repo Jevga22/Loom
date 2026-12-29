@@ -59,7 +59,7 @@ pub(super) const KEYFRAMES_KEY: u16 = 72;
 const POSITION_KEY: u16 = 193;
 const OWN_TEXT: [u16; 5] = [TEXT_KEY, 37, 67, 125, 244];
 
-fn is_inherited(key: u16) -> bool {
+pub(super) fn is_inherited(key: u16) -> bool {
     matches!(key, 18 | 24 | 25 | 26 | 53 | 107 | 108 | 172 | 256)
 }
 
@@ -968,6 +968,26 @@ pub(crate) mod tests {
             assert_eq!(**question, [&10u32.to_le_bytes(), b"time.media".as_slice(), &[0; 4]].concat());
             w.byte(4).unwrap();
             w.floats(&[1.75]).unwrap();
+            assert!(answer(request, Some(&w.0)));
+            return;
+        }
+        if kind == HOSTED_LINKS && host == 16 {
+            let is_closed = question.windows(6).any(|at| at == b"closed");
+            let links = if is_closed { [("One", "closed"), ("two", "locked")] } else { [("One", "first"), ("two", "second")] };
+            w.byte(6).unwrap();
+            w.count(2).unwrap();
+            for (x, (label, target)) in [0., 24.].into_iter().zip(links) {
+                w.byte(6).unwrap();
+                w.count(6).unwrap();
+                for text in [label, target] {
+                    w.byte(5).unwrap();
+                    w.string(text).unwrap();
+                }
+                for side in [x, 0., 16., 16.] {
+                    w.byte(4).unwrap();
+                    w.floats(&[side]).unwrap();
+                }
+            }
             assert!(answer(request, Some(&w.0)));
             return;
         }

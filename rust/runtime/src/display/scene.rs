@@ -334,6 +334,8 @@ pub struct Scene {
     pub resting_rows: usize,
     pub replayed_rows: usize,
     retained_rows: usize,
+    windows: Map<u32, keep::ClippedRows>,
+    settling_rows: usize,
     last_spinner: usize,
     pictures: usize,
     theme_gen: u64,
@@ -1482,6 +1484,7 @@ impl PageLayout {
         into.changing_width = into.shown.is_some_and(|(_, previous, ..)| previous.width != viewport.width);
         into.resting_rows = 0;
         into.retained_rows = 0;
+        into.settling_rows = 0;
         into.last_spinner = 0;
         let quiet = allow_keep && self.reuses_rows
             && !self.signs.shows()
@@ -2512,6 +2515,23 @@ impl Traversal<'_> {
                 into.breaks += 1;
                 self.move_near(e, scope, into);
             }
+            if into.records && !into.changing_width && !leaf
+                && let Self::Layout(page) = self
+                && page.reaches[e as usize].masked && keep::listing(&page.layout.tree, e).0
+                && !page.layout.tree.n(e).has(bit::ROAMS)
+            {
+                let place = [Place::Clipped; 2];
+                let view = [0.; 4];
+                let index = if into.keeps {
+                    keep::keep_scene_subtree(page, e, scope, scope.grid().density(), scope.origin, view, place, into)
+                } else { None };
+                if let Some(index) = index.or_else(|| {
+                    let mark = into.snapshot_mark(&page.movers);
+                    into.finish_mark(&page.movers, e, mark, scope.ink, scope.origin, view, place, true)
+                }) {
+                    page.reaches[e as usize].scene_seen = index;
+                }
+            }
             return;
         }
         let roams = if bits & bit::REACHED != 0 { bits & bit::ROAMS != 0 } else { self.layout.tree.n(e).has(bit::ROAMS) };
@@ -2519,6 +2539,13 @@ impl Traversal<'_> {
         into.breaks += usize::from(!is_settled);
         let mut tracked = None;
         let outer = (into.records, into.keeps);
+        let (row, child) = if into.records && !leaf && !kind.transparent() {
+            keep::listing(&self.layout.tree, e)
+        } else {
+            (false, false)
+        };
+        let (retained, replayed, start) = (into.retained_rows, into.replayed_rows, into.commands.len());
+        let (restless, breaks) = (self.movers.restless, into.breaks);
         if !leaf
             && let Self::Layout(page) = self
             && (into.records || into.keeps)
@@ -2538,12 +2565,8 @@ impl Traversal<'_> {
             let vy = scope.clip.y - scope.origin[1];
             let view = [vx, vy, vx + scope.clip.width, vy + scope.clip.height];
             let place = [0, 1].map(|at| Place::of([sides, drawn].map(|sides| [sides[at], sides[at + 2]]), [view[at], view[at + 2]]));
-            let tree = &page.layout.tree;
-            let mut parent = tree.n(e).parent;
-            while parent != NIL && tree.n(parent).kind == Kind::Group {
-                parent = tree.n(parent).parent;
-            }
-            let row = parent != NIL && tree.n(parent).kind == Kind::ForEach;
+            let (left, top) = (scope.clip.x - content[0], scope.clip.y - content[1]);
+            let view = [left, top, left + scope.clip.width, top + scope.clip.height];
             if row && page.effects.get(&e).is_some_and(|fx| fx.matrix().is_some()) {
                 into.breaks += 1;
                 (into.records, into.keeps) = (false, false);
@@ -2553,10 +2576,19 @@ impl Traversal<'_> {
                 page.reaches[e as usize].scene_seen = index;
                 return;
             } else if into.records {
-                tracked = Some((into.snapshot_mark(&page.movers), content, view, place, row));
+                tracked = Some((into.snapshot_mark(&page.movers), content, view, place, row || child));
             }
         }
         self.compose_body(e, kind, own, leaf, name, scope, into);
+        if row && into.records {
+            if self.movers.restless == restless && into.breaks == breaks {
+                into.replayed_rows = replayed;
+            }
+            if !is_settled && into.commands.len() > start && into.last_spinner <= breaks {
+                into.retained_rows = retained;
+                into.settling_rows += 1;
+            }
+        }
         (into.records, into.keeps) = outer;
         if let Some((mark, content, view, place, row)) = tracked
             && let Some(index) = into.finish_mark(&self.movers, e, mark, scope.ink, content, view, place, row)
@@ -4502,7 +4534,13 @@ impl Traversal<'_> {
                     0..0
                 } else {
                     let y = clip.y - inner.origin[1];
-                    self.in_view(e, [0.0, y, 0.0, y + clip.height])
+                    if kind == Kind::ForEach && into.records && !into.changing_width && self.reaches[e as usize].masked
+                        && !self.layout.tree.is_lazy(e)
+                    {
+                        into.masked_window(self, e, y, y + clip.height)
+                    } else {
+                        self.in_view(e, [0.0, y, 0.0, y + clip.height])
+                    }
                 }
             } else {
                 0..kids.len()
