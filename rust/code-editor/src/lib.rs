@@ -8,6 +8,7 @@ mod highlight;
 mod layout;
 mod minimap;
 mod popup;
+pub mod preview;
 mod scanner;
 mod draft;
 mod lines;

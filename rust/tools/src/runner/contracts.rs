@@ -138,6 +138,25 @@ fn probe_state(sample: &str) -> Result<(String, Vec<StateSlot>)> {
     Ok((source, state))
 }
 
+fn compile_document(
+    source: &str,
+    prelude: Option<&Prelude>,
+    libraries: &Libraries,
+) -> Result<Document> {
+    let options = Options {
+        libraries,
+        trust: Trust::User,
+        prelude,
+        resolver: None,
+        source_id: None,
+        lints: false,
+        pixels: false,
+    };
+    loom_compiler::compile(source, &options)
+        .map(|compiled| compiled.document)
+        .map_err(|error| error.to_string())
+}
+
 fn run<T>(
     source: &str,
     prelude: &Prelude,
@@ -152,18 +171,7 @@ fn run<T>(
         fonts: Fonts::Fixed,
         themes: Default::default(),
     };
-    let options = Options {
-        libraries: &env.libraries,
-        trust: env.trust,
-        prelude: Some(prelude),
-        resolver: None,
-        source_id: None,
-        lints: false,
-        pixels: false,
-    };
-    let doc = loom_compiler::compile(source, &options)
-        .map_err(|e| e.to_string())?
-        .document;
+    let doc = compile_document(source, Some(prelude), &env.libraries)?;
     let prepared = prepare(doc, &env.libraries, &env, Default::default())?;
     Screen::run(
         &prepared,
@@ -365,6 +373,34 @@ fn exercise(c: &Value, prelude: &Prelude) -> Result<Outcome> {
     Ok(result)
 }
 
+fn exact_empty_fallback(c: &Value, prelude: &Prelude, reference: &Prelude) -> bool {
+    if !matches!(c.field("allowsEmptyFallback"), Value::Bool(true))
+        || strings(c, "parameters").next().is_some()
+        || strings(c, "variants").next().is_some()
+        || c.string("sample") != Some("")
+    {
+        return false;
+    }
+    let Some(name) = c.string("name") else {
+        return false;
+    };
+    let Ok((source, _)) = probe_component(name, "") else {
+        return false;
+    };
+    let libraries = Libraries::default();
+    let encoded = |source, prelude| {
+        compile_document(source, prelude, &libraries)
+            .ok()
+            .and_then(|doc| doc.encoded().ok())
+    };
+    let Some(empty) = encoded("Spacer().frame(width: 0, height: 0)", None) else {
+        return false;
+    };
+    encoded(&source, Some(prelude)).is_some_and(|doc| doc == empty)
+        && (std::ptr::eq(prelude, reference)
+            || encoded(&source, Some(reference)).is_some_and(|doc| doc == empty))
+}
+
 fn compare(
     c: &Value,
     prelude: &Prelude,
@@ -381,7 +417,20 @@ fn compare(
             Some(exercise(c, reference)?)
         };
         let prefix = format!("{} emits ", c.string("name").unwrap_or_default());
+        let empty_fallback = current
+            .failures
+            .iter()
+            .any(|error| error.starts_with("missing role "))
+            && exact_empty_fallback(c, prelude, reference);
         current.failures.retain(|error| {
+            if empty_fallback
+                && error.starts_with("missing role ")
+                && base
+                    .as_ref()
+                    .is_none_or(|value| value.failures.contains(error))
+            {
+                return false;
+            }
             if (error.starts_with("event ") || error.starts_with(&prefix))
                 && base.as_ref().is_none_or(|v| v.failures.contains(error))
             {
@@ -533,6 +582,65 @@ mod tests {
         let (result, conditional) = compare(&catalog["Action"], &broken, Some(&broken)).unwrap();
         assert_eq!(conditional, ["event missing open"]);
         assert_eq!(result.failures.len(), 2);
+    }
+
+    #[test]
+    fn explicit_empty_fallback_preserves_visible_and_other_contract_checks() {
+        let c = catalog::decode(
+            br#"{"Close":{"family":"test","version":1,"summary":"","parameters":[],"sample":"","roles":["button"],"allowsEmptyFallback":true}}"#,
+        )
+        .unwrap();
+        let contract = &c["Close"];
+        let empty =
+            Prelude::parse("component Close() { Spacer().frame(width: 0, height: 0) }").unwrap();
+        let another_empty = Prelude::parse("component Close() { Spacer().frame(width: 0, height: 0) }\ncomponent Extra() { Text(\"unused\") }").unwrap();
+        let visible =
+            Prelude::parse(r#"component Close() { Text("Close").accessibility(role: "button") }"#)
+                .unwrap();
+        let missing = Prelude::parse(r#"component Close() { Text("Close") }"#).unwrap();
+        let nonempty =
+            Prelude::parse("component Close() { Spacer().frame(width: 44, height: 32) }").unwrap();
+        let invisible_text =
+            Prelude::parse(r#"component Close() { Text("Close").frame(width: 0, height: 0) }"#)
+                .unwrap();
+        for (active, reference, passed) in [
+            (&empty, Some(&empty), true),
+            (&another_empty, Some(&empty), true),
+            (&visible, Some(&empty), true),
+            (&missing, Some(&empty), false),
+            (&missing, Some(&missing), false),
+            (&empty, None, false),
+            (&nonempty, Some(&empty), false),
+            (&empty, Some(&visible), false),
+            (&invisible_text, Some(&empty), false),
+        ] {
+            let (result, conditional) = compare(contract, active, reference).unwrap();
+            assert_eq!(result.failures.is_empty(), passed, "{:?}", result.failures);
+            assert!(conditional.is_empty());
+        }
+        for value in [Value::Bool(false), Value::Null, Value::string("true")] {
+            let mut strict = contract.as_record().unwrap().clone();
+            strict.set("allowsEmptyFallback", value);
+            let (result, _) = compare(&Value::Record(strict), &empty, Some(&empty)).unwrap();
+            assert_eq!(result.failures, ["missing role button"]);
+        }
+        for key in ["parameters", "variants"] {
+            let mut strict = contract.as_record().unwrap().clone();
+            strict.set(
+                key,
+                Value::list(vec![Value::string(if key == "parameters" {
+                    "h = 0"
+                } else {
+                    ""
+                })]),
+            );
+            let (result, _) = compare(&Value::Record(strict), &empty, Some(&empty)).unwrap();
+            assert_eq!(result.failures, ["missing role button"]);
+        }
+        let mut with_id = contract.as_record().unwrap().clone();
+        with_id.set("ids", Value::list(vec![Value::string("required")]));
+        let (result, _) = compare(&Value::Record(with_id), &empty, Some(&empty)).unwrap();
+        assert_eq!(result.failures, ["missing id required"]);
     }
 
     #[test]

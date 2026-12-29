@@ -52,6 +52,7 @@ LoomGlassPixels loom_glass_tex_coord_base(LoomGlassPyramid plan);
 LoomGlassPixels loom_glass_cap_origin_canvas(LoomGlassPyramid plan);
 LoomGlassPixels loom_glass_l0_origin_canvas(LoomGlassPyramid plan);
 LoomGlassPixels loom_glass_stored_size(LoomGlassPyramid plan);
+LoomBridgeAnswer loom_glass_model(const uint64_t *_Nonnull words, size_t count, const uint8_t *_Nonnull pixels, size_t length);
 uint32_t loom_glass_recipe(const double *_Nonnull input, size_t count, double *_Nonnull values, size_t length);
 double loom_glass_edge_highlight(double scale);
 uint32_t loom_glass_composite(const double *_Nonnull input, size_t count, double *_Nonnull rows, size_t length);

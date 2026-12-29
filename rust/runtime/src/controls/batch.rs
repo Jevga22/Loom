@@ -704,6 +704,25 @@ impl Scene<'_> {
             self.tree.nodes[scroll as usize].scroll_offset = Some(place);
         }
     }
+
+    pub(super) fn set_scroll_offset(
+        &mut self,
+        instance: u32,
+        position: ScrollPosition,
+    ) -> Option<(u32, Option<Point>)> {
+        if self.targets[instance as usize].tokens.is_some() {
+            return None;
+        }
+        let node = self.tree.nodes.get_mut(instance as usize)?;
+        let before = node.scroll_offset;
+        let offset = node.scroll_offset.get_or_insert_default();
+        if position.horizontal {
+            offset.x = position.value;
+        } else {
+            offset.y = position.value;
+        }
+        Some((instance, before))
+    }
 }
 
 impl Controls {
@@ -2857,16 +2876,7 @@ impl Controls {
         if !s.horizontal {
             self.bars.scrolled = Some((scene.targets[instance as usize].identity, self.bar_time));
         }
-        if scene.targets[instance as usize].tokens.is_none()
-            && let Some(node) = scene.tree.nodes.get_mut(instance as usize)
-        {
-            let offset = node.scroll_offset.get_or_insert_default();
-            if s.horizontal {
-                offset.x = s.value;
-            } else {
-                offset.y = s.value;
-            }
-        }
+        scene.set_scroll_offset(instance, s);
         self.changes.push(Change::Scroll {
             instance,
             offset: s.value,

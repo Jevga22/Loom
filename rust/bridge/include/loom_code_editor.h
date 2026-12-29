@@ -12,6 +12,21 @@ typedef struct { size_t start, end; double x; } LoomCodePiece;
 typedef struct { double x, y, width, height; } LoomCodeFrame;
 typedef struct { size_t index, at, depth; uint8_t step; } LoomCodeBrackets;
 
+typedef struct {
+    LoomCodeFrame stage, header, body, bodyBounds, preview;
+    double corner, bodyCorner;
+} LoomCodeStage;
+typedef struct { double width, height; uint8_t style; bool sized; } LoomCodeDevice;
+
+LoomCodeDevice loom_code_device(uint8_t preset);
+LoomCodeStage loom_code_stage(double width, double height, uint8_t preset, double previewWidth, bool hasWidth, double zoom);
+double loom_code_zoom(double value);
+uint8_t loom_code_preset(double width, bool hasWidth, uint8_t current);
+LoomCodeFrame loom_code_inspector_label(double width, double x, double y, double w, double h, double boundsWidth, double boundsHeight);
+LoomCodeFrame loom_code_performance_label(double width, double boundsWidth, double boundsHeight);
+
+uint32_t loom_code_colors(uint64_t limit, const uint8_t *_Nonnull input, size_t length, uint8_t *_Nonnull output, size_t count);
+uint32_t loom_code_images(uint64_t limit, const uint8_t *_Nonnull input, size_t length, uint8_t *_Nonnull output, size_t count);
 LoomBridgeAnswer loom_code_copy(uint64_t id);
 
 LoomBridgeAnswer loom_code_buffer_new(uint8_t syntax, const uint8_t *_Nonnull text, size_t length);

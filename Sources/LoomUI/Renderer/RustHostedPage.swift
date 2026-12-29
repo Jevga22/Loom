@@ -342,14 +342,12 @@ final class RustHostedPage: ElementBodies, HostTextCache {
     }
 
     func places(_ runtime: LoomRustSession) -> [(element: Element, place: LoomRustPlace)] {
-        let known = runtime.scrollElements(andTokenFields: true)
-        return scrolls.compactMap { scroll in
-            var same = known[scroll.node] ?? []
-            if same.count > 1 || scrolls.contains(where: { $0.node == scroll.node && $0.instance != scroll.instance }) {
-                same = handles(same).filter { $0.index == scroll.instance }.map(\.element)
-            }
-            return same.count == 1 ? (same[0], LoomRustPlace(same[0], scroll, in: runtime)) : nil
-        }
+        scrolls.compactMap { place($0, in: runtime) }
+    }
+
+    private func place(_ scroll: LoomRustScroll, in runtime: LoomRustSession) -> (element: Element, place: LoomRustPlace)? {
+        guard let handle, let element = runtime.projectedElement(instance: loom_scroll_identity(handle, scroll.instance, UInt32(bitPattern: scroll.node))) else { return nil }
+        return (element, LoomRustPlace(element, scroll, in: runtime))
     }
 
     // Chat reads the resting and displayed positions together, sometimes between wheel events.
@@ -520,10 +518,12 @@ final class RustHostedPage: ElementBodies, HostTextCache {
 
     private func path(_ element: Element) -> [Value]? { var known: [ObjectIdentifier: [Value]] = [:]; return runtime?.pagePath(to: element, &known) }
 
-    func mark(_ selection: TextSelection?, _ ink: (Element) -> Ink) -> Bool {
+    func mark(_ selection: TextSelection?, _ ink: (Element) -> Ink, _ rects: (Element, Range<Int>) -> [CGRect] = { _, _ in [] }) -> Bool {
         let next: [Value]? = selection.flatMap { selection in
             guard !selection.range.isEmpty, let e = selection.element, let way = path(e) else { return nil }
-            return [.list(way), .int(selection.range.lowerBound), .int(selection.range.upperBound), .int(Int(ink(e).packed))]
+            let boxes = rects(e, selection.range)
+            let base: [Value] = [.list(way), .int(selection.range.lowerBound), .int(selection.range.upperBound), .int(Int(ink(e).packed))]
+            return boxes.isEmpty ? base : base + [.list(boxes.map { .list([.double(Double($0.minX)), .double(Double($0.minY)), .double(Double($0.width)), .double(Double($0.height))]) })]
         }
         guard next != marked else { return true }
         guard observe([.string("markText")] + (next ?? [])) != nil else { return false }
@@ -865,7 +865,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
         if !scrolls.elementsEqual(motion.scrolls, by: { $0.offset == $1.offset }) { (scrollGeneration, hasTurned, listsMoved, slotsMoved, concealsAgain) = (scrollGeneration &+ 1, true, true, true, true) }
         (isMoving, isSwiping, needsHostTexts, deadline, scrolls) = (motion.flags & 1 != 0, motion.flags & 8 != 0, motion.needsHostTexts, motion.deadline, motion.scrolls)
         if let time, let runtime {
-            turnedList = moved.flatMap { pair in places(runtime).first { $0.place.instance == pair.1.instance }?.place }
+            turnedList = moved.flatMap { place($0.1, in: runtime)?.place }
             if let e = turnedList?.element { (runtime.delegate as? Screen)?.painter.scrolled = (e, time) }
         }
         return true
@@ -951,11 +951,11 @@ extension Screen {
         let step = { held.update(runtime, palette: self.theme, theme: self.themeIdentity, type: self.type, names: self.hostingView?.registeredTextNames, hostText: { self.rustHostText($0) }, size: size, scale: scale, time: time, flags: flags, insets: insets, pause: self.hostLoopPause, layout: { self.relayout() }) }
         func failure(_ operation: String) -> String { "prepare surface \(operation) \(runtime.pageSession?.failure as? LoomPageFailure ?? .unavailable)" }
         #if !LOOM_NO_SWIFT_ENGINE
-        let moves = scrolling || held.scrolling
+        let moves = scrolling || held.scrolling || held.surface?.size != size
         #endif
         guard step() else { return failure("render") }
         #if !LOOM_NO_SWIFT_ENGINE
-        if moves || held.scrolling {
+        if moves && !held.scrolls.isEmpty || held.scrolling {
             guard runtime.adoptFrames(runtime) else { return failure("scroll frames") }
         }
         #endif
@@ -988,7 +988,15 @@ extension Screen {
         guard held.conceal(in: self, flights: painter.flights), held.giveHolds() else { return failure("views that the app hides or holds") }
         painter.pulses.removeSettled(at: time)
         guard held.followHost(painter.pulses), held.giveGlassPresses(of: self) else { return failure("effects") }
-        guard held.mark(painter.selection, painter.selectionInk(of:)) else { return failure("marked text") }
+        if let selection = painter.selection {
+            if runtime.hasPendingChanges { _ = runtime.flush() }
+            if selection.element?.style.selectable != true || selection.element.map({ type.selectable($0).text.utf8.elementsEqual(selection.text.utf8) }) != true {
+                painter.selection = nil
+            }
+        }
+        guard held.mark(painter.selection, painter.selectionInk(of:), { e, range in
+            type.hosted(e).map { $0.frames($0.text.units(range)) } ?? []
+        }) else { return failure("marked text") }
         guard held.giveHostTexts(rustHostText) else { return failure("host text layouts") }
         if runtime.pageSession == nil, wantedFocus != nil, hasKeyboard(), !Self.rustKeys { return "keyboard focus" }
         return nil

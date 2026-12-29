@@ -127,9 +127,50 @@ impl Report {
     }
 
     pub fn json(&self) -> String {
+        self.formatted(false)
+    }
+
+    pub fn host_report(&self, fix: bool, dry: bool) -> String {
+        let edits = |issues: &[Issue]| {
+            let fixes = issues
+                .iter()
+                .map(|issue| match &issue.fix {
+                    None => "null".into(),
+                    Some(fix) => {
+                        let edits = fix
+                            .0
+                            .iter()
+                            .map(|edit| {
+                                format!(
+                                    r#"{{"offset":{},"old":{},"new":{}}}"#,
+                                    edit.offset,
+                                    quote(&edit.old),
+                                    quote(&edit.new)
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!("[{edits}]")
+                    }
+                })
+                .collect::<Vec<String>>()
+                .join(",");
+            format!("[{fixes}]")
+        };
+        format!(
+            r#"{{"message":{},"report":{},"details":{},"fixes":{},"repairs":{}}}"#,
+            quote(&self.text(fix, dry)),
+            self.json(),
+            self.formatted(true),
+            edits(&self.issues),
+            edits(&self.repaired)
+        )
+    }
+
+    fn formatted(&self, detailed: bool) -> String {
         let cost = match self.costs.len() {
             0 => String::new(),
-            1 => format!(
+            1 if !detailed => format!(
                 ",\"cost\":{}",
                 self.costs.values().next().unwrap().json(true)
             ),
@@ -143,7 +184,7 @@ impl Report {
                         .map(|(path, cost)| format!(
                             "{}:{}",
                             quote(&path.to_string_lossy()),
-                            cost.json(self.regressions.contains_key(path))
+                            cost.json(detailed || self.regressions.contains_key(path))
                         ))
                         .collect::<Vec<_>>()
                         .join(",")
@@ -155,7 +196,7 @@ impl Report {
                 return String::new();
             }
             values.sort_unstable_by(|a, b| path_order(a.0, b.0));
-            let body = if self.costs.len() == 1 {
+            let body = if !detailed && self.costs.len() == 1 {
                 values[0].1.clone()
             } else {
                 format!(
@@ -208,6 +249,12 @@ impl Report {
                 })
                 .collect(),
         );
+        if detailed {
+            return format!(
+                "{{\"checked\":{}{cost}{limits}{sources}{regressions}}}",
+                self.checked
+            );
+        }
         let (diff, repaired) = if self.repaired.is_empty() {
             (String::new(), String::new())
         } else {

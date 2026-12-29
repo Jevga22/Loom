@@ -1426,13 +1426,30 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             w.byte(1)?;
         }
         [Input::Text("markText"), way, from, to, color] => {
-            let text = loom_runtime::layout::page::MarkedText { from: integer(from)?, to: integer(to)?, color: integer(color)? };
+            let text = loom_runtime::layout::page::MarkedText { from: integer(from)?, to: integer(to)?, color: integer(color)?, stamp: 0 };
             let id = row_ways::rows(page, &[way])?.pop()?;
-            page.mark_text(id.map(|id| (id, text)));
+            page.mark_text(id.map(|id| (id, text)), Vec::new());
+            w.byte(1)?;
+        }
+        [Input::Text("markText"), way, from, to, color, Input::List(boxes)] => {
+            if boxes.len() > 4096 { return None; }
+            let mut rects = Vec::with_capacity(boxes.len());
+            for item in boxes {
+                let &Input::List(&[x, y, width, height]) = item else { return None };
+                let (x, y, width, height) = (number(x)?, number(y)?, number(width)?, number(height)?);
+                if ![x, y, width, height].into_iter().all(f64::is_finite) || width < 0. || height < 0. {
+                    return None;
+                }
+                rects.push(loom_runtime::model::Frame { x, y, width, height });
+            }
+            let text = loom_runtime::layout::page::MarkedText { from: integer(from)?, to: integer(to)?, color: integer(color)?, stamp: 0 };
+            let id = row_ways::rows(page, &[way])?.pop()?;
+            let has_id = id.is_some();
+            page.mark_text(id.map(|id| (id, text)), if has_id { rects } else { Vec::new() });
             w.byte(1)?;
         }
         [Input::Text("markText")] => {
-            page.mark_text(None);
+            page.mark_text(None, Vec::new());
             w.byte(1)?;
         }
         [Input::Text("scrollPathPage"), ref offset @ ..] => {
@@ -5482,4 +5499,33 @@ fn host_text_layouts_round_trip_validate_replace_and_drop() {
     let bytes = query(many_id, &[Input::Text("neededHostTexts")]).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 0);
     assert!(crate::free(many_id));
+}
+
+#[test]
+fn mark_text_stores_validates_and_clears_host_selection_rects() {
+    use crate::with_page_snapshot;
+    let doc = super::motion_tests::test_document(r#"VStack { Text("hello").selectable().id("t") }"#);
+    let id = super::host::tests::hosted_document(&doc, 1);
+    let (n0, n1) = with_page_snapshot(id, |s| (i64::from(s.session.instances()[0].node.0), i64::from(s.session.instances()[1].node.0))).unwrap();
+    let way = [Input::Int(n0), Input::Int(0), Input::Null, Input::Int(n1), Input::Int(0), Input::Null];
+    let rect_a = [Input::Double(2.), Input::Double(3.), Input::Double(40.), Input::Double(16.)];
+    let rect_b = [Input::Double(0.), Input::Double(19.), Input::Double(25.), Input::Double(16.)];
+    let bad = [Input::Double(0.), Input::Double(0.), Input::Double(-1.), Input::Double(10.)];
+    assert_eq!(query(id, &[Input::Text("markText"), Input::List(&way), Input::Int(0), Input::Int(5), Input::Int(0x1122_3344), Input::List(&[Input::List(&bad)])]), None);
+    let boxes1 = [Input::List(&rect_a)];
+    assert_eq!(query(id, &[Input::Text("markText"), Input::List(&way), Input::Int(0), Input::Int(5), Input::Int(0x1122_3344), Input::List(&boxes1)]), Some(vec![1]));
+    let (m1, r1) = with_page_snapshot(id, |s| (s.layout.marked_text(1), s.layout.marked_rects(1).to_vec())).unwrap();
+    assert_eq!(r1, vec![loom_runtime::model::Frame { x: 2., y: 3., width: 40., height: 16. }]);
+    let stamp1 = m1.unwrap().stamp;
+    assert_ne!(stamp1, 0);
+    let boxes2 = [Input::List(&rect_a), Input::List(&rect_b)];
+    assert_eq!(query(id, &[Input::Text("markText"), Input::List(&way), Input::Int(0), Input::Int(5), Input::Int(0x1122_3344), Input::List(&boxes2)]), Some(vec![1]));
+    let (m2, r2) = with_page_snapshot(id, |s| (s.layout.marked_text(1), s.layout.marked_rects(1).to_vec())).unwrap();
+    assert_eq!(r2.len(), 2);
+    assert_ne!(m2.unwrap().stamp, stamp1);
+    assert_eq!(query(id, &[Input::Text("markText")]), Some(vec![1]));
+    let (m3, r3) = with_page_snapshot(id, |s| (s.layout.marked_text(1), s.layout.marked_rects(1).to_vec())).unwrap();
+    assert_eq!(m3, None);
+    assert!(r3.is_empty());
+    assert!(crate::free(id));
 }

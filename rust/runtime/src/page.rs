@@ -2103,8 +2103,8 @@ impl<'doc> Page<'doc> {
         view.position_pins(&self.session, &self.layout, pins.into_iter().map(|(id, y)| (id, crate::display::PinPosition::Viewport(y))).collect())
     }
 
-    pub fn mark_text(&mut self, marked: Option<(crate::identity::InstanceId, crate::layout::page::MarkedText)>) {
-        if self.layout.mark_text(marked) {
+    pub fn mark_text(&mut self, marked: Option<(crate::identity::InstanceId, crate::layout::page::MarkedText)>, rects: Vec<crate::model::Frame>) {
+        if self.layout.mark_text(marked, rects) {
             self.layout.redraw();
             self.host_changed = true;
         }
@@ -3890,9 +3890,7 @@ impl<'doc> Page<'doc> {
         self.sync_controls()?;
         let state = self.interaction.as_mut().ok_or(Error::PageFault)?;
         let mut scene = state.view.scene().ok_or(Error::PageFault)?;
-        let mut steps = Vec::new();
-        scene.reveal_focus(at, |_, scroll, delta| steps.push((scroll, delta)));
-        Ok(steps)
+        Ok(scene.tab_reveal(at))
     }
 
     pub fn first_editor(&mut self, after: Option<u32>) -> Result<Option<u32>> {

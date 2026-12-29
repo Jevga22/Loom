@@ -225,6 +225,24 @@ impl Display {
         size
     }
 
+    pub fn project(&self, layout: &PageLayout, previous: Option<&mut Self>, includes: impl Fn(u32) -> bool) -> Option<Self> {
+        if !self.scene_only { return None; }
+        let source = self.drawing()?;
+        let mut drawing = blank_scene();
+        drawing.session_id = source.session_id;
+        if let Some(last) = previous.and_then(Self::drawing_mut) {
+            drawing.commands = std::mem::take(&mut last.commands);
+            drawing.commands.clear();
+        }
+        if !source.copy_visible(&mut drawing, &includes)
+            && (!layout.project_scene(self, &mut drawing, Some(&includes))
+                || drawing.commands.iter().chain(&drawing.entering_media).any(|item| !includes(item.instance)))
+        {
+            return None;
+        }
+        Some(Self { drawing: Some(drawing), shown: self.shown, presenting: self.presenting, ..Self::default() })
+    }
+
     pub fn drawing(&self) -> Option<&super::Scene> {
         self.drawing.as_deref()
     }

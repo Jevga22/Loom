@@ -989,6 +989,7 @@ impl Symbols {
             ),
         };
         Entry {
+            declaration: Some(local.range.clone()),
             returns: local.ty.clone(),
             insert: Some(local.name.clone()),
             ..Entry::own(&local.name, "state", signature, summary)
@@ -1007,6 +1008,7 @@ impl Symbols {
         }
         let kind = if function.is_async { "async" } else { "pure" };
         Entry {
+            declaration: Some(function.range.clone()),
             parameters: function.parameters.clone(),
             returns: function.returns.clone(),
             insert: Some(Parameter::call(name, &function.parameters)),
@@ -1018,6 +1020,7 @@ impl Symbols {
         let name = &component.name;
         let signature = format!("{name}({})", Parameter::labels(&component.parameters));
         Entry {
+            declaration: Some(component.range.clone()),
             parameters: component.parameters.clone(),
             insert: Some(Parameter::call(name, &component.parameters)),
             ..Entry::own(name, "component", signature, "Document component.".into())

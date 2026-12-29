@@ -68,6 +68,7 @@ pub struct NativePage {
     redacting: bool,
     shielded: bool,
     attached: std::collections::HashSet<u64>,
+    coverage: protection::Coverage,
     unprotected: Option<(u64, u64)>,
     guarded: bool,
     public: Option<loom_render::runtime::Display>,
@@ -511,7 +512,7 @@ impl NativePage {
                 self.public = None;
                 self.guarded = false;
             } else {
-                let protection = protection::projection(snapshot, self.empty_secret_host, self.redacting || !self.shielded)
+                let protection = protection::projection(snapshot, self.empty_secret_host, self.redacting || !self.shielded, &mut self.coverage, self.public.as_mut())
                     .map_err(|e| ("capture protection".into(), e))?;
                 self.unprotected = (protection.public.is_none() && !protection.watched).then_some(session_key);
                 self.public = protection.public;
@@ -622,6 +623,31 @@ impl NativePage {
                         match request.host_text_layouts.and_then(|cache| cache.get(name, generation)) {
                             Some(loom_render::page_text::host_text::HostTextEntry::Plain) => {}
                             Some(loom_render::page_text::host_text::HostTextEntry::Ready(layout)) => {
+                                if request.content_transition() == "textMorph"
+                                    && desktop_morph::Labels::tracked(&request)
+                                    && u64::try_from(generation).ok().and_then(|generation| desktop_text::host_emoji(name, generation)).is_none()
+                                    && let Some(letters) = desktop_text::host_letters(layout, &request, output)?
+                                {
+                                    request.text = letters.text;
+                                    let laid = cache_key.and_then(|key| Some((&key.fast, text_cache.laid(key.fast.identity.0)?)));
+                                    let host = desktop_morph::Host { view: output.view(), lines: letters.lines, starts: letters.starts };
+                                    let lasts = labels.prepare(
+                                        &request,
+                                        layer.frame,
+                                        snapshot.layout.shifted_frame(layer.element),
+                                        snapshot.layout.text_morph(layer.element),
+                                        snapshot.layout.is_view_moving(layer.element),
+                                        (letters.block, Vec::new()),
+                                        &letters.spans,
+                                        laid,
+                                        Some(host),
+                                        output,
+                                    )?;
+                                    if let Some(seconds) = lasts {
+                                        snapshot.layout.text_morph_lasts(layer.element, seconds);
+                                    }
+                                    return Ok(());
+                                }
                                 let interleaved =
                                     desktop_text::shape_host_text(layout, &request, output, &mut self.blocks)?;
                                 let emoji = desktop_rows::host_media(&request, output, &mut self.media, |batch| self.pictures.prepare(batch, snapshot))?;
@@ -706,6 +732,7 @@ impl NativePage {
                                 (block, self.blocks.split_off(blocks_before)),
                                 &spans,
                                 laid,
+                                None,
                                 output,
                             )?;
                             if let Some(seconds) = lasts {
@@ -2127,7 +2154,14 @@ mod tests {
         let handle = open_page("4c4f4f4d0400030007236666303030300723303066663030000000000004110003110005010a00033c0b00033c00020001a400020100110003110005020a00033c0b00033c000100000201020300000700", 1., false, false);
         let surface = Surface { width: 200., height: 100., scale: 1., effects: false };
         let mut pages = DesktopPages::default();
-        for covered in [false, true, true, false, false, true, false] {
+        for (step, covered) in [false, true, true, false, false, true, false].into_iter().enumerate() {
+            if step == 2 {
+                let config = crate::desktop::window::tests::page_config(2., 0, &[]);
+                assert_eq!(loom_bridge::loom_page_advance(handle, config.as_ptr(), config.len()).state, 0);
+                loom_bridge::with_page_snapshot(handle, |s| {
+                    assert!(s.display.drawing().is_some() && s.display.layers.is_empty());
+                }).unwrap();
+            }
             pages.frame();
             pages.confirm_shield(covered);
             pages.draw(handle, surface).unwrap();
@@ -2140,6 +2174,32 @@ mod tests {
             }).collect::<Vec<_>>();
             assert!(colors.contains(&super::super::rgba(0x00ff00ff).into()), "{colors:?}");
             assert_eq!(colors.contains(&super::super::rgba(0xff0000ff).into()), covered, "{colors:?}");
+        }
+        assert!(loom_bridge::loom_bridge_free(handle));
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_group_reused_for_a_private_row_keeps_its_public_neighbor() {
+        use crate::desktop::window::tests::{open_page, page_config};
+        let _guard = exclusive();
+        let handle = open_page("4c4f4f4d040004000468656c64072366663030303007233030666630300001010100010101000005110003110005020a00033c0b00033c00020001a401000100110003110005030a00033c0b00033c00020001160004000000000000e83f01020100000201030400000700", 1., false, false);
+        let mut pages = DesktopPages::default();
+        for held in [true, false, true, true, false] {
+            let mut config = page_config(1., 0, &[]);
+            config.truncate(config.len() - 10);
+            config.extend([6, 1, 0, 0, 0, 6, 3, 0, 0, 0]);
+            config.extend([3, 0, 0, 0, 0, 0, 0, 0, 0].repeat(2));
+            config.extend([if held { 2 } else { 1 }, 6, 0, 0, 0, 0]);
+            assert_eq!(loom_bridge::loom_page_advance(handle, config.as_ptr(), config.len()).state, 0);
+            pages.frame();
+            pages.draw(handle, Surface { width: 200., height: 100., scale: 1., effects: false }).unwrap();
+            assert_eq!(pages.is_guarded(), held);
+            let (scene, _) = pages.finish_frame(Scene::default(), |_| None);
+            assert!(!scene.items().is_empty());
+            let private = scene.items().iter().any(|item| matches!(&item.shape,
+                Shape::Quad(_, _, super::super::Fill::Solid(color), ..) if *color == super::super::rgba(0xff0000ff).into()));
+            assert_eq!(private, !held);
         }
         assert!(loom_bridge::loom_bridge_free(handle));
     }

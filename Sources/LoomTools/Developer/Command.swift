@@ -8,24 +8,7 @@ public struct LoomDeveloperCommand {
 
     public static let commands: Set<String> = ["task", "contract-test", "previews", "ast", "record", "graph", "budget", "bench", "validate", "query", "diff", "new", "check", "test", "shot", "tree", "profile", "run", "find", "docs", "help", "--help", "-h"]
     public static func usage(_ program: String = "loomc") -> String {
-        LoomPortableCommandLine.usage(command: program) + """
-          \(program) test <file|dir|screen> [--filter text] [--scenario name]
-          \(program) shot <screen> [--scenario name] [--dark] [--rtl] <out.png>
-          \(program) shot <screen> --all <dir> [--rtl]  every scenario of the mock file, light and dark, into <dir>
-          \(program) task <screen> "<goal>" <budget> [--tokens n] [--element id] [--variants JSON]   dry run
-          \(program) previews <screen|@Contract> '<JSON variants>' <out.png>
-          \(program) record <screen> [--scenario name] [--width points] [--step n] [--element id] [--anonymize true]
-          \(program) budget <screen> [--scenario name]
-          \(program) bench <screen[@scenario]|dir>... [--runs n] [--fixture file.mock.json] [--snapshots dir] [--output report.json]   opens, settles, updates and scrolls each screen; needs LOOM_BENCH=1
-          \(program) validate <screen> [--width n] [--inset n]
-          \(program) query <screen> "kind=text and truncated" [--tokens n]
-          \(program) tree <screen> [--scenario name]   [--element id] [--question why] [--width points] [--tokens n]
-          \(program) profile <screen> [--scenario name]
-          \(program) run <screen> [--scenario name] --journal <out.json>
-        Every command accepts --json and --repo <path>. check --fix writes the repairs a check is certain about, --dry-run only shows them.
-        Check, test, shot, tree, profile and run accept repeatable --library <manifest.json>, --profile <dir> (a host profile written by
-        loomc export-profile) and --trust <untrusted|user|app> (default app; plugins and widgets are checked at the trust their host gives them).
-        """
+        LoomToolRequest.usage(program, ["--host-prelude"], developer: true)
     }
 
     private let currentDirectory: URL

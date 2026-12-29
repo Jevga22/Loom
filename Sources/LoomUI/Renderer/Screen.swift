@@ -1,5 +1,5 @@
-#if LOOM_PORTABLE && !os(Android)
 import CLoomBridge
+#if LOOM_PORTABLE && !os(Android)
 import LoomBridge
 #endif
 import CLoomHost
@@ -416,6 +416,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if let element = glideTarget?.element, element.kind == .scroll { Self.touchedScroll = element }
         }
         if answer.moved || begins && pointer != p { lookAfterRustScroll(p) }
+        if momentum != 0, !answer.consumed, documentLiveScroll != nil { endLiveScroll() }
         if precise, answer.consumed || answer.moved { rustTurnedAt = clock.now }
         if answer.consumed || answer.moved { loom_host_redraw() }
         guard !answer.consumed, momentum == 0, answer.moved, let before, let hostedPage else { return answer.consumed }
@@ -580,7 +581,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var hostTooltip: (CGPoint) -> AnyObject? = { _ in nil }
     public var scrollRouter = ScrollRouter()
     var glideOwner: GlideOwner?
-    var wheelRoll: (element: Element, point: CGPoint, rest: Double, hidden: Double, speed: Double, time: Double)?
+    var wheelRoll: (element: Element, point: CGPoint, roll: LoomWheelRoll)?
     var titleWheel = TitleWheel()
     var scrollModifiers: UInt32 = 0
     var passesThroughNonInteractive = false
@@ -2084,6 +2085,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     public func down(_ p: CGPoint, button: UInt32, clicks: Int, modifiers: UInt32, keepingFocus: Bool? = nil) {
+        if let input = DocumentWindowInput(button: button, modifiers: modifiers) { announce(input, at: p) }
         if drawsRustPage { painter.scrollPaths?.follow(self) }
         let swiped = button == 0 && holdsRustSwipe
         func pressHostedPage() {
@@ -2101,7 +2103,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         cancelTextDrag()
         if button == 0 { pressedLink = nil }
         dismissTooltips()
-        if let input = DocumentWindowInput(button: button, modifiers: modifiers) { announce(input, at: p) }
         if let menu = painter.menu {
             pressStart = p
             if menu.frame.contains(p) { painter.menu?.pressedInside = true }
@@ -3095,7 +3096,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             }
         }
         let result = scrollRouter.route(chain: targets, dx: dx, dy: dy, precise: precise, time: clock.now)
-        for step in result.steps {
+        for step in result {
             if let editor, step.targetID == editor.id {
                 editor.field.scroll = step.newOffset
                 continue
@@ -3113,11 +3114,11 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
            let target = targets.first(where: { $0.axis == axis && $0.maxOffset > 0 }), let e = elements[target.id], e.isScrollArea {
             wheelPath.owner = e
         }
-        let moved = result.steps.last?.targetID ?? scrollRouter.ownerID
+        let moved = result.last?.targetID ?? scrollRouter.ownerID
         glideOwner = GlideOwner(of: moved, in: elements, field: editor?.id == moved ? editor?.field : nil)
         if precise, parent == nil, result.lockedAxis == .vertical || abs(dx) > abs(dy), abs(result.unconsumed) > ElasticEdge.smallestPull { stretchEdge(p, by: -result.unconsumed, along: result.lockedAxis) }
-        if !result.steps.isEmpty || (parent == nil && pointerChanged) { hoverAfterScroll(p) }
-        return turnsTitles || !result.steps.isEmpty || wheelPath.owner != nil && result.unconsumed == 0
+        if !result.isEmpty || (parent == nil && pointerChanged) { hoverAfterScroll(p) }
+        return turnsTitles || !result.isEmpty || wheelPath.owner != nil && result.unconsumed == 0
     }
 
     public func apply(_ step: ScrollStep, to e: Element, fromAction: Bool = false) {
@@ -3175,7 +3176,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             painter.bar.letGo()
             return false
         }
-        guard let offset = painter.bar.offset(at: at.y) else { return false }
+        guard let offset = painter.bar.offset(at: at.y, scale: painter.scale) else { return false }
         moveBar(e, to: offset)
         return true
     }

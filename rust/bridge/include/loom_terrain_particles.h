@@ -120,6 +120,29 @@ typedef struct {
 } LoomRigMatrix;
 
 typedef struct {
+    size_t count;
+    uint32_t active;
+} LoomEmitterState;
+
+typedef struct {
+    LoomBridgeAnswer image;
+    LoomEmitterState state;
+    LoomRigVector facing;
+    uint32_t fixed_facing, additive;
+} LoomEmitterInfo;
+
+typedef struct {
+    LoomRigQuaternion place, motion, color, extra;
+} LoomEmitterInstance;
+
+LoomBridgeAnswer loom_emitter_open(void);
+LoomEmitterInfo loom_emitter_update(uint64_t id, const uint8_t *_Nonnull input, size_t length);
+size_t loom_emitter_budget(uint8_t trust);
+LoomEmitterState loom_emitter_advance(uint64_t id, float seconds, LoomRigMatrix world, size_t budget);
+uint32_t loom_emitter_instances(uint64_t id, LoomEmitterInstance *_Nonnull output, size_t count);
+LoomRigQuaternion loom_emitter_sample(uint64_t id, size_t index, uint32_t velocity);
+
+typedef struct {
     LoomRigVector translation;
     LoomRigQuaternion rotation;
     LoomRigVector scale;

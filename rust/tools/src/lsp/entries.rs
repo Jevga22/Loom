@@ -47,6 +47,7 @@ impl Parameter {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
+    pub declaration: Option<std::ops::Range<usize>>,
     pub name: String,
     pub category: String,
     pub kind: &'static str,
@@ -128,6 +129,7 @@ impl Entry {
             detail: text("detail"),
             example: value.string("example").map(str::to_owned),
             insert: value.string("insert").map(str::to_owned),
+            declaration: None,
         }
     }
 

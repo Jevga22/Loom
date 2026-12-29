@@ -1359,6 +1359,7 @@ public final class LoomRustSession {
             } else {
                 var value: Value? = runtime?.answer(function: name, args) ?? session.rule?.answer(name, args)
                 if value == nil { value = LoomStandardLibrary.environmentQueries[name]?(args, environment) }
+                if value == nil, LoomTextMeasure.standardQueryNames.contains(name) { value = LoomTextMeasure.query(name, args, environment: environment) }
                 if value == nil, name == "time.media" { value = .double(session.windowClock?.media() ?? LoomTraceClock.uptime()) }
                 answer = value.map { LoomRustPacket($0).bytes }
             }

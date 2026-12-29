@@ -22,10 +22,6 @@ struct LoomSnapshotRequest {
         if ids.isEmpty { return nil }
     }
 
-    static func allows(_ element: Element, for media: Element) -> Bool {
-        LoomElementTexture.permits(element, for: media)
-    }
-
     func area(covering frames: [CGRect]) -> CGRect {
         frames.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -padding, dy: -padding)
     }

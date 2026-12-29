@@ -8,6 +8,7 @@ pub(crate) mod document;
 pub(crate) mod style;
 pub(crate) mod expression;
 mod frame;
+pub(crate) mod keyframes;
 pub(crate) mod flights;
 mod state;
 mod text_hit;

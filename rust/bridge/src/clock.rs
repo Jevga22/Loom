@@ -17,12 +17,12 @@ use std::{
 pub(crate) struct ParsedCurve {
     duration: f64,
     delay: f64,
-    points: [f64; 4],
-    kind: u32,
+    pub(crate) points: [f64; 4],
+    pub(crate) kind: u32,
 }
 
 impl ParsedCurve {
-    fn timing(timing: loom_motion::Timing) -> Self {
+    pub(crate) fn timing(timing: loom_motion::Timing) -> Self {
         use loom_motion::{Preset, Timing};
         let kind = match timing {
             Timing::Preset(Preset::Linear) => 1,
@@ -66,6 +66,25 @@ impl ParsedCurve {
 
     pub(crate) fn bezier(points: [f64; 4]) -> Self {
         loom_runtime::display::bezier_timing(points).map(Self::timing).unwrap_or_default()
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct HostSpring {
+    pub curve: loom_motion::SpringCurve,
+    peak: f64,
+    scale: f64,
+}
+
+impl HostSpring {
+    pub fn new(curve: loom_motion::SpringCurve) -> Self {
+        let (peak, scale) = curve.impulse_peak();
+        Self { curve, peak, scale }
+    }
+
+    pub fn impulse(self, time: f64) -> f64 {
+        self.curve.impulse_at(time, (self.peak, self.scale))
     }
 }
 

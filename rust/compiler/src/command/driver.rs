@@ -244,8 +244,21 @@ impl Profile {
         embed: bool,
         source_map: Option<&mut SourceMap>,
     ) -> ResultOf<Output> {
+        self.document_at(Path::new(input), input, show_dump, skip_modules, trust, embed, source_map)
+    }
+
+    pub(super) fn document_at(
+        &self,
+        path: &Path,
+        input: &str,
+        show_dump: bool,
+        skip_modules: bool,
+        trust: crate::Trust,
+        embed: bool,
+        source_map: Option<&mut SourceMap>,
+    ) -> ResultOf<Output> {
         let unreadable = || format!("{input}: cannot read the source");
-        let path = Path::new(input).canonicalize().map_err(|_| unreadable())?;
+        let path = path.canonicalize().map_err(|_| unreadable())?;
         let root = path.parent().ok_or_else(unreadable)?;
         let source_limit = if trust == crate::Trust::App { u64::MAX } else { 16 << 20 };
         let source = read(&path, source_limit).map_err(|_| unreadable())?;

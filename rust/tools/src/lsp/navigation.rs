@@ -270,6 +270,9 @@ impl<'a> Navigation<'a> {
     }
     fn place(&self, doc: &Document, r: &Reference) -> Option<(Document, Declaration)> {
         let names = doc.open.names();
+        if r.qualification == Qualification::Event {
+            return names.resolve(r).map(|d| (doc.clone(), d.clone()));
+        }
         if let Some(owner) = r.owner.as_deref() {
             let path = &names
                 .imports
@@ -407,7 +410,7 @@ impl<'a> Navigation<'a> {
             }
         };
         add(&target);
-        if d.depth == 0 && d.kind != Kind::Import {
+        if d.depth == 0 && !matches!(d.kind, Kind::Import | Kind::Handler) {
             let name = canonical(&d.name);
             let ascii = name.is_ascii();
             let literal = name

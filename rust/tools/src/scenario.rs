@@ -1,6 +1,6 @@
-use crate::{Record, Value, files, fixture, json, protocol::Fields};
 use loom_compiler::{Document, Lexer, Parser, TokenKind, libraries::Libraries, syntax::Expr};
-use std::{collections::BTreeMap, fs, path::Path};
+use loom_compiler::{Record, Value, fixture, json, language::Fields};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct Scenario {
@@ -202,11 +202,21 @@ pub(crate) fn state_slot(doc: &Document, name: &str) -> Option<usize> {
 
 impl Scenario {
     pub fn validate(&self, doc: &Document, registry: &Libraries) -> Result<(), String> {
+        self.validate_names(
+            |name| state_slot(doc, name).is_some(),
+            |name| registry.function(name).is_some(),
+        )
+    }
+    pub fn validate_names(
+        &self,
+        has_slot: impl Fn(&str) -> bool,
+        has_function: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
         if let Some(slot) = self
             .state
             .keys()
             .chain(self.update.keys())
-            .filter(|name| state_slot(doc, name).is_none())
+            .filter(|name| !has_slot(name))
             .min()
         {
             return Err(format!("unknown scenario state slot {slot}"));
@@ -215,14 +225,14 @@ impl Scenario {
             action(item)?
         }
         for (name, v) in &self.libraries {
-            if registry.function(name).is_none() {
+            if !has_function(name) {
                 return Err(format!("unknown mocked library function {name}"));
             }
             response(name, v, true)?
         }
         Ok(())
     }
-    pub(crate) fn apply(&mut self, input: &Record) -> Result<(), String> {
+    pub fn apply(&mut self, input: &Record) -> Result<(), String> {
         for (k, _) in input.iter() {
             if !matches!(
                 k.as_ref(),
@@ -295,7 +305,10 @@ impl Scenario {
 pub struct Scenarios(BTreeMap<String, Scenario>);
 
 impl Scenarios {
-    fn build(input: &Record, mut variants: BTreeMap<String, Record>) -> Result<Self, String> {
+    pub(crate) fn build(
+        input: &Record,
+        mut variants: BTreeMap<String, Record>,
+    ) -> Result<Self, String> {
         let mut base = Scenario::default();
         base.apply(input)?;
         if let Some(v) = variants.remove("default") {
@@ -310,31 +323,11 @@ impl Scenarios {
         out.insert("default".into(), base);
         Ok(Self(out))
     }
-    pub fn load(screen: &Path) -> Result<Self, String> {
-        let json = screen.with_extension("mock.json");
-        let loom = screen.with_extension("mock.loom");
-        if json.exists() && loom.exists() {
-            return Err(format!(
-                "use one mock file for {}",
-                screen.file_name().unwrap_or_default().to_string_lossy()
-            ));
-        }
-        if json.exists() {
-            files::bytes(&json, 2 << 20, true)
-                .and_then(|b| Self::json(&b))
-                .map_err(|e| format!("{}: {e}", json.display()))
-        } else if loom.exists() {
-            fs::read_to_string(&loom)
-                .map_err(|e| e.to_string())
-                .and_then(|s| Self::loom(s.trim_start_matches('\u{feff}')))
-                .map_err(|e| format!("{}: {e}", loom.display()))
-        } else {
-            Self::build(&Record::empty(), BTreeMap::new())
-        }
-    }
     pub fn json(bytes: &[u8]) -> Result<Self, String> {
-        let Value::Record(mut base) = json::read(bytes, 65536, 24, false).ok_or("Invalid JSON")?
-        else {
+        Self::from_value(json::read(bytes, 65536, 24, false).ok_or("Invalid JSON")?)
+    }
+    pub fn from_value(input: Value) -> Result<Self, String> {
+        let Value::Record(mut base) = input else {
             return Err("expected a scenario object".into());
         };
         let mut variants = BTreeMap::new();
@@ -347,7 +340,10 @@ impl Scenarios {
         }
         Self::build(&base, variants)
     }
-    pub fn loom(source: &str) -> Result<Self, String> {
+    pub fn parse(
+        source: &str,
+        constant: impl Fn(&Expr) -> Result<Value, String>,
+    ) -> Result<Self, String> {
         let mut variants = BTreeMap::new();
         for block in fixture::parse(source, "scenario").map_err(|e| e.to_string())? {
             let mut fields = Record::empty();
@@ -434,9 +430,4 @@ impl Scenarios {
         }
         Ok(())
     }
-}
-
-fn constant(expr: &Expr) -> Result<Value, String> {
-    use crate::runner::expression::{Constant, evaluate};
-    evaluate(expr, &Constant)
 }

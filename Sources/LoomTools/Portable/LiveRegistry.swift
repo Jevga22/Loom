@@ -447,12 +447,12 @@ public final class LoomLiveRegistry {
         }
         let observed = revisions.observedIDs
         for id in ids.intersection(observed).sorted() + ids.subtracting(observed).sorted() {
-            let path = sourceURL(for: id)
             let bundled = locked { registered[id] }
-            let hasSnapshot = revisions.snapshot(for: id)?.hasDocument == true
-            guard let path, FileManager.default.fileExists(atPath: path.path) else {
+            let snapshot = revisions.snapshot(for: id)
+            guard bundled != nil || snapshot != nil || observed.contains(id) else { continue }
+            guard let path = sourceURL(for: id), FileManager.default.fileExists(atPath: path.path) else {
                 previousInputs[id] = nil
-                if hasSnapshot { revisions.publish(id: id, document: nil) }
+                if snapshot?.hasDocument == true { revisions.publish(id: id, document: nil) }
                 continue
             }
             guard let data = readSource(path) else { continue }
@@ -463,7 +463,7 @@ public final class LoomLiveRegistry {
             let source = String(decoding: data, as: UTF8.self)
             if prelude == bundledPrelude, let bundled, data == (try? Data(contentsOf: bundled)), let modules = bundledModules(of: source, at: path, bundled: bundled) {
                 previousInputs[id] = Input(source: data, prelude: prelude, libraries: librariesRevision, modules: modules, failed: false)
-                if hasSnapshot { revisions.publish(id: id, document: nil) }
+                if snapshot?.hasDocument == true { revisions.publish(id: id, document: nil) }
                 continue
             }
             let recorder = ModuleRecorder()

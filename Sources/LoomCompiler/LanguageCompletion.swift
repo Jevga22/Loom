@@ -167,7 +167,7 @@ struct DocumentSymbols {
         }
     }
 
-    private let document: LoomBridgeObject?
+    let document: LoomBridgeObject?
     let source: String, tokens: [Token], importedLibraries: Set<String>
     let moduleAliases: [String: String], states: [StateInfo]
     let functions: [FunctionInfo], components: [ComponentInfo], handlers: [HandlerInfo]
@@ -325,189 +325,13 @@ struct DocumentSymbols {
 }
 
 extension LoomCompletion {
-    private static func mayCheckTypes(_ tokens: [Token]) -> Bool {
-        guard tokens.last?.kind == .eof else { return true }
-        var inFunctionHeader = false
-        for i in tokens.indices.dropLast() {
-            switch tokens[i].kind {
-            case .ident("type"), .ident("enum"):
-                if case .ident = tokens[i + 1].kind { return true }
-            case .ident("import"), .ident("from"):
-                if case .string = tokens[i + 1].kind { return true }
-            case .ident("state"), .ident("var"), .ident("let"):
-                if i + 2 < tokens.count, tokens[i + 2].kind == .symbol(":") { return true }
-            case .ident("func"): inFunctionHeader = true
-            case .symbol(")"): inFunctionHeader = false
-            case .symbol(":"), .symbol("<"):
-                if inFunctionHeader { return true }
-            case .symbol("->"): return true
-            default: break
-            }
-        }
-        return false
-    }
-
     static func typedMembers(_ source: String, replacing range: NSRange, data: LoomCompletionData, tokens: [Token] = []) -> [LoomCompletionItem]? {
-        guard source.contains("type") || source.contains("enum") else { return nil }
-        if data.moduleResolver == nil, data.prelude == nil, !mayCheckTypes(tokens) { return nil }
-        let ns = source as NSString
-        var nameEnd = NSMaxRange(range)
-        while nameEnd < ns.length, let scalar = Unicode.Scalar(ns.character(at: nameEnd)), isIdentScalar(scalar) { nameEnd += 1 }
-        let name = NSRange(location: range.location, length: nameEnd - range.location)
-        let probe = ns.replacingCharacters(in: name, with: TypeCompletion.marker)
-        let resolved = data.typedMembers(for: probe, at: range.location) { resources in
-            resolveTypedMembers(probe, source: ns, offset: range.location, data: data, resources: resources)
-        }
-        guard let result = resolved else { return nil }
-        return result.fields.map { name, detail in
-            let kind: LoomCompletionItem.Kind = result.isEnum ? .enumCase : .field
-            let entry = LoomDocEntry(name: name, qualifiedName: name, category: result.isEnum ? "Enum" : "Record Field", kind: result.isEnum ? .enumCase : .field, signature: result.isEnum ? ".\(name)" : "\(name): \(detail)", returnType: result.isEnum ? nil : detail, summary: result.isEnum ? "Case \(name) of \(detail)." : "Field \(name): \(detail).")
-            return LoomCompletionItem(label: name, insert: name, detail: detail, kind: kind, signature: entry.signature, summary: entry.summary, doc: entry)
-        }
+        EditorRequest("members", source, NSMaxRange(range), data)?.completion()?.1
     }
 
-    private static func resolveTypedMembers(_ probe: String, source: NSString, offset: Int, data: LoomCompletionData, resources: ((String) -> String?)?) -> TypeCompletion? {
-        let libraries = LoomLibraries(data.libraries)
-        func complete(_ text: String) -> TypeCompletion? {
-            do {
-                _ = try LoomCompiler.compile(text, prelude: data.prelude, libraries: libraries, trust: data.trust, resources: resources, modules: data.moduleResolver, sourceID: data.sourceID)
-                return nil
-            } catch let result as TypeCompletion {
-                return result
-            } catch {
-                return nil
-            }
-        }
-        if let exact = complete(probe) { return exact }
-        let prefix = source.substring(to: offset) + TypeCompletion.marker
-        var lexer = Lexer(prefix)
-        guard let tokens = try? lexer.tokens() else { return nil }
-        var closers: [String] = []
-        var openConditionals = [0]
-        for (i, token) in tokens.enumerated() {
-            switch token.kind {
-            case .symbol("("), .symbol("["), .symbol("{"):
-                closers.append(token.kind == .symbol("(") ? ")" : token.kind == .symbol("[") ? "]" : "}")
-                openConditionals.append(0)
-            case .symbol(")"), .symbol("]"), .symbol("}"):
-                if !closers.isEmpty {
-                    closers.removeLast()
-                    openConditionals.removeLast()
-                }
-            case .symbol("?") where i + 1 < tokens.count && startsConditionalValue(tokens[i + 1], after: token):
-                openConditionals[openConditionals.count - 1] += 1
-            case .symbol(":"):
-                openConditionals[openConditionals.count - 1] = max(0, openConditionals[openConditionals.count - 1] - 1)
-            default: break
-            }
-        }
-        let end = closers.reversed().joined()
-        if let typed = complete(prefix + end) { return typed }
-        guard let open = openConditionals.last, open > 0 else { return nil }
-        return complete(prefix + String(repeating: " : nil", count: open) + end)
+    static func browserModuleEntries(_ source: String, data: LoomCompletionData) -> [LoomDocEntry] {
+        guard let request = EditorRequest("modules", source, 0, data) else { return [] }
+        var input = request.reader
+        return input.items { request.entry(&$0) } ?? []
     }
-
-    private static func startsConditionalValue(_ token: Token, after question: Token) -> Bool {
-        switch token.kind {
-        case .ident: return token.loc.line == question.loc.line
-        case .number, .string: return true
-        case let .symbol(symbol): return [".", "(", "[", "-", "!"].contains(symbol)
-        case .eof: return false
-        }
-    }
-
-    private static func importTokens(_ symbols: DocumentSymbols) -> [Token] {
-        guard symbols.source.contains("import") else { return [] }
-        if symbols.tokens.last?.kind == .eof { return symbols.tokens }
-        var lexer = Lexer(symbols.source)
-        return (try? lexer.tokens()) ?? lexer.produced
-    }
-
-    static func moduleMembers(_ symbols: DocumentSymbols, alias: String, data: LoomCompletionData) -> [LoomCompletionItem]? {
-        guard !alias.isEmpty else { return nil }
-        let tokens = importTokens(symbols)
-        for i in tokens.indices.dropLast(3) where tokens[i].kind == .ident("import") {
-            guard tokens[i + 1].kind == .ident(alias), tokens[i + 2].kind == .ident("from"),
-                  let path = moduleImportPath(tokens[i + 3]) else { continue }
-            return loadModuleItems(path: path, alias: alias, resolve: data.moduleResolver, sourceID: data.sourceID)
-        }
-        return nil
-    }
-
-    static func unaliasedModuleItems(_ symbols: DocumentSymbols, data: LoomCompletionData) -> [LoomCompletionItem] {
-        let tokens = importTokens(symbols)
-        var out: [LoomCompletionItem] = []
-        for i in tokens.indices.dropLast() where tokens[i].kind == .ident("import") {
-            guard let path = moduleImportPath(tokens[i + 1]) else { continue }
-            out += loadModuleItems(path: path, alias: nil, resolve: data.moduleResolver, sourceID: data.sourceID)
-        }
-        return out
-    }
-
-    static func browserModuleEntries(_ symbols: DocumentSymbols, data: LoomCompletionData) -> [LoomDocEntry] {
-        let tokens = importTokens(symbols)
-        var unaliasedPaths: [String] = []
-        var pathsByAlias: [String: String] = [:]
-        for i in tokens.indices.dropLast() where tokens[i].kind == .ident("import") {
-            if let path = moduleImportPath(tokens[i + 1]) {
-                unaliasedPaths.append(path)
-            } else if i + 3 < tokens.count, case let .ident(alias) = tokens[i + 1].kind,
-                      !alias.isEmpty, symbols.moduleAliases[alias] != nil, pathsByAlias[alias] == nil,
-                      tokens[i + 2].kind == .ident("from"), let path = moduleImportPath(tokens[i + 3]) {
-                pathsByAlias[alias] = path
-            }
-        }
-        var entries = unaliasedPaths.flatMap { loadModuleItems(path: $0, alias: nil, resolve: data.moduleResolver, sourceID: data.sourceID).compactMap(\.doc) }
-        for alias in pathsByAlias.keys.sorted() {
-            if let path = pathsByAlias[alias] {
-                entries += loadModuleItems(path: path, alias: alias, resolve: data.moduleResolver, sourceID: data.sourceID).compactMap(\.doc)
-            }
-        }
-        return entries
-    }
-
-    private static func moduleImportPath(_ token: Token) -> String? {
-        guard case let .string(path) = token.kind, path.utf8.count <= 512 else { return nil }
-        if LoomBuiltinModules.names.contains(path) || LoomBuiltinModules.isBuiltin(path) { return path }
-        guard (path.hasPrefix("./") || path.hasPrefix("../")), path.hasSuffix(".loom") else { return nil }
-        return path
-    }
-
-    private static func loadModuleItems(path: String, alias: String?, resolve: LoomModuleResolver?, sourceID: String?) -> [LoomCompletionItem] {
-        guard let module = try? LoomBuiltinModules.source(path) ?? resolve?(path, sourceID),
-              module.text.utf8.count <= LoomRuntimeLimits.sourceBytes,
-              let exports = try? CompilerReply.request(["operation": "exports", "source": module.text]).exports else { return [] }
-        let prefix = alias.map { "\($0)." } ?? ""
-        return exports.map { symbol -> LoomCompletionItem in
-            let name = symbol.name, constant = symbol.kind == "constant", function = symbol.kind == "function"
-            let kind: LoomCompletionItem.Kind = constant ? .value : function ? .pure : .component
-            let params = symbol.parameters.map { LoomParameterDoc(name: $0.name, type: $0.type, optional: $0.optional) }
-            let args = params.map { "\($0.name): " }.joined(separator: ", ")
-            let insert = constant ? name : "\(name)(\(args))"
-            var sig = constant ? "let \(prefix)\(name)" : "\(prefix)\(name)(\(params.map(\.displayLabel).joined(separator: ", ")))"
-            if let result = symbol.result { sig += " -> " + result }
-            let doc = LoomDocEntry(name: name, qualifiedName: prefix + name, category: "Module · \(path)", kind: constant ? .value : function ? .pure : .component,
-                                   signature: sig, parameters: params, returnType: symbol.result, summary: "\(symbol.kind.capitalized) exported from \(path).",
-                                   insertTemplate: prefix + insert, sourceLocation: .module(path: path, symbol: name))
-            return LoomCompletionItem(label: name, insert: insert, detail: function ? sig : symbol.kind, kind: kind, signature: sig, summary: doc.summary, doc: doc)
-        }.sorted { $0.label < $1.label }
-    }
-
-    static func slotNames(_ source: String) -> [LoomCompletionItem] {
-        var lexer = Lexer(source)
-        let tokens = (try? lexer.tokens()) ?? lexer.produced
-        var names: Set<String> = ["content"]
-        for i in tokens.indices.dropLast() where tokens[i].kind == .ident("slot") {
-            if case let .ident(name) = tokens[i + 1].kind { names.insert(name) }
-        }
-        return names.sorted().map { name in
-            let doc = LoomDocEntry(name: name, qualifiedName: "slot \(name)", category: "Slots", kind: .keyword, signature: "slot \(name)", summary: "Named component content slot.")
-            return LoomCompletionItem(label: name, insert: name, detail: "content slot", kind: .keyword, signature: doc.signature, summary: doc.summary, doc: doc)
-        }
-    }
-}
-
-struct ModuleExport: Decodable {
-    struct Parameter: Decodable { let name: String, type: String?, optional: Bool }
-    let name: String, kind: String, parameters: [Parameter], result: String?
 }
