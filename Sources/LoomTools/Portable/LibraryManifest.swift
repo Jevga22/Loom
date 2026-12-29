@@ -29,16 +29,15 @@ public struct LoomLibraryManifest: Codable {
     let binding: String?
     let functions: [Function]
 
+    private static let kinds = Dictionary(uniqueKeysWithValues: LoomFunction.Kind.allCases.map { ($0.name, $0) })
+    private static let sensitivities = Dictionary(uniqueKeysWithValues: LoomSensitivity.allCases.map { (String(describing: $0), $0) })
+
     public static func load(_ file: URL) throws -> LoomLibrary {
         let manifest = try LoomPortableJSON.decode(Self.self, file: file, Self.init)
         let functions = try manifest.functions.map { function -> LoomFunction in
-            guard let kind = LoomFunction.Kind(named: function.kind), let access = LoomAccess(named: function.access) else {
-                throw LoomBridgeError.failed
-            }
-            let sensitive = try function.sensitive.map { tag in
-                guard let value = LoomSensitivity(named: tag) else { throw LoomBridgeError.failed }
-                return value
-            }
+            let sensitive = function.sensitive.flatMap { sensitivities[$0] }
+            guard function.sensitive == nil || sensitive != nil, let kind = kinds[function.kind],
+                  let access = LoomAccess(named: function.access) else { throw LoomBridgeError.failed }
             let types: [String]
             if let details = function.parameterDetails, details.map(\.name) == function.parameters {
                 types = details.map { $0.type + ($0.nullable ? "?" : "") }

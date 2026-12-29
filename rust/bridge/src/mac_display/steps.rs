@@ -854,8 +854,9 @@ mod tests {
             }
         };
         let translucent = source.replace("\"accent\"", "\"#2481cc80\"");
-        let half = crate::page::host::tests::hosted_surface(&test_document(&translucent), 1, 0);
-        let hosted = crate::page::host::tests::hosted_surface(&test_document(source), 1, 0);
+        let native = |source: &str| crate::page::motion_tests::hosted(crate::page::host::tests::deferred_document(&test_document(source), 1));
+        let half = native(&translucent);
+        let hosted = native(source);
         let drawn = crate::page::motion_tests::test_page(source);
         for id in [hosted, drawn, half] {
             let time = [b"LPI0".as_slice(), &0.1f64.to_le_bytes()].concat();

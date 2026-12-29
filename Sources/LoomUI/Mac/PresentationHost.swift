@@ -186,20 +186,6 @@ enum LoomFlightStandIns {
 }
 
 extension LoomView {
-    public func attachImagePlaceholder(_ layer: CALayer, to element: Element, clip options: LoomImageOptions) -> Bool {
-        guard let image = element.renderObject as? ImageLayer, image.owner === element else { return false }
-        image.sublayers?.first(where: { $0.name == ImageLayer.placeholderName })?.removeFromSuperlayer()
-        if options.hasCorners {
-            let mask = CAShapeLayer()
-            mask.frame = layer.bounds
-            mask.path = LoomCornerRadii(options).path(mask.bounds)
-            layer.mask = mask
-        }
-        layer.name = ImageLayer.placeholderName
-        image.addSublayer(layer)
-        return true
-    }
-
     var presentationRoutes: [ObjectIdentifier: LoomHostedPresentation] {
         get { renderer.presentations }
         set { renderer.presentations = newValue }

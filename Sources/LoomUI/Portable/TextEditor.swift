@@ -211,7 +211,6 @@ public class LoomTextEditor: NSObject {
     func performHostAction(_ name: String, sender: Any?) -> Bool { false }
     func announceTextChange() {}
     func announceSelectionChange() {}
-    func slideCaret(_ offset: CGFloat, _ curve: LoomCurve) {}
     func display(_ base: [TextEditorPaint]?, caret: [TextEditorPaint], invalidating area: CGRect?) {}
 
     public var attributedText: NSAttributedString { NSAttributedString(attributedString: lines.text) }

@@ -39,6 +39,7 @@ mod signatures;
 mod split;
 mod shader;
 mod spelling;
+mod text_morph;
 mod text_tools;
 mod wire_bytes;
 mod svg;

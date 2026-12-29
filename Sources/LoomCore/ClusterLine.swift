@@ -247,11 +247,7 @@ public final class LoomClusterLine: LoomLineGeometry {
 
     public func truncated(to width: CGFloat, token: LoomClusterLine) -> LoomClusterLine? { fitted(in: width, truncation: .end, token: { token }) { _ in nil } }
 
-    func cut(to width: CGFloat, truncation: LoomTextTruncation, mark: LoomClusterLine) -> LoomClusterLine {
-        cut(to: width, truncation: truncation, mark: mark, measuring: false)
-    }
-
-    fileprivate func cut(to width: CGFloat, truncation: LoomTextTruncation, mark: LoomClusterLine, measuring: Bool) -> LoomClusterLine {
+    func cut(to width: CGFloat, truncation: LoomTextTruncation, mark: LoomClusterLine, measuring: Bool = false) -> LoomClusterLine {
         let token = mark.clusters.map { cluster -> Cluster in
             var cluster = cluster
             cluster.isToken = true

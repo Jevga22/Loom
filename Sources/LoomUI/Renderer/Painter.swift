@@ -184,6 +184,17 @@ public final class Painter {
     var lively: Set<ObjectIdentifier> = []
     private var documentOnly = false
     var layers: [ObjectIdentifier: (element: Element?, parts: [LayerPart])] = [:]
+    private func layerParts(_ e: Element) -> [LayerPart]? {
+        if let parts = layers[ObjectIdentifier(e)]?.parts { return parts }
+        var match: [LayerPart]?
+        for (element, parts) in layers.values {
+            guard let other = element, other.node == e.node, other.key == e.key,
+                  Self.source(other) == Self.source(e), other.locals == e.locals else { continue }
+            guard match == nil else { return nil }
+            match = parts
+        }
+        return match
+    }
     var dusts: [String: LayerPart] = [:]
     var artworks: [String: UInt32] = [:]
     var rowsShown = 0
@@ -2000,7 +2011,7 @@ public final class Painter {
                 c.vector(vector, inner, current: palette.ink(foreground(e), "text"), tint: palette.ink(s.tint), stroke: stroke, clipToFrame: true)
             }
         case .media:
-            if let parts = layers[ObjectIdentifier(e)]?.parts ?? dusts[Self.source(e)].map({ [$0] }), !parts.isEmpty {
+            if let parts = layerParts(e) ?? dusts[Self.source(e)].map({ [$0] }), !parts.isEmpty {
                 func draw(_ c: Canvas) { self.draw(parts, of: e, c, at: bounds.origin, visible) }
                 return e.style.clip ? c.clipping(bounds, radii, draw) : draw(c)
             }

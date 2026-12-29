@@ -239,14 +239,6 @@ public final class LoomCoreTextBackend {
         key == 1 ? .middle : key == 2 ? .start : .end
     }
 
-    static func truncated(_ line: LoomShapedLine, width: CGFloat, _ key: UInt8, token: LoomShapedLine) -> LoomShapedLine? {
-        LoomTypesetter.truncated(line, width: width, truncation: truncation(key), token: token)
-    }
-
-    static func ellipsis(font: LoomFont, color: LoomColor) -> LoomShapedLine {
-        line("…", font: font, ink: color)
-    }
-
     static func stacked(_ text: LoomSpanStorage, width: CGFloat, lineLimit: Int?, alignment: LoomTextAlignment,
                         truncation: LoomLineTruncation, mode: LoomTextLineMode, wrapsBeforeTruncating: Bool = false,
                         alignsToSystemBaseline: Bool = true) -> Shaped? {
@@ -481,7 +473,7 @@ public final class LoomCoreTextBackend {
         }
 
         public func ellipsis(font: LoomFont, color: LoomColor) -> LoomShapedLine {
-            LoomCoreTextBackend.ellipsis(font: font, color: color)
+            LoomCoreTextBackend.line("…", font: font, ink: color)
         }
 
         func removingStrikethrough() -> Self {
@@ -579,13 +571,5 @@ extension LoomCoreTextBackend.Label.Span {
         result.text = text
         if let font { result.font = font }
         return result
-    }
-}
-
-extension TextSystem {
-    static func truncate(_ original: LoomShapedLine, maxWidth: CGFloat, truncation: LoomLineTruncation,
-                         token: () -> LoomShapedLine) -> (line: LoomShapedLine, truncated: Bool, source: LoomShapedLine?) {
-        let result = LoomTypesetter.truncate(original, maxWidth: maxWidth, truncation: truncation, token: token)
-        return (result.line, result.truncated, result.truncated ? original : nil)
     }
 }

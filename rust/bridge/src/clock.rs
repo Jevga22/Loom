@@ -505,3 +505,23 @@ mod tests {
         assert!(destroy(other));
     }
 }
+
+type Matches = loom_motion::layer_motion::Matches<usize>;
+
+pub(crate) fn matches<T>(id: u64, work: impl FnOnce(&mut Matches) -> T) -> Option<T> {
+    crate::with(id, |state: &Mutex<Matches>| {
+        work(&mut state.lock().unwrap_or_else(PoisonError::into_inner))
+    })
+}
+
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct Selection {
+    pub index: usize,
+    pub retain: bool,
+}
+
+pub(crate) fn copy_matches(id: u64) -> crate::LoomBridgeAnswer {
+    let state = if id == 0 { Some(Matches::default()) } else { matches(id, |views| views.clone()) };
+    crate::keep(|_| 0, || state.map(Mutex::new))
+}

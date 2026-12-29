@@ -13,6 +13,13 @@ import PlatformServices
 import XCTest
 
 final class DesktopStageTests: LayerWindowTestCase {
+    func testHostedLayerDepthSinksItsView() {
+        let view = LoomLayerView(SimpleLayer())
+        XCTAssertFalse(DesktopStage.isSunk(view))
+        view.hosted.zPosition = -1
+        XCTAssertTrue(DesktopStage.isSunk(view))
+    }
+
     func testPictureCacheReleasesDetachedSource() throws {
         final class Source: LoomImageSource {
             var requests = 0
@@ -6851,6 +6858,19 @@ final class DesktopStageTests: LayerWindowTestCase {
         XCTAssertEqual(pictures.icon.size, CGSize(width: 12, height: 12))
         XCTAssertEqual(pictures.clear.size, CGSize(width: 10, height: 10))
         XCTAssertEqual(pictures.icon.midY, glyphs.icon.midY)
+    }
+
+    func testASearchFieldWithoutThemePicturesDrawsTheSharedOutlines() throws {
+        let (view, screen) = try iconView(.light, "state query = \"a\"\nSearchField(\"Find\", text: $query).frame(width: 200, height: 30).id(\"search\")")
+        let e = try XCTUnwrap(view.element(id: "search")), search = try XCTUnwrap(FieldLayout(e, screen.type, field: nil, texts: screen.painter.texts).search)
+        let icon = try XCTUnwrap(search.icon), clear = try XCTUnwrap(search.clear(scale: 1)), image = try XCTUnwrap(view.snapshotImage(scale: 1)), field = view.rect(of: e)
+        func pixel(_ frame: CGRect, _ x: Int, _ y: Int) -> [UInt8] {
+            let start = (Int(field.minY + frame.minY) + y) * image.bytesPerRow + (Int(field.minX + frame.minX) + x) * 4
+            return Array(image.pixels[start..<(start + 4)])
+        }
+        let ground = pixel(.zero, 100, 15)
+        XCTAssertEqual([pixel(icon, 8, 8), pixel(icon, 17, 17), pixel(clear, 7, 7)], [ground, ground, ground])
+        for inked in [pixel(icon, 12, 8), pixel(icon, 13, 13), pixel(clear, 8, 3)] { XCTAssertNotEqual(inked, ground) }
     }
 
     func testAPageKeepsItsOwnNightThemeInTheWindow() throws {

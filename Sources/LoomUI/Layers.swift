@@ -1532,7 +1532,6 @@ final class TextLayer: LoomLayer {
     private var rollPlayback = TextRollPlayback()
     private(set) var letters: LoomLetters?
     private var lettersSaved: Any?
-    private(set) var morph: TextMorph?
     private var stream: TextStream?
     private var shown: (size: CGSize, origin: CGPoint)?
 
@@ -1540,7 +1539,6 @@ final class TextLayer: LoomLayer {
 
     func beginLetters() -> LoomLetters? {
         if let l = letters { return l }
-        endMorph()
         guard let box, bounds.width > 0, bounds.height > 0, !hasTiles, selection == nil, !holdsEmoji, dust.isEmpty, revealing == nil, roll == nil, shader == nil else { return nil }
         showsWhole()
         guard let l = LoomLetters(box: box, color: color, bounds: bounds, scale: contentsScale, inset: inset, align: align, space: rasterSpace) else { return nil }
@@ -1732,7 +1730,6 @@ final class TextLayer: LoomLayer {
         trackFrames = nil
         sampledContents = false
         endLetters()
-        dropMorph()
         dropStream()
         dropLive()
         dropTiles()
@@ -1800,8 +1797,7 @@ final class TextLayer: LoomLayer {
         if !transition.isEmpty, configured, newBox?.string != box?.string {
             if transition == "stream" {
                 updateStream(from: box, to: newBox, inset: style.padding, align: style.textAlign)
-            } else if transition != "textMorph" || !startMorph(from: box, to: newBox, color: c, inset: style.padding, align: style.textAlign),
-                      let swap = LoomContentTransition.text(transition, from: (box?.string ?? "") as String, to: (newBox?.string ?? "") as String, reducesMotion: TextLayer.reducesMotion()) {
+            } else if let swap = LoomContentTransition.text(transition, from: (box?.string ?? "") as String, to: (newBox?.string ?? "") as String, reducesMotion: TextLayer.reducesMotion()) {
                 add(CATransition(swap), forKey: kCATransition)
             }
             syncOnce = true
@@ -1963,54 +1959,6 @@ final class TextLayer: LoomLayer {
         refresh()
     }
 
-    private func startMorph(from old: TextBox?, to new: TextBox?, color newColor: CGColor, inset newInset: Insets, align newAlign: Align) -> Bool {
-        let drawn = morph?.drawn
-        dropMorph()
-        guard let old, let new, let shown, !hasTiles, !TextLayer.reducesMotion(), superlayer != nil, bounds.width > 0, bounds.height > 0,
-              selection == nil, !holdsEmoji, dust.isEmpty, revealing == nil, roll == nil, shader == nil, letters == nil, glyphs == nil, !revealed else { return false }
-        let moving = animation(forKey: "position") != nil
-        let shift = moving ? CGPoint.zero : CGPoint(x: shown.origin.x - frame.minX, y: shown.origin.y - frame.minY)
-        let from = TextMorph.Side(box: old, color: color, bounds: CGRect(origin: .zero, size: shown.size), inset: inset, align: align)
-        let to = TextMorph.Side(box: new, color: newColor, bounds: CGRect(origin: .zero, size: bounds.size), inset: newInset, align: newAlign)
-        guard let m = TextMorph.make(from: from, to: to, shift: shift, scale: contentsScale, space: rasterSpace, curve: animating ? curve : nil, drawn: drawn) else { return false }
-        LoomLayerTransaction.begin(animated: false)
-        dropLive()
-        dropBands()
-        contents = nil
-        invalidateRaster()
-        addSublayer(m.container)
-        if clipBeforeMorph == nil {
-            clipBeforeMorph = masksToBounds
-        }
-        masksToBounds = true
-        if abs(shown.size.height - bounds.height) > 0.5 {
-            let slack: CGFloat = 8
-            let reveal = CALayer()
-            reveal.backgroundColor = CGColor(gray: 0, alpha: 1)
-            reveal.anchorPoint = .zero
-            reveal.frame = CGRect(x: -bounds.width, y: -slack, width: bounds.width * 3, height: bounds.height + slack)
-            let from = NSValue(rect: CGRect(x: 0, y: 0, width: bounds.width * 3, height: shown.size.height + slack))
-            let to = NSValue(rect: reveal.bounds)
-            let grow: CAAnimation
-            if animating, let curve {
-                grow = curve.animation(keyPath: "bounds", from: from, to: to)
-            } else {
-                let basic = CABasicAnimation("bounds", from: from, to: to, seconds: 0.2, curve: .init(name: .easeOut))
-                grow = basic
-            }
-            reveal.add(grow, forKey: "bounds")
-            m.container.mask = reveal
-        }
-        LoomLayerTransaction.commit()
-        m.host = self
-        morph = m
-        self.shown = (bounds.size, frame.origin)
-        m.run()
-        return true
-    }
-
-    private var clipBeforeMorph: Bool?
-
     private func dropStream() {
         stream?.finish()
         stream = nil
@@ -2049,26 +1997,6 @@ final class TextLayer: LoomLayer {
             guard let self, self.stream === transition else { return }
             self.stream = nil
         }
-    }
-
-    private func dropMorph() {
-        guard let m = morph else { return }
-        morph = nil
-        LoomLayerTransaction.begin(animated: false)
-        m.finish()
-        if let clip = clipBeforeMorph {
-            masksToBounds = clip
-            clipBeforeMorph = nil
-        }
-        LoomLayerTransaction.commit()
-    }
-
-    func endMorph() {
-        guard morph != nil else { return }
-        LoomLayerTransaction.begin(animated: false)
-        dropMorph()
-        refreshSynchronously()
-        LoomLayerTransaction.commit()
     }
 
     private var syncOnce = false
@@ -2183,12 +2111,6 @@ final class TextLayer: LoomLayer {
         if let l = letters {
             if let box, l.matches(box, color, bounds.size, contentsScale, inset, align) { return }
             endLetters()
-        }
-        if let m = morph {
-            if let box, box.serial == m.target, bounds.size == m.size { return }
-            dropMorph()
-            renderedKey = nil
-            syncOnce = true
         }
         let sync = syncOnce
         syncOnce = false

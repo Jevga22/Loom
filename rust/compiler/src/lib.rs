@@ -58,7 +58,7 @@ pub use codegen::{
 pub use error::{CompileError, Edit, Fix, TypeCompletion, excerpt};
 pub use lexer::{Lexer, SyntaxScan, Token, TokenKind};
 pub use parser::{Parser, parse, syntax_errors};
-pub use text::{error_range, is_mark, utf16_column};
+pub use text::{diagnostic_ranges, error_range, is_mark, utf16_column};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Trust {

@@ -2207,19 +2207,38 @@ fn pointer_transform_skips_pointer_moves_outside_its_bounds() {
 }
 
 #[test]
-fn pointer_transform_with_reference_keeps_invalidating_pointer_moves() {
+fn pointer_transform_with_reference_skips_moves_outside_reference_bounds() {
     let page = PointerPage::open(
         r##"
-        ZStack {
-            Rect().fill("blue").frame(width: 60, height: 60)
-                .pointerTransform(reference: "tile", pitch: 15, yaw: 15, perspective: 300)
-        }.frame(width: 100, height: 80).id("tile")
+        HStack(spacing: 0) {
+            ZStack {
+                Rect().fill("blue").frame(width: 40, height: 40)
+                    .pointerTransform(reference: "tile", pitch: 15, yaw: 15, perspective: 300)
+            }.frame(width: 60, height: 60).id("tile")
+            Rect().frame(width: 40, height: 60).background(.accent)
+        }
     "##,
     );
     let surface = list(&[100, 80, 2, 1, 1, 4, 0, 0].map(int));
     ask(page.0, &[text("render"), surface, list(&[])]).unwrap();
-    let changed = [[10., 10.], [15., 15.]].map(|point| static_pie_hover(&page, point));
-    assert_eq!(changed, [1, 1]);
+    let frame = {
+        let handle = crate::find::<super::PageHandle>(page.0).unwrap();
+        let mut guard = handle.lock().unwrap();
+        let page = &mut guard.as_mut().unwrap().page;
+        let at = page.named_instance("tile").unwrap();
+        page.control_frame(at).unwrap()
+    };
+    let [x, y] = [frame.x + frame.width * 0.5, frame.y + frame.height * 0.5];
+    let moves = [
+        [x + 40., y],
+        [x + 45., y],
+        [x - 25., y],
+        [x - 20., y],
+        [x + 40., y],
+        [x + 45., y],
+    ];
+    let changed = moves.map(|point| static_pie_hover(&page, point));
+    assert_eq!(changed, [0, 0, 1, 1, 1, 0]);
 }
 
 #[test]

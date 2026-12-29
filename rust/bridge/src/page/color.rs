@@ -56,6 +56,10 @@ pub(crate) fn hex(value: u32) -> Hex {
     Hex { digits: Color::hex(value) }
 }
 
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct Components(pub [f64; 4]);
+
 pub(crate) fn packed(input: u64, length: usize) -> u64 {
     let bytes = input.to_be_bytes();
     let digits = match length {

@@ -3209,7 +3209,7 @@ pub(crate) mod motion_tests {
                     }
                 }.id("tabs.items").frame(width: 304, height: 48)
             }.id("tabs").frame(width: 304, height: 48) }.fillWidth().fillHeight()"##);
-        let id = host::tests::hosted_surface(&bytes, 1, 0);
+        let id = hosted(host::tests::hosted_document(&bytes, 1));
         {
             let handle = find::<PageHandle>(id).unwrap();
             let mut guard = handle.lock().unwrap();

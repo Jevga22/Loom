@@ -1,7 +1,7 @@
 import Foundation
 import LoomGeometry
 
-#if LOOM_PORTABLE
+#if LOOM_PORTABLE || DEBUG
 public final class LoomLayoutSession {
     public let runtime: LoomRustSession
     public let engine: LoomHostLayout

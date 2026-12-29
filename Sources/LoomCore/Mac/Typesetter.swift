@@ -261,15 +261,7 @@ extension LoomTypesetter {
         public var line: CTLine { CTLineCreateWithAttributedString(bridged) }
         public var typesetter: CTTypesetter { CTTypesetterCreateWithAttributedString(bridged) }
 
-        public var layoutSize: CGSize {
-            let storage = NSTextStorage(attributedString: bridged)
-            let container = NSTextContainer(size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
-            let manager = NSLayoutManager()
-            manager.addTextContainer(container)
-            storage.addLayoutManager(manager)
-            manager.ensureLayout(for: container)
-            return manager.usedRect(for: container).size
-        }
+        public var layoutSize: CGSize { containerSize(width: .greatestFiniteMagnitude) }
 
         public func containerSize(width: CGFloat) -> CGSize {
             LoomTypesetter.containerSize(bridged, width: width)

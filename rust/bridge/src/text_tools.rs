@@ -73,6 +73,15 @@ impl From<loom_text_tools::Window> for LoomTextWindow {
     }
 }
 
+impl From<LoomTextWindow> for loom_text_tools::Window {
+    fn from(window: LoomTextWindow) -> Self {
+        Self {
+            old: window.old_start..window.old_end,
+            new: window.new_start..window.new_end,
+        }
+    }
+}
+
 pub(crate) fn mark_ranges(
     total: usize,
     requested: (isize, isize),

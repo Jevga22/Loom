@@ -1,35 +1,8 @@
 import Foundation
 @testable import LoomCore
-@testable import LoomUI
 import XCTest
 
 final class TextMorphPlanTests: XCTestCase {
-    #if canImport(AppKit) && canImport(CoreText)
-    private let font = LoomFont.systemFont(ofSize: 13)
-    #else
-    private let font = LoomFont(name: "Fixed", size: 13, ascender: 12, descender: -3, capHeight: 9)
-    #endif
-
-    private func text(_ rows: [String], at: CGPoint = .zero) -> TextMorphText<LoomClusterLine> {
-        let string = rows.joined()
-        let breaker = LoomClusterText([.init(string, style: LoomClusterStyle(font: font))], shaper: FixedShaper()).breaker()
-        var start = 0
-        let lines = rows.map { row in
-            defer { start += row.utf16.count }
-            return breaker.line(at: start, count: row.utf16.count)
-        }
-        return TextMorphText(lines: lines, origins: rows.indices.map { CGPoint(x: 0, y: 15 + CGFloat($0) * 20) }, string: string as NSString, at: at)
-    }
-
-    private func plan(_ old: [String], _ new: [String]) -> TextMorphWindowPlan<LoomClusterLine> {
-        TextMorphWindowPlan(from: text(old), to: text(new),
-                            window: TextMorphDiff.window(old.joined() as NSString, new.joined() as NSString, expandToSpace: true))
-    }
-
-    private func raster(_ rows: Int, scale: CGFloat = 1) -> TextMorphRaster {
-        TextMorphRaster(width: Int(200 * scale), height: Int(CGFloat(rows) * 20 * scale), scale: scale, outset: CGSize(width: 2, height: 3))
-    }
-
     private func glyph(_ location: Int, line: Int = 0, x: CGFloat, y: CGFloat = 0, width: CGFloat = 8, style: Int = 0) -> TextMorphGlyph {
         TextMorphGlyph(location: location, line: line, ink: CGPoint(x: x, y: y), frame: CGRect(x: x, y: y, width: width, height: 10), cell: .zero, style: style)
     }
@@ -88,82 +61,5 @@ final class TextMorphPlanTests: XCTestCase {
         XCTAssertEqual(plan.removed.map(\.delay), [0])
         XCTAssertEqual(plan.inserted[0].delay, 0.121, accuracy: 1e-9)
         XCTAssertEqual(TextMorphGlyphPlan.editedLines([], []).count, 1)
-    }
-
-    func testOnlyTheEditedLineIsRedrawn() throws {
-        let plan = plan(["aaa bbb ", "ccc ddd ", "eee fff"], ["aaa bbb ", "ccc dxd ", "eee fff"])
-        XCTAssertEqual(plan.oldLines, 1..<2)
-        XCTAssertEqual(plan.newLines, 1..<2)
-        XCTAssertTrue(plan.keepsLines)
-        let ranges = plan.redrawnRanges(wholeLines: false)
-        XCTAssertEqual(ranges.new, NSRange(location: 12, length: 3))
-        let slices = try XCTUnwrap(plan.slices(in: raster(3), shift: .zero, wholeLines: false, limit: 600))
-        XCTAssertEqual(slices.kept.count, 3)
-        XCTAssertFalse(slices.kept.contains(where: \.moves))
-        XCTAssertEqual(slices.kept[0].top, 0)
-        XCTAssertEqual(slices.kept[1].top, slices.kept[0].bottom)
-        XCTAssertEqual(slices.kept[2].top, slices.kept[1].bottom)
-        XCTAssertEqual(slices.kept[2].bottom, 60)
-        XCTAssertEqual(slices.kept[1].left, 0)
-        XCTAssertEqual(slices.kept[1].right, 37)
-        XCTAssertEqual(slices.uncovered.map(\.minX), [35])
-        XCTAssertEqual(slices.uncovered.map(\.maxX), [198])
-    }
-
-    func testAnInsertedLineMovesTheLinesBelowIt() throws {
-        let plan = plan(["aaa\n", "bbb\n", "ccc"], ["aaa\n", "xxx\n", "bbb\n", "ccc"])
-        let slices = try XCTUnwrap(plan.slices(in: raster(4), shift: CGPoint(x: 0, y: 5), wholeLines: false, limit: 600))
-        let moved = try XCTUnwrap(slices.kept.last)
-        XCTAssertEqual(moved.offset, CGPoint(x: 0, y: 15))
-        XCTAssertEqual(moved.bottom, 80)
-        XCTAssertEqual(slices.kept.first?.offset, CGPoint(x: 0, y: -5))
-    }
-
-    func testAWordThatWrapsMovesFromItsOldLine() throws {
-        let plan = plan(["aa bb ", "cc"], ["aa xxx ", "bb cc"])
-        let slices = try XCTUnwrap(plan.slices(in: raster(2), shift: .zero, wholeLines: false, limit: 600))
-        XCTAssertTrue(slices.kept.contains { $0.offset == CGPoint(x: -30, y: 20) })
-        XCTAssertTrue(slices.kept.contains { $0.offset == CGPoint(x: 30, y: 0) })
-        XCTAssertNil(plan.slices(in: raster(2), shift: .zero, wholeLines: false, limit: 1))
-    }
-
-    func testRightToLeftLinesAreRedrawnWhole() throws {
-        let plan = plan(["aaa\n", "\u{5d0}\u{5d1} \u{5d2}\n", "ccc"], ["aaa\n", "\u{5d0}\u{5d1} \u{5d3}\n", "ccc"])
-        XCTAssertTrue(plan.redrawsWholeLines)
-        let ranges = plan.redrawnRanges(wholeLines: true)
-        XCTAssertEqual(ranges.old, NSRange(location: 4, length: 5))
-        XCTAssertEqual(ranges.new, NSRange(location: 4, length: 5))
-        let slices = try XCTUnwrap(plan.slices(in: raster(3), shift: .zero, wholeLines: true, limit: 600))
-        XCTAssertEqual(slices.kept.count, 2)
-        XCTAssertEqual(slices.uncovered.count, 1)
-        XCTAssertEqual(slices.uncovered[0].width, 200)
-    }
-
-    func testBandsCoverThePictureAndStayBounded() {
-        let rows = (0..<400).map { "row \($0)\n" }
-        let long = text(rows)
-        let bands = long.bands(0..<400, in: raster(400, scale: 2))
-        XCTAssertLessThanOrEqual(bands.count, TextMorphText<LoomClusterLine>.maxBands)
-        XCTAssertEqual(bands.first?.top, 0)
-        XCTAssertEqual(bands.last?.bottom, 16000)
-        for (a, b) in zip(bands, bands.dropFirst()) { XCTAssertEqual(a.bottom, b.top) }
-        XCTAssertTrue(long.bands(3..<3, in: raster(400)).isEmpty)
-    }
-
-    func testWithoutAWindowEveryLineIsReplaced() {
-        let old = text(["aaa\n", "bbb"]), new = text(["aaa\n", "ccc"])
-        let plan = TextMorphWindowPlan(from: old, to: new, window: nil)
-        XCTAssertFalse(plan.keepsLines)
-        let bands = plan.bands(oldRaster: raster(2), newRaster: raster(2), shift: .zero)
-        XCTAssertTrue(bands.kept.isEmpty)
-        XCTAssertEqual(bands.old.count, 2)
-        XCTAssertEqual(bands.new.count, 2)
-    }
-
-    func testFillsAreClippedToTheChangedPlaces() {
-        let clips = TextMorphFills.leaving([glyph(0, line: 1, x: 0, y: 20), glyph(1, x: 10), glyph(2, x: 30)], shift: CGPoint(x: 1, y: 0))
-        XCTAssertEqual(clips, [CGRect(x: 9, y: -4, width: 32, height: 18), CGRect(x: -1, y: 16, width: 12, height: 18)])
-        XCTAssertEqual(TextMorphFills.clipped(CGRect(x: 0, y: 0, width: 20, height: 10), to: clips), [CGRect(x: 9, y: 0, width: 11, height: 10)])
-        XCTAssertTrue(TextMorphFills.clipped(CGRect(x: 100, y: 0, width: 20, height: 10), to: clips).isEmpty)
     }
 }

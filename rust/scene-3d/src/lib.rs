@@ -3,6 +3,7 @@
 mod dust;
 pub use dust::Dust;
 pub use document::glyphs::Meadow;
+pub use document::particles::{Alphabet, ParticleSettings, particle_budget};
 mod demo;
 pub use demo::demo_model;
 mod tree;
