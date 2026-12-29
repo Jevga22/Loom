@@ -465,12 +465,6 @@ enum LoomWindowActivity {
     static let occlusionChange = LoomNativeWindowChanges.occlusion
 }
 
-enum VoiceBlobFrame {
-    static func scheduleStart(_ flush: @escaping () -> Void) {
-        if !LoomFrameCommit.inNextFrame(flush) { DispatchQueue.main.async(execute: flush) }
-    }
-}
-
 extension FireTimerLayer.Palette {
     static func components(_ color: CGColor) -> SIMD4<Double>? {
         LoomNativeColors.components(color)
