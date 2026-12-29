@@ -14,16 +14,39 @@ pub(crate) struct Document {
     pub source: String,
     pub units: Units,
     pub symbols: Symbols,
+    restarts: Option<Vec<(u64, u32)>>,
 }
 
-pub(crate) fn scan(_: u64, input: &[u8]) -> LoomBridgeAnswer {
+pub(crate) fn scan(previous: u64, input: &[u8]) -> LoomBridgeAnswer {
     keep(
         |_| 0,
         || {
             let source = str::from_utf8(input).ok()?;
             let units = Units::new(source);
-            let symbols = Symbols::new(source, &units);
-            Some(Mutex::new(Document { source: source.into(), units, symbols }))
+            let old = (previous != 0)
+                .then(|| find::<Mutex<Document>>(previous))
+                .flatten();
+            let guard = old.as_ref().and_then(|v| v.try_lock().ok());
+            let prior = guard.as_ref().and_then(|p| {
+                Some((
+                    p.source.as_str(),
+                    p.symbols.tokens.as_slice(),
+                    p.restarts.as_deref()?,
+                ))
+            });
+            let edited = loom_compiler::SyntaxScan::edited(source, prior);
+            drop(guard);
+            let (tokens, restarts) = match edited {
+                Some((tokens, points)) => (tokens, Some(points)),
+                None => (loom_compiler::language::units::partial(source), None),
+            };
+            let symbols = Symbols::from_tokens(tokens, &units);
+            Some(Mutex::new(Document {
+                source: source.into(),
+                units,
+                symbols,
+                restarts,
+            }))
         },
     )
 }
@@ -113,6 +136,15 @@ pub(crate) fn query(id: u64, input: &[u8]) -> LoomBridgeAnswer {
             let mut out = Output::default();
             if id == 0 {
                 match input {
+                    List([Text("summary"), Text(text), Int(limit)]) => {
+                        out.text(&entries::summary(text, (*limit).max(1) as usize));
+                    }
+                    List([Text("permission"), Text(declared), Text(summary)]) => {
+                        out.optional(entries::permission(Some(declared), summary).as_deref());
+                    }
+                    List([Text("returns"), Text(declared), Text(summary)]) => {
+                        out.optional(entries::returns(Some(declared), summary).as_deref());
+                    }
                     List([Text("prelude"), Text(source), Text(host), Text(docs)]) => {
                         let units = Units::new(source);
                         out.list(
@@ -207,11 +239,34 @@ pub(crate) fn query(id: u64, input: &[u8]) -> LoomBridgeAnswer {
                 match (*command, rest) {
                     ("edit", [Int(end), Text(label), Text(insert), Text(kind), Bool(again)]) => {
                         use loom_compiler::language::completion::EditSource;
-                        let end = usize::try_from(*end).ok().filter(|&n| n >= at && n <= units.len())?;
-                        let file = EditSource { source: &doc.source, units, symbols };
-                        let (range, replacement) = file.replacement(label, insert, kind, *again, &(at..end))?;
+                        let end = usize::try_from(*end)
+                            .ok()
+                            .filter(|&n| n >= at && n <= units.len())?;
+                        let file = EditSource {
+                            source: &doc.source,
+                            units,
+                            symbols,
+                        };
+                        let (range, replacement) =
+                            file.replacement(label, insert, kind, *again, &(at..end))?;
                         out.range(&range);
                         out.text(&replacement);
+                    }
+                    ("tokens", []) => {
+                        let recovery;
+                        let tokens = if doc.restarts.is_some() {
+                            &symbols.tokens
+                        } else {
+                            recovery = loom_compiler::SyntaxScan::new(&doc.source, false)
+                                .tokens
+                                .into_iter()
+                                .filter(|t| t.kind != loom_compiler::TokenKind::Eof)
+                                .collect::<Vec<_>>();
+                            &recovery
+                        };
+                        out.text(&loom_compiler::json::encode(
+                            &loom_compiler::service::token_values(tokens),
+                        )?);
                     }
                     ("declarations", []) => out.declarations(symbols),
                     ("scope", []) => out.0.push(symbols.scope(at, units) as u8),

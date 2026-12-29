@@ -430,7 +430,10 @@ impl Scan<'_> {
 
 impl Symbols {
     pub fn new(text: &str, source: &Units) -> Self {
-        let tokens = units::tokens(text);
+        Self::from_tokens(units::tokens(text), source)
+    }
+
+    pub fn from_tokens(tokens: Vec<Token>, source: &Units) -> Self {
         let mut out = Self::default();
         out.scan(&tokens, source);
         out.tokens = tokens;

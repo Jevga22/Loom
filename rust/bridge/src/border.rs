@@ -13,7 +13,7 @@ use crate::{
     grid_path::{self, LoomGridPath, LoomGridQuestion},
     nav_grid::{self, LoomNavAnswer, LoomNavFrame, LoomNavSegment},
     physics_2d::{self, LoomPhysicsBody},
-    pixels, radial, raster, read, regex, shader, signatures, spelling, svg, text_tools, tile_gids,
+    pixels, radial, raster, read, regex, shader, signatures, spelling, split, svg, text_tools, tile_gids,
     tiled, wire_bytes,
 };
 use loom_physics_2d::Kernels;
@@ -343,10 +343,12 @@ crate::border! {
     answer loom_page_fill = crate::page::fill;
     answer loom_compiler_highlight = crate::compiler::highlight;
     answer loom_code_literal = crate::code_editor::literal;
+    answer loom_cli_move = crate::language_server::plan_move;
     answer loom_cli_request = crate::language_server::request;
     answer loom_compiler_format = crate::compiler::format;
     answer loom_compiler_symbols = crate::compiler::symbols::scan;
     answer loom_browser = crate::compiler::browser::browser;
+    answer loom_library_docs = crate::compiler::completion::library_docs;
     answer loom_completion_index = crate::compiler::completion::index;
     answer loom_symbol_query = crate::compiler::symbols::query;
     answer loom_doc_index = crate::compiler::documentation::index;
@@ -372,10 +374,21 @@ crate::border! {
 
 #[unsafe(no_mangle)]
 extern "C" fn loom_compiler_run(call: Option<crate::page::host::Call>) -> LoomBridgeAnswer {
+    compiler_call(call, crate::compiler::request)
+}
+
+crate::border! {
+    answer loom_screen_inputs = crate::compiler::screens::inputs;
+}
+
+fn compiler_call(
+    call: Option<crate::page::host::Call>,
+    run: impl FnOnce(&[u8], &dyn Fn(u32, Vec<u8>) -> Option<Vec<u8>>) -> Option<Vec<u8>>,
+) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || crate::bytes(|| {
         let host = crate::page::host::Asker::new(0, call?);
         let input = host.ask_with(0, &mut Vec::new(), |bytes| Some(bytes.to_vec()))?;
-        crate::compiler::request(&input, &|kind, mut request| {
+        run(&input, &|kind, mut request| {
             host.ask_with(kind, &mut request, |bytes| Some(bytes.to_vec()))
         })
     }))
@@ -3983,6 +3996,62 @@ extern "C" fn loom_confetti_samples(id: u64, output: *mut PaperSample, count: us
 use scene::emitter::{self, LoomEmitterInfo, LoomEmitterState};
 use loom_render::scene_pictures::EmitterInstance;
 
+use crate::terrain_particles::grass::{self, DustState, Field as GrassField};
+use loom_render::scene_pictures::GrassBlade;
+
+numbers!(GrassBlade);
+const _: () = assert!(size_of::<GrassBlade>() == 6 * size_of::<f32>());
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_grass_budget(trust: u8) -> usize {
+    guard(0, || emitter::trust(trust).detail_limits().grass)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_grass_field(
+    input: *const u8,
+    length: usize,
+    glyphs: *const u8,
+    count: usize,
+    budget: usize,
+) -> GrassField {
+    guard(GrassField::failed(), || {
+        lend(input, length, |bytes| {
+            lend(glyphs, count, |codes| {
+                bytes.zip(codes)
+                    .and_then(|(b, g)| grass::field(b, g, budget))
+                    .unwrap_or_else(GrassField::failed)
+            })
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_grass_blades(id: u64, output: *mut GrassBlade, count: usize) -> u32 {
+    guard(FAILED, || {
+        lend_written(output, count, |out| {
+            if out.is_some_and(|v| grass::blades(id, v)) { DONE } else { REFUSED }
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_dust_open() -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, grass::dust)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_dust_spawn(id: u64, point: LoomRigVector, color: u32, time: f64) -> DustState {
+    guard(DustState::default(), || grass::spawn(id, point, color, time))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_dust_cards(id: u64, time: f64, output: *mut GrassBlade, count: usize) -> usize {
+    guard(0, || {
+        lend_written(output, count, |out| out.map_or(0, |v| grass::cards(id, time, v)))
+    })
+}
+
 numbers!(EmitterInstance);
 const _: () = assert!(size_of::<EmitterInstance>() == 16 * size_of::<f32>());
 
@@ -5024,6 +5093,14 @@ extern "C" fn loom_shader_sprites(
     })
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct LoomShaderWork {
+    count: usize,
+    boxes: f64,
+    covered: f64,
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn loom_shader_records(
     id: u64,
@@ -5034,26 +5111,33 @@ extern "C" fn loom_shader_records(
     count: usize,
     packed: *const f32,
     length: usize,
+    texture: *const u8,
+    bytes: usize,
+    columns: usize,
+    linear: bool,
+    allow_nonfinite_args: bool,
     out: *mut f32,
     floats: usize,
     sample: Option<Sample>,
     context: u64,
 ) -> u32 {
     guard(FAILED, || {
-        if count > 33 || length > 20 * 16384 || floats > 4 * shader::MAX_PIXELS {
+        if bytes > (4 << 20) || count > 33 || length > 20 * 16384 || floats > 4 * shader::MAX_PIXELS {
             return REFUSED;
         }
-        edit_from_two(
+        change(
             (params, count),
             (packed, length),
+            (if bytes == 0 { no_input() } else { texture }, bytes),
             (out, floats),
-            |params, packed, out| {
+            |params, packed, pixels, out| {
                 shader::records(
                     id,
                     [x, y],
                     width,
                     params,
                     packed,
+                    shader::Atlas { pixels, width: columns, linear, allow_nonfinite_args },
                     out,
                     &mut sampler(sample, context),
                 )
@@ -8243,6 +8327,25 @@ control_calls! {
     };
 }
 
+control_calls! {
+    fn loom_shader_workload(packed:*const f32,length:usize,width:usize,height:usize,x:f32,y:f32) -> LoomShaderWork = LoomShaderWork::default(), {
+        if length > 20 * 16384 || !length.is_multiple_of(20) { return LoomShaderWork::default() }
+        lend(packed, length, |items| {
+            let (count, boxes, covered) = shader::workload(items.unwrap_or_default(), width, height, [x, y]);
+            LoomShaderWork { count, boxes, covered }
+        })
+    };
+    fn loom_shader_bgra(rgba:*const f32,count:usize,covers:bool,bytes:*mut u8,length:usize) -> u32 = FAILED, {
+        if count != length || length > 4 * shader::MAX_PIXELS { return REFUSED }
+        edit_from_two((rgba, count), (no_input(), 0), (bytes, length), |rgba, _, out| shader::bgra(rgba, covers, out))
+    };
+}
+
+control_calls! {
+    fn loom_compiler_build(call:Option<crate::page::host::Call>) -> LoomBridgeAnswer = FAILED_ANSWER,
+        compiler_call(call, crate::compiler::screens::build);
+}
+
 use crate::shader::Grid;
 use loom_motion::surface;
 use crate::surface_menu;
@@ -10910,6 +11013,55 @@ extern "C" fn loom_menu_reveal_valid(values:*const f64,count:usize,band:f64)->bo
 #[unsafe(no_mangle)]
 extern "C" fn loom_menu_typed(text:*const u8,count:usize)->menu::Span {
     guard(menu::Span::default(), || if count > 1_048_576 { menu::Span::default() } else { shown_string(text, count, |s| Some(menu::typed_span(s))).unwrap_or_default() })
+}
+
+numbers!(split::LoomSplitInsets);
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_split_token(id: u64, name: *const u8, length: usize, value: f64) {
+    guard((), || lend(name, length, |name| split::set_token(id, name, value)))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_split_arrange(id: u64, insets: *const split::LoomSplitInsets, count: usize) {
+    guard((), || lend(insets, count, |insets| split::arrange(id, insets)))
+}
+
+control_calls! {
+    fn loom_split_new() -> LoomBridgeAnswer = FAILED_ANSWER, split::new();
+    fn loom_split_next(id:u64) -> split::LoomSplitStep = Default::default(), split::with(id, |split| split.next_step().map(Into::into).unwrap_or_default());
+    fn loom_split_plan(id:u64) -> split::LoomSplitPlan = Default::default(), split::plan(id);
+    fn loom_split_name(id:u64) -> u64 = 0, split::with(id, |split| split.name());
+    fn loom_split_host(id:u64,host:split::LoomSplitHost) -> () = (), split::with(id, |split| split.set_host(host.into()));
+    fn loom_split_tokens(id:u64) -> () = (), split::reset_tokens(id);
+    fn loom_split_mode(id:u64,mode:i64) -> () = (), split::set_mode(id,mode);
+    fn loom_split_range(id:u64,mode:i64,min:f64,max:f64) -> () = (), split::set_range(id,mode,min,max);
+    fn loom_split_insert(id:u64,index:isize,min:f64,max:f64,frame:ControlRect) -> u64 = 0, split::insert(id,index,min,max,frame);
+    fn loom_split_remove(id:u64,pane:u64) -> () = (), split::with(id, |split| split.remove(pane));
+    fn loom_split_lose(id:u64,pane:u64) -> () = (), split::with(id, |split| split.lose(pane));
+    fn loom_split_proportion(id:u64,pane:u64,min:f64,max:f64) -> () = (), split::set_proportion(id,pane,min,max);
+    fn loom_split_fixed(id:u64,pane:u64,fixed:bool) -> () = (), split::with(id, |split| split.set_fixed(pane,fixed));
+    fn loom_split_accessory(id:u64,pane:u64,trails:bool,width:f64,collapsed:f64) -> () = (), split::set_accessory(id,pane,trails,width,collapsed);
+    fn loom_split_fold(id:u64) -> () = (), split::with(id, |split| split.fold());
+    fn loom_split_follow_width(id:u64) -> () = (), split::with(id, |split| split.follow_width());
+    fn loom_split_follow_panes(id:u64) -> () = (), split::with(id, |split| split.follow_panes());
+    fn loom_split_place(id:u64,index:usize) -> split::LoomSplitPlace = Default::default(), split::place(id,index);
+    fn loom_split_draw(id:u64) -> split::LoomSplitDrawing = Default::default(), split::draw(id);
+    fn loom_split_slide(id:u64,animated:bool,folds:bool) -> () = (), split::with(id, |split| split.slide(animated,folds));
+    fn loom_split_begin_slide(id:u64) -> () = (), split::with(id, |split| split.begin_slide());
+    fn loom_split_step(id:u64) -> () = (), split::with(id, |split| split.step());
+    fn loom_split_drag(id:u64,begins:bool,x:f64,y:f64,dx:f64,dy:f64,allowed:bool) -> split::LoomSplitDragged = Default::default(), split::drag(id,begins,[x,y],[dx,dy],allowed);
+    fn loom_split_folds_at(id:u64,x:f64) -> i8 = 0, split::folds_at(id,x);
+    fn loom_split_release(id:u64) -> bool = false, split::with(id, |split| split.release());
+    fn loom_split_resize_point(id:u64,x:f64,y:f64) -> split::LoomSplitDragged = Default::default(), split::resize_point(id,x,y);
+    fn loom_split_can_show(id:u64,width:f64,minimum:f64) -> bool = false, split::with(id, |split| split.can_show_trailing(width,minimum));
+    fn loom_split_request(id:u64,request:split::LoomSplitRequest,docked:split::LoomSplitDocked) -> () = (), split::request(id,request,docked);
+    fn loom_split_queued(id:u64) -> split::LoomSplitRequest = Default::default(), split::queued(id);
+    fn loom_split_holds(id:u64,pane:u64) -> bool = false, split::with(id, |split| split.holds(pane));
+    fn loom_split_dock(id:u64,width:f64,height:f64,top:f64,insets:split::LoomSplitInsets,is_split:bool) -> ControlRect = ControlRect::default(), split::dock(id,width,height,top,insets,is_split);
+    fn loom_split_undock(id:u64) -> bool = false, split::with(id, |split| split.undock());
+    fn loom_split_replace(id:u64) -> () = (), split::with(id, |split| split.replace());
+    fn loom_split_shift(id:u64,pane:u64,width:f64) -> f64 = 0., split::with(id, |split| split.shift(pane,width));
 }
 
 use crate::time_picker::{self, ClockFields, PickerEdit};

@@ -45,6 +45,12 @@ pub(super) fn read(path: &Path, limit: u64) -> Result<String, String> {
 }
 
 pub(crate) fn source_identifier(path: &Path) -> std::borrow::Cow<'_, str> {
+    if cfg!(target_os = "macos")
+        && let Some(name) = path.to_str().and_then(|id| id.strip_prefix("/private"))
+        && ["/var", "/tmp", "/etc"].iter().any(|root| Path::new(name).starts_with(root))
+    {
+        return name.into();
+    }
     let id = path.to_string_lossy();
     if !cfg!(windows) {
         return id;
@@ -171,6 +177,11 @@ pub struct Output {
 }
 
 impl Profile {
+    pub fn with_modules(libraries: Libraries, prelude: Prelude, modules: impl Iterator<Item = ModuleSource>) -> Self {
+        let host = modules.map(|m| (m.id.clone(), m)).collect();
+        Self { performance_checks: false, libraries, prelude: Some(prelude), host }
+    }
+
     pub fn for_folder(prelude: &str, catalog: &[u8], modules: &Path) -> ResultOf<Self> {
         let mut profile = Self::load(None, Some(modules), None, &[])?;
         let value = crate::json::read(catalog, 500_000, 48, true).ok_or("invalid library catalog")?;

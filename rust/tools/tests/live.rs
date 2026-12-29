@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-//! `Tests/LoomToolsPortableTests/LiveChangePortableTests.swift`, test for test.
 
 mod support;
 
@@ -351,6 +350,22 @@ mod registry {
             .join(format!("packages/App/Sources/App/{id}.loom"))
             .to_string_lossy()
             .into_owned()
+    }
+
+    #[test]
+    fn checkout_index_omits_shared_prelude_and_ambiguous_ids() {
+        let root = checkout();
+        for id in ["core", "screen", "shared", "screen.mock", "screen.test"] {
+            fs::write(screen(&root, id), "").unwrap();
+        }
+        fs::create_dir_all(root.join("packages/Other/Sources")).unwrap();
+        fs::write(root.join("packages/Other/Sources/shared.loom"), "").unwrap();
+        let rules = loom_tools::live::LiveRules {
+            prelude_path: Some(screen(&root, "core")),
+            ..Default::default()
+        };
+        let paths = rules.index_sources(&root);
+        assert_eq!(paths.keys().map(String::as_str).collect::<Vec<_>>(), ["screen"]);
     }
 
     fn start(root: &Path) -> (LiveRegistry<Script>, Script) {

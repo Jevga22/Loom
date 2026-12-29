@@ -64,7 +64,7 @@ final class LoomCompletionIndex {
 
     let preludeEntries: [LoomDocEntry]
     private let libraries: [LoomLibrary], hints: LoomCompletionHints
-    private let docByName: [String: LoomDocEntry], functionDocs: [String: (LoomFunction, LoomLibrary)]
+    private let docByName: [String: LoomDocEntry], functionDocs: [String: (library: Int, function: Int)]
     private let browserLock = NSLock()
     private var browser: (LoomBridgeObject, [LoomDocEntry])?
     let modifierDocs: [String: LoomDocEntry]
@@ -144,10 +144,10 @@ final class LoomCompletionIndex {
         self.preludeEntries = preludeEntries
         for entry in preludeEntries { docs[entry.name] = entry }
 
-        var functions: [String: (LoomFunction, LoomLibrary)] = [:]
-        for lib in data.libraries {
-            docs[lib.name] = LoomDocCatalog.libraryEntry(lib)
-            for function in lib.functions { functions[function.name] = (function, lib) }
+        var functions: [String: (library: Int, function: Int)] = [:]
+        for (index, lib) in data.libraries.enumerated() {
+            docs[lib.name] = LoomDocCatalog.entries(lib, at: index, editor: editor, function: -2).first
+            for (offset, function) in lib.functions.enumerated() { functions[function.name] = (index, offset) }
         }
         libraries = data.libraries
         hints = data.hints
@@ -157,8 +157,8 @@ final class LoomCompletionIndex {
     }
 
     func doc(named name: String) -> LoomDocEntry? {
-        guard let (function, lib) = functionDocs[name] else { return docByName[name] }
-        return LoomDocCatalog.entry(for: function, library: lib, recordShapes: hints.recordShapes)
+        guard let (index, position) = functionDocs[name] else { return docByName[name] }
+        return LoomDocCatalog.entries(libraries[index], at: index, editor: editor, function: position, shapes: hints.recordShapes).first
     }
 
     private static func metadata(_ entry: LoomDocEntry) -> Value {
@@ -177,8 +177,8 @@ final class LoomCompletionIndex {
         let language = group(LoomDocCatalog.keywordEntries + LoomDocCatalog.builtinTypeEntries)
         let plugins = group(points)
         let ranks = hints.libraryRanks
-        let hosts: [Value] = libraries.map { library in
-            let entries = library.functions.map { LoomDocCatalog.entry(for: $0, library: library, recordShapes: hints.recordShapes) }
+        let hosts: [Value] = libraries.enumerated().map { index, library in
+            let entries = LoomDocCatalog.entries(library, at: index, editor: editor, shapes: hints.recordShapes)
             return .list([.string(library.name), .int(ranks[library.name] ?? 100), group(entries)])
         }
         let input = LoomRustPacket(.list([language, plugins, .list(hosts), group(preludeEntries), group(LoomDocCatalog.stdlibEntries),

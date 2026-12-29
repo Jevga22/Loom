@@ -3,68 +3,11 @@ import LoomCompiler
 @_spi(LoomTools) import LoomCore
 @_spi(LoomTools) import LoomUI
 
-public enum LoomPortableDiff {
-    public static func readTree(_ url: URL) throws -> [[String: Any]] {
-        let data = try Data(contentsOf: url)
-        guard let value = LoomJSON.decodeUTF8(data, maxBytes: 4 << 20, maxNodes: 200000, maxDepth: 32)?.json,
-              let rows = value as? [[String: Any]] ?? (value as? [String: Any])?["elements"] as? [[String: Any]] else {
-            throw LoomToolError("Expected an element tree")
-        }
-        return rows
-    }
-
-    public static func compare(before: URL, after: URL, points: Double = 0, color: Int = 0) throws -> [[String: Any]] {
-        guard points.isFinite, points >= 0 else {
-            throw LoomToolError("--points takes a finite nonnegative number")
-        }
-        guard color >= 0 else {
-            throw LoomToolError("--color takes a nonnegative integer")
-        }
-        return LoomElementDiff.compare(try readTree(before), try readTree(after), points: points, color: color)
-    }
-}
-
 public enum LoomPortableFind {
-    public struct ScreenMatch: Equatable, Decodable {
-        public let id: String
-        public let file: String
-        public var hosts: [String] = []
-        public var libraries: [String] = []
-        public let imports: [String]
-
-        public var formattedLines: [String] {
-            ["  \(file)"] + (hosts + libraries).map { "    \($0)" }
-        }
-
-        public var dictionary: [String: Any] {
-            ["id": id, "file": file, "hosts": hosts, "libraries": libraries, "imports": imports]
-        }
-    }
-
-    public struct Match: Equatable, Decodable {
-        public let key: String
-        public let text: String
-        public let screens: [ScreenMatch]
-
-        public var formattedText: String {
-            (["\(key) — \(text)"] + screens.flatMap(\.formattedLines)).joined(separator: "\n")
-        }
-
-        public var dictionary: [String: Any] {
-            ["key": key, "text": text, "screens": screens.map(\.dictionary)]
-        }
-    }
-
     public static func matchingStrings(_ query: String, in table: [String: String], limit: Int = 15) -> [(key: String, value: String)] {
         guard let data = try? LoomToolRequest.run("matches", ["query": query, "strings": table, "limit": limit]),
               let pairs = try? JSONDecoder().decode([[String]].self, from: data) else { return [] }
         return pairs.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
-    }
-
-    public static func find(_ query: String, at root: URL, strings: [String: String], hostSources: [String]) throws -> [Match] {
-        struct Report: Decodable { let matches: [Match] }
-        let data = try LoomToolRequest.run("find", ["directory": root.path, "query": query, "strings": strings, "sources": hostSources])
-        return try JSONDecoder().decode(Report.self, from: data).matches
     }
 }
 

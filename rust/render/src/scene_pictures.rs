@@ -6,7 +6,8 @@ use crate::{
     turns::OpenTurns,
 };
 use loom_raster_3d::Renderer;
-pub use loom_raster_3d::Texture as PanelTexture;
+pub use loom_raster_3d::{GrassBlade, Texture as PanelTexture};
+pub use loom_scene_3d::{Dust, Meadow};
 pub use loom_runtime::display::ShaderGlyphAtlas;
 use loom_runtime::{
     display::{Effect, ShaderTexture, Step, TextureFilter, TextureSource},

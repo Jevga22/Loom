@@ -4,93 +4,19 @@ import Foundation
 import LoomCore
 
 struct CompletionTokenSnapshot {
-    let tokens: [Token]
-    private let restartPoints: [Lexer.RestartPoint]
+    let document: LoomBridgeObject?
 
     static func scan(_ source: String, previousSource: String? = nil, previous: Self? = nil) -> Self {
-        if let previousSource, let previous, let updated = previous.updated(from: previousSource, to: source) { return updated }
-
-        var lexer = Lexer(source, recordRestartPoints: true)
-        do {
-            let tokens = try lexer.tokens()
-            return Self(tokens: tokens, restartPoints: lexer.restartPoints ?? [])
-        } catch {
-            return Self(tokens: LoomSyntax.lexerPartial(source), restartPoints: [])
+        let id = previousSource == nil ? 0 : previous?.document?.id ?? 0
+        return withExtendedLifetime(previous) {
+            Self(document: try? LoomBridgeObject(loom_compiler_symbols(id, source, source.utf8.count)))
         }
     }
 
-    private func updated(from previousSource: String, to source: String) -> Self? {
-        guard !restartPoints.isEmpty else { return nil }
-        let old = Array(previousSource.utf8), new = Array(source.utf8), shorter = min(old.count, new.count)
-        var prefix = 0
-        while prefix < shorter, old[prefix] == new[prefix] { prefix += 1 }
-        while prefix > 0, Self.continues(old, at: prefix) || Self.continues(new, at: prefix) { prefix -= 1 }
-        var suffix = 0
-        while suffix < shorter - prefix, old[old.count - 1 - suffix] == new[new.count - 1 - suffix] { suffix += 1 }
-        while suffix > 0, Self.continues(old, at: old.count - suffix) { suffix -= 1 }
-        let start = Self.length(new[..<prefix]), end = start + Self.length(old[prefix..<(old.count - suffix)])
-        guard let first = restartPoints.lastIndex(where: { $0.offset <= start }), let from = Self.index(restartPoints[first].offset, in: source) else { return nil }
-        let point = restartPoints[first], delta = Self.length(new[prefix..<(new.count - suffix)]) - (end - start)
-        var next = restartPoints.firstIndex { $0.offset > end } ?? restartPoints.count, step = 1
-        while true {
-            let last = next < restartPoints.count ? restartPoints[next] : nil
-            guard let to = last.map({ Self.index($0.offset + delta, in: source) }) ?? source.endIndex else { return nil }
-            var lexer = Lexer(source[from..<to], offsetBase: point.offset, line: point.line, recordRestartPoints: true)
-            if let changed = try? lexer.tokens(), lexer.unclosedComment == nil || last == nil {
-                return replacing(first, with: changed, lexer.restartPoints, upTo: last.map { (next, $0, delta, lexer.line - $0.line) })
-            }
-            if last == nil { return Self(tokens: LoomSyntax.lexerPartial(source), restartPoints: []) }
-            (next, step) = (min(restartPoints.count, next + step), step * 4)
-        }
-    }
-
-    private func replacing(_ first: Int, with changed: [Token], _ added: [Lexer.RestartPoint]?, upTo last: (index: Int, point: Lexer.RestartPoint, delta: Int, lines: Int)?) -> Self {
-        let point = restartPoints[first]
-        var tokens: [Token] = []
-        tokens.reserveCapacity(point.tokenIndex + changed.count + (last.map { self.tokens.count - $0.point.tokenIndex } ?? 0))
-        tokens.append(contentsOf: self.tokens.prefix(point.tokenIndex))
-        tokens.append(contentsOf: last == nil ? changed[...] : changed.dropLast())
-        guard let added else { return Self(tokens: tokens, restartPoints: []) }
-        var points = Array(restartPoints.prefix(first + 1))
-        for next in added where last.map({ next.offset < $0.point.offset + $0.delta }) ?? true {
-            points.append(Lexer.RestartPoint(offset: next.offset, line: next.line, tokenIndex: point.tokenIndex + next.tokenIndex))
-        }
-        if let last {
-            let moved = tokens.count - last.point.tokenIndex
-            if last.delta == 0, last.lines == 0 {
-                tokens.append(contentsOf: self.tokens[last.point.tokenIndex...])
-            } else {
-                for token in self.tokens[last.point.tokenIndex...] { tokens.append(token.moved(by: last.delta, lines: last.lines)) }
-            }
-            for next in restartPoints[last.index...] {
-                points.append(Lexer.RestartPoint(offset: next.offset + last.delta, line: next.line + last.lines, tokenIndex: next.tokenIndex + moved))
-            }
-        }
-        return Self(tokens: tokens, restartPoints: points)
-    }
-
-    private static func continues(_ bytes: [UInt8], at index: Int) -> Bool { index < bytes.count && bytes[index] & 0xC0 == 0x80 }
-
-    private static func length(_ bytes: ArraySlice<UInt8>) -> Int {
-        var length = 0
-        for byte in bytes { length += (byte & 0xC0 == 0x80 ? 0 : 1) + (byte >= 0xF0 ? 1 : 0) }
-        return length
-    }
-
-    private static func index(_ offset: Int, in source: String) -> String.Index? {
-        String.Index(source.utf16.index(source.utf16.startIndex, offsetBy: offset), within: source)
-    }
-}
-
-private extension Token {
-    func moved(by offset: Int, lines: Int) -> Token {
-        func moved(_ location: Location) -> Location { Location(line: location.line + lines, column: location.column, offset: location.offset + offset) }
-        var token = self
-        token.loc = moved(loc)
-        token.end += offset
-        if contentLine != 0 { token.contentLine += lines }
-        if !interpolations.isEmpty { token.interpolations = interpolations.map(moved) }
-        return token
+    var tokens: [Token] {
+        var reply = symbolQuery("tokens", [.int(0)], in: document)
+        guard let text = reply.text(), let tokens = try? JSONDecoder().decode([EditorToken].self, from: Data(text.utf8)) else { return [] }
+        return (try? tokens.map { try $0.token(0, 1) }) ?? []
     }
 }
 
@@ -168,25 +94,19 @@ struct DocumentSymbols {
     }
 
     let document: LoomBridgeObject?
-    let source: String, tokens: [Token], importedLibraries: Set<String>
+    let source: String, importedLibraries: Set<String>
     let moduleAliases: [String: String], states: [StateInfo]
     let functions: [FunctionInfo], components: [ComponentInfo], handlers: [HandlerInfo]
     let types: [String: (fields: [(String, String)], range: NSRange)]
     let enums: [String: (cases: [String], range: NSRange)], locals: [LocalInfo]
 
-    static func scan(_ source: String, tokens cachedTokens: [Token]? = nil) -> DocumentSymbols {
-        DocumentSymbols(source: source, tokens: cachedTokens)
+    static func scan(_ source: String, snapshot: CompletionTokenSnapshot? = nil) -> DocumentSymbols {
+        DocumentSymbols(source: source, snapshot: snapshot ?? CompletionTokenSnapshot.scan(source))
     }
 
-    private init(source: String, tokens cached: [Token]?) {
+    private init(source: String, snapshot: CompletionTokenSnapshot) {
         self.source = source
-        if let cached { tokens = cached }
-        else {
-            var lexer = Lexer(source)
-            tokens = (try? lexer.tokens()) ?? LoomSyntax.lexerPartial(source)
-        }
-        let bytes = Array(source.utf8)
-        document = try? LoomBridgeObject(loom_compiler_symbols(0, bytes, bytes.count))
+        document = snapshot.document
         var data = symbolQuery("declarations", [.int(0)], in: document)
         importedLibraries = Set(data.items { $0.text() } ?? [])
         moduleAliases = Dictionary(data.pairs() ?? [], uniquingKeysWith: { _, next in next })

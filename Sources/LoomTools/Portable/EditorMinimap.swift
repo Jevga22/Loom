@@ -1,10 +1,6 @@
 import CLoomBridge
 import Foundation
 
-private extension LoomCodeFrame {
-    var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
-}
-
 enum EditorMinimap {
     static let defaultWidth = CGFloat(loom_code_map_width())
 

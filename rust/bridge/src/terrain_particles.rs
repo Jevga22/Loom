@@ -4,6 +4,7 @@ use loom_terrain_particles::Mesh;
 
 pub(crate) mod confetti;
 pub(crate) mod emitter;
+pub(crate) mod grass;
 pub(crate) mod particles;
 pub(crate) mod primitives;
 pub(crate) mod rig;

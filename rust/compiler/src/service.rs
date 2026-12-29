@@ -1,4 +1,5 @@
 mod editor;
+pub use editor::token_values;
 mod fixtures;
 use crate::{
     CompileError, Compiled, DocumentFunction, ModuleSource, Options, Prelude, Record, SourceMap, SourceSite,

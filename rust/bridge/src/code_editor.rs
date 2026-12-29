@@ -640,7 +640,7 @@ pub const INVALID_COLOR: palette::ColorValue = palette::ColorValue::with_alpha(0
 #[cfg(not(feature = "language-server"))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../tools/src/preview/swift.rs"]
-mod swift;
+pub(crate) mod swift;
 #[cfg(not(feature = "language-server"))]
 use swift::double_description;
 #[cfg(not(feature = "language-server"))]

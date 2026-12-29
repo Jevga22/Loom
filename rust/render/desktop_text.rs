@@ -503,9 +503,21 @@ pub(super) struct InlineMedia {
     tint: u32,
     items: Vec<(char_p::Box, Frame, bool)>,
     frames: Vec<Option<MediaFrame>>,
+    reels: Vec<Reel>,
+}
+
+pub(super) struct Reel {
+    pub at: usize,
+    pub name: String,
+    pub frame: Frame,
+    pub ink: u32,
 }
 
 impl InlineMedia {
+    pub(super) fn reels(&self) -> (u64, &[Reel]) {
+        (self.identity, &self.reels)
+    }
+
     fn ask(&self, source: MediaSource) -> Vec<Option<MediaFrame>> {
         let count = self.items.len();
         let previous = ANSWERS.replace(vec![None; count]);
@@ -517,7 +529,7 @@ impl InlineMedia {
     }
 
     pub(super) fn changed(&self) -> bool {
-        MEDIA.get().is_none_or(|source| self.ask(source) != self.frames)
+        !self.items.is_empty() && MEDIA.get().is_none_or(|source| self.ask(source) != self.frames)
     }
 
     pub(super) fn resolve(
@@ -530,6 +542,20 @@ impl InlineMedia {
         output: &mut TextOutput<'_>,
     ) -> Result<(), Error> {
         if requests.len() != pictures.len() || requests.len() > loom_render::list::MAX_COMMANDS { return Err(Error::Limit); }
+        let mut media = Self { identity: request.identity.0, tint, items: Vec::new(), frames: Vec::new(), reels: Vec::new() };
+        let (mut others, mut asked) = (Vec::new(), Vec::new());
+        for (image, &picture) in requests.into_iter().zip(pictures.iter()) {
+            if !image.name.starts_with("frames:") {
+                others.push(picture);
+                asked.push(image);
+            } else if picture.opacity > 0. {
+                let frame = picture.shape.frame;
+                let at = output.next_attachment();
+                output.emoji(picture)?;
+                media.reels.push(Reel { at, name: image.name.into_owned(), frame: Frame { x: frame.x, y: frame.y, width: frame.width, height: frame.height }, ink: image.current_rgba });
+            }
+        }
+        let (pictures, requests) = (&mut others, asked);
         let mut frames = vec![None; pictures.len()];
         if let Some(source) = MEDIA.get().filter(|_| !pictures.is_empty()) {
             let items = requests.iter().zip(pictures.iter()).map(|(image, picture)| {
@@ -539,11 +565,13 @@ impl InlineMedia {
                 Some((name, item, picture.opacity <= 0.))
             }).collect::<Option<_>>();
             if let Some(items) = items {
-                let mut media = Self { identity: request.identity.0, tint, items, frames: Vec::new() };
+                media.items = items;
                 frames = media.ask(source);
                 media.frames = frames.clone();
-                mounted.push(media);
             }
+        }
+        if !media.items.is_empty() || !media.reels.is_empty() {
+            mounted.push(media);
         }
         let missing = requests.into_iter().zip(&frames).filter_map(|(request, frame)| frame.is_none().then_some(request)).collect();
         let mut answers = loom_render::page_images::PageImages::resolve_inline(missing, resolve)?.into_iter();

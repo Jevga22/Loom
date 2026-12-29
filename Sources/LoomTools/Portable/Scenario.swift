@@ -98,6 +98,16 @@ public struct LoomScenarioFile {
         scenarios = Dictionary(zip(names, values), uniquingKeysWith: { _, last in last })
     }
 
+    var previewSettings: [String: Any] {
+        scenarios.mapValues { scenario in
+            var settings: [String: Any] = [:]
+            settings["width"] = scenario.width
+            settings["height"] = scenario.height
+            settings["theme"] = scenario.theme
+            return settings
+        }
+    }
+
     public func resolve(_ name: String?) throws -> LoomScenario {
         let name = name ?? "default"
         guard let scenario = scenarios[name] else {

@@ -37,6 +37,7 @@ mod reels;
 mod raster;
 mod regex;
 mod signatures;
+mod split;
 mod shader;
 mod spelling;
 mod text_tools;

@@ -1,7 +1,7 @@
 use super::{
     Prepared,
     deliveries::{self, Queue},
-    expression::{ALLOWED, Resolver},
+    expression::Resolver,
     locale::Formats,
     mocks::Mocks,
     run::Log,
@@ -28,7 +28,6 @@ use loom_runtime::{
         input_keys::{self, System},
         keyboard::{COMMAND, CONTROL, KeyChord, OPTION, SHIFT},
         page::ControlPage,
-        reorder,
         typing::{Row, Rows, Segmented, Typed, Typing},
         widgets::Kind as ControlKind,
     },
@@ -38,7 +37,7 @@ use loom_runtime::{
     host::{Binding, Effect, Kind, TextStyles},
     identity::InstanceId,
     journal::Recording,
-    layout::tree::{Kind as LayoutKind, NIL},
+    layout::tree::Kind as LayoutKind,
     letters::letter_has_one_spelling,
     model::{Frame, SlotId, Trust},
     session::{EvaluatedProperty, Event, Input, Instance, Session},
@@ -1513,14 +1512,7 @@ impl Screen<'_> {
     }
 
     pub fn prop(&self, index: usize, key: PropKey) -> Option<&EvaluatedProperty> {
-        self.runtime
-            .instances()
-            .get(index)?
-            .properties
-            .slice(self.runtime.properties())?
-            .iter()
-            .rev()
-            .find(|p| p.key == key as u16)
+        super::steps::property(&self.runtime, index, key)
     }
     pub fn fonts(&self, index: usize) -> impl Iterator<Item = (PropKey, Value)> + '_ {
         const KEYS: [PropKey; 8] = [
@@ -1567,89 +1559,17 @@ impl Screen<'_> {
         self.runtime.instances()[index].parent.map(|i| i as usize)
     }
     pub(super) fn reorder(&self, i: usize) -> Option<(usize, u32)> {
-        let (owner, row) = self.reorderable_row(i)?;
+        let (owner, row) = self.rows().reorderable_row(i)?;
         Some((owner, self.runtime.instances()[row].row_index?))
     }
-    fn reorderable_row(&self, i: usize) -> Option<(usize, usize)> {
-        let instances = self.runtime.instances();
-        let mut row = i;
-        while let Some(parent) = instances[row].parent {
-            let parent = parent as usize;
-            if reorder::row_group(instances[row].kind, instances[parent].kind)
-                && self
-                    .prop(parent, PropKey::OnMove)
-                    .is_some_and(|p| p.action.is_some())
-            {
-                return Some((parent, row));
-            }
-            row = parent;
-        }
-        None
-    }
-    fn is_movable_element(&self, e: u32) -> bool {
-        let page = &self.viewport.page;
-        let tree = &page.layout.tree;
-        if page
-            .instance(e)
-            .is_some_and(|inst| self.flag(inst as usize, PropKey::MoveDisabled))
-        {
-            return false;
-        }
-        tree.children(e).iter().all(|&child| {
-            if reorder::descends(tree.n(child).kind) {
-                self.is_movable_element(child)
-            } else {
-                !page
-                    .instance(child)
-                    .is_some_and(|inst| self.flag(inst as usize, PropKey::MoveDisabled))
-            }
-        })
-    }
-    fn movable_range(&self, owner: usize, from: usize) -> Option<std::ops::RangeInclusive<usize>> {
-        let e = self.viewport.page.element(owner)?;
-        let tree = &self.viewport.page.layout.tree;
-        let lazy = tree.is_lazy(e).then(|| tree.rows(e));
-        let rows = lazy.map_or(tree.children(e), |rows| &rows.elements);
-        let headers = lazy.map(|rows| rows.headers.as_slice());
-        reorder::movable_range(from, rows.len(), usize::MAX, headers, |index| {
-            let row = rows.get(index).copied().filter(|&row| row != NIL)?;
-            Some(self.is_movable_element(row))
-        })
+    fn rows(&self) -> super::steps::Rows<'_, '_> {
+        super::steps::Rows { runtime: &self.runtime, page: &self.viewport.page }
     }
     pub(super) fn move_row(&mut self, i: usize, id: &str, index: i64) -> Result<(), String> {
-        if self.ancestors(i).any(|p| self.flag(p, PropKey::Busy)) {
-            return Err(format!("cannot move #{id}: it is busy"));
-        }
-        let Some((owner, row)) = self.reorderable_row(i) else {
-            return Err(format!(
-                "cannot move #{id}: neither it nor a row around it is in a loop with .onMove {{ … }}"
-            ));
-        };
-        let Some(from) = self.runtime.instances()[row].row_index else {
-            return Err(format!(
-                "cannot move #{id}: its row is not realised; scroll(…) to it first"
-            ));
-        };
-        let Some(range) = self.movable_range(owner, from as usize) else {
-            return Err(format!(
-                "cannot move #{id}: its row cannot move (.moveDisabled)"
-            ));
-        };
-        if !usize::try_from(index).is_ok_and(|target| range.contains(&target)) {
-            return Err(format!(
-                "cannot move #{id}: index {index} is outside {}…{}, where its row can move",
-                range.start(),
-                range.end()
-            ));
-        }
-        if index == from as i64 {
+        let Some((instance, from)) = self.rows().plan(i, index).map_err(|reason| format!("cannot move #{id}: {reason}"))? else {
             return Ok(());
-        }
-        self.step(&[Event::Move {
-            instance: owner as u32,
-            from,
-            to: index as u32,
-        }])
+        };
+        self.step(&[Event::Move { instance, from, to: index as u32 }])
     }
     pub(super) fn control_value(&self, i: usize) -> Value {
         self.property(i, PropKey::Binding)
@@ -1789,51 +1709,20 @@ impl Screen<'_> {
     }
 
     fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        use loom_compiler::DocumentFunction as Function;
-        match self.function(name) {
-            Some(Function::Pure { index, arity }) => {
-                if args.len() != arity {
-                    let plural = if arity == 1 { "" } else { "s" };
-                    return Err(format!(
-                        "{name} takes {arity} argument{plural}, the test passes {}",
-                        args.len()
-                    ));
-                }
-                let value = with_inputs(&args.iter().collect::<Vec<_>>(), |a| {
-                    self.runtime
-                        .evaluate(loom_runtime::model::ExprId(index as u32), a, |values, v| {
-                            Ok(export(values, v))
-                        })
-                        .map_err(|e| {
-                            format!("{name} could not run in this test: {}", error(self.doc, e))
-                        })?
-                })?;
-                self.mocks.take(&mut self.calls)?;
-                Ok(value)
-            }
-            Some(Function::Action { asynchronous: true }) => Err(format!(
-                "{name} is an async func, and a test expression calls only pure functions; mock its library calls in the mock file, run the on handler that awaits it with handle(…), advance(ms), then expect the state it sets"
-            )),
-            Some(Function::Action {
-                asynchronous: false,
-            }) => Err(format!(
-                "{name} is an action function (it assigns state, emits or calls actions), and a test expression calls only pure functions; run it through its on handler with handle(…) and expect the state it sets, or move the value it computes into a pure func"
-            )),
-            Some(Function::HigherOrder) => Err(format!(
-                "{name} takes a function argument, which a test expression cannot hold; test the pure function that calls it"
-            )),
-            None => match name {
-                _ if self.doc.handlers.iter().any(|h| &*h.name == name) => Err(format!(
-                    "{name} is an on handler, and a test expression calls only pure functions; run it with handle(\"{name}\", args: […]) and expect the state it sets"
-                )),
-                _ if name.contains('.') => Err(format!(
-                    "{name} is a library function, and a test expression calls only the document's pure functions; mock it under \"libraries\" in the mock file and call the document function that uses it"
-                )),
-                _ => Err(format!(
-                    "unknown function {name} in a test: the document has no func {name}. {ALLOWED}"
-                )),
-            },
-        }
+        let index = super::steps::invocation(name, args.len(), self.function(name), || {
+            self.doc.handlers.iter().any(|h| &*h.name == name)
+        })?;
+        let value = with_inputs(&args.iter().collect::<Vec<_>>(), |a| {
+            self.runtime
+                .evaluate(loom_runtime::model::ExprId(index as u32), a, |values, v| {
+                    Ok(export(values, v))
+                })
+                .map_err(|e| {
+                    format!("{name} could not run in this test: {}", error(self.doc, e))
+                })?
+        })?;
+        self.mocks.take(&mut self.calls)?;
+        Ok(value)
     }
 
     fn resolve(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {

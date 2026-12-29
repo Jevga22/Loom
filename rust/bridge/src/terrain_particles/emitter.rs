@@ -40,13 +40,16 @@ impl LoomEmitterInfo {
     }
 }
 
-pub fn budget(trust: u8) -> usize {
+pub fn trust(trust: u8) -> Trust {
     match trust {
         2 => Trust::App,
         1 => Trust::User,
         _ => Trust::Untrusted,
     }
-    .particles()
+}
+
+pub fn budget(level: u8) -> usize {
+    trust(level).particles()
 }
 
 pub fn open() -> LoomBridgeAnswer {

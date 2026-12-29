@@ -27,11 +27,6 @@ public struct LoomCheckIssue: Equatable {
 
     public var isError: Bool { severity == "error" }
 
-    public var formattedLine: String {
-        let location = line.map { ":\($0)" + (column.map { $0 > 0 ? ":\($0)" : "" } ?? "") } ?? ""
-        return "\(file)\(location) \(message)"
-    }
-
     public var dictionary: [String: Any] {
         var dict: [String: Any] = ["file": file, "severity": severity, "message": message]
         if let line { dict["line"] = line }
@@ -105,21 +100,9 @@ public struct LoomCheckReport {
 
 public enum LoomPortableCheck {
     public static func repositoryScreens(root: URL) -> [String: URL] {
-        var out: [String: URL] = [:]
-        let packages = root.appendingPathComponent("packages")
-        for package in (try? FileManager.default.contentsOfDirectory(at: packages, includingPropertiesForKeys: nil)) ?? [] {
-            let sources = package.appendingPathComponent("Sources")
-            for target in (try? FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)) ?? [] {
-                let dir = target.appendingPathComponent("Loom")
-                for file in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-                    where file.pathExtension == "loom" && !file.lastPathComponent.hasSuffix(".test.loom") && !file.lastPathComponent.hasSuffix(".mock.loom") {
-                    if !FileManager.default.fileExists(atPath: file.deletingPathExtension().appendingPathExtension("loomb").path),
-                       let source = try? String(contentsOf: file, encoding: .utf8), LoomCompiler.isModuleSource(source) { continue }
-                    out[file.deletingPathExtension().lastPathComponent] = file
-                }
-            }
-        }
-        return out
+        guard let data = try? LoomToolRequest.run("screens", ["root": root.path]),
+              let paths = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return paths.mapValues { URL(fileURLWithPath: $0) }
     }
 
     static func followingLink(_ folder: URL) -> URL {
@@ -208,13 +191,13 @@ public enum LoomPortableCheck {
     ) throws -> LoomCheckReport {
         let files = try checkFiles(path, root: root, currentDirectory: currentDirectory)
         let baseRegistry = providedRegistry ?? buildRegistry(profile: profile, libraries: libraries)
-        let strings = providedStrings ?? (root.flatMap { root in
-            profile.tooling.stringsPath.map { loadStrings(root.appendingPathComponent($0)) }
-        } ?? [:])
+        let stringsFile = profile.tooling.stringsPath.flatMap { root?.appendingPathComponent($0) }
         var request = try LoomToolRequest.environment(baseRegistry, prelude: profile.prelude)
         request["paths"] = files.map(\.path)
         request["directory"] = (path.map { files.first == $0 ? $0.deletingLastPathComponent() : $0 } ?? root ?? currentDirectory).path
-        request["strings"] = strings
+        request["strings"] = providedStrings ?? stringsFile.map(loadStrings) ?? [:]
+        request["colors"] = theme.map { Array($0.colors) }
+        request["fonts"] = theme.map { Array($0.fonts) }
         request["trust"] = trust.name
         request["fix"] = fix
         request["dryRun"] = dryRun

@@ -32,6 +32,9 @@ pub(crate) mod clock;
 #[path = "../../tools/src/runner/deliveries.rs"]
 mod deliveries;
 mod scenarios;
+mod live;
+mod mockups;
+mod sheets;
 #[cfg(feature = "language-server")]
 use loom_tools::budget;
 #[cfg(feature = "language-server")]
@@ -42,6 +45,10 @@ use loom_tools::runner::deliveries;
 mod matching;
 #[cfg(feature = "language-server")]
 use loom_tools::find as matching;
+
+#[cfg(all(test, feature = "language-server"))]
+#[path = "../../tools/tests/support/mod.rs"]
+mod support;
 
 fn table(
     request: &loom_compiler::Value,
@@ -97,6 +104,24 @@ mod discovery;
 #[cfg(feature = "language-server")]
 use loom_tools::check::discovery;
 
+#[cfg(not(feature = "language-server"))]
+#[allow(dead_code)]
+#[path = "../../tools/src/files.rs"]
+mod files;
+#[cfg(feature = "language-server")]
+use loom_tools::files;
+
+fn screens(root: &str) -> String {
+    use loom_compiler::{Record, Value, json};
+    let screens = files::screens(std::path::Path::new(root), true);
+    let mut text = String::new();
+    let names = screens.iter().filter(|(_, path)| {
+        path.strip_prefix(root).is_ok_and(|relative| relative.components().count() == 6)
+    }).map(|(id, path)| (id.as_str().into(), Value::string(&path.to_string_lossy())));
+    json::write_value(&Value::Record(Record::from_pairs(names)), &mut text);
+    text
+}
+
 fn paths(files: Vec<std::path::PathBuf>) -> String {
     use loom_compiler::Value;
     let values = files
@@ -108,6 +133,24 @@ fn paths(files: Vec<std::path::PathBuf>) -> String {
     text
 }
 
+pub(crate) fn plan_move(id: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
+    crate::bytes(|| {
+        let (to, name) = str::from_utf8(input).ok()?.split_once('\n')?;
+        let to = to.parse::<i64>().ok()?;
+        crate::with_page_snapshot(id, |snapshot| {
+            let rows = steps::Rows { runtime: snapshot.session, page: snapshot.layout };
+            let [Some(at), None] = snapshot.layout.unique_instance(snapshot.session, name, None).ok()? else {
+                return None;
+            };
+            Some(match rows.plan(at as usize, to) {
+                Ok(Some((owner, from))) => format!("[6,{owner},{from},{to}]").into_bytes(),
+                Ok(None) => b"[]".to_vec(),
+                Err(reason) => reason.into_bytes(),
+            })
+        })?
+    })
+}
+
 pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
     crate::bytes(|| {
         let result = if kind == 1 {
@@ -115,6 +158,8 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
             let request = loom_compiler::json::read(input, 2_000_032, 12, true)?;
             match request.string("operation")? {
                 "profile" => scenarios::profile(&request),
+                "live" => live::call(&request),
+                "mockup" => mockups::call(&request),
                 "step" => fixtures::call(&request),
                 "contracts" => contracts::call(&request),
                 _ => return None,
@@ -128,6 +173,12 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
                         let request = loom_compiler::json::read(input, 2_000_032, 52, true)?;
                         if request.string("operation") == Some("edits") {
                             return Some(edits::call(&request));
+                        }
+                        if request.string("operation") == Some("sheet") {
+                            return Some(sheets::call(&request));
+                        }
+                        if request.string("operation") == Some("screens") {
+                            return Some(Ok(screens(request.string("root")?)));
                         }
                         if request.string("operation") == Some("testFiles") {
                             let path = std::path::Path::new(request.string("path")?);
@@ -166,7 +217,7 @@ pub(crate) fn request(kind: u64, input: &[u8]) -> crate::LoomBridgeAnswer {
 #[cfg(feature = "language-server")]
 mod hosted {
     use loom_compiler::{
-        Prelude, Value, command,
+        Prelude, ThemeVocabulary, Value, command,
         libraries::{Libraries, Library},
     };
     use loom_tools::{
@@ -345,16 +396,24 @@ mod hosted {
                     ("usage", Value::Bool(usage)),
                 ])))
             }
+            "diff" => {
+                let paths = words(request, "paths")?;
+                let [before, after] = paths.as_slice() else { return Err("expected two trees".into()) };
+                let changes = loom_tools::elements::diff_files(
+                    Path::new(before), Path::new(after), field(request, "points")?, field(request, "color")?,
+                )?;
+                let mut text = String::new();
+                loom_compiler::json::write_value(&changes, &mut text);
+                Ok(text)
+            }
             "find" => {
                 let paths = words(request, "sources")?;
-                let (text, _) = loom_tools::find::find(
+                loom_tools::find::hosted(
                     directory()?,
                     field(request, "query")?,
                     &super::table(request)?,
                     &paths.iter().map(String::as_str).collect::<Vec<_>>(),
-                    true,
-                )?;
-                Ok(text)
+                )
             }
             "check" => {
                 let env = environment(request)?;
@@ -364,7 +423,16 @@ mod hosted {
                     .collect::<Vec<_>>();
                 let fix = matches!(request.field("fix"), Value::Bool(true));
                 let dry = matches!(request.field("dryRun"), Value::Bool(true));
-                let report = env.run_files(&paths, directory()?, fix, dry)?;
+                let theme = if request.contains("colors") || request.contains("fonts") {
+                    Some(ThemeVocabulary {
+                        colors: words(request, "colors")?.into_iter().collect(),
+                        fonts: words(request, "fonts")?.into_iter().collect(),
+                    })
+                } else {
+                    None
+                };
+                let report =
+                    env.run_files_with_theme(&paths, directory()?, fix, dry, theme.as_ref())?;
                 Ok(report.host_report(fix, dry))
             }
             "compile" => {
@@ -431,6 +499,59 @@ mod hosted {
                 )))
             }
             _ => Err("unknown tool operation".into()),
+        }
+    }
+
+    #[test]
+    fn check_uses_the_supplied_theme_in_screens_and_imports() {
+        let folder = super::support::Folder::new();
+        let file = folder.join("screen.loom");
+        std::fs::write(
+            &file,
+            "import kit from \"probe:kit\"\nVStack {\nText(\"a\").color(.secondry)\nkit.Badge()\n}",
+        )
+        .unwrap();
+        let badge = r#"export component Badge() { Text("Open").font(.hugeTitle) }"#;
+        let check = |theme: Option<(&str, &str)>| {
+            let mut request = loom_compiler::Record::empty();
+            request.set("operation", Value::string("check"));
+            request.set("directory", Value::string(folder.to_str().unwrap()));
+            request.set(
+                "paths",
+                Value::list(vec![Value::string(file.to_str().unwrap())]),
+            );
+            request.set("modules", object([("probe:kit", Value::string(badge))]));
+            if let Some((color, font)) = theme {
+                request.set("colors", Value::list(vec![Value::string(color)]));
+                request.set("fonts", Value::list(vec![Value::string(font)]));
+            }
+            let request = Value::Record(request);
+            let reply = call(&request, encode(&request).as_bytes()).unwrap();
+            loom_compiler::json::parse(&reply)
+                .unwrap()
+                .field("report")
+                .clone()
+        };
+        assert_eq!(check(None).field("ok"), &Value::Bool(true));
+        assert_eq!(
+            check(Some(("secondry", "hugeTitle"))).field("ok"),
+            &Value::Bool(true)
+        );
+        let report = check(Some(("secondary", "largeTitle")));
+        assert_eq!(report.field("ok"), &Value::Bool(false));
+        let issues = report.field("issues").as_list().unwrap();
+        assert_eq!(issues.len(), 2);
+        for (file, line, column, hint) in [
+            ("screen.loom", 3, 17, ".secondary"),
+            ("probe:kit", 1, 46, ".largeTitle"),
+        ] {
+            assert!(issues.iter().any(|issue| {
+                issue.string("file").unwrap().ends_with(file)
+                    && issue.integer("line") == Some(line)
+                    && issue.integer("column") == Some(column)
+                    && issue.string("severity") == Some("error")
+                    && issue.string("message").unwrap().contains(hint)
+            }));
         }
     }
 }
