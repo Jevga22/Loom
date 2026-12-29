@@ -230,6 +230,11 @@ fn ancestry_within(page: &Snapshot<'_, '_>, at: usize, controls: bool, presented
         }
         found.ancestors.push(i as u32);
         if scale != 1. { *found.media_scale.get_or_insert(1.) *= scale; }
+        if i != at && let Some(pose) = page.display.drawing().and_then(|scene| scene.arriving_pose(parent.identity)) {
+            found.shift[0] += pose.offset[0];
+            found.shift[1] += pose.offset[1];
+            found.opacity *= pose.opacity;
+        }
         let (inside, mut shown) = (found.shift, opacity);
         if let Some(e) = page.layout.element(i) {
             shown = page.layout.moving_opacity(e).unwrap_or(opacity);
@@ -1017,6 +1022,37 @@ fn an_editor_in_a_transitioning_bar_mounts_and_leaves_with_the_bar() {
         }
         assert!(crate::free(id));
     }
+}
+
+#[test]
+fn a_view_comes_in_together_with_its_page_and_the_clip_of_the_page_stays() {
+    use super::{Output, motion_tests::{packet, test_page}, queries, step};
+    let id = test_page(r#"state active = false
+        ZStack(alignment: .topLeading) {
+            if active {
+                ZStack(alignment: .topLeading) { Media("film").frame(width: 100, height: 60).offset(x: 40) }
+                    .frame(width: 400, height: 300).id("new")
+            } else { Rect().frame(width: 400, height: 300).id("old") }
+        }.frame(width: 400, height: 300).clip().contentTransition("pushFromRight")"#);
+    let film = |seconds: f64| {
+        let time = [b"LPI0".as_slice(), &seconds.to_le_bytes()].concat();
+        assert_eq!(step(id, Some(&time), Output::Advance).state, crate::DONE);
+        let slot = queries::query(id, &[Input::Text("mediaSlots")]).unwrap();
+        let [x, opacity, clip] = [25, 57, 79].map(|at| f64::from_le_bytes(slot[at..at + 8].try_into().unwrap()));
+        (x, opacity, clip)
+    };
+    for active in [false, true] {
+        assert_eq!(step(id, Some(&packet(Some(active), None)), Output::Advance).state, crate::DONE);
+    }
+    let still = film(9.).2;
+    for active in [false, true] {
+        assert_eq!(step(id, Some(&packet(Some(active), None)), Output::Advance).state, crate::DONE);
+    }
+    let [first, middle, end] = [0.01, 0.1, 9.].map(film);
+    assert!(first.0 > middle.0 && middle.0 > end.0 && first.0 > end.0 + 300., "{first:?} {middle:?} {end:?}");
+    assert!(first.1 < 1. && end.1 == 1., "{first:?} {middle:?} {end:?}");
+    assert_eq!([first.2, middle.2, end.2], [still; 3]);
+    assert!(crate::free(id));
 }
 
 #[test]

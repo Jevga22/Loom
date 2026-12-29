@@ -253,6 +253,13 @@ pub(crate) struct Swaps {
 }
 
 impl super::Scene {
+    pub fn arriving_pose(&self, container: InstanceId) -> Option<SwapPose> {
+        if self.native_loops { return None; }
+        let swap = self.swaps.table.iter().rev().find(|swap| swap.id == container.0)?;
+        let Motion { movement, progress } = swap.motion?;
+        Some(movement.poses(progress, swap.size)[1])
+    }
+
     pub fn container_transition(&self, id: InstanceId, at: usize) -> Option<(u32, Option<(SwapMove, f64, bool)>)> {
         if !self.native_loops { return None; }
         let track = self.swaps.tracks.get(&id)?;
