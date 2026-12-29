@@ -1,5 +1,6 @@
 use super::{Error, TableRange, desktop_field, resources};
 use loom_render::{runtime::Size, text::TextPress};
+use loom_render::text::line_fit::{self, Cluster as MeasuredCluster, advance, next};
 use resources::{Face, Paragraphs, Row, Span};
 use std::{
     borrow::Cow,
@@ -86,7 +87,9 @@ struct Cluster {
     flags: u8,
 }
 
-impl Cluster {
+impl MeasuredCluster for Cluster {
+    fn width(self) -> f64 { self.advance }
+
     #[inline(always)]
     fn hard(self) -> bool {
         self.flags & HARD != 0
@@ -108,7 +111,7 @@ impl Cluster {
     }
 
     #[inline(always)]
-    fn allowed(&self) -> bool {
+    fn allowed(self) -> bool {
         self.flags & ALLOWED != 0
     }
 }
@@ -297,14 +300,12 @@ fn clusters(cache: &mut Paragraphs, text: &str, spans: &[Span<'_>]) -> Result<Rc
                 let piece = &part[start..offset];
                 let whitespace = piece.chars().all(char::is_whitespace);
                 let mut f = 0u8;
-                if piece.contains([
-                    '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
-                ]) {
+                if piece.chars().any(|ch| line_fit::hard_break(ch.into())) {
                     f |= HARD;
                 }
                 if whitespace {
                     f |= WHITESPACE;
-                    if !piece.contains(['\u{a0}', '\u{2007}', '\u{202f}']) {
+                    if !piece.chars().any(|ch| line_fit::kept_space(ch.into())) {
                         f |= BLANK;
                     }
                 }
@@ -353,15 +354,6 @@ fn clusters(cache: &mut Paragraphs, text: &str, spans: &[Span<'_>]) -> Result<Rc
     Ok(out)
 }
 
-fn advance(x: f64, cluster: &Cluster) -> f64 {
-    let start = if cluster.tab() {
-        x.max(((x / 28.).floor() + 1.).min(12.) * 28.)
-    } else {
-        x
-    };
-    start + cluster.advance
-}
-
 fn resolved(cs: &[Cluster], start: usize) -> Cow<'_, [Cluster]> {
     if !cs[start..].iter().any(|c| c.tab()) {
         return Cow::Borrowed(cs);
@@ -374,35 +366,6 @@ fn resolved(cs: &[Cluster], start: usize) -> Cow<'_, [Cluster]> {
         x = end;
     }
     Cow::Owned(line)
-}
-
-fn next(cs: &[Cluster], start: usize, width: f64) -> usize {
-    let mut x = 0.0_f64;
-    let mut last_break = start;
-    let mut hanging = false;
-    for (i, c) in cs.iter().enumerate().skip(start) {
-        if c.hard() {
-            return i + 1;
-        }
-        x = advance(x, c);
-        if x > width {
-            if hanging && (!c.whitespace() || c.tab()) {
-                return i;
-            }
-            if !hanging && !c.blank() {
-                return if last_break > start {
-                    last_break
-                } else {
-                    i.max(start + 1)
-                };
-            }
-            hanging = true;
-        }
-        if c.allowed() {
-            last_break = i + 1;
-        }
-    }
-    cs.len()
 }
 
 fn fit_joined(
@@ -431,10 +394,7 @@ fn fit_joined(
         if block.measured_line(0, false)?.width <= width || end == start + 1 {
             return Ok(end);
         }
-        end = cs[start..end - 1]
-            .iter()
-            .rposition(Cluster::allowed)
-            .map_or(end - 1, |index| start + index + 1);
+        end = line_fit::retreat(cs, start, end);
     }
     Ok(end)
 }
@@ -558,12 +518,9 @@ pub(super) fn rows(
         let is_cut = rows.len() + 1 == limit && end < cs.len() && cut != Cut::Clip;
         let shows_rest = is_cut && matches!(cut, Cut::Middle | Cut::Start) && held(&resolved(&cs, start)[start..]) < width;
         let shown = if shows_rest { cs.len() } else { end };
-        let mut last = byte(shown);
-        if text.as_bytes().get(last as usize - 1) == Some(&b'\n') {
-            last -= 1;
-        }
+        let last = loom_render::text::line_end(text, byte(start) as usize, byte(shown) as usize);
         let mut row = Row {
-            bytes: range(byte(start), last),
+            bytes: range(byte(start), last as u32),
             cut: None,
         };
         if is_cut && !shows_rest {
@@ -583,47 +540,21 @@ pub(super) fn rows(
             };
             if token <= width || paragraph.is_some() {
                 let cs = resolved(&cs, start);
-                let mut fitted = cs[start].end;
-                let mut x = 0.0;
-                for cluster in &cs[start..] {
-                    if cluster.hard() {
-                        break;
-                    }
-                    x = advance(x, cluster);
-                    if x > width {
-                        break;
-                    }
-                    fitted = cluster.end;
-                }
+                let fitted = cs[line_fit::fitting(&cs, start, width) - 1].end;
                 if let Some(span) = spans.iter().find(|span| {
                     span.bytes.start < fitted && fitted <= span.bytes.start + span.bytes.count
                 }) {
                     token_color = span.face.color;
                 }
                 let stop = paragraph.unwrap_or(cs.len());
-                let room = (width - token) / if cut == Cut::Middle { 2. } else { 1. };
-                let mut head = start;
-                let mut tail = stop;
-                let mut left = room;
-                if cut != Cut::Start {
-                    while head < stop && cs[head].advance <= left {
-                        left -= cs[head].advance;
-                        head += 1;
-                    }
-                    while head > start && cs[head - 1].whitespace() {
-                        head -= 1;
-                    }
-                }
-                if matches!(cut, Cut::Middle | Cut::Start) {
-                    left = room;
-                    while tail > head && cs[tail - 1].advance <= left {
-                        tail -= 1;
-                        left -= cs[tail].advance;
-                    }
-                    while tail < stop && cs[tail].whitespace() {
-                        tail += 1;
-                    }
-                }
+                use loom_render::text::stack;
+                let side = match cut {
+                    Cut::Start => stack::Cut::Start,
+                    Cut::Middle => stack::Cut::Middle,
+                    _ => stack::Cut::End,
+                };
+                let (head, tail) = stack::edges(&cs[start..stop], width - token, side);
+                let (head, tail) = (start + head, start + tail);
                 let shown = cs[tail..stop].iter().rposition(|c| !c.blank()).map_or(tail, |i| tail + i + 1);
                 row = Row {
                     bytes: range(byte(start), byte(stop)),

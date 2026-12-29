@@ -75,7 +75,7 @@ extension Screen {
             wantedFocus = nil
             if let id = wanted.id { findRustField(.string(id), wanted.selectAll ? 1 : 0) } else if !holdsKeyboard, meta("typeFocus")?.asString.map({ findRustField(.string($0), 0) }) != true { findRustField(.string(""), 0) }
         }
-        guard !wantedShakes.isEmpty, let page = hostedPage?.handle else { return }
+        guard !wantedShakes.isEmpty, let page = hostedPage else { return }
         let wanted = wantedShakes
         wantedShakes = []
         wakeHostedPage()
@@ -101,9 +101,8 @@ extension Screen {
         redraw()
     }
 
-    private func shakeInRust(_ id: String, whole: Bool, _ page: UInt64) {
-        let packet = LoomRustPacket(.list([.list([.int(1), .string(id), .bool(whole), .double(clock.now)])])).bytes
-        if loom_page_point_out(page, packet, packet.count).state == LOOM_BRIDGE_DONE { _ = hostedPage?.readMotion() }
+    private func shakeInRust(_ id: String, whole: Bool, _ page: RustHostedPage) {
+        _ = page.pointOut([.list([.int(1), .string(id), .bool(whole)])])
     }
 
     var rustCodeInput: (element: Element, field: RenderedField)? { Self.typesCode ? rustFieldElement.map { ($0, Self.rustField.shown) } : nil }

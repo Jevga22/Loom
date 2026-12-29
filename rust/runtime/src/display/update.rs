@@ -41,6 +41,7 @@ pub(crate) struct Scrolled {
 pub(crate) struct Updates {
     pub now: Option<Update>,
     pub suppress_rows: bool,
+    pub rigid_rows: bool,
     next: Option<Update>,
     pub left: Map<u32, Frame>,
     shifts: Map<u32, Shift>,
@@ -63,6 +64,18 @@ fn sum(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
 
 pub(crate) fn is_near(a: [f64; 2], b: [f64; 2]) -> bool {
     (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01
+}
+
+pub(super) fn is_inside_row(tree: &Tree, e: u32) -> bool {
+    let (mut at, mut is_deeper) = (tree.n(e).parent, false);
+    while at != NIL {
+        if is_deeper && tree.is_lazy(at) {
+            return true;
+        }
+        is_deeper |= !tree.n(at).kind.transparent();
+        at = tree.n(at).parent;
+    }
+    false
 }
 
 impl Updates {
@@ -273,8 +286,12 @@ impl PageLayout {
         self.layout.left_places = follows.then(Vec::new);
     }
 
+    fn moves_itself(&self, e: u32) -> bool {
+        self.effects.get(&e).and_then(|fx| fx.motions.as_ref()).is_some_and(|m| m.duration > 0.)
+    }
+
     fn holds_row_motion(&self, e: u32) -> bool {
-        if self.effects.get(&e).and_then(|fx| fx.motions.as_ref()).is_some_and(|m| m.duration > 0.) {
+        if self.moves_itself(e) {
             return false;
         }
         let tree = &self.layout.tree;
@@ -314,6 +331,7 @@ impl PageLayout {
             if !self.layout.tree.is_live(e) || node.kind.transparent() || !self.was_shown(e)
                 || !faded.is_empty() && self.is_part_of(e, &faded)
                 || self.movers.updates.suppress_rows && asked.is_none() && self.holds_row_motion(e)
+                || self.movers.updates.rigid_rows && !self.moves_itself(e) && is_inside_row(&self.layout.tree, e)
             {
                 continue;
             }

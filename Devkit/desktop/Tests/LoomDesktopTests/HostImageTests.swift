@@ -995,8 +995,8 @@ final class HostImageTests: LayerWindowTestCase {
             }
             return true
         }
-        let picture = try capture(), painter = (view.surface as? Screen)?.painter
-        return (seen(picture, 0)[0], peers.asked, painter?.replayed ?? 0, picture.rgb(28, 48), loom_host_page_pace().isFinite ? loom_host_page_pace() : nil)
+        let picture = try capture(), screen = try XCTUnwrap(view.surface as? Screen)
+        return (seen(picture, 0)[0], peers.asked, screen.replayedRows, picture.rgb(28, 48), loom_host_page_pace().isFinite ? loom_host_page_pace() : nil)
     }
 
     func testANewVersionIsAskedForAndReplacesTheOldOneWithoutAFadeWhenItArrives() throws {

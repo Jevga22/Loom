@@ -595,6 +595,8 @@ pub struct Controls {
     pub(super) links: LinkPress,
     hover: Option<u32>,
     pub(crate) keeps_hovered: bool,
+    pub(crate) looks_again: bool,
+    rests_at: Option<Point>,
     hover_is_removed: bool,
     hover_point: Point,
     hover_color: Option<u32>,
@@ -683,6 +685,12 @@ pub(super) fn pressed(walk: &mut HitWalk, scene: &Scene<'_>, p: Point) -> Option
 }
 
 impl Scene<'_> {
+    fn slider_hit(&self, hit: Hit) -> Option<(usize, Point)> {
+        let index = self.sliders.binary_search_by_key(&hit.instance, |s| s.instance).ok()?;
+        let control = self.targets[hit.instance as usize].control;
+        Some((index, mirrored(self, hit.instance, control, hit.point)))
+    }
+
     pub(crate) fn slide(&mut self, by: Option<(u32, f64)>) -> Option<(u32, Point)> {
         let (scroll, distance) = by?;
         let offset = self.tree.nodes.get_mut(scroll as usize)?.scroll_offset.as_mut()?;
@@ -1018,15 +1026,13 @@ impl Controls {
                                 Tracking::Switch(drag, toggle)
                             }
                             Kind::Slider => {
-                                let Some(slider) = SliderInput::find(scene.sliders, hit.instance)
-                                else {
+                                let Some((index, p)) = scene.slider_hit(hit) else {
                                     continue;
                                 };
-                                let mut p = hit.point;
-                                if t.control.mirrored {
-                                    p.x = scene.tree.nodes[hit.instance as usize].frame.width - p.x;
+                                if matches!(input.event, Input::ClickPress { clicks: 1, .. }) {
+                                    self.move_scrub_hover(scene, t.scrub_hover.then_some((index, p)));
                                 }
-                                let Some(slide) = slider.press(
+                                let Some(slide) = scene.sliders[index].press(
                                     p,
                                     clicks,
                                     scene.scale,
@@ -2219,6 +2225,13 @@ impl Controls {
         let is_key = matches!(event, Input::Key(_));
         self.holds_shift &= is_key || matches!(event, Input::Press { .. } | Input::ClickPress { .. } | Input::RepeatsKey);
         self.repeats_key &= is_key || matches!(event, Input::HoldShift);
+        self.rests_at = match event {
+            Input::Hover { point, content_changed, .. } if !is_held => Some(point).filter(|_| !content_changed || self.rests_at.is_some()),
+            Input::Release { point, .. } => self.pointer.map(|_| point),
+            Input::Press { .. } | Input::ClickPress { .. } | Input::MovePress { .. } | Input::DragMove { .. } => None,
+            Input::Leave | Input::LeaveLook => None,
+            _ => self.rests_at,
+        };
         match event {
             Input::MovePress { .. } | Input::DragMove { .. } => self.bars_are_frozen = !self.holds_bar(),
             Input::Release { .. } | Input::CancelPress => self.bars_are_frozen = false,
@@ -2913,17 +2926,13 @@ impl Controls {
         {
             return;
         }
-        let next = hit.and_then(|h| {
-            let index = scene
-                .sliders
-                .binary_search_by_key(&h.instance, |s| s.instance)
-                .ok()?;
+        self.move_scrub_hover(scene, hit.and_then(|h| scene.slider_hit(h)));
+    }
+
+    fn move_scrub_hover(&mut self, scene: &Scene<'_>, hit: Option<(usize, Point)>) {
+        let next = hit.map(|(index, local)| {
             let slider = scene.sliders[index];
-            let mut local = h.point;
-            if scene.targets[h.instance as usize].control.mirrored {
-                local.x = scene.tree.nodes[h.instance as usize].frame.width - local.x;
-            }
-            Some((slider.scrubber, slider.hover_value(local)))
+            (slider.scrubber, slider.hover_value(local))
         });
         let find = |id| scene.sliders.iter().find(|s| s.scrubber.id == id);
         self.scrub.move_hover(
@@ -2951,7 +2960,11 @@ impl Controls {
     }
 
     pub(crate) fn resting_pointer(&self) -> Option<Point> {
-        self.tips.as_ref().filter(|_| self.is_free())?.pointer()
+        match &self.tips {
+            _ if !self.is_free() => None,
+            Some(tips) => tips.pointer(),
+            None => self.rests_at.filter(|_| self.looks_again),
+        }
     }
 
     fn is_free(&self) -> bool {

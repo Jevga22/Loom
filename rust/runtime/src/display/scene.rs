@@ -301,6 +301,7 @@ pub struct Scene {
     pub guarded: bool,
     guarded_before: bool,
     pub(crate) focused_field_seen: bool,
+    pub(crate) field_wake: Option<f64>,
     reduced_transparency: bool,
     glass_tints: super::GlassTints,
     pub wake: Option<f64>,
@@ -332,6 +333,8 @@ pub struct Scene {
     changing_width: bool,
     pub resting_rows: usize,
     pub replayed_rows: usize,
+    retained_rows: usize,
+    last_spinner: usize,
     pictures: usize,
     theme_gen: u64,
     turn: u64,
@@ -413,6 +416,10 @@ impl Scene {
     }
 
     pub fn next_wake(&self) -> Option<f64> {
+        self.frame_wake().into_iter().chain(self.field_wake).reduce(f64::min)
+    }
+
+    pub fn frame_wake(&self) -> Option<f64> {
         self.wake.into_iter().chain(self.turns_at).reduce(f64::min)
     }
 
@@ -823,7 +830,7 @@ impl Scene {
         #[cfg(test)]
         self.visited.clear();
         self.kept_ranges.clear();
-        (self.wake, self.turns_at, self.due) = (None, None, f64::INFINITY);
+        (self.wake, self.turns_at, self.field_wake, self.due) = (None, None, None, f64::INFINITY);
     }
 }
 
@@ -1426,6 +1433,7 @@ impl PageLayout {
             let passed = into.drawn - now;
             into.wake = into.wake.map(|wake| wake + passed);
             into.turns_at = into.turns_at.map(|at| at + passed);
+            into.field_wake = into.field_wake.map(|at| at + passed);
             into.drawn = now;
             return false;
         }
@@ -1473,7 +1481,10 @@ impl PageLayout {
         }
         into.changing_width = into.shown.is_some_and(|(_, previous, ..)| previous.width != viewport.width);
         into.resting_rows = 0;
+        into.retained_rows = 0;
+        into.last_spinner = 0;
         let quiet = allow_keep && self.reuses_rows
+            && !self.signs.shows()
             && !self.matching.watches()
             && self.row_flights.is_empty()
             && self.row_drag.is_none()
@@ -1944,6 +1955,15 @@ impl PageLayout {
         let fill = glass.tint.filter(|c| glass.force_blur && glass.custom_tint && c[3] >= 1.).unwrap_or_else(||
             super::glass_fill(&self.theme, glass.dark, scene.glass_tint(glass), glass.strength, scene.reduced_transparency));
         (shadow, fill)
+    }
+
+    pub fn plays_keyframes(&self, element: u32, time: f64) -> bool {
+        if self.pauses_loops(element) { return false; }
+        if let Some(track) = self.movers.motions.get(&element).and_then(|motion| motion.playing()) {
+            return !track.is_still() && !track.is_paused() && !track.is_past(time);
+        }
+        self.effects.get(&element).and_then(|fx| fx.motions.as_ref()?.keyframes.as_ref())
+            .is_some_and(|track| track.loops_forever() && !track.is_constant())
     }
 
     pub fn ring_fraction(&self, scene: &Scene, element: u32) -> Option<f64> {
@@ -2454,6 +2474,10 @@ impl Traversal<'_> {
         }
         let node = self.layout.tree.n(e);
         let (kind, own, leaf, name, bits) = (node.kind, node.frame, node.kids.count == 0, node.name, node.bits);
+        if kind == Kind::Spinner {
+            into.breaks += 1;
+            into.last_spinner = into.breaks;
+        }
         if self.layout.tree.style(e).has(flag::HIDDEN) {
             return;
         }
@@ -2494,6 +2518,7 @@ impl Traversal<'_> {
         let is_settled = !roams || self.movers.may_rest();
         into.breaks += usize::from(!is_settled);
         let mut tracked = None;
+        let outer = (into.records, into.keeps);
         if !leaf
             && let Self::Layout(page) = self
             && (into.records || into.keeps)
@@ -2519,21 +2544,22 @@ impl Traversal<'_> {
                 parent = tree.n(parent).parent;
             }
             let row = parent != NIL && tree.n(parent).kind == Kind::ForEach;
-            if row && into.changing_width {
+            if row && page.effects.get(&e).is_some_and(|fx| fx.matrix().is_some()) {
+                into.breaks += 1;
+                (into.records, into.keeps) = (false, false);
+            } else if row && into.changing_width {
                 into.resting_rows += 1;
             } else if into.keeps && let Some(index) = keep::keep_scene_subtree(page, e, scope, scope.grid().density(), content, view, place, into) {
                 page.reaches[e as usize].scene_seen = index;
-                if row {
-                    into.replayed_rows = into.replayed_rows.saturating_add(1);
-                }
                 return;
             } else if into.records {
-                tracked = Some((into.snapshot_mark(&page.movers), content, view, place));
+                tracked = Some((into.snapshot_mark(&page.movers), content, view, place, row));
             }
         }
         self.compose_body(e, kind, own, leaf, name, scope, into);
-        if let Some((mark, content, view, place)) = tracked
-            && let Some(index) = into.finish_mark(&self.movers, e, mark, scope.ink, content, view, place)
+        (into.records, into.keeps) = outer;
+        if let Some((mark, content, view, place, row)) = tracked
+            && let Some(index) = into.finish_mark(&self.movers, e, mark, scope.ink, content, view, place, row)
             && let Self::Layout(page) = self
         {
             page.reaches[e as usize].scene_seen = index;

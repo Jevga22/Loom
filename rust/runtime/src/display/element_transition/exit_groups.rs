@@ -62,11 +62,14 @@ pub struct Source {
     pub id: u64,
     pub start: usize,
     pub end: usize,
-    element: u32,
+    pub element: u32,
+    pub lifts: bool,
+    pub lifted: Vec<usize>,
     frame: Frame,
     anchor: [f64; 2],
     departure: Arc<Departure>,
     row: Option<Row>,
+    depth: f64,
 }
 
 enum ExitMotion {
@@ -935,14 +938,7 @@ impl ExitGroups {
             });
         }
         let known = self.active.len();
-        let lifted: Vec<_> = self.memory.former.iter().filter(|source| changed && source.departure.lifts_out && source.departure.lifts
-            && !page.present(source.element, source.id)
-            && source.parent.is_some_and(|(parent, id)| !page.present(parent, id))
-            && self.memory.former.iter().any(|block| !page.present(block.element, block.id)
-                && block.matched.iter().any(|&(_, element)| element == source.element))
-            && !self.memory.former.iter().any(|block| block.matched.iter().any(|&(_, element)| element == source.element)
-                && page.concealed.sources.iter().any(|id| id.0 == block.id))
-        ).map(|source| source.element).collect();
+        let lifted = if changed { self.lift(page) } else { Vec::new() };
         for source in self.memory.former.iter_mut().filter(|_| changed) {
             let moved = page.row_moves.leaving(source.id);
             if self.active.len() >= LIMIT
@@ -981,27 +977,29 @@ impl ExitGroups {
                 Some(moved) => departure.fading(moved.curve),
                 None => departure.during(page),
             };
-            let lifts = departure.lifts;
-            let detached = lifted.contains(&source.element);
+            let (lifts, is_lifted) = (departure.lifts, lifted.contains(&source.id));
             let data = Active {
                 concealed: page.concealed.sources.iter().any(|id| id.0 == source.id),
                 element: source.element,
                 frame: source.frame,
                 anchor: source.anchor,
-                host: source.host.filter(|_| !detached),
+                host: source.host,
                 scale: source.scale.take(),
                 motion: source.motion.take(),
-                parent: source.parent.filter(|_| !detached),
-                carrier: source.carrier.filter(|_| !detached),
+                parent: source.parent,
+                carrier: source.carrier,
                 origin,
                 waves: std::mem::take(&mut source.waves),
                 is_moved: moved.is_some(),
                 front,
             };
             if let Some(exit) = HostedExit::start(departure, data, now) {
-                let parent = source.parent.filter(|_| !lifts);
+                let parent = source.parent.filter(|_| !lifts || is_lifted);
                 let sunk = self.sunk.iter().find(|sunk| sunk.0 == source.id).map(|(_, views, depth)| (views.clone(), (*depth, 0)));
-                let former = parent.and_then(|host| orders.after(page, source.id, host));
+                let former = parent.and_then(|host| match is_lifted {
+                    true => Some((partings::above(page, host.0, source.depth), (source.depth, usize::MAX))),
+                    false => orders.after(page, source.id, host),
+                });
                 let is_sunk = sunk.is_some();
                 let rank = sunk.as_ref().map(|(_, rank)| *rank).or_else(|| former.as_ref().map(|(_, rank)| *rank));
                 let trail = match (sunk, former) {
@@ -1027,11 +1025,10 @@ impl ExitGroups {
                 self.active.push(OrderedExit { exit, carried: [0.; 2], since: now, is_front: front.is_some(), under, trail, place: (start, true), order });
                 self.taken.extend(page.matching.taker(source.element).map(|new| (source.id, new)));
                 for &(_, matched) in &source.matched {
-                    let taken = page.matching.taker(matched);
-                    if (lifted.contains(&matched) || taken.is_some())
+                    if let Some(new) = page.matching.taker(matched)
                         && !self.taken_parts.iter().any(|&(id, m, _)| id == source.id && m == matched)
                     {
-                        self.taken_parts.push((source.id, matched, taken));
+                        self.taken_parts.push((source.id, matched, Some(new)));
                     }
                 }
             }
@@ -1268,18 +1265,7 @@ impl ExitGroups {
         self.pending = pending;
         self.chain = chain;
         self.open = open;
-        for index in 0..self.sources.len() {
-            let part = &self.sources[index];
-            if !part.departure.lifts_out || !part.departure.lifts { continue; }
-            let (element, start, end) = (part.element, part.start, part.end);
-            for block in &mut self.sources {
-                if block.element != element && block.start <= start && end <= block.end
-                    && matches!(block.departure.style, ExitStyle::Side(..)) && page.is_inside(element, block.element)
-                {
-                    record_matched(&mut block.matched, start..end, element);
-                }
-            }
-        }
+        self.note_lifted(page);
         for &(at, id) in waves {
             let at = at as usize;
             for source in self.sources.iter_mut().filter(|source| (source.start..source.end).contains(&at)) {
@@ -1340,6 +1326,64 @@ impl ExitGroups {
             }
         }
         self.rebuild_leaving_hosts();
+    }
+
+    fn note_lifted(&mut self, page: &PageLayout) {
+        let tree = &page.layout.tree;
+        for index in 0..self.sources.len() {
+            let view = &self.sources[index];
+            if view.is_unseen || !view.departure.lifts_out() {
+                continue;
+            }
+            let (start, end) = (view.start, view.end);
+            let mut at = tree.n(view.element).parent;
+            while at != NIL {
+                if let Some(block) = self.sources.get_mut(self.memory.source(at)).filter(|block| block.element == at) {
+                    let is_outer = block.departure.lifts_out();
+                    if !block.is_unseen && block.start <= start && end <= block.end {
+                        block.lifted.push(index);
+                        self.sources[index].lifts = true;
+                    }
+                    if is_outer {
+                        break;
+                    }
+                }
+                at = tree.n(at).parent;
+            }
+        }
+    }
+
+    fn lift(&mut self, page: &PageLayout) -> Vec<u64> {
+        let (former, mut lifted) = (&mut self.memory.former, Vec::new());
+        let concealed: Vec<_> = former.iter().filter(|outer| !outer.lifted.is_empty() && page.concealed.sources.iter().any(|key| key.0 == outer.id))
+            .flat_map(|outer| outer.lifted.iter().copied()).collect();
+        for index in 0..former.len() {
+            let block = &former[index];
+            let is_drawn = |parent: Host| parent.is_none_or(|(parent, id)| page.present(parent, id));
+            if block.lifted.is_empty()
+                || lifted.contains(&block.id)
+                || !block.departure.has_side()
+                || page.present(block.element, block.id)
+                || page.row_moves.leaving(block.id).is_some()
+                || !is_drawn(block.parent)
+            {
+                continue;
+            }
+            let (id, host, parent, carrier, origin) = (block.id, block.host, block.parent, block.carrier, block.carrier_origin);
+            for view in std::mem::take(&mut former[index].lifted) {
+                if concealed.contains(&view) {
+                    continue;
+                }
+                let view = &mut former[view];
+                if page.present(view.element, view.id) {
+                    continue;
+                }
+                (view.host, view.parent, view.carrier, view.carrier_origin) = (host, parent, carrier, origin);
+                lifted.push(view.id);
+                self.taken_parts.push((id, view.element, None));
+            }
+        }
+        lifted
     }
 
     fn follow(&mut self, page: &PageLayout, commands: &[Command], origins: &[(usize, [f64; 2])], changed: bool) {
@@ -1666,6 +1710,9 @@ impl ExitGroups {
             anchor: page.pivot(element, Frame { x: 0., y: 0., width: 1., height: 1. }),
             row,
             departure,
+            depth: page.paints[element as usize].depth,
+            lifts: false,
+            lifted: Vec::new(),
         });
         Some(index)
     }
@@ -1791,6 +1838,9 @@ fn arrange(samples: &mut [Sample], orders: &[Order]) {
         if siblings.iter().any(|&at| orders[at].is_sunk && orders[at].under.is_none()) {
             let rank = |at: usize| (orders[at].is_sunk, orders[at].rank, at);
             siblings.sort_by(|&a, &b| orders[a].depth.total_cmp(&orders[b].depth).then_with(|| rank(a).cmp(&rank(b))));
+        } else if siblings.iter().any(|&at| orders[at].rank == usize::MAX && orders[at].depth.is_finite()) {
+            let depth = |at: usize| Some(orders[at].depth).filter(|depth| depth.is_finite()).unwrap_or(0.);
+            siblings.sort_by(|&a, &b| depth(a).total_cmp(&depth(b)).then_with(|| (orders[a].rank, a).cmp(&(orders[b].rank, b))));
         } else {
             siblings.sort_by_key(|&at| (orders[at].rank, at));
         }

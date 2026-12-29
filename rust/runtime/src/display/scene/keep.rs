@@ -30,6 +30,7 @@ impl Place {
 
 #[derive(Clone, Copy)]
 pub(super) struct SceneSeen {
+    rows: usize,
     pub element: u32,
     pub cmd_first: u32,
     pub cmd_end: u32,
@@ -78,6 +79,7 @@ pub(super) struct WrittenScene {
 
 #[derive(Clone, Copy)]
 pub(super) struct Mark {
+    rows: usize,
     pub breaks: usize,
     pub wake: Option<f64>,
     pub cmd_first: u32,
@@ -171,6 +173,7 @@ impl Scene {
     pub(super) fn snapshot_mark(&self, movers: &Movers) -> Mark {
         let (verb_first, point_first) = self.traces.lens();
         Mark {
+            rows: self.retained_rows,
             breaks: self.breaks,
             wake: self.wake,
             cmd_first: self.commands.len() as u32,
@@ -237,7 +240,11 @@ impl Scene {
         content: [f64; 2],
         view: [f64; 4],
         place: [Place; 2],
+        row: bool,
     ) -> Option<u32> {
+        if row {
+            self.retained_rows = mark.rows + usize::from(self.last_spinner <= mark.breaks && self.commands.len() > mark.cmd_first as usize);
+        }
         if self.overflow || self.breaks != mark.breaks || movers.restless != mark.restless {
             return None;
         }
@@ -277,6 +284,7 @@ impl Scene {
         let (verb_end, point_end) = self.traces.lens();
         let index = self.seen.len() as u32;
         self.seen.push(SceneSeen {
+            rows: self.retained_rows - mark.rows,
             element,
             cmd_first: mark.cmd_first,
             cmd_end: self.commands.len() as u32,
@@ -341,6 +349,10 @@ impl Scene {
             self.last.seen.clear();
         }
         self.clear();
+    }
+
+    pub(crate) fn repeat_rows(&mut self) {
+        self.replayed_rows = self.replayed_rows.saturating_add(self.retained_rows);
     }
 
     pub fn kept_commands(&self) -> usize {
@@ -560,7 +572,10 @@ pub(super) fn keep_scene_subtree(
     into.kept += cmd_count;
     into.kept_ranges.push(KeptRange { first: cmd_base, before: seen.cmd_first, count: cmd_count as u32 });
     let index = into.seen.len() as u32;
+    into.retained_rows += seen.rows;
+    into.replayed_rows = into.replayed_rows.saturating_add(seen.rows);
     into.seen.push(SceneSeen {
+        rows: seen.rows,
         element: e,
         cmd_first: cmd_base,
         cmd_end: into.commands.len() as u32,

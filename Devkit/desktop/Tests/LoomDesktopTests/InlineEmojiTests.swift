@@ -252,7 +252,7 @@ final class InlineEmojiTests: OpenStageTestCase {
         view.runtime.root.forEachDescendant { if $0.kind == .text { texts.append($0) } }
         let row = view.rect(of: try XCTUnwrap(texts.first))
         let change = {
-            XCTAssertGreaterThan(screen.painter.replayed, 0)
+            XCTAssertGreaterThan(screen.replayedRows, 0)
             media.layer.contents = Self.solid([0, 255, 0, 255])
         }
         let picture = try screenshot(after: [() -> Void](repeating: {}, count: 6) + [change])

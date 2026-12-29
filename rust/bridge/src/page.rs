@@ -130,7 +130,10 @@ impl LivePage {
 
     fn present(&mut self, revision: u64, success: bool) -> Option<()> {
         if self.page.snapshot().ok()?.revision != revision { return None }
-        if success { self.presented = Some(revision); }
+        if success {
+            if self.presented == Some(revision) { self.page.repeat_rows(); }
+            self.presented = Some(revision);
+        }
         Some(())
     }
 }

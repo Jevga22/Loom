@@ -21,6 +21,7 @@ use crate::{
 pub use command::survey::command as survey;
 pub use inspector::command as inspect;
 pub use command::{Request, command, run};
+pub(crate) use command::{command_with_fonts, is_survey};
 use loom_compiler::{Compiled, NodeKind, PropKey, libraries::Libraries};
 use loom_runtime::model::Frame;
 use loom_runtime::number::parse_double;

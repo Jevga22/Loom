@@ -579,8 +579,9 @@ fn clipped(
     let arrivals = batch.arrivals.len();
     let result = body(batch);
     super::exit_groups::preserve(&mut batch.sources[before..]);
+    let open = (batch.marks.depth > 0).then(|| super::exit_groups::Closing::open(layer.1));
     let uncut = Marks::close_layer(batch, layer, |_| layer::finish_round(host::rect(x, y, w, h), host::corners(a, b, c, d), shape.smooth));
-    batch.marks.round = Some((points, uncut.is_some()));
+    batch.marks.round = open.map(|open| (points, open(uncut.is_some())));
     if let Some(round) = uncut {
         for (_, _, child) in &mut batch.arrivals[arrivals..] {
             std::rc::Rc::make_mut(child).rounds.push(round);
@@ -850,7 +851,7 @@ impl Painter<'_> {
         let end = range.end;
         let result = self.walk_steps(batch, range, canvas);
         batch.marks.follows_layers = follows_layers;
-        batch.marks.note(end);
+        batch.marks.note_end(end);
         batch.marks.depth -= 1;
         result
     }

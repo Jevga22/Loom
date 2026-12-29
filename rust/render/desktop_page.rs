@@ -825,8 +825,9 @@ impl Presentation {
 
 #[derive(Default)]
 pub(crate) struct DesktopPage {
+    blinks: std::collections::HashMap<String, loom_render::runtime::HostedBlink>,
     dust: std::collections::HashMap<String, loom_render::word_dust::HostedDust>,
-    dust_changes: u64,
+    slot_changes: u64,
     dust_count: usize,
     root: NativePage,
     protected_history: bool,
@@ -910,9 +911,14 @@ impl DesktopPages {
             child.presentation = None;
         }
         self.asked.begin();
+        self.asked.blinks.clear();
         self.asked.dust.clear();
         self.words = 0;
         self.attached.clear();
+    }
+
+    pub(crate) fn can_play_image(&self, id: u32) -> bool {
+        self.last().is_some_and(|page| !page.is_guarded() && page.root.public.is_none() && !page.presenter.grouped_images.contains(&id))
     }
 
     pub(crate) fn frame(&mut self) {
@@ -958,6 +964,15 @@ impl DesktopPages {
             let protection = protection::inspect(&snapshot, true).ok()?;
             (!protection.guarded && protection.public.is_none() && page.root.resources.text.revision()? == (&snapshot).into()).then_some(page.dust_count)
         })?
+    }
+
+    pub(crate) fn blink(&mut self, name: &str, color: u32, first: f64, interval: f64) {
+        let elapsed = self.time - first;
+        if !name.is_empty() && name.len() <= 256 && self.asked.blinks.len() < 1024
+            && interval > 0. && interval.is_finite() && (elapsed / interval).is_finite()
+        {
+            self.asked.blinks.insert(name.to_owned(), loom_render::runtime::HostedBlink { color, elapsed, interval });
+        }
     }
 
     pub(crate) fn dust(&mut self, name: &str, size: [f64; 2], color: u32, time: f64, word: loom_render::word_dust::HostedWord) -> bool {
@@ -1031,11 +1046,10 @@ impl DesktopPages {
             return Ok(page);
         }
         page.begin();
-        if page.dust != self.asked.dust {
+        if page.dust != self.asked.dust || page.blinks != self.asked.blinks {
+            std::mem::swap(&mut page.blinks, &mut self.asked.blinks);
             std::mem::swap(&mut page.dust, &mut self.asked.dust);
-            page.dust_changes = page.dust_changes.wrapping_add(1);
-            page.ready = None;
-            page.last = None;
+            page.invalidate_slots();
         }
         let asked = &self.asked;
         let mut changed = page.root.set_attached(&self.attached);
@@ -1057,10 +1071,7 @@ impl DesktopPages {
         for name in &asked.empty[..asked.empty_used] {
             if !page.child(name, 0, 0, false) { return Err(Error::Resource); }
         }
-        if changed {
-            page.last = None;
-            page.ready = None;
-        }
+        if changed { page.invalidate_slots(); }
         page.root.tokens.time = self.time;
         page.root.pictures.time = self.time;
         for (_, _, child) in &mut page.children {
@@ -1297,6 +1308,12 @@ impl DesktopPages {
 }
 
 impl DesktopPage {
+    fn invalidate_slots(&mut self) {
+        self.slot_changes = self.slot_changes.wrapping_add(1);
+        self.ready = None;
+        self.last = None;
+    }
+
     fn presented(&self, handle: u64) {
         let mark = |page: &NativePage, id| {
             if let Some(rev) = page.resources.text.revision() {
@@ -1343,7 +1360,7 @@ impl DesktopPage {
             self.children
                 .push((name.to_owned(), handle, NativePage::default()));
         } else if self.children[self.used].0 != name || self.children[self.used].1 != handle {
-            self.last = None;
+            self.invalidate_slots();
             self.children[self.used] = (name.to_owned(), handle, NativePage::default());
         }
         let child = &mut self.children[self.used].2;
@@ -1395,11 +1412,13 @@ impl DesktopPage {
                 && self.root.tooltip.is_current(&snapshot)
                 && self.root.edit_menus.is_current(&snapshot)
                 && !self.root.scenes.refining()
+                && !self.root.scenes.assets_changed()
                 && !self.root.tokens.moving
                 && self.root.players.waits(active)
                 && self.children.iter().enumerate().all(|(i, (_, id, page))| {
                     self.active_children & (1 << i) == 0
                         || (!page.scenes.refining()
+                            && !page.scenes.assets_changed()
                             && !page.tokens.moving
                             && !page.scenes.awaits()
                             && loom_bridge::with_page_snapshot(*id, |s| {
@@ -1436,7 +1455,7 @@ impl DesktopPage {
             if hides >> planes::BELOW & 1 == 0 || self.ready != Some(stamp.1) {
                 self.root.prepare(&snapshot, |name| {
                     self.empty.iter().any(|s| s == name)
-                        || self.dust.contains_key(name) || keys.contains(&(handle, name))
+                        || self.dust.contains_key(name) || self.blinks.contains_key(name) || keys.contains(&(handle, name))
                         || raised.iter().any(|slot| slot.0 == name)
                 })?;
                 self.protected_history |= self.root.unprotected.is_none() || self.used != 0;
@@ -1451,6 +1470,7 @@ impl DesktopPage {
             }
             let paint = PagePaint::new(snapshot.session);
             let mut slots = Vec::new();
+            let mut blinks = Vec::new();
             let mut dust = Vec::new();
             let mut active = 0_u64;
             for entry in paint.presented_media(snapshot.layout, snapshot.display) {
@@ -1462,6 +1482,8 @@ impl DesktopPage {
                 } else if let Some(&(_, index, part)) = raised.iter().find(|s| s.0 == slot.source.as_ref()) {
                     slots.push((layer.instance, index, part));
                     active |= 1 << index;
+                } else if let Some(&blink) = self.blinks.get(slot.source.as_ref()) {
+                    blinks.push((layer.instance, blink));
                 } else if let Some(layer_dust) = self.dust.get(slot.source.as_ref()) {
                     dust.push((layer.instance, layer_dust));
                 } else if layer.opacity > 0.
@@ -1477,8 +1499,9 @@ impl DesktopPage {
                 }
             }
             slots.sort_unstable();
+            blinks.sort_unstable_by_key(|p| p.0);
             dust.sort_unstable_by_key(|p| p.0);
-            let generation = self.root.generation().wrapping_add(self.dust_changes);
+            let generation = self.root.generation().wrapping_add(self.slot_changes);
             let mut needed = active;
             for (index, &(parent, _)) in keys.iter().enumerate().rev() {
                 if parent != handle && self.children.iter().enumerate().skip(index + 1)
@@ -1519,6 +1542,7 @@ impl DesktopPage {
                         &snapshot,
                         Prepared {
                             hosted: &hosts,
+                            blinks: &blinks,
                             dust: &dust,
                             hosted_parts: &parts,
                             grouped_media: self.root.exits.grouped(),
@@ -1705,6 +1729,7 @@ impl DesktopPage {
             stage.frame.specks += specks;
             stage.frame.page_text.push(self.presenter.blocks.clone());
             stage.put_arcs(scene, by);
+            stage.put_blinks(scene, by, outer, opacity);
             Ok((zooms, !shown.is_empty(), stage.put_cycles(scene)))
         })?;
         if let Some(wait) = wait {

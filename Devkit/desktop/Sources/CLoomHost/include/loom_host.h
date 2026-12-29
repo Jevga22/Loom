@@ -54,6 +54,27 @@ LoomTextInk loom_text_ink(uint32_t id, uint32_t line);
 typedef struct {
     float left, right, gap;
 } LoomTextExtent;
+typedef struct LoomParagraphs LoomParagraphs;
+typedef struct { LoomTextCluster *_Nonnull data; size_t length; } LoomClusterBuffer;
+LoomParagraphs *_Nonnull loom_paragraphs_open(void);
+void loom_paragraphs_close(LoomParagraphs *_Nonnull cache);
+typedef struct { size_t count; bool reused, retained; } LoomParagraphResult;
+LoomParagraphResult loom_paragraphs_shape(LoomParagraphs *_Nonnull cache, const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, float kern, const char *_Nonnull tags, bool remember);
+bool loom_paragraphs_read(LoomParagraphs *_Nonnull cache, LoomClusterBuffer output);
+static inline bool loom_paragraphs_copy(LoomParagraphs *_Nonnull cache, LoomTextCluster *_Nonnull data, size_t length) {
+    return loom_paragraphs_read(cache, (LoomClusterBuffer){data, length});
+}
+typedef struct { size_t start, end, cut_start, cut_end; bool has_cut; } LoomParagraphLine;
+typedef struct { LoomParagraphLine *_Nonnull data; size_t length; } LoomParagraphLines;
+void loom_paragraphs_project(const char *_Nonnull source, LoomParagraphLines lines);
+static inline void loom_paragraphs_project_lines(const char *_Nonnull source, LoomParagraphLine *_Nonnull data, size_t length) {
+    loom_paragraphs_project(source, (LoomParagraphLines){data, length});
+}
+#ifndef __ANDROID__
+bool loom_paragraphs_contains(const LoomParagraphs *_Nonnull cache, const char *_Nonnull text, bool previous);
+size_t loom_paragraphs_capacity(void);
+size_t loom_paragraphs_count(const LoomParagraphs *_Nonnull cache);
+#endif
 uint32_t loom_text_shape(const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, float kern);
 uint32_t loom_text_private_shape(const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, float kern);
 LoomTextCluster loom_text_cluster(uint32_t index);
@@ -179,6 +200,7 @@ static inline bool loom_path_cycle_part(const uint32_t *_Nonnull colors, size_t 
 }
 void loom_path_name(uint64_t name);
 void loom_part_begin(void);
+uint32_t loom_part_image(uint32_t texture, double wait, double (*_Nonnull update)(uint32_t part, double elapsed));
 uint32_t loom_part_end(double wait, double (*_Nonnull draw)(uint32_t part, double elapsed));
 uint64_t loom_path_kept(void);
 bool loom_path_again(uint64_t kept, uint32_t color);
@@ -593,6 +615,7 @@ void loom_host_page_media_source(LoomPageImageSource _Nullable source);
 LoomPageImage loom_host_fixture_animation(const char *_Nonnull name, double edge, double seconds);
 void loom_host_stage_frame(float width, float height, float scale, double time, void (*_Nonnull frame)(float width, float height, float scale, double time));
 void loom_host_page_begin(void);
+bool loom_host_page_guarded(void);
 void loom_host_page_begin_at(double time);
 void loom_host_page_part(uint32_t part, uint32_t holds);
 bool loom_host_page_public_picture(uint64_t handle, float width, float height, float scale, float x, float y);
@@ -604,6 +627,7 @@ static inline size_t loom_word_specks(double time, double x, double y, double w,
     return loom_host_word_specks(time, x, y, w, h, births, stream, from, until, (LoomSeconds){output, length});
 }
 int32_t loom_host_page_dust_count(uint64_t handle);
+void loom_host_page_blink(const char *_Nonnull name, uint32_t color, double first, double interval);
 bool loom_host_page_dust(const char *_Nonnull name, double width, double height, uint32_t color, double time, double x, double y, double w, double h, double births, uint64_t stream, double from, double until);
 void loom_host_page_presented_scene(const char *_Nonnull name, uint64_t handle, uint64_t root, double x, double y);
 bool loom_host_page_child(const char *_Nonnull name, uint64_t handle, uint32_t background, bool media_only);
@@ -617,6 +641,8 @@ typedef struct {
     double x, y, scale, opacity, shake, wake;
 } LoomPresentedChip;
 void loom_host_scene_parts(bool plays);
+size_t loom_host_blink_count(void);
+double loom_host_blink_tick(size_t index, double elapsed);
 size_t loom_host_scene_count(uint64_t handle);
 double loom_host_scene_tick(uint64_t handle, size_t index, double elapsed);
 void loom_host_scene_draw_ms(double ms);

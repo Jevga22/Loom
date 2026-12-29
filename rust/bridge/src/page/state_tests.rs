@@ -34,6 +34,16 @@ fn ask(page: u64, args: &[Vec<u8>]) -> Option<Vec<u8>> {
     read(step(page, Some(&[b"LPS1LPI1".to_vec(), list(args)].concat()), Output::Advance))
 }
 
+pub(super) fn hold(page: u64, scroll: loom_runtime::session::Input<'_>, position: Option<(usize, f64, bool)>) {
+    use loom_runtime::session::Input;
+    let owner = match scroll { Input::Int(at) => int(at as usize), Input::Null => vec![0], _ => panic!() };
+    let mut args = vec![text("holdRow"), owner];
+    if let Some((key, offset, once)) = position {
+        args.extend([int(key), num(offset), vec![if once { 2 } else { 1 }]]);
+    }
+    assert_eq!(ask(page, &args), Some(vec![1]));
+}
+
 fn read(answer: crate::LoomBridgeAnswer) -> Option<Vec<u8>> {
     let bytes = (answer.state == crate::DONE).then(|| crate::find::<Vec<u8>>(answer.id).unwrap().to_vec());
     crate::free(answer.id);
@@ -868,6 +878,9 @@ impl PointerPage {
         extern "C" fn measure(hit: u64, kind: u32, request: u64, _: usize) {
             let result = match kind {
                 host::TEXT | host::PICTURE => list(&[int(80), int(24)]),
+                host::HOSTED_ACTIONS if hit == 3 => list(&[list(&[
+                    text("Copy"), text("code"), int(9), int(1), int(2), int(15), int(10),
+                ])]),
                 host::TEXT_HIT => {
                     let link = if hit == 1 || hit == 2 { text("local") } else { vec![0] };
                     let action = if hit == 3 {
@@ -1026,6 +1039,115 @@ fn page_pointer_routes_rich_and_selectable_text() {
         let page = PointerPage::open(&format!(r#"{source}.frame(width: 80, height: 24).id("target")"#));
         page.exercise();
     }
+}
+
+fn hosted_action_page(on_text: &str, on_stack: &str) -> PointerPage {
+    PointerPage::with_text(&format!(r#"
+        state seen = []
+        VStack {{
+            Text(spans: [["text": "Copy code", "host": "body", "gen": 1]])
+                .frame(width: 80, height: 24){on_text}
+        }}{on_stack}
+    "#), 3)
+}
+
+#[test]
+fn spoken_text_actions_respect_the_text_and_its_ancestors() {
+    use loom_runtime::{access::Allowed, model::Frame, session::Input};
+    use super::input::{integer, list as items, packet};
+
+    let area = Frame { x: 0., y: 0., width: 100., height: 80. };
+    for (inner, outer, count) in [
+        ("", "", 1),
+        (".disabled(true)", ".onTextAction { }", 2),
+        ("", ".onTextAction { }.busy(true)", 2),
+        ("", ".onTextAction { }.disabled(true)", 2),
+        ("", ".onTextAction { }.preventsCapture()", 0),
+    ] {
+        let page = hosted_action_page(inner, outer);
+        let data = read(super::told(page.0, false, area)).unwrap();
+        packet(&data, |root| {
+            let rows = items(root)?;
+            assert_eq!(rows.len(), count, "{inner} {outer}");
+            if let Some(&link) = rows.get(1) {
+                let link = items(link)?;
+                assert!(matches!(link[4], Input::Bool(false)));
+                assert_eq!(Allowed(integer(link[3])?), Allowed::REVEAL);
+            }
+            Some(())
+        }).unwrap();
+    }
+}
+
+#[test]
+fn a_protected_container_does_not_hide_unrelated_text_or_add_links() {
+    use super::input::{list as items, packet, text as label};
+
+    let page = PointerPage::with_text(r#"
+        VStack {
+            Text("Public")
+            VStack { Text(spans: [["text": "Inside", "host": "body", "gen": 1]]) }
+                .onTextAction { }.preventsCapture()
+        }
+    "#, 3);
+    let area = loom_runtime::model::Frame { x: 0., y: 0., width: 100., height: 80. };
+    for reads in [false, true] {
+        let data = read(super::told(page.0, reads, area)).unwrap();
+        packet(&data, |root| {
+            let rows = items(root)?;
+            assert_eq!(rows.len(), if reads { 2 } else { 1 });
+            assert_eq!(label(items(rows[0])?[12])?, "Public");
+            Some(())
+        }).unwrap();
+    }
+}
+
+fn check_spoken_text_action(on_parent: bool) {
+    use loom_runtime::{access::{Allowed, ToldRole}, model::Frame, session::Input};
+    use super::input::{integer, list as items, packet, text as label};
+
+    let handler = ".onTextAction { seen.append([phase, id, payload]) }";
+    let (on_text, on_stack) = if on_parent { ("", handler) } else { (handler, ".onTextAction { seen.append(0) }") };
+    let page = hosted_action_page(on_text, on_stack);
+    let area = Frame { x: 0., y: 0., width: 100., height: 80. };
+    let mut expected = Vec::new();
+    for (command, phase) in [(0, "tap"), (1, "menu")] {
+        let tree = read(super::accessibility_in(page.0, false, area)).unwrap();
+        let revision = u64::from_le_bytes(tree[..8].try_into().unwrap());
+        let end = 12 + u32::from_le_bytes(tree[8..12].try_into().unwrap()) as usize;
+        let (id, part) = packet(&tree[12..end], |root| {
+            let rows = items(root)?;
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            let body = items(rows[0])?;
+            let link = items(rows[1])?;
+            assert_eq!((label(body[12])?, integer::<u32>(body[2])?), ("Copy code", ToldRole::Text as u32));
+            assert_eq!((label(link[12])?, integer::<u32>(link[2])?), ("Copy", ToldRole::Link as u32));
+            assert!(matches!(link[4], Input::Bool(true)));
+            assert_eq!(Allowed(integer(body[3])?), Allowed::REVEAL);
+            let allowed = Allowed(integer(link[3])?);
+            assert!(allowed.has(Allowed::PRESS) && allowed.has(Allowed::MENU));
+            let id = integer::<usize>(link[0])?;
+            assert_eq!(integer::<usize>(body[0])?, id);
+            let part = integer::<u32>(link[1])?;
+            assert_ne!(integer::<u32>(body[1])?, part);
+            Some((id, part))
+        }).unwrap();
+        let args = list(&[int(id), vec![1], int(command), vec![0], text(""), int(0), int(0), int(100), int(80), int(2)]);
+        let request = [b"LPI1".to_vec(), args].concat();
+        read(super::interaction::accessibility_action(page.0, revision, part, 14, Some(&request))).unwrap();
+        expected.push(list(&[text(phase), text("code"), int(9)]));
+        assert_eq!(ask(page.0, &[text("read"), int(0)]).unwrap(), list(&expected));
+    }
+}
+
+#[test]
+fn spoken_text_action_on_text() {
+    check_spoken_text_action(false);
+}
+
+#[test]
+fn spoken_text_action_on_container() {
+    check_spoken_text_action(true);
 }
 
 #[test]
@@ -2811,7 +2933,7 @@ fn jump_in_list(down: bool, distance: usize, batch: bool) {
     }
     let (old, _, _) = draw(start);
     if !down {
-        super::queries::query(page, &[Input::Text("holdRow"), Input::Int(scroll as i64), Input::Int(if batch { 1015 } else { 15 }), Input::Double(300.), Input::Bool(true)]).unwrap();
+        hold(page, Input::Int(scroll as i64), Some((if batch { 1015 } else { 15 }, 300., true)));
     }
     let (new, writes, tracks) = draw(if down { end } else { start });
     let travel = distance as i64 * if down { 1 } else { -1 };
@@ -2968,4 +3090,121 @@ fn pausing_a_frame_source_from_input_finishes_the_current_frame_without_delaying
     assert!(resumed > paused);
     assert!(send(5, action(1)).unwrap() > resumed);
     assert!(crate::free(page));
+}
+
+#[test]
+fn what_is_inside_a_rigid_row_jumps_to_its_place_while_the_row_slides() {
+    use loom_runtime::display::{Op, Step};
+    let play = |action: &str, flags: usize| {
+        let page = motion_tests::test_page(r##"
+            meta structuralAnimation = 0.2
+            state rows = [0, 1, 2]
+            state badge = 0
+            ScrollView { List(spacing: 0) { for k in rows key k { HStack(spacing: 0) {
+                Rect().fill("#3366cc").frame(width: 100 - badge, height: 10)
+                Rect().fill("#cc3366").frame(width: 20, height: 10)
+                Rect().fill("#66cc33").frame(width: 30 + badge, height: 10).animation(duration: 0.2, curve: "linear")
+            }.frame(height: 40).fillWidth() } } }.frame(width: 300, height: 200)
+            on arrive() { rows = [2, 0, 1]; badge = 40 }
+            on animate() { withAnimation(0.2) { rows = [2, 0, 1]; badge = 40 } }
+        "##);
+        let first_row = |now| {
+            let surface = list(&[int(300), int(200), num(now), int(1), int(1), int(0), int(0), int(0)]);
+            ask(page, &[text("render"), surface, list(&[])]).unwrap();
+            super::with_painted_page(page, |s| {
+                let fills = s.display.drawing().unwrap().commands.iter().filter_map(|c| match c.step {
+                    Step::Fill { shell, .. } => Some(shell.frame),
+                    Step::Content(Op::Fill { frame, .. }) => Some(frame),
+                    _ => None,
+                });
+                fills.map(|f| [f.x, f.y, f.width]).collect::<Vec<_>>()
+            }).unwrap()
+        };
+        assert_eq!(ask(page, &[text("rowMoves"), int(flags), vec![0]]), Some(vec![1]));
+        first_row(1.);
+        ask(page, &[text("send"), int(1), list(&[int(1), text(action), list(&[])])]).unwrap();
+        let frames = [1.1, 1.2, 1.6].map(first_row);
+        assert!(crate::free(page));
+        frames
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    for action in ["arrive", "animate"] {
+        let [free, rigid] = [0, 4].map(|flags| play(action, flags));
+        assert_eq!(free[2], rigid[2]);
+        let (end, free, rigid) = (&free[2], &free[1], &rigid[1]);
+        for row in (0..9).step_by(3) {
+            for at in row..row + 3 {
+                assert!(near(free[at][1], rigid[at][1]) && !near(rigid[at][1], end[at][1]), "{action} {at}");
+            }
+            assert!(!near(free[row][2], end[row][2]) && !near(free[row + 1][0], end[row + 1][0]));
+            assert_eq!((rigid[row][2], rigid[row + 1][0]), (end[row][2], end[row + 1][0]), "{action} {row}");
+            assert!(near(rigid[row + 2][2], 50.), "{action} {row}");
+        }
+    }
+}
+
+#[test]
+fn a_rigid_row_is_swiped_selected_added_and_moved_like_any_other() {
+    use loom_runtime::controls::{Point, actions::Tap, batch::{Input::Wheel, TimedInput}, wheel::Phase};
+    use loom_runtime::display::{Grid, Step};
+    use loom_runtime::layout::{box_model::Size, engine::TextAnswer, page::{TextHost, TextItem}};
+    use loom_runtime::page::Surface;
+    struct Host;
+    impl loom_runtime::access::AccessHost for Host {}
+    impl TextHost for Host {
+        fn image(&mut self, _: &str) -> Size { Size::default() }
+        fn text(&mut self, _: TextItem<'_>, _: f64) -> TextAnswer { TextAnswer { size: Size::default(), reusable: true } }
+    }
+    let play = |action: &str, flags: usize| -> Vec<Vec<Step>> {
+        let page = motion_tests::test_page(r##"
+            meta structuralAnimation = 0.2
+            state pinned = [0, 1]
+            state rest = [2, 3, 4]
+            state selected = 1
+            component Row(k) {
+                ZStack(alignment: .leading) {
+                    if k == selected { Rect().fill("#224466").fillWidth().fillHeight() }
+                    HStack(spacing: 0) {
+                        Rect().fill("#3366cc").frame(width: 100, height: 10)
+                        Rect().fill(k == selected ? "#ffffff" : "#66cc33").frame(width: 30, height: 10)
+                    }
+                }.frame(height: 40).fillWidth().transition("|fade/0.1/easeOut")
+                    .reveal(trailing: [["id": "del", "title": "Del", "color": "#ff0000"]]) { }
+            }
+            ScrollView { List(spacing: 0) {
+                for k in pinned key k { Row(k: k) }
+                for k in rest key k { Row(k: k) }
+            } }.frame(width: 300, height: 200)
+            on none() { selected = 1 }
+            on select() { selected = 0 }
+            on add() { rest = [9, 2, 3, 4] }
+            on remove() { rest = [2, 4] }
+            on move() { pinned = [1, 0]; rest = [4, 2, 3] }
+            on pin() { pinned = [3, 0, 1]; rest = [2, 4] }
+        "##);
+        assert_eq!(ask(page, &[text("rowMoves"), int(flags), vec![0]]), Some(vec![1]));
+        let frame = |now: f64, dx: f64| {
+            let surface = Surface { viewport: Size { width: 300., height: 200. }, now, grid: Grid { backing: 1., factor: 1. }, ..Default::default() };
+            let swipe = TimedInput { time: now, event: Wheel {
+                point: Point { x: 100., y: 100. }, dx, dy: 0., phase: Phase::Changed, momentum: Phase::None, precise: true, modifiers: 0, inverted: true,
+            } };
+            let swipe = if dx == 0. { &[] } else { std::slice::from_ref(&swipe) };
+            let handle = crate::find::<super::PageHandle>(page).unwrap();
+            let mut guard = handle.lock().unwrap();
+            let shown = &mut guard.as_mut().unwrap().page;
+            shown.step_inputs(&[], swipe, surface, &mut Host, |_, _, _| Tap::default()).unwrap();
+            let snapshot = shown.snapshot().unwrap();
+            snapshot.display.drawing().unwrap().commands.iter().map(|c| c.step).collect::<Vec<_>>()
+        };
+        let still = frame(1., 0.);
+        let [.., swiped] = [1.02, 1.04, 1.06].map(|now| frame(now, -20.));
+        assert_ne!(still, swiped);
+        ask(page, &[text("send"), int(1), list(&[int(1), text(action), list(&[])])]).unwrap();
+        let frames = [1.1, 1.15, 1.2, 1.25, 1.6].map(|now| frame(now, 0.));
+        assert!(crate::free(page));
+        [still, swiped].into_iter().chain(frames).collect()
+    };
+    for action in ["none", "select", "add", "remove", "move", "pin"] {
+        assert_eq!(play(action, 4), play(action, 0), "{action}");
+    }
 }

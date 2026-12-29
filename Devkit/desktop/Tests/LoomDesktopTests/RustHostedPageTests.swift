@@ -459,6 +459,16 @@ final class RustHostedPageTests: XCTestCase {
         }
     }
 
+    func testRowPartsAreScopedToTheListDuringPlacement() throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../Tests/Fixtures/row-owners.loom")
+        let view = LoomView(document: try LoomCompiler.compile(String(contentsOf: source, encoding: .utf8)), frame: CGRect(x: 0, y: 0, width: 200, height: 90), trust: .app)
+        view.set("rows", .list((0..<60).map(Value.int)))
+        view.updateNow()
+        XCTAssertTrue(view.showsRustRows)
+        XCTAssertEqual(view.rowPart(key: .int(1), id: "part", within: "right")?.frame.minX, 138)
+        XCTAssertNil(view.rowPart(key: .int(1), id: "part"))
+    }
+
     func testRowsStayBelowTheBarOfAWindowAndItsModalAsInSwift() throws {
         prepareDesktopText()
         hold(Desktop.drawsFrames, true) { Desktop.drawsFrames = $0 }

@@ -247,6 +247,26 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     }
                     return Some(result);
                 }
+                [Input::Text("holdRow"), owner, ref position @ ..] => {
+                    let (key, offset, once) = match *position {
+                        [key, offset, Input::Bool(once)] => (Some(key), number(offset)?, once),
+                        [] => (None, 0., false),
+                        _ => return None,
+                    };
+                    let scroll = match owner {
+                        Input::Int(at) => Some(u32::try_from(at).ok()?),
+                        Input::Null => if key.is_some() { Some(live.page.scroll_instance(None)?) } else { None },
+                        _ => Some(queries::row_scope(&snap, id, owner, reason)??),
+                    };
+                    if let Some(at) = scroll {
+                        *reason = Reason::Stale;
+                        let e = snap.layout.element(at as usize)?;
+                        let tree = &snap.layout.layout.tree;
+                        if !tree.is_live(e) || tree.n(e).kind != loom_runtime::layout::tree::Kind::Scroll { return None }
+                    }
+                    live.page.hold_row(scroll, key, offset, once).ok()?;
+                    return Some(vec![1]);
+                }
                 [Input::Text("writeField"), Input::List(&[Input::Int(generation), Input::Int(field)]), Input::Text(text)] => {
                     *reason = Reason::Stale;
                     if generation as u64 != id || !live.page.write_host_field(loom_runtime::identity::InstanceId(field as u64), text, live.surface, &mut live.metrics).ok()? {
@@ -560,6 +580,7 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     };
                     let flags = integer::<u8>(flags)?;
                     live.page.suppress_row_motion(flags & 2 != 0);
+                    live.page.hold_row_content(flags & 4 != 0);
                     live.page.follow_row_moves(flags & 1 != 0, backdrop);
                     return Some(vec![1]);
                 }

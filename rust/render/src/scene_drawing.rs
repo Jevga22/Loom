@@ -882,7 +882,7 @@ impl SceneDrawing {
                 }
                 Step::Control { kind, frame }
                     if kind != Kind::GlassWave
-                        && (resources.hosted_dust(item.instance).is_some()
+                        && (resources.hosted_dust(item.instance).is_some() || resources.hosted_blink(item.instance).is_some()
                             || resources.hosted_pages()
                             .binary_search_by_key(&item.instance, |h| h.instance)
                             .is_ok()

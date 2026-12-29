@@ -41,12 +41,12 @@ struct Peer {
     atoms: Atoms,
 }
 
-fn read_within(bytes_after: u32, limit: usize, take: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+fn read_within(bytes_after: u32, limit: usize, incr: Atom, take: impl FnOnce() -> Option<(Atom, Vec<u8>)>) -> Option<Vec<u8>> {
     if bytes_after as usize > limit {
         return None;
     }
-    let value = take()?;
-    (value.len() <= limit).then_some(value)
+    let (kind, value) = take()?;
+    (kind != incr && value.len() <= limit).then_some(value)
 }
 
 struct Desktop {
@@ -104,7 +104,7 @@ impl Peer {
         let take = || connection.get_property(true, self.window, property, AtomEnum::ANY, 0, u32::MAX / 4).ok()?.reply().ok();
         let found = connection.get_property(false, self.window, property, AtomEnum::ANY, 0, 0).ok()?.reply().ok()?;
         if found.type_ != self.atoms.INCR {
-            return read_within(found.bytes_after, limit, || Some(take()?.value));
+            return read_within(found.bytes_after, limit, self.atoms.INCR, || take().map(|reply| (reply.type_, reply.value)));
         }
         take()?;
         let mut received = Vec::new();
@@ -365,12 +365,20 @@ mod tests {
 
     #[test]
     fn non_incr_read_rejects_post_probe_growth() {
-        assert_eq!(read_within(4, 8, || Some(vec![1; 8])), Some(vec![1; 8]));
-        assert_eq!(read_within(4, 8, || Some(vec![1; 9])), None);
-        assert_eq!(read_within(9, 8, || panic!("probe already exceeded limit")), None);
-        assert_eq!(read_within(4, 8, || None), None);
-        assert_eq!(read_within(0, 0, || Some(Vec::new())), Some(Vec::new()));
-        assert_eq!(read_within(0, 0, || Some(vec![1])), None);
+        let (incr, string) = (10, 31);
+        assert_eq!(read_within(4, 8, incr, || Some((string, vec![1; 8]))), Some(vec![1; 8]));
+        assert_eq!(read_within(4, 8, incr, || Some((string, vec![1; 9]))), None);
+        assert_eq!(read_within(9, 8, incr, || panic!("probe already exceeded limit")), None);
+        assert_eq!(read_within(4, 8, incr, || None), None);
+        assert_eq!(read_within(0, 0, incr, || Some((string, Vec::new()))), Some(Vec::new()));
+        assert_eq!(read_within(0, 0, incr, || Some((string, vec![1]))), None);
+    }
+
+    #[test]
+    fn non_incr_read_rejects_incr_race() {
+        let (incr, string) = (10, 31);
+        assert_eq!(read_within(4, 8, incr, || Some((incr, vec![4, 0, 0, 0]))), None);
+        assert_eq!(read_within(4, 8, incr, || Some((string, vec![4, 0, 0, 0]))), Some(vec![4, 0, 0, 0]));
     }
 
     #[test]
