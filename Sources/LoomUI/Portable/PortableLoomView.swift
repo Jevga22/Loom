@@ -1319,7 +1319,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         }
     }
 
-    private func hostedViews(in parent: LoomHostView) -> [(element: Element, view: LoomHostView)] {
+    func hostedViews(in parent: LoomHostView) -> [(element: Element, view: LoomHostView)] {
         let placed = mounted.map { ($0, slots?.host(of: $0)?.hostView) } + mountedLayers.map { ($0.element, $0.view) }
         return placed.compactMap { element, view in
             guard let view, view.superview === parent else { return nil }

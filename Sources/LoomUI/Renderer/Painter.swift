@@ -490,7 +490,12 @@ public final class Painter {
     }
 
     func paintRaised(_ plane: RaisedPlane = .view, on canvas: Canvas) {
-        let parts = held.filter { $0.plane == plane }
+        var current = RaisedPlane.view
+        let parts = held.filter { part in
+            guard part.plane == .view else { return part.plane == plane }
+            defer { if scrollPlanes.contains(.over(ObjectIdentifier(part.element))) { current = .over(ObjectIdentifier(part.element)) } }
+            return current == plane
+        }
         paintingApart(holdingRaised: false) { paint(parts, on: canvas) }
         if isRinged(parts) { paintRing(on: canvas) }
     }
