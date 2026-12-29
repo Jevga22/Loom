@@ -4691,6 +4691,47 @@ LOOM_MATERIAL(stripe) {
 }
 
 #[test]
+fn a_model_wears_the_gloss_and_shows_the_meshes_that_the_page_names() {
+    use loom_render::scene_pictures::{ModelLibrary, PanelTexture, ScenePictures, Trust as SceneTrust};
+    use loom_runtime::page::{Page, Surface};
+    let mut words = vec![0x334d4754, 2, 1, 0, 1, 0, 0, 0, 1f32.to_bits(), 0, 0, 1f32.to_bits(), 0, 0.5f32.to_bits(), u32::MAX, 1, 1];
+    words.extend([3, 1, 8, 0, 4, u32::from_le_bytes(*b"Flag")]);
+    words.extend([-1f32, -1., 0., 1., -1., 0., 0., 1., 0.].map(f32::to_bits));
+    words.extend([0, 1, 2]);
+    let data: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let model = ModelLibrary::default().asset("flag.glb", None, Some(&data), SceneTrust::App).unwrap();
+    let drawn = |look: &str| {
+        let bytes = compiled(&format!(r##"
+Scene3D(camera: .ortho(size: 2, position: [0, 0, 10], target: [0, 0, 0]), background: "#336699", linear: true) {{
+    Light(.ambient, intensity: 1)
+    Model("flag.glb"){look}
+}}.frame(width: 32, height: 32)
+"##));
+        let mut surface = Surface { viewport: Size { width: 32., height: 32. }, now: 1., ..Surface::default() };
+        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+        let mut pictures = ScenePictures::default();
+        pictures.models.push(("flag.glb".into(), model.clone()));
+        [1., 1.1].map(|now| {
+            surface.now = now;
+            let snap = page.step(&[], &[], surface, &mut Room).unwrap();
+            pictures.prepare_with_sprites(&snap, 1., true, |_, _| Ok(None), |_| {
+                PanelTexture::sprite(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]).ok()
+            }, |_| Ok(None)).unwrap();
+            let pixel = (16 * 32 + 16) * 4;
+            <[u8; 4]>::try_from(&pictures.images()[0].pixels[pixel..pixel + 4]).unwrap()
+        })
+    };
+    let (red, black, ground) = ([255, 0, 0, 255], [0, 0, 0, 255], [51, 102, 153, 255]);
+    assert_eq!(drawn(""), [red; 2]);
+    let flag = r##".material(.gloss("#ffffff", texture: ["asset": "two", "filter": "nearest", "slide": ["by": [0.5, 0], "span": 0.05, "every": 9]]))"##;
+    assert_eq!(drawn(flag), [black, red]);
+    let glow = r##".material(.gloss("#000000", emissive: ["asset": "two", "filter": "nearest", "offset": [0.5, 0]]))"##;
+    assert_eq!(drawn(glow), [[255; 4]; 2]);
+    assert_eq!(drawn(r#".meshes(hide: ["*"])"#), [ground; 2]);
+    assert_eq!(drawn(r#".meshes(hide: ["*"], show: ["flag"])"#), [red; 2]);
+}
+
+#[test]
 fn a_3d_scene_is_drawn_again_only_when_its_picture_changes() {
     use loom_render::scene_pictures::ScenePictures;
     use loom_runtime::{model::SlotId, page::{Page, Surface}, session::{Event, Input}};
@@ -12527,7 +12568,10 @@ impl TextHost for FieldViews {
         Size::default()
     }
     fn page_control(&mut self, _: u32, width: f64, _: &Session<'_>) -> Option<Size> {
-        (width == 100.).then_some(Size { width, height: 30. })
+        Some(Size { width, height: 34. })
+    }
+    fn page_hosts_field(&mut self, _: u32, width: f64, _: &Session<'_>) -> bool {
+        width == 100.
     }
 }
 
@@ -12535,7 +12579,7 @@ impl TextHost for FieldViews {
 fn only_a_field_the_app_gives_a_view_loses_the_page_text() {
     use loom_runtime::{controls::field_style::FieldHost, display::Op, page::{Page, Surface}};
     for (value, opacity) in [("", ""), ("abc", ""), ("abc", ".opacity(0.5)")] {
-        let source = format!("state text = \"{value}\"\nVStack {{ TextField(\"Name\", text: $text).frame(width: 200, height: 30)\nTextField(\"Bio\", text: $text).frame(width: 100, height: 30) }}{opacity}");
+        let source = format!("state text = \"{value}\"\nVStack {{ TextField(\"Name\", text: $text).lineLimit(3).frame(width: 200)\nTextField(\"Bio\", text: $text).lineLimit(3).frame(width: 100) }}{opacity}");
         let bytes = compiled(&source);
         let base = Surface { viewport: Size { width: 200., height: 80. }, grid: loom_runtime::display::Grid { factor: 1., backing: 1. }, ..Surface::default() };
         let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], base, &mut FieldViews).unwrap();
@@ -12545,6 +12589,12 @@ fn only_a_field_the_app_gives_a_view_loses_the_page_text() {
             let view = page.snapshot().unwrap();
             let texts = view.display.ops.iter().filter(|op| matches!(op, Op::Text { .. })).count();
             assert_eq!(texts, if hosts_text_fields { 1 } else { 2 }, "{value} {opacity} {hosts_text_fields}");
+            let (plain_index, plain) = view.display.layers.iter().enumerate().find(|(_, layer)| {
+                view.layout.layout.tree.n(layer.element).kind == loom_runtime::layout::tree::Kind::TextField
+                    && layer.frame.width == 200.
+            }).unwrap();
+            assert_eq!(plain.frame.height, 34.);
+            assert!(view.display.ops(plain_index).iter().any(|op| matches!(op, Op::Text { .. })));
         }
     }
 }

@@ -25,6 +25,6 @@ extension Screen {
     }
 
     var glidesInRustPage: Bool {
-        drawsRustPage && glideOwner.map { $0.kind == .page && $0.time != nil } == true
+        drawsRustPage && glideOwner.map { $0.kind == .page && $0.last != nil } == true
     }
 }

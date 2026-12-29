@@ -32,7 +32,6 @@ public extension LoomPictureDrawing {
     }
 
     private mutating func draw(_ steps: [LoomWallpaperStep], colors: [LoomColor], picture: LoomPixelImage?) {
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
         isolated { drawing in
             for step in steps {
                 switch step {
@@ -45,18 +44,12 @@ public extension LoomPictureDrawing {
                     drawing.fill(drawing.bounds, colors[0])
                 case let .mesh(frame, pixels):
                     let preview = LoomWallpaperGradient.preview(size: pixels, colors: colors)
-                    drawing.isolated {
-                        $0.mirror(vertically: true, about: center)
-                        $0.draw(preview, in: frame)
-                    }
-                case let .ramp(angle, reversed):
-                    drawing.fillGradient(reversed ? colors.reversed() : colors, in: drawing.bounds, angle: angle)
-                case let .picture(frame, softLight, flipped):
+                    drawing.draw(preview, in: frame)
+                case let .ramp(angle):
+                    drawing.fillGradient(colors.reversed(), in: drawing.bounds, angle: angle)
+                case let .picture(frame, softLight):
                     guard let picture else { continue }
-                    drawing.isolated {
-                        if flipped { $0.mirror(vertically: true, about: center) }
-                        $0.draw(picture, in: frame, blend: softLight == nil ? .normal : .softLight, opacity: softLight ?? 1)
-                    }
+                    drawing.draw(picture, in: frame, blend: softLight == nil ? .normal : .softLight, opacity: softLight ?? 1)
                 }
             }
         }

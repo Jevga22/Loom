@@ -1,3 +1,6 @@
+import CLoomBridge
+import CLoomHost
+import LoomBridge
 import Foundation
 import LoomCore
 
@@ -25,9 +28,7 @@ final class FieldTexts {
         return s.binding == nil && s.onChange == nil && !s.id.isEmpty ? .id(s.id) : nil
     }
 
-    static func value(_ text: String, for e: Element) -> String {
-        e.kind == .codeField ? LoomCodeEntry.sanitized(text, limit: Field.limit(e)) : text
-    }
+    static func value(_ text: String, for e: Element) -> String { e.kind == .codeField ? LoomCodeEntry.sanitized(text, limit: Field.limit(e)) : text }
 
     subscript(key: Key) -> String {
         get { kept[key] ?? "" }
@@ -39,8 +40,7 @@ final class FieldTexts {
     func text(_ e: Element) -> String { search(e)?.text ?? source(e) }
 
     public func search(_ e: Element) -> SearchDraft? {
-        guard e.kind == .searchField, !Field.secret(e) else { return nil }
-        return searches.first { $0.element === e }
+        e.kind == .searchField && !Field.secret(e) ? searches.first { $0.element === e } : nil
     }
 
     func keepSearch(_ field: Field, in runtime: LoomRustSession) {
@@ -65,7 +65,6 @@ final class FieldTexts {
     }
 
     var holdsSecret: Bool { kept.contains { key, text in if case .secret = key { !text.isEmpty } else { false } } }
-    var holdsSearch: Bool { !searches.isEmpty }
 
     func forgetSearch(_ e: Element) { searches.removeAll { $0.element === e } }
 
@@ -91,10 +90,28 @@ public final class Field {
     private let texts: FieldTexts
     private let secretName: String
     var ownsInput: Bool { element?.style.secretField == secretName }
+    private var contents: LoomFieldEditor
+    private weak var shaped: TextBlock?
+    private var stops: LoomBridgeObject?
+
+    func caretStops(_ block: TextBlock) -> LoomBridgeObject? {
+        if block !== shaped {
+            shaped = block
+            stops = block.isTwoWay ? try? LoomBridgeObject(loom_field_stops()) : nil
+        }
+        return stops
+    }
+
     var editor: LoomFieldEditor {
-        didSet {
-            let old = oldValue.edit, new = editor.edit
-            if spot != nil || token != nil, old.anchor != new.anchor || old.caret != new.caret || !old.text.utf16.elementsEqual(new.text.utf16) { (spot, token) = (nil, nil) }
+        get { contents }
+        _modify {
+            let before = spot != nil || token != nil ? (contents.edit.anchor, contents.edit.caret, contents.text) : nil
+            defer {
+                if let (anchor, caret, text) = before, anchor != contents.edit.anchor || caret != contents.edit.caret || !text.utf16.elementsEqual(contents.text.utf16) {
+                    (spot, token) = (nil, nil)
+                }
+            }
+            yield &contents
         }
     }
     private(set) var spot: FieldSpot?
@@ -116,7 +133,7 @@ public final class Field {
         self.since = since
         let draft = texts.search(element)
         synced = draft?.binding.text ?? (KeyEntry.holds(element) ? "" : texts.text(element))
-        editor = LoomFieldEditor(text: draft?.text ?? synced, multiline: LoomFieldStep.takesLines(element), limit: Self.limit(element), sessionID: UInt64(session))
+        contents = LoomFieldEditor(text: draft?.text ?? synced, multiline: LoomFieldStep.takesLines(element), limit: Self.limit(element), sessionID: UInt64(session))
         editor.edit.allow = element.style.allow
     }
 
@@ -167,7 +184,7 @@ public final class Field {
 
     var edit: LoomTextEdit {
         get { editor.edit }
-        set { editor.edit = newValue }
+        _modify { yield &editor.edit }
     }
 
     private var hidesWords: Bool { element?.style.secure == true }
@@ -207,10 +224,7 @@ public final class Field {
     }
 
     private func matchesSyncedText(_ text: String) -> Bool {
-        if let element, FieldTexts.key(element) != nil {
-            return text.utf16.elementsEqual(synced.utf16)
-        }
-        return text == synced
+        element.flatMap(FieldTexts.key) == nil ? text == synced : text.utf16.elementsEqual(synced.utf16)
     }
 
     func sync(text: String) -> Bool {
@@ -251,6 +265,10 @@ struct FieldSpot {
     var isAtGlyph = false
 }
 
+private extension LoomFieldHit {
+    var place: FieldSpot { FieldSpot(offset: offset, line: line, column: column.isFinite ? column : nil, isAtGlyph: atGlyph) }
+}
+
 struct FieldLayout {
     let block: TextBlock
     let area: CGRect
@@ -265,15 +283,18 @@ struct FieldLayout {
     private let spot: FieldSpot?
     let edit: LoomTextEdit
     private let secure: Bool
+    private let multiline: Bool
     private let wraps: Bool
     private let mirrored: Bool
     let prefix: Int
+    private let stops: LoomBridgeObject?
     private let opening: String
     private let hasSuffix: Bool
     let showsHint: Bool
 
     init(_ e: Element, _ type: Typesetter, field: Field?, texts: FieldTexts) {
-        let sides = Field.sides(e, type), multiline = Field.multiline(e)
+        let sides = Field.sides(e, type)
+        multiline = Field.multiline(e)
         edit = field?.edit ?? LoomTextEdit(texts.text(e))
         opening = Field.prefix(e)
         prefix = opening.utf8.count
@@ -285,6 +306,7 @@ struct FieldLayout {
         mirrored = !multiline && (isSearch && !showsHint ? edit.marked?.lowerBound != 0 && LoomTextDirection.startsRightToLeft(edit.committedText)
             : e.rightToLeft && (e.kind == .searchField || e.kind == .tokenField || e.style.textAlign == .end))
         block = Field.block(e, type, width: plain.width, text: edit.text)
+        stops = field?.caretStops(block)
         search = e.kind == .searchField ? SearchLayout(e, block: block, images: type.images, focused: field != nil || texts.search(e) != nil, hasText: !edit.text.isEmpty) : nil
         area = search?.area ?? (e.kind == .tokenField ? type.tokens(e).area(e) : plain)
         overflow = multiline ? max(0, Double(block.size.height - area.height) + Field.margin * 2) : 0
@@ -303,16 +325,7 @@ struct FieldLayout {
 
     var sizes: [CGSize] { [area.size, CGSize(width: textWidth, height: Double(block.size.height))] }
 
-    private func byte(_ offset: Int) -> Int { secure ? edit.characters(before: offset) * 3 : prefix + edit.bytes(before: offset) }
-
-    private func offset(byte: Int) -> Int { secure ? edit.offset(character: byte / 3) : edit.offset(byte: byte - prefix) }
-
     func lead(_ line: Int) -> Double { left + hang + block.lead(line, width: Double(area.width), align: align) }
-
-    private func line(_ offset: Int, _ byte: Int, _ place: FieldSpot? = nil) -> Int {
-        if let spot = place ?? spot, spot.offset == offset, spot.line < block.lines, block.start(spot.line) <= byte, byte <= block.end(spot.line) { return spot.line }
-        return (0..<block.lines).last { block.start($0) <= byte } ?? 0
-    }
 
     func secrets(_ line: Int) -> Range<Int> {
         let lead = lead(line), start = block.start(line), end = block.end(line)
@@ -336,198 +349,66 @@ struct FieldLayout {
         }
     }
 
-    func caret(_ offset: Int, at place: FieldSpot? = nil) -> CGRect {
-        let byte = byte(offset)
-        let line = line(offset, byte, place)
-        let baseline = block.baselines.indices.contains(line) ? block.baselines[line] : 0
-        let x = showsHint && (mirrored || align == .end) ? Double(area.maxX) - 1 : lead(line) + along(offset, byte, line, place ?? spot)
-        return CGRect(x: !wraps ? x : max(left, min(x, Double(area.maxX) - 1)), y: top + baseline - block.ascent, width: 1, height: block.ascent + block.descent)
+    private enum Query: UInt32 { case spot = 1, beside, edge, vertical, character, caret, reveal, direction, selection, pull, holds, measured }
+
+    private func probe(_ query: Query, _ offset: Int = 0, step: Int = 0, point: CGPoint = .zero, at place: FieldSpot? = nil, field: Field? = nil) -> LoomFieldHit {
+        let focus = place ?? spot
+        let shape = LoomFieldShape(x: loom_text_x, byte: loom_text_byte, glyph: { block, line, byte in
+            let g = loom_text_glyph(block, line, byte)
+            return LoomFieldGlyph(byte: g.start, left: g.left, right: g.right, count: g.glyphs, rtl: g.backwards)
+        }, extents: loom_text_extents, edge: loom_text_extent_edge, block: block.id, mixed: block.isTwoWay, secure: secure, wraps: wraps,
+           hint: showsHint, trailing: mirrored || align == .end, suffix: hasSuffix, multiline: multiline,
+           scroll: field?.scroll ?? 0, shift: field?.shift ?? 0, overflow: overflow, textWidth: textWidth, left: left, hang: hang, top: top, ascent: block.ascent,
+           descent: block.descent, areaX: area.minX, areaY: area.minY, width: area.width, height: area.height,
+           held: focus?.offset ?? -1, row: focus?.line ?? 0, atGlyph: focus?.isAtGlyph ?? false)
+        let head = Array(opening.utf8)
+        let rows = (0..<block.lines).map { i in
+            LoomFieldHitLine(start: block.start(i), end: block.end(i), lead: block.lead(i, width: Double(area.width), align: align),
+                          baseline: block.baselines[i], width: block.widths[i], rtl: block.isRightToLeft(i))
+        }
+        defer { withExtendedLifetime(stops) {} }
+        return edit.withEditor { id, text in
+            loom_field_hit(id, stops?.id ?? 0, shape, rows, rows.count, text, text.count, head, head.count, query.rawValue, max(0, offset), Int64(step), point.x, point.y)
+        }
     }
 
-    func reach(_ offset: Int) -> ClosedRange<Double> {
-        let x = Double(caret(offset).minX) - left
-        let edge = offset == 0 && prefix > 0 ? 0 : offset == edit.length && hasSuffix ? block.end(0) : nil
-        guard !wraps, !showsHint, let edge else { return x...x }
-        let end = lead(0) - left + block.x(0, edge)
-        return abs(end - x) + 2 <= Double(area.width) ? min(x, end)...max(x, end) : x...x
+    func caret(_ offset: Int, at place: FieldSpot? = nil) -> CGRect {
+        let hit = probe(.caret, offset, at: place)
+        return CGRect(x: hit.x, y: hit.y, width: hit.width, height: hit.height)
     }
+
+    @discardableResult
+    func scroll(_ field: Field, by distance: CGPoint? = nil) -> Bool {
+        let hit = probe(distance == nil ? .reveal : .pull, point: distance ?? .zero, field: field)
+        if hit.available { (field.scroll, field.shift) = (hit.x, hit.y) }
+        return hit.available
+    }
+
+    var measuredLines: Int { probe(.measured).offset }
+    func holdsSelection(at local: CGPoint) -> Bool { probe(.holds, point: local).available }
 
     func rects(_ range: Range<Int>) -> [CGRect] {
-        guard !range.isEmpty, !edit.text.isEmpty else { return [] }
-        return block.rects(byte(range.lowerBound), byte(range.upperBound), lineBreak: { isRightToLeft($0) || lead($0) + block.widths[$0] + 4 > Double(area.maxX) ? -4 : 4 }) { CGPoint(x: lead($0), y: top) }
+        guard !range.isEmpty, !edit.text.isEmpty, let bytes = try? probe(.selection, range.lowerBound, step: range.upperBound).parts.bytes() else { return [] }
+        var reader = LoomRustReader(bytes), frames: [CGRect] = []
+        while let rect = reader.rect() { frames.append(rect) }
+        return frames
     }
 
-    func spot(_ p: CGPoint) -> FieldSpot {
-        spot(max(0, min(block.lines - 1, Int((Double(p.y) - top) / max(1, block.height)))), x: Double(p.x))
-    }
-
-    private func spot(_ line: Int, x: Double) -> FieldSpot {
-        guard !edit.text.isEmpty else { return FieldSpot(offset: 0, line: 0) }
-        let local = (wraps && isRightToLeft(line) ? min(x, Double(area.maxX)) : x) - lead(line), found = block.byte(line, local)
-        let byte = secure ? found : min(found, content(line)?.upperBound ?? found)
-        let offset = secure ? offset(byte: byte) : edit.character(at: offset(byte: byte))
-        let glyph = FieldSpot(offset: offset, line: line, isAtGlyph: true)
-        func distance(_ place: LoomCaretPlaces.Place) -> Double { abs(Double(place.x) - local) }
-        guard let places = places(line), let nearest = places.places.min(by: { distance($0) < distance($1) }) else { return glyph }
-        guard distance(nearest) + 0.5 < abs(block.x(line, self.byte(offset)) - local) else { return glyph }
-        let isNear = places.place(of: offset).map { distance($0) <= distance(nearest) + 0.5 } == true
-        return FieldSpot(offset: isNear ? offset : nearest.index, line: line)
-    }
-
-    private func covered(_ line: Int, _ x: Double) -> Int? {
-        guard block.isTwoWay, !secure, !edit.text.isEmpty, let content = content(line) else { return nil }
-        guard content.upperBound - content.lowerBound <= Self.longestSeenLine else { return nil }
-        let text = edit.text
-        let from = text.utf8.index(text.startIndex, offsetBy: content.lowerBound - prefix)
-        var byte = content.lowerBound, offset = from.utf16Offset(in: text)
-        for character in text[from...] {
-            let next = byte + character.utf8.count
-            guard next <= content.upperBound else { break }
-            if block.extents(line, byte..<next).contains(where: { x >= $0.lowerBound && x < $0.upperBound }) { return offset }
-            byte = next
-            offset += character.utf16.count
-        }
-        return nil
-    }
-
-    func character(under p: CGPoint) -> Int {
-        let found = spot(p), offset = found.offset, line = found.line
-        if let shown = covered(line, Double(p.x) - lead(line)) { return shown }
-        guard offset > 0 else { return 0 }
-        let before = edit.before(offset), start = byte(before), end = byte(offset)
-        guard start >= block.start(line) else { return offset }
-        if line + 1 < block.lines, end >= block.start(line + 1) { return before }
-        return block.covers(line, start..<end, Double(p.x) - lead(line)) ? before : offset
-    }
-
-    func isRightToLeft(at offset: Int) -> Bool { !edit.text.isEmpty && !secure && isRightToLeft(line(offset, byte(offset))) }
-
-    private func isRightToLeft(_ line: Int) -> Bool {
-        guard block.lines == 1, block.isTwoWay, !block.isRightToLeft(line) else { return block.isRightToLeft(line) }
-        return LoomTextDirection.lines(opening + edit.text, starts: [0]) == [true]
-    }
-
-    private static let longestSeenLine = 4096
-
-    private func scalar(before byte: Int) -> Unicode.Scalar? {
-        let text = edit.text
-        guard byte > prefix, byte <= prefix + text.utf8.count else { return nil }
-        return text.unicodeScalars[..<text.utf8.index(text.startIndex, offsetBy: byte - prefix)].last
-    }
-
-    private func continues(_ line: Int) -> Bool {
-        line + 1 < block.lines && !(scalar(before: block.start(line + 1)).map { Character($0).isNewline } ?? false)
-    }
-
-    private func passesOnItsEnd(_ line: Int, _ end: Int) -> Bool { continues(line) && block.start(line + 1) == end }
-
-    private func content(_ line: Int) -> ClosedRange<Int>? {
-        let first = max(prefix, block.start(line))
-        var last = min(prefix + edit.text.utf8.count, block.end(line))
-        if line + 1 < block.lines, !continues(line) {
-            while last > first, let scalar = scalar(before: last), Character(scalar).isNewline { last -= scalar.utf8.count }
-        }
-        return first <= last ? first...last : nil
-    }
-
-    private func places(_ line: Int) -> LoomCaretPlaces? {
-        guard block.isTwoWay, !secure, !edit.text.isEmpty, let content = content(line) else { return nil }
-        var byte = content.lowerBound
-        let last = content.upperBound
-        guard byte < last, last - byte <= Self.longestSeenLine else { return nil }
-        let text = edit.text
-        var letters: [LoomCaretPlaces.Letter] = []
-        let key = [line, prefix, last]
-        if let made = block.caretPlaces[key] { return made }
-        let from = text.utf8.index(text.startIndex, offsetBy: byte - prefix), to = text.utf8.index(text.startIndex, offsetBy: last - prefix)
-        var offset = from.utf16Offset(in: text)
-        for character in text[from..<to] {
-            let glyph = block.glyph(line, byte), next = byte + character.utf8.count
-            let isLigature = next < last && block.glyph(line, next).start == glyph.start
-            let isAlone = glyph.start == byte && glyph.glyphs > 0 && !isLigature
-            letters.append(.init(range: offset..<offset + character.utf16.count, leading: CGFloat(!isAlone ? block.x(line, byte) : glyph.backwards ? glyph.right : glyph.left),
-                                 trailing: CGFloat(isLigature ? block.x(line, next) : glyph.backwards ? glyph.left : glyph.right), isRightToLeft: glyph.backwards))
-            byte = next
-            offset += character.utf16.count
-        }
-        let made = LoomCaretPlaces(letters, isRightToLeft: isRightToLeft(line), isContinued: passesOnItsEnd(line, last))
-        block.caretPlaces[key] = made
-        return made
-    }
-
-    private func isAtGlyph(_ offset: Int, _ line: Int, _ spot: FieldSpot?) -> Bool { spot.map { $0.isAtGlyph && $0.offset == offset && $0.line == line } ?? false }
-
-    private func along(_ offset: Int, _ byte: Int, _ line: Int, _ spot: FieldSpot?) -> Double {
-        let seen = isAtGlyph(offset, line, spot) ? nil : places(line)?.place(of: offset)
-        return seen.map { Double($0.x) } ?? block.x(line, byte)
-    }
+    func spot(_ p: CGPoint) -> FieldSpot { probe(.spot, point: p).place }
+    func character(under p: CGPoint) -> Int { probe(.character, point: p).offset }
+    func isRightToLeft(at offset: Int) -> Bool { block.isTwoWay && probe(.direction, offset).available }
 
     func beside(_ offset: Int, right: Bool) -> FieldSpot? {
         guard block.isTwoWay, !secure, !edit.text.isEmpty else { return nil }
-        let byte = byte(offset), line = line(offset, byte)
-        if let found = inside(line, offset, byte, right: right) { return found }
-        var reached = line
-        while let next = following(reached, right: right) {
-            if let found = entry(next, right: right) { return found }
-            reached = next
-        }
-        return spot.flatMap { $0.offset == offset ? $0 : nil } ?? FieldSpot(offset: offset, line: line)
+        let hit = probe(.beside, offset, step: right ? 1 : 0)
+        return hit.available ? hit.place : nil
     }
 
-    private func inside(_ line: Int, _ offset: Int, _ byte: Int, right: Bool) -> FieldSpot? {
-        if let places = places(line) {
-            let from = isAtGlyph(offset, line, spot) ? nil : offset, x = CGFloat(along(offset, byte, line, spot))
-            return places.stop(besides: from, x: x, right: right).map { FieldSpot(offset: $0.index, line: line) }
-        }
-        guard let content = content(line), content.upperBound - content.lowerBound > Self.longestSeenLine else { return nil }
-        let next = right != isRightToLeft(line) ? edit.after(offset) : edit.before(offset), at = self.byte(next)
-        guard next != offset, content.contains(at), at < content.upperBound || !passesOnItsEnd(line, at) else { return nil }
-        return FieldSpot(offset: next, line: line)
-    }
-
-    private func entry(_ line: Int, right: Bool) -> FieldSpot? {
-        if let places = places(line) {
-            return (right ? places.stops.first : places.stops.last).map { FieldSpot(offset: $0.index, line: line) }
-        }
-        guard let content = content(line) else { return nil }
-        let first = offset(byte: content.lowerBound), last = offset(byte: content.upperBound)
-        let isShared = passesOnItsEnd(line, content.upperBound)
-        if first == last { return isShared ? nil : FieldSpot(offset: first, line: line) }
-        if right != isRightToLeft(line) { return FieldSpot(offset: first, line: line) }
-        return FieldSpot(offset: isShared ? edit.before(last) : last, line: line)
-    }
-
-    private func paragraph(_ line: Int) -> ClosedRange<Int> {
-        var first = line, last = line
-        while first > 0, continues(first - 1) { first -= 1 }
-        while continues(last) { last += 1 }
-        return first...last
-    }
-
-    private func following(_ line: Int, right: Bool) -> Int? {
-        let isForward = right != isRightToLeft(line)
-        if isForward ? continues(line) : line > 0 && continues(line - 1) { return isForward ? line + 1 : line - 1 }
-        let own = paragraph(line)
-        let other = right != LoomTextDirection.startsRightToLeft(edit.text) ? own.upperBound + 1 : own.lowerBound - 1
-        guard other >= 0, other < block.lines else { return nil }
-        let next = paragraph(other)
-        return right != isRightToLeft(other) ? next.lowerBound : next.upperBound
-    }
-
-    func edge(_ offset: Int, end: Bool) -> FieldSpot {
-        guard block.lines > 1 else { return FieldSpot(offset: end ? edit.length : 0, line: 0) }
-        let line = line(offset, byte(offset))
-        return FieldSpot(offset: self.offset(byte: end ? content(line)?.upperBound ?? block.end(line) : block.start(line)), line: line)
-    }
+    func edge(_ offset: Int, end: Bool) -> FieldSpot { probe(.edge, offset, step: end ? 1 : 0).place }
 
     func step(_ offset: Int, lines: Int) -> FieldSpot {
-        let last = max(0, block.lines - 1), line = edit.text.isEmpty ? 0 : line(offset, byte(offset))
-        let target = max(0, min(last, line + lines))
-        guard target != line else { return FieldSpot(offset: lines < 0 ? 0 : edit.length, line: line) }
-        let column = spot.flatMap { $0.offset == offset ? $0.column : nil } ?? Double(caret(offset).minX)
-        var found = spot(target, x: column)
-        found.column = column
-        return found
+        let column = spot.flatMap { $0.offset == offset ? $0.column : nil }
+        return probe(.vertical, offset, step: lines, point: CGPoint(x: column ?? .nan, y: 0)).place
     }
 
     var page: Int { LoomTextEdit.linesPerPage(height: Double(area.height) - Field.margin * 2, lineHeight: block.height) }

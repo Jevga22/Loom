@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomGame
@@ -15,9 +16,8 @@ struct SceneConfig3D {
 
     init() {}
 
-    init(_ value: Value, ambientFps: Double = 60) {
+    init(_ value: Value, ambientFps: Double = 60, rig: SceneCameraRig? = nil, previous: String = "") {
         guard case let .record(r) = value else { return }
-        camera = SceneCamera3D(r["camera"])
         background = Scene3DModel.color(r["background"], 0)
         if let f = r["fog"]?.asList, f.count == 2 { fog = (Scene3DModel.float(f[0], 10), Scene3DModel.float(f[1], 40)) }
         if let fc = r["fogColor"] { fogColor = Scene3DModel.color(fc, 0xFFFF_FFFF) }
@@ -25,6 +25,7 @@ struct SceneConfig3D {
         fieldSpec = r["fields"] ?? .null
         fields = LoomPhysicsField.parse(r["fields"], dimensions: 3)
         if let s = r["seed"]?.asDouble, s.isFinite { seed = UInt64(max(1, min(abs(s), 9_007_199_254_740_991))) }
+        camera = SceneCamera3D(r["camera"], rig: rig, seed: seed, previous: previous)
         shadows = SceneShadows3D(r)
         paused = r["paused"]?.isTruthy ?? false
         if let fps = r["idleFps"]?.asDouble, fps.isFinite, fps > 0 { idleFps = min(fps, ambientFps).rounded() }
@@ -157,12 +158,10 @@ final class SceneRuntime3D {
 
     func applyConfig(_ value: Value, trust: LoomTrust, ambientFps: Double = 60, applyTiming: (ScenePhysics) -> Void) {
         let previous = config
-        (configValue, config) = (value, SceneConfig3D(value, ambientFps: ambientFps))
-        if config.camera.follow != previous.camera.follow { game.forgetTarget() }
+        (configValue, config) = (value, SceneConfig3D(value, ambientFps: ambientFps, rig: game.rig, previous: previous.camera.follow))
         if config.ticks, !previous.ticks { lastTick = scene.time }
         (scene.linear, scene.wind) = (config.linear, Scene3DModel.wind(config.fieldSpec))
         let record = value.asRecord
-        game.configureRig(record, smoothing: config.camera.smoothing, seed: config.seed)
         game.budget.configure(record, trust: trust)
         let blowsDifferently = config.fieldSpec != previous.fieldSpec
         physicsAwake = physicsAwake || blowsDifferently
@@ -256,23 +255,22 @@ final class SceneRuntime3D {
     }
 
     func project(after elapsed: Double, drawing: Bool, shadowsEnabled: Bool) -> SceneProjection3D {
-        let (position, target, up, fov) = (drawing ? game.look : game.preview)(config.camera, scene, physics, elapsed)
-        let turn = M3D.lookAt(eye: position, target: target, up: up)
-        let distance = max(0.1, simd_length(position - target))
-        let viewProj = config.camera.projection(distance: distance, aspect: Float(max(1, size.width)) / Float(max(1, size.height)), fov: fov) * turn
+        let (position, target, up, fov) = game.look(config.camera, in: scene, physics: physics, after: elapsed, preview: !drawing)
+        let view = loom_scene_view(config.camera.lens(fov), .init(position), .init(target), .init(up), Float(size.width), Float(size.height))
+        let viewProj = view.matrix.matrix
         guard drawing else {
             return SceneProjection3D(eye: position, target: target, right: .zero, up: .zero, viewProj: viewProj, planes: [], lighting: nil, shadow: nil)
         }
-        let planes = M3D.frustumPlanes(viewProj)
+        let planes = view.frustum.vectors
         scene.viewPlanes = planes
         scene.particleCentre = target
         scene.sceneWindVelocity = scene.wind
         let lighting = SceneLighting3D(scene.authoredNodes, contactTarget: config.effectiveContactShadows ? target : nil)
         let shadow = shadowsEnabled && config.shadows.active(lighting, linear: config.linear)
-            ? SceneShadows3D.fit(direction: lighting.direction, viewProj: viewProj, distance: distance, ortho: config.camera.ortho, fogFar: config.fog?.far)
+            ? SceneShadows3D.fit(direction: lighting.direction, viewProj: viewProj, distance: view.distance, ortho: config.camera.ortho, fogFar: config.fog?.far)
             : nil
-        return SceneProjection3D(eye: position, target: target, right: F3(turn.columns.0.x, turn.columns.1.x, turn.columns.2.x),
-                                 up: F3(turn.columns.0.y, turn.columns.1.y, turn.columns.2.y), viewProj: viewProj, planes: planes, lighting: lighting, shadow: shadow)
+        return SceneProjection3D(eye: position, target: target, right: view.right.vector,
+                                 up: view.up.vector, viewProj: viewProj, planes: planes, lighting: lighting, shadow: shadow)
     }
 
     func tapArguments(at point: CGPoint, viewProj: M4) -> [Value]? {

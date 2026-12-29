@@ -1,4 +1,6 @@
+import CLoomBridge
 import Foundation
+import LoomBridge
 import LoomCore
 
 public struct LoomRevealIcon {
@@ -22,21 +24,33 @@ struct LoomSwipeHeldEvent {
     let point: CGPoint
 }
 
-extension LoomSwipeValue {
-    var object: NSObject {
-        switch kind {
-        case .point: return NSValue(point: CGPoint(x: a, y: b))
-        case .size: return NSValue(rect: CGRect(x: 0, y: 0, width: a, height: b))
-        case .number: return NSNumber(value: Float(a))
-        case .translation: return NSValue(caTransform3D: CATransform3DMakeTranslation(a, 0, 0))
-        case .scale: return NSNumber(value: Double(a))
+private extension LoomSwipeLayerUpdate {
+    static let properties: [LoomSwipeProperty] = [.position, .bounds, .opacity, .cornerRadius, .transform, .contentScale]
+    static let paths = ["", "position.x", "bounds.size.width", "transform.translation.x"]
+
+    var target: LoomSwipeProperty { Self.properties[Int(property)] }
+    var keyPath: String { path == 0 ? target.rawValue : Self.paths[Int(path)] }
+
+    func set(on layer: CALayer) {
+        switch target {
+        case .position: layer.position = CGPoint(x: x, y: y)
+        case .bounds: layer.bounds = CGRect(x: 0, y: 0, width: x, height: y)
+        case .opacity: layer.opacity = Float(x)
+        case .cornerRadius: layer.cornerRadius = x
+        case .transform: layer.transform = CATransform3DMakeTranslation(x, 0, 0)
+        case .contentScale: layer.setValue(NSNumber(value: x), forKeyPath: target.rawValue)
         }
     }
-}
 
-extension LoomSwipeTrack {
-    var animationValues: [NSObject] {
-        values.map { isScalar && $0.kind != .number ? NSNumber(value: Double($0.a)) : $0.object }
+    func value(_ key: LoomSwipeKey) -> NSObject {
+        if path != 0 { return NSNumber(value: key.x) }
+        switch target {
+        case .position: return NSValue(point: CGPoint(x: key.x, y: key.y))
+        case .bounds: return NSValue(rect: CGRect(x: 0, y: 0, width: key.x, height: key.y))
+        case .opacity, .cornerRadius: return NSNumber(value: Float(key.x))
+        case .contentScale: return NSNumber(value: key.x)
+        case .transform: return NSValue(caTransform3D: CATransform3DMakeTranslation(key.x, 0, 0))
+        }
     }
 }
 
@@ -86,7 +100,6 @@ final class LoomSwipeButton {
     let animatedIcon: LoomRevealIcon?
     let titleSize: CGSize
     var highlighted = false
-    private(set) var iconPlaying = false
 
     init(option: LoomSwipeOption, image: CGImage?, animatedIcon: LoomRevealIcon?, scale: CGFloat) {
         self.option = option
@@ -131,12 +144,6 @@ final class LoomSwipeButton {
         return LoomSwipeLayout.Button(titleSize: titleSize, icon: icon)
     }
 
-    func setIconPlaying(_ playing: Bool) {
-        guard let animatedIcon, iconPlaying != playing else { return }
-        iconPlaying = playing
-        animatedIcon.setPlaying(playing)
-    }
-
     static func titleImage(_ text: String, font: LoomFont, color: CGColor, scale: CGFloat) -> (CGImage?, CGSize) {
         LoomDrawnLine(LoomCoreTextBackend.line(text, font: font, ink: color)).image(scale: scale)
     }
@@ -144,33 +151,32 @@ final class LoomSwipeButton {
 
 final class LoomSwipeSession: LoomRowSwipe<LoomSwipeOption> {
     static let noActions: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "sublayerTransform": NSNull(), "transform": NSNull(), "contents": NSNull(), "backgroundColor": NSNull(), "cornerRadius": NSNull(), "hidden": NSNull()]
-    static let frameRate = LoomSwipeScene.frameRate
-    static let continuationLead = 0.04
+    static let frameRate = LoomSwipeRun.frameRate
 
     weak var row: CALayer?
     let isHeld: Bool
     private(set) var buttons: [LoomSwipeButton]
     private let pills: Bool
     let container = CALayer()
-    let containerFollowsRow: Bool
-    let surfaceFollowsRow: Bool
+    private let mount: LoomSwipeMount
+    var containerFollowsRow: Bool { mount.strip_follows }
+    var surfaceFollowsRow: Bool { mount.surface_follows }
     var surface: CALayer?
-    var surfaceInset: CGFloat = 0
+    var surfaceInset: CGFloat { mount.inset }
     let size: CGSize
     let scale: CGFloat
-    var generation = 0
     var appliedOrigin: CGPoint = .zero
     weak var probeLayer: CALayer?
     var probeKey = ""
-    var applied: [LoomSwipeValue?] = []
-    var animated: [Bool] = []
-    var targets: [Target] = []
+    private var drawing: LoomBridgeObject?
+    private var flags: [UInt8]
+    private var updates: [LoomSwipeLayerUpdate] = []
+    private var installed: [(CALayer, String)] = []
+    private(set) var appliedOffset: CGFloat?
     weak var view: LoomView?
     var timer: CFRunLoopTimer?
-    var timerGeneration = 0
     var timerFire: CFTimeInterval = .infinity
-    var idlePending = false
-    var idleDeadline: CFTimeInterval = 0
+    var idlePending: Bool { drawing.map { loom_swipe_waiting($0.id) } ?? false }
     private struct NativePlacement { weak var view: LoomHost?; var x: CGFloat }
     private var nativePlacements: [NativePlacement] = []
     private static let nativeAnimationKey = "loom.reveal.nativePosition"
@@ -178,33 +184,32 @@ final class LoomSwipeSession: LoomRowSwipe<LoomSwipeOption> {
     init(element: Element, row: CALayer, direction: CGFloat, optionLists: LoomSwipeOptionLists, options: [LoomSwipeOption], images: (String) -> CGImage?, animatedIcon: LoomRevealIconFactory?, pills: Bool, surface: (CGColor, CGFloat, CGFloat)?, scale: CGFloat, trailingInset: CGFloat, isHeld: Bool) {
         self.row = row
         self.isHeld = isHeld
-        let follows = !row.masksToBounds && !isHeld
-        containerFollowsRow = follows
-        surfaceFollowsRow = follows && !(row is FlatLayer) && row.contents == nil
         self.pills = pills
-        let rasterScale = max(1, scale)
-        self.scale = rasterScale
         let bounds = row.bounds.size
-        let size = CGSize(width: max(0, bounds.width - max(0, trailingInset)), height: bounds.height)
+        let mount = loom_swipe_mount(bounds.width, bounds.height, trailingInset, Double(surface?.2 ?? 0), scale, row.masksToBounds, isHeld, row is FlatLayer, row.contents != nil)
+        self.mount = mount
+        self.scale = mount.scale
+        let size = CGSize(width: mount.width, height: bounds.height)
         self.size = size
-        let made = LoomSwipeSession.makeButtons(options, direction: direction, size: size, scale: rasterScale, pills: pills, images: images, animatedIcon: animatedIcon)
+        let made = LoomSwipeSession.makeButtons(options, direction: direction, size: size, scale: mount.scale, pills: pills, images: images, animatedIcon: animatedIcon)
         buttons = made.0
+        flags = made.0.map { $0.animatedIcon == nil ? 0 : 1 }
         super.init(element: element, rowSize: bounds, options: options, layout: made.1, lists: optionLists, direction: direction, time: CACurrentMediaTime())
         container.anchorPoint = .zero
         container.masksToBounds = true
         container.edgeAntialiasingMask = []
         container.actions = LoomSwipeSession.noActions
         container.zPosition = 2
-        if let (color, radius, inset) = surface {
+        if let (color, radius, _) = surface {
             let l = CALayer()
             l.actions = LoomSwipeSession.noActions
             l.anchorPoint = .zero
-            l.zPosition = surfaceFollowsRow ? -2 : 0
+            l.zPosition = mount.surface_z
             if #available(macOS 10.15, *) { l.cornerCurve = .continuous }
             l.backgroundColor = color
             l.cornerRadius = radius
             l.opacity = 0
-            surfaceInset = inset
+            l.bounds = CGRect(x: 0, y: 0, width: mount.surface.width, height: mount.surface.height)
             self.surface = l
         }
         for index in layout.drawingOrder { container.addSublayer(buttons[index].slot) }
@@ -226,14 +231,14 @@ final class LoomSwipeSession: LoomRowSwipe<LoomSwipeOption> {
 
     func replaceOptions(images: (String) -> CGImage?, animatedIcon: LoomRevealIconFactory?, animated shouldAnimate: Bool) {
         dropAnimations()
-        for button in buttons {
-            button.setIconPlaying(false)
-            button.slot.removeFromSuperlayer()
+        for i in buttons.indices {
+            play(i, false)
+            buttons[i].slot.removeFromSuperlayer()
         }
-        targets.removeAll()
-        applied.removeAll()
-        animated.removeAll()
+        drawing = nil
+        appliedOffset = nil
         (buttons, layout) = Self.makeButtons(options, direction: direction, size: size, scale: scale, pills: pills, images: images, animatedIcon: animatedIcon)
+        flags = buttons.map { $0.animatedIcon == nil ? 0 : 1 }
         for index in layout.drawingOrder { container.addSublayer(buttons[index].slot) }
         configure(animated: shouldAnimate)
         applyCurrent()
@@ -241,25 +246,21 @@ final class LoomSwipeSession: LoomRowSwipe<LoomSwipeOption> {
 
     var offset: CGFloat { layout.header(motion).offset }
 
-    func scene(at origin: CGPoint) -> LoomSwipeScene {
-        LoomSwipeScene(layout: layout, hasRow: row != nil, hasSurface: surface != nil, stripFollowsRow: containerFollowsRow, surfaceFollowsRow: surfaceFollowsRow, rowOrigin: origin)
-    }
-
-    private func layer(_ part: LoomSwipePart) -> CALayer? {
-        switch part {
-        case .row: return row
-        case .strip: return container
-        case .surface: return surface
-        case let .slot(i): return buttons[i].slot
-        case let .background(i): return buttons[i].background
-        case let .icon(i): return buttons[i].icon
-        case let .title(i): return buttons[i].title
+    private func visit(_ update: LoomSwipeLayerUpdate, _ body: (CALayer) -> Void) {
+        switch update.part {
+        case 0: if let row { body(row) }
+        case 1: body(container)
+        case 2: if let surface { body(surface) }
+        case 3: body(buttons[update.index].slot)
+        case 4:
+            let button = buttons[update.index]
+            body(button.background)
+            body(button.highlight)
+            body(button.iconClip)
+        case 5: body(buttons[update.index].icon)
+        case 6: body(buttons[update.index].title)
+        default: break
         }
-    }
-
-    private func aliases(_ part: LoomSwipePart) -> [CALayer] {
-        guard case let .background(i) = part else { return [] }
-        return [buttons[i].highlight, buttons[i].iconClip]
     }
 
     var rowOrigin: CGPoint {
@@ -281,13 +282,12 @@ final class LoomSwipeSession: LoomRowSwipe<LoomSwipeOption> {
                 parent.insertSublayer(s, below: row)
             }
             let origin: CGPoint = surfaceFollowsRow ? .zero : rowOrigin
-            s.bounds = CGRect(x: 0, y: 0, width: max(0, size.width - 2 * surfaceInset), height: max(0, size.height - 2 * surfaceInset))
             s.position = CGPoint(x: origin.x + surfaceInset, y: origin.y + surfaceInset)
         }
     }
 
     func detach() {
-        for button in buttons { button.setIconPlaying(false) }
+        for i in buttons.indices { play(i, false) }
         container.removeFromSuperlayer()
         surface?.removeFromSuperlayer()
         placeNativeViews(offset: 0)
@@ -322,86 +322,53 @@ final class LoomSwipeSession: LoomRowSwipe<LoomSwipeOption> {
         }
     }
 
-    struct Target {
-        let layer: CALayer
-        let aliases: [CALayer]
-        let property: LoomSwipeProperty
-
-        var animationKey: String { "loom.reveal." + property.rawValue }
-
-        func set(_ c: LoomSwipeValue) {
-            Target.set(layer, property, c)
-            for l in aliases { Target.set(l, property, c) }
+    private func stage() -> LoomBridgeObject? {
+        if drawing == nil {
+            let stage = loom_swipe_stage(layout.placed?.id ?? 0)
+            drawing = try? LoomBridgeObject(stage)
+            updates = Array(repeating: LoomSwipeLayerUpdate(), count: stage.length)
         }
-
-        static func set(_ l: CALayer, _ property: LoomSwipeProperty, _ c: LoomSwipeValue) {
-            switch c.kind {
-            case .point: l.position = CGPoint(x: c.a, y: c.b)
-            case .size: l.bounds = CGRect(x: 0, y: 0, width: c.a, height: c.b)
-            case .translation: l.transform = CATransform3DMakeTranslation(c.a, 0, 0)
-            case .scale: l.setValue(c.object, forKeyPath: property.rawValue)
-            case .number:
-                if property == .opacity { l.opacity = Float(c.a) } else { l.cornerRadius = c.a }
-            }
-        }
-
-        func add(_ a: CAAnimation) {
-            layer.add(a, forKey: animationKey)
-            for l in aliases { l.add(a, forKey: animationKey) }
-        }
-
-        func remove() {
-            layer.removeAnimation(forKey: animationKey)
-            for l in aliases { l.removeAnimation(forKey: animationKey) }
-        }
+        return drawing
     }
 
     func render(now: CFTimeInterval) {
-        updateIcons(motion)
-        generation += 1
+        guard let id = stage()?.id else { return }
         run.rest = nil
-        idlePending = false
-        if motion.isAtRest {
-            renderNow(now)
-            return
+        let schedule = loom_swipe_render(id, motion.object?.id ?? 0, now, run.idleDelay, flags, flags.count)
+        for i in 0..<schedule.icons {
+            let change = loom_swipe_icon_change(id, i)
+            play(change.button, change.playing)
         }
-        if motion.state == .dragging {
+        if schedule.drag {
             applyCurrent()
-            awaitIdle(now)
-            return
+            let current = CACurrentMediaTime()
+            if timerFire > current, timerFire <= schedule.deadline { return }
+            arm(in: max(0, schedule.deadline - current))
+        } else if schedule.deferred {
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { [weak self] in
+                guard let self, self.drawing?.id == id, loom_swipe_current(id, schedule.generation) else { return }
+                self.renderNow(now)
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        } else {
+            renderNow(now)
         }
-        let generation = self.generation
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { [weak self] in
-            guard let self = self, self.generation == generation else { return }
-            self.renderNow(now)
-        }
-        CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 
-    private func updateIcons(_ motion: LoomSwipeMotion) {
-        for i in buttons.indices where buttons[i].animatedIcon != nil {
-            buttons[i].setIconPlaying(motion.playsIcon(i, in: layout, playing: buttons[i].iconPlaying))
-        }
+    private func play(_ index: Int, _ playing: Bool) {
+        guard flags[index] == (playing ? 1 : 2) else { return }
+        flags[index] = playing ? 2 : 1
+        buttons[index].animatedIcon?.setPlaying(playing)
     }
 
     func settled(_ remaining: Double) {
-        idlePending = false
         guard remaining > 0 else {
             guard let view = view else { return }
             catchUp(to: max(CACurrentMediaTime(), time))
             view.restReveal(self)
             return
         }
-        timerGeneration = generation
         arm(in: remaining)
-    }
-
-    func awaitIdle(_ now: CFTimeInterval) {
-        idleDeadline = now + run.idleDelay
-        idlePending = true
-        let current = CACurrentMediaTime()
-        if timerFire > current, timerFire <= idleDeadline { return }
-        arm(in: max(0, idleDeadline - current))
     }
 
     func arm(in remaining: Double) {
@@ -419,163 +386,109 @@ final class LoomSwipeSession: LoomRowSwipe<LoomSwipeOption> {
     func timerFired() {
         timer.map { CFRunLoopTimerSetNextFireDate($0, CFAbsoluteTimeGetCurrent() + 1_000_000) }
         timerFire = .infinity
-        if idlePending {
-            guard motion.state == .dragging, let view = view, view.isLiveReveal(self) else {
-                idlePending = false
-                return
-            }
-            let remaining = idleDeadline - CACurrentMediaTime()
-            if remaining > 0.0005 {
-                arm(in: remaining)
-                return
-            }
-            idlePending = false
-            renderNow(time)
-            return
+        guard let drawing, let view else { return }
+        let wake = loom_swipe_wake(drawing.id, motion.object?.id ?? 0, time, CACurrentMediaTime(), view.isLiveReveal(self))
+        if wake.draw {
+            renderNow(wake.time)
+        } else if wake.rest {
+            catchUp(to: wake.time)
+            view.restReveal(self)
+        } else if wake.time > 0 {
+            arm(in: wake.time)
         }
-        guard timerGeneration == generation, let view = view, view.isLiveReveal(self) else { return }
-        catchUp(to: max(CACurrentMediaTime(), time))
-        view.restReveal(self)
     }
 
     func invalidateTimer() {
         if let t = timer { CFRunLoopTimerInvalidate(t) }
         timer = nil
         timerFire = .infinity
-        idlePending = false
+        drawing = nil
     }
 
     deinit {
         invalidateTimer()
     }
 
-    func applyCurrent() {
-        guard row != nil else { return }
-        attach()
-        let origin = rowOrigin
-        appliedOrigin = origin
-        prepareTargets(origin)
-        var i = 0
-        LoomLayerTransaction.begin(animated: false)
-        scene(at: origin).emit(motion) { _, _, value in
-            if i < targets.count {
-                if animated[i] {
-                    targets[i].remove()
-                    animated[i] = false
-                    targets[i].set(value)
-                    applied[i] = value
-                } else if applied[i] != value || i == 0 && targets[i].layer.transform.m41 != value.a {
-                    targets[i].set(value)
-                    applied[i] = value
-                }
-            }
-            i += 1
-        }
-        placeNativeViews(offset: offset)
-        LoomLayerTransaction.commit()
-        probeLayer = nil
-    }
-
-    func prepareTargets(_ origin: CGPoint) {
-        guard targets.isEmpty else { return }
-        scene(at: origin).emit(motion) { part, property, _ in
-            if let layer = layer(part) { targets.append(Target(layer: layer, aliases: aliases(part), property: property)) }
-        }
-        applied = Array(repeating: nil, count: targets.count)
-        animated = Array(repeating: false, count: targets.count)
-    }
+    func applyCurrent() { draw(at: nil) }
 
     func dropAnimations() {
-        guard animated.contains(true) else { return }
+        guard !installed.isEmpty else { return }
         LoomLayerTransaction.begin(animated: false)
-        for i in animated.indices where animated[i] {
-            targets[i].remove()
-            animated[i] = false
-        }
+        for (layer, key) in installed { layer.removeAnimation(forKey: key) }
+        installed.removeAll(keepingCapacity: true)
         placeNativeViews(offset: offset)
         LoomLayerTransaction.commit()
         probeLayer = nil
+        drawing = nil
     }
 
-    func renderNow(_ now: CFTimeInterval) {
-        guard row != nil else { return }
+    func renderNow(_ now: CFTimeInterval) { draw(at: now) }
+
+    private func draw(at time: CFTimeInterval?) {
+        guard let row, let drawing = stage() else { return }
         attach()
-        let origin = rowOrigin
-        appliedOrigin = origin
-        prepareTargets(origin)
-        let sim = scene(at: origin).simulate(motion, horizon: 600, animatedIcons: buttons.indices.filter { buttons[$0].animatedIcon != nil }, playing: buttons.map(\.iconPlaying))
-        let generation = self.generation
-        for change in sim.iconChanges {
-            let delay = now + Double(change.step) / Self.frameRate - CACurrentMediaTime()
+        appliedOrigin = rowOrigin
+        let now = time ?? 0
+        let input = LoomSwipeDraw(now: now, x: appliedOrigin.x, y: appliedOrigin.y, translation: row.transform.m41,
+                                  settle: time != nil, surface: surface != nil, strip_follows: containerFollowsRow, surface_follows: surfaceFollowsRow)
+        let frame = loom_swipe_draw(drawing.id, motion.object?.id ?? 0, input, flags, flags.count, &updates, updates.count)
+        if time != nil {
+            guard let rest = try? LoomBridgeObject(frame.rest) else { return }
+            run.rest = LoomSwipeRun.Rest(motion: LoomSwipeMotion(rest), time: frame.end)
+        }
+        let id = drawing.id
+        for i in 0..<frame.icons {
+            let change = loom_swipe_icon_change(drawing.id, i)
+            let delay = change.time - CACurrentMediaTime()
             if delay <= 0 {
-                buttons[change.index].setIconPlaying(change.playing)
+                play(change.button, change.playing)
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    guard let self, self.generation == generation else { return }
-                    self.buttons[change.index].setIconPlaying(change.playing)
+                    guard let self, self.drawing?.id == id, loom_swipe_current(id, frame.generation) else { return }
+                    self.play(change.button, change.playing)
                 }
             }
         }
-        let duration = Double(sim.steps) / LoomSwipeSession.frameRate
-        run.rest = LoomSwipeRun.Rest(motion: sim.motion, time: now + duration)
+        var keys = [LoomSwipeKey](repeating: LoomSwipeKey(), count: frame.keys)
+        if !keys.isEmpty && !loom_swipe_keys(drawing.id, &keys, frame.keys) { return }
+        let start = keys.isEmpty ? 0 : container.convertTime(now, from: nil)
+        var native: CAKeyframeAnimation?
         probeLayer = nil
-        let start = sim.steps > 0 ? container.convertTime(now, from: nil) : 0
-        var timesCache: [[Int]: [NSNumber]] = [:]
-        func keyTimes(_ track: LoomSwipeTrack) -> [NSNumber] {
-            let steps = track.steps
-            if let times = timesCache[steps] { return times }
-            let times = LoomSwipeTrack.keyTimes(steps, duration: sim.steps).map { NSNumber(value: $0) }
-            timesCache[steps] = times
-            return times
-        }
+        appliedOffset = frame.offset
+        installed.removeAll(keepingCapacity: true)
         LoomLayerTransaction.begin(animated: false)
-        for i in 0..<min(sim.tracks.count, targets.count) {
-            let t = targets[i]
-            let track = sim.tracks[i]
-            let final = track.last
-            if track.animates {
-                if applied[i] != final || i == 0 && t.layer.transform.m41 != final.a { t.set(final) }
-                applied[i] = final
-                animated[i] = true
-                let a = CAKeyframeAnimation(track.keyPath(t.property), values: track.animationValues, times: keyTimes(track), seconds: duration)
-                a.beginTime = start
-                t.add(a)
-                if probeLayer == nil {
-                    probeLayer = t.layer
-                    probeKey = t.animationKey
-                }
+        for update in updates.prefix(frame.updates) {
+            if update.remove != 0 {
+                let key = "loom.reveal." + update.target.rawValue
+                visit(update) { $0.removeAnimation(forKey: key) }
+            } else if update.count == 0 {
+                visit(update) { update.set(on: $0) }
             } else {
-                let wasAnimated = animated[i]
-                if wasAnimated {
-                    t.remove()
-                    animated[i] = false
+                let samples = keys[update.start..<(update.start + update.count)]
+                let times = samples.map { NSNumber(value: $0.time) }
+                let animation = CAKeyframeAnimation(update.keyPath, values: samples.map(update.value), times: times, seconds: frame.duration)
+                animation.beginTime = start
+                let key = "loom.reveal." + update.target.rawValue
+                visit(update) { layer in
+                    layer.add(animation, forKey: key)
+                    installed.append((layer, key))
+                    if probeLayer == nil {
+                        probeLayer = layer
+                        probeKey = key
+                    }
                 }
-                if wasAnimated || applied[i] != final || i == 0 && t.layer.transform.m41 != final.a {
-                    t.set(final)
-                    applied[i] = final
+                if update.part == 0, !nativePlacements.isEmpty {
+                    native = CAKeyframeAnimation("position.x", values: samples.map { NSNumber(value: $0.relative) }, times: times, seconds: frame.duration)
+                    native?.isAdditive = true
+                    native?.beginTime = start
                 }
             }
         }
-        if !nativePlacements.isEmpty, let translation = sim.tracks.first {
-            let offset = translation.last.a
-            let animation: CAKeyframeAnimation?
-            if translation.animates {
-                let motion = CAKeyframeAnimation("position.x", values: translation.values.map { NSNumber(value: Double($0.a - offset)) }, times: keyTimes(translation), seconds: duration)
-                motion.isAdditive = true
-                motion.beginTime = start
-                animation = motion
-            } else {
-                animation = nil
-            }
-            placeNativeViews(offset: offset, animation: animation)
-        }
+        placeNativeViews(offset: frame.offset, animation: native)
         LoomLayerTransaction.commit()
-        if sim.steps == 0 {
-            settled(0)
-            return
-        }
-        settled(max(0, now + duration - (sim.motion.isAtRest ? 0 : LoomSwipeSession.continuationLead) - CACurrentMediaTime()))
+        if time != nil { settled(frame.end == now ? 0 : frame.wake - CACurrentMediaTime()) }
     }
+
 }
 
 extension LoomView {
@@ -745,7 +658,6 @@ extension LoomView {
         LoomLayerTransaction.begin(animated: false)
         s.detach()
         LoomLayerTransaction.commit()
-        s.generation += 1
         s.invalidateTimer()
         if revealSession === s { revealSession = nil }
         closingReveals.removeAll { $0 === s }
@@ -831,7 +743,7 @@ extension LoomView {
             case .keep: break
             }
         }
-        let offsetChanged = s.applied.first.flatMap { $0 }.map { $0.a != row.transform.m41 } ?? false
+        let offsetChanged = s.appliedOffset.map { $0 != row.transform.m41 } ?? false
         let expectedParent = s.containerFollowsRow ? row : row.superlayer
         let expectedSurfaceParent = s.surfaceFollowsRow ? row : row.superlayer
         let surfaceMoved = s.surface.map { $0.superlayer !== expectedSurfaceParent } ?? false

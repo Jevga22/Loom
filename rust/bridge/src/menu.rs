@@ -1477,3 +1477,23 @@ fn menu_control_geometry_and_validation_match_swift() {
     let empty = typed_span(" () ");
     assert_eq!((empty.start, empty.end), (0, 0));
 }
+
+#[test]
+fn a_panel_look_falls_back_from_glass_and_only_a_veil_is_rasterized() {
+    let glass = panel(true, false, true, false, true, true);
+    assert!(glass.glass && glass.hosts && !glass.raster && !glass.veiled);
+    let without = panel(true, false, false, false, true, true);
+    let blur = panel(false, false, true, false, true, true);
+    assert!(!without.glass && !without.veiled && !without.hosts && !without.raster);
+    assert!(!blur.glass && !blur.veiled && !blur.hosts && !blur.raster);
+    let veil = panel(false, true, false, false, true, true);
+    assert!(!veil.glass && veil.veiled);
+    let guest = panel(true, false, true, false, false, true);
+    assert!(guest.glass && !guest.hosts);
+    let veiled = panel(false, true, true, false, true, true);
+    assert!(!veiled.hosts && veiled.raster);
+    assert!(!panel(false, true, true, false, true, false).raster);
+    let dark = panel(false, false, true, true, true, true);
+    assert_eq!([blur.rim, dark.rim], [0.5, 0.1]);
+    assert_eq!([blur.hairline, dark.hairline], [0.2, 0.85]);
+}

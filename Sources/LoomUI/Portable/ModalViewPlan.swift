@@ -9,16 +9,4 @@ public enum LoomModalViewPlan {
     public static func borderWidth(scale: CGFloat) -> CGFloat {
         1 / scale
     }
-
-    public static func shouldStripBorder(fullScreen: Bool, contentBelowBackground: Bool) -> Bool {
-        fullScreen || contentBelowBackground
-    }
-
-    public static func shouldPassThroughHit(blocksScroll: Bool, hitIsChrome: Bool) -> Bool {
-        blocksScroll || !hitIsChrome
-    }
-
-    public static func isPresented(hasSuperview: Bool, isClosing: Bool) -> Bool {
-        hasSuperview && !isClosing
-    }
 }

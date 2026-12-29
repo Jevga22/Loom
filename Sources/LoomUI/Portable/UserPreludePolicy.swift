@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -53,14 +54,16 @@ extension LoomUserPrelude {
     public static let missingReason = "the compiled copy is missing or was changed, so it is compiling again"
     public static let cacheExtension = "loomc"
     static let cacheVersion = 3
-    static let maxCacheBytes = 16 << 20
-    static let maxHeaderBytes = 256 << 10
+    static let maxCacheBytes = loom_prelude_cache_limits().file
+    static let maxHeaderBytes = loom_prelude_cache_limits().header
 
     enum Compiled: Equatable {
         case memory(Data)
         case file
         case failure(String)
         case served
+
+        var hasDocument: Bool { self == .file || isMemory }
 
         var isMemory: Bool {
             if case .memory = self { return true }
@@ -79,6 +82,11 @@ extension LoomUserPrelude {
         let url: URL
         var entries: [String: Entry]
         var ineligible: Set<String>
+
+        mutating func record(_ id: String, _ entry: Entry?) {
+            entries[id] = entry
+            if entry == nil { ineligible.insert(id) } else { ineligible.remove(id) }
+        }
 
         func missing(_ open: Set<String>, servedKey: (String) -> String?) -> Set<String> {
             return open.filter { id in
@@ -122,14 +130,11 @@ extension LoomUserPrelude {
         }
     }
 
-    enum Use {
+    enum Use: Equatable {
         case open
         case prewarm(evicting: Bool)
 
-        var isPrewarm: Bool {
-            if case .prewarm = self { return true }
-            return false
-        }
+        var isPrewarm: Bool { self != .open }
     }
 
     static func screenLiterals(in document: Document, valid: (String) -> Bool) -> [String] {
@@ -193,11 +198,8 @@ extension LoomUserPrelude {
     }
 
     static func headerLength(_ prefix: Data, fileSize: Int) -> Int? {
-        let bytes = Array(prefix)
-        guard bytes.count == 4 else { return nil }
-        let length = Int(bytes[0]) << 24 | Int(bytes[1]) << 16 | Int(bytes[2]) << 8 | Int(bytes[3])
-        guard length > 0, length <= maxHeaderBytes, length <= fileSize - 4 else { return nil }
-        return length
+        let length = loom_prelude_header(Array(prefix), prefix.count, fileSize)
+        return length == 0 ? nil : length
     }
 
     struct Analyses {

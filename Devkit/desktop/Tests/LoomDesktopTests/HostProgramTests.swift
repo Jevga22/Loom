@@ -90,7 +90,7 @@ final class HostProgramTests: XCTestCase {
         for _ in 0..<16 where timer.isValid {
             XCTAssertEqual(rung.wait(timeout: .now() + 10), .success)
             Thread.sleep(forTimeInterval: 0.01)
-            RunLoopAlarm.attend { _ = RunLoop.main.run(mode: .default, before: .distantPast) }
+            RunLoopAlarm.attend(Desktop.runMainQueue)
         }
         XCTAssertEqual(fired, 1)
         XCTAssertFalse(timer.isValid)
@@ -116,17 +116,10 @@ final class HostProgramTests: XCTestCase {
         GlassHost.capturing = true
         Desktop.followMainQueue()
         XCTAssertEqual(rung.wait(timeout: .now() + 5), .success)
-        RunLoopAlarm.attend(runMainQueue)
+        RunLoopAlarm.attend(Desktop.runMainQueue)
         body(rung)
         loom_host_hold_main_queue(true)
         (RunLoopAlarm.ring, GlassHost.capturing, Desktop.pause) = saved
-    }
-
-    private func runMainQueue() {
-        var ran = false
-        DispatchQueue.main.async { ran = true }
-        for _ in 0..<16 where !ran { _ = RunLoop.main.run(mode: .default, before: .distantPast) }
-        XCTAssertTrue(ran)
     }
 
     func testAWatchedMainQueueRingsTheHostOnceForItsBlocks() {
@@ -140,7 +133,7 @@ final class HostProgramTests: XCTestCase {
                 }
                 posted.wait()
                 XCTAssertEqual(rung.wait(timeout: .now() + 5), .success, "round \(round)")
-                RunLoopAlarm.attend(runMainQueue)
+                RunLoopAlarm.attend(Desktop.runMainQueue)
                 XCTAssertEqual(ran, 3, "round \(round)")
                 XCTAssertEqual(rung.wait(timeout: .now() + 0.02), .timedOut, "round \(round)")
             }
@@ -153,7 +146,7 @@ final class HostProgramTests: XCTestCase {
                 let arrived = expectation(description: "main queue")
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { DispatchQueue.main.async { arrived.fulfill() } }
                 wait(for: [arrived], timeout: 5)
-                RunLoopAlarm.attend(runMainQueue)
+                RunLoopAlarm.attend(Desktop.runMainQueue)
             }
         }
     }
@@ -168,20 +161,18 @@ final class HostProgramTests: XCTestCase {
                 XCTAssertTrue(PeekMessageW(&message, nil, UINT(WM_QUIT), UINT(WM_QUIT), UINT(PM_REMOVE)), "\(posted) messages before the quit")
                 XCTAssertEqual(message.wParam, 7, "\(posted) messages before the quit")
             }
-            RunLoopAlarm.attend(runMainQueue)
+            RunLoopAlarm.attend(Desktop.runMainQueue)
             var message = MSG()
             XCTAssertFalse(PeekMessageW(&message, nil, UINT(WM_QUIT), UINT(WM_QUIT), UINT(PM_REMOVE)))
         }
     }
 
     func testNoBlockIsLostWhileTheHostAttends() {
-        for work in [runMainQueue, loom_host_run_main_queue] {
-            watching { rung in
-                var ran = 0
-                for _ in 0..<4 { DispatchQueue.global().async { for _ in 0..<5_000 { DispatchQueue.main.async { ran += 1 } } } }
-                while ran < 20_000, rung.wait(timeout: .now() + 5) == .success { RunLoopAlarm.attend(work) }
-                XCTAssertEqual(ran, 20_000)
-            }
+        watching { rung in
+            var ran = 0
+            for _ in 0..<4 { DispatchQueue.global().async { for _ in 0..<5_000 { DispatchQueue.main.async { ran += 1 } } } }
+            while ran < 20_000, rung.wait(timeout: .now() + 5) == .success { RunLoopAlarm.attend(Desktop.runMainQueue) }
+            XCTAssertEqual(ran, 20_000)
         }
     }
 

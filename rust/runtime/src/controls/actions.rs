@@ -46,6 +46,21 @@ fn modifiers(flags: u32) -> Input<'static> {
     Input::List(&ALL[key][..key.count_ones() as usize])
 }
 
+fn drag_arguments(r: super::gesture::DragReport) -> [Input<'static>; 9] {
+    use Input::{Bool, Double};
+    [
+        Double(r.translation.x),
+        Double(r.translation.y),
+        Bool(r.ended),
+        Double(r.grab.x),
+        Double(r.grab.y),
+        Double(r.velocity.x),
+        Double(r.velocity.y),
+        Bool(r.began),
+        modifiers(r.modifiers),
+    ]
+}
+
 fn phase(value: Phase) -> Input<'static> {
     Input::Text(match value {
         Phase::None => "",
@@ -78,6 +93,7 @@ enum Call {
     },
     Focus(SlotId, String),
     LeaveHovered,
+    LeaveDragged(Range<usize>, bool),
     LeaveFocused,
     Write(SlotId, Input<'static>),
     WriteList(SlotId, usize),
@@ -618,17 +634,7 @@ impl Actions {
                     instance,
                     74,
                     action,
-                    &[
-                        Double(r.translation.x),
-                        Double(r.translation.y),
-                        Bool(r.ended),
-                        Double(r.grab.x),
-                        Double(r.grab.y),
-                        Double(r.velocity.x),
-                        Double(r.velocity.y),
-                        Bool(r.began),
-                        modifiers(r.modifiers),
-                    ],
+                    &drag_arguments(r),
                 )?,
                 Change::Wheel {
                     instance,
@@ -693,6 +699,11 @@ impl Actions {
                     }
                 }
                 Change::LeaveHovered => self.calls.push(Call::LeaveHovered),
+                Change::LeaveDragged(report) => {
+                    let start = self.arguments.len();
+                    self.arguments.extend(drag_arguments(report));
+                    self.calls.push(Call::LeaveDragged(start..self.arguments.len(), report.ended));
+                }
                 Change::RowSwipe(_)
                 | Change::ChooseToken { .. }
                 | Change::Finger(_)
@@ -723,9 +734,10 @@ impl Actions {
                 if session.trust() == Trust::App
                     && action(properties(session, instance)?, ON_ACCESSIBILITY_PRESS).is_some() =>
             {
-                session.step(&[Event::Activate {
+                session.step(&[Event::UserActivation {
                     instance,
                     property: ON_ACCESSIBILITY_PRESS,
+                    arguments: &[],
                 }])?;
                 return Ok(true);
             }
@@ -734,7 +746,7 @@ impl Actions {
                 direction,
             } => {
                 if action(properties(session, instance)?, ON_ACCESSIBILITY_ADJUST).is_some() {
-                    session.step(&[Event::ActivateWith {
+                    session.step(&[Event::UserActivation {
                         instance,
                         property: ON_ACCESSIBILITY_ADJUST,
                         arguments: &[Input::Bool(direction > 0)],
@@ -755,7 +767,7 @@ impl Actions {
             }
             change => change,
         };
-        let dispatched = self.dispatch(session, targets, &[change], |_, _, _| tap)?;
+        let dispatched = self.dispatch_input(session, targets, &[change], true, |_, _, _| tap)?;
         self.keep_sides(controls);
         Ok(dispatched)
     }
@@ -834,6 +846,7 @@ impl Actions {
                 },
                 Call::Focus(slot, value) => Event::Set(*slot, Input::Text(value)),
                 Call::LeaveHovered => Event::LeaveHovered,
+                Call::LeaveDragged(arguments, ended) => Event::LeaveDragged { arguments: &self.arguments[arguments.clone()], ended: *ended },
                 Call::LeaveFocused => Event::LeaveFocused,
                 Call::Run { instance, property, arguments } if direct && matches!(*property, 35 | 36 | 68 | 200 | 234) => Event::UserActivation {
                     instance: *instance,

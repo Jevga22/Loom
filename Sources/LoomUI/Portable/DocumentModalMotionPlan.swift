@@ -7,9 +7,7 @@ public enum LoomDocumentModalCarrier: String, Equatable, CaseIterable {
     case content
     case flight
 
-    public var motionID: String {
-        "modal.motion." + rawValue
-    }
+    public var motionID: String { LoomDocumentModalViewPlan.motionKey(for: rawValue) }
 }
 
 public enum LoomDocumentModalMotionPlan {
@@ -28,10 +26,7 @@ public enum LoomDocumentModalMotionPlan {
         var pending = completion
         for carrier in carriers {
             let ends = carrier.rawValue == done
-            let applied = apply(carrier, carrier.motionID, ends ? pending : nil)
-            if applied, ends {
-                pending = nil
-            }
+            if apply(carrier, carrier.motionID, ends ? pending : nil), ends { pending = nil }
         }
         pending?()
     }

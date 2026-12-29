@@ -15,13 +15,3 @@ extension LoomRegex {
         }
     }
 }
-
-extension LoomRegex {
-    static func filter(_ pattern: String) -> String? {
-        problem(in: pattern) == nil ? pattern : nil
-    }
-
-    static func matches(_ input: String, program: String) -> Bool {
-        LoomTextFilter.allows(program, input)
-    }
-}

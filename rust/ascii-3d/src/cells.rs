@@ -170,6 +170,14 @@ impl Coarse<'_> {
 }
 
 impl Analyzer {
+    pub fn detail_count(level: usize, parents: impl Iterator<Item = u8>) -> usize {
+        if !(2..=4).contains(&level) {
+            return 0;
+        }
+        let count = parents.filter(|&mode| mode == 1).take(MAX_FINE_CELLS + 1).count();
+        if count > MAX_FINE_CELLS { 0 } else { count * level * level }
+    }
+
     pub fn bytes(&self) -> usize {
         self.edges.bytes()
             + self.helpers.capacity() * size_of::<Edges>()
@@ -293,13 +301,13 @@ impl Analyzer {
         }
         self.detail.clear();
         let level = frame.fine_level;
-        let count = parent.iter().filter(|c| c.mode == 1).count();
-        if !(2..=4).contains(&level) || !(1..=MAX_FINE_CELLS).contains(&count) {
+        let count = Self::detail_count(level, parent.iter().map(|cell| cell.mode));
+        if count == 0 {
             return Ok(&self.detail);
         }
         self.edges.prepare(frame, true)?;
         self.prepare_fine(frame)?;
-        self.detail.try_reserve_exact(count * level * level).map_err(|_| Error::Allocation)?;
+        self.detail.try_reserve_exact(count).map_err(|_| Error::Allocation)?;
         let pass = Pass::new(frame, glyphs, level);
         let mut previous = Light::default();
         let rows = self.fine_rows.chunks_exact(8 / level * level);

@@ -1,3 +1,5 @@
+import CLoomBridge
+import LoomBridge
 import Foundation
 import LoomCore
 import LoomDeformables
@@ -16,27 +18,19 @@ public struct LoomChainLine {
 public class LoomPhysicsSimulation {
     typealias Config = P2Configuration
 
-    struct Steering {
-        var target: V2, speed: Float, acceleration: Float
-    }
-
     struct Body {
         var id: Int32
         let element: Element
         var spec: Value, size: CGSize, layoutCenter: CGPoint, layoutStart = CGPoint.zero
+        let collider: LoomPhysicsCollider
         var dynamic: Bool, drag: Bool, shown: Bool
         var joint: Value = .null, jointsBuilt = true, plain = true
-        var drive: Drive?
         var category: UInt32 = 1, mask: UInt32 = .max
         var gravityScale: Float = 1, breakImpulse: Float = 0
         var awakeLast = true
         var brokenJoints: Set<Int> = []
-        var steering: Steering?, facing: Float = 1, walking = false
+        var facing: Float = 1, walking = false
         var stamp: UInt32 = 0, isMirrored = false, syncedAt = 0
-    }
-
-    struct Drive {
-        var destination: V2, steps: Int
     }
 
     struct JointRecord {
@@ -46,7 +40,8 @@ public class LoomPhysicsSimulation {
         var color: Value?, drawing: P2RopeDrawing?
         var localA: V2 = .zero, base: V2 = .zero
         var breakImpulse: Float = 0
-        var coupling: P2Coupling?
+        var coupling: LoomBridgeObject?
+        var impulse: Float = 0
         var slot: Int = 0
         var count: Int { joints.count + (coupling == nil ? 0 : 1) }
     }
@@ -73,7 +68,7 @@ public class LoomPhysicsSimulation {
         world.def.enableSleep = true
         return world
     }()
-    private let rules: LoomGameRules2D
+    private lazy var rules = LoomGameRules2D()
     var game: LoomGameRules2D { rules }
     var config = Config(), configValue: Value = .null
     public internal(set) weak var container: Element?
@@ -100,6 +95,7 @@ public class LoomPhysicsSimulation {
     var anchors: [String: CGPoint] = [:]
     var watchers: [Int: Watcher] = [:], watcherOrder: [Int] = [], nextWatcher = 0
     var clock: Double = 0, lastTick: Double = 0
+    var motions: [LoomDrive] = []
     var driveCount = 0, steerCount = 0, movingCount = 0
     var arrivals: [String] = []
     var scrollOffsets: [ObjectIdentifier: CGPoint] = [:]
@@ -107,33 +103,9 @@ public class LoomPhysicsSimulation {
     var deformables: [P2Deformable] = [], deformableTime = 0.0, deformableAlpha: Float = 1
     var grabbedDeformable: (model: P2Deformable, offset: SIMD3<Float>)?
     var deformableSeen = Set<ObjectIdentifier>()
-    enum ContinuousPause: String {
-        case idle, cpu, focus
-    }
-
-    struct ContinuousRun {
-        var active = false, seenActions: UInt64 = 0
-        var idleSeconds: Double = 0, windowSeconds: Double = 0, windowMilliseconds: Double = 0, overSeconds = 0
-        var paused: ContinuousPause?, pausedActions: UInt64 = 0
-    }
-
-    struct BoundedRun {
-        var active = false, seconds: Double = 0, frames = 0, steps = 0, milliseconds: Double = 0, slowFrames = 0
-    }
-
-    #if DEBUG
-    static let unoptimizedSlowdown: Double = 16
-    #else
-    static let unoptimizedSlowdown: Double = 1
-    #endif
-
-    var particles: P2Particles?
-    var run = BoundedRun()
-    var live = ContinuousRun()
-    var runGate = LoomUserActionGate(runsPerAction: 1)
-    var portableLetterHosts: [ObjectIdentifier: PortableLetterHost] = [:], portableLetterSets: [PortableLetterSet] = []
+    static let unoptimizedSlowdown = LoomEffectBudget.unoptimizedSlowdown
+    private var admission: LoomBridgeObject?
     private var shownAlpha: Float = 1
-    private var tilemapSeen = Set<ObjectIdentifier>()
     weak var owner: LoomPhysicsSimulation?
     var followers: [LoomPhysicsSimulation] = []
     var lastAnswered = 0
@@ -142,23 +114,12 @@ public class LoomPhysicsSimulation {
     var appliedBudget: LoomEffectBudget?
     var uptimeNanoseconds: () -> UInt64 = LoomTraceClock.uptimeNanoseconds
     var pointerTime: () -> Double = LoomTraceClock.uptime
-    public var drivesDocumentClock: Bool {
-        worlds.contains { world in
-            world.stopFrames != nil && (world.ticking || world.game.fixedTicking && world.game.clock.timeScale > 0)
-        }
-    }
-
     public internal(set) var stats = LoomPhysicsStats()
     public var onFrame: ((LoomPhysicsStats) -> Void)?
 
-    public convenience init(host: LoomPhysicsHost, document: Document, pointerTime: @escaping () -> Double) {
-        self.init(host: host, document: document, rules: LoomGameRules2D())
-        self.pointerTime = pointerTime
-    }
-
-    init(host: LoomPhysicsHost, document: Document, rules: LoomGameRules2D) {
+    public init(host: LoomPhysicsHost, document: Document, pointerTime: @escaping () -> Double) {
         self.host = host
-        self.rules = rules
+        self.pointerTime = pointerTime
         handlers = Set(document.handlers.map { $0.name })
         gameKeys = LoomGameKeys(document, hearsKeyUp: true)
         ticking = handlers.contains("tick")
@@ -169,76 +130,52 @@ public class LoomPhysicsSimulation {
 
     deinit {
         stopFrames?()
-        endAllPortableLetters()
     }
 
     func makeSecondary(_ host: LoomPhysicsHost) -> LoomPhysicsSimulation {
-        let made = LoomPhysicsSimulation(host: host, document: host.runtime.document, rules: LoomGameRules2D())
-        made.pointerTime = pointerTime
+        let made = LoomPhysicsSimulation(host: host, document: host.runtime.document, pointerTime: pointerTime)
         made.uptimeNanoseconds = uptimeNanoseconds
         return made
     }
 
-    var hasExtras: Bool { deformablesAwake || (particles?.count ?? 0) > 0 || !portableLetterSets.isEmpty }
-    var extraBodies: Int { deformables.count + portableLetterBodies }
+    var hasExtras: Bool { deformablesAwake }
+    var extraBodies: Int { deformables.count }
     var userActions: UInt64 { (host?.runtime.userActions ?? 0) &+ pointerActions }
     func isHostFocused() -> Bool { host?.isPhysicsFocused ?? false }
     func hasHostWindow() -> Bool { host?.hasPhysicsWindow ?? false }
     func observeHostFocus() {}
     func dropHostFocusObservers() {}
-    func canEmitParticles() -> Bool { host?.usesPortableEffects == true }
-    func didEmitParticles(_ particles: P2Particles) { host?.physicsPictureChanged() }
-    func didStepParticles(_ particles: P2Particles) { host?.physicsPictureChanged() }
-    func didReleaseParticles(hadParticles: Bool) { if hadParticles { host?.physicsPictureChanged() } }
-
-    func admitRun() -> Bool {
+    func admitRun(fromFrame: Bool = false) -> Bool {
         guard let host else { return false }
         guard host.effectBudget != nil else { return true }
-        if config.continuous { return admitContinuous(fromFrame: false) }
-        if run.active && !runGate.isFresh(userActions) { return true }
-        guard runGate.take(userActions) else {
-            stats.refusedRuns = runGate.refused
-            return false
-        }
-        run = BoundedRun(active: true)
-        stats.runs = runGate.granted
-        stats.runSeconds = 0
-        stats.frozen = false
-        return true
-    }
-
-    func admitsFrame() -> Bool {
-        guard let host else { return false }
-        if config.continuous { return live.active && live.paused == nil && isHostFocused() || admitContinuous(fromFrame: true) }
-        return host.effectBudget == nil || run.active && !runGate.isFresh(userActions) || admitRun()
+        if config.continuous { observeHostFocus() }
+        if admission == nil { admission = try? LoomBridgeObject(loom_physics_2d_run_open()) }
+        guard let admission else { return false }
+        let focused = !config.continuous || isHostFocused() || !fromFrame && !hasHostWindow()
+        let input = LoomPhysicsBudgetInput(actions: userActions, focused: focused, visible: true)
+        return applyRun(admission.use { loom_physics_2d_run_begin($0, input, config.continuous) })
     }
 
     func budgetChanged() {
-        run = BoundedRun()
-        live = ContinuousRun()
+        admission?.use(loom_physics_2d_run_reset)
     }
 
     func configurationChanges(to next: Config) {
         guard next.continuous != config.continuous else { return }
         stop()
-        live = ContinuousRun()
-        run = BoundedRun()
+        budgetChanged()
+        stats.pause = ""
     }
 
     func containerFound(_ c: Element) {
-        if config.continuous, live.paused != nil, stopFrames == nil, !config.paused { startIfNeeded() }
+        if config.continuous, !stats.pause.isEmpty, stopFrames == nil, !config.paused { startIfNeeded() }
     }
     func spriteDrawing() -> P2GameDrawing? { nil }
-    func tilemapDrawing() -> P2GameDrawing? { nil }
     func showSprite(_ i: Int) {}
-    func showTilemap(_ i: Int) {}
-    func loadAtlas(_ key: String, _ image: String, _ pixels: LoomPixelArt?) { game.arts[key] = pixels }
+    func loadAtlas(_ key: String, _ pixels: LoomPixelArt?) { game.arts[key] = pixels }
     @discardableResult func showCamera(_ view: P2CameraView?) -> Bool { true }
     func takesExtraBody(_ e: Element, spec: LoomRecord, parent: CGPoint, at origin: CGPoint, changed: inout Bool) -> Bool {
-        if P2BodyPlan.isLetters(e.style.body) {
-            portableLetterHosts[ObjectIdentifier(e)] = PortableLetterHost(element: e, origin: CGPoint(x: origin.x + e.style.offsetX, y: origin.y + e.style.offsetY))
-            return true
-        }
+        if P2BodyPlan.isLetters(e.style.body) { return true }
         guard let kind = spec["type"]?.asString.flatMap(ParticleKind.init(rawValue:)) else { return false }
         if syncDeformable(e, origin: parent, kind: kind, spec: spec) { changed = true }
         deformableSeen.insert(ObjectIdentifier(e))
@@ -247,7 +184,6 @@ public class LoomPhysicsSimulation {
     func drawDeformable(_ model: P2Deformable) -> Bool { true }
     func finishSync() {
         if cameraView == nil { applyCamera(1) }
-        if !portableLetterSets.isEmpty { syncPortableLetters() }
     }
     func restingFrameChanged() { applyCamera(1) }
     func isPlain(_ e: Element) -> Bool { true }
@@ -256,26 +192,19 @@ public class LoomPhysicsSimulation {
     func bodyPlaced(_ e: Element) {}
     func hideBrokenBody(_ e: Element) {}
     func willStart() { deformableTime = 0 }
-    func didStop() {}
-    func stopExtras() { endAllPortableLetters() }
     func releaseExtras() {
         removeDeformables()
-        releaseParticles()
     }
     func detachExtras() {
         dropHostFocusObservers()
-        endAllPortableLetters()
         removeDeformables()
-        releaseParticles()
     }
     func wakeExtras() {
         wakeDeformables()
-        wakePortableLetters()
     }
     func advanceExtras(_ elapsed: Double) -> [(String, [Value])] {
         let deformation = stepDeformables(elapsed)
         deformableAlpha = deformation.alpha
-        if let particles, particles.count > 0 { stepParticles(Float(min(elapsed, 0.05))) }
         return deformation.events
     }
     func accountsFrame(_ ms: Double, dt: Double, steps: Int) -> Bool {
@@ -284,11 +213,8 @@ public class LoomPhysicsSimulation {
         return accountRun(budget, dt: dt, steps: steps, ms: ms)
     }
     func accountsHandlers(_ ms: () -> Double, dt: Double) -> Bool {
-        guard config.continuous, let game = host?.effectBudget?.continuous else { return false }
-        return accountContinuous(game, dt: dt, ms: ms())
-    }
-    func didRest(stopped: Bool) {
-        if stopped || (particles?.count ?? 0) == 0 { releaseParticles() }
+        guard config.continuous, let budget = host?.effectBudget else { return false }
+        return accountRun(budget, dt: dt, steps: 0, ms: ms())
     }
     func contentPoint(_ q: CGPoint) -> CGPoint { cameraView?.content(q) ?? q }
     func pressPoint(_ p: CGPoint) -> CGPoint? {
@@ -300,14 +226,11 @@ public class LoomPhysicsSimulation {
     func dragExtra(to q: CGPoint) { dragDeformable(to: q) }
     func releaseExtra() { releaseDeformable() }
     func knowsExtra(_ id: String) -> Bool {
-        portableLetterSet(id) != nil || deformables.contains { $0.element?.style.id == id } || game.sprites.contains { $0.element.style.id == id }
-    }
-    func extraTargets(_ id: String) -> [Int32]? {
-        portableLetterSet(id).map { portableLetterSets[$0].snap == nil ? portableLetterSets[$0].ids : [] }
+        deformables.contains { $0.element?.style.id == id } || game.sprites.contains { $0.element.style.id == id }
     }
     func performExtra(_ name: String, _ args: [Value]) -> Bool {
         guard performDeformable(name, args) else {
-            return performGame(name, args) || performConfetti(name, args)
+            return performGame(name, args)
         }
         startIfNeeded()
         return true
@@ -322,8 +245,6 @@ public class LoomPhysicsSimulation {
 
     func beginSync() {
         deformableSeen.removeAll(keepingCapacity: true)
-        portableLetterHosts.removeAll(keepingCapacity: true)
-        tilemapSeen.removeAll(keepingCapacity: true)
         guard usesGame, let host else { return }
         if owner == nil {
             syncSprites(host.runtime.root, skipping: Set(followers.compactMap { $0.assigned.map(ObjectIdentifier.init) }))
@@ -333,7 +254,6 @@ public class LoomPhysicsSimulation {
     }
 
     func finishElements() {
-        if !game.tilemaps.isEmpty { pruneTilemaps(tilemapSeen) }
         guard !deformables.isEmpty else { return }
         pruneDeformables()
         showDeformables(alpha: 1)
@@ -344,28 +264,8 @@ public class LoomPhysicsSimulation {
         if game.camera != nil { stepCamera(Float(h)) }
     }
 
-    func scaleChanged() {
-        for i in game.tilemaps.indices {
-            game.tilemaps[i].spec = .null
-            game.tilemaps[i].scale = 0
-        }
-    }
-
-    func tileOwner(_ body: Int32) -> String? {
-        guard let t = game.tileBodies[body], t < game.tilemaps.count else { return nil }
-        return game.tilemaps[t].element?.style.id ?? ""
-    }
-
-    func tileSensorID(_ shape: Int32, _ body: Int32) -> String? {
-        guard let i = game.tileBodies[body], i < game.tilemaps.count else { return nil }
-        let u = Int(world.shapeUserData(shape))
-        if u > 0, u <= game.tilemaps[i].triggers.count { return game.tilemaps[i].triggers[u - 1] }
-        return game.tilemaps[i].element?.style.id
-    }
-
     func containerLeft() {
         scrollOffsets.removeAll()
-        pruneTilemaps([])
         if !game.sprites.isEmpty { startIfNeeded() }
         guard world.bodyCount > 0 else { return }
         let gravity = world.gravity
@@ -382,7 +282,6 @@ public class LoomPhysicsSimulation {
         showDeformables(alpha: deformableAlpha)
         var awake = deformables.reduce(0) { $0 + ($1.body.sleeping ? 0 : 1) }
         if moved || settling { awake = bodies.reduce(awake) { $0 + ($1.dynamic && world.isAwake($1.id) ? 1 : 0) } }
-        if !portableLetterSets.isEmpty { awake += stepPortableLetters(alpha: alpha) }
         return awake
     }
 
@@ -564,7 +463,7 @@ public class LoomPhysicsSimulation {
             }
             let o = CGPoint(x: origin.x + frame.minX, y: origin.y + frame.minY)
             if usesGame, !child.style.hidden, child.style.body == .null, case let .record(g) = child.style.game, g["kind"]?.asString == "tilemap" {
-                if syncTilemap(child, origin: o) { tilemapSeen.insert(ObjectIdentifier(child)) }
+                if host?.effectBudget != nil { recordAdmissionFailure("Tilemap", "Tilemaps are not available under an effect budget") }
                 continue
             }
             if child.style.body != .null {
@@ -627,7 +526,6 @@ public class LoomPhysicsSimulation {
         rng = c.seed
         world.gravity = c.gravity / c.scale
         if rescale {
-            scaleChanged()
             rebuildAll()
         }
         for b in bodies where b.dynamic { world.wake(b.id) }
@@ -635,7 +533,6 @@ public class LoomPhysicsSimulation {
         if !c.paused {
             startIfNeeded()
         } else {
-            stopExtras()
             stop()
         }
     }
@@ -720,11 +617,13 @@ public class LoomPhysicsSimulation {
         guard bodies.count < config.maxBodies, e.frame.width > 0, e.frame.height > 0 else { return false }
         let key = ObjectIdentifier(e)
         let (layout, start) = center(of: e, origin: origin)
-        guard admitsBody(moving: P2BodyPlan.moves(r)) else {
+        let layers = game.layerNames
+        let plan = P2BodyPlan(e, r, at: start, scale: config.scale, bits: game.bits)
+        guard admitsBody(moving: plan.type != .static) else {
+            game.layerNames = layers
             stats.refusedBodies += 1
             return false
         }
-        let plan = P2BodyPlan(e, r, at: start, scale: config.scale, bits: game.bits)
         let id = world.createBody(plan.body)
         guard id >= 0 else {
             recordAdmissionFailure("Physics body", world.lastAdmissionError ?? "Invalid body")
@@ -737,7 +636,7 @@ public class LoomPhysicsSimulation {
         }
         if plan.isPlatformer { addController(body: id, element: e, spec: r, size: e.frame.size) }
         let i = bodies.count
-        bodies.append(Body(id: id, element: e, spec: e.style.body, size: e.frame.size, layoutCenter: layout, layoutStart: start, dynamic: plan.type != .static, drag: plan.drag, shown: false, joint: e.style.joint, jointsBuilt: e.style.joint == .null, plain: isPlain(e),
+        bodies.append(Body(id: id, element: e, spec: e.style.body, size: e.frame.size, layoutCenter: layout, layoutStart: start, collider: plan.collider, dynamic: plan.type != .static, drag: plan.drag, shown: false, joint: e.style.joint, jointsBuilt: e.style.joint == .null, plain: isPlain(e),
                            category: plan.shape.categoryBits, mask: plan.shape.maskBits, gravityScale: plan.body.gravityScale,
                            breakImpulse: plan.breakImpulse,
                            awakeLast: world.isAwake(id)))
@@ -765,10 +664,36 @@ public class LoomPhysicsSimulation {
         return moving ? movingTotal < game.movingBodies : total - movingTotal < game.staticBodies
     }
 
+    func setMotion(_ i: Int, _ next: LoomDrive) {
+        let old = motions[i]
+        driveCount += Int(next.gliding) - Int(old.gliding)
+        steerCount += Int(next.active) - Int(next.gliding) - Int(old.active) + Int(old.gliding)
+        motions[i] = next
+        bodies[i].walking = next.active != 0 && next.gliding == 0
+    }
+
+    func moveBodies(_ step: Float, gliding: Bool) {
+        guard world.advance(&motions, scale: config.scale, step: step, gliding: gliding) else { return }
+        for i in motions.indices {
+            let motion = motions[i]
+            if motion.arrived != 0 {
+                if gliding { driveCount -= 1 } else { steerCount -= 1 }
+                motions[i] = .init()
+                bodies[i].walking = false
+                if handlers.contains("arrive") { arrivals.append(bodies[i].element.style.id) }
+            } else if !gliding, motion.facing != 0 {
+                bodies[i].facing = motion.facing
+            }
+        }
+    }
+
     func remove(at i: Int) {
         let b = bodies[i]
-        if b.drive != nil { driveCount -= 1 }
-        if b.steering != nil { steerCount -= 1 }
+        if i < motions.count {
+            setMotion(i, .init())
+            let moved = motions.count == bodies.count ? motions.removeLast() : LoomDrive()
+            if i < motions.count { motions[i] = moved }
+        }
         if b.dynamic { movingCount -= 1 }
         stats.movingBodies = movingCount
         if !records.isEmpty { dropJoints(touching: b.id) }
@@ -791,7 +716,6 @@ public class LoomPhysicsSimulation {
     }
 
     func removeAll() {
-        stopExtras()
         while !bodies.isEmpty { remove(at: bodies.count - 1) }
         brokenBodies.removeAll()
         stop()
@@ -817,12 +741,14 @@ public class LoomPhysicsSimulation {
         stopFrames?()
         stopFrames = nil
         stats.running = false
-        didStop()
     }
 
     public func tick(_ dt: Double) {
-        guard let host, !config.paused else { stopExtras(); stop(); return }
-        guard admitsFrame() else { stop(); return }
+        guard let host, !config.paused else {
+            stop()
+            return
+        }
+        guard admitRun(fromFrame: true) else { stop(); return }
         let t0 = uptimeNanoseconds()
         let h = 1 / Double(game.clock.hz)
         clock += min(max(dt, 0), 0.25)
@@ -842,8 +768,8 @@ public class LoomPhysicsSimulation {
             if !fields.isEmpty { applyFields() }
             if hasCouplings { solveCouplings(Float(h)) }
             world.step(Float(h), substeps: config.substeps)
-            if driveCount > 0 { stepDrives() }
-            if steerCount > 0 { stepSteering(Float(h)) }
+            if driveCount > 0 { moveBodies(Float(h), gliding: true) }
+            if steerCount > 0 { moveBodies(Float(h), gliding: false) }
             stepExtras(h)
             steps += 1
             if handlers.contains("sensor") {
@@ -888,8 +814,7 @@ public class LoomPhysicsSimulation {
         if sleeping {
             let stops = !ticking && !game.wantsClock
             if stops { stop() }
-            didRest(stopped: stops)
-            if P2Letters.shouldEmitSettle(sleeping: sleeping, wasAwake: wasAwake, hasHandler: handlers.contains("settle")) {
+            if wasAwake && handlers.contains("settle") {
                 host.handlePhysics("settle", [])
             }
             wasAwake = false
@@ -908,91 +833,29 @@ public class LoomPhysicsSimulation {
         host.handlePhysics("tick", [.double((elapsed * 1000).rounded() / 1000)])
     }
 
-    func accountRun(_ budget: LoomEffectBudget, dt: Double, steps: Int, ms: Double) -> Bool {
-        let slowdown = Self.unoptimizedSlowdown
-        run.seconds += min(max(dt, 0), 0.25)
-        run.frames += 1
-        run.steps += steps
-        run.milliseconds += ms
-        run.slowFrames = ms > budget.frameMilliseconds * slowdown ? run.slowFrames + 1 : 0
-        stats.runSeconds = run.seconds
-        guard run.seconds >= budget.runSeconds || run.frames >= budget.runFrames || run.steps >= budget.runSteps
-                || run.milliseconds >= budget.runMilliseconds * slowdown || run.slowFrames >= budget.slowFramesToStop else { return false }
-        freezeRun()
-        return true
+    private func accountRun(_ budget: LoomEffectBudget, dt: Double, steps: Int, ms: Double) -> Bool {
+        guard let admission else { return true }
+        let status = admission.use {
+            loom_physics_2d_run_charge($0, budget.physicsLimits, config.continuous, userActions, dt, steps, ms)
+        }
+        return !applyRun(status)
     }
 
-    func admitContinuous(fromFrame: Bool) -> Bool {
-        observeHostFocus()
-        guard isHostFocused() || !fromFrame && !hasHostWindow() else {
-            pauseContinuous(.focus)
-            return false
+    private func applyRun(_ status: LoomPhysicsRunStats) -> Bool {
+        stats.runs = status.runs
+        stats.refusedRuns = status.refused
+        stats.runSeconds = status.seconds
+        stats.cpuMillisecondsLastSecond = status.cpu
+        stats.frozen = Int(status.pause) >= LoomPhysicsIdle
+        switch Int(status.pause) {
+        case LoomPhysicsFocus: stats.pause = "focus"
+        case LoomPhysicsIdle: stats.pause = "idle"
+        case LoomPhysicsCPU: stats.pause = "cpu"
+        default: stats.pause = ""
         }
-        switch live.paused {
-        case .idle?, .cpu?:
-            guard userActions != live.pausedActions else { return false }
-        case .focus?, nil:
-            break
-        }
-        if live.paused != nil || !live.active {
-            let resumedFromFocus = live.paused == .focus
-            live = ContinuousRun(active: true, seenActions: userActions)
-            if !resumedFromFocus { stats.runs += 1 }
-            stats.pause = ""
-            stats.frozen = false
-        }
-        return true
-    }
-
-    func pauseContinuous(_ reason: ContinuousPause) {
-        guard live.paused == nil || reason != .focus else { return }
-        live.paused = reason
-        live.active = false
-        live.pausedActions = userActions
-        stats.pause = reason.rawValue
-        stats.frozen = reason != .focus
+        if Int(status.pause) == LoomPhysicsLive { return true }
         stop()
-        if reason != .focus {
-            endAllPortableLetters()
-            releaseParticles()
-        }
-    }
-
-    func accountContinuous(_ game: LoomContinuousBudget, dt: Double, ms: Double) -> Bool {
-        let slowdown = Self.unoptimizedSlowdown
-        let seconds = min(max(dt, 0), 0.25)
-        if userActions != live.seenActions {
-            live.seenActions = userActions
-            live.idleSeconds = 0
-        } else {
-            live.idleSeconds += seconds
-        }
-        live.windowSeconds += seconds
-        live.windowMilliseconds += ms
-        if live.windowSeconds >= 1 {
-            let perSecond = live.windowMilliseconds / live.windowSeconds
-            stats.cpuMillisecondsLastSecond = perSecond
-            live.overSeconds = perSecond > game.cpuMillisecondsPerSecond * slowdown ? live.overSeconds + 1 : 0
-            live.windowSeconds = 0
-            live.windowMilliseconds = 0
-        }
-        if live.overSeconds >= game.overBudgetSecondsToPause {
-            pauseContinuous(.cpu)
-            return true
-        }
-        if live.idleSeconds >= game.idleSeconds {
-            pauseContinuous(.idle)
-            return true
-        }
         return false
-    }
-
-    func freezeRun() {
-        run.active = false
-        stats.frozen = true
-        endAllPortableLetters()
-        stop()
-        releaseParticles()
     }
 
     func overBudget(_ ms: Double, trust: LoomTrust) -> Bool {
@@ -1004,9 +867,7 @@ public class LoomPhysicsSimulation {
         guard slowFrames >= Self.slowFramesToPause else { return false }
         config.paused = true
         stats.paused = true
-        stopExtras()
         stop()
-        didRest(stopped: true)
         return true
     }
 
@@ -1022,16 +883,6 @@ public class LoomPhysicsSimulation {
         rng ^= rng >> 7
         rng ^= rng << 17
         return Float(rng % 10_000) / 10_000
-    }
-
-    public func followScrolls() {
-        for w in [self] + followers where w.config.inertia > 0 {
-            var e = w.container?.parent
-            while let x = e {
-                if x.kind.isScroll { w.scrolled(x) }
-                e = x.parent
-            }
-        }
     }
 
     func scrolled(_ scroll: Element) {

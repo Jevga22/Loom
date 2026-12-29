@@ -96,6 +96,11 @@ final class PortablePictureTests: XCTestCase {
         XCTAssertGreaterThan(try pixel(ramp, 4, 1)[2], 200)
         XCTAssertGreaterThan(try pixel(ramp, 4, 28)[0], 200)
         XCTAssertEqual(try pixel(image(.gradient(colors: [red, blue, red, blue], rotation: nil)), 9, 9)[3], 255)
+        let halves = LoomImage(try XCTUnwrap(LoomPixelImage(width: 1, height: 2, bytesPerRow: 4, pixels: [0, 0, 255, 255, 255, 0, 0, 255])), size: CGSize(width: 1, height: 2))
+        for mode in [.background(image: halves, intensity: nil, colors: nil, rotation: nil), .background(image: halves, intensity: 0, colors: [red, blue], rotation: nil)] as [TableBackgroundMode] {
+            XCTAssertGreaterThan(try pixel(image(mode), 4, 1)[2], 200)
+            XCTAssertGreaterThan(try pixel(image(mode), 4, 28)[0], 200)
+        }
         let pattern = LoomImage(try dot(), size: CGSize(width: 10, height: 10))
         XCTAssertEqual(try pixel(image(.background(image: pattern, intensity: 50, colors: [red], rotation: nil), isDark: true), 10, 15), [0, 0, 255, 255])
         XCTAssertEqual(try pixel(image(.background(image: LoomImage(size: CGSize(width: 4, height: 4)), intensity: 50, colors: [red], rotation: nil), isDark: true), 0, 0), [0, 0, 0, 255])

@@ -53,7 +53,7 @@ impl Output<'_> {
     }
 }
 
-fn search(options: u64) -> MarkdownSearch {
+pub(crate) fn search(options: u64) -> MarkdownSearch {
     if options & 2 != 0 {
         MarkdownSearch::Unicode17
     } else if options & 4 != 0 {
@@ -416,5 +416,14 @@ mod tests {
         assert_eq!(find::<Vec<u8>>(value.id).unwrap().as_slice(), b"**x**");
         assert!(free(marker.id) && free(value.id) && free(handle.id));
         assert_eq!(insert(handle.id, b"x").state, REFUSED);
+    }
+}
+
+pub(crate) fn may_hold(bytes: &[u8], rich: bool, bold: bool) -> bool {
+    if rich {
+        bytes.iter().copied().any(loom_runtime::span_storage::marker)
+            || bytes.windows(3).any(|w| w == "\u{1fef}".as_bytes())
+    } else {
+        bytes.contains(&b'[') || bold && bytes.contains(&b'*')
     }
 }

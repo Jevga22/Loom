@@ -33,9 +33,11 @@ uint32_t loom_charts_plot(uint64_t layout, uint64_t data, LoomChartFrame frame, 
 LoomChartPoint loom_charts_next(uint64_t layout, const double *_Nonnull weights, size_t count, void *_Nonnull output, size_t length);
 uint32_t loom_charts_buckets(uint64_t data, size_t first, size_t end, size_t buckets, double step, const double *_Nonnull weights, size_t count, double *_Nonnull numbers, size_t length);
 uint32_t loom_charts_bands(uint64_t data, size_t first, size_t end, size_t buckets, bool normalized, const double *_Nonnull weights, size_t count, double *_Nonnull bands, size_t length);
-uint32_t loom_charts_spreads(uint64_t series, size_t first, size_t end, size_t size, LoomChartPoint *_Nonnull spreads, size_t length);
 LoomChartRun loom_charts_window(const double *_Nonnull x, size_t length, double lower, double upper, double leading, size_t bleed);
 LoomChartRun loom_charts_scale_window(const double *_Nonnull x, size_t length, double lower, double upper, double leading);
+typedef struct { size_t left, right, intervals; } LoomAxisCounts;
+LoomAxisCounts loom_charts_align(size_t left, size_t right, bool show_left, bool show_right);
+size_t loom_charts_number(uint8_t kind, double value, double rate, uint8_t *_Nonnull out, size_t length);
 LoomChartScale loom_charts_scale(double lower, double upper, double height, bool percent);
 size_t loom_charts_ticks(const double *_Nonnull x, size_t length, LoomChartAxis axis, size_t *_Nonnull ticks, size_t capacity);
 LoomChartPoint loom_charts_hit(const double *_Nonnull x, size_t length, double lower, double upper, double position, double step, bool midpoint, double leading);

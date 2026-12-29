@@ -15,19 +15,11 @@ enum NavigationKey: UInt16 {
     }
 }
 
-struct NavigationKeyRoute: Equatable {
-    private let consumes: Bool, forwards: Bool, pops: Bool
+typealias NavigationKeyRoute = LoomKeyRoute
 
+extension LoomKeyRoute {
     init(locked: Bool, covered: Bool, depth: Int) {
-        if loomRustControls {
-            let key = loom_nav_key(locked, covered, depth)
-            (consumes, forwards, pops) = (key.consumes, key.forwards, key.pops)
-            return
-        }
-        let plan = ContainerLayout.evaluate("navigationKey", [.bool(locked), .bool(covered), .int(depth)])
-        consumes = plan["consume"] == .bool(true)
-        forwards = plan["forward"] == .bool(true)
-        pops = plan["pop"] == .bool(true)
+        self = loom_nav_key(locked, covered, depth)
     }
 
     private var early: KeyHandlerResult? { consumes ? .invoked : forwards ? .invokeNext : nil }

@@ -1,5 +1,7 @@
 use crate::{Lexer, TokenKind};
 
+const MOST_INDENTATION: usize = 16 << 20;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
     Value,
@@ -149,6 +151,9 @@ pub fn format(source: &str, indent: &str, tracked_line: usize) -> (String, usize
                 keep = if source.ends_with('\n') { output.len() } else { content_end };
             }
         }
+        if output.len() > source.len() + MOST_INDENTATION {
+            return (source.to_owned(), tracked_line);
+        }
         while let Some((_, current)) = tokens.next_if(|&(position, _)| position < end) {
             match current {
                 Kind::Block => {
@@ -250,6 +255,29 @@ mod tests {
         let source = "VStack {\n² Text(\n\"x\")\n}";
         assert_eq!(format(source, " ", 3).0, "VStack {\n ² Text(\n  \"x\")\n}");
         assert!(Lexer::new(source, 0, 1).tokens().is_err());
+    }
+
+    #[test]
+    fn a_source_whose_indentation_would_fill_the_memory_is_left_as_it_was() {
+        for unit in ["{\n", "e(\n", "[\r\n", "{/*\n*/"] {
+            let source = unit.repeat(5_000);
+            let (text, line) = format(&source, "    ", 7);
+            assert!(text == source, "{unit:?}: {} bytes became {}", source.len(), text.len());
+            assert_eq!(line, 7);
+        }
+    }
+
+    #[test]
+    fn a_deeply_nested_function_is_still_indented() {
+        let depth = 128;
+        let source = format!(
+            "func pick(a) {{\n{}return 1\n{}}}\nText(\"a\")\n",
+            "if a {\n".repeat(depth),
+            "}\nreturn 2\n".repeat(depth)
+        );
+        let (text, _) = format(&source, "    ", 1);
+        assert!(text.contains(&format!("\n{}return 1\n", "    ".repeat(depth + 1))));
+        assert_eq!(format(&text, "    ", 1).0, text);
     }
 
     #[test]

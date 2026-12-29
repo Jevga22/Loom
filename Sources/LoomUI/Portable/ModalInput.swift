@@ -37,15 +37,7 @@ struct ModalOutsidePress {
     }
 }
 
-protocol ModalInputHandlers {
-    var any: (() -> LoomDocumentModal.KeyResult)? { get }
-    var escape: (() -> LoomDocumentModal.KeyResult)? { get }
-    var enter: (() -> LoomDocumentModal.KeyResult)? { get }
-    var pointer: (() -> LoomDocumentModal.KeyResult)? { get }
-    var closingPress: (() -> Void)? { get }
-}
-
-extension ModalInputHandlers {
+extension LoomDocumentModal.Bindings {
     func consumes(_ input: LoomDocumentModal.Input, composing: @autoclosure () -> Bool) -> Bool {
         if input == .press {
             closingPress?()

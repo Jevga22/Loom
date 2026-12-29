@@ -14,16 +14,3 @@ enum LoomSurfaceValues {
         return d
     }
 }
-
-enum LoomSurfaceStyle {
-    enum Sampling: String { case nearest, linear, trilinear }
-    static func dashPattern(_ v: Value) -> [Double]? { LoomStrokeDash(v)?.pattern }
-
-    static func samplingFilters(_ name: String) -> (minify: Sampling, magnify: Sampling) {
-        switch name {
-        case "nearest": return (.nearest, .nearest)
-        case "trilinear": return (.trilinear, .linear)
-        default: return (.linear, .linear)
-        }
-    }
-}

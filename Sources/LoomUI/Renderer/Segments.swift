@@ -165,12 +165,6 @@ extension Painter {
         return strip.release(at: p, time: clock.now)
     }
 
-    func scrollTitles(_ e: Element, to offset: CGFloat) {
-        _ = segmentsLayout(e)
-        strip(e).scroll(to: offset)
-        loom_host_redraw()
-    }
-
     func segments(_ e: Element, _ c: Canvas, blurred: Bool) {
         let s = e.style, layout = segmentsLayout(e), backdrop = glassSegments(e) == nil ? e.glassBackdrop : e.segmentBackdrop
         if s.background != nil || (!blurred && backdrop == .null) { c.fill(layout.rect, Radii(Double(layout.rect.height) / 2), palette.ink(s.background, "surface")) }

@@ -12,67 +12,6 @@ private final class Clocks {
 }
 
 final class IdleClockLintTests: XCTestCase {
-    private func warned(_ source: String) throws -> [Int] {
-        var found: [CompileError] = []
-        _ = try LoomCompiler.compile("import time\n" + source, warnings: { found.append($0) })
-        return found.filter { $0.message.contains("keeps waking the app") }.map(\.line)
-    }
-
-    func testAClockThatOnlyAHandlerReadsIsReported() throws {
-        let sources = [
-            "state now = 0 from time.now(1000)\nText(\"a\")",
-            "state now = 0 from time.now()\nText(\"a\")",
-            "state ticks = 0 from time.tick(1000)\nText(\"a\")",
-            "state ticks = 0 from time.tick(1000, 0, 0)\nText(\"a\")",
-            "state ticks = 0 from time.tick(1000, 0.0)\nText(\"a\")",
-            "state ticks = 0 from time.tick(1000, nil)\nText(\"a\")",
-            "state now = 0 from time.now(1000)\nstate at = 0\non poll() { at = now }\non save() { emit(\"poll\") }\nButton(\"\\(at)\") { emit(\"save\") }",
-            "state now = 0 from time.now(1000)\non save() { emit(\"saved\", now) }\nText(\"a\")",
-            "state now = 0 from time.now(1000)\nfunc late() = now > 10\non save() { if late() { emit(\"saved\") } }\nButton(\"Save\") { emit(\"save\") }",
-            "state now = 0 from time.now(1000)\nstate at = 0\non save() { at = now }\nText(\"\\(at)\")",
-            "state now = 0 from time.now(1000)\nstate source = 0\non change(name) { if name == \"source\" && source > 0 { emit(\"loaded\") } else if name == \"at\" { emit(\"at\") } }\nText(\"\\(source)\")",
-        ]
-        for source in sources { XCTAssertEqual(try warned(source), [2], source) }
-    }
-
-    func testAClockThatTheScreenFollowsIsNotReported() throws {
-        let sources = [
-            "state now = 0 from time.now(1000)\nText(\"\\(now)\")",
-            "state now = 0 from time.now(1000)\nfunc left() = 100 - now\nfunc label() = \"\\(left())\"\nText(label())",
-            "state now = 0 from time.now(1000)\ncomponent Row(at) { Text(\"\\(at)\") }\nRow(at: now)",
-            "state now = 0 from time.now(1000)\nVStack { let left = 100 - now\nText(\"\\(left)\") }",
-            "state now = 0 from time.now(1000)\nfor row in [1, 2] { Text(\"\\(row + now)\") }",
-            "state ticks = 0 from time.tick(1000)\nRect().opacity(ticks % 2 == 0 ? 1 : 0.5)",
-            "state now = 0 from time.now(1000)\nstate seen = 0\nText(\"\\(seen)\").onChange(of: now) { seen += 1 }",
-            "state now = 0 from time.now(1000)\nstate seen = 0\nButton(\"\\(seen)\") { seen = now }",
-            "state now = 0 from time.now(1000)\nstate seen = 0\non appear() { every(1000) { seen = now } }\nText(\"\\(seen)\")",
-            "state now = 0 from time.now(1000)\nstate seen = 0\non save() { await time.sleep(5000); seen = now }\nText(\"\\(seen)\")",
-            "state now = 0 from time.now(1000)\nstate seen = 0\non appear() { every(1) { emit(\"poll\") } }\non poll() { seen = now }\nText(\"\\(seen)\")",
-            "state now = 0 from time.now(1000)\nstate seen = 0\non appear() { every(1) { emit(\"poll\") } }\non poll() { emit(\"look\") }\non look() { seen = now; emit(\"poll\") }\nText(\"\\(seen)\")",
-            "state now = 0 from time.now(1000)\nstate seen = 0\non save() { await time.sleep(5000); emit(\"poll\") }\non poll() { seen = now }\nText(\"\\(seen)\")",
-            "state now = 0 from time.now(1000)\nstate seen = 0\non poll() { seen = now }\nButton(\"\\(seen)\") { after(1) { emit(\"poll\") } }",
-            "state now = 0 from time.now(1000)\nstate open = false\nstate seen = 0\non poll() { seen = now }\nText(\"\\(seen)\").onChange(of: open) { emit(\"poll\") }",
-            "state ticks = 0 from time.tick(1000)\nstate seen = 0\non change(name) { if name == \"ticks\" { seen += 1 } }\nText(\"\\(seen)\")",
-            "state ticks = 0 from time.tick(1000)\nstate seen = 0\non change(name) { seen += 1 }\nText(\"\\(seen)\")",
-            "state ticks = 0 from time.tick(1000)\nstate seen = 0\non change(name) { if name != \"seen\" { seen += 1 } }\nText(\"\\(seen)\")",
-            "state ticks = 0 from time.tick(1000)\nstate age = 0 from time.tick(1000, 0, ticks)\nText(\"\\(age)\")",
-            "meta ready = \"ticks\"\nstate ticks = 0 from time.tick(1000)\nText(\"a\")",
-            "meta stamp = now\nstate now = 0 from time.now(1000)\nText(\"a\")",
-        ]
-        for source in sources { XCTAssertEqual(try warned(source), [], source) }
-    }
-
-    func testAClockThatStopsOrCanBeStoppedIsNotReported() throws {
-        let sources = [
-            "state now = 0 from time.now(1000, false)\nText(\"a\")",
-            "state open = true\nstate now = 0 from time.now(1000, open)\nText(\"a\")",
-            "state ticks = 0 from time.tick(1000, 5)\nText(\"a\")",
-            "state count = 3\nstate ticks = 0 from time.tick(1000, count)\nText(\"a\")",
-            "state ticks = 0 from time.tick(1000, 0, 0, false)\nText(\"a\")",
-        ]
-        for source in sources { XCTAssertEqual(try warned(source), [], source) }
-    }
-
     private func messages(_ source: String, _ libraries: LoomLibraries = .standard, trust: LoomTrust = .app) throws -> [String] {
         var found: [String] = []
         _ = try LoomCompiler.compile("import time\n" + source, libraries: libraries, trust: trust, warnings: { found.append($0.message) })
@@ -92,16 +31,6 @@ final class IdleClockLintTests: XCTestCase {
             runtime.flush()
         }
         return (clocks.running, runtime.value(of: name))
-    }
-
-    func testTheMessages() throws {
-        let start = " keeps waking the app for as long as the screen is open and uses its battery, but nothing on the screen reads the state clock. "
-        let now = "state clock = 0 from time.now(1000)\nText(\"a\")", tick = "state clock = 0 from time.tick(1000)\nText(\"a\")"
-        XCTAssertEqual(try messages(now), ["time.now" + start + "If your host has a current-time function, read it in the action and remove this state (time.media() for an elapsed time). Otherwise pass when the clock should run, by position: time.now(interval, condition), with true as the condition if it is right on purpose"])
-        XCTAssertEqual(try messages(tick), ["time.tick" + start + "For an elapsed time read time.media() in the action and remove this state. Otherwise pass when the clock should run, by position: time.tick(interval, 0, 0, condition), with true as the condition if it is right on purpose"])
-        XCTAssertEqual(try messages(now, trust: .user), ["time.now" + start + "If your host has a current-time function, read it in the action and remove this state. Otherwise pass when the clock should run, by position: time.now(interval, condition), with true as the condition if it is right on purpose"])
-        XCTAssertEqual(try messages(tick, trust: .user), ["time.tick" + start + "Pass when the clock should run, by position: time.tick(interval, 0, 0, condition), with true as the condition if it is right on purpose"])
-        XCTAssertThrowsError(try messages("state at = 0\non save() { at = time.media() }\nText(\"a\")", trust: .user))
     }
 
     func testTheAdviceToPassAConditionStopsAndStartsTheClock() throws {

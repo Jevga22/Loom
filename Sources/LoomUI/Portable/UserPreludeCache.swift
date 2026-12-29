@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -96,11 +97,12 @@ extension LoomUserPrelude {
 
     static func cacheFile(_ header: [String: Any], body: Data = Data()) -> (json: Data, payload: Data)? {
         guard let json = try? JSONSerialization.data(withJSONObject: header, options: [.sortedKeys]) else { return nil }
-        var payload = Data(capacity: 4 + json.count + body.count)
+        let size = loom_prelude_payload(json.count, body.count)
+        guard size != 0 else { return nil }
+        var payload = Data(capacity: size)
         payload.append(lengthPrefix(json.count))
         payload.append(json)
         payload.append(body)
-        guard payload.count <= maxCacheBytes, json.count <= maxHeaderBytes else { return nil }
         return (json, payload)
     }
 
@@ -124,9 +126,8 @@ extension LoomUserPrelude {
     }
 
     static func cacheKey(fileName name: String) -> String? {
-        let suffix = "." + cacheExtension
-        let base = name.hasSuffix(".sig") ? String(name.dropLast(4)) : name
-        guard base.hasSuffix(suffix) else { return nil }
-        return String(base.dropLast(suffix.count))
+        let suffix = loom_prelude_suffix(name, name.utf8.count, cacheExtension, cacheExtension.utf8.count)
+        guard suffix > 0, name.suffix(suffix).utf8.count == suffix else { return nil }
+        return String(name.dropLast(suffix))
     }
 }

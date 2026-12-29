@@ -1,114 +1,93 @@
+import CLoomBridge
 import Foundation
+import LoomBridge
 import LoomGeometry
 
 public struct LoomSectionPages: Equatable, Sendable {
-    public enum Placement: Equatable, Sendable {
-        case detached
-        case parked
-        case page
+    public enum Placement: UInt8, Sendable {
+        case detached, parked, page
     }
 
-    public private(set) var count: Int
-    public private(set) var selected: Int
-    public private(set) var order: [Int] = []
-    public private(set) var offset: CGFloat = 0
-    public private(set) var generation = 0
-    private var parked: Int?
-    private var stamps: [Int]
+    private var state: LoomBridgeObject
+    private var summary: LoomSectionsSummary { state.use(loom_sections_summary) }
 
     public init(count: Int, selected: Int) {
-        self.count = max(1, count)
-        self.selected = max(0, min(selected, self.count - 1))
-        stamps = Array(repeating: 0, count: self.count)
+        state = Self.keep(loom_sections_open(count, selected))
     }
 
-    public var others: [Int] { order.filter { $0 != selected } }
-    public var distant: [Int] { order.filter { abs($0 - selected) > 1 } }
+    private static func keep(_ answer: LoomBridgeAnswer) -> LoomBridgeObject {
+        guard let model = try? LoomBridgeObject(answer) else { preconditionFailure() }
+        return model
+    }
 
-    public func contains(_ index: Int) -> Bool { index >= 0 && index < count }
-    public func isAttached(_ index: Int) -> Bool { order.contains(index) }
+    private mutating func change<R>(_ operation: (UInt64) -> R) -> R {
+        if !isKnownUniquelyReferenced(&state) { state = Self.keep(state.use(loom_sections_copy)) }
+        return state.use(operation)
+    }
 
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state.use { a in rhs.state.use { loom_sections_equal(a, $0) } }
+    }
+
+    public var count: Int { summary.count }
+    public var selected: Int { summary.selected }
+    public var generation: Int { summary.generation }
+    public var offset: CGFloat { summary.offset }
+    public var order: [Int] { indices(0) }
+    public var others: [Int] { indices(1) }
+    public var distant: [Int] { indices(2) }
+
+    private func indices(_ distance: Int) -> [Int] {
+        let count = summary.attached
+        var order = [Int](repeating: 0, count: count)
+        let used = state.use { loom_sections_order($0, distance, &order, count) }
+        order.removeLast(count - used)
+        return order
+    }
+
+    public func contains(_ index: Int) -> Bool { state.use { loom_sections_contains($0, index) } }
+    public func isAttached(_ index: Int) -> Bool { placement(of: index) != .detached }
     public func placement(of index: Int) -> Placement {
-        guard isAttached(index) else { return .detached }
-        return parked == index ? .parked : .page
+        Placement(rawValue: state.use { loom_sections_placement($0, index) }) ?? .detached
     }
 
     public func frame(of index: Int, size: CGSize, rightToLeft: Bool) -> CGRect {
-        let x = CGFloat(max(-1, min(1, index - selected))) * size.width + offset
-        return CGRect(x: rightToLeft ? -x : x, y: 0, width: size.width, height: size.height)
+        let x = state.use { loom_sections_x($0, index, size.width, rightToLeft) }
+        return CGRect(origin: CGPoint(x: x, y: 0), size: size)
     }
 
-    public func position(width: CGFloat) -> CGFloat {
-        guard width > 0 else { return CGFloat(selected) }
-        return CGFloat(selected) - offset / width
+    public func position(width: CGFloat) -> CGFloat { state.use { loom_sections_position($0, width) } }
+    public func neighbor(towards delta: CGFloat) -> Int? { Self.page(state.use { loom_sections_neighbor($0, delta) }) }
+    public func target(width: CGFloat, velocity: CGFloat) -> Int { state.use { loom_sections_target($0, width, velocity) } }
+    private static func page(_ index: Int) -> Int? { index < 0 ? nil : index }
+
+    public func slot(_ index: Int) -> String {
+        String(decoding: (try? state.use { loom_sections_slot($0, index) }.bytes()) ?? [], as: UTF8.self)
     }
 
-    public func neighbor(towards delta: CGFloat) -> Int? {
-        let index = delta > 0 ? selected - 1 : selected + 1
-        return contains(index) ? index : nil
+    public func index(ofSlot name: String) -> Int? {
+        let bytes = Array(name.utf8)
+        return Self.page(state.use { loom_sections_index($0, bytes, bytes.count) })
     }
 
-    public func target(width: CGFloat, velocity: CGFloat) -> Int {
-        LoomPagingState.target(selected: selected, offset: Double(offset), width: Double(width), velocity: Double(velocity))
-    }
-
-    public func slot(_ index: Int) -> String { "page:\(index):\(stamps[index])" }
-    public func index(ofSlot name: String) -> Int? { order.first { slot($0) == name } }
-
-    public mutating func replaceContent(at index: Int) { stamps[index] += 1 }
-
-    public mutating func attach(_ index: Int, parked: Bool) {
-        if parked { self.parked = index }
-        if index != selected, let position = order.firstIndex(of: selected) {
-            order.insert(index, at: position)
-        } else {
-            order.append(index)
-        }
-    }
-
-    public mutating func detach(_ index: Int) {
-        order.removeAll { $0 == index }
-        if parked == index { parked = nil }
-    }
-
-    public mutating func interrupt() { generation += 1 }
-
-    public mutating func beginSettle() -> Int {
-        interrupt()
-        parked = nil
-        return generation
-    }
-
+    public mutating func replaceContent(at index: Int) { change { loom_sections_replace($0, index) } }
+    public mutating func attach(_ index: Int, parked: Bool) { change { loom_sections_attach($0, index, parked) } }
+    public mutating func detach(_ index: Int) { change { loom_sections_detach($0, index) } }
+    public mutating func interrupt() { change(loom_sections_interrupt) }
+    public mutating func beginSettle() -> Int { change(loom_sections_settle) }
     public mutating func catchSettle(at shown: CGFloat?, rightToLeft: Bool) {
-        _ = beginSettle()
-        if let shown { offset = rightToLeft ? -shown : shown }
+        change { loom_sections_catch($0, shown ?? 0, shown != nil, rightToLeft) }
     }
-
-    public mutating func select(_ index: Int) -> Bool {
-        guard index != selected else { return false }
-        selected = index
-        return true
-    }
-
-    public mutating func center() { offset = 0 }
-
-    public mutating func restart(count: Int, selected: Int) {
-        let generation = generation
-        self = LoomSectionPages(count: count, selected: selected)
-        self.generation = generation
-    }
-
+    public mutating func select(_ index: Int) -> Bool { change { loom_sections_select($0, index) } }
+    public mutating func center() { change(loom_sections_center) }
+    public mutating func restart(count: Int, selected: Int) { change { loom_sections_restart($0, count, selected) } }
     public mutating func track(_ delta: CGFloat, width: CGFloat) -> Int? {
-        offset = CGFloat(LoomPagingState.offset(Double(offset), adding: Double(delta), selected: selected, count: count, width: Double(width)))
-        if let neighbor = LoomPagingState.neighbor(of: selected, offset: Double(offset)), !isAttached(neighbor) { return neighbor }
-        parked = nil
-        return nil
+        Self.page(change { loom_sections_track($0, delta, width) })
     }
 
     public static func mounts(_ mounted: [Bool]) -> [(page: Int, above: Int)] {
-        mounted.indices.compactMap { page in
-            guard !mounted[page], let above = mounted[(page + 1)...].firstIndex(of: true) else { return nil }
-            return (page, above)
-        }
+        var stack = mounted.map { $0 ? 1 : 0 }
+        loom_sections_mounts(&stack, mounted.count)
+        return stack.enumerated().compactMap { i, above in above < 0 ? nil : (i, above) }
     }
 }

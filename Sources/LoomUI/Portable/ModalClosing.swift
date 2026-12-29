@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -48,7 +49,7 @@ enum ModalClosing: Equatable {
     init(_ request: Request, hasLayer: Bool) {
         switch request {
         case let .after(delay):
-            self = ModalInteractionPolicy.shouldDelayCloseFinish(duration: delay) ? .later(delay) : .now
+            self = loom_modal_delays_close(delay) ? .later(delay) : .now
         case .common, .withoutMorph:
             self = hasLayer ? .fade(flight: nil) : .now
         case let .flight(target):

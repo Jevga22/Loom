@@ -10,12 +10,8 @@ final class SurfaceValuesPolicyTests: XCTestCase {
     }
 
     func testStrokeAndFilters() {
-        XCTAssertNil(LoomSurfaceStyle.dashPattern(.list([])))
-        XCTAssertEqual(LoomSurfaceStyle.dashPattern(.record(["pattern": .list([.int(-1), .null, .double(2.5)])])), [0, 0, 2.5])
-        let filters = LoomSurfaceStyle.samplingFilters("trilinear")
-        XCTAssertEqual(filters.minify, .trilinear)
-        XCTAssertEqual(filters.magnify, .linear)
-        XCTAssertEqual(LoomSurfaceStyle.samplingFilters("nearest").magnify, .nearest)
+        XCTAssertNil(LoomStrokeDash(.list([]))?.pattern)
+        XCTAssertEqual(LoomStrokeDash(.record(["pattern": .list([.int(-1), .null, .double(2.5)])]))?.pattern, [0, 0, 2.5])
         XCTAssertEqual(LoomBlendMode.filter("multiplyBlendMode"), .named("multiplyBlendMode"))
         XCTAssertEqual(LoomBlendMode.filter("multiply"), .filter("CIMultiplyBlendMode"))
         XCTAssertEqual(LoomBlendMode.filter("sourceIn"), .filter("CISourceInCompositing"))

@@ -290,9 +290,30 @@ mod tests {
         clock.leave_sight(40.);
         assert_eq!([90., 90.1].map(|now| show(&mut clock, ":loop:at=2", now, true)), ["1>", "2>frame2"]);
         let mut clock = MediaClock::default();
-        show(&mut clock, ":once", 0., true);
+        assert_eq!(show(&mut clock, ":once", 0., true), "0>load4");
         clock.leave_sight(0.1);
         assert_eq!(show(&mut clock, ":once", 9., true), "3|end3");
+    }
+
+    #[test]
+    fn a_pause_survives_an_inactive_window() {
+        let mut clock = MediaClock::default();
+        let paused = ":loop:paused";
+        assert_eq!(show(&mut clock, ":loop", 0., true), "0>load4");
+        assert_eq!(show(&mut clock, paused, 0.4, true), "2|");
+        assert_eq!(show(&mut clock, paused, 5., false), "2|");
+        assert_eq!(show(&mut clock, paused, 6., true), "2|");
+        assert_eq!(show(&mut clock, ":loop", 7., true), "2>");
+        assert_eq!(show(&mut clock, ":loop", 7.3, true), "3>");
+    }
+
+    #[test]
+    fn another_picture_starts_again() {
+        let mut clock = MediaClock::default();
+        assert_eq!(show(&mut clock, ":loop", 0., true), "0>load4");
+        let other = MediaSource::read("gif:other:loop").unwrap();
+        let next = clock.show(&other, &wave(), 0.7, true);
+        assert_eq!(next, MediaShown { frame: 0, moves: true, events: vec![MediaEvent::Loaded { frames: 4 }] });
     }
 
     #[test]
@@ -302,21 +323,32 @@ mod tests {
         assert!((0..4).all(|frame| wave.frame(wave.time(frame)) == frame));
         assert_eq!(wave.time(9), 0.);
         let still = MediaTimeline { starts: vec![0.], duration: 0. };
-        let mut clock = MediaClock::default();
-        let source = MediaSource::read("gif:a:once").unwrap();
-        assert_eq!(clock.show(&source, &still, 1., true), MediaShown { frame: 0, moves: false, events: vec![MediaEvent::Loaded { frames: 1 }] });
-        assert_eq!(clock.show(&source, &MediaTimeline::default(), 1., true).events, []);
+        assert!(!still.is_animated());
+        for (start, empty) in [("gif:a:once", "gif:a:once"), ("gif:wave:once", "gif:wave:loop")] {
+            let mut clock = MediaClock::default();
+            let source = MediaSource::read(start).unwrap();
+            assert_eq!(clock.show(&source, &still, 1., true), MediaShown { frame: 0, moves: false, events: vec![MediaEvent::Loaded { frames: 1 }] });
+            let next = MediaSource::read(empty).unwrap();
+            assert_eq!(clock.show(&next, &MediaTimeline::default(), 1., true).events, []);
+        }
     }
 
     #[test]
     fn a_name_without_flags_is_left_to_the_host() {
-        for (name, controls, repeats) in [
-            ("gif:a", false, true), ("gif:a:tint", false, true), ("gif:a:loop", true, true), ("gif:a:paused", true, true), ("gif:a:once", true, false),
-            ("gif:a:play=1", true, false), ("gif:a:at=2", true, true), ("gif:a:from=1:loop", true, true), ("lottie:data:a", true, false),
+        for (flags, controls, repeats) in [
+            ("", false, true), (":tint", false, true), (":loop", true, true), (":paused", true, true),
+            (":once", true, false), (":play=1", true, false), (":at=2", true, true),
+            (":from=1:loop", true, true), (":last", true, false),
         ] {
-            let source = MediaSource::read(name).unwrap();
-            assert_eq!((source.controls_playback(), source.repeats()), (controls, repeats), "{name}");
+            for picture in ["gif:a", "gif:wave"] {
+                let name = format!("{picture}{flags}");
+                let source = MediaSource::read(&name).unwrap();
+                assert_eq!((source.controls_playback(), source.repeats()), (controls, repeats), "{name}");
+            }
         }
+        let data = MediaSource::read("lottie:data:a").unwrap();
+        assert!(data.controls_playback());
+        assert!(!data.repeats());
         assert_eq!(["", "gif", ":a", "gif:", "gif:data:"].map(MediaSource::read), [const { None }; 5]);
         assert_eq!(MediaSource::read("lottie:data").unwrap().identity(), "lottie:data");
         assert_eq!(MediaSource::read("lottie:data:a:loop").unwrap().identity(), "lottie:data:a");

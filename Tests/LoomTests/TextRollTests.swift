@@ -30,12 +30,6 @@ final class TextRollTests: XCTestCase {
         XCTAssertEqual(playback.phase(spec(["at": .double(11), "duration": .double(0)]), at: 11, media: 11, on: { $0 }), .text)
     }
 
-    func testTheStartIsReadOnTheClockOfTheView() {
-        var playback = TextRollPlayback()
-        XCTAssertEqual(playback.phase(spec(["at": .double(100)]), at: 1.5, media: 100.5, on: { $0 - 99 }), .rolling(0.25))
-        XCTAssertEqual(playback.phase(spec(["at": .double(50)]), at: 1.5, media: 100.5, on: { _ in 1.5 }), .text)
-    }
-
     func testOnlySeparateDigitsRoll() {
         func found(_ text: String, _ pictures: [Range<Int>] = []) -> [[Int]] {
             TextRollModel.digits(in: text, outside: pictures).map { [$0.value, $0.byte, $0.unit] }

@@ -112,8 +112,10 @@ final class HostedWheelTests: HostedStageTestCase {
         defer { screen.asksForFrame = asks }
         var frames = 0
         screen.asksForFrame = { frames += 1 }
+        let reads = screen.runtime.stats.treeReads
         for step in 1...40 {
             scroll(100, 100, 0, -6, true)
+            XCTAssertEqual(screen.runtime.stats.treeReads, reads)
             XCTAssertEqual(page.scrollOffset.y, CGFloat(step * 6))
             XCTAssertEqual(frames, step)
         }
@@ -178,6 +180,19 @@ final class HostedWheelTests: HostedStageTestCase {
         lift()
         wheel(-20)
         XCTAssertEqual(page.scrollOffset.y, 160)
+        XCTAssertEqual(list.scrollOffset.y, 20)
+    }
+
+    func testAStationaryPointerOverANewRowKeepsThePagesGesture() throws {
+        let page = try self.page(["r0": "Text(\"row\")", "*": Self.list]), list = try XCTUnwrap(hosted["r1"]?.element(id: "list"))
+        for _ in 0..<6 { wheel(-20) }
+        mouse(0, 100, 100, 0, 0, 0)
+        wheel(-20)
+        XCTAssertEqual(page.scrollOffset.y, 140)
+        XCTAssertEqual(list.scrollOffset.y, 0)
+        lift()
+        wheel(-20)
+        XCTAssertEqual(page.scrollOffset.y, 140)
         XCTAssertEqual(list.scrollOffset.y, 20)
     }
 

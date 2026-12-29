@@ -70,8 +70,13 @@ impl FieldViewport {
             return false;
         }
         self.revealed = Some(sizes);
+        self.reveal_caret(layout, mode.multiline, mode.hint, has_suffix)
+    }
+
+    pub fn reveal_caret(&mut self, layout: &FieldLayout<'_, impl ShapedField>, multiline: bool, hint: bool, has_suffix: bool) -> bool {
+        let p = layout.placement;
         let offset = layout.edit.caret();
-        if mode.multiline {
+        if multiline {
             let caret = layout.caret(offset, None);
             let kept = self.scroll.min(p.overflow);
             let above = caret.y - 5.0;
@@ -84,7 +89,7 @@ impl FieldViewport {
             return changed;
         }
         let width = p.area.width;
-        let reach = layout.reach(offset, mode.hint, has_suffix);
+        let reach = layout.reach(offset, hint, has_suffix);
         let desired = if *reach.start() < self.shift {
             *reach.start()
         } else {

@@ -41,10 +41,10 @@ impl CornerClip {
 }
 
 #[derive(Clone)]
-pub struct PictureLayer(Ink);
+pub struct PictureLayer(Ink, Option<Box<context::Context>>);
 
 impl PictureLayer {
-    pub fn covering(frame: Frame) -> Result<Self, Error> {
+    fn dimensions(frame: Frame) -> Result<(i64, i64, usize, usize), Error> {
         if !frame_ok(frame) {
             return Err(Error::Geometry);
         }
@@ -60,14 +60,19 @@ impl PictureLayer {
         {
             return Err(Error::Limit);
         }
-        Canvas::new(x as i64, y as i64, width as usize, height as usize)
+        Ok((x as i64, y as i64, width as usize, height as usize))
+    }
+
+    pub fn covering(frame: Frame) -> Result<Self, Error> {
+        let (x, y, width, height) = Self::dimensions(frame)?;
+        Canvas::new(x, y, width, height)
             .map(Self::from_canvas)
             .ok_or(Error::Limit)
     }
 
     fn from_canvas(canvas: Canvas) -> Self {
         let area = canvas.whole().clone();
-        Self(Ink::new(canvas, &area))
+        Self(Ink::new(canvas, &area), None)
     }
 
     pub fn ink(&mut self) -> &mut Ink {
@@ -338,3 +343,7 @@ fn device_inverse(t: Affine) -> Option<(Place, f64)> {
         determinant.abs().sqrt(),
     ))
 }
+
+pub mod host;
+pub mod context;
+pub mod tiles;

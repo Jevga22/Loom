@@ -7,6 +7,39 @@ use loom_motion::element_transition::Pose;
 use loom_runtime::display::Affine;
 use loom_runtime::hashing::Map;
 
+struct PlacedAnchor {
+    scroll: u32,
+    shift: f64,
+    row: Option<(u32, usize, f64)>,
+    matched: bool,
+    basis: Option<f64>,
+}
+
+impl PlacedAnchor {
+    fn list(&mut self, tree: &loom_runtime::layout::tree::Tree, rows: u32, node: u32, table: Option<&loom_runtime::layout::rows::Rows>) {
+        let Some((wanted, index, place)) = self.row else { return };
+        if wanted != node { return }
+        let Some(mut at) = tree.host(rows) else { return };
+        if tree.n(at).kind == Kind::HList { return }
+        let mut leading = tree.style(at).padding.top;
+        while at != self.scroll {
+            if matches!(tree.n(at).kind, Kind::Scroll | Kind::HScroll) { return }
+            leading += tree.n(at).frame.y;
+            let Some(parent) = tree.host(at) else { return };
+            at = parent;
+        }
+        if self.matched {
+            self.row = None;
+            self.basis = None;
+            return;
+        }
+        self.matched = true;
+        if let Some(table) = table && index <= table.offsets.len() {
+            self.basis = Some(leading + table.offsets.get(index).copied().unwrap_or(table.total) - place);
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Picture {
     name: std::sync::Arc<str>,
@@ -132,7 +165,11 @@ fn is_hidden(page: &loom_runtime::page::Page<'_>, at: u32) -> Option<bool> {
 }
 
 fn unique(snapshot: &loom_runtime::page::Snapshot<'_, '_>, name: &str, root: Option<u32>, reason: &mut Reason) -> Option<u32> {
-    match snapshot.layout.unique_instance(snapshot.session, name, root).ok()? {
+    unique_match(snapshot.layout.unique_instance(snapshot.session, name, root).ok()?, reason)
+}
+
+fn unique_match(matches: [Option<u32>; 2], reason: &mut Reason) -> Option<u32> {
+    match matches {
         [Some(at), None] => Some(at),
         [None, _] => { *reason = Reason::Absent; None }
         _ => { *reason = Reason::Ambiguous; None }
@@ -152,19 +189,31 @@ pub(super) fn row_scope(snapshot: &loom_runtime::page::Snapshot<'_, '_>, id: u64
     }
 }
 
-fn row_part(snapshot: &loom_runtime::page::Snapshot<'_, '_>, scope: Option<u32>, key: Input<'_>, name: &str, reason: &mut Reason) -> Option<u32> {
+fn mounted_row(snapshot: &loom_runtime::page::Snapshot<'_, '_>, scope: Option<u32>, key: Input<'_>, reason: &mut Reason, placed: impl Fn(u32) -> Option<u32>) -> Option<u32> {
     let layout = snapshot.layout;
     let root = match scope { Some(at) => Some(layout.element(at as usize)?), None => None };
     let mut row = None;
     *reason = Reason::Absent;
     snapshot.session.mounted_rows(key, |parent, at| {
-        let Some(list) = layout.element(parent as usize) else { return true };
+        let Some(list) = placed(parent).and_then(|at| layout.element(at as usize)) else { return true };
         if !layout.layout.tree.is_lazy(list) || !layout.layout.tree.is_live(list) || root.is_some_and(|root| root != list && !layout.is_inside(list, root)) { return true }
         if row.is_some() { *reason = Reason::Ambiguous; row = None; return false }
         row = Some(at);
         true
     }).ok()?;
-    unique(snapshot, name, Some(row?), reason)
+    row
+}
+
+fn row_part(snapshot: &loom_runtime::page::Snapshot<'_, '_>, scope: Option<u32>, key: Input<'_>, name: &str, reason: &mut Reason) -> Option<u32> {
+    let row = mounted_row(snapshot, scope, key, reason, Some)?;
+    unique(snapshot, name, Some(row), reason)
+}
+
+fn keyboard_row(snapshot: &loom_runtime::page::Snapshot<'_, '_>, scroll: u32, name: &str, reason: &mut Reason) -> Option<u32> {
+    let placed = |at| snapshot.layout.laid_instance(snapshot.session, at);
+    let row = mounted_row(snapshot, Some(scroll), Input::Text(name), reason, placed)?;
+    let matches = snapshot.layout.unique_row_part(snapshot.session, name, row).ok()?;
+    placed(unique_match(matches, reason)?)
 }
 
 fn row_details(page: &mut loom_runtime::page::Page<'_>, at: u32, slide: Option<loom_runtime::page::Scroll>, request: Input<'_>, w: &mut Writer, reason: &mut Reason) -> Option<()> {
@@ -268,10 +317,15 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         }
         return Some(w.0);
     }
-    if let [Input::Text("advanceScrolls"), now, Input::Bool(reduces_motion)] = *request {
+    if let [Input::Text("advanceScrolls"), now, Input::Bool(reduces_motion), ref owner] = *request {
         let time = number(now).filter(|t| t.is_finite())?;
-        let moves = live.page.advance_host_scrolls(&mut live.metrics, time, reduces_motion).ok()?;
-        return Some(vec![u8::from(moves)]);
+        let owner = match owner {
+            Input::Int(id) => Some(loom_runtime::identity::InstanceId(*id as u64)),
+            Input::Null => None,
+            _ => return None,
+        };
+        let (moves, jumped) = live.page.advance_host_scrolls(&mut live.metrics, time, reduces_motion, owner).ok()?;
+        return Some(vec![u8::from(moves), u8::from(jumped)]);
     }
     if let [Input::Text("scrollFlight"), Input::Int(owner), ref rest @ ..] = *request {
         let id = loom_runtime::identity::InstanceId(owner as u64);
@@ -447,6 +501,12 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let (stretch, glow, picked) = page.snapshot().ok()?.layout.tab_interaction()?;
             w.byte(glow.map_or(0, |pressed| 1 + u8::from(pressed)) | u8::from(picked) << 2)?;
             if let Some(target) = stretch { w.floats(&target)?; }
+        }
+        [Input::Text("tabGlow")] => {
+            if let Some((pressed, point)) = page.snapshot().ok()?.layout.tab_glow() {
+                w.byte(pressed.into())?;
+                w.floats(&point)?;
+            }
         }
         [Input::Text("tabStretch")] => w.floats(&page.snapshot().ok()?.layout.tab_stretch()?)?,
         [Input::Text("tabLens"), time] => {
@@ -850,6 +910,18 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             } else { false };
             w.byte(takes.into())?;
         }
+        [Input::Text("keyboardStep"), Input::Bool(fields), Input::Bool(forward), from] => {
+            let current = identity(page, from).and_then(|id| instance(page, id));
+            let (stop, multiple) = if fields {
+                page.editor_stop(current, forward).ok()?
+            } else {
+                (page.tab_stop(current, forward).ok()?, false)
+            };
+            w.byte(multiple.into())?;
+            if let Some(at) = stop {
+                w.u64(page.snapshot().ok()?.session.instances().get(at as usize)?.identity.0)?;
+            }
+        }
         [Input::Text("tabStop"), direction, from] => {
             let current = focus_target(page, from).or_else(|| { *reason = Reason::Stale; None })?;
             let stop = match direction {
@@ -899,6 +971,13 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 w.u64(page.snapshot().ok()?.session.instances().get(at as usize)?.identity.0)?;
             }
         }
+        [Input::Text("entryCommand"), Input::Text(key), flags] => {
+            use loom_runtime::controls::key_entry::{Action, desktop_key};
+            if let Action::Command(action, shift) = desktop_key(key, integer(flags)?) {
+                w.string(action)?;
+                w.byte(shift.into())?;
+            }
+        }
         [Input::Text("fieldOrder")] => {
             for item in page.snapshot().ok()?.session.instances() {
                 if hosted_editor(item.kind) {
@@ -919,6 +998,10 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             for &value in locals {
                 w.value(session.values(), value, 0)?;
             }
+        }
+        [Input::Text("isBusy"), Input::Int(field)] => {
+            let at = instance(page, field)?;
+            w.put(&[loom_runtime::access::waits(page.snapshot().ok()?.session, at).ok()?.into()])?;
         }
         [Input::Text("wheelAxis")] => {
             use loom_runtime::controls::wheel::Axis;
@@ -962,6 +1045,14 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                     .then(|| super::swipes::without_argument((item.identity, item.node.0)))
             });
             super::swipes::write_keys(&mut w, active.collect())?;
+        }
+        [Input::Text("pressedBar")] => {
+            if let Some(at) = page.pressed_scroll_bar() {
+                let item = page.session().instances().get(at as usize)?;
+                w.u64(item.identity.0)?;
+                w.u32(item.node.0)?;
+                w.byte(page.holds_scroll_thumb().into())?;
+            }
         }
         [Input::Text("activation")] => {
             if let Some((id, node)) = live.activation.take() {
@@ -1426,13 +1517,30 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             w.byte(1)?;
         }
         [Input::Text("markText"), way, from, to, color] => {
-            let text = loom_runtime::layout::page::MarkedText { from: integer(from)?, to: integer(to)?, color: integer(color)? };
+            let text = loom_runtime::layout::page::MarkedText { from: integer(from)?, to: integer(to)?, color: integer(color)?, stamp: 0 };
             let id = row_ways::rows(page, &[way])?.pop()?;
-            page.mark_text(id.map(|id| (id, text)));
+            page.mark_text(id.map(|id| (id, text)), Vec::new());
+            w.byte(1)?;
+        }
+        [Input::Text("markText"), way, from, to, color, Input::List(boxes)] => {
+            if boxes.len() > 4096 { return None; }
+            let mut rects = Vec::with_capacity(boxes.len());
+            for item in boxes {
+                let &Input::List(&[x, y, width, height]) = item else { return None };
+                let (x, y, width, height) = (number(x)?, number(y)?, number(width)?, number(height)?);
+                if ![x, y, width, height].into_iter().all(f64::is_finite) || width < 0. || height < 0. {
+                    return None;
+                }
+                rects.push(loom_runtime::model::Frame { x, y, width, height });
+            }
+            let text = loom_runtime::layout::page::MarkedText { from: integer(from)?, to: integer(to)?, color: integer(color)?, stamp: 0 };
+            let id = row_ways::rows(page, &[way])?.pop()?;
+            let has_id = id.is_some();
+            page.mark_text(id.map(|id| (id, text)), if has_id { rects } else { Vec::new() });
             w.byte(1)?;
         }
         [Input::Text("markText")] => {
-            page.mark_text(None);
+            page.mark_text(None, Vec::new());
             w.byte(1)?;
         }
         [Input::Text("scrollPathPage"), ref offset @ ..] => {
@@ -1511,6 +1619,14 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             page.take_drafts(drafts);
             if let Some((id, cells)) = code { page.take_code_cells(id, &cells).ok()?; }
             w.byte(1)?;
+        }
+        [Input::Text("secretField"), Input::Text(name)] => {
+            let text = page.secret_text(name)?;
+            w.count(text.len())?;
+            w.put(text.as_bytes())?;
+        }
+        [Input::Text("secretField"), Input::Text(name), Input::Text(text)] => {
+            w.byte(page.write_secret_text(name, text).ok()?.into())?;
         }
         [Input::Text("revealFocus" | "restoreScroll")] => {
             page.reveal_focus_next();
@@ -1784,6 +1900,37 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let point = Point { x: number(x)?, y: number(y)? };
             w.put(&page.field_at(u8::try_from(kind).ok()?, point).ok()??.to_le_bytes())?;
         }
+        [Input::Text("wheelTargets"), x, y, dx, dy, ref flags @ ..] => {
+            let point = Point { x: number(x)?, y: number(y)? };
+            let paging = match flags {
+                [] => None,
+                &[id, Input::Bool(locked), Input::Bool(precise)] => {
+                    let owner = match id {
+                        Input::Null => None,
+                        Input::Int(id) => Some(loom_runtime::identity::InstanceId(id as u64)),
+                        _ => return None,
+                    };
+                    Some(loom_runtime::controls::batch::PagerInput { owner, locked, precise })
+                }
+                _ => return None,
+            };
+            let turn = page.wheel_targets(point, number(dx)?, number(dy)?, paging).ok()?;
+            let snapshot = page.snapshot().ok()?;
+            let items = snapshot.session.instances();
+            for target in turn.targets {
+                let id = target.and_then(|i| items.get(i as usize)).map_or(u64::MAX, |e| e.identity.0);
+                w.put(&id.to_le_bytes())?;
+            }
+            w.put(&[u8::from(turn.tokens)])?;
+            if let Some(pager) = turn.pager {
+                w.byte(u8::from(pager.consumed) | (u8::from(pager.locked) << 1))?;
+                w.u64(pager.owner.map_or(u64::MAX, |id| id.0))?;
+                for step in pager.steps {
+                    w.u64(items.get(step.instance as usize)?.identity.0)?;
+                    w.floats(&[step.offset])?;
+                }
+            }
+        }
         [Input::Text(kind @ ("hitIDs" | "hitRows" | "hitTargets")), x, y, ref rest @ ..] => {
             let transforms = hit_poses(page, rest)?;
             let hits = page.transformed_hits_at(Point { x: number(x)?, y: number(y)? }, &transforms).ok()?;
@@ -1856,7 +2003,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 let rect = action.frame;
                 w.count(action.index)?;
                 w.floats(&[rect.x, rect.y, rect.width, rect.height])?;
-                let frame = live.page.control_frame(hit.instance).ok()?;
+                let frame = lent_frame(&mut live.page, hit.instance)?;
                 write_lent_target(&live.page, hit.instance, frame, false, &mut w)?;
             }
         }
@@ -2024,8 +2171,22 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
         }
         [Input::Text("pointer"), x, y, Input::Bool(buttons)] => {
             let point = Point { x: number(x)?, y: number(y)? };
-            w.byte(page.host_shapes_pointer(point).ok()?.into())?;
-            w.u32(page.cursor_kind_at(point, buttons).ok()?.unwrap_or(u32::MAX))?;
+            let (_, hit) = live.pointer_target(point, false, false)?;
+            let text = hit.as_ref().and_then(super::text_hit::TextHit::cursor);
+            let action = hit.as_ref().and_then(super::text_hit::TextHit::action);
+            let previous = live.page.hovered_text_action();
+            let changed = action.map_or(previous.is_some(), |a| !a.is_same(previous));
+            let cursor = match text {
+                Some(name) => Some(loom_runtime::controls::hover::cursor_kind(name)),
+                None => live.page.cursor_kind_at(point, buttons).ok()?,
+            };
+            let (look, tooltip) = live.page.pointer_look(point).ok()?;
+            w.byte(u8::from(!look.held && (look.changed || changed)) | (u8::from(text.is_some()) << 1))?;
+            w.u32(cursor.unwrap_or(u32::MAX))?;
+            for id in [look.color, look.content, look.tooltip.map(|t| t.0)] {
+                w.u64(id.map_or(u64::MAX, |id| id.0))?;
+            }
+            w.string(tooltip)?;
         }
         [Input::Text(kind @ ("textTarget" | "selectableTarget" | "markupTarget")), ref args @ ..] => {
             let (at, point) = match args {
@@ -2434,14 +2595,18 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             *reason = Reason::Absent;
             w.u32(page.with_session(|s| s.lazy_index_in(list, key, hint)).ok()??)?;
         }
-        [Input::Text("keyboardRow"), scope, key @ Input::Text(name), inset, direction, previous] => {
+        [Input::Text("keyboardRow"), scope, Input::Text(name), inset, direction, previous] => {
             let snapshot = page.snapshot().ok()?;
             if Some(snapshot.revision) != live.presented { *reason = Reason::Pending; return None }
             let scroll = row_scope(&snapshot, id, scope, reason)??;
-            let row = row_part(&snapshot, Some(scroll), key, name, reason)?;
+            let scroll = match scope {
+                Input::Text(_) => snapshot.layout.laid_instance(snapshot.session, scroll)?,
+                _ => scroll,
+            };
+            let row = keyboard_row(&snapshot, scroll, name, reason)?;
             let previous = match previous {
                 Input::Null => None,
-                Input::Text(id) => row_part(&snapshot, Some(scroll), previous, id, &mut Reason::Absent),
+                Input::Text(id) => keyboard_row(&snapshot, scroll, id, &mut Reason::Absent),
                 _ => return None,
             };
             if let Some(y) = snapshot.layout.keyboard_offset(scroll, row, number(inset)?, super::optional_integer(direction)?, previous) {
@@ -2691,6 +2856,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 }
             }
             let (mut lazy, mut told) = (None, vec![]);
+            let mut placed = Vec::new();
             for (at, item) in instances.iter().enumerate() {
                 if let Some(list) = lazy {
                     if item.parent.is_some_and(|parent| parent >= list) {
@@ -2741,7 +2907,14 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 if let Some(s) = scroll {
                     told.push((item.identity, [s.offset.x, s.offset.y]));
                     w.floats(&[s.content.width, s.content.height, s.offset.x, s.offset.y, s.lead])?;
-                    if placement { w.u64(item.identity.0)?; }
+                    if placement {
+                        w.u64(item.identity.0)?;
+                        if let Some(anchor) = live.scrolls.anchors.get(&item.identity)
+                            && (s.anchor_shift != anchor.shift || anchor.placed.is_some()) {
+                            let row = if pager { None } else { anchor.row };
+                            placed.push(PlacedAnchor { scroll: element, shift: s.anchor_shift, row, matched: false, basis: None });
+                        }
+                    }
                 }
                 if measured {
                     w.floats(&[node.proposal.width, node.proposal.height, node.answer.width, node.answer.height])?;
@@ -2757,6 +2930,9 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                     w.u32(s.pager_keep as u32)?;
                     w.floats(&[s.pager_offset, s.reveal_from, s.pager_shift])?;
                     w.byte(s.measures_pages.into())?;
+                }
+                if placement && list {
+                    for anchor in &mut placed { anchor.list(tree, element, item.node.0, table); }
                 }
                 if let Some(r) = table {
                     w.count(r.cells.map_or(0, |g| g.columns))?;
@@ -2792,6 +2968,12 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                     let realized = rows.get(&(at as u32)).map_or(&[][..], Vec::as_slice);
                     w.count(realized.len())?;
                     for index in realized { w.u32(*index)?; }
+                }
+            }
+            for report in placed {
+                if let Some(anchor) = live.scrolls.anchors.get_mut(&snapshot.layout.identity(report.scroll)) {
+                    let moved_index = report.basis.map_or(0., |basis| basis - anchor.origin);
+                    anchor.placed = Some(report.shift - moved_index);
                 }
             }
             if host { page.tell_offsets(told); }
@@ -2878,9 +3060,10 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             };
             w.u64(session.evaluations())?;
             w.u64(session.row_updates())?;
-            w.u64(session.revision())?;
-            if prior == Some(session.revision()) { return Some(w.0); }
-            let immediate = prior.and_then(|revision| revision.checked_add(1)) == Some(session.revision());
+            let unchanged = prior.filter(|&since| session.elements_unchanged_since(since));
+            w.u64(unchanged.unwrap_or_else(|| session.revision()))?;
+            if unchanged.is_some() { return Some(w.0); }
+            let immediate = prior.is_some_and(|since| session.elements_follow(since));
             let previous = session.previous_elements(prior);
             let delta = session.host_changes(prior);
             w.byte(match delta { None => 1, Some((_, true)) => 2, _ => 0 })?;
@@ -3097,7 +3280,7 @@ fn write_tree(
     append: impl Fn(&super::Session<'_>, u32, &mut Vec<u8>) -> Option<()>,
 ) -> Option<()> {
     let tree = &layout.layout.tree;
-    let mut lists = Map::default();
+    let mut written = Map::default();
     for (index, item) in session.instances().iter().enumerate().skip(at as usize) {
         if index as u32 != at && item.parent.is_none_or(|parent| parent < at) {
             break;
@@ -3111,7 +3294,7 @@ fn write_tree(
         write_page_frame(item, node, false, w)?;
         let start = w.0.len();
         w.u32(0)?;
-        write_locals(session, index as u32, w, Some(&mut lists))?;
+        write_locals(session, index as u32, w, Some(&mut written))?;
         append(session, index as u32, &mut w.0)?;
         close_record(&mut w.0, start)?;
     }
@@ -3125,19 +3308,24 @@ pub(super) fn write_target(session: &loom_runtime::session::Session<'_>, at: u32
 
 fn write_locals(
     session: &super::Session<'_>, at: u32, w: &mut Writer,
-    mut lists: Option<&mut Map<(u32, u32), usize>>,
+    mut written: Option<&mut Map<(bool, u32, u32), usize>>,
 ) -> Option<()> {
+    use loom_runtime::model::Value;
     let locals = session.instance_locals(at)?;
     w.count(locals.len())?;
     for &value in locals {
-        if let (Some(lists), loom_runtime::model::Value::List(range)) = (&mut lists, value) {
-            let key = (range.start, range.count);
-            if let Some(&index) = lists.get(&key) {
+        let key = match value {
+            Value::List(range) => Some((false, range.start, range.count)),
+            Value::Record(id) => Some((true, id, 0)),
+            _ => None,
+        };
+        if let (Some(written), Some(key)) = (&mut written, key) {
+            if let Some(&index) = written.get(&key) {
                 w.byte(255)?;
                 w.count(index)?;
                 continue;
             }
-            lists.insert(key, lists.len());
+            written.insert(key, written.len());
         }
         w.value(session.values(), value, 0)?;
     }
@@ -3164,8 +3352,12 @@ fn write_page_frame(
 }
 
 fn write_lent_row(page: &mut loom_runtime::page::Page<'_>, at: u32, w: &mut Writer) -> Option<()> {
-    let frame = page.control_frame(at).ok()?;
+    let frame = lent_frame(page, at)?;
     write_lent_target(page, at, frame, false, w)
+}
+
+fn lent_frame(page: &mut loom_runtime::page::Page<'_>, at: u32) -> Option<Frame> {
+    page.control_frame(at).or_else(|_| page.inspected_frame(at)).ok()
 }
 
 fn write_lent_target(page: &loom_runtime::page::Page<'_>, at: u32, frame: loom_runtime::model::Frame, with_path: bool, w: &mut Writer) -> Option<()> {
@@ -3665,6 +3857,30 @@ ZStack {{
     }
 
     #[test]
+    fn field_navigation_wraps_and_skips_buttons_and_hidden_pages() {
+        let id = test_page(r#"state p = 0
+state q = ""
+VStack {
+    TextField("First", text: $q).frame(width: 120, height: 24).id("first")
+    Rect().frame(width: 40, height: 20).onTap { }
+    Pager(selection: $p) {
+        TextField("Second", text: $q).frame(width: 120, height: 24).id("second")
+        TextField("Hidden", text: $q).frame(width: 120, height: 24)
+    }
+}"#);
+        let fields = query(id, &[Input::Text("fieldOrder")]).unwrap();
+        assert!(fields.len() >= 16);
+        let first = i64::from_le_bytes(fields[..8].try_into().unwrap());
+        let step = |forward, from| query(id, &[Input::Text("keyboardStep"), Input::Bool(true), Input::Bool(forward), from]).unwrap();
+        let next = step(true, Input::Int(first));
+        assert_eq!(next[0], 1);
+        assert_eq!(next[1..], fields[8..16]);
+        assert_eq!(step(false, Input::Int(first)), next);
+        assert_eq!(step(true, Input::Null)[1..], fields[..8]);
+        assert!(crate::free(id));
+    }
+
+    #[test]
     fn token_time_and_code_fields_share_the_hosted_editor_order_and_locals() {
         let id = test_page(r#"state q = ""
 VStack {
@@ -3697,6 +3913,35 @@ VStack {
             assert_eq!(field[..4], node.to_le_bytes());
             assert_ne!(field[4..8], [0; 4]);
         }
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_field_is_busy_with_everything_around_it() {
+        let id = test_page(r#"VStack {
+            VStack { CodeField(count: 4) }.busy(true)
+            KeyEntry(text: "1").busy(true)
+            VStack { TimePicker(time: 600) }.busy(false)
+        }"#);
+        let order = query(id, &[Input::Text("fieldOrder")]).unwrap();
+        let busy = |field| query(id, &[Input::Text("isBusy"), Input::Int(field)]);
+        let fields: Vec<_> = order.chunks(8).map(|field| busy(i64::from_le_bytes(field.try_into().unwrap())).unwrap()).collect();
+        assert_eq!(fields, [[1], [1], [0]]);
+        assert!(busy(-1).is_none());
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn the_rows_of_a_record_share_one_copy_of_it_in_the_tree() {
+        let items = (0..200).map(|i| format!(r#"["id": "{i}", "width": {i}]"#)).collect::<Vec<_>>().join(", ");
+        let id = test_page(&format!(r#"state groups = [["id": "a", "mark": "shared group", "items": [{items}]]]
+VStack {{
+    for group in groups key group.id {{
+        for item in group.items key item.id {{ ZStack {{ Rect().frame(width: item.width, height: 2) }} }}
+    }}
+}}"#));
+        let tree = query(id, &[Input::Text("elements"), Input::Null]).unwrap();
+        assert_eq!(tree.windows(12).filter(|part| part == b"shared group").count(), 2, "once in the list and once for all of its rows");
         assert!(crate::free(id));
     }
 
@@ -3986,6 +4231,9 @@ VStack { Rect().frame(width: 40, height: 30).id("row").disabled(locked) }.disabl
             let target = lend("child").unwrap();
             assert_eq!(&target[17..49], frame.as_slice());
             assert_eq!(target[16] & 4, 4);
+            let identity = i64::from_le_bytes(target[..8].try_into().unwrap());
+            let row = query(id, &[Input::Text("lentRow"), Input::Int(identity)]).expect("a scaled row is lent by its identity too");
+            assert_eq!((&row[..16], &row[17..49]), (&target[..16], frame.as_slice()));
             let path = u32::from_le_bytes(target[49..53].try_into().unwrap());
             assert!(path >= 2 * 42);
             assert_eq!(f64::from_le_bytes(target[79..87].try_into().unwrap()), 60.);
@@ -4383,6 +4631,64 @@ ScrollView { List { for i in range(100) key i { SearchField("Name", text: $query
         assert_eq!(f64::from_le_bytes(tail[8..].try_into().unwrap()), 10.0);
         assert!(crate::free(id));
     }
+}
+
+#[test]
+fn resting_pointer_uses_the_presented_row_without_opening_another() {
+    use super::{Output, motion_tests, request_scroll, step, with_page_snapshot};
+    use loom_runtime::layout::request::{Aim, ScrollRequest};
+    let id = motion_tests::test_page(r#"ScrollView {
+        List(spacing: 0) {
+            for i in range(10000) key i {
+                Rect().frame(height: 30).fillWidth().tooltip(str(i)).hoverColor(.red).cursor("pointingHand")
+            }
+        }
+    }.fillWidth().fillHeight().id("feed")"#);
+    let read = |y| query(id, &[Input::Text("pointer"), Input::Int(40), Input::Int(y), Input::Bool(true)]).unwrap();
+    let visible = || with_page_snapshot(id, |s| {
+        let mounted = s.session.instances().iter().map(|i| i.identity.0).collect::<Vec<_>>();
+        (s.revision, mounted, s.session.evaluations(), s.session.row_updates())
+    }).unwrap();
+    let mut last = None;
+    for row in [0, 1, 19, 801, 9021] {
+        if row != 0 {
+            request_scroll(id, ScrollRequest { id: "feed".into(), aim: Aim::Offset(30. * row as f64), animated: false }, None, true).unwrap();
+            assert_eq!(step(id, Some(&motion_tests::packet(None, None)), Output::Advance).state, crate::DONE);
+        }
+        let before = visible();
+        assert!(before.1.len() < 200);
+        let answer = read(45);
+        let identity = u64::from_le_bytes(answer[5..13].try_into().unwrap());
+        assert_ne!(last, Some(identity));
+        last = Some(identity);
+        assert!(before.1.contains(&identity));
+        assert_eq!(&answer[5..13], &answer[21..29]);
+        assert_eq!(&answer[33..], (row + 1).to_string().as_bytes());
+        assert_eq!(u32::from_le_bytes(answer[1..5].try_into().unwrap()), loom_runtime::controls::hover::cursor_kind("pointingHand"));
+        assert_eq!(read(45), answer);
+        assert_eq!(&read(-1)[5..29], &[255; 24]);
+        assert_eq!(visible(), before);
+    }
+    assert!(crate::free(id));
+}
+
+#[test]
+fn a_press_keeps_the_next_row_from_lighting_or_showing_a_tip() {
+    use super::motion_tests;
+    let id = motion_tests::test_page(r#"VStack(spacing: 0) {
+        Rect().frame(height: 60).fillWidth().hoverColor(.red).tooltip("new")
+        Rect().fillHeight().fillWidth().onTap {}
+    }.fillWidth().fillHeight()"#);
+    let look = || query(id, &[Input::Text("pointer"), Input::Int(30), Input::Int(20), Input::Bool(false)]).unwrap();
+    assert_eq!(&look()[33..], b"new");
+    motion_tests::touch(id, 0.1, true);
+    let answer = look();
+    assert_eq!(answer[0], 0);
+    assert_eq!(&answer[5..29], &[255; 24]);
+    assert!(answer[33..].is_empty());
+    motion_tests::touch(id, 0.2, false);
+    assert_eq!(&look()[33..], b"new");
+    assert!(crate::free(id));
 }
 
 #[test]
@@ -5077,6 +5383,30 @@ fn horizontal_swipe_and_pager_swipe_back_answer_from_rust() {
 }
 
 #[test]
+fn pager_wheel_keeps_the_horizontal_axis_outside_the_container() {
+    let doc = super::motion_tests::test_document(r#"
+        state p = 0
+        Pager(selection: $p) { Text("first") Text("second") }
+    "#);
+    let id = host::tests::hosted_document(&doc, 1);
+    let wheel = |x, dy, owner, locked| query(id, &[
+        Input::Text("wheelTargets"), Input::Int(x), Input::Int(1), Input::Int(-5), Input::Int(dy),
+        owner, Input::Bool(locked), Input::Bool(true),
+    ]).unwrap();
+    let first = wheel(1, 0, Input::Null, false);
+    assert_eq!(first.len(), 50);
+    assert_eq!(first[25], 3);
+    let owner = i64::from_le_bytes(first[26..34].try_into().unwrap());
+    assert_ne!(owner, -1);
+    assert_eq!(&first[34..42], &owner.to_le_bytes());
+    assert_eq!(f64::from_le_bytes(first[42..50].try_into().unwrap()), 5.);
+    let next = wheel(-20, -20, Input::Int(owner), true);
+    assert_eq!(&next[25..], &first[25..]);
+    assert_eq!(wheel(-20, -20, Input::Null, false).len(), 25);
+    assert!(crate::free(id));
+}
+
+#[test]
 fn text_target_stops_at_the_named_control_in_front_of_the_label() {
     let document = super::motion_tests::test_document(r#"
         meta textInteractionOccluder = "cover"
@@ -5482,4 +5812,33 @@ fn host_text_layouts_round_trip_validate_replace_and_drop() {
     let bytes = query(many_id, &[Input::Text("neededHostTexts")]).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 0);
     assert!(crate::free(many_id));
+}
+
+#[test]
+fn mark_text_stores_validates_and_clears_host_selection_rects() {
+    use crate::with_page_snapshot;
+    let doc = super::motion_tests::test_document(r#"VStack { Text("hello").selectable().id("t") }"#);
+    let id = super::host::tests::hosted_document(&doc, 1);
+    let (n0, n1) = with_page_snapshot(id, |s| (i64::from(s.session.instances()[0].node.0), i64::from(s.session.instances()[1].node.0))).unwrap();
+    let way = [Input::Int(n0), Input::Int(0), Input::Null, Input::Int(n1), Input::Int(0), Input::Null];
+    let rect_a = [Input::Double(2.), Input::Double(3.), Input::Double(40.), Input::Double(16.)];
+    let rect_b = [Input::Double(0.), Input::Double(19.), Input::Double(25.), Input::Double(16.)];
+    let bad = [Input::Double(0.), Input::Double(0.), Input::Double(-1.), Input::Double(10.)];
+    assert_eq!(query(id, &[Input::Text("markText"), Input::List(&way), Input::Int(0), Input::Int(5), Input::Int(0x1122_3344), Input::List(&[Input::List(&bad)])]), None);
+    let boxes1 = [Input::List(&rect_a)];
+    assert_eq!(query(id, &[Input::Text("markText"), Input::List(&way), Input::Int(0), Input::Int(5), Input::Int(0x1122_3344), Input::List(&boxes1)]), Some(vec![1]));
+    let (m1, r1) = with_page_snapshot(id, |s| (s.layout.marked_text(1), s.layout.marked_rects(1).to_vec())).unwrap();
+    assert_eq!(r1, vec![loom_runtime::model::Frame { x: 2., y: 3., width: 40., height: 16. }]);
+    let stamp1 = m1.unwrap().stamp;
+    assert_ne!(stamp1, 0);
+    let boxes2 = [Input::List(&rect_a), Input::List(&rect_b)];
+    assert_eq!(query(id, &[Input::Text("markText"), Input::List(&way), Input::Int(0), Input::Int(5), Input::Int(0x1122_3344), Input::List(&boxes2)]), Some(vec![1]));
+    let (m2, r2) = with_page_snapshot(id, |s| (s.layout.marked_text(1), s.layout.marked_rects(1).to_vec())).unwrap();
+    assert_eq!(r2.len(), 2);
+    assert_ne!(m2.unwrap().stamp, stamp1);
+    assert_eq!(query(id, &[Input::Text("markText")]), Some(vec![1]));
+    let (m3, r3) = with_page_snapshot(id, |s| (s.layout.marked_text(1), s.layout.marked_rects(1).to_vec())).unwrap();
+    assert_eq!(m3, None);
+    assert!(r3.is_empty());
+    assert!(crate::free(id));
 }

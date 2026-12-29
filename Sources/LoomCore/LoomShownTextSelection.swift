@@ -13,77 +13,20 @@ public enum LoomShownTextSelection {
         return (try? answer.bytes()).map { String(decoding: $0, as: UTF8.self) }
     }
 
-    private static func isWordUnit(_ unit: UInt16, alphanumerics: CharacterSet) -> Bool {
-        if unit < 0x80 {
-            switch unit {
-            case 0x30...0x39, 0x41...0x5A, 0x5F, 0x61...0x7A: return true
-            default: return false
-            }
-        }
-        let scalar = Unicode.Scalar(unit) ?? "\u{FFFD}"
-        return scalar == "\u{FFFD}" || alphanumerics.contains(scalar)
-    }
-
-    private static func mayJoinWords(_ unit: UInt16) -> Bool {
-        Unicode.Scalar(unit).map { LoomTextEdit.joinsWords(Character($0)) } ?? false
-    }
-
-    private static func joinsWords(_ text: String, _ at: String.Index) -> Bool {
-        at.samePosition(in: text).map { LoomTextEdit.isWord(text, $0) } ?? false
-    }
-
     public static func word(in string: NSString, atUTF16 offset: Int) -> NSRange? {
         return range(string as String, offset, utf16: true, paragraph: false).map { NSRange($0) }
     }
 
     public static func word(in text: String, atUTF8 offset: Int) -> Range<Int> {
-        if let word = range(text, offset, utf16: false, paragraph: false) { return word }
-        let bytes = text.utf8
-        let at = bytes.index(bytes.startIndex, offsetBy: min(max(offset, 0), bytes.count))
-        guard at < bytes.endIndex else { return bytes.count..<bytes.count }
-        let index = text.index(before: text.index(after: at))
-        let units = text.utf16, alphanumerics = CharacterSet.alphanumerics
-        func matches(_ at: String.Index) -> Bool {
-            isWordUnit(units[at], alphanumerics: alphanumerics) || mayJoinWords(units[at]) && joinsWords(text, at)
-        }
-        let found = matches(index)
-            ? span(at: index, in: units.startIndex..<units.endIndex, before: units.index(before:), after: units.index(after:), matches: matches)
-            : index..<units.index(after: index)
-        let low = found.lowerBound.samePosition(in: text) ?? text.index(before: text.index(after: found.lowerBound))
-        let high = found.upperBound.samePosition(in: text) ?? text.index(after: found.upperBound)
-        return bytes.distance(from: bytes.startIndex, to: low)..<bytes.distance(from: bytes.startIndex, to: high)
-    }
-
-    private static func span<Index: Comparable>(at index: Index, in bounds: Range<Index>, before: (Index) -> Index, after: (Index) -> Index, matches: (Index) -> Bool) -> Range<Index> {
-        var low = index, high = after(index)
-        while low > bounds.lowerBound, matches(before(low)) { low = before(low) }
-        while high < bounds.upperBound, matches(high) { high = after(high) }
-        return low..<high
+        range(text, offset, utf16: false, paragraph: false) ?? 0..<0
     }
 
     public static func paragraph(in text: String, atUTF16 offset: Int) -> NSRange {
-        if let span = range(text, offset, utf16: true, paragraph: true) { return NSRange(span) }
-        let units = text.utf16, found = paragraph(in: units, at: offset)
-        return NSRange(location: units.distance(from: units.startIndex, to: found.lowerBound), length: units.distance(from: found.lowerBound, to: found.upperBound))
+        NSRange(range(text, offset, utf16: true, paragraph: true) ?? 0..<0)
     }
 
     public static func paragraph(in text: String, atUTF8 offset: Int) -> Range<Int> {
-        if let span = range(text, offset, utf16: false, paragraph: true) { return span }
-        let units = text.utf8, found = paragraph(in: units, at: offset)
-        return units.distance(from: units.startIndex, to: found.lowerBound)..<units.distance(from: units.startIndex, to: found.upperBound)
-    }
-
-    private static func paragraph<Units: BidirectionalCollection>(in units: Units, at offset: Int) -> Range<Units.Index> where Units.Element: BinaryInteger {
-        let at = units.index(units.startIndex, offsetBy: min(max(offset, 0), units.count))
-        guard at < units.endIndex else { return at..<at }
-        if units[at] == 10 {
-            let next = units.index(after: at)
-            return next..<next
-        }
-        var low = at, high = units.index(after: at)
-        while low > units.startIndex, units[units.index(before: low)] != 10 { low = units.index(before: low) }
-        while high < units.endIndex, units[high] != 10 { high = units.index(after: high) }
-        return low..<high
+        range(text, offset, utf16: false, paragraph: true) ?? 0..<0
     }
 
     public static func holds(_ range: NSRange, length: Int) -> Bool {

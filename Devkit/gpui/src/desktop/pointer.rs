@@ -4,6 +4,42 @@ use safer_ffi::prelude::*;
 use std::cell::RefCell;
 
 const CONCEALED: u32 = u32::MAX;
+const PUSHED_LIMIT: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Ask(u32),
+    Hold(u32),
+    Release,
+}
+
+#[derive(Default)]
+struct Pushed(Vec<u32>);
+
+impl Pushed {
+    fn set(&mut self, kind: u32) -> Change {
+        match self.0.last_mut() {
+            Some(top) => {
+                *top = kind;
+                Change::Hold(kind)
+            }
+            None => Change::Ask(kind),
+        }
+    }
+
+    fn push(&mut self, kind: u32) -> Change {
+        if self.0.len() < PUSHED_LIMIT {
+            self.0.push(kind);
+            return Change::Hold(kind);
+        }
+        self.set(kind)
+    }
+
+    fn pop(&mut self) -> Option<Change> {
+        self.0.pop()?;
+        Some(self.0.last().map_or(Change::Release, |kind| Change::Hold(*kind)))
+    }
+}
 
 #[derive(Default)]
 pub struct Pointer {
@@ -24,6 +60,7 @@ impl Pointer {
 
 thread_local! {
     static POINTER: RefCell<Pointer> = RefCell::default();
+    static PUSHED: RefCell<Pushed> = RefCell::default();
 }
 
 pub fn swap(kept: &mut Pointer) {
@@ -56,8 +93,11 @@ pub fn style(kind: u32) -> CursorStyle {
         16 => CursorStyle::ResizeDown,
         17 => CursorStyle::IBeamCursorForVerticalLayout,
         18 => CursorStyle::DragLink,
+        #[cfg(not(target_os = "android"))]
         19 => CursorStyle::ScrollUpDown,
+        #[cfg(not(target_os = "android"))]
         20 => CursorStyle::ScrollUp,
+        #[cfg(not(target_os = "android"))]
         21 => CursorStyle::ScrollDown,
         CONCEALED => CursorStyle::ResizeColumn,
         _ => CursorStyle::Arrow,
@@ -87,6 +127,31 @@ pub fn loom_cursor_release() {
     });
 }
 
+fn apply(change: Change) {
+    match change {
+        Change::Ask(kind) => loom_cursor_ask(kind),
+        Change::Hold(kind) => loom_cursor_hold(kind),
+        Change::Release => loom_cursor_release(),
+    }
+}
+
+#[ffi_export]
+pub fn loom_cursor_set(kind: u32) {
+    apply(PUSHED.with_borrow_mut(|pushed| pushed.set(kind)));
+}
+
+#[ffi_export]
+pub fn loom_cursor_push(kind: u32) {
+    apply(PUSHED.with_borrow_mut(|pushed| pushed.push(kind)));
+}
+
+#[ffi_export]
+pub fn loom_cursor_pop() {
+    if let Some(change) = PUSHED.with_borrow_mut(Pushed::pop) {
+        apply(change);
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[ffi_export]
 pub fn loom_cursor_visible(visible: bool) {
@@ -114,5 +179,57 @@ mod tests {
         assert_eq!(pointer.show(2), 6);
         pointer.held = None;
         assert_eq!([pointer.show(2), pointer.show(3)], [7, 3]);
+    }
+
+    const ARROW: u32 = 0;
+    const OPEN_HAND: u32 = 5;
+    const CLOSED_HAND: u32 = 6;
+    const CROSSHAIR: u32 = 7;
+
+    #[test]
+    fn a_pushed_cursor_is_held_until_the_last_pop() {
+        let mut pushed = Pushed::default();
+        let changes = [
+            Some(pushed.set(OPEN_HAND)),
+            Some(pushed.push(CLOSED_HAND)),
+            Some(pushed.push(CROSSHAIR)),
+            pushed.pop(),
+            pushed.pop(),
+            pushed.pop(),
+        ];
+        let expected = [Change::Ask(OPEN_HAND), Change::Hold(CLOSED_HAND), Change::Hold(CROSSHAIR), Change::Hold(CLOSED_HAND), Change::Release];
+        assert_eq!(changes.iter().flatten().copied().collect::<Vec<_>>(), expected);
+        assert_eq!(changes[5], None);
+    }
+
+    #[test]
+    fn a_cursor_set_during_a_push_replaces_the_pushed_one() {
+        let mut pushed = Pushed::default();
+        let changes = [Some(pushed.push(CLOSED_HAND)), Some(pushed.set(ARROW)), Some(pushed.push(OPEN_HAND)), pushed.pop()];
+        let expected = [Change::Hold(CLOSED_HAND), Change::Hold(ARROW), Change::Hold(OPEN_HAND), Change::Hold(ARROW)];
+        assert_eq!(changes.map(Option::unwrap), expected);
+    }
+
+    #[test]
+    fn a_push_past_the_limit_replaces_the_top_cursor() {
+        let mut pushed = Pushed::default();
+        for kind in 0..PUSHED_LIMIT as u32 {
+            assert_eq!(pushed.push(kind), Change::Hold(kind));
+        }
+        assert_eq!(pushed.push(CROSSHAIR), Change::Hold(CROSSHAIR));
+        assert_eq!(pushed.0.len(), PUSHED_LIMIT);
+        assert_eq!(pushed.pop(), Some(Change::Hold(PUSHED_LIMIT as u32 - 2)));
+    }
+
+    #[test]
+    fn the_pushed_cursors_reach_the_pointer_of_the_thread() {
+        loom_cursor_set(OPEN_HAND);
+        assert_eq!(POINTER.with_borrow(|p| (p.asked, p.held)), (Some(OPEN_HAND), None));
+        loom_cursor_push(CLOSED_HAND);
+        assert_eq!(POINTER.with_borrow(|p| p.held), Some(CLOSED_HAND));
+        loom_cursor_pop();
+        assert_eq!(POINTER.with_borrow(|p| (p.asked, p.held)), (None, None));
+        loom_cursor_pop();
+        assert_eq!(PUSHED.with_borrow(|pushed| pushed.0.len()), 0);
     }
 }

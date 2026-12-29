@@ -197,7 +197,7 @@ All other particles use the emitter, as in LoomUI, also `.particles(engine: "spr
 
 `Scene3D` is drawn on the CPU on every system, with four samples per pixel and the camera, light and fog formulas of the Metal renderer. `Mesh`, `Voxels`, `Model` and `Terrain` cast and receive [directional shadows](../../docs/loom3d.md#loomdesktop). Skinned models also cast contact shadows under ambient and point lights. Moving `cloudShadows` shade the sunlit parts of the scene and `mist` blends low surfaces toward the fog colour. `Particles3D`, and with it all of `loom:weather`, draws the same particles as on macOS, with glyphs from the same font. The renderer skips footstep dust, tilt-shift and `Panel3D(.layers)`. Shader materials written in Loom shader run for every pixel and read their image, noise, data and `element` inputs, those in full Metal draw as `lambert`, `idleFps` is ignored, and a picture is at most 2048 px on its longest side. Ordinary non-linear scenes support `vignette`: a corner-darkening multiply that preserves alpha and does not request frames at rest. A scene at rest asks for no frames, a removed or hidden one gives back its buffers, and a scene that takes long to draw runs at 30, 20, 10 or fewer frames a second.
 
-For `.ascii`, LoomDesktop renders a grid of cells with its monospaced font. See the [ASCII farm](../../Sources/LoomGalleryDemos/GalleryAscii.swift) for sky, water, grass and daylight controls. Font metrics and glyph coverage depend on the platform.
+For `.ascii`, LoomDesktop renders a grid of cells with its monospaced font. See the [ASCII farm](../../Tests/Fixtures/gallery/ascii-farm/page.loom) for sky, water, grass and daylight controls. Font metrics and glyph coverage depend on the platform.
 
 `GlyphGrass` uses the host's monospaced font. The seeded cards follow the wind and bend around pushers. Only the ink writes depth, so the background and sprites show through gaps. See the [limits](../../docs/loom3d.md#loomdesktop) for dense fields.
 
@@ -519,7 +519,7 @@ swift test --filter SurfaceLifecycleTests
 swift test --filter LoomDesktopTests
 ```
 
-`swift test` needs `libloom_gpui` on the library search path, built with the capture feature.
+Put `libloom_gpui` on the library search path for `swift test`. Build it with `--features capture,loom-bridge/language-server` for `LoomDesktopTests` so the Rust bridge records the profiler’s evaluation counts.
 
 `Tests/parity/check.py` draws every screen fixture of a Telegram checkout with Core Animation and with GPUI, day and night, and compares the pictures. A picture matches when at most 2% of its pixels differ by more than 40 in a channel. Core Animation's pictures are kept and drawn again when a screen, the prelude, the theme, the strings or the command line tool changes. `--glass metal` compares the glass that GPUI draws with LoomUI's Metal glass, and `--sheets` saves both pictures with their difference:
 

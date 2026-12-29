@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomNavigation
@@ -73,13 +74,24 @@ extension LoomDocumentModal {
         }
     }
 
-    public struct Bindings: ModalInputHandlers {
+    public struct Bindings {
         public var responder: (() -> LoomPlatformResponder?)?
         public var any: (() -> KeyResult)?
         public var escape: (() -> KeyResult)?
         public var enter: (() -> KeyResult)?
         public var pointer: (() -> KeyResult)?
         public var closingPress: (() -> Void)?
+
+        static func fallback(for event: String) -> KeyResult {
+            event == "any" || event == "pointer" ? .rejected : .invokeNext
+        }
+
+        static func enabled(_ event: String, in flags: LoomRecord) -> Bool {
+            switch event {
+            case "any", "escape", "enter", "pointer", "responder": return flags[event] == .bool(true)
+            default: return false
+            }
+        }
     }
 
     public struct Region {
@@ -234,7 +246,7 @@ public final class LoomDocumentModal: NSObject {
     private var morphOrigin = ModalMorphOrigin<LoomPixelImage, LoomPlatformCorners, ModalLiveControl>()
     private var contentSize: CGSize
     private var layerMotion: Double?
-    private var awaitedLayout: (() -> Void)?
+    private var pendingUpdate: (values: [String: Value], animate: Bool, resizing: Bool)?
     private let readiness = DocumentModalReadiness()
 
     public var size: CGSize { contentSize }
@@ -266,13 +278,12 @@ public final class LoomDocumentModal: NSObject {
         } else {
             content.modalLoad()
         }
-        let bindingConfig = LoomDocumentModalBindingConfig(bindings)
         func handler(_ event: String) -> (() -> KeyResult)? {
-            guard bindingConfig.enabled(event) else { return nil }
-            return { [weak self] in self?.route(event) ?? bindingConfig.fallback(for: event) }
+            guard Bindings.enabled(event, in: bindings) else { return nil }
+            return { [weak self] in self?.route(event) ?? Bindings.fallback(for: event) }
         }
         var keys = Bindings(any: handler("any"), escape: handler("escape"), enter: handler("enter"), pointer: handler("pointer"))
-        if bindingConfig.responder {
+        if Bindings.enabled("responder", in: bindings) {
             keys.responder = { [weak content] in content?.modalFirstResponder() as? LoomPlatformResponder }
         }
         Self.host.bind(stage.window, self, keys, content)
@@ -362,17 +373,18 @@ public final class LoomDocumentModal: NSObject {
 
     public func apply(_ values: [String: Value], animate: Bool = false, resizing: Bool = false) {
         guard content != nil else { return }
+        if rootView.loomView.isUpdating {
+            let merged = pendingUpdate?.values.merging(values) { _, new in new } ?? values
+            pendingUpdate = (merged, animate, resizing)
+            return
+        }
         let style = Self.metrics
         let duration = Double(style.dimension("resize"))
         let curveName = style.layoutName("resizeCurve")
         let curve = LoomCurve(kind: .timing(curveName), duration: duration, delay: 0)
         let before = rootView.pageFrame.size
         rootView.set(values, animation: animate ? (duration, curve) : nil)
-        if rootView.loomView.isUpdating {
-            awaitedLayout = { [weak self] in self?.layOut(from: before, resizing: resizing, duration: animate ? duration : nil, curveName) }
-        } else {
-            layOut(from: before, resizing: resizing, duration: animate ? duration : nil, curveName)
-        }
+        layOut(from: before, resizing: resizing, duration: animate ? duration : nil, curveName)
     }
 
     static func covers(_ view: LoomPlatformView) -> Bool {
@@ -391,9 +403,9 @@ public final class LoomDocumentModal: NSObject {
 
     private func chromeUpdated() {
         updateCover()
-        guard let layOut = awaitedLayout else { return }
-        if !rootView.loomView.hasPendingUpdate { awaitedLayout = nil }
-        layOut()
+        guard let pendingUpdate, !rootView.loomView.isUpdating else { return }
+        self.pendingUpdate = nil
+        apply(pendingUpdate.values, animate: pendingUpdate.animate, resizing: pendingUpdate.resizing)
     }
 
     private func layOut(from before: CGSize, resizing: Bool, duration: Double?, _ curveName: String) {
@@ -414,16 +426,7 @@ public final class LoomDocumentModal: NSObject {
     }
 
     public func dismiss(_ dismissal: Dismissal = .common, before: (() -> Void)? = nil) {
-        let dismissKind: LoomDocumentModalDismissKind
-        switch dismissal {
-        case .common: dismissKind = .common
-        case .noMorph: dismissKind = .noMorph
-        case let .noneDelayed(duration): dismissKind = .noneDelayed(duration)
-        case .animateBackground: dismissKind = .animateBackground
-        case .scaleToRect: dismissKind = .scaleToRect
-        case .scaleLayerToRect: dismissKind = .scaleLayerToRect
-        }
-        guard let closing = Closing(dismissKind, isClosing: &isClosing) else { return }
+        guard let closing = Closing(dismissal, isClosing: &isClosing) else { return }
         if activeModal !== self || !canReturnFocus { previousFocus = nil }
         closing.begin(readiness: readiness, unbind: { Self.host.unbind(stage.window, self) },
                       passive: rootView.isPassivePreview, bindClosingPress: { bindClosing() },
@@ -466,11 +469,7 @@ public final class LoomDocumentModal: NSObject {
             }
             return
         }
-        let action = LoomDocumentModalDismissAction.decide(isLiveLandingSource: stage.held is LoomMorphLiveLandingSource, heldRegionLands: heldRegionLands, dismissal: closing.kind, layerMotion: layerMotion)
-        let (backgroundAction, flight) = switch action {
-        case let .cancelLiveMorph(background, flight), let .animate(background, flight): (background, flight)
-        }
-        if case .cancelLiveMorph = action {
+        if closing.cancelsMorph(live: stage.held is LoomMorphLiveLandingSource, heldRegionLands: heldRegionLands) {
             morph?.cancel()
             morph = nil
         }
@@ -479,21 +478,11 @@ public final class LoomDocumentModal: NSObject {
             background?.view.removeFromSuperview()
             self?.detach()
         }
-        switch backgroundAction {
-        case let .delayed(duration):
+        closing.finish(layerMotion: layerMotion, delayed: { duration in
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(duration), execute: leave)
-        case let .common(motion):
+        }, animate: { motion in
             background.play("dismiss", [.string("common"), motion.map(Value.double) ?? .null], moving: [.chrome, .box], holdsLastFrame: true, completion: leave)
-        }
-        switch flight {
-        case .none: break
-        case .scaleView:
-            guard case let .scaleToRect(rect, contentView) = dismissal else { break }
-            background.fly(contentView, to: rect)
-        case .scaleLayer:
-            guard case let .scaleLayerToRect(destination, layer, source, sourceRect) = dismissal else { break }
-            background.fly(layer, from: sourceRect, of: source, to: destination)
-        }
+        }, flyView: background.fly(_:to:), flyLayer: background.fly(_:from:of:to:))
     }
 
     private var morphBorder: (width: CGFloat, color: LoomColor?) {
@@ -553,18 +542,23 @@ public final class LoomDocumentModal: NSObject {
                 self?.morph = nil
             })
         morph = Self.host.morph(request)
-        if LoomDocumentModalCandidatePolicy.shouldRestoreLiveContainer(morphStarted: morph != nil) {
+        if loom_modal_source(morph != nil, false, false).restoreContainer {
             restoreContainer(rootView.containerHost)
         }
     }
 
-    private func applySize(_ mode: String, _ size: CGSize) {
-        switch LoomDocumentModalSizeMode(mode) {
-        case .measure: content?.modalMeasure(size)
-        case .window: resize(to: size, animated: false)
-        case .clip: resize(to: rootView.clipFrame.size, animated: false)
-        case .none: break
+    static func applySize(_ mode: String?, measure: () -> Void, window: () -> Void, clip: () -> Void) {
+        switch mode {
+        case "measure": measure()
+        case "window": window()
+        case "clip": clip()
+        default: break
         }
+    }
+
+    private func applySize(_ mode: String, _ size: CGSize) {
+        Self.applySize(mode, measure: { content?.modalMeasure(size) }, window: { resize(to: size, animated: false) },
+                       clip: { resize(to: rootView.clipFrame.size, animated: false) })
     }
 
     public static var layerDuration: Double?
@@ -602,7 +596,7 @@ public final class LoomDocumentModal: NSObject {
         applySize(plan.layoutName("initial"), rootView.bounds.size)
         layerMotion = plan["layer"]?.asDouble
         let morphSourceView = plan["source"] == .bool(true) ? stage.morphCandidate() : nil
-        let sourceRegion = LoomDocumentModalCandidatePolicy.shouldSelectRegion(hasSourceView: morphSourceView != nil, regionPlanEnabled: plan["region"] == .bool(true)) ? stage.morphRegionCandidate() : nil
+        let sourceRegion = loom_modal_source(false, morphSourceView != nil, plan["region"] == .bool(true)).selectRegion ? stage.morphRegionCandidate() : nil
         let morphStaticSource = plan["snapshot"] == .bool(true) ? morphSnapshot ?? Self.host.snapshot() : nil
         rootView.onParentResize = { [weak self] size in self?.applySize(plan.layoutName("resize"), size) }
 
@@ -638,7 +632,7 @@ public final class LoomDocumentModal: NSObject {
             morphs: morph != nil,
             frame: presentedContainer.frame) { body in
             background.play("present", [body, layerMotion.map(Value.double) ?? .null], moving: [.chrome, .box]) { [weak self] in
-                guard let self, LoomDocumentModalCandidatePolicy.shouldDeliverDidAppear(isClosing: self.isClosing) else { return }
+                guard let self, loom_modal_visibility(true, self.isClosing, false, false).presented else { return }
                 self.content?.modalDidAppear(true)
                 self.hasAppeared = true
                 self.updateCover()
@@ -648,17 +642,13 @@ public final class LoomDocumentModal: NSObject {
             hasAppeared = true
             updateCover()
         }
-        switch LoomDocumentModalCandidatePolicy.postMorphHold(morphStarted: morph != nil, hasSourceView: morphSourceView != nil, hasRegionHold: sourceRegion?.onHold != nil) {
-        case .sourceView:
-            if let morphSourceView { releaseHold = stage.hold(morphSourceView) }
-        case .region:
-            if let onHold = sourceRegion?.onHold {
-                releaseHold = { onHold(false) }
-                heldRegionLands = sourceRegion?.landingLayer != nil
-                onHold(true)
-            }
-        case .none:
-            break
+        let hold = loom_modal_source(morph != nil, morphSourceView != nil, sourceRegion?.onHold != nil)
+        if hold.holdView, let morphSourceView {
+            releaseHold = stage.hold(morphSourceView)
+        } else if hold.holdRegion, let onHold = sourceRegion?.onHold {
+            releaseHold = { onHold(false) }
+            heldRegionLands = sourceRegion?.landingLayer != nil
+            onHold(true)
         }
     }
 

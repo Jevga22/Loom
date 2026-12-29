@@ -148,8 +148,13 @@ impl Simulations {
     ) -> Option<(f64, &'static str, bool)> {
         self.worlds.values().find_map(|sim| {
             let body = sim.members.get(&id)?.id;
-            let state = &sim.controllers.get(body)?.state;
-            Some((sim.clock.time(), state.mode.name(), state.facing < 0.))
+            if let Some(controller) = sim.controllers.get(body) {
+                let state = &controller.state;
+                return Some((sim.clock.time(), state.mode.name(), state.facing < 0.));
+            }
+            let walking = matches!(sim.drives.get(&body), Some(super::movement::Drive::Steer { .. }));
+            let left = sim.facing_left.get(&body).copied();
+            (walking || left.is_some()).then_some((sim.clock.time(), if walking { "walk" } else { "" }, left.unwrap_or(false)))
         })
     }
 
@@ -157,9 +162,18 @@ impl Simulations {
         &self,
         world: InstanceId,
         id: InstanceId,
-    ) -> Option<ControllerRecord> {
+    ) -> Option<i32> {
         let sim = self.worlds.get(&world)?;
         let body = sim.members.get(&id)?.id;
+        sim.controllers.get(body).map(|_| body)
+    }
+
+    pub(in crate::display::scene) fn controller_record(
+        &self,
+        world: InstanceId,
+        body: i32,
+    ) -> Option<ControllerRecord> {
+        let sim = self.worlds.get(&world)?;
         let c = sim.controllers.get(body)?;
         Some(c.record(pair(sim.world.position(body)), sim.config.scale))
     }
@@ -238,7 +252,8 @@ mod tests {
             };
             sims.place(world, hero, item, V2::new(1., 2.), 0.).unwrap();
             sims.finish();
-            sims.controller(world, hero).unwrap()
+            let body = sims.controller(world, hero).unwrap();
+            sims.controller_record(world, body).unwrap()
         };
         let initial = sample(&mut sims, 0.);
         assert_eq!(initial.state, "fall");

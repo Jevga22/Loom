@@ -181,20 +181,14 @@ package extension LoomGestureHost {
         e.rightToLeft && !isMirrored(e) ? e.frame.width - x : x
     }
 
-    func gestureScroll(at p: CGPoint, phase: LoomEventPhase, momentum: LoomEventPhase, dx: CGFloat, dy: CGFloat, timestamp: TimeInterval, precise: Bool = true, modifiers: LoomModifierFlags = [], inverted: Bool = false) -> Bool {
+    func gestureScroll(at p: CGPoint, phase: LoomEventPhase, momentum: LoomEventPhase, dx: CGFloat, dy: CGFloat, timestamp: TimeInterval, precise: Bool = true, modifiers: LoomModifierFlags = [], inverted: Bool = false, handler: Element? = nil) -> Bool {
         guard hearsScrolls else { return false }
         gestures.scrollPoint = p
-        switch gestures.scroll.route(phase: phase, momentum: momentum, find: { self.scrollHandler(at: p) }) {
+        switch gestures.scroll.route(phase: phase, momentum: momentum, find: { handler ?? self.scrollHandler(at: p) }) {
         case .passes: return false
         case .swallowed: return true
         case let .delivers(delivery): return deliverScroll(to: delivery.element, at: p, dx: dx, dy: dy, timestamp: timestamp, precise: precise, phase: delivery.phase, momentum: delivery.momentum, modifiers: modifiers, inverted: inverted)
         }
-    }
-
-    func routeScroll(at p: CGPoint, phase: LoomEventPhase, dx: CGFloat, dy: CGFloat, timestamp: TimeInterval, precise: Bool, modifiers: LoomModifierFlags, find: () -> Element?) -> Element? {
-        guard case let .delivers(delivery) = gestures.scroll.route(phase: phase, momentum: [], find: find),
-              deliverScroll(to: delivery.element, at: p, dx: dx, dy: dy, timestamp: timestamp, precise: precise, phase: delivery.phase, momentum: delivery.momentum, modifiers: modifiers) else { return nil }
-        return delivery.element
     }
 
     func scrollHandler(at p: CGPoint) -> Element? {

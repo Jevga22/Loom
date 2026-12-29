@@ -34,6 +34,9 @@ typedef struct { uint32_t status; size_t edits, dirty; } LoomTerrainSculptResult
 
 typedef struct { LoomBridgeAnswer data; bool edited; } LoomTerrainEditedPage;
 
+float loom_terrain_height(LoomTerrainNoise noise, float x, float z);
+uint32_t loom_terrain_color(LoomTerrainGrid grid, const LoomTerrainStop *_Nonnull stops, size_t stop_count,
+                            const float *_Nonnull heights, size_t count, float height, float up);
 uint32_t loom_terrain_make_heights(LoomTerrainNoise noise, uint32_t width, uint32_t depth, float cell,
                                    float *_Nonnull output, size_t length);
 LoomTerrainSculptResult loom_terrain_sculpt(LoomTerrainGrid grid, LoomTerrainBrush brush,
@@ -63,6 +66,13 @@ LoomBridgeAnswer loom_3d_card_grid(intptr_t cells);
 LoomBridgeAnswer loom_3d_plane(void);
 LoomBridgeAnswer loom_3d_sphere(intptr_t segments, intptr_t rings);
 LoomBridgeAnswer loom_3d_cylinder(intptr_t segments);
+
+typedef struct { float x, y, z; uint32_t normal, color; } LoomMeshVertex;
+typedef struct { LoomBridgeAnswer data; float lo[3], hi[3]; } LoomVoxelSurface;
+bool loom_3d_voxel_write(uint64_t id, LoomMeshVertex *_Nonnull vertices, size_t vertex_count, uint32_t *_Nonnull indices, size_t index_count);
+LoomVoxelSurface loom_3d_voxel_mesh(size_t sx, size_t sy, size_t sz, float scale,
+                                    const uint32_t *_Nonnull palette, size_t palette_count,
+                                    const uint8_t *_Nonnull cells, size_t cell_count, bool shaded);
 
 typedef struct { LoomBridgeAnswer data; float scale; } LoomVoxelModelAnswer;
 
@@ -116,14 +126,131 @@ typedef struct {
 } LoomRigQuaternion;
 
 typedef struct {
+    LoomRigVector position;
+    LoomRigQuaternion rotation;
+    LoomRigVector half;
+    float radius;
+    uint32_t category, mask;
+    int32_t body;
+    uint32_t sensor;
+} LoomPhysics3DObstacle;
+size_t loom_physics_obstacles(uint64_t id, size_t limit, bool sensors, LoomPhysics3DObstacle *output, size_t capacity);
+
+LoomRigQuaternion loom_terrain_contact(LoomTerrainGrid grid, const float *_Nonnull heights, size_t count,
+                                       LoomRigVector origin, LoomRigVector direction, bool ray);
+
+typedef struct {
     LoomRigQuaternion columns[4];
 } LoomRigMatrix;
+
+typedef struct { float x, z, cell; } LoomParticleSquare;
+
+LoomParticleSquare loom_particle_square(float x, float z, float cell);
+float loom_particle_cell(LoomParticleSquare grid, float x, float z, float extent, double time, LoomRigVector last, double previous);
+float loom_particle_elevation(LoomParticleSquare grid, const float *samples, size_t count, float x, float z);
+uint32_t loom_particle_project(LoomParticleSquare square, LoomTerrainGrid grid, const float *heights, size_t count, LoomRigMatrix world,
+                               const float *obstacles, size_t obstacleCount, float *output, size_t length);
+
+
+typedef struct {
+    LoomBridgeAnswer codes, additions;
+    size_t dropped;
+} LoomGlyphList;
+
+typedef struct {
+    LoomGlyphList glyphs;
+    LoomBridgeAnswer splashes;
+    size_t count, splashCount;
+    LoomRigVector at, area, velocityLow, velocityHigh, gravity;
+    float wind, drag, wander, life[2], cycle[2], size[2], stretch, spin[2], bounce, splashSize, splashLife, rings, farFade;
+    LoomRigVector colorStart, colorEnd;
+    uint32_t seed;
+    bool followCamera, collide, lit;
+} LoomParticleSettings;
+
+LoomGlyphList loom_glyph_codes(const uint8_t *text, size_t length, const uint32_t *assigned, size_t count, bool extended, size_t limit);
+LoomParticleSettings loom_particle_settings(const uint8_t *request, size_t length, const uint32_t *assigned, size_t count, bool extended);
+size_t loom_particle_budget(uint8_t trust);
+typedef struct { uint32_t words[4]; } LoomPackedGlyphs;
+LoomPackedGlyphs loom_particle_codes(const uint8_t *input, size_t length);
+LoomBridgeAnswer loom_particle_letters(LoomPackedGlyphs glyphs, size_t count);
+
+
+typedef struct {
+    size_t count;
+    uint32_t active;
+} LoomEmitterState;
+
+typedef struct {
+    LoomBridgeAnswer image;
+    LoomEmitterState state;
+    LoomRigVector facing;
+    uint32_t fixed_facing, additive;
+} LoomEmitterInfo;
+
+typedef struct {
+    LoomRigQuaternion place, motion, color, extra;
+} LoomEmitterInstance;
+
+typedef struct {
+    float x, y, z, height;
+    uint32_t color, glyph;
+} LoomGrassCard;
+
+typedef struct {
+    LoomBridgeAnswer blades;
+    LoomRigVector lo, hi;
+    float sway, radius;
+    uint32_t weight;
+} LoomGrassField;
+
+typedef struct {
+    size_t count;
+    double end;
+} LoomDustState;
+
+LoomBridgeAnswer loom_character_open(const uint8_t *bytes, size_t count, LoomRigVector half, LoomRigVector offset,
+                                      uint32_t mask, float extent);
+void loom_character_walk(uint64_t id, float x, float z);
+void loom_character_jump(uint64_t id, float speed, bool standard);
+void loom_character_placed(uint64_t id);
+bool loom_character_grounded(uint64_t id);
+void loom_character_step(uint64_t world, int32_t body, uint64_t id, float dt);
+
+size_t loom_grass_budget(uint8_t trust);
+LoomGrassField loom_grass_field(const uint8_t *input, size_t length, const uint8_t *glyphs, size_t count, size_t budget);
+uint32_t loom_grass_blades(uint64_t id, LoomGrassCard *output, size_t count);
+LoomBridgeAnswer loom_dust_open(void);
+LoomDustState loom_dust_spawn(uint64_t id, LoomRigVector point, uint32_t color, double time);
+size_t loom_dust_cards(uint64_t id, double time, LoomGrassCard *output, size_t count);
+
+LoomBridgeAnswer loom_emitter_open(void);
+LoomEmitterInfo loom_emitter_update(uint64_t id, const uint8_t *_Nonnull input, size_t length);
+size_t loom_emitter_budget(uint8_t trust);
+LoomEmitterState loom_emitter_advance(uint64_t id, float seconds, LoomRigMatrix world, size_t budget);
+uint32_t loom_emitter_instances(uint64_t id, LoomEmitterInstance *_Nonnull output, size_t count);
+LoomRigQuaternion loom_emitter_sample(uint64_t id, size_t index, uint32_t velocity);
 
 typedef struct {
     LoomRigVector translation;
     LoomRigQuaternion rotation;
     LoomRigVector scale;
 } LoomRigPose;
+
+typedef struct {
+    float speed;
+    size_t wheels, contacts;
+    float steer;
+} LoomVehicleStats;
+
+LoomBridgeAnswer loom_vehicle_open(const uint8_t *_Nonnull data, size_t count, int32_t body, float extent);
+void loom_vehicle_wheel(uint64_t id, size_t index, LoomRigVector mount, LoomRigQuaternion base, float radius, bool drive, bool steer);
+void loom_vehicle_remove_wheel(uint64_t id, size_t index);
+void loom_vehicle_drive(uint64_t id, float throttle, float steering, float brake);
+void loom_vehicle_step(uint64_t world, uint64_t id, float dt);
+LoomRigPose loom_vehicle_placement(uint64_t id, size_t index, LoomRigVector p, LoomRigQuaternion q);
+LoomVehicleStats loom_vehicle_stats(uint64_t id, LoomRigVector velocity, LoomRigQuaternion rotation);
+
 
 typedef struct {
     int32_t parent;
@@ -286,6 +413,25 @@ typedef struct {
     LoomRigLeg legs[4];
 } LoomRigResult;
 
+typedef struct {
+    int32_t pelvis;
+    int32_t lean_joint;
+    uint32_t locomotion;
+    uint32_t foot_count;
+    uint32_t look_count;
+    uint32_t eye_count;
+} LoomRigTargets;
+
+typedef struct {
+    LoomBridgeAnswer object;
+    uint32_t foot_count;
+    uint32_t feet[4];
+    uint32_t sources;
+} LoomRigAttachment;
+
+LoomRigAttachment loom_rig_attach(uint64_t id, uint64_t poses, LoomRigTargets targets,
+                                  const uint32_t *_Nonnull indices, size_t index_count,
+                                  const LoomRigSpringInput *_Nonnull springs, size_t spring_count);
 LoomBridgeAnswer loom_rig_make(LoomRigBinding binding, const LoomRigJoint *_Nonnull joints, size_t joint_count,
                               const uint32_t *_Nonnull indices, size_t index_count,
                               const LoomRigSpringInput *_Nonnull springs, size_t spring_count);
@@ -301,7 +447,7 @@ LoomRigResult loom_rig_finish(uint64_t id, const LoomRigHit *_Nonnull hits, size
                               LoomRigPose *_Nonnull output, size_t count);
 LoomRigResult loom_rig_apply(uint64_t id, LoomRigFrame frame, const LoomRigPose *_Nonnull animated, size_t animated_count,
                              LoomRigPose *_Nonnull output, size_t count);
-uint32_t loom_rig_globals(uint64_t id, LoomRigMatrix *_Nonnull output, size_t count);
+uint32_t loom_rig_globals(uint64_t id, void *_Nonnull output, size_t count);
 uint32_t loom_rig_chains(uint64_t id, LoomRigChain *_Nonnull output, size_t count);
 LoomRigQuaternion loom_rig_from_to(LoomRigVector from, LoomRigVector to);
 

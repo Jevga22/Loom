@@ -1,4 +1,9 @@
+use super::rig::{LoomRigMatrix, LoomRigQuaternion, LoomRigVector};
+use loom_render::scene_pictures::Terrain;
 use loom_terrain_particles::Mesh;
+use loom_terrain_particles::particles::{
+    Bounds as ParticleBounds, Grid as ParticleGrid, valid_height,
+};
 use loom_terrain_particles::terrain::{
     Brush, ColorStop, Grid, GridParams, MAX_CELLS, MAX_COLOR_STOPS, Noise, sculpt_changes,
 };
@@ -121,6 +126,49 @@ impl From<TileEntry> for LoomTerrainEntry {
     }
 }
 
+impl From<LoomTerrainNoise> for Noise {
+    fn from(value: LoomTerrainNoise) -> Self {
+        Self {
+            seed: value.seed,
+            amplitude: value.amplitude,
+            scale: value.scale,
+            octaves: value.octaves as usize,
+        }
+    }
+}
+
+pub fn height(noise: LoomTerrainNoise, x: f32, z: f32) -> f32 {
+    Noise::from(noise).height(x, z).unwrap_or_default()
+}
+
+#[inline(always)]
+pub fn contact(
+    grid: LoomTerrainGrid,
+    heights: &[f32],
+    origin: LoomRigVector,
+    direction: Option<LoomRigVector>,
+) -> Option<LoomRigQuaternion> {
+    if grid.blocks > 1 {
+        return None;
+    }
+    let terrain = Terrain::borrow_samples(grid.params(&[]), heights).ok()?;
+    let (distance, [x, y, z]) = match direction {
+        Some(d) => terrain.ray(origin.into(), d.into()),
+        None => terrain.surface(origin.x, origin.z),
+    }?;
+    Some([x, y, z, distance].into())
+}
+
+pub fn color(
+    grid: LoomTerrainGrid,
+    stops: &[LoomTerrainStop],
+    heights: &[f32],
+    height: f32,
+    up: f32,
+) -> Option<u32> {
+    Some(grid.borrow(stops, heights)?.color(height, up))
+}
+
 pub(crate) fn make_heights(
     noise: LoomTerrainNoise,
     width: u32,
@@ -128,12 +176,7 @@ pub(crate) fn make_heights(
     cell: f32,
     output: &mut [f32],
 ) -> bool {
-    let noise = Noise {
-        seed: noise.seed,
-        amplitude: noise.amplitude,
-        scale: noise.scale,
-        octaves: noise.octaves as usize,
-    };
+    let noise = Noise::from(noise);
     let (width, depth) = (width as usize, depth as usize);
     if output.len() <= PARALLEL_SAMPLES {
         return noise.heights(width, depth, cell, output).is_ok();
@@ -367,6 +410,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn contacts_read_only_the_samples_on_the_path() {
+        let grid = input(2, 2, false);
+        let mut heights = [1.; 9];
+        let origin = LoomRigVector::from([0., 7., 0.]);
+        let down = LoomRigVector::from([0., -1., 0.]);
+        heights[0] = f32::NAN;
+        assert!(contact(grid, &heights[..8], origin, Some(down)).is_none());
+        let hit = contact(grid, &heights, origin, Some(down)).unwrap();
+        assert_eq!([hit.x, hit.y, hit.z, hit.w], [0., 1., 0., 6.]);
+        let hit = contact(grid, &heights, origin, None).unwrap();
+        assert_eq!([hit.x, hit.y, hit.z, hit.w], [0., 1., 0., 1.]);
+        heights[4] = f32::INFINITY;
+        assert!(contact(grid, &heights, origin, Some(down)).is_none());
+        assert!(contact(grid, &heights, origin, None).is_none());
+    }
+
     fn assert_entry(actual: LoomTerrainEntry, expected: TileEntry, length: usize, packed: bool) {
         assert_eq!(actual.lo.map(f32::to_bits), expected.lo.map(f32::to_bits));
         assert_eq!(actual.hi.map(f32::to_bits), expected.hi.map(f32::to_bits));
@@ -568,4 +628,83 @@ mod tests {
         assert!(!edits.is_empty());
         assert_eq!(actual, edits);
     }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Square {
+    pub x: f32,
+    pub z: f32,
+    pub cell: f32,
+}
+
+impl Square {
+    pub fn grid(self) -> ParticleGrid {
+        ParticleGrid {
+            origin: [self.x, self.z],
+            cell: self.cell,
+        }
+    }
+
+    pub fn centered(x: f32, z: f32, cell: f32) -> Option<Self> {
+        let grid = ParticleGrid::centered([x, z], cell).ok()?;
+        Some(Self {
+            x: grid.origin[0],
+            z: grid.origin[1],
+            cell,
+        })
+    }
+
+    pub fn next(
+        self,
+        center: [f32; 2],
+        extent: f32,
+        time: f64,
+        last: LoomRigVector,
+        previous: f64,
+    ) -> Option<f32> {
+        let prior = previous.is_finite().then_some(([last.x, last.z], previous));
+        self.grid().update_cell(center, extent, time, prior).ok()?
+    }
+}
+
+pub fn elevation(square: Square, surfaces: &[f32], x: f32, z: f32) -> Option<f32> {
+    square
+        .grid()
+        .height_at(surfaces.try_into().ok()?, x, z)
+        .ok()
+}
+
+pub fn project(
+    square: Square,
+    grid: LoomTerrainGrid,
+    heights: &[f32],
+    world: LoomRigMatrix,
+    obstacles: &[f32],
+    out: &mut [f32],
+) -> Option<()> {
+    let (items, rem) = obstacles.as_chunks::<6>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let bounds = items
+        .iter()
+        .map(|&[lx, ly, lz, hx, hy, hz]| ParticleBounds {
+            lo: [lx, ly, lz],
+            hi: [hx, hy, hz],
+        });
+    let terrain = if heights.is_empty() {
+        None
+    } else {
+        Some(Terrain::borrow_samples(grid.params(&[]), heights).ok()?)
+    };
+    let ground = terrain.as_ref().and_then(|t| t.placed(world.into()));
+    square
+        .grid()
+        .sample_into(
+            |x, z| ground.as_ref()?.height(x, z).filter(|&h| valid_height(h)),
+            bounds,
+            out.try_into().ok()?,
+        )
+        .ok()
 }

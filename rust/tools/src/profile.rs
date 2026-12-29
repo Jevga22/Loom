@@ -1,9 +1,10 @@
-mod manifest;
+pub mod manifest;
 use crate::Value;
 use crate::{check::Environment, files, json, protocol::Fields};
 use loom_compiler::{Prelude, libraries::Library};
 use std::{collections::BTreeMap, fs, path::Path};
 
+#[derive(Default)]
 pub struct Profile {
     pub name: String,
     pub prelude: Option<String>,

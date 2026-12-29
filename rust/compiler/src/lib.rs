@@ -45,6 +45,7 @@ mod parser;
 pub mod screen_build;
 pub mod service;
 mod skin;
+pub use skin::{layer_contract, probe_declarations};
 pub mod edit;
 pub mod fixture;
 pub mod source_index;
@@ -58,7 +59,7 @@ pub use codegen::{
 pub use error::{CompileError, Edit, Fix, TypeCompletion, excerpt};
 pub use lexer::{Lexer, SyntaxScan, Token, TokenKind};
 pub use parser::{Parser, parse, syntax_errors};
-pub use text::{error_range, is_mark, utf16_column};
+pub use text::{diagnostic_ranges, error_range, is_mark, utf16_column};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Trust {
@@ -153,7 +154,18 @@ pub fn check_with_assets(
     binary_assets: BinaryAssets<'_>,
     on_parsed: &mut dyn FnMut(),
 ) -> Result<Compiled, CompileError> {
-    codegen::compile(source, options, true, None, Some(resources), Some(binary_assets), codegen::Capture::Check(on_parsed))
+    check_with_assets_and_theme(source, options, resources, binary_assets, None, on_parsed)
+}
+
+pub fn check_with_assets_and_theme(
+    source: &str,
+    options: &Options,
+    resources: Resources<'_>,
+    binary_assets: BinaryAssets<'_>,
+    theme: Option<&ThemeVocabulary>,
+    on_parsed: &mut dyn FnMut(),
+) -> Result<Compiled, CompileError> {
+    codegen::compile(source, options, true, theme, Some(resources), Some(binary_assets), codegen::Capture::Check(on_parsed))
 }
 
 pub fn compile_with_assets(

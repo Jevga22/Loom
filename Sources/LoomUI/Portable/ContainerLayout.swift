@@ -2,42 +2,27 @@ import CLoomBridge
 import Foundation
 import LoomCore
 import LoomLayoutPlans
+import LoomNavigation
 
 public enum ContainerLayout {
-    enum Curve: String {
-        case easeOut, easeInOut, linear, spring
-    }
-
     static let document: Document = LoomPlans.chrome
-    private static let planner = LoomLayoutPlan(document: document)
-    private static let lock = NSLock()
-    private static var style = LoomLayoutPlan(document: document).evaluate("metrics", [])
+    private static let planner = LoomTokenPlan(document)
     public static var onInstallTokens: (([String: Int]) -> Void)?
 
     static func adopt(_ tokens: [String: Int]) {
-        let plan = LoomLayoutPlan(document: document, tokens: .record(tokens.mapValues(Value.int)))
-        let next = plan.evaluate("metrics", [])
-        lock.lock(); style = next; lock.unlock()
+        planner.install(tokens)
         onInstallTokens?(tokens)
     }
 
-    public static func metric(_ name: String) -> CGFloat {
-        lock.lock(); defer { lock.unlock() }
-        return style.dimension(name)
-    }
+    public static func metric(_ name: String) -> CGFloat { planner.metrics.dimension(name) }
 
-    static func motionCurve(_ field: String) -> Curve {
-        lock.lock()
-        let name = style.layoutName(field)
-        lock.unlock()
-        guard let curve = Curve(rawValue: name) else { preconditionFailure("Unknown container motion curve \(field)") }
-        return curve
+    public static func curve(_ field: String) -> LoomStageCurve {
+        let name = planner.metrics.layoutName(field)
+        return name == "easeInOut" ? .easeInEaseOut : LoomStageCurve(rawValue: name)
     }
 
     static func back(_ style: ViewControllerStyle, animated: Bool, empty: Bool = false, always: Bool = false, forced: Bool = false) -> ViewControllerStyle {
-        if loomRustControls { return loom_nav_back(animated, empty, always, forced) ? style : .none }
-        let plan = evaluate("navigationBack", [.bool(animated), .bool(empty), .bool(always), .bool(forced)])
-        return plan["animated"] == .bool(true) ? style : .none
+        loom_nav_back(animated, empty, always, forced) ? style : .none
     }
 
     public static func controller(_ frame: CGRect, bar: CGFloat, leading: CGFloat = 0) -> CGRect {

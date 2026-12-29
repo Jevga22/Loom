@@ -453,7 +453,7 @@ mod tests {
         let paint = |color: u32| {
             quad(0., 0., 200., 200., color);
             let picture = Rc::clone(&picture);
-            assert!(pattern(Pattern { blend: Blend::new(8, false).unwrap(), bounds: area, radii: Corners::default(), tile: area, columns: 1, opacity: 1., id: 1, picture }));
+            assert!(pattern(Pattern { blend: Blend::new(8, false).unwrap(), bounds: area, radii: Corners::default(), tile: area, columns: 1, opacity: 1., id: 1, picture, is_covered: false }));
             let pixel = at(&last(), 199., 199.);
             let kept = STAGE.with_borrow_mut(|s| {
                 s.layers.sweep(|_| {});
@@ -651,7 +651,7 @@ mod tests {
         let pixels = (0..64_u8).flat_map(|i| [0, 0, 0, i * 4]).collect();
         let picture = Rc::new(EffectImage { texture, contents: EffectContents::Pixels(pixels) });
         let (bounds, tile) = (rect(x, 0., width, 200.), rect(x, 0., 16., 16.));
-        assert!(pattern(Pattern { blend: Blend::new(8, false).unwrap(), bounds, radii: Corners::default(), tile, columns: 8, opacity: 1., id: 1, picture }));
+        assert!(pattern(Pattern { blend: Blend::new(8, false).unwrap(), bounds, radii: Corners::default(), tile, columns: 8, opacity: 1., id: 1, picture, is_covered: false }));
         let drawn = STAGE.with_borrow_mut(|s| {
             let drawn = s.frame.items.iter().skip(2).filter_map(|item| match &item.shape {
                 Shape::Image(draw) => Some(media::Draw { data: draw.data(), ..*draw }),
@@ -725,7 +725,7 @@ mod tests {
                     begin(rect(0., 0., 200., 200.), scale);
                     image(media::Draw::whole(place, Arc::clone(&gradient)));
                     let (bounds, tile) = (rect(0., 0., 200., 200.), rect(0., 0., 64., 200.));
-                    assert!(pattern(Pattern { blend: Blend::new([8, 1][case / 8 % 2], false).unwrap(), bounds, radii: Corners::default(), tile, columns: 4, opacity, id: case as u64, picture: Rc::clone(&ink) }));
+                    assert!(pattern(Pattern { blend: Blend::new([8, 1][case / 8 % 2], false).unwrap(), bounds, radii: Corners::default(), tile, columns: 4, opacity, id: case as u64, picture: Rc::clone(&ink), is_covered: false }));
                     let above = last();
                     assert_eq!(media::is_opaque(&above.data), fills && frame >= STILL_FRAMES, "case {case}");
                     shown.frame(vec![media::Draw::whole(place, Arc::clone(&gradient)), above])
@@ -786,7 +786,7 @@ mod tests {
                         std::iter::once(media::Draw::whole(place, Arc::clone(&grounds[ground]))).chain(veil)
                     };
                     below().for_each(|draw| { image(draw); });
-                    assert!(pattern(Pattern { blend: Blend::new(8, false).unwrap(), bounds, radii: Corners::default(), tile: rect(0., 0., 16., 16.), columns: 13, opacity, id: 1, picture: Rc::clone(&ink) }));
+                    assert!(pattern(Pattern { blend: Blend::new(8, false).unwrap(), bounds, radii: Corners::default(), tile: rect(0., 0., 16., 16.), columns: 13, opacity, id: 1, picture: Rc::clone(&ink), is_covered: false }));
                     let above = last();
                     let is_filled = fills && veil.is_none();
                     assert_eq!(media::is_opaque(&above.data), is_filled && frame == STILL_FRAMES, "scale {scale}");
@@ -854,7 +854,7 @@ mod tests {
             quad(0., height - 10., width, 10., 0xff8000ff);
             let (area, picture) = (rect(0., 0., width, height), Rc::clone(&picture));
             let radii = Corners { top_left: px(radius), top_right: px(radius), bottom_right: px(radius), bottom_left: px(radius) };
-            let is_drawn = pattern(Pattern { blend: Blend::new(8, false).unwrap(), bounds: area, radii, tile: area, columns: 1, opacity: 1., id: 1, picture });
+            let is_drawn = pattern(Pattern { blend: Blend::new(8, false).unwrap(), bounds: area, radii, tile: area, columns: 1, opacity: 1., id: 1, picture, is_covered: false });
             let strips = STAGE.with_borrow(|s| {
                 s.frame.items.iter().filter_map(|item| match &item.shape {
                     Shape::Image(draw) => Some(media::Draw { data: draw.data(), ..*draw }),

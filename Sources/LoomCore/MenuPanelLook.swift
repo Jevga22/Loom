@@ -42,13 +42,18 @@ public struct LoomMenuPanelLook: Equatable {
 }
 
 package struct LoomMenuGrowth {
-    package let fractions: [Double], transforms: [LoomTransform3D], opacities: [Double], radii: [CGFloat]?
+    package let fractions: [Double], transforms: [LoomTransform3D], opacities: [Double], radii: [Double]?
 
     package init(_ bubble: LoomMenuBubble, about pivot: CGPoint, look: LoomMenuPanelLook) {
-        fractions = bubble.frames.map(\.fraction); transforms = bubble.frames.map { .scale($0.scale, about: pivot) }
-        opacities = bubble.frames.map { Double($0.opacity) }; radii = bubble.morphsCorner && look.morphsCorner ? bubble.frames.map(\.radius) : nil
+        fractions = bubble.frames.map(\.fraction)
+        transforms = bubble.frames.map { .scale($0.scale, about: pivot) }
+        opacities = bubble.frames.map(\.opacity)
+        radii = bubble.morphsCorner && look.morphsCorner ? bubble.frames.map(\.radius) : nil
     }
-    package func radii(of edge: LoomMenuPanelLook.Edge? = nil) -> [Double]? { radii?.map { Double($0) + Double(edge?.outset ?? 0) } }
+    package func radii(of edge: LoomMenuPanelLook.Edge? = nil) -> [Double]? {
+        guard let edge else { return radii }
+        return radii?.map { $0 + Double(edge.outset) }
+    }
 }
 
 package struct LoomTopPanelGrowth: Equatable {

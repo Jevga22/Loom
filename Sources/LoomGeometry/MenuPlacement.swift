@@ -8,7 +8,7 @@ package let loomRustOnly = ProcessInfo.processInfo.environment["TG_RUST_ONLY"] =
 #endif
 package let loomRustGeometry = loomRustOnly || ProcessInfo.processInfo.environment["TG_RUST_UI"] != "0"
 
-private extension LoomControlRect {
+extension LoomControlRect {
     init(_ p: CGPoint) { self.init(x: p.x, y: p.y, width: 0, height: 0) }
     init(_ s: CGSize) { self.init(x: 0, y: 0, width: s.width, height: s.height) }
     init(_ r: CGRect?) { self.init(x: Double(r?.minX ?? 0), y: Double(r?.minY ?? 0), width: Double(r?.width ?? .nan), height: Double(r?.height ?? 0)) }

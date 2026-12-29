@@ -37,8 +37,7 @@ public final class Images {
         case bitmap(UInt32, scale: Double)
     }
 
-    final class Note {
-        fileprivate(set) var isHeld = true
+    private final class Note {
         fileprivate var isAwaited = false
         fileprivate var art: Art?
         fileprivate var frame: Int
@@ -103,7 +102,6 @@ public final class Images {
     private var arts: [String: Art?] = [:]
     private var notes: [String: Note] = [:], leaving: Set<String> = []
     private var frame = 0, isPainting = false
-    var recorded: [Note]?
     private(set) var handles: [String: UInt32] = [:]
     private var paths: [String: PathShape?] = [:]
     var symbols: [SystemSymbol.Look: SystemSymbol?] = [:]
@@ -172,6 +170,9 @@ public final class Images {
         }
         loom_host_page_media_source { Screen.requestImage(String(cString: $0), String(cString: $1), $2, $3, $4, $5, media: true) }
         loom_host_page_image_source { Screen.requestImage(String(cString: $0), String(cString: $1), $2, $3, $4, $5, media: false) }
+        loom_host_page_model_source { name, ticket in
+            Screen.rustResourceOwner?.requestModel(String(cString: name), ticket)
+        }
         #endif
         let isSet = icons?.pathExtension.lowercased() == "lvt"
         iconSet = isSet ? try icons.map(LoomIconCatalog.init(file:)) : nil
@@ -254,13 +255,10 @@ public final class Images {
         return lookup(name) != nil || themePicture(name) != nil || packed(name) != nil || icon(name) != nil || namedArt(name) != nil
     }
 
-    func isMissing(_ name: String) -> Bool { arts[name].map { $0 == nil } == true || notes[name].map { $0.art == nil } == true }
-
     public func awaits(_ name: String) -> Bool { notes[name]?.isAwaited == true }
 
-    func keep(_ note: Note) {
+    private func keep(_ note: Note) {
         note.frame = frame
-        recorded?.append(note)
     }
 
     func beginFrame() {
@@ -306,7 +304,7 @@ public final class Images {
 
     private func drop(_ name: String) {
         leaving.remove(name)
-        notes.removeValue(forKey: name)?.isHeld = false
+        notes.removeValue(forKey: name)
         let theme = themePictures.removeValue(forKey: name), art = namedArts.removeValue(forKey: name)
         if theme != nil || art != nil { asking(name, false) }
         if let id = theme??.picture.id { discard(id) }

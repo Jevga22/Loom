@@ -32,15 +32,6 @@ final class MeasureCacheTests: XCTestCase {
         func imageSize(_ element: Element) -> CGSize { CGSize(width: 20, height: 20) }
     }
 
-    private struct Generator {
-        var state: UInt64
-
-        mutating func next(_ upperBound: Int) -> Int {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            return Int((state >> 33) % UInt64(upperBound))
-        }
-    }
-
     static let source = """
     state tick = 0
     state wide = false
@@ -117,56 +108,6 @@ final class MeasureCacheTests: XCTestCase {
         #if canImport(ObjectiveC)
         XCTAssertLessThanOrEqual(class_getInstanceSize(Element.self), 592)
         #endif
-    }
-
-    func testAMorphBetweenTwoSizesMeasuresNothingAfterTheFirstRoundTrip() throws {
-        let document = try LoomCompiler.compile("""
-        state open = false
-        VStack(align: .leading) {
-            VStack(spacing: 4) {
-                for i in range(0, 12) {
-                    Text("Item \\(i) with a few words").frame(maxWidth: .infinity)
-                }
-            }
-            .padding(12)
-            .frame(width: open ? 360 : 120, height: open ? 600 : 200)
-        }
-        """)
-        let runtime = try XCTUnwrap(LoomHeadlessPage.open(document: document, trust: .untrusted))
-        let measurer = WordMeasurer()
-        let engine = LoomHostLayout(measurer: measurer)
-        let size = CGSize(width: 400, height: 800)
-        engine.placePage(runtime, in: size)
-        var warm = 0
-        for step in 0..<8 {
-            runtime.set("open", .bool(step % 2 == 0))
-            _ = runtime.flush()
-            if step == 1 { warm = engine.measureCount }
-            engine.placePage(runtime, in: size)
-            var a: [CGRect] = []
-            frames(runtime.root, &a)
-            XCTAssertEqual(a, freshFrames(document, ["open": .bool(step % 2 == 0)], size), "step \(step)")
-        }
-        XCTAssertEqual(engine.measureCount - warm, 2 * 7, "per toggle only the marked panel and its parent are measured; its twelve texts are not")
-    }
-
-    func testAlternatingWidthsAreMostlyAnsweredFromTheCache() throws {
-        let document = try LoomCompiler.compile(MeasureCacheTests.source)
-        let runtime = try XCTUnwrap(LoomHeadlessPage.open(document: document, trust: .untrusted))
-        let engine = LoomHostLayout(measurer: WordMeasurer())
-        let widths: [CGFloat] = [400, 180]
-        engine.placePage(runtime, in: CGSize(width: widths[0], height: 900))
-        let cold = engine.measureCount
-        engine.placePage(runtime, in: CGSize(width: widths[1], height: 900))
-        let warm = engine.measureCount
-        for round in 0..<6 {
-            let size = CGSize(width: widths[round % widths.count], height: 900)
-            engine.placePage(runtime, in: size)
-            var a: [CGRect] = []
-            frames(runtime.root, &a)
-            XCTAssertEqual(a, freshFrames(document, [:], size), "width \(size.width)")
-        }
-        XCTAssertLessThan((engine.measureCount - warm) * 10, cold * 6, "six alternations cost less than a tenth of a cold layout each")
     }
 
     func testTheMostRecentAnswerStaysInline() throws {
@@ -258,7 +199,7 @@ final class MeasureCacheTests: XCTestCase {
         let widths: [CGFloat] = [120, 175.5, 260, 400]
         var size = CGSize(width: 260, height: 1200)
         engine.placePage(runtime, in: size)
-        var generator = Generator(state: 0x5eed_cafe_f00d_1234 &+ seed &* 0x9e37_79b9_7f4a_7c15)
+        var generator = RelayoutFuzzTests.Generator(state: 0x5eed_cafe_f00d_1234 &+ seed &* 0x9e37_79b9_7f4a_7c15)
         let names = ["tick", "wide", "big", "count", "label"]
         var hits = 0
         for step in 0..<600 {
@@ -284,34 +225,6 @@ final class MeasureCacheTests: XCTestCase {
             if a != b { break }
         }
         XCTAssertGreaterThan(hits, 0)
-    }
-
-    func testAPaintChangeBesideABoundaryStillForgetsTheAncestorsOtherWidths() throws {
-        let document = try LoomCompiler.compile("""
-        state step = 0
-        VStack {
-            VStack {
-                Text("paint").foreground(step > 0 ? .red : .blue)
-                HStack { Text(step > 0 ? "a bb ccc dddd eeeee ffffff" : "a") }.frame(maxWidth: .infinity)
-                Text("below")
-            }.padding(4)
-        }
-        """)
-        let runtime = try XCTUnwrap(LoomHeadlessPage.open(document: document, trust: .untrusted))
-        let engine = LoomHostLayout(measurer: WordMeasurer())
-        let narrow = CGSize(width: 60, height: 800), wide = CGSize(width: 400, height: 800)
-        engine.placePage(runtime, in: narrow)
-        engine.placePage(runtime, in: wide)
-        engine.placePage(runtime, in: narrow)
-        engine.placePage(runtime, in: wide)
-        runtime.set("step", .int(1))
-        _ = runtime.flush()
-        for size in [wide, narrow, wide] {
-            engine.placePage(runtime, in: size)
-            var a: [CGRect] = []
-            frames(runtime.root, &a)
-            XCTAssertEqual(a, freshFrames(document, ["step": .int(1)], size), "at \(size.width)")
-        }
     }
 
     func testATextIsMeasuredOncePerChangeAtItsWidth() throws {

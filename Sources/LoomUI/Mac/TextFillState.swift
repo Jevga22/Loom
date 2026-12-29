@@ -42,7 +42,6 @@ extension CGContext {
     }
 }
 extension TextQuote {
-    func drawBar(in ctx: CGContext) { ctx.placeQuote(bar, radius: TextQuoteMetrics.radius, line: bar.width, tint: color, secondary: secondary, tertiary: tertiary) }
     func drawIcon(_ icon: LoomPixelImage, at rect: CGRect, in ctx: CGContext) {
         ctx.placeRaster(in: rect) { w, h in
             var picture = LoomPictureDrawing(size: CGSize(width: w, height: h), scale: 1)
@@ -59,10 +58,5 @@ extension TextBox {
             q.header?.draw(in: ctx, at: q.headerOrigin)
             if let icon = q.icon { q.drawIcon(icon, at: iconFrame(icon, of: q), in: ctx) }
         }
-    }
-}
-public extension LoomHostTextLayout {
-    static func drawQuoteBar(_ ctx: CGContext, frame: CGRect, radius: CGFloat, lineWidth: CGFloat, tint: CGColor, secondary: CGColor?, tertiary: CGColor?) {
-        ctx.placeQuote(TextQuoteMetrics.barFrame(in: frame, width: lineWidth), radius: radius, line: lineWidth, tint: tint, secondary: secondary, tertiary: tertiary)
     }
 }

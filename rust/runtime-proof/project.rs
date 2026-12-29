@@ -398,7 +398,13 @@ fn tree(
 ) -> Result<()> {
     let node = page.layout.n(e);
     let index = page.instance(e).ok_or("missing instance")?;
-    let frame = node.frame;
+    let frame = if page.layout.style(e).has(flag::HIDDEN)
+        && page.layout.host(e).is_none_or(|parent| page.layout.n(parent).kind != Element::Fits)
+    {
+        Default::default()
+    } else {
+        node.frame
+    };
     let point = page.layout.offset(e);
     let content = page.layout.content(e);
     rows.push(row(path, "kind", format!("{:?}", node.kind).to_lowercase()));
@@ -1219,6 +1225,7 @@ impl Report {
                         page.look_for_more(s).map_err(|e| format!("look for more: {e:?}"))?;
                         let tooltip = tooltips.shown(&mut page, s, host.now / 1000.)?;
                         return capture(self.index, size, &Snapshot {
+                            effects: &[],
                             seconds: host.now / 1000.0,
                             session_id: (self.index - at as usize) as u64 + 1,
                             revision: self.index as u64 + 1,

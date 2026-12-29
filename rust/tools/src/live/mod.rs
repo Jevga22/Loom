@@ -4,13 +4,16 @@
 //! with the host; the core here is synchronous and takes the clock as an argument.
 
 mod events;
+pub mod inputs;
 pub(crate) mod paths;
+mod poll;
 mod registry;
 mod revisions;
 mod rules;
 
 pub use events::{MUST_SCAN_SUB_DIRS, SourceEvents, must_scan};
 pub use paths::{delete_extension, directory_of, file_name, resolved_file};
+pub use poll::Watch;
 pub use registry::{
     Appearance, CompileFailure, Compiler, Font, LiveRegistry, ModuleSource, Options, Resolver,
     Strings,

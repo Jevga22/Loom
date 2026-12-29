@@ -131,7 +131,8 @@ pub fn layouts(text: &TextBox, pens: &[Pen], glyphs: &[Glyph], copies: usize, tr
     result
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Place {
     pub point: Point,
     pub angle: f64,
@@ -156,6 +157,7 @@ struct Side {
 }
 
 impl RoundedPath {
+    #[inline]
     pub fn new(rect: &Rect, radius: f64) -> Self {
         let (width, height) = (rect.width.abs(), rect.height.abs());
         let radius = most(0.0, least(least(radius, width / 2.0), height / 2.0));
@@ -174,6 +176,10 @@ impl RoundedPath {
         ];
         let length = sides.iter().fold(0.0, |sum, side| sum + side.length + corner);
         Self { middle: rect.middle(), radius, corner, length, sides }
+    }
+
+    pub fn radius(&self) -> f64 {
+        self.radius
     }
 
     pub fn length(&self) -> f64 {
@@ -278,15 +284,19 @@ pub struct Plan {
 }
 
 impl TextPath {
+    pub fn frames(&self, path: &RoundedPath, is_animated: bool) -> usize {
+        if is_animated && self.speed > 0.0 && path.length > 0.0 { animation_steps(path.length) + 1 } else { 0 }
+    }
+
     pub fn plan(&self, clusters: &[Cluster], is_animated: bool, carried: f64) -> Plan {
         let path = RoundedPath::new(&self.rect, self.radius);
-        let is_moving = is_animated && self.speed > 0.0 && path.length > 0.0;
-        let carried = if is_moving { carried % most(1.0, path.length) } else { 0.0 };
+        let frames = self.frames(&path, is_animated);
+        let carried = if frames > 0 { carried % most(1.0, path.length) } else { 0.0 };
         let spacing = if self.copies > 0 { path.length / self.copies as f64 } else { 0.0 };
         let distance = |cluster: &Cluster| cluster.distance + self.offset + carried + cluster.copy as f64 * spacing;
-        let animation = is_moving.then(|| Animation {
+        let animation = (frames > 0).then(|| Animation {
             duration: path.length / self.speed,
-            steps: path.around(animation_steps(path.length), self.inset).collect(),
+            steps: path.around(frames - 1, self.inset).collect(),
             offsets: clusters
                 .iter()
                 .map(|cluster| wrapped_start(distance(cluster), path.length) / self.speed)

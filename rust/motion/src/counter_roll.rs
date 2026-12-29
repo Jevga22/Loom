@@ -395,7 +395,7 @@ mod tests {
         let segments = split(text, count);
         let mut edges = vec![0.];
         for segment in &segments {
-            edges.push(edges[edges.len() - 1] + 10. * segment.text.chars().count() as f64);
+            edges.push(edges[edges.len() - 1] + 10. * loom_strings::characters(&segment.text).count() as f64);
         }
         CounterLine::new(segments, edges, origin).unwrap()
     }
@@ -439,6 +439,7 @@ mod tests {
             assert_eq!(start[0].0, last(to));
             assert_eq!(start[0].1, ContentPose { offset: 0.6 * direction, scale: 0.3, opacity: 0. });
             let half = moving(&roll, MIDDLE);
+            assert_eq!(half.len(), 2, "{from} {to}");
             assert_eq!([&half[0].0, &half[1].0], [&last(from), &last(to)]);
             assert!(half[0].1.offset * direction < 0.);
             assert!(half[1].1.offset * direction > 0.);
@@ -480,6 +481,23 @@ mod tests {
     }
 
     #[test]
+    fn localized_counts_keep_their_glyphs_and_roll_like_ascii_digits() {
+        for (high, low) in [("١٣", "١٢"), ("۱۳", "۱۲"), ("１３", "１２")] {
+            let mut label = CounterRoll::new(line(&format!("Items: {high}!"), high, 0.));
+            label.change(line(&format!("Items: {low}!"), low, 0.), false, 0.);
+            assert!(moving(&label, MIDDLE).last().unwrap().1.offset < 0.);
+            for (from, to, sign) in [(high, low, -1.), (low, high, 1.)] {
+                let animation = roll(from, to, false);
+                let glyphs = moving(&animation, MIDDLE);
+                assert_eq!(glyphs.len(), 2, "{from} {to}");
+                assert_eq!([&glyphs[0].0, &glyphs[1].0], [&last(from), &last(to)]);
+                assert!(glyphs[1].1.offset * sign > 0.);
+                assert_eq!(text(&animation, FINISH), to);
+            }
+        }
+    }
+
+    #[test]
     fn a_localized_decimal_separator_keeps_the_direction() {
         for (low, high) in [
             ("١٫٩٪\u{61C}", "٢٪\u{61C}"),
@@ -500,6 +518,9 @@ mod tests {
                 assert_eq!(text(&reversed, FINISH), to);
             }
         }
+        let mut label = CounterRoll::new(line("١٫٩٫", "١٫٩", 0.));
+        label.change(line("٢٫", "٢", 0.), false, 0.);
+        assert!(moving(&label, 0.).last().unwrap().1.offset > 0.);
         for prefix in ["٫", "A −٫"] {
             let mut count = CounterRoll::new(line(&format!("{prefix}٩"), "٩", 0.));
             count.change(line(&format!("{prefix}١٠"), "١٠", 0.), false, 0.);
@@ -521,6 +542,7 @@ mod tests {
     fn a_change_during_a_roll_continues_from_the_shown_pose() {
         let sorted = |mut found: Vec<(String, ContentPose)>| {
             found.sort_by(|a, b| a.0.cmp(&b.0));
+            assert!(found.windows(2).all(|pair| pair[0].0 != pair[1].0));
             found
         };
         let mut back = roll("18", "19", false);
@@ -545,7 +567,7 @@ mod tests {
         assert!(!roll.is_running(0.));
         assert_eq!(roll.glyphs(0.).map(|g| g.pose).collect::<Vec<_>>(), [ContentPose::REST]);
         roll.change(whole(""), false, 1.);
-        assert_eq!(text(&roll, 1.), "5");
+        assert_eq!(roll.glyphs(1.).map(|g| g.text).collect::<Vec<_>>(), ["5"]);
         assert!(roll.glyphs(2.).next().is_none());
     }
 

@@ -1,4 +1,4 @@
-mod property_lists;
+pub mod property_lists;
 mod shared;
 pub(crate) use shared::{cached, shared};
 use crate::binary::{Constants, Cursor, DecodeError, DecodeProfile, Reader, Result, StateSlot};
@@ -7,6 +7,27 @@ pub use loom_vectors::vector::{
     Clip as VectorClip, Gradient as VectorGradient, Limits as VectorLimits, Node as VectorNode,
     Paint as VectorPaint, Picture,
 };
+
+pub fn instruction_version(tag: u8, operand: u8) -> u16 {
+    match (tag, operand) {
+        (9, 62..) | (16 | 17, _) => 8,
+        (9, 41..) | (15, 12) => 7,
+        (18, _) => 10,
+        _ => 1,
+    }
+}
+
+pub fn action_version(tag: u8) -> u16 {
+    match tag {
+        12..=15 => 7,
+        16 => 8,
+        _ => 1,
+    }
+}
+
+pub fn valid_timer(kind: u8, keyed: bool) -> bool {
+    (kind >= 2) == keyed
+}
 
 #[derive(Debug)]
 pub enum Instruction {
@@ -136,9 +157,19 @@ pub struct Program {
     pub(crate) parts: std::sync::OnceLock<crate::session::parts::KnownParts>,
     pub(crate) facts: std::sync::OnceLock<DocumentFacts>,
     pub(crate) row_reads: std::sync::OnceLock<crate::session::patched_reads::RowFieldReads>,
+    pub(crate) identity: std::sync::OnceLock<u64>,
 }
 
+static NEXT_DOCUMENT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Program {
+    #[inline]
+    pub(crate) fn identity(&self) -> u64 {
+        *self
+            .identity
+            .get_or_init(|| NEXT_DOCUMENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
     #[inline]
     pub(crate) fn expr_plan(&self, expr: ExprId) -> Option<crate::vm::ExprPlan> {
         let plans = self.expr_plans.get_or_init(|| {
@@ -334,7 +365,7 @@ impl Reader<'_> {
             8 => *slot = JumpIfFalse(jumps.target(at)?),
             9 => {
                 let op = at.byte()?;
-                if op > 112 || self.version < 7 && op >= 41 || self.version < 8 && op >= 62 {
+                if op > 112 || self.version < instruction_version(9, op) {
                     return Err(at.error("bad builtin"));
                 }
                 *slot = Call(op, at.byte()?);
@@ -367,26 +398,26 @@ impl Reader<'_> {
             }
             15 => {
                 let op = at.byte()?;
-                if op > 12 || self.version < 7 && op == 12 {
+                if op > 12 || self.version < instruction_version(15, op) {
                     return Err(at.error("bad each op"));
                 }
                 *slot = Each(op, ExprId(at.index(c.expressions)?), at.byte()?);
             }
-            16 if self.version >= 8 => {
+            16 if self.version >= instruction_version(16, 0) => {
                 let n = at.byte()?;
                 if n > 64 {
                     return Err(at.error("frame too large"));
                 }
                 *slot = Frame(n);
             }
-            17 if self.version >= 8 => {
+            17 if self.version >= instruction_version(17, 0) => {
                 let n = at.byte()?;
                 if n >= 64 {
                     return Err(at.error("bad store"));
                 }
                 *slot = Store(n);
             }
-            18 if self.version >= 10 => {
+            18 if self.version >= instruction_version(18, 0) => {
                 let op = at.byte()?;
                 if !(11..=13).contains(&op) {
                     return Err(at.error("bad short circuit"));
@@ -464,14 +495,14 @@ impl Reader<'_> {
                 9 => Bind(self.expr(c)?),
                 10 => SetLocal(self.uint(255)? as u8, self.expr(c)?),
                 11 => SetIndex(self.slot(c)?, self.expr(c)?, self.expr(c)?),
-                12 if self.version >= 7 => {
+                12 if self.version >= action_version(12) => {
                     let kind = self.byte()?;
                     if kind > 3 {
                         return Err(self.error("bad timer kind"));
                     }
                     let delay = self.expr(c)?;
                     let key = self.uint(c.expressions)?.checked_sub(1).map(ExprId);
-                    if key.is_some() != (kind >= 2) {
+                    if !valid_timer(kind, key.is_some()) {
                         return Err(self.error("bad timer key"));
                     }
                     let target = match self.byte()? {
@@ -483,10 +514,10 @@ impl Reader<'_> {
                     };
                     Timer(kind, delay, key, target, self.ops(p, c, depth + 1)?)
                 }
-                13 if self.version >= 7 => CancelTimer(self.expr(c)?),
-                14 if self.version >= 7 => AwaitHost(self.host(p, c)?, self.continuation(c)?),
-                15 if self.version >= 7 => Jump(ActionId(self.index(c.actions)?)),
-                16 if self.version >= 8 => {
+                13 if self.version >= action_version(13) => CancelTimer(self.expr(c)?),
+                14 if self.version >= action_version(14) => AwaitHost(self.host(p, c)?, self.continuation(c)?),
+                15 if self.version >= action_version(15) => Jump(ActionId(self.index(c.actions)?)),
+                16 if self.version >= action_version(16) => {
                     let mode = self.byte()?;
                     let count = self.uint(8)?;
                     if mode > 1 || count < 2 {
@@ -543,11 +574,11 @@ impl Reader<'_> {
 
     fn program(&mut self, c: &mut Counts) -> Result<Program> {
         let mut p = Program::default();
-        c.expressions = self.uint(200_000)?;
+        c.expressions = self.uint(crate::binary::LIMITS.expressions)?;
         p.expressions.reserve_exact(self.room(c.expressions));
         p.instructions.reserve_exact(self.room(c.expressions * 4).min(self.instructions_left));
         self.expressions(&mut p, c)?;
-        c.actions = self.uint(200_000)?;
+        c.actions = self.uint(crate::binary::LIMITS.expressions)?;
         p.actions.reserve_exact(self.room(c.actions));
         for _ in 0..c.actions {
             let ops = self.ops(&mut p, c, 0)?;
@@ -606,7 +637,7 @@ impl Reader<'_> {
     #[inline(never)]
     fn nodes(&mut self, c: &Counts) -> Result<(NodeTable, NodeId, bool)> {
         let mut at = self.cursor;
-        let node_count = at.uint(200_000)?;
+        let node_count = at.uint(crate::binary::LIMITS.nodes)?;
         let nodes = (node_count as usize).min((at.input.len() - at.position) / 4);
         let mut pool = property_lists::PropertyLists::new(nodes);
         let mut tree = NodeTable {

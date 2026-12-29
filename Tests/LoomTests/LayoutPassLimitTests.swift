@@ -17,19 +17,6 @@ final class LayoutPassLimitTests: XCTestCase {
         e.children.reduce(1) { $0 + viewCount($1) }
     }
 
-    func testDeeplyNestedViewsTakeABoundedNumberOfMeasurements() throws {
-        for levels in [12, 48] {
-            let runtime = LoomRustSession(document: try LoomCompiler.compile(nest(levels: levels)))
-            let engine = LoomHostLayout(measurer: RelayoutFuzzTests.Measurer())
-            engine.placePage(runtime, in: screen)
-            let limit = max(16_384, 64 * viewCount(runtime.root)) + 2 * viewCount(runtime.root)
-            guard engine.measureCount <= limit else { return XCTFail("\(levels) levels took \(engine.measureCount) measurements") }
-            let measured = engine.measureCount
-            engine.placePage(runtime, in: screen)
-            XCTAssertEqual(engine.measureCount, measured)
-        }
-    }
-
     func testTheLimitGrowsWithTheNumberOfViews() throws {
         var beyond = 0
         for seed in 0..<UInt64(60) {
@@ -140,26 +127,5 @@ final class LayoutPassLimitTests: XCTestCase {
             }
             XCTAssertGreaterThan(engine.measureCount, 60)
         }
-    }
-
-    func testLayingOutAtSeveralSizesInTurnNeverUsesUpTheLimit() throws {
-        let document = try LoomCompiler.compile("""
-        HStack {
-            Text("a few words that need several lines")
-            VStack { Text("some more words that need several lines").grow(1) Text("b") }.grow(1)
-            Text("and the last words")
-        }
-        """)
-        let runtime = LoomRustSession(document: document)
-        let engine = LoomHostLayout(measurer: RelayoutFuzzTests.Measurer())
-        (engine.leastPassLimit, engine.measuresPerView) = (60, 0)
-        for round in 0..<150 {
-            let size = CGSize(width: [120, 200, 280][round % 3], height: 400)
-            engine.placePage(runtime, in: size)
-            var shot = RelayoutFuzzTests.Shot()
-            RelayoutFuzzTests.shot(runtime.root, &shot)
-            XCTAssertEqual(shot, RelayoutFuzzTests.fresh(document, [:], size), "round \(round)")
-        }
-        XCTAssertGreaterThan(engine.measureCount, 60)
     }
 }

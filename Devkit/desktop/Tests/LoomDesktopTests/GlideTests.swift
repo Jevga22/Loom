@@ -165,7 +165,7 @@ final class GlideTests: ScreenTestCase {
 
     private let long = "ScrollView { Rect().frame(width: 200, height: 9000) }.id(\"list\")"
 
-    private func glides(_ element: Element, in screen: Screen) -> Bool { screen.glideOwner.map { $0.element === element && $0.time != nil } ?? false || screen.glidesInRustPage }
+    private func glides(_ element: Element, in screen: Screen) -> Bool { screen.glideTarget?.element === element && screen.glideOwner?.last != nil || screen.glidesInRustPage }
 
     func testAFlickRunsOnAsOnTheMac() throws {
         for (dy, way) in [(-8.0, 158.0), (-16, 397), (-32, 1000)] {

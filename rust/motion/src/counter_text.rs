@@ -339,18 +339,16 @@ impl CounterMatch {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::counter_roll::{Plan, Planned, Step};
 
     pub(crate) fn split(text: &str, count: &str) -> Vec<CounterSegment> {
         let mut breaks = Vec::new();
-        let mut joined = false;
-        let mut last = ' ';
-        for (at, c) in text.char_indices() {
-            let extends = matches!(c, '\u{200d}' | '\u{fe0f}' | '\u{20e3}') || last == '\r' && c == '\n';
-            if at > 0 && !extends && !joined {
+        let mut at = 0;
+        for character in loom_strings::characters(text) {
+            if at > 0 {
                 breaks.push(at);
             }
-            joined = c == '\u{200d}';
-            last = c;
+            at += character.len();
         }
         segments(text, count, &breaks)
     }
@@ -359,14 +357,29 @@ pub(crate) mod tests {
         segments.iter().map(|s| s.text.as_str()).collect()
     }
 
-    fn grows(old: &str, new: &str) -> bool {
-        is_nondecreasing(&split(old, old), &split(new, new))
+    fn plan(old: &[CounterSegment], new: &[CounterSegment]) -> Plan {
+        let glyphs = |parts: &[CounterSegment]| {
+            parts
+                .iter()
+                .cloned()
+                .map(|segment| Planned {
+                    segment,
+                    x: 0.,
+                    y: 0.,
+                    animates: false,
+                })
+                .collect::<Vec<_>>()
+        };
+        Plan::new(&glyphs(old), &[], &glyphs(new), false, false)
     }
 
     fn ordered(pairs: &[(&str, &str)]) {
         for (smaller, larger) in pairs {
-            assert!(grows(smaller, larger), "{smaller} -> {larger}");
-            assert!(!grows(larger, smaller), "{larger} -> {smaller}");
+            let (low, high) = (split(smaller, smaller), split(larger, larger));
+            assert!(is_nondecreasing(&low, &high), "{smaller} -> {larger}");
+            assert!(!is_nondecreasing(&high, &low), "{larger} -> {smaller}");
+            assert_eq!(plan(&low, &high).direction, 1., "{smaller} -> {larger}");
+            assert_eq!(plan(&high, &low).direction, -1., "{larger} -> {smaller}");
         }
     }
 
@@ -471,10 +484,13 @@ pub(crate) mod tests {
             ("999B", "1.1T"),
             ("1.5K", "1M"),
             ("\u{2212}1M", "\u{2212}999K"),
+            ("2K", "3K"),
         ]);
         let (old, new) = (split("999 views", "999"), split("1K views", "1K"));
         assert!(is_nondecreasing(&old, &new));
         assert!(!is_nondecreasing(&new, &old));
+        assert_eq!(plan(&old, &new).direction, 1.);
+        assert_eq!(plan(&new, &old).direction, -1.);
     }
 
     #[test]
@@ -505,5 +521,12 @@ pub(crate) mod tests {
         assert_eq!(shrink.removed, [0, 1]);
         let shorter = CounterMatch::new(&["1", "2", "3"], &["1", "3"]);
         assert_eq!([0, 1].map(|j| shorter.kept(j)), [Some(0), Some(2)]);
+
+        let change = |a: &str, b: &str| plan(&split(a, a), &split(b, b));
+        assert_eq!(change("99", "100").steps, [Step::Enter(None), Step::Enter(Some(0)), Step::Enter(Some(1))]);
+        let shrink = change("1,000", "999");
+        assert_eq!(shrink.steps, [Step::Enter(Some(2)), Step::Enter(Some(3)), Step::Enter(Some(4))]);
+        assert_eq!(shrink.removed, [0, 1]);
+        assert_eq!(change("123", "13").steps, [Step::Keep(0), Step::Keep(2)]);
     }
 }

@@ -20,7 +20,7 @@ pub(super) fn strings(values: Values<'_>, items: &[Value]) -> Vec<Arc<str>> {
     items.iter().take(MOST_FRAMES).filter_map(|&item| text(values, item)).map(Arc::from).collect()
 }
 
-fn grid(from: f64, to: f64, step: f64, limit: usize) -> Vec<f64> {
+pub fn grid(from: f64, to: f64, step: f64, limit: usize) -> Vec<f64> {
     if !(from.is_finite() && to.is_finite() && step.is_finite() && step > 0.0 && limit > 0) {
         return Vec::new();
     }
@@ -87,8 +87,11 @@ impl Fall {
             times.extend(grid(from, to, step, room));
         }
         let end = *times.last()?;
-        let (mut texts, mut ys, mut alphas) = (vec![Arc::from("")], Vec::new(), Vec::new());
-        let (mut lengths, mut counts) = (Vec::new(), Vec::new());
+        let mut texts: Vec<Arc<str>> = Vec::with_capacity(times.len() + 3);
+        let empty = Arc::<str>::from("");
+        texts.push(empty.clone());
+        let track = || Vec::with_capacity(times.len());
+        let (mut ys, mut alphas, mut lengths, mut counts) = (track(), track(), track(), track());
         for &time in &times {
             let u = (time - start) / fall;
             let back = u - 1.0;
@@ -101,9 +104,11 @@ impl Fall {
             alphas.push(if line > 0.0 { entered * entered } else { entered });
             let index = (time / tick + SMALLEST).floor() - first_tick;
             let glyph = (index >= 0.0 && index < glyphs.len() as f64).then(|| glyphs[index as usize]);
-            texts.push(Arc::from(glyph.and_then(|glyph| text(values, glyph)).unwrap_or_default()));
+            let glyph = glyph.and_then(|glyph| text(values, glyph)).unwrap_or_default();
+            let next = texts.last().filter(|previous| previous.as_ref() == glyph);
+            texts.push(next.cloned().unwrap_or_else(|| Arc::from(glyph)));
         }
-        texts.extend([Arc::from(""), Arc::from("")]);
+        texts.extend([empty.clone(), empty]);
         let moment = |time: f64| (time / length).clamp(0.0, 1.0);
         let most_counted = counts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         Some(Self {
@@ -135,8 +140,17 @@ struct Copies {
     ink: Ink,
 }
 
-impl Copies {
-    fn read(values: Values<'_>, value: Value, fall: Option<&Fall>, keys: usize, segments: &Segments, theme: &mut Theme) -> Option<Self> {
+pub struct CopySettings {
+    pub count: usize,
+    pub spacing: Vec<f64>,
+    pub counts: Vec<f64>,
+    pub alpha: Vec<f64>,
+    pub weights: Vec<Vec<f64>>,
+    pub color: Option<Value>,
+}
+
+impl CopySettings {
+    pub(super) fn read(values: Values<'_>, value: Value, fall: Option<&Fall>, keys: Option<usize>) -> Option<Self> {
         let found = fields(values, value)?;
         let numbers = |name: &str| {
             let items = list(values, field(&found, name)).filter(|items| items.len() <= MOST_FRAMES)?;
@@ -154,7 +168,8 @@ impl Copies {
                 alpha: numbers("alpha")?,
             },
         };
-        let Drops { count, spacing, mut counts, alpha } = drops;
+        let Drops { count, spacing, counts, alpha } = drops;
+        let keys = keys.unwrap_or(spacing.len());
         let same = [spacing.len(), counts.len(), alpha.len()] == [keys; 3];
         if !count.is_finite() || count < 2.0 || !same || keys < 2 {
             return None;
@@ -168,12 +183,19 @@ impl Copies {
                 row.map(|&weight| values.double(weight).unwrap_or(0.0)).collect()
             })
             .collect();
+        Some(Self { count: count.min(MOST_COPIES as f64) as usize, spacing, counts, alpha, weights, color: field(&found, "color") })
+    }
+}
+
+impl Copies {
+    fn read(values: Values<'_>, value: Value, fall: Option<&Fall>, keys: usize, segments: &Segments, theme: &mut Theme) -> Option<Self> {
+        let CopySettings { count, spacing, mut counts, alpha, weights, color } = CopySettings::read(values, value, fall, Some(keys))?;
         counts.iter_mut().for_each(|count| *count = count.round());
         let weight = |count: f64, index: usize| {
             let row = (count > index as f64 && count < MOST_COPIES as f64).then_some(count as usize)?;
             weights.get(row)?.get(index).copied()
         };
-        let tracks = (1..count.min(MOST_COPIES as f64) as usize)
+        let tracks = (1..count)
             .map(|index| CopyTrack {
                 offsets: spacing
                     .iter()
@@ -189,7 +211,7 @@ impl Copies {
                     .collect(),
             })
             .collect();
-        let color = field(&found, "color").map_or(Some("secondary"), |color| text(values, color)).unwrap_or("secondary");
+        let color = color.map_or(Some("secondary"), |color| text(values, color)).unwrap_or("secondary");
         Some(Self { tracks, segments: segments.clone(), color: color.into(), ink: theme.ink(color, true) })
     }
 }
@@ -269,8 +291,8 @@ impl Moment {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Timeline {
-    plan: KeyframeTimeline,
-    since: f64,
+    pub(super) plan: KeyframeTimeline,
+    pub(super) since: f64,
 }
 
 impl Timeline {

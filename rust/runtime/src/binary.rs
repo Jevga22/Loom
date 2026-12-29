@@ -33,12 +33,62 @@ pub enum DecodeProfile {
 }
 
 impl DecodeProfile {
-    pub(crate) fn depth(self) -> usize {
+    pub(crate) const fn depth(self) -> usize {
         match self {
             Self::Standard => 64,
             Self::Bundled => 128,
         }
     }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DecodeLimits {
+    pub bytes: u32,
+    pub nodes: u32,
+    pub expressions: u32,
+    pub strings: u32,
+    pub collection: u32,
+    pub shapes: u32,
+    pub states: u32,
+    pub functions: u32,
+    pub depth: u32,
+    pub bundled: u32,
+    pub version: u16,
+}
+
+pub const LIMITS: DecodeLimits = DecodeLimits {
+    bytes: 16 << 20,
+    nodes: 200_000,
+    expressions: 200_000,
+    strings: 200_000,
+    collection: 100_000,
+    shapes: 16_384,
+    states: 4096,
+    functions: 1024,
+    depth: DecodeProfile::Standard.depth() as u32,
+    bundled: DecodeProfile::Bundled.depth() as u32,
+    version: 10,
+};
+
+pub fn prefix(input: &[u8]) -> Result<(u64, usize)> {
+    let [b'L', b'O', b'O', b'M', lo, hi, ..] = input else {
+        return Err(failure(0, "bad magic"));
+    };
+    let version = u16::from_le_bytes([*lo, *hi]);
+    if !(1..=LIMITS.version).contains(&version) {
+        return Err(unknown(6, "unsupported version", version.into()));
+    }
+    Ok((version.into(), 6))
+}
+
+#[test]
+fn prefix_errors_use_the_start_of_the_file_or_the_end_of_the_version() {
+    assert_eq!(prefix(b"LOOM").unwrap_err(), failure(0, "bad magic"));
+    assert_eq!(prefix(b"LooM00").unwrap_err(), failure(0, "bad magic"));
+    assert_eq!(prefix(b"LOOM\0\0").unwrap_err(), failure(6, "unsupported version 0"));
+    assert_eq!(prefix(b"LOOM\0\x01").unwrap_err(), failure(6, "unsupported version 256"));
+    assert_eq!(prefix(b"LOOM\n\0").unwrap(), (10, 6));
 }
 
 #[derive(Debug, Default)]
@@ -200,7 +250,7 @@ fn unknown(offset: usize, what: &str, value: u32) -> DecodeError {
 }
 
 #[inline(never)]
-fn long_varint(input: &[u8], start: usize) -> Result<(u64, usize)> {
+pub fn long_varint(input: &[u8], start: usize) -> Result<(u64, usize)> {
     let mut value = 0;
     let mut position = start;
     for shift in (0..64).step_by(7) {
@@ -217,6 +267,40 @@ fn long_varint(input: &[u8], start: usize) -> Result<(u64, usize)> {
         }
     }
     Err(failure(position, "varint too long"))
+}
+
+pub fn child_indices(input: &[u8], position: usize, nodes: u32, count: usize, out: &mut [i32]) -> Result<(u64, usize)> {
+    let mut at = Cursor { input, position };
+    if !out.is_empty() {
+        if out.len() != count {
+            return Err(at.error("bad child count"));
+        }
+        for slot in out {
+            *slot = at.index(nodes)? as i32;
+        }
+        return Ok((0, at.position));
+    }
+    if count == 0 || count > u16::MAX as usize {
+        return Ok((0, position));
+    }
+    let first = at.index(nodes)?;
+    for i in 1..count as u32 {
+        if at.index(nodes)? != first + i {
+            return Ok((0, position));
+        }
+    }
+    Ok((u64::from(first) + 1, at.position))
+}
+
+#[test]
+fn child_lists_use_the_wire_indices_and_offsets() {
+    assert_eq!(child_indices(&[27, 2, 3, 4], 1, 5, 3, &mut []), Ok((3, 4)));
+    assert_eq!(child_indices(&[27, 2, 4, 3], 1, 5, 3, &mut []), Ok((0, 1)));
+    let mut out = [0; 3];
+    assert_eq!(child_indices(&[27, 2, 4, 3], 1, 5, 3, &mut out), Ok((0, 4)));
+    assert_eq!(out, [2, 4, 3]);
+    assert_eq!(child_indices(&[2, 3, 5], 0, 5, 3, &mut []).unwrap_err(), out_of_range(3, 5, 5));
+    assert_eq!(child_indices(&[2, 3, 128], 0, 5, 3, &mut []).unwrap_err(), failure(3, "unexpected end"));
 }
 
 #[inline(never)]
@@ -340,17 +424,12 @@ impl<'a> Reader<'a> {
             values_left: 1 << 20,
             instructions_left: 1 << 20,
         };
-        if input.len() > 16 << 20 {
+        if input.len() > LIMITS.bytes as usize {
             return Err(r.error("too large"));
         }
-        if input.len() < 6 || !input.starts_with(b"LOOM") {
-            return Err(r.error("bad magic"));
-        }
-        r.position = 6;
-        r.version = u16::from_le_bytes([input[4], input[5]]);
-        if !(1..=10).contains(&r.version) {
-            return Err(unknown(r.position, "unsupported version", r.version.into()));
-        }
+        let (version, position) = prefix(input)?;
+        r.position = position;
+        r.version = version as u16;
         r.read_strings()?;
         if r.version >= 6 {
             r.read_shapes()?;
@@ -359,7 +438,7 @@ impl<'a> Reader<'a> {
     }
 
     fn read_strings(&mut self) -> Result<()> {
-        let count = self.uint(200_000)?;
+        let count = self.uint(LIMITS.strings)?;
         let longest = (self.input.len() as u32).min(1 << 20);
         let mut at = self.cursor;
         let mut strings = Vec::with_capacity(self.room(count));
@@ -392,10 +471,10 @@ impl<'a> Reader<'a> {
     }
 
     fn read_shapes(&mut self) -> Result<()> {
-        let count = self.uint(16_384)?;
-        let mut left = 200_000u32;
+        let count = self.uint(LIMITS.shapes)?;
+        let mut left = LIMITS.strings;
         for _ in 0..count {
-            let count = self.uint(100_000)?;
+            let count = self.uint(LIMITS.collection)?;
             if count == 0 || count > left {
                 return Err(self.error("bad shape"));
             }
@@ -441,7 +520,7 @@ impl<'a> Reader<'a> {
     }
 
     fn legacy_record(&mut self, depth: usize) -> Result<Value> {
-        let count = self.uint(100_000)?;
+        let count = self.uint(LIMITS.collection)?;
         let mut fields = std::collections::BTreeMap::new();
         for _ in 0..count {
             let key = self.string_id()?;
@@ -545,7 +624,7 @@ impl<'a> Reader<'a> {
     #[inline(always)]
     fn list(&self, at: &mut Cursor<'_>, tag: u8, is_allowed: bool, values_left: usize) -> Result<Open> {
         let (shape, left) = match tag {
-            6 => (u32::MAX, at.uint(100_000)?),
+            6 => (u32::MAX, at.uint(LIMITS.collection)?),
             8 => {
                 let shape = at.uint(i32::MAX as u32)?;
                 let Some(keys) = self.constants.shapes.get(shape as usize) else {
@@ -563,7 +642,7 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn read_state(&mut self) -> Result<(StringId, Vec<StateSlot>, Vec<StringId>)> {
         let title = self.string_id()?;
-        let count = self.uint(4096)?;
+        let count = self.uint(LIMITS.states)?;
         let mut slots = Vec::with_capacity(self.room(count));
         for _ in 0..count {
             slots.push(StateSlot {
@@ -573,7 +652,7 @@ impl<'a> Reader<'a> {
         }
         let mut functions = Vec::new();
         if self.version >= 2 {
-            let count = self.uint(1024)?;
+            let count = self.uint(LIMITS.functions)?;
             for _ in 0..count {
                 functions.push(self.name(128, true)?);
             }

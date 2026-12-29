@@ -434,3 +434,129 @@ impl Controls {
         }
     }
 }
+
+#[cfg(test)]
+mod stretch_tests {
+    use super::*;
+    use crate::{
+        binary::DecodeProfile,
+        controls::page::ControlPage,
+        document::decode,
+        layout::{box_model::Size, page::PageLayout, tree::Kind},
+        model::{Frame, Trust},
+        session::Session,
+    };
+
+    fn with_scroll(
+        kind: Kind,
+        index: usize,
+        test: impl FnOnce(&mut PageLayout, &Session<'_>, u32, u32),
+    ) {
+        let hex = include_str!("../../tests/fixtures/scroll-edge.txt")
+            .lines()
+            .next()
+            .unwrap();
+        let bytes: Vec<_> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let session =
+            Session::open(decode(&bytes, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
+        let mut page = PageLayout::default();
+        page.sync(&session).unwrap();
+        let instance = session
+            .instances()
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.kind == kind as u8)
+            .nth(index)
+            .unwrap()
+            .0;
+        let e = page.element(instance).unwrap();
+        test(&mut page, &session, e, instance as u32);
+    }
+
+    #[test]
+    fn the_scroll_axis_and_bounce_policy_determine_the_track() {
+        for (kind, width, height, limit, length) in [
+            (Kind::Scroll, 200., 350., 250., 100.),
+            (Kind::HScroll, 500., 100., 300., 200.),
+        ] {
+            with_scroll(kind, 0, |page, session, e, instance| {
+                let tree = &mut page.layout.tree;
+                tree.m(e).frame = Frame {
+                    width: 200.,
+                    height: 100.,
+                    ..Default::default()
+                };
+                tree.own_scroll(e).content = Size { width, height };
+                let mut view = ControlPage::default();
+                view.sync(session, page).unwrap();
+                let scene = view.scene().unwrap();
+                for bounces in [true, false] {
+                    let (_, track) = scene.elastic(instance, bounces).unwrap();
+                    let elastic = bounces && kind == Kind::Scroll;
+                    assert_eq!(
+                        track,
+                        Edges {
+                            furthest: limit,
+                            length,
+                            bounces_at_start: elastic,
+                            bounces_at_end: elastic
+                        }
+                    );
+                }
+                if kind == Kind::Scroll {
+                    for (offset, over) in [(-7., -7.), (0., 0.), (250., 0.), (262., 12.)] {
+                        page.layout.tree.own_scroll(e).offset.y = offset;
+                        view.sync(session, page).unwrap();
+                        let (s, _) = view.scene().unwrap().elastic(instance, true).unwrap();
+                        assert_eq!(overscroll(s.value, s.furthest), over);
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_settling_strip_follows_its_growing_content() {
+        with_scroll(Kind::HScroll, 1, |page, session, e, instance| {
+            let mut view = ControlPage::default();
+            page.layout.tree.m(e).frame = Frame {
+                width: 200.,
+                height: 40.,
+                ..Default::default()
+            };
+            page.layout.tree.own_scroll(e).content = Size {
+                width: 500.,
+                height: 40.,
+            };
+            for (offset, expected) in [(300., true), (100., false)] {
+                page.layout.tree.own_scroll(e).offset.x = offset;
+                view.sync(session, page).unwrap();
+                let (s, track) = view.scene().unwrap().elastic(instance, true).unwrap();
+                assert_eq!(stretches(s, track, -10.), expected);
+            }
+            page.layout.tree.own_scroll(e).offset.x = 320.;
+            view.sync(session, page).unwrap();
+            let (s, track) = view.scene().unwrap().elastic(instance, true).unwrap();
+            let mut edge = Edge::new(instance, Point::default(), s, 0.);
+            edge.stretch.settle(s.value, 0., track, 1., 0.);
+            let mut controls = Controls::default();
+            controls.edge = Some(edge);
+            controls.place_edge(&mut view.scene().unwrap(), s, 320.);
+            let strip = page.layout.tree.own_scroll(e);
+            strip.content.width = 700.;
+            strip.offset.x = 520.;
+            view.sync(session, page).unwrap();
+            let mut scene = view.scene().unwrap();
+            controls.step_edge(&mut scene, 0.05);
+            let offset = scene.targets[instance as usize].scroll.unwrap().value;
+            assert!(offset > 500. && offset < 520.);
+            assert!(controls.edge.is_some());
+            controls.step_edge(&mut scene, 3.);
+            assert_eq!(scene.targets[instance as usize].scroll.unwrap().value, 500.);
+            assert!(controls.edge.is_none());
+        });
+    }
+}

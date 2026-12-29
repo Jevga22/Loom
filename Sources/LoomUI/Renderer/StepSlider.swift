@@ -28,14 +28,6 @@ extension Screen {
         return LoomStepSliderGeometry.index(of: value, count: e.style.stepCount)
     }
 
-    func slideStep(_ e: Element, to local: CGPoint) {
-        let thumb = stepThumb(e), track = painter.track(e)
-        if thumb.state.drag(toX: local.x, in: track) { return moveLens(thumb) }
-        guard let from = thumb.state.press(at: local, in: track, lifts: painter.glass.enabled, reduceMotion: reducesMotion, time: clock.now) else { return }
-        thumb.stopWaiting()
-        moveLens(thumb, from: from)
-    }
-
     private func moveLens(_ thumb: StepThumb, from position: CGFloat? = nil) {
         switch thumb.state.lens(installed: thumb.lens.isInstalled, reduceMotion: reducesMotion, enabled: painter.glass.enabled) {
         case .unchanged: break
@@ -75,16 +67,6 @@ extension Screen {
         guard let index = thumb.state.step(LoomStepSliderGeometry.index(of: step, count: e.style.stepCount) - thumb.state.current) else { return }
         thumb.stopWaiting()
         change(e, .int(index))
-    }
-
-    func followSteps(dragged: Element?, at time: Double) {
-        for (id, thumb) in painter.stepThumbs {
-            let e = thumb.element
-            _ = thumb.state.show(currentValue(e.style), count: e.style.stepCount, changed: false, at: time)
-            if thumb.lens.isInstalled { moveLens(thumb) }
-            let rests = thumb.state.tracking || thumb.waiting == nil && thumb.state.heldUntil == nil && thumb.state.settle(at: time) == nil && thumb.lens.look(at: time) == nil
-            if rests && e !== dragged || e.style.disabled || !LoomLazyAnchor.isAttached(e, in: runtime) { painter.stepThumbs[id] = nil }
-        }
     }
 }
 

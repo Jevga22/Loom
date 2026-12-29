@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimationCA
@@ -47,8 +48,9 @@ public final class LoomContextInk {
         let image: (CGFloat) -> CGImage?
 
         func draw(in context: CGContext) {
-            guard let image = image(LoomInkPicture.rasterScale(context.userSpaceToDeviceSpaceTransform)), image.width > 0, image.height > 0 else { return }
-            let rect = LoomInkPicture.rect(pixels: CGSize(width: image.width, height: image.height), in: bounds, mode: mode, imageScale: imageScale)
+            let t = context.userSpaceToDeviceSpaceTransform
+            guard let image = image(loom_ink_scale(t.a, t.b, t.c, t.d, true)), image.width > 0, image.height > 0 else { return }
+            let rect = loom_ink_picture(.init(bounds), Double(image.width), Double(image.height), mode, mode.utf8.count, imageScale).tokenRect
             context.saveGState()
             if let clip {
                 clip.addClip(in: context)
@@ -69,7 +71,8 @@ public final class LoomContextInk {
         func box(of content: [Paint]) -> CGRect { caster?.boundingBoxOfPath ?? Paint.box(of: content) }
 
         func draw(in context: CGContext, casting content: [Paint]) {
-            let scale = LoomInkPicture.deviceScale(context.userSpaceToDeviceSpaceTransform)
+            let t = context.userSpaceToDeviceSpaceTransform
+            let scale = loom_ink_scale(t.a, t.b, t.c, t.d, false)
             guard let raster = plan.raster(of: box(of: content), scale: scale),
                   let layer = LoomRasterSpace.context(width: Int(raster.pixels.width), height: Int(raster.pixels.height), space: LoomRasterSpace.sRGB) else { return }
             layer.translateBy(x: -raster.pixels.minX, y: raster.pixels.maxY)

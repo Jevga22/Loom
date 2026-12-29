@@ -28,11 +28,19 @@ const SKIN: f32 = 0.02;
 
 impl Character {
     pub(super) fn new(spec: Spec, offset: V3, half: V, limits: BodyLimits) -> Option<Self> {
-        let settings = spec.character?;
-        let radius = half[0].max(half[2]).clamp(0.02, limits.max_extent);
-        Some(Self {
+        Some(Self::configured(
+            spec.character?,
+            offset,
+            half,
+            limits.max_extent,
+        ))
+    }
+
+    fn configured(settings: Settings, offset: V3, half: V, extent: f32) -> Self {
+        let radius = half[0].max(half[2]).clamp(0.02, extent);
+        Self {
             radius,
-            half_height: (half[1].min(limits.max_extent) - radius).max(0.),
+            half_height: (half[1].min(extent) - radius).max(0.),
             offset,
             last: None,
             ground: None,
@@ -42,7 +50,7 @@ impl Character {
             vy: 0.,
             walk: V3::ZERO,
             route: None,
-        })
+        }
     }
 
     pub(super) fn in_motion(&self) -> bool {
@@ -91,6 +99,17 @@ impl Character {
     }
 
     pub(super) fn step(&mut self, world: &mut World, body: i32, spec: Spec, h: f32) -> bool {
+        self.advance_body(world, body, spec.shape.mask, spec.body.gravity_scale, h)
+    }
+
+    fn advance_body(
+        &mut self,
+        world: &mut World,
+        body: i32,
+        mask: u32,
+        gravity: f32,
+        h: f32,
+    ) -> bool {
         let start = world.position(body);
         let mut arrived = false;
         if let Some(route) = &mut self.route {
@@ -117,14 +136,14 @@ impl Character {
                 shape,
                 Transform::new(from + offset, Quat::IDENTITY),
                 delta,
-                spec.shape.mask & !BIT,
+                mask & !BIT,
                 true,
                 body,
             )
         };
         let carry = self
             .ground
-            .filter(|&b| world.is_valid(b))
+            .filter(|&b| world.is_valid(b) && world.body_type(b) != BodyType::Static)
             .map_or(V3::ZERO, |b| world.linear_velocity(b));
         if self.jump > 0. && self.ground.is_some() {
             self.vy = self.jump;
@@ -134,7 +153,7 @@ impl Character {
         self.vy = if self.ground.is_some() {
             0.
         } else {
-            (self.vy + world.def.gravity.y * spec.body.gravity_scale * h).max(-200.)
+            (self.vy + world.def.gravity.y * gravity * h).max(-200.)
         };
         let motion = V3::new(self.walk.x + carry.x, 0., self.walk.z + carry.z) * h;
         let mut delta = motion + swing;
@@ -212,7 +231,7 @@ impl Character {
             }
             self.ground = None;
         }
-        let velocity = (p - start) * (1. / h);
+        let velocity = (p - start) / h;
         if velocity != world.linear_velocity(body) {
             world.set_linear_velocity(body, velocity);
         }
@@ -220,5 +239,54 @@ impl Character {
             world.wake(body);
         }
         arrived
+    }
+}
+
+pub struct Walker {
+    state: Character,
+    jump: f32,
+    gravity: f32,
+    mask: u32,
+}
+
+impl Walker {
+    pub(crate) fn configured(
+        settings: Settings,
+        offset: V3,
+        half: V,
+        extent: f32,
+        gravity: f32,
+        mask: u32,
+    ) -> Self {
+        Self {
+            state: Character::configured(settings, offset, half, extent),
+            jump: settings.jump,
+            gravity,
+            mask,
+        }
+    }
+
+    pub fn walk(&mut self, x: f32, z: f32) {
+        self.state.walk = V3::new(x.clamp(-100., 100.), 0., z.clamp(-100., 100.));
+    }
+
+    pub fn jump(&mut self, speed: Option<f32>) {
+        self.state.jump(speed.unwrap_or(self.jump));
+    }
+
+    pub fn placed(&mut self) {
+        self.state.vy = 0.;
+        self.state.last = None;
+    }
+
+    pub fn grounded(&self) -> bool {
+        self.state.ground.is_some()
+    }
+
+    pub fn step(&mut self, world: &mut World, body: i32, h: f32) {
+        if world.is_valid(body) && h > 0. {
+            self.state
+                .advance_body(world, body, self.mask, self.gravity, h);
+        }
     }
 }

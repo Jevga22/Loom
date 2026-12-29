@@ -1,3 +1,5 @@
+import CLoomBridge
+import LoomBridge
 import Foundation
 
 public struct LoomPagingState {
@@ -9,49 +11,34 @@ public struct LoomPagingState {
         case release(velocity: Double)
     }
 
-    public enum Axis: Equatable {
-        case undecided
-        case horizontal
-        case vertical
-    }
-
-    public struct Sample: Equatable {
-        public let timestamp: TimeInterval
-        public let delta: Double
-
-        public init(timestamp: TimeInterval, delta: Double) {
-            self.timestamp = timestamp
-            self.delta = delta
-        }
-    }
-
-    private struct Gesture {
-        var axis: Axis = .undecided
-        var beganPassedThrough = false
-        var samples: [Sample] = []
-    }
-
     public static let settleDuration: Double = 0.4
-    public static let velocityWindow: TimeInterval = 0.1
-    public static let switchVelocity: Double = 180
-    public static let switchFraction: Double = 0.35
-
-    private var gesture: Gesture?
-    private var swallowsMomentum = false
+    private var object: LoomBridgeObject?
     package var selectedAtStart: Int?
 
     public init() {}
 
-    public var isPaging: Bool { gesture?.axis == .horizontal }
-
-    public mutating func reset() {
-        gesture = nil
-        swallowsMomentum = false
-        selectedAtStart = nil
-    }
+    public var isPaging: Bool { object?.use(loom_paging_active) == true }
+    public mutating func reset() { self = Self() }
 
     public static func fingerDelta(scrollingDeltaX: Double, inverted: Bool) -> Double {
         inverted ? scrollingDeltaX : -scrollingDeltaX
+    }
+
+    private mutating func handle(_ phase: UInt64, _ momentum: UInt64, _ dx: Double, _ dy: Double, _ time: Double, _ inverted: Bool, _ canBegin: (Double) -> Bool) -> (Bool, Step) {
+        guard let storage = object.motion(loom_paging_open) else { return (false, .none) }
+        func apply(_ answer: UInt8) -> LoomPagingStep {
+            storage.use { loom_paging_handle($0, phase, momentum, dx, dy, time, inverted, answer) }
+        }
+        var reply = apply(0)
+        if reply.kind == 5 { reply = apply(canBegin(reply.delta) ? 1 : 2) }
+        let step: Step = switch reply.kind {
+        case 1: .begin(reply.delta)
+        case 2: .track(reply.delta)
+        case 3: .cancel
+        case 4: .release(velocity: reply.delta)
+        default: .none
+        }
+        return (reply.consumed, step)
     }
 
     public mutating func handle(
@@ -68,92 +55,30 @@ public struct LoomPagingState {
         inverted: Bool,
         canBegin: (Double) -> Bool
     ) -> (consumed: Bool, step: Step) {
-        if momentumActive {
-            guard swallowsMomentum else { return (false, .none) }
-            if momentumEnded { swallowsMomentum = false }
-            return (true, .none)
-        }
-        if phaseEmpty { return (false, .none) }
-        if phaseBegins {
-            swallowsMomentum = false
-            gesture = Gesture()
-        }
-        guard let axis = gesture?.axis else { return (false, .none) }
-        let isEnd = phaseEnded || phaseCancelled
-        switch axis {
-        case .undecided:
-            if isEnd {
-                gesture = nil
-                return (false, .none)
-            }
-            if scrollingDeltaX == 0 && scrollingDeltaY == 0 {
-                if phaseBegan { gesture?.beganPassedThrough = true }
-                return (false, .none)
-            }
-            let delta = Self.fingerDelta(scrollingDeltaX: scrollingDeltaX, inverted: inverted)
-            if abs(scrollingDeltaX) > abs(scrollingDeltaY), canBegin(delta) {
-                gesture?.axis = .horizontal
-                gesture?.samples.append(Sample(timestamp: timestamp, delta: delta))
-                return (true, .begin(delta))
-            }
-            gesture?.axis = .vertical
-            return (false, .none)
-        case .vertical:
-            if isEnd { gesture = nil }
-            return (false, .none)
-        case .horizontal:
-            if isEnd, let current = gesture {
-                gesture = nil
-                swallowsMomentum = true
-                let consumed = !current.beganPassedThrough
-                if phaseCancelled { return (consumed, .cancel) }
-                return (consumed, .release(velocity: Self.velocity(at: timestamp, samples: current.samples)))
-            }
-            let delta = Self.fingerDelta(scrollingDeltaX: scrollingDeltaX, inverted: inverted)
-            gesture?.samples.append(Sample(timestamp: timestamp, delta: delta))
-            return (true, .track(delta))
-        }
-    }
-
-    public static func velocity(at timestamp: TimeInterval, samples: [Sample]) -> Double {
-        let recent = samples.filter { timestamp - $0.timestamp <= velocityWindow }
-        guard let first = recent.first else { return 0 }
-        let span = max(timestamp - first.timestamp, 1.0 / 60.0)
-        return recent.reduce(0) { $0 + $1.delta } / span
+        let phase: UInt64 = phaseEmpty ? 0 : phaseBegins ? (phaseBegan ? 1 : 32) : phaseCancelled ? 16 : phaseEnded ? 8 : 4
+        let momentum: UInt64 = momentumActive ? (momentumEnded ? 8 : 4) : 0
+        return handle(phase, momentum, scrollingDeltaX, scrollingDeltaY, timestamp, inverted, canBegin)
     }
 
     public static func offset(_ offset: Double, adding delta: Double, selected: Int, count: Int, width: Double) -> Double {
-        let minOffset: Double = selected == count - 1 ? 0 : -width
-        let maxOffset: Double = selected == 0 ? 0 : width
-        return min(max(offset + delta, minOffset), maxOffset)
+        loom_paging_offset(offset, delta, Int64(selected), Int64(count), width)
     }
 
     public static func neighbor(of selected: Int, offset: Double) -> Int? {
-        offset > 0 ? selected - 1 : (offset < 0 ? selected + 1 : nil)
+        let next = Int(loom_paging_neighbor(Int64(selected), offset))
+        return next == selected ? nil : next
     }
 
     public static func target(selected: Int, offset: Double, width: Double, velocity: Double) -> Int {
-        guard offset != 0 else { return selected }
-        let neighbor = offset > 0 ? selected - 1 : selected + 1
-        if abs(velocity) > switchVelocity {
-            return (velocity > 0) == (offset > 0) ? neighbor : selected
-        }
-        return abs(offset) > width * switchFraction ? neighbor : selected
+        Int(loom_paging_target(Int64(selected), offset, width, velocity))
     }
 
     public static func releaseTarget(startedAt: Int?, selected: Int, count: Int, disabled: Bool, offset: Double, width: Double, velocity: Double) -> Int {
-        guard !disabled, startedAt == selected, selected >= 0, selected < count, width > 0 else { return selected }
-        let destination = target(selected: selected, offset: offset, width: width, velocity: velocity)
-        return (0..<count).contains(destination) ? destination : selected
+        Int(loom_paging_release(Int64(startedAt ?? -1), Int64(selected), Int64(count), disabled, offset, width, velocity))
     }
 
     package mutating func handle(_ event: LoomInputEvent, inverted: Bool, canBegin: (CGFloat) -> Bool) -> (consumed: Bool, step: Step) {
-        let phase = event.eventPhase, momentum = event.eventMomentum
-        return handle(momentumActive: !momentum.isEmpty, momentumEnded: momentum.contains(.ended) || momentum.contains(.cancelled),
-                      phaseEmpty: phase.isEmpty, phaseBegins: phase.contains(.mayBegin) || phase.contains(.began),
-                      phaseBegan: phase.contains(.began), phaseEnded: phase.contains(.ended), phaseCancelled: phase.contains(.cancelled),
-                      scrollingDeltaX: Double(event.scrollingDeltaX), scrollingDeltaY: Double(event.scrollingDeltaY),
-                      timestamp: event.timestamp, inverted: inverted, canBegin: { canBegin(CGFloat($0)) })
+        handle(UInt64(event.eventPhase.rawValue), UInt64(event.eventMomentum.rawValue), event.scrollingDeltaX, event.scrollingDeltaY, event.timestamp, inverted) { canBegin(CGFloat($0)) }
     }
 
     package mutating func releaseTarget(selected: Int, count: Int, disabled: Bool, offset: CGFloat, width: CGFloat, velocity: CGFloat) -> Int {
@@ -163,13 +88,18 @@ public struct LoomPagingState {
     }
 
     package mutating func record(delta: Double, at now: TimeInterval) {
-        var list = gesture?.samples ?? []
-        list.append(Sample(timestamp: now, delta: delta))
-        list.removeAll { now - $0.timestamp > Self.velocityWindow }
-        gesture = Gesture(axis: .horizontal, samples: list)
+        object.motion(loom_paging_open)?.use { loom_paging_record($0, now, delta) }
     }
 
     package mutating func finish(selected: Int, count: Int, disabled: Bool, offset: CGFloat, width: CGFloat, at now: TimeInterval) -> Int {
-        releaseTarget(selected: selected, count: count, disabled: disabled, offset: offset, width: width, velocity: CGFloat(Self.velocity(at: now, samples: gesture?.samples ?? [])))
+        let speed = object?.use { loom_paging_speed($0, now) } ?? 0
+        return releaseTarget(selected: selected, count: count, disabled: disabled, offset: offset, width: width, velocity: speed)
+    }
+}
+
+extension Optional where Wrapped == LoomBridgeObject {
+    mutating func motion(_ open: (UInt64) -> LoomBridgeAnswer) -> LoomBridgeObject? {
+        if !isKnownUniquelyReferenced(&self) { self = try? LoomBridgeObject(self?.use(open) ?? open(0)) }
+        return self
     }
 }

@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+use super::poll::Watch;
+use super::inputs::{Inputs, Reload, canonical, read_source, MEBIBYTE};
 
 use super::paths::{
-    delete_extension, directory_of, file_name, native, path_text, resolved_file,
+    delete_extension, directory_of, path_text, resolved_file,
 };
 use super::revisions::{LiveRevisions, Subscription};
 use super::rules::{LiveChange, LiveRules};
@@ -14,7 +16,6 @@ const PRELUDE_ID: &str = ".prelude";
 const LIBRARIES_ID: &str = ".libraries";
 const MOCKS_ID: &str = ".mocks";
 const SOURCE_PREFIX: &str = ".source:";
-const MEBIBYTE: u64 = 1_048_576;
 
 /// Language, then key, then text: `[String: [String: String]]`.
 pub type Strings = BTreeMap<String, BTreeMap<String, String>>;
@@ -168,39 +169,6 @@ impl Default for Options {
     }
 }
 
-struct Input {
-    source: Vec<u8>,
-    prelude: String,
-    libraries: u64,
-    modules: BTreeMap<String, Vec<u8>>,
-    failed: bool,
-}
-
-#[derive(Clone, PartialEq)]
-struct FileStamp {
-    number: Option<u64>,
-    size: u64,
-    date: Option<SystemTime>,
-}
-
-impl FileStamp {
-    fn of(path: &str) -> Option<Self> {
-        let facts = fs::metadata(path).ok()?;
-        #[cfg(unix)]
-        let number = {
-            use std::os::unix::fs::MetadataExt;
-            Some(facts.ino())
-        };
-        #[cfg(not(unix))]
-        let number = None;
-        Some(Self {
-            number,
-            size: facts.len(),
-            date: facts.modified().ok(),
-        })
-    }
-}
-
 /// `LoomLiveRegistry`: the checkout's screens, compiled again when the files under them change.
 pub struct LiveRegistry<C: Compiler> {
     pub revisions: LiveRevisions,
@@ -217,21 +185,14 @@ pub struct LiveRegistry<C: Compiler> {
     service_refused: bool,
     registered: BTreeMap<String, PathBuf>,
     paths: BTreeMap<String, String>,
-    previous_inputs: BTreeMap<String, Input>,
-    notified_sources: BTreeMap<String, Vec<u8>>,
-    polled_files: BTreeMap<String, FileStamp>,
-    poll_shared: Vec<String>,
-    pending_paths: BTreeSet<String>,
-    pending_rescan: bool,
-    pending_since: Option<Duration>,
-    flush_at: Option<Duration>,
-    compile_counts: BTreeMap<String, u64>,
+    inputs: Inputs,
+    watch: Watch,
 }
 
 impl<C: Compiler> LiveRegistry<C> {
     /// Creates the registry and runs its first pass, the one Swift queues right after `init`: index the
     /// sources, read the prelude, libraries and appearance, and tell the observers of sources.
-    pub fn new(root: &Path, mut options: Options, compiler: C) -> Self {
+    pub fn new(root: &Path, options: Options, compiler: C) -> Self {
         let root = canonical(root);
         let absolute = |path: &str| join(&root, path);
         let rules = LiveRules {
@@ -256,20 +217,10 @@ impl<C: Compiler> LiveRegistry<C> {
             service_refused: false,
             registered: BTreeMap::new(),
             paths: BTreeMap::new(),
-            previous_inputs: BTreeMap::new(),
-            notified_sources: BTreeMap::new(),
-            polled_files: BTreeMap::new(),
-            poll_shared: Vec::new(),
-            pending_paths: BTreeSet::new(),
-            pending_rescan: false,
-            pending_since: None,
-            flush_at: None,
-            compile_counts: BTreeMap::new(),
+            inputs: Inputs::default(),
+            watch: Watch::default(),
             root,
-            options: {
-                options.longest_delay = options.longest_delay.max(options.debounce);
-                options
-            },
+            options,
         };
         registry.index_sources();
         registry.reload_prelude();
@@ -288,7 +239,8 @@ impl<C: Compiler> LiveRegistry<C> {
             }
         }
         registry.reload_appearance();
-        registry.poll_shared = registry.shared_poll_paths();
+        let localization = registry.options.localization_directory.as_deref().map(|path| join(&registry.root, path));
+        registry.watch.configure(&registry.rules, localization.as_deref());
         registry
     }
 
@@ -326,7 +278,7 @@ impl<C: Compiler> LiveRegistry<C> {
 
     pub fn checkout_source(&self, id: &str) -> Option<String> {
         self.source_url(id)
-            .and_then(|path| self.read_source(Path::new(path)))
+            .and_then(|path| read_source(&self.root, Path::new(path)))
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -381,7 +333,7 @@ impl<C: Compiler> LiveRegistry<C> {
     }
 
     pub fn compilations(&self, id: &str) -> u64 {
-        self.compile_counts.get(id).copied().unwrap_or(0)
+        self.inputs.compilations(id)
     }
 
     /// Registers a bundled screen and compiles its checkout, if it is new.
@@ -397,37 +349,26 @@ impl<C: Compiler> LiveRegistry<C> {
     /// File events as the host gets them. The batch is flushed once it is quiet for the debounce, or the
     /// longest delay after the first event of the burst.
     pub fn deliver(&mut self, changed_paths: &[String], rescan: bool, now: Duration) {
-        let relevant: Vec<String> = changed_paths
-            .iter()
-            .map(|path| path_text(Path::new(path)))
-            .filter(|path| self.rules.is_watched(path))
-            .collect();
-        if !rescan && relevant.is_empty() {
-            return;
-        }
-        self.pending_paths.extend(relevant);
-        self.pending_rescan = self.pending_rescan || rescan;
-        let first = *self.pending_since.get_or_insert(now);
-        self.flush_at = Some((now + self.options.debounce).min(first + self.options.longest_delay));
+        self.watch.deliver(
+            &self.rules, changed_paths, rescan, now,
+            self.options.debounce, self.options.longest_delay,
+        );
     }
 
     /// When the scheduled flush is due, if one is.
     pub fn next_flush(&self) -> Option<Duration> {
-        self.flush_at
+        self.watch.flush_at
     }
 
     /// Runs the scheduled flush if it is due at `now`.
     pub fn run_due(&mut self, now: Duration) {
-        if self.flush_at.is_some_and(|due| due <= now) {
+        if self.watch.flush_at.is_some_and(|due| due <= now) {
             self.flush_pending();
         }
     }
 
     pub fn flush_pending(&mut self) {
-        let paths = std::mem::take(&mut self.pending_paths);
-        let rescan = std::mem::take(&mut self.pending_rescan);
-        self.pending_since = None;
-        self.flush_at = None;
+        let (paths, rescan) = self.watch.take();
         self.changed(&paths, rescan);
     }
 
@@ -443,95 +384,15 @@ impl<C: Compiler> LiveRegistry<C> {
             .collect();
         let mut ids: BTreeSet<&String> = self.registered.keys().collect();
         ids.extend(watched.iter());
-        let sources: Vec<String> = ids
-            .into_iter()
-            .filter_map(|id| self.paths.get(id).cloned())
-            .collect();
-        let directories: BTreeSet<String> = sources
-            .iter()
-            .filter(|path| {
-                let id = file_name(&delete_extension(path)).to_string();
-                self.previous_inputs.get(&id).is_some_and(|input| {
-                    may_import_modules(&String::from_utf8_lossy(&input.source))
-                })
-            })
-            .map(|path| directory_of(path))
-            .collect();
-        let mut modules = Vec::new();
-        for directory in &directories {
-            enumerate(Path::new(directory), &mut |path, _| {
-                if path
-                    .extension()
-                    .is_some_and(|extension| extension == "loom")
-                {
-                    modules.push(path_text(path));
-                }
-            });
-        }
-        let mut next = BTreeMap::new();
-        for path in self.poll_shared.iter().chain(&sources).chain(&modules) {
-            if let Some(stamp) = FileStamp::of(path) {
-                next.insert(path.clone(), stamp);
-            }
-        }
-        let known: BTreeSet<&String> = next.keys().chain(self.polled_files.keys()).collect();
-        let changes: Vec<String> = known
-            .into_iter()
-            .filter(|path| next.get(*path) != self.polled_files.get(*path))
-            .cloned()
-            .collect();
-        self.polled_files = next;
+        let sources = ids.into_iter().filter_map(|id| {
+            let path = self.paths.get(id)?;
+            let imports = self.inputs.imports(id);
+            Some((path.as_str(), imports))
+        });
+        let changes = self.watch.poll(sources);
         if !changes.is_empty() {
             self.deliver(&changes, false, now);
         }
-    }
-
-    fn shared_poll_paths(&self) -> Vec<String> {
-        let localizations: Vec<PathBuf> = self
-            .options
-            .localization_directory
-            .as_ref()
-            .and_then(|directory| fs::read_dir(join(&self.root, directory)).ok())
-            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-            .unwrap_or_default();
-        let families: Vec<String> = self
-            .rules
-            .prelude_families_directory
-            .as_ref()
-            .map(|directory| {
-                let mut names: Vec<String> = fs::read_dir(directory)
-                    .map(|entries| {
-                        entries
-                            .flatten()
-                            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                names.retain(|name| LiveRules::has_suffix(name, ".loom"));
-                names.sort();
-                names
-                    .into_iter()
-                    .map(|name| format!("{directory}{name}"))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let strings = localizations
-            .iter()
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "lproj")
-            })
-            .map(|path| {
-                path_text(&path.join("Localizable.strings"))
-            });
-        [&self.rules.theme_path, &self.rules.prelude_path]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .chain(families)
-            .chain(self.rules.libraries_path.clone())
-            .chain(strings)
-            .collect()
     }
 
     fn theme_path(&self) -> Option<PathBuf> {
@@ -565,48 +426,13 @@ impl<C: Compiler> LiveRegistry<C> {
     }
 
     fn index_sources(&mut self) {
-        let packages = self.root.join("packages");
-        let mut indexed: BTreeMap<String, String> = BTreeMap::new();
-        let mut ambiguous = BTreeSet::new();
-        let mut entries: Vec<PathBuf> = fs::read_dir(&packages)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| !hidden(path))
-                    .collect()
-            })
-            .unwrap_or_default();
-        entries.sort();
-        for package in entries {
-            enumerate(&package.join("Sources"), &mut |file, _| {
-                let name = file
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let path = path_text(file);
-                if name.ends_with(".loom")
-                    && name.len() > ".loom".len()
-                    && !name.ends_with(".test.loom")
-                    && !name.ends_with(".mock.loom")
-                    && !self.rules.is_prelude_family(&path)
-                {
-                    let id = file_name(&delete_extension(&path)).to_string();
-                    if indexed.insert(id.clone(), path).is_some() {
-                        ambiguous.insert(id);
-                    }
-                }
-            });
-        }
-        for id in ambiguous {
-            indexed.remove(&id);
-        }
-        self.paths = indexed;
+        self.paths = self.rules.index_sources(&self.root);
     }
 
     fn reload_prelude(&mut self) {
         let next = (self.options.read_prelude)().unwrap_or_else(|| self.options.prelude.clone());
         let changed = self.current_prelude != next;
+        self.inputs.prelude = (next != self.options.prelude).then(|| next.as_str().into());
         self.current_prelude = next;
         if changed {
             self.revisions.notify(PRELUDE_ID);
@@ -662,10 +488,7 @@ impl<C: Compiler> LiveRegistry<C> {
         let dependents: BTreeSet<String> = ids
             .iter()
             .filter(|id| {
-                let Some(input) = self.previous_inputs.get(*id) else {
-                    return false;
-                };
-                if !may_import_modules(&String::from_utf8_lossy(&input.source)) {
+                if !self.inputs.imports(id) {
                     return false;
                 }
                 let Some(source) = self.paths.get(*id).or_else(|| indexed.get(*id)) else {
@@ -675,45 +498,13 @@ impl<C: Compiler> LiveRegistry<C> {
             })
             .cloned()
             .collect();
-        for id in self.revisions.observed_ids() {
-            let Some(source_id) = id.strip_prefix(SOURCE_PREFIX) else {
-                continue;
-            };
-            if !(rescan || source_ids.iter().any(|candidate| candidate == source_id)) {
-                continue;
-            }
-            let bytes = self
-                .source_url(source_id)
-                .and_then(|path| self.read_source(Path::new(path)));
-            if bytes.is_some() && self.notified_sources.get(source_id) == bytes.as_ref() {
-                continue;
-            }
-            match bytes {
-                Some(bytes) => {
-                    self.notified_sources.insert(source_id.to_string(), bytes);
-                }
-                None => {
-                    self.notified_sources.remove(source_id);
-                }
-            }
+        for id in self.inputs.notifications(
+            &self.root, &self.paths, &change, &source_ids, self.revisions.observed_ids(),
+        ) {
             self.revisions.notify(&id);
         }
         let (next, retrying) = change.recompiles(&ids, &source_ids, &dependents, libraries_changed);
         self.reload(&next, &retrying);
-    }
-
-    fn read_source(&self, path: &Path) -> Option<Vec<u8>> {
-        let file = canonical(path);
-        let prefix = format!("{}/", path_text(&self.root));
-        if !path_text(&file).starts_with(&prefix) {
-            return None;
-        }
-        let info = fs::metadata(&file).ok()?;
-        if !info.is_file() || info.len() > MEBIBYTE {
-            return None;
-        }
-        let data = fs::read(&file).ok()?;
-        (data.len() as u64 <= MEBIBYTE).then_some(data)
     }
 
     fn reload(&mut self, ids: &BTreeSet<String>, retrying_failures: &BTreeSet<String>) {
@@ -731,64 +522,55 @@ impl<C: Compiler> LiveRegistry<C> {
             .cloned()
             .collect();
         for id in order {
-            let path = self.source_url(&id).map(PathBuf::from);
             let bundled = self.registered.get(&id).cloned();
-            let has_snapshot = self
-                .revisions
-                .snapshot(&id)
-                .is_some_and(|snapshot| snapshot.has_document());
-            let Some(path) = path.filter(|path| path.exists()) else {
-                self.previous_inputs.remove(&id);
-                if has_snapshot {
-                    self.revisions.publish_retained(&id, false);
-                }
-                continue;
-            };
-            let Some(data) = self.read_source(&path) else {
-                continue;
-            };
-            if let Some(previous) = self.previous_inputs.get(&id)
-                && previous.source == data
-                && previous.prelude == prelude
-                && previous.libraries == libraries_revision
-                && !(previous.failed && retrying_failures.contains(&id))
-                && current_modules(&previous.modules) == previous.modules
-            {
+            let snapshot = self.revisions.snapshot(&id);
+            if bundled.is_none() && snapshot.is_none() && !observed.contains(&id) {
                 continue;
             }
-            let source = String::from_utf8_lossy(&data).into_owned();
-            if prelude == self.options.prelude
-                && let Some(bundled) = &bundled
-                && fs::read(bundled).ok().as_ref() == Some(&data)
-                && let Some(modules) = self.bundled_modules(&source, &path, bundled)
-            {
-                self.previous_inputs.insert(
-                    id.clone(),
-                    Input {
-                        source: data,
-                        prelude: prelude.clone(),
-                        libraries: libraries_revision,
-                        modules,
-                        failed: false,
-                    },
-                );
-                if has_snapshot {
-                    self.revisions.publish_retained(&id, false);
+            let has_snapshot = snapshot.is_some_and(|snapshot| snapshot.has_document());
+            let mut pending = match self.inputs.prepare(
+                &self.root,
+                &id,
+                self.paths.get(&id).map(Path::new),
+                bundled.as_deref(),
+                libraries_revision,
+                retrying_failures.contains(&id),
+            ) {
+                Reload::Keep => continue,
+                Reload::Revert => {
+                    if has_snapshot {
+                        self.revisions.publish_retained(&id, false);
+                    }
+                    continue;
                 }
-                continue;
+                Reload::Prepare(pending) => pending,
+            };
+            let directory = PathBuf::from(directory_of(&path_text(&pending.path)));
+            let source_id = pending.source_id();
+            if pending.check_bundle.is_some() {
+                let loads = {
+                    let (source, recorded) = pending.parts();
+                    let mut resolver = file_resolver(&directory, recorded);
+                    self.compiler.loads_only_modules(source, &source_id, &mut resolver)
+                };
+                if loads && pending.matches_bundle() {
+                    self.inputs.finish(pending, false, false);
+                    if has_snapshot {
+                        self.revisions.publish_retained(&id, false);
+                    }
+                    continue;
+                }
+                self.inputs.compile(&mut pending);
             }
-            let mut recorded = BTreeMap::new();
-            *self.compile_counts.entry(id.clone()).or_default() += 1;
-            let directory = PathBuf::from(directory_of(&path_text(&path)));
-            let source_id = path_text(&canonical(&path));
+            let (source, recorded) = pending.parts();
             let outcome = self.compile(
-                &source,
+                source,
                 &source_id,
                 &prelude,
                 &libraries,
                 compiles_in_process,
                 &directory,
-                &mut recorded,
+                recorded,
             );
             let outcome =
                 outcome.and_then(
@@ -802,35 +584,10 @@ impl<C: Compiler> LiveRegistry<C> {
                         _ => Ok(document),
                     },
                 );
-            match outcome {
-                Ok(document) => {
-                    self.previous_inputs.insert(
-                        id.clone(),
-                        Input {
-                            source: data,
-                            prelude: prelude.clone(),
-                            libraries: libraries_revision,
-                            modules: recorded,
-                            failed: false,
-                        },
-                    );
-                    self.revisions.publish_compiled(&id, document);
-                }
-                Err(failure) if failure.transient => {
-                    self.previous_inputs.remove(&id);
-                }
-                Err(_) => {
-                    self.previous_inputs.insert(
-                        id.clone(),
-                        Input {
-                            source: data,
-                            prelude: prelude.clone(),
-                            libraries: libraries_revision,
-                            modules: recorded,
-                            failed: true,
-                        },
-                    );
-                }
+            let transient = outcome.as_ref().is_err_and(|failure| failure.transient);
+            self.inputs.finish(pending, outcome.is_err(), transient);
+            if let Ok(document) = outcome {
+                self.revisions.publish_compiled(&id, document);
             }
         }
     }
@@ -865,74 +622,6 @@ impl<C: Compiler> LiveRegistry<C> {
         }
     }
 
-    fn bundled_modules(
-        &mut self,
-        source: &str,
-        path: &Path,
-        bundled: &Path,
-    ) -> Option<BTreeMap<String, Vec<u8>>> {
-        if !may_import_modules(source) {
-            return Some(BTreeMap::new());
-        }
-        let root = PathBuf::from(directory_of(&path_text(path)));
-        let built = PathBuf::from(directory_of(&path_text(bundled)));
-        let prefix = format!("{}/", path_text(&resolved_file(&root)));
-        let mut recorded = BTreeMap::new();
-        let source_id = path_text(&canonical(path));
-        let loads = {
-            let mut resolver = file_resolver(&root, &mut recorded);
-            self.compiler
-                .loads_only_modules(source, &source_id, &mut resolver)
-        };
-        if !loads {
-            return None;
-        }
-        recorded
-            .iter()
-            .all(|(file, bytes)| {
-                file.strip_prefix(&prefix)
-                    .and_then(|relative| fs::read(built.join(relative)).ok())
-                    .as_ref()
-                    == Some(bytes)
-            })
-            .then_some(recorded)
-    }
-}
-
-fn may_import_modules(source: &str) -> bool {
-    source.contains(".loom") && source.contains("import")
-}
-
-fn current_modules(recorded: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
-    recorded
-        .keys()
-        .filter_map(|path| fs::read(path).ok().map(|bytes| (path.clone(), bytes)))
-        .collect()
-}
-
-fn hidden(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
-}
-
-/// `FileManager.enumerator(skipsHiddenFiles)`: every entry below the directory, symbolic links not followed.
-fn enumerate(directory: &Path, visit: &mut dyn FnMut(&Path, bool)) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    let mut entries: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| !hidden(path))
-        .collect();
-    entries.sort();
-    for entry in entries {
-        let is_directory = fs::symlink_metadata(&entry).is_ok_and(|info| info.is_dir());
-        visit(&entry, is_directory);
-        if is_directory {
-            enumerate(&entry, visit);
-        }
-    }
 }
 
 fn join(root: &Path, relative: &str) -> String {
@@ -941,23 +630,6 @@ fn join(root: &Path, relative: &str) -> String {
         path_text(root).trim_end_matches('/'),
         relative
     )
-}
-
-/// `LoomLiveRegistry.canonicalURL`: the real path, or the standardized one when it does not exist.
-fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).map(native).unwrap_or_else(|_| {
-        let mut normal = PathBuf::new();
-        for part in path.components() {
-            match part {
-                std::path::Component::ParentDir => {
-                    normal.pop();
-                }
-                std::path::Component::CurDir => {}
-                other => normal.push(other.as_os_str()),
-            }
-        }
-        normal
-    })
 }
 
 /// `LoomModules.fileResolver`: modules are read below the screen's directory, and each one read is recorded.

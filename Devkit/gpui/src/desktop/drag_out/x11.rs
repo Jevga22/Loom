@@ -77,6 +77,25 @@ impl Target {
     fn is(&self, window: Window) -> bool {
         [self.window, self.receiver].contains(&window)
     }
+
+    fn watch(
+        self,
+        previous: Option<Target>,
+        watched: &mut HashSet<Window>,
+        mut watch: impl FnMut(Window) -> bool,
+    ) -> bool {
+        if Some(self) == previous {
+            return true;
+        }
+        let receiver = (self.receiver != self.window).then_some(self.receiver);
+        for window in std::iter::once(self.window).chain(receiver) {
+            if !watch(window) {
+                return false;
+            }
+            watched.insert(window);
+        }
+        true
+    }
 }
 
 impl Drag {
@@ -319,15 +338,14 @@ impl Source {
                     }
                     if matches!(step, Step::Moved | Step::Released { .. }) {
                         let (target, spot) = self.below(origin, step).unwrap_or_default();
-                        let target = target.filter(|target| Some(*target) == drag.target || self.watch(target.window, events));
-                        watched.extend(target.map(|target| target.window));
+                        let target = target.filter(|target| {
+                            target.watch(drag.target, &mut watched, |window| {
+                                self.watch(window, events)
+                            })
+                        });
                         drag.moved(target, spot).into_iter().for_each(|word| self.say(word, time));
                     }
-                    let end = match step {
-                        Step::Released { .. } => drag.released(Instant::now()),
-                        Step::Cancelled => drag.cancelled(),
-                        Step::Idle | Step::Moved => None,
-                    };
+                    let end = finish_step(&mut drag, &mut own, step, Instant::now());
                     end.into_iter().for_each(|word| self.say(word, time));
                 }
                 Event::PropertyNotify(e) if e.state == Property::DELETE => {
@@ -380,6 +398,18 @@ fn spot(surface: &Surface, at: Point<Pixels>) -> Spot {
     let scale = surface.scale_factor();
     let place = |value: Pixels| (f32::from(value) * scale).round() as i16;
     (place(at.x), place(at.y))
+}
+
+fn finish_step(drag: &mut Drag, own: &mut Option<Owned>, step: Step, now: Instant) -> Option<(Target, Word)> {
+    match step {
+        Step::Released { .. } => drag.released(now),
+        Step::Cancelled if drag.dropped => None,
+        Step::Cancelled => {
+            *own = None;
+            drag.cancelled()
+        }
+        Step::Idle | Step::Moved => None,
+    }
 }
 
 fn step(step: Step) {
@@ -474,6 +504,90 @@ mod tests {
         drag.answered(CHAT.window, true, now);
         assert_eq!(drag.released(now), Some((CHAT, Word::Drop)));
         assert!(!drag.finished(DESKTOP.window) && drag.finished(CHAT.window));
+        assert_eq!(drag.target, None);
+    }
+
+    #[test]
+    fn a_proxy_receiver_is_watched_for_destruction() {
+        let mut watched = HashSet::new();
+        let mut calls = Vec::new();
+        assert!(DESKTOP.watch(None, &mut watched, |window| {
+            calls.push(window);
+            true
+        }));
+        assert_eq!(calls, [DESKTOP.window, DESKTOP.receiver]);
+        assert!(watched.contains(&DESKTOP.window) && watched.contains(&DESKTOP.receiver));
+
+        let mut drag = Drag::default();
+        let now = Instant::now();
+        drag.moved(Some(DESKTOP), (2, 2));
+        drag.answered(DESKTOP.receiver, true, now);
+        assert_eq!(drag.released(now), Some((DESKTOP, Word::Drop)));
+        assert!(watched.contains(&DESKTOP.receiver) && drag.lost(DESKTOP.receiver));
+        assert_eq!(drag.target, None);
+
+        calls.clear();
+        assert!(DESKTOP.watch(Some(DESKTOP), &mut watched, |window| {
+            calls.push(window);
+            true
+        }));
+        assert!(calls.is_empty());
+
+        let moved_proxy = Target {
+            receiver: 12,
+            ..DESKTOP
+        };
+        assert!(moved_proxy.watch(Some(DESKTOP), &mut watched, |window| {
+            calls.push(window);
+            true
+        }));
+        assert_eq!(calls, [DESKTOP.window, 12]);
+        assert!(watched.contains(&12));
+
+        let mut direct_watched = HashSet::new();
+        calls.clear();
+        assert!(CHAT.watch(None, &mut direct_watched, |window| {
+            calls.push(window);
+            true
+        }));
+        assert_eq!(calls, [CHAT.window]);
+        assert_eq!(direct_watched, HashSet::from([CHAT.window]));
+
+        let mut partial_watched = HashSet::new();
+        calls.clear();
+        assert!(!DESKTOP.watch(None, &mut partial_watched, |window| {
+            calls.push(window);
+            window != DESKTOP.receiver
+        }));
+        assert_eq!(calls, [DESKTOP.window, DESKTOP.receiver]);
+        assert_eq!(partial_watched, HashSet::from([DESKTOP.window]));
+    }
+
+    #[test]
+    fn cancelling_clears_ownership_only_before_a_drop() {
+        let now = Instant::now();
+        let owned = || Some(Owned { contents: Vec::new(), time: 1 });
+
+        let (mut drag, mut own) = (Drag::default(), owned());
+        drag.moved(Some(CHAT), (2, 2));
+        assert_eq!(finish_step(&mut drag, &mut own, Step::Cancelled, now), Some((CHAT, Word::Leave)));
+        assert!(own.is_none());
+        assert_eq!(drag.target, None);
+        assert!(!drag.dropped);
+
+        let (mut drag, mut own) = (Drag::default(), owned());
+        assert_eq!(finish_step(&mut drag, &mut own, Step::Cancelled, now), None);
+        assert!(own.is_none());
+
+        let (mut drag, mut own) = (Drag::default(), owned());
+        drag.moved(Some(CHAT), (2, 2));
+        drag.answered(CHAT.window, true, now);
+        assert_eq!(finish_step(&mut drag, &mut own, Step::Released { at: (2, 2), again: false }, now), Some((CHAT, Word::Drop)));
+        assert_eq!(finish_step(&mut drag, &mut own, Step::Cancelled, now), None);
+        assert!(own.is_some());
+        assert!(drag.dropped);
+        assert_eq!(drag.target, Some(CHAT));
+        assert!(drag.finished(CHAT.window));
         assert_eq!(drag.target, None);
     }
 

@@ -51,6 +51,7 @@ pub fn classification(kind: u8, props: &[EvaluatedProperty], values: Values<'_>,
 
 fn protected_here(session: &Session<'_>, i: usize) -> bool {
     let Some(item) = session.instances().get(i) else { return true };
+    if session.is_protected(item.identity) { return true }
     let Some(props) = item.properties.slice(session.properties()) else { return true };
     let (secret, capture) = classification(item.kind, props, session.values(), false);
     secret || capture

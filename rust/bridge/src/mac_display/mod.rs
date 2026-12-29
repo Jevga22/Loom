@@ -1,4 +1,5 @@
 mod counters;
+pub(crate) mod effects;
 mod steps;
 mod wave;
 #[cfg(test)]
@@ -19,7 +20,6 @@ mod grid_tests;
 pub(crate) mod slide_tests;
 mod particles;
 pub(crate) mod panels;
-pub(crate) mod files;
 pub(crate) mod fits;
 mod leaving;
 mod places;
@@ -57,6 +57,13 @@ pub(super) struct Style {
 impl Style {
     fn rect(&mut self, r: Frame) {
         self.frame = [r.x, r.y, r.width, r.height];
+    }
+    fn resize(&mut self, motion: Option<(f64, [f64; 4])>) {
+        if let Some((duration, points)) = motion {
+            self.flags |= RESIZE_FROM_BOTTOM;
+            self.color = points;
+            if self.kind == 40 { self.radii[1] = duration; } else { self.args[5] = duration; }
+        }
     }
     fn control(&mut self, frame: Frame, kind: u8) {
         self.kind = 13;
@@ -258,7 +265,7 @@ struct Presenter {
     previous: Tree,
     slide: Option<slide::Plan>,
     pictures: loom_render::scene_pictures::ScenePictures,
-    files: files::Files,
+    files: loom_render::scene_files::Files<crate::scene_files::Ticket>,
     panels: panels::Panels,
     in_panel: bool,
     scene: Box<Scene>,
@@ -435,6 +442,15 @@ fn snapped(frame: Frame, scale: f64) -> Frame {
         placed.height = frame.height;
     }
     placed
+}
+
+fn snapped_text(frame: Frame, scale: f64) -> Frame {
+    let placed = snapped(frame, scale);
+    let points = |v: f64| (v + 1e-6).floor();
+    if points(placed.width) >= points(frame.width) {
+        return placed;
+    }
+    Frame { width: (frame.width * scale - 1e-6).ceil() / scale, ..placed }
 }
 
 fn wallpaper_axis(
@@ -698,6 +714,8 @@ fn uniform_radius(radii: [f64; 4]) -> Option<f64> {
     Some(value)
 }
 
+const RESIZE_FROM_BOTTOM: u32 = 1 << 10;
+const BOTTOM_CONTENT: u32 = 1 << 12;
 const ANIMATED_TEXT: u32 = 1 << 11;
 const TEXT_EDITS: u32 = 12;
 const LIFT_ROOT: u64 = u64::MAX - 130;
@@ -877,6 +895,20 @@ impl Pins<'_> {
         self.known.extend(path.drain(..).map(|index| (index, pin)));
         pin
     }
+}
+
+fn linear(value: f64) -> f64 {
+    let size = value.abs();
+    (if size <= 0.04045 { size / 12.92 } else { ((size + 0.055) / 1.055).powf(2.4) }).copysign(value)
+}
+
+fn shader_sources<'a>(s: &'a Snapshot<'_, '_>, scene: &'a loom_runtime::display::Scene) -> impl Iterator<Item = u64> + 'a {
+    scene.shaders.iter().flat_map(|shader| shader.textures.iter().flatten()).filter_map(|texture| {
+        let loom_runtime::display::TextureSource::Element(name) = &texture.source else { return None };
+        let source = s.layout.instance(loom_runtime::controls::field_capture::texture_source(s, u32::MAX, name)?)?;
+        let is_pinned = Pins::default().of(s.session, source, &mut Vec::new()).is_some();
+        Some(s.session.instances().get(source as usize)?.identity.0).filter(|_| !is_pinned)
+    })
 }
 
 fn within_instance(
@@ -1118,7 +1150,9 @@ impl Presenter {
                 }
             }
         }
-        let has_pins = self.keys.pins || !self.held.is_empty();
+        let mut held = self.held.clone();
+        held.extend(shader_sources(&s, scene));
+        let has_pins = self.keys.pins || !held.is_empty();
         let mut path = if self.keys.planes || has_pins || !self.routes.is_empty() {
             Vec::with_capacity(s.session.instances().len() + 1)
         } else {
@@ -1126,7 +1160,7 @@ impl Presenter {
         };
         let mut planes = Planes { rule: loom_render::planes::Planes::new(self.routes.clone(), if self.raises_in_scrolls { loom_render::planes::Raised::InScrolls } else { loom_render::planes::Raised::OutsideScrolls }), ..Planes::default() };
         let mut pin_scroll: Option<(usize, usize, usize)> = None;
-        let mut pins = Pins { held: &self.held, ..Pins::default() };
+        let mut pins = Pins { held: &held, ..Pins::default() };
         let mut groups = std::mem::take(&mut self.groups);
         self.media_fades.clear();
         groups.clear();
@@ -1270,7 +1304,7 @@ impl Presenter {
                 }
                 pins.open = Some((pin, end));
                 let owner = s.session.instances().get(pin as usize)?;
-                let kind = if self.held.contains(&owner.identity.0) { HELD } else { PINNED };
+                let kind = if held.contains(&owner.identity.0) { HELD } else { PINNED };
                 if kind == PINNED {
                     let carrier = if let Some((previous, container, stop)) = pin_scroll
                         && previous == parent && stop == i && stencil_starts.get(&parent) != Some(&i)
@@ -1573,10 +1607,12 @@ impl Presenter {
                 _ if panel.is_some() => {
                     style.kind = 40;
                     style.rect(snap_frame(panel?.frame));
+                    style.resize(s.layout.bottom_resize(cmd.element));
                     node.resource = s.resources;
                     if let Some(&(stop, glass)) = surface && glass.lens && s.layout.nests_glass {
                         if let Some(radius) = glass.radius {
-                            (style.flags, style.args[4]) = (2, radius);
+                            style.flags |= 2;
+                            style.args[4] = radius;
                         }
                         let grouped = containers.iter().zip(&scene.glass_groups)
                             .any(|(&(owner, ..), (range, _))| owner == usize::MAX && i < (range.start + range.count) as usize);
@@ -2257,6 +2293,7 @@ impl Presenter {
                             }
                             style.kind = 4;
                             style.shell(placed);
+                            style.resize(s.layout.bottom_resize(cmd.element));
                             if let Some((_, color, hard)) = clip_fill.take().filter(|(index, ..)| *index == i) {
                                 if drawn_corners {
                                     style.flags = 16 | u32::from(hard) << 2;
@@ -2469,6 +2506,13 @@ impl Presenter {
                             if let Some((turns, [x, y])) = scene.loop_at(i) {
                                 let (x, y) = (x + dx, y + dy);
                                 (style.frame[0], style.frame[1]) = (x, y);
+                                let (id, owner) = &tree.nodes[parent];
+                                if owner.style.kind == 4 && owner.style.flags & RESIZE_FROM_BOTTOM != 0
+                                    && s.layout.element(owner.instance as usize).is_some_and(|clip| s.layout.bottom_follower(clip, cmd.element))
+                                {
+                                    style.flags |= RESIZE_FROM_BOTTOM;
+                                    style.radii[1] = *id as f64;
+                                }
                                 node.looped = Some(Box::new((turns.clone(), LoopPart::Turn)));
                             } else if prop_value(85) != Value::Null {
                                 let unit = Frame { x: 0., y: 0., width: 1., height: 1. };
@@ -2632,7 +2676,8 @@ impl Presenter {
                                 let stage = match filter {
                                     AlphaFilter::Morphology(radius) => [1., radius, 0., 0., 0., 0.],
                                     AlphaFilter::Blur(radius) => [2., radius, 0., 0., 0., 0.],
-                                    AlphaFilter::Matrix { gain, bias, rgb: [r, g, b] } => {
+                                    AlphaFilter::Matrix { gain, bias, rgb } => {
+                                        let [r, g, b] = rgb.map(linear);
                                         [3., gain, bias, r, g, b]
                                     }
                                     AlphaFilter::Clamp => [4., 0., 0., 0., 0., 0.],
@@ -2684,6 +2729,7 @@ impl Presenter {
                     };
                     let snap = !moves && snap_prop != Value::Bool(false);
                     let content_frame = |frame| if snap { snapped(frame, scale) } else { frame };
+                    let text_frame = |frame| if snap { snapped_text(frame, scale) } else { frame };
                     match op {
                         Op::Text {
                             frame,
@@ -2697,11 +2743,11 @@ impl Presenter {
                                 style.flags |= 1 << 8;
                             }
                             let pad = s.layout.insets(cmd.element);
-                            let frame = content_frame(frame);
+                            let frame = text_frame(frame);
                             let (width, height) = own_sizes
                                 .filter(|_| moves && shown_letters.is_none() && item.kind == Kind::Text as u8)
                                 .map_or((frame.width, frame.height), |(size, _)| size);
-                            style.rect(content_frame(Frame {
+                            style.rect(text_frame(Frame {
                                 x: frame.x + pad.leading,
                                 y: frame.y + pad.top,
                                 width: (width - pad.horizontal()).max(0.),
@@ -3275,6 +3321,13 @@ impl Presenter {
                 }
             }
             let owner = &mut tree.nodes.get_mut(parent)?.1;
+            if owner.style.kind == 4 && owner.style.flags & RESIZE_FROM_BOTTOM != 0 {
+                if node.style.kind != 6 || node.style.flags & RESIZE_FROM_BOTTOM == 0 {
+                    owner.style.flags &= !BOTTOM_CONTENT;
+                } else if owner.children.is_empty() {
+                    owner.style.flags |= BOTTOM_CONTENT;
+                }
+            }
             if owner.children.capacity() == 0
                 && let Some(buf) = tree.child_lists.pop()
             {
@@ -3382,6 +3435,8 @@ impl Presenter {
         recycle_vec(&mut marks, 4096);
         self.marks = marks;
         leaving.fill(scene, known, &mut tree);
+        let shield = (capture_end > 0).then_some(canvas);
+        let _ = effects::mount(s.effects, s.seconds, s.resources, shield, &mut tree, &mut reserve, &protected);
         recycle(&mut first_child);
         self.first_child = first_child;
         recycle(&mut all);
@@ -3557,7 +3612,14 @@ pub(crate) fn present(handle: u64, page: u64, scale: f64, ctx: usize, sink: Sink
         }
         let state = &mut *state;
         if state.stamp.is_none_or(|stamp| stamp.0 != s.session_id) { state.panels = Default::default(); }
-        state.files.prepare(&s, &mut state.pictures, ctx, sink);
+        state.files.prepare(&s, &mut state.pictures, true,
+            || send(sink, ctx, 20, 0, &Node::default()),
+            |name, model, file| {
+                let ticket = crate::scene_files::Ticket::new(page, file);
+                let node = Node { name: name.to_owned(), ..Node::default() };
+                send(sink, ctx, if model { 21 } else { 22 }, ticket.id(), &node).then_some(ticket)
+            },
+        );
         state.panels.begin();
         labels.clear();
         labels.native_rolls = Some(Vec::new());
@@ -3805,6 +3867,27 @@ fn scrolling_a_whole_pixel_picture_across_zero_keeps_its_size() {
                 assert_eq!(placed.y + placed.height, ((21. - offset) * scale).round() / scale);
             }
         }
+    }
+}
+
+#[test]
+fn a_text_keeps_its_measured_points_at_every_interface_scale() {
+    use crate::page::{host::tests::hosted_document, motion_tests::test_document};
+    for (padding, inset) in [("", 0.), (".padding(h: 6)", 12.)] {
+        let labels: String = (25..40).map(|w| format!("Text(\"{w}\").frame(width: {w}, height: 16){padding}\n")).collect();
+        let page = hosted_document(&test_document(&format!("VStack(alignment: .leading) {{ {labels} }}.padding(leading: 16.5)")), 1);
+        for scale in [1., 1.1, 1.25, 1.75, 2., 2.1, 2.2, 2.5, 3., 3.5, 4.] {
+            let tree = crate::page::with_display(page, |s, labels| Presenter::default().collect_frame(s, scale, &mut None, Some(labels)))
+                .flatten().unwrap();
+            let texts: Vec<_> = tree.nodes.iter().map(|(_, n)| n).filter(|n| n.style.kind == 9).collect();
+            assert_eq!(texts.len(), 15);
+            for text in texts {
+                let (asked, width) = (text.name.parse::<f64>().unwrap() - inset, text.style.frame[2]);
+                assert!(width + 1e-6 >= asked && width < asked + 2. / scale, "{asked} at {scale}: {width}");
+                assert!((width * scale - (width * scale).round()).abs() < 1e-6, "{asked} at {scale}: {width}");
+            }
+        }
+        assert!(crate::free(page));
     }
 }
 

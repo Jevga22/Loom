@@ -1,5 +1,5 @@
+import CLoomBridge
 import Foundation
-import LoomCoreAnimation
 
 public struct TextRollSpec: Equatable, Sendable {
     public var pending = false
@@ -86,67 +86,53 @@ public enum TextRollModel {
         public let opacity: Float
     }
 
-    public static let offsetFactor: Double = 0.6
-    public static let minScale: Double = 0.3
-    public static let maxDigits = 32
+    public static let maxDigits = loom_roll_limit()
 
-    @inline(__always)
     public static func morph(_ distance: Double, height: Double) -> MorphSample {
-        let amount = min(1, abs(distance))
-        let offset = max(-1, min(1, distance)) * height * offsetFactor
-        let scale = 1 - (1 - minScale) * amount
-        return MorphSample(offsetY: offset, scale: scale, opacity: Float(1 - amount))
+        let pose = loom_roll_pose(distance, height)
+        return MorphSample(offsetY: pose.offset, scale: pose.scale, opacity: pose.opacity)
+    }
+
+    private static func scan(_ text: String, _ pictures: [Range<Int>], _ units: [Range<Int>], _ turns: Int, _ limit: Int) -> ArraySlice<LoomRollDigit> {
+        let ranges = (pictures + units).map { LoomRollRange(start: $0.lowerBound, end: $0.upperBound) }
+        var output = Array(repeating: LoomRollDigit(), count: min(text.utf8.count, limit) + 1)
+        let count = loom_roll_digits(text, text.utf8.count, ranges, pictures.count, units.count, turns, &output, output.count)
+        return output[...count]
     }
 
     public static func digits(in text: String, outside pictures: [Range<Int>] = [], outsideUnits: [Range<Int>] = []) -> [Digit] {
-        var digits: [Digit] = [], byte = 0, unit = 0
-        for character in text {
-            let bytes = character.utf8
-            if bytes.count == 1, let code = bytes.first, (48...57).contains(code),
-               !pictures.contains(where: { $0.contains(byte) }), !outsideUnits.contains(where: { $0.contains(unit) }) {
-                digits.append(Digit(value: Int(code) - 48, byte: byte, unit: unit))
-            }
-            byte += bytes.count
-            unit += character.utf16.count
-        }
-        return digits
+        scan(text, pictures, outsideUnits, 0, .max).dropLast().map { Digit(value: $0.value, byte: $0.byte, unit: $0.unit) }
     }
 
     public static func digitSteps(digits: [Int], turns: Int) -> [Int] {
-        var result: [Int] = [], prefix = 0
-        result.reserveCapacity(digits.count)
-        for value in digits {
-            prefix = min(prefix * 10 + value, 1_000_000)
-            result.append(value + 10 * min(turns, prefix / 10))
-        }
-        return result
+        var output = digits
+        loom_roll_steps(&output, output.count, turns)
+        return output
     }
 
     public static func plan(in text: String, outside pictures: [Range<Int>] = [], outsideUnits: [Range<Int>] = [], turns: Int) -> Plan? {
-        let found = digits(in: text, outside: pictures, outsideUnits: outsideUnits)
-        guard !found.isEmpty, found.count <= maxDigits else { return nil }
+        let rows = scan(text, pictures, outsideUnits, turns, maxDigits)
+        guard rows.count > 1 else { return nil }
         var still: [(bytes: Range<Int>, units: Range<Int>)] = [], byte = 0, unit = 0
-        for digit in found {
-            if byte < digit.byte { still.append((byte..<digit.byte, unit..<digit.unit)) }
-            (byte, unit) = (digit.byte + 1, digit.unit + 1)
+        for row in rows {
+            if byte < row.byte { still.append((byte..<row.byte, unit..<row.unit)) }
+            (byte, unit) = (row.byte + 1, row.unit + 1)
         }
-        if byte < text.utf8.count { still.append((byte..<text.utf8.count, unit..<text.utf16.count)) }
-        return Plan(digits: Array(zip(found, digitSteps(digits: found.map(\.value), turns: turns))), still: still)
+        let digits = rows.dropLast().map { (Digit(value: $0.value, byte: $0.byte, unit: $0.unit), $0.steps) }
+        return Plan(digits: digits, still: still)
     }
 
-    @inline(__always)
     public static func visibleSteps(at progress: Double, steps: Int) -> ClosedRange<Int> {
-        let position = progress * Double(steps)
-        return (Int(position.rounded(.down))...Int(position.rounded(.up))).clamped(to: 0...steps)
+        let shown = loom_roll_visible(steps, progress)
+        return shown.first...shown.last
     }
 
-    public static func sampleCount(duration: Double) -> Int {
-        guard duration.isFinite, duration > 0 else { return 2 }
-        return Int(max(2, min(1200, ceil(duration * 120))))
-    }
+    public static func sampleCount(duration: Double) -> Int { loom_roll_samples(duration) }
 
     public static func progressSamples(duration: Double, curve: LoomTiming) -> [Double] {
-        let samples = sampleCount(duration: duration), timing = LoomTimingCurve(curve)
-        return (0...samples).map { timing.value(at: Double($0) / Double(samples)) }
+        let timing = LoomTimingCurve(curve)
+        var progress = Array(repeating: 0.0, count: sampleCount(duration: duration) + 1)
+        loom_roll_progress(timing.x1, timing.y1, timing.x2, timing.y2, &progress, progress.count)
+        return progress
     }
 }

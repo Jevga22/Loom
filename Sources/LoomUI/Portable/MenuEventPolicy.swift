@@ -17,25 +17,13 @@ struct LoomMenuKeepOpenToken<Owner: AnyObject> {
 }
 
 enum LoomMenuEventPolicy {
-    enum AppearMode: Equatable { case click, hover }
-    enum EventKind: Equatable {
-        case keyDown(UInt16), leftMouseDown, rightMouseDown, otherMouseDown, leftMouseUp, rightMouseUp
-        case mouseMoved, mouseEntered, mouseExited, scrollWheel, other
-        var code: UInt32 {
-            switch self {
-            case .keyDown(let key): return 65536 + UInt32(key)
-            case .leftMouseDown: return 0
-            case .rightMouseDown: return 1
-            case .otherMouseDown: return 2
-            case .leftMouseUp: return 3
-            case .rightMouseUp: return 4
-            case .mouseMoved: return 5
-            case .mouseEntered: return 6
-            case .mouseExited: return 7
-            case .scrollWheel: return 8
-            case .other: return 9
-            }
-        }
+    struct EventKind: Equatable {
+        let code: UInt32
+        static func keyDown(_ key: UInt16) -> Self { Self(code: 65536 + UInt32(key)) }
+        static let leftMouseDown = Self(code: 0), rightMouseDown = Self(code: 1), otherMouseDown = Self(code: 2)
+        static let leftMouseUp = Self(code: 3), rightMouseUp = Self(code: 4)
+        static let mouseMoved = Self(code: 5), mouseEntered = Self(code: 6), mouseExited = Self(code: 7)
+        static let scrollWheel = Self(code: 8), other = Self(code: 9)
     }
 
     struct OutsideClickMonitorDecision: Equatable {
@@ -47,12 +35,7 @@ enum LoomMenuEventPolicy {
         case closeAll(swallow: Bool), closeAllAsync, closeUnanimated(swallow: Bool), checkHover(swallow: Bool)
     }
 
-    struct Context {
-        var appearMode: AppearMode
-        var consumeOutsideClick = false, blocksParentInput = false, usesWindowKeyboardRouting = false
-        var inMenu = false, isSidePanel = false, isParentEvent = false, hasRoutedEvent = true
-        var hasExpandedTopPanel = false, inExpandedTopPanel = false, isTopPanel = false
-    }
+    typealias Context = LoomMenuContext
 
     static func handsOffTopPanelInput(blocksParentInput: Bool, hasExpandedTopPanel: Bool, inExpandedTopPanel: Bool, fromParent: Bool, event: EventKind) -> Bool {
         return loom_menu_handoff(blocksParentInput, hasExpandedTopPanel, inExpandedTopPanel, fromParent, event.code)
@@ -64,10 +47,7 @@ enum LoomMenuEventPolicy {
     }
 
     static func route(_ event: EventKind, context: Context, interacted: inout Bool, consumeKeepOpen: () -> Bool = { false }) -> Action {
-        let c = context
-        let r = loom_menu_route(event.code, .init(hover: c.appearMode == .hover, consumeOutside: c.consumeOutsideClick, blocksParent: c.blocksParentInput,
-            windowKeyboard: c.usesWindowKeyboardRouting, inMenu: c.inMenu, sidePanel: c.isSidePanel, parentEvent: c.isParentEvent,
-            routed: c.hasRoutedEvent, expanded: c.hasExpandedTopPanel, inExpanded: c.inExpandedTopPanel, top: c.isTopPanel), interacted)
+        let r = loom_menu_route(event.code, context, interacted)
         interacted = r.interacted
         if r.consumeToken, consumeKeepOpen(), r.action == 5 { return .passThrough }
         switch r.action {

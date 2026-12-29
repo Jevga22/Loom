@@ -73,6 +73,7 @@ pub struct TextRequest<'a> {
     pub is_keyframed: bool,
     pub uncovered: f64,
     pub marked: Option<MarkedText>,
+    pub marked_rects: &'a [Frame],
     pub reveal: Option<crate::runtime::TextReveal>,
 }
 
@@ -212,6 +213,7 @@ fn owned<T>(
                 is_keyframed: false,
                 uncovered: place.uncovered,
                 marked: place.marked,
+                marked_rects: &[],
                 reveal: place.reveal,
             })
         })
@@ -657,6 +659,10 @@ impl<'a> TextOutput<'a> {
         Ok(())
     }
 
+    pub fn next_attachment(&self) -> usize {
+        self.pictures.len()
+    }
+
     pub fn emoji(&mut self, picture: Picture) -> Result<(), Error> {
         self.attachment(picture)?;
         *self.emoji += 1;
@@ -785,6 +791,12 @@ pub struct TextLayer<'a> {
 }
 
 impl PageText {
+    pub fn set_attachment(&mut self, at: usize, handle: u32, tint: Option<u32>) {
+        if let Some(picture) = self.pictures.get_mut(at) {
+            (picture.handle, picture.tint) = (handle, tint);
+        }
+    }
+
     pub fn prepare(
         &mut self,
         s: &Snapshot<'_, '_>,
@@ -1131,6 +1143,7 @@ impl PageText {
                     let request = TextRequest {
                         host_texts: Some(&s.layout.host_texts),
                         host_text_layouts: Some(&s.layout.host_text_layouts),
+                        marked_rects: s.layout.marked_rects(layer.element),
                         ..request
                     };
                     shape(cache, layer, None, request, Some(&key), &mut output)
@@ -1190,6 +1203,7 @@ impl PageText {
                     let request = TextRequest {
                         host_texts: Some(&s.layout.host_texts),
                         host_text_layouts: Some(&s.layout.host_text_layouts),
+                        marked_rects: s.layout.marked_rects(layer.element),
                         ..request
                     };
                     shape(
@@ -1312,6 +1326,7 @@ impl PageText {
                         is_keyframed: true,
                         uncovered: 0.,
                         marked: None,
+                        marked_rects: &[],
                         reveal: None,
                     };
                     let first = self.lines.len();

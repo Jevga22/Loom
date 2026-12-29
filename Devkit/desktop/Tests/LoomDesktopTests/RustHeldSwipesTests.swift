@@ -11,7 +11,7 @@ final class RustHeldSwipesTests: XCTestCase {
     private typealias Act = (Screen) -> Void
     private let rest: Act = { _ in }
     private let lift: Act = { _ = $0.lift() }
-    private let back: Act = { $0.scrollActions.glide($0.runtime.root, to: .offset(0)) }
+    private let back: Act = { $0.scrollActions.glide($0.runtime.root, by: -$0.runtime.root.scrollPosition, animated: true, in: $0) }
     private let night: Act = { screen in do { screen.wear(try Palette(file: nil, name: "Night")) } catch { XCTFail("\(error)") } }
     private let drag = ".onSwipeDrag(leading: true, trailing: true) { log = log + phase + str(translation) + \",\" }.offset(x: log == \"\" ? 0 : 20)"
     private let view = ".onSwipe { log = log + str(i) + str(direction) + \",\" }"
@@ -57,7 +57,6 @@ final class RustHeldSwipesTests: XCTestCase {
 
     private func compare(_ source: String, _ acts: [Act], pictures: [Int], drawn: Int? = nil, scales: [Double] = [1], directions: [Bool] = [false], prepare: @escaping (Screen) -> Void = { _ in }, line: UInt = #line) throws {
         hold(RustHostedPage.isOn, true) { RustHostedPage.isOn = $0 }
-        hold(Screen.rustWheel, true) { Screen.rustWheel = $0 }
         hold(Screen.reportsLift, true) { Screen.reportsLift = $0 }
         let size = CGSize(width: 300, height: 300), swift = try Self.swift.get()
         for (scale, rightToLeft) in scales.flatMap({ scale in directions.map { (scale, $0) } }) {

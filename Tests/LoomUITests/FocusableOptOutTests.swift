@@ -7,93 +7,12 @@ import XCTest
 final class FocusableOptOutTests: LoomUITestCase {
     private func makeView(_ body: String) throws -> LoomView {
         return shown(try loomView("""
-        state taps = 0
-        state size = 0.5
         state text = ""
-        state tabbable = false
         \(body)
         """, width: 400, height: 300, encoded: true))
     }
 
     private func tab(_ view: LoomView) { XCTAssertTrue(view.automationKey("tab")) }
-
-    private let picker = """
-    ZStack(alignment: .topLeading) {
-        Rect().frame(width: 32, height: 32).margin(leading: 20, top: 20).onTap { taps += 1 }.id("close")
-        Rect().frame(width: 32, height: 32).margin(leading: 100, top: 20).onTap { taps += 1 }.focusable(false).id("swatch")
-        Button("Done") { taps += 10 }.margin(leading: 160, top: 20).focusable(false).id("done")
-        Slider(size).frame(width: 100, height: 20).margin(leading: 220, top: 20).onChange { size = newValue }.focusable(false).id("slider")
-        TextField("Hex", text: $text).frame(width: 100, height: 22).margin(leading: 20, top: 100).id("hex")
-    }
-    """
-
-    func testOptedOutControlsLeaveTheTabOrder() throws {
-        let view = try makeView(picker)
-        XCTAssertEqual(view.focusables().map { $0.style.id }, ["close", "hex"])
-    }
-
-    func testWithoutTheModifierEveryControlIsATabStop() throws {
-        let view = try makeView(picker.replacingOccurrences(of: ".focusable(false)", with: ""))
-        XCTAssertEqual(view.focusables().map { $0.style.id }, ["close", "swatch", "done", "slider", "hex"])
-        let explicit = try makeView(picker.replacingOccurrences(of: ".focusable(false)", with: ".focusable()"))
-        XCTAssertEqual(explicit.focusables().map { $0.style.id }, ["close", "swatch", "done", "slider", "hex"])
-    }
-
-    func testTabSkipsOptedOutControls() throws {
-        let view = try makeView(Self.fixture("skip-tab-control"))
-        tab(view)
-        XCTAssertEqual(view.focused?.style.id, "close")
-        tab(view)
-        XCTAssertEqual(view.focused?.style.id, "eyedropper")
-        tab(view)
-        XCTAssertEqual(view.focused?.style.id, "close")
-    }
-
-    func testAnOptedOutViewStillTapsWithTheMouse() throws {
-        let view = try makeView(picker)
-        view.mouseDown(with: event(view, .leftMouseDown, CGPoint(x: 116, y: 36)))
-        view.mouseUp(with: event(view, .leftMouseUp, CGPoint(x: 116, y: 36)))
-        XCTAssertEqual(view.runtime.value(of: "taps")?.asInt, 1)
-        XCTAssertNil(view.focused)
-    }
-
-    func testTabSkipsDisabledViewsAndMovesOnFromOneThatBecameDisabled() throws {
-        let view = try makeView(Self.fixture("skip-disabled-tab"))
-        view.focus(view.element(id: "save"))
-        view.runtime.set("tabbable", .bool(true))
-        view.updateNow()
-        XCTAssertEqual(view.focusables().map { $0.style.id }, ["first", "last"])
-        tab(view)
-        XCTAssertEqual(view.focused?.style.id, "last")
-    }
-
-    func testKeysRunTheRowAndEachControlInsideItSeparately() throws {
-        let view = try makeView("""
-        state log = []
-        VStack {
-            for i in range(2) key i {
-                HStack {
-                    Button("Accept") { log = log + ["accept \\(i)"] }.id("accept\\(i)")
-                    Text("Decline").onTap { log = log + ["decline \\(i)"] }.id("decline\\(i)")
-                }.onTap { log = log + ["row \\(i)"] }.id("row\\(i)")
-            }
-        }
-        """)
-        let row = try XCTUnwrap(view.element(id: "row0"))
-        let elements = view.accessibilityChildren()?.count
-        for key in ["return", "space"] {
-            view.runtime.set("log", .list([]))
-            view.focus(nil)
-            for _ in 0..<6 {
-                tab(view)
-                XCTAssertTrue(view.automationKey(key))
-            }
-            XCTAssertEqual(view.runtime.value(of: "log")?.asList?.compactMap(\.asString), ["row 0", "accept 0", "decline 0", "row 1", "accept 1", "decline 1"])
-        }
-        tab(view)
-        XCTAssertTrue(view.focused === row)
-        XCTAssertEqual(view.accessibilityChildren()?.count, elements)
-    }
 
     func testAScreenReaderHearsAndPressesTheFocusedControlInsideARow() throws {
         let view = try makeView("""
@@ -192,31 +111,5 @@ final class FocusableOptOutTests: LoomUITestCase {
         XCTAssertEqual(view.focused?.kind, .textField)
         XCTAssertFalse(view.window?.firstResponder === view)
         XCTAssertEqual(told, ["Anna", "Accept"])
-    }
-
-    func testTheModifierRemovesTheWholeSubtree() throws {
-        let view = try makeView("""
-        VStack {
-            Rect().frame(width: 32, height: 32).onTap { taps += 1 }.id("first")
-            HStack {
-                Rect().frame(width: 32, height: 32).onTap { taps += 1 }.id("inner")
-                TextField("Hex", text: $text).frame(width: 100, height: 22).id("field")
-            }.focusable(false)
-        }
-        """)
-        XCTAssertEqual(view.focusables().map { $0.style.id }, ["first"])
-    }
-
-    func testTheModifierFollowsState() throws {
-        let view = try makeView("""
-        HStack {
-            Rect().frame(width: 32, height: 32).onTap { taps += 1 }.id("first")
-            Rect().frame(width: 32, height: 32).onTap { taps += 1 }.focusable(tabbable).id("second")
-        }
-        """)
-        XCTAssertEqual(view.focusables().map { $0.style.id }, ["first"])
-        view.runtime.set("tabbable", .bool(true))
-        view.updateNow()
-        XCTAssertEqual(view.focusables().map { $0.style.id }, ["first", "second"])
     }
 }

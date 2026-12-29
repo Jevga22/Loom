@@ -101,7 +101,24 @@ fn replace_str(dst: &mut String, src: &str) -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    Item(i32),
+    Ignored,
+    Missing,
+}
+
 impl Content {
+    fn pick(&self, id: i32) -> Pick {
+        if id == 0 {
+            return Pick::Ignored;
+        }
+        let Some(row) = self.rows.iter().find(|row| row.number() == id) else {
+            return Pick::Missing;
+        };
+        if row.label.is_some() && row.enabled { Pick::Item(published_id(id)) } else { Pick::Ignored }
+    }
+
     fn children(&self, parent: i32) -> impl Iterator<Item = &Row> {
         self.rows.iter().filter(move |row| row.parent == published_id(parent))
     }
@@ -134,13 +151,28 @@ impl Content {
     }
 
     fn layout(&self, parent: i32, depth: i32) -> Option<(i32, Properties, Vec<OwnedValue>)> {
+        self.layout_visited(parent, depth, &mut Vec::new())
+    }
+
+    fn layout_visited(&self, parent: i32, depth: i32, visited: &mut Vec<i32>) -> Option<(i32, Properties, Vec<OwnedValue>)> {
         let own = self.properties(parent)?;
-        let children = self.children(parent).filter(|_| depth != 0).filter_map(|row| {
-            let (id, properties, children) = self.layout(row.number(), depth.saturating_sub(1).max(-1))?;
-            let children: Vec<Value<'_>> = children.into_iter().map(Value::from).collect();
-            Value::from(StructureBuilder::new().add_field(id).add_field(properties).add_field(children).build().ok()?).try_into().ok()
-        });
-        Some((parent, own, children.collect()))
+        if depth == 0 {
+            return Some((parent, own, Vec::new()));
+        }
+        visited.push(published_id(parent));
+        let children: Vec<OwnedValue> = self
+            .children(parent)
+            .filter_map(|row| {
+                if visited.contains(&published_id(row.number())) {
+                    return None;
+                }
+                let (id, properties, children) = self.layout_visited(row.number(), depth.saturating_sub(1).max(-1), visited)?;
+                let children: Vec<Value<'_>> = children.into_iter().map(Value::from).collect();
+                Value::from(StructureBuilder::new().add_field(id).add_field(properties).add_field(children).build().ok()?).try_into().ok()
+            })
+            .collect();
+        visited.pop();
+        Some((parent, own, children))
     }
 }
 
@@ -271,19 +303,35 @@ impl Menu {
     }
 
     fn event(&self, id: i32, event_id: &str, _data: Value<'_>, _timestamp: u32) {
-        if event_id == "clicked" {
-            send(PICKED, published_id(id));
+        if event_id == "clicked"
+            && let Some((event, Pick::Item(picked))) = tray(|t| (t.event, t.shown.pick(id)))
+        {
+            event(PICKED, picked);
         }
     }
 
     #[zbus(out_args("id_errors"))]
     fn event_group(&self, events: Vec<(i32, String, OwnedValue, u32)>) -> Vec<i32> {
-        for (id, name, _, _) in events.into_iter().take(COUNT_LIMIT) {
-            if name == "clicked" {
-                send(PICKED, published_id(id));
+        let Some((event, picked, errors)) = tray(|t| {
+            let mut picked = Vec::new();
+            let mut errors = Vec::new();
+            for (id, name, _, _) in events.into_iter().take(COUNT_LIMIT) {
+                if name == "clicked" {
+                    match t.shown.pick(id) {
+                        Pick::Item(item) => picked.push(item),
+                        Pick::Ignored => {}
+                        Pick::Missing => errors.push(id),
+                    }
+                }
             }
+            (t.event, picked, errors)
+        }) else {
+            return Vec::new();
+        };
+        for id in picked {
+            event(PICKED, id);
         }
-        Vec::new()
+        errors
     }
 
     fn about_to_show(&self, _id: i32) -> bool {
@@ -683,6 +731,48 @@ mod tests {
         assert_eq!(nested(1, -1), None);
     }
 
+    #[derive(Debug, PartialEq)]
+    struct Node(i32, Vec<Node>);
+
+    fn tree(value: OwnedValue) -> Node {
+        let (id, _, children) = <(i32, Properties, Vec<OwnedValue>)>::try_from(value).unwrap();
+        Node(id, children.into_iter().map(tree).collect())
+    }
+
+    fn layout_tree(content: &Content, parent: i32, depth: i32) -> Option<Node> {
+        let (id, _, children) = content.layout(parent, depth)?;
+        Some(Node(id, children.into_iter().map(tree).collect()))
+    }
+
+    #[test]
+    fn the_layout_terminates_on_a_self_loop() {
+        let content = Content { rows: vec![row(1, 0, Some("Self"), false), row(1, 1, Some("Self"), false)], ..Content::default() };
+        assert_eq!(layout_tree(&content, 0, -1), Some(Node(0, vec![Node(2, vec![])])));
+        let toggled = Content { rows: vec![row(1, 0, Some("Self"), false), row(1, 1, Some("Self"), true)], ..Content::default() };
+        assert_eq!(layout_tree(&toggled, 0, -1), Some(Node(0, vec![Node(2, vec![])])));
+    }
+
+    #[test]
+    fn the_layout_terminates_on_a_two_node_cycle() {
+        let content = Content {
+            rows: vec![row(1, 0, Some("One"), false), row(2, 1, Some("Two"), false), row(1, 2, Some("One"), false)],
+            ..Content::default()
+        };
+        assert_eq!(layout_tree(&content, 0, -1), Some(Node(0, vec![Node(2, vec![Node(4, vec![])])])));
+    }
+
+    #[test]
+    fn the_layout_terminates_on_a_cycle_back_to_root() {
+        let content = Content { rows: vec![row(0, 0, Some("Root"), false)], ..Content::default() };
+        assert_eq!(layout_tree(&content, 0, -1), Some(Node(0, vec![])));
+    }
+
+    #[test]
+    fn the_layout_keeps_siblings_with_the_same_published_id() {
+        let content = Content { rows: vec![row(1, 0, Some("Off"), false), row(1, 0, Some("On"), true)], ..Content::default() };
+        assert_eq!(layout_tree(&content, 0, -1), Some(Node(0, vec![Node(2, vec![]), Node(3, vec![])])));
+    }
+
     #[test]
     fn an_icon_counts_while_it_is_registered_and_a_panel_shows_it() {
         let mut place = Place::default();
@@ -844,5 +934,67 @@ mod tests {
         assert_eq!(changes(&owner_changed("/org/freedesktop/DBus", Some("org.freedesktop.DBus"), WATCHER, ":1.6", ""), &mut owner), &[LOST]);
         assert_eq!(owner, "");
         assert_eq!(changes(&host_signal("StatusNotifierHostRegistered", WATCHER_PATH, Some(":1.6")), &mut owner), NO_CHANGES);
+    }
+
+    static PICKED_EVENTS: Mutex<Vec<(u32, i32)>> = Mutex::new(Vec::new());
+
+    extern "C" fn record_event(kind: u32, id: i32) {
+        PICKED_EVENTS.lock().unwrap_or_else(PoisonError::into_inner).push((kind, id));
+    }
+
+    fn connected_with_events(daemon: Running, address: &str) -> Connected<'static> {
+        let one = ONE_TRAY.lock().unwrap_or_else(PoisonError::into_inner);
+        PICKED_EVENTS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        connect(testing::client(address), record_event).unwrap();
+        Connected { daemon: Some(daemon), _one: one }
+    }
+
+    fn take_events() -> Vec<(u32, i32)> {
+        std::mem::take(&mut *PICKED_EVENTS.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn event_rows() -> Content {
+        Content {
+            rows: vec![
+                Row { id: 7, parent: 0, label: Some("Disabled".to_owned()), checked: false, enabled: false },
+                Row { id: 8, parent: 0, label: None, checked: false, enabled: true },
+                Row { id: 9, parent: 0, label: Some("Mute".to_owned()), checked: true, enabled: true },
+                Row { id: 10, parent: 0, label: Some("Off".to_owned()), checked: false, enabled: false },
+                Row { id: 10, parent: 0, label: Some("On".to_owned()), checked: true, enabled: true },
+            ],
+            ..Content::default()
+        }
+    }
+
+    #[test]
+    fn menu_events_only_pick_enabled_command_rows() {
+        let (daemon, address) = testing::daemon();
+        let _tray = connected_with_events(daemon, &address);
+        tray(|t| t.shown = event_rows());
+        let menu = Menu;
+        for id in [14, 16, 0, 18, 99, 9, 20] {
+            menu.event(id, "clicked", Value::U32(0), 0);
+        }
+        menu.event(19, "hovered", Value::U32(0), 0);
+        assert_eq!(take_events(), Vec::<(u32, i32)>::new());
+
+        menu.event(19, "clicked", Value::U32(0), 0);
+        menu.event(21, "clicked", Value::U32(0), 0);
+        assert_eq!(take_events(), vec![(PICKED, 9), (PICKED, 10)]);
+
+        let group = vec![
+            (14, "clicked".to_owned(), owned(0u32).unwrap(), 0),
+            (16, "clicked".to_owned(), owned(0u32).unwrap(), 0),
+            (0, "clicked".to_owned(), owned(0u32).unwrap(), 0),
+            (18, "clicked".to_owned(), owned(0u32).unwrap(), 0),
+            (99, "clicked".to_owned(), owned(0u32).unwrap(), 0),
+            (20, "clicked".to_owned(), owned(0u32).unwrap(), 0),
+            (19, "hovered".to_owned(), owned(0u32).unwrap(), 0),
+            (19, "clicked".to_owned(), owned(0u32).unwrap(), 0),
+            (21, "clicked".to_owned(), owned(0u32).unwrap(), 0),
+        ];
+        let errors = menu.event_group(group);
+        assert_eq!(take_events(), vec![(PICKED, 9), (PICKED, 10)]);
+        assert_eq!(errors, vec![18, 99]);
     }
 }

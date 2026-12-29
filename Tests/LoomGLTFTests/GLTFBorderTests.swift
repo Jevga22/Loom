@@ -6,6 +6,7 @@ import XCTest
 final class GLTFBorderTests: XCTestCase {
     func testEveryNumberGoesToRustInItsPlace() {
         var options = GLTFImportOptions.standard
+        XCTAssertEqual(options.maxMorphTargets, 64)
         options.limits.maxFileSize = 1
         options.limits.maxMeshes = 2
         options.limits.maxMaterials = 3

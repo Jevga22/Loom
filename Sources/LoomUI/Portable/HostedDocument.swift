@@ -107,8 +107,10 @@ struct LoomHostedDocument<Host: LoomHitWalkHost> {
         if e.style.tapPoint {
             arguments = [.double(Double(local.x)), .double(Double(local.y)), .double(Double(point.x)), .double(Double(point.y)), .list([])]
         }
-        runtime.perform(action: action, on: e, arguments: arguments, directInput: true)
-        return true
+        return LoomMenuPresenter.click(in: runtime, id: e.style.id, at: point) {
+            runtime.perform(action: action, on: e, arguments: arguments, directInput: true)
+            return true
+        }
     }
 
     private func isClickable(_ e: Element) -> Bool {

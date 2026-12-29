@@ -72,7 +72,10 @@ final class SystemLocaleTests: XCTestCase {
                 XCTAssertEqual(LoomFormatters.formatDate(date, locale: clocked, timeZone: utc, style: style), LoomFormatters.formatDate(date, locale: plain, timeZone: utc, style: style), name)
             }
             XCTAssertEqual(LoomLocaleFormatters.templatePattern("MMMd", locale: clocked), LoomLocaleFormatters.templatePattern("MMMd", locale: plain), name)
-            XCTAssertEqual(LoomFormatters.formatInteger(1_234_567, locale: clocked), LoomFormatters.formatInteger(1_234_567, locale: plain), name)
+            func number(_ locale: Locale) -> Value {
+                VM.call(.formatNumber, [.int(1_234_567)], FixedEnvironment(locale: locale.identifier, zone: "UTC"))
+            }
+            XCTAssertEqual(number(clocked), number(plain), name)
             XCTAssertEqual(LoomLocaleFormatters.percent(0.256, maxFractionDigits: 1, locale: clocked), LoomLocaleFormatters.percent(0.256, maxFractionDigits: 1, locale: plain), name)
             XCTAssertEqual(LoomLocaleFormatters.usesFahrenheit(clocked), LoomLocaleFormatters.usesFahrenheit(plain), name)
         }

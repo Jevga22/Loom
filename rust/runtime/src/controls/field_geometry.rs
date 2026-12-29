@@ -24,6 +24,9 @@ pub trait ShapedField {
     fn caret_places(&self, _line: usize) -> Option<CaretPlaces> {
         None
     }
+    fn logical_step(&self, _offset: usize, _forward: bool) -> Option<usize> {
+        None
+    }
     fn is_right_to_left(&self, _line: usize) -> bool {
         false
     }
@@ -148,6 +151,24 @@ impl<S> FieldLayout<'_, S> {
         }
     }
 
+    pub(super) fn line_for(&self, unit: usize, byte: usize, spot: Option<FieldSpot>) -> usize {
+        spot
+            .filter(|s| {
+                self.lines
+                    .get(s.line)
+                    .is_some_and(|r| r.start <= byte && byte <= r.end)
+            })
+            .map_or_else(
+                || {
+                    let ends_line = self.edit.upstream && unit == self.edit.caret();
+                    self.lines
+                        .partition_point(|r| r.start < byte || r.start == byte && !ends_line)
+                        .saturating_sub(1)
+                },
+                |s| s.line,
+            )
+    }
+
     pub(super) fn lead(&self, line: Line) -> f64 {
         self.placement.left + self.placement.hang + line.lead
     }
@@ -194,21 +215,7 @@ impl<S: ShapedField> FieldGeometry for FieldLayout<'_, S> {
     fn caret(&self, unit: usize, place: Option<FieldSpot>) -> Frame {
         let byte = self.byte(unit);
         let spot = place.or(self.spot).filter(|s| s.offset == unit);
-        let row = spot
-            .filter(|s| {
-                self.lines
-                    .get(s.line)
-                    .is_some_and(|r| r.start <= byte && byte <= r.end)
-            })
-            .map_or_else(
-                || {
-                    let ends_line = self.edit.upstream && unit == self.edit.caret();
-                    self.lines
-                        .partition_point(|r| r.start < byte || r.start == byte && !ends_line)
-                        .saturating_sub(1)
-                },
-                |s| s.line,
-            );
+        let row = self.line_for(unit, byte, spot);
         let line = self.lines.get(row).copied().unwrap_or_default();
         let area = self.placement.area;
         let right = area.x + area.width - 1.0;

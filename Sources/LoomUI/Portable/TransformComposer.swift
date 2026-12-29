@@ -149,8 +149,4 @@ final class LoomTransformComposer {
         if k >= 1 { return t.to }
         return t.from.interpolated(to: t.to, by: k)
     }
-
-    static func bezier(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, _ x: Double) -> Double {
-        LoomCurve.bezier(x1, y1, x2, y2, x)
-    }
 }

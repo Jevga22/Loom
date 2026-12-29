@@ -79,3 +79,90 @@ fn the_links_are_those_that_swift_found() {
         assert_eq!(found.join(" "), expected, "{text}");
     }
 }
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn check_links(text: &str, expected: &[(usize, &str)]) {
+    let source = units(text);
+    let ranges = links(&source);
+    assert_eq!(ranges.len(), expected.len(), "{text}");
+    for (range, &(start, value)) in ranges.into_iter().zip(expected) {
+        assert_eq!(range, start..start + utf16_len(value), "{text}");
+        assert_eq!(String::from_utf16(&source[range]).unwrap(), value, "{text}");
+    }
+}
+
+#[test]
+fn mail_names_skip_marks_without_a_base() {
+    let address = "bob@example.com";
+    for prefix in ["\u{301}", "a+\u{301}\u{345}", "a\u{34F}", "a\u{FE0F}", "a#️⃣", "詳\u{301}"] {
+        check_links(&format!("{prefix}{address}"), &[(utf16_len(prefix), address)]);
+    }
+}
+
+#[test]
+fn unicode_numbers_can_separate_a_domain_or_mail_name_from_a_prefix() {
+    for number in ["²", "①"] {
+        check_links(&format!("foo{number}bar.com"), &[(4, "bar.com")]);
+    }
+    for digit in ["２", "𝟙"] {
+        check_links(&format!("foo{digit}bar@example.com"), &[(3 + utf16_len(digit), "bar@example.com")]);
+    }
+}
+
+#[test]
+fn mailto_stops_before_a_separate_link() {
+    let first = "mailto:a@x.com";
+    let list = "mailto:a@x.com,b@y.org";
+    check_links(&format!("{list},"), &[(0, list)]);
+    for (separator, next) in [(", ", "b@y.org"), (",,", "b@y.org"), (",", "b#tag@y.org"), (",", "mailto:b@y.org")] {
+        check_links(
+            &format!("{first}{separator}{next}"),
+            &[(0, first), (utf16_len(first) + utf16_len(separator), next)],
+        );
+    }
+    let url = "https://z.net";
+    check_links(&format!("{list},{url}"), &[(0, list), (utf16_len(list) + 1, url)]);
+    for address in [first, list] {
+        let mail = format!("{address}?subject=Hi");
+        for (start, next, end) in
+            [(",", url, ""), ("[", url, "]"), ("(", url, ")"), ("{", url, "}"), (",", "HTTPS://z.net", "")]
+        {
+            check_links(
+                &format!("{mail}{start}{next}{end}"),
+                &[(0, &mail), (utf16_len(&mail) + utf16_len(start), next)],
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_mailto_leaves_an_adjacent_link_outside_its_brackets() {
+    let address = "mailto:john#tag@example.com";
+    let url = "https://example.org";
+    check_links(&format!("{address}({url})"), &[(utf16_len(address) + 1, url)]);
+    check_links(&format!("[{address}]{url}"), &[(utf16_len(address) + 2, url)]);
+    check_links(&format!("{{{address}}}{url}"), &[(utf16_len(address) + 2, url)]);
+}
+
+#[test]
+fn long_mail_mark_runs_and_recipient_lists_stay_whole() {
+    for text in [
+        format!("jet.li+e{}@example.com", "\u{301}".repeat(64_000)),
+        format!("mailto:{}b@y.org?subject=Hi", "a@x.com,".repeat(8_000)),
+    ] {
+        check_links(&text, &[(0, &text)]);
+    }
+}
+
+#[test]
+fn bidi_isolates_separate_adjacent_links() {
+    let a = "https://example.com/a";
+    let b = "https://example.org/b";
+    let c = "https://example.net/c";
+    for opener in ["\u{2066}", "\u{2067}", "\u{2068}"] {
+        check_links(&format!("👍🏽 {a}{opener}{b}\u{2069}{c}"), &[(5, a), (27, b), (49, c)]);
+    }
+}

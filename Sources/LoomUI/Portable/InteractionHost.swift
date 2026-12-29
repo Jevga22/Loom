@@ -22,7 +22,7 @@ protocol LoomInteractionHost: AnyObject {
     func interactionRadius(_ element: Element) -> CGFloat
     func makeInteractionProxy(_ id: String) -> Proxy
     func attachInteractionProxy(_ proxy: Proxy)
-    func concealElement(_ element: Element, _ hidden: Bool)
+    func concealElement(_ hidden: Bool, id: String)
     func interactionPicture(of element: Element) -> LoomInteractionPicture<LoomPixelImage>
     func drawnPicture(of element: Element, on canvas: LoomInteractionCanvas) -> LoomPixelImage?
     func interactionDidChange()
@@ -65,15 +65,13 @@ extension LoomInteractionHost {
     }
 
     func releaseInteraction(id: String) {
-        interactionDidChange()
-        conceal(false, id: id)
+        holdInteraction(false, id: id)
         if let proxy = interactionProxies[id] { forgetInteractionProxy(proxy, id: id) }
-        concealElement(false, id: id)
     }
 
     func holdInteraction(_ held: Bool, id: String) {
         interactionDidChange()
-        conceal(held, id: id)
+        LoomInteractionRules.conceal(id, held, in: &interactionHidden)
         concealElement(held, id: id)
     }
 
@@ -91,14 +89,6 @@ extension LoomInteractionHost {
     private func forgetInteractionProxy(_ proxy: Proxy, id: String) {
         proxy.detach()
         interactionProxies[id] = nil
-    }
-
-    private func conceal(_ hidden: Bool, id: String) {
-        LoomInteractionRules.conceal(id, hidden, in: &interactionHidden)
-    }
-
-    private func concealElement(_ hidden: Bool, id: String) {
-        if let element = interactionElement(id) { concealElement(element, hidden) }
     }
 }
 

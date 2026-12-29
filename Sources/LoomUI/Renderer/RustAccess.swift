@@ -29,13 +29,12 @@ extension Screen {
 
     func rustNodes(readsSensitive: Bool, in area: CGRect) -> [Access.Node]? {
         let protected = isReadSecretly
-        guard drawsRustPage || protected, let owner = hostedPage, let page = owner.handle else { return protected ? [] : nil }
+        guard protected || drawsRustPage && permitsCapture, let owner = hostedPage, let page = owner.handle else { return protected ? [] : nil }
         guard reorder == nil, let inside = placement.inverse?.bounds(area) else { return [] }
-        let reply = protected ? owner.observe([.string("protectedAccess"), .double(inside.minX), .double(inside.minY), .double(inside.width), .double(inside.height)])
-            : try? LoomRustReader(loom_page_told(page, readsSensitive, inside.minX, inside.minY, inside.width, inside.height).bytes())
+        guard var reader = protected ? owner.observe([.string("protectedAccess"), .double(inside.minX), .double(inside.minY), .double(inside.width), .double(inside.height)])
+                : try? LoomRustReader(loom_page_told(page, readsSensitive, inside.minX, inside.minY, inside.width, inside.height).bytes()), let revision = reader.integer(8),
+              let length = reader.count(), var table = reader.slice(length), table.integer(5) == 0x063149504c, let rows = table.values(), table.isAtEnd else { return [] }
         var nodes: [Access.Node] = []
-        guard var reader = reply, let revision = reader.integer(8), let length = reader.count(), var table = reader.slice(length),
-              table.integer(5) == 0x063149504c, let rows = table.values(), table.isAtEnd else { return [] }
         let policy = !protected && hostingView?.trust == .app ? hostingView?.accessibilityRowProxyPolicy?() : nil
         let proxy = policy.flatMap { hostingView?.element(id: $0.id) }.flatMap { owner.handles([$0]).first }
         for case let .list(row) in rows {

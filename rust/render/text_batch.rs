@@ -746,8 +746,8 @@ pub(in crate::desktop) fn levels(source: &str, out: &mut Vec<super::LoomTextLeve
 
 pub(in crate::desktop) fn metrics(face: Face<'_>) -> super::LoomTextFace {
     let family = face.family.split('\0').next().unwrap_or("");
-    let mut made = super::measure_face(family, face.size, face.weight, face.flags);
-    if family == ".SystemUIFont" && let Some(line) = super::system_line(face.size) {
+    let (mut made, is_system) = super::measure_face(family, face.size, face.weight, face.flags);
+    if is_system && let Some(line) = super::system_line(face.size) {
         [made.ascent, made.descent] = line;
     }
     made

@@ -11,10 +11,6 @@ final class LoomDocumentModalImageStore<Image> {
 }
 
 enum LoomDocumentModalViewPolicy {
-    static func blocksScroll(redirectsMouse: Bool) -> Bool {
-        !redirectsMouse
-    }
-
     static func resizeStateValues(size: CGSize) -> [(String, Value)] {
         [("bw", .double(Double(size.width))), ("bh", .double(Double(size.height)))]
     }

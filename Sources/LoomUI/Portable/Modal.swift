@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
@@ -68,20 +69,6 @@ extension LoomModalView {
         case noneDelayed(TimeInterval)
         case noMorph
         case scaleToRect(CGRect, LoomPlatformView)
-
-        var request: ModalClosing.Request {
-            switch self {
-            case .common: return .common
-            case .noMorph: return .withoutMorph
-            case let .noneDelayed(delay): return .after(delay)
-            case let .scaleToRect(rect, _): return .flight(to: rect)
-            }
-        }
-
-        var flyingView: LoomPlatformView? {
-            guard case let .scaleToRect(_, view) = self else { return nil }
-            return view
-        }
     }
 
     public var options: Options { state.traits.options }
@@ -184,7 +171,12 @@ extension LoomModalView {
     public func resize(_ size: CGSize, animated: Bool = true) { resizeContent(to: size, animated: animated) }
 
     public func close(_ disappear: Disappear = .common, completion: (() -> Void)? = nil) {
-        dismiss(disappear.request, flying: disappear.flyingView.map { .of($0) }, completion: completion)
+        switch disappear {
+        case .common: dismiss(.common, completion: completion)
+        case .noMorph: dismiss(.withoutMorph, completion: completion)
+        case let .noneDelayed(delay): dismiss(.after(delay), completion: completion)
+        case let .scaleToRect(rect, view): dismiss(.flight(to: rect), flying: .of(view), completion: completion)
+        }
     }
 
     func insetContent(by footerHeight: CGFloat) { (content as? LoomView)?.footerInset = footerHeight }
@@ -246,16 +238,16 @@ struct ModalTraits: Equatable {
     var isOverlay: Bool { options.contains(.overlay) }
     var contentBelow: Bool { options.contains(.contentBelowBackground) }
     var redirectsMouse: Bool { options.contains(.redirectMouseAfterClosing) }
-    var preservesFocus: Bool { options.contains(.preserveFocus) }
-    var passive: Bool { ModalInteractionPolicy.passive(preserveFocus: preservesFocus) }
-    var blocksScroll: Bool { ModalInteractionPolicy.blocksScroll(redirectsMouse: redirectsMouse) }
+    var passive: Bool { options.contains(.preserveFocus) }
+    var blocksScroll: Bool { loom_modal_blocks_scroll(redirectsMouse) }
+    var placement: LoomModalPlacement { loom_modal_placement(fullScreen, contentBelow, sheet != nil, anchored) }
 
     mutating func normalize() -> Bool {
-        let normalized = ModalInteractionPolicy.normalizedPresentation(visualEffect: visualEffect, contentBelow: contentBelow, redirectsMouse: redirectsMouse, preserveFocus: passive)
+        let normalized = loom_modal_presentation(visualEffect, contentBelow, redirectsMouse, passive, fullScreen)
         visualEffect = normalized.visualEffect
         if !normalized.contentBelow { options.remove(.contentBelowBackground) }
         if !normalized.redirectsMouse { options.remove(.redirectMouseAfterClosing) }
-        if LoomModalViewPlan.shouldStripBorder(fullScreen: fullScreen, contentBelowBackground: contentBelow) { bordered = false }
+        if normalized.stripBorder { bordered = false }
         return normalized.releasesPointerLock
     }
 
@@ -424,8 +416,8 @@ extension ModalHost {
     var traits: ModalTraits { state.traits }
     var isClosable: Bool { traits.closable }
     var isAttached: Bool { surfaces.view.parent != nil }
-    var isShown: Bool { LoomModalViewPlan.isPresented(hasSuperview: isAttached, isClosing: isClosing) }
-    var blocksInput: Bool { ModalInteractionPolicy.blocksInput(isClosing: isClosing, preserveFocus: traits.preservesFocus) }
+    var isShown: Bool { loom_modal_visibility(isAttached, isClosing, traits.passive, false).presented }
+    var blocksInput: Bool { loom_modal_visibility(false, isClosing, traits.passive, false).blocksInput }
     var isTop: Bool { Self.stack.receivesInput(self) }
 
     var backdrop: Value {
@@ -537,21 +529,21 @@ extension ModalHost {
     func center() {
         let view = surfaces.view, container = surfaces.container
         centerContentBelow()
-        switch ModalInteractionPolicy.centerBranch(fullScreen: traits.fullScreen, contentBelow: traits.contentBelow, hasSheet: traits.sheet != nil, hasAnchor: traits.anchored) {
-        case .anchored:
+        let placement = traits.placement
+        if placement.reposition {
             if isAttached { resizeContent(to: state.contentSize, animated: false) }
-        case .fullScreen:
+        } else if placement.fullScreen {
             container.frame = view.bounds
             surfaces.clip.frame = ModalContainerLayout.clip(in: view.bounds.size, bordered: traits.bordered)
             surfaces.content.frame = surfaces.clip.bounds
             placeFooter()
-        case .centered:
+        } else {
             container.setFrameOrigin(ModalContainerLayout.centered(container.frame.size, in: view.bounds.size).origin)
         }
     }
 
     func parentDidResize(from previous: CGSize) {
-        if ModalInteractionPolicy.resizeBranch(hasAnchor: traits.anchored) { refreshAnchor(settled: false) } else { center() }
+        if traits.placement.refreshAnchor { refreshAnchor(settled: false) } else { center() }
         let size = surfaces.view.bounds.size
         if size != previous { onParentResize?(size) }
     }
@@ -675,7 +667,8 @@ extension ModalHost {
     }
 
     func dismiss(_ request: ModalClosing.Request = .common, flying: View? = nil, completion: (() -> Void)? = nil) {
-        guard ModalInteractionPolicy.canStartClose(isClosing: isClosing) else { return }
+        let plan = loom_modal_visibility(false, isClosing, traits.passive, request == .common)
+        guard plan.canClose else { return }
         let window = self.window
         state.isClosing = true
         if traits.anchored { detachAnchor() }
@@ -691,7 +684,7 @@ extension ModalHost {
             below?.removeFromSuperview()
             self.finishClosing()
         }
-        if ModalInteractionPolicy.shouldTryCloseMorph(isCommon: request == .common), closeMorph(finish: finish) { return }
+        if plan.tryMorph, closeMorph(finish: finish) { return }
         if let held = state.hold.source, held.landsLive {
             state.morph?.cancel()
             state.morph = nil
@@ -716,7 +709,7 @@ extension ModalHost {
         state.morph?.cancel()
         state.morph = nil
         state.hold.release()
-        if ModalClosing.dropsContent(anchored: traits.anchored, preservesFocus: traits.preservesFocus, isInside: surfaces.content.parent === surfaces.clip) {
+        if ModalClosing.dropsContent(anchored: traits.anchored, preservesFocus: traits.passive, isInside: surfaces.content.parent === surfaces.clip) {
             surfaces.content.removeFromSuperview()
         }
         if let footer = state.footer {
@@ -730,16 +723,16 @@ extension ModalHost {
 
     private func installEventHandlers() {
         let window = self.window
-        let plan = ModalInteractionPolicy.eventBindingPlan(inputBound: state.releaseInput != nil, hasOverlayPresentation: overlayPresentation != nil, hasWindow: window != nil, passive: traits.passive, redirectsMouse: traits.redirectsMouse, anchored: traits.anchored)
+        let plan = loom_modal_events(state.releaseInput != nil, overlayPresentation != nil, window != nil, traits.passive, traits.redirectsMouse, traits.anchored)
         if plan.installWindowCloseObserver, let window {
             state.releaseWindow = observeClosing(of: window) { [weak self] in self?.dismiss(.after(0)) }
         }
-        guard let mask = plan.localMonitorMask else { return }
+        guard plan.monitorKeys else { return }
         if plan.tryWindowEscapeHandler, let window, let release = bindEscape(in: window, { [weak self] in self?.handleEscape() }) {
             state.releaseInput = release
             return
         }
-        state.releaseInput = monitorInput(presses: mask == .keyDownAndLeftMouseDown) { [weak self] key in self?.consumes(key) == true }
+        state.releaseInput = monitorInput(presses: plan.monitorPresses) { [weak self] key in self?.consumes(key) == true }
     }
 
     func removeEventHandlers() {
@@ -774,7 +767,7 @@ extension ModalHost {
     }
 
     func accepts(_ hit: View) -> Bool {
-        LoomModalViewPlan.shouldPassThroughHit(blocksScroll: traits.blocksScroll, hitIsChrome: hit === surfaces.view || hit === surfaces.container || hit === surfaces.clip)
+        loom_modal_accepts(traits.blocksScroll, hit === surfaces.view || hit === surfaces.container || hit === surfaces.clip)
     }
 
     func pointerExited(tracked: Bool) {

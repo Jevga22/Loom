@@ -1023,4 +1023,57 @@ mod tests {
         let ht = tree(&mut nodes, &[], &[]);
         assert!(!stops_click(&ht, &targets, 2));
     }
+
+    const STILL: ProjectivePose = ProjectivePose {
+        center: Point { x: 0., y: 0. },
+        xx: 1.,
+        xy: 0.,
+        xw: 0.,
+        yx: 0.,
+        yy: 1.,
+        yw: 0.,
+        tx: 0.,
+        ty: 0.,
+        tw: 1.,
+    };
+
+    #[test]
+    fn a_tilted_view_gives_the_point_back_and_nothing_behind_the_camera() {
+        let turn = std::f64::consts::FRAC_PI_4;
+        let tilted = ProjectivePose { xx: turn.cos(), xw: turn.sin() / 400., ..STILL };
+        let source = Point { x: 30., y: 20. };
+        let w = source.x * tilted.xw + source.y * tilted.yw + tilted.tw;
+        let drawn = Point {
+            x: (source.x * tilted.xx + source.y * tilted.yx) / w,
+            y: (source.x * tilted.xy + source.y * tilted.yy) / w,
+        };
+        for plugin in [false, true] {
+            let found = tilted.unpose(drawn, plugin).unwrap();
+            assert!((found.x - source.x).abs() < 1e-9 && (found.y - source.y).abs() < 1e-9, "{found:?}");
+        }
+        assert_eq!(ProjectivePose { xw: -1., ..STILL }.unpose(Point { x: -2., y: 0. }, false), None);
+    }
+
+    #[test]
+    fn a_plugin_moves_the_content_apart_from_its_element() {
+        let mut nodes = [
+            HitNode {
+                frame: rect(0., 0., 60., 60.),
+                children: range(0, 1),
+                pose: Some(0),
+                plugin_pose: true,
+                content_pose: Some(0),
+                ..Default::default()
+            },
+            HitNode { frame: rect(40., 40., 20., 20.), parent: Some(0), ..Default::default() },
+        ];
+        let edges = [HitEdge { child: 1, pinned_shift: None }];
+        let poses = [ProjectivePose { tx: 30., ..STILL }];
+        let content_poses = [Affine { a: 1., b: 0., c: 0., d: 1., tx: 10., ty: -5. }];
+        let tree = HitTree { content_poses: &content_poses, ..tree(&mut nodes, &edges, &poses) };
+        for (y, expected) in [(50., (1, 3., 5.)), (44., (0, 33., 44.))] {
+            let hit = HitWalk::default().first(&tree, 0, Point { x: 63., y }, |_| true).unwrap();
+            assert_eq!((hit.instance, hit.point.x, hit.point.y), expected);
+        }
+    }
 }

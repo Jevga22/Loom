@@ -1,8 +1,16 @@
 #![forbid(unsafe_code)]
 
+mod dust;
+pub use dust::Dust;
+pub use document::glyphs::Meadow;
+pub use document::particles::{Alphabet, ParticleSettings, particle_budget};
+mod demo;
+pub use demo::demo_model;
 mod tree;
 use loom_raster_3d::math::*;
 pub use loom_raster_3d::{IDENTITY, Matrix};
+pub use tree::rigid::character::Walker;
+pub use tree::rigid::vehicle::Vehicle;
 pub use tree::*;
 pub type V = [f32; 3];
 pub type V4 = [f32; 4];
@@ -96,6 +104,7 @@ impl Bounds {
             hi: add(c, d),
         }
     }
+    #[inline]
     pub fn union(self, b: Self) -> Self {
         let minimum = |a: f32, b: f32| {
             if cfg!(target_vendor = "apple") {
@@ -127,6 +136,7 @@ impl Bounds {
                 .iter()
                 .any(|&p| dot(xyz(p), center) + p[3] + dot(xyz(p).map(f32::abs), extent) < -margin)
     }
+    #[inline(always)]
     pub fn ray(self, o: V, d: V) -> Option<f32> {
         let (mut near, mut far) = (0f32, f32::MAX);
         for i in 0..3 {
@@ -162,9 +172,11 @@ use loom_terrain_particles::rig_math::multiply;
 mod apple_math;
 pub use panel::*;
 
+#[inline(always)]
 fn length(v: V) -> f32 {
     dot(v, v).sqrt()
 }
+#[inline(always)]
 fn normalized(v: V) -> V {
     #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
     {
@@ -203,4 +215,4 @@ pub use raster::generated_mesh;
 mod document;
 pub use document::shaders::fills::{AtlasCell, DocumentFills, FillImage, GlyphAtlas};
 pub use document::shaders::pictures::{FillPicture, FillPictures};
-pub use document::{AsciiStyle, DocumentError, DocumentScene, GameAnswer};
+pub use document::{AsciiStyle, DocumentError, DocumentScene, GameAnswer, InstalledJoint};

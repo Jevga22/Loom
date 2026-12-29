@@ -4,11 +4,91 @@ use loom_motion::{
     ScrollEvent, TrackpadGesture,
 };
 use loom_runtime::controls::{
-    Point,
+    paging::{self, Fling, Paging},
+    Point, chain::{Router as Chain, Target}, wheel::Axis as ChainAxis,
     scroll::{Scroller, ScrollerPress},
     stretch::{self, Strip},
 };
 use std::sync::Mutex;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ChainState {
+    last: f64, timeout: f64, owner: isize, axis: u8, timed: bool, claimed: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ChainTarget {
+    offset: f64, limit: f64, consumed: f64, horizontal: bool, redirects: bool, mirrored: bool,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct ChainResult {
+    next: ChainState, remaining: f64, horizontal: bool,
+}
+
+impl From<Chain> for ChainState {
+    fn from(chain: Chain) -> Self {
+        let last = chain.last_event();
+        Self {
+            last: last.unwrap_or_default(), timed: last.is_some(), timeout: chain.timeout(),
+            owner: chain.owner.map_or(-1, |id| id.0 as isize),
+            axis: match chain.axis { Some(ChainAxis::Horizontal) => 1, Some(ChainAxis::Vertical) => 2, None => 0 },
+            claimed: last.is_some_and(|t| chain.claimed(t)),
+        }
+    }
+}
+
+impl ChainState {
+    pub fn begin(timeout: f64, claim: bool, time: f64) -> Self {
+        let mut chain = Chain::new(timeout);
+        if claim { chain.claim(time); }
+        chain.into()
+    }
+
+    fn restore(self) -> Chain {
+        let owner = (self.owner >= 0).then_some(InstanceId(self.owner as u64));
+        let axis = match self.axis { 1 => Some(ChainAxis::Horizontal), 2 => Some(ChainAxis::Vertical), _ => None };
+        Chain::resume(self.timeout, self.timed.then_some(self.last), axis, owner, self.claimed)
+    }
+
+    pub fn status(self, time: f64) -> u8 {
+        let chain = self.restore();
+        u8::from(chain.locked(time)) | u8::from(chain.claimed(time)) << 1 | u8::from(chain.owned(InstanceId(0), time)) << 2
+    }
+
+    pub fn route(self, rows: &mut [ChainTarget], dx: f64, dy: f64, precise: bool, time: f64) -> ChainResult {
+        let mut chain = self.restore();
+        let heap;
+        let targets: &[Target] = match rows {
+            [] => &[],
+            [first] => &[first.target(0)],
+            [first, second] => &[first.target(0), second.target(1)],
+            _ => {
+                heap = rows.iter().enumerate().map(|(i, row)| row.target(i)).collect::<Vec<_>>();
+                &heap
+            }
+        };
+        let (axis, remaining) = chain.route(targets, Point { x: dx, y: dy }, precise, time, |step| {
+            let row = &mut rows[step.instance as usize];
+            row.offset = step.offset;
+            row.consumed = step.consumed;
+        });
+        ChainResult { next: chain.into(), remaining, horizontal: axis == ChainAxis::Horizontal }
+    }
+}
+
+impl ChainTarget {
+    fn target(self, i: usize) -> Target {
+        let axis = if self.horizontal { ChainAxis::Horizontal } else { ChainAxis::Vertical };
+        let mut target = Target::new(InstanceId(i as u64), i as u32, axis, self.offset, self.limit);
+        target.redirects = self.redirects;
+        target.mirrored = self.mirrored;
+        target
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -248,6 +328,17 @@ pub struct ScrollBar {
     visible: f64,
     content: f64,
 }
+
+#[cfg(test)]
+pub(super) fn test_bar(start: f64, track: f64, visible: f64, content: f64) -> ScrollBar {
+    ScrollBar {
+        start,
+        track,
+        visible,
+        content,
+    }
+}
+
 impl From<ScrollBar> for Scroller {
     fn from(b: ScrollBar) -> Self {
         Self {
@@ -297,6 +388,36 @@ pub struct ControlRect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+#[repr(C)]
+pub struct BendView {
+    a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64,
+    width: f64, height: f64, scale: f64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct BendPlan {
+    head: ControlRect, edge: ControlRect, source: ControlRect, fade: f32, pub valid: bool,
+}
+
+impl BendView {
+    pub fn plan(self, input: &[f64], geometry: &mut [f32]) -> Option<BendPlan> {
+        use loom_render::{clip::RoundedRect, geometry::{Affine, Edges as ClipEdges}, list::BoxShape, scroll_bend::ScrollBend};
+        let (rows, tail) = input.as_chunks::<8>();
+        if !tail.is_empty() || !self.scale.is_finite() || self.scale <= 0. { return None; }
+        let clips = rows.iter().map(|&[left, top, right, bottom, tl, tr, br, bl]| RoundedRect {
+            rect: ClipEdges { left, top, right, bottom }, radii: [tl, tr, br, bl], smooth: false,
+        }).collect::<Vec<_>>();
+        let transform = Affine { a: self.a, b: self.b, c: self.c, d: self.d, tx: self.tx, ty: self.ty };
+        let frame = Frame { x: 0., y: 0., width: self.width, height: self.height };
+        let bend = ScrollBend::new(transform, BoxShape { frame, ..Default::default() }, &clips, self.scale)?;
+        if geometry.len() != bend.geometry.len() || !bend.geometry.iter().all(|n| n.is_finite()) || !bend.fade.is_finite() { return None; }
+        if ![bend.head, bend.edge, bend.source].iter().all(|r| [r.x, r.y, r.x + r.width, r.y + r.height].into_iter().all(|n| (n as f32).is_finite())) { return None; }
+        geometry.copy_from_slice(&bend.geometry);
+        Some(BendPlan { head: bend.head.into(), edge: bend.edge.into(), source: bend.source.into(), fade: bend.fade, valid: true })
+    }
 }
 
 impl From<Frame> for ControlRect {
@@ -756,6 +877,29 @@ pub struct Viewport {
     horizontal: bool,
 }
 
+pub use loom_runtime::controls::scroll::WheelRoll;
+
+#[repr(C)]
+#[derive(Default)]
+pub struct RollStep {
+    roll: WheelRoll,
+    offset: f64,
+    continues: bool,
+}
+
+impl RollStep {
+    pub fn add(roll: WheelRoll, distance: f64, now: f64) -> Self {
+        let joined = roll.joined(distance);
+        Self { roll: joined.unwrap_or_else(|| WheelRoll::started(distance, now)), continues: joined.is_some(), offset: 0. }
+    }
+
+    pub fn advance(roll: WheelRoll, view: Viewport, now: f64, scale: f64) -> Self {
+        let mut position = view.position();
+        let next = roll.advance(&mut position, now, scale);
+        Self { roll: next.unwrap_or_default(), continues: next.is_some(), offset: position.value }
+    }
+}
+
 impl Viewport {
     pub fn position(self) -> ScrollPosition {
         ScrollPosition {
@@ -879,22 +1023,6 @@ pub fn wheel_queue(queued: f64, dy: f64, offset: f64, limit: f64) -> f64 {
 
 pub fn reversed(queued: f64, dy: f64) -> bool {
     (queued < 0. && dy > 0.) || (queued > 0. && dy < 0.)
-}
-pub fn caught(value: f64, limit: f64, residual: f64) -> ControlRect {
-    let viewport = Viewport {
-        value,
-        limit,
-        length: 0.,
-        leading: 0.,
-        trailing: 0.,
-        horizontal: false,
-    };
-    let caught = viewport.position().caught(residual);
-    ControlRect {
-        x: caught.offset,
-        y: caught.overshoot.unwrap_or(f64::NAN),
-        ..Default::default()
-    }
 }
 
 pub fn glide_value(sample: f64, translation: f64, position: f64, lead: f64) -> f64 {
@@ -1163,9 +1291,13 @@ pub fn decision(target: f64, old: f64, animated: bool, duration: f64) -> ScrollD
     }
 }
 
-pub fn place_pin(bounds: loom_runtime::display::PinBounds, offset: f64, scale: f64, viewport: f64, leaders: &[f64]) -> loom_runtime::display::PinPlacement {
-    let leading = leaders.chunks_exact(4).map(|v| loom_runtime::display::PinBounds { start: v[0], end: v[1], height: v[2], line: v[3] });
-    bounds.placement(offset, scale, viewport, leading)
+pub use loom_runtime::display::{PinBounds, PinLayer, PinPlacement};
+
+#[repr(C)]
+#[derive(Default)]
+pub struct PinRange {
+    pub first: usize,
+    pub end: usize,
 }
 
 #[repr(C)]
@@ -2478,24 +2610,177 @@ pub struct SwipeSample {
     damping: f64,
 }
 
-pub fn swipe_open(id: u64) -> LoomBridgeAnswer {
+fn motion_open<M: Send + Clone + Default + 'static>(id: u64) -> LoomBridgeAnswer {
     keep(
         |_| 0,
         || {
             let next = if id == 0 {
-                SwipeMotion::default()
+                M::default()
             } else {
-                find::<Mutex<SwipeMotion>>(id)?.lock().ok()?.clone()
+                find::<Mutex<M>>(id)?.lock().ok()?.clone()
             };
             Some(Mutex::new(next))
         },
     )
 }
 
-fn swipe_apply<T>(id: u64, apply: impl FnOnce(&mut SwipeMotion) -> T) -> Option<T> {
-    let object = find::<Mutex<SwipeMotion>>(id)?;
+fn motion_apply<M: Send + 'static, T>(id: u64, apply: impl FnOnce(&mut M) -> T) -> Option<T> {
+    let object = find::<Mutex<M>>(id)?;
     let mut motion = object.lock().ok()?;
     Some(apply(&mut motion))
+}
+
+pub fn swipe_open(id: u64) -> LoomBridgeAnswer {
+    motion_open::<SwipeMotion>(id)
+}
+
+fn swipe_apply<T>(id: u64, apply: impl FnOnce(&mut SwipeMotion) -> T) -> Option<T> {
+    motion_apply(id, apply)
+}
+
+pub fn paging_open(id: u64) -> LoomBridgeAnswer {
+    motion_open::<Paging>(id)
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct PagingStep {
+    delta: f64,
+    kind: u8,
+    consumed: bool,
+}
+
+pub fn paging_handle(id: u64, phase: u64, momentum: u64, dx: f64, dy: f64, time: f64, inverted: bool, answer: u8) -> PagingStep {
+    use paging::Step;
+    motion_apply(id, |state: &mut Paging| {
+        let (consumed, step) = state.handle(EventPhase(phase), EventPhase(momentum), Point { x: dx, y: dy }, time, inverted, |_| {
+            (answer != 0).then_some(answer == 1)
+        });
+        let (kind, delta) = match step {
+            Step::None => (0, 0.),
+            Step::Begin(x) => (1, x),
+            Step::Track(x) => (2, x),
+            Step::Cancel => (3, 0.),
+            Step::Release(x) => (4, x),
+            Step::Offer(x) => (5, x),
+        };
+        PagingStep { delta, kind, consumed }
+    }).unwrap_or_default()
+}
+
+pub fn paging_active(id: u64) -> bool {
+    motion_apply(id, |p: &mut Paging| p.is_paging()).unwrap_or(false)
+}
+
+pub fn paging_record(id: u64, now: f64, delta: f64) {
+    motion_apply(id, |p: &mut Paging| p.record(now, delta));
+}
+
+pub fn paging_speed(id: u64, now: f64) -> f64 {
+    motion_apply(id, |p: &mut Paging| p.velocity(now)).unwrap_or_default()
+}
+
+pub fn paging_release(start: i64, selected: i64, count: i64, disabled: bool, offset: f64, width: f64, speed: f64) -> i64 {
+    let mut state = Paging::default();
+    state.selected_at_start = Some(start);
+    state.release_target(selected, count, disabled, offset, width, speed)
+}
+
+#[test]
+fn a_horizontal_paging_offer_waits_for_the_host_before_tracking() {
+    let id = paging_open(0).id;
+    assert!(!paging_active(id));
+    let began = paging_handle(id, EventPhase::BEGAN.0, 0, 0., 0., 1., false, 0);
+    assert_eq!((began.consumed, began.kind), (false, 0));
+
+    let first_move = |answer| paging_handle(id, EventPhase::CHANGED.0, 0, -20., 2., 1.02, false, answer);
+    let offer = first_move(0);
+    assert_eq!((offer.consumed, offer.kind, offer.delta), (false, 5, 20.));
+    assert!(!paging_active(id));
+    let begin = first_move(if offer.delta > 0. { 1 } else { 2 });
+    assert_eq!((begin.consumed, begin.kind, begin.delta), (true, 1, 20.));
+    assert!(paging_active(id));
+
+    let track = paging_handle(id, EventPhase::CHANGED.0, 0, -10., 0., 1.04, false, 0);
+    assert_eq!((track.consumed, track.kind, track.delta), (true, 2, 10.));
+    let release = paging_handle(id, EventPhase::ENDED.0, 0, 0., 0., 1.06, false, 0);
+    assert_eq!((release.consumed, release.kind), (false, 4));
+    assert!((release.delta - 750.).abs() < 1e-6);
+    assert!(!paging_active(id));
+
+    for (momentum, time, consumed) in [
+        (EventPhase::CHANGED, 1.08, true),
+        (EventPhase::ENDED, 1.1, true),
+        (EventPhase::CHANGED, 1.12, false),
+    ] {
+        let step = paging_handle(id, 0, momentum.0, 0., 0., time, false, 0);
+        assert_eq!((step.consumed, step.kind), (consumed, 0));
+    }
+    assert!(crate::free(id));
+}
+
+#[test]
+fn a_vertical_gesture_passes_and_an_inverted_horizontal_gesture_can_cancel() {
+    let id = paging_open(0).id;
+    let vertical = paging_handle(id, EventPhase::BEGAN.0, 0, 2., 15., 2., true, 0);
+    assert_eq!((vertical.consumed, vertical.kind), (false, 0));
+    assert!(!paging_active(id));
+    let ignored = paging_handle(id, EventPhase::CHANGED.0, 0, 30., 0., 2.02, true, 0);
+    assert_eq!((ignored.consumed, ignored.kind), (false, 0));
+
+    let first_move = |answer| paging_handle(id, EventPhase::BEGAN.0, 0, 15., 1., 3., true, answer);
+    let offer = first_move(0);
+    assert_eq!((offer.consumed, offer.kind, offer.delta), (false, 5, 15.));
+    let begin = first_move(1);
+    assert_eq!((begin.consumed, begin.kind, begin.delta), (true, 1, 15.));
+    let cancel = paging_handle(id, EventPhase::CANCELLED.0, 0, 0., 0., 3.05, true, 0);
+    assert_eq!((cancel.consumed, cancel.kind), (true, 3));
+    assert!(!paging_active(id));
+    assert!(crate::free(id));
+}
+
+#[test]
+fn paging_release_checks_the_selection_and_the_remaining_pages() {
+    let release = |start, count, disabled| paging_release(start, 1, count, disabled, -80., 200., 0.);
+    assert_eq!(release(1, 3, false), 2);
+    assert_eq!(release(0, 3, false), 1);
+    assert_eq!(release(-1, 3, false), 1);
+    assert_eq!(release(1, 2, false), 1);
+    assert_eq!(release(1, 3, true), 1);
+}
+
+pub fn fling_open(id: u64) -> LoomBridgeAnswer {
+    motion_open::<Fling>(id)
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct FlingStep {
+    x: f64,
+    y: f64,
+    valid: bool,
+}
+
+pub fn fling_track(id: u64, x: f64, y: f64, time: f64) {
+    motion_apply(id, |f: &mut Fling| f.track(Point { x, y }, time));
+}
+
+pub fn fling_lift(id: u64, time: f64, scale: f64) -> bool {
+    motion_apply(id, |f: &mut Fling| {
+        f.start(time, scale);
+        f.moving()
+    }).unwrap_or(false)
+}
+
+pub fn fling_step(id: u64, time: f64, advance: bool) -> FlingStep {
+    motion_apply(id, |f: &mut Fling| {
+        let point = if advance { f.step(time) } else { Some(f.velocity(time)) };
+        point.map(|Point { x, y }| FlingStep { x, y, valid: true })
+    }).flatten().unwrap_or_default()
+}
+
+pub fn fling_moving(id: u64) -> bool {
+    motion_apply(id, |f: &mut Fling| f.moving()).unwrap_or(false)
 }
 
 pub fn swipe_configure(id: u64, p: SwipeConfig) -> bool {

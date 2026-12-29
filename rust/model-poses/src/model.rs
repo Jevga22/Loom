@@ -1,16 +1,19 @@
+use crate::{Player, Scratch};
+use loom_scene_3d::{AnimationSource, AssetError, ModelBuilder, ModelPlayer, ModelResource, Play, Rest};
+use std::sync::Arc;
 use crate::bones::{Bones, BoundPart, Reaches};
 use crate::bounds::{Bounds, Ext, high, magnitude};
 use crate::clip::Clip;
 use crate::morph::{Layout, Morph, Reach};
 use loom_model_payload::{self as payload, Error, clip_key};
-use loom_scene_3d::{ModelAsset, Trust};
+use loom_scene_3d::{ModelAsset, Submesh, Trust};
 use loom_terrain_particles::rig::LocalPose;
 use loom_terrain_particles::rig_math::{Mat4, Vec3, dot, sub, translation};
 use loom_terrain_particles::skeleton::Skeleton;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-const FARTHEST_POSITION: f32 = 1e9;
+pub const FARTHEST_POSITION: f32 = 1e9;
 
 pub struct Model<'a> {
     asset: ModelAsset<'a>,
@@ -182,9 +185,7 @@ impl<'a> Model<'a> {
         let count = self.bind().len();
         let mut global = vec![[[0.0; 4]; 4]; count];
         self.compose(self.bind(), &mut global);
-        let places: Vec<Vec3> = global.iter().map(|m| translation(*m)).collect();
-        let mut radii = vec![-1.0_f32; count];
-        let (mut least, mut most, mut card_reach) = (1.0_f32, 1.0_f32, 0.0_f32);
+        let mut skin = SkinBounds::new(&global);
         for (submesh, reach) in self
             .asset
             .meshes
@@ -192,43 +193,143 @@ impl<'a> Model<'a> {
             .zip(reaches)
             .filter(|(submesh, _)| !submesh.joints.is_empty())
         {
-            for (i, &position) in submesh.positions.iter().enumerate() {
-                let [x, y, z, w] = submesh.weights[i];
-                let sum = x + y + z + w;
-                (least, most) = (least.min(sum), most.max(sum));
-                if let Some(&card) = submesh.cards.get(i) {
-                    let [x, y] = [card, card >> 16].map(|v| f32::from(v as u16 as i16) / 1024.0);
-                    card_reach = card_reach.max((x * x + y * y).sqrt());
-                }
-                for (joint, weight) in submesh.joints[i * 4..][..4].iter().zip(submesh.weights[i]) {
-                    if weight > 0.0 {
-                        let joint = usize::from(u16::from_le_bytes(*joint));
-                        let far = match reach {
-                            None => sub(position, places[joint]),
-                            Some(reach) => {
-                                let b = reach.around(i, position);
-                                let size = |v| sub(v, places[joint]).map(magnitude);
-                                high(size(b.lo), size(b.hi))
-                            }
-                        };
-                        radii[joint] = radii[joint].max(dot(far, far));
-                    }
-                }
-            }
-        }
-        for radius in radii.iter_mut().filter(|radius| **radius > 0.0) {
-            *radius = radius.sqrt();
+            skin.include(submesh, reach.as_ref());
         }
         self.bones.animated_bounds(
             self.skeleton(),
             self.clips.iter().map(|clip| (clip, clip.duration())),
             self.bind_bounds,
-            Reaches {
-                joints: &radii,
-                card: card_reach,
-                least_weight: least,
-                most_weight: most,
-            },
+            skin.finish(),
         )
     }
+}
+
+pub struct SkinBounds {
+    places: Vec<Vec3>,
+    radii: Vec<f32>,
+    least: f32,
+    most: f32,
+    card_reach: f32,
+}
+
+impl SkinBounds {
+    pub fn new(global: &[Mat4]) -> Self {
+        Self {
+            places: global.iter().map(|m| translation(*m)).collect(),
+            radii: vec![-1.; global.len()],
+            least: 1.,
+            most: 1.,
+            card_reach: 0.,
+        }
+    }
+
+    pub fn include(&mut self, submesh: &Submesh<'_>, reach: Option<&Reach>) {
+        let (places, radii) = (&self.places, &mut self.radii);
+        let (mut least, mut most, mut card_reach) = (self.least, self.most, self.card_reach);
+        for (i, &position) in submesh.positions.iter().enumerate() {
+            let [x, y, z, w] = submesh.weights[i];
+            let sum = x + y + z + w;
+            (least, most) = (least.min(sum), most.max(sum));
+            if let Some(&card) = submesh.cards.get(i) {
+                let [x, y] = [card, card >> 16].map(|v| f32::from(v as u16 as i16) / 1024.0);
+                card_reach = card_reach.max((x * x + y * y).sqrt());
+            }
+            for (joint, weight) in submesh.joints[i * 4..][..4].iter().zip(submesh.weights[i]) {
+                if weight > 0.0 {
+                    let joint = usize::from(u16::from_le_bytes(*joint));
+                    let far = match reach {
+                        None => sub(position, places[joint]),
+                        Some(reach) => {
+                            let b = reach.around(i, position);
+                            let size = |v| sub(v, places[joint]).map(magnitude);
+                            high(size(b.lo), size(b.hi))
+                        }
+                    };
+                    radii[joint] = radii[joint].max(dot(far, far));
+                }
+            }
+        }
+
+        (self.least, self.most, self.card_reach) = (least, most, card_reach);
+    }
+
+    pub fn finish(&mut self) -> Reaches<'_> {
+        let radii = &mut self.radii;
+        for radius in radii.iter_mut().filter(|radius| **radius > 0.0) {
+            *radius = radius.sqrt();
+        }
+
+        Reaches {
+            joints: radii,
+            card: self.card_reach,
+            least_weight: self.least,
+            most_weight: self.most,
+        }
+    }
+}
+
+impl ModelBuilder for Model<'static> {
+    fn build(payload: &payload::Model<'_>, trust: Trust) -> Result<Arc<ModelResource>, AssetError> {
+        if payload.clips().is_empty() || payload.joints().is_empty() || payload.joints().len() > 256 || !payload.morph_clips().is_empty() {
+            return Rest::build(payload, trust);
+        }
+        let Model { mut asset, morphs, clips, clip_names, bones, layout, bind_bounds, bounds } =
+            Model::new(payload, trust).map_err(AssetError::Payload)?;
+        let rig = Model {
+            asset: asset.take_rig().map_err(AssetError::Payload)?,
+            morphs, clips, clip_names, bones, layout, bind_bounds, bounds,
+        };
+        let mut resource = ModelResource::prepare(asset, trust).map_err(AssetError::Raster)?;
+        let unique = Arc::get_mut(&mut resource).ok_or(AssetError::Missing)?;
+        unique.animation = Some(Arc::new(rig));
+        Ok(resource)
+    }
+}
+
+struct Playback {
+    model: Arc<Model<'static>>,
+    player: Player,
+    scratch: Scratch,
+    skin: Option<Arc<[Mat4]>>,
+}
+
+impl AnimationSource for Model<'static> {
+    fn player(self: Arc<Self>) -> Box<dyn ModelPlayer> {
+        Box::new(Playback {
+            player: Player::new(&self),
+            model: self,
+            scratch: Scratch::default(),
+            skin: None,
+        })
+    }
+}
+
+impl ModelPlayer for Playback {
+    fn configure(&mut self, spec: &Play) {
+        let model = &*self.model;
+        if let Some(clip) = model.clip(&spec.clip) {
+            if self.player.clip() != Some(clip) || self.player.is_looped() != spec.looped || !self.player.is_playing() {
+                self.player.play(model, clip, spec.looped, spec.blend, Some(spec.speed), spec.start);
+            } else {
+                self.player.set_speed(spec.speed);
+                if let Some(time) = spec.start { self.player.set_time(model, time); }
+            }
+        } else {
+            self.player.stop();
+        }
+        if spec.stopped { self.player.stop(); }
+    }
+
+    fn advance(&mut self, dt: f32) -> Option<Bounds> {
+        let model = &*self.model;
+        self.player.advance(model, dt);
+        if !self.player.is_dirty() { return None; }
+        let skin = self.skin.get_or_insert_with(|| vec![[[0.; 4]; 4]; model.bind().len()].into());
+        self.player.evaluate(model, &mut self.scratch, Arc::make_mut(skin));
+        model.posed_bounds(skin, |_| false)
+    }
+
+    fn moving(&self) -> bool { self.player.is_active(&*self.model) }
+
+    fn skin(&self) -> Option<&Arc<[Mat4]>> { self.skin.as_ref() }
 }

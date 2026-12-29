@@ -138,7 +138,8 @@ pub fn host_frame(frames: &[Rect]) -> Option<Rect> {
     let y = b.min_y().floor();
     Some(Rect::new(x, y, b.max_x().ceil() - x, b.max_y().ceil() - y))
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PanelLayout {
     pub shape: Rect,
     pub backdrop: Rect,

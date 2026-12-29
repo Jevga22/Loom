@@ -14,7 +14,7 @@ use crate::hashing::{Map, WordHasher};
 use crate::display::{
     View,
     Defaults, EffectTable, Effects, GradientSpace, GradientSpaces, HostWallpaper, Ink,
-    MotionLimits, Movers, Paint, Pose, Reach, Rgba, Theme,
+    MotionLimits, Movers, Paint, Pose, Reach, Rgba, Scene, Theme,
 };
 use crate::controls::{Point, code_entry::TypedCode, field_drag::FieldHold, field_style::FieldHost};
 use crate::identity::InstanceId;
@@ -148,6 +148,7 @@ pub(super) mod side {
     pub(super) const HIDDEN_WORDS: u16 = 1 << 12;
     pub(super) const MASK_SHOWN: u16 = 1 << 13;
     pub(super) const PAST_LAST_LINE: u16 = 1 << 14;
+    pub(super) const EFFECTS: u16 = 1 << 15;
     pub(super) const WORDS: u16 = HIDDEN_WORDS | PAST_LAST_LINE;
 }
 
@@ -177,6 +178,7 @@ pub struct MarkedText {
     pub from: u32,
     pub to: u32,
     pub color: u32,
+    pub stamp: u32,
 }
 
 pub struct TextSpot {
@@ -289,6 +291,9 @@ pub trait TextHost {
     }
     fn page_control(&mut self, _instance: u32, _width: f64, _: &Session<'_>) -> Option<Size> {
         None
+    }
+    fn page_hosts_field(&mut self, instance: u32, width: f64, session: &Session<'_>) -> bool {
+        self.page_control(instance, width, session).is_some()
     }
     fn text_size_only(&self) -> bool {
         false
@@ -441,6 +446,8 @@ pub struct PageLayout {
     pub(crate) text_rolls: crate::display::TextRolls,
     pub(crate) uncovered_texts: crate::display::UncoveredTexts,
     marked: Option<(InstanceId, MarkedText)>,
+    marked_rects: Vec<Frame>,
+    marked_stamp: u32,
     pub(crate) found_marks: crate::display::FoundMarks,
     pub(crate) raised_in_scrolls: Vec<(InstanceId, usize)>,
     pub(crate) watched: Map<u32, crate::display::Watched>,
@@ -647,6 +654,8 @@ impl Default for PageLayout {
             text_rolls: Default::default(),
             uncovered_texts: Default::default(),
             marked: None,
+            marked_rects: Vec::new(),
+            marked_stamp: 0,
             found_marks: Default::default(),
             raised_in_scrolls: Default::default(),
             watched: Default::default(),
@@ -1215,8 +1224,8 @@ impl PageLayout {
         let kind = Kind::from_code(instance.kind).unwrap_or(Kind::Group);
         let spans = content_into(session.values(), kind, props, text)?;
         if (is_field(kind) || kind == Kind::TextField) && !self.drafts.is_empty() {
-            let field = DraftField::of(session.values(), instance.identity, props);
-            if let Some(draft) = self.drafts.iter().find(|draft| draft.field == field)
+            let field = DraftField::key(session.values(), instance.identity, props);
+            if let Some(draft) = self.drafts.iter().find(|draft| draft.field.matches(&field))
                 && (kind != Kind::SearchField || !props.iter().any(|p| p.key == BINDING && p.binding.is_some())
                     || crate::controls::search::query(&draft.text) == text)
             {
@@ -1229,7 +1238,7 @@ impl PageLayout {
     pub(crate) fn names_draft(&self, session: &Session<'_>, instance: u32) -> Result<bool> {
         let instance = session.instances().get(instance as usize).ok_or(Error::InvalidReference)?;
         let props = instance.properties.slice(session.properties()).ok_or(Error::InvalidReference)?;
-        Ok(matches!(DraftField::of(session.values(), instance.identity, props), DraftField::Named(_)))
+        Ok(matches!(DraftField::key(session.values(), instance.identity, props), DraftField::Named(_)))
     }
 
     pub(crate) fn keep_draft(&mut self, session: &Session<'_>, instance: u32, text: &str) -> Result<Option<String>> {
@@ -1246,6 +1255,7 @@ impl PageLayout {
 
     pub(crate) fn take_drafts(&mut self, session: &Session<'_>, given: Vec<Draft>) -> bool {
         let is_replaced = |draft: &Draft| match draft.field {
+            DraftField::Private(..) => false,
             DraftField::Named(_) => given.iter().any(|new| new.field == draft.field),
             DraftField::Nameless(id) => self.given_drafts.contains(&id) || given.iter().any(|new| new.field == draft.field),
         };
@@ -1523,8 +1533,22 @@ impl PageLayout {
     }
 
     pub fn point_at(&mut self, point: Option<[f64; 2]>) -> bool {
-        let moved = self.tilts.point() != point;
-        let changed = self.tilts.point_at(point) || (moved && self.effects.has_pies());
+        self.point_at_in_scene(point, None)
+    }
+
+    pub(crate) fn point_at_in_scene(
+        &mut self,
+        point: Option<[f64; 2]>,
+        scene: Option<&Scene>,
+    ) -> bool {
+        let previous = self.tilts.point();
+        let tilted = self.tilts.point_at(point);
+        let point = self.tilts.point();
+        let changed = (tilted
+            && scene.is_none_or(|scene| scene.tilt_pointer_changed(self, previous, point)))
+            || (previous != point
+                && self.effects.has_pies()
+                && scene.is_none_or(|scene| scene.pie_pointer_changed(self, previous, point)));
         self.worn += u64::from(changed);
         changed
     }
@@ -1540,6 +1564,10 @@ impl PageLayout {
     pub(crate) fn stamp(&self) -> [u64; 5] {
         let edits = self.layout.tree.scroll_print();
         [self.serial, self.revision, self.worn, edits, self.passes]
+    }
+
+    pub(crate) fn matches_scene_layout(&self, [serial, revision, _, _, passes]: [u64; 5]) -> bool {
+        (self.serial, self.revision, self.passes) == (serial, revision, passes)
     }
 
     pub(crate) fn shape(&self) -> [u64; 3] {
@@ -1675,18 +1703,40 @@ impl PageLayout {
         self.layout.tree.is_live(view.element) && self.identity(view.element) == view.id
     }
 
-    pub(crate) fn mark_text(&mut self, marked: Option<(InstanceId, MarkedText)>) -> bool {
-        if self.marked == marked {
+    pub(crate) fn mark_text(&mut self, marked: Option<(InstanceId, MarkedText)>, rects: Vec<Frame>) -> bool {
+        let mut next = marked;
+        if let Some((id, text)) = &mut next {
+            if !rects.is_empty() {
+                let same = self.marked.is_some_and(|(old_id, old)| old_id == *id && old.stamp != 0)
+                    && self.marked_rects == rects;
+                text.stamp = if same {
+                    self.marked.unwrap().1.stamp
+                } else {
+                    self.marked_stamp = self.marked_stamp.wrapping_add(1).max(1);
+                    self.marked_stamp
+                };
+            }
+        }
+        if self.marked == next && self.marked_rects == rects {
             return false;
         }
-        let texts = [self.marked, marked].map(|marked| marked.and_then(|(id, _)| self.live(id)));
-        self.marked = marked;
+        let texts = [self.marked, next].map(|marked| marked.and_then(|(id, _)| self.live(id)));
+        self.marked = next;
+        self.marked_rects = rects;
         texts.into_iter().flatten().for_each(|e| self.repaint(e));
         true
     }
 
     pub fn marked_text(&self, e: u32) -> Option<MarkedText> {
         self.marked.filter(|(id, _)| self.identity(e) == *id).map(|(_, text)| text)
+    }
+
+    pub fn marked_rects(&self, e: u32) -> &[Frame] {
+        if self.marked.is_some_and(|(id, _)| self.identity(e) == id) {
+            &self.marked_rects
+        } else {
+            &[]
+        }
     }
 
     pub(crate) fn live(&self, id: InstanceId) -> Option<u32> {
@@ -1750,7 +1800,7 @@ impl PageLayout {
             Some(changed) if next && !self.dirty.rows => return self.dirty.some.extend_from_slice(changed),
             Some(changed) if next => changed,
             None if self.revision != 0 && let Some(news) = session.rearranged_since(noted) => &news.dirty,
-            None if next && !animates && let Some(altered) = session.altered() => altered,
+            None if next && let Some(altered) = session.altered() => altered,
             _ => {
                 self.dirty.all = true;
                 return;
@@ -1991,6 +2041,27 @@ impl PageLayout {
                     self.refresh(session, index as usize)?;
                 }
             }
+            if !joined && self.dirty.rows && self.movers.updates.records {
+                let rev = session.revision() as u32;
+                let has_motions = !self.movers.motions.is_empty();
+                for at in 0..self.elements.len() {
+                    let e = self.elements[at];
+                    let b = self.bound[e as usize];
+                    if b.described == rev {
+                        continue;
+                    }
+                    let has_fx = b.side & side::EFFECTS != 0;
+                    if has_fx
+                        || b.side & (side::POSE | side::MATCHING) != 0
+                        || self.paints[e as usize].insets
+                        || (has_motions && self.movers.motions.contains_key(&e))
+                    {
+                        let owns = has_fx
+                            && self.effects.get(&e).is_some_and(|effects| effects.motions.is_some());
+                        self.record(e, owns);
+                    }
+                }
+            }
         }
         if joined {
             let fresh = std::mem::take(&mut self.scratch.joined_fresh);
@@ -2117,6 +2188,15 @@ impl PageLayout {
         if self.removed.is_empty() {
             return;
         }
+        self.drafts.retain(|draft| {
+            if let DraftField::Private(id, _) = draft.field
+                && self.removed.iter().any(|&e| self.bound[e as usize].identity == id)
+            {
+                self.codes.retain(|code| code.identity != id);
+                return false;
+            }
+            true
+        });
         let has_effects = !self.effects.is_empty();
         let has_row_flights = !self.row_flights.is_empty();
         let has_segment_widths = !self.segment_widths.is_empty();
@@ -2162,7 +2242,7 @@ impl PageLayout {
                     self.layout.legends.remove(&e);
                 }
             }
-            if has_effects {
+            if has_effects && side & side::EFFECTS != 0 {
                 self.letter_text.remove(&e);
                 self.effects.remove(&e);
                 self.text_paths.update(e, None);
@@ -2245,6 +2325,24 @@ impl PageLayout {
         self.bound.get(e as usize).map(|bound| (bound.identity.0, bound.described))
     }
 
+    fn follow_private_draft(&mut self, id: InstanceId, name: Option<&str>) {
+        self.drafts.retain_mut(|draft| {
+            match &draft.field {
+                DraftField::Private(owner, old) if *owner == id && Some(old.as_str()) != name => {
+                    self.codes.retain(|code| code.identity != id);
+                    return false;
+                }
+                DraftField::Nameless(owner) if *owner == id => {
+                    if let Some(name) = name {
+                        draft.field = DraftField::Private(id, name.to_owned());
+                    }
+                }
+                _ => {}
+            }
+            true
+        });
+    }
+
     pub(super) fn refresh(&mut self, session: &Session<'_>, index: usize) -> Result<()> {
         let e = self.elements[index];
         let instance = &session.instances()[index];
@@ -2254,6 +2352,9 @@ impl PageLayout {
             .slice(session.properties())
             .ok_or(Error::InvalidReference)?;
         let kind = self.layout.tree.n(e).kind;
+        if kind.is_input() && !self.drafts.is_empty() {
+            self.follow_private_draft(instance.identity, DraftField::secret_name(session.values(), props).as_deref());
+        }
         if let Some(fast) = self.templates.describe_fast(
             session,
             &mut self.theme,
@@ -2320,6 +2421,7 @@ impl PageLayout {
             has_text_morph: kind == Kind::Text,
             has_watched_key: true,
             has_image_fade: kind == Kind::Image,
+            has_hidden_words: kind == Kind::Text,
             dynamic_layer,
             name: next.name,
             target: next.target,
@@ -2341,6 +2443,11 @@ impl PageLayout {
     ) -> Result<()> {
         if self.is_pointed {
             self.wear_state(session, instance, e, kind, props, &mut next.paint)?;
+        }
+        if session.is_protected(instance.identity) && next.effects.as_ref().is_none_or(|fx| !fx.guarded) {
+            let mut fx = next.effects.as_deref().cloned().unwrap_or_default();
+            fx.guarded = true;
+            next.effects = Some(std::sync::Arc::new(fx));
         }
         self.bound[e as usize].dynamic_layer = next.dynamic_layer;
         let mut side = self.bound[e as usize].side;
@@ -2369,7 +2476,12 @@ impl PageLayout {
             side |= side::ENTRANCE;
         }
         if kind == Kind::Text {
-            side = (side & !side::WORDS) | hidden_words(session.values(), props)?;
+            let words = if next.has_hidden_words {
+                hidden_words(session.values(), props)?
+            } else {
+                0
+            };
+            side = (side & !side::WORDS) | words;
         }
         if kind == Kind::PieChart && !self.native_loops {
             self.counters.update(e, next.effects.as_ref().and_then(|fx| fx.pie()).map_or("", |pie| &pie.text));
@@ -2401,9 +2513,12 @@ impl PageLayout {
             }
         }
         let mut noted = None;
+        let had_effects = side & side::EFFECTS != 0;
         if kind == Kind::Text {
-            self.text_paths.update(e, next.effects.as_ref().and_then(|fx| fx.text_path()));
-            self.text_rolls.update(e, next.effects.as_ref().and_then(|fx| fx.text_roll()));
+            if next.effects.is_some() || had_effects {
+                self.text_paths.update(e, next.effects.as_ref().and_then(|fx| fx.text_path()));
+                self.text_rolls.update(e, next.effects.as_ref().and_then(|fx| fx.text_roll()));
+            }
             if self.uncovered_texts.holds(e) {
                 let hides = side & side::HIDDEN_WORDS != 0;
                 let hidden = hides.then(|| hidden(session.values(), props)).transpose()?;
@@ -2412,9 +2527,13 @@ impl PageLayout {
                 }
             }
             let counts = self.layout.tree.style_by_id(next.style_id).has(flag::COUNTER);
-            let change = match last(props, &[149]) {
-                Some(Value::String(key)) if next.has_text_morph => Some(session.values().string(key)?),
-                other => other.filter(|_| next.has_text_morph).map(|_| ""),
+            let change = if next.has_text_morph {
+                match last(props, &[149]) {
+                    Some(Value::String(key)) => Some(session.values().string(key)?),
+                    other => other.map(|_| ""),
+                }
+            } else {
+                None
             };
             if let Some(change) = change.filter(|&change| !counts && (change == "textMorph" || !self.native_loops)) {
                 let text = || content(session.values(), kind, props);
@@ -2476,11 +2595,10 @@ impl PageLayout {
         if self.movers.updates.records
             && (next.effects.is_some()
                 || !next.pose_still
-                || side & (side::POSE | side::MATCHING) != 0
+                || side & (side::POSE | side::MATCHING | side::EFFECTS) != 0
                 || next.paint.insets
                 || self.paints[e as usize] != next.paint
                 || self.layout.tree.style_id(e) != next.style_id
-                || self.effects.get(&e).is_some()
                 || self.movers.motions.contains_key(&e))
         {
             let owns = next.effects.as_ref().is_some_and(|effects| effects.motions.is_some());
@@ -2520,14 +2638,20 @@ impl PageLayout {
             side |= side::POSE;
             self.poses.insert(e, next_pose)
         };
+        if next.effects.is_some() {
+            side |= side::EFFECTS;
+        } else {
+            side &= !side::EFFECTS;
+        }
         let turned = std::mem::replace(&mut self.bound[e as usize].side, side) ^ side;
         let mut spreads = turned & side::WORDS != 0 || old != (!pose_still).then_some(next_pose);
         spreads |= match next.effects {
             Some(effects)
-                if self
-                    .effects
-                    .get(&e)
-                    .is_none_or(|old| !std::sync::Arc::ptr_eq(old, &effects) && **old != *effects) =>
+                if !had_effects
+                    || self
+                        .effects
+                        .get(&e)
+                        .is_none_or(|old| !std::sync::Arc::ptr_eq(old, &effects) && **old != *effects) =>
             {
                 self.follow_clock(e, effects.time_offset);
                 self.movers.is_timed |= effects.timing().is_some();
@@ -2540,11 +2664,21 @@ impl PageLayout {
                 true
             }
             Some(_) => false,
-            None if self.effects.is_empty() => false,
+            None if !had_effects => false,
             None => {
-                self.follow_clock(e, 0.0);
-                self.letter_text.remove(&e);
-                self.effects.remove(&e).is_some()
+                if let Some(old) = self.effects.remove(&e) {
+                    if old.time_offset != 0.0 {
+                        self.effects.insert(e, old);
+                        self.follow_clock(e, 0.0);
+                        self.effects.remove(&e);
+                    }
+                    if !self.letter_text.is_empty() {
+                        self.letter_text.remove(&e);
+                    }
+                    true
+                } else {
+                    false
+                }
             }
         };
         let tree = &mut self.layout.tree;
@@ -3009,7 +3143,7 @@ impl PageLayout {
                 if self.fields.hosts_text_fields {
                     for (element, node) in self.layout.tree.nodes.iter().enumerate() {
                         if node.kind == Kind::TextField
-                            && host.page_control(self.bound[element].instance, node.frame.width, session).is_some()
+                            && host.page_hosts_field(self.bound[element].instance, node.frame.width, session)
                         {
                             self.hosted_fields.insert(element as u32);
                         }
@@ -3459,5 +3593,131 @@ mod tests {
         assert_eq!(page.by_identity.len(), page.elements.len());
         assert_eq!(page.live(outer), Some(list_elem));
         assert_eq!(page.layout.tree.live_count(), page.elements.len());
+    }
+
+    #[test]
+    fn animated_altered_narrow_sync_records_surviving_effects_and_tracks_side_effects() {
+        use crate::session::Input;
+
+        let parse_hex = |hex: &str| -> Vec<u8> {
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect()
+        };
+
+        let blur_bytes = parse_hex(concat!(
+            "4c4f4f4d04000500017306616363656e740a6261636b67726f756e6402676f0001010300000207010000030006050806",
+            "000306070700030007020000000605080600030007070200010106ac020100000102110004110005020a0003700b0003",
+            "484d0100000200030a0003c8010b00038c011100050301000101040100000700",
+        ));
+        let mut blur_session =
+            Session::open(decode(&blur_bytes, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
+        let mut blur_page = PageLayout::default();
+        blur_page.sync(&blur_session).unwrap();
+        assert!(!blur_page.effects.is_empty());
+        for &e in &blur_page.elements {
+            assert_eq!(
+                blur_page.bound[e as usize].side & side::EFFECTS != 0,
+                blur_page.effects.get(&e).is_some()
+            );
+        }
+        blur_session.step(&[Event::Handler("go", &[Input::Int(1)])]).unwrap();
+        blur_page.note(&blur_session);
+        blur_page.sync(&blur_session).unwrap();
+        assert!(blur_page.effects.is_empty());
+        for &e in &blur_page.elements {
+            assert_eq!(blur_page.bound[e as usize].side & side::EFFECTS, 0);
+        }
+
+        use crate::model::SlotId;
+        use crate::session::ListOp;
+
+        let hex = include_str!("../../tests/fixtures/kept-rows.txt").trim();
+        let bytes = parse_hex(hex);
+        let mut session =
+            Session::open(decode(&bytes, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
+        let list_id = session
+            .instances()
+            .iter()
+            .find_map(|i| session.lazy_rows(i.identity).map(|_| i.identity))
+            .unwrap();
+        let list_slot = SlotId(
+            session
+                .state()
+                .iter()
+                .position(|v| matches!(v, Value::List(_)))
+                .unwrap() as u32,
+        );
+        session.step(&[Event::Rows(list_id, 0..6)]).unwrap();
+        let mut narrow = PageLayout::default();
+        let mut full = PageLayout::default();
+        narrow.sync(&session).unwrap();
+        full.sync(&session).unwrap();
+
+        let target = narrow.elements[0];
+        let mut seeded_fx = crate::display::Effects::default();
+        seeded_fx.blur = 2.0;
+        let seeded_fx = std::sync::Arc::new(seeded_fx);
+        for page in [&mut narrow, &mut full] {
+            for &e in &page.elements {
+                page.layout.tree.put(e, Frame { x: 0., y: 0., width: 80., height: 24. });
+            }
+            page.effects.insert(target, seeded_fx.clone());
+            page.bound[target as usize].side |= side::EFFECTS;
+        }
+
+        let Value::List(range) = session.state()[list_slot.0 as usize] else { panic!() };
+        let item = session.values().list(range).unwrap()[4];
+        let Value::Record(rec_id) = item else { panic!() };
+        let (keys, items) = session.values().record(rec_id).unwrap();
+        let pos = keys
+            .iter()
+            .position(|&k| session.values().string(k).unwrap() == "id")
+            .unwrap();
+        let Value::Int(moved_id) = items[pos] else { panic!() };
+        let ops = [ListOp::Move {
+            key: Input::Int(moved_id),
+            to: 1,
+            from: Some(4),
+        }];
+        session
+            .step(&[
+                Event::Animate(loom_motion::Curve::named("easeOut", 0.25, 0.0)),
+                Event::ListOps {
+                    slot: list_slot,
+                    field: None,
+                    generation: None,
+                    ops: &ops,
+                },
+            ])
+            .unwrap();
+        assert!(session.animation_ms() > 0);
+        assert!(session.changed().is_none());
+        assert!(session.altered().is_some());
+
+        narrow.note(&session);
+        assert!(!narrow.dirty.all);
+        assert!(narrow.dirty.rows);
+        narrow.movers.updates.records = true;
+        narrow.sync(&session).unwrap();
+
+        full.note(&session);
+        full.dirty.all = true;
+        full.movers.updates.records = true;
+        full.sync(&session).unwrap();
+
+        assert!(narrow.movers.motions.contains_key(&target));
+        assert_eq!(
+            narrow.movers.motions.contains_key(&target),
+            full.movers.motions.contains_key(&target)
+        );
+        assert_eq!(narrow.movers.motions.len(), full.movers.motions.len());
+        for &e in &narrow.elements {
+            assert_eq!(
+                narrow.bound[e as usize].side & side::EFFECTS != 0,
+                narrow.effects.get(&e).is_some()
+            );
+        }
     }
 }

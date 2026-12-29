@@ -247,6 +247,11 @@ final class NativeControlFactoryTests: XCTestCase {
         XCTAssertEqual(value(view, "$focusedField"), .string(""))
     }
 
+    func testAFieldWithoutAControlTakesTheFirstFocusItself() throws {
+        let view = try show("VStack { SearchField(\"Find\").id(\"find\") }", context())
+        XCTAssertTrue(try XCTUnwrap(view.firstTextInputResponder() as? LoomViewInput).element === view.element(id: "find"))
+    }
+
     func testAShakeReachesTheControl() throws {
         let view = try show(form, context())
         view.shake(id: "name")

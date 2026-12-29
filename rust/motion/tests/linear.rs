@@ -56,6 +56,9 @@ fn one_value_gives_every_part() {
     assert_eq!(shown.scrubber, Some(Rect::new(90.0, 7.0, 10.0, 6.0)));
     let later = geometry.parts(0.6, &bounds, 2.0, None);
     assert!(later.preview.is_none() && later.scrubber.is_none());
+    let full = LinearGeometry { insets: Insets::default(), ..geometry };
+    let later = full.parts(0.6, &bounds, 2.0, None);
+    assert!(later.preview.is_none() && later.scrubber.is_none());
 }
 
 #[test]
@@ -78,6 +81,10 @@ fn only_a_change_with_a_curve_from_a_shown_bar_glides() {
     assert!(LinearGlide::new(None, &to, Some(linear()), 0.0).is_none());
     assert!(LinearGlide::new(Some(&from), &to, None, 0.0).is_none());
     assert!(LinearGlide::new(Some(&from), &fetched, Some(linear()), 0.0).is_none());
+    let mut bar = LinearGeometry::default();
+    bar.options.fetching = 1.0;
+    let full = bar.parts(0.2, &Rect::new(0.0, 0.0, 200.0, 20.0), 2.0, KNOB);
+    assert!(LinearGlide::new(Some(&parts(0.2, KNOB)), &full, Some(linear()), 0.0).is_none());
     assert!(LinearGlide::new(Some(&from), &to, Some(linear()), 0.0).is_some());
 }
 

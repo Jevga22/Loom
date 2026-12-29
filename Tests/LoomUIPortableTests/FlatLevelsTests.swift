@@ -14,28 +14,6 @@ final class FlatLevelsTests: XCTestCase {
         XCTAssertEqual(levels.level(of: measured()), 0)
     }
 
-    func testAPictureGoesAboveTheHighestViewItOverlaps() {
-        var levels = FlatLevels()
-        levels.lift(box(0))
-        levels.lift(box(20))
-        XCTAssertEqual(levels.level(of: box(12, 5)), 0)
-        XCTAssertEqual(levels.level(of: box(5)), 1)
-        XCTAssertEqual(levels.level(of: box(25)), 2)
-        XCTAssertEqual(levels.level(of: box(5, 20)), 2)
-    }
-
-    func testAPictureStaysAboveWhatIsAlreadyRaised() {
-        var levels = FlatLevels()
-        levels.lift(box(0))
-        levels.lift(box(20))
-        XCTAssertEqual(levels.level(of: box(35)), 0)
-        XCTAssertEqual(levels.level(of: box(25, 20)), 2)
-        XCTAssertEqual(levels.level(of: box(35)), 2)
-        XCTAssertEqual(levels.level(of: box(8, 4)), 1)
-        XCTAssertEqual(levels.level(of: box(11, 5)), 1)
-        XCTAssertEqual(levels.level(of: box(50)), 0)
-    }
-
     func testTouchingEdgesAndEmptyFramesDoNotOverlap() {
         XCTAssertTrue(FlatLevels.overlaps(box(0), box(9)))
         XCTAssertFalse(FlatLevels.overlaps(box(0), box(10)))

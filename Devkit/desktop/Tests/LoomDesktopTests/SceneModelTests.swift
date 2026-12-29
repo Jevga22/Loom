@@ -30,6 +30,17 @@ final class SceneModelTests: XCTestCase {
         return file
     }
 
+    func testRustPageDrawsTheProvidedModel() throws {
+        hold(RustHostedPage.isOn, true) { RustHostedPage.isOn = $0 }
+        let file = try scene(#"Model("hero.glb")"#)
+        var options = try Options([file.path])
+        options.models = Models()
+        let screen = try Screen(options)
+        let picture = try XCTUnwrap(TestPNG.decode(film(screen, size, 1, steps: 3) { _ in }))
+        XCTAssertTrue(screen.drawsRustPage)
+        XCTAssertNotEqual(Array(picture.rgba[((54 * picture.width + 48) * 4)...].prefix(4)), Array(picture.rgba.prefix(4)))
+    }
+
     func testModelsManifestResolvesBesideTheManifestAndDrawsWithoutAClock() throws {
         let file = try scene(#"Model("hero.glb")"#)
         let assets = file.deletingLastPathComponent().appendingPathComponent("assets")

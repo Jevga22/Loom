@@ -20,9 +20,14 @@ extension LoomView: LoomInteractionHost {
     func interactionFrame(_ element: Element) -> CGRect { rect(of: element) }
     func interactionDidChange() { invalidateRenderedText() }
 
-    func concealElement(_ element: Element, _ hidden: Bool) {
-        let layers = showsRustRows ? attachmentLayers(id: element.style.id) : [element.renderObject as? CALayer].compactMap { $0 }
-        LoomLayerTransaction.still { for layer in layers where layer.isHidden != hidden { layer.isHidden = hidden } }
+    func concealElement(_ hidden: Bool, id: String) {
+        let layers = hidden ? Set(showsRustRows ? attachmentLayers(id: id) : [interactionElement(id)?.renderObject as? CALayer].compactMap { $0 }) : []
+        let previous = concealedInteractionLayers[id] ?? []
+        concealedInteractionLayers[id] = layers.isEmpty ? nil : layers
+        LoomLayerTransaction.still {
+            for layer in previous.subtracting(layers) { layer.isHidden = false }
+            for layer in layers where !layer.isHidden { layer.isHidden = true }
+        }
     }
 
     func interactionPicture(of element: Element) -> LoomInteractionPicture<LoomPixelImage> {

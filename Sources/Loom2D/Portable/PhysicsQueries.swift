@@ -17,7 +17,7 @@ extension LoomPhysicsSimulation {
             }
             return .null
         }
-        return world(for: name, args).queryHere(name, args)
+        return world(for: args).queryHere(name, args)
     }
 
     func queryHere(_ name: String, _ args: [Value]) -> Value {

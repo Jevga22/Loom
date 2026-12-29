@@ -13,47 +13,41 @@ public final class LoomPreludeText {
         byteCount = stored.count
     }
 
-    private func locked<T>(_ body: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
-    }
-
     public var text: String {
         String(decoding: bytes, as: UTF8.self)
     }
 
     var bytes: Data {
         #if canImport(Darwin)
-        let (data, isPacked) = locked { (stored, packed) }
+        let (data, isPacked) = lock.withLock { (stored, packed) }
         guard isPacked else { return data }
         if #available(macOS 10.15, *), let raw = try? (data as NSData).decompressed(using: .lzfse) as Data, raw.count == byteCount {
             return raw
         }
         return Data()
         #else
-        return locked { stored }
+        return lock.withLock { stored }
         #endif
     }
 
-    public var isPacked: Bool { locked { packed } }
+    public var isPacked: Bool { lock.withLock { packed } }
 
-    public var residentBytes: Int { locked { stored.count } }
+    public var residentBytes: Int { lock.withLock { stored.count } }
 
     public func digest(after tag: String) -> String {
-        if let known = locked({ digests[tag] }) { return known }
+        if let known = lock.withLock({ digests[tag] }) { return known }
         let made = LoomSHA256.digest(Array(tag.utf8) + bytes).map { String(format: "%02x", $0) }.joined()
-        locked { digests[tag] = made }
+        lock.withLock { digests[tag] = made }
         return made
     }
 
     public func pack() {
         #if canImport(Darwin)
         guard #available(macOS 10.15, *) else { return }
-        let data: Data? = locked { packed ? nil : stored }
+        let data: Data? = lock.withLock { packed ? nil : stored }
         guard let data, let compact = try? (data as NSData).compressed(using: .lzfse) as Data, compact.count < data.count,
               (try? (compact as NSData).decompressed(using: .lzfse) as Data) == data else { return }
-        locked {
+        lock.withLock {
             guard !packed else { return }
             stored = compact
             packed = true

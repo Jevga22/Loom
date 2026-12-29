@@ -103,6 +103,7 @@ pub fn loom_pattern_paint(
         opacity: if opacity.is_finite() { opacity.clamp(0., 1.) } else { 0. },
         id,
         picture,
+        is_covered: false,
     })
 }
 

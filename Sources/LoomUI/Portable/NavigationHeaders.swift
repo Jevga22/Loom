@@ -1,14 +1,13 @@
 import Foundation
 import LoomCore
+import LoomNavigation
 
 public enum NavigationHeaderSlot: CaseIterable {
     case call, audio, additional
 }
 
 struct NavigationHeaders<Surface: AnyObject> {
-    struct Header {
-        let surface: Surface, height: CGFloat, realHeight: CGFloat
-    }
+    typealias Header = LoomNavigationStage.Header<Surface>
 
     enum Change {
         case unchanged, resized
@@ -32,9 +31,9 @@ struct NavigationHeaders<Surface: AnyObject> {
 
     mutating func show(_ surface: Surface, in slot: NavigationHeaderSlot, height: CGFloat, realHeight: CGFloat) -> Change {
         let previous = shown[slot]
-        let stays = previous?.surface === surface
+        let stays = previous?.view === surface
         if stays, previous?.height == height, previous?.realHeight == realHeight { return .unchanged }
-        shown[slot] = Header(surface: surface, height: height, realHeight: realHeight)
+        shown[slot] = Header(view: surface, height: height, realHeight: realHeight)
         return stays ? .resized : .entered(replacing: previous)
     }
 

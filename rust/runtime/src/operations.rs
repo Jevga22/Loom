@@ -114,9 +114,11 @@ impl Values<'_> {
                 if kx.len() != ky.len() {
                     return Ok(false);
                 }
-                for (&x, &y) in kx.iter().zip(ky) {
-                    if self.key(x)? != self.key(y)? {
-                        return Ok(false);
+                if kx != ky {
+                    for (&x, &y) in kx.iter().zip(ky) {
+                        if x != y && self.key(x)? != self.key(y)? {
+                            return Ok(false);
+                        }
                     }
                 }
                 (xs, ys)
@@ -126,10 +128,59 @@ impl Values<'_> {
         if xs.len() != ys.len() {
             return Ok(false);
         }
-        for (&x, &y) in xs.iter().zip(ys) {
-            if !self.equality(x, y, false, left, depth + 1)? {
+        let n = xs.len();
+        if n == 0 {
+            return Ok(true);
+        }
+        if depth >= 128 {
+            return Err(Error::Limit("comparison"));
+        }
+        let mut i = 0;
+        while i < n {
+            let limit = n.min(i.saturating_add(*left));
+            if limit == i {
+                return Err(Error::Limit("comparison"));
+            }
+            let (ca, _) = xs[i..limit].as_chunks::<4>();
+            let (cb, _) = ys[i..limit].as_chunks::<4>();
+            let mut k = 0;
+            while k < ca.len()
+                && matches!(
+                    (&ca[k], &cb[k]),
+                    (
+                        [Record(a0), Record(a1), Record(a2), Record(a3)],
+                        [Record(b0), Record(b1), Record(b2), Record(b3)],
+                    ) if (a0 == b0) & (a1 == b1) & (a2 == b2) & (a3 == b3)
+                )
+            {
+                k += 1;
+            }
+            let mut j = i + k * 4;
+            while j < limit {
+                let same = match (xs[j], ys[j]) {
+                    (Null, Null) => true,
+                    (Bool(x), Bool(y)) => x == y,
+                    (Int(x), Int(y)) => x == y,
+                    (Double(x), Double(y)) => x == y,
+                    (String(x), String(y)) => x == y,
+                    (List(x), List(y)) => x == y,
+                    (Record(x), Record(y)) => x == y,
+                    _ => false,
+                };
+                if !same {
+                    break;
+                }
+                j += 1;
+            }
+            *left -= j - i;
+            i = j;
+            if i == n {
+                return Ok(true);
+            }
+            if !self.equality(xs[i], ys[i], false, left, depth + 1)? {
                 return Ok(false);
             }
+            i += 1;
         }
         Ok(true)
     }
@@ -399,5 +450,118 @@ mod tests {
             let power = crate::builtins::call(&constants, &mut arena, 38, &arguments);
             assert_eq!(power, Ok(Int(base)));
         }
+    }
+
+    #[test]
+    fn equality_fast_skip_handles_chunks_scalars_nan_spans_and_limits() {
+        use crate::session::Input;
+        use crate::span_storage::SpanRun;
+
+        let constants = Constants::default();
+        let mut arena = Arena::default();
+        let recs: Vec<_> = (0..18)
+            .map(|i| {
+                Input::Record(&[("id", Input::Int(i)), ("name", Input::Text("row"))])
+                    .value(&constants, &mut arena)
+                    .unwrap()
+            })
+            .collect();
+        let list_a = arena.list(&recs).unwrap();
+        let list_b = arena.list(&recs).unwrap();
+        assert_ne!(list_a, list_b);
+        let mut diff_tail = recs.clone();
+        diff_tail[17] = Input::Record(&[("id", Input::Int(999)), ("name", Input::Text("row"))])
+            .value(&constants, &mut arena)
+            .unwrap();
+        let list_tail = arena.list(&diff_tail).unwrap();
+        let mut diff_mid = recs.clone();
+        diff_mid[9] = diff_tail[17];
+        let list_mid = arena.list(&diff_mid).unwrap();
+
+        let s1 = arena.push_text("alpha").unwrap();
+        let s2 = arena.push_text("alpha").unwrap();
+        let inner = arena.list(&[Int(1), Bool(true)]).unwrap();
+        let mixed_a = arena.list(&[Null, Bool(true), Int(7), Double(1.5), s1, inner, recs[0]]).unwrap();
+        let mixed_b = arena.list(&[Null, Bool(true), Int(7), Double(1.5), s1, inner, recs[0]]).unwrap();
+        let mixed_c = arena.list(&[Null, Bool(true), Int(7), Double(1.5), s2, inner, recs[0]]).unwrap();
+
+        let nan_a = arena.list(&[Int(1), Double(f64::NAN)]).unwrap();
+        let nan_b = arena.list(&[Int(1), Double(f64::NAN)]).unwrap();
+        let num_a = arena.list(&[Int(1)]).unwrap();
+        let num_b = arena.list(&[Double(1.0)]).unwrap();
+
+        let Value::String(span_text) = arena.push_text("hello").unwrap() else { panic!() };
+        let bold = Input::Record(&[("bold", Input::Bool(true))])
+            .value(&constants, &mut arena)
+            .unwrap();
+        let sp_a = arena
+            .store_spans(
+                &constants,
+                span_text,
+                &[SpanRun { location: 0, length: 5, attributes: bold, attribute_bytes: 0 }],
+                false,
+            )
+            .unwrap();
+        let sp_b = arena
+            .store_spans(
+                &constants,
+                span_text,
+                &[SpanRun { location: 0, length: 5, attributes: bold, attribute_bytes: 0 }],
+                false,
+            )
+            .unwrap();
+        let span_list_a = arena.list(&[sp_a]).unwrap();
+        let span_list_b = arena.list(&[sp_a]).unwrap();
+        let span_list_c = arena.list(&[sp_b]).unwrap();
+
+        let k_a = match arena.push_text("a").unwrap() { String(id) => id, _ => panic!() };
+        let k_b = match arena.push_text("b").unwrap() { String(id) => id, _ => panic!() };
+        let k_a2 = match arena.push_text("a").unwrap() { String(id) => id, _ => panic!() };
+        let k_b2 = match arena.push_text("b").unwrap() { String(id) => id, _ => panic!() };
+        let rec_same_keys_1 = arena.record(&constants, &[k_a, k_b], &[Int(1), Int(2)]).unwrap();
+        let rec_same_keys_2 = arena.record(&constants, &[k_a, k_b], &[Int(1), Int(2)]).unwrap();
+        let rec_distinct_keys = arena.record(&constants, &[k_a2, k_b2], &[Int(1), Int(2)]).unwrap();
+        let rec_other_keys = arena.record(&constants, &[k_a, k_a2], &[Int(1), Int(2)]).unwrap();
+        let empty_a = arena.list(&[]).unwrap();
+        let empty_b = arena.list(&[]).unwrap();
+
+        let values = Values { constants: &constants, arena: &arena };
+        assert!(values.equivalent(list_a, list_b).unwrap());
+        assert!(!values.equivalent(list_a, list_tail).unwrap());
+        assert!(!values.equivalent(list_a, list_mid).unwrap());
+        assert!(values.equivalent(mixed_a, mixed_b).unwrap());
+        assert!(values.equivalent(mixed_a, mixed_c).unwrap());
+        assert!(!values.equivalent(nan_a, nan_b).unwrap());
+        assert!(values.equivalent(Int(1), Double(1.0)).unwrap());
+        assert!(!values.equivalent(num_a, num_b).unwrap());
+        assert!(values.equivalent(span_list_a, span_list_b).unwrap());
+        assert!(values.equivalent(span_list_a, span_list_c).unwrap());
+        assert!(values.equivalent(rec_same_keys_1, rec_same_keys_2).unwrap());
+        assert!(values.equivalent(rec_same_keys_1, rec_distinct_keys).unwrap());
+        assert!(!values.equivalent(rec_same_keys_1, rec_other_keys).unwrap());
+
+        let mut exact = 1 + recs.len();
+        assert_eq!(values.equality(list_a, list_b, true, &mut exact, 0), Ok(true));
+        assert_eq!(exact, 0);
+
+        let mut short = recs.len();
+        assert_eq!(
+            values.equality(list_a, list_b, true, &mut short, 0),
+            Err(Error::Limit("comparison"))
+        );
+        assert_eq!(short, 0);
+
+        let mut zero = 1;
+        assert_eq!(
+            values.equality(list_a, list_b, true, &mut zero, 0),
+            Err(Error::Limit("comparison"))
+        );
+
+        let mut budget = 100;
+        assert_eq!(
+            values.equality(list_a, list_b, true, &mut budget, 128),
+            Err(Error::Limit("comparison"))
+        );
+        assert_eq!(values.equality(empty_a, empty_b, true, &mut budget, 128), Ok(true));
     }
 }

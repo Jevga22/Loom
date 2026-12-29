@@ -188,3 +188,40 @@ impl ChartData {
 fn sample(value: f64) -> f64 {
     if value.is_finite() { max(-1e100, min(1e100, value)) } else { 0.0 }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{BLOCK, Series};
+
+    #[test]
+    fn the_table_has_a_block_for_every_64_values() {
+        let series = Series::new("", (0..10_000).map(f64::from).collect());
+        let ramp = |first: usize, end: usize| (first as f64, (end - 1) as f64);
+        let blocks = 10_000_usize.div_ceil(BLOCK);
+        for index in 0..blocks {
+            let spread = series.block(index).spread;
+            assert_eq!((spread.low, spread.high), ramp(index * 64, (index * 64 + 64).min(10_000)));
+        }
+        let sizes: Vec<_> = series.samples.groups.iter().map(|group| group.get().map_or(0, Vec::len)).collect();
+        assert_eq!((blocks, sizes), (157, vec![64, 64, 29]));
+        for (first, end) in [(0, 10_000), (13, 9_876), (64, 128), (63, 257), (4_000, 4_200), (9_950, 10_000)] {
+            assert_eq!(series.min_max(first..end), Some(ramp(first, end)));
+        }
+    }
+
+    #[test]
+    fn a_range_skips_missing_numbers_and_covers_the_last_short_piece() {
+        let series = Series::new("", vec![4.0, 1.0, 2.0, f64::NAN, 9.0]);
+        for (first, end, range) in [
+            (0, 2, Some((1.0, 4.0))),
+            (2, 4, Some((2.0, 2.0))),
+            (4, 5, Some((9.0, 9.0))),
+            (1, 5, Some((1.0, 9.0))),
+            (3, 4, None),
+            (2, 2, None),
+            (1, 0, None),
+        ] {
+            assert_eq!(series.min_max(first..end), range, "{first}..{end}");
+        }
+    }
+}

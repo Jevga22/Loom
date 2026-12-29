@@ -993,7 +993,7 @@ fn restage(window: &mut Window, cx: &mut App) {
         return window.refresh();
     }
     if scene.looks_like(&shown.scene) && !shown.waits && !field::moved() && !access::changed() {
-        if scene != shown.scene {
+        if scene.cursor_differs(&shown.scene) {
             refresh_cursor(window, cx);
         }
         SHOWN.set(Some(Shown { scene, source, ..shown }));
@@ -3310,7 +3310,7 @@ pub(crate) mod tests {
         measured_page(document, scale, flags, &[])
     }
 
-    fn measured_page(document: &str, scale: f64, flags: u8, text_sizes: &[(i64, f64, f64, f64)]) -> u64 {
+    pub(crate) fn page_config(scale: f64, flags: u8, text_sizes: &[(i64, f64, f64, f64)]) -> Vec<u8> {
         let int = |n: i64| [vec![3], n.to_le_bytes().to_vec()].concat();
         let mut measurements = [vec![6], (text_sizes.len() as u32).to_le_bytes().to_vec()].concat();
         for &(instance, available, width, height) in text_sizes {
@@ -3322,14 +3322,25 @@ pub(crate) mod tests {
             }
             measurements.push(2);
         }
-        let config = [
+        measured_config(scale, flags, measurements)
+    }
+
+    pub(super) fn measured_config(scale: f64, flags: u8, measurements: Vec<u8>) -> Vec<u8> {
+        [
             b"LPI1\x06\x04\0\0\0\x06\x08\0\0\0".to_vec(),
             [200., 100., 10., scale, scale].iter().flat_map(|n: &f64| [vec![4], n.to_le_bytes().to_vec()].concat()).collect(),
             [vec![3, flags], vec![0; 8], vec![3], vec![0; 8], measurements, [6, 0, 0, 0, 0].repeat(2)].concat(),
         ]
-        .concat();
+        .concat()
+    }
+
+    fn measured_page(document: &str, scale: f64, flags: u8, text_sizes: &[(i64, f64, f64, f64)]) -> u64 {
+        open_configured_page(document, 0, &page_config(scale, flags, text_sizes))
+    }
+
+    pub(super) fn open_configured_page(document: &str, trust: u32, config: &[u8]) -> u64 {
         let document: Vec<_> = (0..document.len()).step_by(2).map(|at| u8::from_str_radix(&document[at..at + 2], 16).unwrap()).collect();
-        let page = loom_bridge::loom_page_open(document.as_ptr(), document.len(), 0, config.as_ptr(), config.len());
+        let page = loom_bridge::loom_page_open(document.as_ptr(), document.len(), trust, config.as_ptr(), config.len());
         assert_eq!(page.state, 0);
         page.id
     }

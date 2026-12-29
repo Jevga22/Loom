@@ -1,5 +1,7 @@
 #if DEBUG
+import CLoomBridge
 import Foundation
+import LoomBridge
 import LoomCompiler
 import LoomCore
 import LoomUI
@@ -92,38 +94,9 @@ public final class LoomLiveRegistry {
     }
     private var registered: [String: URL] = [:]
     private var paths: [String: URL] = [:]
-    private var previousInputs: [String: Input] = [:]
     private var baselines: [String: Baseline] = [:]
-    private var notifiedSources: [String: Data] = [:]
     private var events: LoomSourceEvents?
-    private var polledFiles: [String: FileStamp] = [:]
-    private let debounce: TimeInterval
-    private let longestDelay: TimeInterval
-    private var pendingPaths: Set<String> = []
-    private var pendingRescan = false
-    private var pendingSince: DispatchTime?
     private var pendingFlush: DispatchWorkItem?
-    private var compileCounts: [String: Int] = [:]
-
-    private struct FileStamp: Equatable {
-        let number: Int?
-        let size: Int?
-        let date: Date?
-
-        init?(_ path: String) {
-            guard let facts = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
-            number = (facts[.systemFileNumber] as? NSNumber)?.intValue
-            size = (facts[.size] as? NSNumber)?.intValue
-            date = facts[.modificationDate] as? Date
-        }
-    }
-    private struct Input {
-        let source: Data
-        let prelude: String
-        let libraries: Int
-        let modules: [String: Data]
-        let failed: Bool
-    }
 
     private struct Baseline {
         let data: Data
@@ -152,23 +125,6 @@ public final class LoomLiveRegistry {
         return try result.get()
     }
 
-    private final class ModuleRecorder {
-        private let lock = NSLock()
-        private var loaded: [String: Data] = [:]
-
-        func record(_ file: URL, _ bytes: Data) {
-            lock.lock()
-            loaded[file.path] = bytes
-            lock.unlock()
-        }
-
-        var modules: [String: Data] {
-            lock.lock()
-            defer { lock.unlock() }
-            return loaded
-        }
-    }
-
     public init(root: URL, prelude: String, preludePath: String? = nil, preludeFamiliesPath: String? = nil, libraries: LoomLibraries, readPrelude: @escaping () -> String? = { nil },
                 librariesPath: String? = nil, readLibraries: @escaping () -> LoomLibraries? = { nil },
                 readStrings: @escaping () -> [String: [String: String]]? = { nil }, tooling: LoomHostTooling = LoomHostProfile.current.tooling,
@@ -176,14 +132,12 @@ public final class LoomLiveRegistry {
         self.checkoutCompiler = checkoutCompiler
         self.root = Self.canonicalURL(root)
         self.tooling = tooling
-        self.debounce = debounce
-        self.longestDelay = max(debounce, longestDelay)
         self.bundledPrelude = prelude
         self.currentPrelude = prelude
         self.readPrelude = readPrelude
         let canonicalRoot = self.root
         let absolute = { (path: String) in canonicalRoot.appendingPathComponent(path).path }
-        self.rules = LoomLiveRules(themePath: tooling.themeOverridePath.map(absolute), preludePath: preludePath.map(absolute),
+        self.rules = LoomLiveRules(watch: try? LoomBridgeObject(loom_live_open(debounce, longestDelay)), themePath: tooling.themeOverridePath.map(absolute), preludePath: preludePath.map(absolute),
                                    librariesPath: librariesPath.map(absolute), preludeFamiliesDirectory: preludeFamiliesPath.map { absolute($0) + "/" })
         self.readStrings = readStrings
         self.bundledLibraries = libraries
@@ -202,14 +156,15 @@ public final class LoomLiveRegistry {
                 self.revisions.notify(id: id)
             }
             self.reloadAppearance()
-            if self.events == nil { self.startPolling() }
+            if self.events == nil { self.keepPolling() }
         }
     }
 
     public func sourceURL(for id: String) -> URL? { locked { paths[id] } }
 
     public func checkoutSource(for id: String) -> String? {
-        sourceURL(for: id).flatMap(readSource).map { String(decoding: $0, as: UTF8.self) }
+        guard let path = sourceURL(for: id), let bytes = try? rules.input("source", ["root": root.path, "path": path.path]) else { return nil }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     public func observeLibraries(_ handler: @escaping () -> Void) -> LoomLiveRevisions.Subscription {
@@ -293,61 +248,21 @@ public final class LoomLiveRegistry {
     }
 
     private func indexSources() {
-        let manager = FileManager.default
-        let packages = root.appendingPathComponent("packages")
-        let entries = (try? manager.contentsOfDirectory(at: packages, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-        var indexed: [String: URL] = [:]
-        var ambiguous = Set<String>()
-        let corePrelude = rules.preludePath.map { Self.canonicalURL(URL(fileURLWithPath: $0)).path }
-        for package in entries {
-            let sources = package.appendingPathComponent("Sources")
-            guard let files = manager.enumerator(at: sources, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { continue }
-            for case let file as URL in files where file.pathExtension == "loom" && !file.lastPathComponent.hasSuffix(".test.loom") && !file.lastPathComponent.hasSuffix(".mock.loom") && !rules.isPreludeFamily(file.path) && Self.canonicalURL(file).path != corePrelude {
-                let id = file.deletingPathExtension().lastPathComponent
-                if indexed.updateValue(file, forKey: id) != nil { ambiguous.insert(id) }
-            }
-        }
-        for id in ambiguous { indexed[id] = nil }
-        locked { paths = indexed }
+        var request: [String: Any] = ["root": root.path, "poll": events == nil]
+        request["localization"] = tooling.localizationDirectory.map { root.appendingPathComponent($0).path }
+        guard let index = try? rules.read([String: String].self, "index", request) else { return }
+        locked { paths = index.mapValues { URL(fileURLWithPath: $0) } }
     }
 
-    private func startPolling() {
-        let directory = tooling.localizationDirectory.map { root.appendingPathComponent($0) }
-        let localizations = directory.flatMap { try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) } ?? []
-        let families = rules.preludeFamiliesDirectory.map { directory in
-            ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []).filter { LoomLiveRules.hasSuffix($0, ".loom") }.sorted().map { directory + $0 }
-        } ?? []
-        let strings: [String] = localizations.filter { $0.pathExtension == "lproj" }.map { $0.appendingPathComponent("Localizable.strings").path }
-        let sharedPaths = [rules.themePath, rules.preludePath].compactMap { $0 } + families + [rules.librariesPath].compactMap { $0 } + strings
-        keepPolling(sharedPaths)
-    }
-
-    private func keepPolling(_ sharedPaths: [String]) {
+    private func keepPolling() {
         let start = DispatchTime.now()
-        poll(sharedPaths: sharedPaths)
+        schedule("poll", ["registered": registeredIDs, "observed": Array(revisions.observedIDs)])
         let spent = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
-        queue.asyncAfter(deadline: .now() + max(0.1, spent * 20)) { [weak self] in self?.keepPolling(sharedPaths) }
-    }
-
-    private func poll(sharedPaths: [String]) {
-        let watched = revisions.observedIDs.filter { $0.hasPrefix(sourcePrefix) }.map { String($0.dropFirst(sourcePrefix.count)) }
-        let sources = locked { Set(registered.keys).union(watched).compactMap { paths[$0] } }
-        let directories = Set(sources.lazy.filter { path in
-            self.previousInputs[path.deletingPathExtension().lastPathComponent].map { LoomCompilation.mayImportModules(String(decoding: $0.source, as: UTF8.self)) } == true
-        }.map { $0.deletingLastPathComponent() })
-        let modules = directories.flatMap { directory -> [String] in
-            let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-            return files?.compactMap { ($0 as? URL).flatMap { $0.pathExtension == "loom" ? $0.path : nil } } ?? []
-        }
-        var next: [String: FileStamp] = [:]
-        for path in Set(sharedPaths + sources.map(\.path) + modules) { next[path] = FileStamp(path) }
-        let changes = Set(next.keys).union(polledFiles.keys).filter { next[$0] != polledFiles[$0] }
-        polledFiles = next
-        if !changes.isEmpty { received(Array(changes), rescan: false) }
+        queue.asyncAfter(deadline: .now() + max(0.1, spent * 20)) { [weak self] in self?.keepPolling() }
     }
 
     package func compilations(of id: String) -> Int {
-        queue.sync { compileCounts[id, default: 0] }
+        queue.sync { (try? rules.read(Int.self, "compilations", ["id": id])) ?? 0 }
     }
 
     package func deliver(_ changedPaths: [String], rescan: Bool) {
@@ -355,27 +270,17 @@ public final class LoomLiveRegistry {
     }
 
     private func received(_ changedPaths: [String], rescan: Bool) {
-        let relevant = changedPaths.filter(rules.isWatched)
-        guard rescan || !relevant.isEmpty else { return }
-        pendingPaths.formUnion(relevant)
-        pendingRescan = pendingRescan || rescan
-        pendingFlush?.cancel()
-        let now = DispatchTime.now()
-        let first = pendingSince ?? now
-        pendingSince = first
-        let flush = DispatchWorkItem { [weak self] in self?.flushPending() }
-        pendingFlush = flush
-        queue.asyncAfter(deadline: min(now + debounce, first + longestDelay), execute: flush)
+        schedule("watch", ["changes": changedPaths, "rescan": rescan])
     }
 
-    private func flushPending() {
-        let paths = pendingPaths
-        let rescan = pendingRescan
-        pendingPaths = []
-        pendingRescan = false
-        pendingSince = nil
-        pendingFlush = nil
-        changed(paths, rescan: rescan)
+    private func schedule(_ action: String, _ fields: [String: Any]) {
+        var request = fields
+        request["now"] = DispatchTime.now().uptimeNanoseconds
+        guard let due = try? rules.read(UInt64.self, action, request), due > 0 else { return }
+        pendingFlush?.cancel()
+        let flush = DispatchWorkItem { [weak self] in self?.flushPending() }
+        pendingFlush = flush
+        queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: due), execute: flush)
     }
 
     private func reloadPrelude() {
@@ -384,7 +289,10 @@ public final class LoomLiveRegistry {
         let changed = currentPrelude != next
         currentPrelude = next
         lock.unlock()
-        if changed { revisions.notify(id: preludeId) }
+        if changed {
+            _ = try? rules.input("prelude", ["bundled": next == bundledPrelude], bytes: Data(next.utf8))
+            revisions.notify(id: preludeId)
+        }
     }
 
     private func reloadLibraries() -> Bool {
@@ -401,42 +309,20 @@ public final class LoomLiveRegistry {
         return changed
     }
 
-    private func changed(_ changedPaths: Set<String>, rescan: Bool) {
-        let change = LoomLiveChange(changedPaths, rescan: rescan, rules: rules)
+    private func flushPending() {
+        pendingFlush = nil
+        guard let change = try? rules.read(LoomLiveRules.Effects.self, "effects", [:]) else { return }
         if change.reloadsPrelude { reloadPrelude() }
         let librariesChanged = change.reloadsLibraries && reloadLibraries()
         if change.reloadsAppearance { reloadAppearance() }
         if change.reloadsMocks { revisions.notify(id: mocksId) }
 
-        let (registeredIDs, indexed) = locked { (Set(registered.keys), paths) }
-        let ids = registeredIDs.union(revisions.snapshotIDs)
-        if change.needsIndex(Set(indexed.values.map(\.path))) { indexSources() }
-        let location = { (id: String) in self.sourceURL(for: id) ?? indexed[id] }
-        let sourceIds = change.sourceIDs(location: location)
-        let dependents = ids.filter { id in
-            guard let input = previousInputs[id], LoomCompilation.mayImportModules(String(decoding: input.source, as: UTF8.self)),
-                  let source = location(id) else { return false }
-            return change.touchesImports(of: source)
-        }
-        for id in revisions.observedIDs where id.hasPrefix(sourcePrefix) {
-            let sourceId = String(id.dropFirst(sourcePrefix.count))
-            guard rescan || sourceIds.contains(sourceId) else { continue }
-            let bytes = sourceURL(for: sourceId).flatMap(readSource)
-            guard bytes == nil || notifiedSources[sourceId] != bytes else { continue }
-            notifiedSources[sourceId] = bytes
-            revisions.notify(id: id)
-        }
-        let next = change.recompiles(known: ids, sourceIDs: sourceIds, dependents: dependents, librariesChanged: librariesChanged)
-        reload(next.ids, retryingFailures: next.retryingFailures)
-    }
-
-    private func readSource(_ path: URL) -> Data? {
-        let file = Self.canonicalURL(path)
-        guard file.path.hasPrefix(root.path + "/"),
-              let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              info.isRegularFile == true, let bytes = info.fileSize, bytes <= 1_048_576,
-              let data = try? Data(contentsOf: file), data.count <= 1_048_576 else { return nil }
-        return data
+        let request: [String: Any] = ["root": root.path, "known": Array(Set(registeredIDs).union(revisions.snapshotIDs)),
+                                      "librariesChanged": librariesChanged, "observed": Array(revisions.observedIDs)]
+        guard let plan = try? rules.read(LoomLiveRules.Plan.self, "plan", request) else { return }
+        if let index = plan.index { locked { paths = index.mapValues { URL(fileURLWithPath: $0) } } }
+        for id in plan.notifications { revisions.notify(id: id) }
+        reload(plan.compile, retryingFailures: plan.retry)
     }
 
     private func reload(_ ids: Set<String>, retryingFailures: Set<String> = []) {
@@ -447,30 +333,30 @@ public final class LoomLiveRegistry {
         }
         let observed = revisions.observedIDs
         for id in ids.intersection(observed).sorted() + ids.subtracting(observed).sorted() {
-            let path = sourceURL(for: id)
             let bundled = locked { registered[id] }
-            let hasSnapshot = revisions.snapshot(for: id)?.hasDocument == true
-            guard let path, FileManager.default.fileExists(atPath: path.path) else {
-                previousInputs[id] = nil
-                if hasSnapshot { revisions.publish(id: id, document: nil) }
+            let snapshot = revisions.snapshot(for: id)
+            guard bundled != nil || snapshot != nil || observed.contains(id) else { continue }
+            var fields: [String: Any] = ["root": root.path, "id": id, "retry": retryingFailures.contains(id), "revision": librariesRevision]
+            fields["bundled"] = bundled?.path
+            guard let input = try? rules.input("prepare", fields), let action = input.first else { continue }
+            if action == 1 {
+                if snapshot?.hasDocument == true { revisions.publish(id: id, document: nil) }
                 continue
             }
-            guard let data = readSource(path) else { continue }
-            if let previous = previousInputs[id], previous.source == data, previous.prelude == prelude, previous.libraries == librariesRevision,
-               !(previous.failed && retryingFailures.contains(id)), currentModules(previous.modules) == previous.modules {
-                continue
-            }
-            let source = String(decoding: data, as: UTF8.self)
-            if prelude == bundledPrelude, let bundled, data == (try? Data(contentsOf: bundled)), let modules = bundledModules(of: source, at: path, bundled: bundled) {
-                previousInputs[id] = Input(source: data, prelude: prelude, libraries: librariesRevision, modules: modules, failed: false)
-                if hasSnapshot { revisions.publish(id: id, document: nil) }
-                continue
-            }
-            let recorder = ModuleRecorder()
+            guard let path = sourceURL(for: id), let separator = input.firstIndex(of: 0) else { continue }
+            let sourceID = String(decoding: input[1 ..< separator], as: UTF8.self)
+            let source = String(decoding: input[(separator + 1)...], as: UTF8.self)
+            let modules = LoomModules.fileResolver(root: path.deletingLastPathComponent(), validate: { [rules] file, bytes in
+                _ = try rules.input("module", ["path": file.path], bytes: bytes)
+            })
             do {
-                compileCounts[id, default: 0] += 1
-                let modules = LoomModules.fileResolver(root: path.deletingLastPathComponent(), validate: recorder.record)
-                let sourceID = Self.canonicalURL(path).path
+                if action == 3 {
+                    let loaded = try? Self.onCompileThread { try LoomCompiler.loadsOnlyModules(source, sourceID: sourceID, resolver: modules) }
+                    if try rules.input("bundle", ["loaded": loaded == true]).first == 1 {
+                        if snapshot?.hasDocument == true { revisions.publish(id: id, document: nil) }
+                        continue
+                    }
+                }
                 let inProcess = {
                     try Self.onCompileThread { try LoomCompilation.inProcess(source, prelude: prelude, libraries: libraries, trust: .app, modules: modules, sourceID: sourceID).document }
                 }
@@ -496,34 +382,13 @@ public final class LoomLiveRegistry {
                         throw LoomOverrideError("the bundled document requires sensitive metadata")
                     }
                 }
-                previousInputs[id] = Input(source: data, prelude: prelude, libraries: librariesRevision, modules: recorder.modules, failed: false)
+                _ = try rules.input("finish", ["failed": false])
                 revisions.publish(id: id, compiled: document.encoded())
             } catch {
                 NSLog("Loom checkout %@: %@", id, String(describing: error))
-                if let failure = error as? LoomCompilation.Failure, failure.transient {
-                    previousInputs[id] = nil
-                } else {
-                    previousInputs[id] = Input(source: data, prelude: prelude, libraries: librariesRevision, modules: recorder.modules, failed: true)
-                }
+                _ = try? rules.input("finish", ["failed": true, "transient": (error as? LoomCompilation.Failure)?.transient == true])
             }
         }
-    }
-
-    private func bundledModules(of source: String, at path: URL, bundled: URL) -> [String: Data]? {
-        guard LoomCompilation.mayImportModules(source) else { return [:] }
-        let root = path.deletingLastPathComponent(), built = bundled.deletingLastPathComponent(), prefix = root.resolvedFile.path + "/", recorder = ModuleRecorder()
-        let resolver = LoomModules.fileResolver(root: root, validate: recorder.record)
-        guard (try? Self.onCompileThread { try LoomCompiler.loadsOnlyModules(source, sourceID: Self.canonicalURL(path).path, resolver: resolver) }) == true else { return nil }
-        let modules = recorder.modules
-        return modules.allSatisfy { file, bytes in bytes == (try? Data(contentsOf: built.appendingPathComponent(String(file.dropFirst(prefix.count))))) } ? modules : nil
-    }
-
-    private func currentModules(_ recorded: [String: Data]) -> [String: Data] {
-        var current: [String: Data] = [:]
-        for path in recorded.keys {
-            if let bytes = try? Data(contentsOf: URL(fileURLWithPath: path)) { current[path] = bytes }
-        }
-        return current
     }
 
     private func baseline(id: String, bundledSource: URL) -> Document? {

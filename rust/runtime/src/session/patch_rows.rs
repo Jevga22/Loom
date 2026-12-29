@@ -1021,6 +1021,7 @@ impl Session<'_> {
         let frame_quiet = !self.projecting
             && self.frame.views.is_empty()
             && self.frame.hovered.is_empty()
+            && self.frame.dragged.is_empty()
             && self.frame.pending.is_empty()
             && self.frame.timers.is_empty()
             && self.frame.effects.is_empty();

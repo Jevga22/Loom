@@ -1,23 +1,48 @@
-#[derive(Clone, Debug)]
-struct Subscriber {
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Subscriber {
     id: usize,
     interval: f64,
     fast: bool,
-    last: Option<f64>,
+    timestamp: f64,
+    started: bool,
     paused: f64,
     removed: bool,
 }
 
 impl Subscriber {
+    pub fn new(id: usize, max_fps: f64, fast: bool, initial_timestamp: Option<f64>) -> Self {
+        let interval = if max_fps > 0.0 { 1.0 / max_fps } else { 0.0 };
+        let mut subscriber = Self { id, interval, fast, ..Self::default() };
+        subscriber.set_last(initial_timestamp);
+        subscriber
+    }
+
     fn wait(&self, now: f64) -> f64 {
-        match self.last {
-            Some(last) if self.interval > 0.0 => self.interval * 0.9 - (now - last),
-            _ => 0.0,
+        if self.started && self.interval > 0.0 { self.interval * 0.9 - (now - self.timestamp) } else { 0.0 }
+    }
+
+    pub fn next_tick(&self, now: f64) -> f64 {
+        now + self.wait(now)
+    }
+
+    pub fn notify(&mut self, now: f64) -> Option<Due> {
+        if self.wait(now) <= 0.0 {
+            let dt = if self.started { now - self.timestamp - self.paused } else { 0.0 };
+            self.set_last(Some(now));
+            Some(Due { dt, fast: self.fast })
+        } else {
+            None
         }
     }
 
-    fn set_last(&mut self, last: Option<f64>) {
-        self.last = last;
+    pub fn pause(&mut self, seconds: f64) {
+        self.paused += seconds;
+    }
+
+    pub fn set_last(&mut self, last: Option<f64>) {
+        self.timestamp = last.unwrap_or_default();
+        self.started = last.is_some();
         self.paused = 0.0;
     }
 }
@@ -57,13 +82,17 @@ impl FrameClockRegistry {
     }
 
     pub fn max_rate(&self) -> f32 {
-        let mut shortest: Option<f64> = None;
-        for subscriber in self.live() {
-            if subscriber.interval == 0.0 {
+        Self::rate_limit(self.live().map(|subscriber| subscriber.interval))
+    }
+
+    pub fn rate_limit(intervals: impl Iterator<Item = f64>) -> f32 {
+        let mut shortest = None;
+        for interval in intervals {
+            if interval == 0.0 {
                 return 0.0;
             }
-            if shortest.is_none_or(|interval| subscriber.interval < interval) {
-                shortest = Some(subscriber.interval);
+            if shortest.is_none_or(|old| interval < old) {
+                shortest = Some(interval);
             }
         }
         (1.0 / shortest.unwrap_or(1.0 / 60.0)) as f32
@@ -74,17 +103,17 @@ impl FrameClockRegistry {
     }
 
     pub fn requested_rate(&self, screen_rate: f32) -> f32 {
-        if self.wants_fast() {
-            return screen_rate;
-        }
-        let rate = self.max_rate();
-        if rate > 0.0 { rate } else { screen_rate }
+        if self.wants_fast() { screen_rate } else { Self::request(false, self.max_rate(), screen_rate) }
+    }
+
+    pub fn request(fast: bool, limit: f32, screen_rate: f32) -> f32 {
+        if !fast && limit > 0.0 { limit } else { screen_rate }
     }
 
     pub fn next_tick(&self, now: f64) -> Option<f64> {
         let mut earliest: Option<f64> = None;
         for subscriber in self.live() {
-            let due = now + subscriber.wait(now);
+            let due = subscriber.next_tick(now);
             if earliest.is_none_or(|time| due < time) {
                 earliest = Some(due);
             }
@@ -95,8 +124,7 @@ impl FrameClockRegistry {
     pub fn add(&mut self, max_fps: f64, fast: bool, initial_timestamp: Option<f64>) -> usize {
         let id = self.next_id;
         self.next_id += 1;
-        let interval = if max_fps > 0.0 { 1.0 / max_fps } else { 0.0 };
-        self.subscribers.push(Subscriber { id, interval, fast, last: initial_timestamp, paused: 0.0, removed: false });
+        self.subscribers.push(Subscriber::new(id, max_fps, fast, initial_timestamp));
         id
     }
 
@@ -117,7 +145,7 @@ impl FrameClockRegistry {
 
     pub fn pause(&mut self, seconds: f64) {
         for subscriber in self.live_mut() {
-            subscriber.paused += seconds;
+            subscriber.pause(seconds);
         }
     }
 
@@ -135,14 +163,7 @@ impl FrameClockRegistry {
         } else {
             self.subscribers.binary_search_by_key(&id, |subscriber| subscriber.id).ok()?
         };
-        let subscriber = &mut self.subscribers[at];
-        let ok = subscriber.wait(now) <= 0.0;
-        if !ok {
-            return None;
-        }
-        let dt = subscriber.last.map_or(0.0, |last| now - last - subscriber.paused);
-        subscriber.set_last(Some(now));
-        Some(Due { dt, fast: subscriber.fast })
+        self.subscribers[at].notify(now)
     }
 
     pub fn end_delivery(&mut self) {

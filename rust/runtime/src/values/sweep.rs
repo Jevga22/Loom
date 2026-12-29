@@ -149,8 +149,13 @@ impl Arena {
         scratch
             .ends
             .extend(self.ends[mark.ends..].iter().map(|&end| end - base_text));
-        scratch.items.clear();
-        scratch.items.extend_from_slice(&self.items[mark.items..]);
+        let items = &self.items[mark.items..];
+        let items = if items.len() > MAX_SCRATCH_VEC {
+            items.to_vec()
+        } else {
+            scratch.items.extend_from_slice(items);
+            std::mem::take(&mut scratch.items)
+        };
         scratch.keys.clear();
         scratch.keys.extend_from_slice(&self.keys[mark.keys..]);
         scratch.records.clear();
@@ -169,7 +174,7 @@ impl Arena {
         let young = Young {
             text: std::mem::take(&mut scratch.text),
             ends: std::mem::take(&mut scratch.ends),
-            items: std::mem::take(&mut scratch.items),
+            items,
             keys: std::mem::take(&mut scratch.keys),
             records: std::mem::take(&mut scratch.records),
             spans,
@@ -412,7 +417,9 @@ impl Drop for Sweep<'_> {
         if let Some(mut scratch) = self.scratch.take() {
             scratch.text = std::mem::take(&mut self.young.text);
             scratch.ends = std::mem::take(&mut self.young.ends);
-            scratch.items = std::mem::take(&mut self.young.items);
+            if self.young.items.len() <= MAX_SCRATCH_VEC {
+                scratch.items = std::mem::take(&mut self.young.items);
+            }
             scratch.keys = std::mem::take(&mut self.young.keys);
             scratch.records = std::mem::take(&mut self.young.records);
             scratch.strings = std::mem::take(&mut self.strings);
@@ -519,36 +526,43 @@ impl Sweep<'_> {
         let count = range.count as usize;
         let start = self.arena.items.len();
         self.arena.items.reserve(count + slack);
-        let mut first_nested = count;
-        for (at, &item) in self.young.items[from..from + count].iter().enumerate() {
-            match item {
-                Value::String(id) if id.0 >= DYNAMIC && !is_lazy(id.0) => {
-                    let moved = Self::copy_young_string(
-                        &self.young,
-                        self.mark.ends,
-                        &mut self.strings,
-                        self.arena,
-                        id,
-                    );
-                    self.arena.items.push(Value::String(moved));
+        let str_cut = DYNAMIC + self.mark.ends as u32;
+        let rec_cut = DYNAMIC + self.mark.records as u32;
+        let item_cut = DYNAMIC + self.mark.items as u32;
+        let span_cut = DYNAMIC + self.mark.spans.0 as u32;
+        let has_mutated = !self.mutated_old.is_empty();
+        let mut first_nested = if count >= 32 { 0 } else { count };
+        if first_nested == count {
+            for (at, &item) in self.young.items[from..from + count].iter().enumerate() {
+                match item {
+                    Value::String(id) if id.0 >= str_cut && !is_lazy(id.0) => {
+                        let moved = Self::copy_young_string(
+                            &self.young,
+                            self.mark.ends,
+                            &mut self.strings,
+                            self.arena,
+                            id,
+                        );
+                        self.arena.items.push(Value::String(moved));
+                    }
+                    Value::String(id) if id.0 >= str_cut => {
+                        first_nested = at;
+                        break;
+                    }
+                    Value::List(inner) if inner.start >= item_cut || (has_mutated && inner.start >= DYNAMIC) => {
+                        first_nested = at;
+                        break;
+                    }
+                    Value::Record(id) if id >= rec_cut => {
+                        first_nested = at;
+                        break;
+                    }
+                    Value::Spans(id) if id >= span_cut => {
+                        first_nested = at;
+                        break;
+                    }
+                    plain => self.arena.items.push(plain),
                 }
-                Value::String(id) if id.0 >= DYNAMIC => {
-                    first_nested = at;
-                    break;
-                }
-                Value::List(inner) if inner.start >= DYNAMIC => {
-                    first_nested = at;
-                    break;
-                }
-                Value::Record(id) if id >= DYNAMIC => {
-                    first_nested = at;
-                    break;
-                }
-                Value::Spans(id) if id >= DYNAMIC => {
-                    first_nested = at;
-                    break;
-                }
-                plain => self.arena.items.push(plain),
             }
         }
         if first_nested < count {
@@ -558,22 +572,39 @@ impl Sweep<'_> {
             if slack > 0 {
                 self.arena.items.resize(start + count + slack, Value::Null);
             }
-            for at in first_nested..count {
+            let mut at = first_nested;
+            while at < count {
+                let (chunks, _) = self.young.items[from + at..from + count].as_chunks::<4>();
+                let mut k = 0;
+                while k < chunks.len()
+                    && matches!(
+                        chunks[k],
+                        [Value::Record(a), Value::Record(b), Value::Record(c), Value::Record(d)]
+                            if (a < rec_cut) & (b < rec_cut) & (c < rec_cut) & (d < rec_cut)
+                    )
+                {
+                    k += 1;
+                }
+                at += k * 4;
+                if at == count {
+                    break;
+                }
                 match self.young.items[from + at] {
-                    Value::String(id) if id.0 >= DYNAMIC => {
+                    Value::String(id) if id.0 >= str_cut => {
                         self.arena.items[start + at] = Value::String(self.string(id));
                     }
-                    Value::List(inner) if inner.start >= DYNAMIC => {
+                    Value::List(inner) if inner.start >= item_cut || (has_mutated && inner.start >= DYNAMIC) => {
                         self.arena.items[start + at] = Value::List(self.list(inner));
                     }
-                    Value::Record(id) if id >= DYNAMIC => {
+                    Value::Record(id) if id >= rec_cut => {
                         self.arena.items[start + at] = Value::Record(self.record(id));
                     }
-                    Value::Spans(id) if id >= DYNAMIC => {
+                    Value::Spans(id) if id >= span_cut => {
                         self.arena.items[start + at] = Value::Spans(self.span(id));
                     }
                     _ => {}
                 }
+                at += 1;
             }
         } else if slack > 0 {
             self.arena.items.resize(start + count + slack, Value::Null);
@@ -855,21 +886,39 @@ impl Sweep<'_> {
     #[inline(always)]
     pub(crate) fn value(&mut self, value: Value) -> Value {
         match value {
-            Value::String(id) if id.0 >= DYNAMIC => Value::String(self.string(id)),
-            Value::List(range) if range.start >= DYNAMIC => Value::List(self.list(range)),
-            Value::Record(id) if id >= DYNAMIC => Value::Record(self.record(id)),
-            Value::Spans(id) if id >= DYNAMIC => Value::Spans(self.span(id)),
+            Value::String(id) if id.0 >= DYNAMIC + self.mark.ends as u32 => {
+                Value::String(self.string(id))
+            }
+            Value::List(range)
+                if range.start >= DYNAMIC + self.mark.items as u32
+                    || (range.start >= DYNAMIC && !self.mutated_old.is_empty()) =>
+            {
+                Value::List(self.list(range))
+            }
+            Value::Record(id) if id >= DYNAMIC + self.mark.records as u32 => {
+                Value::Record(self.record(id))
+            }
+            Value::Spans(id) if id >= DYNAMIC + self.mark.spans.0 as u32 => {
+                Value::Spans(self.span(id))
+            }
             other => other,
         }
     }
 
     pub(crate) fn values(&mut self, values: &mut [Value]) {
+        let str_cut = DYNAMIC + self.mark.ends as u32;
+        let rec_cut = DYNAMIC + self.mark.records as u32;
+        let item_cut = DYNAMIC + self.mark.items as u32;
+        let span_cut = DYNAMIC + self.mark.spans.0 as u32;
+        let has_mutated = !self.mutated_old.is_empty();
         for value in values {
             match *value {
-                Value::String(id) if id.0 >= DYNAMIC => *value = Value::String(self.string(id)),
-                Value::List(range) if range.start >= DYNAMIC => *value = Value::List(self.list(range)),
-                Value::Record(id) if id >= DYNAMIC => *value = Value::Record(self.record(id)),
-                Value::Spans(id) if id >= DYNAMIC => *value = Value::Spans(self.span(id)),
+                Value::String(id) if id.0 >= str_cut => *value = Value::String(self.string(id)),
+                Value::List(range) if range.start >= item_cut || (has_mutated && range.start >= DYNAMIC) => {
+                    *value = Value::List(self.list(range));
+                }
+                Value::Record(id) if id >= rec_cut => *value = Value::Record(self.record(id)),
+                Value::Spans(id) if id >= span_cut => *value = Value::Spans(self.span(id)),
                 _ => {}
             }
         }
@@ -1080,6 +1129,41 @@ mod tests {
     }
 
     #[test]
+    fn large_sweeps_leave_the_small_item_buffer_in_place() {
+        let constants = Constants::default();
+        let mut arena = Arena::default();
+        let mark = arena.mark();
+        let small = [Value::Int(1); 32];
+        let mut roots = [arena.list(&small).unwrap()];
+        arena.sweep(mark).values(&mut roots);
+        let capacity = arena.sweep_scratch.as_ref().unwrap().items.capacity();
+        assert!(capacity >= small.len() && capacity < MAX_SCRATCH_VEC);
+        let large: Vec<_> = (0..20_000).map(Value::Int).collect();
+        roots[0] = arena.list(&large).unwrap();
+        for _ in 0..3 {
+            arena.sweep(mark).values(&mut roots);
+            let spare = &arena.sweep_scratch.as_ref().unwrap().items;
+            assert!(spare.is_empty());
+            assert_eq!(spare.capacity(), capacity);
+            let Value::List(range) = roots[0] else {
+                panic!()
+            };
+            let view = Values {
+                constants: &constants,
+                arena: &arena,
+            };
+            assert_eq!(view.list(range).unwrap(), large);
+        }
+        arena.sweep(mark).values(&mut []);
+        roots[0] = arena.list(&small).unwrap();
+        arena.sweep(mark).values(&mut roots);
+        assert_eq!(
+            arena.sweep_scratch.as_ref().unwrap().items.capacity(),
+            capacity
+        );
+    }
+
+    #[test]
     fn sweep_reuses_scratch_preserves_known_order_shapes_and_compact_drops_scratch() {
         let constants = Constants::from_strings(vec!["id", "title", "meta", "tag"]);
         let mut arena = Arena {
@@ -1153,5 +1237,104 @@ mod tests {
         let view = Values { constants: &constants, arena: &arena };
         assert_eq!(view.text(held2[0]).unwrap(), wanted);
         assert_eq!(view.text(held2[1]).unwrap(), wanted_next);
+    }
+
+    #[test]
+    fn sweep_cutoffs_preserve_old_young_lazy_mutated_and_spans_across_sizes() {
+        use crate::span_storage::SpanRun;
+
+        let constants = Constants::default();
+        let mut arena = Arena {
+            app: true,
+            ..Default::default()
+        };
+        let old_recs: Vec<_> = (0..40)
+            .map(|i| {
+                Input::Record(&[("id", Input::Int(i)), ("tag", Input::Text("old"))])
+                    .value(&constants, &mut arena)
+                    .unwrap()
+            })
+            .collect();
+        let old_str = arena.push_text("kept-old").unwrap();
+        let Value::String(old_span_text) = old_str else { panic!() };
+        let old_span = arena
+            .store_spans(
+                &constants,
+                old_span_text,
+                &[SpanRun { location: 0, length: 4, attributes: old_recs[0], attribute_bytes: 0 }],
+                false,
+            )
+            .unwrap();
+        let old_lazy = import_test_lazy(&mut arena, &constants, 50, 64);
+        let Value::List(mut mutated_range) = old_lazy else { panic!() };
+        let mark = arena.mark();
+
+        arena.push_text("garbage-1").unwrap();
+        let young_str = arena.push_text("kept-young").unwrap();
+        let Value::String(young_span_text) = young_str else { panic!() };
+        let young_rec = Input::Record(&[("id", Input::Int(999)), ("tag", Input::Text("young"))])
+            .value(&constants, &mut arena)
+            .unwrap();
+        let young_span = arena
+            .store_spans(
+                &constants,
+                young_span_text,
+                &[SpanRun { location: 0, length: 5, attributes: young_rec, attribute_bytes: 0 }],
+                false,
+            )
+            .unwrap();
+        let young_inner = arena.list(&[old_recs[0], young_rec, old_str, young_str]).unwrap();
+
+        let small_list = arena
+            .list(&[old_recs[0], old_str, old_span, young_str, young_rec, young_span, young_inner])
+            .unwrap();
+
+        let mut large_items = Vec::new();
+        large_items.extend_from_slice(&old_recs[0..36]);
+        large_items.push(young_rec);
+        large_items.extend_from_slice(&old_recs[36..40]);
+        large_items.push(old_str);
+        large_items.push(young_str);
+        large_items.push(old_span);
+        large_items.push(young_span);
+        large_items.push(young_inner);
+        let large_list = arena.list(&large_items).unwrap();
+
+        let view = Values { constants: &constants, arena: &arena };
+        let want_small = view.text(small_list).unwrap();
+        let want_large = view.text(large_list).unwrap();
+
+        let mut held = [small_list, large_list, old_recs[5], old_str, old_span, young_rec, young_span];
+        arena.sweep(mark).values(&mut held);
+        assert_eq!(held[2], old_recs[5]);
+        assert_eq!(held[3], old_str);
+        assert_eq!(held[4], old_span);
+        let view = Values { constants: &constants, arena: &arena };
+        assert_eq!(view.text(held[0]).unwrap(), want_small);
+        assert_eq!(view.text(held[1]).unwrap(), want_large);
+        assert_eq!(view.text(held[5]).unwrap(), "{id: 999, tag: young}");
+
+        let start = (mutated_range.start - DYNAMIC) as usize;
+        let injected = Input::Record(&[("id", Input::Int(1234)), ("label", Input::Text("mutated"))])
+            .value(&constants, &mut arena)
+            .unwrap();
+        arena.push_text("garbage-2").unwrap();
+        arena.set_list_item(start, mutated_range.count as usize, injected);
+        mutated_range.count += 1;
+        arena.note_old_list_mutated(mutated_range, mark);
+
+        let mut wrap_items = Vec::new();
+        wrap_items.extend_from_slice(&old_recs[0..32]);
+        wrap_items.push(Value::List(mutated_range));
+        let wrapped = arena.list(&wrap_items).unwrap();
+        let mut held_mut = [wrapped];
+        arena.sweep(mark).values(&mut held_mut);
+        let view = Values { constants: &constants, arena: &arena };
+        let Value::List(wrapped_range) = held_mut[0] else { panic!() };
+        let Value::List(inner_range) = view.list(wrapped_range).unwrap()[32] else { panic!() };
+        assert_eq!(
+            view.text(view.list(inner_range).unwrap()[64]).unwrap(),
+            "{id: 1234, label: mutated}"
+        );
     }
 }

@@ -310,3 +310,41 @@ fn empty_loop_patterns_match_across_bitset_and_map_paths() {
     assert_eq!(cache.extract(&wide_text, &wide_loops, 0), Some("abbc"));
     assert_eq!(cache.extract(&"x".repeat(400), &wide_loops, 0), None);
 }
+
+#[test]
+fn problem_agrees_with_refusal_on_thirty_thousand_random_patterns() {
+    let mut seed: u64 = 7;
+    let mut below = |limit: usize| -> usize {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) as usize) % limit
+    };
+    let pieces = [
+        "a", "é", "(", ")", "(?", ":", "[", "]", "[^", "{", "}", "{2}", "{1,3}", "{,", "?", "*", "+",
+        "|", "^", "$", r"\", r"\d", r"\S", r"\p{L}", r"\P{N}", r"\b", "-", ",", ".", "0", "9", r"\]",
+        r"\-", "128", "&&",
+    ];
+    let mut refused = 0usize;
+    for _ in 0..30_000 {
+        let len = below(12);
+        let mut pattern = String::new();
+        for _ in 0..len {
+            pattern.push_str(pieces[below(pieces.len())]);
+        }
+        let is_refused = matches("", &pattern).is_none();
+        assert_eq!(problem(&pattern).is_some(), is_refused, "{pattern}");
+        if is_refused {
+            refused += 1;
+        }
+    }
+    assert!((10_000..=29_000).contains(&refused), "{refused}");
+    for length in [128, 129] {
+        assert_eq!(problem(&"a".repeat(length)).is_none(), length == 128);
+    }
+    for depth in [16, 17] {
+        let nested = format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
+        assert_eq!(
+            problem(&nested).as_deref(),
+            if depth == 16 { None } else { Some("groups nest deeper than 16 (character 17)") }
+        );
+    }
+}

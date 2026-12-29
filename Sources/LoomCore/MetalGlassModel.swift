@@ -1,18 +1,8 @@
 import CLoomBridge
 import Foundation
+import LoomBridge
 
 private typealias GU = MetalGlassUniforms
-
-public enum MetalGlassHalf {
-    public static func round(_ x: Float) -> Float {
-        guard x.isFinite, x != 0 else { return x }
-        let a = abs(x)
-        let quantum = a < 6.103515625e-05 ? 5.960464477539063e-08 : Float(bitPattern: (a.bitPattern & 0x7f80_0000) - 10 << 23)
-        let r = (a / quantum).rounded(.toNearestOrEven) * quantum
-        let v = r > 65504 ? Float.infinity : r
-        return x < 0 ? -v : v
-    }
-}
 
 public struct MetalGlassInputs: Hashable {
     public var numbers: MetalGlassNumbers
@@ -256,7 +246,7 @@ public struct MetalGlassRecipe: Equatable {
 
     private static let inputCount = MetalGlassNumber.names.count + 17
 
-    fileprivate static func read(_ input: [Double], count: Int) -> [Double] {
+    static func read(_ input: [Double], count: Int) -> [Double] {
         var output = [Double](repeating: 0, count: count)
         precondition(loom_glass_recipe(input, input.count, &output, count) == LOOM_BRIDGE_DONE)
         return output
@@ -303,125 +293,24 @@ public struct MetalGlassRecipe: Equatable {
 }
 
 public enum MetalGlassUniforms {
-    public static let displacement_mat = 0
-    public static let inner_refraction_amount = 4
-    public static let inner_refraction_inv_height = 5
-    public static let outer_refraction_amount = 6
-    public static let outer_refraction_inv_height = 7
-    public static let refraction_threshold0 = 8
-    public static let refraction_threshold1 = 9
-    public static let blur_radius = 10
-    public static let edge_bleed_blur_radius = 11
-    public static let edge_bleed_amount = 12
-    public static let edge_bleed_inv_height = 13
-    public static let shadow_amount = 14
-    public static let shadow_inv_height = 15
-    public static let shadow_offset = 16
-    public static let shadow_blur_radius = 18
-    public static let shadow_inv_radius = 19
-    public static let face_cm0 = 20
-    public static let bleed_cm0 = 32
-    public static let shadow_cm0 = 44
-    public static let shadow_contribution = 56
-    public static let shadow_face_opacity = 57
-    public static let blur_alpha0 = 58
-    public static let blur_dist0 = 62
-    public static let edge_bleed_dist0 = 66
-    public static let edge_bleed_dist1 = 67
-    public static let edge_bleed_opacity = 68
-    public static let face_opacity = 69
-    public static let bleed_darken = 70
-    public static let shadow_dist_offset = 72
-    public static let shadow_opacity = 73
-    public static let refraction_opacity = 74
-    public static let holding_tone_opacity = 75
-    public static let sdr_shadow_dist0 = 76
-    public static let sdr_shadow_inv = 77
-    public static let ring_shadow_offset = 78
-    public static let ring_shadow_stroke_width = 80
-    public static let ring_shadow_radius = 81
-    public static let ring_shadow_opacity = 82
-    public static let ring_shadow_mask = 83
-    public static let key_fill_highlight_dir = 84
-    public static let key_fill_highlight_height = 86
-    public static let key_fill_highlight_spread = 87
-    public static let key_fill_highlight_amount = 88
-    public static let key_fill_highlight_effect_offset = 89
-    public static let key_fill_highlight_color_bias = 90
-    public static let blur_fill_blur_radius = 91
-    public static let blur_fill_lighten_opacity = 92
-    public static let blur_fill_darken_opacity = 93
-    public static let blur_fill_normal_opacity = 94
-    public static let aberration_amount = 95
-    public static let aberration_dir = 96
-    public static let inv_aberration_height = 98
-    public static let aberration_offset = 99
-    public static let sdr_white_value = 100
-    public static let clamp_limit = 101
-    public static let face_color_matrix_max_luma_complement = 102
-    public static let preserve_hue = 103
-    public static let blur_fill_enabled = 104
-    public static let stroke_mode = 105
-    public static let highlight_extension = 106
-    public static let wants_highlight_bias_correction = 107
-    public static let sdf_arg = 108
-    public static let sdf_tr = 112
-    public static let sdf_arg2 = 116
-    public static let flag_c = 120
-    public static let flag_r = 121
-    public static let flag_e = 122
-    public static let edr_scale = 123
-    public static let shape_center = 124
-    public static let capture_origin = 126
-    public static let points_to_texels = 128
-    public static let device_scale = 129
-    public static let element_count = 130
-    public static let smoothness = 131
-    public static let canvas_size = 132
-    public static let origin_px = 134
-    public static let elements = 136
-    public static let elementStride = 12
-    public static let maxElements = 16
-    public static let shape_xform = elements + elementStride * maxElements
-    public static let backdrop_clarity = shape_xform + 4
-    public static let count = backdrop_clarity + 1
+    private static let layout: (count: Int, maxElements: Int, fields: [(String, Int)]) = {
+        var input = LoomRustReader((try? loom_glass_layout().bytes()) ?? [])
+        guard let count = input.count(), let max = input.count(), let fields = input.items(minimum: 8, { row -> (String, Int)? in
+            guard let name = row.utf8(), let offset = row.count() else { return nil }
+            return (name, offset)
+        }) else { preconditionFailure() }
+        return (count, max, fields)
+    }()
 
-    public static let fields: [(String, Int)] = [
-            ("displacement_mat", displacement_mat), ("inner_refraction_amount", inner_refraction_amount),
-            ("inner_refraction_inv_height", inner_refraction_inv_height), ("outer_refraction_amount", outer_refraction_amount),
-            ("outer_refraction_inv_height", outer_refraction_inv_height), ("refraction_threshold0", refraction_threshold0),
-            ("refraction_threshold1", refraction_threshold1), ("blur_radius", blur_radius),
-            ("edge_bleed_blur_radius", edge_bleed_blur_radius), ("edge_bleed_amount", edge_bleed_amount),
-            ("edge_bleed_inv_height", edge_bleed_inv_height), ("shadow_amount", shadow_amount),
-            ("shadow_inv_height", shadow_inv_height), ("shadow_offset", shadow_offset),
-            ("shadow_blur_radius", shadow_blur_radius), ("shadow_inv_radius", shadow_inv_radius),
-            ("face_cm0", face_cm0), ("bleed_cm0", bleed_cm0), ("shadow_cm0", shadow_cm0),
-            ("shadow_contribution", shadow_contribution), ("shadow_face_opacity", shadow_face_opacity),
-            ("blur_alpha0", blur_alpha0), ("blur_dist0", blur_dist0), ("edge_bleed_dist0", edge_bleed_dist0),
-            ("edge_bleed_dist1", edge_bleed_dist1), ("edge_bleed_opacity", edge_bleed_opacity),
-            ("face_opacity", face_opacity), ("bleed_darken", bleed_darken), ("shadow_dist_offset", shadow_dist_offset),
-            ("shadow_opacity", shadow_opacity), ("refraction_opacity", refraction_opacity),
-            ("holding_tone_opacity", holding_tone_opacity), ("sdr_shadow_dist0", sdr_shadow_dist0),
-            ("sdr_shadow_inv", sdr_shadow_inv), ("ring_shadow_offset", ring_shadow_offset),
-            ("ring_shadow_stroke_width", ring_shadow_stroke_width), ("ring_shadow_radius", ring_shadow_radius),
-            ("ring_shadow_opacity", ring_shadow_opacity), ("ring_shadow_mask", ring_shadow_mask),
-            ("key_fill_highlight_dir", key_fill_highlight_dir), ("key_fill_highlight_height", key_fill_highlight_height),
-            ("key_fill_highlight_spread", key_fill_highlight_spread), ("key_fill_highlight_amount", key_fill_highlight_amount),
-            ("key_fill_highlight_effect_offset", key_fill_highlight_effect_offset),
-            ("key_fill_highlight_color_bias", key_fill_highlight_color_bias), ("blur_fill_blur_radius", blur_fill_blur_radius),
-            ("blur_fill_lighten_opacity", blur_fill_lighten_opacity), ("blur_fill_darken_opacity", blur_fill_darken_opacity),
-            ("blur_fill_normal_opacity", blur_fill_normal_opacity), ("aberration_amount", aberration_amount),
-            ("aberration_dir", aberration_dir), ("inv_aberration_height", inv_aberration_height),
-            ("aberration_offset", aberration_offset), ("sdr_white_value", sdr_white_value), ("clamp_limit", clamp_limit),
-            ("face_color_matrix_max_luma_complement", face_color_matrix_max_luma_complement),
-            ("preserve_hue", preserve_hue), ("blur_fill_enabled", blur_fill_enabled), ("stroke_mode", stroke_mode),
-            ("highlight_extension", highlight_extension), ("wants_highlight_bias_correction", wants_highlight_bias_correction),
-            ("sdf_arg", sdf_arg), ("sdf_tr", sdf_tr), ("sdf_arg2", sdf_arg2), ("flag_c", flag_c), ("flag_r", flag_r),
-            ("flag_e", flag_e), ("edr_scale", edr_scale), ("shape_center", shape_center), ("capture_origin", capture_origin),
-            ("points_to_texels", points_to_texels), ("device_scale", device_scale), ("element_count", element_count),
-            ("smoothness", smoothness), ("canvas_size", canvas_size), ("origin_px", origin_px), ("elements", elements),
-            ("element_stride", elementStride), ("shape_xform", shape_xform), ("backdrop_clarity", backdrop_clarity),
-        ]
+    public static let count = layout.count
+    public static let maxElements = layout.maxElements
+    public static let fields = layout.fields
+    private static let offsets = Dictionary(uniqueKeysWithValues: fields)
+    static subscript(field: String) -> Int { offsets[field]! }
+    public static let element_count = offsets["element_count"]!
+    public static let canvas_size = offsets["canvas_size"]!
+    public static let elements = offsets["elements"]!
+    public static let elementStride = offsets["element_stride"]!
 }
 
 public struct MetalGlassCapture: Hashable {
@@ -447,63 +336,7 @@ public struct MetalGlassCapture: Hashable {
     }
 }
 
-public struct MetalGlassVariant: Equatable {
-    public var c: Bool
-    public var r: Bool
-    public var e: Bool
-
-    public var name: String {
-        switch (c, r, e) {
-        case (false, false, false): return "minimal"
-        case (true, false, false): return "c"
-        case (false, true, false): return "r"
-        case (false, false, true): return "e"
-        case (true, false, true): return "ce"
-        case (true, true, false): return "cr"
-        case (false, true, true): return "re"
-        case (true, true, true): return "all"
-        }
-    }
-}
-
-public struct MetalGlassColorMatrix: Equatable {
-    public var rows: [[Double]]
-
-    public static let identity = MetalGlassColorMatrix(rows: [[1, 0, 0, 0, 0], [0, 1, 0, 0, 0], [0, 0, 1, 0, 0]])
-
-    public static let luma: [Double] = [0.2126, 0.7152, 0.0722]
-
-    static func composite(white: Double, black: Double, saturation: Double, fill: [Double]?)
-        -> (first: SIMD8<Double>, second: SIMD8<Double>, third: SIMD8<Double>) {
-        var input = [white, black, saturation]
-        if let fill, fill.count >= 4 { input.append(contentsOf: fill.prefix(4)) }
-        var rows = [Double](repeating: 0, count: 24)
-        guard loom_glass_composite(input, input.count, &rows, 24) == LOOM_BRIDGE_DONE else { return (.zero, .zero, .zero) }
-        return (SIMD8(rows[0..<8]), SIMD8(rows[8..<16]), SIMD8(rows[16..<24]))
-    }
-}
-
 public enum MetalGlassPacker {
-    public static func shadowVibrancyContribution(_ i: MetalGlassInputs) -> Double {
-        loom_glass_shadow_vibrancy(i.num(.shadowOpacity), i.num(.shadowVibrancyContribution))
-    }
-
-    public static func blurFillOpacities(_ i: MetalGlassInputs) -> (lighten: Double, darken: Double, normal: Double) {
-        let v = loom_glass_blur_fill(i.num(.blurFillLightenOpacity), i.num(.blurFillDarkenOpacity), i.num(.blurFillNormalOpacity))
-        return (v.lighten, v.darken, v.normal)
-    }
-
-    public static func flags(_ i: MetalGlassInputs) -> MetalGlassVariant {
-        var w = GlassProgramWords(uniformCapacity: 96)
-        w.inputs(i)
-        let v = w.uniforms(LOOM_GLASS_FLAGS, count: 3)
-        return MetalGlassVariant(c: v[0] != 0, r: v[1] != 0, e: v[2] != 0)
-    }
-
-    public static func hdrFactor(_ i: MetalGlassInputs, headroom: Double) -> Double {
-        loom_glass_hdr_scale(i.num(.maxHeadroom), headroom)
-    }
-
     public static func sdfArgs(_ e: MetalGlassElement) -> (arg: [Float], tr: [Float], arg2: [Float]) {
         var w = GlassProgramWords(uniformCapacity: 9)
         w.element(e)
@@ -602,15 +435,8 @@ public struct MetalGlassPyramidPlan: Equatable {
     public var pyramidLossyByRule: Bool { loom_glass_pyramid_lossy_by_rule(raw) }
     public var texCoordBase: [Int] { loom_glass_tex_coord_base(raw).pair }
     public var capOriginCanvas: [Int] { loom_glass_cap_origin_canvas(raw).pair }
-    public var l0OriginCanvas: [Int] { loom_glass_l0_origin_canvas(raw).pair }
     public var storedSize: [Int] { loom_glass_stored_size(raw).pair }
     public var geometry: MetalGlassCapture { MetalGlassCapture(loom_glass_geometry(raw)) }
-    public static func lossyBounds(_ b: [Int]) -> Bool { loom_glass_lossy(b[0], b[1]) }
-
-    public static func maxBlurRadiusPoints(_ i: MetalGlassInputs) -> Double {
-        let n = i.numbers
-        return loom_glass_max_blur(n.values, n.values.count, n.low, n.high)
-    }
 
     public init(scene: MetalGlassScene) {
         let opts = scene.renderOptions, n = scene.inputs.numbers

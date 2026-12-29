@@ -73,15 +73,8 @@ final class LinearPipelines3D {
         func surface(_ vertex: String) -> MTLRenderPipelineState? {
             library.pipeline(vertex, "loom3dGlossFragment", [.bgra8Unorm_srgb], samples: Metal3D.sampleCount)
         }
-        let depth = MTLDepthStencilDescriptor()
-        depth.depthCompareFunction = .lessEqual
-        depth.isDepthWriteEnabled = false
-        let sampling = MTLSamplerDescriptor()
-        sampling.minFilter = .linear
-        sampling.magFilter = .linear
-        sampling.mipFilter = .nearest
         guard let model = surface("loom3dGlossModelVertex"), let mesh = surface("loom3dGlossMeshVertex"),
-              let readDepth = device.makeDepthStencilState(descriptor: depth), let picture = device.makeSamplerState(descriptor: sampling) else { return nil }
+              let readDepth = device.sceneDepth(.lessEqual, write: false), let picture = device.sceneSampler(mip: .nearest) else { return nil }
         self.library = library
         self.model = model
         self.mesh = mesh
@@ -89,19 +82,31 @@ final class LinearPipelines3D {
         self.picture = picture
     }
 
-    func emitter(_ blend: EmitterSpec3D.Blend, linear: Bool) -> MTLRenderPipelineState? {
-        let key = (blend == .additive ? 1 : 0) + (linear ? 2 : 0)
+    func emitter(_ additive: Bool, linear: Bool) -> MTLRenderPipelineState? {
+        let key = (additive ? 1 : 0) + (linear ? 2 : 0)
         if let made = emitters[key] { return made }
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = library.makeFunction(name: "loom3dEmitterVertex")
         d.fragmentFunction = library.makeFunction(name: linear ? "loom3dEmitterFragment" : "loom3dEmitterFragmentEncoded")
         let color = d.colorAttachments[0]
         color?.pixelFormat = linear ? .bgra8Unorm_srgb : .bgra8Unorm
-        color?.blendOver(adds: blend == .additive)
+        color?.blendOver(adds: additive)
         d.depthAttachmentPixelFormat = .depth32Float
         d.rasterSampleCount = Metal3D.sampleCount
         emitters[key] = try? library.device.makeRenderPipelineState(descriptor: d)
         return emitters[key]
+    }
+
+    typealias Map = (texture: MTLTexture, sampler: MTLSamplerState)
+
+    func bindMaps(_ enc: MTLRenderCommandEncoder, metal: Metal3D, base: Map?, glow: Map?, relief: MTLTexture?, finish: MTLTexture?) {
+        for (i, map) in [base, glow].enumerated() {
+            enc.setFragmentTexture(map.map { i == 0 ? decoded($0.texture) : $0.texture } ?? metal.whiteTexture, index: i)
+            enc.setFragmentSamplerState(map?.sampler ?? metal.linearSampler, index: i)
+        }
+        enc.setFragmentTexture(relief ?? metal.whiteTexture, index: 2)
+        enc.setFragmentTexture(finish ?? metal.whiteTexture, index: 3)
+        enc.setFragmentSamplerState(metal.repeatSampler ?? metal.linearSampler, index: 2)
     }
 
     func decoded(_ texture: MTLTexture) -> MTLTexture {
@@ -297,12 +302,8 @@ extension SceneRenderer {
         guard inFlight.wait(timeout: .now()) == .success else { stats.skipped += 1; return false }
         guard let commands = metal.queue.makeCommandBuffer() else { inFlight.signal(); return false }
         texturesPending = false
-        pass.colorAttachments[0].texture = msaaColor
-        pass.colorAttachments[0].resolveTexture = target.texture
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: Self.decoded(clear.red), green: Self.decoded(clear.green), blue: Self.decoded(clear.blue), alpha: clear.alpha)
-        pass.depthAttachment.texture = msaaDepth
         var calls = 0, triangles = 0, culled = 0
-        if let enc = commands.makeRenderCommandEncoder(descriptor: pass) {
+        if let enc = commands.makeRenderCommandEncoder(descriptor: colorPass(target.texture, Self.linearClear(clear))) {
             var frame = LinearUniforms3D(uniforms, lights: SceneLights3D(scene.authoredNodes))
             enc.setDepthStencilState(metal.depthLess)
             enc.setFrontFacing(.counterClockwise)
@@ -315,19 +316,16 @@ extension SceneRenderer {
             calls += drawEmitters(scene, frame: frame, pipelines: pipelines, encoder: enc, linear: true)
             enc.endEncoding()
         }
-        finish(commands, drawable: target.drawable, wait: snapshot != nil)
-        stats.drawCalls = calls
-        stats.instances = calls
-        stats.culled = culled
-        stats.triangles = triangles
-        stats.gpuMs = lastGPUMs
-        return snapshot == nil || commands.status == .completed
+        return finish(commands, target: target.drawable, calls: calls, instances: calls, triangles: triangles, culled: culled)
     }
 
     static let inlineEmitterInstances = 64
     static let inlineEmitterDraws = 64
 
-    private static func decoded(_ c: Double) -> Double { Double(SceneLight3D.linear(Float(c))) }
+    static func linearClear(_ color: MTLClearColor) -> MTLClearColor {
+        func decode(_ c: Double) -> Double { Double(SceneLight3D.linear(Float(c))) }
+        return MTLClearColorMake(decode(color.red), decode(color.green), decode(color.blue), color.alpha)
+    }
 
     private func drawSurface(_ n: Node3D, scene: Scene3DModel, pipelines: LinearPipelines3D, encoder enc: MTLRenderCommandEncoder, triangleCap: Int, triangles: inout Int, calls: inout Int) {
         let maps = n.materialInputs as? LoomMaterialTextures
@@ -341,13 +339,7 @@ extension SceneRenderer {
             enc.setVertexBuffer(vertices, offset: 0, index: 0)
             enc.setVertexBytes(&surface, length: MemoryLayout<GlossUniforms3D>.stride, index: 1)
             enc.setFragmentBytes(&surface, length: MemoryLayout<GlossUniforms3D>.stride, index: 0)
-            for (i, map) in [base, glow].enumerated() {
-                enc.setFragmentTexture(map.map { i == 0 ? pipelines.decoded($0.texture) : $0.texture } ?? metal.whiteTexture, index: i)
-                enc.setFragmentSamplerState(map?.sampler ?? metal.linearSampler, index: i)
-            }
-            enc.setFragmentTexture(relief ?? metal.whiteTexture, index: 2)
-            enc.setFragmentTexture(finish ?? metal.whiteTexture, index: 3)
-            enc.setFragmentSamplerState(metal.repeatSampler ?? metal.linearSampler, index: 2)
+            pipelines.bindMaps(enc, metal: metal, base: base, glow: glow, relief: relief, finish: finish)
             enc.drawIndexedPrimitives(type: .triangle, indexCount: count, indexType: type, indexBuffer: indices, indexBufferOffset: start * 4, instanceCount: 1)
             triangles += count / 3
             calls += 1
@@ -384,24 +376,30 @@ extension SceneRenderer {
         enc.setVertexBytes(&frame, length: MemoryLayout<LinearUniforms3D>.stride, index: 2)
         enc.setFragmentSamplerState(pipelines.picture, index: 0)
         for n in scene.emitterNodes where n.shown {
-            guard let emitter = n.emitter, !emitter.particles.isEmpty, n.emitterTexture != nil else { continue }
+            guard let emitter = n.emitter, emitter.count > 0, n.emitterTexture != nil else { continue }
             guard let image = (n.materialInputs as? LoomMaterialTextures)?.binding(0) else { texturesPending = true; continue }
-            guard let pipeline = pipelines.emitter(emitter.spec.blend, linear: linear) else { continue }
-            var facing = emitter.spec.facing.map { F4($0, 1) } ?? .zero
+            guard let pipeline = pipelines.emitter(emitter.additive, linear: linear) else { continue }
+            var facing = emitter.facing.map { F4($0, 1) } ?? .zero
             enc.setRenderPipelineState(pipeline)
             enc.setVertexBytes(&facing, length: MemoryLayout<F4>.stride, index: 1)
             enc.setFragmentTexture(image.texture, index: 0)
-            let count = emitter.particles.count, stride = MemoryLayout<EmitterInstance3D>.stride
-            let inline = count <= Self.inlineEmitterInstances * Self.inlineEmitterDraws
-            for start in Swift.stride(from: 0, to: count, by: inline ? Self.inlineEmitterInstances : count) {
-                let instances = emitter.instances(start..<(inline ? min(start + Self.inlineEmitterInstances, count) : count))
+            let instances = emitter.instances()
+            guard !instances.isEmpty else { continue }
+            let stride = MemoryLayout.size(ofValue: instances[0])
+            let inline = instances.count <= Self.inlineEmitterInstances * Self.inlineEmitterDraws
+            for start in Swift.stride(from: 0, to: instances.count, by: inline ? Self.inlineEmitterInstances : instances.count) {
+                let count = inline ? min(Self.inlineEmitterInstances, instances.count - start) : instances.count
                 if inline {
-                    enc.setVertexBytes(instances, length: instances.count * stride, index: 0)
+                    if count == instances.count {
+                        enc.setVertexBytes(instances, length: count * stride, index: 0)
+                    } else {
+                        enc.setVertexBytes(Array(instances[start..<(start + count)]), length: count * stride, index: 0)
+                    }
                 } else {
-                    guard let buffer = metal.device.makeBuffer(bytes: instances, length: instances.count * stride, options: .storageModeShared) else { break }
+                    guard let buffer = metal.device.makeBuffer(bytes: instances, length: count * stride, options: .storageModeShared) else { break }
                     enc.setVertexBuffer(buffer, offset: 0, index: 0)
                 }
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
                 calls += 1
             }
         }

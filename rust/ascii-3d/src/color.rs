@@ -136,7 +136,7 @@ fn cube_root(x: f32) -> f32 {
     (root as f32).copysign(x)
 }
 
-pub(crate) fn byte(x: f32) -> u8 {
+pub fn byte(x: f32) -> u8 {
     if x > 0. { (x.min(1.) * 255. + 8388608.).to_bits() as u8 } else { 0 }
 }
 
@@ -193,6 +193,20 @@ impl Display {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_bytes_are_bounded_and_round_to_nearest_even() {
+        for x in [f32::NAN, f32::NEG_INFINITY, -1., 0.] {
+            assert_eq!(byte(x), 0);
+        }
+        assert_eq!(byte(f32::INFINITY), 255);
+        for i in 0..=255u8 {
+            assert_eq!(byte(f32::from(i) / 255.), i);
+            if i < 255 {
+                assert_eq!(byte((f32::from(i) + 0.5) / 255.), i + i % 2);
+            }
+        }
+    }
 
     #[test]
     fn near_neutral_gray_takes_the_hue_of_its_lightness() {
