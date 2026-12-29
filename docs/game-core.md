@@ -295,7 +295,7 @@ The Loom Demo page Loom3D → Flight puts these together. Tests: `Tests/Loom3DTe
 - Tile colliders and bitmaps are built per 16 × 16 chunk, so `p2d.setTile` rebuilds one chunk. Chunks on the same tilemap reuse the tileset collision lookup.
 - While building the navmesh, Loom groups polygons connected by portals. Routes between disconnected groups return before A* search.
 - A world with nothing awake, no platformer, no `fixedTick` handler, no playing sprite and a settled camera costs nothing per frame.
-- Engine solver costs are measured with `loom2dbench` and `loom3dphysbench` ([Loom2D](loom2d.md#benchmarks-and-profiling), [Loom3D physics](loom3d-physics.md#bench-and-tests)).
+- Engine solver costs are measured with `loom2dbench` and the `bench_3d` example of `rust/physics` ([Loom2D](loom2d.md#benchmarks-and-profiling), [Loom3D physics](loom3d-physics.md#bench-and-tests)).
 
 ## Security
 

@@ -67,7 +67,7 @@ final class ScrollActions {
     func update(_ screen: Screen, time: Double) -> Bool {
         guard movingPage != nil || !isIdle, let page = screen.runtime.pageSession else { return false }
         submit(screen)
-        let owner = screen.glideOwner?.element?.scrollInstance.map { Value.int(Int(truncatingIfNeeded: $0)) }
+        let owner = screen.glideTarget?.element.scrollInstance.map { Value.int(Int(truncatingIfNeeded: $0)) }
         guard var reply = page.request([.string("advanceScrolls"), .double(time), .bool(screen.reducesMotion), owner ?? .null], observing: true),
               let moves = reply.byte(), let jumped = reply.byte(), page.adoptFrames(page, placed: true) else { movingPage = nil; return false }
         if jumped == 1 { screen.endGlide() }

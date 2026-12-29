@@ -2,6 +2,7 @@
 #define LOOM_RADIAL_H
 
 #include "loom_bridge.h"
+#include "loom_painting.h"
 
 #define LOOM_RADIAL_START 0u
 #define LOOM_RADIAL_ADVANCE 1u

@@ -5918,6 +5918,34 @@ mod tests {
     };
 
     #[test]
+    fn scroll_offsets_and_end_anchors() {
+        assert_eq!(loom_scroll_offset(-10., 200., 100.), 0.);
+        assert_eq!(loom_scroll_offset(150., 200., 100.), 100.);
+        assert_eq!(loom_scroll_offset(10., 50., 100.), 0.);
+        let anchor = |name: &str| loom_scroll_anchor(name.as_ptr(), name.len());
+        for name in ["bottom", "trailing", "end"] {
+            assert_eq!(anchor(name), 3, "{name}");
+        }
+        assert_ne!(anchor("leading"), 3);
+    }
+
+    #[test]
+    fn a_finished_scroll_flight_has_no_time_left() {
+        assert_eq!(loom_scroll_left(10., 12.), 0.);
+    }
+
+    #[test]
+    fn a_pager_keeps_the_leading_offset_in_a_right_to_left_strip() {
+        let cell = ControlRect { x: 150., y: 0., width: 40., height: 20. };
+        let view = ControlRect { x: 0., y: 0., width: 100., height: 50. };
+        let content = ControlRect { x: 20., ..view };
+        let leading = loom_scroll_anchor(b"leading".as_ptr(), 7);
+        let target = |pager| loom_scroll_target(cell, view, content, 0., 0., true, true, pager, leading, 8.);
+        assert_eq!(target(false), 102.);
+        assert_eq!(target(true), 178.);
+    }
+
+    #[test]
     fn span_plan_rejects_aliasing_short_buffers_and_invalid_lengths() {
         let mark = SpanFields { start: 1, length: 1, slots: [1, 2, 3, 4, 5, 6] };
         let mut output = [mark; 4];
@@ -9341,6 +9369,59 @@ control_calls! {
         editing::FIELD_KEYS.get(index).map_or(c"", |entry| entry.1).as_ptr();
 }
 
+mod caret_line {
+    use super::{FAILED_ANSWER, LoomBridgeAnswer, Number, find, guard, lend, lend_written};
+    use loom_runtime::controls::caret_places::{CaretPlaces, Letter, Place};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Input {
+        start: usize,
+        end: usize,
+        leading: f64,
+        trailing: f64,
+        rtl: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Location {
+        index: usize,
+        x: f64,
+    }
+
+    impl Number for Input {}
+    impl Number for Location {}
+
+    const NONE: Location = Location { index: usize::MAX, x: 0. };
+
+    fn location(place: Place) -> Location {
+        Location { index: place.unit, x: place.x }
+    }
+
+    fn line(input: &[Input], rtl: bool, continued: bool, output: &mut [Location]) -> Option<CaretPlaces> {
+        let letters: Vec<_> = input.iter().map(|i| Letter {
+            start: i.start, end: i.end, leading: i.leading, trailing: i.trailing, rtl: i.rtl != 0,
+        }).collect();
+        let row = CaretPlaces::new(&letters, rtl, continued);
+        let slots = output.get_mut(..row.places().len())?;
+        for (to, place) in slots.iter_mut().zip(row.places()) {
+            *to = location(*place);
+        }
+        Some(row)
+    }
+
+    control_calls! {
+        fn loom_caret_line(input: *const Input, count: usize, rtl: bool, continued: bool, output: *mut Location, capacity: usize) -> LoomBridgeAnswer = FAILED_ANSWER,
+            lend(input, count, |letters| lend_written(output, capacity, |result|
+                crate::keep(|row: &CaretPlaces| row.places().len(), || line(letters?, rtl, continued, result?))));
+        fn loom_caret_place(id: u64, unit: usize) -> Location = NONE,
+            find::<CaretPlaces>(id).and_then(|row| row.place(unit)).map_or(NONE, location);
+        fn loom_caret_stop(id: u64, unit: usize, x: f64, right: bool) -> Location = NONE,
+            find::<CaretPlaces>(id).and_then(|row| row.stop((unit != usize::MAX).then_some(unit), x, right)).map_or(NONE, location);
+    }
+}
+
 mod editor_selection {
     use super::{c_char, editing, guard, shown_string};
     use loom_runtime::{controls::Point, model::Frame};
@@ -11726,6 +11807,7 @@ extern "C" fn loom_path_run(stops:*const f64,length:usize,base:f64,times:*const 
 }
 
 control_calls! {
+    fn loom_bar_at(page:u64,x:f64,y:f64) -> u64 = u64::MAX, crate::page::bar_at(page,x,y).unwrap_or(u64::MAX);
     fn loom_paging_blocked(page:u64,x:f64,y:f64,slide:crate::page::Slide) -> bool = false, crate::page::paging_blocked(page,x,y,slide).unwrap_or(false);
     fn loom_wheel_blocked(page:u64,x:f64,y:f64,paging:bool,slide:crate::page::Slide) -> bool = false, crate::page::wheel_blocked(page,x,y,paging,slide).unwrap_or(false);
     fn loom_scroll_frame(page:u64,scroll:u32,slide:crate::page::Slide) -> ControlRect = ControlRect{x:f64::NAN,..Default::default()}, crate::page::scroll_frame(page,scroll,slide).unwrap_or(ControlRect{x:f64::NAN,..Default::default()});
@@ -11838,6 +11920,20 @@ control_calls! {
 }
 
 control_calls! {
+    fn loom_paging_open(id:u64) -> LoomBridgeAnswer = FAILED_ANSWER, scroll::paging_open(id);
+    fn loom_paging_handle(id:u64,phase:u64,momentum:u64,dx:f64,dy:f64,time:f64,inverted:bool,answer:u8) -> scroll::PagingStep = Default::default(), scroll::paging_handle(id,phase,momentum,dx,dy,time,inverted,answer);
+    fn loom_paging_active(id:u64) -> bool = false, scroll::paging_active(id);
+    fn loom_paging_record(id:u64,now:f64,delta:f64) -> () = (), scroll::paging_record(id,now,delta);
+    fn loom_paging_speed(id:u64,now:f64) -> f64 = 0., scroll::paging_speed(id,now);
+    fn loom_paging_release(start:i64,selected:i64,count:i64,disabled:bool,offset:f64,width:f64,speed:f64) -> i64 = selected, scroll::paging_release(start,selected,count,disabled,offset,width,speed);
+    fn loom_paging_offset(current:f64,delta:f64,selected:i64,count:i64,width:f64) -> f64 = current, loom_runtime::controls::paging::offset(current,delta,selected,count,width);
+    fn loom_paging_neighbor(selected:i64,offset:f64) -> i64 = selected, loom_runtime::controls::paging::neighbor(selected,offset).unwrap_or(selected);
+    fn loom_paging_target(selected:i64,offset:f64,width:f64,speed:f64) -> i64 = selected, loom_runtime::controls::paging::target(selected,offset,width,speed);
+    fn loom_fling_open(id:u64) -> LoomBridgeAnswer = FAILED_ANSWER, scroll::fling_open(id);
+    fn loom_fling_track(id:u64,x:f64,y:f64,time:f64) -> () = (), scroll::fling_track(id,x,y,time);
+    fn loom_fling_lift(id:u64,time:f64,scale:f64) -> bool = false, scroll::fling_lift(id,time,scale);
+    fn loom_fling_step(id:u64,time:f64,advance:bool) -> scroll::FlingStep = Default::default(), scroll::fling_step(id,time,advance);
+    fn loom_fling_moving(id:u64) -> bool = false, scroll::fling_moving(id);
     fn loom_swipe_open(id:u64) -> LoomBridgeAnswer = FAILED_ANSWER, scroll::swipe_open(id);
     fn loom_swipe_configure(id:u64,p:scroll::SwipeConfig) -> bool = false, scroll::swipe_configure(id,p);
     fn loom_swipe_command(id:u64,action:u8,a:f64,b:f64,c:f64,flag:bool,second:bool) -> bool = false, scroll::swipe_command(id,action,a,b,c,flag,second);
@@ -11855,8 +11951,6 @@ control_calls! {
     fn loom_wheel_advance(roll:scroll::WheelRoll,view:scroll::Viewport,now:f64,scale:f64) -> scroll::RollStep = Default::default(), scroll::RollStep::advance(roll,view,now,scale);
     fn loom_chain_begin(timeout:f64,claim:bool,time:f64) -> scroll::ChainState = Default::default(), scroll::ChainState::begin(timeout,claim,time);
     fn loom_chain_status(state:scroll::ChainState,time:f64) -> u8 = 0, state.status(time);
-    fn loom_chain_short(state:scroll::ChainState,first:scroll::ChainTarget,second:scroll::ChainTarget,count:usize,dx:f64,dy:f64,precise:bool,time:f64) -> scroll::ShortChain = Default::default(),
-        state.short(first,second,count,dx,dy,precise,time);
     fn loom_chain_route(state:scroll::ChainState,targets:*mut scroll::ChainTarget,count:usize,dx:f64,dy:f64,precise:bool,time:f64) -> scroll::ChainResult = Default::default(),
         lend_written(targets,count,|rows|rows.map_or_else(Default::default,|rows|state.route(rows,dx,dy,precise,time)));
     fn loom_chain_page(offset:f64,limit:f64,viewport:f64,direction:f64) -> f64 = 0., loom_runtime::controls::chain::Router::page_offset(offset,limit,viewport,direction);
@@ -12063,6 +12157,39 @@ control_calls! {
         lend(slots, count, |slots| segments::selection(position, slots.unwrap_or_default()));
     fn loom_segments_position(x:f64,slots:*const ControlRect,count:usize) -> f64 = 0.,
         lend(slots, count, |slots| segments::position(x, slots.unwrap_or_default()));
+}
+
+use crate::segments::state::{Picked, Record, Step, whole};
+
+control_calls! {
+    fn loom_segments_follow(state:Record,changed:bool,overlapping:bool,index:isize,has_index:bool,titles:isize,shown:isize) -> Step = state.rejected(),
+        state.follow(changed, overlapping, whole(index, has_index), titles, shown);
+    fn loom_segments_apply(state:Record,look:Look,labels:*const f64,count:usize,index:isize,has_index:bool,position:f64,has_position:bool,titles:isize,resets:bool,clears:bool) -> Step = state.rejected(),
+        lend(labels, count, |labels| state.apply(look, labels.unwrap_or_default(), whole(index, has_index), has_position.then_some(position), titles, resets, clears));
+    fn loom_segments_reveal(state:Record,look:Look,labels:*const f64,count:usize,position:f64) -> Step = state.rejected(),
+        lend(labels, count, |labels| state.reveal(look, labels.unwrap_or_default(), position));
+    fn loom_segments_scroll(state:Record,look:Look,labels:*const f64,count:usize,offset:f64) -> Step = state.rejected(),
+        lend(labels, count, |labels| state.scroll(look, labels.unwrap_or_default(), offset));
+    fn loom_segments_viewport(state:Record,look:Look,labels:*const f64,count:usize) -> Step = state.rejected(),
+        lend(labels, count, |labels| state.viewport(look, labels.unwrap_or_default()));
+    fn loom_segments_select(state:Record,look:Look,spring:f64,position:f64,animated:bool,now:f64,reduce_motion:bool) -> Step = state.rejected(),
+        state.select(look, spring, position, animated, now, reduce_motion);
+    fn loom_segments_press(state:Record,look:Look,labels:*const f64,count:usize,point:LoomVectorPoint,slots:*mut ControlRect,length:usize) -> Step = state.rejected(), {
+        if overlaps(labels, count, slots, length) { return state.rejected(); }
+        lend(labels, count, |labels| lend_written(slots, length, |slots| {
+            state.press(look, labels.unwrap_or_default(), point, slots.unwrap_or_default())
+        }))
+    };
+    fn loom_segments_lift(state:Record,permitted:bool) -> Step = state.rejected(), state.lift(permitted);
+    fn loom_segments_drag(state:Record,look:Look,labels:*const f64,count:usize,slots:*const ControlRect,length:usize,point:LoomVectorPoint) -> Step = state.rejected(),
+        lend(labels, count, |labels| lend(slots, length, |slots| {
+            state.drag(look, labels.unwrap_or_default(), slots.unwrap_or_default(), point)
+        }));
+    fn loom_segments_release(state:Record,look:Look,labels:*const f64,count:usize,slots:*const ControlRect,length:usize,point:LoomVectorPoint) -> Picked = state.unpicked(),
+        lend(labels, count, |labels| lend(slots, length, |slots| {
+            state.release(look, labels.unwrap_or_default(), slots.unwrap_or_default(), point)
+        }));
+    fn loom_segments_cancel(state:Record) -> Step = state.rejected(), state.cancel();
 }
 
 use crate::time_picker::{self, ClockFields, PickerEdit};

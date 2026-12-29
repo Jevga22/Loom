@@ -42,13 +42,14 @@ package protocol LoomRustMeasurer: TextMeasurer {
 }
 
 package protocol LoomHostLinkMeasurer: TextMeasurer {
+    func hostedControl(_ element: Element, maxWidth: CGFloat) -> CGSize?
     func hostedLetters(_ element: Element, _ bytes: [Int]) -> [Value]
     func hostedParts(_ element: Element, in area: CGRect, actions: Bool) -> [Value]
 }
 
 package extension TextMeasurer {
     func pageMeasurement(_ kind: UInt32, _ request: LoomRustReader) -> [UInt8]? {
-        if let host = self as? LoomRustMeasurer { return host.pageMeasurement(kind == 22 ? 0 : kind, request) }
+        if let host = self as? LoomRustMeasurer { return host.pageMeasurement(kind == 22 ? 0 : kind == 27 ? 6 : kind, request) }
         var request = request
         let area = kind == 20 || kind == 25 || kind == 26 ? request.rect() : nil
         let ranges = kind == 25 ? request.counts() : nil
@@ -56,7 +57,7 @@ package extension TextMeasurer {
         guard let width, (kind != 0 && kind != 22) || request.integer(8) != nil else { return nil }
         let height = kind == 5 ? request.double() : nil
         if kind == 5, height == nil || request.integer(8) == nil { return nil }
-        guard let rows = request.rows(), let leaf = Element.detached(rows, vectors: [], contentOnly: kind != 6) else { return nil }
+        guard let rows = request.rows(), let leaf = Element.detached(rows, vectors: [], contentOnly: kind != 6 && kind != 27) else { return nil }
         let item = leaf.element, limit = width.isFinite ? CGFloat(width) : .greatestFiniteMagnitude
         defer { withExtendedLifetime(leaf.ancestors) {} }
         if let area { item.frame = area }
@@ -68,6 +69,7 @@ package extension TextMeasurer {
         case 1: return LoomRustPacket.size(imageSize(item))
         case 5: return mediaSize(item, offered: CGSize(width: width, height: height ?? 0)).map(LoomRustPacket.size)
         case 6: return measureControl(item, maxWidth: limit).map(LoomRustPacket.size)
+        case 27: return (self as? LoomHostLinkMeasurer)?.hostedControl(item, maxWidth: limit).map(LoomRustPacket.size)
         case 10:
             if item.kind != .textField { _ = measureText(item, maxWidth: .greatestFiniteMagnitude) }
             let baseline = item.kind == .textField ? fieldBaseline(item, height: limit) : firstBaseline(item)

@@ -32,12 +32,12 @@ public final class LoomLayoutSession {
     public init(document: Document, state: [String: Value] = [:], measurer: TextMeasurer,
                 environment: LoomEnvironment? = nil, libraries: LoomLibraries? = nil,
                 trust: LoomTrust = .untrusted, maximumElements: Int = LoomRuntimeLimits.elements, visibleRowsOnly: Bool = false,
-                imageSizes: ((String) -> CGSize?)? = nil) {
+                profiler: LoomProfiler? = nil, imageSizes: ((String) -> CGSize?)? = nil) {
         self.visibleRowsOnly = visibleRowsOnly
         margins = LoomRowMargins(document)
         structuralAnimation = document.meta["structuralAnimation"]?.asFiniteDouble ?? 0
         runtime = LoomRustSession(document: document, environment: environment, initialState: state,
-                              lazy: visibleRowsOnly, libraries: libraries ?? .standard, trust: trust, maximumElements: maximumElements,
+                              lazy: visibleRowsOnly, libraries: libraries ?? .standard, trust: trust, maximumElements: maximumElements, profiler: profiler,
                               spanTextLayout: measurer as? LoomSpanTextLayout, imageSizes: imageSizes, text: measurer, drawsPins: true, mode: LoomSwiftTrial.rustOnly ? .platform : .hosted)
         engine = LoomHostLayout(measurer: measurer)
         engine.fractionalFrames = document.usesFractionalFrames

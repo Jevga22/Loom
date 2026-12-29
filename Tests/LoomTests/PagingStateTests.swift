@@ -2,6 +2,30 @@ import LoomCore
 import XCTest
 
 final class PagingStateTests: XCTestCase {
+    func testACopyDoesNotAdvanceTheOriginalFling() throws {
+        var first = LoomScrollFling()
+        for i in 0..<12 { first.track(dx: 0, dy: 16, at: Double(i) / 125) }
+        let lift = 12.0 / 125
+        first.lift(at: lift, scale: 1)
+        var second = first
+        let distance = try XCTUnwrap(first.step(at: lift + 0.02)).dy
+        XCTAssertGreaterThan(distance, 0)
+        XCTAssertEqual(try XCTUnwrap(second.step(at: lift + 0.02)).dy, distance)
+    }
+
+    func testACopiedGestureCanDeclineTheFirstMoveIndependently() {
+        var gesture = LoomPagingState()
+        func move(_ state: inout LoomPagingState, _ x: Double, _ accepts: Bool) -> LoomPagingState.Step {
+            state.handle(momentumActive: false, momentumEnded: false, phaseEmpty: false, phaseBegins: x == 0, phaseBegan: x == 0, phaseEnded: false, phaseCancelled: false, scrollingDeltaX: x, scrollingDeltaY: 0, timestamp: 1, inverted: true, canBegin: { _ in accepts }).step
+        }
+        XCTAssertEqual(move(&gesture, 0, false), .none)
+        var other = gesture
+        XCTAssertEqual(move(&gesture, 12, true), .begin(12))
+        XCTAssertEqual(move(&other, 12, false), .none)
+        XCTAssertEqual(move(&gesture, 3, false), .track(3))
+        XCTAssertFalse(other.isPaging)
+    }
+
     func testHorizontalSwipeBeginTrackReleaseAndMomentumSwallow() {
         var state = LoomPagingState()
         XCTAssertFalse(state.isPaging)

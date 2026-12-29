@@ -475,7 +475,7 @@ final class LoomRustPage: LoomRustSessionHost, LoomSegmentsWheelTarget, LoomPage
             if view.childDocuments[leaf.style.image] == nil { return view.textSystem.mediaSize(leaf, offered: offered).map(LoomRustPacket.size) }
             let slot = view.pendingChildViews.target(id, media, leaf)
             return view.measureChildDocument(leaf, maxWidth: offered.width, slot: slot).map(LoomRustPacket.size)
-        case 6:
+        case 6, 27:
             guard let width = request.double() else { return nil }
             let maxWidth: CGFloat = width.isFinite ? CGFloat(width) : .greatestFiniteMagnitude
             var tag = request, field = request

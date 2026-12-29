@@ -341,14 +341,14 @@ pub struct Movement {
     pub fades_labels: bool,
 }
 
-struct Press {
-    start: Point,
-    index: usize,
-    title_count: usize,
-    offset: f64,
-    can_scroll: bool,
-    position: f64,
-    moved: bool,
+pub struct Press {
+    pub start: Point,
+    pub index: usize,
+    pub title_count: usize,
+    pub offset: f64,
+    pub can_scroll: bool,
+    pub position: f64,
+    pub moved: bool,
 }
 
 pub struct Segments {
@@ -358,11 +358,11 @@ pub struct Segments {
     pub scroll_offset: f64,
     pub position: Option<f64>,
     pub highlighted: Option<i64>,
-    settles_at: f64,
-    viewport: f64,
-    tracking: Option<Press>,
-    pressed_slots: Vec<Frame>,
-    options: Option<u64>,
+    pub settles_at: f64,
+    pub viewport: f64,
+    pub tracking: Option<Press>,
+    pub pressed_slots: Vec<Frame>,
+    pub options: Option<u64>,
 }
 
 impl Default for Segments {

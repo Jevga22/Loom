@@ -6,6 +6,7 @@ pub const VELOCITY_WINDOW: f64 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
     None,
+    Offer(f64),
     Begin(f64),
     Track(f64),
     Cancel,
@@ -21,7 +22,7 @@ enum Axis {
     Vertical,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Paging {
     axis: Axis,
     began_passed: bool,
@@ -56,14 +57,24 @@ impl Paging {
         self.selected_at_start = None;
     }
 
-    pub fn handle(
+    pub fn record(&mut self, now: f64, delta: f64) {
+        self.axis = Axis::Horizontal;
+        self.samples.retain(|&(at, _)| now - at <= VELOCITY_WINDOW);
+        self.samples.push((now, delta));
+    }
+
+    pub fn velocity(&self, now: f64) -> f64 {
+        velocity(now, self.samples.iter().copied())
+    }
+
+    pub fn handle<B: Into<Option<bool>>>(
         &mut self,
         phase: EventPhase,
         momentum: EventPhase,
         delta: Point,
         time: f64,
         inverted: bool,
-        can_begin: impl FnOnce(f64) -> bool,
+        can_begin: impl FnOnce(f64) -> B,
     ) -> (bool, Step) {
         let pass = (false, Step::None);
         let end = EventPhase::ENDED.0 | EventPhase::CANCELLED.0;
@@ -91,7 +102,7 @@ impl Paging {
             let step = if phase.0 & EventPhase::CANCELLED.0 != 0 {
                 Step::Cancel
             } else {
-                Step::Release(velocity(time, self.samples.iter().copied()))
+                Step::Release(self.velocity(time))
             };
             return (!self.began_passed, step);
         }
@@ -103,7 +114,15 @@ impl Paging {
                     self.began_passed |= phase.0 & EventPhase::BEGAN.0 != 0;
                     return pass;
                 }
-                if !(delta.x.abs() > delta.y.abs() && can_begin(dx)) {
+                let accepts = if delta.x.abs() > delta.y.abs() {
+                    let Some(accepts) = can_begin(dx).into() else {
+                        return (false, Step::Offer(dx));
+                    };
+                    accepts
+                } else {
+                    false
+                };
+                if !accepts {
                     self.axis = Axis::Vertical;
                     return pass;
                 }
@@ -210,12 +229,14 @@ pub trait Glide {
     fn offset(&self, now: f64) -> f64;
 }
 
+#[derive(Clone)]
 struct Course<G> {
     plan: G,
     direction: Point,
     travelled: f64,
 }
 
+#[derive(Clone)]
 pub struct Fling<G = loom_motion::GlidePlan> {
     moves: Vec<(f64, Point)>,
     course: Option<Course<G>>,

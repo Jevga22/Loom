@@ -10,18 +10,16 @@ extension Screen: DocumentEventHost {
         loom_host_redraw()
     }
 
-    func scrollLive(_ offset: CGFloat, on e: Element, precise: Bool, fromPage: Bool = false) {
+    func scrollLive(_ offset: CGFloat, on e: Element, precise: Bool) {
         userScrolled()
-        guard e.kind == .scroll, followsLiveScroll else { return apply(offset, to: e) }
         var value = offset
         if documentLiveScroll !== e || liveScrollIsGesture != precise {
-            let start = e.scrollOffset.y
             endLiveScroll()
             liveScrollIsGesture = precise
             reportLiveScroll(e, started: true)
-            value = e.clampedScrollOffset(offset + (fromPage ? 0 : e.scrollOffset.y - start))
+            value = e.clampedScrollOffset(offset)
         }
-        apply(value, to: e, fromAction: fromPage)
+        apply(value, to: e, fromAction: true)
         reportLiveScrollStep(e)
         cancelLiveEnd()
         cancelLiveEnd = clock.schedule(precise ? scrollRouter.gestureTimeout : Self.wheelRest) { [weak self] in self?.liveScrollRests = true }

@@ -1,9 +1,8 @@
 #!/bin/sh
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
-bench=$root/Benchmarks/LoomCheckBench
-swift build -c release --package-path "$bench" >&2
-binary=$(swift build -c release --package-path "$bench" --show-bin-path)/loom-check-bench
+cargo build --release --manifest-path "$root/rust/Cargo.toml" -p loom-cli >&2
+binary=${CARGO_TARGET_DIR:-$root/rust/target}/release/loomc
 cd "$root"
 set -- Tests/Fixtures/demos/games/mossling.loom Sources/LoomLayoutPlans/Plans/ChromeLayout.loom \
     Sources/LoomCompiler/Docs/recipes/chat.recipe.loom Sources/LoomLayoutPlans/Plans/ModalLayout.loom \
@@ -13,7 +12,13 @@ set -- Tests/Fixtures/demos/games/mossling.loom Sources/LoomLayoutPlans/Plans/Ch
 out=$(mktemp)
 ulimit -n 1024
 for mode in compile check; do
-    valgrind --tool=callgrind --callgrind-out-file="$out" "$binary" $mode "$@" >/dev/null 2>&1
-    echo "$mode $(awk '/^summary:/ { print $2 }' "$out") instructions"
+    total=0
+    for document; do
+        if [ $mode = check ]; then valgrind --tool=callgrind --callgrind-out-file="$out" "$binary" check "$document" >/dev/null 2>&1 || { echo "$mode failed on $document" >&2; exit 1; }
+        else valgrind --tool=callgrind --callgrind-out-file="$out" "$binary" "$document" >/dev/null 2>&1 || { echo "$mode failed on $document" >&2; exit 1; }
+        fi
+        total=$((total + $(awk '/^summary:/ { print $2 }' "$out")))
+    done
+    echo "$mode $total instructions"
 done
 rm -f "$out"

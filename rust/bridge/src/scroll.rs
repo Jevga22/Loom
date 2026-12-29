@@ -4,6 +4,7 @@ use loom_motion::{
     ScrollEvent, TrackpadGesture,
 };
 use loom_runtime::controls::{
+    paging::{self, Fling, Paging},
     Point, chain::{Router as Chain, Target}, wheel::Axis as ChainAxis,
     scroll::{Scroller, ScrollerPress},
     stretch::{self, Strip},
@@ -26,12 +27,6 @@ pub struct ChainTarget {
 #[derive(Default)]
 pub struct ChainResult {
     next: ChainState, remaining: f64, horizontal: bool,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct ShortChain {
-    result: ChainResult, first: ChainTarget, second: ChainTarget,
 }
 
 impl From<Chain> for ChainState {
@@ -62,12 +57,6 @@ impl ChainState {
     pub fn status(self, time: f64) -> u8 {
         let chain = self.restore();
         u8::from(chain.locked(time)) | u8::from(chain.claimed(time)) << 1 | u8::from(chain.owned(InstanceId(0), time)) << 2
-    }
-
-    pub fn short(self, first: ChainTarget, second: ChainTarget, count: usize, dx: f64, dy: f64, precise: bool, time: f64) -> ShortChain {
-        let mut pair = [first, second];
-        let result = self.route(&mut pair[..count.min(2)], dx, dy, precise, time);
-        ShortChain { result, first: pair[0], second: pair[1] }
     }
 
     pub fn route(self, rows: &mut [ChainTarget], dx: f64, dy: f64, precise: bool, time: f64) -> ChainResult {
@@ -2610,24 +2599,114 @@ pub struct SwipeSample {
     damping: f64,
 }
 
-pub fn swipe_open(id: u64) -> LoomBridgeAnswer {
+fn motion_open<M: Send + Clone + Default + 'static>(id: u64) -> LoomBridgeAnswer {
     keep(
         |_| 0,
         || {
             let next = if id == 0 {
-                SwipeMotion::default()
+                M::default()
             } else {
-                find::<Mutex<SwipeMotion>>(id)?.lock().ok()?.clone()
+                find::<Mutex<M>>(id)?.lock().ok()?.clone()
             };
             Some(Mutex::new(next))
         },
     )
 }
 
-fn swipe_apply<T>(id: u64, apply: impl FnOnce(&mut SwipeMotion) -> T) -> Option<T> {
-    let object = find::<Mutex<SwipeMotion>>(id)?;
+fn motion_apply<M: Send + 'static, T>(id: u64, apply: impl FnOnce(&mut M) -> T) -> Option<T> {
+    let object = find::<Mutex<M>>(id)?;
     let mut motion = object.lock().ok()?;
     Some(apply(&mut motion))
+}
+
+pub fn swipe_open(id: u64) -> LoomBridgeAnswer {
+    motion_open::<SwipeMotion>(id)
+}
+
+fn swipe_apply<T>(id: u64, apply: impl FnOnce(&mut SwipeMotion) -> T) -> Option<T> {
+    motion_apply(id, apply)
+}
+
+pub fn paging_open(id: u64) -> LoomBridgeAnswer {
+    motion_open::<Paging>(id)
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct PagingStep {
+    delta: f64,
+    kind: u8,
+    consumed: bool,
+}
+
+pub fn paging_handle(id: u64, phase: u64, momentum: u64, dx: f64, dy: f64, time: f64, inverted: bool, answer: u8) -> PagingStep {
+    use paging::Step;
+    motion_apply(id, |state: &mut Paging| {
+        let (consumed, step) = state.handle(EventPhase(phase), EventPhase(momentum), Point { x: dx, y: dy }, time, inverted, |_| {
+            (answer != 0).then_some(answer == 1)
+        });
+        let (kind, delta) = match step {
+            Step::None => (0, 0.),
+            Step::Begin(x) => (1, x),
+            Step::Track(x) => (2, x),
+            Step::Cancel => (3, 0.),
+            Step::Release(x) => (4, x),
+            Step::Offer(x) => (5, x),
+        };
+        PagingStep { delta, kind, consumed }
+    }).unwrap_or_default()
+}
+
+pub fn paging_active(id: u64) -> bool {
+    motion_apply(id, |p: &mut Paging| p.is_paging()).unwrap_or(false)
+}
+
+pub fn paging_record(id: u64, now: f64, delta: f64) {
+    motion_apply(id, |p: &mut Paging| p.record(now, delta));
+}
+
+pub fn paging_speed(id: u64, now: f64) -> f64 {
+    motion_apply(id, |p: &mut Paging| p.velocity(now)).unwrap_or_default()
+}
+
+pub fn paging_release(start: i64, selected: i64, count: i64, disabled: bool, offset: f64, width: f64, speed: f64) -> i64 {
+    let mut state = Paging::default();
+    state.selected_at_start = Some(start);
+    state.release_target(selected, count, disabled, offset, width, speed)
+}
+
+pub fn fling_open(id: u64) -> LoomBridgeAnswer {
+    motion_open::<Fling>(id)
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct FlingStep {
+    x: f64,
+    y: f64,
+    valid: bool,
+}
+
+pub fn fling_track(id: u64, x: f64, y: f64, time: f64) {
+    motion_apply(id, |f: &mut Fling| f.track(Point { x, y }, time));
+}
+
+pub fn fling_lift(id: u64, time: f64, scale: f64) -> bool {
+    motion_apply(id, |f: &mut Fling| {
+        f.start(time, scale);
+        f.moving()
+    }).unwrap_or(false)
+}
+
+pub fn fling_step(id: u64, time: f64, advance: bool) -> FlingStep {
+    motion_apply(id, |f: &mut Fling| {
+        let point = if advance { f.step(time) } else { Some(f.velocity(time)) };
+        point.map(|Point { x, y }| FlingStep { x, y, valid: true })
+    }).flatten().unwrap_or_default()
+}
+
+pub fn fling_moving(id: u64) -> bool {
+    motion_apply(id, |f: &mut Fling| f.moving()).unwrap_or(false)
 }
 
 pub fn swipe_configure(id: u64, p: SwipeConfig) -> bool {

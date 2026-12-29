@@ -12568,7 +12568,10 @@ impl TextHost for FieldViews {
         Size::default()
     }
     fn page_control(&mut self, _: u32, width: f64, _: &Session<'_>) -> Option<Size> {
-        (width == 100.).then_some(Size { width, height: 30. })
+        Some(Size { width, height: 34. })
+    }
+    fn page_hosts_field(&mut self, _: u32, width: f64, _: &Session<'_>) -> bool {
+        width == 100.
     }
 }
 
@@ -12576,7 +12579,7 @@ impl TextHost for FieldViews {
 fn only_a_field_the_app_gives_a_view_loses_the_page_text() {
     use loom_runtime::{controls::field_style::FieldHost, display::Op, page::{Page, Surface}};
     for (value, opacity) in [("", ""), ("abc", ""), ("abc", ".opacity(0.5)")] {
-        let source = format!("state text = \"{value}\"\nVStack {{ TextField(\"Name\", text: $text).frame(width: 200, height: 30)\nTextField(\"Bio\", text: $text).frame(width: 100, height: 30) }}{opacity}");
+        let source = format!("state text = \"{value}\"\nVStack {{ TextField(\"Name\", text: $text).lineLimit(3).frame(width: 200)\nTextField(\"Bio\", text: $text).lineLimit(3).frame(width: 100) }}{opacity}");
         let bytes = compiled(&source);
         let base = Surface { viewport: Size { width: 200., height: 80. }, grid: loom_runtime::display::Grid { factor: 1., backing: 1. }, ..Surface::default() };
         let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], base, &mut FieldViews).unwrap();
@@ -12586,6 +12589,12 @@ fn only_a_field_the_app_gives_a_view_loses_the_page_text() {
             let view = page.snapshot().unwrap();
             let texts = view.display.ops.iter().filter(|op| matches!(op, Op::Text { .. })).count();
             assert_eq!(texts, if hosts_text_fields { 1 } else { 2 }, "{value} {opacity} {hosts_text_fields}");
+            let (plain_index, plain) = view.display.layers.iter().enumerate().find(|(_, layer)| {
+                view.layout.layout.tree.n(layer.element).kind == loom_runtime::layout::tree::Kind::TextField
+                    && layer.frame.width == 200.
+            }).unwrap();
+            assert_eq!(plain.frame.height, 34.);
+            assert!(view.display.ops(plain_index).iter().any(|op| matches!(op, Op::Text { .. })));
         }
     }
 }

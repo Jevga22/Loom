@@ -131,7 +131,7 @@ extension Screen {
 
     func pressRustField(_ p: CGPoint, clicks: Int, modifiers: UInt32) -> Bool {
         Self.pressesRustField = false
-        guard Self.rustKeys, painter.bar.target(at: p, in: self) == nil, !hostKeepsFocus(at: p), child(p) == nil else { return false }
+        guard Self.rustKeys, barHits(at: p) == nil, !hostKeepsFocus(at: p), child(p) == nil else { return false }
         takeRustKeys(except: self)
         guard drawsRustPage, hostedPage != nil, painter.field == nil, painter.timeEntry == nil else { return false }
         Self.rustTypingScreen = self
@@ -228,7 +228,7 @@ extension Screen {
         if let secret, flags & 32 != 0, let count = answer.count() {
             for _ in 0..<count {
                 guard answer.count() != nil, let kind = answer.byte(), let value = answer.value() else { return false }
-                if kind == 1, let text = value.asString { submitSecret(secret, text) }
+                if kind == 1, !secret.style.disabled, !isBusy(secret), let text = value.asString { submitSecret(secret.style.secretField, text) }
             }
         }
         if flags & 16 != 0, let secret, secret.kind != .codeField { submit(secret, painter.texts.text(secret)) }

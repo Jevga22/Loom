@@ -152,7 +152,7 @@ Barrier cost grows with machine load, so small worlds stay on one thread. Parall
 ## Bench and tests
 
 ```sh
-LOOM_BENCH=1 swift build -c release --product loom3dphysbench && .build/release/loom3dphysbench [--threads N] [--only <name>] [--phases] [--memory] [--trace N] [--steps N] [--solve-min N] [--quick]
+cargo run --release --manifest-path rust/Cargo.toml -p loom-physics --example bench_3d -- [--threads N] [--only <name>] [--phases] [--memory] [--trace N] [--steps N] [--solve-min N] [--quick] [--portable]
 ```
 
 | Scene | Contents |
@@ -164,7 +164,7 @@ LOOM_BENCH=1 swift build -c release --product loom3dphysbench && .build/release/
 | square pyramid 10 levels | 385 boxes |
 | joint chains 20x20 | 20 chains of 20 capsule links, alternating ball and hinge joints |
 
-The table reports avg, median, p95 and max ms, M instructions per step (whole process, so spin-waiting counts), awake bodies and touching contacts at the end, allocations, bytes per body, and for stacks the top height and the largest xz drift. Compare instructions rather than milliseconds on a busy machine.
+The table reports avg, median, p95 and max ms, awake bodies and touching contacts at the end, bytes per body, and for stacks the top height and the largest xz drift. Compare builds in turns on a quiet machine.
 
 `cargo test --manifest-path rust/Cargo.toml -p loom-physics` covers:
 

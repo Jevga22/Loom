@@ -1,3 +1,5 @@
+import CLoomBridge
+import LoomBridge
 import Foundation
 import LoomCore
 
@@ -29,21 +31,6 @@ extension Document {
 }
 
 final class Transitions {
-    struct Pose {
-        var opacity: Double
-        var scale: Double
-        var offset: CGPoint
-        var blur: Softness
-    }
-
-    struct Softness: Blended {
-        var own = 1.0, radius = 0.0
-
-        func blended(_ to: Softness, _ t: Double) -> Softness { Softness(own: own.blended(to.own, t), radius: radius.blended(to.radius, t)) }
-
-        func over(_ blur: Double) -> Double { Look.blur(blur * own + radius) }
-    }
-
     private struct Held {
         var scroll: Element?
         var start = CGPoint.zero
@@ -54,30 +41,8 @@ final class Transitions {
 
     private struct Moving {
         let link: ElementLink
-        var opacity = Track(1.0), scale = Track(1.0), blur = Track(Softness())
-        var shifts: [Track<CGPoint>] = []
-        var exit: Pace?
+        let track: LoomBridgeObject
         var held = Held()
-
-        mutating func shift(from start: CGPoint, to end: CGPoint, _ pace: Pace, at time: Double) {
-            var track = Track(start)
-            _ = track.aim(end, pace: pace, at: time)
-            shifts.append(track)
-        }
-
-        func moves(at time: Double) -> Bool {
-            if let exit { return !exit.isOver(at: time) }
-            return opacity.moves(at: time) || scale.moves(at: time) || blur.moves(at: time) || shifts.contains { $0.moves(at: time) }
-        }
-
-        func pose(at time: Double) -> Pose {
-            var offset = held.place
-            for shift in shifts {
-                let value = shift.value(at: time)
-                offset = CGPoint(x: offset.x + value.x, y: offset.y + value.y)
-            }
-            return Pose(opacity: max(0, min(1, opacity.value(at: time))), scale: max(0, scale.value(at: time)), offset: offset, blur: blur.value(at: time))
-        }
     }
 
     private struct Leaving {
@@ -162,7 +127,7 @@ final class Transitions {
         if !still, !arrived.isEmpty || !former.isEmpty { change(root, order) }
         for row in realized?.live ?? [] { row.dirty = [] }
         (arrived, former, realized, seen, animation, quiet) = ([], [:], nil, [:], 0, false)
-        if !moving.isEmpty { moving = moving.filter { $0.value.moves(at: time) } }
+        if !moving.isEmpty { moving = moving.filter { $0.value.track.use { loom_transition_active($0, time) } } }
         leaving.removeAll { moving[ObjectIdentifier($0.element)] == nil || $0.hostLink !== $0.host.link }
         for ghost in leaving {
             guard var held = moving[ObjectIdentifier(ghost.element)]?.held, let scroll = held.scroll else { continue }
@@ -178,9 +143,12 @@ final class Transitions {
         if !leaving.isEmpty || !hosts.isEmpty { arrange(order) }
     }
 
-    func pose(_ e: Element) -> Pose? {
+    func pose(_ e: Element) -> LoomTransitionPose? {
         guard !moving.isEmpty, let motion = moving[ObjectIdentifier(e)], motion.link === e.link else { return nil }
-        return motion.pose(at: time)
+        var pose = motion.track.use { loom_transition_pose($0, time) }
+        pose.x += motion.held.place.x
+        pose.y += motion.held.place.y
+        return pose
     }
 
     func drop(_ e: Element) { moving[ObjectIdentifier(e)] = nil }
@@ -242,31 +210,32 @@ final class Transitions {
     }
 
     private func enter(_ e: Element) {
-        guard let side = LoomTransition.entering(e, holdsLayer: \.needsLayer) else { return }
-        let own = e.style.animationCurve, sideMotion = LoomSideMotion(side, animation: e.style.animation, curve: own)
-        var motion = Moving(link: e.link)
-        let tracks = LoomEntranceTrack.tracks(side, duration: sideMotion.duration, curve: own, animation: animation,
-                                              outside: LoomEntranceTrack.outside(e.frame, containerWidth: e.layoutParent?.frame.width, mirrored: e.mirroredInParent))
-        for track in tracks + [LoomEntranceTrack.enteringBlur(side, duration: sideMotion.duration, limit: blurLimit)].compactMap({ $0 }) {
-            let pace = Pace(track.motion.curve(side: sideMotion.timing), from: time)
-            switch track.property {
-            case .opacity:
-                motion.opacity = Track(Double(track.from))
-                _ = motion.opacity.aim(1, pace: pace, at: time)
-            case .scale:
-                motion.scale = Track(Double(track.from))
-                _ = motion.scale.aim(1, pace: pace, at: time)
-            case .x: motion.shift(from: CGPoint(x: track.from, y: 0), to: .zero, pace, at: time)
-            case .y: motion.shift(from: CGPoint(x: 0, y: track.from), to: .zero, pace, at: time)
-            case .blur:
-                motion.blur = Track(Softness(own: 0, radius: Double(track.from)))
-                _ = motion.blur.aim(Softness(), pace: pace, at: time)
-            }
+        guard LoomTransition.entering(e, holdsLayer: \.needsLayer) != nil else { return }
+        moving[ObjectIdentifier(e)] = start(e)
+    }
+
+    private func start(_ e: Element, exit: LoomExit? = nil) -> Moving? {
+        let owner: Element, operation: UInt8, timing: LoomTransitionTiming
+        switch exit {
+        case nil:
+            (owner, operation, timing) = (e, 0, .init(e.style.animationCurve))
+        case let .transition(_, source):
+            (owner, operation, timing) = (source, 1, .init(source.style.animationCurve))
+        case let .own(curve):
+            (owner, operation, timing) = (e, 2, .init(curve))
+        case let .timed(duration):
+            (owner, operation, timing) = (e, 2, .init(LoomCurve(kind: .timing("linear"), duration: duration, delay: 0)))
         }
-        for shift in LoomSideShift.entering(side, size: e.frame.size, duration: sideMotion.duration, curve: own) {
-            motion.shift(from: shift.offset, to: .zero, Pace(shift.motion.curve(side: sideMotion.timing), from: time), at: time)
+        let previous = moving[ObjectIdentifier(e)].flatMap { $0.link === e.link ? $0.track : nil }
+        let text = owner.style.transition, f = e.frame
+        let answer = withExtendedLifetime(previous) {
+            loom_transition_start(previous?.id ?? 0, operation, text, text.utf8.count,
+                                  LoomControlRect(x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height),
+                                  Double(e.layoutParent?.frame.width ?? .nan), e.mirroredInParent, timing,
+                                  owner.style.animation, animation, blurLimit, time)
         }
-        if motion.moves(at: time) { moving[ObjectIdentifier(e)] = motion }
+        guard answer.id != 0, let track = try? LoomBridgeObject(answer) else { return nil }
+        return Moving(link: e.link, track: track)
     }
 
     private func siblings(in parent: Element) -> [Element] {
@@ -294,9 +263,9 @@ final class Transitions {
         var moved: [(index: Int, sinks: String?)] = []
         func depart(_ e: Element, of root: Element, by exit: LoomExit, before followers: ArraySlice<Element>?, without lifted: [Element] = []) {
             let id = ObjectIdentifier(e)
-            guard var motion = departure(e, from: moving[id].flatMap { $0.link === e.link ? $0 : nil } ?? Moving(link: e.link), by: exit) else { return }
-            if followers == nil { motion.shifts.append(Track(liftOffset(of: e))) }
+            guard var motion = start(e, exit: exit) else { return }
             motion.held = seen[ObjectIdentifier(root)] ?? Held()
+            if followers == nil { motion.held.place = liftOffset(of: e) }
             moving[id] = motion
             var sinks: String?
             if case let .transition(side, owner) = exit, side.sinksBelowSiblings { sinks = LoomSinkOrder.prefix(of: owner.style.id) }
@@ -339,34 +308,24 @@ final class Transitions {
         let center = CGPoint(x: e.frame.width / 2, y: e.frame.height / 2), shown = Painter.window(e, nil, scrollPaths).apply(center), own = Painter.pose(e, nil, scrollPaths).apply(center)
         return CGPoint(x: shown.x - own.x, y: shown.y - own.y)
     }
+}
 
-    private func departure(_ e: Element, from shown: Moving, by exit: LoomExit) -> Moving? {
-        var motion = shown
-        func fade(_ curve: LoomCurve) {
-            let pace = Pace(curve, from: time)
-            _ = motion.opacity.aim(0, pace: pace, at: time)
-            motion.exit = pace
+extension LoomTransitionPose {
+    var offset: CGPoint { CGPoint(x: x, y: y) }
+    var blur: Self { self }
+    func over(_ blur: Double) -> Double { Look.blur(blur * own + radius) }
+}
+
+private extension LoomTransitionTiming {
+    init(_ curve: LoomCurve?) {
+        self.init()
+        guard let curve else { return }
+        (duration, delay) = (curve.duration, curve.delay)
+        switch curve.kind {
+        case let .timing(name): kind = loom_curve_name(name, name.utf8.count, true).kind
+        case let .bezier(x, y, u, v): (kind, a, b, c, d) = (6, x, y, u, v)
+        case let .spring(mass, stiffness, damping, span): (kind, a, b, c, d) = (7, mass, stiffness, damping, span)
         }
-        switch exit {
-        case let .transition(side, owner):
-            guard !side.isImmediate else { return nil }
-            let sideMotion = LoomSideMotion(side, animation: owner.style.animation, curve: owner.style.animationCurve)
-            if let shift = LoomSideShift.leaving(side, size: e.frame.size, duration: sideMotion.duration) {
-                let pace = Pace(shift.motion.curve(side: sideMotion.timing), from: time)
-                motion.shift(from: .zero, to: shift.offset, pace, at: time)
-                motion.exit = pace
-            }
-            for track in LoomEntranceTrack.leaving(side, duration: sideMotion.duration) {
-                let curve = track.motion.curve(side: sideMotion.timing)
-                if track.property == .scale, let scale = track.to { _ = motion.scale.aim(Double(scale), curve, at: time) } else { fade(curve) }
-            }
-            if let blur = LoomEntranceTrack.leavingBlur(side, duration: sideMotion.duration, limit: blurLimit), let radius = blur.to {
-                _ = motion.blur.aim(Softness(own: 0, radius: Double(radius)), blur.motion.curve(side: sideMotion.timing), at: time)
-            }
-        case let .own(curve): fade(curve)
-        case let .timed(duration): fade(LoomCurve(kind: .timing("linear"), duration: duration, delay: 0))
-        }
-        return motion
     }
 }
 

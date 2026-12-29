@@ -19,10 +19,7 @@ struct BenchResult {
     median: f64,
     p95: f64,
     max_step: f64,
-    instructions: f64,
     awake: usize,
-    allocations: usize,
-    steady_allocations: usize,
     bytes_per_body: usize,
     contacts: usize,
     note: String,
@@ -282,10 +279,7 @@ fn run_scene(
         median,
         p95,
         max_step,
-        instructions: 0.0,
         awake: w.awake_body_count,
-        allocations: 0,
-        steady_allocations: 0,
         bytes_per_body: w.memory_bytes() / w.body_count.max(1),
         contacts: w.touching_contact_count(),
         note: check.map_or_else(String::new, |f| f(&w, &bodies)),
@@ -363,8 +357,8 @@ fn main() {
         ),
     ];
 
-    println!("| Scene | Bodies | Steps | Avg ms | Median ms | p95 ms | Max ms | M instr/step | Awake at end | Touching | Allocations in steps | In the last half | Bytes per body | Check |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("| Scene | Bodies | Steps | Avg ms | Median ms | p95 ms | Max ms | Awake at end | Touching | Bytes per body | Check |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
     for &(name, make, n, hz, check) in &scenes {
         if let Some(ref f) = cfg.filter {
             if !name.contains(f.as_str()) {
@@ -373,7 +367,7 @@ fn main() {
         }
         let r = run_scene(&cfg, name, make, cfg.steps_override.unwrap_or(n), hz, check);
         println!(
-            "| {} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {:.2} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {} | {} | {} | {} |",
             r.name,
             r.bodies,
             r.steps,
@@ -381,11 +375,8 @@ fn main() {
             r.median,
             r.p95,
             r.max_step,
-            r.instructions / 1e6,
             r.awake,
             r.contacts,
-            r.allocations,
-            r.steady_allocations,
             r.bytes_per_body,
             r.note
         );

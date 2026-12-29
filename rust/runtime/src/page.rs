@@ -2812,6 +2812,10 @@ impl<'doc> Page<'doc> {
         self.after_slide(slide, |controls, scene, _| controls.swipe_hit(scene, point, row, false).map(|hit| hit.instance))
     }
 
+    pub fn wheel_targets(&mut self, point: Point, dx: f64, dy: f64) -> Result<([Option<u32>; 3], bool, bool)> {
+        self.after_slide(None, |controls, scene, _| controls.wheel_targets(scene, point, dx, dy))
+    }
+
     pub fn wheel_handler(&mut self, point: Point, slide: Option<Scroll>) -> Result<Option<u32>> {
         if !self.session.document().facts().has_wheel_handler {
             return Ok(None);
@@ -2844,6 +2848,10 @@ impl<'doc> Page<'doc> {
 
     /// True when a swipe or wheel that starts at `point` must not page a `Pager`:
     /// the topmost drawn view there is flagged `blocksPaging`, or is inside one.
+    pub fn bar_at(&mut self, point: Point) -> Result<Option<crate::identity::InstanceId>> {
+        self.after_slide(None, |controls, scene, _| controls.bar_at(scene, point))
+    }
+
     pub fn paging_blocked(&mut self, point: Point, slide: Option<Scroll>) -> Result<bool> {
         if !self.session.document().facts().has_blocks_paging {
             return Ok(false);

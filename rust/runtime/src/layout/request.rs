@@ -518,3 +518,35 @@ fn reveal_edges_keep_the_previous_row_and_respect_bottom_insets() {
     assert_eq!(minimal(-100., 20., 100., 20., 500., 10., 5., 400., true, 0.), (0., false));
     assert_eq!(center(100., 0., 0., 500., 2., 100., 20.), 60.);
 }
+
+#[test]
+fn scroll_actions_default_optional_distances_and_reject_invalid_required_ones() {
+    use crate::binary::Constants;
+    use crate::model::StringId;
+    use crate::values::Arena;
+    use Value::{Bool, Double};
+
+    let constants = Constants::of_texts(&["row", "list", "center", "top"]);
+    let [row, list, center, top] = [0, 1, 2, 3].map(|i| Value::String(StringId(i)));
+    let values = Values { constants: &constants, arena: &Arena::default() };
+    let read = |name, args: &[Value]| ScrollRequest::read(values, name, args).unwrap();
+    let request = |id: &str, aim, animated| Some(ScrollRequest { id: id.to_owned(), aim, animated });
+    let (nan, infinity) = (Double(f64::NAN), Double(f64::INFINITY));
+
+    assert_eq!(read("scroll.to", &[]), None);
+    assert_eq!(
+        read("scroll.to", &[row, center, Bool(false), Double(12.)]),
+        request("row", Aim::Anchor(Anchor::Center, 12.), false)
+    );
+    assert_eq!(
+        read("scroll.to", &[row, top, Bool(true), nan]),
+        request("row", Aim::Anchor(Anchor::Start, 0.), true)
+    );
+    assert_eq!(read("scroll.by", &[list]), None);
+    assert_eq!(read("scroll.by", &[list, infinity]), None);
+    assert_eq!(read("scroll.by", &[list, Double(-40.), Bool(false)]), request("list", Aim::By(-40.), false));
+    assert_eq!(read("scroll.toOffset", &[list, nan]), None);
+    assert_eq!(read("scroll.toOffset", &[list, Double(125.)]), request("list", Aim::Offset(125.), true));
+    assert_eq!(read("scroll.reveal", &[row, infinity, Bool(false)]), request("row", Aim::Reveal(0.), false));
+    assert_eq!(read("scroll.reveal", &[row, Double(16.)]), request("row", Aim::Reveal(16.), true));
+}

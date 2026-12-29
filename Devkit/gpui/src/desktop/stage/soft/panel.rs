@@ -492,3 +492,155 @@ mod tests {
         reset();
     }
 }
+
+use loom_render::{
+    Frame, drawing::Fin, geometry::Affine, motion::effects::{FIN_COUNT, STEP_INTERVAL, STOPPED_ALPHA, fin_alpha},
+};
+
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LoomPanelFin {
+    x: f64,
+    y: f64,
+    u: f64,
+    v: f64,
+    width: f64,
+    alpha: f64,
+}
+
+#[ffi_export]
+pub fn loom_panel_phase(time: f64) -> usize {
+    Fin::phase(time)
+}
+
+#[ffi_export]
+pub fn loom_panel_wake(time: f64) -> f64 {
+    Fin::wake(time)
+}
+
+#[ffi_export]
+pub fn loom_panel_segments(x: f64, y: f64, width: f64, height: f64, time: f64, mut output: c_slice::Mut<'_, LoomPanelFin>) -> usize {
+    let mut count = 0;
+    let phase = Fin::phase(time) as i64;
+    Fin::segments(Frame { x, y, width, height }, |index, [x, y], [u, v], width| {
+        if let Some(fin) = output.get_mut(index) {
+            let alpha = fin_alpha(FIN_COUNT - index as i64, phase).max(STOPPED_ALPHA);
+            *fin = LoomPanelFin { x, y, u, v, width, alpha };
+            count += 1;
+        }
+    });
+    count
+}
+
+#[ffi_export]
+pub fn loom_panel_spin(
+    x: f64, y: f64, width: f64, height: f64, time: f64, paused: bool,
+    a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64, color: u32, opacity: f64,
+) -> f64 {
+    use super::super::{cycle, loom_path_begin, loom_path_line, loom_path_move, loom_path_stroke};
+    const COUNT: usize = FIN_COUNT as usize;
+    let turn = Affine { a, b, c, d, tx, ty };
+    let magnitude = turn.magnitude();
+    let phase = Fin::phase(time);
+    let mut cycle_colors = [0; COUNT * 2];
+    for index in 0..COUNT {
+        let alpha = opacity * fin_alpha(index as i64, 0).max(STOPPED_ALPHA);
+        cycle_colors[index] = (color & 0xffff_ff00) | u32::from((alpha * 255.).round() as u8);
+    }
+    cycle_colors.copy_within(0..COUNT, COUNT);
+    let mut wait = 0.;
+    Fin::segments(Frame { x, y, width, height }, |index, [x, y], [u, v], width| {
+        let (x, y) = turn.apply(x, y);
+        let (u, v) = turn.apply(u, v);
+        loom_path_begin();
+        loom_path_move(x as f32, y as f32);
+        loom_path_line(u as f32, v as f32);
+        let first = (COUNT - index) % COUNT;
+        let colors = &cycle_colors[first..first + COUNT];
+        if !paused && !cycle::loom_path_cycle(colors.into(), time, STEP_INTERVAL) {
+            wait = Fin::wake(time);
+        }
+        loom_path_stroke(colors[phase], (width * magnitude) as f32, 1, 1);
+    });
+    wait
+}
+
+use loom_render::drawing::{Shell, Speck};
+
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LoomDustFade {
+    target: f64,
+    start: f64,
+    from: f64,
+    opacity: f64,
+    fading: bool,
+    ready: bool,
+}
+
+#[ffi_export]
+pub fn loom_panel_fade(fade: LoomDustFade, revealed: bool, time: f64) -> LoomDustFade {
+    let state = fade.ready.then_some(([fade.target, fade.start, fade.from], fade.fading));
+    let (opacity, [target, start, from], fading) = Speck::media(revealed, false, None).opacity(state, time);
+    LoomDustFade { target, start, from, opacity, fading, ready: true }
+}
+
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LoomDustHole {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    tl: f64,
+    tr: f64,
+    br: f64,
+    bl: f64,
+}
+
+impl LoomDustHole {
+    fn shell(&self, x: f64, y: f64) -> Shell {
+        Shell {
+            frame: Frame { x: self.x - x, y: self.y - y, width: self.width, height: self.height },
+            radii: [self.tl, self.tr, self.br, self.bl],
+            smooth: false,
+        }
+    }
+}
+
+#[ffi_export]
+pub fn loom_panel_masked(hole: LoomDustHole, x: f64, y: f64) -> bool {
+    Speck::masked(&hole.shell(0., 0.), [x, y])
+}
+
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LoomDustDot {
+    x: f64,
+    y: f64,
+    side: f64,
+    alpha: f64,
+}
+
+#[ffi_export]
+pub fn loom_panel_dust(
+    x: f64, y: f64, width: f64, height: f64, stationary: bool, time: f64, limit: isize,
+    holes: c_slice::Ref<'_, LoomDustHole>, mut dots: c_slice::Mut<'_, LoomDustDot>,
+) -> usize {
+    let bounds = Frame { x, y, width, height };
+    let clip = Frame { x: -f64::MAX / 2., y: -f64::MAX / 2., width: f64::MAX, height: f64::MAX };
+    let dust = Speck::media(false, stationary, (limit >= 0).then_some(limit as f64));
+    let holes = holes.iter().map(|hole| hole.shell(x, y)).collect::<Vec<_>>();
+    let mut count = 0;
+    dust.specks(bounds, time, &holes, clip, |Speck { x, y, side, alpha }| {
+        if let Some(slot) = dots.get_mut(count) {
+            *slot = LoomDustDot { x, y, side, alpha };
+        }
+        count += 1;
+    });
+    count
+}

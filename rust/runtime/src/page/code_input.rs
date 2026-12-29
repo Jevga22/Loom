@@ -66,7 +66,7 @@ impl Page<'_> {
             return None;
         }
         let props = node.properties.slice(self.session.properties())?;
-        DraftField::secret_name(self.session.values(), props)
+        DraftField::secret_name(self.session.values(), props).map(|name| name.into_owned())
     }
 
     fn secret_field(&self, name: &str) -> Option<(u32, u32)> {

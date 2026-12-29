@@ -90,9 +90,8 @@ final class RustHostedPageTests: XCTestCase {
     }
 
     func testRustArtworkKeepsItsHandleWhenTheSourceChanges() throws {
-        let images = try Images(icons: nil, media: nil), clock = Clock()
-        let type = try Typesetter(palette: Palette(file: nil, name: "Day"), images: images)
-        let page = RustHostedPage(clock, RowSwipes(type: type, images: images, clock: clock))
+        let screen = try open("Rect()", CGSize(width: 4, height: 4))
+        let page = RustHostedPage(screen)
         let first = loom_image_create(), second = loom_image_create()
         defer { [first, second].forEach { loom_image_close($0) } }
         XCTAssertTrue(loom_image_show(first, 1, 2, [255, 0, 0, 255, 0, 0, 255, 255], 8))

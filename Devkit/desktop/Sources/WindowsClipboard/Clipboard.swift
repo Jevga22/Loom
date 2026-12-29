@@ -1,3 +1,4 @@
+import CLoomHost
 import Foundation
 
 enum Format: Hashable {
@@ -15,12 +16,15 @@ enum Format: Hashable {
     static let png = named("PNG")
     static let telegramText = named("TelegramTextPboardType")
     static let concealed = named("ExcludeClipboardContentFromMonitorProcessing")
-    private static let pictures: Set<Format> = [.png, named("JFIF"), named("image/jpeg"), named("image/tiff"), named("Portable Document Format")]
+
+    var id: UInt32 {
+        if case let .standard(id) = self { return id }
+        return 0
+    }
 
     var limit: Int {
-        if self == .url { return 128 << 10 }
-        if self == .bitmap || self == .bitmapV5 { return 128 << 20 }
-        return Self.pictures.contains(self) ? 64 << 20 : 4 << 20
+        if case let .named(name) = self { return loom_clipboard_limit(0, name) }
+        return loom_clipboard_limit(id, nil)
     }
 }
 
@@ -48,8 +52,8 @@ final class Clipboard {
 
     var changeCount: Int { Int(owner.sequence) }
     var formats: [Format] {
-        let all = owner.formats, before = all.firstIndex(of: .bitmapV5).map { all[..<$0] } ?? []
-        return before.contains(.bitmap) && before.contains(.deviceBitmap) ? all.filter { $0 != .bitmapV5 } : all
+        let all = owner.formats, ids = all.map(\.id)
+        return loom_clipboard_made(ids, ids.count) ? all.filter { $0 != .bitmapV5 } : all
     }
 
     private func access<T>(writing: Bool = false, _ body: () -> T?) -> T? {
@@ -79,13 +83,8 @@ final class Clipboard {
     }
 
     private func bitmapV5Fits(size: Int) -> Bool {
-        guard size >= 124, let header = owner.read(.bitmapV5, size: size, count: 12), header.count == 12 else { return false }
-        func field(_ offset: Int) -> Int64 {
-            let bits = (0..<4).reduce(UInt32(0)) { $0 | UInt32(header[offset + $1]) << ($1 * 8) }
-            return Int64(Int32(bitPattern: bits))
-        }
-        let width = field(4), height = abs(field(8))
-        return field(0) == 124 && width > 0 && height > 0 && width <= Int64(Format.bitmapV5.limit) / 4 / height
+        guard let header = owner.read(.bitmapV5, size: size, count: 12) else { return false }
+        return loom_bitmap_fits(size, header, header.count)
     }
 
     func publish(_ offers: [(format: Format, bytes: [UInt8])], expecting sequence: UInt32? = nil) -> Bool {
@@ -98,5 +97,11 @@ final class Clipboard {
             }
             return true
         } ?? false
+    }
+
+    func copy(_ text: String) -> Bool {
+        let source = Array(text.utf8)
+        var wire = [UInt8](repeating: 0, count: loom_text_size(source, source.count))
+        return loom_text_wire(source, source.count, &wire, wire.count) && publish([(.text, wire)])
     }
 }

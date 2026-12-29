@@ -124,7 +124,6 @@ extension Screen {
         if !whileScrolling {
             endScrollRoute(.cancelled)
             scrollRouter.reset()
-            titleWheel = TitleWheel()
             endRustWheel(16)
             painter.swipes.lift(cancelled: true)
         }

@@ -776,13 +776,33 @@ bool loom_host_asks(void);
 bool loom_host_watch_main_queue(void);
 bool loom_host_main_queue_waits(void);
 #endif
+#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+typedef struct { uint8_t *_Nonnull data; size_t length; } LoomClipboardBuffer;
+typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomClipboardBytes;
+typedef struct { const uint32_t *_Nonnull data; size_t length; } LoomClipboardFormats;
+size_t loom_clipboard_limit(uint32_t format, const char *_Nullable name);
+bool loom_clipboard_synthesized(LoomClipboardFormats formats);
+bool loom_clipboard_fits(size_t size, LoomClipboardBytes header);
+size_t loom_clipboard_text_size(LoomClipboardBytes text);
+bool loom_clipboard_text(LoomClipboardBytes text, LoomClipboardBuffer bytes);
+static inline bool loom_clipboard_made(const uint32_t *_Nonnull formats, size_t count) {
+    return loom_clipboard_synthesized((LoomClipboardFormats){formats, count});
+}
+static inline bool loom_bitmap_fits(size_t size, const uint8_t *_Nonnull header, size_t length) {
+    return loom_clipboard_fits(size, (LoomClipboardBytes){header, length});
+}
+static inline size_t loom_text_size(const uint8_t *_Nonnull text, size_t length) {
+    return loom_clipboard_text_size((LoomClipboardBytes){text, length});
+}
+static inline bool loom_text_wire(const uint8_t *_Nonnull text, size_t length, uint8_t *_Nonnull bytes, size_t count) {
+    return count > 0 && loom_clipboard_text((LoomClipboardBytes){text, length}, (LoomClipboardBuffer){bytes, count});
+}
+#endif
 #ifdef _WIN32
 #include <stddef.h>
 void loom_host_run_main_queue(void);
 bool loom_host_watch_main_queue(void (*_Nonnull filled)(void));
 void loom_host_hold_main_queue(bool held);
-typedef struct { uint8_t *_Nonnull data; size_t length; } LoomClipboardBuffer;
-typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomClipboardBytes;
 typedef struct {
     int32_t left, top, right, bottom;
     int32_t work_left, work_top, work_right, work_bottom;

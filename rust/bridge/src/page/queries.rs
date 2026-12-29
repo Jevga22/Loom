@@ -1881,6 +1881,16 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
             let point = Point { x: number(x)?, y: number(y)? };
             w.put(&page.field_at(u8::try_from(kind).ok()?, point).ok()??.to_le_bytes())?;
         }
+        [Input::Text("wheelTargets"), x, y, dx, dy] => {
+            let point = Point { x: number(x)?, y: number(y)? };
+            let (targets, tokens, blocked) = page.wheel_targets(point, number(dx)?, number(dy)?).ok()?;
+            let snapshot = page.snapshot().ok()?;
+            for target in targets {
+                let id = target.and_then(|i| snapshot.session.instances().get(i as usize)).map_or(u64::MAX, |e| e.identity.0);
+                w.put(&id.to_le_bytes())?;
+            }
+            w.put(&[u8::from(tokens), u8::from(blocked)])?;
+        }
         [Input::Text(kind @ ("hitIDs" | "hitRows" | "hitTargets")), x, y, ref rest @ ..] => {
             let transforms = hit_poses(page, rest)?;
             let hits = page.transformed_hits_at(Point { x: number(x)?, y: number(y)? }, &transforms).ok()?;

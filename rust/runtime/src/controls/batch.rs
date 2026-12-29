@@ -1700,7 +1700,11 @@ impl Controls {
                         continue;
                     }
                     let mut route = std::mem::take(&mut self.scroll);
-                    let (target, resolved, owner, _) = route.bindings();
+                    let (target, resolved, mut owner, _) = route.bindings();
+                    if self.host_wheel && momentum != Phase::None && target.is_some() {
+                        route.route(Phase::Ended, Phase::None, || None);
+                        owner = target;
+                    }
                     let implicit = self.host_wheel && precise && phase == Phase::None && momentum == Phase::None;
                     if momentum == Phase::None && let Some(last) = self.handler_glide.take()
                         && let ScrollOutcome::Deliver { instance, phase, momentum } = route.route(Phase::None, Phase::Ended, || None)
@@ -1792,6 +1796,7 @@ impl Controls {
                                 }
                             }
                         }
+                        ScrollOutcome::Swallow if self.host_wheel && momentum != Phase::None => self.stop_glide(),
                         ScrollOutcome::Swallow => self.changes.push(Change::Consumed),
                         ScrollOutcome::Deliver {
                             instance,
@@ -1803,13 +1808,15 @@ impl Controls {
                                 && let Some(action) = t.on_scroll
                             {
                                 self.glide = None;
-                                if self.host_wheel { self.changes.push(Change::Consumed); }
                                 let Some(mut local) =
                                     self.walk
                                         .local_point(&scene.tree, scene.root, instance, point)
                                 else {
                                     continue;
                                 };
+                                if self.host_wheel && !matches!(phase, Phase::Ended | Phase::Cancelled) {
+                                    self.changes.push(Change::Consumed);
+                                }
                                 if t.rtl && !t.mirrored_coordinates {
                                     local.x =
                                         scene.tree.nodes[instance as usize].frame.width - local.x;
@@ -2309,11 +2316,15 @@ impl Controls {
         }
     }
 
+    pub(crate) fn bar_at(&mut self, scene: &Scene<'_>, point: Point) -> Option<InstanceId> {
+        scene.bar_at(&mut self.walk, point).map(|bar| scene.targets[bar.0 as usize].identity)
+    }
+
     fn show_bar(&mut self, scene: &Scene<'_>, point: Option<Point>) {
         if !self.holds_bar() {
             let point = point.filter(|_| !self.bars_are_frozen);
-            let found = point.and_then(|point| scene.bar_at(&mut self.walk, point));
-            self.bars.show(found.map(|bar| scene.targets[bar.0 as usize].identity), self.bar_time);
+            let found = point.and_then(|point| self.bar_at(scene, point));
+            self.bars.show(found, self.bar_time);
         }
     }
 
@@ -2469,6 +2480,14 @@ impl Controls {
 
     pub(crate) fn wheel_axis(&self) -> Option<super::wheel::Axis> {
         self.wheel_router.axis
+    }
+
+    pub(crate) fn wheel_targets(&mut self, scene: &Scene<'_>, point: Point, dx: f64, dy: f64) -> ([Option<u32>; 3], bool, bool) {
+        let tokens = self.tokens_under(scene, point, dx, dy).is_some();
+        let container = self.hit(scene, point, |_, t| t.scroll.is_some())
+            .map(|hit| hit.instance).filter(|&at| !scene.targets[at as usize].control.busy);
+        let handler = self.wheel_handler(scene, point).filter(|&at| !scene.targets[at as usize].control.busy);
+        ([container, handler, self.swallower(scene, point)], tokens, self.paging_blocked(scene, point))
     }
 
     pub(crate) fn wheel_handler(&mut self, scene: &Scene<'_>, point: Point) -> Option<u32> {

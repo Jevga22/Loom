@@ -136,3 +136,5 @@ control_calls! {
     fn loom_modal_elapsed(now:f64, begin:f64, scale:f64) -> f64 = 0., modal::elapsed(now, begin, scale);
     fn loom_modal_smoothstep(start:f64, end:f64, value:f64) -> f64 = 0., modal::smoothstep(start, end, value);
 }
+
+mod painting;

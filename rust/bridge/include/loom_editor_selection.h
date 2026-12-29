@@ -3,6 +3,13 @@
 
 #include "loom_bridge.h"
 
+typedef struct { size_t start, end; double leading, trailing; uint8_t rtl; } LoomCaretLetter;
+typedef struct { size_t index; double x; } LoomCaretLocation;
+
+LoomBridgeAnswer loom_caret_line(const LoomCaretLetter *_Nonnull letters, size_t count, bool rtl, bool continued, LoomCaretLocation *_Nonnull locations, size_t capacity);
+LoomCaretLocation loom_caret_place(uint64_t line, size_t unit);
+LoomCaretLocation loom_caret_stop(uint64_t line, size_t unit, double x, bool right);
+
 #define LOOM_MOTION_CHARACTER 1u
 #define LOOM_MOTION_VERTICAL 2u
 #define LOOM_MOTION_WORD 3u

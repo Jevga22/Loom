@@ -1039,8 +1039,10 @@ public final class Typesetter: LoomHostLinkMeasurer, LoomSpanTextLayout {
 
     public func mediaSize(_ element: Element, offered: CGSize) -> CGSize? { measureChild?(element, offered) }
 
+    package func hostedControl(_ element: Element, maxWidth: CGFloat) -> CGSize? { measureNative?(element, maxWidth) }
+
     public func measureControl(_ element: Element, maxWidth: CGFloat) -> CGSize? {
-        if let size = measureNative?(element, maxWidth) { return size }
+        if let size = hostedControl(element, maxWidth: maxWidth) { return size }
         let s = element.style
         switch element.kind {
         case .segments:

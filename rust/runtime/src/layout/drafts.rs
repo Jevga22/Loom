@@ -1,5 +1,6 @@
+use std::borrow::Cow;
 use super::page::{BINDING, ID};
-use crate::{controls::field_label::SECRET_FIELD, identity::InstanceId, session::EvaluatedProperty, values::Values};
+use crate::{controls::field_label::SECRET_FIELD, identity::InstanceId, model::Value, session::EvaluatedProperty, values::Values};
 
 const ON_CHANGE: u16 = 36;
 
@@ -10,31 +11,61 @@ pub struct Draft {
 }
 
 #[derive(PartialEq)]
-pub enum DraftField {
-    Named(String),
+pub enum DraftField<Name = String> {
+    Named(Name),
     Nameless(InstanceId),
-    Private(InstanceId, String),
+    Private(InstanceId, Name),
+}
+
+fn name<'a>(values: Values<'a>, value: Value) -> Option<Cow<'a, str>> {
+    let text = match value {
+        Value::String(id) => Cow::Borrowed(values.string(id).ok()?),
+        _ => Cow::Owned(values.text(value).ok()?),
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 impl DraftField {
-    pub(crate) fn secret_name(values: Values<'_>, props: &[EvaluatedProperty]) -> Option<String> {
+    pub(crate) fn secret_name<'a>(values: Values<'a>, props: &[EvaluatedProperty]) -> Option<Cow<'a, str>> {
         let named = props.iter().rev().find(|p| p.key == SECRET_FIELD && p.action.is_none())?;
-        values.text(named.value).ok().filter(|name| !name.is_empty())
+        name(values, named.value)
+    }
+
+    pub(super) fn key<'a>(values: Values<'a>, identity: InstanceId, props: &[EvaluatedProperty]) -> DraftField<Cow<'a, str>> {
+        let mut id = None;
+        let mut kept = false;
+        for prop in props.iter().rev() {
+            match prop.key {
+                SECRET_FIELD if prop.action.is_none() => return name(values, prop.value)
+                    .map_or(DraftField::Nameless(identity), |name| DraftField::Private(identity, name)),
+                ID if id.is_none() => id = Some(prop.value),
+                BINDING if prop.binding.is_some() => kept = true,
+                ON_CHANGE if prop.action.is_some() => kept = true,
+                SECRET_FIELD => kept = true,
+                _ => {}
+            }
+        }
+        if !kept && let Some(label) = id.and_then(|value| name(values, value)) {
+            DraftField::Named(label)
+        } else {
+            DraftField::Nameless(identity)
+        }
     }
 
     pub fn of(values: Values<'_>, identity: InstanceId, props: &[EvaluatedProperty]) -> Self {
-        if let Some(name) = Self::secret_name(values, props) {
-            return Self::Private(identity, name);
+        match Self::key(values, identity, props) {
+            DraftField::Named(name) => Self::Named(name.into_owned()),
+            DraftField::Nameless(id) => Self::Nameless(id),
+            DraftField::Private(id, name) => Self::Private(id, name.into_owned()),
         }
-        let is_kept_elsewhere = props.iter().any(|p| match p.key {
-            BINDING => p.binding.is_some(),
-            ON_CHANGE => p.action.is_some(),
-            key => key == SECRET_FIELD,
-        });
-        let id = props.iter().rev().find(|p| p.key == ID && !is_kept_elsewhere);
-        match id.and_then(|p| values.text(p.value).ok()) {
-            Some(name) if !name.is_empty() => Self::Named(name),
-            _ => Self::Nameless(identity),
+    }
+
+    pub(super) fn matches(&self, key: &DraftField<Cow<'_, str>>) -> bool {
+        match (self, key) {
+            (Self::Named(a), DraftField::Named(b)) => a == b,
+            (Self::Nameless(a), DraftField::Nameless(b)) => a == b,
+            (Self::Private(i, a), DraftField::Private(j, b)) => i == j && a == b,
+            _ => false,
         }
     }
 }
