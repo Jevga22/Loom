@@ -1,0 +1,4 @@
+{
+  "name": "api", "summary": "Test API",
+  "functions": [{"name": "api.fetch", "parameters": [], "optional": 0, "kind": "async", "access": "public", "summary": "Fetch status"}]
+}

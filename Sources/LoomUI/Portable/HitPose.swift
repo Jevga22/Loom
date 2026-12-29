@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomGeometry
@@ -38,45 +39,19 @@ extension LoomHitPoseHost {
     }
 
     @inline(__always) static func isTranslation(_ t: LoomTransform3D) -> Bool {
-        t.m11 == 1 && t.m12 == 0 && t.m21 == 0 && t.m22 == 1 && t.m14 == 0 && t.m24 == 0 && t.m44 == 1
+        loom_matrix_translation(t.matrix)
     }
 
     static func unpose(_ e: Element, _ p: CGPoint) -> CGPoint? {
         guard let t = localPose(e) else { return p }
-        if isTranslation(t) { return CGPoint(x: p.x - t.m41, y: p.y - t.m42) }
-        return unposed(p, t, about: poseCenter(e))
-    }
-
-    static func unposed(_ p: CGPoint, _ t: LoomTransform3D, about c: CGPoint) -> CGPoint? {
-        if t.m14 == 0 && t.m24 == 0 && t.m44 == 1 {
-            let det = t.m11 * t.m22 - t.m12 * t.m21
-            guard det != 0, det.isFinite else { return nil }
-            let vx = p.x - c.x - t.m41, vy = p.y - c.y - t.m42
-            let q = CGPoint(x: c.x + (vx * t.m22 - vy * t.m21) / det, y: c.y + (vy * t.m11 - vx * t.m12) / det)
-            return q.x.isFinite && q.y.isFinite ? q : nil
-        }
-        let q = untransform(p, t, CGRect(origin: c, size: .zero))
-        return q.x == -CGFloat.greatestFiniteMagnitude ? nil : q
+        let c = poseCenter(e)
+        let hit = loom_matrix_unpose(t.matrix, p.x, p.y, c.x, c.y, false)
+        return hit.found ? CGPoint(x: hit.x, y: hit.y) : nil
     }
 
     static func untransform(_ p: CGPoint, _ t: LoomTransform3D, _ frame: CGRect) -> CGPoint {
-        if t.m14 == 0 && t.m24 == 0 && t.m44 == 1 {
-            let det = t.m11 * t.m22 - t.m12 * t.m21
-            guard det != 0, det.isFinite else { return p }
-            let vx = p.x - frame.midX - t.m41, vy = p.y - frame.midY - t.m42
-            let ux = (vx * t.m22 - vy * t.m21) / det
-            let uy = (vy * t.m11 - vx * t.m12) / det
-            return CGPoint(x: frame.midX + ux, y: frame.midY + uy)
-        }
-        let sx = p.x - frame.midX, sy = p.y - frame.midY
-        let a = t.m11 - sx * t.m14, b = t.m21 - sx * t.m24, c = sx * t.m44 - t.m41
-        let d = t.m12 - sy * t.m14, e = t.m22 - sy * t.m24, f = sy * t.m44 - t.m42
-        let det = a * e - b * d
-        let outside = CGPoint(x: -CGFloat.greatestFiniteMagnitude, y: -CGFloat.greatestFiniteMagnitude)
-        guard det != 0, det.isFinite else { return outside }
-        let x = (c * e - b * f) / det, y = (a * f - c * d) / det
-        guard x * t.m14 + y * t.m24 + t.m44 > 0, x.isFinite, y.isFinite else { return outside }
-        return CGPoint(x: frame.midX + x, y: frame.midY + y)
+        let hit = loom_matrix_unpose(t.matrix, p.x, p.y, frame.midX, frame.midY, true)
+        return CGPoint(x: hit.x, y: hit.y)
     }
 
     static func pose(_ e: Element) -> CGAffineTransform? {

@@ -66,19 +66,6 @@ public struct LoomAnimationUpdate {
     public let value: Double
 }
 
-public struct LoomBasicAnimation {
-    public let from: Double
-    public let to: Double
-    public let duration: Double
-
-    public init?(from: Double, to: Double, duration: Double, animated: Bool = true) {
-        guard animated, duration.isFinite, duration > 0, from.isFinite, to.isFinite, from != to else { return nil }
-        self.from = from
-        self.to = to
-        self.duration = duration
-    }
-}
-
 public struct LoomAnimationKeyframe {
     public let time: Double
     public let value: Double

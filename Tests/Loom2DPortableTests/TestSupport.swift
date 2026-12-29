@@ -15,9 +15,7 @@ class PhysicsHost: LoomRuntimeDelegate, LoomPhysicsHost {
     let session: LoomLayoutSession
     let trust: LoomTrust
     let effectBudget: LoomEffectBudget?
-    var usesPortableEffects: Bool { false }
     var hasPhysicsWindow: Bool { false }
-    var physicsTheme: LoomTheme { .light }
     var isPhysicsFocused = true
     var events: [String] = []
     var pictureChanges = 0
@@ -70,7 +68,6 @@ class PhysicsHost: LoomRuntimeDelegate, LoomPhysicsHost {
         _ = runtime.handle(name, arguments)
     }
 
-    func beginPhysicsLetters(_ element: Element) -> LoomPhysicsLetters? { nil }
     func physicsPoint(_ point: CGPoint, in container: Element) -> CGPoint? { CGPoint(x: point.x - container.frame.minX, y: point.y - container.frame.minY) }
     func interactiveElement(at point: CGPoint) -> Element? { nil }
     func updateNow() { update() }
@@ -81,21 +78,4 @@ class PhysicsHost: LoomRuntimeDelegate, LoomPhysicsHost {
     }
     func loomRuntime(_ runtime: LoomRustSession, emitted name: String, args: [Value]) {}
     func loomRuntimeNeedsFlush(_ runtime: LoomRustSession) {}
-}
-
-func sequence(_ values: [Float]) -> () -> Float {
-    var index = 0
-    return {
-        let value = values[index % values.count]
-        index += 1
-        return value
-    }
-}
-
-func seeded(_ seed: UInt32) -> () -> Float {
-    var state = seed
-    return {
-        state = state &* 1664525 &+ 1013904223
-        return Float(state >> 8) / Float(1 << 24)
-    }
 }

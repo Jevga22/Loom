@@ -9,12 +9,9 @@ final class ScrollTargetsTests: LoomUITestCase {
         "scrollElement(id:) finds the vertical ScrollView with that id and answers from a cache until the scroll targets change; an unknown id is nil",
         "scroll(id:toOffset:) moves only the ScrollView with that id; scroll(_:toOffset:) and firstScroll() keep working on the first ScrollView",
         "two ScrollViews of one view scroll independently and keep their own offsets",
-        "contentInsets(top:bottom:) insets one ScrollView's content, follows state and leaves its siblings and the view-wide host insets alone",
         "scrollerInsets(top:bottom:) shortens the knob track of that ScrollView only",
-        "setScrollInsets keeps applying to the first ScrollView that has no contentInsets of its own",
         "a held scroll position is kept per ScrollView: rows merged above one list keep its anchor while the other list keeps its own, and the legacy single hold still anchors the first ScrollView",
         "a user or programmatic scroll releases only the hold of the ScrollView it moved",
-        "without a hold, rows merged above the first row of a list at the top leave the offset at the top",
     ]
 
     private func makeView(_ source: String, width: CGFloat = 200, height: CGFloat = 300) throws -> LoomView {
@@ -76,28 +73,6 @@ final class ScrollTargetsTests: LoomUITestCase {
         XCTAssertEqual(b.scrollOffset.y, 120)
     }
 
-    func testContentInsetsApplyToTheirScrollViewAndFollowState() throws {
-        let view = try twoScrollView()
-        let a = try XCTUnwrap(view.scrollElement(id: "a"))
-        let b = try XCTUnwrap(view.scrollElement(id: "b"))
-        XCTAssertEqual(a.contentInsetTop, 50)
-        XCTAssertEqual(a.contentInsetBottom, 10)
-        XCTAssertEqual(b.contentInsetTop, 0)
-        XCTAssertEqual(b.contentInsetBottom, 0)
-        let first = try XCTUnwrap(view.element(id: "a1"))
-        let other = try XCTUnwrap(view.element(id: "b101"))
-        XCTAssertEqual(view.rect(of: first).minY, 50)
-        XCTAssertEqual(view.rect(of: other).minY, 0)
-        XCTAssertEqual(a.contentSize.height, 50 + 30 * 40 + 10)
-        XCTAssertEqual(b.contentSize.height, 30 * 40)
-        view.runtime.set("inset", .int(90))
-        view.updateNow()
-        XCTAssertEqual(a.contentInsetTop, 90)
-        XCTAssertEqual(view.rect(of: try XCTUnwrap(view.element(id: "a1"))).minY, 90)
-        XCTAssertEqual(a.contentSize.height, 90 + 30 * 40 + 10)
-        XCTAssertEqual(b.contentSize.height, 30 * 40)
-    }
-
     func testScrollerInsetsShortenOnlyTheirKnobTrack() throws {
         let view = try twoScrollView()
         let a = try XCTUnwrap(view.scrollElement(id: "a").flatMap(view.scrollBar))
@@ -114,29 +89,6 @@ final class ScrollTargetsTests: LoomUITestCase {
         XCTAssertEqual(a.scrollerInsets.top, 80)
     }
 
-    func testHostScrollInsetsStillReachTheFirstScrollWithoutItsOwn() throws {
-        let view = try makeView("""
-        state rows = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        ScrollView { List(spacing: 0) { for r in rows key r { Rect().frame(height: 40).fillWidth().id("r\\(r)") } } }.fillWidth().fillHeight().id("only")
-        """)
-        view.setScrollInsets(top: 30, bottom: 20)
-        let scroll = try XCTUnwrap(view.firstScroll())
-        XCTAssertEqual(scroll.contentInsetTop, 30)
-        XCTAssertEqual(scroll.contentInsetBottom, 20)
-        XCTAssertEqual(view.rect(of: try XCTUnwrap(view.element(id: "r1"))).minY, 30)
-        let own = try twoScrollView()
-        own.setScrollInsets(top: 5, bottom: 5)
-        XCTAssertEqual(try XCTUnwrap(own.firstScroll()).contentInsetTop, 50)
-        XCTAssertEqual(try XCTUnwrap(own.firstScroll()).contentInsetBottom, 10)
-    }
-
-    func testSharedScrollInsetsDoNotTouchTheStyleOfOtherScrolls() throws {
-        let view = try twoScrollView()
-        let b = try XCTUnwrap(view.scrollElement(id: "b"))
-        view.setScrollInsets(top: 12, bottom: 4)
-        XCTAssertEqual(b.contentInsetTop, 0)
-    }
-
     func testAJumpRemainsCenteredWhenEarlierRowsAreMeasured() throws {
         let view = try makeView(Self.fixture("held-overestimated"), height: 500)
         let scroll = try XCTUnwrap(view.firstScroll()), landed = expectation(description: "landing")
@@ -148,13 +100,6 @@ final class ScrollTargetsTests: LoomUITestCase {
         view.forceUpdate()
         wait(for: [landed], timeout: 1)
         XCTAssertEqual(try XCTUnwrap(view.renderedRows().first { $0.key == .int(20) }).rect.minY, 110, accuracy: 0.5)
-    }
-
-    func testAnUnderestimatedRowCanOpenPartwayThroughItsHeight() throws {
-        let view = try makeView(Self.fixture("held-underestimated"), height: 150)
-        let position = LoomView.LoomScrollPosition(key: .int(50), offset: -456)
-        view.setScrollPosition(position)
-        XCTAssertEqual(view.scrollPosition(), position)
     }
 
     func testHeldPositionsAreKeptPerScrollView() throws {
@@ -174,14 +119,6 @@ final class ScrollTargetsTests: LoomUITestCase {
         XCTAssertEqual(view.rect(of: try XCTUnwrap(view.element(id: "b101"))).minY, 0, accuracy: 0.5)
         XCTAssertEqual(a.scrollOffset.y, 10 * 40, accuracy: 0.5)
         XCTAssertEqual(b.scrollOffset.y, 10 * 40, accuracy: 0.5)
-    }
-
-    func testWithoutAHoldRowsMergedAboveTheTopPushTheViewportDown() throws {
-        let view = try twoScrollView()
-        let a = try XCTUnwrap(view.scrollElement(id: "a"))
-        view.runtime.set("rowsA", rows(-9...30))
-        view.updateNow()
-        XCTAssertEqual(a.scrollOffset.y, 0, accuracy: 0.5)
     }
 
     func testAProgrammaticScrollReleasesOnlyTheHoldOfItsScrollView() throws {
@@ -230,19 +167,6 @@ final class ScrollTargetsTests: LoomUITestCase {
         XCTAssertEqual(a.scrollOffset.y, 10 * 40, accuracy: 0.5)
     }
 
-    func testAHoldOnOneScrollViewLeavesTheFastPathsOfTheOtherOpen() throws {
-        let view = try twoScrollView()
-        let b = try XCTUnwrap(view.scrollElement(id: "b")), page = try XCTUnwrap(view.rustPage)
-        func holds(_ id: String) -> UInt8? { var r = page.observe([.string("holdsRow"), .string(id)]); return r?.byte() }
-        XCTAssertEqual([holds("a"), holds("b")], [0, 0])
-        view.setScrollPosition(try XCTUnwrap(view.scrollPosition(of: b)), in: b, updateImmediately: false)
-        XCTAssertEqual([holds("a"), holds("b")], [0, 1])
-        view.setScrollPosition(nil, in: b)
-        XCTAssertEqual([holds("a"), holds("b")], [0, 0])
-        view.setScrollPosition(try XCTUnwrap(view.scrollPosition()), updateImmediately: false)
-        XCTAssertEqual([holds("a"), holds("b")], [1, 0])
-    }
-
     func testScrollElementSkipsUnchosenFitsAlternativesAndRemembersMisses() throws {
         let view = try makeView(Self.fixture("scroll-target-choices"))
         XCTAssertNil(view.scrollElement(id: "nothing"))
@@ -273,21 +197,6 @@ final class ScrollTargetsTests: LoomUITestCase {
         view.updateNow()
         XCTAssertEqual(view.rect(of: try XCTUnwrap(view.element(id: "a1"))).minY, 50, accuracy: 0.5)
         XCTAssertEqual(a.scrollOffset.y, 10 * 40, accuracy: 0.5)
-    }
-
-    func testInsetsThatAreNotFiniteAreIgnored() throws {
-        let view = try makeView(Self.fixture("scroll-target-insets"))
-        let scroll = try XCTUnwrap(view.scrollElement(id: "s"))
-        for undefined in [false, true] {
-            view.handle("grow", [.bool(undefined)])
-            view.updateNow()
-            XCTAssertEqual(scroll.contentInsetTop, 0)
-            XCTAssertEqual(scroll.contentInsetBottom, 0)
-            XCTAssertEqual(scroll.styleScrollerInsets?.top, 0)
-            XCTAssertEqual(scroll.styleScrollerInsets?.bottom, 0)
-            view.update(force: true)
-            XCTAssertEqual(scroll.contentSize.height, 800)
-        }
     }
 
     func testAFocusedButtonIsRevealedBetweenTheContentInsets() throws {

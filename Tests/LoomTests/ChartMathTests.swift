@@ -50,11 +50,13 @@ final class ChartMathTests: XCTestCase {
         let axis = Value.list((0..<300).reversed().map(Value.int))
         let values = Value.list((0..<295).map { .double(Double($0) * 2) })
         let reordered = ChartData.parse(x: axis, series: [["values": values]])
-        let series = reordered.series[0]
-        XCTAssertEqual(Array(series.values.prefix(6)), [0, 0, 0, 0, 0, 588])
-        XCTAssertEqual(series.blockMins[0], 0)
-        XCTAssertEqual(series.blockMaxs[0], 588)
-        XCTAssertEqual(series.minMax(in: 25..<295)?.max, 548)
+        XCTAssertEqual(Array(reordered.series[0].values.prefix(6)), [0, 0, 0, 0, 0, 588])
+        XCTAssertEqual(lineRange(reordered, 0..<64), 0...588)
+        XCTAssertEqual(lineRange(reordered, 25..<295), 10...548)
+    }
+
+    private func lineRange(_ data: ChartData, _ window: Range<Int>) -> ClosedRange<Double> {
+        ChartMath.visibleYRange(data: data, type: .line, visible: [true], window: window, dualAxis: false).left
     }
 
     func testChartSynthesizesTheAxisAndKeepsMetadataOnlyMode() {
@@ -172,20 +174,19 @@ final class ChartMathTests: XCTestCase {
             values.append(sin(Double(i) * 0.037) * 500 + Double(i % 97) * 3.5)
         }
         let series = ChartSeries(id: "y0", name: "Growth", color: ColorRef(string: "#34C759"), darkColor: nil, values: values)
-        XCTAssertFalse(series.blockMins.isEmpty)
-        XCTAssertEqual(series.blockMins.count, (count + ChartSeries.blockSize - 1) / ChartSeries.blockSize)
+        let data = ChartData(x: values.indices.map(Double.init), series: [series])
 
         let windows: [Range<Int>] = [0..<count, 13..<9876, 64..<128, 63..<257, 4000..<4200, 9950..<10000]
         for w in windows {
-            let fast = series.minMax(in: w)
+            let fast = lineRange(data, w)
             var bruteMin = Double.infinity
             var bruteMax = -Double.infinity
             for i in w {
                 bruteMin = min(bruteMin, values[i])
                 bruteMax = max(bruteMax, values[i])
             }
-            XCTAssertEqual(fast?.min ?? .nan, bruteMin, accuracy: 1e-12)
-            XCTAssertEqual(fast?.max ?? .nan, bruteMax, accuracy: 1e-12)
+            XCTAssertEqual(fast.lowerBound, bruteMin, accuracy: 1e-12)
+            XCTAssertEqual(fast.upperBound, bruteMax, accuracy: 1e-12)
         }
     }
 

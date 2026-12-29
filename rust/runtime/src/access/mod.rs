@@ -12,8 +12,8 @@ mod time_fields;
 mod tokens;
 mod told;
 
-pub(crate) use actions::{holds, is_movable, list_and_row, moving, perform, turn, waits};
-pub use actions::{OfferedAction, identified_actions, offered_actions, visit_actions};
+pub(crate) use actions::{holds, is_movable, list_and_row, moving, perform, turn};
+pub use actions::{OfferedAction, identified_actions, offered_actions, visit_actions, waits};
 pub use allowed::{Allowed, allowed};
 pub use code_cells::{CodeCell, CodeCells, code_cells};
 pub(crate) use fields::{has_secret_name, is_secret};
@@ -84,6 +84,10 @@ pub(crate) mod key {
 }
 
 pub trait AccessHost {
+    fn inherited_label(&self, row: &AccessNode) -> String {
+        row.label.clone()
+    }
+
     fn hosted_actions(&self, _session: &Session<'_>, _instance: u32, _inner: crate::model::Frame) -> Vec<(String, crate::controls::text_actions::TextActionHit)> {
         Vec::new()
     }
@@ -382,7 +386,8 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
         Ok(match Role::infer(kind, traits.adjust, traits.tap, traits.press, labelled, checkmark) {
             Reading::Role(role) => Some(role),
             Reading::Silent if kind == Kind::Media && traits.role.is_empty() && self.host.marks_media() => Some(Role::Group),
-            Reading::Silent => (self.drawn_controls && kind == Kind::Image && traits.tap).then_some(Role::Button),
+            Reading::Silent if matches!(kind, Kind::CodeField | Kind::TimePicker) => Some(Role::Group),
+            Reading::Silent => ((self.drawn_controls || self.focus == Some(e)) && kind == Kind::Image && traits.tap).then_some(Role::Button),
             Reading::Text => {
                 if self.host.offers_text_actions(self.page.instance_of(e)) {
                     return Ok(Some(Role::Group));
@@ -727,7 +732,7 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
         let (above, inside) = self.nodes.split_at_mut(at);
         for node in inside {
             if node.label.is_empty() && node.role != Role::Button {
-                node.label.clone_from(&above[at - 1].label);
+                node.label = self.host.inherited_label(&above[at - 1]);
             }
         }
         Ok(())

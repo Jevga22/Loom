@@ -128,6 +128,8 @@ impl Flight {
 
     pub fn start(&self) -> f64 { self.start }
 
+    pub fn start_by(&mut self, now: f64) { self.start = self.start.min(now); }
+
     pub fn curve(&self) -> Curve { self.curve }
 
     pub fn residual(&self, time: f64) -> f64 {

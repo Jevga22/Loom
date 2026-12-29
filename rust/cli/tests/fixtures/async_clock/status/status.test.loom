@@ -1,0 +1,24 @@
+test "recovers after the second request fails" {
+    handle("refresh")
+    advance(0)
+    expect(element("status").text == "reply: loaded")
+    handle("refresh")
+    advance(0)
+    expect(element("status").text == "error: offline")
+    handle("refresh")
+    advance(0)
+    expect(element("status").text == "reply: recovered")
+    expectCall("api.fetch", count: 3)
+}
+test "a standalone error still fails the request" {
+    scenario("offline")
+    handle("refresh")
+    advance(0)
+    expect(element("status").text == "error: offline")
+}
+test "an error key in a reply value is data" {
+    scenario("record-value")
+    handle("refresh")
+    advance(0)
+    expect(element("status").text == "reply: {error: display}")
+}

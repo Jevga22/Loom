@@ -6,15 +6,15 @@ use std::sync::Mutex;
 
 #[repr(C)]
 pub struct LoomGridQuestion {
-    width: i64,
-    height: i64,
-    max_expanded: i64,
-    from_x: i32,
-    from_y: i32,
-    to_x: i32,
-    to_y: i32,
-    diagonal: bool,
-    smooth: bool,
+    pub(crate) width: i64,
+    pub(crate) height: i64,
+    pub(crate) max_expanded: i64,
+    pub(crate) from_x: i32,
+    pub(crate) from_y: i32,
+    pub(crate) to_x: i32,
+    pub(crate) to_y: i32,
+    pub(crate) diagonal: bool,
+    pub(crate) smooth: bool,
 }
 
 impl LoomGridQuestion {
@@ -25,9 +25,9 @@ impl LoomGridQuestion {
 
 #[repr(C)]
 pub struct LoomGridPath {
-    expanded: i64,
-    count: usize,
-    state: u32,
+    pub(crate) expanded: i64,
+    pub(crate) count: usize,
+    pub(crate) state: u32,
 }
 
 impl Default for LoomGridPath {

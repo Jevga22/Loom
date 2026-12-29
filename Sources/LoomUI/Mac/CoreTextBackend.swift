@@ -441,95 +441,6 @@ extension LoomShapedLine {
     }
 }
 
-#if (DEBUG || LOOM_BENCH) && os(macOS)
-struct GPUIRasterFont {
-    struct Identity: Hashable {
-        fileprivate let font: NSFont
-    }
-
-    fileprivate let native: CTFont
-
-    var identity: Identity { Identity(font: native as NSFont) }
-    var size: CGFloat { CTFontGetSize(native) }
-    var hasColorGlyphs: Bool { CTFontGetSymbolicTraits(native).contains(.traitColorGlyphs) }
-
-    func bounds(of glyph: CGGlyph) -> CGRect {
-        var glyph = glyph
-        var box = CGRect.zero
-        CTFontGetBoundingRectsForGlyphs(native, .horizontal, &glyph, &box, 1)
-        return box
-    }
-
-    func draw(_ glyph: CGGlyph, in context: CGContext) {
-        var glyph = glyph
-        var origin = CGPoint.zero
-        CTFontDrawGlyphs(native, &glyph, &origin, 1, context)
-    }
-
-    func draw(_ glyphs: [CGGlyph], positions: [CGPoint], in context: CGContext) {
-        CTFontDrawGlyphs(native, glyphs, positions, glyphs.count, context)
-    }
-}
-
-struct GPUIGlyphRun {
-    private static let fontKey = kCTFontAttributeName as NSString
-    private static let delegateKey = kCTRunDelegateAttributeName as NSString
-    private static let contextKey = kCTForegroundColorFromContextAttributeName as NSString
-    private static let plainAttributes = [NSAttributedString.Key.underlineStyle, .strokeWidth, .backgroundColor, .baselineOffset, .superscript].map { $0.rawValue as NSString }
-
-    private let native: CTRun
-    private let glyphs: Range<Int>
-    let paint: CGColor?
-    let attributes: NSDictionary
-    var count: Int { glyphs.count }
-
-    private init(_ run: CTRun, _ glyphs: Range<Int>, paint: CGColor? = nil) {
-        native = run
-        self.glyphs = glyphs
-        self.paint = paint
-        attributes = run.attributes
-    }
-
-    struct Runs: Sequence, IteratorProtocol {
-        fileprivate var remaining: ArraySlice<CTRun>
-        fileprivate let colors: [(range: NSRange, color: CGColor)]
-        fileprivate var parts: ArraySlice<(run: CTRun, glyphs: Range<Int>, color: CGColor?)> = []
-
-        mutating func next() -> GPUIGlyphRun? {
-            while parts.isEmpty, let run = remaining.popFirst() {
-                if colors.isEmpty, run.glyphCount > 0 { return GPUIGlyphRun(run, 0..<run.glyphCount) }
-                parts = run.parts(of: colors)[...]
-            }
-            return parts.popFirst().map { GPUIGlyphRun($0.run, $0.glyphs, paint: $0.color) }
-        }
-    }
-
-    static func runs(in line: CTLine, painted colors: [(range: NSRange, color: CGColor)] = []) -> Runs {
-        Runs(remaining: line.glyphRuns[...], colors: colors)
-    }
-
-    var hasDelegate: Bool { attributes[Self.delegateKey] != nil }
-
-    var hasUnsupportedAttributes: Bool {
-        Self.plainAttributes.contains { attributes[$0] != nil }
-    }
-
-    var font: GPUIRasterFont? {
-        guard let value = attributes[Self.fontKey], CFGetTypeID(value as CFTypeRef) == CTFontGetTypeID() else { return nil }
-        return GPUIRasterFont(native: value as! CTFont)
-    }
-
-    var hasIdentityMatrix: Bool { CTRunGetTextMatrix(native).isIdentity }
-    var usesContextColor: Bool { (attributes[Self.contextKey] as? Bool) == true }
-
-    func copy(glyphs: inout [CGGlyph], positions: inout [CGPoint]) {
-        let range = CFRange(location: self.glyphs.lowerBound, length: count)
-        CTRunGetGlyphs(native, range, &glyphs)
-        CTRunGetPositions(native, range, &positions)
-    }
-}
-#endif
-
 extension TextBox {
     func runInk(_ attributes: NSDictionary) -> CGColor? {
         if let colors = inkColors, let i = attributes[LoomCoreTextBackend.inkKey.rawValue as NSString] as? Int, i < colors.count { return colors[i] }
@@ -559,26 +470,22 @@ extension TextBox {
 
     func forEachFindGlyph(revealed: Bool, color: CGColor, budget: inout Int, _ visit: (LoomFindGlyph) -> Void) {
         func spend(_ count: Int) -> Bool {
-            budget = loomRustControls ? max(-1, loom_find_balance(budget, count)) : (count <= budget ? budget - count : -1)
+            budget = max(-1, loom_find_balance(budget, count))
             return budget >= 0
         }
-        func range(of run: CTRun) -> Range<Int> { let r = run.characterRange; return r.location..<NSMaxRange(r) }
         func runs(of line: CTLine) -> [CTRun] { (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).filter { CTRunGetGlyphCount($0) > 0 } }
-        var truncatedEnds: [Int: Int] = [:], samples: [LoomFindInk] = [], groups: [LoomFindRun] = []
+        var samples: [LoomFindInk] = [], groups: [LoomFindRun] = []
         if let source = truncationSource {
             guard spend(CTLineGetGlyphCount(source)) else { return }
             for run in runs(of: source) {
-                if loomRustControls {
-                    let starts = run.stringIndices
-                    groups.append(.init(count: starts.count, upper: NSMaxRange(run.characterRange), line: -1, x: 0, y: 0, ascent: 0, descent: 0))
-                    samples += starts.map { .init(start: $0, x: 0, y: 0, advance: 0) }
-                } else { truncatedEnds.merge(LoomGlyphClusters.ends(of: run.stringIndices, in: range(of: run))) { $1 } }
+                let starts = run.stringIndices
+                groups.append(.init(count: starts.count, upper: NSMaxRange(run.characterRange), line: -1, x: 0, y: 0, ascent: 0, descent: 0))
+                samples += starts.map { .init(start: $0, x: 0, y: 0, advance: 0) }
             }
         }
         let excluded = emojis.map(\.range) + images.map(\.range) + (revealed ? [] : spoilers)
-        let source = loomRustControls ? nil : LoomFindGlyphSource(string, without: excluded)
         defer {
-            if loomRustControls, !samples.isEmpty {
+            if !samples.isEmpty {
                 let hidden = excluded.map { LoomShownRange(start: $0.location, end: NSMaxRange($0)) }, text = Array((string as String).utf16)
                 var glyphs = Array(repeating: LoomFindGlyph(), count: samples.count)
                 let count = loom_find_ink(text, text.count, hidden, hidden.count, groups, groups.count, samples, samples.count, &glyphs, samples.count)
@@ -598,17 +505,9 @@ extension TextBox {
                 CTRunGetAdvances(run, CFRange(location: 0, length: count), &advances)
                 var ascent: CGFloat = 0, descent: CGFloat = 0
                 CTRunGetTypographicBounds(run, CFRange(location: 0, length: count), &ascent, &descent, nil)
-                guard let source else {
-                    let origin = origins[lineIndex]
-                    groups.append(.init(count: starts.count, upper: NSMaxRange(run.characterRange), line: lineIndex, x: origin.x, y: origin.y, ascent: ascent, descent: descent))
-                    for (i, start) in starts.enumerated() { samples.append(.init(start: start, x: positions[i].x, y: positions[i].y, advance: advances[i].width)) }
-                    continue
-                }
-                let clusters = LoomGlyphClusters(starts, in: range(of: run))
-                for (i, start) in starts.enumerated() {
-                    let ink = LoomFindGlyphSource.Ink(position: positions[i], advance: advances[i].width, ascent: ascent, descent: descent)
-                    if let glyph = source.glyph(from: start, to: truncatedEnds[start] ?? clusters.end(ofGlyph: i), ink: ink, origin: origins[lineIndex], line: lineIndex) { visit(glyph) }
-                }
+                let origin = origins[lineIndex]
+                groups.append(.init(count: starts.count, upper: NSMaxRange(run.characterRange), line: lineIndex, x: origin.x, y: origin.y, ascent: ascent, descent: descent))
+                for (i, start) in starts.enumerated() { samples.append(.init(start: start, x: positions[i].x, y: positions[i].y, advance: advances[i].width)) }
             }
         }
     }

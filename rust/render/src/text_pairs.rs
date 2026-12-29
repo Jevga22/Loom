@@ -119,14 +119,21 @@ impl<'a> Edit<'a> {
 mod tests {
     use super::*;
     fn links(a: &str, b: &str) -> Vec<Option<usize>> {
-        let ranges = |s: &str| {
-            s.char_indices()
-                .filter(|(_, c)| !c.is_whitespace())
-                .map(|(i, c)| i..i + c.len_utf8())
-                .collect::<Vec<_>>()
-        };
-        pairs(a, &ranges(a), b, &ranges(b))
+        pairs(a, &letters(a).unwrap(), b, &letters(b).unwrap())
     }
+
+    #[test]
+    fn matches_for_letter_motion() {
+        assert!(links("Follow", "Following").into_iter().eq((0..6).map(Some)));
+        assert!(links("Following", "Follow").into_iter().eq((0..6).map(Some).chain([None; 3])));
+        assert_eq!(links("a", "a"), [Some(0)]);
+        assert_eq!(links("ab cd ef", "xy cd uv"), [None, None, Some(2), Some(3), None, None]);
+        assert_eq!(links("cd", "cd"), [Some(0), Some(1)]);
+        assert_eq!(links("ab", "ab c"), [Some(0), Some(1)]);
+        let same = "a".repeat(300);
+        assert!(links(&same, &same).into_iter().eq((0..300).map(Some)));
+    }
+
     #[test]
     fn text_morph_pairs_keep_edges_and_require_half_of_an_edited_word() {
         assert_eq!(links("125", "456"), [None, None, None]);
@@ -141,7 +148,15 @@ mod tests {
 
     #[test]
     fn letters_skip_spaces_and_count_whole_signs() {
-        assert_eq!(letters("a \u{e9}\u{1f44d}\u{1f3fd}\u{431}").unwrap(), [0..1, 2..4, 4..12, 12..14]);
+        let text = "a \u{e9}\u{1f44d}\u{1f3fd}\u{431}";
+        let bytes = letters(text).unwrap();
+        assert_eq!(bytes, [0..1, 2..4, 4..12, 12..14]);
+        assert_eq!(starts(text, &bytes), [0, 2, 3, 7]);
+        let units: Vec<_> = text.encode_utf16().collect();
+        let found = clusters(&units, 0..units.len());
+        assert!(found.into_iter().map(|(range, _)| range).eq([0..1, 1..2, 2..3, 3..7, 7..8]));
+        assert_eq!(letters("").unwrap(), []);
+        assert_eq!(letters(" ").unwrap(), []);
         assert_eq!(letters(" \n").unwrap(), []);
         assert_eq!(letters(&"a".repeat(MAX_LETTERS)).unwrap().len(), MAX_LETTERS);
         assert!(letters(&"a".repeat(MAX_LETTERS + 1)).is_none());

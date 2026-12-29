@@ -397,12 +397,62 @@ pub enum Delivery {
     Update,
     Close,
 }
+
+impl Delivery {
+    pub fn stop_tracking(self) -> bool {
+        self == Self::Fill
+    }
+
+    pub fn wait_for_update(self) -> bool {
+        self == Self::Update
+    }
+
+    pub fn choose(
+        delivered: bool,
+        waiting: bool,
+        filling: impl FnOnce() -> bool,
+        busy: bool,
+        enabled: bool,
+        fill: bool,
+        close_on_update: bool,
+    ) -> Option<Self> {
+        if delivered || waiting || busy || !enabled || filling() {
+            None
+        } else if fill {
+            Some(Self::Fill)
+        } else if close_on_update {
+            Some(Self::Update)
+        } else {
+            Some(Self::Close)
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Update {
     Keep,
     Ended,
     Close,
     Replace { close: bool },
+}
+
+impl Update {
+    pub fn should_close(active: bool, waiting: bool) -> bool {
+        active && waiting
+    }
+
+    pub fn decide(compatible: bool, equal: bool, active: bool, waiting: bool) -> Self {
+        let close = Self::should_close(active, waiting);
+        if !compatible {
+            Self::Ended
+        } else if !equal {
+            Self::Replace { close }
+        } else if close {
+            Self::Close
+        } else {
+            Self::Keep
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -626,28 +676,24 @@ impl<M: Motion> Row<M> {
     }
 
     pub fn deliver(&mut self, index: usize, busy: bool, has_action: bool) -> Option<Delivery> {
-        if self.delivered
-            || self.run.awaits_update
-            || self.run.motion.filling()
-            || busy
-            || self.instance.is_none()
-            || !has_action
-        {
-            return None;
-        }
         let option = self.options.get(index)?;
+        let choice = Delivery::choose(
+            self.delivered,
+            self.run.awaits_update,
+            || self.run.motion.filling(),
+            busy,
+            self.instance.is_some() && has_action,
+            option.fill,
+            option.close_on_update,
+        )?;
         self.delivered = true;
         self.delivering = true;
-        Some(if option.fill {
+        if choice.stop_tracking() {
             self.refills = false;
             self.buttons.tracking = false;
-            Delivery::Fill
-        } else if option.close_on_update {
-            self.run.awaits_update = true;
-            Delivery::Update
-        } else {
-            Delivery::Close
-        })
+        }
+        self.run.awaits_update = choice.wait_for_update();
+        Some(choice)
     }
 
     pub(crate) fn activate(&mut self, delivery: Delivery, width: f64, now: f64, animated: bool) {
@@ -682,7 +728,7 @@ impl<M: Motion> Row<M> {
     }
 
     pub fn close_after_update(&self, active: bool) -> bool {
-        active && self.run.awaits_update
+        Update::should_close(active, self.run.awaits_update)
     }
 
     pub fn update(
@@ -695,23 +741,22 @@ impl<M: Motion> Row<M> {
         if !lists_changed {
             return Update::Keep;
         }
-        if self.options.len() != items.len()
-            || self
-                .options
-                .iter()
-                .zip(items.iter())
-                .any(|(a, b)| a.group() != b.group() || a.destructive != b.destructive)
-        {
-            return Update::Ended;
+        let compatible = self.options.len() == items.len()
+            && self.options.iter().zip(items.iter()).all(|(a, b)| {
+                a.group() == b.group() && a.destructive == b.destructive
+            });
+        let update = Update::decide(
+            compatible,
+            compatible && self.options == *items,
+            active,
+            self.run.awaits_update,
+        );
+        if matches!(update, Update::Replace { .. }) {
+            self.run.catch_up(now());
+            std::mem::swap(&mut self.options, items);
+            self.buttons.pressed = None;
+            self.highlighted = None;
         }
-        let close = self.close_after_update(active);
-        if self.options == *items {
-            return if close { Update::Close } else { Update::Keep };
-        }
-        self.run.catch_up(now());
-        std::mem::swap(&mut self.options, items);
-        self.buttons.pressed = None;
-        self.highlighted = None;
-        Update::Replace { close }
+        update
     }
 }

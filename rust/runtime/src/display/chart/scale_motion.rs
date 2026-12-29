@@ -18,9 +18,6 @@ pub(super) struct Axes {
 
 impl ChartSource<'_> {
     fn target(&self) -> Result<Option<Axes>> {
-        if !matches!(self.kind, ChartKind::Step | ChartKind::Line | ChartKind::Area | ChartKind::Pie | ChartKind::Percent) {
-            return Ok(None);
-        }
         let data = self.data(1 << 20)?;
         let selection = self.selection(&data)?;
         if selection.stage != ChartStage::Plot || data.is_empty() {

@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomGeometry
 
@@ -78,33 +79,18 @@ package struct LoomFollowedMove: Equatable {
 }
 
 package struct LoomFollowedTurn: Equatable {
-    package typealias Controls = (x1: Double, y1: Double, x2: Double, y2: Double)
+    package typealias Controls = (Double, Double, Double, Double)
 
     package private(set) var angles: [Double]
     package private(set) var times: [Double]
 
     package init?(_ stops: [Double], times keyTimes: [Double]?, from rest: Double, curves: [Controls]) {
-        let count = stops.count
-        guard count >= 2 else { return nil }
-        let keys = keyTimes.flatMap { $0.count == count ? $0 : nil } ?? (0..<count).map { Double($0) / Double(count - 1) }
-        angles = [stops[0] - rest]
-        times = [keys[0]]
-        for i in 0..<(count - 1) {
-            let curve: Controls = curves.isEmpty ? (0, 0, 1, 1) : curves[min(i, curves.count - 1)]
-            let linear = curve == (0, 0, 1, 1)
-            let turn = stops[i + 1] - stops[i], span = keys[i + 1] - keys[i]
-            let steps = LoomFollowedTurn.steps(turn, linear: linear)
-            for step in 1...steps {
-                let share = Double(step) / Double(steps)
-                let eased = linear ? share : LoomAnimationTiming.bezier(curve.x1, curve.y1, curve.x2, curve.y2, share)
-                angles.append(stops[i] + turn * eased - rest)
-                times.append(keys[i] + span * share)
-            }
-        }
-    }
-
-    private static func steps(_ turn: Double, linear: Bool) -> Int {
-        turn == 0 ? 1 : min(48, max(linear ? 2 : 8, Int((abs(turn) / (.pi / 48)).rounded(.up))))
+        let count = loom_follow_turn_size(stops, stops.count, curves, curves.count)
+        guard count > 0 else { return nil }
+        let keys = keyTimes ?? []
+        angles = Array(repeating: 0, count: count)
+        times = Array(repeating: 0, count: count)
+        guard loom_follow_turn(stops, stops.count, keys, keys.count, rest, curves, curves.count, &angles, &times, count) else { return nil }
     }
 }
 

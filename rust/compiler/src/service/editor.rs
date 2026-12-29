@@ -6,6 +6,10 @@ fn position(l: &crate::syntax::Location) -> Value {
     Value::list(vec![Value::Int(l.line.into()), Value::Int(l.column.into()), Value::Int(l.offset as i64)])
 }
 
+pub fn token_values(tokens: &[Token]) -> Value {
+    list(tokens, token)
+}
+
 fn token(t: &Token) -> Value {
     let (kind, data) = match &t.kind {
         TokenKind::Ident(v) => ("id", Value::string(v)),
@@ -20,6 +24,7 @@ fn token(t: &Token) -> Value {
         ("value", data),
         ("start", position(&t.loc)),
         ("end", Value::Int(t.end as i64)),
+        ("contentLine", Value::Int(t.content_line.into())),
         ("interpolations", list(&t.interpolations, position)),
     ])
 }
@@ -137,7 +142,7 @@ impl Output {
             SyntaxScan::new(source, points)
         };
         let tokens = &scan.tokens;
-        self.fields.push(("tokens", list(tokens, token)));
+        self.fields.push(("tokens", token_values(tokens)));
         self.fields.push(("result", scan.is_closed.into()));
         let mut index = 0;
         let mut points = Vec::new();

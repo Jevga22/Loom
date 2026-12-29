@@ -56,11 +56,34 @@ final class PathDataTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(parse("M0 0 A0 5 0 0 1 9 9")).steps.joined(), "ML")
     }
 
+    func testBrokenPathsKeepEveryCompletedCommand() {
+        for tail in ["!", " L7", " A1 2 0 0", " C1 2 3 4 5", "\0L7 8"] {
+            let path = Recorder()
+            XCTAssertFalse(LoomPathData.parse("M-0 1 2 3 A0 5 0 014 5" + tail, into: path))
+            XCTAssertEqual(path.steps.joined(), "MLL")
+            XCTAssertEqual(path.points, [CGPoint(x: 0, y: 1), CGPoint(x: 2, y: 3), CGPoint(x: 4, y: 5)])
+            XCTAssertEqual(path.points.first.map { Double($0.x).bitPattern }, (-0.0).bitPattern)
+        }
+    }
+
+    func testDenseCommandsFitWithoutReplayingThePrefixTwice() {
+        let path = Recorder()
+        XCTAssertTrue(LoomPathData.parse("M0 0" + String(repeating: "h1", count: 32_766), into: path))
+        XCTAssertEqual(path.steps.count, 32_767)
+        XCTAssertEqual(path.points.last, CGPoint(x: 32_766, y: 0))
+    }
+
     func testBrokenDataIsRefused() {
         for data in ["", "L10 10", "M0 0 Z 5", "M0 0 A10 10 0 2 1 20 0", "M0 0 L", "5 5", "M0 0 X3"] {
             XCTAssertNil(parse(data), data)
         }
         XCTAssertNil(parse("M0 0" + String(repeating: " L1 1", count: 14_000)))
+    }
+
+    func testNumberCanFillTheRemainingPathBytes() throws {
+        let number = "1." + String(repeating: "0", count: 65_531)
+        let path = try XCTUnwrap(parse("M\(number) 1"))
+        XCTAssertEqual(path.points, [CGPoint(x: 1, y: 1)])
     }
 
     func testNumbersAreTheSameDoublesAsTheirText() throws {
@@ -70,7 +93,7 @@ final class PathDataTests: XCTestCase {
         }
         var numbers = ["0", "-0", "+0", "-0.0", "00012.50", "5.", ".5", "-.25", "+7", "0.1", "53.3888407", "1000000000", "999999999.999999",
                        "123456789.123456", "123456789.1234567", "0.000000000000001", "0.12345678901234567890", "000000000000000000001", "900719.9254740992", "900719.9254740993", "0.9007199254740993", "0.0000000000000000001",
-                       "0.00000000000000000001", "1e3", "-2.5E-3", "1e-320"]
+                       "0.00000000000000000001", "1e3", "9E-1", "9.5", "91", "-2.5E-3", "1e-320"]
         for _ in 0..<4_000 {
             let sign = ["", "-", "+"].randomElement(using: &random)!, exponent = Int.random(in: 0..<8, using: &random) == 0 ? "e-\(digits(1...2))" : ""
             numbers.append(sign + digits(1...9) + (Bool.random(using: &random) ? "." + digits(0...18) : "") + exponent)

@@ -1,25 +1,23 @@
+import CLoomBridge
 import Foundation
+import LoomCore
 
 struct FlatLevels {
-    private var lifted: [CGRect] = []
-    private var raised: [(CGRect, Int)] = []
+    private var layers: [LoomFlatLevelEntry] = []
 
     static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
-        let i = a.intersection(b)
-        return !i.isNull && i.width > 0 && i.height > 0
+        loom_flat_overlaps(.init(a), .init(b))
     }
 
     mutating func lift(_ r: CGRect) {
-        lifted.append(r)
+        layers.append(LoomFlatLevelEntry(frame: .init(r), level: 0))
     }
 
     mutating func level(of rect: @autoclosure () -> CGRect) -> Int {
-        if lifted.isEmpty { return 0 }
-        let r = rect()
-        var level = 0
-        for (i, l) in lifted.enumerated() where i + 1 > level && FlatLevels.overlaps(l, r) { level = i + 1 }
-        for (q, l) in raised where l > level && FlatLevels.overlaps(q, r) { level = l }
-        if level > 0 { raised.append((r, level)) }
+        guard !layers.isEmpty else { return 0 }
+        let frame = LoomControlRect(rect())
+        let level = loom_flat_level(layers, layers.count, frame)
+        if level > 0 { layers.append(LoomFlatLevelEntry(frame: frame, level: level)) }
         return level
     }
 }

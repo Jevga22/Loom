@@ -40,9 +40,9 @@ final class ChartPixelColumnTests: XCTestCase {
             var values = [Double](repeating: 5, count: 1000)
             values[low] = -2
             values[high] = 9
-            let range = ChartSeries(id: "", name: "", color: nil, darkColor: nil, values: values).minMax(in: 1..<1000)
-            XCTAssertEqual(range?.min, -2, "lowest at \(low), highest at \(high)")
-            XCTAssertEqual(range?.max, 9, "lowest at \(low), highest at \(high)")
+            let data = ChartData(x: values.indices.map(Double.init), series: [ChartSeries(id: "", name: "", color: nil, darkColor: nil, values: values)])
+            let range = ChartMath.visibleYRange(data: data, type: .line, visible: [true], window: 1..<1000, dualAxis: false).left
+            XCTAssertEqual(range, -2...9, "lowest at \(low), highest at \(high)")
         }
     }
 }

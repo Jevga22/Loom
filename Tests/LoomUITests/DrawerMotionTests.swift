@@ -26,7 +26,6 @@ final class DrawerMotionTests: XCTestCase {
         func hasModal(over window: LoomHostWindow) -> Bool { false }
         func capturePointer(in window: LoomHostWindow, lost: @escaping () -> Void) -> LoomEventMonitor { system.capturePointer(in: window, lost: lost) }
         func onDeactivation(_ action: @escaping () -> Void) -> LoomEventMonitor { system.onDeactivation(action) }
-        func onKeyLoss(of window: LoomHostWindow, _ action: @escaping () -> Void) -> LoomEventMonitor { system.onKeyLoss(of: window, action) }
         func monitor(_ kinds: Set<LoomEventKind>, _ consumes: @escaping (LoomInputEvent) -> Bool) -> LoomEventMonitor {
             let monitor = Monitor(kinds, consumes)
             monitors.append(monitor)

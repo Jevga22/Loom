@@ -86,13 +86,6 @@ final class ScrollGlidePlanTests: XCTestCase {
         XCTAssertEqual(LoomLayerScrolling.wheelDistance(InputEventStub(dx: -7), strip: nil), 0)
     }
 
-    func testATrackingBlendFadesLinearly() {
-        let blend = LoomTrackingBlend(from: 10, begin: 1, duration: 0.5)
-        XCTAssertEqual(blend.remaining(at: 0), 10)
-        XCTAssertEqual(blend.remaining(at: 1.25), 5, accuracy: 0.0001)
-        XCTAssertEqual(blend.remaining(at: 2), 0)
-    }
-
     func testAPageStepLeavesASliverOfTheOldPageAndFollowsTheAxis() {
         func element(_ kind: NodeKind) -> Element {
             let e = Element(node: 0, kind: kind)

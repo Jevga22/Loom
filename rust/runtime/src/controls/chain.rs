@@ -67,6 +67,10 @@ impl Router {
             claimed: false,
         }
     }
+    pub fn resume(timeout: f64, last: Option<f64>, axis: Option<Axis>, owner: Option<InstanceId>, claimed: bool) -> Self {
+        Self { axis, owner, last, claimed, ..Self::new(timeout) }
+    }
+    pub fn last_event(&self) -> Option<f64> { self.last }
     pub fn reset(&mut self) {
         self.axis = None;
         self.owner = None;
@@ -109,10 +113,8 @@ impl Router {
         delta: Point,
         precise: bool,
         time: f64,
-        mut apply: impl FnMut(Step),
+        apply: impl FnMut(Step),
     ) -> (Axis, f64) {
-        let dx = finite(delta.x);
-        let dy = finite(delta.y);
         if !precise || !self.continues(time) {
             self.reset();
         }
@@ -120,6 +122,18 @@ impl Router {
         if time.is_finite() {
             self.last = Some(time);
         }
+        self.turn(chain, delta, precise, apply)
+    }
+
+    pub(super) fn turn(
+        &mut self,
+        chain: &[Target],
+        delta: Point,
+        precise: bool,
+        mut apply: impl FnMut(Step),
+    ) -> (Axis, f64) {
+        let dx = finite(delta.x);
+        let dy = finite(delta.y);
         let mut start = self.owner.and_then(|id| {
             chain
                 .iter()

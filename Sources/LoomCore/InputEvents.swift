@@ -54,7 +54,6 @@ public protocol LoomInputHost {
     func hasModal(over window: LoomHostWindow) -> Bool
     func capturePointer(in window: LoomHostWindow, lost: @escaping () -> Void) -> LoomEventMonitor
     func onDeactivation(_ action: @escaping () -> Void) -> LoomEventMonitor
-    func onKeyLoss(of window: LoomHostWindow, _ action: @escaping () -> Void) -> LoomEventMonitor
     func monitor(_ kinds: Set<LoomEventKind>, _ consumes: @escaping (LoomInputEvent) -> Bool) -> LoomEventMonitor
 }
 

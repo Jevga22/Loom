@@ -30,7 +30,6 @@ final class OpeningPressStateTests: XCTestCase {
         func onAccessibilityChange(_ action: @escaping () -> Void) -> LoomEventMonitor { Monitor() }
         func hasModal(over window: LoomHostWindow) -> Bool { false }
         func capturePointer(in window: LoomHostWindow, lost: @escaping () -> Void) -> LoomEventMonitor { Monitor() }
-        func onKeyLoss(of window: LoomHostWindow, _ action: @escaping () -> Void) -> LoomEventMonitor { Monitor() }
 
         func onDeactivation(_ action: @escaping () -> Void) -> LoomEventMonitor {
             deactivate = action

@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 
+mod clicks;
+mod decks;
 mod fades;
 mod heads;
 mod mixing;
 mod plan;
 mod resampling;
 mod room;
+mod sphere;
 
 use loom_audio_mixer::{Clip, Control, Graph, Kind, Player, RAMP_FRAMES, Renderer};
 use std::f64::consts::PI;
@@ -125,6 +128,15 @@ fn tone(hertz: f64, rate: u32, frames: usize) -> Arc<Clip> {
     let turn = 2.0 * PI * hertz / f64::from(rate);
     let samples = (0..frames).map(|index| (0.5 * (turn * index as f64).sin()) as f32);
     Arc::new(Clip::new(samples.collect(), 1, rate).unwrap())
+}
+
+fn two_channels(left: f64, right: f64, rate: u32, frames: usize) -> Arc<Clip> {
+    let channel = |hertz: f64| {
+        let turn = 2.0 * PI * hertz / f64::from(rate);
+        (0..frames).map(move |index| (0.5 * (turn * index as f64).sin()) as f32)
+    };
+    let samples = channel(left).chain(channel(right)).collect();
+    Arc::new(Clip::new(samples, 2, rate).unwrap())
 }
 
 fn level(value: f32, frames: usize) -> Arc<Clip> {

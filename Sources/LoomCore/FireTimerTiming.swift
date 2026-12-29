@@ -1,210 +1,126 @@
+import CLoomBridge
 import Foundation
+
+private extension Double {
+    var fireTime: Double? { isNaN ? nil : self }
+}
 
 public struct FireTimerGeometry: Equatable {
     public var side: CGFloat
     public var origin: CGPoint
     public var radius: CGFloat
-
     public var center: CGPoint { CGPoint(x: side / 2, y: side / 2) }
+    fileprivate var raw: LoomFireGeometry { .init(side: side, origin: .init(x: origin.x, y: origin.y), radius: radius) }
 
     public func head(_ angle: CGFloat) -> CGPoint {
-        CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
+        let p = loom_fire_head(raw, angle)
+        return CGPoint(x: p.x, y: p.y)
     }
 
     public static func make(_ size: CGSize, lineWidth: CGFloat) -> FireTimerGeometry {
-        let diameter = size.width - 8
-        let side = diameter + 7
-        return FireTimerGeometry(side: side, origin: CGPoint(x: size.width - side, y: ((size.height - side) / 2).rounded()), radius: max(0, (diameter - lineWidth / 2) / 2))
+        let g = loom_fire_geometry(size.width, size.height, lineWidth)
+        return FireTimerGeometry(side: g.side, origin: CGPoint(x: g.origin.x, y: g.origin.y), radius: g.radius)
     }
 }
 
 public enum FireTimerTiming {
-    public static func share(_ remaining: Double, timeout: Double) -> CGFloat {
-        max(0, min(0.99, CGFloat(remaining / timeout)))
-    }
-
-    public static func angle(_ share: CGFloat) -> CGFloat {
-        -.pi / 2 + 2 * .pi * (1 - share)
-    }
-
-    public static func longitude(_ angle: CGFloat) -> CGFloat {
-        angle - .pi / 2 + .pi / 6
-    }
+    public static func share(_ remaining: Double, timeout: Double) -> CGFloat { loom_fire_share(remaining, timeout) }
+    public static func angle(_ share: CGFloat) -> CGFloat { loom_fire_angle(share) }
+    public static func longitude(_ angle: CGFloat) -> CGFloat { loom_fire_longitude(angle) }
 }
 
-public struct FireTimerCountdown: Equatable {
-    private var pauseStart: Double?
-    private var pausedTotal = 0.0
+public typealias FireTimerCountdown = LoomFireCountdown
 
-    public mutating func retime(paused: Bool, at now: Double) {
-        pausedTotal = 0
-        pauseStart = paused ? now : nil
-    }
-
-    public mutating func setPaused(_ paused: Bool, at now: Double) {
-        if paused {
-            pauseStart = now
-        } else if let start = pauseStart {
-            pausedTotal += now - start
-            pauseStart = nil
-        }
-    }
-
-    public func remaining(deadline: Double, timeout: Double, at now: Double) -> Double {
-        guard deadline.isFinite else { return timeout }
-        let held = pausedTotal + (pauseStart.map { now - $0 } ?? 0)
-        return min(timeout, max(0, deadline - now + held))
-    }
+extension LoomFireCountdown: @retroactive Equatable {
+    public static func == (a: Self, b: Self) -> Bool { (a.start, a.paused, a.total) == (b.start, b.paused, b.total) }
+    public mutating func retime(paused: Bool, at now: Double) { self = loom_fire_pause(self, paused, now, true) }
+    public mutating func setPaused(_ paused: Bool, at now: Double) { self = loom_fire_pause(self, paused, now, false) }
+    public func remaining(deadline: Double, timeout: Double, at now: Double) -> Double { loom_fire_remaining(self, deadline, timeout, now) }
 }
 
 public enum FireTimerPace {
     public static func delay(remaining: Double, timeout: Double, radius: Double, scale: Double, wall: Double, colorCount: Int, perSecondStep: Double) -> Double? {
-        guard remaining > 0 else { return nil }
-        let pixelsPerSecond = 2 * Double.pi * radius * scale / timeout
-        let hold = remaining - 0.99 * timeout
-        var delay = hold > 0 ? hold : pixelsPerSecond > 0 ? 0.5 / pixelsPerSecond : remaining
-        let steps = perSecondStep * 255
-        if colorCount > 1, steps > 0 {
-            let perStep = timeout / steps
-            delay = min(delay, perStep <= 1 ? wall.rounded(.down) + 1.001 - wall : perStep)
-        }
-        return max(1.0 / 120, min(delay, remaining))
+        loom_fire_delay(remaining, timeout, radius, scale, wall, colorCount, perSecondStep).fireTime
     }
 }
 
 public enum FireTimerWake {
     public static func due(now: Double, deadline: Double, timeout: Double, remaining: Double, hasEvents: Bool, halfSent: Bool, timeoutSent: Bool, paused: Bool) -> Double? {
-        guard hasEvents else { return nil }
-        var due = Double.infinity
-        if !halfSent { due = min(due, deadline - timeout / 2) }
-        if !timeoutSent, !paused { due = min(due, now + remaining) }
-        return due.isFinite ? due : nil
+        loom_fire_due(now, deadline, timeout, remaining, hasEvents, halfSent, timeoutSent, paused).fireTime
     }
 
     public static func events(now: Double, deadline: Double, timeout: Double, remaining: Double, hasEvents: Bool, halfSent: Bool, timeoutSent: Bool, paused: Bool) -> (half: Bool, timeout: Bool) {
-        guard hasEvents else { return (false, false) }
-        return (!halfSent && now >= deadline - timeout / 2 - 0.001, !timeoutSent && !paused && remaining <= 0.001)
+        let events = loom_fire_events(now, deadline, timeout, remaining, hasEvents, halfSent, timeoutSent, paused)
+        return (events.half, events.timeout)
     }
 }
 
-public enum FireTimerEvent: String {
-    case half, timeout
-}
+public enum FireTimerEvent: String { case half, timeout }
 
 public struct FireTimerState {
-    public private(set) var deadline = 0.0
-    public private(set) var timeout = 0.0
-    public private(set) var paused = false
-    private var countdown = FireTimerCountdown()
-    private var sent: Set<FireTimerEvent> = []
-    private var started = false
+    private var clock = LoomFireClock()
+    public var deadline: Double { clock.deadline }
+    public var timeout: Double { clock.timeout }
+    public var paused: Bool { clock.paused }
+    public var timed: Bool { loom_fire_read(clock, 0, false).timed }
+    public var counting: Bool { loom_fire_read(clock, 0, false).counting }
 
     public init() {}
 
     public mutating func set(deadline: Double, timeout: Double, paused: Bool, restart: Bool = false, at now: Double) -> Bool {
-        let retimed = restart || !started || deadline != self.deadline || timeout != self.timeout
-        guard retimed || paused != self.paused else { return false }
-        if retimed {
-            countdown.retime(paused: paused, at: now)
-            sent = []
-        } else {
-            countdown.setPaused(paused, at: now)
-        }
-        started = true
-        (self.deadline, self.timeout, self.paused) = (deadline, timeout, paused)
-        return true
+        let change = loom_fire_set(clock, deadline, timeout, paused, restart, now)
+        clock = change.clock
+        return change.changed
     }
 
-    public var timed: Bool { timeout > 0 && deadline > 0 && timeout.isFinite && !deadline.isNaN }
-    public var counting: Bool { timed && deadline.isFinite }
-
-    public func remaining(at now: Double) -> Double {
-        timed ? countdown.remaining(deadline: deadline, timeout: timeout, at: now) : 0
-    }
-
-    public func due(at now: Double, hasEvents: Bool) -> Double? {
-        guard counting else { return nil }
-        return FireTimerWake.due(now: now, deadline: deadline, timeout: timeout, remaining: remaining(at: now), hasEvents: hasEvents, halfSent: sent.contains(.half), timeoutSent: sent.contains(.timeout), paused: paused)
-    }
+    public func remaining(at now: Double) -> Double { loom_fire_read(clock, now, false).remaining }
+    public func due(at now: Double, hasEvents: Bool) -> Double? { loom_fire_read(clock, now, hasEvents).due.fireTime }
 
     public mutating func events(at now: Double, hasEvents: Bool) -> [FireTimerEvent] {
-        guard counting else { return [] }
-        let due = FireTimerWake.events(now: now, deadline: deadline, timeout: timeout, remaining: remaining(at: now), hasEvents: hasEvents, halfSent: sent.contains(.half), timeoutSent: sent.contains(.timeout), paused: paused)
-        let events = (due.half ? [FireTimerEvent.half] : []) + (due.timeout ? [.timeout] : [])
-        sent.formUnion(events)
-        return events
+        let delivery = loom_fire_send(clock, now, hasEvents)
+        clock = delivery.clock
+        return (delivery.sent.half ? [.half] : []) + (delivery.sent.timeout ? [.timeout] : [])
     }
 }
 
 public struct FireTimerBlend {
+    private let stops: [LoomFireStop]
     public let components: [SIMD4<Double>?]
     public let perSecondStep: Double
     public let redrawStep: Double
 
     public init(_ components: [SIMD4<Double>?]) {
         self.components = components
-        var delta = 0.0, opacityDelta = 0.0
-        for (from, to) in zip(components, components.dropFirst()) {
-            guard let from, let to else { continue }
-            opacityDelta = max(opacityDelta, abs(from.w - to.w))
-            delta = max(delta, abs(from.x - to.x), abs(from.y - to.y), abs(from.z - to.z))
-        }
-        let intervals = Double(max(1, components.count - 1))
-        perSecondStep = delta * intervals
-        redrawStep = max(delta, opacityDelta) * intervals
+        stops = components.map { $0.map { LoomFireStop(r: $0.x, g: $0.y, b: $0.z, a: $0.w, present: 1) } ?? .init() }
+        let steps = loom_fire_steps(stops, stops.count)
+        (perSecondStep, redrawStep) = (steps.x, steps.y)
     }
 
-    public static func progress(deadline: Double, timeout: Double, wall: Double) -> Double? {
-        guard deadline.isFinite, deadline > 0, timeout > 0 else { return nil }
-        return 1 - (deadline.rounded(.down) - wall.rounded(.down)) / timeout
-    }
+    public static func progress(deadline: Double, timeout: Double, wall: Double) -> Double? { loom_fire_progress(deadline, timeout, wall).fireTime }
 
     public func at(_ progress: Double) -> (index: Int, color: SIMD4<Double>?) {
-        guard components.count > 1 else { return (0, components.first ?? nil) }
-        let place = max(0, min(1, progress)) * Double(components.count - 1)
-        let index = min(Int(place), components.count - 2)
-        guard let from = components[index], let to = components[index + 1] else { return (index, nil) }
-        let t = place - Double(index)
-        return (index, (1 - t) * from + t * to)
+        let match = loom_fire_color(stops, stops.count, progress), c = match.color
+        return (match.index, c.present == 0 ? nil : SIMD4(c.r, c.g, c.b, c.a))
     }
 }
 
+extension LoomFireSpark: @retroactive Equatable {
+    public var position: CGPoint { CGPoint(x: x, y: y) }
+    public static func == (a: Self, b: Self) -> Bool { (a.x, a.y, a.opacity) == (b.x, b.y, b.opacity) }
+}
+
 public enum FireTimerEmitter {
-    public static let rate = 60.0
-    public static let lifetime = 0.895
-    public static let lifetimeRange = 0.495
-    public static let velocity = 6.6
-    public static let velocityRange = 0.6
-    public static let spread = 140 * Double.pi / 180
-    public static let fade = 1.12
-
-    public struct Spark: Equatable {
-        public let position: CGPoint
-        public let opacity: Double
-    }
-
-    public static func diameter(lineWidth: CGFloat) -> CGFloat { lineWidth / 2 + 0.15 }
+    public typealias Spark = LoomFireSpark
+    public static func diameter(lineWidth: CGFloat) -> CGFloat { loom_fire_diameter(lineWidth) }
 
     public static func sparks(_ geometry: FireTimerGeometry, timeout: Double, remaining: Double) -> [Spark] {
-        guard timeout > 0, remaining > 0, remaining <= 0.99 * timeout else { return [] }
-        let elapsed = timeout - remaining, oldest = max(0.01 * timeout, elapsed - lifetime - lifetimeRange)
-        guard let first = Int(exactly: (oldest * rate).rounded(.up)), let last = Int(exactly: (elapsed * rate).rounded(.down)), first <= last else { return [] }
-        return (first...last).compactMap { index in
-            let birth = Double(index) / rate, age = elapsed - birth
-            var seed = UInt64(index)
-            let opacity = 1 - fade * age
-            guard age <= lifetime + lifetimeRange * signed(&seed), opacity > 0 else { return nil }
-            let angle = FireTimerTiming.angle(FireTimerTiming.share(timeout - birth, timeout: timeout)), head = geometry.head(angle)
-            let direction = Double(FireTimerTiming.longitude(angle)) + spread / 2 * signed(&seed), distance = (velocity + velocityRange * signed(&seed)) * age
-            return Spark(position: CGPoint(x: Double(head.x) + cos(direction) * distance, y: Double(head.y) + sin(direction) * distance), opacity: opacity)
+        var output = [Spark](repeating: .init(), count: 96)
+        var n = loom_fire_sparks(geometry.raw, timeout, remaining, &output, output.count)
+        if n > output.count {
+            output = [Spark](repeating: .init(), count: n)
+            n = loom_fire_sparks(geometry.raw, timeout, remaining, &output, output.count)
         }
-    }
-
-    private static func signed(_ seed: inout UInt64) -> Double {
-        seed &+= 0x9e3779b97f4a7c15
-        var z = seed
-        z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
-        z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
-        return Double((z ^ (z >> 31)) >> 11) / Double(1 << 52) - 1
+        output.removeLast(output.count - n)
+        return output
     }
 }

@@ -31,6 +31,36 @@ fn arcs_end_exactly_on_their_point() {
 }
 
 #[test]
+fn arc_continuations_and_degenerate_inputs() {
+    use loom_vectors::path::{ArcSegment, arc};
+    let segments = |start, radii, rotation, large, sweep, end| {
+        let mut result = Vec::new();
+        arc(start, radii, rotation, large, sweep, end, |segment| result.push(segment));
+        result
+    };
+    assert!(segments([5.; 2], [10.; 2], 0., false, true, [5.; 2]).is_empty());
+    for (radii, rotation) in [([0., 5.], 0.), ([10.; 2], f64::NAN), ([10.; 2], f64::INFINITY)] {
+        assert_eq!(segments([0.; 2], radii, rotation, false, true, [8., 9.]), [ArcSegment::Line([8., 9.])]);
+    }
+    for (radii, rotation, large, sweep, end, count) in [
+        ([10.; 2], 0., false, true, [20., 0.], 2),
+        ([10.; 2], 0., true, true, [10.; 2], 3),
+        ([10.; 2], 30., true, true, [0.1, 0.], 4),
+        ([2., 1.], 45., false, false, [20., 10.], 2),
+    ] {
+        let parts = segments([0.; 2], radii, rotation, large, sweep, end);
+        assert_eq!(parts.len(), count);
+        for (index, part) in parts.iter().enumerate() {
+            let ArcSegment::Cubic { to, continues, .. } = part else { panic!() };
+            assert_eq!(*continues, index + 1 < count);
+            if !continues {
+                assert_eq!(*to, end);
+            }
+        }
+    }
+}
+
+#[test]
 fn broken_and_long_data_is_refused() {
     for data in
         ["", "L10 10", "M0 0 Z 5", "M0 0 A10 10 0 2 1 20 0", "M0 0 L", "5 5", "M0 0 X3", "M1000000001 1", "M1e400 1"]

@@ -1,5 +1,3 @@
-public let p2MaxPolygonVertices = 8
-
 public enum P2Geometry: Equatable {
     case circle(center: V2, radius: Float)
     case capsule(V2, V2, radius: Float)

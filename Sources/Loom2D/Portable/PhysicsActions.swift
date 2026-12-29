@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomGame
@@ -11,7 +12,6 @@ extension LoomPhysicsSimulation {
     }
 
     static let everyWorld: Set<String> = ["p2d.gravity", "p2d.shake", "p2d.wake", "p2d.reset"]
-    static let containerArgument: [String: Int] = ["p2d.burst": 5, "p2d.confetti": 1]
 
     func knows(_ id: String) -> Bool { body(named: id) != nil || knowsExtra(id) }
 
@@ -20,12 +20,8 @@ extension LoomPhysicsSimulation {
         return LoomLazyAnchor.isAttached(c, in: host.runtime)
     }
 
-    func world(for name: String, _ args: [Value]) -> LoomPhysicsSimulation {
+    func world(for args: [Value]) -> LoomPhysicsSimulation {
         let ordered = orderedWorlds
-        if let k = Self.containerArgument[name], k < args.count, let id = args[k].asString,
-           let named = ordered.first(where: { $0.container?.style.id == id }) {
-            return named
-        }
         if let id = args.first?.asString, let holder = ordered.first(where: { $0.knows(id) }) { return holder }
         return ordered.first(where: { $0.containerOnScreen }) ?? ordered.first ?? self
     }
@@ -37,7 +33,7 @@ extension LoomPhysicsSimulation {
             for w in worlds.reversed() { w.performHere(name, args) }
             return
         }
-        world(for: name, args).performHere(name, args)
+        world(for: args).performHere(name, args)
     }
 
     func performHere(_ name: String, _ args: [Value]) {
@@ -46,11 +42,10 @@ extension LoomPhysicsSimulation {
         func num(_ i: Int) -> Float? { args.clampedFloat(at: i, limit: 1e9) }
         func target() -> Int32? { args.first?.asString.flatMap { body(named: $0) }.map { bodies[$0].id } }
         func targets() -> [Int32] {
-            guard let id = args.first?.asString else { return [] }
-            return extraTargets(id) ?? target().map { [$0] } ?? []
+            target().map { [$0] } ?? []
         }
         func takenOver() -> [Int32] {
-            if let i = args.first?.asString.flatMap({ body(named: $0) }) { endGlide(i) }
+            if let i = args.first?.asString.flatMap({ body(named: $0) }), i < motions.count, motions[i].gliding != 0 { setMotion(i, .init()) }
             return targets()
         }
         switch name {
@@ -69,38 +64,18 @@ extension LoomPhysicsSimulation {
         case "p2d.velocity":
             guard let vx = num(1), let vy = num(2) else { return }
             for b in takenOver() { world.setLinearVelocity(b, V2(vx, vy) / s) }
-        case "p2d.glide":
-            guard let id = args.first?.asString, let i = body(named: id),
-                  case let .record(spec) = bodies[i].spec, spec["type"]?.asString == "kinematic",
-                  let x = num(1), let y = num(2), let seconds = num(3),
-                  abs(x) <= 100_000, abs(y) <= 100_000 else { return }
-            let b = bodies[i].id
-            let destination = V2(x, y) / s
-            let delta = destination - world.position(b)
-            let duration = max(min(seconds, 60), length(delta) * s / 20_000)
-            guard let count = Int(exactly: (duration * config.hz).rounded(.up)) else { return }
-            let steps = max(1, count)
-            endSteering(i)
-            if bodies[i].drive == nil { driveCount += 1 }
-            bodies[i].drive = Drive(destination: destination, steps: steps)
-            world.setLinearVelocity(b, delta * (config.hz / Float(steps)))
-        case "p2d.steer":
-            guard let id = args.first?.asString, let i = body(named: id), world.bodyType(bodies[i].id) != .static, let x = num(1), abs(x) <= 100_000 else { return }
-            let y = num(2).map { min(max($0, -100_000), 100_000) }
-            let speed = min(max(num(3) ?? 0, 0), 2000)
-            if endGlide(i) { world.setLinearVelocity(bodies[i].id, .zero) }
-            guard speed > 0 else {
-                if endSteering(i) {
-                    let v = world.linearVelocity(bodies[i].id)
-                    world.setLinearVelocity(bodies[i].id, V2(0, y == nil ? v.y : 0))
-                }
-                return
+        case "p2d.glide", "p2d.steer":
+            guard let id = args.first?.asString, let i = body(named: id), let x = num(1) else { return }
+            let glide = name == "p2d.glide"
+            let y = num(2), speed = num(3), acceleration = num(4)
+            if glide {
+                guard y != nil, speed != nil, case let .record(spec) = bodies[i].spec, spec["type"]?.asString == "kinematic" else { return }
             }
-            let acceleration = min(max(num(4) ?? speed * 4, 1), 20_000)
-            if bodies[i].steering == nil { steerCount += 1 }
-            let here = world.position(bodies[i].id)
-            bodies[i].steering = Steering(target: V2(x / s, y.map { $0 / s } ?? .nan), speed: speed / s, acceleration: acceleration / s)
-            if world.linearVelocity(bodies[i].id) == .zero, length(V2(x / s, y.map { $0 / s } ?? here.y) - here) > 0 { world.wake(bodies[i].id) }
+            while motions.count <= i { motions.append(.init()) }
+            let plan = LoomDrivePlan(body: bodies[i].id, scale: s, hz: config.hz, x: x, y: y ?? 0, speed: speed ?? 0,
+                                     acceleration: acceleration ?? 0, horizontal: y == nil, glide: glide, automatic: acceleration == nil)
+            setMotion(i, world.plan(plan, motions[i]))
+            if motions[i].active == 0 { return }
         case "p2d.spin":
             guard let w = num(1) else { return }
             for b in targets() { world.setAngularVelocity(b, world.angularVelocity(b) + w * .pi / 180) }
@@ -155,13 +130,11 @@ extension LoomPhysicsSimulation {
         guard ["p2d.input", "p2d.velocity", "p2d.push"].contains(name) else { return false }
         guard let i = args.first?.asString.flatMap({ body(named: $0) }).flatMap({ game.controllerIndex(bodies[$0].id) }) else { return name == "p2d.input" }
         if name == "p2d.input" {
-            game.controllers[i].input = LoomPlatformerInput(move: max(-1, min(1, args.finiteFloat(at: 1) ?? 0)), jump: args.count > 2 && args[2].isTruthy, down: args.count > 3 && args[3].isTruthy)
+            game.controllers[i].input = LoomPlatformerInput(move: args.finiteFloat(at: 1) ?? 0, jump: args.count > 2 && args[2].isTruthy, down: args.count > 3 && args[3].isTruthy)
             world.wake(game.controllers[i].body)
         } else {
             guard let x = args.finiteFloat(at: 1), let y = args.finiteFloat(at: 2) else { return false }
-            let v = V2(max(-20_000, min(20_000, x)), max(-20_000, min(20_000, y))) / config.scale
-            game.controllers[i].state.velocity = name == "p2d.push" ? game.controllers[i].state.velocity + v : v
-            if game.controllers[i].state.velocity.y < 0 { game.controllers[i].state.grounded = false }
+            game.controllers[i].velocity(x, y, scale: config.scale, add: name == "p2d.push")
         }
         startIfNeeded()
         return true

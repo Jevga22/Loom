@@ -50,7 +50,6 @@ pub(super) struct Flights {
     focused: Option<InstanceId>,
     pressed_host: Option<InstanceId>,
     pub built: bool,
-    jumped: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -238,10 +237,6 @@ impl PageLayout {
         self.glide(scroll, ScrollRequest { id, aim, animated: true });
     }
 
-    pub(crate) fn take_jump(&mut self) -> bool {
-        std::mem::take(&mut self.flights.jumped)
-    }
-
     pub fn cancel_scroll(&mut self, scroll: u32) {
         let id = self.identity(scroll);
         for motion in self.flights.moving.iter().filter(|m| m.scroll == id && m.flash) {
@@ -324,13 +319,24 @@ impl PageLayout {
         viewport: Size,
         moment: Moment,
     ) -> Result<Moved> {
+        self.move_scrolls_with_jumps(session, host, viewport, moment, |_| {})
+    }
+
+    pub(crate) fn move_scrolls_with_jumps<H: TextHost>(
+        &mut self,
+        session: &mut Session<'_>,
+        host: &mut H,
+        viewport: Size,
+        moment: Moment,
+        jumped: impl FnMut(InstanceId),
+    ) -> Result<Moved> {
         if !self.is_moving() {
             return Ok(Moved::default());
         }
         self.keep_targets();
         session.project(|session| {
             let mut mover = Mover { session, host, viewport, moment, turns: Vec::new(), strips: Vec::new() };
-            let result = mover.answer(self).and_then(|()| mover.advance(self));
+            let result = mover.answer(self, jumped).and_then(|()| mover.advance(self));
             self.rested = None;
             result.map(|()| Moved {
                 moves_on: !self.flights.moving.is_empty(),
@@ -389,8 +395,19 @@ impl PageLayout {
             Some(at) => Some(self.element(at as usize).ok_or(crate::values::Error::InvalidReference)?),
             None => None,
         };
+        let start = root.and_then(|e| self.instance(e)).unwrap_or(0);
+        self.unique_from(session, id, start, root)
+    }
+
+    pub fn unique_row_part(&self, session: &Session<'_>, id: &str, row: u32) -> Result<[Option<u32>; 2]> {
+        let Some(item) = session.instances().get(row as usize) else { return Ok([None; 2]) };
+        let Some(root) = self.laid_element(row as usize, item.identity) else { return Ok([None; 2]) };
+        self.unique_from(session, id, row, Some(root))
+    }
+
+    fn unique_from(&self, session: &Session<'_>, id: &str, start: u32, root: Option<u32>) -> Result<[Option<u32>; 2]> {
         let mut first = None;
-        let second = self.matches_in(session, id, root, |at| {
+        let second = self.matches_from(session, id, start, root, |at| {
             if first.is_some() { return true }
             first = Some(at);
             false
@@ -398,8 +415,12 @@ impl PageLayout {
         Ok([first, second.map(|found| found.0)])
     }
 
-    fn matches_in(&self, session: &Session<'_>, id: &str, root: Option<u32>, mut accept: impl FnMut(u32) -> bool) -> Result<Option<(u32, u32)>> {
+    fn matches_in(&self, session: &Session<'_>, id: &str, root: Option<u32>, accept: impl FnMut(u32) -> bool) -> Result<Option<(u32, u32)>> {
         let start = root.and_then(|e| self.instance(e)).unwrap_or(0);
+        self.matches_from(session, id, start, root, accept)
+    }
+
+    fn matches_from(&self, session: &Session<'_>, id: &str, start: u32, root: Option<u32>, mut accept: impl FnMut(u32) -> bool) -> Result<Option<(u32, u32)>> {
         for (index, item) in session.instances().iter().enumerate().skip(start as usize) {
             if index != start as usize && item.parent.is_none_or(|p| p < start) && root.is_some() { break }
             if !is_named(session, index, id)? { continue }
@@ -689,7 +710,7 @@ impl<H: TextHost> Mover<'_, '_, H> {
         }
     }
 
-    fn answer(&mut self, page: &mut PageLayout) -> Result<()> {
+    fn answer(&mut self, page: &mut PageLayout, mut jumped: impl FnMut(InstanceId)) -> Result<()> {
         if !page.flights.pending.is_empty() && page.awaits_rows() {
             page.open_rows(f64::INFINITY);
             self.lay_out(page)?;
@@ -735,7 +756,7 @@ impl<H: TextHost> Mover<'_, '_, H> {
                 continue;
             }
             page.cancel_scroll(to.scroll);
-            page.flights.jumped = true;
+            jumped(scroll);
             let (mut from, mut to_bottom) = (current, false);
             let mut timing = curve(up);
             let mut delayed = false;
@@ -804,6 +825,9 @@ impl<H: TextHost> Mover<'_, '_, H> {
             };
             if !page.carries(self.session, target, &motion.request.id)? || !page.is_seen(target) {
                 continue;
+            }
+            if matches!(motion.request.aim, Aim::Centered(_)) {
+                motion.flight.start_by(self.moment.now);
             }
             let to_edge = target == scroll && motion.flight.goes_to_bottom();
             let row = page.revised(&motion.request, target, scroll).filter(|_| !to_edge);

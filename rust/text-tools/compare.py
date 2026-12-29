@@ -1,5 +1,6 @@
 import argparse
 import concurrent.futures
+import json
 import os
 import platform
 import random
@@ -112,14 +113,8 @@ def unknown(name, lines_for):
 
 
 def test_strings():
-    found = []
-    for folder in ("LoomTests", "LoomUIPortableTests"):
-        for path in sorted((repo / "Tests" / folder).glob("*.swift")):
-            if re.search("Markdown|LinkScanner|TextMorph|CounterRoll|UTF16Text|RichLabel|LabelSpan", path.name):
-                for literal in re.findall(r'"((?:[^"\\\n]|\\.)*)"', path.read_text()):
-                    literal = re.sub(r"\\u\{([0-9A-Fa-f]+)\}", lambda match: chr(int(match[1], 16)), literal)
-                    literal = re.sub(r"\\\([^()]*(?:\([^()]*\)[^()]*)*\)", "1", literal)
-                    found.append(re.sub(r"\\(.)", lambda match: {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}.get(match[1], match[1]), literal))
+    with (crate / "test-strings.jsonl").open(encoding="utf-8") as file:
+        found = [json.loads(line) for line in file]
     if len(found) < 1000:
         raise SystemExit("Expected the texts of the Swift tests")
     return list(dict.fromkeys(found))

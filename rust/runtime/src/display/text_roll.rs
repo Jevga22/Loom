@@ -143,7 +143,7 @@ impl TextRolls {
             let track = self.tracks.entry(element).or_default();
             if track.spec.as_ref() != spec { track.native = false; }
             track.spec = spec.cloned();
-        } else if let Some(track) = self.tracks.get_mut(&element) {
+        } else if !self.tracks.is_empty() && let Some(track) = self.tracks.get_mut(&element) {
             track.spec = None;
         }
     }
@@ -245,6 +245,14 @@ mod tests {
         assert_eq!(shown(Some(spec(100., 0., false)), 1.5, 99.), (Some((Some(100.), 0.25)), true, true));
         rolls.forget(3);
         assert!(!rolls.tick(Stage::at(1.6), &ViewClocks::default(), &Tree::default()) && !rolls.moving);
+    }
+
+    #[test]
+    fn the_start_is_read_on_the_clock_of_the_view() {
+        let mut track = Track { spec: Some(spec(100., 0., false)), ..Track::default() };
+        assert_eq!(track.at(100.5, 0., |time| time - 99.).unwrap().progress, 0.25);
+        track.spec = Some(spec(50., 0., false));
+        assert!(track.at(100.5, 0., |_| 1.5).is_none());
     }
 
     #[test]

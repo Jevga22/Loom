@@ -222,6 +222,15 @@ impl WordMap {
         rules: &impl Characters,
         text: &str,
     ) -> Result<(), FieldError> {
+        self.update_with_breaks(rules, text, |_, run| rules.dictionary_breaks(run))
+    }
+
+    pub fn update_with_breaks<'a>(
+        &mut self,
+        rules: &impl Characters,
+        text: &str,
+        breaks: impl Fn(usize, &str) -> Cow<'a, [usize]>,
+    ) -> Result<(), FieldError> {
         self.update(rules, text)?;
         if text.is_ascii() || !without_spaces(text) {
             return Ok(());
@@ -249,7 +258,7 @@ impl WordMap {
             let bytes = byte..chars.peek().map_or(text.len(), |p| p.0);
             let run = &text[bytes];
             if last > first + 1 && without_spaces(run) {
-                for &cut in rules.dictionary_breaks(run).iter() {
+                for &cut in breaks(start, run).iter() {
                     if cut > 0 && cut < end - start {
                         let at = start + cut;
                         let i = self.at(at);

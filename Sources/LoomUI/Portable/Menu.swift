@@ -54,6 +54,7 @@ public final class LoomMenuPresenter {
         let window: LoomMenuWindow, surface: LoomMenuSurface, content: LoomView
         var parentRow: Int?, source: AnyObject?
         var loading: LoomMenuSubtree.SubmenuLoad?
+        var clickReceipt: Value?
         var selected: Int?, hovered: Int?, hoverArmed: Int?
         var submenuTimer: Timer?, hoverTimer: Timer?
         var way = LoomMenuWay()
@@ -130,6 +131,16 @@ public final class LoomMenuPresenter {
     }
 
     deinit { teardown() }
+
+    static func click(in runtime: LoomRustSession, id: String, at point: CGPoint, perform: () -> Bool) -> Bool {
+        guard id.hasPrefix("menu."), let level = shown.last(where: { $0.active != nil })?.levels.first(where: { $0.content.runtime === runtime }) else { return perform() }
+        if let page = level.content.presentedPage, (try? page.scope(presented: true)) == nil { level.content.updateNow() }
+        guard let hit = level.content.pressedInstance(at: point), hit.target.style.id == id else { return false }
+        let previous = level.clickReceipt
+        defer { level.clickReceipt = previous }
+        level.clickReceipt = .list([.int(Int(truncatingIfNeeded: hit.page)), .int(Int(truncatingIfNeeded: hit.identity))])
+        return perform()
+    }
 
     public static var isShown: Bool { isShown(excluding: []) }
 
@@ -342,19 +353,11 @@ public final class LoomMenuPresenter {
         let expandedWindow = topPanelWindow != nil ? topPanel?.view.owningWindow : nil
         let hasExpandedTopPanel = expandedWindow != nil && expandedWindow !== topPanelWindow
         let kind = LoomMenuEventPolicy.EventKind(routedEvent ?? event)
-        let context = LoomMenuEventPolicy.Context(
-            appearMode: appearMode == .click ? .click : .hover,
-            consumeOutsideClick: style.consumeOutsideClick,
-            blocksParentInput: blocksParentInput,
-            usesWindowKeyboardRouting: usesWindowKeyboardRouting,
-            inMenu: inMenu,
-            isSidePanel: isSidePanel,
-            isParentEvent: isParentEvent,
-            hasRoutedEvent: routedEvent != nil,
-            hasExpandedTopPanel: hasExpandedTopPanel,
-            inExpandedTopPanel: hasExpandedTopPanel && eventWindow === expandedWindow,
-            isTopPanel: kind == .leftMouseUp && routedEvent.map { host?.isTopPanel($0, view: topPanel?.view) == true } == true
-        )
+        let context = LoomMenuEventPolicy.Context(hover: appearMode == .hover, consumeOutside: style.consumeOutsideClick,
+            blocksParent: blocksParentInput, windowKeyboard: usesWindowKeyboardRouting, inMenu: inMenu,
+            sidePanel: isSidePanel, parentEvent: isParentEvent, routed: routedEvent != nil,
+            expanded: hasExpandedTopPanel, inExpanded: hasExpandedTopPanel && eventWindow === expandedWindow,
+            top: kind == .leftMouseUp && routedEvent.map { host?.isTopPanel($0, view: topPanel?.view) == true } == true)
         switch LoomMenuEventPolicy.route(kind, context: context, interacted: &interacted, consumeKeepOpen: { Self.keepOpen.consume(for: self) }) {
         case .passThrough: return routedEvent
         case .swallow: return nil
@@ -453,7 +456,7 @@ public final class LoomMenuPresenter {
         let path = self.path(level, row: row), revision = entriesRevision
         if let shouldPick, !shouldPick(path, entry) { return }
         guard !isClosed, revision == entriesRevision else { return }
-        let rect = level.target(row, holding: byMouse && level.content.runtime.isHandlingDirectInput ? .bool(true) : nil)?.rect
+        let rect = level.target(row, holding: byMouse && level.content.runtime.isHandlingDirectInput ? level.clickReceipt ?? .bool(true) : nil)?.rect
         guard shortcut || rect != nil else { close(); return }
         arm(level, nil)
         if let rect, let image = LoomModalMorphContext.picture(of: level.content, rect) {
@@ -484,10 +487,10 @@ public final class LoomMenuPresenter {
     }
 
     static func pointerRows(in content: LoomView, entries: [LoomMenuEntry], at point: CGPoint, includingHighlight: Bool) -> (hovered: Int?, highlighted: Int?) {
-        #if os(macOS) && !LOOM_PORTABLE
-        if let page = content.rustPage, page.isLive { return page.menuRows(entries, at: point, highlight: includingHighlight) }
-        #endif
-        return LoomMenuPointer.rows(in: content.runtime.root, entries: entries, at: point, includingHighlight: includingHighlight, rect: { content.rect(of: $0) })
+        guard let page = content.presentedPage else { return (nil, nil) }
+        let p = content.projectedPoint(fromView: point)
+        let hit = loom_menu_rows(page.id, entries.map(\.menuFlags), entries.count, p.x, p.y, includingHighlight)
+        return (hit.hovered < 0 ? nil : hit.hovered, hit.highlighted < 0 ? nil : hit.highlighted)
     }
 
     private func pointerRows(in level: Level, at screenPoint: CGPoint, includingHighlight: Bool) -> (hovered: Int?, highlighted: Int?) {

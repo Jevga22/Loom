@@ -55,7 +55,7 @@ private final class HostWebHistoryItem: PlatformWebHistoryItem {
 
 public final class HostWebPage: LinuxWebPage {
     private static let step = 40.0
-    private static let steps: [String: LinuxWebStage] = ["started": .started, "redirected": .redirected, "committed": .committed, "finished": .finished]
+    private static let steps: [LinuxWebStage?] = [.started, .redirected, .committed, .finished, nil]
 
     public private(set) var picture: UInt32?
     public private(set) var cursor: UInt32 = 0
@@ -76,6 +76,9 @@ public final class HostWebPage: LinuxWebPage {
     private var denyPaste: (() -> Void)?
     private var offering = false
     private var ending = false
+    private var ended = false
+    private var awaitingNavigationStart = false
+    private var loadAttempt: UInt64 = 0
     private let pasteText: () -> String
     private let releaseFocus: (UInt32) -> Void
     private let releaseHold: (UInt32) -> Void
@@ -104,9 +107,9 @@ public final class HostWebPage: LinuxWebPage {
         guard let pane, case let width = pane.bounds.width, width > 0 else { return }
         let next = (width: Int(area.width.rounded()), height: Int(area.height.rounded()), scale: Double(area.width / width), isDark: pane.isDark)
         guard place.map({ $0 != next }) ?? true, next.width > 0, next.height > 0 else { return }
+        guard send("size", ["width": next.width, "height": next.height, "scale": next.scale, "dark": next.isDark]) else { return }
         place = next
         scale = next.scale
-        send("size", ["width": next.width, "height": next.height, "scale": next.scale, "dark": next.isDark])
     }
 
     public func hide() {
@@ -127,6 +130,8 @@ public final class HostWebPage: LinuxWebPage {
     }
 
     func receive(_ event: String, _ values: [String: Any]) {
+        if event == "started" { (ended, awaitingNavigationStart) = (false, false) }
+        guard !ended else { return }
         switch event {
         case "cursor": cursor = ["link": 1, "text": 2][values["shape"] as? String ?? ""] ?? 0
         case "field":
@@ -146,8 +151,13 @@ public final class HostWebPage: LinuxWebPage {
         case "message" where keys.hears(values["body"] as? String ?? ""): break
         case "crashed": end()
         default:
+            if awaitingNavigationStart, event == "progress" { return }
             if event == "history" { change(history: values) }
-            self.event(event, values).map { client?.receive($0) }
+            if pane == nil || pane?.page === self {
+                self.event(event, values).map { client?.receive($0) }
+            } else if let question = values["question"] as? Int {
+                send("answer", ["question": question, "value": false])
+            }
         }
     }
 
@@ -168,22 +178,32 @@ public final class HostWebPage: LinuxWebPage {
         deny?()
     }
 
+    private func withdrawOptions() {
+        guard pane?.page === self else { return }
+        pane?.withdrawOptions()
+    }
+
     private func dismissOptions() {
         invalidateOptions()
         if offering {
             offering = false
             releaseHold(id)
         }
-        pane?.withdrawOptions()
+        withdrawOptions()
     }
 
     private func show(_ options: [HostWebOption], over area: CGRect?, deny: (() -> Void)? = nil, chosen: @escaping (Int?) -> Void) {
-        guard id != 0, !ending, let pane else { return chosen(nil) }
+        guard id != 0, !ending, !ended, let pane, pane.page === self else { return chosen(nil) }
         invalidateOptions()
         let token = optionToken
         denyPaste = deny
         pane.withdrawOptions()
         guard optionToken == token else { return }
+        guard pane.page === self else {
+            denyPaste = nil
+            dismissOptions()
+            return chosen(nil)
+        }
         offering = true
         loom_webkit_hold(id, true)
         pane.offer(options, over: area) { [weak self, id, releaseHold] index in
@@ -192,7 +212,7 @@ public final class HostWebPage: LinuxWebPage {
             self.denyPaste = nil
             self.offering = false
             releaseHold(id)
-            chosen(index)
+            chosen(self.pane?.page === self ? index : nil)
         }
     }
 
@@ -238,6 +258,7 @@ public final class HostWebPage: LinuxWebPage {
     }
 
     func key(_ name: String, text: String, flags: UInt32) {
+        guard !ending, !ended else { return }
         let isDown = flags & 16 != 0, command: UInt32 = flags & 2 != 0 ? 16 : 0
         if isDown, !fillsScreen, composed.isEmpty, keys.takes(name, modifiers: flags & ~16 | command) { return }
         if isDown, text.isEmpty, name.count == 1, flags & 14 == 0 { return }
@@ -251,8 +272,9 @@ public final class HostWebPage: LinuxWebPage {
     }
 
     func end() {
-        guard !ending else { return }
+        guard !ending, !ended else { return }
         ending = true
+        ended = true
         invalidateOptions()
         offering = false
         if id != 0 {
@@ -260,7 +282,7 @@ public final class HostWebPage: LinuxWebPage {
             releaseHold(id)
         }
         (field, composed, fillsScreen, heldButton) = (nil, "", false, nil)
-        pane?.withdrawOptions()
+        withdrawOptions()
         ending = false
         failAnswers()
         client?.receive(.crashed)
@@ -272,11 +294,13 @@ public final class HostWebPage: LinuxWebPage {
         invalidateOptions()
         offering = false
         client = nil
-        pane?.withdrawOptions()
+        withdrawOptions()
         HostWebEngine.shared.close(id)
         id = 0
-        pane?.page = nil
-        pane?.removeFromSuperview()
+        if pane?.page === self {
+            pane?.page = nil
+            pane?.removeFromSuperview()
+        }
         if let picture { loom_image_close(picture) }
         picture = nil
         failAnswers()
@@ -287,14 +311,33 @@ public final class HostWebPage: LinuxWebPage {
 
     public func load(_ url: URL, prefersCache: Bool) { load(PlatformWebRequest(url, prefersCache: prefersCache)) }
 
-    public func load(_ request: PlatformWebRequest) {
+    @discardableResult
+    private func navigate(_ action: String, _ values: [String: Any] = [:]) -> Bool {
+        awaitingNavigationStart = true
+        if field != nil || !composed.isEmpty {
+            field = nil
+            compose("")
+        }
         dismissOptions()
-        if !send("load", ["url": request.url.absoluteString, "cached": request.prefersCache, "referrer": request.referrer ?? ""]) { HostMainQueue.async { [weak self] in self?.client?.receive(.crashed) } }
+        let sent = send(action, values)
+        if sent { ended = false }
+        return sent
     }
 
-    public func reload() { dismissOptions(); send("reload") }
+    public func load(_ request: PlatformWebRequest) {
+        loadAttempt &+= 1
+        if !navigate("load", ["url": request.url.absoluteString, "cached": request.prefersCache, "referrer": request.referrer ?? ""]) {
+            HostMainQueue.async { [weak self, loadAttempt] in
+                guard let self, self.loadAttempt == loadAttempt else { return }
+                self.end()
+                if self.loadAttempt == loadAttempt { self.close() }
+            }
+        }
+    }
+
+    public func reload() { navigate("reload") }
     public func stop() { send("stop") }
-    public func go(to item: PlatformWebHistoryItem) { if let item = item as? HostWebHistoryItem { dismissOptions(); send("go", ["item": item.number]) } }
+    public func go(to item: PlatformWebHistoryItem) { if let item = item as? HostWebHistoryItem { navigate("go", ["item": item.number]) } }
     public func run(_ script: String, completion: @escaping (Any?) -> Void) { ask("run", ["script": script]) { completion((try? $0.get()) ?? nil) } }
 
     public func call(_ function: String, arguments: [String: Any], isolated: Bool, completion: @escaping (Result<Any?, PlatformWebScriptError>) -> Void) {
@@ -311,6 +354,10 @@ public final class HostWebPage: LinuxWebPage {
     }
 
     private func ask(_ action: String, _ values: [String: Any], _ answer: @escaping (Result<Any?, PlatformWebScriptError>) -> Void) {
+        guard !ending, !ended else {
+            answer(.failure(PlatformWebScriptError("The page didn't answer.")))
+            return
+        }
         lastCall += 1
         answers[lastCall] = answer
         if !send(action, values.merging(["call": lastCall]) { $1 }) { answers.removeValue(forKey: lastCall)?(.failure(PlatformWebScriptError("The page didn't answer."))) }
@@ -335,13 +382,13 @@ public final class HostWebPage: LinuxWebPage {
     }
 
     private func reply<Answer>(_ values: [String: Any], _ value: @escaping (Answer) -> Any) -> (Answer) -> Void {
-        let question = values["question"] as? Int ?? 0
-        return { [weak self] in self?.send("answer", ["question": question, "value": value($0)]) }
+        let question = values["question"] as? Int ?? 0, engine = HostWebEngine.shared, generation = engine.currentGeneration
+        return { [weak self] in if engine.currentGeneration == generation { self?.send("answer", ["question": question, "value": value($0)]) } }
     }
 
     private func event(_ name: String, _ values: [String: Any]) -> LinuxWebEvent? {
         let text = values["text"] as? String ?? "", address = values["url"] as? String ?? ""
-        if let step = Self.steps[name] { return .load(step) }
+        if let step = Self.steps[Int(loom_webkit_stage(name))] { return .load(step) }
         switch name {
         case "address": return .address(address)
         case "decide": return .navigation(LinuxWebNavigation(url: address, isLink: values["link"] as? Bool ?? false, isNewWindow: values["window"] as? Bool ?? false), reply(values) { $0 })

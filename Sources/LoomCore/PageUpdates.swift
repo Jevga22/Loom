@@ -1,7 +1,7 @@
 import Foundation
 import LoomGeometry
 
-#if LOOM_PORTABLE
+#if LOOM_PORTABLE || DEBUG
 public final class LoomLayoutSession {
     public let runtime: LoomRustSession
     public let engine: LoomHostLayout
@@ -32,12 +32,12 @@ public final class LoomLayoutSession {
     public init(document: Document, state: [String: Value] = [:], measurer: TextMeasurer,
                 environment: LoomEnvironment? = nil, libraries: LoomLibraries? = nil,
                 trust: LoomTrust = .untrusted, maximumElements: Int = LoomRuntimeLimits.elements, visibleRowsOnly: Bool = false,
-                imageSizes: ((String) -> CGSize?)? = nil) {
+                profiler: LoomProfiler? = nil, imageSizes: ((String) -> CGSize?)? = nil) {
         self.visibleRowsOnly = visibleRowsOnly
         margins = LoomRowMargins(document)
         structuralAnimation = document.meta["structuralAnimation"]?.asFiniteDouble ?? 0
         runtime = LoomRustSession(document: document, environment: environment, initialState: state,
-                              lazy: visibleRowsOnly, libraries: libraries ?? .standard, trust: trust, maximumElements: maximumElements,
+                              lazy: visibleRowsOnly, libraries: libraries ?? .standard, trust: trust, maximumElements: maximumElements, profiler: profiler,
                               spanTextLayout: measurer as? LoomSpanTextLayout, imageSizes: imageSizes, text: measurer, drawsPins: true, mode: LoomSwiftTrial.rustOnly ? .platform : .hosted)
         engine = LoomHostLayout(measurer: measurer)
         engine.fractionalFrames = document.usesFractionalFrames
@@ -228,29 +228,6 @@ public final class LoomLayoutSession {
     public func awaitsRows(in scroll: Element, _ viewport: CGSize) -> Bool {
         guard awaitsRows, let id = scroll.scrollInstance else { return false }
         return runtime.pageSession?.handle?.observe([.string("awaitsRows"), .int(Int(truncatingIfNeeded: id))])?.firstFlag == true
-    }
-}
-
-private extension Element {
-    func orderRealizedRows() {
-        let children = storedChildren
-        guard children.count > 1 else { return }
-        let table = lazyRows
-        var previous = children[0].locals.last?.asInt ?? 0
-        for i in 1..<children.count {
-            if let table, previous >= 0, previous < table.count - 1, children[i] === table[previous + 1] {
-                previous += 1
-                continue
-            }
-            let current = children[i].locals.last?.asInt ?? 0
-            if previous > current {
-                revise()
-                storedChildren = children.sorted { ($0.locals.last?.asInt ?? 0) < ($1.locals.last?.asInt ?? 0) }
-                forgetLayoutChildren()
-                return
-            }
-            previous = current
-        }
     }
 }
 #endif

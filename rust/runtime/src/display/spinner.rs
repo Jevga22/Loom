@@ -58,36 +58,45 @@ fn phase(time: f64) -> i64 {
     ((time / STEP_INTERVAL).floor() as i64).rem_euclid(FIN_COUNT)
 }
 
+impl Fin {
+    pub fn phase(time: f64) -> usize {
+        phase(time) as usize
+    }
+
+    pub fn wake(time: f64) -> f64 {
+        ((time / STEP_INTERVAL).floor() * STEP_INTERVAL + STEP_INTERVAL - time).max(0.001)
+    }
+
+    pub fn segments(frame: Frame, mut emit: impl FnMut(usize, [f64; 2], [f64; 2], f64)) {
+        let (center, from, to, width) = spinner(Size { width: frame.width, height: frame.height });
+        if !(width > 0. && width.is_finite()) || from == to {
+            return;
+        }
+        for index in 0..FINS {
+            let angle = index as f64 * STEP_ANGLE;
+            let (sin, cos) = (angle.sin(), angle.cos());
+            let rotate = |p: Point| [
+                frame.x + center.x + (p.x * cos - p.y * sin),
+                frame.y + center.y + (p.x * sin + p.y * cos),
+            ];
+            emit(index, rotate(from), rotate(to), width);
+        }
+    }
+}
+
 pub(super) fn fins(frame: Frame, color: Rgba, time: f64, moving: bool, pen: &mut Pen<'_>) {
-    let (center, from, to, width) = spinner(Size {
-        width: frame.width,
-        height: frame.height,
-    });
-    if !(width > 0. && width.is_finite()) || from == to {
-        return;
-    }
     let phase = phase(time);
-    if moving {
-        let first = pen.scene().commands.len() as u32;
-        pen.turn(Fins { first, time, color }, ((time / STEP_INTERVAL).floor() * STEP_INTERVAL + STEP_INTERVAL - time).max(0.001));
-    }
-    for index in 0..FIN_COUNT {
-        let angle = index as f64 * STEP_ANGLE;
-        let (sin, cos) = (angle.sin(), angle.cos());
-        let rotate = |p: Point| {
-            (
-                center.x + (p.x * cos - p.y * sin),
-                center.y + (p.x * sin + p.y * cos),
-            )
-        };
-        let (x, y) = rotate(from);
-        let (u, v) = rotate(to);
+    Fin::segments(Frame { x: 0., y: 0., ..frame }, |index, from, to, width| {
+        if moving && index == 0 {
+            let first = pen.scene().commands.len() as u32;
+            pen.turn(Fins { first, time, color }, Fin::wake(time));
+        }
         let path = pen.trace(|tracer| {
-            tracer.start([x, y]);
-            tracer.line([u, v]);
+            tracer.start(from);
+            tracer.line(to);
         });
-        pen.round_stroke(frame, path, width, ink(color, index, phase));
-    }
+        pen.round_stroke(frame, path, width, ink(color, index as i64, phase));
+    });
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 mod appearance;
+mod overlays;
 mod view_size;
 mod changes;
 mod edits;
@@ -27,7 +28,7 @@ mod rows;
 pub use rows::HostRows;
 mod settle;
 use crate::identity::{Identities, InstanceId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 mod packed;
 pub(crate) use packed::{Amounts, Snapshot, same_bytes};
@@ -305,6 +306,11 @@ pub enum Event<'a> {
         property: u16,
     },
     LeaveHovered,
+    LeavePressed,
+    LeaveDragged {
+        arguments: &'a [Input<'a>],
+        ended: bool,
+    },
     LeaveFocused,
 }
 
@@ -341,6 +347,8 @@ struct FrameState {
     search_row: bool,
     search_state: Option<u64>,
     hovered: appearance::Hovered,
+    dragged: appearance::Hovered,
+    pressed: appearance::Hovered,
     focused: Option<appearance::View>,
     views: Vec<appearance::View>,
     local_plan: Option<locals::Plan>,
@@ -527,6 +535,7 @@ impl Session<'_> {
 }
 
 pub struct Session<'a> {
+    overlays: Vec<crate::page::effects::Call>,
     published_size: Option<crate::layout::box_model::Size>,
     has_appearance: bool,
     heard: crate::display::PhysicsHeard,
@@ -543,6 +552,7 @@ pub struct Session<'a> {
     last_list_edit: Option<patch_rows::ListRevision>,
     document: Arc<Document<'a>>,
     hosts: Hosts<'a>,
+    native_3d: std::sync::atomic::AtomicBool,
     live_sources: bool,
     source_floor: u64,
     trust: Trust,
@@ -550,7 +560,10 @@ pub struct Session<'a> {
     spare: Tables,
     identities: std::cell::Cell<Option<Identities>>,
     places: HashMap<InstanceId, usize>,
+    protected: HashSet<InstanceId>,
     revision: u64,
+    tree_revision: u64,
+    tree_before: u64,
     projected_revision: std::cell::Cell<Option<u64>>,
     projected_dirty: Vec<u32>,
     projected_keys: std::cell::Cell<Option<(u64, Identities)>>,
@@ -1744,6 +1757,7 @@ impl<'a> Session<'a> {
             settled,
             compact_at: frame.arena.compaction_threshold(),
             projecting: false,
+            overlays: Vec::new(),
             projects_changes: false,
             batches_activations: false,
             keeps_measured: false,
@@ -1752,6 +1766,7 @@ impl<'a> Session<'a> {
             last_list_edit: None,
             source_floor: 0,
             hosts,
+            native_3d: Default::default(),
             live_sources,
             next_identity,
             document,
@@ -1760,7 +1775,10 @@ impl<'a> Session<'a> {
             spare,
             identities: Default::default(),
             places: HashMap::new(),
+            protected: HashSet::new(),
             revision: 1,
+            tree_revision: 1,
+            tree_before: 1,
             projected_revision: Default::default(),
             projected_dirty: Vec::new(),
             projected_keys: Default::default(),
@@ -1835,6 +1853,18 @@ impl<'a> Session<'a> {
         self.hosts.scene_keys.get_or_init(Default::default).lock().ok()
     }
 
+    pub fn set_native_3d(&self, enabled: bool) {
+        self.native_3d.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn native_3d(&self) -> bool {
+        self.native_3d.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn mounted_scene(&self, identity: u64) -> Option<std::sync::Arc<dyn crate::host::SceneHost>> {
+        self.hosts.scene_for(Some(identity)).ok()?
+    }
+
     pub fn opening_scene(&self, identity: u64) -> Option<std::sync::Arc<dyn crate::host::SceneHost>> {
         self.hosts.opening_scene(identity)
     }
@@ -1844,7 +1874,7 @@ impl<'a> Session<'a> {
     }
 
     pub fn scene_call<T>(&self, name: &str, arguments: &[Input<'_>], action: bool, answer: impl FnOnce(Values<'_>, Value) -> T) -> Result<T> {
-        if arguments.len() > 16 || !self.document.functions.iter().any(|&id| self.document.constants.string(id) == Some(name)) {
+        if arguments.len() > 16 || !self.hosts.has_physics_call(name) && !self.document.functions.iter().any(|&id| self.document.constants.string(id) == Some(name)) {
             return Err(Error::InvalidReference);
         }
         let constants = &self.document.constants;
@@ -1857,7 +1887,7 @@ impl<'a> Session<'a> {
         } else if name.starts_with("p2d.") {
             let link = self.hosts.game_queries.as_ref().ok_or(Error::InvalidReference)?;
             let host = link.lock().map_err(|_| Error::PageFault)?;
-            if action { host.perform(name, &args, call.values()); } else { host.query(name, &args, &mut call)?; }
+            if action { host.perform(name, &args, call.values()); } else { host.query(name, &args, self.trust, &mut call)?; }
         } else {
             return Err(Error::InvalidReference);
         }
@@ -1885,7 +1915,7 @@ impl<'a> Session<'a> {
     }
 
     pub(crate) fn pointer_in_scene(&self, identity: u64, point: [f64; 2], phase: u32) -> Option<(String, [f64; 3])> {
-        self.hosts.scene_for(Some(identity)).ok()??.pointer(point, phase)
+        self.mounted_scene(identity)?.pointer(point, phase)
     }
 
     pub fn scene_pointer(&self, point: [f64; 2], phase: u32) -> Option<(String, [f64; 3])> {
@@ -2011,7 +2041,56 @@ impl<'a> Session<'a> {
         self.frame.row_updates
     }
 
+    pub fn is_protected(&self, id: InstanceId) -> bool {
+        !self.protected.is_empty() && self.protected.contains(&id)
+    }
+
+    pub fn protect(&mut self, id: InstanceId, protected: bool) -> bool {
+        let index = self.frame.instances.iter().position(|item| item.identity == id);
+        let changed = if protected {
+            index.is_some() && self.protected.insert(id)
+        } else {
+            self.protected.remove(&id)
+        };
+        if !changed {
+            return false;
+        }
+        if let Some(index) = index.and_then(|at| u32::try_from(at).ok()) {
+            self.frame.paint_only = true;
+            self.frame.changed = Some(vec![index]);
+            self.frame.altered = Some(vec![index]);
+            self.frame.compact_changes = None;
+            self.frame.rearranged = None;
+            self.frame.kept.clear();
+            self.accept_revision(self.revision + 1);
+        }
+        true
+    }
+
+    pub fn elements_unchanged_since(&self, since: u64) -> bool {
+        (self.tree_revision..=self.revision).contains(&since)
+    }
+
+    pub fn elements_follow(&self, since: u64) -> bool {
+        since < self.revision && since >= if self.tree_revision == self.revision { self.tree_before } else { self.revision - 1 }
+    }
+
+    fn accept_quiet_revision(&mut self, revision: u64) {
+        let tree = (self.tree_revision, self.tree_before);
+        self.accept_revision(revision);
+        (self.tree_revision, self.tree_before) = tree;
+    }
+
+    fn kept_elements(&self) -> bool {
+        self.frame.paint_only && self.frame.changed.as_ref().is_some_and(Vec::is_empty)
+    }
+
     fn accept_revision(&mut self, revision: u64) {
+        if !self.protected.is_empty() {
+            let instances = &self.frame.instances;
+            self.protected.retain(|id| instances.iter().any(|item| item.identity == *id));
+        }
+        self.tree_before = std::mem::replace(&mut self.tree_revision, revision);
         let previous = std::mem::replace(&mut self.revision, revision);
         let Some(start) = self.projected_revision.get() else { return };
         if previous == start {
@@ -2037,7 +2116,7 @@ impl<'a> Session<'a> {
 
     pub fn previous_elements(&self, since: Option<u64>) -> Option<Vec<InstanceId>> {
         let (start, keys) = self.projected_keys.take()?;
-        if since != Some(start) || self.revision <= start.saturating_add(1) {
+        if since != Some(start) || self.revision <= start || self.elements_follow(start) {
             self.identities.set(keys.recycle());
             return None;
         }
@@ -2169,7 +2248,11 @@ impl<'a> Session<'a> {
                 self.frame.evaluations = self.frame.evaluations.wrapping_add(next.evaluations);
                 self.frame.apply(update, &self.document.constants);
                 self.slot_revisions[index] = revision;
-                self.accept_revision(revision);
+                if self.frame.animation_ms == 0 && self.kept_elements() {
+                    self.accept_quiet_revision(revision);
+                } else {
+                    self.accept_revision(revision);
+                }
                 Ok(true)
             }
             other => {
@@ -2223,7 +2306,9 @@ impl<'a> Session<'a> {
         }
     }
     pub fn step(&mut self, events: &[Event<'_>]) -> Result<()> {
-        self.dispatch(events, &[])
+        self.dispatch(events, &[])?;
+        self.keep_overlays();
+        Ok(())
     }
 
     pub fn step_at(&mut self, now: f64, mut events: Vec<Event<'_>>, hosted: bool, tracing: bool, track_positions: bool) -> Result<Vec<usize>> {
@@ -2525,6 +2610,7 @@ impl<'a> Session<'a> {
                 next.arena.forget_moves();
             }
             let previous = if self.projecting { self.frame.effects.len() } else { 0 };
+            let properties_only = reuse && matches!(update, Some(Some(_))) && self.frame.animation_ms == 0 && next.animation_ms == 0;
             if let Some(update) = update {
                 if update.is_some() {
                     self.frame.trade_values(&mut next);
@@ -2541,7 +2627,14 @@ impl<'a> Session<'a> {
                 std::mem::swap(&mut *self.frame, &mut next);
             }
             self.spare = Tables::of(next);
-            self.accept_revision(revision);
+            if properties_only
+                && self.kept_elements()
+                && self.frame.effects.iter().skip(previous).all(|effect| matches!(effect, Effect::Emit { .. }))
+            {
+                self.accept_quiet_revision(revision);
+            } else {
+                self.accept_revision(revision);
+            }
             for effect in self.frame.effects.iter().skip(previous) {
                 if let Effect::Action { function, args, .. } = effect
                     && let Some(id) = self.document.functions.get(*function as usize)
@@ -2570,6 +2663,8 @@ impl<'a> Session<'a> {
             list_nodes: self.frame.list_nodes.clone(),
             moved: self.frame.moved.clone(),
             hovered: self.frame.hovered.clone(),
+            dragged: self.frame.dragged.clone(),
+            pressed: self.frame.pressed.clone(),
             focused: self.frame.focused.clone(),
             views: self.frame.views.clone(),
             timers: self.frame.timers.clone(),
@@ -2615,6 +2710,8 @@ impl<'a> Session<'a> {
                 .push(view.transfer(self.values(), &mut next.arena)?);
         }
         next.hovered = self.frame.hovered.transfer(self.values(), &mut next.arena)?;
+        next.dragged = self.frame.dragged.transfer(self.values(), &mut next.arena)?;
+        next.pressed = self.frame.pressed.transfer(self.values(), &mut next.arena)?;
         next.focused = self
             .frame
             .focused
@@ -2753,8 +2850,20 @@ impl<'a> Session<'a> {
                     turn.state.asked_curve = Some(curve);
                 }
                 Event::Reorder { .. } => (),
-                Event::LeaveHovered => {
-                    if let Some(mut view) = turn.state.hovered.left.take() && let Some(action) = view.leave {
+                Event::LeaveHovered | Event::LeavePressed => {
+                    let held = if matches!(event, Event::LeavePressed) { &mut turn.state.pressed } else { &mut turn.state.hovered };
+                    if let Some(mut view) = held.left.take() && let Some(action) = view.leave {
+                        turn.target = Some(view.id);
+                        turn.action(action, &mut view.locals, 0)?;
+                    }
+                }
+                Event::LeaveDragged { arguments, ended } => {
+                    let left = &mut turn.state.dragged.left;
+                    if let Some(mut view) = if ended { left.take() } else { left.clone() } && let Some(action) = view.leave {
+                        turn.budget.charge(arguments.len())?;
+                        for input in arguments {
+                            view.locals.push(input.value(&self.document.constants, &mut turn.state.arena)?);
+                        }
                         turn.target = Some(view.id);
                         turn.action(action, &mut view.locals, 0)?;
                     }
@@ -3098,5 +3207,72 @@ mod reclaim_tests {
             session.values().text(session.properties()[0].value).unwrap(),
             "020"
         );
+    }
+
+    #[test]
+    fn host_protection_survives_updates_and_clears_on_release_or_removal() {
+        let range = |start, count| TableRange { start, count };
+        let doc = Document {
+            title: StringId(0),
+            slots: vec![
+                StateSlot { name: StringId(0), initial: Value::Int(1) },
+                StateSlot { name: StringId(1), initial: Value::Bool(true) },
+            ],
+            functions: Vec::new(),
+            constants: Constants::from_strings(vec!["n", "show"]),
+            program: Program {
+                expressions: vec![range(0, 1), range(1, 1)],
+                instructions: vec![Instruction::Slot(SlotId(0)), Instruction::Slot(SlotId(1))],
+                ..Default::default()
+            },
+            tree: NodeTable {
+                nodes: vec![
+                    Node {
+                        kind: crate::layout::tree::Kind::VStack as u8,
+                        locals: 0,
+                        properties: range(0, 0),
+                        children: range(0, 1),
+                    },
+                    Node {
+                        kind: crate::layout::tree::Kind::Conditional as u8,
+                        locals: 0,
+                        properties: range(0, 1),
+                        children: range(1, 1),
+                    },
+                    Node {
+                        kind: crate::layout::tree::Kind::Rect as u8,
+                        locals: 0,
+                        properties: range(1, 1),
+                        children: range(0, 0),
+                    },
+                ],
+                children: vec![NodeId(1), NodeId(2)],
+                properties: vec![
+                    Property { key: 38, value: PropertyValue::Expression(ExprId(1)) },
+                    Property { key: 10, value: PropertyValue::Expression(ExprId(0)) },
+                ],
+            },
+            sources: Vec::new(),
+            handlers: Vec::new(),
+            root: NodeId(0),
+            meta: Default::default(),
+        };
+        let mut session = Session::open(doc, Trust::App).unwrap();
+        let rect = session.instances().iter().find(|i| i.kind == crate::layout::tree::Kind::Rect as u8).unwrap().identity;
+        assert!(!session.is_protected(rect));
+        assert!(session.protect(rect, true));
+        assert!(!session.protect(rect, true));
+        assert!(session.is_protected(rect));
+        assert!(crate::controls::field_capture::protected_ancestor(&session, 2));
+        session.step(&[Event::Set(SlotId(0), Input::Int(2))]).unwrap();
+        assert!(session.is_protected(rect));
+        assert!(session.protect(rect, false));
+        assert!(!session.protect(rect, false));
+        assert!(!session.is_protected(rect));
+        assert!(!crate::controls::field_capture::protected_ancestor(&session, 2));
+        assert!(session.protect(rect, true));
+        session.step(&[Event::Set(SlotId(1), Input::Bool(false))]).unwrap();
+        assert!(!session.is_protected(rect));
+        assert!(!session.protect(rect, false));
     }
 }

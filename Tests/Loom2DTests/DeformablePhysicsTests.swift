@@ -7,7 +7,6 @@ import LoomUI
 import simd
 import XCTest
 @testable import Loom2D
-import LoomGalleryDemos
 
 final class DeformablePhysicsTests: XCTestCase {
     private func makeView(_ source: String) throws -> LoomView {
@@ -54,10 +53,11 @@ final class DeformablePhysicsTests: XCTestCase {
 
     func testEveryParticleKindIsDeterministicAndBounded() {
         for kind: ParticleKind in [.soft, .rope, .chain, .cloth, .fluid, .particles] {
-            func simulate(_ seed: UInt64) -> [SIMD3<Float>] {
-                var body = ParticleBody(kind: kind, center: SIMD3(0, 2, 0), size: SIMD3(2, 1, 1), count: 1000, seed: seed)
+            func simulate(_ seed: UInt64, y: Float = 2) -> [SIMD3<Float>] {
+                var body = ParticleBody(kind: kind, center: SIMD3(0, y, 0), size: SIMD3(2, 1, 1), count: 1000, seed: seed)
                 for _ in 0..<120 {
-                    body.step(gravity: SIMD3(0, -3, 0), project: { p, _, radius in SIMD3(p.x, max(p.y, radius), p.z) })
+                    body.stepBatch(substeps: 1, gravity: SIMD3(0, -3, 0), obstacles: [], surfaces: [],
+                                   rectClamp: (-.infinity, 0, .infinity, .infinity))
                 }
                 XCTAssertLessThanOrEqual(body.positions.count, ParticleBody.maxParticles)
                 XCTAssertLessThanOrEqual(body.edges.count, ParticleBody.maxEdges)
@@ -67,6 +67,7 @@ final class DeformablePhysicsTests: XCTestCase {
             let result = simulate(11)
             XCTAssertEqual(result, simulate(11))
             if kind == .fluid || kind == .particles { XCTAssertNotEqual(result, simulate(18)) }
+            _ = simulate(11, y: 0.5)
         }
     }
 
@@ -148,7 +149,9 @@ final class DeformablePhysicsTests: XCTestCase {
 
     func testGalleryPhysicsCompilesAndRecordsFrameCost() throws {
         Loom2D.install()
-        for page in LoomGallery.pages where page.section == "Loom2D" && page.id.hasPrefix("physics-") {
+        let pages = GalleryFixtures.pages.filter { $0.section == "Loom2D" && $0.id.hasPrefix("physics-") }
+        XCTAssertEqual(pages.count, 5)
+        for page in pages {
             let view = try makeView(page.source)
             let plugin = try XCTUnwrap(view.plugin(LoomPhysicsPlugin.self))
             XCTAssertTrue(plugin.deformables.count + plugin.bodies.count > 0, page.id)

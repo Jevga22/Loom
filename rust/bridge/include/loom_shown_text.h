@@ -24,13 +24,14 @@ LoomControlRect loom_shown_origin(LoomControlRect content, double width, double 
 uint8_t loom_find_omission(bool laid, bool secret, bool empty, bool displayed, bool plain);
 bool loom_find_entry(bool current, intptr_t index, intptr_t count, intptr_t start, intptr_t length, intptr_t limit);
 bool loom_shown_holds(intptr_t start, intptr_t length, intptr_t limit);
+LoomShownRange loom_field_unit(uint64_t id, const uint8_t *_Nonnull text, size_t length, const size_t *_Nonnull cuts, size_t entries, size_t offset, uint32_t action, bool forward, bool windows);
+size_t loom_field_location(const uint8_t *_Nonnull text, size_t length, const uint8_t *_Nonnull previous, size_t size, size_t start, size_t end);
 LoomShownRange loom_shown_range(const uint8_t *_Nonnull text, size_t count, intptr_t offset, bool utf16, bool paragraph);
 LoomBridgeAnswer loom_shown_copy(const uint8_t *_Nonnull text, size_t count, intptr_t start, intptr_t end, bool utf16);
 LoomBridgeAnswer loom_shown_matches(const uint8_t *_Nonnull text, size_t count, const uint8_t *_Nonnull query, size_t length);
 typedef struct { intptr_t end; bool canScan, canAppend, done, incomplete; } LoomFindScan;
 LoomFindScan loom_find_scan(intptr_t total, intptr_t processed, intptr_t rows, intptr_t glyphs, intptr_t results, bool omitted);
 bool loom_find_supports(uint8_t code, bool pager, double width, double height);
-bool loom_find_measure(double width, double height);
 bool loom_find_style(bool plain, bool counterEmpty, bool rollNull, bool effects, bool frames, bool above, bool below);
 bool loom_find_keep(bool complete, intptr_t size, intptr_t room);
 bool loom_find_notify(bool observed, bool notifying);
@@ -85,7 +86,6 @@ intptr_t loom_find_within(intptr_t start, intptr_t count, intptr_t offset, intpt
 intptr_t loom_find_balance(intptr_t glyphs, intptr_t spent);
 bool loom_find_reuse(intptr_t cost, intptr_t glyphs);
 bool loom_find_retain(bool cached, bool spoiler);
-bool loom_find_accepts(bool accepted, bool selection, bool included);
 double loom_find_strip_delta(double mid, double parent);
 typedef struct { bool multiple, compare, extend, seek, handled; } LoomSelectionRelease;
 bool loom_selection_matches(const uint8_t *_Nonnull source, size_t n, const uint8_t *_Nonnull shown, size_t count);

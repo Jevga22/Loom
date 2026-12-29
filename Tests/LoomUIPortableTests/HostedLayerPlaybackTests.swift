@@ -233,26 +233,26 @@ final class HostedLayerPlaybackTests: XCTestCase {
         let grid = try tileGrid { _ in Player() }
         let tiles = grid.elements { $0.kind == .media }
         let first = try XCTUnwrap(tiles.first), last = try XCTUnwrap(tiles.last)
-        grid.hostedLayerFilter = { $0 !== first }
+        grid.hostedLayerFilter = { $0.style.image != first.style.image }
         XCTAssertTrue(tiles.dropFirst().reversed().allSatisfy(grid.hostsContent))
         XCTAssertFalse(grid.hostsContent(of: first))
-        grid.hostedLayerFilter = { $0 !== last }
+        grid.hostedLayerFilter = { $0.style.image != last.style.image }
         XCTAssertFalse(grid.hostsContent(of: last))
         XCTAssertTrue(tiles.dropLast().reversed().allSatisfy(grid.hostsContent))
         XCTAssertTrue(grid.hostsContent(of: first))
         let nearEnd = try XCTUnwrap(tiles.dropLast(2).last)
         XCTAssertTrue(grid.hostsContent(of: nearEnd))
-        let kept = Set(tiles.prefix(20).map(ObjectIdentifier.init))
-        grid.hostedLayerFilter = { kept.contains(ObjectIdentifier($0)) }
+        let kept = Set(tiles.prefix(20).map(\.style.image))
+        grid.hostedLayerFilter = { kept.contains($0.style.image) }
         XCTAssertFalse(grid.hostsContent(of: nearEnd))
         XCTAssertTrue(tiles.prefix(20).allSatisfy(grid.hostsContent))
-        let small = Set(tiles.prefix(8).map(ObjectIdentifier.init))
-        grid.hostedLayerFilter = { small.contains(ObjectIdentifier($0)) }
+        let small = Set(tiles.prefix(8).map(\.style.image))
+        grid.hostedLayerFilter = { small.contains($0.style.image) }
         XCTAssertTrue(tiles.prefix(8).allSatisfy(grid.hostsContent))
         XCTAssertFalse(tiles.dropFirst(8).contains(where: grid.hostsContent))
         grid.hostedLayerFilter = nil
         XCTAssertTrue(tiles.reversed().allSatisfy(grid.hostsContent))
-        grid.hostedLayerFilter = { kept.contains(ObjectIdentifier($0)) }
+        grid.hostedLayerFilter = { kept.contains($0.style.image) }
         grid.media = { _, _ in LoomViewSlot(LoomHostView(frame: .zero)) }
         XCTAssertTrue(grid.hostsContent(of: last))
         grid.media = nil

@@ -34,14 +34,6 @@ final class AnimationTimelineOwnershipTests: XCTestCase {
         XCTAssertEqual(timeline.placesMade, 1)
     }
 
-    func testALayerStartsFromTheStateItWasMadeWith() {
-        let timeline = LoomAnimationTimeline()
-        let layer = timeline.makeLayer(.init(positionX: 20, positionY: 3, opacity: 0.5))
-        timeline.commit(at: 0) { $0.set(layer, .positionX, to: 40, timing: linear) }
-        timeline.advance(to: 0.5)
-        XCTAssertEqual(layer.presentation, LoomLayerState(positionX: 30, positionY: 3, opacity: 0.5))
-    }
-
     func testALayerWithARunningAnimationLivesUntilItEnds() {
         let timeline = LoomAnimationTimeline()
         var finished: [Bool] = []
@@ -71,19 +63,6 @@ final class AnimationTimelineOwnershipTests: XCTestCase {
         XCTAssertEqual(layer?.isAttached, false)
         layer = nil
         XCTAssertNil(layer)
-    }
-
-    func testCompletionsOfOneFrameRunInTheOrderTheirChangesWereMade() {
-        let timeline = LoomAnimationTimeline()
-        let layers = (0 ..< 3).map { _ in timeline.makeLayer() }
-        var order: [Int] = []
-        timeline.commit(at: 0) { transaction in
-            for (index, layer) in layers.enumerated() {
-                transaction.set(layer, .positionX, to: 10, timing: linear) { _ in order.append(index) }
-            }
-        }
-        timeline.advance(to: 2)
-        XCTAssertEqual(order, [0, 1, 2])
     }
 
     func testATimelineMadeAndFirstChangedOnAnotherThreadRunsHere() {

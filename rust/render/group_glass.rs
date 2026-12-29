@@ -49,7 +49,7 @@ impl Painter<'_> {
             return;
         }
         let Some(zoom) = self.lens_zoom(batch, canvas) else { return };
-        let Some((size, _)) = self.frame.display.surface() else { return };
+        let Some((viewport, scale)) = self.lens_target() else { return };
         let place = if zoom == 1. { canvas.t } else { canvas.t.then(scaled(1. / zoom)) };
         let full = |t: Affine| if zoom == 1. { t } else { t.then(scaled(zoom)) };
         let mut count = 0usize;
@@ -179,8 +179,6 @@ impl Painter<'_> {
             glass::resolve_lens(head, &single, &[lens.path.as_deref()], || lens.program(1.))
         } else {
             let tint = if style.clear { style.tint } else { self.scene.glass_tint(style) };
-            let viewport = Frame { width: size.width, height: size.height, ..Default::default() };
-            let scale = stage(|s| f64::from(s.scale));
             let active = self.glass_is_active();
             let head = glass::LensHead {
                 flags: glass::lens_flags(style.dark, style.clear, false, active),
@@ -282,6 +280,78 @@ mod tests {
         let (root, e) = (layout.layout.tree.create_default(Kind::HStack), zstacks(&mut layout, 2));
         layout.layout.tree.set_children(root, &e);
         (layout, panel_scene(&[(e[0], 62., left), (e[1], 130., right)]))
+    }
+
+    fn check_lens_target(grouped: bool) {
+        let _guard = crate::desktop::media::tests::exclusive();
+        crate::desktop::glass::reset();
+        let plain = plain_glass(Some(24.));
+        let (layout, template) = two_panel(plain, plain);
+        let make_scene = |positions: [f64; 2]| {
+            let mut scene = panel_scene(&[
+                (template.commands[0].element, positions[0], plain),
+                (template.commands[1].element, positions[1], plain),
+            ]);
+            if !grouped {
+                scene.commands.truncate(1);
+                scene.glass.truncate(1);
+                scene.glass_groups.clear();
+            }
+            scene
+        };
+        let scene = make_scene([368., 430.]);
+        let local_scene = make_scene([650., 670.]);
+        with_page(include_str!("../runtime/tests/fixtures/tab-group.txt"), 700., 700., |doc| {
+            let snapshot = doc.snapshot().ok()?;
+            let resources = LayoutRef(&layout);
+            let frame = RuntimeFrame { display: snapshot.display, resources: &resources };
+            let draw = |scene: &Scene, width, scale, shift| {
+                let mut local = host::Stage::default();
+                host::swap(&mut local);
+                host::begin(host::rect(0., 0., width, 700.), scale);
+                let mut batch = Batch::new(DisplayList::default(), true);
+                batch.hosted_depth = usize::from(shift != 0.);
+                let placed = Affine { tx: shift, ..Affine::IDENTITY };
+                let result = page(&mut batch, frame, scene, placed, 1.);
+                let built = host::end();
+                host::swap(&mut local);
+                result.unwrap();
+                let [item] = built.items() else { panic!("expected one glass item") };
+                let host::Shape::Glass(glass) = &item.shape else { panic!("expected glass") };
+                assert_eq!(glass_uniforms(&item.shape).unwrap()[130], if grouped { 2. } else { 1. });
+                glass.clone()
+            };
+            for scale in [1., 1.25] {
+                let origin = draw(&scene, 1000., scale, 0.).painted(scale).unwrap();
+                let shifted = draw(&scene, 1000., scale, 300.);
+                let area = shifted.painted(scale).unwrap();
+                assert!(f32::from(area.left()) < 700. && f32::from(area.right()) > 725., "{area:?}");
+                assert!((f32::from(area.right()) - f32::from(origin.right()) - 300.).abs() < 1e-3);
+
+                let resized = draw(&scene, 720., scale, 300.);
+                assert_eq!(f32::from(resized.painted(scale).unwrap().right()), 720.);
+                assert!(!std::rc::Rc::ptr_eq(&shifted.effect, &resized.effect));
+                let restored = draw(&scene, 1000., scale, 300.);
+                assert!(std::rc::Rc::ptr_eq(&shifted.effect, &restored.effect));
+
+                host::begin(host::rect(0., 0., 1000., 700.), scale);
+                let local = draw(&local_scene, 700., scale, 0.);
+                let _ = host::end();
+                assert_eq!(f32::from(local.painted(scale).unwrap().right()), 700.);
+            }
+            Some(())
+        }).unwrap();
+        crate::desktop::glass::reset();
+    }
+
+    #[test]
+    fn single_lens_target_uses_the_active_surface() {
+        check_lens_target(false);
+    }
+
+    #[test]
+    fn group_lens_target_uses_the_active_surface() {
+        check_lens_target(true);
     }
 
     #[test]

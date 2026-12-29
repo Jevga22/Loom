@@ -2,46 +2,13 @@ import CLoomHost
 import PlatformServices
 
 public final class HostCursor: PlatformCursor {
-    public enum Change: Equatable {
-        case ask(UInt32), hold(UInt32), release
-    }
-
     private let base: PlatformCursor
-    private let apply: (Change) -> Void
-    private var pushed: [UInt32] = []
 
-    public init(base: PlatformCursor, apply: @escaping (Change) -> Void) {
-        self.base = base
-        self.apply = apply
-    }
+    public init(over base: PlatformCursor) { self.base = base }
 
-    public convenience init(over base: PlatformCursor) {
-        self.init(base: base) { change in
-            switch change {
-            case .ask(let kind): loom_cursor_ask(kind)
-            case .hold(let kind): loom_cursor_hold(kind)
-            case .release: loom_cursor_release()
-            }
-        }
-    }
-
-    public func set(_ shape: PlatformCursorShape) {
-        let kind = Self.kind(shape)
-        guard !pushed.isEmpty else { return apply(.ask(kind)) }
-        pushed[pushed.count - 1] = kind
-        apply(.hold(kind))
-    }
-
-    public func push(_ shape: PlatformCursorShape) {
-        pushed.append(Self.kind(shape))
-        apply(.hold(pushed[pushed.count - 1]))
-    }
-
-    public func pop() {
-        guard pushed.popLast() != nil else { return }
-        apply(pushed.last.map { .hold($0) } ?? .release)
-    }
-
+    public func set(_ shape: PlatformCursorShape) { loom_cursor_set(Self.kind(shape)) }
+    public func push(_ shape: PlatformCursorShape) { loom_cursor_push(Self.kind(shape)) }
+    public func pop() { loom_cursor_pop() }
     public func hide() { base.hide() }
     public func unhide() { base.unhide() }
 

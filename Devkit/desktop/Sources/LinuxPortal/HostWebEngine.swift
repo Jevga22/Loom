@@ -11,9 +11,17 @@ final class HostWebEngine {
     private var starting = false
     private var generation: UInt64 = 0
     var startHelper: (String) -> Bool = { helper in
-        loom_webkit_start(helper) { kind, page, text in
-            HostWebEngine.shared.handleEvent(kind, page, String(cString: text))
+        return loom_webkit_start(helper, HostWebEngine.shared.currentGeneration) { generation, kind, page, text in
+            HostWebEngine.shared.handleEvent(kind, page, String(cString: text), generation: generation)
         }
+    }
+    var sendCommand: (String) -> Bool = { loom_webkit_send($0) }
+    var closeSheet: (UInt32) -> Void = { loom_webkit_close($0) }
+
+    var currentGeneration: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
     }
 
     var isRunning: Bool {
@@ -26,6 +34,12 @@ final class HostWebEngine {
         lock.lock()
         defer { lock.unlock() }
         return pages[lastPage]
+    }
+
+    func owns(_ page: HostWebPage) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return running && pages[page.id] === page
     }
 
     func start(_ helper: String) -> Bool {
@@ -64,7 +78,14 @@ final class HostWebEngine {
         pages[id] = page
         lock.unlock()
         loom_webkit_open(id)
-        send("open", page: id, options)
+        if !send("open", page: id, options) {
+            lock.lock()
+            if pages[id] === page {
+                pages.removeValue(forKey: id)
+            }
+            lock.unlock()
+            closeSheet(id)
+        }
         return id
     }
 
@@ -74,7 +95,7 @@ final class HostWebEngine {
         lock.unlock()
         guard removed != nil else { return }
         send("close", page: page)
-        loom_webkit_close(page)
+        closeSheet(page)
     }
 
     @discardableResult
@@ -83,7 +104,7 @@ final class HostWebEngine {
         command["do"] = action
         command["page"] = Int(page)
         guard isRunning, JSONSerialization.isValidJSONObject(command), let data = try? JSONSerialization.data(withJSONObject: command) else { return false }
-        return loom_webkit_send(String(decoding: data, as: UTF8.self))
+        return sendCommand(String(decoding: data, as: UTF8.self))
     }
 
     func type(_ page: UInt32, flags: UInt32, name: String, text: String) {
@@ -91,8 +112,16 @@ final class HostWebEngine {
     }
 
     func handleEvent(_ kind: UInt32, _ page: UInt32, _ text: String) {
+        handleEvent(kind, page, text, generation: currentGeneration)
+    }
+
+    func handleEvent(_ kind: UInt32, _ page: UInt32, _ text: String, generation eventGeneration: UInt64) {
         if kind >= 2 {
             lock.lock()
+            guard generation == eventGeneration else {
+                lock.unlock()
+                return
+            }
             running = false
             generation &+= 1
             let ended = Array(pages.values)
@@ -104,9 +133,6 @@ final class HostWebEngine {
             }
             return
         }
-        lock.lock()
-        let eventGeneration = generation
-        lock.unlock()
         HostMainQueue.async { [weak self] in
             self?.receive(kind, page, text, generation: eventGeneration)
         }

@@ -438,6 +438,95 @@ pub struct Binding<'a> {
     pub chains: &'a [ChainBinding<'a>],
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Targets<'a> {
+    pub pelvis: Option<usize>,
+    pub lean_joint: Option<usize>,
+    pub locomotion: bool,
+    pub feet: &'a [usize],
+    pub look_joints: &'a [usize],
+    pub eyes: &'a [usize],
+    pub chains: &'a [ChainBinding<'a>],
+}
+
+impl Skeleton {
+    pub fn resolve<T>(&self, targets: Targets<'_>, apply: impl FnOnce(Binding<'_>, u32) -> T) -> T {
+        let valid = |&j: &usize| j < self.order().len();
+        let hip = |foot| self.parent(foot).and_then(|knee| self.parent(knee));
+        let feet: Vec<_> = targets
+            .feet
+            .iter()
+            .take(MAX_FEET)
+            .copied()
+            .filter(valid)
+            .filter(|&foot| hip(foot).is_some())
+            .collect();
+        let root_of = |mut j| {
+            while let Some(parent) = self.parent(j) {
+                j = parent;
+            }
+            j
+        };
+        let pelvis = feet
+            .first()
+            .and_then(|&foot| hip(foot))
+            .and_then(|j| self.parent(j))
+            .or(targets.pelvis.filter(valid))
+            .or_else(|| (!self.order().is_empty()).then(|| root_of(0)));
+        let root = pelvis.map(root_of);
+        let lean_joint = if targets.locomotion {
+            targets.lean_joint.filter(valid).or(pelvis)
+        } else {
+            None
+        };
+        let look: Vec<_> = targets
+            .look_joints
+            .iter()
+            .take(MAX_LOOK_JOINTS)
+            .rev()
+            .copied()
+            .filter(valid)
+            .collect();
+        let eyes: Vec<_> = targets
+            .eyes
+            .iter()
+            .take(MAX_EYES)
+            .copied()
+            .filter(valid)
+            .collect();
+        let mut sources = 0;
+        let mut chains = Vec::new();
+        for (i, chain) in targets.chains.iter().take(MAX_CHAINS).enumerate() {
+            let mut n = 0;
+            for &joint in chain.joints.iter().take(MAX_CHAIN_JOINTS) {
+                if !valid(&joint) || (n != 0 && self.parent(joint) != Some(chain.joints[n - 1])) {
+                    break;
+                }
+                n += 1;
+            }
+            if n >= 2 {
+                sources |= 1 << i;
+                chains.push(ChainBinding {
+                    joints: &chain.joints[..n],
+                    spring: chain.spring,
+                });
+            }
+        }
+        apply(
+            Binding {
+                pelvis,
+                root,
+                lean_joint,
+                feet: &feet,
+                look_joints: &look,
+                eyes: &eyes,
+                chains: &chains,
+            },
+            sources,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PoseFrame {
     pub instance: Mat4,
@@ -1925,4 +2014,41 @@ mod tests {
         assert_eq!(translation(rig.global_pose()[2]), [0.0, 3.0, 0.0]);
         Ok(())
     }
+}
+
+#[test]
+fn resolves_feet_aim_and_contiguous_spring_prefixes() -> Result<(), Error> {
+    let skeleton = Skeleton::new(&[Some(4), None, Some(0), Some(2), None, Some(3)])?;
+    let chain = |joints| ChainBinding {
+        joints,
+        spring: Spring::default(),
+    };
+    let missing = usize::MAX;
+    let chains = [chain(&[0, 1]), chain(&[0, 2, 3, 1]), chain(&[2, 3, 5])];
+    let targets = Targets {
+        feet: &[missing, 1, 5],
+        look_joints: &[3, missing, 2, 0, 4],
+        eyes: &[0, 3, 2],
+        pelvis: Some(1),
+        locomotion: true,
+        chains: &chains,
+        ..Targets::default()
+    };
+    skeleton.resolve(targets, |binding, sources| {
+        assert_eq!(binding.feet, [5]);
+        assert_eq!(binding.pelvis, Some(0));
+        assert_eq!(binding.root, Some(4));
+        assert_eq!(binding.lean_joint, Some(0));
+        assert_eq!(binding.look_joints, [0, 2, 3]);
+        assert_eq!(binding.eyes, [0, 3]);
+        assert_eq!(sources, 6);
+        assert_eq!(binding.chains[0].joints, [0, 2, 3]);
+        assert_eq!(binding.chains[1].joints, [2, 3, 5]);
+    });
+    skeleton.resolve(Targets::default(), |binding, _| {
+        assert_eq!(binding.pelvis, Some(4));
+        assert_eq!(binding.root, Some(4));
+        assert_eq!(binding.lean_joint, None);
+    });
+    Ok(())
 }

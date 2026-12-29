@@ -993,7 +993,7 @@ fn restage(window: &mut Window, cx: &mut App) {
         return window.refresh();
     }
     if scene.looks_like(&shown.scene) && !shown.waits && !field::moved() && !access::changed() {
-        if scene != shown.scene {
+        if scene.cursor_differs(&shown.scene) {
             refresh_cursor(window, cx);
         }
         SHOWN.set(Some(Shown { scene, source, ..shown }));
@@ -1723,7 +1723,10 @@ fn listen(window: &mut Window) {
             wheel_press::released(e.button);
         }
         if phase.bubble() && (!cx.has_active_drag() || carries_text) {
-            if frame::release(e.position, window, cx) || e.button == MouseButton::Left && carry::released(e.position, window, cx) {
+            if e.button == MouseButton::Left
+                && (frame::release(e.position, window, cx)
+                    || carry::released(e.position, window, cx))
+            {
                 return;
             }
             let clicks = e.click_count as u32;
@@ -1935,6 +1938,9 @@ pub(super) fn pane_view(pane: u32, window: &mut Window, cx: &mut Context<Screen>
         if window.is_window_active() && panes::windows().len() > 1 {
             let handle = window.window_handle();
             cx.spawn(async move |_, cx| super::parent::name(handle, cx).await).detach();
+        }
+        if wm::is_bare(pane) {
+            cx.defer(panes::refresh_all);
         }
         window.refresh();
     });
@@ -2608,6 +2614,10 @@ pub(crate) fn is_key_window() -> bool {
         return true;
     }
     ACTIVE.get()
+}
+
+pub(crate) fn glass_looks_active(on_page: Option<bool>) -> bool {
+    on_page.unwrap_or_else(is_key_window) || panes::a_viewer_has_the_keys()
 }
 
 #[ffi_export]
@@ -3303,7 +3313,7 @@ pub(crate) mod tests {
         measured_page(document, scale, flags, &[])
     }
 
-    fn measured_page(document: &str, scale: f64, flags: u8, text_sizes: &[(i64, f64, f64, f64)]) -> u64 {
+    pub(crate) fn page_config(scale: f64, flags: u8, text_sizes: &[(i64, f64, f64, f64)]) -> Vec<u8> {
         let int = |n: i64| [vec![3], n.to_le_bytes().to_vec()].concat();
         let mut measurements = [vec![6], (text_sizes.len() as u32).to_le_bytes().to_vec()].concat();
         for &(instance, available, width, height) in text_sizes {
@@ -3315,14 +3325,25 @@ pub(crate) mod tests {
             }
             measurements.push(2);
         }
-        let config = [
+        measured_config(scale, flags, measurements)
+    }
+
+    pub(super) fn measured_config(scale: f64, flags: u8, measurements: Vec<u8>) -> Vec<u8> {
+        [
             b"LPI1\x06\x04\0\0\0\x06\x08\0\0\0".to_vec(),
             [200., 100., 10., scale, scale].iter().flat_map(|n: &f64| [vec![4], n.to_le_bytes().to_vec()].concat()).collect(),
             [vec![3, flags], vec![0; 8], vec![3], vec![0; 8], measurements, [6, 0, 0, 0, 0].repeat(2)].concat(),
         ]
-        .concat();
+        .concat()
+    }
+
+    fn measured_page(document: &str, scale: f64, flags: u8, text_sizes: &[(i64, f64, f64, f64)]) -> u64 {
+        open_configured_page(document, 0, &page_config(scale, flags, text_sizes))
+    }
+
+    pub(super) fn open_configured_page(document: &str, trust: u32, config: &[u8]) -> u64 {
         let document: Vec<_> = (0..document.len()).step_by(2).map(|at| u8::from_str_radix(&document[at..at + 2], 16).unwrap()).collect();
-        let page = loom_bridge::loom_page_open(document.as_ptr(), document.len(), 0, config.as_ptr(), config.len());
+        let page = loom_bridge::loom_page_open(document.as_ptr(), document.len(), trust, config.as_ptr(), config.len());
         assert_eq!(page.state, 0);
         page.id
     }

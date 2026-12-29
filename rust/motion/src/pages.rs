@@ -383,6 +383,46 @@ impl SectionMotion {
         Self::new(0.2, CurveKind::Preset(Preset::EaseOut), None)
     }
 }
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct DisplayTurn {
+    pub number: u64,
+    pub locked: bool,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct TurnStatus {
+    pub current: bool,
+    pub left: bool,
+    pub locked_after_arrival: bool,
+}
+
+impl DisplayTurn {
+    pub fn begin(number: u64) -> Self {
+        Self { number: number.wrapping_add(1), locked: true }
+    }
+    pub fn status(self, turn: u64, showing: bool, previous: bool) -> TurnStatus {
+        TurnStatus {
+            current: self.number == turn && showing,
+            left: !previous,
+            locked_after_arrival: self.locked && self.number != turn,
+        }
+    }
+}
+
+pub fn insertion(index: isize, count: usize) -> usize {
+    (index.max(0) as usize).min(count)
+}
+
+pub fn truncation(count: usize, keep: usize) -> usize {
+    count.saturating_sub(keep)
+}
+
+pub fn can_pop(count: usize) -> bool {
+    count > 1
+}
+
 #[derive(Clone, Copy)]
 pub struct Turn<T> {
     number: u64,
@@ -406,27 +446,30 @@ impl<T: Eq + Copy> ScreenNavigation<T> {
         self.screens.iter().rev().nth(1).copied()
     }
     pub fn begin(&mut self, screen: T) -> Turn<T> {
-        self.number = self.number.wrapping_add(1);
-        self.locked = true;
+        let turn = DisplayTurn::begin(self.number);
+        self.number = turn.number;
+        self.locked = turn.locked;
         Turn { number: self.number, screen, previous: self.displayed }
+    }
+    fn status(&self, t: Turn<T>) -> TurnStatus {
+        DisplayTurn { number: self.number, locked: self.locked }
+            .status(t.number, self.displayed == t.screen, self.displayed == t.previous)
     }
     pub fn show(&mut self, t: Turn<T>) {
         self.displayed = t.screen
     }
     pub fn has_left(&self, t: Turn<T>) -> bool {
-        self.displayed != t.previous
+        self.status(t).left
     }
     pub fn is_current(&self, t: Turn<T>) -> bool {
-        self.number == t.number && self.displayed == t.screen
+        self.status(t).current
     }
     pub fn unlock(&mut self, t: Turn<T>) {
-        if self.number == t.number {
-            self.locked = false
-        }
+        self.locked = self.status(t).locked_after_arrival
     }
     pub fn insert(&mut self, screen: T, index: isize) {
         self.remove(screen);
-        self.screens.insert((index.max(0) as usize).min(self.screens.len()), screen)
+        self.screens.insert(insertion(index, self.screens.len()), screen)
     }
     pub fn remove(&mut self, screen: T) -> bool {
         if let Some(i) = self.screens.iter().position(|v| *v == screen) {
@@ -437,10 +480,10 @@ impl<T: Eq + Copy> ScreenNavigation<T> {
         }
     }
     pub fn truncate(&mut self, count: usize) -> Vec<T> {
-        if count >= self.screens.len() { Vec::new() } else { self.screens.split_off(count) }
+        if truncation(self.screens.len(), count) == 0 { Vec::new() } else { self.screens.split_off(count) }
     }
     pub fn pop(&mut self) -> Option<T> {
-        if self.screens.len() > 1 { self.screens.pop() } else { None }
+        if can_pop(self.screens.len()) { self.screens.pop() } else { None }
     }
     pub fn replace(&mut self, screen: T, root: T) -> Vec<T> {
         let removed = self.screens.iter().copied().filter(|&v| v != root && v != screen).collect();
@@ -452,6 +495,24 @@ impl<T: Eq + Copy> ScreenNavigation<T> {
         removed
     }
 }
+#[derive(Default)]
+#[repr(C)]
+pub struct SectionSelection {
+    pub select: usize,
+    pub insert: usize,
+    pub remove: usize,
+}
+
+impl SectionSelection {
+    pub fn at(count: usize, selected: usize, i: usize) -> Self {
+        Self {
+            select: if i < count { i } else { selected },
+            insert: selected.saturating_add(usize::from(count > 0 && i <= selected)),
+            remove: (selected - usize::from(i < selected)).min(count.saturating_sub(2)),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SectionStack<T> {
     items: Vec<T>,
@@ -465,26 +526,21 @@ impl<T: Eq + Copy> SectionStack<T> {
         self.selected
     }
     pub fn select(&mut self, i: usize) {
-        if i < self.items.len() {
-            self.selected = i
-        }
+        self.selected = SectionSelection::at(self.items.len(), self.selected, i).select
     }
     pub fn insert(&mut self, item: T, i: usize) {
         if i > self.items.len() {
             return;
         }
-        if !self.items.is_empty() && i <= self.selected {
-            self.selected += 1
-        }
+        self.selected = SectionSelection::at(self.items.len(), self.selected, i).insert;
         self.items.insert(i, item)
     }
     pub fn remove(&mut self, i: usize) -> Option<T> {
         if i >= self.items.len() {
             return None;
         }
-        let item = self.items.remove(i);
-        self.selected = (self.selected - usize::from(i < self.selected)).min(self.items.len().saturating_sub(1));
-        Some(item)
+        self.selected = SectionSelection::at(self.items.len(), self.selected, i).remove;
+        Some(self.items.remove(i))
     }
     pub fn replace(&mut self, i: usize, item: T) {
         if let Some(v) = self.items.get_mut(i) {

@@ -8,10 +8,17 @@ pub enum Error {
 }
 
 mod animation;
+mod handed;
+mod lent;
 mod morph;
+mod rules;
 mod surface;
 pub use animation::{Clip, Event, Joint, Track, clip_key};
+pub use handed::{Block, Table};
+pub use lent::{Place, Step, Walk};
+use lent::{Lent, Notes, Window};
 pub use morph::{MorphClip, MorphTrack, Target};
+pub use rules::Rule;
 pub use surface::Surface;
 
 use Error::{Empty, LimitExceeded, Malformed};
@@ -121,11 +128,19 @@ impl Limits {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Words<'a>(&'a [[u8; 4]]);
+pub struct Words<'a>(&'a [[u8; 4]], Option<Lent<'a>>);
 
 impl<'a> Words<'a> {
     pub fn from_little_endian_words(words: &'a [[u8; 4]]) -> Self {
-        Self(words)
+        Self(words, None)
+    }
+
+    pub fn len(self) -> usize {
+        self.1.map_or(self.0.len(), |lent| lent.words)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
     }
 
     pub fn little_endian_bytes(self) -> &'a [u8] {
@@ -142,7 +157,13 @@ impl<'a> Words<'a> {
         self.0.as_chunks().0
     }
     fn finite(self) -> bool {
-        self.integers().map(|n| n & 0x7fff_ffff).max().unwrap_or(0) < f32::INFINITY.to_bits()
+        self.holds(Rule::Finite)
+    }
+    fn holds(self, rule: Rule) -> bool {
+        match self.1 {
+            Some(lent) => lent.record(rule),
+            None => rule.holds(self.little_endian_bytes()),
+        }
     }
 }
 
@@ -195,6 +216,24 @@ pub struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
+    pub fn rigged(
+        materials: Vec<Material<'a>>,
+        textures: Vec<Texture<'a>>,
+        meshes: Vec<Mesh<'a>>,
+        joints: Vec<Joint<'a>>,
+        clips: Vec<Clip<'a>>,
+    ) -> Self {
+        Self {
+            encoded_size: 0,
+            morph_clips: Vec::new(),
+            materials,
+            joints,
+            clips,
+            textures,
+            meshes,
+        }
+    }
+
     pub fn morph_clips(&self) -> &[MorphClip<'a>] {
         &self.morph_clips
     }
@@ -381,38 +420,103 @@ impl<'a> Model<'a> {
     }
 }
 
-struct Reader<'a>(&'a [u8]);
+struct Reader<'a> {
+    input: &'a [u8],
+    at: usize,
+    total: usize,
+    lent: Option<(&'a [Window], &'a Notes)>,
+}
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, count: usize) -> Result<&'a [u8], Error> {
-        let (prefix, rest) = self.0.split_at_checked(count).ok_or(Malformed)?;
-        self.0 = rest;
-        Ok(prefix)
+    fn whole(input: &'a [u8]) -> Self {
+        Self {
+            input,
+            at: 0,
+            total: input.len(),
+            lent: None,
+        }
+    }
+    fn lent(windows: &'a [Window], total: usize, notes: &'a Notes) -> Self {
+        Self {
+            input: &[],
+            at: 0,
+            total,
+            lent: Some((windows, notes)),
+        }
+    }
+    fn left(&self) -> usize {
+        self.total - self.at
+    }
+    fn advance(&mut self, count: usize) -> Result<usize, Error> {
+        if count > self.left() {
+            return Err(Malformed);
+        }
+        let start = self.at;
+        self.at += count;
+        Ok(start)
+    }
+    fn small(&mut self, count: usize) -> Result<&'a [u8], Error> {
+        let start = self.advance(count)?;
+        let Some((windows, notes)) = self.lent else {
+            return self.input.get(start..self.at).ok_or(Malformed);
+        };
+        if count == 0 {
+            return Ok(&[]);
+        }
+        let next = windows.partition_point(|w| w.start <= start);
+        let window = next.checked_sub(1).and_then(|i| windows.get(i));
+        let Some(window) = window.filter(|w| start - w.start < w.bytes.len()) else {
+            notes.miss(start);
+            return Err(Malformed);
+        };
+        let found = window.bytes.get(start - window.start..self.at - window.start);
+        if found.is_none() {
+            notes.miss(window.start + window.bytes.len());
+        }
+        found.ok_or(Malformed)
+    }
+    fn bulk(&mut self, count: usize, size: usize) -> Result<(&'a [u8], Option<Lent<'a>>), Error> {
+        let start = self.advance(count)?;
+        match self.lent {
+            None => Ok((self.input.get(start..self.at).ok_or(Malformed)?, None)),
+            Some(_) if count == 0 => Ok((&[], None)),
+            Some((_, notes)) => {
+                let lent = Lent {
+                    notes,
+                    place: notes.place(start, self.at, size),
+                    words: count / 4,
+                };
+                Ok((&[], Some(lent)))
+            }
+        }
     }
     fn name(&mut self, limits: SignedLimits) -> Result<&'a str, Error> {
         let size = self.word()? as usize;
         if exceeds(size, limits.name_bytes) {
             return Err(LimitExceeded);
         }
-        let bytes = self.take(size)?;
+        let bytes = self.small(size)?;
         if bytes.is_empty() || bytes.contains(&0) {
             return Err(Malformed);
         }
         std::str::from_utf8(bytes).map_err(|_| Malformed)
     }
     fn word(&mut self) -> Result<u32, Error> {
-        let (word, rest) = self.0.split_first_chunk::<4>().ok_or(Malformed)?;
-        self.0 = rest;
+        let word = self.small(4)?.first_chunk::<4>().ok_or(Malformed)?;
         Ok(u32::from_le_bytes(*word))
     }
+    fn row(&mut self, count: usize) -> Result<Words<'a>, Error> {
+        let bytes = self.small(count.checked_mul(4).ok_or(Malformed)?)?;
+        Ok(Words(bytes.as_chunks::<4>().0, None))
+    }
     fn words(&mut self, count: usize, bytes_per_item: usize) -> Result<Words<'a>, Error> {
-        let bytes = self.take(count.checked_mul(bytes_per_item).ok_or(Malformed)?)?;
-        Ok(Words(bytes.as_chunks::<4>().0))
+        let (bytes, lent) = self.bulk(count.checked_mul(bytes_per_item).ok_or(Malformed)?, 4)?;
+        Ok(Words(bytes.as_chunks::<4>().0, lent))
     }
     fn check_size(&self, sections: &[(usize, usize)]) -> Result<(), Error> {
         sections
             .iter()
-            .try_fold(self.0.len(), |remaining, (count, size)| {
+            .try_fold(self.left(), |remaining, (count, size)| {
                 remaining.checked_sub(count.checked_mul(*size)?)
             })
             .map(|_| ())
@@ -443,12 +547,15 @@ pub fn decode(input: &[u8], limits: Limits) -> Result<Model<'_>, Error> {
 
 pub fn decode_with_signed_limits(
     input: &[u8],
-    mut limits: SignedLimits,
+    limits: SignedLimits,
 ) -> Result<Model<'_>, Error> {
-    if exceeds(input.len(), limits.payload_bytes) {
+    read(Reader::whole(input), limits)
+}
+
+fn read<'a>(mut reader: Reader<'a>, mut limits: SignedLimits) -> Result<Model<'a>, Error> {
+    if exceeds(reader.total, limits.payload_bytes) {
         return Err(LimitExceeded);
     }
-    let mut reader = Reader(input);
     if reader.word()? != 0x334d4754 {
         return Err(Malformed);
     }
@@ -574,7 +681,7 @@ pub fn decode_with_signed_limits(
         textures.push(Texture {
             width,
             height,
-            rgba: reader.take(size)?,
+            rgba: reader.bulk(size, 1)?.0,
         });
     }
     let mut meshes = Vec::with_capacity(mesh_count);
@@ -617,37 +724,32 @@ pub fn decode_with_signed_limits(
         let normals = reader.words(vertices, normal_size)?;
         let texcoords = reader.words(vertices, uv_size)?;
         let skin_vertices = if skin { vertices } else { 0 };
-        let joint_indices = reader
-            .take(skin_vertices.checked_mul(8).ok_or(Malformed)?)?
-            .as_chunks::<2>()
-            .0;
+        let (joint_bytes, joint_lent) =
+            reader.bulk(skin_vertices.checked_mul(8).ok_or(Malformed)?, 2)?;
+        let joint_indices = joint_bytes.as_chunks::<2>().0;
         let joint_weights = reader.words(skin_vertices, 16)?;
         let cards = reader.words(vertices, card_size)?;
-        if !cards.floats().all(|c| c.abs() <= 30.0) {
+        if !cards.holds(Rule::Within(30.0)) {
             return Err(Malformed);
         }
-        valid &= joint_indices
-            .iter()
-            .all(|i| usize::from(u16::from_le_bytes(*i)) < joint_count);
-        valid &= joint_weights.0.as_chunks::<4>().0.iter().all(|q| {
-            let values = q.map(f32::from_le_bytes);
-            values.iter().all(|v| (0.0..=1.01).contains(v))
-                && (values.into_iter().sum::<f32>() - 1.0).abs() <= 0.02
-        });
-        let colors = reader.take(vertices.checked_mul(color_size).ok_or(Malformed)?)?;
+        valid &= match joint_lent {
+            Some(lent) => lent.record(Rule::Joints(joint_count)),
+            None => Rule::Joints(joint_count).holds(joint_bytes),
+        };
+        valid &= joint_weights.holds(Rule::Shares);
+        let colors = reader
+            .bulk(vertices.checked_mul(color_size).ok_or(Malformed)?, 1)?
+            .0;
         let (targets, morph_weights) = if flags & 64 != 0 {
             morph::targets(&mut reader, vertices, normal_size != 0, &mut valid)?
         } else {
-            (Vec::new(), Words(&[]))
+            (Vec::new(), Words(&[], None))
         };
         let indices = reader.words(triangles, 12)?;
         valid &= positions.finite()
             && normals.finite()
             && texcoords.finite()
-            && indices
-                .integers()
-                .max()
-                .is_some_and(|i| (i as usize) < vertices);
+            && indices.holds(Rule::Indices(vertices));
         meshes.push(Mesh {
             colors,
             targets,
@@ -670,7 +772,7 @@ pub fn decode_with_signed_limits(
     } else {
         Vec::new()
     };
-    if !reader.0.is_empty() {
+    if reader.left() != 0 {
         return Err(Malformed);
     }
     if limits.name_bytes < 0 {
@@ -682,7 +784,7 @@ pub fn decode_with_signed_limits(
     morph::validate(&morph_clips, &meshes, limits)?;
     Ok(Model {
         morph_clips,
-        encoded_size: input.len(),
+        encoded_size: reader.total,
         joints,
         clips,
         materials,

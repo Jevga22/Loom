@@ -17,11 +17,11 @@ fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
 }
 
 impl Input {
-    fn value(&self) -> Value {
+    pub fn value(&self) -> Value {
         record([("path", self.path.as_str().into()), ("hash", self.hash.as_str().into()), ("size", self.size.into())])
     }
 
-    fn decode(value: &Value) -> Option<Self> {
+    pub fn decode(value: &Value) -> Option<Self> {
         let record = value.as_record()?;
         let Value::Int(size) = record.get("size")? else { return None };
         Some(Self {
@@ -39,7 +39,9 @@ impl Input {
                 return None;
             }
             let mut file = BufReader::new(file);
-            let bom = file.fill_buf().ok()?.starts_with(&[0xef, 0xbb, 0xbf]);
+            let binary = self.hash.strip_prefix(Self::BINARY_PREFIX);
+            let expected = binary.unwrap_or(&self.hash);
+            let bom = binary.is_none() && file.fill_buf().ok()?.starts_with(&[0xef, 0xbb, 0xbf]);
             if bom {
                 file.consume(3);
             }
@@ -57,13 +59,16 @@ impl Input {
                     if tail != 0 {
                         return None;
                     }
-                    return Some(self.size >= 0 && count == self.size as u64 && format!("{hash:x}") == self.hash);
+                    return Some(self.size >= 0 && count == self.size as u64 && format!("{hash:x}") == expected);
                 }
                 count += n as u64;
                 if count > size {
                     return Some(false);
                 }
                 hash = digest_bytes(hash, &buffer[tail..tail + n]);
+                if binary.is_some() {
+                    continue;
+                }
                 let end = tail + n;
                 tail = match std::str::from_utf8(&buffer[..end]) {
                     Ok(_) => 0,
@@ -143,7 +148,7 @@ impl CacheRecord {
     }
 }
 
-pub(super) fn prelude_inputs(identity: &str, prelude: Option<&Prelude>) -> (String, HashMap<String, Input>) {
+pub fn prelude_inputs(identity: &str, prelude: Option<&Prelude>) -> (String, HashMap<String, Input>) {
     let mut inputs = HashMap::new();
     let mut sections = prelude.into_iter().flat_map(Prelude::build_sections);
     let core = sections.next().map_or("", |(_, text)| text);

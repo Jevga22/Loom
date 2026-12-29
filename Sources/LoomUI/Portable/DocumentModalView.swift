@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomNavigation
@@ -94,7 +95,7 @@ public final class LoomDocumentModalView: LoomDocumentModalBase {
     #else
     public override var retainWhilePresented: Bool { true }
     public override var passive: Bool { isPassivePreview }
-    public override var blocksScroll: Bool { LoomDocumentModalViewPolicy.blocksScroll(redirectsMouse: redirectsMouse) }
+    public override var blocksScroll: Bool { loom_modal_blocks_scroll(redirectsMouse) }
 
     public override func resize(from previous: CGSize) {
         parentDidResize()
@@ -197,7 +198,7 @@ public final class LoomDocumentModalView: LoomDocumentModalBase {
     func fly(_ flying: LoomPlatformLayer, from rect: CGRect, of source: LoomPlatformView, to destination: CGRect) {
         guard let layer else { return }
         let start = layerRect(source.convert(rect, to: view)), end = layerRect(destination)
-        guard LoomDocumentModalDismissAction.shouldFlyLayer(oldRect: start) else { return }
+        guard LoomDocumentModal.Closing.shouldFlyLayer(oldRect: start) else { return }
         LoomLayerTransaction.begin(animated: false)
         flying.removeFromSuperlayer()
         flying.anchorPoint = .zero

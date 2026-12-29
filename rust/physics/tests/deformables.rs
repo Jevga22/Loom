@@ -266,7 +266,7 @@ fn obstacles_project_like_each_collider_in_turn() {
 #[test]
 fn particle_body_does_not_cross_thin_floor_or_lose_horizontal_motion() {
     let floor = ParticleCollider::new(V3::ZERO, V3::new(2.0, 0.01, 0.0), identity_quat());
-    let mut rope = ParticleBody::from_spec(ParticleBodySpec {
+    let start = ParticleBody::from_spec(ParticleBodySpec {
         damping: 0.0,
         velocity: V3::new(24.0, 2400.0, 0.0),
         ..ParticleBodySpec::new(
@@ -276,15 +276,17 @@ fn particle_body_does_not_cross_thin_floor_or_lose_horizontal_motion() {
             4,
         )
     });
-    for step in 1..=3 {
-        rope.step_with(
-            V3::new(0.0, 10.0, 0.0),
-            |_, _| V3::ZERO,
-            |point, previous, radius| floor.project(point, previous, radius),
-        );
-        assert_approx(rope.center().x, (step as f32) * 0.1, 1e-5, "center.x");
-        for &p in &rope.positions {
-            assert_approx(p.y, -0.01 - rope.radius, 1e-5, "p.y");
+    let obstacles = ParticleObstacles::new(&[floor], start.radius);
+    let alone = |point, previous, radius| floor.project(point, previous, radius);
+    let listed = |point, previous, _| obstacles.project(point, previous);
+    for project in [&alone as &dyn Fn(V3, V3, f32) -> V3, &listed] {
+        let mut rope = start.clone();
+        for step in 1..=3 {
+            rope.step_with(V3::new(0.0, 10.0, 0.0), |_, _| V3::ZERO, project);
+            assert_approx(rope.center().x, (step as f32) * 0.1, 1e-5, "center.x");
+            for &p in &rope.positions {
+                assert_approx(p.y, -0.01 - rope.radius, 1e-5, "p.y");
+            }
         }
     }
 }

@@ -15,11 +15,39 @@ pub fn end(tracks: &[TimingTrack], now: f64) -> Option<f64> {
             .then(|| max(last, t.start.unwrap_or(now) + t.duration / t.speed))
     })
 }
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timed<T> {
     pub due: f64,
     pub work: T,
 }
+impl<T> Timed<T> {
+    fn insertion(rows: &[Self], due: f64) -> usize {
+        rows.iter()
+            .rposition(|item| item.due.partial_cmp(&due) != Some(std::cmp::Ordering::Greater))
+            .map_or(0, |i| i + 1)
+    }
+
+    fn ready(&self, now: f64) -> bool {
+        self.due <= now
+    }
+
+    pub fn batch(rows: &mut [Self], ordered: usize, now: Option<f64>) -> usize {
+        for i in ordered..rows.len() {
+            let start = Self::insertion(&rows[..i], rows[i].due);
+            rows[start..=i].rotate_right(1);
+        }
+        let Some(now) = now else { return rows.len() };
+        let count = rows.partition_point(|t| t.ready(now));
+        if rows[..count].iter().any(|t| !t.ready(now)) || rows[count..].iter().any(|t| t.ready(now)) {
+            rows.sort_by_key(|t| !t.ready(now));
+            rows.partition_point(|t| t.ready(now))
+        } else {
+            count
+        }
+    }
+}
+
 pub struct EndResult<T> {
     pub release_retired: bool,
     pub timed: Vec<Timed<T>>,
@@ -113,11 +141,7 @@ impl<T> Scheduler<T> {
         if !self.defers() {
             return false;
         }
-        let i = self
-            .timed
-            .iter()
-            .rposition(|item| item.due.partial_cmp(&due) != Some(std::cmp::Ordering::Greater))
-            .map_or(0, |i| i + 1);
+        let i = Timed::insertion(&self.timed, due);
         self.timed.insert(i, Timed { due, work });
         true
     }
@@ -128,7 +152,7 @@ impl<T> Scheduler<T> {
         }
     }
     pub fn take_due(&mut self, now: f64) -> Vec<T> {
-        self.timed.extract_if(.., |t| t.due <= now).map(|t| t.work).collect()
+        self.timed.extract_if(.., |t| t.ready(now)).map(|t| t.work).collect()
     }
     pub fn enter(&mut self, bracket: bool, drains: bool) -> FrameDecision {
         let nested = self.in_frame() || !drains;

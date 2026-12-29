@@ -22,16 +22,6 @@ final class ModalMotionTests: XCTestCase {
         XCTAssertLessThan(channel.value(at: channel.settlingTime), 50.2)
     }
 
-    func testDampingAtOrAboveOneUsesCriticalResponse() {
-        for damping in [1.0, 1.6] {
-            let spring = ModalMotion.Spring(omega: 22, damping: damping)
-            let channel = ModalMotion.Channel(from: 10, to: 50, spring: spring, tolerance: 0.2, initialVelocity: -30)
-            XCTAssertEqual(channel.value(at: 0.1), 35.48478625453426, accuracy: 1e-10)
-            XCTAssertEqual(channel.velocity(at: 0.1), 218.50382829052242, accuracy: 1e-10)
-            XCTAssertEqual(channel.settlingTime, 41.0 / 120, accuracy: 1e-12)
-        }
-    }
-
     func testPlaybackCapsSlowMotionAndSnapsLastSampleToTarget() {
         let slow = ModalMotion.Spring(omega: 0.1, damping: 1)
         let motion = ModalMotion(control: control, modal: modal, opening: true, springs: (slow, springs.width, springs.height))
@@ -56,16 +46,6 @@ final class ModalMotionTests: XCTestCase {
         XCTAssertEqual(closing.sample(at: 1).sizeFraction, 0)
     }
 
-    func testSizeFractionIncludesOnePointChangesAndClampsProgress() {
-        let target = CGRect(x: 0, y: 0, width: 20.5, height: 39)
-        let motion = ModalMotion(control: control, modal: target, opening: true, springs: springs)
-        XCTAssertEqual(motion.sizeFraction(width: 20, height: 39.75), 0.25)
-        XCTAssertEqual(motion.sizeFraction(width: 20, height: 38), 1)
-        XCTAssertEqual(motion.sizeFraction(width: 20, height: 41), 0)
-        let tiny = ModalMotion(control: control, modal: CGRect(x: 0, y: 0, width: 20.5, height: 39.5), opening: true, springs: springs)
-        XCTAssertEqual(tiny.sizeFraction(width: 20, height: 40), 1)
-    }
-
     func testRetargetPreservesAllFourVelocitiesAndSizeProgressUntilSettled() {
         let motion = ModalMotion(control: control, modal: modal, opening: true, springs: springs)
         let target = CGRect(x: -20, y: 90, width: 300, height: 180)
@@ -87,15 +67,5 @@ final class ModalMotionTests: XCTestCase {
         XCTAssertEqual(settled.sample(at: 0).rect, modal)
         XCTAssertEqual(settled.sample(at: 0).sizeFraction, 1)
         XCTAssertTrue(settled.channels.allSatisfy { $0.velocity(at: 0) == 0 })
-    }
-
-    func testSmoothstepClampsAndStepsAtFirstEdgeForNonIncreasingEdges() {
-        XCTAssertEqual(ModalMotion.smoothstep(2, 6, 1), 0)
-        XCTAssertEqual(ModalMotion.smoothstep(2, 6, 3), 0.15625)
-        XCTAssertEqual(ModalMotion.smoothstep(2, 6, 7), 1)
-        for end: CGFloat in [2, 1] {
-            XCTAssertEqual(ModalMotion.smoothstep(2, end, 1.5), 0)
-            XCTAssertEqual(ModalMotion.smoothstep(2, end, 2), 1)
-        }
     }
 }

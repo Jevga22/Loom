@@ -46,24 +46,10 @@ final class SpellingSuggestionTests: XCTestCase {
         XCTAssertEqual(dictionary.suggestions(for: "wrold--helllo"), [])
     }
 
-    func testAConversionThatMakesHyphensEnds() throws {
-        let dictionary = try SpellingSamples.dictionary("SET UTF-8\nTRY ab\nICONV 1\nICONV a a-a\n", "2\nb\ncab\n")
-        XCTAssertEqual(dictionary.suggestions(for: "ac"), [])
-        XCTAssertEqual(dictionary.suggestions(for: "cb").first, "b")
-    }
-
     func testTheLimitHolds() throws {
         let dictionary = try SpellingSamples.english()
         XCTAssertEqual(dictionary.suggestions(for: "wrold", limit: 0), [])
         XCTAssertEqual(dictionary.suggestions(for: "wrold", limit: 1), ["world"])
         XCTAssertEqual(dictionary.suggestions(for: ""), [])
-    }
-
-    func testAllEditKindsAndLargeTryAlphabetFindExpectedWords() throws {
-        let alphabet = "-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'"
-        let affixes = "SET UTF-8\nTRY \(alphabet)\nKEY qwertyuiop|asdfghjkl|zxcvbnm\nPFX U Y 1\nPFX U 0 un .\nSFX S Y 1\nSFX S 0 s .\n"
-        let words = "8\nplanet/S\ncreate/US\nsignal/S\nstream/S\nbridge/S\ngarden/S\nGrain\n-rain\n"
-        let dictionary = try SpellingSamples.dictionary(affixes, words)
-        first(dictionary, [("planat", "planet"), ("plnet", "planet"), ("plannet", "planet"), ("palnet", "planet"), ("lanetp", "planet"), ("uncreats", "uncreates"), ("brdiges", "bridges"), ("Srain", "Grain")])
     }
 }

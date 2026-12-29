@@ -131,6 +131,7 @@ package class LoomFieldGroupAccessibility: NSAccessibilityElement {
     package override func accessibilityLabel() -> String? { target?.spokenLabel }
     package override func accessibilityValue() -> Any? { target?.spokenValue }
     package override func accessibilityChildren() -> [Any]? { target?.spokenFields }
+    package override func accessibilityHitTest(_ point: NSPoint) -> Any? { target?.spokenFields.first { ($0 as? NSAccessibilityElement)?.accessibilityFrame().contains(point) == true } ?? self }
     package override func accessibilityFrame() -> NSRect { target?.screenFrame ?? .zero }
     package override func accessibilityParent() -> Any? { target?.fieldHost }
 }

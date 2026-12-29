@@ -1,11 +1,51 @@
 use crate::binary::Constants;
 use crate::builtins::spans::rich;
-pub use crate::builtins::spans::emphasis::{RichMarkdown, rich_markdown};
+pub use crate::builtins::spans::emphasis::{RichMarkdown, marker, rich_markdown};
+pub use crate::builtins::spans::ranges::SpanPart;
 pub(crate) mod attributes;
 pub use attributes::{SpanFields, span_plan};
 mod markdown;
 use crate::model::{StringId, TableRange, Value};
 use crate::values::{Arena, COLLECTION_LIMIT, DYNAMIC, Error, Result, STRING_BYTES, Values};
+
+pub fn inline_color(s: &str) -> Option<&str> {
+    use crate::builtins::color::Color;
+    match Color::or_clear(s)? {
+        Color::Token(name) => Some(name),
+        _ => None,
+    }
+}
+
+pub fn inline_marked(text: &str) -> bool { crate::builtins::spans::emphasis::has_marker(text) }
+pub fn span_limits() -> (usize, usize) { (crate::builtins::spans::MAX_RUNS, STRING_BYTES) }
+pub use crate::builtins::spans::emphasis::inline_style;
+
+pub fn normalized_quote<T>(
+    value: crate::session::Input<'_>,
+    consume: impl FnOnce(Values<'_>, Value) -> Option<T>,
+) -> Option<T> {
+    let c = Constants::default();
+    let mut a = Arena::default();
+    let input = value.value(&c, &mut a).ok()?;
+    let quote = rich::quote(&c, &mut a, input, None).ok()?;
+    consume(Values { constants: &c, arena: &a }, quote)
+}
+
+pub fn composed<T>(
+    value: crate::session::Input<'_>,
+    mode: &str,
+    ink: crate::session::Input<'_>,
+    weight: &str,
+    consume: impl FnOnce(Values<'_>, Spans<'_>) -> Option<T>,
+) -> Option<T> {
+    let c = Constants::default();
+    let mut a = Arena::default();
+    let input = value.value(&c, &mut a).ok()?;
+    let ink = ink.value(&c, &mut a).ok()?;
+    let Value::Spans(id) = crate::builtins::spans::markdown::compose(&c, &mut a, input, mode, ink, weight).ok()? else { return None };
+    let v = Values { constants: &c, arena: &a };
+    consume(v, v.spans(id).ok()?)
+}
 
 pub fn highlight_change(old: crate::session::Input<'_>, new: crate::session::Input<'_>) -> Result<bool> {
     let constants = Constants::default();

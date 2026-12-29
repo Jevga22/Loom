@@ -8,7 +8,20 @@ fn without_noise(scale: f64) -> f64 {
 
 impl Painter<'_> {
     pub(super) fn glass_is_active(&self) -> bool {
-        self.scene.window_active().unwrap_or_else(window::is_key_window)
+        window::glass_looks_active(self.scene.window_active())
+    }
+
+    pub(super) fn lens_target(&self) -> Option<(Frame, f64)> {
+        self.frame.display.surface()?;
+        Some(stage(|s| {
+            let viewport = s.frame.viewport;
+            let frame = Frame {
+                width: f64::from(viewport.right()),
+                height: f64::from(viewport.bottom()),
+                ..Default::default()
+            };
+            (frame, f64::from(s.scale))
+        }))
     }
 
     pub(super) fn lens_zoom(&self, batch: &Batch<'_>, canvas: Canvas) -> Option<f64> {
@@ -125,7 +138,7 @@ impl Painter<'_> {
         range: std::ops::Range<usize>,
         style: GlassStyle,
     ) -> Option<(Lens, Frame)> {
-        let (size, _) = self.frame.display.surface()?;
+        let (viewport, scale) = self.lens_target()?;
         let (bounds, radius, path) = self.scene.commands.get(range.clone())?
             .iter()
             .enumerate()
@@ -145,12 +158,6 @@ impl Painter<'_> {
             t.then(super::scaled(1. / zoom))
         };
         let frame = unzoomed.bounds(bounds);
-        let viewport = Frame {
-            width: size.width,
-            height: size.height,
-            ..Default::default()
-        };
-        let scale = stage(|s| f64::from(s.scale));
         let tint = if style.clear {
             style.tint
         } else {

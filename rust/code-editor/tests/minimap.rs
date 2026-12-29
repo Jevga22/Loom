@@ -89,3 +89,127 @@ fn view_names_start_with_a_whole_uppercase_character() {
     let raster = Raster::new("A\u{301}bc\na\u{301}bc\nǅuro\nİsim\nßeta\n123", 68.);
     assert_eq!(rows(&raster).1, [Role::View, Role::Normal, Role::Normal, Role::View, Role::Normal, Role::Normal]);
 }
+
+fn reference_role(text: &str) -> Role {
+    if text.starts_with("//") {
+        Role::Comment
+    } else if text.starts_with(char::is_uppercase) {
+        Role::View
+    } else if ["state ", "component ", "func ", "import ", "on ", "if ", "for "]
+        .iter()
+        .any(|keyword| text.starts_with(keyword))
+    {
+        Role::Keyword
+    } else if text.contains('"') {
+        Role::String
+    } else {
+        Role::Normal
+    }
+}
+
+#[track_caller]
+fn assert_reference(text: &str, width: f64) {
+    let raster = Raster::new(text, width);
+    let logical_width = 48.max(if width > 0.0 { width as usize } else { 68 });
+    let count = text.split('\n').take(2400).count();
+    assert_eq!(raster.line_count, count);
+    assert_eq!(raster.pixel_width, logical_width * 2);
+    assert_eq!(raster.logical_height, count * 3 + 12);
+    assert_eq!(raster.pixel_height, ((count * 3 + 12) * 2).min(4800));
+
+    let columns = (logical_width - 14) as f64;
+    let mut expected = text.lines().take(count).enumerate().filter_map(|(row, line)| {
+        let bytes =
+            loom_strings::characters(line).take_while(|c| matches!(*c, " " | "\t")).map(str::len).sum::<usize>();
+        let trimmed = &line[bytes..];
+        if trimmed.is_empty() {
+            return None;
+        }
+        let indent = (columns - 4.0).min(bytes as f64 * 0.65);
+        let span = (columns - indent).min((loom_strings::characters(trimmed).count() as f64 * 0.65).max(3.0));
+        let rect = Rect::new(7.0 + indent, (6 + row * 3) as f64, span, 1.5);
+        Some((rect, reference_role(trimmed)))
+    });
+    raster.for_each_row(|rect, role| assert_eq!(Some((rect, role)), expected.next(), "width {width}"));
+    assert_eq!(expected.next(), None, "width {width}");
+}
+
+#[test]
+fn rows_match_reference_at_copy_boundaries_and_unicode() {
+    for cluster in [" \u{301}", "👩🏽‍💻", "e\u{301}", "🇫🇮", "#️⃣", "🧑🏽‍💻"] {
+        assert!(loom_strings::characters(cluster).eq([cluster]), "{cluster:?}");
+    }
+    let mixed = [
+        "",
+        "  ",
+        "\t\t",
+        "\r",
+        "\u{0}\u{7f}",
+        "state x = 1",
+        "component a",
+        "func a",
+        "import a",
+        "on a",
+        "if a",
+        "for a",
+        " Text(\"hello\")",
+        "// \"comment\"",
+        "word \"quote\"",
+        " \u{301}Text",
+        "\t👩🏽‍💻e\u{301}画",
+        "Äpfel",
+        "🇫🇮",
+        "#️⃣",
+        "  \u{200f}مرحبا",
+        "🇺🇸🇩🇪",
+        "\rinside\rline",
+    ]
+    .join("\r\n");
+    for n in 4094..=4098 {
+        let ascii = format!(" {}\"", "a".repeat(n - 2));
+        let unicode = format!("\t{}\"", "é".repeat(n - 2));
+        let source = [mixed.as_str(), &ascii, &unicode, &"🧑🏽‍💻".repeat(650), ""].join("\r\n");
+        let trailing_cr = format!("{source}\r");
+        let round_trip = String::from_utf16(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        for width in [0.0, 20.0, 68.0, 96.8, 320.0] {
+            assert_reference(&source, width);
+            assert_reference(&trailing_cr, width);
+            assert_reference(&round_trip, width);
+        }
+    }
+}
+
+#[test]
+fn rows_match_reference_on_real_screen_and_edits() {
+    let screen = include_str!("../../../Devkit/desktop/fixtures/chatlist.list.loom");
+    let normalized = screen.replace("\r\n", "\n");
+    let screen = normalized.as_str();
+    assert_reference(screen, 68.0);
+    assert_reference(&format!("{screen}\n{screen}"), 68.0);
+    assert_reference(&screen.replace('\n', "\r\n"), 68.0);
+
+    let mut source = screen.to_owned();
+    let mut seed = 0x5EED_u64;
+    let mut next = |bound: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) % bound as u64) as usize
+    };
+    let replacements =
+        ["", " ", "\t", "\n", "\r\n", "//", "state ", "Text", "\"a\"", "👩🏽‍💻", "e\u{301}", " \u{301}", "🇫🇮"];
+    let swift_utf8_offsets = [
+        26350, 65830, 12294, 51431, 36995, 69340, 35168, 56527, 43807, 65161, 52645, 66942, 40820, 17584, 84641, 65584,
+        18138, 38538, 81846, 10775, 16318, 16788, 44811, 1691, 2438, 65856, 37662, 56608, 26560, 77105, 76514, 9979,
+        25739, 57944, 41486, 35669, 2007, 32606, 49629, 78676, 62280, 27498, 27459, 33752, 6397, 25569, 69823, 36951,
+    ];
+    for (i, swift_start) in swift_utf8_offsets.into_iter().enumerate() {
+        let offset = next(loom_strings::characters(&source).count() + 1);
+        let range = {
+            let mut chars = loom_strings::characters(&source);
+            let start: usize = chars.by_ref().take(offset).map(str::len).sum();
+            start..start + chars.next().map_or(0, str::len)
+        };
+        assert_eq!(range, swift_start..swift_start + 1, "edit {i}");
+        source.replace_range(range, replacements[next(replacements.len())]);
+        assert_reference(&source, if i % 2 == 0 { 68.0 } else { 100.0 });
+    }
+}

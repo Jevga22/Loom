@@ -52,6 +52,7 @@ ScrollView {
             assert!(time("openMs") > 0. && time("openMs") <= time("firstFrameMs"));
             assert!(time("scrollMs") > 0. && time("settleMs") > 0.);
             assert_eq!(time("updateMs") > 0., updates);
+            assert!(time("megabytes") >= 0.);
             assert!(time("layers") > 0. && run.field("megaCycles").is_null());
         }
     }

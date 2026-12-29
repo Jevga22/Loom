@@ -4,8 +4,7 @@ import LoomSIMD
 
 extension LoomPhysicsSimulation {
     func eventID(_ body: Int32) -> String {
-        if let i = byBody[body] { return bodies[i].element.style.id }
-        return tileOwner(body) ?? ""
+        byBody[body].map { bodies[$0].element.style.id } ?? ""
     }
 
     func reportsContact(_ a: Int32, _ b: Int32) -> Bool {
@@ -83,7 +82,7 @@ extension LoomPhysicsSimulation {
             var impulses = world.jointImpulses(breakable.flatMap { records[$0].joints })[...]
             for i in breakable {
                 let record = records[i]
-                let impulse = impulses.prefix(record.joints.count).max() ?? record.coupling?.impulse ?? 0
+                let impulse = impulses.prefix(record.joints.count).max() ?? record.impulse
                 impulses.removeFirst(record.joints.count)
                 if impulse >= record.breakImpulse {
                     append("physicsBreak", [.string(eventID(record.owner)), .string("joint"), .double(Double(impulse))])
@@ -96,7 +95,7 @@ extension LoomPhysicsSimulation {
 
     func sensorNames(_ e: P2ContactEvent) -> (sensor: String, visitor: String) {
         let first = world.isSensor(e.shapeA)
-        let sensor = tileSensorID(first ? e.shapeA : e.shapeB, first ? e.bodyA : e.bodyB) ?? eventID(first ? e.bodyA : e.bodyB)
+        let sensor = eventID(first ? e.bodyA : e.bodyB)
         return (sensor, eventID(first ? e.bodyB : e.bodyA))
     }
 
@@ -107,7 +106,7 @@ extension LoomPhysicsSimulation {
     }
 
     func stepControllers(_ h: Float) {
-        let held = P2Controller.input(held: game.heldKeys)
+        let held = game.heldInput
         for i in game.controllers.indices where world.isValid(game.controllers[i].body) {
             game.controllers[i].step(h, held: held, in: world)
             let c = game.controllers[i]

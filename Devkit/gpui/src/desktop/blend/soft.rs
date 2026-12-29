@@ -390,7 +390,7 @@ mod tests {
         let pixels = alphas.iter().flat_map(|alpha| [color[0], color[1], color[2], 1.].map(|v| (v * f32::from(*alpha)) as u8)).collect();
         let texture = EffectTexture { size: [10, 6], format: EffectFormat::Rgba8Unorm, mip_levels: 1 };
         let picture = Rc::new(EffectImage { texture, contents: EffectContents::Pixels(pixels) });
-        Pattern { blend, bounds: rect(3., 4., 61., 23.), radii: corners(0., 0., 0., 0.), tile: rect(6.5, 2., 17.3, 22.), columns: 3, opacity, id, picture }
+        Pattern { blend, bounds: rect(3., 4., 61., 23.), radii: corners(0., 0., 0., 0.), tile: rect(6.5, 2., 17.3, 22.), columns: 3, opacity, id, picture, is_covered: false }
     }
 
     fn place(start: f32) -> Place {

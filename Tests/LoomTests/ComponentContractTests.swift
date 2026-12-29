@@ -23,6 +23,50 @@ final class ComponentContractTests: XCTestCase {
         LoomSkinLayer(id: id, official: official, components: ["Pill": "component Pill(title, tint = \"accent\") {\n" + body + "\n}"], versions: ["Pill": version])
     }
 
+    func testCompositionStopsBeforeRequestingTheNextDefinitionAndCountsLegacyBytes() {
+        var trace = [String]()
+        let previous = LoomSkinLayer(id: "base", official: false, components: ["Old": "🍎", "Bad": "bad"], versions: [:])
+        let last = LoomSkinLayer(id: "last", official: false, components: ["Pill": pill, "Unused": pill], versions: [:])
+        let result = LoomSkinComposer.compose(prelude: pill, protectedPrelude: pill, contracts: ["Pill": contract()], definition: { name in
+            trace.append(name)
+            return self.pill
+        }, layers: [previous, last], refusing: { bytes, steps, name in
+            trace.append("\(bytes)@\(steps)")
+            return name == "Pill" ? name : nil
+        }, legacy: { name, source in
+            if name == "Bad" { throw CompileError(message: "legacy refused", line: 3, column: 4) }
+            return source
+        })
+        XCTAssertEqual(result.refusal, "Pill")
+        XCTAssertEqual(result.prelude, pill + "\n🍎\n")
+        XCTAssertEqual(result.probes, 0)
+        XCTAssertTrue(result.failures["component.base.Bad"]?.contains("legacy refused") == true)
+        XCTAssertEqual(trace, ["Bad", "0@0", "Old", "4@0", "Pill", "\(result.bytes)@0"])
+    }
+
+    func testProbeComparesConstantIdentifiersByCanonicalEquivalence() throws {
+        var value = contract()
+        value.ids = ["café"]
+        let base = pill.replacingOccurrences(of: "pill", with: "cafe\u{301}")
+        let prepared = try LoomCompiler.PreparedPrelude(base)
+        try LoomComponentContracts.check(value, prelude: prepared)
+    }
+
+    func testProtectedProbeRollsBackBothCandidatesAndKeepsTheBudget() {
+        let base = pill + "\ncomponent Extra(title) { Text(title) }"
+        let candidate = layer("first", #"Button { Extra(title: title) }.id("pill").accessibility(title, role: "button")"#, official: true)
+        let result = LoomSkinComposer.compose(prelude: base, protectedPrelude: pill, contracts: ["Pill": contract(protected: true)],
+                                              definition: { _ in self.pill }, layers: [candidate], legacy: { _, text in text })
+        XCTAssertNil(result.refusal)
+        XCTAssertNil(result.protectedPrelude)
+        XCTAssertTrue(result.implementations.isEmpty)
+        XCTAssertNotNil(result.failures["component.Pill"])
+        XCTAssertEqual(result.prelude, base)
+        XCTAssertEqual(result.probes, 2)
+        XCTAssertEqual(result.preludeParses, 2)
+        XCTAssertGreaterThan(result.steps, 2 * LoomComponentContracts.probeSteps)
+    }
+
     func testAnImplementationKeepingTheContractReplacesTheBuiltIn() throws {
         let result = compose([layer("desk", #"Button { Text(title).font(size: 14, weight: "bold") }.onTap { emit("pick", title) }.id("pill").accessibility(title, role: "button")"#)])
         XCTAssertEqual(result.failures, [:])

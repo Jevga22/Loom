@@ -1,0 +1,11 @@
+mod flac;
+mod flac_builder;
+mod interchange;
+mod layer3;
+mod samples;
+mod sound_builder;
+mod sound_file;
+mod support;
+mod vorbis;
+mod vorbis_builder;
+mod wave;

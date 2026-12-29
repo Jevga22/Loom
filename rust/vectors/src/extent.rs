@@ -65,14 +65,34 @@ pub fn path_bounds(
     mut coordinates: impl ExactSizeIterator<Item = [f64; 2]>,
     moves: bool,
 ) -> Result<Option<Rect>, Error> {
-    let mut point = || {
-        let [x, y] = coordinates.next().ok_or(Error::Index)?;
-        if x.is_finite() && y.is_finite() { Ok([x, y]) } else { Err(Error::Geometry) }
-    };
+    measure(verbs, &mut coordinates, moves, false)
+}
+
+pub fn prefix_bounds(
+    verbs: &[u8],
+    mut coordinates: impl ExactSizeIterator<Item = [f64; 2]>,
+    moves: bool,
+) -> Option<Rect> {
+    measure(verbs, &mut coordinates, moves, true).ok().flatten()
+}
+
+fn measure(
+    verbs: &[u8],
+    coordinates: &mut impl ExactSizeIterator<Item = [f64; 2]>,
+    moves: bool,
+    prefix: bool,
+) -> Result<Option<Rect>, Error> {
     let mut bounds = [Extent { low: f64::INFINITY, high: f64::NEG_INFINITY }; 2];
     let mut last = [0.; 2];
     let mut start = last;
     for &verb in verbs {
+        if prefix && (verb > 4 || (verb != 4 && usize::from(verb.max(1)) > coordinates.len())) {
+            break;
+        }
+        let mut point = || {
+            let [x, y] = coordinates.next().ok_or(Error::Index)?;
+            if prefix || x.is_finite() && y.is_finite() { Ok([x, y]) } else { Err(Error::Geometry) }
+        };
         let end = match verb {
             0 => {
                 start = point()?;
@@ -114,7 +134,7 @@ pub fn path_bounds(
         }
         last = end;
     }
-    if coordinates.len() != 0 {
+    if !prefix && coordinates.len() != 0 {
         return Err(Error::Index);
     }
     let [x, y] = bounds;

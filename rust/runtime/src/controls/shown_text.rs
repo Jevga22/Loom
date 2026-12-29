@@ -49,7 +49,17 @@ pub fn paragraph(text: &str, offset: usize, utf16: bool) -> Range<usize> {
         start..end
     }
     if utf16 {
-        find(&text.encode_utf16().collect::<Vec<_>>(), offset, 10)
+        let mut start = 0;
+        let mut end = 0;
+        for c in text.chars() {
+            if c == '\n' {
+                if offset < end { return start..end; }
+                start = end + 1;
+                if offset == end { return start..start; }
+            }
+            end += c.len_utf16();
+        }
+        if offset >= end { end..end } else { start..end }
     } else {
         find(text.as_bytes(), offset, 10)
     }

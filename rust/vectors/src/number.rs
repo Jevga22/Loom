@@ -12,7 +12,7 @@ const ONES: u64 = 0x0101_0101_0101_0101;
 
 pub fn read_number(bytes: &[u8], at: &mut usize) -> Option<f64> {
     let short = bytes.get(*at..).and_then(|rest| read_short(rest.first_chunk()?));
-    let (value, end) = short.map(|(value, length)| (value, *at + length)).or_else(|| read_long(bytes, *at))?;
+    let (value, end) = short.map(|(value, length)| (value, *at + length)).or_else(|| read_long(bytes, *at, LONGEST_NUMBER))?;
     *at = end;
     Some(value)
 }
@@ -42,11 +42,11 @@ pub(crate) fn read_short(text: &[u8; 9]) -> Option<(f64, usize)> {
     Some((if text[0] == b'-' { -value } else { value }, has_sign + (length / 8) as usize))
 }
 
-const LONGEST_NUMBER: usize = 16_384;
+pub(crate) const LONGEST_NUMBER: usize = 16_384;
 
 #[cold]
 #[inline(never)]
-pub(crate) fn read_long(bytes: &[u8], begin: usize) -> Option<(f64, usize)> {
+pub(crate) fn read_long(bytes: &[u8], begin: usize, limit: usize) -> Option<(f64, usize)> {
     let start = begin + usize::from(matches!(bytes.get(begin), Some(b'-' | b'+')));
     let digit = |place: usize| bytes.get(place).map(|byte| byte.wrapping_sub(b'0')).filter(|digit| *digit <= 9);
     let (mut end, mut significand) = (start, 0u64);
@@ -78,7 +78,7 @@ pub(crate) fn read_long(bytes: &[u8], begin: usize) -> Option<(f64, usize)> {
             }
         }
     }
-    if end - begin > LONGEST_NUMBER {
+    if end - begin > limit {
         return None;
     }
     if end == plain && count <= 19 && significand <= 1 << 53 {

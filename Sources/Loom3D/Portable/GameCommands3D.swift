@@ -1,105 +1,52 @@
+import CLoomBridge
+import LoomBridge
 import Foundation
 import LoomCore
 import LoomGame
 import LoomSIMD
 
+final class SceneCameraRig {
+    private let state = try? LoomBridgeObject(loom_camera_rig())
+    private(set) var position = F3.zero
+    private(set) var active = false
+    private var needsVelocity = false
+
+    func configure(_ input: [UInt8], following: Bool, reset: Bool, seed: UInt64) -> LoomCameraSettings? {
+        active = active || following
+        let settings = state?.use { loom_camera_configure($0, input, input.count, seed, following, reset) }
+        needsVelocity = settings?.needsVelocity == true
+        return settings
+    }
+
+    func command(_ args: [Value], shake: Bool) {
+        let input = LoomRustPacket(.list(args)).bytes
+        state?.use { loom_camera_command($0, input, input.count, shake) }
+        active = true
+    }
+
+    func step(target: F3, velocity: F3, dt: Float) {
+        position = state?.use { loom_camera_step($0, .init(target), .init(velocity), dt).vector } ?? .zero
+    }
+
+    func look(_ camera: SceneCamera3D, node: Node3D?, physics: ScenePhysics?, dt: Double, preview: Bool) -> LoomCameraLook? {
+        var velocity: F3?
+        if needsVelocity, let n = node, let world = physics?.world, n.body >= 0, world.isValid(n.body) { velocity = world.linearVelocity(n.body) }
+        return state?.use {
+            loom_camera_look($0, .init(camera.position), .init(camera.target), camera.fov, .init(node?.worldPosition ?? .zero),
+                             .init(velocity ?? .zero), node != nil, velocity != nil, dt, preview)
+        }
+    }
+}
+
 extension Scene3DGame {
     static let actionNames: Set<String> = ["g3d.cameraShake", "g3d.setCamera", "g3d.navigate"]
     static let queryNames: Set<String> = ["g3d.navPath", "g3d.navNearest", "g3d.path", "g3d.reachable", "g3d.nearestFree"]
 
-    func forgetTarget() {
-        followTarget = nil
-        lastTarget = nil
-        rig = LoomCameraRig()
-    }
-
-    func configureRig(_ r: LoomRecord?, smoothing: Float, seed: UInt64) {
-        rig.smoothing = smoothing
-        rig.deadZone = .zero
-        rig.lookAhead = .zero
-        rig.lookAheadSmoothing = 0.3
-        rig.boundsMin = nil
-        rig.boundsMax = nil
-        rig.viewHalf = .zero
-        rig.shakeAmplitude = F3(repeating: 0.25)
-        rig.shakeDecay = 1.6
-        rigged = false
-        if case let .record(cr)? = r?["camera"], cr["case"]?.asString == "follow" {
-            if let d = Scene3DModel.vecOrNil(cr["deadZone"]) { rig.deadZone = simd_abs(d); rigged = true }
-            if let d = Scene3DModel.vecOrNil(cr["lookAhead"]) {
-                rig.lookAhead = d
-                rigged = true
-            } else if let n = cr["lookAhead"]?.asDouble, n.isFinite {
-                rig.lookAhead = F3(repeating: Float(max(0, min(n, 10))))
-                rigged = true
-            }
-            rig.lookAheadSmoothing = max(0, min(5, Scene3DModel.float(cr["lookAheadSmoothing"], 0.3)))
-            if let b = cr["bounds"]?.asList, b.count == 2, let lo = Scene3DModel.vecOrNil(b[0]), let hi = Scene3DModel.vecOrNil(b[1]) {
-                rig.boundsMin = simd_min(lo, hi)
-                rig.boundsMax = simd_max(lo, hi)
-                rigged = true
-            }
-            if let s = cr["shake"]?.asDouble, s.isFinite { rig.shakeAmplitude = F3(repeating: Float(max(0, min(s, 100)))) }
-            rig.shakeDecay = max(0.01, min(20, Scene3DModel.float(cr["shakeDecay"], 1.6)))
-        }
-        rig.seed(seed)
-    }
-
-    func look(_ camera: SceneCamera3D, in scene: Scene3DModel, physics: ScenePhysics?, after dt: Double) -> (eye: F3, target: F3, up: F3, fov: Float) {
-        var target = camera.target
-        var position = camera.position
-        followSettled = true
-        if !camera.follow.isEmpty {
-            if let n = scene.node(camera.follow) {
-                let want = n.worldPosition
-                followTarget = rigged ? followRig(want, node: n, physics: physics, dt: dt) : follow(want, smoothing: camera.smoothing, dt: dt)
-                target = followTarget ?? want
-            }
-            position = target + camera.offset
-            target += camera.target
-        }
-        if !(rigged && !camera.follow.isEmpty) {
-            let shake = shakeOnly(dt: dt)
-            position += shake
-            target += shake
-        }
-        if let o = cameraOverride { return (o.eye, o.target, o.up, o.fov ?? camera.fov) }
-        return (position, target, F3(0, 1, 0), camera.fov)
-    }
-
-    func preview(_ camera: SceneCamera3D, in scene: Scene3DModel, physics: ScenePhysics?, after dt: Double) -> (eye: F3, target: F3, up: F3, fov: Float) {
-        let state = (rig, followTarget, lastTarget, followSettled)
-        defer { (rig, followTarget, lastTarget, followSettled) = state }
-        return look(camera, in: scene, physics: physics, after: dt)
-    }
-
-    private func follow(_ want: F3, smoothing: Float, dt: Double) -> F3 {
-        guard let current = followTarget, smoothing > 0 else { return want }
-        let next = dt > 0 ? current + (want - current) * Float(1 - exp(-dt / Double(smoothing))) : current
-        followSettled = simd_length(want - next) < 0.002
-        return followSettled && dt > 0 ? want : next
-    }
-
-    private func followRig(_ want: F3, node n: Node3D, physics: ScenePhysics?, dt: Double) -> F3 {
-        var velocity = F3.zero
-        if let ph = physics, n.body >= 0, ph.world.isValid(n.body) {
-            velocity = ph.world.linearVelocity(n.body)
-        } else if let last = lastTarget, dt > 0 {
-            velocity = (want - last) / Float(dt)
-        }
-        lastTarget = want
-        if !rig.started { rig.reset(to: want) }
-        if dt > 0 { rig.step(target: want, velocity: velocity, dt: Float(dt)) }
-        let left = simd_abs(want - rig.anchor) - rig.deadZone * 0.5
-        followSettled = rig.settled && (dt > 0 || left.max() < 0.002)
-        return rig.position + rig.shakeOffset
-    }
-
-    private func shakeOnly(dt: Double) -> F3 {
-        guard rig.trauma > 0 || rig.shakeOffset != .zero else { return .zero }
-        if dt > 0 { rig.stepShake(Float(dt)) }
-        if rig.trauma > 0 { followSettled = false }
-        return rig.shakeOffset
+    func look(_ camera: SceneCamera3D, in scene: Scene3DModel, physics: ScenePhysics?, after dt: Double, preview: Bool) -> (F3, F3, F3, Float) {
+        guard rig.active, let view = rig.look(camera, node: camera.follow.isEmpty ? nil : scene.node(camera.follow), physics: physics, dt: dt, preview: preview)
+        else { return (camera.position, camera.target, F3(0, 1, 0), camera.fov) }
+        if !preview { followSettled = view.settled }
+        return (view.eye.vector, view.target.vector, view.up.vector, view.fov)
     }
 
     func query(_ name: String, _ args: [Value], in scene: Scene3DModel, trust: LoomTrust, now: Double) -> Value? {
@@ -121,17 +68,9 @@ extension Scene3DGame {
     func applyCommand(_ name: String, _ args: [Value], in scene: Scene3DModel, physics: ScenePhysics?) -> (awake: Bool, redraw: Bool)? {
         func num(_ i: Int) -> Float? { args.clampedFloat(at: i, limit: 1e6) }
         switch name {
-        case "g3d.cameraShake":
-            rig.shake(max(0, min(1, num(0) ?? 0.5)))
-            followSettled = false
-            return (false, true)
-        case "g3d.setCamera":
-            if let eye = Scene3DModel.commandVector(args.first), let target = Scene3DModel.commandVector(args.count > 1 ? args[1] : nil) {
-                let up = Scene3DModel.commandVector(args.count > 2 ? args[2] : nil) ?? F3(0, 1, 0)
-                cameraOverride = (eye, target, simd_length(up) > 1e-6 ? simd_normalize(up) : F3(0, 1, 0), args.clampedFloat(at: 3, in: 1...170))
-            } else {
-                cameraOverride = nil
-            }
+        case "g3d.cameraShake", "g3d.setCamera":
+            rig.command(args, shake: name == "g3d.cameraShake")
+            if name == "g3d.cameraShake" { followSettled = false }
             return (false, true)
         case "g3d.navigate":
             guard let id = args.first?.asString, let x = num(1), let y = num(2), let z = num(3),

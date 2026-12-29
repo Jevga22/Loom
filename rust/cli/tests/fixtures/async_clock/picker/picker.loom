@@ -1,0 +1,7 @@
+import api
+state picked = "none"
+on open() {
+    let value = await api.pick(["a", "b"])
+    picked = value ?? "closed"
+}
+Text(picked).id("picked")

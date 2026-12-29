@@ -1,0 +1,8 @@
+import time
+state status = "idle"
+on save() {
+    status = "saved"
+    await time.sleep(500)
+    status = "idle"
+}
+Text(status).id("status")

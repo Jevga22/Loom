@@ -107,7 +107,18 @@ impl<'a> Wave<'a> {
     fn new(format: &[u8], data: &'a [u8]) -> Option<Self> {
         let half = |at: usize| Some(u16::from_le_bytes(format.get(at..at + 2)?.try_into().ok()?));
         let (bits, channels) = (half(14)?, usize::from(half(2)?));
-        let kind = if half(0)? == 0xfffe { half(24)? } else { half(0)? };
+        let kind = match half(0)? {
+            0xfffe => {
+                let extra = format.get(18..18 + usize::from(half(16)?))?;
+                let subtype = extra.get(6..22)?;
+                let suffix = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+                if subtype[2..] != suffix {
+                    return None;
+                }
+                u16::from_le_bytes([subtype[0], subtype[1]])
+            }
+            kind => kind,
+        };
         let float = match (kind, bits) {
             (1, 8 | 16 | 24 | 32) => false,
             (3, 32) => true,
@@ -197,6 +208,40 @@ mod tests {
 
     fn read(kind: u16, channels: u16, rate: u32, bits: u16, data: &[u8]) -> Option<Vec<f32>> {
         Wave::parse(&wave(kind, channels, rate, bits, data))?.samples()
+    }
+
+    #[test]
+    fn extensible_wave_requires_the_whole_pcm_or_float_subtype() {
+        let mut format = [0u8; 40];
+        format[..2].copy_from_slice(&0xfffeu16.to_le_bytes());
+        format[2] = 1;
+        format[4..8].copy_from_slice(&SOUND_RATE.to_le_bytes());
+        format[8..12].copy_from_slice(&(SOUND_RATE * 4).to_le_bytes());
+        format[12] = 4;
+        format[14] = 32;
+        format[16] = 22;
+        format[18] = 32;
+        format[24..].copy_from_slice(&[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+        let read = |fmt: &[u8], sample: [u8; 4]| Wave::new(fmt, &sample)?.samples();
+        assert_eq!(
+            read(&format, (1i32 << 30).to_le_bytes()),
+            Some(vec![0.5; 2])
+        );
+        let half = 0.5f32.to_le_bytes();
+        format[24] = 3;
+        assert_eq!(read(&format, half), Some(vec![0.5; 2]));
+        for end in 26..40 {
+            assert_eq!(read(&format[..end], half), None, "{end}");
+        }
+        for at in [26, 39] {
+            format[at] ^= 1;
+            assert_eq!(read(&format, half), None, "{at}");
+            format[at] ^= 1;
+        }
+        for size in [0, 21, 23] {
+            format[16] = size;
+            assert_eq!(read(&format, half), None, "{size}");
+        }
     }
 
     #[test]

@@ -9,6 +9,27 @@ pub(crate) struct Constraint {
     pub measure_rope: bool,
 }
 
+impl Constraint {
+    pub(crate) fn install(&self, world: &mut World, a: i32, b: i32) -> i32 {
+        let mut d = self.def;
+        d.body_a = a;
+        d.body_b = b;
+        let xf = world.transform(a);
+        let at = xf.p + rotate(xf.q, d.local_anchor_a);
+        let anchor = d.world_anchor_b.map_or(at, |point| {
+            let other = world.transform(b);
+            other.p + rotate(other.q, point)
+        });
+        d.world_anchor = Some(at);
+        d.world_anchor_b = Some(anchor);
+        d.world_axis = d.world_axis.map(|axis| rotate(xf.q, axis));
+        if self.measure_rope {
+            d.upper = at.dist(anchor).min(world.def.limits.max_extent);
+        }
+        world.create_joint(d)
+    }
+}
+
 struct Connected {
     handle: i32,
     a: i32,
@@ -94,22 +115,7 @@ impl Constraints {
                 if a == b {
                     continue;
                 }
-                let mut d = c.def;
-                d.body_a = a;
-                d.body_b = b;
-                let xf = world.transform(a);
-                let at = xf.p + rotate(xf.q, d.local_anchor_a);
-                let anchor = d.world_anchor_b.map_or(at, |point| {
-                    let other = world.transform(b);
-                    other.p + rotate(other.q, point)
-                });
-                d.world_anchor = Some(at);
-                d.world_anchor_b = Some(anchor);
-                d.world_axis = d.world_axis.map(|axis| rotate(xf.q, axis));
-                if c.measure_rope {
-                    d.upper = at.dist(anchor).min(world.def.limits.max_extent);
-                }
-                let handle = world.create_joint(d);
+                let handle = c.install(world, a, b);
                 if handle >= 0 {
                     self.active.insert(
                         (item.key, slot),

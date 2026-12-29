@@ -48,6 +48,38 @@ fn skins_and_themes_expand_in_a_stable_order() {
 }
 
 #[test]
+fn matching_a_skin_keeps_the_requested_spelling() {
+    let skins = ["Café".to_string()];
+    let expand = |text| {
+        loom_tools::preview::expanded(&rows(text), "base", None, &skins, |_, _| unreachable!())
+    };
+    let tiles = expand(r#"[{}, {"skin":"Cafe\u0301","theme":"both"}]"#).unwrap();
+    assert_eq!(
+        tiles
+            .iter()
+            .map(|(i, c)| (*i, c.skin.as_str(), c.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (0, "builtin", "builtin · light"),
+            (1, "Cafe\u{301}", "Cafe\u{301} · light"),
+            (1, "Cafe\u{301}", "Cafe\u{301} · dark"),
+        ]
+    );
+    assert!(expand(r#"[{"skin":"Cafe"}]"#).is_err());
+    assert!(expand(r#"[{"skin":"CAFÉ"}]"#).is_err());
+}
+
+#[test]
+fn preview_labels_count_whole_characters() {
+    let title = "پیام‌ها و درخواست‌های اخیر گروه‌های بایگانی‌شده ۱";
+    let boundary = "กำ".repeat(48);
+    let input = format!(r#"[{{"label":"{title}"}},{{"label":"{boundary}!"}}]"#);
+    let tiles = sheet(&input, None).unwrap();
+    assert_eq!(tiles[0].label, format!("{title} · builtin · light"));
+    assert_eq!(tiles[1].label, format!("{boundary} · builtin · light"));
+}
+
+#[test]
 fn a_variant_overrides_its_scenario() {
     let scenarios = Scenarios::json(br#"{"theme": "dark", "width": 320, "height": 200}"#).unwrap();
     let sheet = sheet(r#"[{}, {"theme": "light", "width": 500, "scale": 2}]"#, Some(&scenarios)).unwrap();
@@ -104,7 +136,9 @@ fn decode_variants_label_reports_and_reply() {
     let (a, b) = (row("Hello"), row("Updated"));
     let reports = variant_reports(&[("A".into(), a.as_list().unwrap().to_vec()), ("B".into(), b.as_list().unwrap().to_vec())]);
     assert_eq!(reports[0].field("changes").as_list().unwrap().len(), 0);
-    assert!(!reports[1].field("changes").as_list().unwrap().is_empty());
+    let changes = reports[1].field("changes").as_list().unwrap();
+    assert!(!changes.is_empty());
+    assert!(changes.iter().all(|change| change.as_record().is_some()));
 
     let layout = SheetLayout::new(&[Pixels::new(300, 200)]).unwrap();
     let png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -115,6 +149,7 @@ fn decode_variants_label_reports_and_reply() {
 
     let inline = reply(reports.clone(), &layout, None, &png).unwrap();
     let images = inline.field("images").as_list().unwrap();
+    assert!(images.iter().all(|image| image.as_record().is_some()));
     assert_eq!(images[0].string("base64"), Some("iVBORw0KGgo="));
     assert!(reply(reports, &layout, None, &vec![0; (2 << 20) + 1]).is_err());
 }
@@ -193,8 +228,12 @@ fn fit_fills_the_pane_at_every_zoom() {
         assert_eq!(layout.stage, Rect::of_size(BOUNDS));
         assert_eq!(layout.header.height, 0.);
         assert_eq!(layout.body, Rect::of_size(BOUNDS));
-        assert_eq!(layout.preview.size(), Size::new(900. / zoom, 600. / zoom));
-        assert_eq!(layout.body_bounds.size(), layout.preview.size());
+        let expected = (900. / zoom, 600. / zoom);
+        assert_eq!((layout.preview.width, layout.preview.height), expected);
+        assert_eq!(
+            (layout.body_bounds.width, layout.body_bounds.height),
+            expected
+        );
         assert_eq!(layout.corner, 0.);
     }
 }
@@ -223,7 +262,7 @@ fn stage_larger_than_the_pane_starts_at_the_padding() {
 fn sheet_width_is_limited_by_the_pane_only_when_it_was_chosen() {
     let narrow = Size::new(336., 400.);
     let chosen = StageLayout::new(narrow, DevicePreset::Wide640, Some(640.), 2.);
-    assert_eq!(chosen.preview.size(), Size::new(150., 182.));
+    assert_eq!((chosen.preview.width, chosen.preview.height), (150., 182.));
     assert_eq!(chosen.stage, Rect::new(18., 18., 300., 364.));
     assert_eq!(StageLayout::new(narrow, DevicePreset::Wide640, None, 2.).preview.width, 640.);
     assert_eq!(StageLayout::new(narrow, DevicePreset::WidgetCompact, Some(640.), 2.).preview.width, 290.);
@@ -251,6 +290,16 @@ fn width_picks_the_preset() {
 #[test]
 fn zoom_is_limited() {
     assert_eq!([0., 0.5, 1.15, 9.].map(StageLayout::zoom), [0.5, 0.5, 1.15, 2.]);
+}
+
+#[test]
+fn inspector_uses_both_edges_of_an_inverted_target_and_rounds_half_points() {
+    let target = Rect::new(125.5, 40.5, -25., -19.);
+    let size = Size::new(80.5, 16.);
+    assert_eq!(
+        StageLayout::inspector_label(size, target, BOUNDS),
+        Rect::new(101., 47., 81., 20.)
+    );
 }
 
 #[test]
@@ -406,4 +455,25 @@ fn symbol_parsing_prefix_length_parts_bounds_and_gray_color() {
     }
     assert!(PreviewSymbol::parse(&format!("symbol:{}:1:red", "x".repeat(115))).is_some());
     assert!(PreviewSymbol::parse(&format!("symbol:{}:1:red", "x".repeat(116))).is_none());
+}
+
+#[test]
+fn preview_symbol_accepts_both_hex_prefixes_and_checks_the_resulting_size() {
+    for (input, size) in [
+        ("0X8.8", 8.5),
+        ("0x8.8", 8.5),
+        ("+0X1P7", 128.0),
+        ("0X2p-1", 1.0),
+    ] {
+        let key = format!("symbol:star:{input}:gray");
+        assert_eq!(
+            PreviewSymbol::parse(&key).map(|s| s.size),
+            Some(size),
+            "{key}"
+        );
+    }
+    for input in ["0X", "0X.", "0X1p", "0X1p-1", "0X81", "-0X8.8", "0X8Z"] {
+        let key = format!("symbol:star:{input}:gray");
+        assert!(PreviewSymbol::parse(&key).is_none(), "{key}");
+    }
 }

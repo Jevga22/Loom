@@ -289,6 +289,10 @@ pub fn presence() -> (bool, bool) {
     OPEN.with_borrow(|open| (open.iter().any(|pane| pane.active), open.iter().any(|pane| pane.visible)))
 }
 
+pub fn a_viewer_has_the_keys() -> bool {
+    OPEN.with_borrow(|open| open.iter().any(|pane| pane.active && wm::is_bare(pane.id)))
+}
+
 pub fn drawn(window: &Window, drawn: bool) -> bool {
     let handle = window.window_handle();
     OPEN.with_borrow_mut(|open| open.iter_mut().find(|pane| pane.window == handle).is_some_and(|pane| std::mem::replace(&mut pane.undrawn, !drawn) == drawn))
@@ -313,6 +317,10 @@ pub fn each_open(cx: &mut App, mut change: impl FnMut(u32, &mut Window)) {
     for (id, handle) in open {
         let _ = handle.update(cx, |_, window, _| change(id, window));
     }
+}
+
+pub fn refresh_all(cx: &mut App) {
+    each_open(cx, |_, window| window.refresh());
 }
 
 pub fn shield(wanted: bool) -> bool {
@@ -429,7 +437,8 @@ pub fn loom_show_damage(on: bool) {
 mod tests {
     use super::{super::text, *};
     use gpui::{
-        AppContext, Bounds, InputHandler, KeyDownEvent, KeyUpEvent, Keystroke, MouseMoveEvent, PlatformInput, TestAppContext, VisualTestContext, point, px, size,
+        AppContext, Bounds, InputHandler, KeyDownEvent, KeyUpEvent, Keystroke, MouseMoveEvent, PlatformInput, RequestFrameOptions, TestAppContext,
+        VisualTestContext, point, px, size,
     };
 
     #[test]
@@ -1181,6 +1190,36 @@ mod tests {
             assert_eq!(SEEN.take().last(), Some(&false));
             assert!(!loom_app_active());
         });
+    }
+
+    #[test]
+    fn glass_looks_active_under_a_viewer_and_not_under_an_ordinary_window() {
+        for is_viewer in [false, true] {
+            if is_viewer {
+                wm::loom_host_bare_window(1);
+            }
+            two(|cx, first, second| {
+                let shown = std::rc::Rc::new(Cell::new(None));
+                let seen = shown.clone();
+                PAINT.replace(Some(Box::new(move |id| {
+                    if id == 0 {
+                        seen.set(Some(window::glass_looks_active(Some(window::is_key_window()))));
+                    }
+                })));
+                let looks_active = |cx: &mut TestAppContext| {
+                    cx.run_until_parked();
+                    let frame = RequestFrameOptions { bypass_inactive_throttling: true, ..Default::default() };
+                    cx.platform().window(first).unwrap().simulate_frame_request(frame);
+                    shown.take()
+                };
+                cx.update_window(first, |_, window, _| window.activate_window()).unwrap();
+                assert_eq!(looks_active(cx), Some(true));
+                cx.update_window(second, |_, window, _| window.activate_window()).unwrap();
+                assert_eq!(looks_active(cx), Some(is_viewer));
+                VisualTestContext::from_window(second, cx).deactivate_window();
+                assert_eq!(looks_active(cx), is_viewer.then_some(false));
+            });
+        }
     }
 
     #[cfg(not(target_os = "macos"))]

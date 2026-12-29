@@ -1,7 +1,5 @@
 use super::{
-    Fonts, Prepared, Screen,
-    bench::{can_scroll, resident},
-    compiled, prepare,
+    Fonts, Prepared, Screen, bench::can_scroll, compiled, prepare, preview::resident_kilobytes,
 };
 use crate::{
     Record, Value,
@@ -132,22 +130,18 @@ pub(super) fn secret_slots(document: &Document) -> BTreeSet<usize> {
 
 fn first_change(document: &Document, state: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     let secrets = secret_slots(document);
-    document
+    let slots = document
         .state
         .iter()
         .enumerate()
         .filter(|(index, _)| !secrets.contains(index))
-        .find_map(|(_, slot)| {
-            let changed = match state.get(&*slot.name).unwrap_or(&slot.initial) {
-                Value::Bool(value) => Value::Bool(!value),
-                Value::String(text) => Value::string(&format!("{text} …")),
-                Value::Int(value) => Value::Int(value.checked_add(1)?),
-                _ => return None,
-            };
-            Some((slot.name.to_string(), changed))
-        })
-        .into_iter()
-        .collect()
+        .map(|(_, slot)| {
+            (
+                slot.name.as_ref(),
+                state.get(&*slot.name).unwrap_or(&slot.initial),
+            )
+        });
+    crate::scenario::profile_change(slots).into_iter().collect()
 }
 
 fn walk(
@@ -156,7 +150,7 @@ fn walk(
     mark: &mut dyn FnMut(bool),
 ) -> Result<Vec<Phase>, String> {
     let mut display = Display::default();
-    let mut memory = resident();
+    let mut memory = resident_kilobytes();
     let mut start = Instant::now();
     Screen::run(page, scenario, |screen| {
         let mut phases = Vec::new();
@@ -170,7 +164,7 @@ fn walk(
                 mark(false);
             }
             if name != "open" {
-                memory = resident();
+                memory = resident_kilobytes();
                 start = Instant::now();
             }
             if name == "update" && !scenario.update.is_empty() {
@@ -186,7 +180,7 @@ fn walk(
             let millis = start.elapsed().as_secs_f64() * 1000.;
             mark(true);
             let memory = memory
-                .zip(resident())
+                .zip(resident_kilobytes())
                 .map(|(before, after)| ((after - before) * 1024.) as i64);
             let (elements, leaves) = elements(screen);
             phases.push(Phase {
@@ -213,12 +207,7 @@ fn scroll(screen: &mut Screen<'_>, draw: &mut dyn FnMut(&mut Screen<'_>)) -> Res
     };
     let identity = nodes[at].identity;
     let before = screen.viewport.position(at);
-    let step = if before >= screen.viewport.furthest(at) {
-        -37.
-    } else {
-        37.
-    };
-    for _ in 0..8 {
+    for step in crate::scenario::profile_scroll(before >= screen.viewport.furthest(at)) {
         if let Some(e) = screen.viewport.page.element(at) {
             screen.viewport.page.follow_scroll(e, step);
         }
@@ -384,7 +373,10 @@ fn report(name: &str, scenario: &Scenario, phases: &[Phase], tables: &[Table]) -
                 ("calls".into(), count(row.count.calls)),
                 ("evaluations".into(), count(row.count.evaluations)),
                 ("selfMs".into(), Value::Double(millis(row.count.own_nanos))),
-                ("totalMs".into(), Value::Double(millis(row.count.total_nanos))),
+                (
+                    "totalMs".into(),
+                    Value::Double(millis(row.count.total_nanos)),
+                ),
             ]);
             if let Some(site) = &row.site {
                 let place = object([

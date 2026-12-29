@@ -24,6 +24,15 @@ final class AccessActionRuleTests: ScreenTestCase {
         XCTAssertNotEqual(guarded.role, .button)
     }
 
+    private func assertUntrustedPressRunsOnTap(_ source: String) throws {
+        let untrusted = try open(source, trust: .user)
+        let fallback = try node(untrusted, "Both")
+        XCTAssertTrue(fallback.allowed.contains(.press))
+        untrusted.perform(fallback, .press, value: .nan, text: "")
+        XCTAssertEqual(untrusted.runtime.value(of: "taps")?.asInt, 1)
+        XCTAssertEqual(untrusted.runtime.value(of: "presses")?.asInt, 0)
+    }
+
     func testAnUntrustedPressActionFallsBackToOnTap() throws {
         let source = """
         state taps = 0
@@ -36,12 +45,7 @@ final class AccessActionRuleTests: ScreenTestCase {
         trusted.perform(allowed, .press, value: .nan, text: "")
         XCTAssertEqual(trusted.runtime.value(of: "taps")?.asInt, 0)
         XCTAssertEqual(trusted.runtime.value(of: "presses")?.asInt, 1)
-        let untrusted = try open(source, trust: .user)
-        let fallback = try node(untrusted, "Both")
-        XCTAssertTrue(fallback.allowed.contains(.press))
-        untrusted.perform(fallback, .press, value: .nan, text: "")
-        XCTAssertEqual(untrusted.runtime.value(of: "taps")?.asInt, 1)
-        XCTAssertEqual(untrusted.runtime.value(of: "presses")?.asInt, 0)
+        try assertUntrustedPressRunsOnTap(source)
     }
 
     func testAnInteractiveSliderOffersPressAdjustAndEdit() throws {
@@ -93,11 +97,6 @@ final class AccessActionRuleTests: ScreenTestCase {
         let search = try node(trusted, "Search")
         trusted.perform(search, .press, value: .nan, text: "")
         XCTAssertNil(trusted.painter.field)
-        let untrusted = try open(source, trust: .user)
-        let fallback = try node(untrusted, "Both")
-        XCTAssertTrue(fallback.allowed.contains(.press))
-        untrusted.perform(fallback, .press, value: .nan, text: "")
-        XCTAssertEqual(untrusted.runtime.value(of: "taps")?.asInt, 1)
-        XCTAssertEqual(untrusted.runtime.value(of: "presses")?.asInt, 0)
+        try assertUntrustedPressRunsOnTap(source)
     }
 }

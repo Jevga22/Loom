@@ -111,23 +111,6 @@ extension ModelPreviewPayload {
         }
     }
 
-    static func readMorphs(_ reader: inout ModelPreviewReader, vertexCount: Int) throws -> ([MorphTarget], [Float]) {
-        let count = Int(try reader.u32())
-        guard count > 0, reader.canHold(sections: [(count, 8)]) else { throw ModelPreviewPayloadError.malformed }
-        guard count <= maxMorphTargets else { throw ModelPreviewPayloadError.limitExceeded }
-        let weights = try reader.floatArray(count: count)
-        var targets: [MorphTarget] = []
-        targets.reserveCapacity(count)
-        for _ in 0 ..< count {
-            let flags = try reader.u32()
-            guard flags & ~3 == 0 else { throw ModelPreviewPayloadError.malformed }
-            let positions = flags & 1 != 0 ? try reader.floatArray(count: vertexCount * 3) : []
-            let normals = flags & 2 != 0 ? try reader.floatArray(count: vertexCount * 3) : []
-            targets.append(MorphTarget(positions: positions, normals: normals))
-        }
-        return (targets, weights)
-    }
-
     static func write(_ clips: [MorphClip], to writer: inout ModelPreviewWriter) {
         writer.u32(UInt32(clips.count))
         for clip in clips {
@@ -141,29 +124,5 @@ extension ModelPreviewPayload {
                 writer.floats(track.weights)
             }
         }
-    }
-
-    static func readMorphClips(_ reader: inout ModelPreviewReader, meshes: [Mesh], limits: ModelPreviewLimits) throws -> [MorphClip] {
-        let count = Int(try reader.u32())
-        guard count <= limits.maxAnimationClips else { throw ModelPreviewPayloadError.limitExceeded }
-        var clips: [MorphClip] = []
-        for _ in 0 ..< count {
-            let name = try reader.string(maxBytes: limits.maxNameBytes)
-            let duration = try reader.floats(count: 1)[0]
-            let trackCount = Int(try reader.u32())
-            guard trackCount <= meshes.count else { throw ModelPreviewPayloadError.malformed }
-            var tracks: [MorphTrack] = []
-            for _ in 0 ..< trackCount {
-                let mesh = try reader.u32(), keys = Int(try reader.u32())
-                guard mesh < UInt32(clamping: meshes.count) else { throw ModelPreviewPayloadError.malformed }
-                guard keys <= limits.maxKeyframesPerTrack else { throw ModelPreviewPayloadError.limitExceeded }
-                let targets = meshes[Int(mesh)].morphTargets.count
-                guard targets > 0, reader.canHold(sections: [(keys, 4), (keys, 4 * targets)]) else { throw ModelPreviewPayloadError.malformed }
-                let times = try reader.floatArray(count: keys)
-                tracks.append(MorphTrack(meshIndex: mesh, times: times, weights: try reader.floatArray(count: keys * targets)))
-            }
-            clips.append(MorphClip(name: name, duration: duration, tracks: tracks))
-        }
-        return clips
     }
 }

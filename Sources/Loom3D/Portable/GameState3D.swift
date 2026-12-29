@@ -9,9 +9,8 @@ struct P3NavAgent {
 }
 
 final class Scene3DGame {
-    var rig = LoomCameraRig(), rigged = false
-    var lastTarget: F3?, followTarget: F3?, followSettled = true
-    var cameraOverride: (eye: F3, target: F3, up: F3, fov: Float?)?
+    let rig = SceneCameraRig()
+    var followSettled = true
     var nav: LoomNavMesh?, navSignature = 0
     var navPolygons: [[F3]] = [], path: [F3] = []
     var fixedTicking = false, budget = LoomTickBudget()

@@ -18,7 +18,8 @@ jobs = os.environ.get("CARGO_BUILD_JOBS", "4")
 def reference(out, bridge=False):
     @lru_cache(maxsize=None)
     def swift_source(path):
-        if bridge or path.parent != portable or not path.name.startswith("Ascii"):
+        kept = ("AsciiConfig",) if bridge else ("Ascii",)
+        if path.parent != tests and (path.parent != portable or not path.name.startswith(kept)):
             return path.read_text(encoding="utf-8")
         name = path.relative_to(repo).as_posix()
         return subprocess.check_output(["git", "show", f"{swift_base}:{name}"], cwd=repo, encoding="utf-8")
@@ -39,7 +40,7 @@ def reference(out, bridge=False):
         section(sources / "LoomPortableSIMD/LoomPortableSIMD.swift", "@inlinable public func simd_min", "@inlinable public func simd_clamp"),
         (sources / "LoomGeometry/PrefixEnd.swift").read_text(encoding="utf-8"),
         section(portable / "Math3D.swift", "public typealias F3", "public typealias M4"),
-        section(portable / "Math3D.swift", "extension Float {"),
+        section(portable / "Math3D.swift", "extension Float {", "\n}"), "}",
         "enum Scene3DModel {", section(portable / "Scene.swift", "    static func rgb(", "    func tagId"), "}",
         section(config, "public typealias SceneGlyph3D", "    public init?("), "}",
         "extension Ascii3DConfig {", section(config, "    var asciiAerialRange", "    static func number"), "}",
@@ -64,7 +65,7 @@ def reference(out, bridge=False):
         section(config, '        if let l = r["levels"]', "        (outline, outlineColor)"),
         section(config, "        focus = Self.number", "    static func outline"), "}",
         section(ascii_file("Pass"), "struct AsciiMasks3D", "final class AsciiPass3D"),
-        section(tests / "SceneStage.swift", "struct AsciiRandom", "extension LoomTestPage"),
+        section(tests / "SceneStage.swift", "struct AsciiRandom", "extension LoomRuntime"),
     ]
     if bridge:
         source.append(swift_source(sources / "LoomBridge/LoomBridge.swift"))
@@ -72,7 +73,7 @@ def reference(out, bridge=False):
         source.append(swift_source(ascii_file(name)))
     suites = []
     for name in ["AsciiCells3DTests", "AsciiFastPathTests", "AsciiReferenceTests"]:
-        text = (tests / f"{name}.swift").read_text(encoding="utf-8")
+        text = swift_source(tests / f"{name}.swift")
         text = text.replace(".analyze(", ".capture(").replace("asciiEdges(input)", "captureEdges(input)")
         source.append(text.replace("image.compose(", "image.capture("))
         suites += [f'run("{name}.{m}") {{ try {name}().{m}() }}' for m in re.findall(r"    func (test\w+)\(", text)]

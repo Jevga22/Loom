@@ -124,9 +124,9 @@ extension ScenePhysics {
         var colliders: [ParticleCollider] = []
         var sensors: [ParticleSensor] = []
         for shape in world.particleColliders(limit: 64, includeSensors: tracksSensors) {
-            let collider = ParticleCollider(center: shape.pose.p, half: shape.half, rotation: shape.pose.q,
+            let collider = ParticleCollider(center: shape.position.vector, half: shape.half.vector, rotation: simd_quatf(vector: shape.rotation.vector),
                                             rounded: shape.radius, category: shape.category, mask: shape.mask, is3D: true)
-            if shape.sensor {
+            if shape.sensor != 0 {
                 sensors.append(ParticleSensor(key: shape.body, name: owner(shape.body)?.id ?? "", shape: collider))
             } else {
                 colliders.append(collider)

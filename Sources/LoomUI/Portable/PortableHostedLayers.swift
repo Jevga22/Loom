@@ -246,10 +246,11 @@ extension LoomView {
         var starts = hostedPace.starts(in: viewport, at: LoomHostMotion.now())
         let isCovered = LoomDocumentModal.covers(self)
         var waits = syncNativePlayback(in: viewport, isCovered: isCovered, &starts)
+        let shownRows = visiblePlayback(in: viewport)
         for mounted in mountedLayers where mounted.isCurrent {
             mounted.setShown(documentLayer != nil ? playsHostedLayers : isShown)
             if mounted.isCurrent, mounted.hosted.playsMedia {
-                let plays = canPlay(mounted, in: viewport, isCovered: isCovered, dwell: starts.dwell), admitted = plays && admits(mounted, &starts, in: viewport)
+                let plays = canPlay(mounted, in: viewport, shownRows: shownRows, isCovered: isCovered, dwell: starts.dwell), admitted = plays && admits(mounted, &starts, in: viewport)
                 if !plays { mounted.visibleSince = 0 }
                 mounted.setPlayable(admitted)
                 if plays, !admitted { waits = true }
@@ -276,42 +277,27 @@ extension LoomView {
         return layers.isEmpty ? document : LoomLayerRaster.composed(layers, over: document, scale: scale, origin: origin) ?? document
     }
 
-    private func canPlay(_ mounted: LoomMountedLayer, in viewport: CGRect, isCovered: Bool, dwell: Double) -> Bool {
+    private func canPlay(_ mounted: LoomMountedLayer, in viewport: CGRect, shownRows: Set<ObjectIdentifier>, isCovered: Bool, dwell: Double) -> Bool {
         guard playsHostedLayers, playbackActive, !isCovered || mounted.hosted.playsInBackgroundWindow else { return false }
         if documentLayer != nil { return true }
         let element = mounted.element, ancestor = mounted.hosted.playbackVisibleAncestorID, plays = mounted.hosted.playsInBackgroundWindow || window?.isForeground == true
         guard !mounted.view.isHidden, !mounted.view.hosted.isHidden, mounted.layer?.isHidden == false else { return false }
         if showsPresented(mounted.view) { return plays || ancestor != nil }
         guard showsFrames(ignoringOcclusion: LoomFrameClock.assumeVisible), !viewport.isEmpty, mounted.view.superview === self else { return false }
-        if let id = ancestor {
-            guard let anchor = LoomHostedPlayback.visibleAncestor(of: element, id: id) else { return false }
-            return LoomHostedPlayback.shows(anchor, in: viewport) { rect(of: $0) }
-        }
+        if ancestor != nil { return shownRows.contains(ObjectIdentifier(element)) }
         guard plays else { return false }
         let area = LoomHostedPlayback.area(viewport, playing: mounted.isPlayable && dwell == 0)
         return LoomHostedPlayback.shows(element, in: area) { $0 === element ? mounted.view.frame : rect(of: $0) }
     }
 
-    func moveHostedLayers() {
-        for mounted in mountedLayers where mounted.isCurrent {
-            let posed = posedLayer(of: mounted.element)
-            if mounted.size == posed.size { move(mounted, to: posed) } else { place(mounted, theme: documentTheme) }
-        }
-    }
-
-    private func move(_ mounted: LoomMountedLayer, to posed: LoomPosedLayer) {
-        let frame = posed.frame
+    private func place(_ mounted: LoomMountedLayer, theme: LoomTheme) {
+        guard let layer = mounted.layer else { return }
+        let element = mounted.element, posed = posedLayer(of: element), size = posed.size, frame = posed.frame
+        if house(mounted.view, of: element) { mounted.view.syncHost() }
         mounted.posed = posed
         mounted.view.contentScale = posed.scale
         if mounted.view.frame != frame { mounted.view.frame = frame }
-        (mounted.view.viewport, mounted.view.roundedClips) = hostedClips(of: mounted.element, at: frame, roundsItself: false, inStrips: true)
-    }
-
-    private func place(_ mounted: LoomMountedLayer, theme: LoomTheme) {
-        guard let layer = mounted.layer else { return }
-        let element = mounted.element, posed = posedLayer(of: element), size = posed.size
-        if house(mounted.view, of: element) { mounted.view.syncHost() }
-        move(mounted, to: posed)
+        (mounted.view.viewport, mounted.view.roundedClips) = hostedClips(of: element, at: frame, roundsItself: false, inStrips: true)
         followOpacity(mounted.view, of: element)
         let bounds = CGRect(origin: .zero, size: size), scale = themeScale, previous = mounted.size
         mounted.size = size

@@ -1,3 +1,5 @@
+import CLoomBridge
+import LoomBridge
 import LoomWireBytes
 import Foundation
 
@@ -33,14 +35,11 @@ public struct GLTFWriter {
         let vi = view(data, target: minMax ? 34962 : nil)
         var a: [String: Any] = ["bufferView": vi, "componentType": 5126, "count": values.count / comps, "type": type]
         if minMax, !values.isEmpty {
-            var lo = [Float](repeating: .greatestFiniteMagnitude, count: comps)
-            var hi = [Float](repeating: -.greatestFiniteMagnitude, count: comps)
-            for (i, v) in values.enumerated() {
-                lo[i % comps] = min(lo[i % comps], v)
-                hi[i % comps] = max(hi[i % comps], v)
+            var bounds = [Float](repeating: 0, count: comps * 2)
+            if loom_gltf_bounds(values, values.count, &bounds, bounds.count) == LOOM_BRIDGE_DONE {
+                a["min"] = bounds.prefix(comps).map(Double.init)
+                a["max"] = bounds.suffix(comps).map(Double.init)
             }
-            a["min"] = lo.map { Double($0) }
-            a["max"] = hi.map { Double($0) }
         }
         accessors.append(a)
         return accessors.count - 1
@@ -78,15 +77,8 @@ public struct GLTFWriter {
     }
 
     public static func components(_ type: String) -> Int {
-        switch type {
-        case "SCALAR": return 1
-        case "VEC2": return 2
-        case "VEC3": return 3
-        case "VEC4", "MAT2": return 4
-        case "MAT3": return 9
-        case "MAT4": return 16
-        default: return 1
-        }
+        let kind = Array(type.utf8)
+        return loom_gltf_components(kind, kind.count)
     }
 
     public func document(bufferURI: String?) -> [String: Any] {
@@ -119,24 +111,7 @@ public struct GLTFWriter {
     }
 
     public func glb() -> Data {
-        var json = (try? JSONSerialization.data(withJSONObject: document(bufferURI: nil), options: [.sortedKeys])) ?? Data()
-        while json.count % 4 != 0 { json.append(0x20) }
-        var body = bin
-        while body.count % 4 != 0 { body.append(0) }
-        var out = Data()
-        func u32(_ v: UInt32) { LoomWireBytes.append(v, to: &out) }
-        let total = 12 + 8 + json.count + (body.isEmpty ? 0 : 8 + body.count)
-        u32(0x4654_6C67)
-        u32(2)
-        u32(UInt32(total))
-        u32(UInt32(json.count))
-        u32(0x4E4F_534A)
-        out.append(json)
-        if !body.isEmpty {
-            u32(UInt32(body.count))
-            u32(0x004E_4942)
-            out.append(body)
-        }
-        return out
+        let json = (try? JSONSerialization.data(withJSONObject: document(bufferURI: nil), options: [.sortedKeys])) ?? Data()
+        return Data((try? loom_gltf_write(Array(json), json.count, Array(bin), bin.count).bytes()) ?? [])
     }
 }

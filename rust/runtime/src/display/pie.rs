@@ -301,6 +301,10 @@ impl Motion {
         (sectors, moving)
     }
 
+    pub(super) fn follows(&self) -> bool {
+        self.follows
+    }
+
     pub(super) fn set_arts(&mut self, arts: Vec<(usize, u32)>) {
         self.arts = arts;
     }
@@ -566,7 +570,7 @@ impl Pie {
         Ok(Self { items, width, text })
     }
 
-    fn layout(&self, frame: Frame) -> PieLayout {
+    pub(super) fn layout(&self, frame: Frame) -> PieLayout {
         PieLayout {
             size: Size {
                 width: frame.width,
@@ -916,3 +920,6 @@ fn particle_drift_pauses_in_inactive_window_and_places_inside_sector() {
         assert!(distance + reach <= sectors[0].radius + 1e-6);
     }
 }
+
+#[cfg(test)]
+mod tests;

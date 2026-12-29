@@ -550,3 +550,74 @@ mod tests {
         }
     }
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SwayState {
+    pub x: f32,
+    pub z: f32,
+    pub vx: f32,
+    pub vz: f32,
+}
+
+impl SwayState {
+    pub fn step(self, target: [f32; 2], stiffness: f32, damping: f32, dt: f32) -> Self {
+        let steps = (dt * 120.).ceil().clamp(1., 8.) as usize;
+        let h = dt / steps as f32;
+        let k = stiffness * stiffness;
+        let drag = 2. * damping * stiffness;
+        let mut tilt = [self.x, self.z];
+        let mut velocity = [self.vx, self.vz];
+        for _ in 0..steps {
+            let acceleration = sub(scale(sub(target, tilt), k), scale(velocity, drag));
+            velocity = add(velocity, scale(acceleration, h));
+            tilt = add(tilt, scale(velocity, h));
+        }
+        let angle = (tilt[0] * tilt[0] + tilt[1] * tilt[1]).sqrt();
+        if angle > 1.2 {
+            tilt = scale(tilt, 1.2 / angle);
+        }
+        Self {
+            x: tilt[0],
+            z: tilt[1],
+            vx: velocity[0],
+            vz: velocity[1],
+        }
+    }
+
+    pub fn matrix(x: f32, z: f32) -> Mat4 {
+        let squared = x * x + z * z;
+        let angle = squared.sqrt();
+        if angle <= 1e-5 || !angle.is_finite() {
+            return IDENTITY_MATRIX;
+        }
+        let axis = [z, 0., -x];
+        let axis = if APPLE_SIMD {
+            scale(axis, reciprocal_root(squared))
+        } else {
+            axis.map(|v| v / angle)
+        };
+        let squash = (angle * 0.15).min(0.2);
+        let width = 1. + squash * 0.5;
+        compose(
+            [0.; 3],
+            axis_angle(angle, axis),
+            [width, 1. - squash, width],
+        )
+    }
+}
+
+#[test]
+fn sway_substeps_and_squash_preserve_the_root() {
+    let start = SwayState::default();
+    assert_eq!(SwayState::matrix(0., 0.), IDENTITY_MATRIX);
+    let tick = |s: SwayState, dt| s.step([0.25, -0.5], 6., 0.6, dt);
+    let a = tick(start, 1. / 60.);
+    let b = tick(tick(start, 1. / 120.), 1. / 120.);
+    assert_eq!([a.x, a.z, a.vx, a.vz], [b.x, b.z, b.vx, b.vz]);
+    let clamped = start.step([1000., 0.], 20., 1., 1. / 60.);
+    assert!((clamped.x - 1.2).abs() < 1e-6);
+    let matrix = SwayState::matrix(clamped.x, clamped.z);
+    assert_eq!(matrix[3], [0., 0., 0., 1.]);
+    assert!(matrix[1][0] > 0.);
+}

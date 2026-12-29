@@ -1,20 +1,16 @@
 import argparse
 import json
-import re
+import shutil
 import tempfile
-import textwrap
 from pathlib import Path
 from test_suite import run
 
 
 def cases(folder):
-    path = Path(__file__).resolve().parents[3] / 'Tests/LoomTests/LoomAsyncMockSequenceTests.swift'
-    for case in path.read_text().split('    func test')[1:]:
-        files = re.findall(r'try """\n(.*?)\n        """.write.*?appendingPathComponent\("([^"]+)"', case, re.S)
-        directory = folder / Path(files[0][1]).stem
-        directory.mkdir()
-        for source, name in files:
-            (directory / name).write_text(textwrap.dedent(source))
+    fixtures = Path(__file__).resolve().parents[2] / 'cli/tests/fixtures/async_clock'
+    for name in ('status', 'picker', 'toast', 'load'):
+        directory = folder / name
+        shutil.copytree(fixtures / name, directory)
         library = directory / "api.json"
         yield [directory] + (["--library", library] if library.exists() else [])
     directory = folder / 'mixed'

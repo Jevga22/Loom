@@ -104,6 +104,9 @@ impl Timing {
     }
 
     pub fn settling_duration(mass: f64, stiffness: f64, damping: f64) -> f64 {
+        let mass = if mass <= 0.0 { 1.0 } else { mass };
+        let stiffness = if stiffness <= 0.0 { 100.0 } else { stiffness };
+        let damping = if damping < 0.0 { 10.0 } else { damping };
         let natural = (stiffness / mass).sqrt();
         let ratio = damping / (2.0 * (stiffness * mass).sqrt());
         let rest = 0.001;

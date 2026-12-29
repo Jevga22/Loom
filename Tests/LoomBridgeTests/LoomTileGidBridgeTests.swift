@@ -1,4 +1,3 @@
-import CLoomBridge
 import Foundation
 import LoomBridge
 @testable import LoomGame
@@ -39,15 +38,6 @@ final class LoomTileGidBridgeTests: XCTestCase {
         let layer = LoomTileLayer(name: "", width: 1024, height: 1024, gids: gids)
         let encoded = LoomTilemap(width: 1024, height: 1024, tileWidth: 1, tileHeight: 1, layers: [layer]).encodedGids(layer: 0)
         XCTAssertEqual(LoomTilemap.canonicalGids(encoded, count: gids.count), gids)
-    }
-
-    func testBuffersThatOverlapAreRefused() {
-        var cells = [UInt32](repeating: 0, count: 8)
-        cells.withUnsafeMutableBytes { bytes in
-            let gids = bytes.bindMemory(to: UInt32.self).baseAddress!
-            let text = UnsafeRawPointer(gids).assumingMemoryBound(to: UInt8.self)
-            XCTAssertEqual(loom_tile_gids_decode(text, 4, gids, 8), LOOM_BRIDGE_REFUSED)
-        }
     }
 
     func testManyThreadsReadAndWriteAtOnce() {

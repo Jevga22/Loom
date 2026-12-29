@@ -59,17 +59,6 @@ public final class LoomLinearLayer: CALayer {
     }
 }
 
-public enum LoomColorPickerPart {
-    private static let noActions: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "contents": NSNull(), "contentsScale": NSNull(), "opacity": NSNull(), "backgroundColor": NSNull(), "sublayers": NSNull(), "hidden": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
-
-    public static func make() -> CALayer {
-        let layer = CALayer()
-        layer.actions = noActions
-        layer.anchorPoint = .zero
-        return layer
-    }
-}
-
 open class LoomActionlessCALayer: CALayer {
     open override func action(forKey event: String) -> CAAction? { NSNull() }
 }
@@ -143,15 +132,10 @@ public final class LoomScrollBend {
 
 public final class LoomWallpaperPart: LoomActionlessCALayer {}
 
-public final class LoomWallpaperLinear: LoomActionlessGradient {
-    public var key: [CGFloat] = []
-}
+public final class LoomWallpaperLinear: LoomActionlessGradient {}
 
 public final class LoomWallpaperLayer: LoomActionlessCALayer {
-    public var colors: [[Float]] = []
     public var phase: Int?
-    public var pixelSize: CGSize = .zero
-    public let pattern = LoomWallpaperPattern()
 
     public override init() {
         super.init()
@@ -170,14 +154,6 @@ public final class LoomWallpaperLayer: LoomActionlessCALayer {
 
     public var tiles: [LoomWallpaperPart] {
         (sublayers ?? []).compactMap { $0 as? LoomWallpaperPart }
-    }
-
-    public func animateContents(_ images: [CGImage], duration: Double) {
-        guard let last = images.last else { return }
-        contents = last
-        let a = CAKeyframeAnimation("contents", values: images, seconds: duration)
-        removeAnimation(forKey: "contents")
-        add(a, forKey: "contents")
     }
 }
 

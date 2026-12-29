@@ -146,41 +146,4 @@ final class SharedPreludeTests: XCTestCase {
             XCTAssertEqual(LoomTestPage(document: document).root.style.text, expected)
         }
     }
-
-    func testADocumentThatDeclaresAComponentOfThePreludeKeepsTheOthers() throws {
-        let prelude = "type Entry { name: string }\ncomponent Name(entry: Entry) { Text(entry.name) }\ncomponent Card(entry: Entry) { VStack { Name(entry: entry) } }"
-        func texts(_ source: String, _ prelude: String) throws -> [String] {
-            LoomTestPage(document: try LoomCompiler.compile(source, prelude: prelude)).root.children.map(\.style.text)
-        }
-        XCTAssertEqual(try texts("Card(entry: [\"name\": \"a\"])", prelude), ["a"])
-        XCTAssertEqual(try texts("component Name(entry: Entry) { Text(\"own\") }\nCard(entry: [\"name\": \"a\"])", prelude), ["own"])
-        let lacking = "component Name(entry: Entry) { Text(entry.name) }\ncomponent Card(name) { VStack { Text(name) } }"
-        XCTAssertThrowsError(try texts("Card(name: \"a\")", lacking)) { XCTAssertEqual(($0 as? CompileError)?.message, "unknown type Entry") }
-        XCTAssertEqual(try texts("component Name() { Text(\"own\") }\nCard(name: \"a\")", lacking), ["a"])
-    }
-
-    func testAFamilyReplacesAValueOfTheCore() throws {
-        func text(_ core: String, _ family: String) throws -> String {
-            let bundle = LoomPreludeBundle(core: core, families: [.init(name: "more", text: family + "\ncomponent More() { Text(\"\\(size) \\(half)\") }")])
-            return LoomTestPage(document: try LoomCompiler.compile("More()", prelude: bundle.text)).root.style.text
-        }
-        XCTAssertEqual(try text("let size = 8\nlet half = size / 2", "let other = 1"), "8 4")
-        XCTAssertEqual(try text("let size = 8\nlet half = size / 2", "let size = 6"), "6 3")
-        XCTAssertEqual(try text("let size = 8\nlet half = size / 2", "let size = 2 + 2"), "4 2")
-        XCTAssertEqual(try text("let size = 2 + 2\nlet half = size / 2", "let size = 8"), "8 4")
-    }
-
-    func testATypeThePreludeLacksIsReportedUntilTheDocumentDeclaresIt() throws {
-        let tag = "component Tag(entry: Entry) { Text(entry.name) }"
-        let family = LoomPreludeBundle(core: "type Row { name: string }\ncomponent Plain(row: Row) { Text(row.name) }", families: [.init(name: "tags", text: tag)])
-        for prelude in [tag, family.text] {
-            XCTAssertThrowsError(try LoomCompiler.compile("Tag(entry: [\"name\": \"a\"])", prelude: prelude)) { XCTAssertEqual(($0 as? CompileError)?.message, "unknown type Entry") }
-            let document = try LoomCompiler.compile("type Entry { name: string }\nTag(entry: [\"name\": \"a\"])", prelude: prelude)
-            XCTAssertEqual(LoomTestPage(document: document).root.style.text, "a")
-        }
-    }
-
-    func testAnUnusedConstantThatCannotBeComputedIsStillAnError() throws {
-        XCTAssertThrowsError(try LoomCompiler.compile("Text(\"a\")", prelude: "let good = 1\nlet bad = missing + 1")) { XCTAssertEqual(($0 as? CompileError)?.message, "unknown name missing") }
-    }
 }

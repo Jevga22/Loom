@@ -629,12 +629,7 @@ fn name(bytes: &mut Vec<u8>, text: &str) {
 fn floats(bytes: &mut Vec<u8>, values: &[f32]) {
     bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()))
 }
-pub enum Block {
-    F32(Vec<f32>),
-    U32(Vec<u32>),
-    U16(Vec<u16>),
-    U8(Vec<u8>),
-}
+pub use loom_model_payload::Block;
 
 struct Parts {
     bytes: usize,
@@ -734,6 +729,112 @@ fn taken(
         }
     }
     blocks
+}
+
+fn table(
+    materials: &[Material],
+    meshes: &[Mesh],
+    textures: &[image::Image],
+    scene: &Scene,
+    skeleton: &skin::Skeleton,
+    clips: &[animation::Clip],
+    morphs: &[morph::MorphClip],
+) -> Vec<u8> {
+    let has_targets = meshes.iter().any(|m| !m.targets.deltas.is_empty());
+    let morphs = if has_targets { morphs } else { &[] };
+    let mut out = loom_model_payload::Table::default();
+    for count in [
+        materials.len(),
+        textures.len(),
+        meshes.len(),
+        skeleton.joints.len(),
+        clips.len(),
+        morphs.len(),
+    ] {
+        out.count(count)
+    }
+    for m in materials {
+        for value in m.color.iter().chain(&[m.metal, m.rough]) {
+            out.float(*value)
+        }
+        out.index(m.texture);
+        out.word(m.lighting);
+        out.word(u32::from(m.double_sided));
+        out.name(&m.name);
+        out.word(m.surface.coverage);
+        out.float(m.surface.cutoff);
+        out.word(m.surface.wrap);
+        for value in m.surface.emission {
+            out.float(value)
+        }
+        out.index(m.surface.emission_texture);
+        out.word(m.surface.emission_wrap);
+        out.index(m.normal.max(-1));
+        out.float(if m.normal >= 0 { m.scale } else { 1.0 });
+        out.index(m.finish.max(-1));
+    }
+    for image in textures {
+        out.count(image.width);
+        out.count(image.height);
+        out.count(image.pixels.len());
+    }
+    for m in meshes {
+        out.word(m.material.map_or(u32::MAX, |n| n as u32));
+        out.name(&m.name);
+        for count in [
+            m.positions.len(),
+            m.normals.len(),
+            m.uvs.len(),
+            m.weights.joints.len(),
+            m.weights.values.len(),
+            m.cards.len(),
+            m.colors.len(),
+            m.targets.deltas.len(),
+        ] {
+            out.count(count)
+        }
+        if !m.targets.deltas.is_empty() {
+            out.count(m.targets.weights.len())
+        }
+        for [p, n] in &m.targets.deltas {
+            out.count(p.len());
+            out.count(n.len());
+        }
+        out.count(m.indices.len());
+    }
+    for j in &skeleton.joints {
+        let n = &scene.nodes[j.node];
+        out.name(&j.name);
+        out.word(j.parent.map_or(u32::MAX, |i| i as u32));
+        let bind = n.translation.iter().chain(&n.rotation).chain(&n.scale);
+        for value in bind.chain(j.inverse.as_flattened()) {
+            out.float(*value)
+        }
+    }
+    for clip in clips {
+        out.name(&clip.name);
+        out.float(clip.duration);
+        out.count(clip.tracks.len());
+        out.count(0);
+        for (j, t) in &clip.tracks {
+            out.count(*j);
+            out.count(t.times.len());
+            for v in &t.values {
+                out.count(v.len())
+            }
+        }
+    }
+    for clip in morphs {
+        out.name(&clip.name);
+        out.float(clip.duration);
+        out.count(clip.tracks.len());
+        for (mesh, track) in &clip.tracks {
+            out.count(*mesh);
+            out.count(track.times.len());
+            out.count(track.weights.len());
+        }
+    }
+    out.0.into_iter().flat_map(u32::to_le_bytes).collect()
 }
 
 fn encode(
@@ -1127,6 +1228,19 @@ fn build_payload(
             ModelError::Malformed => invalid(),
         })?;
     }
+    let out = if is_apart {
+        table(
+            &materials,
+            &meshes,
+            &textures.decoded,
+            &scene,
+            &skeleton,
+            &clips,
+            &morphs,
+        )
+    } else {
+        out
+    };
     let blocks = if is_apart {
         taken(&mut meshes, &mut clips, &mut morphs)
     } else {

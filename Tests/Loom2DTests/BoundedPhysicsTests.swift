@@ -9,6 +9,7 @@ final class BoundedPhysicsTests: Loom2DTestCase {
     func bounded(_ source: String, size: CGSize = CGSize(width: 400, height: 600)) throws -> (LoomView, LoomPhysicsPlugin) {
         let doc = try LoomCompiler.compile(source)
         let v = LoomView(document: doc, frame: NSRect(origin: .zero, size: size), trust: .user, rendersInitially: false)
+        addTeardownBlock { _ = v }
         v.effectBudget = .plugin
         v.updateNow()
         return (v, try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self)))
@@ -25,7 +26,7 @@ final class BoundedPhysicsTests: Loom2DTestCase {
     if shown {
         Physics(gravity: [0, 300], hz: 240, substeps: 8, maxBodies: 4000) {
             Rect().frame(width: 20, height: 20).offset(x: 100, y: 0).body(.dynamic).id("a")
-        }.frame(width: 400, height: 6000)
+        }.frame(width: 400, height: 6000).id("rain")
     }
     """
 
@@ -34,11 +35,11 @@ final class BoundedPhysicsTests: Loom2DTestCase {
         state n = range(400)
         Physics(hz: 240, substeps: 8) { for i in n key i { Rect().frame(width: 4, height: 4).offset(x: (i % 80) * 5, y: (i / 80) * 5).body(.dynamic) } }.frame(width: 400, height: 600)
         """)
-        XCTAssertEqual(p.bodies.count, LoomEffectBudget.plugin.bodies)
-        XCTAssertEqual(p.config.displayHz, LoomEffectBudget.plugin.framesPerSecond)
-        XCTAssertLessThanOrEqual(Double(p.config.hz), LoomEffectBudget.plugin.stepHz)
-        XCTAssertLessThanOrEqual(p.config.substeps, 4)
-        XCTAssertLessThanOrEqual(p.game.clock.maxSteps, LoomEffectBudget.plugin.stepsPerFrame)
+        XCTAssertEqual(p.usage.bodies, LoomEffectBudget.plugin.bodies)
+        XCTAssertEqual(p.usage.fps, LoomEffectBudget.plugin.framesPerSecond)
+        XCTAssertLessThanOrEqual(Double(p.usage.hz), LoomEffectBudget.plugin.stepHz)
+        XCTAssertLessThanOrEqual(p.usage.substeps, 4)
+        XCTAssertLessThanOrEqual(Int(p.usage.maxSteps), LoomEffectBudget.plugin.stepsPerFrame)
     }
 
     func testARunFreezesByItselfAtTheDurationCap() throws {
@@ -53,11 +54,11 @@ final class BoundedPhysicsTests: Loom2DTestCase {
         XCTAssertFalse(p.stats.running)
         XCTAssertLessThanOrEqual(p.stats.runSeconds, LoomEffectBudget.plugin.runSeconds + 0.04)
         XCTAssertLessThanOrEqual(p.stats.steps, LoomEffectBudget.plugin.runSteps)
-        let y = p.world.position(p.bodies[0].id).y
+        let ball = try XCTUnwrap(p.query("p2d.body", [.string("a")]).asRecord)
         p.perform("p2d.push", [.string("a"), .int(0), .int(-900)])
         XCTAssertFalse(p.stats.running, "a document can't restart the clock on its own")
         run(p, seconds: 0.5)
-        XCTAssertEqual(p.world.position(p.bodies[0].id).y, y, "a frozen world doesn't step")
+        XCTAssertEqual(p.query("p2d.body", [.string("a")]).asRecord, ball, "a frozen world doesn't step")
         XCTAssertGreaterThan(p.stats.refusedRuns, 0)
     }
 
@@ -92,27 +93,16 @@ final class BoundedPhysicsTests: Loom2DTestCase {
         XCTAssertTrue(p.stats.frozen)
     }
 
-    func testSlowFramesEndTheRun() throws {
-        let (_, p) = try bounded(falling)
-        var now: UInt64 = 1_000_000_000
-        p.uptimeNanoseconds = {
-            now &+= UInt64((LoomEffectBudget.plugin.frameMilliseconds * LoomPhysicsPlugin.unoptimizedSlowdown + 1) * 1_000_000)
-            return now
-        }
-        for _ in 0..<(LoomEffectBudget.plugin.slowFramesToStop - 1) { p.tick(1 / 30.0) }
-        XCTAssertTrue(p.stats.running)
-        p.tick(1 / 30.0)
-        XCTAssertTrue(p.stats.frozen, "eight frames over 4 ms in a row end the run")
-        XCTAssertFalse(p.stats.paused, "the world isn't paused for good; the next user action may run it again")
-    }
-
     func testConfettiIsCappedAndNeedsARun() throws {
         let (v, p) = try bounded(falling)
         p.perform("p2d.burst", [.double(200), .double(300), .double(5000), .double(900), .list([.string("#ff0000"), .string("accent")])])
         XCTAssertEqual(p.stats.particles, LoomEffectBudget.plugin.particles)
-        let colors = Set((0..<p.particles!.count).map { p.particles!.color[$0] })
+        var answer = try XCTUnwrap(v.runtime.handle?.observe([.string("confetti"), .string("rain")]))
+        XCTAssertEqual(answer.count(), LoomEffectBudget.plugin.particles)
+        let count = try XCTUnwrap(answer.count())
+        let colors = try Set((0..<count).map { _ in try XCTUnwrap(answer.count()) })
         XCTAssertEqual(colors.count, 2, "pieces take only the colours the document names")
-        XCTAssertTrue(colors.contains(0xFF00_00FF))
+        XCTAssertTrue(colors.contains(0xFF0000))
         run(p, seconds: 2.2)
         XCTAssertEqual(p.stats.particles, 0, "a frozen run releases its pieces")
         p.perform("p2d.burst", [.double(200), .double(300), .double(50)])
@@ -158,7 +148,9 @@ final class BoundedPhysicsTests: Loom2DTestCase {
         import p2d
         Physics { Tilemap("level") }.frame(width: 100, height: 100)
         """#)
-        XCTAssertTrue(p.game.tilemaps.isEmpty)
+        XCTAssertEqual(p.query("p2d.tile", [.int(4), .int(4)]), .int(0))
+        XCTAssertEqual(p.query("p2d.objects", []), .list([]))
+        XCTAssertEqual(p.query("p2d.raycast", [.int(4), .int(1), .int(4), .int(9)]), .null)
     }
 
     func testOnlyOneWorldRunsPerSurface() throws {
@@ -168,7 +160,8 @@ final class BoundedPhysicsTests: Loom2DTestCase {
             Physics { Rect().frame(width: 20, height: 20).body(.dynamic).id("b") }.frame(width: 400, height: 300)
         }
         """)
-        XCTAssertEqual(p.bodies.map { $0.element.style.id }, ["a"], "the second container stays an ordinary stack")
+        let wholeWorld: [Value] = [.int(-100_000), .int(-100_000), .int(100_000), .int(100_000)]
+        XCTAssertEqual(p.query("p2d.regionQuery", wholeWorld), .list([.string("a")]), "only a belongs to the primary world")
     }
 
     func testUnboundedViewsKeepRunning() throws {

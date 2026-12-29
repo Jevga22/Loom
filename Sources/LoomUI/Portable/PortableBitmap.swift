@@ -13,7 +13,8 @@ public enum LoomBitmap {
     public static func packedRows(_ image: LoomPixelImage) -> [UInt8]? {
         let row = image.width * 4
         guard let (bytesPerRow, pixels) = image.bgraPixels(space: LoomRasterSpace.sRGB) else { return nil }
-        return bytesPerRow == row && pixels.count == row * image.height ? pixels : (0..<image.height).flatMap { pixels[$0 * bytesPerRow..<$0 * bytesPerRow + row] }
+        if bytesPerRow == row, pixels.count == row * image.height { return pixels }
+        return LoomPixelEffect.bgra.packed(pixels, width: image.width, height: image.height, stride: bytesPerRow)
     }
 }
 

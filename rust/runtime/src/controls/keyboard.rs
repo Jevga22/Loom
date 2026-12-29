@@ -134,7 +134,7 @@ pub fn scroll_step(key: &str, back: bool, page: f64, arrows: bool) -> Option<f64
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
 pub struct FocusNode {
     pub children: TableRange,
     pub kind: Kind,

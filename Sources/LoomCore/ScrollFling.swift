@@ -1,57 +1,30 @@
-import Foundation
+import CLoomBridge
+import LoomBridge
 
 public struct LoomScrollFling {
-    static let rest = 0.05
-
-    private struct Move {
-        let time: Double
-        let dx: Double
-        let dy: Double
-    }
-
-    private struct Course {
-        let plan: LoomGlidePlan
-        let x: Double
-        let y: Double
-        var travelled = 0.0
-    }
-
-    private var moves: [Move] = []
-    private var course: Course?
+    private var object: LoomBridgeObject?
 
     public init() {}
 
-    public var isMoving: Bool { course != nil }
+    public var isMoving: Bool { object?.use(loom_fling_moving) == true }
 
     public mutating func track(dx: Double, dy: Double, at now: Double) {
-        course = nil
-        moves.removeAll { !(0 ... LoomPagingState.velocityWindow).contains(now - $0.time) }
-        moves.append(Move(time: now, dx: dx, dy: dy))
+        object.motion(loom_fling_open)?.use { loom_fling_track($0, dx, dy, now) }
     }
 
     public func velocity(at now: Double) -> (x: Double, y: Double) {
-        guard moves.count > 1, let last = moves.last, now - last.time <= Self.rest else { return (0, 0) }
-        func speed(_ delta: (Move) -> Double) -> Double {
-            LoomPagingState.velocity(at: now, samples: moves.map { LoomPagingState.Sample(timestamp: $0.time, delta: delta($0)) })
-        }
-        return (speed(\.dx), speed(\.dy))
+        guard let point = object?.use({ loom_fling_step($0, now, false) }) else { return (0, 0) }
+        return (point.x, point.y)
     }
 
     public mutating func lift(at now: Double, scale: Double) {
-        let (x, y) = velocity(at: now), speed = hypot(x, y)
-        stop()
-        guard speed > 0 else { return }
-        let plan = LoomScrollStretch.Track(furthest: LoomScrollStretch.Track.unbounded, length: 1, start: false, end: false).glide(at: now, from: 0, velocity: speed, scale: scale)
-        if plan.finish > now { course = Course(plan: plan, x: x / speed, y: y / speed) }
+        if object != nil, object.motion(loom_fling_open)?.use({ loom_fling_lift($0, now, scale) }) != true { stop() }
     }
 
     public mutating func step(at now: Double) -> (dx: Double, dy: Double)? {
-        guard var moving = course else { return nil }
-        let travelled = Double(moving.plan.offset(at: now)), moved = travelled - moving.travelled
-        moving.travelled = travelled
-        course = now < moving.plan.finish ? moving : nil
-        return (moving.x * moved, moving.y * moved)
+        guard object != nil, let point = object.motion(loom_fling_open)?.use({ loom_fling_step($0, now, true) }), point.valid else { return nil }
+        return (point.x, point.y)
     }
 
-    public mutating func stop() { (moves, course) = ([], nil) }
+    public mutating func stop() { object = nil }
 }

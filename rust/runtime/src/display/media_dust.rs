@@ -14,7 +14,7 @@ const HIDE: f64 = 0.4;
 const WAKE: f64 = 1. / 30.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct MediaDust {
+pub struct MediaDust {
     revealed: bool,
     pub stationary: bool,
     limit: Option<f64>,
@@ -107,8 +107,27 @@ fn covers(hole: &Shell, [x, y]: [f64; 2]) -> bool {
     dx * dx + dy * dy <= radius * radius
 }
 
+impl Speck {
+    pub fn media(revealed: bool, stationary: bool, limit: Option<f64>) -> MediaDust {
+        MediaDust { revealed, stationary, limit }
+    }
+
+    pub fn masked(hole: &Shell, point: [f64; 2]) -> bool {
+        covers(hole, point)
+    }
+}
+
 impl MediaDust {
-    pub fn read(fields: &Fields<'_>, limit: Option<f64>) -> Result<Option<Self>> {
+    pub fn opacity(self, state: Option<([f64; 3], bool)>, time: f64) -> (f64, [f64; 3], bool) {
+        let mut fade = match state {
+            None => Fade::new(self),
+            Some(([target, start, from], moves)) => Fade { target, start, from, moves, drawn: true },
+        };
+        let opacity = fade.follow(self, time);
+        (opacity, [fade.target, fade.start, fade.from], fade.moves)
+    }
+
+    pub(super) fn read(fields: &Fields<'_>, limit: Option<f64>) -> Result<Option<Self>> {
         if fields.input("style")?.text() != Some("spoiler") {
             return Ok(None);
         }

@@ -60,49 +60,72 @@ fn gesture_starts_without_overflow() {
     );
 }
 #[test]
-fn default_strip_maps_vertical_wheel() {
+fn tabs_that_fit_leave_the_gesture_to_the_list() {
     let mut r = Router::default();
-    let mut strip = target(0, H, 0., 80.);
-    strip.redirects = true;
-    let list = target(1, V, 0., 500.);
-    assert_eq!(
-        run(&mut r, &[strip, list], 0., -40., false, 0.).1,
-        [(0, 40., 40.)]
-    );
-    strip.offset = 40.;
-    assert_eq!(
-        run(&mut r, &[strip], 50., -10., true, 1.).1,
-        [(0, 50., 10.)]
-    );
-    strip.offset = 50.;
-    assert_eq!(
-        run(&mut r, &[strip, list], 0., -70., true, 1.01),
-        (H, vec![(0, 80., 30.)], 40.)
-    );
-    strip.offset = 80.;
-    assert_eq!(
-        run(&mut r, &[strip], 20., 0., true, 1.02).1,
-        [(0, 60., -20.)]
-    );
-    let mut inner = strip;
-    inner.id = InstanceId(2);
-    inner.instance = 2;
-    inner.offset = 0.;
-    strip.offset = 60.;
-    assert_eq!(
-        run(&mut r, &[inner, strip], 0., 10., true, 1.03).1,
-        [(0, 50., -10.)]
-    );
-    let mut fitting = strip;
-    fitting.limit = 0.;
-    assert_eq!(
-        run(&mut r, &[fitting, list], 0., -10., true, 2.).1,
-        [(1, 10., 10.)]
-    );
-    assert_eq!(
-        run(&mut r, &[strip, list], 0., -10., true, 2.01).1,
-        [(1, 10., 10.)]
-    );
+    let list = target(1, V, 30., 500.);
+    let fitting = [target(0, H, 0., 0.), list];
+    let (_, steps, left) = run(&mut r, &fitting, -8., 0., true, 0.);
+    assert_eq!((steps, left), (vec![], 8.));
+    assert_eq!((r.axis, r.owner), (None, None));
+    assert_eq!(run(&mut r, &fitting, -1., -12., true, 0.016).1, [(1, 42., 12.)]);
+    assert_eq!(r.owner, Some(list.id));
+
+    let strip = target(0, H, 0., 150.);
+    run(&mut r, &[strip], 0., -6., true, 1.);
+    assert_eq!(run(&mut r, &[strip], -9., 0., true, 1.016).1, [(0, 9., 9.)]);
+    assert_eq!(r.owner, Some(strip.id));
+
+    run(&mut r, &[strip, list], 8., 0., true, 2.);
+    assert_eq!(run(&mut r, &[strip, list], -5., -20., true, 2.016).1, [(0, 5., 5.)]);
+    assert_eq!(r.owner, Some(strip.id));
+}
+#[test]
+fn default_strip_maps_vertical_wheel() {
+    for fitting_offset in [0., 60.] {
+        let mut r = Router::default();
+        let mut strip = target(0, H, 0., 80.);
+        strip.redirects = true;
+        let list = target(1, V, 0., 500.);
+        assert_eq!(
+            run(&mut r, &[strip, list], 0., -40., false, 0.).1,
+            [(0, 40., 40.)]
+        );
+        strip.offset = 40.;
+        assert_eq!(
+            run(&mut r, &[strip], 50., -10., true, 1.).1,
+            [(0, 50., 10.)]
+        );
+        strip.offset = 50.;
+        assert_eq!(
+            run(&mut r, &[strip, list], 0., -70., true, 1.01),
+            (H, vec![(0, 80., 30.)], 40.)
+        );
+        strip.offset = 80.;
+        assert_eq!(
+            run(&mut r, &[strip], 20., 0., true, 1.02).1,
+            [(0, 60., -20.)]
+        );
+        let mut inner = strip;
+        inner.id = InstanceId(2);
+        inner.instance = 2;
+        inner.offset = 0.;
+        strip.offset = 60.;
+        assert_eq!(
+            run(&mut r, &[inner, strip], 0., 10., true, 1.03).1,
+            [(0, 50., -10.)]
+        );
+        let mut fitting = strip;
+        fitting.limit = 0.;
+        fitting.offset = fitting_offset;
+        assert_eq!(
+            run(&mut r, &[fitting, list], 0., -10., true, 2.).1,
+            [(1, 10., 10.)]
+        );
+        assert_eq!(
+            run(&mut r, &[strip, list], 0., -10., true, 2.01).1,
+            [(1, 10., 10.)]
+        );
+    }
 }
 #[test]
 fn removal_transfers_ownership_and_reset_clears_it() {
@@ -199,14 +222,18 @@ fn lost_horizontal_owner() {
     let fitting = target(0, H, 0., 0.);
     let list = target(1, V, 40., 500.);
     let pager = target(2, H, 0., 400.);
-    for mut chain in [
-        vec![list],
-        vec![fitting, list],
-        vec![list, pager],
-        vec![fitting, list, pager],
+    let both = [tabs, list];
+    let all = [tabs, list, pager];
+    for (start, mut chain) in [
+        (&both[..], vec![list]),
+        (&both[..], vec![fitting, list]),
+        (&all[..], vec![list]),
+        (&all[..], vec![fitting, list]),
+        (&all[..], vec![list, pager]),
+        (&all[..], vec![fitting, list, pager]),
     ] {
         let mut r = Router::default();
-        run(&mut r, &[tabs, list, pager], -8., 0., true, 0.);
+        run(&mut r, start, -8., 0., true, 0.);
         assert_eq!((r.owner, r.axis), (Some(tabs.id), Some(H)));
         for step in 1..=3 {
             let result = run(&mut r, &chain, -1., -12., true, step as f64 * 0.016);
@@ -221,6 +248,7 @@ fn lost_horizontal_owner() {
         run(&mut r, &[list, pager], -9., -4., true, 0.016).1,
         [(2, 9., 9.)]
     );
+    assert_eq!(r.owner, Some(pager.id));
     let mut r = Router::default();
     let edge = target(0, H, 0., 300.);
     run(&mut r, &[edge, list], 8., 0., true, 0.);

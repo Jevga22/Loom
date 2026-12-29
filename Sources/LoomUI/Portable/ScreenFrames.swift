@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimation
@@ -19,7 +20,7 @@ public final class LoomFrameLink {
 
     fileprivate init(frames: LoomScreenFrames, maxFps: Double, paused: Bool, tick: @escaping (Double) -> Void) {
         self.frames = frames
-        self.interval = maxFps.isFinite && maxFps > 0 ? 1 / maxFps : 0
+        self.interval = loom_frames_interval(maxFps)
         self.isPaused = paused
         self.tick = tick
     }
@@ -57,8 +58,7 @@ public final class LoomScreenFrames {
     var hostTime: () -> Double = { LoomHostClock.now }
 
     var modelTime: Double {
-        let host = hostTime()
-        return frameTime > 0 && abs(host - frameTime) < 0.25 ? frameTime : host
+        loom_frames_model_time(hostTime(), frameTime)
     }
 
     public var isForeground = true {
@@ -75,7 +75,7 @@ public final class LoomScreenFrames {
     }
 
     private var active: [LoomFrameLink] {
-        entries.compactMap { $0.link }.filter { $0.isActive }
+        entries.compactMap { entry in entry.link.flatMap { $0.isActive ? $0 : nil } }
     }
 
     private var screenRate: Double {
@@ -83,22 +83,11 @@ public final class LoomScreenFrames {
     }
 
     static func ticks(every interval: Double, at rate: Double) -> Double {
-        rate / max(1, (rate * interval * 0.9 - 1e-9).rounded(.up))
+        loom_frames_ticks(interval, rate)
     }
 
     static func rate(for intervals: [Double], screenRate top: Double) -> Double {
-        guard top.isFinite, top > 0 else { return 60 }
-        guard !intervals.isEmpty, intervals.allSatisfy({ $0.isFinite && $0 > 0 }) else { return top }
-        let wanted = intervals.map { ticks(every: $0, at: top) }
-        let fastest = wanted.max() ?? top
-        guard fastest.isFinite, fastest > 0 else { return top }
-        let rawDivisor = (top / fastest).rounded(.up)
-        let maxDivisor = rawDivisor.isFinite ? Int(max(1, min(4096, rawDivisor))) : 4096
-        for divisor in stride(from: maxDivisor, to: 1, by: -1) {
-            let rate = top / Double(divisor)
-            if zip(intervals, wanted).allSatisfy({ ticks(every: $0, at: rate) >= $1 - 1e-9 }) { return rate }
-        }
-        return top
+        loom_frames_rate(intervals, intervals.count, top)
     }
 
     func refresh() {
@@ -167,7 +156,7 @@ public final class LoomScreenFrames {
             grid.noteFrame(target: target, timestamp: timestamp, period: period)
             frameGrid = grid
         }
-        deliver(now: target, period: min(max(interval, 1.0 / 480), 0.1))
+        deliver(now: target, period: LoomFrameClockPolicy.clampedFramePeriod(interval))
     }
 
     func timerStep() {
@@ -180,16 +169,13 @@ public final class LoomScreenFrames {
         deliveredFrames += 1
         frameTime = now
         delivering = true
-        let due = active.filter { link in
-            guard link.last > 0 else { return true }
-            return (link.interval <= 0 || now - link.last >= link.interval * 0.9) && (!givesPassedTime || now > link.last)
-        }
+        let due = active.filter { loom_frames_due($0.last, $0.interval, now, givesPassedTime) }
         let batched = due.count > 1
         if batched { LoomLayerTransaction.begin() }
         for link in due where link.isActive {
-            let passed = link.last > 0 ? min(now - link.last, link.interval + 0.1) : link.interval > 0 ? link.interval : vsyncPeriod > 0 ? vsyncPeriod : period
+            let duration = loom_frames_duration(link.last, link.interval, now, vsyncPeriod, period, givesPassedTime)
             link.last = now
-            link.tick(givesPassedTime ? passed : link.interval > 0 ? link.interval : period)
+            link.tick(duration)
         }
         if batched { LoomLayerTransaction.commit() }
         delivering = false

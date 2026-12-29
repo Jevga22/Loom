@@ -147,6 +147,7 @@ pub struct StepChart {
     pub bands: Vec<(usize, Vec<loom_charts::Point>)>,
     pub strokes: Vec<(usize, Vec<loom_charts::Point>)>,
     pub bars: Vec<(usize, Vec<loom_charts::Rect>)>,
+    pub highlights: Vec<(usize, Vec<loom_charts::Rect>)>,
     pub dual_axis: bool,
     pub currency: String,
     pub horizontal: Vec<(f64, String)>,
@@ -325,6 +326,30 @@ impl ChartSource<'_> {
         ) || (self.kind == ChartKind::Step && !dual_axis)
     }
 
+    fn hovered_sample(
+        &self,
+        data: &loom_charts::ChartData,
+        selection: &super::ChartSelection,
+        plot: Frame,
+    ) -> Option<usize> {
+        let [x, y] = self.hovered?;
+        if x < plot.x - 8. || x > plot.x + plot.width + 8. || y < plot.y || y > plot.y + plot.height
+        {
+            return None;
+        }
+        let hit = hit_test(
+            data.x(),
+            HitTest {
+                range: selection.range,
+                normalized_x: (x - plot.x) / plot.width,
+                step_interval: data.step_interval(),
+                midpoint: self.kind.is_bar() || self.kind == ChartKind::Step && selection.dual_axis,
+                leading_interval: data.leading_interval(self.kind),
+            },
+        );
+        hit.map(|hit| hit.index).filter(|index| *index < data.len())
+    }
+
     pub fn step_chart(&self, bounds: Frame, scale: f64, dark: bool) -> Result<Option<StepChart>> {
         if self.kind != ChartKind::Step {
             return Ok(None);
@@ -395,14 +420,19 @@ impl ChartSource<'_> {
         let mut bands = Vec::new();
         let mut strokes = Vec::new();
         let mut bars = Vec::new();
+        let mut highlights = Vec::new();
         let mut pie_slices = Vec::new();
         let mut plot = Frame::default();
+        let local_plot = self.plot_frame(Frame { x: 0., y: 0., ..bounds }, selection.header);
+        let mut hovered = None;
         if effective_kind == ChartKind::Pie {
             plot = self.plot_frame(bounds, selection.header);
             pie_slices = selection.pie(&data, None, selected_pie);
         } else {
+            hovered = self.hovered_sample(&data, &selection, local_plot);
             ChartPlot {
                 shown: self.shown,
+                hovered,
                 ..Default::default()
             }
             .draw(&data, effective_kind, &selection, bounds, scale, |area, mark| {
@@ -414,7 +444,10 @@ impl ChartSource<'_> {
                     match series.shape {
                         Shape::Line { points, .. } => strokes.push((series.series, points.to_vec())),
                         Shape::Band { points } => bands.push((series.series, points.to_vec())),
-                        Shape::Bars { rects, .. } => bars.push((series.series, rects.to_vec())),
+                        Shape::Bars { rects, highlight } => {
+                            bars.push((series.series, rects.to_vec()));
+                            highlights.extend(highlight.map(|rect| (series.series, vec![rect])));
+                        }
                     }
                 }
             })
@@ -430,7 +463,6 @@ impl ChartSource<'_> {
             .filter(|r| r.is_finite() && *r > 0.);
         let chart_options = self.chart_options(&settings, currency, rate)?;
         let glass = self.glass()?;
-        let local_plot = self.plot_frame(Frame { x: 0., y: 0., ..bounds }, selection.header);
         if effective_kind == ChartKind::Pie {
             let hovered_slice = self.hovered.and_then(|[hx, hy]| {
                 let point = Point { x: hx - local_plot.x, y: hy - local_plot.y };
@@ -475,6 +507,7 @@ impl ChartSource<'_> {
                 bands,
                 strokes,
                 bars,
+                highlights,
                 dual_axis: selection.dual_axis,
                 currency: currency.to_owned(),
                 horizontal: Vec::new(),
@@ -496,6 +529,7 @@ impl ChartSource<'_> {
             bands,
             strokes,
             bars,
+            highlights,
             dual_axis: selection.dual_axis,
             currency: currency.to_owned(),
             horizontal: Vec::new(),
@@ -566,108 +600,90 @@ impl ChartSource<'_> {
         } else if let Some(s) = right {
             push_ticks(vertical_ticks(s, shown_right.unwrap_or_else(|| s.range()), "", None), true);
         }
-        if let Some([hx, hy]) = self.hovered
-            && hx >= local_plot.x - 8.
-            && hx <= local_plot.x + local_plot.width + 8.
-            && hy >= local_plot.y
-            && hy <= local_plot.y + local_plot.height
-        {
-            let hit = hit_test(
-                data.x(),
-                HitTest {
-                    range: selection.range,
-                    normalized_x: (hx - local_plot.x) / local_plot.width,
-                    step_interval: data.step_interval(),
-                    midpoint: self.kind.is_bar() || self.kind == ChartKind::Step && selection.dual_axis,
-                    leading_interval: data.leading_interval(self.kind),
-                },
-            );
-            if let Some(hit) = hit.filter(|hit| hit.index < data.len()) {
-                let index = hit.index;
-                let end = data.x()[index];
-                let vis_hi = start + selection.range.upper * span;
-                let mut x_value = end;
-                let mut visible_point = true;
-                if self.kind == ChartKind::Step {
-                    let prev = if index == 0 { start } else { data.x()[index - 1] };
-                    if prev > vis_hi {
-                        visible_point = false;
-                    } else if end < low
-                        && (selection.dual_axis
-                            || index + 1 >= data.len()
-                            || low - end > data.x()[index + 1] - low)
-                    {
-                        visible_point = false;
-                    } else {
-                        let anchor = if selection.dual_axis { prev + (end - prev) * 0.5 } else { end };
-                        x_value = anchor.clamp(low, vis_hi);
-                    }
+        if let Some(index) = hovered {
+            let end = data.x()[index];
+            let vis_hi = start + selection.range.upper * span;
+            let mut x_value = end;
+            let mut visible_point = true;
+            if self.kind == ChartKind::Step {
+                let prev = if index == 0 { start } else { data.x()[index - 1] };
+                if prev > vis_hi {
+                    visible_point = false;
+                } else if end < low
+                    && (selection.dual_axis
+                        || index + 1 >= data.len()
+                        || low - end > data.x()[index + 1] - low)
+                {
+                    visible_point = false;
+                } else {
+                    let anchor = if selection.dual_axis { prev + (end - prev) * 0.5 } else { end };
+                    x_value = anchor.clamp(low, vis_hi);
                 }
-                if visible_point {
-                    let px = (x_value - low) / width * plot.width;
-                    let line_x = if self.kind == ChartKind::Step {
-                        px.floor().min((plot.width - 1.).max(0.))
-                    } else {
-                        px.floor()
-                    };
-                    let crosshair = (!self.kind.is_bar()).then_some(Frame {
-                        x: line_x,
-                        y: 0.,
-                        width: 1.,
-                        height: plot.height,
-                    });
-                    let mut bullets = Vec::new();
-                    if matches!(self.kind, ChartKind::Line | ChartKind::Area | ChartKind::Step) {
-                        for (series_index, series) in data.series().iter().enumerate() {
-                            if !selection.visible.get(series_index).copied().unwrap_or(true) {
-                                continue;
-                            }
-                            let Some(&val) = series.values().get(index) else {
-                                continue;
-                            };
-                            let y_range = if selection.dual_axis && series_index == 1 {
-                                shown_right.unwrap_or(shown_left)
-                            } else {
-                                shown_left
-                            };
-                            let denom = (y_range.upper - y_range.lower).max(1e-9);
-                            let py = plot.height - (val - y_range.lower) / denom * plot.height;
-                            bullets.push(ChartBullet {
-                                series: series_index,
-                                frame: Frame {
-                                    x: px - 4.,
-                                    y: py - 4.,
-                                    width: 8.,
-                                    height: 8.,
-                                },
-                            });
+            }
+            if visible_point {
+                let px = (x_value - low) / width * plot.width;
+                let line_x = if self.kind == ChartKind::Step {
+                    px.floor().min((plot.width - 1.).max(0.))
+                } else {
+                    px.floor()
+                };
+                let crosshair = (!self.kind.is_bar()).then_some(Frame {
+                    x: line_x,
+                    y: 0.,
+                    width: 1.,
+                    height: plot.height,
+                });
+                let mut bullets = Vec::new();
+                if matches!(self.kind, ChartKind::Line | ChartKind::Area | ChartKind::Step) {
+                    for (series_index, series) in data.series().iter().enumerate() {
+                        if !selection.visible.get(series_index).copied().unwrap_or(true) {
+                            continue;
                         }
-                    }
-                    let tooltip = Tooltip::new(
-                        &data,
-                        self.kind,
-                        &chart_options,
-                        &selection.visible,
-                        settings.zoomed,
-                        index,
-                    )
-                    .map(|tip| {
-                        let title = tip.title.text(|t, s| {
-                            Date::read(self.values, t).map_or_else(String::new, |d| d.format(s))
+                        let Some(&val) = series.values().get(index) else {
+                            continue;
+                        };
+                        let y_range = if selection.dual_axis && series_index == 1 {
+                            shown_right.unwrap_or(shown_left)
+                        } else {
+                            shown_left
+                        };
+                        let denom = (y_range.upper - y_range.lower).max(1e-9);
+                        let py = plot.height - (val - y_range.lower) / denom * plot.height;
+                        bullets.push(ChartBullet {
+                            series: series_index,
+                            frame: Frame {
+                                x: px - 4.,
+                                y: py - 4.,
+                                width: 8.,
+                                height: 8.,
+                            },
                         });
-                        ChartTooltipInfo {
-                            tooltip: tip,
-                            title,
-                            anchor_x: local_plot.x + px,
-                            glass,
-                        }
-                    });
-                    chart.overlay = Some(ChartOverlay {
-                        crosshair,
-                        bullets,
-                        tooltip,
-                    });
+                    }
                 }
+                let tooltip = Tooltip::new(
+                    &data,
+                    self.kind,
+                    &chart_options,
+                    &selection.visible,
+                    settings.zoomed,
+                    index,
+                )
+                .map(|tip| {
+                    let title = tip.title.text(|t, s| {
+                        Date::read(self.values, t).map_or_else(String::new, |d| d.format(s))
+                    });
+                    ChartTooltipInfo {
+                        tooltip: tip,
+                        title,
+                        anchor_x: local_plot.x + px,
+                        glass,
+                    }
+                });
+                chart.overlay = Some(ChartOverlay {
+                    crosshair,
+                    bullets,
+                    tooltip,
+                });
             }
         }
         Ok(Some(chart))

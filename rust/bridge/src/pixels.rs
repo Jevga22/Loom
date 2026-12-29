@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod effects;
+pub(crate) mod flat;
+pub(crate) mod ink;
+mod pack;
+
 use loom_pixels::{Clip, Image, Page};
 
 fn sizes<const COUNT: usize>(program: &mut &[f64]) -> Option<[usize; COUNT]> {
@@ -32,6 +37,17 @@ fn drawn(mut program: &[f64], mut bytes: &[u8], mask: &[f32], pixels: &mut [u8])
         bytes_per_row,
         is_opaque: is_opaque == 1,
     };
+    let full_page = [left, right, top, bottom, is_crisp, count, is_opaque] == [0, width, 0, height, 0, 0, 0]
+        && mask.is_empty();
+    match program.first() {
+        Some(&pack::BGRA | &pack::RGBA | &pack::ALPHA) => {
+            return full_page.then(|| pack::write(&page, program, bytes, pixels))?;
+        }
+        Some(&effects::CORNERS | &effects::SHADOW | &effects::BLOCK) => {
+            return (full_page && bytes.is_empty()).then(|| effects::apply(&page, program, pixels))?;
+        }
+        _ => {}
+    }
     let clip = Clip {
         columns: left..right,
         rows: top..bottom,

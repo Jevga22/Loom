@@ -1,0 +1,12 @@
+import time
+state status = "idle"
+on load(delay) {
+    status = "loading"
+    try {
+        await(timeout: 2) time.sleep(delay)
+        status = "loaded"
+    } catch err {
+        status = err
+    }
+}
+Text(status).id("status")

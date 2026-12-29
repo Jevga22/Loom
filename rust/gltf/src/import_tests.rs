@@ -71,6 +71,45 @@ fn flattened_meshes_face_their_normals() {
     }
 }
 
+#[test]
+fn tiny_mirrored_and_flat_scales_keep_the_winding() {
+    for (scale, indices) in [
+        ("[-1e-16,1e-16,1e-16]", [0, 2, 1]),
+        ("[1e-16,1e-16,0]", [0, 1, 2]),
+    ] {
+        let mut w = Writer::default();
+        w.bounded(&[0., 0., 0., 1., 0., 0., 0., 1., 0.], "VEC3");
+        w.floats(&[0., 0., 1.].repeat(3), "VEC3");
+        w.meshes = vec![r#"{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}"#.into()];
+        w.nodes = vec![format!(r#"{{"mesh":0,"scale":{scale}}}"#)];
+        w.scene_nodes = vec![0];
+        let bytes = payload(&w.glb()).unwrap();
+        let model = decode(&bytes, Limits::STANDARD).unwrap();
+        let mesh = &model.meshes()[0];
+        assert_eq!(mesh.indices.integers().collect::<Vec<_>>(), indices);
+        let p: Vec<f64> = mesh.positions.floats().map(f64::from).collect();
+        let side = |to: usize| -> [f64; 3] {
+            let (a, b) = (indices[0] as usize * 3, indices[to] as usize * 3);
+            std::array::from_fn(|k| p[b + k] - p[a + k])
+        };
+        let (a, b) = (side(1), side(2));
+        let face = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let length = face.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let normals: Vec<f64> = mesh.normals.floats().map(f64::from).collect();
+        assert_eq!(normals.len(), 9, "{scale}");
+        for normal in normals.chunks_exact(3) {
+            let apart = (0..3)
+                .map(|k| (normal[k] - face[k] / length).powi(2))
+                .sum::<f64>();
+            assert!(apart.sqrt() <= 1e-5, "{scale}");
+        }
+    }
+}
+
 struct Joint {
     translation: V3,
     rotation: V4,

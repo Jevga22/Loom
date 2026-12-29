@@ -1814,7 +1814,7 @@ mod tests {
             runtime::{Page, PageSurface, Size},
         };
         crate::desktop::text::tests::install_bundled();
-        let draw = |hex: &str, known: bool| {
+        let draw = |hex: &str, known: bool, uncovered: f64| {
             let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
             let surface = PageSurface { viewport: Size { width: 200., height: 100. }, ..PageSurface::default() };
             let mut measure = super::super::DesktopMeasurer::new(1.);
@@ -1823,9 +1823,9 @@ mod tests {
             super::super::desktop_text::loom_host_page_text_emoji_source(known.then_some(two_emoji));
             let (mut asked, mut drawn, mut cache) = (Vec::new(), Vec::new(), Paragraphs::default());
             PageText::default()
-                .prepare_layers(&snapshot, |_, field, request, output| {
+                .prepare_layers(&snapshot, |_, field, mut request, output| {
                     let mut theme = snapshot.layout.theme.clone();
-                    let uncovered = request.uncovered;
+                    request.uncovered = uncovered;
                     let resolve = |batch: &mut PageImages| {
                         batch
                             .answer_inline(|request| {
@@ -1837,7 +1837,7 @@ mod tests {
                             .map(|_| ())
                     };
                     shape(&mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., &mut Vec::new(), resolve, |_, _| Ok(()))?;
-                    drawn.extend(output.written_pictures().iter().map(|picture| (picture.handle, picture.image, picture.opacity, uncovered)));
+                    drawn.extend(output.written_pictures().iter().map(|picture| (picture.handle, picture.image, picture.opacity)));
                     Ok(())
                 })
                 .unwrap();
@@ -1850,17 +1850,18 @@ mod tests {
         let old = "4c4f4f4d060008000367656e04686f73740474657874056c6162656c012a076c656164696e6708696e66696e69747901030102030000000000020300037d00060108000308050405050a0003780b00032800000003020005060d0005070f0005070100010000070000";
         // the same text without "host" and "gen"
         let plain = "4c4f4f4d060005000474657874012a076c656164696e6708696e66696e6974790101010000000000020300037d000601080005020a0003780b00032800000003020005030d0005040f0005040100010000070000";
-        let (asked, drawn) = draw(host, true);
-        assert_eq!(asked, [("emoji:one".to_owned(), true), ("emoji:two".to_owned(), true)]);
-        let [one, two] = drawn[..] else { panic!("{drawn:?}") };
-        assert_eq!((one.0, one.1.x, one.1.y, one.1.width, one.1.height, one.2), (1, 30., 40., 20., 20., 1.));
-        assert_eq!((two.0, two.1.x, two.1.y, two.1.width, two.1.height), (2, 5., 42., 10., 10.));
-        assert_eq!(two.2, two.3 as f32, "a spoiler over the emoji decides how much of it shows");
-        let (asked, drawn) = draw(old, true);
+        for uncovered in [1., 0.5, 0.] {
+            let (asked, drawn) = draw(host, true, uncovered);
+            assert_eq!(asked, [("emoji:one".to_owned(), true), ("emoji:two".to_owned(), true)]);
+            let shown = drawn.iter().map(|&(handle, frame, opacity)| (handle, [frame.x, frame.y, frame.width, frame.height], opacity)).collect::<Vec<_>>();
+            let both = [(1, [30., 40., 20., 20.], 1.), (2, [5., 42., 10., 10.], uncovered as f32)];
+            assert_eq!(shown, both[..1 + usize::from(uncovered > 0.)], "a spoiler over the emoji decides how much of it shows");
+        }
+        let (asked, drawn) = draw(old, true, 1.);
         assert!(asked.is_empty() && drawn.is_empty(), "an old generation of the text shows no emoji");
-        let (asked, drawn) = draw(host, false);
+        let (asked, drawn) = draw(host, false, 1.);
         assert!(asked.is_empty() && drawn.is_empty(), "a host that is not asked shows none");
-        let (asked, drawn) = draw(plain, true);
+        let (asked, drawn) = draw(plain, true, 1.);
         assert!(asked.is_empty() && drawn.is_empty(), "a text of the page asks nobody");
     }
 

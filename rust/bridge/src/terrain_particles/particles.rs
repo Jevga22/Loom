@@ -2,12 +2,136 @@ use loom_terrain_particles::Error;
 use loom_terrain_particles::particles::{
     Batch, Bounds, Card, Frame, Grid, HEIGHT_COUNT, MAX_PARTICLES, MAX_SYSTEMS, System,
 };
-use std::ops::Range;
 
 const SYSTEM_VALUES: usize = 48;
 const SYSTEM_CODES: usize = 12;
 const CARD_BYTES: usize = 12 * size_of::<f32>() + 2;
 const PARALLEL_PARTICLES: usize = 8192;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct View {
+    time: f64,
+    eye: [f32; 3],
+    right: [f32; 3],
+    up: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Input {
+    values: [f32; SYSTEM_VALUES],
+    codes: [u32; SYSTEM_CODES],
+}
+
+impl Input {
+    pub(crate) fn prepare(
+        p: super::cloud::Config,
+        count: usize,
+        centre: [f32; 3],
+        wind: [f32; 3],
+        grid: Grid,
+        heights: bool,
+    ) -> Self {
+        fn vector([x, y, z]: [f32; 3], w: f32) -> [f32; 4] {
+            [x, y, z, w]
+        }
+        let span = if p.follow_camera {
+            p.area[0].max(p.area[2])
+        } else {
+            0.
+        };
+        let values = [
+            vector(centre, u8::from(p.follow_camera) as f32),
+            vector(p.area, span),
+            vector(p.velocity_low, p.drag),
+            vector(p.velocity_high, 0.),
+            vector(p.gravity, p.wander),
+            [p.life[0], p.life[1], p.cycle[0], p.cycle[1]],
+            [p.size[0], p.size[1], p.stretch, p.far_fade],
+            vector(p.color_start, u8::from(p.lit) as f32),
+            vector(p.color_end, p.bounce),
+            [p.spin[0], p.spin[1], p.splash_size, p.splash_life],
+            [
+                grid.origin[0],
+                grid.origin[1],
+                grid.cell,
+                u8::from(p.collide && heights) as f32,
+            ],
+            vector(wind.map(|v| v * p.wind), 0.),
+        ];
+        let mut codes = [0; SYSTEM_CODES];
+        codes[..4].copy_from_slice(&p.glyphs.packed.0);
+        codes[4..8].copy_from_slice(&p.splashes.packed.0);
+        let splashes = if p.collide { p.splash_count as u32 } else { 0 };
+        codes[8..].copy_from_slice(&[
+            p.glyphs.count.min(16) as u32,
+            count as u32,
+            splashes | ((p.splashes.count.min(16) as u32) << 8),
+            p.seed,
+        ]);
+        Self {
+            values: std::array::from_fn(|i| values[i / 4][i % 4]),
+            codes,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Output {
+    centre: [f32; 3],
+    across: [f32; 3],
+    along: [f32; 3],
+    color: [f32; 3],
+    code: u8,
+    narrow: u8,
+    lit: u8,
+    reserved: u8,
+}
+
+pub(crate) fn flight(view: View, input: &[Input], samples: &[f32]) -> crate::LoomBridgeAnswer {
+    crate::keep(Vec::len, || {
+        let frame = Frame {
+            time: view.time,
+            eye: view.eye,
+            right: view.right,
+            up: view.up,
+            budget: MAX_PARTICLES,
+        };
+        compute(
+            &frame,
+            input.iter().map(|s| {
+                let mut codes = s.codes;
+                codes[9] = codes[9].min(MAX_PARTICLES as u32);
+                (&s.values, codes)
+            }),
+            samples,
+        )
+    })
+}
+
+pub(crate) fn read(id: u64, out: &mut [Output]) -> bool {
+    crate::with(id, |cards: &Vec<Card>| {
+        if out.len() != cards.len() {
+            return false;
+        }
+        for (slot, card) in out.iter_mut().zip(cards) {
+            *slot = Output {
+                centre: card.centre,
+                across: card.across,
+                along: card.along,
+                color: card.color,
+                code: card.code,
+                narrow: card.is_narrow.into(),
+                lit: card.is_lit.into(),
+                reserved: 0,
+            };
+        }
+        true
+    })
+    .unwrap_or(false)
+}
 
 pub(crate) fn card_bytes(
     time: f64,
@@ -35,10 +159,29 @@ pub(crate) fn card_bytes(
     {
         return None;
     }
+    let cards = compute(&frame, rows.iter().zip(codes.iter().copied()), samples)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(cards.len().checked_mul(CARD_BYTES)?)
+        .ok()?;
+    for card in cards {
+        write_card(card, &mut bytes);
+    }
+    Some(bytes)
+}
+
+fn compute<'a>(
+    frame: &Frame,
+    rows: impl ExactSizeIterator<Item = (&'a [f32; SYSTEM_VALUES], [u32; SYSTEM_CODES])>,
+    samples: &[f32],
+) -> Option<Vec<Card>> {
+    if rows.len() > MAX_SYSTEMS {
+        return None;
+    }
     let mut systems = Vec::with_capacity(rows.len());
     let mut remaining = MAX_PARTICLES;
     let mut collisions = 0;
-    for (row, codes) in rows.iter().zip(codes) {
+    for (row, codes) in rows {
         if remaining == 0 {
             break;
         }
@@ -46,7 +189,7 @@ pub(crate) fn card_bytes(
         if count == 0 {
             continue;
         }
-        match system(row, codes, remaining) {
+        match system(row, &codes, remaining) {
             Ok(system) => {
                 systems.push(system);
                 if row[43] > 0.5 {
@@ -59,20 +202,22 @@ pub(crate) fn card_bytes(
         remaining = remaining.saturating_sub(count);
     }
     let samples = (!samples.is_empty()).then_some(samples);
-    let batch = Batch::new(&systems, &frame, samples).ok()?;
+    let batch = Batch::new(&systems, frame, samples).ok()?;
+    let run = |range| {
+        let mut cards = Vec::new();
+        batch.step_range(range, &mut cards).ok()?;
+        Some(cards)
+    };
     if samples.is_some() && collisions >= PARALLEL_PARTICLES {
         let middle = batch.len() / 2;
-        let (left, right) = super::together(
-            || write_range(&batch, 0..middle, batch.len()),
-            || write_range(&batch, middle..batch.len(), batch.len() - middle),
-        );
-        let mut bytes = left?;
+        let (left, right) = super::together(|| run(0..middle), || run(middle..batch.len()));
+        let mut cards = left?;
         let mut tail = right?;
-        bytes.try_reserve_exact(tail.len()).ok()?;
-        bytes.append(&mut tail);
-        Some(bytes)
+        cards.try_reserve_exact(tail.len()).ok()?;
+        cards.append(&mut tail);
+        Some(cards)
     } else {
-        write_range(&batch, 0..batch.len(), batch.len())
+        run(0..batch.len())
     }
 }
 
@@ -95,24 +240,6 @@ fn system(
         .first_chunk::<12>()
         .ok_or(Error::InvalidDimensions)?;
     System::from_gpu(values, glyphs, splash_glyphs, counts)
-}
-
-fn write_range(batch: &Batch<'_>, range: Range<usize>, capacity: usize) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(capacity.checked_mul(CARD_BYTES)?)
-        .ok()?;
-    let mut full = false;
-    batch
-        .for_each_card(range, |card| {
-            if !full && bytes.try_reserve(CARD_BYTES).is_ok() {
-                write_card(card, &mut bytes);
-            } else {
-                full = true;
-            }
-        })
-        .ok()?;
-    (!full).then_some(bytes)
 }
 
 fn write_card(card: Card, output: &mut Vec<u8>) {
@@ -212,6 +339,51 @@ mod tests {
             spec.seed,
         ]);
         (values, codes)
+    }
+
+    #[test]
+    fn metal_and_card_systems_agree_on_every_word() {
+        for follow_camera in [false, true] {
+            for collide in [false, true] {
+                let spec = Spec {
+                    count: 380,
+                    velocity_low: [-2., -6., 0.5],
+                    velocity_high: [0., -3., 0.25],
+                    life: [1., 3.5],
+                    glyphs: b"abcdefghijklmnopqr",
+                    splash_glyphs: b"q!",
+                    color_start: 0xff00_66ff,
+                    color_end: 0xffff_7700,
+                    follow_camera,
+                    collide,
+                    splash_count: if collide { 3 } else { 0 },
+                    ..Default::default()
+                };
+                let grid = Grid {
+                    origin: [-4., 1.],
+                    cell: 0.5,
+                };
+                let (values, codes) = gpu(&spec, collide.then_some(grid));
+                let config = crate::terrain_particles::cloud::Config::new([0.; 3], spec, 0.);
+                let packet = Input::prepare(
+                    config,
+                    spec.count,
+                    [0., 7., 0.],
+                    [0.; 3],
+                    if collide {
+                        grid
+                    } else {
+                        Grid {
+                            origin: [0.; 2],
+                            cell: 1.,
+                        }
+                    },
+                    collide,
+                );
+                assert_eq!(packet.values, values);
+                assert_eq!(packet.codes, codes);
+            }
+        }
     }
 
     #[test]

@@ -434,7 +434,7 @@ struct State {
     breaks: Vec<(usize, u32)>,
     break_cache: FastMap<u64, (Box<str>, Rc<[u32]>)>,
     break_order: VecDeque<u64>,
-    face_metrics: FastMap<(SharedString, u32, u32, u32), LoomTextFace>,
+    face_metrics: FastMap<(SharedString, u32, u32, u32), (LoomTextFace, bool)>,
     cluster_cache: FastMap<u64, CachedClusters>,
     cluster_order: VecDeque<u64>,
     recent: FastMap<u64, Rc<Block>>,
@@ -2958,20 +2958,20 @@ pub fn loom_text_features(set: u32, tags: char_p::Ref<'_>) {
 
 #[ffi_export]
 pub fn loom_text_face(family: char_p::Ref<'_>, size: f32, weight: f32, flags: u32) -> LoomTextFace {
-    measure_face(family.to_str(), size, weight, flags)
+    measure_face(family.to_str(), size, weight, flags).0
 }
 
-fn measure_face(family: &str, size: f32, weight: f32, flags: u32) -> LoomTextFace {
+fn measure_face(family: &str, size: f32, weight: f32, flags: u32) -> (LoomTextFace, bool) {
     let clamped_size = finite(size).clamp(1., 400.);
     let clamped_weight = finite(weight).clamp(100., 900.);
     let key_flags = flags & !6;
     let family_shared = shared_family(family);
     let cache_key = (family_shared.clone(), f32_key(clamped_size), f32_key(clamped_weight), key_flags);
     let cached = STATE.with_borrow(|s| s.system.as_ref().and_then(|_| s.face_metrics.get(&cache_key).copied()));
-    if let Some(metrics) = cached {
-        return metrics;
+    if let Some(measured) = cached {
+        return measured;
     }
-    let Some(system) = system() else { return LoomTextFace::default() };
+    let Some(system) = system() else { return (LoomTextFace::default(), family == ".SystemUIFont") };
     let font = text_font(family_shared, clamped_weight, key_flags, 0.);
     let id = system.resolve_font(&font);
     let metrics = LoomTextFace {
@@ -2980,13 +2980,14 @@ fn measure_face(family: &str, size: f32, weight: f32, flags: u32) -> LoomTextFac
         cap_height: system.cap_height(id, px(clamped_size)).into(),
         x_height: system.x_height(id, px(clamped_size)).into(),
     };
+    let measured = (metrics, font.family == ".SystemUIFont");
     STATE.with_borrow_mut(|s| {
         if s.face_metrics.len() >= 256 {
             s.face_metrics.clear();
         }
-        s.face_metrics.insert(cache_key, metrics);
+        s.face_metrics.insert(cache_key, measured);
     });
-    metrics
+    measured
 }
 
 #[derive_ReprC]

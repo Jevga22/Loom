@@ -226,3 +226,47 @@ impl RectMask {
         })
     }
 }
+
+#[test]
+fn rounded_keyframes_clamp_each_radius_to_the_shorter_side() {
+    let track = |name, values: Vec<f64>| {
+        let keys = Segments::new(values.len(), &Default::default(), Some(loom_motion::Timing::LINEAR));
+        (name, keys, values)
+    };
+    let mask = RoundMask::new(
+        [
+            track("maskWidth", vec![10., -5.]),
+            track("maskRadius", vec![3., 3.]),
+        ].into_iter(),
+        None,
+        false,
+    );
+    let start = mask.sample(Some(0.), [40., 30.]);
+    let end = mask.sample(Some(1.), [40., 30.]);
+    assert_eq!((start.frame.width, start.frame.height, start.radius), (10., 30., 3.));
+    assert_eq!((end.frame.width, end.frame.height, end.radius), (0., 30., 0.));
+
+    let oversized = RoundMask::new(
+        [
+            track("maskWidth", vec![10., 40.]),
+            track("maskHeight", vec![30., 10.]),
+            track("maskRadius", vec![8., 8.]),
+        ].into_iter(),
+        None,
+        false,
+    );
+    for progress in [0., 1.] {
+        assert_eq!(oversized.sample(Some(progress), [40., 30.]).radius, 5.);
+    }
+    assert!(!oversized.can_play());
+    let mismatched = RoundMask::new(
+        [
+            track("maskWidth", vec![10., 40.]),
+            track("maskHeight", vec![10.]),
+        ].into_iter(),
+        None,
+        false,
+    );
+    assert!(!mismatched.can_play());
+    assert!(!RoundMask::new(std::iter::empty(), None, false).can_play());
+}

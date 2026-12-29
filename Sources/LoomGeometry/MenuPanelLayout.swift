@@ -1,59 +1,43 @@
+import CLoomBridge
 import Foundation
 
-package struct LoomMenuPanelLayout: Equatable {
-    package let shape: CGRect
-    package let backdrop: CGRect
-    package let effect: CGRect
-    package let contentHost: CGRect
-    package let content: CGRect
+package typealias LoomMenuPanelLayout = CLoomBridge.LoomMenuPanelLayout
 
-    package init(bounds: CGRect, body: CGRect?, backdrop collapsed: CGRect?, clipsBackdrop: Bool, hostsContent: Bool) {
-        let body = body ?? bounds
-        shape = collapsed ?? bounds
-        backdrop = collapsed ?? body
-        contentHost = CGRect(origin: .zero, size: backdrop.size)
-        effect = clipsBackdrop ? contentHost : backdrop
-        content = hostsContent ? body.offsetBy(dx: -backdrop.minX, dy: -backdrop.minY) : body
+extension LoomMenuPanelLayout {
+    package init(bounds: CGRect, body: CGRect?, backdrop: CGRect?, clipsBackdrop: Bool, hostsContent: Bool) {
+        self = loom_menu_layout(.init(bounds), .init(body), .init(backdrop), clipsBackdrop, hostsContent)
     }
 
-    package var hairline: CGRect { shape.insetBy(dx: -0.5, dy: -0.5) }
+    package var shape: CGRect { shapeRect.frame }
+    package var backdrop: CGRect { backdropRect.frame }
+    package var effect: CGRect { effectRect.frame }
+    package var contentHost: CGRect { hostRect.frame }
+    package var content: CGRect { contentRect.frame }
+    package var hairline: CGRect { loom_menu_hairline(self).frame }
 
-    package static func corner(_ radius: CGFloat, in rect: CGRect) -> CGFloat {
-        min(radius, rect.width / 2, rect.height / 2)
-    }
+    package static func corner(_ radius: CGFloat, in rect: CGRect) -> CGFloat { loom_menu_corner(radius, .init(rect)) }
 
-    package enum Hit: Equatable {
-        case content
-        case panel
-        case siblings
-    }
+    package enum Hit { case content, panel, siblings }
 
     package static func hit(at point: CGPoint, body: CGRect?, backdrop: CGRect?, glass: Bool, revealed: @autoclosure () -> Bool) -> Hit {
-        let collapsed = glass || backdrop == body ? nil : backdrop
-        if let collapsed, !collapsed.contains(point) { return .panel }
-        if revealed() { return .content }
-        return collapsed == nil ? .siblings : .panel
+        let hit = loom_menu_hit(.init(point), .init(body), .init(backdrop), glass)
+        if hit.testContent && revealed() { return .content }
+        return hit.siblings ? .siblings : .panel
     }
 }
 
 extension LoomMenuPlacement {
     package static let shadowInset: CGFloat = 40
 
-    package static func surfaceSize(content: CGSize) -> CGSize {
-        CGSize(width: content.width + inset * 2, height: content.height + inset * 2)
-    }
-
-    package static func panelFrame(in surface: CGSize) -> CGRect {
-        CGRect(x: inset, y: inset, width: max(0, surface.width - inset * 2), height: max(0, surface.height - inset * 2))
-    }
+    package static func surfaceSize(content: CGSize) -> CGSize { loom_menu_surface_size(.init(content)).frame.size }
+    package static func panelFrame(in surface: CGSize) -> CGRect { loom_menu_panel_frame(.init(surface)).frame }
 
     package static func topPanelContentFrame(in frame: CGRect, content: CGSize, extra: CGFloat, flipped: Bool = false) -> CGRect {
-        CGRect(x: floor((frame.width - content.width) / 2), y: flipped ? frame.height - extra - content.height : extra, width: content.width, height: content.height)
+        loom_menu_panel_content(.init(frame), .init(content), extra, flipped).frame
     }
 
     package static func hostFrame(containing frames: [CGRect]) -> CGRect? {
-        let bounds = frames.reduce(CGRect.null) { $0.union($1) }
-        guard !bounds.isNull else { return nil }
-        return bounds.insetBy(dx: -shadowInset, dy: -shadowInset).integral
+        let rect = loom_menu_host_frame(frames.map { LoomControlRect($0) }, frames.count)
+        return rect.width.isNaN ? nil : rect.frame
     }
 }

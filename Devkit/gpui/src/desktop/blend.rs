@@ -45,6 +45,7 @@ pub struct Pattern {
     pub opacity: f32,
     pub id: u64,
     pub picture: Rc<EffectImage>,
+    pub is_covered: bool,
 }
 
 impl PartialEq for Pattern {
@@ -55,6 +56,7 @@ impl PartialEq for Pattern {
             && self.tile == other.tile
             && self.columns == other.columns
             && self.opacity == other.opacity
+            && self.is_covered == other.is_covered
             && Rc::ptr_eq(&self.picture, &other.picture)
     }
 }
@@ -984,6 +986,7 @@ mod tests {
                 opacity: 1.,
                 id: 1,
                 picture: std::rc::Rc::new(EffectImage { texture, contents: EffectContents::Pixels(pixels) }),
+                is_covered: false,
             });
         });
         let all = [

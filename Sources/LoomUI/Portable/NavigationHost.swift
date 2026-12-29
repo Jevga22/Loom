@@ -100,11 +100,11 @@ open class LoomNavigationHost: LoomScreenHost {
         root.showOverflow()
         content.autoresizesSubviews = false
         content.smoothCorners()
-        let page = LoomPage<LoomPlatformView>(view: root, backdrop: NavigationBackdropHost.make?(.zero) ?? NavigationBarStyle.surface(), opaque: screen.isOpaque)
+        let backdrop = NavigationBarStyle.surface()
+        backdrop.passesThroughUnpainted = true
+        let page = LoomPage<LoomPlatformView>(view: root, backdrop: backdrop, opaque: screen.isOpaque)
         screen.page = page
-        (page.backdrop as? LoomView)?.passesThroughUnpainted = true
         page.backdrop.background = screen.backdorColor
-        if let mode = screen.bgMode { (page.backdrop as? any NavigationBackdropSurface)?.backgroundMode = mode }
         if let custom = screen.hostedNavigationBackdrop { page.backdrop.addSubview(custom.view) }
         root.addSubview(page.backdrop)
         root.addSubview(content)
@@ -151,7 +151,6 @@ open class LoomNavigationHost: LoomScreenHost {
         #endif
         let layout = NavigationPageLayout(page: page.view.frame, offset: screen.pageOffset, traits: screen.pageTraits, columns: columns(for: screen, body: true))
         LoomViewSlot(page.backdrop).move(to: layout.backdrop, curve: curve)
-        (page.backdrop as? any NavigationBackdropSurface)?.updateLayout(size: layout.backdrop.size, curve: curve)
         if let custom = screen.hostedNavigationBackdrop { LoomViewSlot(custom.view).move(to: CGRect(origin: .zero, size: layout.backdrop.size), curve: curve) }
         if let trailing = screen.trailingPane { LoomViewSlot(trailing).move(to: layout.trailing, curve: curve) }
         if let content = screen.pageContent {
@@ -214,10 +213,6 @@ open class LoomNavigationHost: LoomScreenHost {
 
     private(set) var headerOverflow: CGFloat = 0
 
-    private var loomHeaders: [LoomNavigationStage.Header<LoomPlatformView>] {
-        headers.ordered.map { .init(view: $0.surface, height: $0.height, realHeight: $0.realHeight) }
-    }
-
     public func hasHeader(_ slot: HeaderSlot) -> Bool { headers.contains(slot) }
 
     public func showHeader(_ slot: HeaderSlot, view: LoomView, height: CGFloat, realHeight: CGFloat? = nil) {
@@ -227,7 +222,7 @@ open class LoomNavigationHost: LoomScreenHost {
         case .resized: updateActiveControllerLayout(curve: nil)
         case let .entered(replacing: previous):
             let animated = !LoomView.input.reducesMotion
-            if let previous { LoomNavigationStage.dismissHeader(previous.surface, height: previous.realHeight, animated: animated) }
+            if let previous { LoomNavigationStage.dismissHeader(previous.view, height: previous.realHeight, animated: animated) }
             view.frame = columns(for: controller).enteringHeader(height: actual)
             navigationHeadersDidChange(animated: animated, raise: true)
         }
@@ -237,21 +232,21 @@ open class LoomNavigationHost: LoomScreenHost {
         headerOwners[slot] = nil
         guard let previous = headers.hide(slot) else { return }
         let animated = animated && !LoomView.input.reducesMotion
-        LoomNavigationStage.dismissHeader(previous.surface, height: previous.realHeight, animated: animated)
+        LoomNavigationStage.dismissHeader(previous.view, height: previous.realHeight, animated: animated)
         navigationHeadersDidChange(animated: animated, raise: false)
     }
 
     private func navigationHeadersDidChange(animated: Bool, raise: Bool) {
         updateActiveControllerLayout(curve: animated ? ContainerLayout.motion("headerCurve", duration: LoomNavigationStage.headerMotion.duration) : nil)
         if raise {
-            navigation.stage.raiseHeaders(loomHeaders)
+            navigation.stage.raiseHeaders(headers.ordered)
         }
     }
 
     private func layoutLoomHeaders(for controller: LoomScreenHost, curve: LoomCurve?) {
         let slot = columns(for: controller)
         headerOverflow = navigation.stage.layoutHeaders(
-            loomHeaders, x: slot.headerX, width: slot.headerWidth,
+            headers.ordered, x: slot.headerX, width: slot.headerWidth,
             place: { if $0.frame != $1 { LoomViewSlot($0).move(to: $1, curve: curve) } }
         )
     }
@@ -421,7 +416,7 @@ open class LoomNavigationHost: LoomScreenHost {
             push: style == .push, geometry: stageGeometry, duration: ContainerLayout.metric("motion"), interactiveX: popInteractiveInset,
             updateHeaders: { [weak self] in
                 guard let self else { return }
-                self.containerView.raiseHeaders(self.loomHeaders)
+                self.containerView.raiseHeaders(self.headers.ordered)
             }, departed: { [weak self, weak outgoing = outgoing?.view] in
                 guard let self else { return }
                 if !animated { controller.viewWillAppear(false) }
@@ -457,7 +452,6 @@ open class LoomNavigationHost: LoomScreenHost {
         (headerOwners[.call] as? LoomAppearanceView)?.applyAppearance(theme)
         for owner in stack {
             guard let page = existingContainerOf(owner) else { continue }
-            (page.backdrop as? LoomAppearanceView)?.applyAppearance(theme)
             page.backdrop.background = owner.backdorColor
             owner.applyPageCorners()
             owner.navigationBarSurface?.update(context: NavigationBarStyle.context())

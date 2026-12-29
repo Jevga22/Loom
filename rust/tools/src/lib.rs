@@ -7,6 +7,7 @@ pub mod editor_window;
 pub use driver::{handles, run};
 pub mod cost;
 pub mod docs;
+pub mod demo;
 pub mod fixture;
 pub mod fuzz;
 pub mod inspector;

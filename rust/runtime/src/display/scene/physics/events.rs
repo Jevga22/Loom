@@ -7,7 +7,7 @@ use loom_physics_2d::types::ContactEvent;
 use std::sync::{Arc, Mutex};
 
 const PER_FRAME: usize = 16;
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 16] = [
     "fixedTick",
     "tick",
     "collide",
@@ -22,6 +22,8 @@ const NAMES: [&str; 14] = [
     "physicsSleep",
     "settle",
     "arrive",
+    "land",
+    "jump",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -40,7 +42,14 @@ impl Heard {
     }
 
     pub(super) fn has(self, name: &str) -> bool {
-        NAMES.iter().position(|&n| n == name).is_some_and(|at| self.0 & 1 << at != 0)
+        let mut bits = self.0;
+        while bits != 0 {
+            if NAMES[bits.trailing_zeros() as usize] == name {
+                return true;
+            }
+            bits &= bits - 1;
+        }
+        false
     }
 
     pub(super) fn keeps_time(self) -> bool {
@@ -80,7 +89,7 @@ impl Pairs {
 }
 
 #[derive(Debug, PartialEq)]
-struct Note {
+pub(super) struct Note {
     name: &'static str,
     ids: Vec<Arc<str>>,
     number: Option<f64>,
@@ -143,7 +152,14 @@ fn note(list: &mut Vec<Note>, name: &'static str, ids: [Arc<str>; 2], number: Op
 }
 
 impl Simulation {
-    fn event_id(&self, body: i32) -> Arc<str> {
+    pub(super) fn report(&mut self, name: &'static str, ids: impl FnOnce(&Self) -> Vec<Arc<str>>, number: Option<f64>) {
+        if self.heard.has(name) && self.notes.len() < PER_FRAME {
+            let ids = ids(self);
+            self.notes.push(Note { name, ids, number });
+        }
+    }
+
+    pub(super) fn event_id(&self, body: i32) -> Arc<str> {
         let member = self.members.values().find(|m| m.id == body);
         member.and_then(|m| m.label.clone()).unwrap_or_else(|| "".into())
     }
@@ -154,13 +170,17 @@ impl Simulation {
     }
 
     fn sensor_ids(&self, e: &ContactEvent) -> [Arc<str>; 2] {
-        let ids = [self.event_id(e.body_a), self.event_id(e.body_b)];
-        if self.world.is_sensor(e.shape_a) {
-            ids
+        let (sensor, shape, other) = if self.world.is_sensor(e.shape_a) {
+            (e.body_a, e.shape_a, e.body_b)
         } else {
-            let [a, b] = ids;
-            [b, a]
-        }
+            (e.body_b, e.shape_b, e.body_a)
+        };
+        let trigger = self.world.shape_user_data(shape) as u32;
+        let id = self.maps.iter().find_map(|tiles| {
+            let map = tiles.lock().ok()?;
+            map.trigger(sensor, trigger).map(Arc::from)
+        });
+        [id.unwrap_or_else(|| self.event_id(sensor)), self.event_id(other)]
     }
 
     fn gather(&mut self, frame: &mut Frame) {
@@ -172,8 +192,9 @@ impl Simulation {
         let named = |ids: &[Arc<str>; 2]| ids.iter().any(|id| !id.is_empty());
         if heard("sensor") {
             for e in self.world.sensor_begin_events() {
+                if frame.sensors.len() == PER_FRAME { break; }
                 let ids = self.sensor_ids(e);
-                if frame.sensors.len() < PER_FRAME && named(&ids) {
+                if named(&ids) {
                     note(&mut frame.sensors, "sensor", ids, None);
                 }
             }
@@ -182,8 +203,9 @@ impl Simulation {
         let ids = |e: &ContactEvent| [self.event_id(e.body_a), self.event_id(e.body_b)];
         if heard("collide") {
             for e in self.world.contact_begin_events().iter().filter(reported) {
+                if frame.collisions.len() == PER_FRAME { break; }
                 let ids = ids(e);
-                if frame.collisions.len() < PER_FRAME && named(&ids) {
+                if named(&ids) {
                     note(&mut frame.collisions, "collide", ids, Some((e.speed * self.config.scale).into()));
                 }
             }
@@ -246,6 +268,23 @@ impl Simulation {
                 if self.heard.has(name) {
                     let id = m.label.clone().unwrap_or_else(|| "".into());
                     notes.push(Note { name, ids: vec![id], number: None });
+                }
+            }
+        }
+        notes.append(&mut self.notes);
+        if heard("land") || heard("jump") {
+            for controller in self.controllers.iter() {
+                if notes.len() >= PER_FRAME { break; }
+                let state = &controller.state;
+                if state.landed && heard("land") {
+                    notes.push(Note {
+                        name: "land",
+                        ids: vec![self.event_id(controller.filter.id)],
+                        number: Some((state.landing_speed * self.config.scale).round().into()),
+                    });
+                }
+                if state.jumped && heard("jump") {
+                    notes.push(Note { name: "jump", ids: vec![self.event_id(controller.filter.id)], number: None });
                 }
             }
         }
@@ -357,21 +396,27 @@ impl Simulations {
 pub(crate) fn advance(worlds: &Mutex<Simulations>, session: &mut Session<'_>, time: f64) -> Result<()> {
     let lock = || worlds.lock().map_err(|_| crate::values::Error::PageFault);
     let (heard, trust) = (session.heard(), session.trust());
-    let order = {
-        let mut sims = lock()?;
-        sims.heard = heard;
-        sims.order.clone()
-    };
-    for id in order {
-        let mut sims = lock()?;
+    let mut sims = lock()?;
+    sims.heard = heard;
+    let mut charges = sims.surface.as_ref().map(|_| [super::budget::Charge::default(), super::budget::Charge::default()]);
+    for i in 0..sims.order.len() {
+        let Some(&id) = sims.order.get(i) else { break };
         let combined = sims.host.hearing(heard);
+        let host_tick = sims.host_tick && sims.primary == Some(id);
         let Some(sim) = sims.worlds.get_mut(&id) else { continue };
-        let Some((due, elapsed)) = sim.wind(time) else { continue };
         sim.heard = combined;
+        if !host_tick && !sim.started && !sim.was_awake && !sim.active() {
+            sim.time = time;
+            continue;
+        }
+        let past = time - sim.time;
+        let game = sim.config.continuous;
+        let Some((due, elapsed)) = sim.wind(time) else { continue };
+        let start = std::time::Instant::now();
         let ticks = heard.has("fixedTick").then_some(sim.tick_every);
         let interval = sim.tick_every as f64 / sim.clock.hz() as f64;
         let first = sim.clock.steps() - due;
-        let mut frame = Frame::default();
+        let mut frame = Frame { notes: std::mem::take(&mut sim.notes), ..Frame::default() };
         for step in first..first + due {
             if ticks.is_some_and(|every| step % every == 0) {
                 drop(sims);
@@ -385,6 +430,8 @@ pub(crate) fn advance(worlds: &Mutex<Simulations>, session: &mut Session<'_>, ti
         let host_tick = sims.host_tick && sims.primary == Some(id);
         if let Some(sim) = sims.worlds.get_mut(&id) {
             sim.step_softs(elapsed);
+            frame.notes.append(&mut sim.notes);
+            frame.notes.truncate(PER_FRAME);
             sim.show();
             if let Some(dt) = sim.close(time, trust, &mut frame, host_tick) {
                 sims.pending_tick = Some(dt);
@@ -393,12 +440,22 @@ pub(crate) fn advance(worlds: &Mutex<Simulations>, session: &mut Session<'_>, ti
         for notes in [&mut frame.collisions, &mut frame.sensors, &mut frame.notes] {
             sims.host.collect(heard, notes);
         }
-        drop(sims);
-        for notes in [&frame.collisions, &frame.sensors, &frame.notes] {
-            tell(session, notes)?;
+        if !frame.collisions.is_empty() || !frame.sensors.is_empty() || !frame.notes.is_empty() {
+            drop(sims);
+            for notes in [&frame.collisions, &frame.sensors, &frame.notes] {
+                tell(session, notes)?;
+            }
+            sims = lock()?;
+        }
+        if let Some(charges) = &mut charges {
+            charges[usize::from(game)].record(past, due, start);
+        } else if let Some(sim) = sims.worlds.get_mut(&id) {
+            sim.observe_work(trust, start.elapsed());
         }
     }
-    let readings = lock()?.readings(session);
+    if let Some(charges) = charges { sims.account(charges); }
+    let readings = sims.readings(session);
+    drop(sims);
     for Reading { slot, generation, value } in readings {
         let record;
         let value = match &value {

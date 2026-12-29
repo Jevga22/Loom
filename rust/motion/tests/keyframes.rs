@@ -51,9 +51,11 @@ fn every_curve_eases_between_two_keys() {
 fn tracks_share_times_and_curves_unless_they_have_their_own() {
     let options = timed(&[0.0, 0.3, 0.6, 1.0], &[Timing::named("easeIn"), OVERSHOOT]);
     let opacity = values(&[0.0, 1.0, 0.4, 1.0], &options, Some(Timing::named("easeOut")), &MOMENTS);
-    let x = values(&[0.0, 12.0, -6.0, 3.0], &options, None, &MOMENTS);
+    let shared = Segments::new(4, &options, None);
+    let alongside = |values: &[f64]| MOMENTS.map(|t| Track { values, segments: &shared }.value(t));
+    let x = alongside(&[0.0, 12.0, -6.0, 3.0]);
     let y = values(&[5.0, 25.0, 15.0], &options, None, &MOMENTS);
-    let twice = values(&[0.0, 24.0, -12.0, 6.0], &options, None, &MOMENTS);
+    let twice = alongside(&[0.0, 24.0, -12.0, 6.0]);
     let eased = [1.87396710676023, 8.875916089144987, -7.528870444308538, 3.0565577117085123, 3.5368216553971195];
     assert_all_near(
         &opacity,

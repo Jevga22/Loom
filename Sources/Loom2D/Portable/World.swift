@@ -1,4 +1,5 @@
 import CLoomBridge
+import Foundation
 import LoomBridge
 
 public enum P2BodyType: UInt8 {
@@ -81,19 +82,6 @@ public struct P2WorldDef {
     public init(gravity: V2 = V2(0, -10)) { self.gravity = gravity }
 }
 
-public struct P2Profile {
-    public var pairs: Double = 0
-    public var collide: Double = 0
-    public var solve: Double = 0
-    public var finalize: Double = 0
-    public var continuous: Double = 0
-    public var sleep: Double = 0
-    public var total: Double = 0
-    public init(pairs: Double = 0, collide: Double = 0, solve: Double = 0, finalize: Double = 0, continuous: Double = 0, sleep: Double = 0, total: Double = 0) {
-        self.pairs = pairs; self.collide = collide; self.solve = solve; self.finalize = finalize; self.continuous = continuous; self.sleep = sleep; self.total = total
-    }
-}
-
 struct P2Border {
     static let start = P2Count.allCases.count
 
@@ -138,12 +126,6 @@ public final class P2World {
         didSet { def = configured(def) }
     }
     public var gravity: V2 { get { def.gravity } set { def.gravity = newValue } }
-    public var profile = P2Profile()
-    public var profiling = false {
-        didSet {
-            write(.setProfiling) { $0.append(profiling ? 1 : 0) }
-        }
-    }
 
     public init(_ def: P2WorldDef = P2WorldDef()) {
         self.def = def
@@ -166,9 +148,48 @@ public final class P2World {
         border.ask(length) { $0.add(command); more(&$0) }
     }
 
-    func listed(_ what: P2Listing) -> LoomBridgeAnswer? {
+    private func useWorld<Output>(_ action: (UInt64) -> Output) -> Output? {
         if !border.commands.isEmpty { ask() }
-        return border.hasFailed ? nil : border.kept.map { loom_physics_2d_list($0.id, what.rawValue) }
+        guard !border.hasFailed, let world = border.kept else { return nil }
+        return world.use(action)
+    }
+
+    func control(_ body: Int32, step: (UInt64) -> LoomControllerState) -> LoomControllerState {
+        guard let state = useWorld(step) else { return .init() }
+        changed(body)
+        return state
+    }
+
+    func plan(_ request: LoomDrivePlan, _ old: LoomDrive) -> LoomDrive {
+        let result = useWorld { loom_drive_plan($0, old, request) }
+        changed(request.body)
+        return result ?? old
+    }
+
+    func advance(_ entries: inout [LoomDrive], scale: Float, step: Float, gliding: Bool) -> Bool {
+        let changed = useWorld { loom_drive_step($0, &entries, entries.count, scale, step, gliding) } ?? false
+        if changed { changedAll() }
+        return changed
+    }
+
+    func connect(_ attachment: LoomLinkAttachment, _ bytes: [UInt8]) -> (LoomLinkInstalled, LoomBridgeObject, [Int32], [Int32])? {
+        if attachment.target < 0 { _ = groundBody }
+        guard let link = useWorld({ loom_link_install($0, attachment, bytes, bytes.count) }),
+              let handle = try? LoomBridgeObject(link.handle) else { return nil }
+        var ids = [Int32](repeating: 0, count: link.handle.length)
+        guard handle.use({ loom_link_ids($0, &ids, ids.count) }) == LOOM_BRIDGE_DONE else { return nil }
+        changedAll()
+        ask()
+        let links = Array(ids.suffix(link.links))
+        for id in links { added(id, .dynamic) }
+        return (link, handle, Array(ids.prefix(link.joints)), links)
+    }
+
+    func couple(_ tie: LoomBridgeObject, _ owner: Int32, _ target: Int32, _ step: Float) -> Float {
+        guard let impulse = useWorld({ world in tie.use { loom_link_solve(world, $0, step) } }) else { return 0 }
+        changed(owner)
+        changed(target)
+        return impulse
     }
 
     private func count(_ what: P2Count) -> Int {
@@ -234,7 +255,7 @@ public final class P2World {
 
     public var lastAdmissionError: String? {
         guard !border.hasFailed else { return "The physics world has failed" }
-        guard let text = try? listed(.refusal)?.bytes(), !text.isEmpty else { return nil }
+        guard let result = useWorld({ loom_physics_2d_list($0, 0) }), let text = try? result.bytes(), !text.isEmpty else { return nil }
         return String(decoding: text, as: UTF8.self)
     }
 
@@ -244,32 +265,6 @@ public final class P2World {
     public var stepCount: Int { count(.steps) }
     public var contactCount: Int { count(.contacts) }
     public var jointCount: Int { count(.joints) }
-    public var touchingContactCount: Int { solverStats.touching }
-
-    public var solverStats: (touching: Int, onePoint: Int, bundles: Int, bundleLanes: Int) {
-        let counts = statistics
-        return (counts[0], counts[1], counts[2], counts[3])
-    }
-
-    var geometryRows: Int { statistics[4] }
-
-    private var statistics: [Int] {
-        let answer = ask(.counts, 5)
-        return (0..<5).map { Int(answer[Self.start + $0]) }
-    }
-
-    public var memoryReport: [(String, Int)] {
-        let text = (try? listed(.memory)?.bytes()) ?? []
-        let rows = String(decoding: text, as: UTF8.self).split(separator: "\n").compactMap { line -> (String, Int)? in
-            let parts = line.split(separator: " ")
-            return parts.count == 2 ? Int(parts[1]).map { (String(parts[0]), $0) } : nil
-        }
-        let words = border.commands.capacity + border.answer.capacity + bodies.capacity * 18
-        let events = events.reduce(0) { $0 + $1.list.capacity * MemoryLayout<P2ContactEvent>.stride }
-        return rows + [("border", words * 4 + types.capacity + events)]
-    }
-
-    public var memoryBytes: Int { memoryReport.reduce(0) { $0 + $1.1 } }
 
     // MARK: bodies
 
@@ -288,14 +283,6 @@ public final class P2World {
     }
 
     public func bodyType(_ body: Int32) -> P2BodyType { isKnown(body) ? types[Int(body)] : .static }
-
-    public func userData(_ body: Int32) -> Int32 {
-        ask(.body, 2) { $0.add(body) }.id(Self.start)
-    }
-
-    public func shapeCount(_ body: Int32) -> Int {
-        Int(ask(.body, 2) { $0.add(body) }[Self.start + 1])
-    }
 
     @inline(__always) private static func pose(_ body: LoomPhysicsBody) -> P2Transform {
         P2Transform(p: V2(body.origin), q: V2(body.turn))
@@ -375,22 +362,8 @@ public final class P2World {
         return created(.addShape) { $0.add(body); d.write(to: &$0); geometry.write(to: &$0) }
     }
 
-    private func shape(_ shape: Int32, _ at: Int) -> Int32 {
-        ask(.shape, 3) { $0.add(shape) }.id(Self.start + at)
-    }
+    public func isSensor(_ shape: Int32) -> Bool { ask(.shape, 3) { $0.add(shape) }.id(Self.start + 2) != 0 }
 
-    public func shapeBody(_ shape: Int32) -> Int32 { self.shape(shape, 0) }
-    public func shapeUserData(_ shape: Int32) -> Int32 { self.shape(shape, 1) }
-    public func isSensor(_ shape: Int32) -> Bool { self.shape(shape, 2) != 0 }
-
-    func outline(of geometry: P2Geometry) -> (points: [V2], radius: Float)? {
-        let answer = ask(.outline, 2 + 2 * p2MaxPolygonVertices, geometry.write)
-        let count = Int(answer[Self.start])
-        guard count > 0 else { return nil }
-        return ((0..<count).map { answer.vector(Self.start + 2 + 2 * $0) }, answer.number(Self.start + 1))
-    }
-
-    // MARK: joints
 
     public var groundBody: Int32 {
         if let ground { return ground }
@@ -439,8 +412,6 @@ public final class P2World {
         return border.hasFailed ? nil : UInt8(exactly: answer.id(Self.start)).flatMap(P2JointType.init)
     }
 
-    public func isJointAlive(_ joint: Int32) -> Bool { jointType(joint) != nil }
-
     public func jointImpulse(_ id: Int32) -> Float { ask(.jointImpulse, 1) { $0.add(id) }.number(Self.start) }
 
     func jointImpulses(_ joints: [Int32]) -> [Float] {
@@ -448,20 +419,12 @@ public final class P2World {
         return joints.indices.map { answer.number(Self.start + $0) }
     }
 
-    public func jointReactionForce(_ joint: Int32) -> V2 {
-        ask(.jointForce, 2) { $0.add(joint) }.vector(Self.start)
-    }
-
     // MARK: step
 
     public func step(_ dt: Float, substeps: Int = 4) {
         write(.step) { $0.add(dt); $0.add(Int32(clamping: substeps)) }
         changedAll()
-        guard profiling else { ask(); return }
-        let answer = ask(.profile, 7)
-        let times = (0..<7).map { Double(answer.number(Self.start + $0)) }
-        profile = P2Profile(pairs: times[0], collide: times[1], solve: times[2], finalize: times[3], continuous: times[4],
-                            sleep: times[5], total: times[6])
+        ask()
     }
 
     // MARK: events

@@ -1,0 +1,7 @@
+{
+  "name": "api", "summary": "Test API",
+  "functions": [
+    {"name": "api.pick", "parameters": ["event", "items"], "optional": 0, "kind": "action", "access": "public", "summary": "Pick and run a handler"},
+    {"name": "api.pick", "parameters": ["items"], "optional": 0, "kind": "async", "access": "public", "summary": "Pick and resolve"}
+  ]
+}

@@ -1,18 +1,15 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 
-enum GlassGroupLifecyclePolicy {
-    struct Update {
-        let enabled: Bool
-        let recycle: Bool
-        let hostChanged: Bool
-
-        init(existing: CGFloat?, spacing: CGFloat, hasFactory: Bool, hasHost: Bool) {
-            enabled = spacing >= 0 && hasFactory && hasHost
-            recycle = existing != nil && (!enabled || existing != spacing)
-            hostChanged = recycle && ((existing ?? 0) > 0 || (enabled && spacing > 0))
-        }
+extension LoomGlassGroupUpdate {
+    init(existing: CGFloat?, spacing: CGFloat, hasFactory: Bool, hasHost: Bool) {
+        self = loom_glass_group_update(Double(existing ?? 0), existing != nil, Double(spacing), hasFactory, hasHost)
     }
+}
+
+enum GlassGroupLifecyclePolicy {
+    typealias Update = LoomGlassGroupUpdate
 
     static func register(blends: Bool, count: inout Int) {
         if blends { count += 1 }
@@ -106,10 +103,6 @@ extension GlassLifecycleTier {
 
     func replacing(_ old: Member, with member: Member) -> [Member] {
         members.map { $0 === old ? member : $0 }
-    }
-
-    func canRetire(placed: CGRect, fadesOut: @autoclosure () -> Bool) -> Bool {
-        owner?.blends == true && !placed.isNull && fadesOut()
     }
 
     func retire(_ member: Member) {

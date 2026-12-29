@@ -38,6 +38,48 @@ public struct LoomToolSpec {
     public let description: String
     public let parameters: [(name: String, type: String, description: String)]
     public let required: [String]
+
+    final class Catalog {
+        private struct Entry: Decodable {
+            let name, description: String
+            let parameters: [[String]]
+            let required: [String]
+        }
+
+        private let scope: String
+        private let lock = NSLock()
+        private var cached: (String, [[String]], [LoomToolSpec])?
+
+        init(_ scope: String) { self.scope = scope }
+
+        private var topics: [[String]] {
+            LoomDocs.hostTopics.map { [$0, LoomHostProfile.current.doc($0) ?? ""] }
+        }
+
+        func data(schemas: Bool, topics: [[String]]? = nil) throws -> Data {
+            try LoomToolRequest.run("toolSpecs", ["scope": scope, "example": LoomHostProfile.current.tooling.exampleScreenID,
+                                                  "topics": topics ?? self.topics, "schemas": schemas])
+        }
+
+        var bound: [LoomToolSpec] {
+            let example = LoomHostProfile.current.tooling.exampleScreenID
+            let topics = self.topics
+            lock.lock()
+            defer { lock.unlock() }
+            if let cached, cached.0 == example, cached.1 == topics { return cached.2 }
+            do {
+                let entries = try JSONDecoder().decode([Entry].self, from: data(schemas: false, topics: topics))
+                guard entries.allSatisfy({ $0.parameters.allSatisfy { $0.count == 3 } }) else { throw LoomToolError("Malformed tool catalog") }
+                let tools = entries.map { entry in
+                    LoomToolSpec(name: entry.name, description: entry.description, parameters: entry.parameters.map { ($0[0], $0[1], $0[2]) }, required: entry.required)
+                }
+                cached = (example, topics, tools)
+                return tools
+            } catch {
+                preconditionFailure("Invalid embedded tool catalog: \(error)")
+            }
+        }
+    }
 }
 
 public class LoomReadingTools {
@@ -49,32 +91,18 @@ public class LoomReadingTools {
         self.contracts = contracts
     }
 
-    public class var specs: [LoomToolSpec] { screenSpecs + graphSpecs }
+    private static let reading = LoomToolSpec.Catalog("reading")
+    class var catalog: LoomToolSpec.Catalog { reading }
+    public class var specs: [LoomToolSpec] { catalog.bound }
 
-    static var screenSpecs: [LoomToolSpec] {
-        let exampleScreen = LoomHostProfile.current.tooling.exampleScreenID
-        return [
-            LoomToolSpec(name: "loom_docs", description: "Loom documentation embedded in the engine. Start with start, then state, then the topic for the task (layout, lists, overlays, input, controls, animation, testing, …); recipes shows three complex screens built from the primitives. Generated: reference (every view, property, function, component, colour token, font and image), libraries (every host library function), prelude (host components). A view, modifier or function name prints its entry (a SwiftUI name Loom lacks, such as onScroll, prints what to do instead); \"<topic> <heading>\" prints one section; \"search <words>\" ranks sections of every docs source by relevance (write the words in English, translating the user's request) and returns ids, titles, excerpts and the best section; a section id prints that section (at most 8 KB; add a part number for the rest); \"grep <words>\" finds lines that contain every word. A topic longer than 12 KB prints its contents and part 1; add the part number for more (\"metrics 2\"). Without a topic, lists topics." + hostTopicsDescription, parameters: [("topic", "string", "a topic such as start or lists, a name such as Toggle, \"lists sticky\", \"search morph a list row\", or a section id from a search")], required: []),
-            LoomToolSpec(name: "loom_strings", description: "Searches localisation keys and English text, for l10n(\"Key\").", parameters: [("query", "string", "words or key fragment"), ("limit", "integer", "maximum results, default 20")], required: ["query"]),
-            LoomToolSpec(name: "loom_list_screens", description: "Lists the screens the host has, with origin bundled or override.", parameters: [], required: []),
-            LoomToolSpec(name: "loom_read_screen", description: "Returns a screen's current source and its state contract.", parameters: [("id", "string", "screen id, e.g. \(exampleScreen)")], required: ["id"]),
-            LoomToolSpec(name: "loom_check", description: "Compiles Loom source and reports errors with line and column; with id, also checks the screen contract and returns a diff against the screen's current source. With id and edits instead of source, checks the screen with the edits applied. findings are things the user would notice, such as a list that gets slow or a view that flashes, each with the better way to write it; repairable ones are repaired by fix, which returns the new source and its diff and installs nothing.", parameters: [("source", "string", "Loom source"), ("id", "string", "screen id to check the contract against"), ("edits", "array", editsDescription), ("fix", "boolean", "return the source with the certain repairs")], required: []),
-        ]
+    static var hostTopicsDescription: String {
+        let data = try? LoomToolSpec.Catalog("topics").data(schemas: false)
+        return String(decoding: data ?? Data(), as: UTF8.self)
     }
 
-    static let graphSpecs = [
-        LoomToolSpec(name: "loom_graph", description: "Compiler dependencies or reverse users.", parameters: [("query", "string", "screen, component or library function"), ("offset", "number", "resume cursor")], required: ["query"]),
-    ]
-
-    static let editsDescription = "[{\"old\": exact text from the current source, \"new\": its replacement}, ...]; each old must occur exactly once"
-
     public class var schemas: String {
-        let schemas: [[String: Any]] = specs.map { spec in
-            var properties: [String: Any] = [:]
-            for p in spec.parameters { properties[p.name] = ["type": p.type, "description": p.description] }
-            return ["name": spec.name, "description": spec.description, "input_schema": ["type": "object", "properties": properties, "required": spec.required]]
-        }
-        let data = (try? JSONSerialization.data(withJSONObject: schemas, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+        guard let raw = try? catalog.data(schemas: true), let values = try? JSONSerialization.jsonObject(with: raw),
+              let data = try? JSONSerialization.data(withJSONObject: values, options: [.prettyPrinted, .sortedKeys]) else { return "" }
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -166,20 +194,6 @@ public class LoomReadingTools {
         let id = try string(args, "id")
         guard LoomScreenResolver.isValidScreenId(id), host.screens().contains(where: { $0.id == id }) else { throw LoomToolError("unknown screen \(id); see loom_list_screens") }
         return id
-    }
-
-    static var hostTopicsDescription: String {
-        var topics: [String] = []
-        for topic in LoomDocs.hostTopics {
-            let lines = (LoomDocs.hostPage(topic) ?? "").split(whereSeparator: \.isNewline)
-            if let title = lines.first(where: { $0.hasPrefix("# ") }) {
-                topics.append("\(topic) (\(title.dropFirst(2)))")
-            } else {
-                topics.append(topic)
-            }
-        }
-        guard !topics.isEmpty else { return "" }
-        return " Host topics: " + topics.joined(separator: ", ") + "."
     }
 
     public static let noPreludeText = LoomPortableCommandLine.noPreludeText

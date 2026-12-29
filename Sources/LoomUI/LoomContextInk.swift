@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 import LoomCore
 import LoomCoreAnimationCA
@@ -47,8 +48,9 @@ public final class LoomContextInk {
         let image: (CGFloat) -> CGImage?
 
         func draw(in context: CGContext) {
-            guard let image = image(LoomInkPicture.rasterScale(context.userSpaceToDeviceSpaceTransform)), image.width > 0, image.height > 0 else { return }
-            let rect = LoomInkPicture.rect(pixels: CGSize(width: image.width, height: image.height), in: bounds, mode: mode, imageScale: imageScale)
+            let t = context.userSpaceToDeviceSpaceTransform
+            guard let image = image(loom_ink_scale(t.a, t.b, t.c, t.d, true)), image.width > 0, image.height > 0 else { return }
+            let rect = loom_ink_picture(.init(bounds), Double(image.width), Double(image.height), mode, mode.utf8.count, imageScale).tokenRect
             context.saveGState()
             if let clip {
                 clip.addClip(in: context)
@@ -69,7 +71,8 @@ public final class LoomContextInk {
         func box(of content: [Paint]) -> CGRect { caster?.boundingBoxOfPath ?? Paint.box(of: content) }
 
         func draw(in context: CGContext, casting content: [Paint]) {
-            let scale = LoomInkPicture.deviceScale(context.userSpaceToDeviceSpaceTransform)
+            let t = context.userSpaceToDeviceSpaceTransform
+            let scale = loom_ink_scale(t.a, t.b, t.c, t.d, false)
             guard let raster = plan.raster(of: box(of: content), scale: scale),
                   let layer = LoomRasterSpace.context(width: Int(raster.pixels.width), height: Int(raster.pixels.height), space: LoomRasterSpace.sRGB) else { return }
             layer.translateBy(x: -raster.pixels.minX, y: raster.pixels.maxY)
@@ -466,7 +469,7 @@ public final class LoomContextInk {
                 var transform = CGAffineTransform(translationX: bounds.minX, y: bounds.minY)
                 let outline = LoomEffects.outline(r)
                 guard let path = (outline?.path(around: source) ?? source).copy(using: &transform) else { return nil }
-                let width = outline == nil ? max(0, LoomGradientPlan.number(r["stroke"]) ?? 0) : 0
+                let width = outline == nil ? max(0, r["stroke"]?.asCoordinate ?? 0) : 0
                 let cap = LoomSurfaceValues.lineCap(r["cap"]?.asString ?? "")
                 let join = LoomSurfaceValues.lineJoin(r["join"]?.asString ?? "")
                 let lineCap: CGLineCap = cap == .round ? .round : cap == .square ? .square : .butt
@@ -572,16 +575,11 @@ public final class LoomContextInk {
         guard let made = CGGradient(colorsSpace: LoomRasterSpace.sRGB, colors: colors as CFArray, locations: locations) else { return nil }
         let box = shape.bounds
         func point(_ unit: CGPoint) -> CGPoint { CGPoint(x: box.minX + unit.x * box.width, y: box.minY + unit.y * box.height) }
-        if type == "radial" {
-            let (center, edge) = LoomGradientPlan.radialPoints(g)
-            let radii = CGSize(width: abs(edge.x - center.x) * box.width, height: abs(edge.y - center.y) * box.height)
-            return Gradient(shape: shape, gradient: made, axis: .radial(point(center), radii))
-        }
-        let start: CGPoint, end: CGPoint
-        if let a = LoomGradientPlan.unitPoint(g["start"]), let b = LoomGradientPlan.unitPoint(g["end"]) {
-            (start, end) = (a, b)
-        } else {
-            (start, end) = LoomGradientPlan.gradientPoints(angle: LoomGradientPlan.number(g["angle"]) ?? 90)
+        let plan = LoomGradientPlan(g, colorCount: items.count)
+        let start = plan.startPoint, end = plan.endPoint
+        if plan.kind == .radial {
+            let radii = CGSize(width: abs(end.x - start.x) * box.width, height: abs(end.y - start.y) * box.height)
+            return Gradient(shape: shape, gradient: made, axis: .radial(point(start), radii))
         }
         return Gradient(shape: shape, gradient: made, axis: .linear(point(start), point(end)))
     }

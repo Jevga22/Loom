@@ -4,6 +4,9 @@
 #include "loom_bridge.h"
 
 LoomBridgeAnswer loom_raster_renderer(void);
+LoomBridgeAnswer loom_raster_gains(void);
+size_t loom_raster_vignette(uint64_t id, float strength, size_t width, size_t height, uint8_t *_Nonnull pixels, size_t length);
+LoomBridgeAnswer loom_raster_mesh_data(uint64_t id);
 LoomBridgeAnswer loom_raster_mesh(uint32_t kind, const uint32_t *_Nonnull vertices, size_t words, const uint32_t *_Nonnull indices, size_t count);
 LoomBridgeAnswer loom_raster_texture(uint32_t kind, size_t width, size_t height, const void *_Nonnull pixels, size_t length);
 uint64_t loom_raster_draw(uint64_t renderer, const uint32_t *_Nonnull frame, size_t words, uint8_t *_Nonnull pixels, size_t length,

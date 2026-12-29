@@ -28,33 +28,25 @@ public final class LoomDemoCatalog {
     public static var parsesInServices = false
     public static var decodeImage: ((Data) -> LoomPixelImage?)?
 
-    struct Manifest: Decodable {
-        struct Page: Decodable {
-            let id: String
-            let section: String
-            let title: String
-            let summary: String
-            let path: String
-            let modules: [Module]?
-            let images: [String: String]?
-        }
-
+    private struct Page: Decodable {
         struct Module: Decodable {
             let `import`: String
             let file: String
         }
 
-        let format: Int
-        let pages: [Page]
+        let id: String
+        let section: String
+        let title: String
+        let summary: String
+        let path: String
+        let modules: [Module]
+        let images: [String: String]
     }
 
     private static let revisionFile = ".catalog-revision-v1"
     private static let revisionLength = 40
     private static let manifests = ["engine-manifest.json", "telegram-manifest.json"]
     private static let maximumManifestSize = 64 * 1024
-    private static let maximumPages = 512
-    private static let maximumModules = 64
-    private static let maximumImages = 16
     private static let maximumFileSize = 2 * 1024 * 1024
     private static let maximumTotalSize = 64 * 1024 * 1024
     private static let maximumFiles = 512
@@ -165,7 +157,8 @@ public final class LoomDemoCatalog {
         if revision != nil {
             try? inventory.write(to: staging.appendingPathComponent(Self.revisionFile), options: .atomic)
         }
-        return install(staging, at: target)
+        let backup = "previous-\(UUID().uuidString)"
+        return !isCancelled && (try? Self.request(Bool.self, ["root": root.path, "staging": staging.lastPathComponent, "backup": backup])) == true
     }
 
     private func remoteRevision() -> String? {
@@ -196,27 +189,15 @@ public final class LoomDemoCatalog {
         fetch: (String, Int) -> Data?,
         receive: (String, Data) -> Bool
     ) -> Bool {
-        var files: Set<String> = []
+        var manifests: [Any] = []
         var total = 0
         for name in Self.manifests {
-            guard !isCancelled, let data = fetch(name, Self.maximumManifestSize), let manifest = try? Self.manifest(data) else {
-                return false
-            }
+            guard !isCancelled, let data = fetch(name, Self.maximumManifestSize),
+                  let manifest = try? Self.manifest(data), receive(name, data) else { return false }
             total += data.count
-            guard receive(name, data) else { return false }
-            for page in manifest.pages {
-                files.insert(page.path)
-                let folder = (page.path as NSString).deletingLastPathComponent
-                for module in page.modules ?? [] {
-                    files.insert(folder.isEmpty ? module.file : folder + "/" + module.file)
-                }
-                for path in (page.images ?? [:]).values {
-                    files.insert(path)
-                }
-            }
+            manifests.append(manifest)
         }
-        guard files.count <= Self.maximumFiles, files.allSatisfy(Self.isSafe) else { return false }
-        let ordered = files.sorted()
+        guard let ordered = try? Self.request([String].self, ["manifests": manifests]) else { return false }
         progress?(0, ordered.count)
         for (index, path) in ordered.enumerated() {
             guard !isCancelled, let data = fetch(path, Self.maximumFileSize),
@@ -225,21 +206,6 @@ public final class LoomDemoCatalog {
             guard total <= Self.maximumTotalSize, receive(path, data) else { return false }
             progress?(index + 1, ordered.count)
         }
-        return true
-    }
-
-    private func install(_ staging: URL, at target: URL) -> Bool {
-        guard !isCancelled else { return false }
-        let previous = root.appendingPathComponent("previous-\(UUID().uuidString)", isDirectory: true)
-        let manager = FileManager.default
-        if manager.fileExists(atPath: target.path) {
-            guard (try? manager.moveItem(at: target, to: previous)) != nil else { return false }
-        }
-        guard (try? manager.moveItem(at: staging, to: target)) != nil else {
-            try? manager.moveItem(at: previous, to: target)
-            return false
-        }
-        try? manager.removeItem(at: previous)
         return true
     }
 
@@ -260,7 +226,7 @@ public final class LoomDemoCatalog {
     }
 
     private func fetch(_ path: String, from base: URL, limit: Int) -> Data? {
-        guard LoomDemoCatalog.isSafe(path), let url = URL(string: path, relativeTo: base)?.absoluteURL,
+        guard let url = URL(string: path, relativeTo: base)?.absoluteURL,
               url.scheme == base.scheme, url.host == base.host, url.path.hasPrefix(base.path) else { return nil }
         return fetch(url, limit: limit)
     }
@@ -283,7 +249,6 @@ public final class LoomDemoCatalog {
     }
 
     private func store(_ data: Data, at path: String, in folder: URL) -> Bool {
-        guard LoomDemoCatalog.isSafe(path) else { return false }
         let url = folder.appendingPathComponent(path)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -294,27 +259,18 @@ public final class LoomDemoCatalog {
         }
     }
 
-    static func isSafe(_ path: String) -> Bool {
-        guard !path.isEmpty, path.utf8.count <= 240 else { return false }
-        return path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { part in
-            !part.isEmpty && part != "." && part != ".." && !part.hasPrefix(".")
-                && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-" || $0 == "+") }
-        }
+    private static func request<T: Decodable>(_ type: T.Type, _ fields: [String: Any]) throws -> T {
+        try JSONDecoder().decode(type, from: LoomToolRequest.run("demo", fields))
     }
 
-    static func manifest(_ data: Data) throws -> Manifest {
+    static func isSafe(_ path: String) -> Bool {
+        (try? request(Bool.self, ["path": path])) == true
+    }
+
+    private static func manifest(_ data: Data) throws -> Any {
         guard !data.isEmpty, data.count <= maximumManifestSize else { throw LoomToolError("the demo manifest is over \(maximumManifestSize) bytes") }
-        let manifest: Manifest
-        if parsesInServices {
-            manifest = try LoomAssetMetadataDecoder.decode(Manifest.self, from: try LoomAssetClient.shared.value(data, operation: .json))
-        } else {
-            manifest = try JSONDecoder().decode(Manifest.self, from: data)
-        }
-        guard manifest.format == 1, manifest.pages.count <= maximumPages,
-              manifest.pages.allSatisfy({ ($0.modules?.count ?? 0) <= maximumModules && ($0.images?.count ?? 0) <= maximumImages }) else {
-            throw LoomToolError("unsupported demo manifest")
-        }
-        return manifest
+        if parsesInServices { return try LoomAssetClient.shared.value(data, operation: .json).foundationObject }
+        return try JSONSerialization.jsonObject(with: data)
     }
 
     static func read(_ folder: URL) -> Snapshot {
@@ -322,21 +278,18 @@ public final class LoomDemoCatalog {
     }
 
     private static func pages(_ folder: URL, manifest name: String) -> [LoomGalleryPage] {
-        guard let data = bytes(folder, name, limit: maximumManifestSize), let manifest = try? manifest(data) else {
-            return []
-        }
-        return manifest.pages.compactMap { entry in
-            guard isSafe(entry.path), let source = text(folder, entry.path) else { return nil }
-            let directory = (entry.path as NSString).deletingLastPathComponent
+        guard let data = bytes(folder, name, limit: maximumManifestSize), let manifest = try? manifest(data),
+              let pages = try? request([Page].self, ["manifest": manifest]) else { return [] }
+        return pages.compactMap { entry in
+            guard let source = text(folder, entry.path) else { return nil }
             var modules: [String: String] = [:]
-            for module in entry.modules ?? [] {
-                let path = directory.isEmpty ? module.file : directory + "/" + module.file
-                guard isSafe(path), let text = text(folder, path) else { return nil }
+            for module in entry.modules {
+                guard let text = text(folder, module.file) else { return nil }
                 modules[module.import] = text
             }
             var images: [String: LoomPixelImage] = [:]
-            for (key, path) in entry.images ?? [:] {
-                guard isSafe(path), let data = bytes(folder, path, limit: maximumFileSize), let image = image(data) else { continue }
+            for (key, path) in entry.images {
+                guard let data = bytes(folder, path, limit: maximumFileSize), let image = image(data) else { continue }
                 images[key] = image
             }
             return LoomGalleryPage(id: entry.id, section: entry.section, title: entry.title, summary: entry.summary, source: source, modules: modules, images: images, path: entry.path)

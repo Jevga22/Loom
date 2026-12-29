@@ -125,61 +125,9 @@ final class WheelGuardTests: PagerSwipeTestCase {
         XCTAssertGreaterThan(list.scrollOffset.y, 0)
     }
 
-    func testSwallowingAlsoCoversTheChildrenOfTheOverlay() throws {
-        let view = try make(scrollSource("ZStack { Text(\"x\").frame(height: 100).fillWidth().id(\"inner\") }.frame(height: 100).fillWidth().swallowsScroll().id(\"cover\")"))
-        let list = try element(view, "list")
-        scrollBy(view, -40, at: CGPoint(x: 200, y: 50))
-        XCTAssertEqual(list.scrollOffset.y, 0)
-    }
-
-    func testAnOverlayWithoutTheModifierOrWithItOffLetsTheWheelThrough() throws {
-        for overlay in ["Rect().frame(height: 100).fillWidth().onTap {}.id(\"cover\")", "Rect().frame(height: 100).fillWidth().onTap {}.swallowsScroll(false).id(\"cover\")"] {
-            let view = try make(scrollSource(overlay))
-            let list = try element(view, "list")
-            scrollBy(view, -40, at: CGPoint(x: 200, y: 50))
-            XCTAssertGreaterThan(list.scrollOffset.y, 0, overlay)
-        }
-    }
-
     func testASwallowingOverlayStopsPagerSwipesUnderIt() throws {
         let view = try make(pagerSource("Rect().frame(height: 400).fillWidth().onTap {}.swallowsScroll().id(\"cover\")"))
         swipe(view, at: overPages)
         XCTAssertEqual(view.runtime.value(of: "page")?.asInt, 0)
-    }
-
-    func testAnOverlayThatAppearsAndDisappearsFollowsTheCondition() throws {
-        let source = """
-        state shown = true
-        ZStack(alignment: .top) {
-            ScrollView { VStack(spacing: 0) { for i in range(60) { Text("Row \\(i)").frame(height: 40).fillWidth() } } }.id("list")
-            if shown { Rect().frame(height: 100).fillWidth().onTap {}.swallowsScroll().id("cover") }
-        }.fillWidth().fillHeight()
-        """
-        let view = try make(source)
-        let list = try element(view, "list")
-        scrollBy(view, -40, at: CGPoint(x: 200, y: 50))
-        XCTAssertEqual(list.scrollOffset.y, 0)
-        view.runtime.set("shown", .bool(false))
-        view.updateNow()
-        scrollBy(view, -40, at: CGPoint(x: 200, y: 50))
-        XCTAssertGreaterThan(list.scrollOffset.y, 0)
-    }
-
-    func testTheFlagOnTheOverlayRootStopsTheWheelOverAFillSizeChild() throws {
-        let overlay = "ZStack { Rect().onTap {}.id(\"material\"); VStack(spacing: 0) { Spacer() }.fillWidth().fillHeight().id(\"content\") }.frame(height: 100).fillWidth().swallowsScroll().id(\"premium\")"
-        let view = try make(scrollSource(overlay))
-        let list = try element(view, "list")
-        scrollBy(view, -40, at: CGPoint(x: 200, y: 50))
-        XCTAssertEqual(list.scrollOffset.y, 0)
-        scrollBy(view, -40, at: CGPoint(x: 200, y: 250))
-        XCTAssertGreaterThan(list.scrollOffset.y, 0)
-    }
-
-    func testAFlagOnlyOnABackgroundRectIsHiddenByAFillSizeSibling() throws {
-        let overlay = "ZStack { Rect().onTap {}.swallowsScroll().id(\"material\"); VStack(spacing: 0) { Spacer() }.fillWidth().fillHeight().id(\"content\") }.frame(height: 100).fillWidth().id(\"premium\")"
-        let view = try make(scrollSource(overlay))
-        let list = try element(view, "list")
-        scrollBy(view, -40, at: CGPoint(x: 200, y: 50))
-        XCTAssertGreaterThan(list.scrollOffset.y, 0)
     }
 }

@@ -79,14 +79,7 @@ impl Lookup {
         )
     }
     pub(super) fn duplicates(&self, screen: &Screen<'_>, id: &str) -> String {
-        let count = self.matches(screen, id).count();
-        if count > 1 {
-            format!(
-                "; {count} elements have id {id} and the first one with a size is used, so give each one its own id"
-            )
-        } else {
-            String::new()
-        }
+        super::steps::duplicates(id, self.matches(screen, id).count())
     }
     pub(super) fn visit(&self, screen: &Screen<'_>, root: usize, mut f: impl FnMut(usize)) {
         let mut next = self.children[root];

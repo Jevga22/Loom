@@ -1,0 +1,211 @@
+use super::{ask, commands, host, int, list, motion_tests, open_hosted, text};
+use crate::page::{queries, with_page_snapshot};
+use loom_runtime::layout::tree::Kind;
+use loom_runtime::session::Input;
+
+fn items(edited: bool) -> Vec<u8> {
+    let key = |s: &str| text(s)[1..].to_vec();
+    let row = |i| {
+        let title = if edited && i == 4 {
+            text("edited")
+        } else {
+            text(&format!("t{i}"))
+        };
+        [vec![7, 2, 0, 0, 0], key("id"), int(i), key("title"), title].concat()
+    };
+    list(&(0..8).map(row).collect::<Vec<_>>())
+}
+
+fn page(state: &str, row: &str) -> u64 {
+    extern "C" fn noop(_: u64, _: u32, _: u64, _: usize) {}
+    let source = format!(
+        "state items = []\n{state}\nScrollView {{ List {{ for it in items key it.id {{ {row} }} }} }}"
+    );
+    let doc = motion_tests::test_document(&source);
+    let config = commands(&[
+        list(&[list(&[int(0), items(false)])]),
+        vec![7, 0, 0, 0, 0],
+        vec![0],
+        vec![2],
+        text("rawInputs"),
+    ]);
+    let opened = open_hosted(Some(&doc), 2, Some(&config), host::Asker::new(0, noop));
+    assert_eq!(opened.state, crate::DONE);
+    opened.id
+}
+
+fn elements(page: u64, revision: u64) -> Vec<u8> {
+    queries::query(
+        page,
+        &[Input::Text("elements"), Input::Int(revision as i64)],
+    )
+    .unwrap()
+}
+
+fn show(page: u64, indices: &[usize]) -> Vec<u8> {
+    let (node, id, revision) = with_page_snapshot(page, |s| {
+        let list = s
+            .session
+            .instances()
+            .iter()
+            .find(|i| s.session.lazy_rows(i.identity).is_some())
+            .unwrap();
+        (list.node.0, list.identity.0, s.session.revision())
+    })
+    .unwrap();
+    let rows = list(&[
+        int(node as usize),
+        list(&indices.iter().copied().map(int).collect::<Vec<_>>()),
+    ]);
+    ask(
+        page,
+        &[text("projectChanges"), list(&[rows]), int(id as usize)],
+    )
+    .unwrap();
+    with_page_snapshot(page, |s| {
+        let visible: Vec<_> = s
+            .session
+            .instances()
+            .iter()
+            .filter_map(|i| i.row_index.map(|r| r as usize))
+            .collect();
+        assert_eq!(visible, indices);
+    })
+    .unwrap();
+    elements(page, revision)
+}
+
+fn set(page: u64, slot: usize, value: Vec<u8>, watches: bool) {
+    let prior = with_page_snapshot(page, |s| s.session.revision()).unwrap();
+    ask(
+        page,
+        &[text("send"), int(1), list(&[int(0), int(slot), value])],
+    )
+    .unwrap();
+    if watches {
+        ask(page, &[text("projectChanges"), list(&[])]).unwrap();
+    }
+    elements(page, prior);
+}
+
+fn labels(page: u64, tree: &[u8], nested: bool) -> Vec<String> {
+    with_page_snapshot(page, |s| {
+        let nodes = s.session.instances();
+        let mut parent = nodes.iter().position(|i| i.row_index == Some(4)).unwrap();
+        if nested {
+            parent = nodes
+                .iter()
+                .position(|i| i.parent == Some(parent as u32))
+                .unwrap();
+        }
+        let mut remaining = tree;
+        nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.parent == Some(parent as u32))
+            .map(|(index, i)| {
+                assert_eq!(i.kind, Kind::Text as u8);
+                let props = i.properties.slice(s.session.properties()).unwrap();
+                let value = props.iter().find(|p| p.key == 0).unwrap().value;
+                let label = s.session.values().text(value).unwrap();
+                let mut property = Vec::new();
+                host::append_inspected(s.session, index as u32, &mut property).unwrap();
+                let expected = [0u16.to_le_bytes().to_vec(), text(&label)].concat();
+                assert!(
+                    property
+                        .windows(expected.len())
+                        .any(|bytes| bytes == expected)
+                );
+                let at = remaining
+                    .windows(property.len())
+                    .position(|bytes| bytes == property)
+                    .expect(&label);
+                remaining = &remaining[at + property.len()..];
+                label
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+fn reuse_watched_row() -> (u64, Vec<u8>) {
+    let page = page(
+        "state changes = 0",
+        "Text(it.title).onChange(of: it.title) { changes += 1 }",
+    );
+    ask(page, &[text("projectChanges"), list(&[])]).unwrap();
+    show(page, &[0]);
+    show(page, &[]);
+    (page, show(page, &[4]))
+}
+
+#[test]
+fn changing_rows_does_not_fire_on_change() {
+    let (page, tree) = reuse_watched_row();
+    assert_eq!(labels(page, &tree, false), ["t4"]);
+    assert_eq!(ask(page, &[text("read"), int(1)]).unwrap(), int(0));
+    assert!(crate::free(page));
+}
+
+#[test]
+fn editing_the_reused_row_fires_on_change_once() {
+    let (page, _) = reuse_watched_row();
+    assert_eq!(ask(page, &[text("read"), int(0)]).unwrap(), items(false));
+    set(page, 0, items(true), true);
+    assert_eq!(ask(page, &[text("read"), int(1)]).unwrap(), int(1));
+    assert!(crate::free(page));
+}
+
+fn change_while_released(page: u64, value: Vec<u8>) -> Vec<u8> {
+    show(page, &[0]);
+    show(page, &[0, 1]);
+    show(page, &[1]);
+    set(page, 1, value, false);
+    show(page, &[1, 4])
+}
+
+#[test]
+fn a_reused_row_reads_state_changed_while_released() {
+    let page = page(
+        r#"state name = "old""#,
+        "HStack { Text(it.title); Text(name) }",
+    );
+    let tree = change_while_released(page, text("new"));
+    assert_eq!(labels(page, &tree, true), ["t4", "new"]);
+    assert!(crate::free(page));
+}
+
+#[test]
+fn a_reused_row_follows_a_condition_changed_while_released() {
+    let page = page(
+        "state editing = false",
+        "VStack { let title = it.title; Text(title); if editing { Rect() } }",
+    );
+    let tree = change_while_released(page, vec![2]);
+    assert!(tree.ends_with(&[Kind::Rect as u8, 0, 0, 0, 0]));
+    with_page_snapshot(page, |s| {
+        let nodes = s.session.instances();
+        let mut rects = nodes
+            .iter()
+            .filter(|i| i.kind == Kind::Rect as u8)
+            .filter(|i| {
+                let mut parent = i.parent;
+                while let Some(at) = parent {
+                    let node = &nodes[at as usize];
+                    if node.row_index == Some(4) {
+                        return true;
+                    }
+                    parent = node.parent;
+                }
+                false
+            });
+        let rect = rects.next().unwrap();
+        assert!(rects.next().is_none());
+        let mut header = rect.parent.unwrap().to_le_bytes().to_vec();
+        header.extend(rect.node.0.to_le_bytes());
+        header.push(Kind::Rect as u8);
+        assert!(tree.windows(header.len()).any(|bytes| bytes == header));
+    })
+    .unwrap();
+    assert!(crate::free(page));
+}

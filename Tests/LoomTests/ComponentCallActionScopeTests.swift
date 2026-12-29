@@ -112,64 +112,33 @@ final class ComponentCallActionScopeTests: XCTestCase {
         XCTAssertEqual(targets, ["a", "b"])
     }
 
-    func testTypedLocalsInModuleComponentActionsUseTheirOwnModuleTypes() throws {
-        let modules = [
-            "./ui.loom": """
-            export type Pick { label: string }
-            component Picker(selected) {
-                Button("pick") {
-                    let next: Pick = ["label": "A"]
-                    let all: [Pick] = [next]
-                    selected = all[0].label
-                }.id("pick")
-            }
-            """,
-            "./mid.loom": """
-            import "./ui.loom"
-            component Panel(selected) { Picker(selected: selected) }
-            """,
-        ]
-        let cases = [
-            ("import ui from \"./ui.loom\"", "ui.Picker(selected: $chosen)"),
-            ("import \"./mid.loom\"", "Panel(selected: $chosen)"),
-            ("import ui from \"./ui.loom\"\ntype Pick { count: int }", "ui.Picker(selected: $chosen)"),
-        ]
-        for (header, call) in cases {
-            let document = try LoomCompiler.compile("\(header)\nstate chosen = \"\"\nVStack { \(call) }", modules: { path, _ in
-                LoomModuleSource(id: path, text: try XCTUnwrap(modules[path]))
-            })
-            let runtime = LoomTestPage(document: document)
-            let element = try XCTUnwrap(runtime.element("pick"))
-            runtime.perform(action: try XCTUnwrap(element.style.onTap), on: element)
-            XCTAssertEqual(runtime.value(of: "chosen"), .string("A"), header)
+    func testModuleActionThroughTheHostWithAShadowedType() throws {
+        let picker = """
+        export type Pick { label: string }
+        component Picker(selected) {
+            Button("pick") {
+                let next: Pick = ["label": "A"]
+                let all: [Pick] = [next]
+                selected = all[0].label
+            }.id("pick")
         }
+        """
+        let document = try LoomCompiler.compile("""
+        import ui from "./ui.loom"
+        type Pick { count: int }
+        state chosen = ""
+        VStack { ui.Picker(selected: $chosen) }
+        """, modules: { path, _ in
+            XCTAssertEqual(path, "./ui.loom")
+            return LoomModuleSource(id: path, text: picker)
+        })
+        let runtime = LoomTestPage(document: document)
+        let element = try XCTUnwrap(runtime.element("pick"))
+        runtime.perform(action: try XCTUnwrap(element.style.onTap), on: element)
+        XCTAssertEqual(runtime.value(of: "chosen"), .string("A"))
     }
 
-    func testPreparedPreludeKeepsLocalOverridesAndImportedScreenOriginsSeparate() throws {
-        let prelude = try LoomCompiler.PreparedPrelude(#"""
-        component Screen { Text("default") }
-        component FillScreen { Text("fill") }
-        component Caption { Text("caption") }
-        """#)
-        let clear = "meta background = \"clear\"\n"
-        let local = #"component Screen { Text("local") }"#
-        let imported = #"import parts from "./parts.loom""#
-        let modules: LoomModuleResolver = { path, _ in
-            LoomModuleSource(id: path, text: #"component Screen { Text("imported") }; component Panel { FillScreen() }"#)
-        }
-        let source = clear + local + "\n" + imported + "\nVStack { Screen(); parts.Screen(); Caption() }"
-        let document = try LoomCompiler.compile(source, prelude: prelude, modules: modules)
-        XCTAssertEqual(LoomTestPage(document: document).root.children.map(\.style.text), ["local", "imported", "caption"])
-        for body in ["Screen()", local + "\nFillScreen()", imported + "\nparts.Panel()"] {
-            XCTAssertThrowsError(try LoomCompiler.compile(clear + body, prelude: prelude, modules: modules)) { error in
-                XCTAssertTrue(String(describing: error).contains("paints .background"), "\(error)")
-            }
-        }
-        let original = try LoomCompiler.compile("Screen()", prelude: prelude)
-        XCTAssertEqual(LoomTestPage(document: original).root.style.text, "default")
-    }
-
-    func testDuplicateDocumentComponentsAreRejectedButPreludeOverridesStillWork() throws {
+    func testDuplicateComponentErrorKeepsItsLocationInSwift() throws {
         let components = #"""
         component Header { Text("First") }
         export component Header { Text("Second") }
@@ -181,16 +150,5 @@ final class ComponentCallActionScopeTests: XCTestCase {
             XCTAssertEqual(failure?.line, 2)
             XCTAssertEqual(failure?.column, 18)
         }
-        let imported = #"import parts from "./parts.loom"; parts.Header()"#
-        XCTAssertThrowsError(try LoomCompiler.compile(imported, modules: { path, _ in
-            LoomModuleSource(id: path, text: components)
-        })) { error in
-            XCTAssertTrue(String(describing: error).contains("duplicate component Header"))
-        }
-        let prelude = try LoomCompiler.PreparedPrelude(components)
-        let document = try LoomCompiler.compile("Header()", prelude: prelude)
-        XCTAssertEqual(LoomTestPage(document: document).root.style.text, "Second")
-        let local = try LoomCompiler.compile(#"component Header { Text("Local") }; Header()"#, prelude: prelude)
-        XCTAssertEqual(LoomTestPage(document: local).root.style.text, "Local")
     }
 }

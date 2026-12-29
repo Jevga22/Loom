@@ -62,11 +62,6 @@ final class InfiniteRing {
         if pause.isPaused { motion.land() }
         return clock
     }
-
-    func wait(at time: Double) -> Double? {
-        guard !pause.isPaused, motion.moves(at: time) else { return nil }
-        return motion.sweep.map { $0.from != $0.to && time < $0.begin + $0.duration } == true ? 0 : 1.0 / 60
-    }
 }
 
 extension Painter {
@@ -79,9 +74,9 @@ extension Painter {
         let isSeen = !animations.stands(e) && !c.t.area(bounds).shared(visible).isEmpty && !RenderWindows.current.isOccluded
         play { elapsed in
             let time = now + elapsed * speed
-            let arc = ring.motion.arc(at: time), top = Double(arc.turn) - .pi / 2
+            let arc = ring.motion.sample(at: time), top = Double(arc.turn) - .pi / 2
             c.arc(circle.center, Double(circle.radius), top + Double(arc.start) * 2 * .pi, top + Double(arc.end) * 2 * .pi, width: Double(circle.lineWidth), ink)
-            return isSeen ? ring.wait(at: time) : nil
+            return isSeen && !ring.pause.isPaused && arc.wait >= 0 ? arc.wait : nil
         }
     }
 
@@ -166,6 +161,6 @@ extension Painter {
         }
 
         if !holed() { whole(c) }
-        if !rests { again(1.0 / 60) } else if ring.turns(at: time) { spoil() }
+        if !rests { again(1.0 / 60) }
     }
 }

@@ -51,6 +51,100 @@ impl<'a> Arguments<'a> {
         }
         Ok(parsed)
     }
+    pub fn for_host(
+        command: &str,
+        args: &'a [String],
+        program: &str,
+        flags: &[&str],
+        usage: bool,
+    ) -> Result<(Self, bool), String> {
+        let mut options = vec!["--repo"];
+        let mut switches = flags.to_vec();
+        let extra: &[&str] = match command {
+            "new" | "previews" => &[],
+            "check" => {
+                switches.extend(["--dry-run", "--fix"]);
+                &OPTIONS[1..]
+            }
+            "tool" | "tools" | "docs" => {
+                if command == "docs" {
+                    switches.push("--help");
+                    options.push("--out");
+                }
+                &["--profile", "--prelude", "--library", "--overrides"]
+            }
+            "contract-test" => &["--profile", "--contracts", "--prelude", "--reference"],
+            "diff" => &["--points", "--color"],
+            "find" => &["--profile"],
+            "task" => &["--tokens", "--element", "--variants"],
+            "record" => &[
+                "--step",
+                "--scenario",
+                "--width",
+                "--element",
+                "--anonymize",
+            ],
+            "budget" | "validate" | "query" => {
+                options.extend(["--scenario", "--profile", "--prelude", "--library"]);
+                match command {
+                    "query" => &["--tokens", "--width"],
+                    "validate" => &["--inset", "--width"],
+                    _ => &[],
+                }
+            }
+            _ => {
+                options.extend(&OPTIONS[1..]);
+                match command {
+                    "graph" => &["--limit", "--offset"],
+                    "ast" => &["--output"],
+                    "bench" => &["--runs", "--fixture", "--snapshots", "--output"],
+                    "test" => &["--scenario", "--filter"],
+                    "tree" => &[
+                        "--scenario",
+                        "--element",
+                        "--question",
+                        "--tokens",
+                        "--width",
+                    ],
+                    "profile" => &["--scenario", "--top"],
+                    "run" => &["--scenario", "--journal"],
+                    "shot" => {
+                        switches.extend(["--dark", "--rtl"]);
+                        &["--scenario", "--all"]
+                    }
+                    _ => return Err(format!("unknown command {command}. Run {program} help.")),
+                }
+            }
+        };
+        options.extend(extra);
+        let parsed = Self::parse(command, args, &options, &switches)
+            .map_err(|e| e.replacen(" for loomc ", &format!(" for {program} "), 1))?;
+        let range = match command {
+            "check" | "contract-test" => 0..=1,
+            "tools" => 0..=0,
+            "new" | "tool" => 1..=2,
+            "previews" | "task" => 3..=3,
+            "ast" | "diff" | "query" => 2..=2,
+            "shot" if !parsed.values.contains_key("--all") => 2..=2,
+            "bench" | "find" | "docs" => 0..=usize::MAX,
+            _ => 1..=1,
+        };
+        if !range.contains(&parsed.words.len()) {
+            return match command {
+                "new" if usage => Ok((parsed, true)),
+                "tool" | "tools" => Ok((parsed, true)),
+                "contract-test" => Err("Expected at most one component name".into()),
+                _ => Err(format!(
+                    "wrong number of arguments for {program} {command}. Run {program} help."
+                )),
+            };
+        }
+        if parsed.flags.contains("--dry-run") && !parsed.flags.contains("--fix") {
+            return Err("--dry-run needs --fix".into());
+        }
+        Ok((parsed, false))
+    }
+
     pub(crate) fn number(&self, name: &str) -> Result<Option<f64>, String> {
         self.values
             .get(name)
@@ -191,3 +285,71 @@ impl Configured {
 }
 
 pub const OPTIONS: &[&str] = &["--repo", "--profile", "--prelude", "--library", "--trust"];
+pub fn launch(args: &[String], root: &Path, program: &str, flags: &[String]) -> Option<String> {
+    use crate::protocol::{encode, object};
+    use loom_compiler::Value;
+    let outcome = |status, stdout: &str, stderr: &str| {
+        Some(encode(&object([
+            ("exitCode", Value::Int(status)),
+            ("stdout", Value::string(stdout)),
+            ("stderr", Value::string(stderr)),
+        ])))
+    };
+    let usage = || help(program, flags, false);
+    let command = match args.get(1).map(String::as_str) {
+        Some("help" | "--help" | "-h") => return outcome(0, &usage(), ""),
+        None => return outcome(2, "", &usage()),
+        Some("export-profile") if args.get(2).is_none_or(|s| s.starts_with('-')) => {
+            return outcome(2, "", &usage());
+        }
+        Some(command) => command,
+    };
+    let option = match command {
+        "test" => "--test",
+        "shot" => "--shot",
+        "tree" => "--inspect, or --shot with --tree",
+        "query" => "--query",
+        "validate" => "--validate",
+        "run" => "--journal",
+        "profile" => "--profile",
+        "budget" => "--budget",
+        "record" => "--record",
+        "previews" => "--previews",
+        "task" | "bench" => "",
+        _ => return None,
+    };
+    if fs::metadata(root.join(command)).is_ok_and(|info| !info.is_dir()) {
+        return None;
+    }
+    let mut reason = format!("{program} {command} is only in the macOS {program}");
+    if !option.is_empty() {
+        reason.push_str(&format!(
+            ". On Linux and Windows use LoomDesktop {option} from Devkit/desktop"
+        ));
+    }
+    if args.iter().any(|arg| arg == "--json") {
+        let message = encode(&object([
+            ("error", Value::string(&reason)),
+            ("ok", Value::Bool(false)),
+        ]));
+        outcome(2, &format!("{message}\n"), "")
+    } else {
+        outcome(2, "", &format!("{reason}\n"))
+    }
+}
+
+pub fn help(program: &str, flags: &[String], developer: bool) -> String {
+    use loom_compiler::command;
+    let text = if developer {
+        command::HELP.trim_end_matches('\n')
+    } else {
+        command::USAGE
+    };
+    let options = flags
+        .iter()
+        .map(|s| format!("[{s}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    text.replace("loomc", program)
+        .replace("[--host-prelude]", &options)
+}

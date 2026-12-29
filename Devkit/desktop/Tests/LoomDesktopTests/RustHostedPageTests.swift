@@ -22,7 +22,7 @@ struct HostedFrames {
     }
     private static let swiftFrames = Result { () throws -> [String: [Frame]] in
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("CheckScreens/RustHostedPage.json.zst")
-        let bytes = try XCTUnwrap(LoomZstandard.frames(Array(Data(contentsOf: url))[...], expected: 32963862))
+        let bytes = try XCTUnwrap(LoomZstandard.frames(Array(Data(contentsOf: url))[...], expected: 32972922))
         return try JSONDecoder().decode([String: [Frame]].self, from: Data(bytes))
     }
     private var frameIndex = 0
@@ -40,7 +40,6 @@ final class RustHostedPageTests: XCTestCase {
     override func setUp() {
         super.setUp()
         hold(RustHostedPage.isOn, true) { RustHostedPage.isOn = $0 }
-        hold(Screen.rustWheel, true) { Screen.rustWheel = $0 }
         hold(Screen.rustKeys, true) { Screen.rustKeys = $0 }
         hold(Screen.copy, Screen.copy) { Screen.copy = $0 }
     }
@@ -91,9 +90,8 @@ final class RustHostedPageTests: XCTestCase {
     }
 
     func testRustArtworkKeepsItsHandleWhenTheSourceChanges() throws {
-        let images = try Images(icons: nil, media: nil), clock = Clock()
-        let type = try Typesetter(palette: Palette(file: nil, name: "Day"), images: images)
-        let page = RustHostedPage(clock, RowSwipes(type: type, images: images, clock: clock))
+        let screen = try open("Rect()", CGSize(width: 4, height: 4))
+        let page = RustHostedPage(screen)
         let first = loom_image_create(), second = loom_image_create()
         defer { [first, second].forEach { loom_image_close($0) } }
         XCTAssertTrue(loom_image_show(first, 1, 2, [255, 0, 0, 255, 0, 0, 255, 255], 8))
@@ -313,7 +311,6 @@ final class RustHostedPageTests: XCTestCase {
         screen.perform(try XCTUnwrap(old.first), .named, value: 1, text: "")
         screen.perform(held, .named, value: 0, text: "")
         XCTAssertEqual(screen.runtime.value(of: "count"), .int(0))
-        screen.runtime.set("rows", .list([.int(2), .int(1)]))
         let moved = try XCTUnwrap(read().first); XCTAssertEqual(moved.id, held.id)
         screen.perform(held, .named, value: 0, text: "")
         screen.runtime.set("rows", .list([.int(1)]))
@@ -1199,7 +1196,7 @@ final class RustHostedPageTests: XCTestCase {
     }
 
     func testAPageThatGoesBackToSwiftKeepsThePulledListAndTheScrollBar() throws {
-        let back: Act = { $0.scrollActions.glide($0.runtime.root, to: .offset(0)) }
+        let back: Act = { $0.scrollActions.glide($0.runtime.root, by: -$0.runtime.root.scrollPosition, animated: true, in: $0) }
         try compareScrolling([wheel(-90), rest, back, rest, rest, wheel(-60), rest], pictures: [3, 4, 5], held: 2)
         try compareScrolling([wheel(-90), wheel(90), wheel(120), back, rest, rest, rest], pictures: [4, 5], held: 2)
     }

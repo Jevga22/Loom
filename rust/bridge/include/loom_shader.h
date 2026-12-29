@@ -29,6 +29,29 @@ typedef struct {
 LoomGlyphGrid loom_shader_glyph_plan(const LoomGlyphMeasure *_Nonnull input, size_t count, bool outlines,
                                     double scale, LoomGlyphCell *_Nonnull output, size_t capacity);
 
+typedef struct { float scale[2], radius[2], within[4]; uint32_t flags; } LoomShaderChainPass;
+typedef struct {
+    double scale, content_scale;
+    size_t width, height, index, kind;
+    float sigma, within[4];
+    uint32_t flags;
+} LoomShaderChainDraw;
+#define LOOM_SHADER_CHAIN_SHADER 1u
+#define LOOM_SHADER_CHAIN_EXTENDS 2u
+#define LOOM_SHADER_CHAIN_LINEAR 4u
+#define LOOM_SHADER_CHAIN_WITHIN 8u
+#define LOOM_SHADER_CHAIN_INTO_TARGET 16u
+#define LOOM_SHADER_CHAIN_VERTICAL 32u
+#define LOOM_SHADER_CHAIN_COPY 1u
+#define LOOM_SHADER_CHAIN_BLUR 2u
+#define LOOM_SHADER_CHAIN_UNIFORM 140u
+size_t loom_shader_chain_plan(const LoomShaderChainPass *_Nonnull input, size_t count, size_t width, size_t height,
+                              double size_width, double size_height, double scale,
+                              LoomShaderChainDraw *_Nonnull output, size_t capacity);
+uint32_t loom_shader_chain_uniform(const LoomShaderChainDraw *_Nonnull draw, float *_Nonnull output, size_t length);
+uint32_t loom_shader_chain_within(const float *_Nonnull rect, size_t count, double width, double height,
+                                  float *_Nonnull output, size_t length);
+
 LoomBridgeAnswer loom_shader_program(const uint64_t *_Nonnull words, size_t count, uint8_t mode);
 LoomBridgeAnswer loom_shader_fields(uint64_t program);
 LoomBridgeAnswer loom_shader_source(uint64_t build, const uint8_t *_Nonnull input, size_t count);
@@ -53,8 +76,12 @@ uint32_t loom_shader_sprites(uint64_t fragment, uint64_t placer, size_t count, s
                              float x, float y, float time, const void *_Nonnull args, size_t length,
                              uint64_t layer, void *_Nullable output, size_t floats, LoomShaderSample _Nullable sample, uint64_t context);
 
+typedef struct { size_t count; double boxes, covered; } LoomShaderWork;
+LoomShaderWork loom_shader_workload(const float *_Nonnull packed, size_t length, size_t width, size_t height, float x, float y);
+uint32_t loom_shader_bgra(const void *_Nonnull rgba, size_t count, bool covers, uint8_t *_Nonnull bytes, size_t length);
 uint32_t loom_shader_records(uint64_t machine, float x, float y, size_t width,
                              const void *_Nonnull params, size_t count, const void *_Nonnull packed, size_t length,
+                             const uint8_t *_Nonnull texture, size_t bytes, size_t columns, bool linear, bool allow_nonfinite_args,
                              void *_Nonnull output, size_t floats, LoomShaderSample _Nullable sample, uint64_t context);
 
 #endif

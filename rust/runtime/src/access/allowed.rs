@@ -34,15 +34,15 @@ fn opens_menu(session: &Session<'_>, instance: u32) -> Result<bool> {
     Ok(acts(session, instance, key::ON_MENU)? && !holds(session, instance, key::DISABLED)?)
 }
 
-fn stands_in_menu(session: &Session<'_>, instance: u32) -> Result<bool> {
+fn menu_owner(session: &Session<'_>, instance: u32) -> Result<Option<u32>> {
     let mut at = Some(instance);
     while let Some(instance) = at {
         if opens_menu(session, instance)? {
-            return Ok(true);
+            break;
         }
         at = session.instances()[instance as usize].parent;
     }
-    Ok(false)
+    Ok(at)
 }
 
 fn takes_press(session: &Session<'_>, instance: u32, kind: Kind, disabled: bool) -> Result<bool> {
@@ -81,13 +81,19 @@ pub(super) fn control(session: &Session<'_>, node: &AccessNode) -> Result<Allowe
 
 impl Allowed {
     pub fn for_item(session: &Session<'_>, instance: u32, focused: bool, linked: bool) -> Result<Self> {
-        if waits(session, instance)? {
-            return Ok(Allowed::default());
-        }
         let disabled = holds(session, instance, key::DISABLED)?;
         let kind = Kind::from_code(session.instances()[instance as usize].kind).unwrap_or(Kind::Group);
+        let is_field = matches!(kind, Kind::TextField | Kind::SearchField | Kind::TokenField | Kind::CodeField | Kind::KeyEntry);
+        let menu = if is_field { None } else { menu_owner(session, instance)? };
+        if waits(session, instance)? {
+            let opens = match menu {
+                Some(owner) => !disabled && !waits(session, owner)?,
+                None => false,
+            };
+            return Ok(Allowed::default().with(Allowed::MENU, opens));
+        }
         let found = Allowed::REVEAL;
-        if matches!(kind, Kind::TextField | Kind::SearchField | Kind::TokenField | Kind::CodeField | Kind::KeyEntry) {
+        if is_field {
             if disabled {
                 return Ok(found);
             }
@@ -103,7 +109,7 @@ impl Allowed {
         let steps = interactive && !disabled && matches!(kind, Kind::Slider | Kind::StepSlider);
         let adjusts = !disabled && acts(session, instance, key::ON_ADJUST)?;
         Ok(found
-            .with(Allowed::MENU, !disabled && stands_in_menu(session, instance)?)
+            .with(Allowed::MENU, !disabled && menu.is_some())
             .with(Allowed::PRESS, press)
             .with(Allowed::ADJUST, steps || adjusts)
             .with(Allowed::EDIT, steps))

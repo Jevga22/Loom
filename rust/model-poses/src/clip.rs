@@ -610,9 +610,9 @@ fn segment(times: &[f32], time: f32) -> Segment {
 
 #[derive(Debug)]
 pub(crate) struct MorphTrack {
-    pub submesh: usize,
-    times: Vec<f32>,
-    weights: Vec<f32>,
+    pub(crate) submesh: usize,
+    pub(crate) times: Vec<f32>,
+    pub(crate) weights: Vec<f32>,
 }
 
 impl MorphTrack {

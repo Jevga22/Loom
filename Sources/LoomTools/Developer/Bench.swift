@@ -32,17 +32,11 @@ public struct LoomScreenBenchReport: Codable {
 }
 
 extension LoomDeveloperTools {
-    static func benchScreens(in folder: URL) -> [URL] {
-        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
-        return files.filter { $0.pathExtension == "loom" && ![".test.loom", ".mock.loom"].contains(where: $0.lastPathComponent.hasSuffix) }
-            .filter { ((try? LoomScenarioFile.loadIfPresent(beside: $0)) ?? nil) != nil }.sorted { $0.path < $1.path }
-    }
-
     public func bench(_ screens: [(file: URL, scenario: String?)], fixture: URL? = nil, runs: Int = 5, snapshots: URL? = nil) throws -> LoomScreenBenchReport {
         #if DEBUG || LOOM_BENCH
         let stage = ScreenBenchStage()
         let machine = ProcessInfo.processInfo
-        var report = LoomScreenBenchReport(backend: LoomBenchDriver.gpuiAvailable ? "gpui" : "ca", model: stage.model, system: machine.operatingSystemVersionString, runs: runs)
+        var report = LoomScreenBenchReport(backend: "ca", model: stage.model, system: machine.operatingSystemVersionString, runs: runs)
         var ready: [(id: String, document: Document, scenario: LoomScenario)] = []
         for (screen, name) in screens {
             let id = screen.deletingPathExtension().lastPathComponent + (name.map { "@" + $0 } ?? "")
@@ -193,7 +187,6 @@ private final class ScreenBenchStage {
         self.driver = driver
         view.updateNow()
         LoomLayerTransaction.flush()
-        _ = driver.presentMirror(at: now)
     }
 
     func frame(_ view: LoomView, _ action: () throws -> Void) rethrows -> Double {
@@ -205,7 +198,6 @@ private final class ScreenBenchStage {
             view.updateNow()
             CommitMeter.shared.countImplicit()
             LoomLayerTransaction.flush()
-            _ = driver?.presentMirror(at: now)
             pump()
         }
         maxCommitsInFrame = max(maxCommitsInFrame, CommitMeter.shared.commits - commits)

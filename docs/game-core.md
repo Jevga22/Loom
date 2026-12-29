@@ -78,7 +78,7 @@ Source paths below are relative to the repository root.
 | Asset syntax, physics and scene code generation, file imports | `LoomCompiler` | `Sources/LoomCompiler/GameCodegen.swift`, `Codegen.swift`, `Codegen3D.swift`, `Modules.swift` |
 | 2D game runtime and rigid-body solver | `Loom2D` | `Sources/Loom2D/Game2D.swift`, `PhysicsPlugin.swift`, `Portable/PhysicsSimulation.swift`, `Portable/GameRules2D.swift`, `Portable/World.swift`, `Portable/GameQueries2D.swift`, `Portable/GameActions2D.swift`, `Portable/GamePictures2D.swift`, `Portable/Camera2D.swift`, `Portable/Controllers2D.swift`, `Portable/Sprites2D.swift`, `Portable/Tilemaps2D.swift`, `Portable/Tiles2D.swift`, `Portable/Geometry.swift` |
 | 3D game runtime and rigid-body solver | `Loom3D`, `Loom3DPhysics` | `Sources/Loom3D/Game3D.swift`, `ScenePlugin.swift`, `Portable/GameCommands3D.swift`, `Portable/Physics3D.swift`, `Sources/Loom3DPhysics` |
-| Game core gallery | `LoomTools` | `Sources/LoomTools/Gallery/GalleryGameCore.swift` |
+| Game core gallery | Demo documents | [Loom-demo](https://github.com/TelegramMessenger/Loom-demo) |
 | Tests | `LoomGameTests`, `Loom2DPortableTests`, `Loom2DTests`, `Loom3DTests` | `Tests/LoomGameTests`, `Tests/Loom2DPortableTests/PhysicsSimulationTests.swift`, `Tests/Loom2DTests/GameCoreTests.swift`, `Tests/Loom3DTests/GameCore3DTests.swift` |
 
 ## Game loop
@@ -295,7 +295,7 @@ The Loom Demo page Loom3D → Flight puts these together. Tests: `Tests/Loom3DTe
 - Tile colliders and bitmaps are built per 16 × 16 chunk, so `p2d.setTile` rebuilds one chunk. Chunks on the same tilemap reuse the tileset collision lookup.
 - While building the navmesh, Loom groups polygons connected by portals. Routes between disconnected groups return before A* search.
 - A world with nothing awake, no platformer, no `fixedTick` handler, no playing sprite and a settled camera costs nothing per frame.
-- Engine solver costs are measured with `loom2dbench` and `loom3dphysbench` ([Loom2D](loom2d.md#benchmarks-and-profiling), [Loom3D physics](loom3d-physics.md#bench-and-tests)).
+- Engine solver costs are measured with `loom2dbench` and the `bench_3d` example of `rust/physics` ([Loom2D](loom2d.md#benchmarks-and-profiling), [Loom3D physics](loom3d-physics.md#bench-and-tests)).
 
 ## Security
 

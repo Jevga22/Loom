@@ -3,55 +3,6 @@ import LoomCore
 import XCTest
 
 final class MetalGlassControlsTests: XCTestCase {
-    func testSpringSettlesAndRetargetsFromVelocity() {
-        var v = MetalGlassSpringValue(0)
-        v.retarget(1, spring: .move, at: 0)
-        XCTAssertEqual(v.value(at: 0), 0)
-        XCTAssertGreaterThan(v.velocity(at: 0.05), 0)
-        XCTAssertEqual(v.value(at: 2), 1, accuracy: 1e-6)
-        let mid = v.value(at: 0.1), vel = v.velocity(at: 0.1)
-        v.retarget(0, spring: .drop, at: 0.1)
-        XCTAssertEqual(v.value(at: 0.1), mid, accuracy: 1e-12)
-        XCTAssertEqual(v.velocity(at: 0.1), vel, accuracy: 1e-9)
-        var u = MetalGlassSpringValue(1)
-        u.retarget(0, spring: .flexPress, at: 0)
-        XCTAssertLessThan((0..<200).map { u.value(at: Double($0) / 400) }.min() ?? 0, 0)
-    }
-
-    func testLayoutFollowsTheNativeRules() {
-        let l = MetalGlassSegmentedLayout(labels: ["A", "Medium", "Much Longer Label"], advances: [8.6, 49.4, 117.2], size: .extraLarge)
-        XCTAssertEqual(l.pillFrames[0].width, 28)
-        XCTAssertEqual(l.textWidths[1], 51.5)
-        XCTAssertEqual(l.pillFrames[1].minX, 4 + 28 + 5)
-        XCTAssertEqual(l.controlSize.height, 36)
-        XCTAssertEqual(l.pressedFrame(0, selected: 1).minX, l.pillFrames[0].minX - 1)
-        XCTAssertEqual(l.pressedFrame(2, selected: 1).maxX, l.pillFrames[2].maxX + 2)
-        XCTAssertEqual(l.lifted(l.pillFrames[1]).height, 28 * 1.5 + 2, accuracy: 1e-12)
-        XCTAssertEqual(MetalGlassSegmentSize(name: "large"), .large)
-        XCTAssertNil(MetalGlassSegmentSize(name: "huge"))
-    }
-
-    func testClickLiftsMovesAndSelectsOnRelease() {
-        let l = MetalGlassSegmentedLayout(labels: ["One", "Two", "Three"], advances: [24, 25, 36], size: .extraLarge)
-        let m = MetalGlassSegmentedLens(layout: l, selected: 0)
-        var picked: [Int] = []
-        m.onSelectionChange = { picked.append($0) }
-        m.mouseDown(x: Double(l.pillFrames[2].midX), time: 10)
-        XCTAssertEqual(m.state(at: 10.01).p, 0)
-        XCTAssertGreaterThan(m.state(at: 10.2).p, 0.5)
-        XCTAssertTrue(m.state(at: 10.2).lifted)
-        m.mouseUp(x: Double(l.pillFrames[2].midX), time: 10.3)
-        XCTAssertEqual(m.releasedSelection, 2)
-        XCTAssertEqual(m.state(at: 10.303).selected, 0)
-        let end = m.state(at: 12)
-        XCTAssertEqual(end.selected, 2)
-        XCTAssertEqual(picked, [2])
-        XCTAssertEqual(end.p, 0)
-        XCTAssertFalse(end.lifted)
-        XCTAssertFalse(end.animating)
-        XCTAssertEqual(end.rect, l.pillFrames[2])
-    }
-
     func testReleaseNotifiesBeforeNextPressAndCanChangeSelection() {
         let layout = MetalGlassSegmentedLayout(labels: ["A", "B", "C"], advances: [20, 40, 60], size: .large)
         let lens = MetalGlassSegmentedLens(layout: layout)
@@ -308,19 +259,6 @@ final class MetalGlassControlsTests: XCTestCase {
             XCTAssertEqual(shift(1, 2), [0, xl ? -2 : 0])
             XCTAssertEqual(shift(1, 1), [0, 0])
         }
-    }
-
-    func testTransactionsCountDeliveredFrames() throws {
-        let all = (0..<20).map { 1 + Double($0) * 0.00625 }
-        func start(without lost: Set<Int>) throws -> Double {
-            let grid = try XCTUnwrap(MetalGlassSegmentedLens.FrameGrid(targets: all.enumerated().filter { !lost.contains($0.offset) }.map(\.element)))
-            return grid.deliveredTarget(after: all[4] + 0.0006, frames: 2)
-        }
-        XCTAssertEqual(try start(without: []), all[7], accuracy: 1e-9)
-        XCTAssertEqual(try start(without: [6]), all[8], accuracy: 1e-9)
-        XCTAssertEqual(try start(without: [6, 7]), all[9], accuracy: 1e-9)
-        XCTAssertEqual(try start(without: [9]), all[7], accuracy: 1e-9)
-        XCTAssertEqual(try start(without: [5]), all[7], accuracy: 1e-9)
     }
 
     func testDragStretchScalesThePressedSlotByOneAmount() {

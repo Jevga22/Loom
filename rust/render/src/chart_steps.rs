@@ -52,6 +52,41 @@ impl StepFills {
         Ok(())
     }
 
+    fn chart_bar_shape(
+        &mut self,
+        area: Frame,
+        color: u32,
+        bars: &[loom_runtime::display::ChartRect],
+    ) -> Result<(), Error> {
+        if bars.len() * 5 > MAX_COMMANDS.saturating_sub(self.verbs.len()) {
+            return Err(Error::Limit);
+        }
+        let count = bars.len() as u32;
+        self.commands.push(Command::Path(self.paths.len() as u32));
+        self.paths.push(Path {
+            verbs: TableRange {
+                start: self.verbs.len() as u32,
+                count: count * 5,
+            },
+            coordinates: TableRange {
+                start: self.coordinates.len() as u32,
+                count: count * 8,
+            },
+            transform: Affine::IDENTITY,
+            color,
+            gradient: None,
+            style: PathStyle::Fill { even_odd: false },
+        });
+        for bar in bars {
+            let (left, top) = (area.x + bar.x, area.y + bar.y);
+            let (right, bottom) = (left + bar.width, top + bar.height);
+            self.verbs.extend([0, 1, 1, 1, 4]);
+            let corners = [left, top, right, top, right, bottom, left, bottom];
+            self.coordinates.extend(corners.map(|v| v as f32));
+        }
+        Ok(())
+    }
+
     pub fn chart_planes(&self) -> [&[Command]; 2] {
         let (plot, overlay) = self.commands.split_at(if self.chart_overlay == 0 {
             self.commands.len()
@@ -383,9 +418,10 @@ impl StepFills {
         let mut drawing = Self::default();
         let (area, local) = (chart.plot, chart.local_plot);
         let secondary = packed(theme.token("secondary"), 1.);
-        let mut colors = Self::chart_colors(snapshot, &chart.colors);
+        let colors = Self::chart_colors(snapshot, &chart.colors);
+        let mut line_colors = colors.clone();
         if let Some(motion) = source.motion {
-            for (color, &weight) in colors.iter_mut().zip(&motion.weights) {
+            for (color, &weight) in line_colors.iter_mut().zip(&motion.weights) {
                 let alpha = (f64::from(*color & 255) * weight).round() as u32;
                 *color = *color & !255 | alpha.min(255);
             }
@@ -427,7 +463,8 @@ impl StepFills {
         }
         if let Some(alpha) = fill_alpha {
             for (index, points) in chart.strokes.iter().rev() {
-                let (Some(&color), [first, .., last]) = (colors.get(*index), points.as_slice())
+                let (Some(&color), [first, .., last]) =
+                    (line_colors.get(*index), points.as_slice())
                 else {
                     continue;
                 };
@@ -479,9 +516,23 @@ impl StepFills {
                 )?;
             }
         }
-        drawing.chart_bars(area, &colors, chart.bars)?;
+        if chart
+            .overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.tooltip.is_some())
+        {
+            for (index, rects) in &chart.bars {
+                if let Some(&color) = colors.get(*index) {
+                    let half = color & !255 | (f64::from(color & 255) * 0.5).round() as u32;
+                    drawing.chart_bar_shape(area, half, rects)?;
+                }
+            }
+            drawing.chart_bars(area, &colors, chart.highlights)?;
+        } else {
+            drawing.chart_bars(area, &colors, chart.bars)?;
+        }
         for (index, points) in chart.strokes {
-            if let Some(&color) = colors.get(index) {
+            if let Some(&color) = line_colors.get(index) {
                 drawing.chart_line(
                     area,
                     points.iter().map(|p| (p.x, p.y)),
@@ -513,9 +564,10 @@ impl StepFills {
             width: area.width,
             height: pixel,
         };
+        let grid_is_right = chart.vertical.iter().all(|tick| tick.2);
         for &(y, _, right, _) in &chart.vertical {
             let y = (y * scale).ceil() / scale;
-            if !right && y < local.y + local.height - 2. && y >= local.y - pixel {
+            if right == grid_is_right && y < local.y + local.height - 2. && y >= local.y - pixel {
                 drawing.rect(strip(frame.y + y), grid, 0.);
             }
         }

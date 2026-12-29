@@ -1,3 +1,4 @@
+import CLoomBridge
 import Foundation
 
 public struct LoomShimmerSweep: Equatable {
@@ -48,7 +49,6 @@ public struct LoomShimmerSweep: Equatable {
 
 public struct LoomShimmerMotion: Hashable {
     public static let staticPeriod: Double = 2
-    private static let curve = LoomTimingCurve(.named("easeOut"))
 
     public var travel: CGFloat
     public var duration: Double
@@ -61,9 +61,7 @@ public struct LoomShimmerMotion: Hashable {
     }
 
     public func moment(at time: Double) -> Moment {
-        let period = isStatic ? max(Self.staticPeriod, duration) : duration
-        let passed = (time - 1).truncatingRemainder(dividingBy: period), local = passed < 0 ? passed + period : passed
-        guard local < duration else { return .resting(period - local) }
-        return .moving(travel * CGFloat(Self.curve.value(at: local / duration)))
+        let phase = loom_shade_shimmer(duration, isStatic, travel, time)
+        return phase.y > 0 ? .resting(phase.y) : .moving(phase.x)
     }
 }

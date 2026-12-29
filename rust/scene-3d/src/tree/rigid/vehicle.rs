@@ -1,5 +1,34 @@
 use super::*;
-use loom_physics::math::{SWIFT_FLOAT_PI, rotate};
+use loom_physics::math::SWIFT_FLOAT_PI;
+
+#[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+use loom_physics::math::rotate;
+
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+fn rotate(q: Quat, v: V3) -> V3 {
+    V3::from_array(crate::apple_math::action(
+        [q.x, q.y, q.z, q.w],
+        v.to_array(),
+    ))
+}
+
+fn wheel_rotation(q: Quat, steer: Quat, spin: Quat, base: Quat) -> Quat {
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    {
+        use crate::apple_math::{quaternion_product, unit_rotation};
+        let components = |v: Quat| [v.x, v.y, v.z, v.w];
+        let raw = [steer, spin, base]
+            .into_iter()
+            .map(components)
+            .fold(components(q), quaternion_product);
+        let [x, y, z, w] = unit_rotation(raw);
+        Quat::new(x, y, z, w)
+    }
+    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+    {
+        (q * steer * spin * base).normalize()
+    }
+}
 
 pub(crate) const VEHICLE_BIT: u32 = 0x0800_0000;
 const UP: V3 = V3::new(0., 1., 0.);
@@ -35,7 +64,7 @@ struct Wheel {
     contact: bool,
 }
 
-pub(super) struct Vehicle {
+pub struct Vehicle {
     key: u64,
     handle: i32,
     spec: Suspension,
@@ -48,7 +77,7 @@ impl Vehicle {
     pub(super) fn ids(&self) -> impl Iterator<Item = Id> + '_ {
         self.wheels.iter().map(|w| w.id)
     }
-    pub(super) fn new(key: u64, handle: i32, spec: Suspension) -> Self {
+    pub(crate) fn new(key: u64, handle: i32, spec: Suspension) -> Self {
         Self {
             key,
             handle,
@@ -59,7 +88,7 @@ impl Vehicle {
         }
     }
 
-    pub(super) fn drive(&mut self, v: V) {
+    pub fn drive(&mut self, v: V) {
         self.input = [v[0].clamp(-1., 1.), v[1].clamp(-1., 1.), v[2].clamp(0., 1.)];
     }
 
@@ -154,7 +183,8 @@ impl Vehicle {
             };
             w.contact = true;
             w.compression = reach * (1. - hit.fraction);
-            let vp = lin + ang.cross(hit.point - com);
+            let vp =
+                lin + V3::from_array(crate::cross(ang.to_array(), (hit.point - com).to_array()));
             let load = (k * w.compression - c * vp.dot(up)).max(0.);
             let mut forward = rotate(xf.q, FORWARD);
             if w.steer {
@@ -166,7 +196,10 @@ impl Vehicle {
                 continue;
             }
             forward = forward / length;
-            let side = hit.normal.cross(forward).normalize();
+            let side = V3::from_array(crate::normalized(crate::cross(
+                hit.normal.to_array(),
+                forward.to_array(),
+            )));
             let vf = vp.dot(forward);
             let vs = vp.dot(side);
             let limit = v.grip * load * h;
@@ -195,20 +228,90 @@ impl Vehicle {
         }
     }
 
+    fn wheel_pose(&self, w: &Wheel, xf: Transform) -> Transform {
+        let local = w.mount - UP * (self.spec.travel - w.compression);
+        let steer = if w.steer {
+            Quat::from_axis_angle(self.angle, UP)
+        } else {
+            Quat::IDENTITY
+        };
+        let spin = Quat::from_axis_angle(-w.spin % (2. * SWIFT_FLOAT_PI), V3::new(1., 0., 0.));
+        Transform {
+            p: xf.p + rotate(xf.q, local),
+            q: wheel_rotation(xf.q, steer, spin, w.base),
+        }
+    }
+
+    pub fn advance(&mut self, world: &mut World, dt: f32) {
+        if world.is_valid(self.handle) && dt.is_finite() && dt > 0. {
+            self.step(world, dt)
+        }
+    }
+
+    pub fn wheel(
+        &mut self,
+        index: usize,
+        mount: V,
+        base: V4,
+        radius: f32,
+        drive: bool,
+        steer: bool,
+    ) {
+        if let Some(w) = self.wheels.get_mut(index) {
+            w.drive = drive;
+            w.steer = steer;
+        } else if index == self.wheels.len() && index < 8 {
+            let [x, y, z, w] = base;
+            self.wheels.push(Wheel {
+                id: Id {
+                    index: index as u32,
+                    generation: 0,
+                },
+                mount: V3::from_array(mount),
+                base: Quat::new(x, y, z, w),
+                radius,
+                drive,
+                steer,
+                compression: 0.,
+                spin: 0.,
+                contact: false,
+            });
+        }
+    }
+
+    pub fn remove_wheel(&mut self, index: usize) {
+        if index < self.wheels.len() {
+            self.wheels.remove(index);
+        }
+    }
+
+    pub fn placement(&self, index: usize, p: V, q: V4) -> Option<(V, V4)> {
+        let [x, y, z, w] = q;
+        let pose = self.wheel_pose(
+            self.wheels.get(index)?,
+            Transform {
+                p: V3::from_array(p),
+                q: Quat::new(x, y, z, w),
+            },
+        );
+        Some((pose.p.to_array(), [pose.q.x, pose.q.y, pose.q.z, pose.q.w]))
+    }
+
+    pub fn status(&self, velocity: V, rotation: V4) -> (f32, usize, usize, f32) {
+        let [x, y, z, w] = rotation;
+        let forward = rotate(Quat::new(x, y, z, w), FORWARD);
+        (
+            V3::from_array(velocity).dot(forward),
+            self.wheels.len(),
+            self.wheels.iter().filter(|w| w.contact).count(),
+            self.angle * 180. / SWIFT_FLOAT_PI,
+        )
+    }
+
     pub(super) fn draw(&self, t: &mut Tables, xf: Transform) {
         for w in &self.wheels {
             let Some(i) = t.resolve(w.id) else { continue };
-            let local = w.mount - UP * (self.spec.travel - w.compression);
-            let steer = if w.steer {
-                Quat::from_axis_angle(self.angle, UP)
-            } else {
-                Quat::IDENTITY
-            };
-            let spin = Quat::from_axis_angle(-w.spin % (2. * SWIFT_FLOAT_PI), V3::new(1., 0., 0.));
-            let pose = Transform {
-                p: xf.p + rotate(xf.q, local),
-                q: (xf.q * steer * spin * w.base).normalize(),
-            };
+            let pose = self.wheel_pose(w, xf);
             let transform = matrix(pose, t.nodes[i].pose.scale);
             if t.driven.insert(w.id, transform) != Some(transform) {
                 t.queue(i)
@@ -222,12 +325,10 @@ impl Snapshot<'_> {
         let bodies = &self.data.bodies;
         let v = bodies.vehicles.get(bodies.handles.get(&self.key(id)?)?)?;
         let world = bodies.world.as_ref()?;
-        let forward = rotate(world.rotation(v.handle), FORWARD);
-        Some((
-            world.linear_velocity(v.handle).dot(forward),
-            v.wheels.len(),
-            v.wheels.iter().filter(|w| w.contact).count(),
-            v.angle * 180. / SWIFT_FLOAT_PI,
+        let q = world.rotation(v.handle);
+        Some(v.status(
+            world.linear_velocity(v.handle).to_array(),
+            [q.x, q.y, q.z, q.w],
         ))
     }
 }

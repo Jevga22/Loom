@@ -492,7 +492,7 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
 
     fn wait(&self, row: &mut Told, kind: Kind) {
         row.is_enabled = false;
-        row.allowed = Allowed::default();
+        row.allowed = row.allowed.only(&[Allowed::MENU]);
         row.actions.clear();
         let tells = row.range.is_none() || kind == Kind::StepSlider || row.part == 0 && !row.value.is_empty();
         if row.on.is_none() && tells && self.places.is_interactive(row.instance) {

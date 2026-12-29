@@ -88,12 +88,20 @@ pub struct Segments {
 }
 
 impl Segments {
+    pub fn space(keys: &mut [f64]) {
+        let last = keys.len().saturating_sub(1).max(1) as f64;
+        for (index, key) in keys.iter_mut().enumerate() {
+            *key = index as f64 / last;
+        }
+    }
+
     pub fn new(count: usize, options: &KeyframeOptions, own: Option<Timing>) -> Self {
         let keys = match &options.times {
             Some(times) if times.len() == count => times.clone(),
             _ => {
-                let last = count.saturating_sub(1).max(1) as f64;
-                (0..count).map(|index| index as f64 / last).collect()
+                let mut keys = vec![0.; count];
+                Self::space(&mut keys);
+                keys
             }
         };
         let curves = match own {
@@ -126,29 +134,41 @@ impl Segments {
     }
 
     fn sample_as(&self, progress: f64, shown: f64, map: impl Fn(f64) -> f64) -> Option<Segment> {
-        let (first, last) = (*self.keys.first()?, *self.keys.last()?);
+        Self::locate(&self.keys, self.is_ordered, |i| self.curve(i), progress, shown, map)
+    }
+
+    pub fn sample_keys(keys: &[f64], ordered: bool, curves: &[[f32; 4]], progress: f64, warp: Option<&KeyframeWarp>) -> Option<Segment> {
+        let curve = |i: usize| {
+            let points = *curves.get(i).or_else(|| curves.last())?;
+            (points != [0., 0., 1., 1.]).then(|| points.map(f64::from))
+        };
+        match warp {
+            Some(w) => Self::locate(keys, ordered, curve, w.progress, w.shown, |key| w.map(key)),
+            None => Self::locate(keys, ordered, curve, progress, progress, |key| key),
+        }
+    }
+
+    fn locate(keys: &[f64], ordered: bool, curve: impl Fn(usize) -> KeyCurve, progress: f64, shown: f64, map: impl Fn(f64) -> f64) -> Option<Segment> {
+        let (first, last) = (*keys.first()?, *keys.last()?);
         if progress.is_nan() || first.is_nan() || progress < first {
             return Some(Segment { from: 0, to: 0, fraction: 0.0 });
         }
-        let end = self.keys.len() - 1;
+        let end = keys.len() - 1;
         if last.is_nan() || progress >= last {
             return Some(Segment { from: end, to: end, fraction: 0.0 });
         }
-        let index = self.index(progress);
-        let (start, stop) = (map(self.keys[index]), map(self.keys[index + 1]));
+        let inner = &keys[1..end];
+        let index = if ordered && inner.len() > 16 {
+            inner.partition_point(|key| progress >= *key)
+        } else {
+            inner.iter().position(|key| key.is_nan() || progress < *key).unwrap_or(inner.len())
+        };
+        let (start, stop) = (map(keys[index]), map(keys[index + 1]));
         let mut fraction = if stop > start { (shown - start) / (stop - start) } else { 1.0 };
-        if let Some(points) = self.curve(index) {
+        if let Some(points) = curve(index) {
             fraction = bezier(points, fraction);
         }
         Some(Segment { from: index, to: index + 1, fraction })
-    }
-
-    fn index(&self, progress: f64) -> usize {
-        let inner = &self.keys[1..self.keys.len() - 1];
-        if self.is_ordered && inner.len() > 16 {
-            return inner.partition_point(|key| progress >= *key);
-        }
-        inner.iter().position(|key| key.is_nan() || progress < *key).unwrap_or(inner.len())
     }
 }
 
@@ -168,21 +188,48 @@ impl Track<'_> {
     }
 
     pub fn value_in(&self, segment: Option<Segment>) -> f64 {
-        let Some((segment, end)) = segment.and_then(|segment| Some((segment, *self.values.get(segment.to)?))) else {
-            return self.values.last().copied().unwrap_or(0.0);
-        };
-        let start = self.values[segment.from];
-        if segment.from == segment.to { start } else { start + (end - start) * segment.fraction }
+        Self::interpolate(self.values, segment)
     }
 
     pub fn rest(&self, progress: f64) -> Option<f64> {
-        let keys = self.segments.keys();
-        if self.values.len() != keys.len() || keys.is_empty() {
+        Self::rest_on(self.segments.keys(), self.values, progress)
+    }
+
+    #[inline]
+    pub fn uniform(values: &[f64], progress: f64) -> f64 {
+        let Some(&first) = values.first() else { return 0. };
+        if values.len() == 1 || !(progress > 0.) { return first; }
+        let end = values.len() - 1;
+        if progress >= 1. { return values[end]; }
+        let slot = progress * end as f64;
+        let mut i = (slot as usize).min(end - 1);
+        let fraction = if end.is_power_of_two() {
+            slot - i as f64
+        } else {
+            let key = |i: usize| i as f64 / end as f64;
+            if i > 0 && progress < key(i) { i -= 1; }
+            if i + 1 < end && progress >= key(i + 1) { i += 1; }
+            let left = key(i);
+            (progress - left) / (key(i + 1) - left)
+        };
+        values[i] + (values[i + 1] - values[i]) * fraction
+    }
+
+    pub fn interpolate(values: &[f64], segment: Option<Segment>) -> f64 {
+        let Some((segment, end)) = segment.and_then(|segment| Some((segment, *values.get(segment.to)?))) else {
+            return values.last().copied().unwrap_or(0.0);
+        };
+        let start = values[segment.from];
+        if segment.from == segment.to { start } else { start + (end - start) * segment.fraction }
+    }
+
+    pub fn rest_on(keys: &[f64], values: &[f64], progress: f64) -> Option<f64> {
+        if values.len() != keys.len() || keys.is_empty() {
             return None;
         }
         let held = keys.iter().rposition(|key| *key <= progress).unwrap_or(0);
-        let value = self.values[held];
-        match self.values[held + 1..].iter().position(|next| *next != value) {
+        let value = values[held];
+        match values[held + 1..].iter().position(|next| *next != value) {
             Some(unchanged) => Some(keys[held + unchanged]).filter(|key| *key > progress),
             None => Some(1.0),
         }
@@ -190,6 +237,7 @@ impl Track<'_> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct KeyframeClock {
     start: f64,
     duration: f64,
@@ -245,7 +293,13 @@ impl KeyframeClock {
         if elapsed <= 0.0 {
             return Some(0.0);
         }
-        let phase = elapsed % self.cycle / self.duration;
+        let phase = if self.cycle == 1.0 {
+            elapsed.fract() / self.duration
+        } else if elapsed < self.cycle {
+            elapsed / self.duration
+        } else {
+            elapsed % self.cycle / self.duration
+        };
         Some(if phase > 1.0 { 2.0 - phase } else { phase })
     }
 
@@ -268,6 +322,7 @@ pub struct KeyframeTimeline {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[repr(C)]
 pub struct KeyframeWarp {
     progress: f64,
     shown: f64,
@@ -278,13 +333,20 @@ pub struct KeyframeWarp {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Shape {
-    Straight,
-    Smooth,
-    Cubic([f64; 4]),
+#[repr(C)]
+struct Shape {
+    points: [f64; 4],
+    mode: u64,
 }
 
 impl KeyframeWarp {
+    pub fn finished() -> Self {
+        Self {
+            progress: f64::NAN, shown: 0., from: 0., span: 0., duration: 0.,
+            shape: Shape { points: [0.; 4], mode: 0 },
+        }
+    }
+
     pub fn new(timeline: &KeyframeTimeline, since: f64, duration: f64, now: f64) -> Option<Self> {
         let shown = (now - since) / timeline.duration;
         if shown >= 1.0 {
@@ -315,7 +377,7 @@ impl Shape {
             Timing::Bezier(points) => points,
             Timing::Preset(_) => match key_curve(timing) {
                 Some(points) => points,
-                None => return Self::Straight,
+                None => return Self { points: [0.; 4], mode: 0 },
             },
         };
         let [x1, y1, x2, y2] = points;
@@ -323,14 +385,15 @@ impl Shape {
             && y1.abs() < 1e-9
             && (x2 - 2.0 / 3.0).abs() < 1e-5
             && (y2 - 1.0).abs() < 1e-9;
-        if is_smooth { Self::Smooth } else { Self::Cubic(points) }
+        Self { points, mode: if is_smooth { 1 } else { 2 } }
     }
 
     fn forward(&self, x: f64) -> f64 {
-        match *self {
-            Self::Straight => x,
-            Self::Smooth => x * x * (3.0 - 2.0 * x),
-            Self::Cubic([x1, y1, x2, y2]) => cubic(y1, y2, solve(x, x1, x2)),
+        let [x1, y1, x2, y2] = self.points;
+        match self.mode {
+            0 => x,
+            1 => x * x * (3.0 - 2.0 * x),
+            _ => cubic(y1, y2, solve(x, x1, x2)),
         }
     }
 
@@ -341,13 +404,14 @@ impl Shape {
         if y >= 1.0 {
             return 1.0;
         }
-        match *self {
-            Self::Straight => y,
-            Self::Smooth => {
+        let [x1, y1, x2, y2] = self.points;
+        match self.mode {
+            0 => y,
+            1 => {
                 let k = 1.0 - 2.0 * y;
                 0.5 - (k.atan2(max(0.0, 1.0 - k * k).sqrt()) / 3.0).sin()
             }
-            Self::Cubic([x1, y1, x2, y2]) => cubic(x1, x2, solve(y, y1, y2)),
+            _ => cubic(x1, x2, solve(y, y1, y2)),
         }
     }
 }

@@ -40,7 +40,19 @@ pub(super) fn call(c: &Constants<'_>, a: &mut Arena, name: &str, args: &[Value])
             let last = count.clamp(2, MOST_FRAMES as i64) - 1;
             let at =
                 |i: i64| to + (from - to) * spring.remaining(i as f64 / last as f64 * duration);
-            let samples: Vec<_> = (0..last).map(at).chain([to]).map(Double).collect();
+            let mut samples: Vec<_> = (0..last).map(at).chain([to]).map(Double).collect();
+            if to.is_infinite() && !from.is_nan() {
+                let invalid = if cfg!(any(target_os = "linux", target_os = "windows")) {
+                    -f64::NAN
+                } else {
+                    f64::NAN
+                };
+                for sample in &mut samples {
+                    if matches!(*sample, Double(n) if n.is_nan()) {
+                        *sample = Double(invalid);
+                    }
+                }
+            }
             return a.list(&samples);
         }
         _ => return Err(Error::Unsupported("standard library function")),

@@ -849,3 +849,61 @@ fn floor_fract_and_mod_have_the_bits_of_the_standard_functions() {
         }
     }
 }
+
+#[test]
+fn a_point_that_leaves_a_loop_keeps_its_counter() {
+    let x_int = Expr::Convert(Scalar::Int, Box::new(x()));
+    let body = vec![
+        Stmt::Loop {
+            slot: 0,
+            start: 0,
+            count: 10,
+            step: 1,
+            body: vec![Stmt::Branch(op(Binary::GreaterEqual, Expr::Local(0), x_int), vec![Stmt::Exit], vec![])],
+        },
+        color(Expr::Convert(Scalar::Float, Box::new(Expr::Local(0)))),
+    ];
+    let mut m = Machine::<4>::new(&program(vec![Type::INT], body)).unwrap();
+    m.set_lanes(Input::Position, &[[3., 0., 40., 7.], [0.; 4]]);
+    assert_eq!(m.run(15)[0], [3., 0., 9., 7.]);
+}
+
+fn branch_chain(branches: &[usize]) -> Program {
+    let one = Expr::Construct(Type::FLOAT4, vec![Expr::Float(1.)]);
+    let functions = branches
+        .iter()
+        .enumerate()
+        .map(|(i, &count)| {
+            let inner = vec![Stmt::Result(Some(if i == 0 { one.clone() } else { Expr::Call(i - 1, vec![]) }))];
+            let body = (0..count)
+                .fold(inner, |body, _| vec![Stmt::Branch(Expr::Bool(true), body, vec![]), Stmt::Result(Some(one.clone()))]);
+            Function { parameters: 0, locals: vec![], returns: Type::FLOAT4, body }
+        })
+        .collect();
+    Program { kind: Kind::Fill, globals: vec![], global_values: vec![], functions }
+}
+
+#[test]
+fn a_chain_of_calls_inside_branches_is_refused() {
+    let long = branch_chain(&[40; 128]);
+    assert!(long.validate().is_ok());
+    assert!(Machine::<8>::new(&long).is_err());
+    assert!(Machine::<4>::new(&long).is_err());
+}
+
+#[test]
+fn the_deepest_branch_chain_runs_in_the_stack_of_a_worker() {
+    let mut branches = vec![40];
+    while {
+        let mut probe = branches.clone();
+        probe.push(0);
+        Machine::<8>::new(&branch_chain(&probe)).is_ok()
+    } {
+        branches.push(0);
+    }
+    assert!(branches.len() > 80);
+    let mut m = Machine::<8>::new(&branch_chain(&branches)).unwrap();
+    let size = if cfg!(debug_assertions) { 16 << 20 } else { 1 << 20 };
+    let job = std::thread::Builder::new().stack_size(size).spawn(move || m.run(1)).unwrap();
+    assert_eq!(job.join().unwrap().map(|v| v[0]), [1.; 4]);
+}

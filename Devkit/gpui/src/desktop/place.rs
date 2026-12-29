@@ -938,6 +938,31 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_menu_and_a_drag_are_asked_for_by_the_messages_that_the_run_loop_leaves() {
+        use winsafe::{MSG, PeekMessage, co};
+        thread_local! { static ASKED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) }; }
+        gpui_platform::application().run(|cx| {
+            cx.spawn(async move |cx| {
+                let options = gpui::WindowOptions { show: false, focus: false, ..Default::default() };
+                if let Ok(window) = cx.open_window(options, |_, cx| gpui::AppContext::new(cx, |_| gpui::Empty)).await {
+                    let _ = window.update(cx, |_, window, _| {
+                        window.show_window_menu(point(px(0.), px(0.)));
+                        window.start_window_move();
+                        let (mut message, user) = (MSG::default(), co::WM::USER.raw());
+                        while PeekMessage(&mut message, None, user + 8, user + 10, co::PM::REMOVE) {
+                            ASKED.with_borrow_mut(|asked| asked.push(message.message.raw() - user));
+                        }
+                    });
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert_eq!(ASKED.take(), [9, 10], "RunLoopAlarm.swift leaves these messages of gpui to the window by their numbers");
+    }
+
     #[test]
     fn the_corner_of_a_window_is_told_apart_from_the_place_it_returns_to() {
         thread_local! {

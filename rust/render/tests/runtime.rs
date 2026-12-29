@@ -4691,6 +4691,47 @@ LOOM_MATERIAL(stripe) {
 }
 
 #[test]
+fn a_model_wears_the_gloss_and_shows_the_meshes_that_the_page_names() {
+    use loom_render::scene_pictures::{ModelLibrary, PanelTexture, ScenePictures, Trust as SceneTrust};
+    use loom_runtime::page::{Page, Surface};
+    let mut words = vec![0x334d4754, 2, 1, 0, 1, 0, 0, 0, 1f32.to_bits(), 0, 0, 1f32.to_bits(), 0, 0.5f32.to_bits(), u32::MAX, 1, 1];
+    words.extend([3, 1, 8, 0, 4, u32::from_le_bytes(*b"Flag")]);
+    words.extend([-1f32, -1., 0., 1., -1., 0., 0., 1., 0.].map(f32::to_bits));
+    words.extend([0, 1, 2]);
+    let data: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let model = ModelLibrary::default().asset("flag.glb", None, Some(&data), SceneTrust::App).unwrap();
+    let drawn = |look: &str| {
+        let bytes = compiled(&format!(r##"
+Scene3D(camera: .ortho(size: 2, position: [0, 0, 10], target: [0, 0, 0]), background: "#336699", linear: true) {{
+    Light(.ambient, intensity: 1)
+    Model("flag.glb"){look}
+}}.frame(width: 32, height: 32)
+"##));
+        let mut surface = Surface { viewport: Size { width: 32., height: 32. }, now: 1., ..Surface::default() };
+        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+        let mut pictures = ScenePictures::default();
+        pictures.models.push(("flag.glb".into(), model.clone()));
+        [1., 1.1].map(|now| {
+            surface.now = now;
+            let snap = page.step(&[], &[], surface, &mut Room).unwrap();
+            pictures.prepare_with_sprites(&snap, 1., true, |_, _| Ok(None), |_| {
+                PanelTexture::sprite(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]).ok()
+            }, |_| Ok(None)).unwrap();
+            let pixel = (16 * 32 + 16) * 4;
+            <[u8; 4]>::try_from(&pictures.images()[0].pixels[pixel..pixel + 4]).unwrap()
+        })
+    };
+    let (red, black, ground) = ([255, 0, 0, 255], [0, 0, 0, 255], [51, 102, 153, 255]);
+    assert_eq!(drawn(""), [red; 2]);
+    let flag = r##".material(.gloss("#ffffff", texture: ["asset": "two", "filter": "nearest", "slide": ["by": [0.5, 0], "span": 0.05, "every": 9]]))"##;
+    assert_eq!(drawn(flag), [black, red]);
+    let glow = r##".material(.gloss("#000000", emissive: ["asset": "two", "filter": "nearest", "offset": [0.5, 0]]))"##;
+    assert_eq!(drawn(glow), [[255; 4]; 2]);
+    assert_eq!(drawn(r#".meshes(hide: ["*"])"#), [ground; 2]);
+    assert_eq!(drawn(r#".meshes(hide: ["*"], show: ["flag"])"#), [red; 2]);
+}
+
+#[test]
 fn a_3d_scene_is_drawn_again_only_when_its_picture_changes() {
     use loom_render::scene_pictures::ScenePictures;
     use loom_runtime::{model::SlotId, page::{Page, Surface}, session::{Event, Input}};
@@ -8585,12 +8626,12 @@ VStack(alignment: .leading, spacing: 0) {
         ("below", None),
         ("nobody", None),
     ] {
-        assert_eq!(page.popover_anchor(name).unwrap(), seen, "{name}");
+        assert_eq!(page.named_instance(name).and_then(|at| page.visible_frame(at, None, 0.).unwrap()), seen, "{name}");
     }
     assert_eq!(page.hosted_popover_anchor(2, Frame { x: 20., y: 5., width: 30., height: 5. }).unwrap(), place(20., 20., 40., 10.));
     for (slot, value) in [(0, Input::Bool(true)), (1, Input::Int(0))] {
         page.step(&[Event::Set(SlotId(0), Input::Bool(false)), Event::Set(SlotId(1), Input::Int(1)), Event::Set(SlotId(slot), value)], &[], surface, &mut Room).unwrap();
-        assert_eq!(page.popover_anchor("held").unwrap(), None);
+        assert_eq!(page.named_instance("held").and_then(|at| page.visible_frame(at, None, 0.).unwrap()), None);
     }
 }
 
@@ -8900,6 +8941,33 @@ fn chart_grid_lines_keep_their_place_in_the_chart_when_it_moves() {
 }
 
 #[test]
+fn a_chart_with_two_axes_keeps_its_grid_when_the_left_series_is_hidden() {
+    use loom_render::step_fills::{Label, StepFills};
+    use loom_runtime::page::{Page, Surface};
+    let lines = |dual: bool, visible: &str| {
+        let bytes = compiled(&format!(r#"
+Chart(type: .line, series: [["id": "a", "values": [10, 40, 20]], ["id": "b", "values": [500, 1500, 3000]]],
+    x: [1704067200, 1704153600, 1704240000], visible: [{visible}], options: ["dualAxis": {dual}])
+"#));
+        let surface = Surface { viewport: Size { width: 240., height: 260. }, ..Surface::default() };
+        let page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+        let snap = page.snapshot().unwrap();
+        let commands = &snap.display.drawing().unwrap().commands;
+        let chart = commands.iter().find_map(|c| c.chart(snap.session, snap.layout).unwrap()).unwrap();
+        let label = |_: &str, _, _| Ok(Label { block: 1, width: 10., height: 12., ascent: 9. });
+        let bounds = Frame { x: 0., y: 0., width: 240., height: 260. };
+        let drawing = StepFills::step_chart(&chart, &snap, bounds, label).unwrap().unwrap();
+        let grid = drawing.list().quads.iter().filter(|quad| quad.color == 0x182d3b1a);
+        grid.map(|quad| quad.shape.frame.y).collect::<Vec<_>>()
+    };
+    let both = lines(true, r#""a", "b""#);
+    assert_eq!(both.len(), 2);
+    assert_eq!(lines(true, r#""a""#), both);
+    assert_eq!(lines(true, r#""b""#), both);
+    assert!(!lines(false, r#""b""#).is_empty());
+}
+
+#[test]
 fn a_chart_scale_waits_one_frame_before_it_moves() {
     use loom_runtime::{page::{Page, Surface}, session::Event};
     let bytes = compiled(r#"
@@ -8976,6 +9044,112 @@ Chart(type: .{kind}, series: [["id": "visits", "values": high ? [10, 11, 13] : [
         assert_ne!(high, moving, "{kind}");
         assert!(!page.motion_schedule().0, "{kind}");
     }
+}
+
+#[test]
+fn a_hidden_series_narrows_in_its_own_colour_and_only_a_line_fades() {
+    use loom_render::step_fills::{Label, StepFills};
+    use loom_runtime::{page::{Page, Surface}, session::Event};
+    let bounds = Frame { x: 0., y: 0., width: 240., height: 260. };
+    let label = |text: &str, _, _| Ok(Label { block: 1, width: text.len() as f64 * 6., height: 12., ascent: 9. });
+    for kind in ["bars", "stackedBars", "stackedArea", "percent", "line", "area", "step"] {
+        let bytes = compiled(&format!(r##"
+state all = true
+on press() {{ all = !all }}
+Chart(type: .{kind}, series: [
+    ["id": "a", "color": "#ff0000", "values": [10, 40, 20]],
+    ["id": "b", "color": "#0000ff", "values": [5, 15, 30]]
+], x: [1704067200, 1704153600, 1704240000], visible: all ? ["a", "b"] : ["a"]).frame(width: 240, height: 260)
+"##));
+        let mut surface = Surface { viewport: Size { width: 240., height: 260. }, ..Surface::default() };
+        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+        let hidden = |page: &Page<'_>| {
+            let snap = page.snapshot().unwrap();
+            let commands = &snap.display.drawing().unwrap().commands;
+            let chart = commands.iter().find_map(|c| c.chart(snap.session, snap.layout).unwrap()).unwrap();
+            let drawing = StepFills::step_chart(&chart, &snap, bounds, label).unwrap().unwrap();
+            let list = drawing.list();
+            let (mut area, mut alphas) = (0., Vec::new());
+            for quad in list.quads.iter().filter(|quad| quad.color >> 8 == 0x0000ff) {
+                area += quad.shape.frame.width * quad.shape.frame.height;
+                alphas.push(quad.color & 255);
+            }
+            for path in list.paths.iter().filter(|path| path.gradient.is_none() && path.color >> 8 == 0x0000ff) {
+                let points = &list.coordinates[path.coordinates.start as usize..][..path.coordinates.count as usize];
+                let points: Vec<_> = points.chunks_exact(2).map(|p| [f64::from(p[0]), f64::from(p[1])]).collect();
+                let edges = points.iter().zip(points.iter().cycle().skip(1));
+                area += edges.map(|(a, b)| (a[0] * b[1] - b[0] * a[1]) / 2.).sum::<f64>().abs();
+                alphas.push(path.color & 255);
+            }
+            (area, alphas)
+        };
+        let (full, alphas) = hidden(&page);
+        assert!(!alphas.is_empty() && alphas.iter().all(|&alpha| alpha == 255), "{kind}: {alphas:?}");
+        surface.now = 5.;
+        page.step(&[Event::Handler("press", &[])], &[], surface, &mut Room).unwrap();
+        surface.now = 5.05;
+        page.step(&[], &[], surface, &mut Room).unwrap();
+        let (narrow, alphas) = hidden(&page);
+        assert!(!alphas.is_empty(), "{kind}");
+        if ["line", "area", "step"].contains(&kind) {
+            assert!(alphas.iter().all(|&alpha| alpha == 104), "{kind}: {alphas:?}");
+        } else {
+            assert!(narrow > 0. && narrow < full * 0.8, "{kind}: {narrow} of {full}");
+            assert!(alphas.iter().all(|&alpha| alpha == 255), "{kind}: {alphas:?}");
+        }
+        for _ in 0..40 {
+            surface.now += 0.05;
+            page.step(&[], &[], surface, &mut Room).unwrap();
+        }
+        let (gone, alphas) = hidden(&page);
+        assert!(gone < 1e-3 || alphas.iter().all(|&alpha| alpha == 0), "{kind}: {gone} {alphas:?}");
+        assert!(!page.motion_schedule().0, "{kind}");
+    }
+}
+
+#[test]
+fn a_returning_series_has_its_labels_and_dots_in_full_colour_at_once() {
+    use loom_render::step_fills::{Label, StepFills};
+    use loom_runtime::{
+        controls::{Point, actions::Tap, batch::{Input, TimedInput}},
+        page::{Page, Surface}, session::Event,
+    };
+    let bytes = compiled(r##"
+state all = false
+on press() { all = !all }
+Chart(type: .line, series: [
+    ["id": "a", "color": "#ff0000", "values": [10, 40, 20]],
+    ["id": "b", "color": "#0000ff", "values": [500, 1500, 3000]]
+], x: [1704067200, 1704153600, 1704240000], visible: all ? ["a", "b"] : ["a"],
+    options: ["dualAxis": true]).frame(width: 240, height: 260)
+"##);
+    let mut surface = Surface { viewport: Size { width: 240., height: 260. }, now: 1., ..Surface::default() };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+    let point = Point { x: 120., y: 200. };
+    let hover = TimedInput { time: 1., event: Input::Hover { point, leave_local: None, content_changed: false } };
+    let tap = |_, _, _| Tap { local: point, window: point, modifiers: 0 };
+    page.step_inputs(&[], &[hover], surface, &mut Room, tap).unwrap();
+    let blue = |page: &Page<'_>| {
+        let snap = page.snapshot().unwrap();
+        let commands = &snap.display.drawing().unwrap().commands;
+        let chart = commands.iter().find_map(|c| c.chart(snap.session, snap.layout).unwrap()).unwrap();
+        let label = |text: &str, _, _| Ok(Label { block: 1, width: text.len() as f64 * 6., height: 12., ascent: 9. });
+        let bounds = Frame { x: 0., y: 0., width: 240., height: 260. };
+        let drawing = StepFills::step_chart(&chart, &snap, bounds, label).unwrap().unwrap();
+        let list = drawing.list();
+        let own = |colors: &mut dyn Iterator<Item = u32>| colors.filter(|c| c >> 8 == 0x0000ff).map(|c| c & 255).collect::<Vec<_>>();
+        [
+            own(&mut list.paths.iter().map(|path| path.color)),
+            own(&mut list.text.iter().filter_map(|line| line.tint)),
+            own(&mut list.quads.iter().filter(|quad| quad.border > 0.).map(|quad| quad.border_color)),
+        ]
+    };
+    assert_eq!(blue(&page), [vec![], vec![], vec![]]);
+    surface.now = 5.;
+    page.step(&[Event::Handler("press", &[])], &[], surface, &mut Room).unwrap();
+    surface.now = 5.05;
+    page.step(&[], &[], surface, &mut Room).unwrap();
+    assert_eq!(blue(&page), [vec![151], vec![255; 4], vec![255]]);
 }
 
 #[test]
@@ -11848,6 +12022,69 @@ Chart(
 }
 
 #[test]
+fn a_bar_under_the_pointer_keeps_its_colour_and_the_others_have_half_of_it() {
+    use loom_render::{TableRange, step_fills::{Label, StepFills}};
+    use loom_runtime::{
+        controls::{Point, actions::Tap, batch::{Input, TimedInput}},
+        page::{Page, Surface},
+    };
+    let bounds = Frame { x: 0., y: 0., width: 240., height: 260. };
+    let label = |text: &str, _, _| Ok(Label { block: 1, width: text.len() as f64 * 6., height: 12., ascent: 9. });
+    let surface = Surface { viewport: Size { width: 240., height: 260. }, ..Surface::default() };
+    for kind in ["bars", "stackedBars", "line", "area", "step", "stackedArea", "percent"] {
+        let bytes = compiled(&format!(r##"
+Chart(type: .{kind}, series: [
+    ["id": "a", "color": "#ff0000", "values": [10, 40, 20]],
+    ["id": "b", "color": "#0000ff", "values": [5, 15, 30]]
+], x: [1704067200, 1704153600, 1704240000]).frame(width: 240, height: 260)
+"##));
+        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+        let mut now = 0.;
+        let mut hover = |page: &mut Page<'_>, x, y| {
+            now += 0.1;
+            let point = Point { x, y };
+            let event = TimedInput { time: now, event: Input::Hover { point, leave_local: None, content_changed: false } };
+            let tap = |_, _, _| Tap { local: point, window: point, modifiers: 0 };
+            page.step_inputs(&[], &[event], Surface { now, ..surface }, &mut Room, tap).unwrap();
+        };
+        let shown = |page: &Page<'_>| {
+            let snap = page.snapshot().unwrap();
+            let commands = &snap.display.drawing().unwrap().commands;
+            let chart = commands.iter().find_map(|c| c.chart(snap.session, snap.layout).unwrap()).unwrap();
+            let drawing = StepFills::step_chart(&chart, &snap, bounds, label).unwrap().unwrap();
+            let list = drawing.list();
+            [0xff0000, 0x0000ff].map(|rgb| {
+                let bars = list.quads.iter().filter(|quad| quad.color >> 8 == rgb);
+                let corners = |f: Frame| [f.x, f.y, f.x + f.width, f.y, f.x + f.width, f.y + f.height, f.x, f.y + f.height];
+                let bars = bars.map(|quad| (corners(quad.shape.frame).map(|v| v as f32).to_vec(), quad.color & 255));
+                let paths = list.paths.iter().filter(|path| path.color >> 8 == rgb);
+                let points = |range: TableRange| list.coordinates[range.start as usize..][..range.count as usize].to_vec();
+                let paths = paths.map(|path| (points(path.coordinates), path.color & 255));
+                (bars.collect::<Vec<_>>(), paths.collect::<Vec<_>>())
+            })
+        };
+        let still = shown(&page);
+        if !kind.to_lowercase().ends_with("bars") {
+            assert!(still.iter().all(|(bars, paths)| bars.is_empty() && paths.iter().any(|path| path.1 == 255)), "{kind}");
+            hover(&mut page, 120., 200.);
+            assert_eq!(shown(&page), still, "{kind}");
+            continue;
+        }
+        assert!(still.iter().all(|(bars, paths)| bars.len() == 3 && bars.iter().all(|bar| bar.1 == 255) && paths.is_empty()), "{kind}");
+        for (place, x) in [40., 120., 200.].into_iter().enumerate() {
+            hover(&mut page, x, 200.);
+            for ((marked, others), (still, _)) in shown(&page).iter().zip(&still) {
+                assert_eq!(*marked, still[place..=place], "{kind} at {place}");
+                let all = still.iter().flat_map(|bar| bar.0.iter().copied()).collect();
+                assert_eq!(*others, [(all, 128)], "{kind} at {place}");
+            }
+        }
+        hover(&mut page, 120., 250.);
+        assert_eq!(shown(&page), still, "{kind}");
+    }
+}
+
+#[test]
 fn chart_legend_shortens_a_title_only_between_whole_characters() {
     use loom_render::step_fills::{Label, StepFills};
     use loom_runtime::page::{Page, Surface};
@@ -12527,7 +12764,10 @@ impl TextHost for FieldViews {
         Size::default()
     }
     fn page_control(&mut self, _: u32, width: f64, _: &Session<'_>) -> Option<Size> {
-        (width == 100.).then_some(Size { width, height: 30. })
+        Some(Size { width, height: 34. })
+    }
+    fn page_hosts_field(&mut self, _: u32, width: f64, _: &Session<'_>) -> bool {
+        width == 100.
     }
 }
 
@@ -12535,7 +12775,7 @@ impl TextHost for FieldViews {
 fn only_a_field_the_app_gives_a_view_loses_the_page_text() {
     use loom_runtime::{controls::field_style::FieldHost, display::Op, page::{Page, Surface}};
     for (value, opacity) in [("", ""), ("abc", ""), ("abc", ".opacity(0.5)")] {
-        let source = format!("state text = \"{value}\"\nVStack {{ TextField(\"Name\", text: $text).frame(width: 200, height: 30)\nTextField(\"Bio\", text: $text).frame(width: 100, height: 30) }}{opacity}");
+        let source = format!("state text = \"{value}\"\nVStack {{ TextField(\"Name\", text: $text).lineLimit(3).frame(width: 200)\nTextField(\"Bio\", text: $text).lineLimit(3).frame(width: 100) }}{opacity}");
         let bytes = compiled(&source);
         let base = Surface { viewport: Size { width: 200., height: 80. }, grid: loom_runtime::display::Grid { factor: 1., backing: 1. }, ..Surface::default() };
         let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], base, &mut FieldViews).unwrap();
@@ -12545,6 +12785,12 @@ fn only_a_field_the_app_gives_a_view_loses_the_page_text() {
             let view = page.snapshot().unwrap();
             let texts = view.display.ops.iter().filter(|op| matches!(op, Op::Text { .. })).count();
             assert_eq!(texts, if hosts_text_fields { 1 } else { 2 }, "{value} {opacity} {hosts_text_fields}");
+            let (plain_index, plain) = view.display.layers.iter().enumerate().find(|(_, layer)| {
+                view.layout.layout.tree.n(layer.element).kind == loom_runtime::layout::tree::Kind::TextField
+                    && layer.frame.width == 200.
+            }).unwrap();
+            assert_eq!(plain.frame.height, 34.);
+            assert!(view.display.ops(plain_index).iter().any(|op| matches!(op, Op::Text { .. })));
         }
     }
 }
@@ -12799,3 +13045,6 @@ fn software_chart_draws_the_prepared_plot_and_labels() {
         }
     }
 }
+
+#[path = "runtime/pie_chart.rs"]
+mod pie_chart;

@@ -64,6 +64,12 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    pub fn new(colors: usize, invert: bool, intensity: f64) -> Self {
+        let blends = colors > 1 && !invert;
+        let opacity = if blends { f64::from((intensity.abs() / 100.0) as f32) } else { 1.0 };
+        Self { name: None, size: None, tiled: colors > 1, blends, opacity, from_bottom: colors > 0 }
+    }
+
     pub fn tiles(&self, picture: [f64; 2], frame: Frame) -> Vec<Frame> {
         let mut tiles = tiles([frame.width, frame.height], self.size.unwrap_or(picture), self.tiled);
         for tile in &mut tiles {
@@ -150,6 +156,7 @@ fn blended(from: Places, to: Places, by: f64) -> Places {
     std::array::from_fn(|at| [blend(from[at][0], to[at][0]), blend(from[at][1], to[at][1])])
 }
 
+#[inline(always)]
 fn texel(x: f32, y: f32, points: &[([f32; 2], [f32; 3])]) -> [u8; 4] {
     let (across, down) = (x - 0.5, y - 0.5);
     let swirl = 0.35 * (across * across + down * down).sqrt();
@@ -169,6 +176,62 @@ fn texel(x: f32, y: f32, points: &[([f32; 2], [f32; 3])]) -> [u8; 4] {
     let sum = if sum == 0.0 { 1.0 } else { sum };
     let [red, green, blue] = color.map(|value| (value / sum * 255.0).min(255.0) as u8);
     [blue, green, red, 0xff]
+}
+
+impl Pixels {
+    pub const MAX_DURATION: f64 = LONGEST;
+
+    pub fn animates(duration: f64) -> bool {
+        duration.is_finite() && duration > 0.001
+    }
+
+    pub fn phase(phase: i64) -> Places { places(phase) }
+
+    pub fn dimensions(size: [f64; 2]) -> [f64; 2] { picture_size(size) }
+
+    pub fn endpoints(size: [f64; 2], rotation: f64) -> ([f64; 2], [f64; 2]) { ends(size, rotation) }
+
+    pub fn ramp(duration: f64, values: &mut [f64]) -> usize {
+        let count = steps(duration);
+        for (i, value) in values.iter_mut().take(count).enumerate() {
+            *value = step(i, count);
+        }
+        count
+    }
+
+    pub fn canvas(sides: [f64; 2]) -> Option<[f64; 2]> {
+        sides.iter().all(|side| side.is_finite() && *side > 0.0).then(|| sides.map(|side| side.min(WIDEST)))
+    }
+
+    pub fn animator() -> impl FnMut(&[[f32; 3]], i64, f64, [f64; 2], Option<f64>) -> Option<(Arc<Self>, bool)> + Send {
+        let mut turns = Turns::default();
+        move |colors, phase, duration, size, time| turns.picture(colors, phase, duration, size, time)
+    }
+
+    pub fn gradient(out: &mut [u8], [width, height]: [usize; 2], stride: usize, points: &[([f32; 2], [f32; 3])], pad: bool, flip: bool) {
+        let edge = usize::from(pad);
+        let Some(bytes) = width.checked_add(2 * edge).and_then(|w| w.checked_mul(4)) else { return };
+        let Some(rows) = height.checked_add(2 * edge) else { return };
+        if width == 0 || height == 0 || stride < bytes || rows > out.len() / stride { return; }
+        for y in 0..height {
+            let row = (edge + if flip { height - 1 - y } else { y }) * stride;
+            let down = y as f32 / height as f32;
+            let line = &mut out[row..row + bytes];
+            for (x, pixel) in line[4 * edge..][..width * 4].chunks_exact_mut(4).enumerate() {
+                let across = x as f32 / width as f32;
+                let color = if let [a, b, c, d] = points { texel(across, down, &[*a, *b, *c, *d]) } else { texel(across, down, points) };
+                pixel.copy_from_slice(&color);
+            }
+            if pad {
+                line.copy_within(4..8, 0);
+                line.copy_within(bytes - 8..bytes - 4, bytes - 4);
+            }
+        }
+        if pad {
+            out.copy_within(stride..stride + bytes, 0);
+            out.copy_within(height * stride..height * stride + bytes, (height + 1) * stride);
+        }
+    }
 }
 
 const PICTURE_CACHE_LIMIT: usize = 64;
@@ -206,25 +269,9 @@ fn picture(size: [f64; 2], colors: &[[f32; 3]], places: Places) -> Pixels {
     for i in 0..count {
         points[i] = ([places[i][0] as f32, (1.0 - places[i][1]) as f32], colors[i]);
     }
-    let points = &points[..count];
-    let mut bgra = Vec::with_capacity((width + 2) * (height + 2) * 4);
-    for y in 0..height + 2 {
-        if y == 1 || y > height {
-            let from = bgra.len().saturating_sub((width + 2) * 4);
-            bgra.extend_from_within(from..);
-            continue;
-        }
-        let down = y.saturating_sub(1) as f32 / height as f32;
-        let start = bgra.len();
-        for x in 0..width {
-            let color = texel(x as f32 / width as f32, down, points);
-            bgra.extend(color);
-            if x == 0 {
-                bgra.extend(color);
-            }
-        }
-        bgra.extend_from_within(start + width * 4..);
-    }
+    let stride = (width + 2) * 4;
+    let mut bgra = vec![0; stride * (height + 2)];
+    Pixels::gradient(&mut bgra, [width, height], stride, &points[..count], true, false);
     Pixels { width: width as u32 + 2, height: height as u32 + 2, bgra }
 }
 
@@ -313,7 +360,7 @@ impl Turns {
             progress = 1.0;
         } else if phase != self.phase {
             let from = self.places(progress);
-            let moves = time.is_some() && duration.is_finite() && duration > 0.001;
+            let moves = time.is_some() && Pixels::animates(duration);
             let duration = duration.min(LONGEST);
             let steps = if moves { steps(duration) } else { 0 };
             self.turning = (steps > 0).then_some(Turning { started: now, duration, from, steps });
@@ -367,8 +414,7 @@ impl Wallpaper {
             (Some("screen"), _) => Canvas::Screen,
             (_, Some(&[width, height])) => {
                 let sides = [width, height].map(|side| fields.values.double(side).unwrap_or(0.0));
-                let fits = sides.iter().all(|side| side.is_finite() && *side > 0.0);
-                if fits { Canvas::Fixed(sides.map(|side| side.min(WIDEST))) } else { Canvas::Own }
+                Pixels::canvas(sides).map_or(Canvas::Own, Canvas::Fixed)
             }
             _ => Canvas::Own,
         };
@@ -451,17 +497,10 @@ impl Wallpaper {
         if name.is_none() && size.is_none() {
             return;
         }
-        let inverts = self.invert.unwrap_or(theme.dark) || colors.len() == 1;
-        let blends = !colors.is_empty() && !inverts;
-        let opacity = if blends { f64::from((intensity.abs() / 100.0) as f32) } else { 1.0 };
-        let pattern = Pattern {
-            name,
-            size: self.pattern_size.or(size),
-            tiled: colors.len() > 1,
-            blends,
-            opacity: opacity.min(1.0),
-            from_bottom: !colors.is_empty(),
-        };
+        let mut pattern = Pattern::new(colors.len(), self.invert.unwrap_or(theme.dark), intensity);
+        pattern.name = name;
+        pattern.size = self.pattern_size.or(size);
+        pattern.opacity = pattern.opacity.min(1.);
         let pattern = pen.pattern(pattern);
         pen.put(Step::Pattern { shell, pattern, frame });
     }

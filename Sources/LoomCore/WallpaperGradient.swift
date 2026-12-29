@@ -1,112 +1,38 @@
+import CLoomBridge
 import Foundation
+import LoomBridge
 import LoomCoreAnimation
 
-public enum LoomWallpaperGradient {
-    static let basePositions: [CGPoint] = [
-        CGPoint(x: 0.80, y: 0.10),
-        CGPoint(x: 0.60, y: 0.20),
-        CGPoint(x: 0.35, y: 0.25),
-        CGPoint(x: 0.25, y: 0.60),
-        CGPoint(x: 0.20, y: 0.90),
-        CGPoint(x: 0.40, y: 0.80),
-        CGPoint(x: 0.65, y: 0.75),
-        CGPoint(x: 0.75, y: 0.40),
-    ]
+private extension LoomWallpaperRGB {
+    init(_ c: [Float]) {
+        self.init(red: c.first ?? 0, green: c.count > 1 ? c[1] : 0, blue: c.count > 2 ? c[2] : 0)
+    }
+}
 
+public enum LoomWallpaperGradient {
     public static func positions(_ phase: Int) -> [CGPoint] {
-        let p = ((phase % 8) + 8) % 8
-        return (0 ..< 4).map { basePositions[(2 * $0 + p) % 8] }
+        var points = [LoomVectorPoint](repeating: .init(), count: 4)
+        loom_wallpaper_phase(Int64(phase), &points, points.count)
+        return points.map { CGPoint(x: $0.x, y: $0.y) }
     }
 
     public static func imageSize(_ size: CGSize) -> CGSize {
-        var s = size
-        if s.width > 16 { s = CGSize(width: 16, height: ceil(s.height * 16 / max(s.width, 1))) }
-        if s.height > 16 { s = CGSize(width: ceil(s.width * 16 / max(s.height, 1)), height: 16) }
-        return CGSize(width: floor(s.width), height: floor(s.height))
+        let point = loom_wallpaper_size(size.width, size.height)
+        return CGSize(width: point.x, height: point.y)
     }
 
     public static func pixels(width: Int, height: Int, rowBytes: Int, colors: [[Float]], positions: [CGPoint], flipVertical: Bool = false) -> [UInt8] {
-        var bytes = [UInt8](repeating: 0, count: rowBytes * height)
-        let count = min(colors.count, positions.count)
-        var points: [Point] = []
-        points.reserveCapacity(count)
-        for i in 0..<count {
-            let color = colors[i]
-            points.append(Point(x: Float(positions[i].x), y: Float(1 - positions[i].y),
-                                red: color.count > 0 ? color[0] : 0,
-                                green: color.count > 1 ? color[1] : 0,
-                                blue: color.count > 2 ? color[2] : 0))
-        }
-        fill(&bytes, rowBytes: rowBytes, width: width, height: height, points: points, flipVertical: flipVertical)
+        gradient(width, height, rowBytes, colors, positions, false, flipVertical)
+    }
+
+    private static func gradient(_ width: Int, _ height: Int, _ stride: Int, _ colors: [[Float]], _ positions: [CGPoint], _ pad: Bool, _ flip: Bool) -> [UInt8] {
+        let (rows, tooHigh) = height.addingReportingOverflow(pad ? 2 : 0)
+        let (count, tooLarge) = stride.multipliedReportingOverflow(by: rows)
+        guard width > 0, height > 0, stride > 0, !tooHigh, !tooLarge else { return [] }
+        var bytes = [UInt8](repeating: 0, count: count)
+        let stops = colors.map(LoomWallpaperRGB.init), points = positions.map { LoomVectorPoint(x: $0.x, y: $0.y) }
+        loom_wallpaper_pixels(width, height, stride, pad, flip, stops, points, min(stops.count, points.count), &bytes, count)
         return bytes
-    }
-
-    private struct Point {
-        let x, y, red, green, blue: Float
-    }
-
-    private static func fill(_ bytes: inout [UInt8], rowBytes: Int, width: Int, height: Int, points: [Point], flipVertical: Bool) {
-        let four = points.count == 4
-        var xs = SIMD4<Float>(), ys = SIMD4<Float>()
-        var reds = SIMD4<Float>(), greens = SIMD4<Float>(), blues = SIMD4<Float>()
-        if four {
-            for i in 0..<4 {
-                let c = points[i]
-                xs[i] = c.x
-                ys[i] = c.y
-                reds[i] = c.red
-                greens[i] = c.green
-                blues[i] = c.blue
-            }
-        }
-        @inline(__always) func sum(_ v: SIMD4<Float>) -> Float { v.x + v.y + v.z + v.w }
-        var y = 0
-        while y < height {
-            let directPixelY = Float(y) / Float(height)
-            let centerDistanceY = directPixelY - 0.5
-            let centerDistanceY2 = centerDistanceY * centerDistanceY
-            let line = rowBytes * (flipVertical ? height - 1 - y : y)
-            var x = 0
-            while x < width {
-                let directPixelX = Float(x) / Float(width)
-                let centerDistanceX = directPixelX - 0.5
-                let centerDistance = sqrt(centerDistanceX * centerDistanceX + centerDistanceY2)
-                let swirlFactor = 0.35 * centerDistance
-                let theta = swirlFactor * swirlFactor * 0.8 * 8.0
-                let sinTheta = sin(theta), cosTheta = cos(theta)
-                let pixelX = max(0.0, min(1.0, 0.5 + centerDistanceX * cosTheta - centerDistanceY * sinTheta))
-                let pixelY = max(0.0, min(1.0, 0.5 + centerDistanceX * sinTheta + centerDistanceY * cosTheta))
-                var distanceSum: Float = 0, r: Float = 0, g: Float = 0, b: Float = 0
-                if four {
-                    let dx = pixelX - xs, dy = pixelY - ys
-                    let falloff = 0.92 - (dx * dx + dy * dy).squareRoot()
-                    let d = falloff.replacing(with: SIMD4<Float>.zero, where: falloff .< 0)
-                    let weights = d * d * d
-                    distanceSum = sum(weights)
-                    r = sum(weights * reds)
-                    g = sum(weights * greens)
-                    b = sum(weights * blues)
-                } else {
-                    for c in points {
-                        let dx = pixelX - c.x, dy = pixelY - c.y
-                        var distance = max(0.0, 0.92 - sqrt(dx * dx + dy * dy))
-                        distance = distance * distance * distance
-                        distanceSum += distance
-                        r += distance * c.red
-                        g += distance * c.green
-                        b += distance * c.blue
-                    }
-                }
-                let p = line + x * 4
-                if distanceSum == 0 { distanceSum = 1 }
-                bytes[p] = UInt8(min(b / distanceSum * 255.0, 255))
-                bytes[p + 1] = UInt8(min(g / distanceSum * 255.0, 255))
-                bytes[p + 2] = UInt8(min(r / distanceSum * 255.0, 255))
-                bytes[p + 3] = 0xff
-                x += 1
-            }
-            y += 1
-        }
     }
 
     static func curve(_ x: CGFloat) -> CGFloat {
@@ -114,33 +40,22 @@ public enum LoomWallpaperGradient {
     }
 
     public static func morphSteps(duration: Double) -> [CGFloat] {
-        guard duration.isFinite, duration > 0 else { return [] }
-        let maxFrame = Int(min(duration * 30, 3600))
-        guard maxFrame > 1 else { return [] }
-        return (0 ..< maxFrame).map { frameIndex in
-            let t = curve(CGFloat(frameIndex) / CGFloat(maxFrame - 1))
-            let globalStep = Int(t * CGFloat(maxFrame))
-            return min(1, CGFloat(globalStep) / CGFloat(maxFrame - 1))
-        }
+        var steps: [Double] = []
+        let count = loom_wallpaper_steps(duration, &steps, 0)
+        steps = Array(repeating: 0, count: count)
+        _ = loom_wallpaper_steps(duration, &steps, count)
+        return steps.map { CGFloat($0) }
     }
 
     public static let maxDuration = 60.0
 
     public static func canAnimate(duration: Double, reducesMotion: Bool = false) -> Bool {
-        !reducesMotion && duration.isFinite && duration > 0.001
+        !reducesMotion && loom_wallpaper_animates(duration)
     }
 
     public static func paddedPixels(width: Int, height: Int, colors: [[Float]], positions: [CGPoint]) -> [UInt8] {
-        let inner = pixels(width: width, height: height, rowBytes: width * 4, colors: colors, positions: positions)
-        var bgra: [UInt8] = []
-        bgra.reserveCapacity((width + 2) * (height + 2) * 4)
-        for y in -1...height {
-            let row = min(height - 1, max(0, y)) * width * 4
-            bgra += inner[row..<row + 4]
-            bgra += inner[row..<row + width * 4]
-            bgra += inner[row + (width - 1) * 4..<row + width * 4]
-        }
-        return bgra
+        guard width > 0, width <= Int.max / 4 - 2 else { return [] }
+        return gradient(width, height, (width + 2) * 4, colors, positions, true, false)
     }
 
     public static func morphedPositions(from start: [CGPoint], to end: [CGPoint], step: CGFloat) -> [CGPoint] {
@@ -152,65 +67,32 @@ public enum LoomWallpaperGradient {
 
 public enum LoomWallpaperLayout {
     public static func points(size: CGSize, rotation: CGFloat) -> (CGPoint, CGPoint) {
-        guard rotation.isFinite else { return (CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0)) }
-        let angle = rotation * .pi / 180
-        let aspect: CGFloat = size.width.isFinite && size.height.isFinite && size.width > 0 && size.height > 0 ? size.width / size.height : 1
-        let x = aspect * sin(angle)
-        let y = cos(angle)
-        let length = x * x + y * y
-        guard length.isFinite, length > 0 else { return (CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0)) }
-        let dx = x / length / 2, dy = y / length / 2
-        return (CGPoint(x: 0.5 - dx, y: 0.5 + dy), CGPoint(x: 0.5 + dx, y: 0.5 - dy))
+        let line = loom_wallpaper_ends(size.width, size.height, rotation)
+        return (CGPoint(x: line.x, y: line.y), CGPoint(x: line.width, y: line.height))
     }
 
     public static func canvas(_ value: Value?, screen: CGSize) -> CGSize? {
-        switch value {
-        case let .string(name)? where name == "screen":
-            return screen
-        case let .list(sides)? where sides.count == 2:
-            let width = sides[0].asDouble ?? 0, height = sides[1].asDouble ?? 0
-            guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
-            return CGSize(width: min(width, 16384), height: min(height, 16384))
-        default:
-            return nil
-        }
+        if case .string("screen")? = value { return screen }
+        guard case let .list(sides)? = value, sides.count == 2 else { return nil }
+        let size = loom_wallpaper_canvas(sides[0].asDouble ?? 0, sides[1].asDouble ?? 0)
+        return size.x > 0 ? CGSize(width: size.x, height: size.y) : nil
     }
 
     public static func tileRects(bounds: CGSize, image: CGSize, tiled: Bool) -> [CGRect] {
-        let frame = CGSize(width: bounds.width, height: max(500, bounds.height))
-        guard image.width > 0, image.height > 0, frame.width > 0 else { return [] }
-        func fitted() -> CGSize {
-            let s = min(frame.width / max(1, image.width), frame.height / max(1, image.height))
-            return CGSize(width: floor(image.width * s), height: floor(image.height * s))
-        }
-        func filled() -> CGRect {
-            let s = max(frame.width / max(1, image.width), frame.height / max(1, image.height))
-            let size = CGSize(width: ceil(image.width * s), height: ceil(image.height * s))
-            return CGRect(x: round((frame.width - size.width) / 2), y: round((frame.height - size.height) / 2), width: size.width, height: size.height)
-        }
-        let tile = fitted()
-        guard tiled, tile.width > 0, tile.width < frame.width else { return [filled()] }
-        var rects: [CGRect] = []
-        var x: CGFloat = 0
-        while x < frame.width, rects.count < 256 {
-            rects.append(CGRect(x: x, y: (frame.height - tile.height) / 2, width: tile.width, height: tile.height))
-            x += tile.width
-        }
-        return rects
+        tileFrames(in: CGRect(origin: .zero, size: bounds), image: image, tiled: tiled, fromBottom: false)
     }
 
     public static func tileFrames(in frame: CGRect, image: CGSize, tiled: Bool, fromBottom: Bool) -> [CGRect] {
-        tileRects(bounds: frame.size, image: image, tiled: tiled).map { tile in
-            let y = fromBottom ? frame.height - tile.maxY : tile.minY
-            return CGRect(x: frame.minX + tile.minX, y: frame.minY + y, width: tile.width, height: tile.height)
-        }
+        let rect = LoomControlRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height)
+        var tiles = [LoomControlRect](repeating: .init(), count: tiled ? 256 : 1)
+        let n = loom_wallpaper_tiles(rect, image.width, image.height, tiled, fromBottom, &tiles, tiles.count)
+        return tiles.prefix(n).map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
     }
 }
 
 public final class LoomWallpaperMotion {
     public struct PictureKey: Hashable {
-        public let width: Int
-        public let height: Int
+        public let width, height: Int
         public let colors: [[UInt32]]
         public let positions: [UInt64]
 
@@ -231,9 +113,10 @@ public final class LoomWallpaperMotion {
     }
 
     public var turn = 0
-    private var colors: [[Float]] = [], size = CGSize.zero, phase = 0, from: [CGPoint] = [], steps: [CGFloat] = []
-    private var started = 0.0, duration = 0.0
-    private var shown: (step: CGFloat, picture: Picture)?
+    private let motion = try? LoomBridgeObject(loom_wallpaper_motion())
+    private var bytes = [UInt8](repeating: 0, count: 18 * 18 * 4)
+    private var shown: Picture?
+    private var settled: (phase: Int, frame: CGSize, colors: [[Float]])?
 
     public init() {}
 
@@ -243,55 +126,24 @@ public final class LoomWallpaperMotion {
     }
 
     public func picture(colors: [[Float]], phase: Int, duration: Double, in frame: CGSize, at time: Double, reducesMotion: Bool = false, cache: inout [PictureKey: Picture], cachesStill: Bool = true) -> (picture: Picture, moving: Bool)? {
-        let size = LoomWallpaperGradient.imageSize(frame)
-        guard size.width > 0, size.height > 0 else { return nil }
-        if reducesMotion { steps = [] }
-        var progress = step(at: time)
-        if colors != self.colors || size != self.size && steps.isEmpty {
-            (self.colors, self.phase, steps, shown) = (colors, phase, [], nil)
-            progress = 1
-        } else if phase != self.phase {
-            from = positions(at: progress)
-            self.duration = min(duration, LoomWallpaperGradient.maxDuration)
-            steps = LoomWallpaperGradient.canAnimate(duration: duration, reducesMotion: reducesMotion) ? LoomWallpaperGradient.morphSteps(duration: self.duration) : []
-            (self.phase, started, shown) = (phase, time, nil)
-            progress = steps.first ?? 1
-        }
-        if size != self.size { (self.size, shown) = (size, nil) }
-        if let shown, shown.step == progress { return (shown.picture, !steps.isEmpty) }
-        let points = positions(at: progress), picture: Picture
-        if cachesStill, steps.isEmpty {
-            let key = PictureKey(size, colors, points)
+        if let settled, settled.phase == phase, settled.frame == frame, settled.colors == colors, let shown { return (shown, false) }
+        let stops = colors.map(LoomWallpaperRGB.init)
+        let next = loom_wallpaper_picture(motion?.id ?? 0, stops, stops.count, Int64(phase), duration, frame.width, frame.height, time, reducesMotion, &bytes, bytes.count)
+        guard next.width > 0 else { return nil }
+        settled = next.moving ? nil : (phase, frame, colors)
+        if !next.changed, let shown { return (shown, next.moving) }
+        let picture = Picture(bgra: Array(bytes.prefix(next.width * next.height * 4)), width: next.width, height: next.height)
+        if cachesStill, !next.moving {
+            let size = CGSize(width: next.width - 2, height: next.height - 2)
+            let key = PictureKey(size, colors, LoomWallpaperGradient.positions(phase))
             if let cached = cache[key] {
-                picture = cached
-            } else {
-                let made = Self.picture(size, colors, points)
-                if cache.count >= 4 { cache.removeAll(keepingCapacity: true) }
-                cache[key] = made
-                picture = made
+                shown = cached
+                return (cached, false)
             }
-        } else {
-            picture = Self.picture(size, colors, points)
+            if cache.count >= 4 { cache.removeAll(keepingCapacity: true) }
+            cache[key] = picture
         }
-        shown = (progress, picture)
-        return (picture, !steps.isEmpty)
-    }
-
-    private func positions(at step: CGFloat) -> [CGPoint] {
-        let end = LoomWallpaperGradient.positions(phase)
-        return steps.isEmpty ? end : LoomWallpaperGradient.morphedPositions(from: from, to: end, step: step)
-    }
-
-    private func step(at time: Double) -> CGFloat {
-        guard !steps.isEmpty else { return 1 }
-        let place = max(0, time - started) / duration
-        if place >= 1 { steps = []; return 1 }
-        let index = place * Double(steps.count - 1), low = Int(index), part = CGFloat(index - Double(low))
-        return steps[low] + (steps[min(low + 1, steps.count - 1)] - steps[low]) * part
-    }
-
-    public static func picture(_ size: CGSize, _ colors: [[Float]], _ positions: [CGPoint]) -> Picture {
-        let w = Int(size.width), h = Int(size.height)
-        return Picture(bgra: LoomWallpaperGradient.paddedPixels(width: w, height: h, colors: colors, positions: positions), width: w + 2, height: h + 2)
+        shown = picture
+        return (picture, next.moving)
     }
 }

@@ -157,6 +157,48 @@ Scene3D(shadows: false) {
     assert!(f.picture.instances.is_empty());
 }
 
+#[test]
+fn a_linear_scene_leaves_out_terrain_and_fog() {
+    let nodes = r##"Light(.ambient, intensity: 1) Mesh(.box).size(1).material(.unlit("#336699"))"##;
+    let ground = "Terrain(size: [16, 16], cell: 1, height: .flat(-1))";
+    let camera = "camera: .perspective(fov: 45, position: [0, 0, 5], target: [0, 0, 0]), shadows: false";
+    let draw = |scene: &mut DocumentScene, session: &Session<'_>| {
+        let root = DocumentScene::containers(session, 0, None, 4)[0];
+        let frame = scene
+            .frame_session(session, 1, root, 0., [40.; 2], &mut NoPhysics, &mut Rest)
+            .unwrap();
+        loom_raster_3d::Renderer::default().draw(frame.picture, 80, 80).unwrap().pixels.to_vec()
+    };
+    let shot = |nodes: &str, arguments: &str| {
+        let bytes = compile(&format!(
+            "state is_linear = true
+            Scene3D({camera}, linear: is_linear{arguments}) {{ {nodes} }}.frame(width: 40, height: 40)"
+        ));
+        let mut session = Session::open(
+            decode(&bytes, DecodeProfile::Bundled).unwrap(),
+            loom_runtime::model::Trust::App,
+        )
+        .unwrap();
+        let mut scene = DocumentScene::new(Trust::App);
+        [true, false, true].map(|is_linear| {
+            session.step(&[Event::Set(SlotId(0), Input::Bool(is_linear))]).unwrap();
+            draw(&mut scene, &session)
+        })
+    };
+    let plain = shot(nodes, "");
+    let at = (40 * 80 + 40) * 4;
+    assert_eq!(plain[0][at..at + 4], [0x33, 0x66, 0x99, 255]);
+    assert_eq!(plain[0][..4], [0; 4]);
+    let with_ground = shot(&format!("{nodes} {ground}"), "");
+    let with_fog = shot(nodes, r##", fog: [1, 2], fogColor: "#ff0000""##);
+    for i in [0, 2] {
+        assert!(with_ground[i] == plain[i], "terrain, picture {i}");
+        assert!(with_fog[i] == plain[i], "fog, picture {i}");
+    }
+    assert!(with_ground[1] != plain[1]);
+    assert!(with_fog[1] != plain[1]);
+}
+
 fn emitter_stage(nodes: &str, trust: Trust) -> (Vec<u8>, DocumentScene) {
     let source = format!(
         r##"Scene3D(camera: .ortho(size: 4, position: [0, 0, 10], target: [0, 0, 0]), background: "#0000ff", shadows: false) {{

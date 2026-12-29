@@ -166,7 +166,7 @@ final class ContactShadow3DTests: XCTestCase {
         XCTAssertEqual(try cast(30), [true, true, true, true, false])
     }
 
-    func testSunAloneKeepsLambertLightingUniformWithASkinnedModel() throws {
+    func testASkinnedModelCastsAContactShadowUnderTheSunAlone() throws {
         let runtime = LoomTestPage(document: try LoomCompiler.compile("""
         Scene3D(camera: .ortho(size: 4, position: [0, 8, 0]), shadows: false) {
             Light(.directional, intensity: 1, direction: [0, -1, 0])
@@ -174,11 +174,6 @@ final class ContactShadow3DTests: XCTestCase {
         }.frame(width: 100, height: 100)
         """), trust: .app)
         _ = try draw(runtime)
-        var view = SceneView3D()
-        view.lighting = SceneLighting3D(driver.scene.authoredNodes, contactTarget: .zero)
-        XCTAssertEqual(view.lighting.contacts.count, 1)
-        var frame = RasterFrame3D()
-        frame.begin(view, width: 100, height: 100)
-        XCTAssertTrue(frame.light.isUniform(RasterSurface3D(material: 1, roughness: 128, metalness: 0)))
+        XCTAssertEqual(SceneLighting3D(driver.scene.authoredNodes, contactTarget: .zero).contacts.count, 1)
     }
 }

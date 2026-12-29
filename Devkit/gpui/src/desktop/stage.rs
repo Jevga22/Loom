@@ -3,6 +3,7 @@
 pub mod runtime_render;
 mod arc;
 mod conic;
+mod cover;
 pub(super) mod cycle;
 mod damage;
 mod hidden;
@@ -266,6 +267,7 @@ struct Frame {
     arcs: Vec<arc::Arc>,
     places: Vec<Bounds<Pixels>>,
     hidden: usize,
+    behind: Vec<Range<usize>>,
     specks: usize,
 }
 
@@ -281,6 +283,7 @@ impl Frame {
         self.arcs.clear();
         self.places.clear();
         self.hidden = 0;
+        self.behind.clear();
         self.specks = 0;
     }
 }
@@ -315,6 +318,8 @@ pub struct Stage {
     clips: Vec<Bounds<Pixels>>,
     stops: Vec<Stop>,
     angle: f32,
+    #[cfg(feature = "desktop")]
+    trimmed: loom_render::stroke::Stroke,
     steps: Vec<Step>,
     dash: Vec<f32>,
     miter: f32,
@@ -451,6 +456,8 @@ pub fn end() -> Scene {
         (s.is_single, s.is_painting) = (false, false);
         let parts = s.end_parts();
         s.frame.hidden = s.frame.covered_prefix(&parts, s.scale);
+        s.find_behind(&parts);
+        s.frame.cover_patterns(&parts, s.scale);
         let next = s.end_cycles();
         s.end_arcs();
         let cap = s.frame.items.capacity();
@@ -550,6 +557,10 @@ impl Scene {
                 (Some(a), Some(b)) if Rc::ptr_eq(a, b) => true,
                 _ => self.items_alike(other) && self.stops() == other.stops(),
             }
+    }
+
+    pub(super) fn cursor_differs(&self, other: &Self) -> bool {
+        self.cursor != other.cursor
     }
 
     fn items(&self) -> &[Item] {
@@ -1164,6 +1175,7 @@ impl Shape {
             }
             Shape::Image(draw) => draw.paint(window),
             Shape::Glass(glass) => window.paint_backdrop_effect(glass.effect.clone()),
+            Shape::Pattern(pattern) if pattern.is_covered => {}
             Shape::Pattern(pattern) => pattern.paint(window),
             Shape::Backdrop(backdrop) => backdrop.paint(window),
             Shape::Turned(turned) => turned.paint(window),
@@ -1518,6 +1530,25 @@ pub fn loom_path_dash(length: f32) {
 #[ffi_export]
 pub fn loom_path_trace(verbs: c_slice::Ref<'_, u8>, points: c_slice::Ref<'_, f32>, place: LoomPathPlace) {
     stage(|s| s.trace(&verbs, &points, place));
+}
+
+#[cfg(feature = "desktop")]
+#[ffi_export]
+pub fn loom_path_cut(
+    verbs: c_slice::Ref<'_, u8>, points: c_slice::Ref<'_, f32>, dash: c_slice::Ref<'_, f64>,
+    verb: usize, count: usize, point: usize, start: f64, end: f64, phase: f64, scale: f64, place: LoomPathPlace,
+) -> bool {
+    use loom_render::stroke::{StrokeOutlines, Trim};
+    let Some(verbs) = verbs.get(verb..).and_then(|v| v.get(..count)) else { return false };
+    let Some(points) = points.get(point..) else { return false };
+    let trim = Trim { start, end, dash: &dash, phase, scale };
+    stage(|s| {
+        let mut path = std::mem::take(&mut s.trimmed);
+        let result = StrokeOutlines::with_cached(|cache| cache.trace_part(verbs, points, trim, &mut path));
+        if result.is_ok() { s.trace(&path.verbs, &path.points, place); }
+        s.trimmed = path;
+        result.unwrap_or(false)
+    })
 }
 
 impl Stage {
@@ -1890,6 +1921,34 @@ mod tests {
     }
 
     #[test]
+    fn equal_visual_frames_only_need_a_cursor_comparison() {
+        reset();
+        let frame = |color| {
+            begin(rect(0., 0., 200., 200.), 1.);
+            for i in 0..32 {
+                loom_quad(0., i as f32 * 4., 10., 4., 0., 0., 0., 0., color, 0., 0);
+            }
+            end()
+        };
+        let shown = frame(0xff0000ff);
+        let mut next = frame(0xff0000ff);
+        assert!(!Rc::ptr_eq(shown.frame.as_ref().unwrap(), next.frame.as_ref().unwrap()));
+        assert!(next.looks_like(&shown));
+        assert!(!next.cursor_differs(&shown));
+        assert!(next == shown);
+        next.cursor = shown.cursor.wrapping_add(1);
+        assert!(next.looks_like(&shown));
+        assert!(next.cursor_differs(&shown));
+        assert!(next != shown);
+        let mut changed = frame(0x0000ffff);
+        changed.cursor = shown.cursor;
+        assert!(!changed.looks_like(&shown));
+        assert!(!changed.cursor_differs(&shown));
+        assert!(changed != shown);
+        reset();
+    }
+
+    #[test]
     fn reuses_paths_only_with_the_same_geometry_and_style() {
         let mut stage = Stage {
             steps: vec![Step::Move(0., 0.), Step::Line(4., 0.), Step::Line(4., 4.), Step::Close],
@@ -2070,6 +2129,26 @@ mod tests {
         assert!(traced(&verbs, &points[..27]) == called[..9]);
         assert!(traced(&[0, 1, 9, 1], &points) == called[..2]);
         assert!(traced(&[], &[]).is_empty());
+        reset();
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn trimmed_paths_apply_the_transform_and_keep_native_dash_fallback() {
+        let place = LoomPathPlace { a: 2., b: 0., c: 0., d: 3., tx: 2., ty: -3. };
+        let verbs = [0u8, 0, 1, 1];
+        let points = [1f32, 2., 0., 1., 100., 1., 120., 2.];
+        let cut = |pattern: &[f64], phase| {
+            loom_path_begin();
+            let complete = loom_path_cut(verbs.as_slice().into(), points.as_slice().into(), pattern.into(), 1, 2, 2, 0.25, 0.75, phase, 1., place);
+            (complete, stage(|s| s.steps.clone()))
+        };
+        let (complete, steps) = cut(&[], 0.);
+        assert!(complete && steps == [Step::Move(52., 0.), Step::Line(152., 0.)]);
+        let (complete, steps) = cut(&[10., 10.], 10.);
+        assert!(complete && steps == [Step::Move(72., 0.), Step::Line(92., 0.), Step::Move(112., 0.), Step::Line(132., 0.)]);
+        let (complete, steps) = cut(&[0.0001, 0.0001], 0.00005);
+        assert!(!complete && steps == [Step::Move(52., 0.), Step::Line(152., 0.)]);
         reset();
     }
 

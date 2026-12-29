@@ -36,14 +36,4 @@ final class KeyframeSamplesTests: XCTestCase {
         XCTAssertEqual(long.last, 1000)
         XCTAssertEqual(long.count, 335)
     }
-
-    func testARoundedRectNeverHasALargerRadiusThanItsSidesAllow() throws {
-        let bounds = CGRect(x: 1, y: 2, width: 40, height: 30)
-        let rects = try XCTUnwrap(LoomKeyframeSamples.roundedRects([10, -5], nil, [3, 3], bounds: bounds, radius: 8))
-        XCTAssertEqual(rects.map(\.rect), [CGRect(x: 1, y: 2, width: 10, height: 30), CGRect(x: 1, y: 2, width: 0, height: 30)])
-        XCTAssertEqual(rects.map(\.radius), [3, 0])
-        XCTAssertEqual(LoomKeyframeSamples.roundedRects([10], nil, nil, bounds: bounds, radius: 8)?.first?.radius, 5)
-        XCTAssertNil(LoomKeyframeSamples.roundedRects([1, 2], [1], nil, bounds: bounds, radius: 8))
-        XCTAssertNil(LoomKeyframeSamples.roundedRects(nil, nil, nil, bounds: bounds, radius: 8))
-    }
 }

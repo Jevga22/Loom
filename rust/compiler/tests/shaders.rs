@@ -278,3 +278,93 @@ fn a_statement_too_deep_for_the_reader_is_refused_at_its_line() {
     let custom = format!("{}\nfloat g() {{ return as_type<float>(1); }}", chain(100).0);
     assert!(page(&custom, Trust::App).is_ok());
 }
+
+#[test]
+fn largest_argument_index_is_capped_instead_of_overflowing() {
+    use loom_compiler::{Options, Trust, compile, libraries::Libraries};
+    let libs = Libraries::standard();
+    let run = |source: &str, trust| {
+        let options = Options {
+            trust,
+            prelude: None,
+            libraries: &libs,
+            resolver: None,
+            source_id: None,
+            lints: false,
+            pixels: false,
+        };
+        compile(source, &options)
+    };
+    for read in [format!("u.args[{}].x", i64::MAX), format!("loom_arg(u, {}, 1.0)", i64::MAX)] {
+        let metal = format!("LOOM_COLOR_EFFECT(tint) {{ return color * half({read}); }}");
+        let source = format!("shader tint \"\"\"\n{metal}\n\"\"\"\nText(\"a\").colorEffect(\"tint\", 1)");
+        assert!(run(&source, Trust::App).is_ok(), "{read}");
+        assert!(run(&source, Trust::Untrusted).is_err(), "{read}");
+    }
+}
+
+#[test]
+fn arguments_read_in_a_loop_count_as_all_eight() {
+    use loom_compiler::{Options, Trust, compile, libraries::Libraries};
+    let libs = Libraries::standard();
+    let run = |body: &str, call: &str| {
+        let options = Options {
+            trust: Trust::App,
+            prelude: None,
+            libraries: &libs,
+            resolver: None,
+            source_id: None,
+            lints: false,
+            pixels: false,
+        };
+        let source = format!("shader fill \"\"\"\nLOOM_FILL(fill) {{\n{body}\n}}\n\"\"\"\n{call}");
+        compile(&source, &options)
+    };
+    let numbers = "    float sum = 0;\n    for (int i = 0; i < 3; i++) sum += loom_arg(u, i, 0);\n    return half4(sum);";
+    let subscripts = "    float sum = 0;\n    for (int i = 0; i < 3; i++) sum += u.args[i + 1].x;\n    return half4(sum);";
+    let colors = "    half4 sum = half4(0);\n    for (int i = 0; i < 2; i++) sum += 0.5h * loom_color(u.args[i]);\n    return sum;";
+    assert!(run(numbers, r#"MetalView("fill", 0.1, 0.2, 0.3)"#).is_ok());
+    assert!(run(subscripts, r#"MetalView("fill", 0.1, 0.2, 0.3)"#).is_ok());
+    assert!(run(colors, r##"MetalView("fill", "#ff0000", "#0000ff")"##).is_ok());
+    assert!(run(numbers, r#"MetalView("fill", passes: [["shader": "fill", "args": [0.1, 0.2, 0.3]]])"#).is_ok());
+    assert!(run(numbers, r##"MetalView("fill", "#ff0000")"##).is_err());
+    assert!(run("    return half4(loom_arg(u, 0, 0));", r#"MetalView("fill", 0.1, 0.2)"#).is_err());
+}
+
+#[test]
+fn shader_metadata_ignores_numbers_outside_the_integer_range() {
+    use loom_compiler::{Options, Trust, Value, compile, libraries::Libraries};
+    for value in [
+        Value::Double(1e19),
+        Value::Double(-1e19),
+        Value::Double(f64::INFINITY),
+        Value::Double(f64::NAN),
+        Value::string("nan"),
+    ] {
+        assert_eq!(value.as_int().unwrap_or(0), 0, "{value:?}");
+        assert_eq!(value.as_int().unwrap_or(1), 1, "{value:?}");
+    }
+    assert_eq!(Value::Int(i64::MAX).as_int(), Some(i64::MAX));
+    assert_eq!(Value::Double(2.9).as_int(), Some(2));
+    assert_eq!(Value::Double(1.9).as_int(), Some(1));
+    assert_eq!(Value::Double(4.9).as_int(), Some(4));
+
+    let libs = Libraries::standard();
+    let options = Options {
+        trust: Trust::Untrusted,
+        prelude: None,
+        libraries: &libs,
+        resolver: None,
+        source_id: None,
+        lints: false,
+        pixels: false,
+    };
+    let source = "meta shaders = [\"glow\": [\"source\": \"\", \"kind\": \"fill\", \"args\": 10000000000000000000.0]]\nText(\"Hello\")";
+    let doc = compile(source, &options).unwrap().document;
+    let glow = doc.meta.get("shaders").unwrap().as_record().unwrap().get("glow").unwrap().as_record().unwrap();
+    assert_eq!(glow.get("source").and_then(Value::as_str), Some(""));
+    assert_eq!(glow.get("kind").and_then(Value::as_str), Some("fill"));
+    assert_eq!(glow.get("args").and_then(Value::as_int).unwrap_or(0), 0);
+    assert_eq!(glow.get("colors").and_then(Value::as_list), None);
+    assert_eq!(glow.get("line").and_then(Value::as_int).unwrap_or(1), 1);
+}

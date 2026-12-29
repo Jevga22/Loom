@@ -281,6 +281,7 @@ impl Simulation {
             let met: Vec<_> = colliders.iter().filter(|c| meets(c.category, c.mask)).copied().collect();
             let near = ParticleSurfaces::new(near, body.radius);
             let met = ParticleObstacles::new(&met, body.radius);
+            let mut torn = 0;
             for _ in 0..steps {
                 body.step_with(
                     gravity,
@@ -294,6 +295,11 @@ impl Simulation {
                         p
                     },
                 );
+                torn += std::mem::take(&mut body.torn);
+            }
+            if torn > 0 {
+                let id = self.softs[at].spec.name.clone();
+                self.report("physicsBreak", |_| vec![id, "edge".into()], Some(torn as f64));
             }
         }
         surfaces.clear();

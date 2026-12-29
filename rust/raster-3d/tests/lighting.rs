@@ -223,3 +223,27 @@ fn shader_lod_clamps_and_blends_fractional_levels_like_swift() {
         assert_eq!(sample(lod), [128. / 255., 128. / 255., 0., 1.]);
     }
 }
+
+#[test]
+fn clouds_dim_the_sun_but_not_ambient_light_when_choosing_a_glyph() {
+    let normal = [0., 1., 0.];
+    let mut light = Light {
+        towards_sun: normal,
+        sun: [1.; 3],
+        ambient: [0.25; 3],
+        ..Light::default()
+    };
+    assert!((light.glyph_level([0.; 3], normal, None) - 8.5).abs() < 0.001);
+    light.clouds = Some(loom_raster_3d::Clouds::new([1., 12., 0., 1.], [0.; 2]));
+    assert!((light.glyph_level([0.; 3], normal, None) - 0.5).abs() < 0.001);
+}
+
+#[test]
+fn a_texture_repeats_and_is_filtered() {
+    let image = Texture::new(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 255]).expect("valid image");
+    let sample = |uv| image.sample(uv, Wrap::default());
+    assert_eq!(sample([0.25, 0.5]), [1., 0., 0., 1.]);
+    assert_eq!(sample([1.75, -3.]), [0., 1., 0., 1.]);
+    assert_eq!(sample([0.5, 0.5]), [0.5, 0.5, 0., 1.]);
+    assert_eq!(sample([f32::NAN, 0.]), [1.; 4]);
+}

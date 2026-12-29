@@ -92,7 +92,6 @@ enum LoomFormatters {
 
     private static let lock = NSLock()
     private static var numberCache = BoundedCache<NumberKey, NumberFormatter>()
-    private static var integerTexts = BoundedCache<Locale, LocaleIntegerText?>()
     private static var durationTexts = BoundedCache<Locale, LocaleDurationText>()
     private static var fileSizeTexts = BoundedCache<Locale, LocaleFileSizeText>()
     private static var fixedDateCache = BoundedCache<FixedDateKey, DateFormatter>()
@@ -121,26 +120,6 @@ enum LoomFormatters {
         lock.lock()
         defer { lock.unlock() }
         return numberFormatter(locale: locale, currencyCode: currencyCode, maxFractionDigits: maxFractionDigits).string(from: number)
-    }
-
-    static func wholeNumber(_ value: Value) -> Int? {
-        switch value {
-        case let .int(integer):
-            return integer.magnitude <= LocaleIntegerText.largest ? integer : nil
-        case let .double(number):
-            guard number.magnitude <= Double(LocaleIntegerText.largest), number.rounded() == number,
-                  number != 0 || number.sign == .plus else { return nil }
-            return Int(number)
-        default: return nil
-        }
-    }
-
-    static func formatInteger(_ value: Int, locale: Locale) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return integerTexts.value(for: locale) {
-            LocaleIntegerText(numberFormatter(locale: locale, currencyCode: nil, maxFractionDigits: nil))
-        }?.text(value)
     }
 
     private static func numberFormatter(locale: Locale, currencyCode: String?, maxFractionDigits: Int?) -> NumberFormatter {

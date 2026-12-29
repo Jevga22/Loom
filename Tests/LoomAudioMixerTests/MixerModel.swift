@@ -2,11 +2,6 @@
 
 extension LoomAudioMixer {
     static let rampFrames = 256
-    static let blockFrames = 512
-}
-
-enum LoomAudioBinaural {
-    static let glideFrames = 2048
 }
 
 struct LoomAudioRamp {

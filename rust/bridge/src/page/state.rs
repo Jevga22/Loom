@@ -244,13 +244,11 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     }
                     return Some(out.0);
                 }
-                [Input::Text(mode @ ("eval" | "evalShared" | "evalProfile")), index, args] => {
+                [Input::Text(mode @ ("eval" | "evalShared")), index, args] => {
                     let expression = ExprId(integer(index)?);
                     let args = list(args)?;
                     let state = if mode == "evalShared" { session.state().to_vec() } else { Vec::new() };
-                    #[cfg(feature = "language-server")]
-                    let probe = (mode == "evalProfile").then(loom_runtime::probe::Probe::start);
-                    let result = live
+                    return live
                         .page
                         .with_session(|s| {
                             s.evaluate(expression, args, |values, value| {
@@ -269,14 +267,7 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                                 Ok(out.value(values, value, 0).map(|()| out.0))
                             })
                         })
-                        .ok()??;
-                    #[cfg(feature = "language-server")]
-                    if let Some(probe) = probe {
-                        let mut out = frame::Writer(result);
-                        out.profile(probe)?;
-                        return Some(out.0);
-                    }
-                    return Some(result);
+                        .ok()?;
                 }
                 [Input::Text("holdRow"), owner, ref position @ ..] => {
                     let (key, offset, once) = match *position {
@@ -417,7 +408,7 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     let handled = match event {
                         Control::Wheel { .. } => changes.iter().any(|change| matches!(change, Change::Consumed)),
                         Control::Pinch { .. } => changes.iter().any(|change| matches!(change, Change::Pinch { .. })),
-                        Control::DragMove { .. } | Control::DragEnd { .. } => changes.iter().any(|change| matches!(change, Change::Drag { .. })),
+                        Control::DragMove { .. } | Control::DragEnd { .. } => changes.iter().any(|change| matches!(change, Change::Drag { .. } | Change::LeaveDragged(_))),
                         _ => false,
                     };
                     if let Some((window, topmost)) = policy {
@@ -464,6 +455,12 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                     let nodes = nodes.iter().copied().map(integer).collect::<Option<Vec<u32>>>()?;
                     live.page.with_session(|s| s.lease_lists(nodes)).ok()?;
                     return Some(vec![1]);
+                }
+                [Input::Text("protectFromCapture"), Input::Int(id), Input::Bool(protected)] => {
+                    let changed = live.page.with_session(|s| {
+                        Ok(s.protect(loom_runtime::identity::InstanceId(id as u64), protected))
+                    }).ok()?;
+                    return Some(vec![u8::from(changed)]);
                 }
                 [Input::Text("retireRows"), Input::List(nodes)] => {
                     let nodes = nodes.iter().copied().map(integer).collect::<Option<Vec<u32>>>()?;
@@ -559,9 +556,11 @@ pub(super) fn request(id: u64, data: &[u8]) -> LoomBridgeAnswer {
                                     let view = live.page.snapshot().ok()?.layout;
                                     let e = view.element(instance as usize)?;
                                     let current = view.layout.tree.scroll(e)?;
-                                    let before = live.scrolls.anchor_shifts.get(&view.identity(e)).copied().unwrap_or_default();
-                                    let shifted = current.anchor_shift - before;
-                                    number(delta)? + (number(start)? - current.offset.y) + shifted
+                                    let start = number(start)?;
+                                    let before = live.scrolls.anchors.get(&view.identity(e)).map_or(0., |anchor| {
+                                        if start == anchor.origin { anchor.placed.unwrap_or(anchor.shift) } else { anchor.shift }
+                                    });
+                                    number(delta)? + (start - current.offset.y) + (current.anchor_shift - before)
                                 }
                                 _ => return None,
                             };

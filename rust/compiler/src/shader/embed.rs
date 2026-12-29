@@ -110,4 +110,92 @@ mod tests {
         assert_eq!(first_error(log, "test.loom").as_deref(), Some("4:8: Metal: invalid type"));
         assert_eq!(first_error(log, "file.loom"), None);
     }
+
+    #[test]
+    fn shaders_in_meta_sort_skip_invalid_and_default_line() {
+        use crate::Record;
+        let empty_doc = || Document {
+            title: "".into(),
+            state: Vec::new(),
+            exprs: Vec::new(),
+            actions: Vec::new(),
+            nodes: Vec::new(),
+            root: 0,
+            functions: Vec::new(),
+            handlers: Vec::new(),
+            sources: Box::new([]),
+            meta: Record::empty(),
+            extra: None,
+        };
+        let alpha = Record::from_pairs([
+            ("source".into(), Value::string("LOOM_FILL(alpha) {}")),
+            ("kind".into(), Value::string("fill")),
+            ("args".into(), Value::Int(2)),
+            ("colors".into(), Value::list(vec![Value::Int(0), Value::Int(1)])),
+            ("line".into(), Value::Int(4)),
+        ]);
+        let beta = Record::from_pairs([
+            ("source".into(), Value::string("LOOM_COLOR_EFFECT(beta) {}")),
+            ("kind".into(), Value::string("color")),
+            ("args".into(), Value::Int(1)),
+            ("colors".into(), Value::list(vec![])),
+            ("line".into(), Value::Int(9)),
+        ]);
+        let invalid = Record::from_pairs([("source".into(), Value::string("missing kind"))]);
+        let mut doc = empty_doc();
+        doc.meta.set(
+            "shaders",
+            Value::Record(Record::from_pairs([
+                ("beta".into(), Value::Record(beta)),
+                ("invalid".into(), Value::Record(invalid)),
+                ("bad".into(), Value::string("not a record")),
+                ("alpha".into(), Value::Record(alpha)),
+            ])),
+        );
+        let text = source(&doc, "screen.loom").unwrap();
+        assert!(text.ends_with("#line 4 \"screen.loom\"\nLOOM_FILL(alpha) {}\n#line 9 \"screen.loom\"\nLOOM_COLOR_EFFECT(beta) {}\n"));
+
+        assert_eq!(source(&empty_doc(), "screen.loom"), None);
+
+        let mut non_record = empty_doc();
+        non_record.meta.set("shaders", Value::Int(1));
+        assert_eq!(source(&non_record, "screen.loom"), None);
+
+        let mut minimal = empty_doc();
+        minimal.meta.set(
+            "shaders",
+            Value::Record(Record::from_pairs([(
+                "min".into(),
+                Value::Record(Record::from_pairs([
+                    ("source".into(), Value::string("s")),
+                    ("kind".into(), Value::string("fill")),
+                ])),
+            )])),
+        );
+        assert!(source(&minimal, "screen.loom").unwrap().ends_with("#line 1 \"screen.loom\"\ns\n"));
+    }
+
+    #[test]
+    fn program_formats_header_and_line_directives() {
+        let header = include_str!("header.metal");
+        let text = metal_source("card.loom", [(5, "LOOM_FILL(glow) { return half4(1); }")].into_iter()).unwrap();
+        assert!(text.starts_with(header));
+        assert!(text.ends_with("#line 5 \"card.loom\"\nLOOM_FILL(glow) { return half4(1); }\n"));
+    }
+
+    #[test]
+    fn first_error_parses_diagnostics_and_escapes_filenames() {
+        let log = "screen.loom:3:1: warning: unused parameter\nother.loom:4:2: error: wrong file\nscreen.loom:12:7: error: use of undeclared identifier 'x'\nscreen.loom:20:1: error: second error";
+        assert_eq!(diagnostic(log, "screen.loom"), Some((12, 7, "use of undeclared identifier 'x'")));
+
+        let special_file = "a+b.(test)[1].loom";
+        assert_eq!(
+            diagnostic(&format!("prefix {special_file}:99:4: error: boom"), special_file),
+            Some((99, 4, "boom"))
+        );
+        assert_eq!(diagnostic("screen.loom:2:3: error: \nnext", "screen.loom"), Some((2, 3, "")));
+        assert_eq!(diagnostic("screen.loom:1:1: warning: only warning", "screen.loom"), None);
+        assert_eq!(diagnostic("screen.loom:x:1: error: non-numeric", "screen.loom"), None);
+        assert_eq!(diagnostic("", "screen.loom"), None);
+    }
 }

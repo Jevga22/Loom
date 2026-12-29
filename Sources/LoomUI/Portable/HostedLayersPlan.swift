@@ -12,11 +12,6 @@ public enum LoomHostedLayersPlan {
         return .keepsPlayer
     }
 
-    public static func shouldApplySampling(_ sampling: String?) -> Bool {
-        guard let sampling else { return false }
-        return !sampling.isEmpty
-    }
-
     static func shouldNotifyPlayable(current: Bool?, next: Bool, retriggersWhenPlaying: Bool) -> Bool {
         next != current || (next && retriggersWhenPlaying)
     }

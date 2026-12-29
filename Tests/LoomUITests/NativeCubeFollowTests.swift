@@ -5,16 +5,13 @@ import XCTest
 @testable import LoomCore
 @testable import LoomUI
 
-private final class FlippedPage: NSView {
-    override var isFlipped: Bool { true }
-}
-
 private final class CubePage: LoomHostFramedControl {
     let view: NSView = {
-        let view = FlippedPage()
+        let view = FlippedContainer()
         view.wantsLayer = true
         return view
     }()
+    let followsAncestorOpacity = true
     func update(_ element: Element, theme: LoomTheme, animated: Bool) {}
     func slotChanged(_ frame: CGRect) { view.frame = frame }
 }
@@ -30,7 +27,7 @@ final class NativeCubeFollowTests: LoomUITestCase {
         for page in ["a", "b"] key page {
             Media("page:" + page).frame(width: 900, height: 700).backface(false).id(page)
         }
-    }.frame(width: 900, height: 700).cube(on ? ["progress": progress, "direction": direction, "settle": true, "box": [270, 20, 360, 640]] : nil).id("cube")
+    }.frame(width: 900, height: 700).cube(on ? ["progress": progress, "direction": direction, "settle": true, "box": [270, 20, 360, 640]] : nil).id("cube").opacity(on ? 1 : 0.5)
     """
 
     private func host(framesPerSecond: Int = 120) throws -> (LoomView, LoomTestAnimationClock, [String: NSView]) {
@@ -131,8 +128,8 @@ final class NativeCubeFollowTests: LoomUITestCase {
         view.updateNow()
         XCTAssertTrue(CATransform3DIsIdentity(a.transform))
         XCTAssertTrue(CATransform3DIsIdentity(b.transform))
-        XCTAssertEqual(a.opacity, 1)
-        XCTAssertEqual(b.opacity, 1)
+        XCTAssertEqual(a.opacity, 0.5)
+        XCTAssertEqual(b.opacity, 0.5)
     }
 
     func testSettleShowsOnlyExactCubePosesOnTheCubeCurveFrameByFrame() throws {

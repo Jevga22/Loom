@@ -25,6 +25,31 @@ pub struct Endless {
 
 impl Endless {
     pub const EVERY: f64 = FRAME;
+    pub const TIMING: [f64; 4] = TURN;
+    pub const PAUSED: f64 = 0.708;
+
+    pub fn circle(width: f64, line: Option<f64>, inset: f64) -> [f64; 2] {
+        let ring = Ring { progress: None, width: line, inset };
+        let [radius, stroke, _] = ring.geometry(Frame { width, ..Frame::default() });
+        [radius, stroke]
+    }
+
+    pub fn duration(from: f64, to: f64) -> f64 {
+        Sweep::new(from, to, 0.).duration
+    }
+
+    pub fn fraction([from, to, begin, duration]: [f64; 4], time: f64) -> f64 {
+        Sweep { from, to, begin, duration }.value(time)
+    }
+
+    #[inline]
+    pub fn sample(turning: f64, cycling: f64, sweep: Option<[f64; 4]>, time: f64) -> [f64; 3] {
+        let [start, end] = match sweep {
+            Some(s) => [0., Self::fraction(s, time)],
+            None => sweep_at((time - cycling).max(0.)),
+        };
+        [start, end, rotation((time - turning).max(0.))]
+    }
 
     pub(super) fn after(self, start: f64) -> Self {
         Self { ahead: self.ahead - start, ..self }
@@ -49,14 +74,27 @@ fn is_shown(start: f64, end: f64) -> bool {
     (end - start).abs() > 0.001
 }
 
-fn turn(time: f64) -> f64 {
-    let [from, to, period, _] = TURN;
-    from + (to - from) * ((time % period) / period) - PI / 2.
+#[inline]
+fn phase(time: f64, period: f64) -> f64 {
+    let t = if (period == 1.5 || period == 2.5) && time.abs() < (1_u64 << 51) as f64 {
+        time - (time / period).trunc() * period
+    } else {
+        time % period
+    };
+    t / period
 }
 
+#[inline]
+fn rotation(time: f64) -> f64 {
+    let [from, to, period, _] = TURN;
+    from + (to - from) * phase(time, period)
+}
+
+fn turn(time: f64) -> f64 { rotation(time) - PI / 2. }
+
+#[inline]
 fn sweep_at(time: f64) -> [f64; 2] {
-    let cycle = 2. * TURN[3];
-    let phase = ease((time % cycle) / cycle) * 2.;
+    let phase = ease(phase(time, 2. * TURN[3])) * 2.;
     [(phase - 1.).max(0.), phase.min(1.)]
 }
 
@@ -187,6 +225,10 @@ struct Sweep {
 }
 
 impl Sweep {
+    fn new(from: f64, to: f64, begin: f64) -> Self {
+        Self { from, to, begin, duration: 0.2 + (0.45 * ((to - from - 0.25) * 5.)).clamp(0., 0.45) }
+    }
+
     fn value(self, time: f64) -> f64 {
         self.from + (self.to - self.from) * ease((time - self.begin) / self.duration)
     }
@@ -223,7 +265,7 @@ impl Motion {
             self.elapsed += (time - last).max(0.);
         }
         self.last = effective;
-        let phase = if paused && style.progress.is_none() { 0.708 } else { 0. };
+        let phase = if paused && style.progress.is_none() { Endless::PAUSED } else { 0. };
         if self.style.is_none() {
             self.elapsed = phase;
         }
@@ -233,12 +275,7 @@ impl Motion {
             if self.sweep.is_some() && style.progress.is_none() {
                 self.cycle = time - phase;
             }
-            self.sweep = style.progress.map(|to| Sweep {
-                from,
-                to,
-                begin: time,
-                duration: 0.2 + (0.45 * ((to - from - 0.25) * 5.)).clamp(0., 0.45),
-            });
+            self.sweep = style.progress.map(|to| Sweep::new(from, to, time));
             self.style = Some(style);
         }
         let mut wake = now.filter(|_| !paused).map(|_| FRAME);

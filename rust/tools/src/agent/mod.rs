@@ -1,3 +1,4 @@
+pub mod catalog;
 mod editing;
 pub mod task;
 
@@ -28,90 +29,15 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const CATALOG: &str = include_str!("../../resources/agent.json");
 type Result<T> = std::result::Result<T, String>;
 type Screens = BTreeMap<String, PathBuf>;
 
 fn specs() -> Vec<Value> {
-    let all = json::parse(CATALOG).unwrap();
-    all.as_list()
-        .unwrap()
-        .iter()
-        .filter(|v| {
-            cfg!(target_os = "macos")
-                || matches!(
-                    v.string("name"),
-                    Some(
-                        "loom_docs"
-                            | "loom_strings"
-                            | "loom_list_screens"
-                            | "loom_read_screen"
-                            | "loom_check"
-                            | "loom_graph"
-                            | "loom_write_screen"
-                            | "loom_edit_screen"
-                            | "loom_revert_screen"
-                            | "loom_history"
-                            | "loom_undo"
-                            | "loom_redo"
-                            | "loom_goto"
-                            | "loom_read_components"
-                            | "loom_ast"
-                            | "loom_budget"
-                            | "loom_contract_test"
-                            | "loom_diff"
-                            | "loom_task"
-                            | "loom_previews"
-                            | "loom_render"
-                            | "loom_query"
-                            | "loom_tree"
-                            | "loom_why"
-                            | "loom_write_components"
-                            | "loom_revert_components"
-                    )
-                )
-        })
-        .cloned()
-        .collect()
+    catalog::specs(catalog::Scope::Command)
 }
 
 fn schemas(extra: &str) -> Value {
-    Value::list(
-        specs()
-            .into_iter()
-            .map(|spec| {
-                let properties = spec
-                    .field("parameters")
-                    .as_list()
-                    .unwrap()
-                    .iter()
-                    .map(|entry| {
-                        let values = entry.as_list().unwrap();
-                        (
-                            values[0].as_str().unwrap().into(),
-                            object([
-                                ("type", values[1].clone()),
-                                ("description", values[2].clone()),
-                            ]),
-                        )
-                    });
-                let schema = object([
-                    ("type", Value::string("object")),
-                    ("properties", Value::Record(Record::from_pairs(properties))),
-                    ("required", spec.field("required").clone()),
-                ]);
-                let mut description = spec.string("description").unwrap().to_string();
-                if spec.string("name") == Some("loom_docs") {
-                    description.push_str(extra)
-                }
-                object([
-                    ("name", spec.field("name").clone()),
-                    ("description", Value::string(&description)),
-                    ("input_schema", schema),
-                ])
-            })
-            .collect(),
-    )
+    catalog::schemas(specs(), extra)
 }
 
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
@@ -1328,23 +1254,9 @@ pub(crate) fn command_with_captures(
     parsed.require(cmd, if cmd == "tools" { 0..=0 } else { 1..=2 })?;
     let config = parsed.runtime_environment()?;
     if cmd == "tools" {
-        let mut extra = String::new();
-        if let Some(p) = &config.profile
-            && !p.docs.is_empty()
-        {
-            let topics = p
-                .docs
-                .iter()
-                .map(|(topic, page)| {
-                    if let Some(title) = page.lines().find_map(|s| s.strip_prefix("# ")) {
-                        format!("{topic} ({title})")
-                    } else {
-                        topic.to_string()
-                    }
-                })
-                .collect::<Vec<_>>();
-            extra = format!(" Host topics: {}.", topics.join(", "));
-        }
+        let extra = catalog::topics(config.profile.iter().flat_map(|profile| {
+            profile.docs.iter().map(|(topic, page)| (topic.as_str(), page.as_str()))
+        }));
         return Ok((pretty(&schemas(&extra)), true));
     }
     let name = parsed.words[0];

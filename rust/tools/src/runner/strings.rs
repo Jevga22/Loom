@@ -50,26 +50,49 @@ fn decode(bytes: &[u8]) -> Option<HashMap<String, String>> {
     };
     let mut rest = source;
     let mut strings = HashMap::new();
-    while !rest.is_empty() {
-        rest = rest.trim_start();
+    loop {
+        skip_space(&mut rest);
         if rest.is_empty() {
-            break;
+            return Some(strings);
         }
-        if rest.starts_with("//") {
-            rest = rest.split_once('\n').map_or("", |(_, s)| s);
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix("/*") {
-            rest = after.split_once("*/")?.1;
-            continue;
-        }
-        let key = quoted(&mut rest)?;
-        rest = rest.trim_start().strip_prefix('=')?.trim_start();
-        let value = quoted(&mut rest)?;
-        rest = rest.trim_start().strip_prefix(';')?;
+        let key = word(&mut rest)?;
+        skip_space(&mut rest);
+        let value = if let Some(after) = rest.strip_prefix('=') {
+            rest = after;
+            skip_space(&mut rest);
+            let value = word(&mut rest)?;
+            skip_space(&mut rest);
+            value
+        } else {
+            key.clone()
+        };
+        rest = rest.strip_prefix(';')?;
         strings.insert(key, value);
     }
-    Some(strings)
+}
+
+fn skip_space(source: &mut &str) {
+    loop {
+        *source = source.trim_start();
+        if source.starts_with("//") {
+            *source = source.split_once(['\n', '\r']).map_or("", |(_, rest)| rest);
+        } else if let Some(comment) = source.strip_prefix("/*") {
+            *source = comment.split_once("*/").map_or("", |(_, rest)| rest);
+        } else {
+            return;
+        }
+    }
+}
+
+fn word(source: &mut &str) -> Option<String> {
+    if let Some(quote @ ('"' | '\'')) = source.chars().next() {
+        return quoted(source, quote);
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_$/:.-".contains(c);
+    let end = source.find(|c| !plain(c)).unwrap_or(source.len());
+    let (word, rest) = source.split_at(end);
+    *source = rest;
+    (!word.is_empty()).then(|| word.to_owned())
 }
 
 fn hex_unit(text: &mut &str) -> Option<u16> {
@@ -78,15 +101,15 @@ fn hex_unit(text: &mut &str) -> Option<u16> {
     Some(value)
 }
 
-fn quoted(source: &mut &str) -> Option<String> {
-    let mut text = source.strip_prefix('"')?;
+fn quoted(source: &mut &str, quote: char) -> Option<String> {
+    let mut text = source.strip_prefix(quote)?;
     let mut output = String::new();
     loop {
-        let i = text.find(['"', '\\'])?;
+        let i = text.find([quote, '\\'])?;
         output.push_str(&text[..i]);
-        let quote = text.as_bytes()[i] == b'"';
+        let closes = text[i..].starts_with(quote);
         text = &text[i + 1..];
-        if quote {
+        if closes {
             *source = text;
             return Some(output);
         }
@@ -154,5 +177,56 @@ mod tests {
             assert_eq!(decode(&bytes).unwrap()["a"], "Привет\n\"🙂\"")
         }
         assert!(decode(&[0xfe, 0xff, 0x20]).is_none());
+    }
+
+    #[test]
+    fn keys_without_quotes_and_comments_between_words_keep_the_table() {
+        let text = r#"/* header comment */
+"Demo.Title" = "Catalog \"Heading\"\nLine 2";
+SimpleKey = "Plain \U0041";
+"path" /* where */ = // here
+    images/photo-1.png ;
+'single "quoted"' = 'it\'s';
+Shorthand;
+"#;
+        let expected = [
+            ("Demo.Title", "Catalog \"Heading\"\nLine 2"),
+            ("SimpleKey", "Plain A"),
+            ("path", "images/photo-1.png"),
+            ("single \"quoted\"", "it's"),
+            ("Shorthand", "Shorthand"),
+        ]
+        .map(|(key, value)| (key.into(), value.into()));
+        assert_eq!(decode(text.as_bytes()).unwrap(), expected.into());
+        assert_eq!(decode(b"Name = value; /* unfinished").unwrap()["Name"], "value");
+        assert!(decode(b"Name = value; Next = /* unfinished").is_none());
+        for broken in ["a = ;", "= \"1\";", "a b;", "a = \"1\"", "'a = 1;"] {
+            assert!(decode(broken.as_bytes()).is_none(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn a_table_is_read_in_every_encoding_and_not_from_a_broken_file() {
+        let dir = std::env::temp_dir().join(format!("loom-strings-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("Localizable.strings");
+        let text = r#"/* top */
+"a" = "Привет, \"%1$@\"\n"; // tail"#;
+        let text = format!("{text}\r\n\"b\"=\"\";");
+        let utf16 = format!("\u{feff}{text}")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let expected =
+            [("a", "Привет, \"%1$@\"\n"), ("b", "")].map(|(key, value)| (key.into(), value.into()));
+        let expected = HashMap::from(expected);
+        for bytes in [text.as_bytes(), &utf16] {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(load(&file).unwrap(), expected);
+        }
+        std::fs::write(&file, "\"a\" = \"1\";\n\"b\" = ").unwrap();
+        assert!(load(&file).unwrap_err().ends_with("invalid strings"));
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

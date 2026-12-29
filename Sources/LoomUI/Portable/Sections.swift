@@ -63,19 +63,14 @@ public final class LoomSections {
         settle(to: selectedIndex, animated: false)
     }
 
-    func contentChanged(at index: Int, place: (SectionPages.Placement) -> Void) {
-        pages.replaceContent(at: index)
-        place(pages.placement(of: index))
-        if pages.isAttached(index) { render() }
-    }
-
     public func isAttached(_ index: Int) -> Bool { pages.isAttached(index) }
 
     private func render() {
-        let slots = pages.order.compactMap { host.hasContent($0) ? pages.slot($0) : nil }
+        let order = pages.order
+        let slots = order.compactMap { host.hasContent($0) ? pages.slot($0) : nil }
         guard slots != renderedSlots else { return }
         renderedSlots = slots
-        host.mount(pages.order, in: view) {
+        host.mount(order, in: view) {
             view.runtime.set("view", .record(["pages": .list(slots.map { .record(["slot": .string($0)]) })]))
             view.updateNow()
         }
@@ -297,12 +292,14 @@ extension LoomSections {
         let previous = host.contents[index]
         guard previous !== content else { return }
         host.contents[index] = content
-        contentChanged(at: index) { placement in
-            guard let content else { return }
+        pages.replaceContent(at: index)
+        let placement = pages.placement(of: index)
+        if let content {
             content.removeFromSuperview()
             content.frame = placement == .page ? pageFrame(index) : CGRect(origin: .zero, size: bounds.size)
             content.alphaValue = LoomSectionsPlan.contentAlpha(isParked: placement == .parked)
             host.preservePositionAnimation(from: previous, to: content, placement: placement)
         }
+        if pages.isAttached(index) { render() }
     }
 }
