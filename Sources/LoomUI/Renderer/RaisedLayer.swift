@@ -6,6 +6,13 @@ enum RaisedPlane: Hashable {
     case view
     case over(ObjectIdentifier)
     case scroll(ObjectIdentifier)
+
+    var host: ObjectIdentifier? {
+        switch self {
+        case .view: nil
+        case let .over(host), let .scroll(host): host
+        }
+    }
 }
 
 struct RaisedLayer {

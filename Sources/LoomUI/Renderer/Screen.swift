@@ -119,8 +119,8 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private var raisedScrolls: ArraySlice<ObjectIdentifier> { hostedPage?.raisedScrolls.prefix(28) ?? [] }
 
     private func pagePart(_ plane: RaisedPlane?) -> UInt32? {
-        if case let .scroll(scroll)? = plane { return raisedScrolls.firstIndex(of: scroll).map { UInt32($0 + 3) } }
-        return plane == nil ? 1 : 2
+        guard let plane, plane != .view else { return plane == nil ? 1 : 2 }
+        return raisedScrolls.firstIndex { $0 == plane.host }.map { UInt32($0 + 3) }
     }
 
     private func drawRustPart(_ plane: RaisedPlane?, scale: Double, on canvas: Canvas) {

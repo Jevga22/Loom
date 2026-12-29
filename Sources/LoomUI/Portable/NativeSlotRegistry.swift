@@ -227,6 +227,7 @@ struct LoomPageSlots {
     struct Mount {
         let rank: Int, element: Element, ancestors: [Element], scrolls: [(Element, ArraySlice<Int>)]
         let pin: UInt64, flags: UInt8, level: Float, pathOpacity: Double?, pose: LoomTransform3D?, slide: CGPoint?, cube: CubeFace?
+        var isRaised: Bool { flags & 2 != 0 }
     }
     private weak var source: LoomBridgeObject?
     private var cursor = 0, fields: [UInt64: Int] = [:]

@@ -1761,7 +1761,7 @@ public final class DesktopStage: LoomWindowSystem {
     private static func lifted(in document: LoomView, besides inPlace: Set<ObjectIdentifier>) -> [(part: ObjectIdentifier, views: [LoomHostView])] {
         guard document.paintsDocument, document.surface is Screen else { return [] }
         return document.viewsInRaisedParts.reduce(into: []) { lifted, next in
-            guard !inPlace.contains(ObjectIdentifier(next.view)), !isSunk(next.view) else { return }
+            guard next.view.superview === document, !inPlace.contains(ObjectIdentifier(next.view)), !isSunk(next.view) else { return }
             let part = ObjectIdentifier(next.part)
             if lifted.last?.part != part { lifted.append((part, [])) }
             lifted[lifted.count - 1].views.append(next.view)

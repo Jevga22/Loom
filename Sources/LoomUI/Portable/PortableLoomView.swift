@@ -524,6 +524,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public var liftsContentOverMedia = false { didSet { if liftsContentOverMedia != oldValue { raisesAgain() } } }
     var overMedia = LoomOverMediaMarks()
     @_spi(LoomDesktop) public internal(set) var scrollRaises: [LoomScrollRaise] = []
+    @_spi(LoomDesktop) public internal(set) var viewsInRaisedParts: [(part: Element, view: LoomHostView)] = []
     public var copyText: LoomTextCopier? { didSet { surface.textRules.copies = copyText } }
     public var copyAttributedText: LoomAttributedTextCopier?
     public var textMenu: LoomTextMenuPresenter?
@@ -1336,7 +1337,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         }
     }
 
-    func hostedViews(in parent: LoomHostView) -> [(element: Element, view: LoomHostView)] {
+    private func hostedViews(in parent: LoomHostView) -> [(element: Element, view: LoomHostView)] {
         let placed = mounted.map { ($0, slots?.host(of: $0)?.hostView) } + mountedLayers.map { ($0.element, $0.view) }
         return placed.compactMap { element, view in
             guard let view, view.superview === parent else { return nil }
