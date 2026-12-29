@@ -20,9 +20,7 @@ final class SceneTerrainTests: ScreenTestCase {
         """, size: size, held: true)
         var brush: [Value] = []
         screen.hear { name, args in if name == "brush" { brush = args } }
-        let capturing = GlassHost.capturing
-        GlassHost.capturing = true
-        defer { GlassHost.capturing = capturing }
+        hold(GlassHost.capturing, true) { GlassHost.capturing = $0 }
         screen.frame(size, scale: 2, time: 0)
         let scenes = try XCTUnwrap(screen.scenes)
         let before = try XCTUnwrap(scenes.picture(0))

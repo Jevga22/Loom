@@ -51,9 +51,9 @@ final class PresentedWindowsTests: XCTestCase {
         (Desktop.stayOnTop, Desktop.limit, Desktop.reframeWindow, Desktop.move, Desktop.drag, Desktop.onHold, DesktopStage.frameInset) = hooks
     }
 
-    private func window(_ source: String = #"Button("Add") { emit("add") }.id("add").frame(width: 100, height: 40)"#, onAdd: @escaping () -> Void = {}) throws -> Window {
+    private func window(_ source: String = #"Button("Add") { emit("add") }.id("add").frame(width: 100, height: 40)"#, theme: LoomTheme = .light, onAdd: @escaping () -> Void = {}) throws -> Window {
         let window = Window(size: CGSize(width: 100, height: 40))
-        let view = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: .light, localize: { $0 }), frame: window.root.bounds, trust: .app)
+        let view = LoomView(document: try LoomCompiler.compile(source), context: LoomUIContext(theme: theme, localize: { $0 }), frame: window.root.bounds, trust: .app)
         view.onEmit = { _, _ in onAdd() }
         window.fill(with: view)
         return window
@@ -116,6 +116,16 @@ final class PresentedWindowsTests: XCTestCase {
         click(Desktop.main)
         XCTAssertEqual(added, 1)
         XCTAssertTrue(Desktop.window === Desktop.main)
+    }
+
+    func testTheGroundOfAWindowHasTheColorOfItsPageAlsoWhileThePageFades() throws {
+        let window = try self.window(theme: .dark), page = try XCTUnwrap(window.root.subviews.first), host = try show(window)
+        page.cornerRadius = 20
+        for opacity in [1, 0] as [CGFloat] {
+            page.alphaValue = opacity
+            let shown = try host.perform { try XCTUnwrap(TestPNG.decode(paintedData(CGSize(width: 100, height: 40)) { _ in frame(100, 40, 1, 1) })) }
+            XCTAssertLessThan(shown.rgb(1, 1).r, 80, "\(opacity)")
+        }
     }
 
     func testAShownWindowOpensOnce() throws {

@@ -88,9 +88,7 @@ final class ToggleChoiceTests: ScreenTestCase {
     }
 
     func testTheSwitchIsDrawnOnTheChosenSide() throws {
-        let requested = GlassSetting.requested
-        GlassSetting.requested = .flat
-        defer { GlassSetting.requested = requested }
+        hold(GlassSetting.requested, .flat) { GlassSetting.requested = $0 }
         func shot(_ body: String, width: CGFloat = 44, _ steps: String...) throws -> Data { try pictureData(body, CGSize(width: width, height: 24), steps) }
         func toggle(_ on: Bool) -> String { "Toggle(value: \(on)).onChange { emit(\"set\", newValue) }" }
         func row(_ on: Bool) -> String { "HStack { Spacer(); Toggle(value: \(on)).frame(width: 44, height: 24) }.frame(width: 100, height: 24).pressOpacity(1).onTap { emit(\"row\") }" }

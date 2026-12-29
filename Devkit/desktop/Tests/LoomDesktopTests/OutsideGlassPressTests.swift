@@ -87,9 +87,7 @@ final class OutsideGlassPressTests: XCTestCase {
     }
 
     func testAToggleOrADragKeepsTheGlassLiftedAndSegmentsDoNotPressIt() throws {
-        let requested = GlassSetting.requested
-        GlassSetting.requested = .flat
-        defer { GlassSetting.requested = requested }
+        hold(GlassSetting.requested, .flat) { GlassSetting.requested = $0 }
         let screen = try open("""
         Toggle(value: false).onChange { emit("on", newValue) }.frame(width: 44, height: 24).margin(leading: 10, top: 10).id("toggle")
         Rect().frame(width: 40, height: 40).margin(leading: 100, top: 10).id("pulled").onTap { }.onDrag { emit("drag") }

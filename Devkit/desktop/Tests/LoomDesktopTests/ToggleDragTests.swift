@@ -125,9 +125,7 @@ final class ToggleDragTests: ScreenTestCase {
     }
 
     func testAHeldSwitchIsDrawnOnTheSideOfThePointer() throws {
-        let requested = GlassSetting.requested
-        GlassSetting.requested = .flat
-        defer { GlassSetting.requested = requested }
+        hold(GlassSetting.requested, .flat) { GlassSetting.requested = $0 }
         func shot(_ on: Bool, dx: CGFloat?) throws -> Data {
             let held = dx.map { ["--mouse-down", "20,12", "--mouse-drag", "\(20 + $0),12"] } ?? []
             return try pictureData("Toggle(value: \(on)).onChange { emit(\"on\", newValue) }", size, held)

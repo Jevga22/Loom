@@ -187,9 +187,7 @@ final class PointerLightTests: XCTestCase {
     }
 
     func testACostlyChainGetsSharpAfterTheLightStopsAndThenNothingIsDrawnAgain() throws {
-        let capturing = GlassHost.capturing
-        GlassHost.capturing = false
-        defer { GlassHost.capturing = capturing }
+        hold(GlassHost.capturing, false) { GlassHost.capturing = $0 }
         let stage = try Stage("shaderArgument: 1, shaderFps: 20", view: "MetalView(\"shown\", passes: [[\"shader\": \"costly\", \"args\": [0, 0], \"pointer\": 1]])")
         XCTAssertNotNil(stage.settle())
         for (x, y, goal) in [(150.0, 25.0, SIMD4<Float>(0.5, -0.5, 1, 0)), (250, 50, .zero)] {

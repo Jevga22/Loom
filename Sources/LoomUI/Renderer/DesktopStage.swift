@@ -1557,6 +1557,7 @@ public final class DesktopStage: LoomWindowSystem {
             return .record(fields.merging(writing(over: item)) { field, _ in field })
         }
         let next = Value.list(placed.map(record))
+        if let page = placed.lazy.compactMap(\.document).first?.surface as? Screen, page.background.a == 1 { screen.background = page.background }
         (pictures, turn) = (drawn, turn + 1)
         loaded = loaded.filter { turn - $0.value.turn < Self.keptTurns }
         for (id, child) in before where hosted[id] !== child {
