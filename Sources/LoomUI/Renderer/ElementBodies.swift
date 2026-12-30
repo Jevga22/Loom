@@ -23,29 +23,9 @@ struct BodyPlacement {
     }
 }
 
-struct BodyChain {
-    let points: [CGPoint]
-    let width: Double
-    let color: ColorRef?
-}
-
-struct SoftBody {
-    enum Form {
-        case body([CGPoint])
-        case edges([(CGPoint, CGPoint)], width: Double)
-        case particles([CGPoint], radius: Double)
-    }
-
-    public let element: Element
-    let form: Form
-}
-
 protocol ElementBodies: AnyObject {
     func placement(of element: Element) -> BodyPlacement?
     func hides(_ element: Element) -> Bool
-    func chains(in container: Element) -> [BodyChain]
-    func softBodies(in container: Element) -> [SoftBody]
-    func softBody(of element: Element) -> SoftBody?
     func camera(of container: Element) -> Affine?
 }
 

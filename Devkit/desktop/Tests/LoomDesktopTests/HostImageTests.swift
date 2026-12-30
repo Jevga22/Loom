@@ -443,6 +443,29 @@ final class HostImageTests: LayerWindowTestCase {
         }
     }
 
+    func testANewPictureOfACutLayerChangesWithoutThePage() throws {
+        let (red, green) = try pictures()
+        for (name, change, isAlone) in [("picture", { _ in }, true), ("place", { $0.frame.origin.x += 8 }, false)] as [(String, (SimpleLayer) -> Void, Bool)] {
+            let box = SimpleLayer(frame: CGRect(x: 0, y: 0, width: 200, height: 48)), film = SimpleLayer(frame: CGRect(origin: .zero, size: size)), view = LoomLayerView(box)
+            var asked = 0
+            view.frame = box.frame
+            (box.masksToBounds, film.masksToBounds, film.cornerRadius, film.backgroundColor, film.contents) = (true, true, 12, .clear, green)
+            box.addSublayer(film)
+            try openWindow("Film", with: view)
+            hold(LoomHostMotion.onNeedsWindowFrame, { _, _ in asked += 1 }) { LoomHostMotion.onNeedsWindowFrame = $0 }
+            nextFrame = { turn in
+                asked = 0
+                change(film)
+                film.contents = turn == 0 ? red : green
+                XCTAssertEqual(asked == 0, isAlone, "\(name) \(turn)")
+                return turn == 0
+            }
+            let picture = try capture()
+            XCTAssertTrue(picture.rgb(200, 48) == (220, 30, 20), name)
+            for corner in [1, 404] { XCTAssertFalse(picture.rgb(corner, 1) == (220, 30, 20), name) }
+        }
+    }
+
     func testAFilmOfAnySizeIsShownInItsOwnColors() throws {
         for (width, height) in [(1920, 1080), (2560, 1440), (3840, 2160), (2160, 3840)] {
             let video = LoomEffects.videoLayer()

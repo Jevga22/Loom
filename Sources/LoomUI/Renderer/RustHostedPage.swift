@@ -629,9 +629,6 @@ final class RustHostedPage: ElementBodies, HostTextCache {
     func hides(_ element: Element) -> Bool {
         !element.style.body.isNull && path(element).flatMap { observe([.string("bodyHidden"), .list($0)]) }?.firstFlag == true
     }
-    func chains(in container: Element) -> [BodyChain] { [] }
-    func softBodies(in container: Element) -> [SoftBody] { [] }
-    func softBody(of element: Element) -> SoftBody? { nil }
     func camera(of container: Element) -> Affine? {
         guard !container.style.physics.isNull, let way = path(container), var r = observe([.string("bodyCamera"), .list(way)]),
               let x = r.double(), let y = r.double(), let zoom = r.double() else { return nil }

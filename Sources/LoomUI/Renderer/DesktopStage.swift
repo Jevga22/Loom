@@ -805,17 +805,18 @@ public final class DesktopStage: LoomWindowSystem {
 
         init(scale: Double = 1) { self.scale = scale }
 
-        func show(_ image: LoomPixelImage, following layer: SimpleLayer? = nil) {
+        func show(_ image: LoomPixelImage, following layer: SimpleLayer? = nil, moves: Bool = false) {
             owner = nil
             if shown !== image, PicturePixels.show(image, as: id) { shown = image }
             guard let layer, layer.picture === shown, let rect = layer.pictureFrame else { return }
             owner = layer
-            var previous = rect.offsetBy(dx: layer.frame.minX, dy: layer.frame.minY)
+            let place = layer.frame
+            var previous = rect.offsetBy(dx: place.minX, dy: place.minY)
             layer.updatePicture = { [weak self] layer in
-                guard let self, self.owner === layer, let painted = layer.paintedPicture, painted.tint == nil, layer.affineTransform.isIdentity,
-                      layer.mask == nil, !layer.masksToBounds, layer.sublayers?.isEmpty != false, layer.cornerRadius == 0, layer.borderWidth == 0, layer.backgroundColor == nil else { return false }
+                guard let self, self.owner === layer, let painted = layer.paintedPicture, painted.tint == nil, layer.mask == nil else { return false }
                 let frame = painted.frame.offsetBy(dx: layer.frame.minX, dy: layer.frame.minY), by = CGRect(x: frame.minX - previous.minX, y: frame.minY - previous.minY, width: frame.width - previous.width, height: frame.height - previous.height)
-                guard PicturePixels.show(painted.image, as: self.id, change: by) else { return false }
+                guard by == .zero && layer.frame == place || moves && layer.affineTransform.isIdentity && !layer.masksToBounds && layer.sublayers?.isEmpty != false && layer.cornerRadius == 0 && layer.borderWidth == 0 && layer.backgroundColor == nil,
+                      PicturePixels.show(painted.image, as: self.id, change: by) else { return false }
                 (self.shown, previous) = (painted.image, frame)
                 return true
             }
@@ -1446,8 +1447,8 @@ public final class DesktopStage: LoomWindowSystem {
         func paint(_ item: Placed) -> CGRect? {
             guard let shown = item.picture else { return nil }
             let id = item.id, picture = pictures[id]?.next(shown.image, item.fade) ?? Picture()
-            let simple = item.fade == nil && item.blend == nil && item.document == nil && item.cuts.isEmpty && item.clips.isEmpty && item.scale == CGSize(width: 1, height: 1)
-            picture.show(shown.image, following: simple ? item.layer : nil)
+            let follows = item.fade == nil && item.blend == nil && item.document == nil && item.turn == 0
+            picture.show(shown.image, following: follows ? item.layer : nil, moves: item.cuts.isEmpty && item.clips.isEmpty && item.scale == CGSize(width: 1, height: 1))
             drawn[id] = picture
             if let leaving = picture.leaving { drawn[Self.leaving(id)] = leaving }
             return shown.frame

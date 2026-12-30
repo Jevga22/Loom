@@ -55,11 +55,6 @@ public final class LoomScreenFrames {
     var givesPassedTime = LoomPlatformScreens.givesPassedTime
     var hostTime: () -> Double = { LoomHostClock.now }
 
-    var modelTime: Double {
-        let host = hostTime()
-        return frameTime > 0 && abs(host - frameTime) < 0.25 ? frameTime : host
-    }
-
     public var isForeground = true {
         didSet { if isForeground != oldValue { refresh() } }
     }
