@@ -65,9 +65,6 @@ public final class WindowsPlatform: HostServices {
         PortableLoopingVideoPlayer(url: url, range: range, surface: CameraRecording.makeLayer()) { HostFilm($0, $1, $2, $3) }
     }
 
-    public func makeVideoEncoder(_ configuration: PlatformVideoEncoderConfiguration) -> PlatformVideoEncoder? { HostVideoEncoder(configuration) }
-    public func makeVideoEditSession(url: URL) -> PlatformVideoEditSession? { HostVideoEditSession(url) }
-    public func makeVideoFileExport(_ request: PlatformVideoFileExportRequest) -> PlatformVideoFileExport? { HostVideoFileExport(request) }
     #endif
     public let location: PlatformLocation
     public let userVerification: PlatformUserVerification

@@ -970,13 +970,7 @@ The desktop platform lists cameras through `WindowsCaptureDevices`. On start, a 
 
 `Platform.current.makeStoryCamera` and `cameraVideoRecorder` take photos and record stories from these sessions, with the rules of `PortableStoryCamera` and `PortableCameraRecorder`. `HostMovieWriter` writes an MP4 with the H.264 and AAC encoders of Windows. Every frame keeps its time, its color matrix and its range, and a turned camera gives an upright film. Width and height must be even. While 128 MB of frames wait for the encoder, further ones are skipped. A cancelled or failed film leaves no file. `videoMessageMovies` records round video messages through the same writer, and `HostMovieJoin` joins and trims their parts. Their sound comes from the same microphone as `startMicrophone`, and a film without a microphone is silent. `CameraLayer` shows the live picture as the `previewLayer`.
 
-## Windows video files
-
-`Platform.current.makeVideoEncoder` writes an MP4 with the H.264 or HEVC encoder of Windows, on the graphics card when that takes the size. Without a graphics card that encodes HEVC, an HEVC export fails. The frame rate is the step between the first two frames. A longer step repeats a frame, and frames that come faster are dropped. Width and height must be even.
-
-`Platform.current.makeVideoEditSession` and `makeVideoFileExport` trim and crop a video for an avatar with the decoder and encoder of Windows. The session shows a video upright, so its `transform` is always the identity. `composition` takes a transform that moves, scales, mirrors or turns by quarters and keeps to the picture, and is `nil` for any other. `thumbnail` draws the frame at the exact time through the same transform. The export writes H.264 without sound, at the frame rate of the video and at most 30 frames per second. If the file is larger than `maximumBytes`, it is written again with a lower bit rate, and the export fails when that isn't enough. Frames and films keep the color standard and the range of the video. That is why both are made without the graphics card: Windows changes BT.709 colors when the card shrinks a picture. `play` reports the time without a picture, because `playbackLayer` is `nil`.
-
-`next` is called on the queue of the caller, one picture ahead of the encoder. The answer comes on the same queue once the file is closed. A cancelled or failed export removes its file, and a file that is already at the path stays as it is.
+The encoder and the editor of avatar videos are those of the platform that was installed before the window, as on Linux.
 
 ## Linux application window
 

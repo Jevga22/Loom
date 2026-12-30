@@ -1,4 +1,4 @@
-use super::{super::video::to_new_file, LoomMovieFormat};
+use super::{LoomMovieFormat, SECOND, name, to_new_file};
 use loom_win32_shell::hello::ensure_apartment;
 use safer_ffi::prelude::*;
 use std::{
@@ -14,7 +14,7 @@ use windows::{
     },
     Storage::{StorageFile, Streams::IRandomAccessStream},
     Win32::Foundation::{E_ABORT, E_FAIL, E_INVALIDARG},
-    core::{HSTRING, Result},
+    core::Result,
 };
 use windows_future::IAsyncActionWithProgress;
 
@@ -34,7 +34,7 @@ fn joins() -> MutexGuard<'static, HashMap<u32, Join>> {
 }
 
 fn clip(path: &str) -> Result<MediaClip> {
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
+    let file = StorageFile::GetFileFromPathAsync(&name(path))?.join()?;
     MediaClip::CreateFromFileAsync(&file)?.join()
 }
 
@@ -102,8 +102,9 @@ fn join(id: u32, paths: &str, stream: &IRandomAccessStream, start: i64, end: i64
 }
 
 #[ffi_export]
-pub fn loom_movie_join(id: u32, paths: char_p::Ref<'_>, output: char_p::Ref<'_>, start: i64, end: i64, finished: extern "C" fn(u32, i64)) -> bool {
+pub fn loom_movie_join(id: u32, paths: char_p::Ref<'_>, output: char_p::Ref<'_>, start: f64, end: f64, finished: extern "C" fn(u32, f64)) -> bool {
     let (paths, output) = (paths.to_string(), output.to_string());
+    let [start, end] = [start, end].map(|seconds| (seconds * SECOND as f64).round() as i64);
     joins().insert(id, Join::default());
     let started = thread::Builder::new()
         .name("loom-movie-join".into())
@@ -116,7 +117,7 @@ pub fn loom_movie_join(id: u32, paths: char_p::Ref<'_>, output: char_p::Ref<'_>,
                 Ok(colors)
             });
             joins().remove(&id);
-            finished(id, if result.is_ok() { length } else { 0 });
+            finished(id, if result.is_ok() { length as f64 / SECOND as f64 } else { 0. });
         })
         .is_ok();
     if !started {

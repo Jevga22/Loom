@@ -21,9 +21,21 @@ extern "C" fn on_picture(id: u32, width: u32, height: u32) {
     seen.unwrap().lock().unwrap().pictures.push((width as usize, height as usize, planes));
 }
 
-extern "C" fn on_event(id: u32, kind: u32, value: i64) {
+extern "C" fn on_event(id: u32, kind: u32, value: f64) {
     let seen = SEEN.lock().unwrap().get(&id).cloned();
-    seen.unwrap().lock().unwrap().events.push((kind, value));
+    seen.unwrap().lock().unwrap().events.push((kind, ticks(value)));
+}
+
+fn ticks(seconds: f64) -> i64 {
+    (seconds * SECOND as f64).round() as i64
+}
+
+fn seek(id: u32, time: i64) {
+    loom_film_seek(id, time as f64 / SECOND as f64);
+}
+
+fn clock(id: u32) -> i64 {
+    ticks(loom_film_time(id))
 }
 
 struct Player(u32, Arc<Mutex<Seen>>);
@@ -53,7 +65,7 @@ impl Player {
 
     fn seek(&self, time: i64) -> Picture {
         *self.1.lock().unwrap() = Seen::default();
-        loom_film_seek(self.0, time);
+        seek(self.0, time);
         self.event(3);
         thread::sleep(Duration::from_millis(150));
         self.wait("picture", |seen| seen.pictures.last().cloned())
@@ -103,7 +115,7 @@ fn a_seek_shows_the_frame_of_its_time_in_the_right_colors() {
                 let near = |wanted: [u8; 3]| found.iter().zip(wanted).all(|(a, b)| a.abs_diff(b) <= 4);
                 assert!(wanted.into_iter().any(near), "{width} {bt601} {step}: {found:?}, not {wanted:?}");
             }
-            assert!((loom_film_time(player.0) - step * SECOND / 5).abs() < SECOND / 10);
+            assert!((clock(player.0) - step * SECOND / 5).abs() < SECOND / 10);
         }
     }
 }
@@ -118,12 +130,16 @@ fn a_seek_ends_with_its_own_picture_on_the_screen() {
     player.event(0);
     for index in [5, 40, 13, 51, 27].into_iter().cycle().take(60) {
         *player.1.lock().unwrap() = Seen::default();
-        loom_film_seek(player.0, (2 * index + 1) * SECOND / 60);
+        seek(player.0, (2 * index + 1) * SECOND / 60);
         player.event(3);
         let found = f64::from(sample(player.1.lock().unwrap().pictures.last().expect("a picture"), 1)[0]);
         let wanted = 16. + 219. * (3. * index as f64 + 30.) / 255.;
         assert!((found - wanted).abs() < 1.5, "{index}: {found}, not {wanted}");
     }
+    *player.1.lock().unwrap() = Seen::default();
+    loom_film_seek(player.0, f64::MAX);
+    player.event(3);
+    assert!((clock(player.0) - 2 * SECOND).abs() < SECOND / 10);
 }
 
 #[test]
@@ -144,8 +160,8 @@ fn a_film_plays_in_real_time_to_its_end_and_a_closed_one_is_silent() {
     let count = player.1.lock().unwrap().pictures.len();
     assert!(count > 20, "{count}");
     loom_film_play(player.0);
-    loom_film_seek(player.0, 0);
-    assert_eq!(loom_film_time(player.0), 0);
+    seek(player.0, 0);
+    assert_eq!(clock(player.0), 0);
     assert!(!loom_film_read(player.0, vec![0; 135_000].as_mut_slice().into()));
     thread::sleep(Duration::from_millis(200));
     assert_eq!(player.1.lock().unwrap().pictures.len(), count);
@@ -232,12 +248,12 @@ fn films_go_on_after_their_graphics_device_was_lost() {
     if lose_devices() == 0 {
         return;
     }
-    let mut times = players.each_ref().map(|player| loom_film_time(player.0));
+    let mut times = players.each_ref().map(|player| clock(player.0));
     let start = Instant::now();
     while times.iter().any(|time| *time < 5 * SECOND / 2) {
         assert!(start.elapsed() < Duration::from_secs(20), "{times:?}");
         for (player, time) in players.iter().zip(&mut times) {
-            let now = loom_film_time(player.0);
+            let now = clock(player.0);
             assert!(now >= *time, "{now} after {time}");
             *time = now;
         }
@@ -267,7 +283,7 @@ fn a_paused_film_seeks_and_plays_after_its_graphics_device_was_lost() {
         }
         let (time, found) = (time * SECOND / 60, place(&player.seek(time * SECOND / 60)));
         assert!((found - frame).abs() < 1.5, "{found}, not {frame}");
-        assert!((loom_film_time(player.0) - time).abs() < SECOND / 30, "{} {time}", loom_film_time(player.0));
+        assert!((clock(player.0) - time).abs() < SECOND / 30, "{} {time}", clock(player.0));
         thread::sleep(Duration::from_millis(300));
         assert_eq!(player.1.lock().unwrap().events.len(), 1);
     }
@@ -275,7 +291,7 @@ fn a_paused_film_seeks_and_plays_after_its_graphics_device_was_lost() {
     lose_devices();
     loom_film_play(player.0);
     player.wait("later picture", |seen| seen.pictures.iter().map(place).find(|place| *place > 40.));
-    assert!(loom_film_time(player.0) > SECOND);
+    assert!(clock(player.0) > SECOND);
 }
 
 #[test]
@@ -326,9 +342,9 @@ fn a_film_that_loses_its_graphics_device_again_and_again_fails() {
     }
     assert!(losses >= 6, "{losses}");
     assert!(start.elapsed() > Duration::from_secs(7), "{:?}", start.elapsed());
-    let time = loom_film_time(player.0);
+    let time = clock(player.0);
     thread::sleep(Duration::from_millis(500));
-    assert_eq!(loom_film_time(player.0), time);
+    assert_eq!(clock(player.0), time);
     assert_eq!(player.1.lock().unwrap().events.iter().map(|event| event.0).collect::<Vec<_>>(), [0, 2]);
 }
 

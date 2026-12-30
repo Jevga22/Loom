@@ -175,8 +175,6 @@ mod tray;
 mod turn;
 #[cfg(target_os = "windows")]
 mod transport;
-#[cfg(target_os = "windows")]
-mod video;
 #[cfg(target_os = "linux")]
 mod wayland_queue;
 #[cfg(target_os = "windows")]

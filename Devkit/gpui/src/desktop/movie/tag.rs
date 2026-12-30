@@ -4,14 +4,12 @@ use std::{
     ops::Range,
 };
 
-pub const SIZE: u64 = 19;
 const LARGEST_INDEX: u64 = 1 << 26;
 const PRIMARIES: &[(u32, u16)] = &[(2, 1), (3, 4), (4, 5), (5, 6), (8, 6), (6, 7), (7, 22), (9, 9), (11, 11)];
 const TRANSFERS: &[(u32, u16)] =
     &[(5, 1), (5, 6), (4, 4), (8, 5), (6, 7), (1, 8), (7, 13), (12, 14), (13, 15), (15, 16), (16, 18)];
 const MATRICES: &[(u32, u16)] = &[(1, 1), (2, 5), (2, 6), (3, 7), (4, 9), (5, 9)];
 const FULL_RANGE: u32 = 1;
-const VIDEO_RANGE: u32 = 2;
 
 fn size(data: &[u8], start: usize) -> Option<usize> {
     let size = u32::from_be_bytes(data.get(start..start + 4)?.try_into().ok()?) as usize;
@@ -120,20 +118,6 @@ pub fn tell_colors(path: &str, colors: [u32; 4]) -> Result<()> {
     Ok(())
 }
 
-pub fn told_colors(path: &str) -> Option<[u32; 4]> {
-    let (_, index) = index(&mut File::open(path).ok()?).ok()??;
-    let entry = picture(&index, 0..index.len(), &mut Vec::new())?;
-    let &[a, b, c, d, e, f, range, ..] = told(&index, entry)? else {
-        return None;
-    };
-    let name = |codes: &[(u32, u16)], code| {
-        let known = codes.iter().find(|(_, known)| *known == u16::from_be_bytes(code));
-        known.map_or(0, |(name, _)| *name)
-    };
-    let range = if range & 0x80 == 0 { VIDEO_RANGE } else { FULL_RANGE };
-    Some([name(PRIMARIES, [a, b]), name(TRANSFERS, [c, d]), name(MATRICES, [e, f]), range])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,22 +152,19 @@ mod tests {
     }
 
     #[test]
-    fn colors_of_a_file_are_read_as_they_were_told() {
+    fn colors_are_told_only_at_the_end_of_a_file() {
         let path = std::env::temp_dir().join(format!("loom-colors-{}.mp4", std::process::id()));
-        let name = path.to_str().unwrap();
-        let film = |after: &[u8]| [part(b"mdat", &[3; 50]), index(&[part(b"avcC", &[1; 30])]), after.to_vec()].concat();
-        for colors in [[2, 5, 1, 2], [5, 5, 2, 1], [9, 15, 4, 2]] {
-            std::fs::write(&path, film(&[])).unwrap();
-            assert_eq!(told_colors(name), None);
-            tell_colors(name, colors).unwrap();
-            assert_eq!(told_colors(name), Some(colors));
+        let film = |index: Vec<u8>, after: &[u8]| [part(b"mdat", &[3; 50]), index, after.to_vec()].concat();
+        let plain = index(&[part(b"avcC", &[1; 30])]);
+        let mut told = plain.clone();
+        assert!(tell(&mut told, [2, 5, 1, 2]));
+        let after = part(b"mdat", &[4; 50]);
+        for (before, wanted) in [(film(plain.clone(), &[]), film(told, &[])), (film(plain.clone(), &after), film(plain, &after))] {
+            std::fs::write(&path, before).unwrap();
+            tell_colors(path.to_str().unwrap(), [2, 5, 1, 2]).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), wanted);
         }
-        let moved = film(&part(b"mdat", &[4; 50]));
-        std::fs::write(&path, &moved).unwrap();
-        tell_colors(name, [2, 5, 1, 2]).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), moved);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(told_colors(name), None);
     }
 
     #[test]

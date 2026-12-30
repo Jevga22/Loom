@@ -1,4 +1,4 @@
-use super::super::sounds::player;
+use super::{super::sounds::player, SECOND, name};
 use loom_win32_shell::hello::ensure_apartment;
 use safer_ffi::prelude::*;
 use std::{
@@ -23,7 +23,7 @@ use windows::{
         VideoFrame,
     },
     Storage::{StorageFile, Streams::{Buffer, DataReader}},
-    core::{Error, HSTRING, Result},
+    core::{Error, Result},
 };
 
 const READY: u32 = 0;
@@ -68,7 +68,7 @@ struct Film {
 }
 
 type Picture = extern "C" fn(u32, u32, u32);
-type Event = extern "C" fn(u32, u32, i64);
+type Event = extern "C" fn(u32, u32, f64);
 
 static FILMS: LazyLock<Mutex<HashMap<u32, Film>>> = LazyLock::new(Mutex::default);
 
@@ -81,6 +81,12 @@ struct Screen {
     size: [usize; 2],
     bytes: Vec<u8>,
     planes: Vec<u8>,
+}
+
+const FARTHEST: f64 = 1_000_000.;
+
+fn seconds(time: i64) -> f64 {
+    time as f64 / SECOND as f64
 }
 
 fn fitting(width: u32, height: u32) -> [usize; 2] {
@@ -145,7 +151,7 @@ fn to_planes(bgra: &[u8], [width, height]: [usize; 2], planes: &mut [u8]) {
 }
 
 fn open(path: &str, number: u32, steps: &Sender<Step>, waits: &Arc<AtomicBool>) -> Result<MediaPlayer> {
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
+    let file = StorageFile::GetFileFromPathAsync(&name(path))?.join()?;
     let player = player()?;
     player.SetAutoPlay(false)?;
     player.SetIsVideoFrameServerEnabled(true)?;
@@ -235,7 +241,7 @@ impl Show {
 
     fn sought(&mut self, session: &MediaPlaybackSession) -> Result<()> {
         self.seeks = false;
-        (self.event)(self.id, SOUGHT, session.Position()?.Duration);
+        (self.event)(self.id, SOUGHT, seconds(session.Position()?.Duration));
         Ok(())
     }
 
@@ -324,7 +330,7 @@ impl Show {
                     self.start(player, &session, self.seeks)?;
                     (is_open, frameless, self.is_ready) = (true, self.seeks, true);
                     self.hand_over(&session);
-                    (self.event)(self.id, READY, session.NaturalDuration()?.Duration);
+                    (self.event)(self.id, READY, seconds(session.NaturalDuration()?.Duration));
                 }
                 Step::Frame(_) => {
                     waits.store(false, Ordering::Release);
@@ -362,10 +368,10 @@ impl Show {
                 }
                 Step::Ended(_) => {
                     self.plays = false;
-                    (self.event)(self.id, ENDED, 0);
+                    (self.event)(self.id, ENDED, 0.);
                 }
                 Step::Failed(_) if self.returns || screen.as_ref().is_some_and(Screen::is_lost) => return Ok(End::Lost),
-                Step::Failed(_) => (self.event)(self.id, FAILED, 0),
+                Step::Failed(_) => (self.event)(self.id, FAILED, 0.),
                 Step::Close => return Ok(End::Closed),
                 _ if !is_open => {}
                 Step::Play => player.Play()?,
@@ -416,7 +422,7 @@ pub fn loom_film_open(id: u32, path: char_p::Ref<'_>, picture: Picture, event: E
             ensure_apartment();
             let mut show = Show { id, steps: received, picture, event, is_ready: false, returns: false, plays: false, volume: 1., time: 0, seeks: false, has_picture: false };
             if show.run(&path, &steps) != Ok(End::Closed) && films().contains_key(&id) {
-                event(id, FAILED, 0);
+                event(id, FAILED, 0.);
             }
         })
         .is_ok();
@@ -443,8 +449,8 @@ pub fn loom_film_pause(id: u32) {
 }
 
 #[ffi_export]
-pub fn loom_film_seek(id: u32, time: i64) {
-    send(id, Step::Seek(time));
+pub fn loom_film_seek(id: u32, time: f64) {
+    send(id, Step::Seek((time.min(FARTHEST) * SECOND as f64).round() as i64));
 }
 
 #[ffi_export]
@@ -453,10 +459,10 @@ pub fn loom_film_volume(id: u32, volume: f32) {
 }
 
 #[ffi_export]
-pub fn loom_film_time(id: u32) -> i64 {
+pub fn loom_film_time(id: u32) -> f64 {
     let session = films().get(&id).and_then(|film| film.session.clone());
     let time = session.as_ref().and_then(|session| session.Position().ok());
-    films().get(&id).map_or(0, |film| time.filter(|_| film.session == session).map_or(film.time, |time| time.Duration))
+    seconds(films().get(&id).map_or(0, |film| time.filter(|_| film.session == session).map_or(film.time, |time| time.Duration)))
 }
 
 #[ffi_export]
