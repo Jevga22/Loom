@@ -2818,8 +2818,7 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                     w.floats(&[s.content.width, s.content.height, s.offset.x, s.offset.y, s.lead])?;
                     if placement {
                         w.u64(item.identity.0)?;
-                        if let Some(anchor) = live.scrolls.anchors.get(&item.identity)
-                            && (s.anchor_shift != anchor.shift || anchor.placed.is_some()) {
+                        if let Some(anchor) = live.scrolls.anchors.get(&item.identity) {
                             let row = if pager { None } else { anchor.row };
                             placed.push(PlacedAnchor { scroll: element, shift: s.anchor_shift, row, matched: false, basis: None });
                         }
