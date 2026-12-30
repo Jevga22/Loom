@@ -12,7 +12,7 @@ mod stretch;
 
 pub(super) use below::{mix_below, paint_below};
 pub(in crate::desktop) use below::{Look, Place, Texels};
-pub(super) use flat::{cut_corners, flatten, split_fade};
+pub(super) use flat::{cut_corners, flatten, lift_full, split_fade};
 pub use glyphs::with_glyphs;
 use still::EDGE_CELLS;
 use super::{Contours, Group as Layer, Fill, PathStyleKey, Shape, Step, Stop, as_painted, corners, hidden, layer, loom_glass_supported, media, rect, replay::Pictures, stage};

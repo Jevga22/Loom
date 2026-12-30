@@ -276,6 +276,35 @@ pub(in crate::desktop::stage) fn split_fade(s: &mut Stage, start: usize) -> bool
     true
 }
 
+pub(in crate::desktop::stage) fn lift_full(s: &mut Stage, start: usize) {
+    let turns = |item: usize| item > start;
+    if s.preparing.is_some() || s.layers.mixed.is_some_and(turns) || !s.frame.cycles.iter().map(|c| c.item).chain(s.frame.arcs.iter().map(|a| a.item)).any(turns) { return; }
+    let Some([_, content @ .., _, mask, _]) = s.frame.items.get(start..) else { return };
+    let Some(full) = full_rows(mask, &s.frame.stops, s.scale) else { return };
+    let (mut lifted, mut left): (Vec<usize>, Vec<Bounds<Pixels>>) = Default::default();
+    for (at, item) in (start + 1..start + 1 + content.len()).zip(content).rev() {
+        if matches!(item.shape, Shape::Group(..)) || left.len() == MAX_PIECES { return; }
+        let area = drawn(item).map(|area| whole_pixels(area, s.scale));
+        if area.is_some_and(|area| area.is_contained_within(&full) && !left.iter().any(|left| left.intersects(&area))) {
+            lifted.push(at);
+        } else {
+            left.push(area.unwrap_or(item.clip));
+        }
+    }
+    lifted.reverse();
+    let first = s.frame.items.len() - lifted.len();
+    let place = |at: usize| if at < start { at } else { lifted.binary_search(&at).map_or_else(|before| at - before, |rank| first + rank) };
+    let mut group: Vec<_> = s.frame.items.drain(start..).enumerate().map(|(at, item)| (place(start + at), item)).collect();
+    group.sort_unstable_by_key(|(at, _)| *at);
+    s.frame.items.extend(group.into_iter().map(|(_, item)| item));
+    s.frame.cycles.iter_mut().for_each(|cycling| cycling.item = place(cycling.item));
+    s.frame.arcs.iter_mut().for_each(|arc| arc.item = place(arc.item));
+    s.layers.drawn.iter_mut().for_each(|drawn| drawn.item = place(drawn.item));
+    s.frame.cycles.sort_by_key(|cycling| cycling.item);
+    s.frame.arcs.sort_by_key(|arc| arc.item);
+    s.layers.drawn.sort_by_key(|drawn| drawn.item);
+}
+
 pub(in crate::desktop::stage) fn cut_corners(s: &mut Stage, start: usize, clip: Bounds<Pixels>, radii: [f32; 4]) -> Option<Bounds<Pixels>> {
     let (scale, &outer) = (s.scale, s.clips.last()?);
     let [left, top, right, bottom] = edges(&clip);
@@ -519,22 +548,52 @@ mod tests {
         }
     }
 
+    fn fading_wheel(y: f32, over: impl FnOnce()) {
+        fading(180., &EDGES, || {
+            quad(20., 10., 160., 180., BLUE);
+            loom_path_begin();
+            loom_path_move(80., y);
+            loom_path_line(90., y + 10.);
+            assert!(path_cycle_at(&[RED, BLUE], 0., 0.04));
+            loom_path_stroke(RED, 3., 1, 1);
+            over();
+        });
+    }
+
+    #[test]
+    fn a_strip_that_is_prepared_keeps_the_order_of_its_items() {
+        let _guard = exclusive();
+        let whole = rect(0., 0., 200., 200.);
+        for preparing in [None, Some((whole, whole))] {
+            start(1.);
+            set_window_effects(true);
+            STAGE.with_borrow_mut(|s| s.preparing = preparing);
+            fading_wheel(90., || ());
+            STAGE.with_borrow_mut(|s| {
+                s.preparing = None;
+                let is_last = s.frame.items.last().is_some_and(|item| matches!(item.shape, Shape::Group(..)));
+                assert_eq!(is_last, preparing.is_some());
+            });
+        }
+        set_window_effects(false);
+    }
+
     #[test]
     fn a_wheel_turns_by_itself_in_the_full_rows_of_a_fading_box() {
         let _guard = exclusive();
-        for (y, over, turns) in [(90., 0, true), (30., 0, false), (90., 0x0000ff80, false)] {
-            start(1.);
+        for (y, over, (top, height), turns) in [
+            (90., 0, (90., 10.), [true, true]),
+            (30., 0, (30., 10.), [false, false]),
+            (90., 0x0000ff80, (90., 10.), [false, true]),
+            (90., 0x0000ff80, (10., 180.), [false, false]),
+        ] {
+            for (effects, turns) in [false, true].into_iter().zip(turns) {
+                start(1.);
+                set_window_effects(effects);
+                fading_wheel(y, || quad(70., top, 40., height, over));
+                assert_eq!(STAGE.with_borrow_mut(|s| s.end_cycles()).is_none(), turns, "{y} {over:x} {top} {effects}");
+            }
             set_window_effects(false);
-            fading(180., &EDGES, || {
-                quad(20., 10., 160., 180., BLUE);
-                loom_path_begin();
-                loom_path_move(80., y);
-                loom_path_line(90., y + 10.);
-                assert!(path_cycle_at(&[RED, BLUE], 0., 0.04));
-                loom_path_stroke(RED, 3., 1, 1);
-                quad(70., y, 40., 10., over);
-            });
-            assert_eq!(STAGE.with_borrow_mut(|s| s.end_cycles()).is_none(), turns, "{y} {over:x}");
         }
     }
 
