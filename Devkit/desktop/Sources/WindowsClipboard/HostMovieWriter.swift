@@ -5,65 +5,31 @@ import HostInput
 import PlatformServices
 
 final class HostMovieWriter: PlatformMovieWriter {
-    private final class Ending {
-        private let lock = NSLock()
-        private var result: Bool?
-        private var completed: ((Bool) -> Void)?
-
-        func reach(_ done: Bool) {
-            lock.withLock { () -> ((Bool) -> Void)? in
-                defer { (result, completed) = (done, nil) }
-                return completed
-            }?(done)
-        }
-
-        func wait(_ completed: @escaping (Bool) -> Void) {
-            let result: Bool? = lock.withLock {
-                if self.result == nil { self.completed = completed }
-                return self.result
-            }
-            result.map(completed)
-        }
-    }
-
-    private static let running = HostReplies<Bool>()
-    private let ending: Ending
+    private static let finishing = HostReplies<Bool>()
     private let id: UInt32
 
     init?(_ url: URL, _ format: PlatformMovieFormat) {
-        let path = url.path.replacingOccurrences(of: "/", with: "\\", options: .literal), ending = Ending()
-        guard url.isFileURL, !path.utf8.contains(0),
+        guard url.isFileURL, !url.path.utf8.contains(0),
               let host = LoomMovieFormat(width: format.width, height: format.height, look: format.look, soundRate: format.soundRate ?? 0, kilobits: format.videoKilobits ?? 0) else { return nil }
-        id = Self.running.add(ending.reach)
-        self.ending = ending
-        guard loom_movie_start(id, path, host, { HostMovieWriter.running.answer($0, $1) }) else {
-            Self.running.remove(id)
-            return nil
-        }
+        id = loom_movie_start(url.path, host)
+        if id == 0 { return nil }
     }
 
     deinit { cancel() }
 
     func append(_ frame: PlatformVideoFrame, at time: PlatformVideoTime) -> PlatformMovieAnswer {
-        guard let ticks = HostVideoTime.ticks(time) else { return .failed }
-        return Self.answer(loom_movie_add_frame(id, frame.planes, frame.planes.count, ticks))
+        Self.answer(loom_movie_add_frame(id, frame.planes, frame.planes.count, time.ticks, time.timescale))
     }
 
     func append(sound: [UInt8]) -> PlatformMovieAnswer { Self.answer(loom_movie_add_sound(id, sound, sound.count)) }
 
     func finish(at end: PlatformVideoTime, completed: @escaping (Bool) -> Void) {
-        ending.wait { [self] done in withExtendedLifetime(self) { completed(done) } }
-        if let ticks = HostVideoTime.ticks(end) { loom_movie_finish(id, ticks) } else { cancel() }
+        let reply = Self.finishing.add { [self] done in withExtendedLifetime(self) { completed(done) } }
+        loom_movie_finish(id, end.ticks, end.timescale, reply) { HostMovieWriter.finishing.answer($0, $1) }
     }
 
     func cancel() { loom_movie_cancel(id) }
 
-    private static func answer(_ value: UInt32) -> PlatformMovieAnswer {
-        switch value {
-        case 0: return .written
-        case 1: return .skipped
-        default: return .failed
-        }
-    }
+    private static func answer(_ value: UInt32) -> PlatformMovieAnswer { value == 0 ? .written : value == 1 ? .skipped : .failed }
 }
 #endif

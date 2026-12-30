@@ -34,6 +34,7 @@ use windows::{
 
 static LISTENERS: LazyLock<Mutex<HashMap<u32, Sender<bool>>>> = LazyLock::new(Mutex::default);
 static LAST: AtomicU32 = AtomicU32::new(1);
+const TICKS: i32 = SECOND as i32;
 
 extern "C" fn on_finished(id: u32, done: bool) {
     let listener = LISTENERS.lock().unwrap().remove(&id);
@@ -56,7 +57,6 @@ const PLAIN: LoomMovieFormat =
 struct Take {
     id: u32,
     path: PathBuf,
-    finished: Receiver<bool>,
 }
 
 impl Take {
@@ -64,19 +64,18 @@ impl Take {
         let id = LAST.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("loom-movie-{}-{id}.mp4", std::process::id()));
         let _ = fs::remove_file(&path);
-        Self::at(id, path, format)
+        Self::at(path, format)
     }
 
-    fn at(id: u32, path: PathBuf, format: LoomMovieFormat) -> Self {
-        let (sender, finished) = channel();
-        LISTENERS.lock().unwrap().insert(id, sender);
-        assert!(loom_movie_start(id, char_p::new(path.to_str().unwrap()).as_ref(), format, on_finished));
-        Self { id, path, finished }
+    fn at(path: PathBuf, format: LoomMovieFormat) -> Self {
+        let id = loom_movie_start(char_p::new(path.to_str().unwrap()).as_ref(), format);
+        assert_ne!(id, 0);
+        Self { id, path }
     }
 
     fn frame(&self, planes: &[u8], time: i64) -> u32 {
         for _ in 0..1000 {
-            let answer = loom_movie_frame(self.id, planes.into(), time);
+            let answer = loom_movie_frame(self.id, planes.into(), time, TICKS);
             if answer != SKIPPED {
                 return answer;
             }
@@ -85,18 +84,22 @@ impl Take {
         SKIPPED
     }
 
-    fn done(&self) -> bool {
-        self.finished.recv_timeout(Duration::from_secs(60)).unwrap()
+    fn ask(&self, end: i64) -> Receiver<bool> {
+        let (sender, finished) = channel();
+        let reply = LAST.fetch_add(1, Ordering::Relaxed);
+        LISTENERS.lock().unwrap().insert(reply, sender);
+        loom_movie_finish(self.id, end, TICKS, reply, on_finished);
+        finished
     }
 
     fn finish(&self, end: i64) -> bool {
-        loom_movie_finish(self.id, end);
-        self.done()
+        self.ask(end).recv_timeout(Duration::from_secs(60)).unwrap()
     }
 }
 
 impl Drop for Take {
     fn drop(&mut self) {
+        loom_movie_cancel(self.id);
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -318,7 +321,7 @@ fn frames_are_skipped_while_too_many_wait() {
     let format = LoomMovieFormat { width: 1920, height: 1080, sound_rate: 48_000, ..PLAIN };
     let picture = vec![128; format.byte_count()];
     let take = Take::new(format);
-    let add = |index: i64| loom_movie_frame(take.id, picture.as_slice().into(), index * SECOND / 30);
+    let add = |index: i64| loom_movie_frame(take.id, picture.as_slice().into(), index, 30);
     let written = (0..300).position(|index| add(index) != WRITTEN).unwrap();
     assert!(written >= 41, "{written}");
     assert_eq!(add(300), SKIPPED);
@@ -339,12 +342,41 @@ fn a_cancelled_take_leaves_no_file() {
             assert_eq!(loom_movie_sound(take.id, tone(48_000, 0, 1_600).as_slice().into()), WRITTEN);
         }
         loom_movie_cancel(take.id);
-        assert!(!take.done());
+        assert!(!take.finish(SECOND));
         assert!(!take.path.exists());
-        assert_eq!(loom_movie_frame(take.id, picture.as_slice().into(), SECOND), FAILED);
+        assert_eq!(loom_movie_frame(take.id, picture.as_slice().into(), 1, 1), FAILED);
         assert_eq!(loom_movie_sound(take.id, tone(48_000, 0, 4).as_slice().into()), FAILED);
-        loom_movie_finish(take.id, SECOND);
+        assert!(!take.finish(SECOND));
         loom_movie_cancel(take.id);
+    }
+}
+
+#[test]
+fn a_film_is_finished_once_and_remembers_how_it_ended() {
+    if !has_encoder() {
+        return;
+    }
+    let picture = planes(PLAIN, quarters(PLAIN));
+    let take = Take::new(PLAIN);
+    for index in 0..10 {
+        assert_eq!(loom_movie_frame(take.id, picture.as_slice().into(), index, 30), WRITTEN);
+    }
+    let finished = take.ask(SECOND / 3);
+    assert!(!take.finish(SECOND / 3));
+    assert!(finished.recv_timeout(Duration::from_secs(60)).unwrap());
+    assert_eq!(loom_movie_frame(take.id, picture.as_slice().into(), 20, 30), FAILED);
+    assert!(take.finish(SECOND));
+    assert_eq!(frame_count(&take.path), 10);
+    for (ticks, timescale) in [(i64::MAX, 1), (1, 0)] {
+        let take = Take::new(PLAIN);
+        assert_eq!(loom_movie_frame(take.id, picture.as_slice().into(), ticks, timescale), FAILED);
+        assert_eq!(loom_movie_frame(take.id, picture.as_slice().into(), 0, 1), WRITTEN);
+        let (sender, finished) = channel();
+        let reply = LAST.fetch_add(1, Ordering::Relaxed);
+        LISTENERS.lock().unwrap().insert(reply, sender);
+        loom_movie_finish(take.id, ticks, timescale, reply, on_finished);
+        assert!(!finished.recv_timeout(Duration::from_secs(60)).unwrap());
+        assert!(!take.path.exists());
     }
 }
 
@@ -359,7 +391,7 @@ fn wrong_frames_and_formats_are_refused() {
         LoomMovieFormat { turn: 4, ..PLAIN },
         LoomMovieFormat { sound_rate: 200_000, ..PLAIN },
     ] {
-        assert!(!loom_movie_start(0, text.as_ref(), format, on_finished), "{format:?}");
+        assert_eq!(loom_movie_start(text.as_ref(), format), 0, "{format:?}");
     }
     if !has_encoder() {
         return;
@@ -371,15 +403,14 @@ fn wrong_frames_and_formats_are_refused() {
     assert_eq!(take.frame(&picture, SECOND / 10), FAILED);
     assert_eq!(loom_movie_sound(take.id, tone(48_000, 0, 4).as_slice().into()), FAILED);
     loom_movie_cancel(take.id);
-    assert!(!take.done());
+    assert!(!take.finish(SECOND));
 }
 
 #[test]
 fn an_existing_file_stays_as_it_is() {
-    let id = LAST.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!("loom-movie-{}-kept.mp4", std::process::id()));
     fs::write(&path, b"mine").unwrap();
-    let take = Take::at(id, path, PLAIN);
-    assert!(!take.done());
+    let take = Take::at(path, PLAIN);
+    assert!(!take.finish(SECOND));
     assert_eq!(fs::read(&take.path).unwrap(), b"mine");
 }

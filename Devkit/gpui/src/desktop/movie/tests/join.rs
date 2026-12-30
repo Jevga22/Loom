@@ -1,9 +1,9 @@
 use super::{super::join::*, *};
 
-static LISTENERS: LazyLock<Mutex<HashMap<u32, Sender<i64>>>> = LazyLock::new(Mutex::default);
+static LISTENERS: LazyLock<Mutex<HashMap<u32, Sender<f64>>>> = LazyLock::new(Mutex::default);
 static LAST: AtomicU32 = AtomicU32::new(1);
 
-extern "C" fn on_joined(id: u32, length: i64) {
+extern "C" fn on_joined(id: u32, length: f64) {
     let listener = LISTENERS.lock().unwrap().remove(&id);
     listener.unwrap().send(length).unwrap();
 }
@@ -23,11 +23,13 @@ fn run(paths: &[&PathBuf], start: i64, end: i64, stops: bool) -> Joined {
     let paths = paths.iter().map(|path| path.to_str().unwrap()).collect::<Vec<_>>().join("\n");
     let (sender, joined) = channel();
     LISTENERS.lock().unwrap().insert(id, sender);
-    assert!(loom_movie_join(id, char_p::new(paths).as_ref(), char_p::new(output.to_str().unwrap()).as_ref(), start, end, on_joined));
+    let seconds = |time: i64| if time == i64::MAX { f64::INFINITY } else { time as f64 / SECOND as f64 };
+    let paths = paths.replace('\\', "/");
+    assert!(loom_movie_join(id, char_p::new(paths).as_ref(), char_p::new(output.to_str().unwrap()).as_ref(), seconds(start), seconds(end), on_joined));
     if stops {
         loom_movie_join_stop(id);
     }
-    Joined(output, joined.recv_timeout(Duration::from_secs(60)).unwrap())
+    Joined(output, (joined.recv_timeout(Duration::from_secs(60)).unwrap() * SECOND as f64).round() as i64)
 }
 
 pub(super) fn part(format: LoomMovieFormat, frames: i64, color: impl Fn(i64) -> Vec<u8>) -> Take {

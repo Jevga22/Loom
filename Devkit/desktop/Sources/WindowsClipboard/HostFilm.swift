@@ -7,7 +7,7 @@ import PlatformServices
 final class HostFilm: PlatformMoviePlayback {
     private enum Message {
         case picture(width: UInt32, height: UInt32)
-        case event(UInt32, Int64)
+        case event(UInt32, Double)
     }
 
     private static let films = HostReplies<Message>()
@@ -15,8 +15,7 @@ final class HostFilm: PlatformMoviePlayback {
     private var sought: ((Bool) -> Void)?
 
     init?(_ url: URL, _ surface: PlatformVideoSurface, _ queue: DispatchQueue, _ send: @escaping (PlatformMoviePlaybackEvent) -> Void) {
-        let path = url.path.replacingOccurrences(of: "/", with: "\\", options: .literal)
-        guard url.isFileURL, !path.utf8.contains(0) else { return nil }
+        guard url.isFileURL, !url.path.utf8.contains(0) else { return nil }
         id = Self.films.add { [weak self] message in
             switch message {
             case let .picture(width, height):
@@ -25,20 +24,20 @@ final class HostFilm: PlatformMoviePlayback {
             case let .event(kind, value): queue.async { self?.receive(kind, value, send) }
             }
         }
-        guard loom_film_open(id, path, { HostFilm.films.send($0, .picture(width: $1, height: $2)) }, { HostFilm.films.send($0, .event($1, $2)) }) else {
+        guard loom_film_open(id, url.path, { HostFilm.films.send($0, .picture(width: $1, height: $2)) }, { HostFilm.films.send($0, .event($1, $2)) }) else {
             Self.films.remove(id)
             return nil
         }
     }
 
-    var time: Double { Double(loom_film_time(id)) / 10_000_000 }
+    var time: Double { loom_film_time(id) }
     func play() { loom_film_play(id) }
     func pause() { loom_film_pause(id) }
     func setVolume(_ volume: Float) { loom_film_volume(id, volume) }
 
     func seek(to seconds: Double, tolerance: Double, completion: @escaping (Bool) -> Void) {
         sought = completion
-        loom_film_seek(id, Int64((min(seconds, 1_000_000) * 10_000_000).rounded()))
+        loom_film_seek(id, seconds)
     }
 
     func close() {
@@ -46,9 +45,9 @@ final class HostFilm: PlatformMoviePlayback {
         Self.films.remove(id)
     }
 
-    private func receive(_ kind: UInt32, _ value: Int64, _ send: (PlatformMoviePlaybackEvent) -> Void) {
+    private func receive(_ kind: UInt32, _ value: Double, _ send: (PlatformMoviePlaybackEvent) -> Void) {
         switch kind {
-        case 0: send(.ready(duration: Double(value) / 10_000_000))
+        case 0: send(.ready(duration: value))
         case 1: send(.ended)
         case 2: send(.failed)
         default:

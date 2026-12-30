@@ -1,15 +1,18 @@
-use super::{
-    still::{LoomMovieFormat, upright},
-    video::to_new_file,
-};
+mod join;
+mod play;
+mod tag;
+
+use super::still::{LoomMovieFormat, upright};
+use loom_win32_shell::hello::ensure_apartment;
 use safer_ffi::prelude::*;
 use std::{
     collections::{HashMap, VecDeque},
+    fs,
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
     thread,
 };
 use windows::{
-    Foundation::{PropertyValue, TimeSpan, TypedEventHandler},
+    Foundation::{IClosable, PropertyValue, TimeSpan, TypedEventHandler},
     Media::{
         Core::{
             AudioStreamDescriptor, MediaStreamSample, MediaStreamSource, MediaStreamSourceErrorStatus,
@@ -22,7 +25,10 @@ use windows::{
         },
         Transcoding::{MediaTranscoder, PrepareTranscodeResult},
     },
-    Storage::Streams::{DataWriter, IRandomAccessStream},
+    Storage::{
+        FileAccessMode, StorageOpenOptions,
+        Streams::{DataWriter, FileOpenDisposition, FileRandomAccessStream, IRandomAccessStream},
+    },
     Win32::{
         Foundation::{E_ABORT, E_FAIL},
         Media::MediaFoundation::{
@@ -32,7 +38,7 @@ use windows::{
             MFVideoTransferMatrix_BT709,
         },
     },
-    core::{Interface, Ref, Result},
+    core::{HSTRING, Interface, Ref, Result},
 };
 
 const WRITTEN: u32 = 0;
@@ -57,6 +63,8 @@ struct Track {
     waiting: Option<Waiting>,
 }
 
+type Finished = extern "C" fn(u32, bool);
+
 struct Movie {
     format: LoomMovieFormat,
     source: Option<MediaStreamSource>,
@@ -66,16 +74,25 @@ struct Movie {
     sounds: Track,
     is_over: bool,
     is_cancelled: bool,
+    is_written: Option<bool>,
+    finished: Option<(u32, Finished)>,
 }
 
-static MOVIES: LazyLock<Mutex<HashMap<u32, Movie>>> = LazyLock::new(Mutex::default);
+#[derive(Default)]
+struct Movies {
+    last: u32,
+    open: HashMap<u32, Movie>,
+}
 
-fn movies() -> MutexGuard<'static, HashMap<u32, Movie>> {
+static MOVIES: LazyLock<Mutex<Movies>> = LazyLock::new(Mutex::default);
+
+fn movies() -> MutexGuard<'static, Movies> {
     MOVIES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn with_open<T>(id: u32, work: impl FnOnce(&mut Movie) -> T) -> Option<T> {
     movies()
+        .open
         .get_mut(&id)
         .filter(|movie| !movie.is_over && !movie.is_cancelled)
         .map(work)
@@ -173,7 +190,7 @@ fn stream_source(id: u32, format: LoomMovieFormat) -> Result<MediaStreamSource> 
         let request = event.ok()?.Request()?;
         let is_sound = request.StreamDescriptor()?.cast::<AudioStreamDescriptor>().is_ok();
         let waiting = Waiting { deferral: request.GetDeferral()?, request };
-        let answer = match movies().get_mut(&id) {
+        let answer = match movies().open.get_mut(&id) {
             Some(movie) if !movie.is_cancelled => {
                 let track = if is_sound { &mut movie.sounds } else { &mut movie.pictures };
                 track.waiting = Some(waiting);
@@ -188,7 +205,7 @@ fn stream_source(id: u32, format: LoomMovieFormat) -> Result<MediaStreamSource> 
 
 fn prepare(id: u32, stream: &IRandomAccessStream, format: LoomMovieFormat, hardware: bool) -> Result<PrepareTranscodeResult> {
     let source = stream_source(id, format)?;
-    match movies().get_mut(&id) {
+    match movies().open.get_mut(&id) {
         Some(movie) if !movie.is_cancelled => movie.source = Some(source.clone()),
         _ => return Err(E_ABORT.into()),
     }
@@ -200,7 +217,39 @@ fn prepare(id: u32, stream: &IRandomAccessStream, format: LoomMovieFormat, hardw
 
 fn record(id: u32, stream: &IRandomAccessStream, format: LoomMovieFormat) -> Result<()> {
     prepare(id, stream, format, true).or_else(|_| prepare(id, stream, format, false))?.TranscodeAsync()?.join()?;
-    if movies().get(&id).is_none_or(|movie| movie.is_cancelled) { Err(E_ABORT.into()) } else { Ok(()) }
+    if movies().open.get(&id).is_none_or(|movie| movie.is_cancelled) { Err(E_ABORT.into()) } else { Ok(()) }
+}
+
+fn name(path: &str) -> HSTRING {
+    HSTRING::from(path.replace('/', "\\"))
+}
+
+fn to_new_file(path: &str, fill: impl FnOnce(&IRandomAccessStream) -> Result<[u32; 4]>) -> Result<()> {
+    ensure_apartment();
+    let stream = FileRandomAccessStream::OpenWithOptionsAsync(
+        &name(path),
+        FileAccessMode::ReadWrite,
+        StorageOpenOptions::None,
+        FileOpenDisposition::CreateNew,
+    )?
+    .join()?;
+    let result = fill(&stream);
+    let closed = stream.cast::<IClosable>().and_then(|stream| stream.Close());
+    match result.and_then(|colors| closed.map(|()| colors)) {
+        Ok(colors) => {
+            let _ = tag::tell_colors(path, colors);
+            Ok(())
+        }
+        Err(error) => {
+            let _ = fs::remove_file(path);
+            Err(error)
+        }
+    }
+}
+
+fn place(ticks: i64, timescale: i32) -> Option<i64> {
+    let time = (i128::from(ticks) * i128::from(SECOND)).checked_div(i128::from(timescale))?;
+    i64::try_from(time).ok()
 }
 
 fn sample(bytes: &[u8], time: i64, duration: i64) -> Result<MediaStreamSample> {
@@ -234,10 +283,26 @@ fn result(done: bool) -> u32 {
     if done { WRITTEN } else { FAILED }
 }
 
+fn end(id: u32, is_written: bool) {
+    let mut movies = movies();
+    let Some(movie) = movies.open.get_mut(&id) else { return };
+    (movie.source, movie.newest) = (None, None);
+    (movie.pictures, movie.sounds) = Default::default();
+    (movie.is_over, movie.is_written) = (true, Some(is_written));
+    let finished = movie.finished.take();
+    if movie.is_cancelled {
+        movies.open.remove(&id);
+    }
+    drop(movies);
+    if let Some((reply, finished)) = finished {
+        finished(reply, is_written);
+    }
+}
+
 #[ffi_export]
-pub fn loom_movie_start(id: u32, path: char_p::Ref<'_>, format: LoomMovieFormat, finished: extern "C" fn(u32, bool)) -> bool {
+pub fn loom_movie_start(path: char_p::Ref<'_>, format: LoomMovieFormat) -> u32 {
     if !format.is_valid() {
-        return false;
+        return 0;
     }
     let movie = Movie {
         format,
@@ -248,30 +313,39 @@ pub fn loom_movie_start(id: u32, path: char_p::Ref<'_>, format: LoomMovieFormat,
         sounds: Track::default(),
         is_over: false,
         is_cancelled: false,
+        is_written: None,
+        finished: None,
     };
-    movies().insert(id, movie);
+    let id = {
+        let mut movies = movies();
+        movies.last = movies.last.checked_add(1).unwrap_or(1);
+        let id = movies.last;
+        movies.open.insert(id, movie);
+        id
+    };
     let path = path.to_string();
     let started = thread::Builder::new()
         .name("loom-movie".into())
         .spawn(move || {
             let result = to_new_file(&path, |stream| record(id, stream, format).map(|()| format.colors()));
-            movies().remove(&id);
-            finished(id, result.is_ok());
+            end(id, result.is_ok());
         })
         .is_ok();
-    if !started {
-        movies().remove(&id);
+    if started {
+        return id;
     }
-    started
+    movies().open.remove(&id);
+    0
 }
 
 #[ffi_export]
-pub fn loom_movie_frame(id: u32, planes: c_slice::Ref<'_, u8>, time: i64) -> u32 {
+pub fn loom_movie_frame(id: u32, planes: c_slice::Ref<'_, u8>, ticks: i64, timescale: i32) -> u32 {
     let Some((format, last, queue)) = with_open(id, |movie| {
         (movie.format, movie.newest.as_ref().map_or(-1, |(_, time)| *time), movie.pictures.samples.len())
     }) else {
         return FAILED;
     };
+    let Some(time) = place(ticks, timescale) else { return FAILED };
     if planes.len() != format.byte_count() || time <= last {
         return FAILED;
     }
@@ -308,29 +382,45 @@ pub fn loom_movie_sound(id: u32, bytes: c_slice::Ref<'_, u8>) -> u32 {
 }
 
 #[ffi_export]
-pub fn loom_movie_finish(id: u32, end: i64) {
-    let newest = with_open(id, |movie| movie.newest.take()).flatten();
-    if let Some(newest) = newest {
-        let end = end.max(newest.1 + 1);
-        add_picture(id, newest, end);
+pub fn loom_movie_finish(id: u32, ticks: i64, timescale: i32, reply: u32, finished: extern "C" fn(u32, bool)) {
+    match place(ticks, timescale) {
+        Some(end) => {
+            if let Some(newest) = with_open(id, |movie| movie.newest.take()).flatten() {
+                let end = end.max(newest.1 + 1);
+                add_picture(id, newest, end);
+            }
+        }
+        None => loom_movie_cancel(id),
     }
-    let answers = with_open(id, |movie| {
-        movie.is_over = true;
-        [movie.pictures.answer(true), movie.sounds.answer(true)]
-    });
-    for answer in answers.into_iter().flatten().flatten() {
+    let mut movies = movies();
+    let answers = match movies.open.get_mut(&id) {
+        Some(movie) if movie.is_written.is_none() && movie.finished.is_none() => {
+            movie.is_over = true;
+            movie.finished = Some((reply, finished));
+            [movie.pictures.answer(true), movie.sounds.answer(true)]
+        }
+        movie => {
+            let is_written = movie.is_some_and(|movie| movie.is_written == Some(true));
+            drop(movies);
+            return finished(reply, is_written);
+        }
+    };
+    drop(movies);
+    for answer in answers.into_iter().flatten() {
         let _ = answer.send();
     }
 }
 
 #[ffi_export]
 pub fn loom_movie_cancel(id: u32) {
-    let Some((source, waiting)) = movies().get_mut(&id).map(|movie| {
-        movie.is_cancelled = true;
-        (movie.source.take(), [movie.pictures.waiting.take(), movie.sounds.waiting.take()])
-    }) else {
-        return;
-    };
+    let mut movies = movies();
+    if movies.open.get(&id).is_some_and(|movie| movie.is_written.is_some()) {
+        movies.open.remove(&id);
+    }
+    let Some(movie) = movies.open.get_mut(&id) else { return };
+    movie.is_cancelled = true;
+    let (source, waiting) = (movie.source.take(), [movie.pictures.waiting.take(), movie.sounds.waiting.take()]);
+    drop(movies);
     if let Some(source) = source {
         let _ = source.NotifyError(MediaStreamSourceErrorStatus::Other);
     }
@@ -338,9 +428,6 @@ pub fn loom_movie_cancel(id: u32) {
         let _ = waiting.deferral.Complete();
     }
 }
-
-mod join;
-mod play;
 
 #[cfg(test)]
 mod tests;
