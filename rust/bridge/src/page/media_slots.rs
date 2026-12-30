@@ -1,6 +1,6 @@
 use super::{frame::Writer, host};
 use loom_motion::{Rect, modal::intersection, transforms::Matrix};
-use loom_runtime::{display::{Affine, Effect, LoopPart, Step}, layout::{page::PageLayout, tree::Kind}, model::{Frame, Value}, page::{Page, Scroll, Snapshot}, session::{Input, Session}};
+use loom_runtime::{display::{Affine, Effect, LoopPart, Step}, layout::{page::PageLayout, tree::Kind}, model::{ActionId, Frame, Value}, page::{Page, Scroll, Snapshot}, session::{Input, Session}};
 use loom_vectors::{geometry, keyframe_mask};
 
 #[derive(Default)]
@@ -322,8 +322,11 @@ fn ordered(page: &mut Page<'_>, kinds: &[Input<'_>], controls: bool) -> Option<V
 pub(super) struct Changes {
     cursor: u64,
     records: std::collections::HashMap<u64, Vec<u8>>,
+    reads: Reads,
     scratch: Vec<u8>,
 }
+
+type Reads = std::collections::HashMap<(ActionId, usize), bool>;
 
 impl Changes {
     pub(super) fn write(&mut self, page: &mut Page<'_>, now: f64, kinds: &[Input<'_>], since: u64, controls: bool, presented: &[Input<'_>], moves: bool, w: &mut Writer) -> Option<()> {
@@ -350,7 +353,7 @@ impl Changes {
             let id = page.snapshot().ok()?.session.instances().get(at as usize)?.identity.0;
             scratch.0.clear();
             scratch.count(rank)?;
-            let frame = record(page, now, at, controls, presented, &mut scratch)?;
+            let frame = record(page, now, at, controls, presented, &mut self.reads, &mut scratch)?;
             total = total.checked_add(scratch.0.len())?;
             if total > 32 << 20 { return None }
             let previous = if reset { None } else { self.records.get(&id) };
@@ -398,7 +401,8 @@ impl Changes {
 pub(super) fn write(page: &mut Page<'_>, now: f64, kinds: &[Input<'_>], w: &mut Writer) -> Option<()> {
     let order = ordered(page, kinds, false)?;
     w.count(order.len())?;
-    for at in order { record(page, now, at, false, &[], w)?; }
+    let mut reads = Reads::new();
+    for at in order { record(page, now, at, false, &[], &mut reads, w)?; }
     Some(())
 }
 
@@ -542,7 +546,7 @@ fn handed(layout: &PageLayout, chain: &[Link], has_window: bool, frame: &Frame, 
     Some([poses, windows, fades].into_iter().filter(|track| track.rows.len() > 1).collect())
 }
 
-fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, presented: &[Input<'_>], w: &mut Writer) -> Option<Option<std::ops::Range<usize>>> {
+fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, presented: &[Input<'_>], reads: &mut Reads, w: &mut Writer) -> Option<Option<std::ops::Range<usize>>> {
     let at = at as usize;
     let item = page.snapshot().ok()?.session.instances().get(at)?;
     w.byte(item.kind)?; w.put(&item.identity.0.to_le_bytes())?;
@@ -729,9 +733,12 @@ fn record(page: &mut Page<'_>, now: f64, at: u32, controls: bool, presented: &[I
     if path { w.floats(&[found.path_opacity.unwrap_or(1.), layer_scale])?; }
     w.floats(&found.own)?;
     let locals = session.instance_locals(at as u32)?;
-    let used = item.kind != Kind::Media as u8 || item.properties.slice(session.properties())?.iter().any(|p| p.action.is_some());
+    let actions = item.properties.slice(session.properties())?.iter().filter_map(|p| p.action);
     w.count(locals.len())?;
-    for &v in locals { w.value(session.values(), if used { v } else { Value::Null }, 0)?; }
+    for (local, &v) in locals.iter().enumerate() {
+        let used = !is_media || actions.clone().any(|action| *reads.entry((action, local)).or_insert_with(|| session.action_reads(action, local)));
+        w.value(session.values(), if used { v } else { Value::Null }, 0)?;
+    }
     let mut style = Vec::new();
     host::append_slot(session, at as u32, found.restriction, &mut style)?;
     w.count(style.len())?;
@@ -1785,5 +1792,27 @@ fn a_hosted_view_gets_its_tilt_and_its_window_once() {
         for page in pages { change(page, 1.5, true); }
         assert_eq!((slot_tracks(pages[1]).len(), schedule(pages[1])), (0, (false, f64::INFINITY)));
         for page in pages { assert!(crate::free(page)); }
+    }
+}
+
+#[test]
+fn a_media_slot_carries_only_the_values_its_handlers_read() {
+    use super::{motion_tests::test_page, queries};
+    for (handler, expected) in [
+        ("", [false, false]),
+        (".onChange { emit(\"loaded\", newValue) }", [false, false]),
+        (".onChange { emit(\"loaded\", part.name) }", [false, true]),
+        (".onChange { after(0.1) { emit(\"loaded\", row.text) } }", [true, false]),
+        (".onTap { emit(\"tapped\", row.text) }.onChange { emit(\"loaded\", part.name) }", [true, true]),
+    ] {
+        let id = test_page(&format!(r#"ZStack {{
+            for row in [["text": "the message"]] {{
+                for part in [["name": "the emoji"]] {{ Media("picture").frame(width: 20, height: 20){handler} }}
+            }}
+        }}"#));
+        let slots = queries::query(id, &[Input::Text("mediaSlots")]).unwrap();
+        let carried = ["the message", "the emoji"].map(|text| slots.windows(text.len()).any(|bytes| bytes == text.as_bytes()));
+        assert_eq!(carried, expected, "{handler}");
+        assert!(crate::free(id));
     }
 }
