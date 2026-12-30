@@ -245,6 +245,10 @@ fn action_reads_index(doc: &Document<'_>, root: ActionId, index: usize) -> Resul
 }
 
 impl Session<'_> {
+    pub fn action_reads(&self, action: ActionId, local: usize) -> bool {
+        action_reads_index(&self.document, action, local).unwrap_or(true)
+    }
+
     pub fn row_reads_index(&self, node: u32, actions: bool) -> Result<bool> {
         let doc = &self.document;
         let root = NodeId(node);
