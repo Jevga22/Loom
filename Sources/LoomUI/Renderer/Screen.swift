@@ -537,7 +537,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     public let type: Typesetter
     public let images: Images
     public let painter: Painter
-    private var laidOutGlass: (backend: GlassBackend, reduced: Bool)?
     var glassPull: LoomGlassPull?
     var segmenting: Element?
     weak var hoveredSegments: Element?
@@ -646,7 +645,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var userScrolled: () -> Void = {}
     var pageSwipes: [ObjectIdentifier: PageSwipe] = [:]
     var slides: [ObjectIdentifier: Slide] = [:]
-    var steppedPagers = false
     var landed = false
     static weak var touchedScroll: Element?
     public weak var documentLiveScroll: Element?
@@ -930,12 +928,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     public func frame(_ size: CGSize, scale: Double, time: Double, on canvas: Canvas = .empty) {
         placement = Affine()
         frame(size, scale: scale, time: time, on: canvas, visible: .everywhere, rootScreen: self, number: frameNumber &+ 1)
-    }
-
-    func withChildCanvas(in rect: CGRect, _ radii: Radii, on canvas: Canvas, inLayer: Bool, _ draw: (Canvas) -> Void) {
-        if inLayer { return draw(canvas) }
-        func place(_ parent: Canvas) { draw(parent.moved(Double(rect.minX), Double(rect.minY))) }
-        if painter.isStage { place(canvas) } else { canvas.clipping(rect, radii, place) }
     }
 
     private var presentsMedia = false
@@ -3858,7 +3850,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return true
     }
 
-    private func leaveUnseenFocus() { if hostFocusTarget != nil, !fieldIsVisible(hostFocusTarget) { hostFocusTarget = nil } }
 
     private func takeWantedFocus() -> Bool {
         let previous = leaving

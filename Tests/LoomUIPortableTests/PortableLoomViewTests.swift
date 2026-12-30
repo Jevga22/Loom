@@ -118,15 +118,19 @@ final class PortableLoomViewTests: HeldMotionTestCase {
         XCTAssertEqual(view.element(id: "after")?.frame.height, 20)
     }
 
-    func testAHostThatUpdatesTheDocumentInItsLayoutIsCalledOnce() {
+    func testAHostThatUpdatesTheDocumentInItsLayoutIsCalledOnceAPass() {
         var calls = 0
         view.onHostLayout = { [weak self] in
             calls += 1
             if calls < 20 { self?.view.updateNow() }
         }
-        view.updateNow()
+        for _ in 0 ..< 3 { view.updateNow() }
+        XCTAssertEqual(calls, 0)
+        LoomView.updateWaiting()
         XCTAssertEqual(calls, 1)
-        view.updateNow()
+        view.frame.size.width += 1
+        XCTAssertEqual(calls, 2)
+        LoomView.updateWaiting()
         XCTAssertEqual(calls, 2)
     }
 

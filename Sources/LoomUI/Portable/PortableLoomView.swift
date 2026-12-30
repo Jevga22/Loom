@@ -825,7 +825,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
         isUpdating = false
         renderPasses += 1
         LoomHostMotion.requestFrame(in: window, reason: 71)
-        layOutHost()
+        if hostSize != frame.size { layOutHost() } else if !laysOutHost, onHostLayout != nil { hostWaits = true }
         plugins.forEach { $0.didRender(self) }
         guard retireRemovedRows() else { return }
         hostIsBehind = false
@@ -859,11 +859,12 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     var controlFocus: NSObjectProtocol?
     var publishedFocusedField = ""
-    private var laysOutHost = false
+    private var laysOutHost = false, hostSize: CGSize?
+    private var hostWaits = false { didSet { if hostWaits { enqueue() } } }
 
     private func layOutHost() {
         guard !laysOutHost else { return }
-        laysOutHost = true
+        (laysOutHost, hostWaits, hostSize) = (true, false, frame.size)
         onHostLayout?()
         laysOutHost = false
     }
@@ -899,6 +900,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
             guard let view = entry.view else { continue }
             view.queued = false
             if view.hostIsBehind || view.hasPendingUpdate { view.updateNow() }
+            if view.hostWaits { view.layOutHost() }
         }
     }
 
@@ -1391,6 +1393,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
 
     public override func layoutSubtreeIfNeeded() {
         updateIfPending()
+        if hostWaits { layOutHost() }
         for view in subviews { view.layoutSubtreeIfNeeded() }
     }
 

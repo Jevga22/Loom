@@ -290,6 +290,7 @@ final class SplitHostTests: XCTestCase {
             columns.chat.layouts = 0
             split.wallpaper = .color(LoomTheme.rgb(color))
             XCTAssertEqual(split.view.theme.wallpaper, .color(LoomTheme.rgb(color)))
+            LoomView.updateWaiting()
             XCTAssertGreaterThan(columns.chat.layouts, 0, "another wallpaper renders again")
             shows(3)
         }
