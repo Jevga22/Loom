@@ -18,16 +18,6 @@ extension Document {
         }
         return holders
     }
-
-    var cutHolders: [Bool] {
-        holders(of: nodes.map { node in
-            switch node.prop(.blend) {
-            case nil: false
-            case let .constant(name)?: Blend.cuts(name.text)
-            default: true
-            }
-        })
-    }
 }
 
 final class Transitions {
