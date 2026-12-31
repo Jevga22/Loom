@@ -1,7 +1,10 @@
-use super::{Fill, Item, LoomPathPlace, Outline, PathStyleKey, Scene, Shape, Stage, cycle::depth_after, layer::{self, Round}, outline, part::Draw, stage};
+use super::{Fill, Frame, Item, LoomPathPlace, Outline, PathStyleKey, Scene, Shape, Stage, cycle::depth_after, layer::{self, Round}, outline, part::Draw, stage};
 use crate::desktop::window::{ask, staged_at};
 use gpui::{Bounds, Pixels, Point, hsla};
 use loom_render::{drawing::Endless, scene_strokes::placed_points};
+use std::{ops::Range, slice};
+
+const LONGEST_CUT: usize = 16;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Pending {
@@ -20,6 +23,7 @@ pub(super) struct Arc {
     fill: Fill,
     is_cut: bool,
     area: Option<Bounds<Pixels>>,
+    group: Option<Range<usize>>,
 }
 
 impl Arc {
@@ -34,6 +38,18 @@ impl Arc {
             }
         });
         Endless::EVERY
+    }
+
+    pub(super) fn play_group(&self, time: f64, items: &[Item]) -> Option<Scene> {
+        let at = self.item - self.group.as_ref()?.start;
+        let path = stage(|s| self.at(s, time))?;
+        let mut items = items.iter().map(Item::copied).collect::<Option<Vec<_>>>()?;
+        items.get_mut(at)?.shape = Shape::Path(path, self.fill);
+        Some(Scene::of(Frame { items, ..Default::default() }))
+    }
+
+    pub(super) fn is_grouped(&self) -> bool {
+        self.group.is_some()
     }
 
     pub(super) fn area(&self) -> Option<Bounds<Pixels>> {
@@ -89,7 +105,7 @@ impl Stage {
         }
         let is_free = !self.parts.is_open() && !self.layers.is_open() && self.blend.is_none() && self.stops.is_empty();
         if is_free && matches!(fill, Fill::Solid(_)) && self.frame.items.len() > item && let Some(drawn) = self.arc.take() {
-            self.frame.arcs.push(Arc { item, key, drawn, by: Point::default(), style, fill, is_cut: false, area: None });
+            self.frame.arcs.push(Arc { item, key, drawn, by: Point::default(), style, fill, is_cut: false, area: None, group: None });
         }
     }
 
@@ -108,12 +124,14 @@ impl Stage {
         let (first, is_free) = (self.frame.items.len() - scene.items().len(), self.can_play());
         for arc in scene.arcs() {
             let item = first + arc.item;
-            let clip = self.frame.items[item].clip;
+            let group = arc.group.as_ref().map(|group| first + group.start..first + group.end);
+            let items = group.clone().unwrap_or(item..item + 1);
+            let clip = self.frame.items[items.start].clip;
             if clip.is_empty() {
                 continue;
             }
             if is_free {
-                self.add_part(Draw::Arc(Arc { by, item, ..arc.clone() }), clip, item..item + 1, Endless::EVERY);
+                self.add_part(Draw::Arc(Arc { by, item, group, ..arc.clone() }), clip, items, Endless::EVERY);
             } else {
                 ask(Endless::EVERY);
             }
@@ -142,11 +160,34 @@ impl Stage {
         let arc = self.frame.arcs[at].clone();
         let items = &self.frame.items;
         let is_there = matches!(items.get(arc.item), Some(Item { shape: Shape::Path(outline, _), .. }) if outline.key == arc.key);
-        if !is_there || arc.is_cut || depth_after(&items[..arc.item], 0) != 0 { return false; }
+        if !is_there || arc.is_cut { return false; }
+        let group = self.group_of(arc.item);
+        if group.is_none() && depth_after(&items[..arc.item], 0) != 0 { return false; }
         let Some(whole) = arc.whole(self) else { return false };
+        self.frame.arcs[at].group = group;
         let area = layer::drawn(&whole);
         self.frame.arcs[at].area = area;
         area.is_none_or(|area| !self.layers.reads_item(arc.item, &area))
+    }
+}
+
+impl Stage {
+    fn group_of(&self, at: usize) -> Option<Range<usize>> {
+        let items = &self.frame.items;
+        let (mut start, mut depth) = (0, 0);
+        for (index, item) in items[..at].iter().enumerate() {
+            let next = depth_after(slice::from_ref(item), depth);
+            if depth == 0 && next != 0 { start = index; }
+            depth = next;
+        }
+        if depth == 0 { return None; }
+        let end = at + 1 + items[at + 1..].iter().take(LONGEST_CUT).position(|item| {
+            depth = depth_after(slice::from_ref(item), depth);
+            depth == 0
+        })? + 1;
+        let is_plain = |item: &Item| matches!(item.shape, Shape::Group(..) | Shape::Image(_) | Shape::Path(_, Fill::Solid(_)) | Shape::Quad(_, _, Fill::Solid(_), ..));
+        let is_alone = self.frame.arcs.iter().filter(|arc| (start..end).contains(&arc.item)).count() == 1;
+        (is_alone && end - start <= LONGEST_CUT && items[start..end].iter().all(is_plain)).then_some(start..end)
     }
 }
 

@@ -3420,13 +3420,23 @@ fn two_badges_that_start_and_stop_together_keep_the_host_asleep() {
 
 #[test]
 fn a_loading_ring_over_a_photo_turns_without_building_the_page() {
-    play_hosted(r##"ScrollView { VStack(spacing: 0, alignment: .leading) {
-        ZStack {
+    a_ring_turns_alone(r##"RadialProgress("fetching", progress: 0.3).background("#00000099").color("#ffffff")"##);
+}
+
+#[test]
+fn a_ring_cut_out_of_its_disc_turns_without_building_the_page() {
+    a_ring_turns_alone(r##"RadialProgress("fetching", progress: 0.3, cutout: true).background("#ffffff").color("#ffffff")"##);
+    a_ring_turns_alone(r##"RadialProgress("fetching", progress: 0.3, badge: [24, 19, 22, 22]).background("#ffffff").color("#3390ec")"##);
+}
+
+fn a_ring_turns_alone(ring: &str) {
+    play_hosted(&format!(r##"ScrollView {{ VStack(spacing: 0, alignment: .leading) {{
+        ZStack {{
             Rect().fill("#3390ec").frame(width: 120, height: 60)
-            RadialProgress("fetching", progress: 0.3).background("#00000099").color("#ffffff").frame(width: 40, height: 40)
-        }
+            {ring}.frame(width: 40, height: 40)
+        }}
         Rect().fill("#20c040").frame(width: 60, height: 400)
-    } }.fillWidth().fillHeight()"##, |stand| {
+    }} }}.fillWidth().fillHeight()"##), |stand| {
         for tick in 1..=6 { play_tick(stand, 10. + f64::from(tick) / 45.); }
         let start = stand.painted();
         let mut last = stand.pixels();
@@ -3478,8 +3488,10 @@ fn a_loop_in_a_row_prepared_below_the_view_starts_when_it_comes_in() {
 fn stationary_strips_pause_offscreen_arcs_and_particles_until_they_return() {
     use loom_render::presentation::Motion;
     let _guard = exclusive();
-    for document in [ARC, SMALL_DOTS] {
-        let mut stand = PageStand::new(Page { document, ..PAGE }, 1.);
+    crate::desktop::text::tests::install_bundled();
+    let cut = r##"RadialProgress("fetching", progress: 0.3, cutout: true).background("#3390ec").frame(width: 40, height: 40)"##;
+    for page in [Page { document: ARC, ..PAGE }, Page { document: SMALL_DOTS, ..PAGE }, Page { open: open_words, document: cut, ..PAGE }] {
+        let mut stand = PageStand::new(page, 1.);
         for tick in 1..=90 { emoji_tick(&mut stand, tick); }
         let last = SHOWN.with_borrow(|s| s.as_ref().unwrap().scene.len() as usize);
         let hold = |position| release_scroll(ScrollBand {

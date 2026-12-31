@@ -372,6 +372,7 @@ pub(super) fn draw(
         );
     }
     let spin = now.filter(|_| model.twist).and_then(|_| Spin::new(&model.frames(time)));
+    let spins = spins && (model.clockwise || model.ring().progress_track().map_or(shot.progress, |track| track.to) < 1.);
     let changes = model.morph_track().is_some() || model.swap_track().is_some() || model.flow_track().is_some() || model.ring().alpha_track().is_some();
     let mut plays = false;
     let native = pen.native_cycle() && now.is_some()
@@ -392,7 +393,7 @@ pub(super) fn draw(
         ink[3] *= shot.ring_alpha;
         let radius = model.ring_radius();
         if (stop - start).abs() > SHORTEST_ARC {
-            plays = spins && !changes && !has_holes && !pen.native_cycle() && spin.is_some_and(|spin| spin.duration == f64::INFINITY);
+            plays = spins && !changes && !pen.native_cycle() && spin.is_some_and(|spin| spin.duration == f64::INFINITY);
             if plays {
                 pen.arc(Endless::loading(shape, radius, loading), FRAME);
             }
@@ -718,6 +719,22 @@ mod tests {
                     assert!(near(&points, &expected, 1e-6), "{clockwise} {start} {later}: {points:?} {expected:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_ring_that_turns_backwards_asks_for_nothing_when_it_is_full() {
+        let mut motion = Motion::default();
+        let meter = Meter { twist: true, clockwise: false, ..loading(1.) };
+        strokes(&mut motion, meter.clone(), 0.);
+        let disc = Frame { x: 0., y: 0., width: 44., height: 44. };
+        let (paint, theme) = (Paint::default(), Theme::standard(false));
+        for (time, wake) in [(0.1, Some(FRAME)), (0.3, None), (5., None)] {
+            let mut scene = crate::display::Scene::default();
+            let (model, spin_time, spins) = motion.sample(meter.clone(), 44., Grid::default(), Some(time), false);
+            draw(model, spin_time, spins, &motion.icons(), motion.holes(), disc, &paint, &theme, Some(time), &mut scene.pen(7, 3));
+            assert!((0..scene.commands.len()).all(|at| scene.arc_at(at).is_none()), "{time}");
+            assert_eq!(scene.combined_wake(), wake, "{time}");
         }
     }
 

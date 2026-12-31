@@ -475,6 +475,10 @@ impl Stage {
                 && items.iter().all(|item| matches!(item.shape, Shape::Image(_) | Shape::Glass(_)));
         }
         if part.inline().is_some() && !matches!(items, [Item { shape: Shape::Image(_), .. }]) { return false; }
+        if let Draw::Arc(arc) = &part.draw && arc.is_grouped() {
+            return part.rounds.is_empty() && matches!(items, [Item { shape: Shape::Group(super::Group::Keep { .. }, _), .. }, ..])
+                && arc.area().is_none_or(|area| !self.layers.reads_item(part.items.start, &area) && part.has_room(layer::whole_pixels(area, self.scale)));
+        }
         #[cfg(feature = "desktop")]
         if let Draw::Spin(spin) = &part.draw {
             if spin.is_lens() {
@@ -504,6 +508,12 @@ impl Stage {
         let is_lost = |part: &mut Part| !self.frame.items.get(part.items.clone()).is_some_and(|items| self.holds(part, items));
         parts.extract_if(.., is_lost).for_each(|part| part.retry());
         parts
+    }
+}
+
+impl Item {
+    pub(super) fn copied(&self) -> Option<Self> {
+        Some(Self { shape: super::replay::moved(&self.shape, Default::default(), |start, _| start)?, clip: self.clip, curve: self.curve })
     }
 }
 
@@ -574,22 +584,27 @@ impl Part {
                 let by = gpui::point(gpui::px(0.), gpui::px((scroll.band.origin - scroll.sample.position) as f32));
                 return (area + by).intersects(&scroll.band.viewport.dilate(gpui::px(1.)));
             }
-            return self.overlay_area().is_none_or(|area| {
+            return self.moving_area().is_none_or(|area| {
                 !(area + scroll.translation(frame.scale)).intersect(&scroll.band.viewport).is_empty()
             });
         }
         if let Some(strip) = frame.strip.as_ref().filter(|strip| strip.items.contains(&self.items.start)) {
-            return self.picture_area(frame).or_else(|| self.overlay_area())
+            return self.picture_area(frame).or_else(|| self.moving_area())
                 .is_none_or(|area| !area.intersect(&strip.viewport).is_empty());
         }
         self.picture_area(frame).is_none_or(|area| area.intersects(&frame.viewport))
     }
 
-    pub(super) fn overlay_area(&self) -> Option<Bounds<Pixels>> {
+    fn moving_area(&self) -> Option<Bounds<Pixels>> {
         match &self.draw {
             Draw::Arc(arc) => Some(arc.area()?.intersect(&self.clip)),
             _ => self.particle_area(),
         }
+    }
+
+    pub(super) fn overlay_area(&self) -> Option<Bounds<Pixels>> {
+        if matches!(&self.draw, Draw::Arc(arc) if arc.is_grouped()) { return None; }
+        self.moving_area()
     }
 
     pub(super) fn paint_direct(&self, scene: &Scene, window: &mut gpui::Window) {
@@ -607,7 +622,7 @@ impl Part {
 
     pub(super) fn can_paint_direct(&self, scene: &Scene) -> bool {
         if !self.rounds.is_empty() || self.room.is_some() || !self.above.is_empty() { return false; }
-        if matches!(self.draw, Draw::Arc(_)) { return true; }
+        if let Draw::Arc(arc) = &self.draw { return !arc.is_grouped(); }
         #[cfg(feature = "desktop")]
         if let Draw::Particles(step, _) = &self.draw
             && step.fixed_image()
@@ -735,6 +750,13 @@ impl Part {
         }
         if matches!(self.draw, Draw::Inline(..)) {
             self.accept_inline();
+            return true;
+        }
+        if let Draw::Arc(arc) = &self.draw && arc.is_grouped() {
+            let Some(shown) = source.items().get(self.items.clone()).and_then(|items| arc.play_group(time, items)) else { return false };
+            self.shown = Some(shown);
+            self.sampled = time;
+            (self.due, self.follows) = due(time, self.wait);
             return true;
         }
         let kept = stage(|s| {
@@ -926,10 +948,7 @@ impl Scene {
     pub(in crate::desktop) fn replace_picture(&mut self, old: gpui::ImageId, image: &std::sync::Arc<gpui::RenderImage>, change: [f32; 4]) -> Option<(bool, bool)> {
         let frame = self.frame.as_ref()?;
         let matches = |item: &Item| matches!(&item.shape, Shape::Image(draw) if draw.data.id == old);
-        let copy = |item: &Item| Some(Item {
-            shape: super::replay::moved(&item.shape, Default::default(), |start, _| start)?,
-            clip: item.clip, curve: item.curve,
-        });
+        let copy = Item::copied;
         let pictures = frame.pictures.get_or_init(|| {
             let mut map = std::collections::HashMap::new();
             for (index, item) in frame.items.iter().enumerate() {
@@ -1002,7 +1021,7 @@ impl Scene {
         Some((moving.is_some(), visible))
     }
 
-    fn of(frame: Frame) -> Self {
+    pub(super) fn of(frame: Frame) -> Self {
         let mut scene = Self::default();
         scene.frame = Some(Rc::new(frame));
         scene

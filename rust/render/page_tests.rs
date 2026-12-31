@@ -8242,9 +8242,9 @@ fn the_host_turns_the_radial_ring_without_the_screen() {
 }
 
 #[test]
-fn the_cutout_ring_asks_for_frames() {
-    let source = r#"ZStack { RadialProgress("impossible", progress: 0.3, cutout: true) }.frame(width: 60, height: 60)"#;
-    let _ = step_hosted_ring(source, 60., 0, 1.5, Some(1. / 60.), false, false);
+fn the_host_turns_the_cutout_ring_without_the_screen() {
+    let source = r##"ZStack { RadialProgress("impossible", progress: 0.3, cutout: true).background("#3390ec") }.frame(width: 60, height: 60)"##;
+    step_hosted_ring(source, 60., 0, 1.5, None, true, true).unwrap();
 }
 
 #[test]
