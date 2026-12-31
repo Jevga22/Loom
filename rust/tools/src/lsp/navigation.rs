@@ -170,7 +170,7 @@ impl<'a> ByPath<'a> {
     }
     pub(super) fn profile_module(&self, path: &Path) -> Result<String, String> {
         if let Some((_, doc)) = self.find(path) {
-            return Ok(doc.text.as_str().into());
+            return Ok(doc.text.source().into());
         }
         let resolved = path
             .canonicalize()
@@ -232,18 +232,20 @@ struct Document {
     open: Rc<Open>,
 }
 
+type PreludeOf<'a> = dyn Fn(Option<&Path>) -> Option<(String, Rc<Open>)> + 'a;
+
 pub(super) struct Navigation<'a> {
     docs: &'a BTreeMap<String, Rc<Open>>,
     by_path: ByPath<'a>,
     module_paths: &'a BTreeMap<String, PathBuf>,
     cached: RefCell<HashMap<PathBuf, Document>>,
-    pub prelude: Option<(String, Rc<Open>)>,
+    prelude: &'a PreludeOf<'a>,
 }
 
 impl<'a> Navigation<'a> {
     pub fn new(
         docs: &'a BTreeMap<String, Rc<Open>>,
-        prelude: Option<(String, Rc<Open>)>,
+        prelude: &'a PreludeOf<'a>,
         module_paths: &'a BTreeMap<String, PathBuf>,
     ) -> Self {
         Self {
@@ -300,7 +302,7 @@ impl<'a> Navigation<'a> {
             .unwrap_or_else(|| Document {
                 uri: uri(&target),
                 path: Some(target.clone()),
-                open: Rc::new(Open::new(source, None)),
+                open: Rc::new(Open::saved(source)),
             });
         self.cached.borrow_mut().insert(target, doc.clone());
         Some(doc)
@@ -357,12 +359,12 @@ impl<'a> Navigation<'a> {
                 return Some(p);
             }
         }
-        let (u, open) = self.prelude.as_ref()?;
+        let (uri, open) = (self.prelude)(doc.path.as_deref())?;
         Self::exported(
             Document {
-                uri: u.clone(),
+                uri,
                 path: None,
-                open: open.clone(),
+                open,
             },
             r,
         )
@@ -536,7 +538,7 @@ impl<'a> Navigation<'a> {
                     let other = Document {
                         uri: uri(Path::new(&s.id)),
                         path: Some(s.id.into()),
-                        open: Rc::new(Open::new(s.text, None)),
+                        open: Rc::new(Open::saved(s.text)),
                     };
                     if add(&other) {
                         break;
@@ -562,7 +564,7 @@ fn one_answer_resolves_each_path_once() {
     };
     fs::write(folder.join("one.loom"), "").unwrap();
     fs::write(folder.join("two.loom"), "").unwrap();
-    let docs = BTreeMap::from([(uri(&link), Rc::new(Open::new(String::new(), None)))]);
+    let docs = BTreeMap::from([(uri(&link), Rc::new(Open::saved(String::new())))]);
     let finds = |answer: &ByPath, name| answer.find(&folder.join(name)).is_some();
     turn("one.loom");
     let answer = ByPath::new(&docs);

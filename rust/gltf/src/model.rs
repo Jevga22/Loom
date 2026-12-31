@@ -408,6 +408,50 @@ impl Mesh {
         );
         self.check_positions(what)
     }
+    fn floats(&mut self) -> impl Iterator<Item = &mut Vec<f32>> {
+        let columns = [&mut self.positions, &mut self.uvs, &mut self.cards];
+        let deltas = self.targets.deltas.iter_mut().flatten();
+        let weights = std::iter::once(&mut self.weights.values);
+        columns.into_iter().chain(weights).chain(deltas)
+    }
+    fn row_bytes(&mut self) -> usize {
+        let count = self.positions.len() / 3;
+        let floats = self.floats().map(|v| v.len()).sum::<usize>();
+        (floats * 4 + self.weights.joints.len() * 2 + self.colors.len()) / count
+    }
+    fn faces(&self) -> Option<Faces> {
+        let places = self.positions.as_chunks::<3>().0;
+        let mut indices = self.indices.clone();
+        let mut repeated = Vec::new();
+        let mut facing = vec![None; places.len()];
+        for face in indices.as_chunks_mut::<3>().0 {
+            let [a, b, c] = face.map(|i| places[i as usize].map(f64::from));
+            let [ab, ac] = [b, c].map(|v| std::array::from_fn(|i| v[i] - a[i]));
+            let normal = cross64(ab, ac);
+            let length = dot64(normal, normal).sqrt();
+            if length == 0. {
+                continue;
+            }
+            let normal = normal.map(|v| v / length);
+            for i in face {
+                let first = *facing[*i as usize].get_or_insert(normal);
+                if dot64(first, normal) < 0.9999 {
+                    repeated.push(*i);
+                    *i = (places.len() + repeated.len()) as u32 - 1
+                }
+            }
+        }
+        (!repeated.is_empty()).then_some(Faces { indices, repeated })
+    }
+    fn split(&mut self, faces: Faces) {
+        let count = self.positions.len() / 3;
+        for values in self.floats() {
+            repeat(values, count, &faces.repeated)
+        }
+        repeat(&mut self.weights.joints, count, &faces.repeated);
+        repeat(&mut self.colors, count, &faces.repeated);
+        self.indices = faces.indices
+    }
     fn check_positions(&self, what: &str) -> Result<()> {
         if self
             .positions
@@ -428,6 +472,18 @@ impl Mesh {
             }
         }
         Ok(())
+    }
+}
+struct Faces {
+    indices: Vec<u32>,
+    repeated: Vec<u32>,
+}
+fn repeat<T: Copy>(values: &mut Vec<T>, count: usize, rows: &[u32]) {
+    let width = values.len() / count;
+    values.reserve_exact(rows.len() * width);
+    for &row in rows {
+        let start = row as usize * width;
+        values.extend_from_within(start..start + width)
     }
 }
 struct Builder<'a, 'b> {
@@ -512,7 +568,9 @@ impl Builder<'_, '_> {
             .object("attributes")
             .ok_or_else(|| Malformed(format!("{what} has no attributes")))?;
         let n = self.store.accessors().len();
-        let pos = attrs.required("POSITION", n, what)?;
+        let Some(pos) = attrs.optional("POSITION", n, what)? else {
+            return Ok(None);
+        };
         let vc = self.store.accessors()[pos].count();
         if vc > self.vertices / copies {
             return Err(LimitExceeded(format!(
@@ -666,11 +724,19 @@ impl Builder<'_, '_> {
             material,
         };
         if node.instances.is_none() {
-            if mesh.weights.skinned {
-                for v in &mut mesh.cards {
-                    *v = v.clamp(-30., 30.)
+            if let Some(skin) = node.skin.filter(|_| mesh.weights.skinned) {
+                let rest = self.skeleton.rests[skin].map(|rest| rest.place);
+                if let Some(rest) = &rest {
+                    mesh.bake(rest, what)?
+                } else {
+                    for v in &mut mesh.cards {
+                        *v = v.clamp(-30., 30.)
+                    }
+                    mesh.check_positions(what)?
                 }
-                mesh.check_positions(what)?
+                if self.scene.skins[skin].is_mirrored != rest.as_ref().is_some_and(is_mirrored) {
+                    flip(&mut mesh.indices)
+                }
             } else {
                 mesh.bake(&self.skeleton.bind(node_index, self.scene), what)?
             }
@@ -1154,6 +1220,32 @@ fn build_payload(
         if packed.1 > limits.payload_bytes {
             return Err(size_error());
         }
+    }
+    let faces: Vec<_> = meshes
+        .iter()
+        .map(|mesh| {
+            let is_lit = mesh.material.is_some_and(|i| materials[i].lighting != 4);
+            if is_lit && mesh.normals.is_empty() {
+                mesh.faces()
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut added = [0, 0];
+    for (mesh, faces) in meshes.iter_mut().zip(&faces) {
+        if let Some(Faces { repeated, .. }) = faces {
+            added[0] += repeated.len();
+            added[1] += repeated.len() * mesh.row_bytes()
+        }
+    }
+    if added[0] <= builder.vertices && added[1] <= limits.payload_bytes - packed.1 {
+        for (mesh, faces) in meshes.iter_mut().zip(faces) {
+            if let Some(faces) = faces {
+                mesh.split(faces)
+            }
+        }
+        packed = measure(&materials, &meshes, &textures.decoded);
     }
     let (head, size) = packed;
     let invalid = || Malformed("model does not form a valid payload".into());

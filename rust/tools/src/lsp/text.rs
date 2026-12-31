@@ -17,6 +17,7 @@ pub struct Text {
     lines: Vec<Line>,
     units: usize,
     has_bare_cr: bool,
+    editor: bool,
 }
 
 impl Text {
@@ -26,9 +27,17 @@ impl Text {
             lines: Vec::new(),
             units: 0,
             has_bare_cr: false,
+            editor: false,
         };
         this.index();
         this
+    }
+
+    pub(super) fn from_editor(text: String) -> Self {
+        Self {
+            editor: true,
+            ..Self::new(text)
+        }
     }
 
     fn index(&mut self) {
@@ -65,6 +74,20 @@ impl Text {
         self.units
     }
 
+    // Files read from disk have already lost one BOM. In a live buffer it still
+    // occupies one UTF-16 unit for edits, but is not part of the compiler input.
+    pub(super) fn source(&self) -> &str {
+        if self.editor {
+            self.text.strip_prefix('\u{feff}').unwrap_or(&self.text)
+        } else {
+            &self.text
+        }
+    }
+
+    pub(super) fn bom_units(&self) -> usize {
+        usize::from(self.source().len() != self.text.len())
+    }
+
     pub(super) fn diagnostic_line(&self, row: usize) -> (usize, &str) {
         let line = if self.has_bare_cr {
             self.lines
@@ -75,10 +98,18 @@ impl Text {
             self.lines.get(row)
         };
         let Some(line) = line else {
-            return (self.units, "");
+            return (self.units - self.bom_units(), "");
         };
-        let raw = self.text[line.byte..].split('\n').next().unwrap();
-        (line.start, raw.strip_suffix('\r').unwrap_or(raw))
+        let rest = if line.byte == 0 {
+            self.source()
+        } else {
+            &self.text[line.byte..]
+        };
+        let raw = rest.split('\n').next().unwrap();
+        (
+            line.start.saturating_sub(self.bom_units()),
+            raw.strip_suffix('\r').unwrap_or(raw),
+        )
     }
 
     pub fn offset(&self, p: Position) -> usize {

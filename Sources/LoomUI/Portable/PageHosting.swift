@@ -7,7 +7,6 @@ public extension LoomView {
     var pageEnvironment: LoomEnvironment? { runtime.environment }
     var pageLibraries: LoomLibraries? { runtime.libraries }
     var secretSlotNames: Set<String> { runtime.secretSlotNames }
-    var isHandlingDirectInput: Bool { runtime.isHandlingDirectInput }
     var userActionUptime: Double { runtime.userActionUptime }
     var pageError: String? { runtime.lastActionError }
     var limitExceeded: String? { pageSession.exceeded }

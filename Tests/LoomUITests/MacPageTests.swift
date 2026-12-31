@@ -58,6 +58,54 @@ final class MacPageTests: XCTestCase, PageEvents {
     }
 
     @available(macOS 14.0, *)
+    func testARowThatMovesOnADirectPageStartsItsMoveNow() throws {
+        let document = try LoomCompiler.compile("""
+            state loading = true
+            HStack { Spacer(); Rect().fill(.accent).frame(width: 7, height: 12); if loading { Rect().frame(width: 60, height: 12) } }.fillWidth()
+            """)
+        let app = LoomApplicationPage(id: "row", document: document, context: context(.light, "row"), initialState: [:], frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app)
+        let shown = window(CGRect(x: 0, y: 0, width: 200, height: 40), app.platformView)
+        defer { shown.contentView = nil }
+        app.platformView.structuralAnimation = 5
+        app.startSources()
+        app.platformView.updateNow()
+        app.set(["loading": false])
+        app.platformView.updateNow()
+        var layers = [try XCTUnwrap(app.platformView.layer)], moves: [CAAnimation] = []
+        while let layer = layers.popLast() {
+            layers += layer.sublayers ?? []
+            moves += layer.animationKeys()?.filter { $0.contains("translation") }.compactMap(layer.animation(forKey:)) ?? []
+        }
+        XCTAssertFalse(moves.isEmpty)
+        for move in moves { XCTAssertEqual(move.beginTime, CACurrentMediaTime(), accuracy: 2) }
+    }
+
+    @available(macOS 14.0, *)
+    func testAnInsetFromAnUpdateIsShownAndTheFirstRowsOpenWithoutAMove() throws {
+        let document = try LoomCompiler.compile("""
+            state ready = false
+            ScrollView { VStack { if ready { Rect().fill(.accent).frame(height: 40).fillWidth().id("row") } } }.fillWidth().fillHeight()
+            """)
+        let app = LoomApplicationPage(id: "inset", document: document, context: context(.light, "inset"), initialState: [:], frame: CGRect(x: 0, y: 0, width: 200, height: 200), trust: .app)
+        app.platformView.structuralAnimation = 5
+        app.startSources()
+        app.platformView.onUpdate = { [weak app] _ in app?.platformView.setScrollInsets(top: 50, bottom: 0) }
+        app.set(["ready": true])
+        let shown = window(CGRect(x: 0, y: 0, width: 200, height: 200), app.platformView)
+        defer { shown.contentView = nil }
+        app.platformView.needsLayout = true
+        app.platformView.layoutSubtreeIfNeeded()
+        let root = try XCTUnwrap(app.platformView.layer)
+        var layers = [root], tops: [CGFloat] = []
+        while let layer = layers.popLast() {
+            layers += layer.sublayers ?? []
+            if layer.bounds.size == CGSize(width: 200, height: 40) { tops.append(layer.convert(layer.bounds, to: root).minY) }
+            XCTAssertEqual(layer.animationKeys() ?? [], [])
+        }
+        XCTAssertEqual(tops, [50])
+    }
+
+    @available(macOS 14.0, *)
     func testMacPageDestination() throws {
         let document = try LoomCompiler.compile("""
             state enabled = false

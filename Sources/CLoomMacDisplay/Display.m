@@ -3640,7 +3640,7 @@ static bool apply(uintptr_t context, uint32_t event, uint64_t identifier, uint64
         self.frameView = nil;
         return;
     }
-    uint32_t result = loom_ca_present(_handle,_presentingPage,_backing,(uintptr_t)(__bridge void *)self,apply,link.targetTimestamp);
+    uint32_t result = loom_ca_present(_handle,_presentingPage,_backing,(uintptr_t)(__bridge void *)self,apply,NSDate.date.timeIntervalSince1970 + link.targetTimestamp - CACurrentMediaTime());
     if ((result & 3) == 1 && _afterPresent) _afterPresent();
     if (!(result & 4)) {
         if (result & 8) view.needsLayout = YES;

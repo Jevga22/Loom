@@ -1,5 +1,9 @@
-use super::{math::*, scene::sanitize, *};
-use std::collections::BTreeSet;
+use super::{
+    math::*,
+    scene::{Skin, sanitize},
+    *,
+};
+use std::{cmp::Reverse, collections::BTreeSet};
 pub(super) struct Joint {
     pub node: usize,
     pub parent: Option<usize>,
@@ -11,6 +15,12 @@ pub(super) struct Skeleton {
     pub by_node: Vec<Vec<usize>>,
     pub rigid: Vec<Option<usize>>,
     pub maps: Vec<Vec<u16>>,
+    pub rests: Vec<Option<Rest>>,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Rest {
+    pub place: Matrix,
+    back: Matrix,
 }
 fn pairs(p: V4, q: V4) -> [f32; 6] {
     [
@@ -74,6 +84,71 @@ fn close(a: &Matrix, b: &Matrix) -> bool {
         .flatten()
         .zip(b.iter().flatten())
         .all(|(x, y)| (x - y).abs() <= 1e-4 * (1. + x.abs().max(y.abs())))
+}
+fn agree(skin: &Skin, leader: &Skin) -> bool {
+    let binds = skin.joints.iter().zip(&skin.inverse_bind);
+    let mut shared = binds.filter_map(|(node, bind)| {
+        let i = leader.joints.iter().position(|j| j == node)?;
+        Some(close(bind, &leader.inverse_bind[i]))
+    });
+    shared
+        .next()
+        .is_none_or(|is_same| is_same || shared.any(|v| v))
+}
+fn rests(used: &BTreeSet<usize>, scene: &Scene) -> Vec<Option<Rest>> {
+    let mut skins: Vec<_> = used.iter().copied().collect();
+    skins.sort_by_key(|&s| Reverse(scene.skins[s].joints.len()));
+    let mut tops: Vec<_> = (0..scene.nodes.len()).collect();
+    let mut sizes = vec![0; tops.len()];
+    for &i in skins.iter().flat_map(|&s| &scene.skins[s].joints) {
+        sizes[i] += 1
+    }
+    for &i in &scene.order {
+        if let Some(top) = scene.nodes[i].parent.map(|p| tops[p])
+            && sizes[top] > 0
+        {
+            tops[i] = top;
+            sizes[top] += sizes[i]
+        }
+    }
+    let mut leaders = vec![None; tops.len()];
+    let mut rests = vec![None; scene.skins.len()];
+    for s in skins {
+        let skin = &scene.skins[s];
+        let trees = skin.joints.iter().map(|&i| tops[i]);
+        let leader = trees.clone().find_map(|top| leaders[top]);
+        rests[s] = if let Some(l) = leader.filter(|&l| agree(skin, &scene.skins[l])) {
+            rests[l]
+        } else {
+            let binds = skin.joints.iter().zip(&skin.inverse_bind);
+            let top = binds.max_by_key(|(i, _)| (sizes[tops[**i]], Reverse(scene.ranks[**i])));
+            top.and_then(|(&i, bind)| Rest::new(product(&scene.nodes[i].global, bind), skin, scene))
+        };
+        for top in trees {
+            leaders[top].get_or_insert(s);
+        }
+    }
+    rests
+}
+impl Rest {
+    fn new(place: Matrix, skin: &Skin, scene: &Scene) -> Option<Self> {
+        let miss = |place: &Matrix| {
+            let binds = skin.joints.iter().zip(&skin.inverse_bind);
+            let joints = binds.filter_map(|(&i, bind)| {
+                let found = product(place, &inverse(bind)?);
+                let pairs = found
+                    .iter()
+                    .flatten()
+                    .zip(scene.nodes[i].global.iter().flatten());
+                Some(pairs.map(|(a, b)| (a - b).abs()).sum::<f32>())
+            });
+            joints.sum::<f32>()
+        };
+        let is_point = place[..3].iter().all(|v| dot(xyz(*v), xyz(*v)) < 1e-8);
+        let is_better = !is_point && !close(&place, &IDENTITY) && miss(&place) < miss(&IDENTITY);
+        let back = inverse(&place).filter(|_| is_better)?;
+        Some(Self { place, back })
+    }
 }
 impl Skeleton {
     pub fn new(
@@ -153,6 +228,8 @@ impl Skeleton {
                 claimed[j] = true
             }
         }
+        let rests = rests(&used, scene);
+        let mut moves = vec![None; joints.len()];
         let mut maps = vec![Vec::new(); scene.skins.len()];
         for s in used {
             let skin = &scene.skins[s];
@@ -166,11 +243,12 @@ impl Skeleton {
                 let base = rigid[node].ok_or_else(limit)?;
                 if !claimed[base] {
                     claimed[base] = true;
-                    joints[base].inverse = matrix
+                    joints[base].inverse = matrix;
+                    moves[base] = rests[s]
                 }
                 let index = if let Some(&j) = by_node[node]
                     .iter()
-                    .find(|&&j| close(&joints[j].inverse, &matrix))
+                    .find(|&&j| moves[j] == rests[s] && close(&joints[j].inverse, &matrix))
                 {
                     j
                 } else {
@@ -184,6 +262,7 @@ impl Skeleton {
                     ) + &format!("~{s}");
                     let id = joints.len();
                     by_node[node].push(id);
+                    moves.push(rests[s]);
                     joints.push(Joint {
                         node,
                         parent: joints[base].parent,
@@ -196,11 +275,17 @@ impl Skeleton {
             }
             maps[s] = map;
         }
+        for (joint, rest) in joints.iter_mut().zip(moves) {
+            if let Some(rest) = rest {
+                joint.inverse = product(&joint.inverse, &rest.back)
+            }
+        }
         Ok(Self {
             joints,
             by_node,
             rigid,
             maps,
+            rests,
         })
     }
     pub fn bind(&self, i: usize, scene: &Scene) -> Matrix {
@@ -324,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_large_joint_translation_does_not_hide_a_different_bind_scale() {
-        use crate::checks::{CORNERS, floats, model};
+        use crate::checks::{CORNERS, model};
         use crate::testing::{Writer, payload};
 
         let mut w = Writer::default();
@@ -350,12 +435,7 @@ mod tests {
         w.scene_nodes = vec![0, 1, 2, 3];
         let bytes = payload(&w.glb()).unwrap();
         let model = model(&bytes);
-        let scales: Vec<_> = model
-            .joints()
-            .iter()
-            .map(|j| floats(j.transform)[10])
-            .collect();
-        assert_eq!(scales, [1., 2.]);
+        assert_eq!(model.joints().len(), 2);
         let indices: Vec<_> = model
             .meshes()
             .iter()

@@ -4202,6 +4202,27 @@ fn direct_labels_request_the_measured_layout_only_for_styled_text() {
 }
 
 #[test]
+fn a_direct_token_field_shows_what_is_typed_after_its_chips() {
+    use crate::page::{host::tests::hosted_document, motion_tests::test_document};
+    let typed = |tokens: &str, direct: bool| {
+        let body = format!(r#"state text = "tay"
+        TokenField("To", text: $text, tokens: {tokens}).frame(width: 240, height: 40)"#);
+        let page = hosted_document(&test_document(&body), 1);
+        let tree = crate::page::with_display(page, |s, labels| {
+            labels.direct = direct;
+            Presenter::default().collect_frame(s, 2., &mut None, Some(labels))
+        }).flatten().unwrap();
+        let shown: Vec<_> = tree.nodes.iter().map(|(_, n)| n).filter(|n| n.style.kind == 9 && n.name == "tay").map(|n| n.style.frame[0]).collect();
+        assert!(crate::free(page));
+        shown
+    };
+    let (alone, beside) = (typed("[]", true), typed(r#"[["id": 1, "title": "Ann"]]"#, true));
+    assert_eq!((alone.len(), beside.len()), (1, 1));
+    assert!(beside[0] > alone[0] + 20.);
+    assert!(typed("[]", false).is_empty());
+}
+
+#[test]
 fn direct_path_text_uses_measured_paint_tracks_motion_and_asks_for_no_frames() {
     use crate::page::{host::tests::hosted_document, motion_tests::test_document};
     let page = hosted_document(&test_document(r#"

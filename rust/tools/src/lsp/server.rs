@@ -63,9 +63,10 @@ fn position(v: &Value) -> Option<Position> {
     })
 }
 pub(super) fn range(text: &Text, a: usize, b: usize) -> Value {
+    let prefix = text.bom_units();
     object([
-        ("start", pos(text.position(a))),
-        ("end", pos(text.position(b))),
+        ("start", pos(text.position(prefix + a))),
+        ("end", pos(text.position(prefix + b))),
     ])
 }
 fn capabilities() -> Value {
@@ -106,7 +107,7 @@ fn capabilities() -> Value {
 
 use super::{
     completion::{self, Data},
-    diagnostics::{self, Found},
+    diagnostics::{self, Found, Nearby, Preludes},
     entries::Library,
     index::{Index, Search},
     names::Names,
@@ -129,9 +130,12 @@ pub(super) struct Local {
     pub(super) manifest: Value,
 }
 impl Open {
-    pub(super) fn new(source: String, version: Option<i64>) -> Self {
+    pub(super) fn saved(source: String) -> Self {
+        Self::new(Text::new(source), None)
+    }
+    fn new(text: Text, version: Option<i64>) -> Self {
         Self {
-            text: Text::new(source),
+            text,
             version,
             names: OnceCell::new(),
             symbols: OnceCell::new(),
@@ -140,12 +144,12 @@ impl Open {
     }
     pub(super) fn names(&self) -> &Names {
         self.names
-            .get_or_init(|| Rc::new(Names::new(self.text.as_str())))
+            .get_or_init(|| Rc::new(Names::new(self.text.source())))
     }
     fn symbols(&self) -> &(Units, Symbols) {
         self.symbols.get_or_init(|| {
-            let units = Units::new(self.text.as_str());
-            let symbols = Symbols::new(self.text.as_str(), &units);
+            let units = Units::new(self.text.source());
+            let symbols = Symbols::new(self.text.source(), &units);
             Rc::new((units, symbols))
         })
     }
@@ -181,6 +185,8 @@ impl Default for Host {
     }
 }
 
+type Named = (Option<Rc<Local>>, Option<Rc<Nearby>>, Rc<Index>);
+
 #[derive(Default)]
 pub struct Server {
     pub environment: Environment,
@@ -190,7 +196,8 @@ pub struct Server {
     initialized: bool,
     completion_base: i64,
     completions: Vec<super::index::Item>,
-    indexes: Vec<(Option<Rc<Local>>, Rc<Index>)>,
+    indexes: Vec<Named>,
+    preludes: Preludes,
     localized_keys: OnceCell<Vec<Search>>,
     shutdown: bool,
     pub exit: Option<u8>,
@@ -240,6 +247,7 @@ impl Server {
     }
     fn discard(&mut self, uri: &str) {
         self.docs.remove(uri);
+        self.preludes.get_mut().clear();
         self.new_aliases.remove(uri);
         self.prelude_dirty |= self.is_prelude(uri);
         self.revisions.remove(uri);
@@ -262,8 +270,8 @@ impl Server {
             return;
         }
         self.suspended.remove(uri);
-        self.docs
-            .insert(uri.into(), Rc::new(Open::new(text.into(), version)));
+        let doc = Open::new(Text::from_editor(text.into()), version);
+        self.docs.insert(uri.into(), Rc::new(doc));
         self.changed(uri);
     }
     fn changed(&mut self, uri: &str) {
@@ -284,8 +292,13 @@ impl Server {
                 self.prelude_dirty = true;
                 return;
             }
+            let is_nearby_prelude = self.host.prelude_path.is_none()
+                && path.file_name().is_some_and(|name| name == "prelude.loom");
             for (other, doc) in &self.docs {
-                if other != uri && !self.dirty.contains(other) && !doc.names().imports.is_empty() {
+                if other != uri
+                    && !self.dirty.contains(other)
+                    && (is_nearby_prelude || !doc.names().imports.is_empty())
+                {
                     self.dirty.push_back(other.clone())
                 }
             }
@@ -295,10 +308,7 @@ impl Server {
     pub fn bind_prelude(&mut self, source: String, path: &std::path::Path) {
         self.host.prelude_path = Some(path.to_owned());
         self.host.prelude = Some(source.clone());
-        self.prelude = Some((
-            super::navigation::uri(path),
-            Rc::new(Open::new(source, None)),
-        ));
+        self.prelude = Some((super::navigation::uri(path), Rc::new(Open::saved(source))));
         self.parse_prelude();
     }
 
@@ -347,11 +357,11 @@ impl Server {
                 crate::files::bytes(path, super::frames::MESSAGE_LIMIT, true)
                     .ok()
                     .and_then(|bytes| crate::files::module_text(bytes).ok())
-                    .map(|text| (super::navigation::uri(path), Rc::new(Open::new(text, None))))
+                    .map(|text| (super::navigation::uri(path), Rc::new(Open::saved(text))))
             }
             None => None,
         };
-        let text = self.prelude.as_ref().map(|(_, doc)| doc.text.as_str());
+        let text = self.prelude.as_ref().map(|(_, doc)| doc.text.source());
         let had_error = self.prelude_error.is_some();
         if !had_error && text == self.host.prelude.as_deref() {
             return;
@@ -399,6 +409,7 @@ impl Server {
             "textDocument/didSave" | "workspace/didChangeWatchedFiles"
         ) {
             diagnostics::refresh_saved(&mut self.reports);
+            self.preludes.get_mut().clear();
             self.prelude_dirty |= params
                 .field("textDocument")
                 .string("uri")
@@ -471,7 +482,7 @@ impl Server {
                             return;
                         }
                     } else {
-                        editing.text = Text::new(text.into())
+                        editing.text = Text::from_editor(text.into())
                     }
                     if !self.fits(editing.text.units()) {
                         self.suspend(uri, SIZE);
@@ -568,7 +579,7 @@ impl Server {
                     let Some(pos) = position(params.field("position")) else {
                         return Some(error(id, -32602, "Expected a position"));
                     };
-                    let offset = doc.text.offset(pos);
+                    let offset = doc.text.offset(pos).saturating_sub(doc.text.bom_units());
                     match method {
                         "textDocument/completion" => self.complete(uri, offset),
                         "textDocument/signatureHelp" => self
@@ -583,11 +594,28 @@ impl Server {
                                 ])
                             }),
                         _ => {
+                            let host = self
+                                .prelude
+                                .clone()
+                                .filter(|_| self.prelude_error.is_none());
+                            let by_path = super::navigation::ByPath::new(&self.docs);
+                            let prelude = |page: Option<&std::path::Path>| {
+                                if host.is_some() {
+                                    return host.clone();
+                                }
+                                let found = diagnostics::nearby(
+                                    &self.preludes,
+                                    page,
+                                    &by_path,
+                                    &self.environment,
+                                    &self.host,
+                                )?;
+                                found.parsed.as_ref().ok()?;
+                                Some((found.uri.clone(), found.open.clone()))
+                            };
                             let nav = super::navigation::Navigation::new(
                                 &self.docs,
-                                self.prelude
-                                    .clone()
-                                    .filter(|_| self.prelude_error.is_none()),
+                                &prelude,
                                 &self.host.module_paths,
                             );
                             if method == "textDocument/definition" {
@@ -622,11 +650,14 @@ impl Server {
                 } else {
                     " ".repeat(opts.integer("tabSize").unwrap_or(4).clamp(1, 16) as usize)
                 };
-                let source = doc.text.as_str();
+                let source = doc.text.source();
                 match formatter::format_closed(source, &indent) {
                     Some(text) if text != source => array([object([
                         ("newText", string(&text)),
-                        ("range", range(&doc.text, 0, doc.text.units())),
+                        (
+                            "range",
+                            range(&doc.text, 0, doc.text.units() - doc.text.bom_units()),
+                        ),
                     ])]),
                     _ => Value::list(vec![]),
                 }
@@ -636,19 +667,28 @@ impl Server {
         Some(outgoing(id, "result", result))
     }
 
-    fn index(&mut self, local: Option<&Rc<Local>>) -> Rc<Index> {
+    fn index(&mut self, local: Option<&Rc<Local>>, nearby: Option<&Rc<Nearby>>) -> Rc<Index> {
         let is_same = |known: &Option<Rc<Local>>| match (known, local) {
             (Some(a), Some(b)) => a.manifest == b.manifest,
             (None, None) => true,
             _ => false,
         };
-        if let Some((_, index)) = self.indexes.iter().find(|(known, _)| is_same(known)) {
+        let is_beside = |known: &Option<Rc<Nearby>>| match (known, nearby) {
+            (Some(a), Some(b)) => a.uri == b.uri && a.open.text.as_str() == b.open.text.as_str(),
+            (None, None) => true,
+            _ => false,
+        };
+        let mut indexes = self.indexes.iter();
+        if let Some((.., index)) = indexes.find(|(a, b, _)| is_same(a) && is_beside(b)) {
             return index.clone();
         }
-        self.indexes.retain(|(known, _)| {
+        self.indexes.retain(|(known, beside, _)| {
             known
                 .as_ref()
                 .is_none_or(|entry| Rc::strong_count(entry) > 1)
+                && beside
+                    .as_ref()
+                    .is_none_or(|entry| Rc::strong_count(entry) > 1)
         });
         let mut manifests = BTreeMap::new();
         catalog::with(|c| {
@@ -660,15 +700,24 @@ impl Server {
         });
         let known = local.map_or(&self.environment.libraries, |l| &l.libraries);
         manifests.retain(|name, _| known.has_library(name));
-        let bundled = catalog::with(|c| c.entries.iter().map(super::entries::Entry::bundled).collect());
+        let bundled = catalog::with(|c| {
+            c.entries
+                .iter()
+                .map(super::entries::Entry::bundled)
+                .collect()
+        });
         let index = Rc::new(Index::new(
             &self.host.name,
-            self.host.prelude.as_deref().unwrap_or_default(),
+            match nearby {
+                Some(found) if found.parsed.is_ok() => found.open.text.source(),
+                _ => self.host.prelude.as_deref().unwrap_or_default(),
+            },
             &self.host.prelude_docs,
             manifests.into_values(),
             bundled,
         ));
-        self.indexes.push((local.cloned(), index.clone()));
+        self.indexes
+            .push((local.cloned(), nearby.cloned(), index.clone()));
         index
     }
 
@@ -688,7 +737,14 @@ impl Server {
                 .and_then(|path| super::diagnostics::local(path, &self.environment).ok()?)
                 .map(Rc::new)
         });
-        let index = self.index(local.as_ref());
+        let nearby = diagnostics::nearby(
+            &self.preludes,
+            file.as_deref(),
+            &super::navigation::ByPath::new(&self.docs),
+            &self.environment,
+            &self.host,
+        );
+        let index = self.index(local.as_ref(), nearby.as_ref());
         let docs = super::navigation::ByPath::new(&self.docs);
         let resolve = |name: &str, from: Option<&str>| {
             super::diagnostics::resolve(
@@ -700,18 +756,22 @@ impl Server {
                 from,
             )
         };
+        let source = doc.text.source();
         let has_modules =
-            super::diagnostics::has_modules(file.as_deref(), doc.text.as_str(), &self.environment);
+            super::diagnostics::has_modules(file.as_deref(), source, &self.environment);
         let (units, symbols) = doc.symbols();
         answer(&Data {
-            source: doc.text.as_str(),
+            source,
             units,
             symbols,
             index: &index,
             hints: &self.host.hints,
             localized_keys: &|| self.localized_keys(),
             trust: self.environment.trust,
-            prelude: self.environment.prelude.as_ref(),
+            prelude: match &nearby {
+                Some(found) => found.parsed.as_ref().ok(),
+                None => self.environment.prelude.as_ref(),
+            },
             libraries: local
                 .as_ref()
                 .map_or(&self.environment.libraries, |l| &l.libraries),
@@ -847,6 +907,7 @@ impl Server {
                 &self.environment,
                 &self.host,
                 self.prelude_error.as_ref(),
+                &self.preludes,
             );
             self.publish_report(uri, found, stops)
         }

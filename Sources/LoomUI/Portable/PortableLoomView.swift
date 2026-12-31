@@ -494,7 +494,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
             if (oldValue == nil) != (overlayEffects == nil) { (surface as? LoomEffectSurface)?.refreshEffectFactory() }
         }
     }
-    public internal(set) var windowOverlays: [LoomWindowOverlay] = []
+    public var windowOverlays: [LoomWindowOverlay] = []
     private(set) var secretFields: [String: LoomSecretField] = [:]
     var overlayState: LoomOverlayEffects?
     var plugins: [LoomViewPlugin] = []

@@ -180,6 +180,7 @@ public protocol LoomPageView: LoomSplitPane, LoomHostFramedControl, LoomThemeRea
     func measurePage(in size: CGSize) -> CGSize
     func revealWhenReady(id: String, flash: Bool)
     var windowAttachment: UInt64 { get }
+    var windowOverlays: [LoomWindowOverlay] { get set }
     var hasTextInput: Bool { get }
     func firstTextInputResponder() -> LoomPlatformResponder?
     var hasPendingUpdate: Bool { get }

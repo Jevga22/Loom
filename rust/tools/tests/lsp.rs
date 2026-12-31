@@ -580,3 +580,198 @@ fn lsp_completion_and_hover_handle_foreach_locals_unicode_and_enum_all_cases() {
         hover(&replies[6])
     );
 }
+
+fn published(server: &mut Server, uri: &str) -> Vec<String> {
+    let mut last = Vec::new();
+    while server.has_work() {
+        let Some(message) = server.work() else {
+            continue;
+        };
+        let params = message.field("params");
+        if params.string("uri") == Some(uri) {
+            last = params
+                .field("diagnostics")
+                .as_list()
+                .unwrap()
+                .iter()
+                .map(|issue| issue.string("message").unwrap().to_owned())
+                .collect();
+        }
+    }
+    last
+}
+
+#[test]
+fn a_page_beside_a_prelude_gets_the_errors_that_check_reports() {
+    let folder = Folder::new(
+        "nearby-prelude",
+        &[
+            ("prelude.loom", "component Badge() { Text(\"Welcome\") }\n"),
+            ("screens/page.loom", "Badge()\n"),
+        ],
+    );
+    let page = navigation::uri(&folder.0.join("screens/page.loom"));
+    let prelude = navigation::uri(&folder.0.join("prelude.loom"));
+    let mut server = Server::new(Default::default(), Default::default());
+    exchange(&mut server, &[r#"{"id":1,"method":"initialize"}"#.into()]);
+    exchange(&mut server, &[open(&page, "Badge()\n")]);
+    assert_eq!(published(&mut server, &page), Vec::<String>::new());
+    exchange(
+        &mut server,
+        &[open(&prelude, "component Label() { Text(\"Welcome\") }\n")],
+    );
+    let unknown = published(&mut server, &page);
+    assert!(unknown.iter().any(|m| m.contains("Badge")), "{unknown:?}");
+}
+
+const BADGE: &str = "component Badge() { Text(\"A\") }\n";
+const CHIP: &str = "component Chip() { Text(\"B\") }\n";
+
+fn labels(server: &mut Server, uri: &str) -> Vec<String> {
+    let replies = exchange(server, &[ask(7, "completion", uri, 0, 3)]);
+    let items = replies[0].field("result").field("items").as_list().unwrap();
+    items
+        .iter()
+        .map(|item| item.string("label").unwrap().to_owned())
+        .collect()
+}
+
+fn offers(server: &mut Server, uri: &str, name: &str) -> bool {
+    labels(server, uri).iter().any(|label| label == name)
+}
+
+fn places(server: &mut Server, method: &str, uri: &str, character: i64) -> Vec<String> {
+    let replies = exchange(server, &[ask(8, method, uri, 0, character)]);
+    let result = replies[0].field("result");
+    let all = result.as_list().unwrap_or(std::slice::from_ref(result));
+    all.iter()
+        .filter_map(|place| place.string("uri"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn started(environment: loom_tools::check::Environment, host: server::Host) -> Server {
+    let mut server = Server::new(environment, host);
+    exchange(&mut server, &[r#"{"id":1,"method":"initialize"}"#.into()]);
+    server
+}
+
+#[test]
+fn each_folder_gets_the_names_of_its_own_nearby_prelude() {
+    let folder = Folder::new(
+        "two-preludes",
+        &[
+            ("a/prelude.loom", BADGE),
+            ("a/page.loom", "Badge()\n"),
+            ("a/near/prelude.loom", BADGE),
+            ("a/near/page.loom", "Badge()\n"),
+            ("b/prelude.loom", CHIP),
+            ("b/page.loom", "Chip()\n"),
+        ],
+    );
+    let uri = |path: &str| navigation::uri(&folder.0.join(path));
+    let (a, b) = (uri("a/page.loom"), uri("b/page.loom"));
+    let prelude = uri("a/prelude.loom");
+    let mut server = started(Default::default(), Default::default());
+    exchange(&mut server, &[open(&a, "Badge()\n"), open(&b, "Chip()\n")]);
+    assert!(offers(&mut server, &a, "Badge"));
+    assert!(offers(&mut server, &b, "Chip"));
+    assert!(offers(&mut server, &a, "Badge") && !offers(&mut server, &a, "Chip"));
+    assert!(!offers(&mut server, &b, "Badge"));
+    let hover = exchange(&mut server, &[ask(2, "hover", &a, 0, 2)]);
+    let contents = hover[0].field("result").field("contents");
+    assert!(
+        contents
+            .string("value")
+            .is_some_and(|v| v.contains("Badge"))
+    );
+    let defined = places(&mut server, "definition", &a, 2);
+    assert_eq!(defined, std::slice::from_ref(&prelude));
+    let found = places(&mut server, "references", &a, 2);
+    assert_eq!(found, [prelude.clone(), a.clone()]);
+    exchange(&mut server, &[open(&prelude, BADGE)]);
+    let found = places(&mut server, "references", &prelude, 12);
+    assert_eq!(found, [prelude.clone(), a.clone()]);
+}
+
+#[test]
+fn the_nearby_prelude_is_read_again_after_a_change_a_close_and_a_removal() {
+    let folder = Folder::new(
+        "changed-prelude",
+        &[
+            ("prelude.loom", BADGE),
+            ("badge.loom", "Badge()\n"),
+            ("chip.loom", "Chip()\n"),
+        ],
+    );
+    let uri = |path: &str| navigation::uri(&folder.0.join(path));
+    let (badge, chip) = (uri("badge.loom"), uri("chip.loom"));
+    let prelude = uri("prelude.loom");
+    let watched = format!(
+        r#"{{"method":"workspace/didChangeWatchedFiles","params":{{"changes":[{{"uri":{},"type":2}}]}}}}"#,
+        quote(&prelude)
+    );
+    let mut server = started(Default::default(), Default::default());
+    exchange(
+        &mut server,
+        &[open(&badge, "Badge()\n"), open(&chip, "Chip()\n")],
+    );
+    assert!(offers(&mut server, &badge, "Badge"));
+    fs::write(folder.0.join("prelude.loom"), CHIP).unwrap();
+    assert!(offers(&mut server, &badge, "Badge"));
+    exchange(&mut server, std::slice::from_ref(&watched));
+    assert!(offers(&mut server, &chip, "Chip") && !offers(&mut server, &badge, "Badge"));
+    exchange(&mut server, &[open(&prelude, BADGE)]);
+    assert!(offers(&mut server, &badge, "Badge") && !offers(&mut server, &chip, "Chip"));
+    let close = format!(
+        r#"{{"method":"textDocument/didClose","params":{{"textDocument":{{"uri":{}}}}}}}"#,
+        quote(&prelude)
+    );
+    exchange(&mut server, &[close]);
+    assert!(offers(&mut server, &chip, "Chip") && !offers(&mut server, &badge, "Badge"));
+    fs::remove_file(folder.0.join("prelude.loom")).unwrap();
+    exchange(&mut server, &[watched]);
+    assert!(!offers(&mut server, &chip, "Chip"));
+}
+
+#[test]
+fn a_broken_nearby_prelude_keeps_the_syntax_errors_of_the_page() {
+    let folder = Folder::new(
+        "broken-prelude",
+        &[("prelude.loom", "component Badge( {\n"), ("page.loom", "")],
+    );
+    let page = navigation::uri(&folder.0.join("page.loom"));
+    let prelude = navigation::uri(&folder.0.join("prelude.loom"));
+    let mut server = started(Default::default(), Default::default());
+    exchange(&mut server, &[open(&page, "Text(\"a\"\n")]);
+    let mut counts = std::collections::BTreeMap::new();
+    while server.has_work() {
+        if let Some(message) = server.work() {
+            let params = message.field("params");
+            let issues = params.field("diagnostics").as_list().unwrap().len();
+            counts.insert(params.string("uri").unwrap().to_owned(), issues);
+        }
+    }
+    assert_eq!(counts.get(&prelude), Some(&1), "{counts:?}");
+    assert_eq!(counts.get(&page), Some(&1), "{counts:?}");
+}
+
+#[test]
+fn user_trust_and_a_supplied_prelude_ignore_the_nearby_file() {
+    let folder = Folder::new("ignored-prelude", &[("prelude.loom", BADGE)]);
+    let page = navigation::uri(&folder.0.join("page.loom"));
+    let user = loom_tools::check::Environment {
+        trust: loom_compiler::Trust::User,
+        ..Default::default()
+    };
+    let mut server = started(user, Default::default());
+    exchange(&mut server, &[open(&page, "Badge()\n")]);
+    assert!(!offers(&mut server, &page, "Badge"));
+    let host = server::Host {
+        prelude: Some(CHIP.into()),
+        ..Default::default()
+    };
+    let mut server = started(Default::default(), host);
+    exchange(&mut server, &[open(&page, "Badge()\n")]);
+    assert!(!offers(&mut server, &page, "Badge"));
+}

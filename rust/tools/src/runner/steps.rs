@@ -381,10 +381,11 @@ pub fn select_index(
     Ok(())
 }
 
-use loom_compiler::{PropKey, language::Fields};
+use loom_compiler::PropKey;
 use loom_runtime::{
     controls::reorder,
     layout::{page::PageLayout, tree::NIL},
+    model::Value as Runtime,
     session::{EvaluatedProperty, Session},
 };
 
@@ -393,13 +394,25 @@ pub fn reveal(runtime: &Session<'_>, at: usize, id: &str, option: &str) -> Resul
     let row = std::iter::successors(Some(at), |&i| instances[i].parent.map(|parent| parent as usize))
         .find(|&i| property(runtime, i, PropKey::OnReveal).is_some_and(|p| p.action.is_some()))
         .ok_or_else(|| no_reveal(id))?;
-    let reveal = property(runtime, row, PropKey::Reveal)
-        .and_then(|p| super::values::export(runtime.values(), p.value).ok())
-        .unwrap_or_default();
+    let values = runtime.values();
+    let field = |value, name: &str| {
+        let Runtime::Record(id) = value else { return None };
+        let (keys, items) = values.record(id).ok()?;
+        let at = keys.iter().position(|&key| values.string(key) == Ok(name))?;
+        items.get(at).copied()
+    };
+    let reveal = property(runtime, row, PropKey::Reveal).map_or(Runtime::Null, |p| p.value);
     let options = ["leading", "trailing"]
         .iter()
-        .flat_map(|side| reveal.field(side).as_list().unwrap_or_default())
-        .filter_map(|item| item.string("id"))
+        .filter_map(|side| match field(reveal, side)? {
+            Runtime::List(range) => values.list(range).ok(),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|&item| match field(item, "id")? {
+            Runtime::String(id) => values.string(id).ok(),
+            _ => None,
+        })
         .collect();
     let disabled = property(runtime, row, PropKey::Disabled)
         .is_some_and(|p| runtime.values().truth(p.value).unwrap_or(false));

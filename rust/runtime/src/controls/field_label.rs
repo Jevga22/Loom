@@ -418,11 +418,11 @@ impl FieldLabel {
             Align::Start
         };
         if populated {
-            area = Frame {
-                width: layer.frame.width,
-                height: layer.frame.height,
-                ..Default::default()
-            };
+            let (width, height) = (layer.frame.width, layer.frame.height);
+            area = layout.token_state(layer.instance).map_or(Frame { width, height, ..Default::default() }, |state| {
+                let at = state.hint_area;
+                Frame { x: at.x, y: at.y - state.offset, width: (width - at.x - 5.).max(0.), height: 16. }
+            });
         } else if token {
             area = super::tokens::empty_input(
                 layer.frame.width,
@@ -441,17 +441,18 @@ impl FieldLabel {
             if bare && hint {
                 return Ok(None);
             }
+            let rests = hint && active.is_none();
             let frames = super::search::Layout {
                 size: super::Point {
                     x: layer.frame.width,
                     y: layer.frame.height,
                 },
                 clear_size: super::Point { x: 16., y: 16. },
-                left: !hint,
+                left: !rests,
                 bare_insets: bare.then_some((padding.leading, padding.trailing)),
                 ..Default::default()
             };
-            let (found, natural) = frames.label_area(hint, rtl);
+            let (found, natural) = frames.label_area(rests, rtl);
             area = found;
             if !follows_text {
                 align = natural;

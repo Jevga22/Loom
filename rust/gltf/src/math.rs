@@ -203,6 +203,17 @@ pub(super) fn cross64([a, b, c]: [f64; 3], [d, e, f]: [f64; 3]) -> [f64; 3] {
 pub(super) fn dot64(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+pub fn is_mirrored(m: &Matrix) -> bool {
+    let [x, y, z, _] = m.map(|v| xyz(v).map(f64::from));
+    let det = dot64(x, cross64(y, z));
+    let length = |v| dot64(v, v).sqrt();
+    -det > 1e-7 * (length(x) * length(y) * length(z))
+}
+pub fn flip(indices: &mut [u32]) {
+    for tri in indices.as_chunks_mut::<3>().0 {
+        tri.swap(1, 2)
+    }
+}
 pub fn bake(
     m: &Matrix,
     positions: &mut [f32],
@@ -274,9 +285,7 @@ pub fn bake(
         }
     }
     if mirrored {
-        for tri in indices.as_chunks_mut::<3>().0 {
-            tri.swap(1, 2)
-        }
+        flip(indices)
     }
 }
 

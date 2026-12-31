@@ -53,6 +53,29 @@ final class OverlayTests: LoomUITestCase {
         XCTAssertEqual(grid.presentWindowOverlay(try flight(), trust: .app)?.view.trust, .user)
     }
 
+    @available(macOS 14.0, *)
+    func testADirectPagePresentsAnOverlayThatClosesWhenThePageLeavesItsWindow() throws {
+        let window = makeWindow(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        windows.append(window)
+        let document = try LoomCompiler.compile(#"VStack { Button("Go").id("tile").onTap { emit("go") } }"#)
+        let app = LoomApplicationPage(id: "overlay", document: document, context: LoomUIContext(theme: .light, localize: { $0 }), initialState: [:],
+                                      frame: CGRect(x: 0, y: 0, width: 200, height: 300), trust: .app)
+        let host = try XCTUnwrap(app.platformView as? LoomMacPageView)
+        XCTAssertNil(host.presentWindowOverlay(try flight()))
+        window.contentView?.addSubview(host)
+        host.updateNow()
+        let overlay = try XCTUnwrap(host.presentWindowOverlay(try flight(), trust: .app))
+        XCTAssertEqual(overlay.view.trust, .app)
+        XCTAssertEqual(overlay.rect(ofElement: "tile", in: host)?.size, host.pageRect(id: "tile")?.size)
+        var direct: [Bool] = []
+        app.onEvent = { [weak host] _, _ in direct.append(host?.isHandlingDirectInput == true) }
+        app.page?.emit("go", [])
+        host.removeFromSuperview()
+        XCTAssertTrue(overlay.isClosed)
+        XCTAssertTrue(host.windowOverlays.isEmpty)
+        XCTAssertEqual(direct, [false])
+    }
+
     func testTheOverlayWindowIsClickThroughAndLendsLiveViewsBack() throws {
         let (grid, card) = try presenter()
         let frame = LoomOverlayWindow.spanning([NSRect(x: 10, y: 10, width: 50, height: 50), NSRect(x: 300, y: 200, width: 400, height: 300)])

@@ -3,10 +3,10 @@ import LoomCore
 
 public final class LoomWindowOverlay {
     public let view: LoomView
-    public private(set) weak var presenter: LoomView?
+    public private(set) weak var presenter: (any LoomPageView)?
     public private(set) var isClosed = false
 
-    init(view: LoomView, presenter: LoomView) {
+    init(view: LoomView, presenter: any LoomPageView) {
         self.view = view
         self.presenter = presenter
         view.hostHitTest = { _, _ in nil }
@@ -24,7 +24,7 @@ public final class LoomWindowOverlay {
         return true
     }
 
-    public func rect(ofElement id: String, in source: LoomView) -> CGRect? {
+    public func rect(ofElement id: String, in source: any LoomPageView) -> CGRect? {
         source.pageRect(id: id).map { view.convert($0, from: source) }
     }
 
@@ -42,12 +42,12 @@ public final class LoomWindowOverlay {
     }
 }
 
-extension LoomView {
+extension LoomPageView {
     @discardableResult
     public func presentWindowOverlay(_ document: Document, initialState: [String: Value] = [:], images: LoomImageSource? = nil,
                                      media: LoomNativeControlFactory? = nil, layers: LoomHostedLayerFactory? = nil,
                                      trust overlayTrust: LoomTrust? = nil) -> LoomWindowOverlay? {
-        guard window != nil else { return nil }
+        guard window != nil, let trust = rowSession?.trust else { return nil }
         let view = LoomView(document: document, theme: theme, initialState: initialState, images: images, media: media, layers: layers,
                             trust: min(overlayTrust ?? trust, trust))
         let overlay = LoomWindowOverlay(view: view, presenter: self)

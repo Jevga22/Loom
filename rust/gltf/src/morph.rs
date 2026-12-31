@@ -72,13 +72,8 @@ impl Targets {
             return;
         }
         let [x, y, z, _] = m.map(|v| xyz(v).map(f64::from));
-        let det = dot64(x, cross64(y, z));
         let length = |v| dot64(v, v).sqrt();
-        let sign = if det < 0. && -det > 1e-7 * (length(x) * length(y) * length(z)) {
-            -1.
-        } else {
-            1.
-        };
+        let sign = if is_mirrored(m) { -1. } else { 1. };
         let [a, b, c] = [cross64(y, z), cross64(z, x), cross64(x, y)].map(|v| v.map(|n| n * sign));
         let map = |v: [f32; 3]| {
             let [x, y, z] = v.map(f64::from);

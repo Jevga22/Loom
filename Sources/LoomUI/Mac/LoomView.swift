@@ -200,7 +200,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     var windowInputMonitor: Any?
     public weak var documentLiveScroll: Element?
     public var documentLiveScrollOffset: CGFloat = 0
-    public internal(set) var windowOverlays: [LoomWindowOverlay] = []
+    public var windowOverlays: [LoomWindowOverlay] = []
     var keyframeMirrors: [LoomKeyframeMirror] = []
     var pendingChildViews = LoomPendingChildren<LoomChildDocumentControl>()
     var frameClock: LoomFrameClock?
