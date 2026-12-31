@@ -349,13 +349,10 @@ impl LinearPlayback {
 
     pub fn until(&self, now: f64, fractions: impl IntoIterator<Item = f64>) -> Option<f64> {
         let applied = self.applied.as_ref().filter(|applied| applied.duration > 0. && applied.speed > 0.)?;
-        let time = applied.time(now);
-        fractions.into_iter().map(|fraction| fraction.min(1.) * applied.duration - time)
-            .chain([applied.duration - time])
-            .filter(|left| *left > 0.)
-            .reduce(f64::min)
-            .map(|left| left / f64::from(applied.speed))
-            .filter(|wait| wait.is_finite())
+        let played = self.fraction(now);
+        let next = fractions.into_iter().chain([1.]).map(|fraction| fraction.min(1.)).filter(|fraction| *fraction > played).reduce(f64::min)?;
+        let wait = (next * applied.duration - applied.time(now)) / f64::from(applied.speed);
+        Some(wait).filter(|wait| *wait > 0. && wait.is_finite())
     }
 
     pub fn wait(&self, now: f64, steps: f64) -> Option<f64> {

@@ -395,6 +395,13 @@ fn a_page_with_a_growing_line_wakes_only_where_something_else_changes() {
         assert!(screen.line().is_none(), "{options}");
         assert_eq!(screen.page_wake(), screen.wait());
     }
+    let mut screen = open(&bar(r#"["ranges": [[0.45, 0.9]]]"#, r#".playback(["duration": 9, "offset": 4.05])"#));
+    assert!(screen.bar().ranges.is_empty() && screen.page_wake().unwrap() <= 0.045);
+    screen.frame_at(0.045);
+    assert_eq!(screen.bar().ranges.len(), 1);
+    let mut screen = open(&bar("[:]", r#".playback(["duration": 0.5])"#));
+    screen.frame_at(0.1);
+    assert_eq!(screen.line().unwrap().1.sample(0.).wait, 0.);
 }
 
 #[test]
@@ -409,6 +416,16 @@ fn a_line_that_stops_playing_glides_from_where_the_window_left_it() {
     assert_eq!(screen.progress(), 85.);
     screen.frame_at(6.3);
     assert_eq!(screen.progress(), 50.);
+
+    let state = format!("{clock}\nstate icon = \"\"");
+    let mut screen = open_in(&bar(r#"["scrubber": icon]"#, &format!(".playback(clock){LINEAR}")), &state, surface(200., 40.));
+    screen.frame_at(1.);
+    assert!(screen.line().is_some());
+    screen.set_at(6., "clock", Input::Null);
+    screen.set_at(6., "icon", Input::Text("dot"));
+    assert_eq!(screen.bar_and_scrubber(6.), [120., 114.]);
+    assert_eq!(screen.bar_and_scrubber(6.1), [85., 79.]);
+    assert_eq!(screen.bar_and_scrubber(6.3), [50., 44.]);
 }
 
 #[test]

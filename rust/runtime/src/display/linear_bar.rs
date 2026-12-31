@@ -61,7 +61,7 @@ impl LineLoop {
             opacity: 1.,
             step: Step::Fill { shell: rounded(frame, self.radius), color: self.color },
             path: None,
-            wait: self.run.wait(media, self.track.width * self.scale).map_or(f64::INFINITY, |wait| wait.max(FRAME)),
+            wait: self.run.wait(media, self.track.width * self.scale).map_or(f64::INFINITY, |wait| if wait > FRAME { wait } else { 0. }),
         }
     }
 }
@@ -302,7 +302,10 @@ impl Bar {
             state.wait = None;
             if let (Some(line), Some(shown)) = (state.line.take(), &mut state.shown) {
                 shown.progress.size.width = line.width(animation.media);
-                state.knob = Knob::default();
+                if let Some(spot) = &mut state.knob.to {
+                    spot.progress = shown.progress.width();
+                    spot.playback_center = Some(spot.track.min_x() + spot.track.width() * line.run.fraction(animation.media));
+                }
             }
             if scrubbed.is_some() {
                 state.shown = Some(parts);
